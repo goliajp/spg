@@ -91,15 +91,27 @@ fn fk_table_level_with_cascade() {
 
 #[test]
 fn fk_default_parent_columns_uses_pk_index() {
-    // No parent column list → engine picks the parent's BTree index column.
-    let eng = engine_with(&[
-        "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+    // No parent column list → the parent's primary key (PostgreSQL 18.6);
+    // an index alone is not one.
+    let mut eng = engine_with(&[
+        "CREATE TABLE u (x INT, id INT PRIMARY KEY)",
         "CREATE TABLE o (uid INT NOT NULL REFERENCES u)",
+        "CREATE TABLE v (id INT NOT NULL)",
+        "CREATE INDEX v_id ON v (id)",
     ]);
     let cat = snapshot_catalog(&eng);
     let fk = &cat.get("o").unwrap().schema().foreign_keys[0];
-    assert_eq!(fk.parent_columns, vec![0]);
+    assert_eq!(fk.parent_columns, vec![1]);
+    let err = eng
+        .execute("CREATE TABLE w (vid INT REFERENCES v)")
+        .unwrap_err();
+    assert_eq!(
+        spg_engine::sqlstate::error_to_wire(&err),
+        (
+            "42704".into(),
+            String::from("there is no primary key for referenced table \"v\"")
+        )
+    );
 }
 
 #[test]

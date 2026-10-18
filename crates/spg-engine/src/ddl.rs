@@ -16,6 +16,7 @@ mod column_stats;
 mod constraint_names;
 pub(crate) mod conversions;
 mod database_rename;
+mod declared_key;
 pub(crate) mod drop_column_deps;
 mod drop_schema;
 mod function_deps;
@@ -1334,7 +1335,7 @@ impl Engine {
             .schema()
             .columns
             .clone();
-        let storage_fk = resolve_foreign_key(tbl, &cols_snapshot, fk, self.active_catalog())?;
+        let storage_fk = resolve_foreign_key(tbl, &cols_snapshot, fk, self.active_catalog(), None)?;
         // 9.2.0 — `NOT VALID`: the rows already there wait for `VALIDATE
         // CONSTRAINT`.
         if storage_fk.validated {
@@ -3690,8 +3691,13 @@ impl Engine {
             if already_present {
                 continue;
             }
-            let storage_fk =
-                resolve_foreign_key(&table_name, &table_cols_now, fk, self.active_catalog())?;
+            let storage_fk = resolve_foreign_key(
+                &table_name,
+                &table_cols_now,
+                fk,
+                self.active_catalog(),
+                None,
+            )?;
             let table = self
                 .active_catalog_mut()
                 .get_mut(&table_name)
@@ -4681,12 +4687,9 @@ impl Engine {
                 }
             }
         }
-        // v7.6.1 — resolve every FK in the statement against the
-        // already-known catalog. Validates: parent table exists,
-        // parent column names exist, arity matches, parent columns
-        // have a PK / UNIQUE index. Self-referencing FKs (parent
-        // table == this table) resolve against the column list we
-        // just built — they don't need the catalog yet.
+        // every FK resolved against the catalog; one to this table against
+        // the columns and primary key being declared
+        let own_pk = declared_key::primary_key(&cols, inline_pk_columns, table_constraints);
         let mut fks: Vec<spg_storage::ForeignKeyConstraint> =
             Vec::with_capacity(foreign_keys.len());
         for fk in foreign_keys {
@@ -4714,6 +4717,7 @@ impl Engine {
                 &cols,
                 fk,
                 self.active_catalog(),
+                own_pk.as_deref(),
             )?);
         }
         let mut schema = TableSchema::new(table_name.to_string(), cols);
@@ -7321,18 +7325,9 @@ pub(crate) fn deparse_policy_qual(e: &Expr) -> alloc::string::String {
     }
 }
 
-/// v7.17.0 Phase 1.4 — INSERT/UPDATE-time enum label check. When
-/// `col_idx` has a registered label list, the cell value must be
-/// NULL or one of the labels (case-sensitive per PG).
-/// v7.17.0 Phase 3.P0-37 — validate + canonicalise a MySQL inline
-/// SET cell. For non-SET columns this is a no-op pass-through.
-///
-/// Semantics:
-///   * NULL preserved.
-///   * Empty string → `''` (zero flags).
-///   * Otherwise split on ',', trim each token, validate every
-///     token against the column's variant list (error on miss),
-///     de-dup, then re-emit in DEFINITION order joined by ','.
+/// Validate and canonicalise a MySQL SET cell (other columns pass through):
+/// NULL stays, `''` is no flags, else each comma-separated token must be a
+/// variant, and the set is re-emitted de-duplicated in definition order.
 pub(crate) fn canonicalize_set_value(
     lookup: &alloc::collections::BTreeMap<usize, Vec<String>>,
     col_idx: usize,

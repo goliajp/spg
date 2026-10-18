@@ -40,6 +40,7 @@ pub(crate) fn resolve_foreign_key(
     local_cols: &[ColumnSchema],
     fk: spg_sql::ast::ForeignKeyConstraint,
     catalog: &Catalog,
+    own_pk: Option<&[usize]>,
 ) -> Result<spg_storage::ForeignKeyConstraint, EngineError> {
     // Resolve local columns.
     let mut local_columns = Vec::with_capacity(fk.columns.len());
@@ -69,27 +70,22 @@ pub(crate) fn resolve_foreign_key(
             fk.parent_table.as_str(),
         )
     };
-    // Resolve parent column names → positions. If the FK omitted the
-    // parent column list, fall back to the parent's primary index
-    // column (single-column only — composite default is rejected
-    // because there's no unambiguous "PK" in SPG's index list).
+    // an omitted parent column list is the parent's primary key, whole
     let parent_columns: Vec<usize> = if fk.parent_columns.is_empty() {
-        if fk.columns.len() != 1 {
-            return Err(EngineError::Unsupported(
-                "composite FOREIGN KEY without explicit parent column list is not supported \
-                 — list the parent columns explicitly"
-                    .into(),
-            ));
-        }
-        // Find a single BTree index on the parent and use its column.
-        let pos = pick_pk_index_column(catalog, parent_table_str, is_self_ref, local_cols)
-            .ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "parent table {parent_table_str:?} has no PRIMARY-key / UNIQUE BTree index \
-                     to default the FOREIGN KEY against"
-                ))
-            })?;
-        alloc::vec![pos]
+        let pk = if is_self_ref {
+            own_pk
+                .map(<[usize]>::to_vec)
+                .or_else(|| primary_key_columns(catalog, local_table_name))
+        } else {
+            primary_key_columns(catalog, parent_table_str)
+        };
+        pk.ok_or_else(|| EngineError::Raised {
+            sqlstate: "42704".into(),
+            message: alloc::format!(
+                "there is no primary key for referenced table \"{}\"",
+                spg_sql::namespace::relname(parent_table_str)
+            ),
+        })?
     } else {
         let mut out = Vec::with_capacity(fk.parent_columns.len());
         for name in &fk.parent_columns {
@@ -166,36 +162,15 @@ pub(crate) fn resolve_foreign_key(
     })
 }
 
-/// v7.6.1 — pick a sentinel "primary key" column from the parent
-/// table when the FK didn't name parent columns. Picks the first
-/// single-column unconditional BTree index — that's the closest
-/// thing SPG has to a PRIMARY KEY today. Self-referencing FKs use
-/// `local_cols` as the column source.
-fn pick_pk_index_column(
-    catalog: &Catalog,
-    parent_name: &str,
-    is_self_ref: bool,
-    local_cols: &[ColumnSchema],
-) -> Option<usize> {
-    if is_self_ref {
-        // Self-ref FK omitted parent columns: pick column 0 by
-        // convention (no catalog entry yet). Engine will widen this
-        // when v7.6.7 lands; v7.6.1 only handles the explicit form.
-        let _ = local_cols;
-        return Some(0);
-    }
-    let parent = catalog.get(parent_name)?;
-    parent.indices().iter().find_map(|idx| {
-        if matches!(idx.kind, spg_storage::IndexKind::BTree(_))
-            && idx.partial_predicate.is_none()
-            && idx.included_columns.is_empty()
-            && idx.expression.is_none()
-        {
-            Some(idx.column_position)
-        } else {
-            None
-        }
-    })
+/// The columns of `table`'s primary key, in key order.
+fn primary_key_columns(catalog: &Catalog, table: &str) -> Option<Vec<usize>> {
+    catalog
+        .get(table)?
+        .schema()
+        .uniqueness_constraints
+        .iter()
+        .find(|u| u.is_primary_key)
+        .map(|u| u.columns.clone())
 }
 
 /// One arbiter an `ON CONFLICT` clause watches: its key columns, whether
@@ -4696,7 +4671,7 @@ impl Engine {
                 None => continue,
             };
             let storage_fk =
-                resolve_foreign_key(&child, &cols_snapshot, fk, self.active_catalog())?;
+                resolve_foreign_key(&child, &cols_snapshot, fk, self.active_catalog(), None)?;
             let table = self
                 .active_catalog_mut()
                 .get_mut(&child)

@@ -1231,6 +1231,7 @@ mod e2e_fk_advanced;
 mod e2e_fk_alter;
 mod e2e_fk_catalog;
 mod e2e_fk_chaos;
+mod e2e_fk_default_920;
 mod e2e_fk_delete_cascade;
 mod e2e_fk_delete_restrict;
 mod e2e_fk_delete_set;
