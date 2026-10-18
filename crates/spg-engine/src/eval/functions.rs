@@ -15744,86 +15744,10 @@ fn apply_function_dispatch(
             };
             Ok(Value::text(s))
         }
-        // pg_database_size / pg_relation_size / pg_total_relation_size:
-        // monitoring dashboards + Postgres exporter emit these.
-        // pg_relation_size family — REAL from the storage layer's
-        // maintained hot-tier byte meter (Table::hot_bytes, the
-        // same counter the freezer budgets against) + the index
-        // resident-byte walkers. Cold-tier on-disk accounting joins
-        // in v7.38; hot bytes are the live footprint and strictly
-        // better than the old constant 0.
         "pg_relation_size"
         | "pg_table_size"
         | "pg_total_relation_size"
-        | "pg_indexes_size" => {
-            // v7.39 (round 337, V62) — `pg_relation_size('t'::regclass)` is
-            // the spelling PG documents, and it answered 0: only bare TEXT
-            // was read, so the size of a table anyone asked for the normal
-            // way came back as "empty" rather than its bytes.
-            let Some(cat) = ctx.catalog else {
-                return Ok(Value::BigInt(0));
-            };
-            // v7.39 (round 519) — the two ends were inverted against PG.
-            // Measured: an oid that names NOTHING is NULL there, and a
-            // relation with no storage — a view, and every catalog relation
-            // SPG synthesises rather than stores — is 0, not NULL. SPG
-            // answered 0 for the unknown oid and NULL for the view, which is
-            // exactly backwards: a monitoring query summing sizes skipped
-            // the rows it should have counted as zero and counted the ones
-            // it should have skipped.
-            let name_arg = match args.first() {
-                None | Some(Value::Null) => return Ok(Value::Null),
-                Some(v) => match regclass_name_of(v) {
-                    Some(n) => n,
-                    // A bare oid: reverse it through the same map regclass
-                    // uses. Naming nothing is PG's NULL.
-                    None => {
-                        let oid = match v {
-                            Value::Int(n) => i64::from(*n),
-                            Value::BigInt(n) => *n,
-                            _ => return Ok(Value::Null),
-                        };
-                        match crate::system_catalog::relation_name_for_oid(cat, oid) {
-                            Some(n) => n,
-                            None => return Ok(Value::Null),
-                        }
-                    }
-                },
-            };
-            // 9.0.1 (C9) — a written name becomes the KEY the registries are
-            // keyed by. Stripping only a leading `public.` is the
-            // single-schema rule, under which every `sa.x` missed.
-            let bare = spg_sql::namespace::key_from_text(&name_arg);
-            let bare = bare.as_str();
-            let Some(t) = cat.get(bare) else {
-                // A relation that exists but stores nothing here — a view,
-                // or a synthesised catalog relation — weighs 0. A name that
-                // is not a relation at all is NULL.
-                //
-                // "Synthesised catalog relation" is recognised by its
-                // namespace rather than a list: every one SPG answers lives
-                // under `pg_` or `information_schema`, and a user table
-                // cannot take those names.
-                let is_catalog =
-                    bare.starts_with("pg_") || bare.starts_with("information_schema");
-                return Ok(if cat.has_view(bare) || is_catalog {
-                    Value::BigInt(0)
-                } else {
-                    Value::Null
-                });
-            };
-            let heap = t.hot_bytes() as i64;
-            let idx: i64 = t
-                .indices()
-                .iter()
-                .map(|i| i.kind.approx_resident_bytes() as i64)
-                .sum();
-            Ok(Value::BigInt(match name {
-                "pg_relation_size" | "pg_table_size" => heap,
-                "pg_indexes_size" => idx,
-                _ => heap + idx, // pg_total_relation_size
-            }))
-        }
+        | "pg_indexes_size" => super::relation_size::relation_size(name, args, ctx),
         "pg_database_size" => match (ctx.engine, args.first()) {
             (Some(engine), Some(arg)) => crate::database_size::database_size(engine, arg),
             _ => Ok(Value::Null),

@@ -94,11 +94,11 @@ fn round519_nothing_is_null_and_empty_is_zero() {
     ] {
         assert_eq!(text(&mut e, sql), "NULL", "{sql}");
     }
-    // A name that is not a relation at all: NULL.
-    assert_eq!(
-        text(&mut e, "SELECT pg_relation_size('nosuchtable')"),
-        "NULL"
-    );
+    // A name that is not a relation at all is refused as a regclass is.
+    let err = e
+        .execute("SELECT pg_relation_size('nosuchtable')")
+        .unwrap_err();
+    assert!(format!("{err}").contains("relation \"nosuchtable\" does not exist"));
 
     // A relation that exists and stores nothing: 0, not NULL.
     e.execute("CREATE VIEW vsz AS SELECT 1 AS a").unwrap();

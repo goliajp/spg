@@ -15,6 +15,7 @@ pub(crate) mod hstore_record;
 mod no_such_function;
 pub(crate) mod null_array_concat;
 mod padded;
+mod relation_size;
 pub(crate) use no_such_function::{NO_FUNCTION_HINT, written_function_name};
 mod array_cast;
 mod array_slices;
@@ -5807,13 +5808,10 @@ fn coalesce_type_hint(e: &Expr) -> Option<CastTarget> {
     }
 }
 
-/// Widen `v` to the already-resolved common type `common` of a
-/// `CASE`/`COALESCE`/`GREATEST`/`LEAST`/`NULLIF` result, so the value's type matches the one PG
-/// reports and downstream operators (e.g. `/`) see the widened type (integer division vs numeric
-/// division). Only widens; anything already at the common type, or that fails to coerce, is
-/// returned untouched (this must never turn a working expression into an error). NUMERIC is
-/// scale-preserving: an existing exact-numeric keeps its own scale (PG renders `COALESCE(1.50, 2)`
-/// as `1.50`); only integers promote, to scale 0.
+/// Widen `v` to the common type of a `CASE` / `COALESCE` / `GREATEST` / `LEAST` / `NULLIF`
+/// result, so operators after it see PG's type (`/` divides as numeric). Only widens: a value
+/// already there, or that fails to coerce, is returned untouched. An exact numeric keeps its
+/// scale (`COALESCE(1.50, 2)` is `1.50`); only integers promote, to scale 0.
 pub(crate) fn widen_value_to(v: Value<'static>, common: spg_storage::DataType) -> Value<'static> {
     use spg_storage::DataType as DT;
     // Only widen numeric- and temporal-category results: these are the ones

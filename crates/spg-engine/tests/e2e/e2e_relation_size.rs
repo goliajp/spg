@@ -61,10 +61,15 @@ fn database_size_sums_hot_tier() {
 }
 
 #[test]
-fn missing_relation_is_null() {
+fn missing_relation_is_refused() {
+    // the name is read as a regclass, which refuses it (PostgreSQL 18.6)
     let mut e = Engine::new();
-    assert!(matches!(
-        first(&mut e, "SELECT pg_relation_size('nope')"),
-        spg_storage::Value::Null
-    ));
+    let err = e.execute("SELECT pg_relation_size('nope')").unwrap_err();
+    assert_eq!(
+        spg_engine::sqlstate::error_to_wire(&err),
+        (
+            "42P01".into(),
+            String::from("relation \"nope\" does not exist")
+        )
+    );
 }

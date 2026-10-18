@@ -906,6 +906,7 @@ mod e2e_relation_name_case_v7392;
 mod e2e_relation_oids_920;
 mod e2e_relation_oids_round338;
 mod e2e_relation_size;
+mod e2e_relation_sizes_920;
 mod e2e_relation_sizes_round519;
 mod e2e_renamed_view_dml_round133;
 mod e2e_renamed_view_returning_round134;
