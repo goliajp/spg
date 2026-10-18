@@ -5653,7 +5653,7 @@ pub struct Catalog {
     /// `("", "")`, `ALTER DATABASE d SET` is `(d, "")`, `ALTER ROLE r
     /// SET` is `("", r)` and `ALTER ROLE r IN DATABASE d SET` is
     /// `(d, r)`. The value is that scope's parameter list.
-    db_role_settings: CowMeta<BTreeMap<(String, String), BTreeMap<String, String>>>,
+    db_role_settings: CowMeta<BTreeMap<(String, String), Vec<(String, String)>>>,
     /// v7.39 (round 550) — replication slots, by name.
     ///
     /// A slot in PG is two things: a named record, and a reservation
@@ -6847,9 +6847,8 @@ impl Catalog {
         &self.enum_types
     }
 
-    /// v7.39 (round 547) — record a GUC default for a scope. An empty
-    /// database or role name is PG's oid 0 ("all"). `None` value
-    /// removes just that parameter, as PG's RESET does.
+    /// Record a GUC default for a scope (an empty database or role is PG's
+    /// oid 0, "all"); `None` removes the parameter, as PG's RESET does.
     pub fn set_db_role_setting(
         &mut self,
         database: &str,
@@ -6859,16 +6858,18 @@ impl Catalog {
     ) {
         let key = (database.to_string(), role.to_string());
         match value {
+            // a parameter set again keeps its place; a new one goes last
             Some(v) => {
-                self.db_role_settings
-                    .make_mut()
-                    .entry(key)
-                    .or_default()
-                    .insert(param.to_ascii_lowercase(), v.to_string());
+                let list = self.db_role_settings.make_mut().entry(key).or_default();
+                let name = param.to_ascii_lowercase();
+                match list.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, old)) => *old = v.to_string(),
+                    None => list.push((name, v.to_string())),
+                }
             }
             None => {
                 if let Some(m) = self.db_role_settings.make_mut().get_mut(&key) {
-                    m.remove(&param.to_ascii_lowercase());
+                    m.retain(|(n, _)| !n.eq_ignore_ascii_case(param));
                     if m.is_empty() {
                         self.db_role_settings.make_mut().remove(&key);
                     }
@@ -7003,7 +7004,7 @@ impl Catalog {
     }
 
     #[must_use]
-    pub fn db_role_settings(&self) -> &BTreeMap<(String, String), BTreeMap<String, String>> {
+    pub fn db_role_settings(&self) -> &BTreeMap<(String, String), Vec<(String, String)>> {
         &self.db_role_settings
     }
 
@@ -11273,13 +11274,8 @@ impl Catalog {
             out.extend_from_slice(&f.cost.unwrap_or(f64::NAN).to_le_bytes());
             out.extend_from_slice(&f.rows.unwrap_or(f64::NAN).to_le_bytes());
         }
-        // v7.38 (read01 P5.05) — CRC32C trailer over the whole image so a
-        // corrupted snapshot is rejected on load. FILE_VERSION is >= the
-        // trailer version, so this always runs for freshly-written images.
-        // v7.39 (round 547) — pg_db_role_setting (FILE_VERSION 85+),
-        // catalog-wide and written LAST so a v84 reader stops before it.
-        // Layout: [u32 scopes] then [str database][str role][u32 params]
-        // then [str name][str value] per param.
+        // pg_db_role_setting (v85+): [u32 scopes] then [str database][str
+        // role][u32 params] then [str name][str value] per param, set order
         write_u32(
             &mut out,
             u32::try_from(self.db_role_settings.len()).expect("≤ 4G scopes"),
@@ -11907,11 +11903,11 @@ impl Catalog {
                 let db = cur.read_str()?;
                 let role = cur.read_str()?;
                 let params = cur.read_u32()? as usize;
-                let mut m: BTreeMap<String, String> = BTreeMap::new();
+                let mut m: Vec<(String, String)> = Vec::new();
                 for _ in 0..params {
                     let name = cur.read_str()?;
                     let value = cur.read_str()?;
-                    m.insert(name, value);
+                    m.push((name, value));
                 }
                 if !m.is_empty() {
                     cat.db_role_settings.make_mut().insert((db, role), m);

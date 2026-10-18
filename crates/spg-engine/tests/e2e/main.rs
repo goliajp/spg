@@ -921,6 +921,7 @@ mod e2e_reverse;
 mod e2e_rls_role_membership_round202;
 mod e2e_role_admin_920;
 mod e2e_role_cleanup_pg_dump_compat;
+mod e2e_role_setting_order_920;
 mod e2e_role_spec_920;
 mod e2e_roles_round58;
 mod e2e_roles_without_tier_920;

@@ -18670,7 +18670,7 @@ pub(crate) fn synth_pg_db_role_setting(engine: &Engine) -> (Vec<ColumnSchema>, V
         .map(|((db, role), params)| {
             let config: Vec<Option<alloc::string::String>> = params
                 .iter()
-                .map(|(k, v)| Some(alloc::format!("{k}={v}")))
+                .map(|(k, v)| Some(alloc::format!("{}={v}", canonical_guc_name(k))))
                 .collect();
             Row::new(alloc::vec![
                 Value::BigInt(db_oid(db)),
@@ -18682,13 +18682,8 @@ pub(crate) fn synth_pg_db_role_setting(engine: &Engine) -> (Vec<ColumnSchema>, V
     (schema, rows)
 }
 
-/// v7.39 (round 546) — `pg_catalog.pg_language`: the languages a
-/// CREATE FUNCTION here can actually name.
-///
-/// PG ships four (internal, c, sql, plpgsql); SPG runs three of them —
-/// its builtins report prolang 12 (internal), and it executes `sql` and
-/// `plpgsql` bodies. `c` is not listed: SPG cannot load a shared
-/// object, and a row here would claim it could.
+/// `pg_catalog.pg_language`: the languages a CREATE FUNCTION here can
+/// name. PG's `c` is not listed: SPG cannot load a shared object.
 ///
 /// PG's oids, measured: internal 12, c 13, sql 14, plpgsql 13647.
 /// lanispl is true only for a loadable language; lanpltrusted is true

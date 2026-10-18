@@ -6741,3 +6741,21 @@ fn an_evicted_version_is_answered_from_the_headers() {
         "the nine later versions' rows, none of version 20's"
     );
 }
+
+/// Role defaults come back from a snapshot in the order they were set.
+#[test]
+fn db_role_settings_keep_their_order_through_a_snapshot() {
+    let mut c = Catalog::new();
+    c.set_db_role_setting("", "bob", "work_mem", Some("9MB"));
+    c.set_db_role_setting("", "bob", "log_statement", Some("all"));
+    c.set_db_role_setting("", "bob", "work_mem", Some("10MB"));
+    let back = Catalog::deserialize(&c.serialize()).unwrap();
+    let key = (String::new(), String::from("bob"));
+    assert_eq!(
+        back.db_role_settings().get(&key).unwrap(),
+        &vec![
+            (String::from("work_mem"), String::from("10MB")),
+            (String::from("log_statement"), String::from("all")),
+        ]
+    );
+}
