@@ -13937,18 +13937,11 @@ fn apply_function_dispatch(
         // answer (monitoring dashboards render it as "local").
         "inet_client_addr" | "inet_server_addr" | "inet_client_port"
         | "inet_server_port" => Ok(Value::Null),
-        // timeofday() — PG legacy wall-clock as formatted text
-        // ('Dow Mon DD HH24:MI:SS.US YYYY TZ'). Uses the same
-        // deterministic 2020-01-01 UTC anchor as the rest of the
-        // wall-clock stubs until v7.38 wall-clock plumbing.
         "timeofday" => {
             if !args.is_empty() {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("timeofday"), types: arg_type_list(args) });
             }
-            // 2020-01-01 00:00:00 UTC was a Wednesday.
-            Ok(Value::text::<String>(
-                "Wed Jan 01 00:00:00.000000 2020 UTC".into(),
-            ))
+            Ok(super::time_of_day::timeofday(ctx))
         }
         // v6.4.3 — encode/decode + error_on_null SQL function bundle.
         "encode" => encode_text(args),

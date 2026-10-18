@@ -47,6 +47,7 @@ mod sequence_fns;
 mod session_calls;
 pub(crate) mod strings;
 pub(crate) mod textsearch;
+mod time_of_day;
 pub(crate) mod values;
 
 pub use crate::conversions::format_money_array;
