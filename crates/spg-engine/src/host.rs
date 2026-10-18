@@ -11,8 +11,8 @@
 
 use crate::sync::Lock;
 use crate::{
-    BackendPidFn, BackendSignalFn, ControlFn, DiskBytesFn, HbaFn, PgConfigFn, TzAbbrevMeaningFn,
-    TzZoneAbbrevsFn, WalLsnFn,
+    BackendPidFn, BackendSignalFn, ControlFn, DiskBytesFn, HbaFn, PgConfigFn, ServerSettingFn,
+    TzAbbrevMeaningFn, TzZoneAbbrevsFn, WalLsnFn,
 };
 
 struct Hooks {
@@ -25,6 +25,7 @@ struct Hooks {
     pg_config: Option<PgConfigFn>,
     tz_abbrevs: Option<(TzAbbrevMeaningFn, TzZoneAbbrevsFn)>,
     tz_localize: Option<crate::TzLocalizeFn>,
+    server_setting: Option<ServerSettingFn>,
 }
 
 static HOOKS: Lock<Hooks> = Lock::new(Hooks {
@@ -37,6 +38,7 @@ static HOOKS: Lock<Hooks> = Lock::new(Hooks {
     pg_config: None,
     tz_abbrevs: None,
     tz_localize: None,
+    server_setting: None,
 });
 
 pub(crate) fn set_backend_pid(f: BackendPidFn) {
@@ -160,4 +162,15 @@ pub(crate) fn set_tz_localize(f: crate::TzLocalizeFn) {
 /// evaluation context (an INSERT's literals).
 pub(crate) fn tz_localize() -> Option<crate::TzLocalizeFn> {
     HOOKS.lock().tz_localize
+}
+
+pub(crate) fn set_server_setting(f: ServerSettingFn) {
+    HOOKS.lock().server_setting = Some(f);
+}
+
+/// The host's own value of the setting `name` and its `pg_settings.source`;
+/// `None` with no host, or for one it leaves at the default.
+pub(crate) fn server_setting(name: &str) -> Option<(alloc::string::String, &'static str)> {
+    let f = HOOKS.lock().server_setting;
+    f.and_then(|f| f(name))
 }

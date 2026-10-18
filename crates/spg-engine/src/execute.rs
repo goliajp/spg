@@ -1365,7 +1365,9 @@ impl Engine {
                 // Canonical GUC? report the session override or its
                 // boot default. Otherwise a user-set custom GUC, or a
                 // recognised-name error pointing at pg_settings.
-                if let Some((_, boot, ..)) =
+                if let Some((v, _)) = crate::host::server_setting(&name.to_ascii_lowercase()) {
+                    v
+                } else if let Some((_, boot, ..)) =
                     canon.iter().find(|(n, ..)| n.eq_ignore_ascii_case(&name))
                 {
                     effective(&name, boot)
@@ -1507,26 +1509,8 @@ impl Engine {
 }
 
 /// Hand an already-materialised result to a streaming consumer: one
-/// `Header`, then every row, checking for cancellation as it goes.
-///
-/// v7.37 (round 824) — this loop existed three times, in
-/// `exec_select_streaming` and twice in the read-only entry points, and
-/// none of the three checked cancellation. A `statement_timeout` — and
-/// `CancelRequest`, which shares the token — therefore did not bound any
-/// shape the streaming path declines: arithmetic and function
-/// projections, `ORDER BY`, `DISTINCT`. Measured over 200k rows of 200
-/// bytes under a 120ms timeout, every one of them ran to completion,
-/// all 200000 rows, no error.
-///
-/// The loop reads like the cheap half of the work, since the rows
-/// already exist. It is not: handing them to `emit` is what encodes them
-/// and pushes them at the socket, and that is most of the elapsed time
-/// (first row out at 30ms of 400ms). So the interruption a client asked
-/// for never happened, and it never happened for the shapes most likely
-/// to need it.
-///
-/// It is one function now so that the next copy cannot go missing the
-/// check — which is how all three came to be missing it.
+/// `Header`, then every row, checking for cancellation as it goes (handing
+/// rows on is what encodes and sends them, most of the elapsed time).
 pub(crate) fn emit_materialised<F>(
     columns: &[ColumnSchema],
     rows: &[spg_storage::Row<'static>],

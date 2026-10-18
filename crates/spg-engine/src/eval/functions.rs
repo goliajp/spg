@@ -2783,24 +2783,8 @@ fn apply_function_dispatch(
                 Value::Int(_) => 4,
                 Value::BigInt(_) => 8,
                 Value::Float(_) => 8,
-                // v7.40.11 — the fixed-width types, measured on PG 18.6
-                // rather than approximated.
-                //
-                // These fell through to the `{:?}` fallback below, which
-                // is the LENGTH OF A RUST DEBUG STRING. `uuid` answered
-                // 58 — that is `Uuid([0, 0, …, 1])` plus four — against
-                // PostgreSQL's 16, and `timestamptz` 31 against 8.
-                //
-                // Reported against 7.40.9: `sum(pg_column_size(col))` is
-                // the ordinary way to size a column before a migration,
-                // and it over-reported `uuid` by 3.6x and `timestamptz`
-                // by 3.9x. The catalog's own `typlen` said 16 and 8 in
-                // the same build, so the two disagreed about one fact.
-                //
-                // It also leaked the internal representation into a
-                // user-facing number, which is the same class as the
-                // `UuidArray([Some([0, …]))` that appeared in an error
-                // message the same round.
+                // the fixed-width types, as PG 18.6 sizes them (the `{:?}`
+                // fallback below measured a Rust debug string)
                 Value::Real(_) => 4,
                 Value::Uuid(_) => 16,
                 Value::Timestamp(_) => 8,
@@ -14989,8 +14973,11 @@ fn apply_function_dispatch(
                 "application_name" => "",
                 "backslash_quote" => "safe_encoding",
                 _ => {
-                    // a recognised setting never SET reads its boot default,
-                    // from the table pg_settings and SHOW read too
+                    // a setting only the host knows, then a recognised one
+                    // never SET at its boot default, as pg_settings and SHOW
+                    if let Some((v, _)) = crate::host::server_setting(&lname) {
+                        return Ok(Value::text(v));
+                    }
                     if let Some((_, boot, _, _, _)) = crate::system_catalog::canonical_gucs()
                         .iter()
                         .find(|(n, ..)| n.eq_ignore_ascii_case(&lname))

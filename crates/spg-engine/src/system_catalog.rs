@@ -3189,27 +3189,6 @@ pub(crate) fn synth_pg_stat_user_indexes(cat: &Catalog) -> (Vec<ColumnSchema>, V
     (schema, rows)
 }
 
-/// v7.37.22 (22.14) — synthesise `pg_catalog.pg_stat_user_tables`.
-/// PG monitoring tools poll this per-table view to track row
-/// churn (seq vs index scans, tup_ins/upd/del) and surface tables
-/// that are candidates for ANALYZE or autovacuum.
-///
-/// PG-canonical columns (subset that monitoring tools actually
-/// consume; the full PG 18 view has 24 columns and the omitted
-/// ones are deprecated or per-column instrumented internals):
-///   * relid (BigInt) — table OID
-///   * schemaname (Text) — 'public'
-///   * relname (Text)
-///   * seq_scan (BigInt) — sequential-scan count
-///   * seq_tup_read (BigInt) — rows read via seqscan
-///   * idx_scan (BigInt) — index-scan count
-///   * idx_tup_fetch (BigInt) — rows fetched via index
-///   * n_tup_ins / n_tup_upd / n_tup_del (BigInt) — row write
-///     counters
-///   * n_live_tup / n_dead_tup (BigInt) — live + dead row
-///     estimates (live = row_count; dead = 0 until v7.37.15
-///     vacuum daemon tracks them)
-///   * last_vacuum / last_analyze (TIMESTAMPTZ, NULL)
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
 /// relation's columns without building its rows.
 pub(crate) fn pg_stat_user_tables_schema() -> Vec<ColumnSchema> {
@@ -20118,12 +20097,15 @@ fn pg_guc_row(
     desc: &str,
     overridden: Option<String>,
 ) -> Row<'static> {
-    let source = if overridden.is_some() {
-        "session"
-    } else {
-        "default"
+    // a setting the host knows starts at its value, from its source
+    let host = crate::host::server_setting(name);
+    let source = match (&overridden, &host) {
+        (Some(_), _) => "session",
+        (None, Some((_, s))) => s,
+        (None, None) => "default",
     };
-    let setting = overridden.unwrap_or_else(|| boot.into());
+    let reset = host.as_ref().map_or(boot, |(v, _)| v.as_str());
+    let setting = overridden.unwrap_or_else(|| reset.into());
     let unit = if unit.is_empty() {
         Value::Null
     } else {
@@ -20143,10 +20125,10 @@ fn pg_guc_row(
         Value::Null, // max_val
         Value::Null, // enumvals
         Value::text::<String>(boot.into()),
-        Value::text::<String>(boot.into()), // reset_val = boot_val
-        Value::Null,                        // sourcefile
-        Value::Null,                        // sourceline
-        Value::Bool(false),                 // pending_restart
+        Value::text::<String>(reset.into()),
+        Value::Null,        // sourcefile
+        Value::Null,        // sourceline
+        Value::Bool(false), // pending_restart
     ])
 }
 
@@ -20189,11 +20171,13 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.clone());
-        let source = if overridden.is_some() {
-            "session"
-        } else {
-            "default"
+        let host = crate::host::server_setting(name);
+        let source = match (&overridden, &host) {
+            (Some(_), _) => "session",
+            (None, Some((_, s))) => s,
+            (None, None) => "default",
         };
+        let boot = host.as_ref().map_or(boot, |(v, _)| v.as_str());
         let setting = overridden.unwrap_or_else(|| boot.into());
         // v7.39 (GUC knife 2) — PG reports ms-unit time GUCs as the bare
         // number in `setting` with `unit = 'ms'` ("7s" -> 7000 | ms).

@@ -719,6 +719,9 @@ pub type HbaFn = fn() -> HbaFile;
 pub use hba_rules::{HbaFile, HbaRule};
 /// What the host reports for `pg_config()`, as (name, setting) pairs.
 pub type PgConfigFn = fn() -> Vec<(String, String)>;
+/// A setting only the host knows (`port`, `data_directory`, …): its value
+/// and its `pg_settings.source`.
+pub type ServerSettingFn = fn(&str) -> Option<(String, &'static str)>;
 /// What an abbreviation meant in a zone at a UTC instant: (offset, DST);
 /// with the flag, the zone's offset then when it never used the abbreviation.
 pub type TzAbbrevMeaningFn = fn(&str, &str, i64, bool) -> Option<(i64, bool)>;
@@ -2216,6 +2219,10 @@ impl Engine {
         crate::host::set_pg_config(f);
     }
 
+    pub fn set_server_setting_fn(&mut self, f: ServerSettingFn) {
+        crate::host::set_server_setting(f);
+    }
+
     pub fn set_tz_abbrev_fns(&mut self, meaning: TzAbbrevMeaningFn, zone_abbrevs: TzZoneAbbrevsFn) {
         crate::host::set_tz_abbrevs(meaning, zone_abbrevs);
     }
@@ -3559,18 +3566,11 @@ impl Engine {
         self.active_catalog().db_collation()
     }
 
-    /// Record the collation this database is created with, once.
-    ///
-    /// The host calls this before the first table exists, from its
-    /// environment — `LC_ALL`, then `LC_COLLATE`, then `LANG`, the order
-    /// `initdb` reads them in. An existing database keeps what it was
-    /// created with and this answers `Ok(false)`; asking for a DIFFERENT
-    /// collation on a database that already has tables is an error, the
-    /// same one PostgreSQL gives, because every index key in it was
-    /// built under the collation it has.
+    /// Record the collation this database is created with, once; an
+    /// existing one answers `Ok(false)`.
     ///
     /// # Errors
-    /// When the database already has a different collation in force.
+    /// When the database already has tables under a different collation.
     pub fn set_database_collation(&mut self, name: &str) -> Result<bool, EngineError> {
         // v7.38.18 (G2) — a name PostgreSQL does not have is not a
         // collation. Before this, ICU's fallback to root made `zz_ZZ` a

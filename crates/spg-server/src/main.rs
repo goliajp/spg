@@ -1,24 +1,13 @@
-//! SPG daemon — TCP listener that accepts wire frames and dispatches them.
-//!
-//! v0.10 CLI:
-//!
-//! ```text
-//! spg-server [addr] [db_path] [audit_path] [wal_path]
-//! ```
+//! SPG daemon: `spg-server [addr] [db_path] [audit_path] [wal_path]`, `-`
+//! (or nothing) skipping a positional after the first.
 //!
 //! - `addr` defaults to `127.0.0.1:5544`.
-//! - `db_path` (2nd positional) is the catalog snapshot file. With WAL off it
-//!   is rewritten atomically after every successful DDL / DML. With WAL on
-//!   it's only the *initial* checkpoint — runtime writes go to the WAL.
-//! - `audit_path` enables an append-only BLAKE3 hash-chain audit log — every
-//!   successful DDL / DML is bound to the previous entry by hash, so any
-//!   tamper / reorder / splice is caught on startup.
-//! - `wal_path` enables a write-ahead log: every successful `CommandOk` SQL
-//!   text is appended (length-prefixed, fsync'd). On startup the WAL is
-//!   replayed on top of the db snapshot; an open transaction at end-of-WAL
-//!   (e.g. server crash mid-COMMIT) is auto-rolled-back.
-//!
-//! Pass `-` (or omit) to skip any positional after the first.
+//! - `db_path` is the catalog snapshot: rewritten atomically after each
+//!   change with WAL off, only the initial checkpoint with it on.
+//! - `audit_path` is an append-only BLAKE3 hash chain over every DDL / DML,
+//!   so tampering, reordering or splicing is caught at startup.
+//! - `wal_path` logs each successful statement (fsync'd) and replays it over
+//!   the snapshot at startup, rolling back a transaction left open.
 
 mod alloc_budget;
 mod autovacuum;
@@ -52,6 +41,7 @@ mod mysqlwire;
 mod pgwire;
 mod replication;
 mod scram;
+mod server_settings;
 mod wal;
 mod wal_file;
 mod wal_session;
@@ -2762,20 +2752,9 @@ fn pick_collation_env(get: impl Fn(&str) -> Option<String>) -> Option<String> {
         .find_map(|k| get(k).filter(|v| !v.trim().is_empty()))
 }
 
-/// v7.38.18 (S1) — record the collation a NEW database is created with.
-///
-/// Read the way `initdb` reads it: `SPG_LC_COLLATE` first, so a deployer
-/// can say it without touching the process locale, then `LC_ALL`,
-/// `LC_COLLATE`, `LANG` — POSIX's own precedence, and the environment a
-/// stock PostgreSQL would have been initialised from on the same host.
-///
-/// A database that already has one keeps it, silently, because that is
-/// what its index keys were built under. Only a MISMATCH is worth
-/// saying anything about, and it is worth saying loudly: the server has
-/// been told one thing and the data on disk says another.
-///
-/// An unset environment leaves `C`, which is every database written
-/// before this existed and every container that sets no locale.
+/// Record the collation a new database is created with, read as `initdb`
+/// reads it: `SPG_LC_COLLATE`, then `LC_ALL`, `LC_COLLATE`, `LANG`; unset is
+/// `C`. A database that has one keeps it, and a mismatch is said loudly.
 /// 9.2.0 — the callbacks and knobs the server gives the root engine, before
 /// it detaches its committed database: every handle `connect`s with the
 /// root's configuration, so what is set on the root afterwards reaches no
@@ -2799,6 +2778,7 @@ fn configure_root(engine: Engine, wal_path: Option<&PathBuf>) -> Engine {
     };
     e.set_control_fn(control::facts);
     e.set_hba_fn(hba_view::file);
+    e.set_server_setting_fn(server_settings::lookup);
     e.set_pg_config_fn(control::pg_config);
     // the WAL's byte position, only when there is a WAL: 0/0 otherwise
     if let Some(p) = wal_path {
@@ -3046,11 +3026,31 @@ fn spawn_optional_listeners(state: &Arc<ServerState>) {
     // drop-in PG listener. Local / cargo-test runs keep the
     // pre-v7.13 opt-in behaviour (no listener unless the env var
     // is explicitly set).
+    if let Some(dir) = state
+        .db_path
+        .as_deref()
+        .and_then(|p| std::path::absolute(p).ok())
+    {
+        let dir = dir
+            .parent()
+            .map_or(dir.clone(), std::path::Path::to_path_buf);
+        server_settings::note("data_directory", dir.display().to_string(), "override");
+    }
+    if let Some(n) = state.limits.max_connections {
+        server_settings::note("max_connections", n.to_string(), "environment variable");
+    }
     if let Ok(pg_addr) = env::var("SPG_PG_ADDR")
         && !pg_addr.is_empty()
     {
         match pgwire::spawn_listener(&pg_addr, Arc::clone(state)) {
-            Ok(pg_local) => eprintln!("spg-server: pg-wire listening on {pg_local}"),
+            Ok(pg_local) => {
+                let env = "environment variable";
+                server_settings::note("port", pg_local.port().to_string(), env);
+                server_settings::note("listen_addresses", pg_local.ip().to_string(), env);
+                // every SSLRequest is answered with TLS
+                server_settings::note("ssl", String::from("on"), "override");
+                eprintln!("spg-server: pg-wire listening on {pg_local}");
+            }
             Err(e) => eprintln!("spg-server: pg-wire failed to start on {pg_addr}: {e}"),
         }
     }
