@@ -2337,8 +2337,7 @@ impl Engine {
             .triggers()
             .iter()
             .filter(|t| {
-                // skip disabled triggers (mailrs round-9 A.2.b — pg_dump --disable-triggers).
-                t.enabled
+                self.fires_now(t.enabled)
                     && t.table == table
                     && t.timing.eq_ignore_ascii_case(timing)
                     && t.for_each.eq_ignore_ascii_case("row")
@@ -2376,8 +2375,7 @@ impl Engine {
             .triggers()
             .iter()
             .filter(|t| {
-                // v7.16.1 — skip disabled triggers.
-                t.enabled
+                self.fires_now(t.enabled)
                     && t.table == table
                     && t.timing.eq_ignore_ascii_case(timing)
                     && t.for_each.eq_ignore_ascii_case("row")

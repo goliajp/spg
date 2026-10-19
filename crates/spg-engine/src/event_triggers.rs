@@ -264,7 +264,7 @@ impl Engine {
         let cat = self.active_catalog();
         let due: Vec<String> = cat
             .event_triggers()
-            .filter(|(_, d)| d.event == event && matches!(d.enabled, b'O' | b'A'))
+            .filter(|(_, d)| d.event == event && self.fires_now(d.enabled))
             .filter(|(_, d)| d.tags.is_empty() || d.tags.iter().any(|t| t == tag))
             .map(|(_, d)| d.function.clone())
             .collect();

@@ -60,7 +60,7 @@ impl Engine {
             .triggers()
             .iter()
             .filter(|t| {
-                t.enabled
+                self.fires_now(t.enabled)
                     && t.table == key
                     && t.timing.eq_ignore_ascii_case(timing)
                     && t.for_each.eq_ignore_ascii_case("statement")
@@ -182,7 +182,7 @@ impl Engine {
         let Some(key) = cat.get(table).map(|t| t.schema().name.clone()) else {
             return Vec::new();
         };
-        if !events.contains(&"DELETE") {
+        if !events.contains(&"DELETE") || self.replica_session() {
             return Vec::new();
         }
         let mut out: Vec<(String, &'static str)> = Vec::new();

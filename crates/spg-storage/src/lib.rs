@@ -64,6 +64,7 @@ mod sequences;
 mod shadowing;
 pub mod signature;
 mod statistics_ext;
+mod trigger_states;
 mod ts_configs;
 mod ts_dicts;
 mod type_defs;
@@ -5930,15 +5931,9 @@ pub struct TriggerDef {
     /// catalog FILE_VERSION 23+; older catalogs deserialise with
     /// an empty vec.
     pub update_columns: Vec<String>,
-    /// v7.16.1 — whether the trigger fires when its watched
-    /// event occurs. Toggled by `ALTER TABLE … { ENABLE |
-    /// DISABLE } TRIGGER …`; pg_dump --disable-triggers wraps
-    /// every data block with a DISABLE/ENABLE pair so the
-    /// rows already-computed in prod don't get re-rewritten.
-    /// Defaults to `true` at CREATE TRIGGER time. Stored in
-    /// catalog FILE_VERSION 25+; older catalogs deserialise
-    /// with `enabled = true`.
-    pub enabled: bool,
+    /// `pg_trigger.tgenabled`: b'O' fires unless the session is a replica,
+    /// b'R' only in one, b'A' always, b'D' never.
+    pub enabled: u8,
     /// v7.39 (round 138) — the deparsed `WHEN ( condition )` predicate text
     /// (re-parsed at fire time to filter row triggers). Empty = no WHEN.
     /// Persisted from FILE_VERSION 70; older catalogs read back empty.
@@ -9782,8 +9777,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators;
 /// v122 its event triggers; v123 its text search dictionaries; v124 an operator's
 /// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences; v127
-/// replica identities.
-const FILE_VERSION: u8 = 127;
+/// replica identities; v128 a trigger's REPLICA / ALWAYS firing.
+const FILE_VERSION: u8 = 128;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10981,9 +10976,7 @@ impl Catalog {
             }
             write_str(&mut out, &td.for_each);
             write_str(&mut out, &td.function);
-            // v7.13.0 — `UPDATE OF cols` filter
-            // (FILE_VERSION 23+). v22 readers omit; v23 writers
-            // always emit (possibly zero).
+            // `UPDATE OF cols` (v23)
             write_u16(
                 &mut out,
                 u16::try_from(td.update_columns.len()).expect("≤ 65k cols / trigger"),
@@ -10991,8 +10984,11 @@ impl Catalog {
             for c in &td.update_columns {
                 write_str(&mut out, c);
             }
-            // v7.16.1 — TriggerDef.enabled (FILE_VERSION 25+).
-            out.push(u8::from(td.enabled));
+            out.push(if version >= 128 {
+                td.enabled
+            } else {
+                u8::from(td.enabled != b'D')
+            });
             // v7.39 (round 138) — WHEN condition text (FILE_VERSION 70+).
             write_str(&mut out, &td.when_condition);
         }
@@ -11522,13 +11518,11 @@ impl Catalog {
                 } else {
                     Vec::new()
                 };
-                // v7.16.1 — TriggerDef.enabled (FILE_VERSION 25+).
-                // v24-and-below catalogs deserialise with `true`
-                // — pre-v7.16.1 every trigger always fired.
-                let enabled = if version >= 25 {
-                    cur.read_u8()? != 0
-                } else {
-                    true
+                // a flag before v128, absent before v25
+                let enabled = match version {
+                    128.. => cur.read_u8()?,
+                    25.. if cur.read_u8()? == 0 => b'D',
+                    _ => b'O',
                 };
                 // v7.39 (round 138) — WHEN condition text added at FILE_VERSION
                 // 70; older catalogs read back empty (no WHEN filter).

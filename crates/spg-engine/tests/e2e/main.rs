@@ -1470,6 +1470,7 @@ mod e2e_sentori_cutover;
 mod e2e_sequence;
 mod e2e_serial;
 mod e2e_session_funcs;
+mod e2e_session_replication_role_920;
 mod e2e_setof_aggregate;
 mod e2e_show_create_table;
 mod e2e_show_databases;

@@ -217,6 +217,7 @@ mod reg_names;
 mod rel_estimates;
 pub mod reorder;
 mod replay;
+mod replication_role;
 mod rls;
 mod rls_bypass;
 mod role_admin;
@@ -896,10 +897,11 @@ struct TxState {
     /// `None` for READ COMMITTED (default): each statement gets a
     /// fresh snapshot via `current_snapshot()`.
     cached_snapshot: Option<spg_storage::snapshot::Snapshot>,
-    /// v7.37.17 (Phase E2 — RC rebase) — tables this tx has run DML
-    /// against. The per-statement rebase extracts/replays write-sets
-    /// only for these (see `maybe_rc_rebase`).
+    /// tables this tx has run DML against, whose write-sets the
+    /// per-statement rebase (`maybe_rc_rebase`) replays
     touched_tables: alloc::collections::BTreeSet<String>,
+    /// tables it wrote in a replica session, whose keys COMMIT does not recheck
+    unchecked_fk_tables: alloc::collections::BTreeSet<String>,
     /// v7.39 (round 552) — tables this tx has READ. PG's SIREAD locks,
     /// at table granularity: the coarse end of the same idea, and what
     /// PG itself falls back to when its per-tuple lock memory runs out.
@@ -1146,14 +1148,9 @@ pub(crate) struct SessionBag {
     /// parsed and discarded, so the mode existed only in the SQL text and
     /// every write inside such a transaction was accepted and committed.
     pub(crate) current_tx_read_only: bool,
-    /// v7.40.12 — the open transaction's DEFERRABLE property, reported
-    /// by `transaction_deferrable`. Parsed and dropped until now, so
-    /// `BEGIN DEFERRABLE; SHOW transaction_deferrable` answered `off`
-    /// where PG 18.6 answers `on`.
+    /// the open transaction's DEFERRABLE property (`transaction_deferrable`)
     pub(crate) current_tx_deferrable: bool,
-    /// v7.39 (GUC knife 3) — parsed DateStyle / IntervalStyle /
-    /// extra_float_digits, kept in lockstep with `session_params` so
-    /// renderers don't re-parse GUC text per cell.
+    /// DateStyle / IntervalStyle / extra_float_digits, parsed once
     pub(crate) render_style: crate::eval::RenderStyle,
     /// When `SET FOREIGN_KEY_CHECKS=0` is in effect (mysqldump preamble), the FK existence + arity
     /// check at CREATE TABLE time is deferred. FKs referencing a not-yet-existing parent land in

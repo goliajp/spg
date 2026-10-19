@@ -1199,9 +1199,8 @@ impl Engine {
             .iter()
             .map(|(_pos, new_vals)| new_vals.clone())
             .collect();
-        if !self_fks.is_empty() {
-            // v7.39 (round 288) — a DEFERRED constraint is not checked
-            // here; COMMIT (or SET CONSTRAINTS IMMEDIATE) runs it.
+        if !self_fks.is_empty() && !self.replica_session() {
+            // a DEFERRED key is checked at COMMIT or SET CONSTRAINTS IMMEDIATE
             let now = self.immediate_fks(&self_fks);
             for fk in &self_fks {
                 let changed: Vec<Vec<Value<'static>>> = plan_with_old
@@ -1306,13 +1305,16 @@ impl Engine {
                 &self.check_snapshot(),
             )?;
         }
-        // v7.6.6 — Stage 2b: inbound FK check. For every row that
-        // changed value in a column that *some other table* uses as
-        // a FK parent column, react per `on_update` action.
+        // Stage 2b: each changed key some other table references acts per
+        // its `on_update`; a replica session enforces no foreign key
         let child_plan = match plan_fk_parent_updates(
             self.active_catalog(),
             table_name,
-            &plan_with_old,
+            if self.replica_session() {
+                &[]
+            } else {
+                &plan_with_old
+            },
             &self.check_snapshot(),
         )? {
             crate::constraints::ChildPlan::Steps(steps, removes) => {
@@ -4374,11 +4376,12 @@ impl Engine {
         // and every index — to write one row (sentori's ingest: two of its
         // three UPDATEs did this on the UPDATE path, 1.8% of the transaction).
         drop(cat_for_ctx);
+        let replica = self.replica_session();
         let cascade_plan = match plan_fk_parent_deletions(
             self.active_catalog(),
             &stmt.table,
-            &positions,
-            &to_delete_rows,
+            if replica { &[] } else { &positions },
+            if replica { &[] } else { &to_delete_rows },
             &self.check_snapshot(),
         )? {
             crate::constraints::ChildPlan::Steps(steps, removes) => {
@@ -5667,8 +5670,7 @@ impl Engine {
         // rows) and carries PG's `DETAIL: Failing row contains (...)`. Runs
         // before FK / CHECK, matching PG's not-null-first ordering.
         enforce_not_null(self.active_catalog(), &stmt.table, &all_values)?;
-        if !fks.is_empty() {
-            // v7.39 (round 288) — same split on the INSERT path.
+        if !fks.is_empty() && !self.replica_session() {
             let now = self.immediate_fks(&fks);
             self.note_deferred_fk_rows(&stmt.table, &fks, &all_values);
             if !now.is_empty() {

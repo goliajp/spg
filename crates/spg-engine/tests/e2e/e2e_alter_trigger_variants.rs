@@ -1,13 +1,7 @@
-//! v7.37.18 (18.12) — ENABLE/DISABLE TRIGGER variants beyond
-//! ALL / <name>. PG dumps emit:
-//!     ENABLE TRIGGER USER         — all user-defined triggers
-//!     ENABLE TRIGGER REPLICA      — replica-only (session_replication_role)
-//!     ENABLE TRIGGER ALWAYS       — always run regardless of role
-//!     ENABLE ALWAYS TRIGGER <name>
-//!     ENABLE REPLICA TRIGGER <name>
-//! SPG has no replication role, so these all reduce to the
-//! existing ALL or Named selector; this commit makes the parser
-//! accept the forms cleanly.
+//! ENABLE / DISABLE TRIGGER variants beyond ALL / <name>, as PostgreSQL
+//! 18.6 reads them: `ENABLE TRIGGER USER` is every user trigger,
+//! `ENABLE REPLICA | ALWAYS TRIGGER <name>` sets one trigger's firing, and
+//! a REPLICA or ALWAYS after TRIGGER is a trigger's name.
 
 use spg_engine::Engine;
 
@@ -31,17 +25,24 @@ fn enable_disable_trigger_user_accepted() {
 }
 
 #[test]
-fn enable_disable_trigger_replica_accepted() {
+fn replica_and_always_after_trigger_are_trigger_names() {
     let mut e = engine_with_trigger();
-    e.execute("ALTER TABLE t ENABLE TRIGGER REPLICA").unwrap();
-    e.execute("ALTER TABLE t DISABLE TRIGGER REPLICA").unwrap();
-}
-
-#[test]
-fn enable_disable_trigger_always_accepted() {
-    let mut e = engine_with_trigger();
-    e.execute("ALTER TABLE t ENABLE TRIGGER ALWAYS").unwrap();
-    e.execute("ALTER TABLE t DISABLE TRIGGER ALWAYS").unwrap();
+    for (sql, name) in [
+        ("ALTER TABLE t ENABLE TRIGGER REPLICA", "replica"),
+        ("ALTER TABLE t DISABLE TRIGGER always", "always"),
+        ("ALTER TABLE t ENABLE REPLICA TRIGGER nosuch", "nosuch"),
+    ] {
+        let err = e.execute(sql).unwrap_err();
+        let (code, msg) = spg_engine::sqlstate::error_to_wire(&err);
+        assert_eq!(
+            (code.as_ref(), msg.as_str()),
+            (
+                "42704",
+                format!("trigger \"{name}\" for table \"t\" does not exist").as_str()
+            ),
+            "{sql}"
+        );
+    }
 }
 
 #[test]

@@ -1688,12 +1688,9 @@ pub enum AlterTableTarget {
     /// name; child catalog state (FKs pointing at this table, triggers watching this table) tracks
     /// the rename through the storage layer.
     RenameTable { new: String },
-    /// `ALTER TABLE t { ENABLE | DISABLE } TRIGGER { ALL | <name> }`:
-    /// whether the table's row-level triggers fire (`TriggerDef.enabled`).
-    SetTriggerEnabled {
-        which: TriggerSelector,
-        enabled: bool,
-    },
+    /// `ALTER TABLE t { ENABLE [REPLICA | ALWAYS] | DISABLE } TRIGGER …`:
+    /// the `pg_trigger.tgenabled` letter it sets.
+    SetTriggerEnabled { which: TriggerSelector, enabled: u8 },
     /// v7.39 (RLS) — `ALTER TABLE t { ENABLE | DISABLE | FORCE | NO FORCE }
     /// ROW LEVEL SECURITY`. `enabled` = Some for ENABLE/DISABLE (sets
     /// `relrowsecurity`); `force` = Some for FORCE/NO FORCE (sets
@@ -8362,10 +8359,11 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
             write!(f, "RENAME TO {}", quote_ident(new))
         }
         AlterTableTarget::SetTriggerEnabled { which, enabled } => {
-            f.write_str(if *enabled {
-                "ENABLE TRIGGER "
-            } else {
-                "DISABLE TRIGGER "
+            f.write_str(match enabled {
+                b'D' => "DISABLE TRIGGER ",
+                b'R' => "ENABLE REPLICA TRIGGER ",
+                b'A' => "ENABLE ALWAYS TRIGGER ",
+                _ => "ENABLE TRIGGER ",
             })?;
             match which {
                 TriggerSelector::All => f.write_str("ALL"),

@@ -11601,11 +11601,6 @@ impl Parser {
             {
                 let enabled = s.eq_ignore_ascii_case("enable");
                 self.advance();
-                // PG also accepts ENABLE/DISABLE { REPLICA | ALWAYS }
-                // TRIGGER … and ENABLE/DISABLE RULE / ROW LEVEL
-                // SECURITY. v7.16.1 only matches TRIGGER (mailrs's
-                // pg_dump output) — anything else falls through to
-                // the catch-all error below.
                 // v7.22 (round-13 T3) — mysqldump wraps every data
                 // section in `/*!40000 ALTER TABLE t DISABLE KEYS */`
                 // + ENABLE KEYS (a MyISAM index-rebuild hint). SPG
@@ -11614,15 +11609,14 @@ impl Parser {
                     self.advance();
                     return Ok(Vec::new());
                 }
-                // v7.37.18 (18.12) — ENABLE/DISABLE ALWAYS TRIGGER
-                // and ENABLE/DISABLE REPLICA TRIGGER. PG uses these
-                // to gate triggers on session_replication_role; SPG
-                // has no replica role, so the prefix is consumed and
-                // treated identically to the plain ENABLE/DISABLE
-                // TRIGGER form.
-                if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("always"))
-                    || matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("replica"))
-                {
+                // `pg_trigger.tgenabled`; only ENABLE takes REPLICA / ALWAYS
+                let mode = match self.peek() {
+                    _ if !enabled => b'D',
+                    Token::Ident(s) if s.eq_ignore_ascii_case("replica") => b'R',
+                    Token::Ident(s) if s.eq_ignore_ascii_case("always") => b'A',
+                    _ => b'O',
+                };
+                if matches!(mode, b'R' | b'A') {
                     self.advance();
                 }
                 if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("trigger")) {
@@ -11633,20 +11627,15 @@ impl Parser {
                     )));
                 }
                 self.advance();
-                // `ALL` lexes as Token::All (reserved); also
-                // accept Token::Ident("all") for symmetry.
-                // v7.37.18 (18.12) — USER / REPLICA / ALWAYS post-
-                // TRIGGER selectors. USER (= all user triggers) is
-                // semantically ALL here; REPLICA / ALWAYS gate on
-                // session_replication_role which SPG doesn't track.
-                // All map to TriggerSelector::All.
+                // USER (every user trigger) is ALL here: SPG has no internal ones;
+                // REPLICA / ALWAYS name one trigger
                 let which = if matches!(self.peek(), Token::All)
                     || matches!(self.peek(), Token::Ident(s)
-                        if s.eq_ignore_ascii_case("all")
-                            || s.eq_ignore_ascii_case("user")
-                            || s.eq_ignore_ascii_case("replica")
-                            || s.eq_ignore_ascii_case("always"))
+                        if s.eq_ignore_ascii_case("all") || s.eq_ignore_ascii_case("user"))
                 {
+                    if matches!(mode, b'R' | b'A') {
+                        return Err(self.err(String::from("expected a trigger name")));
+                    }
                     self.advance();
                     crate::ast::TriggerSelector::All
                 } else {
@@ -11655,7 +11644,7 @@ impl Parser {
                 };
                 Ok(alloc::vec![crate::ast::AlterTableTarget::SetTriggerEnabled {
                     which,
-                    enabled,
+                    enabled: mode,
                 }])
             }
             // v7.37.16 (16.3) — ATTACH PARTITION child <bounds>

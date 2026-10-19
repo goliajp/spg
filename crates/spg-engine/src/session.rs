@@ -322,9 +322,7 @@ impl Engine {
         // mysqldump preamble emits `SET FOREIGN_KEY_CHECKS=0` so it can CREATE TABLE in any order
         // despite cross-table FK references; the closing section emits `SET FOREIGN_KEY_CHECKS=1`
         // (or `=@OLD_FOREIGN_KEY_CHECKS` which resolves to "ON" in our session-variable-aware
-        // path). Match both shapes. Also accept PG's `session_replication_role = 'replica'` which
-        // suppresses trigger + FK enforcement during a logical replication apply (pg_dump preserves
-        // this for schema-only mode but it shows up in some restores).
+        // path). Match both shapes.
         let value_off = matches!(
             normalised.to_ascii_lowercase().as_str(),
             "0" | "off" | "false"
@@ -391,14 +389,10 @@ impl Engine {
             self.refresh_render_style();
             return;
         }
-        if key == "foreign_key_checks"
-            || key == "session_replication_role" && normalised.eq_ignore_ascii_case("replica")
-        {
-            if value_off || key == "session_replication_role" {
+        if key == "foreign_key_checks" {
+            if value_off {
                 self.sess_mut().foreign_key_checks = false;
-            } else if value_on
-                || (key == "session_replication_role" && normalised.eq_ignore_ascii_case("origin"))
-            {
+            } else if value_on {
                 self.sess_mut().foreign_key_checks = true;
                 // Drain pending FK queue against the now-complete
                 // catalog. Errors here surface as the SET reply —
@@ -497,6 +491,8 @@ impl Engine {
                 // an unvalidated caller keeps the raw text.
                 None => normalised,
             }
+        } else if key == "session_replication_role" {
+            normalised.to_ascii_lowercase()
         } else if key == "search_path" && normalised.trim().is_empty() {
             // an empty path reads back as the empty identifier, as on PG
             String::from("\"\"")

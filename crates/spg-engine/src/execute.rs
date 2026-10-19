@@ -105,10 +105,7 @@ fn validate_known_guc(name: &str, value: &str) -> Result<(), EngineError> {
                 return Err(bad());
             }
         }
-        // v7.39 (round 204) — enum GUCs reject an out-of-domain value
-        // like PG (`SET client_min_messages = bogus` errors). PG's
-        // message quotes the value with a trailing hint listing the
-        // valid set; we match the leading, stable clause.
+        "session_replication_role" => crate::replication_role::validate(value)?,
         "client_min_messages" => {
             if !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -247,19 +244,26 @@ impl Engine {
             }
             _ => return Ok(None),
         };
-        // v7.39 — `set_config` IS `SET` in function form, so it refuses
-        // what `SET` refuses. It used to hand back the value it was
-        // given for any name at all, so `set_config('nosuch_guc', 'x',
-        // false)` answered `x` where PG errors — a typo'd parameter
-        // reported as applied.
+        // `SET` in function form: it refuses what `SET` refuses, and answers
+        // the value as `SHOW` now reads it (`8192kB` reads `8MB`)
         self.check_parameter_change(&pname, crate::parameter_acls::Via::Set)?;
         validate_known_guc(&pname, &pval)?;
         if is_local {
-            self.set_local_param(pname, spg_sql::ast::SetValue::String(pval.clone()));
+            self.set_local_param(pname.clone(), spg_sql::ast::SetValue::String(pval));
         } else {
-            self.set_param_in_session(pname, spg_sql::ast::SetValue::String(pval.clone()));
+            self.set_param_in_session(pname.clone(), spg_sql::ast::SetValue::String(pval));
         }
-        Ok(Some(single(Value::text(pval))))
+        let shown = match self.exec_show_parameter(pname.clone())? {
+            QueryResult::Rows { mut rows, .. } if rows.len() == 1 => {
+                rows.remove(0).values.remove(0)
+            }
+            _ => {
+                return Err(EngineError::Internal(alloc::format!(
+                    "SHOW {pname} is not one value"
+                )));
+            }
+        };
+        Ok(Some(single(shown)))
     }
 
     /// v4.5 — write path with cooperative cancellation. Same dispatch

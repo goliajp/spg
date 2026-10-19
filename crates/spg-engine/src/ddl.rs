@@ -2333,7 +2333,7 @@ impl Engine {
         &mut self,
         tbl: &str,
         which: spg_sql::ast::TriggerSelector,
-        enabled: bool,
+        enabled: u8,
     ) -> Result<(), EngineError> {
         // v7.16.1 — mailrs round-9 A.2.b. pg_dump
         // --disable-triggers wraps each table's data
@@ -2362,18 +2362,11 @@ impl Engine {
                 }
             }
         }
-        // PG semantics: `ALL` on a table with no
-        // triggers is a no-op (no error). A `Named`
-        // form pointing at a non-existent trigger
-        // raises in PG; v7.16.1 also raises so we
-        // don't silently lose state.
-        if !touched {
-            if let spg_sql::ast::TriggerSelector::Named(name) = &which {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "ALTER TABLE {table_name:?} {} TRIGGER {name:?}: no such trigger on table",
-                    if enabled { "ENABLE" } else { "DISABLE" },
-                )));
-            }
+        // ALL on a table without triggers changes nothing; a missing name raises
+        if !touched && let spg_sql::ast::TriggerSelector::Named(name) = &which {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "trigger \"{name}\" for table \"{tbl}\" does not exist"
+            )));
         }
         Ok(())
     }
@@ -5530,8 +5523,7 @@ impl Engine {
             function: (self.active_catalog().functions_on_path(&s.function).first())
                 .map_or_else(|| s.function.clone(), |f| f.name.clone()),
             update_columns: s.update_columns.clone(),
-            // born enabled; ALTER TABLE … ENABLE / DISABLE TRIGGER toggles
-            enabled: true,
+            enabled: b'O',
             // the WHEN as text, re-parsed at fire time; empty without one
             when_condition: s
                 .when_condition

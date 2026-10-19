@@ -15213,19 +15213,19 @@ pub(crate) fn synth_pg_trigger(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                 Value::text(t.name.clone()),
                 Value::BigInt(function_oid(cat, &t.function).unwrap_or(0)),
                 Value::SmallInt(tgtype),
-                char1(if t.enabled { "O" } else { "D" }), // tgenabled
-                Value::Bool(false),                       // tgisinternal
-                Value::BigInt(0),                         // tgconstrrelid
-                Value::BigInt(0),                         // tgconstrindid
-                Value::BigInt(0),                         // tgconstraint
-                Value::Bool(false),                       // tgdeferrable
-                Value::Bool(false),                       // tginitdeferred
-                Value::SmallInt(0),                       // tgnargs — SPG's triggers take none
-                Value::Int2Vector(Vec::new()),            // tgattr — empty, as PG has it
+                Value::Char1(t.enabled),       // tgenabled
+                Value::Bool(false),            // tgisinternal
+                Value::BigInt(0),              // tgconstrrelid
+                Value::BigInt(0),              // tgconstrindid
+                Value::BigInt(0),              // tgconstraint
+                Value::Bool(false),            // tgdeferrable
+                Value::Bool(false),            // tginitdeferred
+                Value::SmallInt(0),            // tgnargs — SPG's triggers take none
+                Value::Int2Vector(Vec::new()), // tgattr — empty, as PG has it
                 Value::Bytes(alloc::borrow::Cow::Owned(Vec::new())), // tgargs
-                Value::Null,                              // tgqual — no WHEN clause
-                Value::Null,                              // tgoldtable
-                Value::Null,                              // tgnewtable
+                Value::Null,                   // tgqual — no WHEN clause
+                Value::Null,                   // tgoldtable
+                Value::Null,                   // tgnewtable
             ])
         })
         .collect();
@@ -20006,7 +20006,7 @@ fn pg_guc_row(
         Value::text::<String>(source.into()),
         Value::Null, // min_val
         Value::Null, // max_val
-        Value::Null, // enumvals
+        crate::replication_role::enumvals(name),
         Value::text::<String>(boot.into()),
         Value::text::<String>(reset.into()),
         Value::Null,        // sourcefile
@@ -20062,14 +20062,8 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
         };
         let boot = host.as_ref().map_or(boot, |(v, _)| v.as_str());
         let setting = overridden.unwrap_or_else(|| boot.into());
-        // v7.39 (GUC knife 2) — PG reports ms-unit time GUCs as the bare
-        // number in `setting` with `unit = 'ms'` ("7s" -> 7000 | ms).
-        // v7.39 (round 522) — and MEMORY GUCs the same way: `work_mem`
-        // reads `4096 | kB`, not `4MB`. Reporting the human form while
-        // `vartype` says `integer` contradicts itself — a client that
-        // believes the vartype and parses the setting gets nothing.
-        // `boot_val` / `reset_val` are raw too (measured: they stay
-        // `4096` across a `SET work_mem = '8MB'`).
+        // time and memory settings read as the bare number in their unit
+        // (`7s` is 7000 | ms, `4MB` is 4096 | kB), boot_val and reset_val too
         let raw = |v: &str| crate::session::guc_raw_setting(name, v);
         let unit =
             crate::session::guc_unit(name).map_or(Value::Null, |u| Value::text::<String>(u.into()));
@@ -20090,7 +20084,7 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
             Value::text::<String>(source.into()),
             Value::Null, // min_val
             Value::Null, // max_val
-            Value::Null, // enumvals
+            crate::replication_role::enumvals(name),
             Value::text(boot_raw),
             Value::text(reset_raw),
             Value::Null,        // sourcefile

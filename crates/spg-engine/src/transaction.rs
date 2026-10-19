@@ -548,14 +548,12 @@ impl Engine {
 
     pub(crate) fn record_tx_stmt(&mut self, class: &TxStmtClass, takes_snapshot: bool) {
         let Some(tx_id) = self.current_tx else { return };
+        let replica = self.replica_session();
         let Some(st) = self.tx_catalogs.get_mut(&tx_id) else {
             return;
         };
-        // v7.40.12 — the counter answers exactly one question, "has this
-        // transaction taken a snapshot", and a utility statement has
-        // not. It used to be bumped by every statement in every class,
-        // which over-refused `SET TRANSACTION` after a `SET` or a
-        // `SHOW`. `takes_a_snapshot` carries the measured list.
+        // "has this transaction taken a snapshot": a utility statement has
+        // not (`takes_a_snapshot` carries the measured list)
         if takes_snapshot {
             st.stmts_run = st.stmts_run.saturating_add(1);
         }
@@ -564,6 +562,9 @@ impl Engine {
             TxStmtClass::Dml(tables) => {
                 for t in tables {
                     st.touched_tables.insert(t.clone());
+                    if replica {
+                        st.unchecked_fk_tables.insert(t.clone());
+                    }
                 }
             }
             TxStmtClass::Other => {
@@ -658,6 +659,7 @@ impl Engine {
                 deferrable: self.sess().current_tx_deferrable,
                 cached_snapshot,
                 touched_tables: alloc::collections::BTreeSet::new(),
+                unchecked_fk_tables: alloc::collections::BTreeSet::new(),
                 read_tables: alloc::collections::BTreeSet::new(),
                 serializable: self.sess().current_isolation_level
                     == spg_sql::ast::IsolationLevel::Serializable,
@@ -952,19 +954,11 @@ impl Engine {
             }
             Ok(()) => {}
         }
-        // v7.37.17 (Phase E4) — FK re-validation against the catalog
-        // about to install. A child row this tx inserted references a
-        // parent that a CONCURRENTLY-COMMITTED tx deleted: the tx's
-        // insert-time FK check passed (the parent was alive in its
-        // view) and the parent's delete-time reverse check passed (the
-        // child was invisible in the base) — so without this final
-        // check the commit would install an orphan (caught by the E4
-        // matrix). PG serializes via the child's FOR KEY SHARE row
-        // lock and fails the DELETE with 23503; SPG's between-
-        // statements model can't retroactively fail that committed
-        // DELETE, so the LOSER is this tx — first-committer-wins,
-        // consistent with the update-update delta — and integrity
-        // holds. RC txs are already rebased; RR/SER just merged.
+        // FK re-validation against the catalog about to install: a child
+        // row this tx inserted may reference a parent a concurrently
+        // committed tx deleted (each side's check passed in its own view).
+        // PG's FOR KEY SHARE lock fails that DELETE; the committed DELETE
+        // cannot fail now, so this tx loses — first committer wins.
         //
         // 9.2.0 — only a transaction that worked on a copy. One in place
         // checked each key against the committed tables when it wrote,
@@ -986,7 +980,9 @@ impl Engine {
             let versions: Vec<u64> = core::iter::once(v)
                 .chain(st.place_savepoints.iter().map(|(_, s)| *s))
                 .collect();
-            'fk: for tname in &st.touched_tables {
+            // a replica session's rows were never checked, so none are here;
+            // the table's other rows in this transaction go unrechecked too
+            'fk: for tname in st.touched_tables.difference(&st.unchecked_fk_tables) {
                 let Some(t) = cat.get(tname) else {
                     continue;
                 };

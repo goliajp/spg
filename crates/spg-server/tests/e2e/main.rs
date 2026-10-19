@@ -719,6 +719,7 @@ mod e2e_sequence_restart_920;
 mod e2e_series_in_zone_920;
 mod e2e_server_settings_920;
 mod e2e_session_per_thread_920;
+mod e2e_session_replication_role_920;
 mod e2e_session_sync_commit_round172;
 mod e2e_session_zone_calls_920;
 mod e2e_session_zone_render_920;
