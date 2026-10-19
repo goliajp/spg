@@ -1,12 +1,8 @@
-//! 9.2.0 — BEFORE row triggers run where PostgreSQL 18.6 runs them: ahead
-//! of every check. The row a BEFORE INSERT or UPDATE trigger returns is
-//! the one held to NOT NULL, CHECK and the keys and matched against ON
-//! CONFLICT; one returned as NULL is neither written nor counted; what a
-//! BEFORE DELETE trigger does to referencing rows counts before the key is
-//! checked. An ON CONFLICT DO UPDATE row fires BEFORE INSERT, then BEFORE
-//! and AFTER UPDATE, and DO NOTHING fires BEFORE INSERT. The triggers ran
-//! after the checks (a trigger filling a NOT NULL column was refused, and
-//! one changing the key slipped a duplicate past it), and an upsert's
+//! 9.2.0 — BEFORE row triggers run ahead of every check, as on PostgreSQL
+//! 18.6: what one returns is held to NOT NULL, CHECK and the keys and
+//! matched against ON CONFLICT; a row returned as NULL is neither written
+//! nor counted. An upsert's row fires BEFORE INSERT, and for DO UPDATE
+//! BEFORE and AFTER UPDATE. They ran after the checks, and an upsert's
 //! conflicting rows fired none.
 //!
 //! The cases' expected text is PostgreSQL 18.6's output, as psql prints it
@@ -52,15 +48,15 @@ fn run(e: &mut Engine, sql: &str) -> String {
     }
 }
 
-fn check(cases: &[(&str, &str)]) {
+pub(crate) fn check(cases: &[(&str, &str)]) {
     let mut e = Engine::new();
     for (sql, want) in cases {
         let got = run(&mut e, sql);
-        let tag = want.starts_with(|c: char| c.is_ascii_uppercase())
-            && want
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' ');
-        if tag {
+        let is_tag = |t: &str| {
+            t.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' ')
+        };
+        if want.starts_with(|c: char| c.is_ascii_uppercase()) && is_tag(want) {
             assert!(!got.starts_with("ERROR"), "{sql}: {got}");
             let count = want.rsplit(' ').next().filter(|n| n.parse::<u64>().is_ok());
             if let (Some(n), Some(affected)) = (count, got.strip_prefix('#')) {
@@ -70,7 +66,7 @@ fn check(cases: &[(&str, &str)]) {
         }
         // psql prints a RETURNING's command tag after its rows
         let want = match want.rsplit_once('\n') {
-            Some((rows, tag)) if tag.starts_with("INSERT ") && !got.ends_with(tag) => rows,
+            Some((rows, tag)) if is_tag(tag) && !got.ends_with(tag) => rows,
             _ => want,
         };
         let coded = want.as_bytes().get(13) == Some(&b':');

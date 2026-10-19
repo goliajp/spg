@@ -2924,6 +2924,8 @@ impl Engine {
         // UNIQUE column took a duplicate without a word.
         // `(written positions, the row so far, index into ret_records)`.
         let mut inserts: Vec<(Vec<usize>, Vec<Value<'static>>, Option<usize>)> = Vec::new();
+        // the actions in source-row order, for the AFTER triggers
+        let mut events: Vec<crate::merge_after::MergeEvent> = Vec::new();
         let mut affected: usize = 0;
         // v7.39 (round 130) — RETURNING records, collected only when the
         // statement has a RETURNING clause.
@@ -3002,6 +3004,7 @@ impl Engine {
                         let pos = target_rows_snapshot[t_idx].0;
                         if !delete_indices.contains(&pos) {
                             delete_indices.push(pos);
+                            events.push(crate::merge_after::MergeEvent::Delete(pos));
                             affected += 1;
                             if want_returning {
                                 let t_row = &target_rows_snapshot[t_idx].1;
@@ -3065,6 +3068,7 @@ impl Engine {
                             });
                         }
                         updates.push((*t_pos, new_values));
+                        events.push(crate::merge_after::MergeEvent::Update(*t_pos));
                         affected += 1;
                     }
                 }
@@ -3132,6 +3136,7 @@ impl Engine {
                         });
                     }
                     let ret_slot = want_returning.then(|| ret_records.len() - 1);
+                    events.push(crate::merge_after::MergeEvent::Insert(inserts.len()));
                     inserts.push((written, new_row_values, ret_slot));
                     affected += 1;
                 }
@@ -3193,6 +3198,7 @@ impl Engine {
                     spg_sql::ast::MergeAction::Delete => {
                         if !delete_indices.contains(t_pos) {
                             delete_indices.push(*t_pos);
+                            events.push(crate::merge_after::MergeEvent::Delete(*t_pos));
                             affected += 1;
                             if want_returning {
                                 ret_records.push(MergeRetRecord {
@@ -3241,6 +3247,7 @@ impl Engine {
                             });
                         }
                         updates.push((*t_pos, new_values));
+                        events.push(crate::merge_after::MergeEvent::Update(*t_pos));
                         affected += 1;
                     }
                     // The parser has no INSERT production under BY SOURCE.
@@ -3475,46 +3482,19 @@ impl Engine {
             }
         }
         let _ = table; // drop the mut borrow before the INSERTs and RETURNING.
-        // 9.0.3 — the AFTER triggers of the rows this MERGE changed, now
-        // that they are written. (An INSERT action's fire inside the
-        // INSERT executor below.)
-        if !after_update_trg.is_empty() {
-            let cols = target_cols.clone();
-            for ((_, new_vals), old_row) in updates.iter().zip(update_old_rows.iter()) {
-                self.fire_row_trigger_list(
-                    &stmt.target,
-                    &cols,
-                    &after_update_trg,
-                    "UPDATE",
-                    true,
-                    Some(Row::new(new_vals.clone())),
-                    Some(old_row),
-                    merge_trigger_cfg.as_deref(),
-                    &mut merge_deferred,
-                    &mut merge_notices,
-                )?;
-            }
-        }
-        if !after_delete_trg.is_empty() {
-            let cols = target_cols.clone();
-            for (pos, old_row) in &deleted_old_rows {
-                if !delete_indices.contains(pos) {
-                    continue;
-                }
-                self.fire_row_trigger_list(
-                    &stmt.target,
-                    &cols,
-                    &after_delete_trg,
-                    "DELETE",
-                    true,
-                    None,
-                    Some(old_row),
-                    merge_trigger_cfg.as_deref(),
-                    &mut merge_deferred,
-                    &mut merge_notices,
-                )?;
-            }
-        }
+        // what was written, for the AFTER triggers once the INSERTs are in too
+        let mut written = crate::merge_after::MergeWritten {
+            updates: (updates.iter().zip(update_old_rows))
+                .map(|((pos, new), old)| (*pos, (new.clone(), old)))
+                .collect(),
+            deletes: (deleted_old_rows.into_iter())
+                .filter(|(pos, _)| delete_indices.contains(pos))
+                .collect(),
+            inserts: alloc::collections::BTreeMap::new(),
+        };
+        let after_inserts = !self
+            .snapshot_row_triggers(&stmt.target, "INSERT", "AFTER")
+            .is_empty();
         self.queue_raised(merge_notices);
         self.execute_deferred_trigger_stmts(merge_deferred, cancel)?;
         // 9.0.3 — the INSERT actions, through the INSERT executor: their
@@ -3522,12 +3502,12 @@ impl Engine {
         // and a STORED generated column), and every constraint and
         // trigger an INSERT fires fires here. They were written straight
         // to storage, which checked only NOT NULL and the column types.
-        for (written, vals, ret_slot) in inserts {
-            let columns: Vec<String> = written
+        for (i, (written_cols, vals, ret_slot)) in inserts.into_iter().enumerate() {
+            let columns: Vec<String> = written_cols
                 .iter()
                 .filter_map(|&p| target_cols.get(p).map(|c| c.name.clone()))
                 .collect();
-            let row: Vec<Expr> = written
+            let row: Vec<Expr> = written_cols
                 .iter()
                 .map(|&p| Expr::Literal(crate::clock::value_to_literal(vals[p].clone())))
                 .collect();
@@ -3540,9 +3520,9 @@ impl Engine {
                 rows: alloc::vec![row],
                 select_source: None,
                 on_conflict: None,
-                // Its RETURNING is the record MERGE's own RETURNING reads,
-                // and where it wrote the row.
-                returning: ret_slot.map(|_| {
+                // Its RETURNING is the row as stored, for MERGE's own
+                // RETURNING and AFTER triggers, and where it was written.
+                returning: (ret_slot.is_some() || after_inserts).then(|| {
                     let sys = |n: &str| spg_sql::ast::SelectItem::Expr {
                         expr: Expr::Column(spg_sql::ast::ColumnName {
                             token: spg_sql::ast::SrcToken::NONE,
@@ -3556,26 +3536,33 @@ impl Engine {
                 overriding: spg_sql::ast::Overriding::None,
                 mysql_ignore: false,
             };
-            let done = self.exec_insert_inner(insert)?;
+            // its AFTER triggers are this MERGE's, fired with the rest below
+            self.sess_mut().defer_after_insert = true;
+            let done = self.exec_insert_inner(insert);
+            self.sess_mut().defer_after_insert = false;
             // a BEFORE INSERT trigger may have dropped the row
-            let wrote = match &done {
-                QueryResult::CommandOk { affected, .. } => *affected > 0,
-                QueryResult::Rows { rows, .. } => !rows.is_empty(),
+            let wrote = match done? {
+                QueryResult::CommandOk { affected: n, .. } => n > 0,
+                QueryResult::Rows { rows, .. } => match rows.first().map(|r| r.values.as_slice()) {
+                    Some([stored @ .., Value::Tid(_, off), Value::Xid(xmin)]) => {
+                        written.inserts.insert(i, stored.to_vec());
+                        // MERGE … RETURNING shows the row as stored
+                        if let Some(slot) = ret_slot {
+                            ret_records[slot].target_final = stored.to_vec();
+                            ret_records[slot].new = Some(stored.to_vec());
+                            let at = returning::Version::from_cells(*off, *xmin);
+                            ret_records[slot].new_version = Some(at);
+                        }
+                        true
+                    }
+                    _ => false,
+                },
             };
             affected -= usize::from(!wrote);
-            // PostgreSQL's MERGE … RETURNING shows the row as stored, so
-            // the record carries what the INSERT made of it.
-            if let Some(slot) = ret_slot
-                && let QueryResult::Rows { rows, .. } = done
-                && let Some(stored) = rows.first()
-                && let [stored @ .., Value::Tid(_, off), Value::Xid(xmin)] =
-                    stored.values.as_slice()
-            {
-                ret_records[slot].target_final = stored.to_vec();
-                ret_records[slot].new = Some(stored.to_vec());
-                ret_records[slot].new_version = Some(returning::Version::from_cells(*off, *xmin));
-            }
         }
+        let cfg = merge_trigger_cfg.as_deref();
+        let target = (stmt.target.as_str(), target_cols.as_slice());
+        self.merge_after_rows(target, cfg, &events, &written, cancel)?;
         if let Some(items) = &stmt.returning {
             return self.build_merge_returning(
                 &stmt.target,
@@ -5377,6 +5364,11 @@ impl Engine {
             set_variant_lookup,
             seq_floors,
         } = self.prepare_insert_snapshots(&stmt.table)?;
+        let after_insert_triggers = if core::mem::take(&mut self.sess_mut().defer_after_insert) {
+            Vec::new()
+        } else {
+            after_insert_triggers
+        };
         // v7.39 (read01 round 55) — the catalog for user-named casts in VALUES.
         let cat_for_insert = self.active_catalog();
         let insert_mysql = self.sess().speaks_mysql;

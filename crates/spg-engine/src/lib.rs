@@ -119,6 +119,7 @@ mod index_def;
 mod info_schema;
 mod info_schema_columns;
 mod int_input;
+mod merge_after;
 mod mutable_builtins;
 mod procedure;
 mod role_deps;
@@ -478,13 +479,8 @@ pub enum EngineError {
     /// an earlier one in the same transaction failed: PG rejects everything
     /// until the transaction ends (25P02), so no partial work slips through.
     InFailedTransaction,
-    /// v7.39 (round 299, E3 Phase 2) — a row lock is held by another
-    /// transaction and the policy is `Wait`.
-    ///
-    /// Its own variant, not an `Unsupported` string: the SERVER has to
-    /// recognise it to retry, and it cannot block inside the engine
-    /// write lock — doing so would stop the whole server, including the
-    /// transaction whose commit would release the lock.
+    /// A row lock another transaction holds, with the policy `Wait`: the
+    /// server retries outside the engine lock, where waiting stops no one.
     LockWouldBlock,
     /// A `SERIALIZABLE READ ONLY DEFERRABLE` transaction waits for every
     /// concurrent serializable writer; as with `LockWouldBlock` the host
@@ -507,12 +503,8 @@ pub enum EngineError {
     /// v4.2: a SELECT would have returned more rows than the
     /// configured `max_query_rows` cap. Carries the cap.
     RowLimitExceeded(usize),
-    /// v7.30.3 (mailrs round-26): a SELECT's join/filter
-    /// materialisation would have held more (approximate) heap
-    /// bytes than the configured `max_query_bytes` cap. The row
-    /// cap above counts rows; this counts bytes, because one row
-    /// can be a multi-MB mail body — 1000 fat rows pressure the
-    /// host long before any row ceiling trips. Carries the cap.
+    /// A SELECT's materialised rows would pass `max_query_bytes` (the cap):
+    /// bytes, since one row can be a multi-MB body.
     QueryBytesExceeded(usize),
     /// v4.5: cooperative cancellation — the host (server's
     /// per-query watchdog) set the cancel flag while a long-running
@@ -1196,6 +1188,8 @@ pub(crate) struct SessionBag {
     pub(crate) listen_channels: BTreeSet<String>,
     /// The table a COPY is filling: its INSERTs wait on statement triggers.
     pub(crate) copy_hold: Option<String>,
+    /// The next INSERT leaves its AFTER row triggers to its MERGE.
+    pub(crate) defer_after_insert: bool,
     /// 9.2.0 — the shared plan epoch this session's plan cache is
     /// current with; see `Shared::plan_epoch`.
     pub(crate) plan_epoch_seen: u64,
@@ -1283,6 +1277,7 @@ impl Default for SessionBag {
             plan_notices: BTreeMap::new(),
             listen_channels: BTreeSet::new(),
             copy_hold: None,
+            defer_after_insert: false,
             plan_epoch_seen: 0,
             settings_gen: 1,
             published_gen: 0,
