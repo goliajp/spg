@@ -34,6 +34,7 @@ pub(crate) mod proc_strict;
 mod relation_oids;
 pub(crate) mod row_types;
 pub(crate) mod selectivity_procs;
+pub(crate) mod srf_procs;
 mod triggerdef;
 mod type_procs;
 mod user_array_types;
@@ -1361,28 +1362,10 @@ pub(crate) fn synth_pg_stat_progress_analyze(
     (schema, rows)
 }
 
-/// v7.37.24 (24.16) — synthesise `pg_catalog.pg_inherits`.
-/// PG's catalog table that walks the parent → child inheritance
-/// graph. pg_dump uses this to restore CREATE TABLE …
-/// PARTITION OF parent declarations; partition-aware monitoring
-/// dashboards walk it to map partition children back to parents.
-///
-/// PG-canonical columns:
-///   * inhrelid (BigInt) — child OID
-///   * inhparent (BigInt) — parent OID
-///   * inhseqno (Int) — the parent's position in the CHILD's parent
-///     list, NOT the child's index among its siblings. v7.39 (round
-///     642) — SPG numbered siblings, so the second partition of one
-///     parent read 2 where PG reads 1. Measured both ways: a child of
-///     two parents gets 1 and 2 on PG, and two partitions of one parent
-///     both get 1. A partition has exactly one parent, so the answer
-///     here is always 1.
-///   * inhdetachpending (Bool) — false in SPG (DETACH is atomic)
-///
-/// SPG declarative partitioning (v7.37.6-B + v7.37.16) is the only
-/// inheritance source. `CREATE TABLE … INHERITS` is a parse error, not
-/// an accept-and-no-op — this comment said otherwise until round 642
-/// measured it.
+/// `pg_catalog.pg_inherits`: each child's parents, from declarative
+/// partitioning and `INHERITS`. `inhseqno` is the parent's position in the
+/// child's parent list (a partition's is always 1), not the child's place
+/// among its siblings; `inhdetachpending` is false, as DETACH is atomic.
 pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     use spg_storage::PartitionRole;
     let schema = alloc::vec![
@@ -2876,20 +2859,6 @@ pub(crate) fn synth_pg_stat_replication(_cat: &Catalog) -> (Vec<ColumnSchema>, V
     (schema, rows)
 }
 
-/// v7.37.22 (22.16) — synthesise `pg_catalog.pg_stat_bgwriter`.
-/// PG dashboards poll this single-row view to track background-
-/// writer dirty-page churn. SPG's freezer / flusher does the
-/// equivalent work; this view reports SPG's freezer-side
-/// counters under PG-canonical column names.
-///
-/// PG-canonical columns:
-///   * checkpoints_timed (BigInt)
-///   * checkpoints_req (BigInt)
-///   * checkpoint_write_time / checkpoint_sync_time (Float, ms)
-///   * buffers_checkpoint / buffers_clean / buffers_backend /
-///     buffers_backend_fsync / buffers_alloc (BigInt)
-///   * maxwritten_clean (BigInt)
-///   * stats_reset (TIMESTAMPTZ)
 /// v7.38 (read01 P3.15) — `pg_catalog.pg_stat_slru`. SPG has no SLRU
 /// caches (its tiered storage is a different subsystem), so the view is
 /// empty; the PG columns are present so monitoring queries parse.
@@ -15315,7 +15284,7 @@ pub(crate) fn synth_pg_proc(
     // PG conventions for SPG-internal builtins:
     // - prolang = 12 (internal: built-in C function)
     // - procost = 1 (default cost; planner uses for tie-breaking)
-    // - prorows = 0 for scalar functions, 1000 for set-returning
+    // - prorows and proretset from `srf_procs` for a set-returning one
     // - provariadic = 0 (no built-in below is VARIADIC by signature)
     // - provolatile: 'v' for the names below, 's' selectivity, else 'i'
     // - proparallel: 's' safe
@@ -15330,12 +15299,22 @@ pub(crate) fn synth_pg_proc(
         "session_user",
         "current_schema",
     ];
+    // the set-returning built-ins the lists above leave out
+    let listed = |oid: i64| funcs.iter().any(|f| f.0 == oid);
+    let unlisted: Vec<(i64, &str, &str, i32, i64)> = srf_procs::SRFS
+        .iter()
+        .filter(|s| !listed(s.oid))
+        .map(|s| (s.oid, s.name, "f", s.nargs, s.rettype))
+        .collect();
     for &(oid, name, kind, nargs, rettype) in funcs
         .iter()
         .chain(type_procs::FUNCS)
         .chain(selectivity_procs::FUNCS)
         .chain(agg_support_procs::FUNCS)
+        .chain(unlisted.iter())
     {
+        let srf = srf_procs::find(oid);
+        let (nargs, rettype) = srf.map_or((nargs, rettype), |s| (s.nargs, s.rettype));
         // one taken over is listed as the function it became
         if cat.builtin_hidden(
             spg_storage::OidClass::Function,
@@ -15356,24 +15335,26 @@ pub(crate) fn synth_pg_proc(
                 Some((_, schema)) => Some(schema_oid(cat, schema)),
             },
         };
-        let provolatile: &str = if volatile_names.contains(&name) {
+        let provolatile: &str = if let Some(s) = srf {
+            s.volatile
+        } else if volatile_names.contains(&name) {
             "v"
         } else if selectivity_procs::FUNCS.iter().any(|f| f.0 == oid) {
             "s"
         } else {
             "i"
         };
-        let prorows: f64 = match kind {
-            "a" | "w" => 1000.0,
-            _ => 0.0,
-        };
+        let prorows: f64 = srf.map_or(0.0, |s| f64::from(s.rows));
         // proargtypes — PG 18.6's own list for a built-in; SPG's own
         // functions (pg_spg) have none measured and keep N zeros.
         let arg_count = if nargs < 0 { 0 } else { nargs };
-        let argtypes: Vec<u32> = proc_argtypes::proc_argtypes(oid).map_or_else(
-            || alloc::vec![0; usize::try_from(arg_count).unwrap_or(0)],
-            <[u32]>::to_vec,
-        );
+        let argtypes: Vec<u32> = srf
+            .map(|s| s.args)
+            .or(proc_argtypes::proc_argtypes(oid))
+            .map_or_else(
+                || alloc::vec![0; usize::try_from(arg_count).unwrap_or(0)],
+                <[u32]>::to_vec,
+            );
         rows.push(Row::new(alloc::vec![
             Value::BigInt(oid),
             Value::text::<String>(name.into()),
@@ -15396,7 +15377,7 @@ pub(crate) fn synth_pg_proc(
             Value::Bool(false),                               // prosecdef
             Value::Bool(false),                               // proleakproof
             Value::Bool(proc_strict::builtin_is_strict(oid)), // proisstrict
-            Value::Bool(kind == "w"), // proretset — window funcs return per-row sets
+            Value::Bool(srf.is_some()),                       // proretset
             char1(provolatile),
             char1("s"), // proparallel = safe
             Value::SmallInt(i16::try_from(nargs.max(0)).unwrap_or(i16::MAX)),
