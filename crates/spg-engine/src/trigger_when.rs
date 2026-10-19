@@ -24,14 +24,18 @@ impl Engine {
                 token: c.token,
                 inner: Box::new(EngineError::Unsupported(m.into())),
             };
-            let row = match c.qualifier.as_deref().map(str::to_ascii_lowercase) {
+            let whole_row =
+                |n: &str| n.eq_ignore_ascii_case("new") || n.eq_ignore_ascii_case("old");
+            // the whole row: `NEW`, and `OLD` of `OLD.*`
+            let (row, whole) = match c.qualifier.as_deref().map(str::to_ascii_lowercase) {
+                None if whole_row(&c.name) => (c.name.to_ascii_lowercase(), true),
                 None => {
                     return Err(EngineError::Eval(EvalError::ColumnNotFound {
                         name: c.name,
                         token: c.token,
                     }));
                 }
-                Some(q) if q == "new" || q == "old" => q,
+                Some(q) if q == "new" || q == "old" => (q, false),
                 Some(q) => {
                     return Err(EngineError::Eval(EvalError::UnknownQualifier {
                         qualifier: q,
@@ -55,11 +59,12 @@ impl Engine {
                     "DELETE trigger's WHEN condition cannot reference NEW values",
                 ));
             }
-            if !table
-                .schema()
-                .columns
-                .iter()
-                .any(|k| self.col_name_eq(&k.name, &c.name))
+            if !whole
+                && !table
+                    .schema()
+                    .columns
+                    .iter()
+                    .any(|k| self.col_name_eq(&k.name, &c.name))
             {
                 return Err(EngineError::Eval(EvalError::QualifiedColumnNotFound {
                     qualifier: row,

@@ -101,6 +101,31 @@ pub(crate) fn assign_row(
         locals.insert(String::from(rec), row);
         return Ok(None);
     }
+    // a `record`'s field changes the row it holds too
+    if let Some((rec, field)) = name.split_once('.')
+        && locals.contains_key(&record_key(rec))
+        && let Some(Value::Composite(fs)) = locals.get_mut(rec)
+        && let Some((_, cell)) = fs.iter_mut().find(|(f, _)| f.eq_ignore_ascii_case(field))
+    {
+        *cell = v.clone();
+        return Ok(Some(v));
+    }
+    // a `record` given a row takes its fields and their names from it
+    if locals.contains_key(&record_key(&name))
+        && let Value::Composite(fs) = &v
+    {
+        let prefix = field_prefix(&name);
+        locals.retain(|k, _| !k.starts_with(&prefix));
+        for (f, cell) in fs {
+            locals.insert(
+                alloc::format!("{prefix}{}", f.to_ascii_lowercase()),
+                cell.clone(),
+            );
+        }
+        locals.insert(name.clone(), v);
+        assigned(locals, &name);
+        return Ok(None);
+    }
     Ok(Some(v))
 }
 

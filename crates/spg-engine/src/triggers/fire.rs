@@ -169,6 +169,15 @@ pub(crate) fn fire_row_trigger_reading(
     )
     .map_err(framed)?
     {
+        BodyOutcome::Return(ReturnTarget::Expr(e)) => {
+            let rows = (current_new.as_ref(), old_row);
+            (returned_row(&e, rows, &locals, &ctx))
+                .map_err(|cause| TriggerError::EvalFailed {
+                    function: function.name.clone(),
+                    cause,
+                })
+                .map_err(framed)?
+        }
         BodyOutcome::Return(target) => resolve_return(target, current_new, old_row),
         // Body fell off without an explicit RETURN. PL/pgSQL
         // default is `RETURN NULL`; we mirror — the BEFORE
@@ -178,4 +187,39 @@ pub(crate) fn fire_row_trigger_reading(
         }
     };
     Ok((outcome, deferred))
+}
+
+/// `RETURN <expression>`: the row it evaluates to, written in the table's
+/// columns by field name (positionally for an anonymous `ROW(…)`); NULL
+/// skips the row.
+fn returned_row(
+    e: &Expr,
+    (new, old): (Option<&Row<'static>>, Option<&Row<'static>>),
+    locals: &BTreeMap<String, Value>,
+    ctx: &BodyCtx<'_>,
+) -> Result<TriggerOutcome, EvalError> {
+    let v = eval_with_new_old_and_locals(
+        e,
+        new,
+        old,
+        locals,
+        ctx.columns,
+        ctx.table_name,
+        ctx.params,
+        ctx.default_text_search_config,
+        ctx.select_into_resolver,
+    )?;
+    let Value::Composite(fields) = v else {
+        return Ok(TriggerOutcome::Skip);
+    };
+    let named = |c: &ColumnSchema| fields.iter().find(|(n, _)| n.eq_ignore_ascii_case(&c.name));
+    let values = if ctx.columns.iter().all(|c| named(c).is_some()) {
+        ctx.columns
+            .iter()
+            .filter_map(|c| named(c).map(|(_, v)| v.clone()))
+            .collect()
+    } else {
+        fields.into_iter().map(|(_, v)| v).collect()
+    };
+    Ok(TriggerOutcome::Row(Row::new(values)))
 }

@@ -295,6 +295,7 @@ mod loops;
 mod raise_options;
 mod scalar;
 mod subquery_nodes;
+mod whole_row;
 
 pub use scalar::call_plpgsql_scalar;
 pub(crate) use scalar::call_plpgsql_scalar_live;
@@ -2072,6 +2073,10 @@ pub(crate) fn substitute_new_old(
     old_row: Option<&Row<'static>>,
     columns: &[ColumnSchema],
 ) -> Result<(), EvalError> {
+    if let Some(whole) = whole_row::whole_row(expr, (new_row, old_row), columns) {
+        *expr = whole;
+        return Ok(());
+    }
     if let Expr::Column(c) = expr {
         if let Some(q) = &c.qualifier {
             let lower = q.to_ascii_lowercase();
@@ -2217,12 +2222,7 @@ pub(crate) fn substitute_trigger_context_in_statement(
     columns: &[ColumnSchema],
 ) -> Result<(), EvalError> {
     use spg_sql::ast::Statement;
-    let mut walk = |e: &mut Expr| -> Result<(), EvalError> {
-        records::check_fields(e, locals)?;
-        substitute_locals(e, locals);
-        substitute_new_old(e, new_row, old_row, columns)?;
-        Ok(())
-    };
+    let mut walk = |e: &mut Expr| whole_row::statement_expr(e, (new_row, old_row), locals, columns);
     match stmt {
         Statement::Insert(s) => {
             for tuple in &mut s.rows {
@@ -2266,12 +2266,7 @@ fn substitute_trigger_context_in_select(
     columns: &[ColumnSchema],
 ) -> Result<(), EvalError> {
     use spg_sql::ast::SelectItem;
-    let mut walk = |e: &mut Expr| -> Result<(), EvalError> {
-        records::check_fields(e, locals)?;
-        substitute_locals(e, locals);
-        substitute_new_old(e, new_row, old_row, columns)?;
-        Ok(())
-    };
+    let mut walk = |e: &mut Expr| whole_row::statement_expr(e, (new_row, old_row), locals, columns);
     for item in &mut s.items {
         if let SelectItem::Expr { expr, .. } = item {
             walk(expr)?;

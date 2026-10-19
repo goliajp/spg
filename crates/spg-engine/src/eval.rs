@@ -12,6 +12,7 @@ use spg_storage::{ColumnSchema, Row, Value};
 pub(crate) mod arity;
 pub(crate) mod hstore_ops;
 pub(crate) mod hstore_record;
+mod named_row;
 mod no_such_function;
 pub(crate) mod null_array_concat;
 mod padded;
@@ -1135,11 +1136,8 @@ pub(crate) fn mysql_true_division(
     if !matches!(op, BinOp::Div) {
         return None;
     }
-    // v7.39 (round 393) — MariaDB `/` on exact (int / decimal) operands is a
-    // DECIMAL whose scale is the LEFT operand's scale + 4 (`7/2` is 3.5000,
-    // `10.0/3` is 3.33333, `7.00/2` is 3.500000), NOT a float. A float /
-    // double operand — or a STRING one, `'10'/'4'` is 2.5 (double) — makes
-    // the result a float; a zero divisor is NULL.
+    // MariaDB `/` on exact operands is a DECIMAL of the left scale + 4 (`7/2`
+    // is 3.5000); a float or string operand makes a float; 0 divides to NULL
     if text_operand
         || matches!(l, Value::Float(_) | Value::Real(_))
         || matches!(r, Value::Float(_) | Value::Real(_))
@@ -2144,11 +2142,8 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
                 });
                 joined.next().filter(|_| joined.next().is_none())
             })
-            // v7.39 (round 259) — a DOMAIN column carries its name in its
-            // own field; both are "the user type this column is declared
-            // as", which is what the callers (enum-order comparison,
-            // pg_typeof) want. Callers gate on the catalog, so a name that
-            // is one kind never resolves as the other.
+            // a domain column carries its name in a field of its own; either
+            // is the user type the column is declared as
             .and_then(|col| {
                 col.user_enum_type
                     .as_deref()
@@ -3314,11 +3309,8 @@ fn eval_array_arm(
             .collect();
         return Ok(Value::TextArray(out));
     }
-    // v7.38 (read01) — PG array-element unification across the numeric
-    // ladder: any float → double precision[]; else any numeric →
-    // numeric[] (each element keeps its own scale, PG's behaviour);
-    // else the integer widths. Matches `pg_typeof(ARRAY[1, 2.5])` =
-    // numeric[] and keeps downstream `[i]` arithmetic numeric.
+    // array elements unify up the numeric ladder: any float makes float8[],
+    // else any numeric numeric[] (each keeps its scale), else the integers
     if has_real && !has_float {
         #[allow(clippy::cast_possible_truncation)]
         let out: Vec<Option<f32>> = materialised
@@ -3992,6 +3984,11 @@ fn eval_function_call_inner(
             return Ok(Value::text(alloc::format!("{en}[]")));
         }
     }
+    if name == "row"
+        && let Some(v) = named_row::named_row(args, row, ctx)
+    {
+        return v;
+    }
     if args.iter().any(|a| matches!(a, Expr::NamedArg { .. })) {
         let positional = resolve_named_args(name, args, ctx)?;
         return eval_function_call_arm(name, &positional, row, ctx);
@@ -3999,11 +3996,8 @@ fn eval_function_call_inner(
     eval_function_call_positional(name, args, row, ctx)
 }
 
-/// v7.39 (read01 round 100) — rewrite a call's argument list, replacing each
-/// `VARIADIC <array>` with the array's elements as literal arguments. A NULL
-/// array contributes no elements (PG treats `VARIADIC NULL` as empty). Regular
-/// arguments are carried through untouched so they still evaluate against the
-/// row in the recursive call.
+/// A call's arguments with each `VARIADIC <array>` spread into its elements
+/// as literals (`VARIADIC NULL` gives none); the others carried as they are.
 fn expand_variadic_args(
     args: &[Expr],
     row: &Row<'static>,
@@ -5352,18 +5346,20 @@ fn eval_is_null_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // `ROW(...) IS [NOT] NULL` is evaluated field-wise, not as a whole-value null test: a row IS
-    // NULL when every field is null, and IS NOT NULL when every field is non-null — so the two are
-    // NOT simple negations (ROW(1,NULL) is neither). A field that is itself a row is a non-null
-    // value, so the check does not recurse. The `(a, b) IS NULL` tuple spelling is already
-    // desugared to `a IS NULL AND b IS NULL` in the parser; this covers the explicit `ROW(...)`
-    // constructor.
+    // `ROW(...) IS [NOT] NULL` is field-wise: NULL when every field is, NOT NULL when none is
+    // (ROW(1,NULL) is neither); a field that is a row counts as a value, without recursing
     if let Expr::FunctionCall { name, args, .. } = expr
         && name.eq_ignore_ascii_case("row")
     {
         let mut all_null = true;
         let mut all_non_null = true;
         for a in args {
+            // a trigger's whole NEW / OLD names its fields
+            let a = if let Expr::NamedArg { expr, .. } = a {
+                expr
+            } else {
+                a
+            };
             if matches!(eval_expr(a, row, ctx)?, Value::Null) {
                 all_non_null = false;
             } else {

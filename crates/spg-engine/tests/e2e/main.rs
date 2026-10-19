@@ -1547,6 +1547,7 @@ mod e2e_uuid;
 mod e2e_view;
 mod e2e_view_auto_updatable;
 mod e2e_wal_functions_920;
+mod e2e_whole_row_new_old_920;
 mod e2e_whole_row_ref;
 mod e2e_window_groups_frame;
 mod e2e_window_in_join;
