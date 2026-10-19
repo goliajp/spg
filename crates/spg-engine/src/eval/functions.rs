@@ -15613,15 +15613,14 @@ fn apply_function_dispatch(
                 Some(cat),
             )))
         }
-        // 8.0.3 — a trigger's definition. It answered NULL, so `pg_dump`
-        // wrote a bare `;` where the CREATE TRIGGER belonged and every
-        // trigger was lost on restore, silently.
         "pg_get_triggerdef" => {
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);
             };
             let qualify = public_hidden_in(ctx);
-            Ok(crate::system_catalog::trigger_def(cat, oid, qualify).map_or(Value::Null, Value::text))
+            let pretty = matches!(args.get(1), Some(Value::Bool(true)));
+            Ok((crate::system_catalog::trigger_def(cat, oid, qualify, pretty))
+                .map_or(Value::Null, Value::text))
         }
         "pg_get_statisticsobjdef" => {
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {

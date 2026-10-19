@@ -182,7 +182,7 @@ impl Engine {
         let Some(key) = cat.get(table).map(|t| t.schema().name.clone()) else {
             return Vec::new();
         };
-        if !events.contains(&"DELETE") || self.replica_session() {
+        if !events.contains(&"DELETE") {
             return Vec::new();
         }
         let mut out: Vec<(String, &'static str)> = Vec::new();
@@ -191,7 +191,7 @@ impl Engine {
                 .schema()
                 .foreign_keys
                 .iter()
-                .filter(|fk| fk.parent_table == key)
+                .filter(|fk| fk.parent_table == key && self.fires_now(fk.ri_enabled[2]))
             {
                 let written = match fk.on_delete {
                     FkAction::Cascade => "DELETE",

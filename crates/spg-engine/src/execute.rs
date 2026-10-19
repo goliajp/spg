@@ -266,10 +266,7 @@ impl Engine {
         Ok(Some(single(shown)))
     }
 
-    /// v4.5 — write path with cooperative cancellation. Same dispatch
-    /// as `execute_in_with_cancel(sql, IMPLICIT_TX, cancel)`. Kept as
-    /// a separate entry point for backward-compat with the v4.5
-    /// public API.
+    /// `execute_in_with_cancel(sql, IMPLICIT_TX, cancel)`.
     pub fn execute_with_cancel(
         &mut self,
         sql: &str,
@@ -278,12 +275,8 @@ impl Engine {
         self.execute_in_with_cancel(sql, IMPLICIT_TX, cancel)
     }
 
-    /// v4.41.1 multi-slot write entry. Routes `sql` through the TX
-    /// slot identified by `tx_id` so spg-server dispatch can scope
-    /// each implicit-wrap BEGIN..stmt..COMMIT to its own slot in
-    /// `tx_catalogs`. `IMPLICIT_TX` is the legacy single-slot path
-    /// every other caller (engine self-tests, replay, spg-embedded)
-    /// implicitly takes via `execute()` / `execute_with_cancel()`.
+    /// `sql` in the transaction slot `tx_id`; `IMPLICIT_TX` is the one
+    /// `execute()` and `execute_with_cancel()` use.
     pub fn execute_in(&mut self, sql: &str, tx_id: TxId) -> Result<QueryResult, EngineError> {
         self.execute_in_with_cancel(sql, tx_id, CancelToken::none())
     }
@@ -2302,9 +2295,7 @@ impl Engine {
         })
     }
 
-    /// v7.38.18 (C12) — the one gate MySQL's diagnostics area passes
-    /// through. Every statement runs inside this; the body below is the
-    /// dispatch itself.
+    /// The one gate every statement passes through; the body below dispatches it.
     pub(crate) fn dispatch_stmt_inner(
         &mut self,
         stmt: Statement,
@@ -2320,8 +2311,15 @@ impl Engine {
             self.sess_mut().mysql_stmt_warnings.clear();
         }
         let fires = self.statement_fires(&stmt);
+        let ddl = matches!(
+            crate::classify_stmt_for_tx(&stmt),
+            crate::TxStmtClass::Other
+        );
         let result =
             self.with_statement_triggers(fires, cancel, |e| e.dispatch_stmt_body(stmt, cancel));
+        if ddl && result.is_ok() {
+            self.sync_trigger_oids();
+        }
         if publishes_warnings {
             self.sess_mut().mysql_warnings =
                 core::mem::take(&mut self.sess_mut().mysql_stmt_warnings);

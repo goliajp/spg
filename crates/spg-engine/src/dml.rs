@@ -1199,7 +1199,8 @@ impl Engine {
             .iter()
             .map(|(_pos, new_vals)| new_vals.clone())
             .collect();
-        if !self_fks.is_empty() && !self.replica_session() {
+        let self_fks = self.firing_checks(table_name, self_fks, 1);
+        if !self_fks.is_empty() {
             // a DEFERRED key is checked at COMMIT or SET CONSTRAINTS IMMEDIATE
             let now = self.immediate_fks(&self_fks);
             for fk in &self_fks {
@@ -1305,17 +1306,13 @@ impl Engine {
                 &self.check_snapshot(),
             )?;
         }
-        // Stage 2b: each changed key some other table references acts per
-        // its `on_update`; a replica session enforces no foreign key
+        // Stage 2b: each changed key some other table references acts per its `on_update`
         let child_plan = match plan_fk_parent_updates(
             self.active_catalog(),
             table_name,
-            if self.replica_session() {
-                &[]
-            } else {
-                &plan_with_old
-            },
+            &plan_with_old,
             &self.check_snapshot(),
+            &|state| self.fires_now(state),
         )? {
             crate::constraints::ChildPlan::Steps(steps, removes) => {
                 self.remove_fk_keys(removes)?;
@@ -4376,13 +4373,13 @@ impl Engine {
         // and every index — to write one row (sentori's ingest: two of its
         // three UPDATEs did this on the UPDATE path, 1.8% of the transaction).
         drop(cat_for_ctx);
-        let replica = self.replica_session();
         let cascade_plan = match plan_fk_parent_deletions(
             self.active_catalog(),
             &stmt.table,
-            if replica { &[] } else { &positions },
-            if replica { &[] } else { &to_delete_rows },
+            &positions,
+            &to_delete_rows,
             &self.check_snapshot(),
+            &|state| self.fires_now(state),
         )? {
             crate::constraints::ChildPlan::Steps(steps, removes) => {
                 self.remove_fk_keys(removes)?;
@@ -5670,7 +5667,8 @@ impl Engine {
         // rows) and carries PG's `DETAIL: Failing row contains (...)`. Runs
         // before FK / CHECK, matching PG's not-null-first ordering.
         enforce_not_null(self.active_catalog(), &stmt.table, &all_values)?;
-        if !fks.is_empty() && !self.replica_session() {
+        let fks = self.firing_checks(&stmt.table, fks, 0);
+        if !fks.is_empty() {
             let now = self.immediate_fks(&fks);
             self.note_deferred_fk_rows(&stmt.table, &fks, &all_values);
             if !now.is_empty() {

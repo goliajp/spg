@@ -72,14 +72,18 @@ pub enum OidClass {
     PublicationRel,
     /// A schema a publication lists (`pg_publication_namespace`).
     PublicationNamespace,
+    /// A trigger (`pg_trigger`), by `table-oid/name`; a foreign key's
+    /// internal ones by `table-oid/constraint/n`, `n` its [`crate::RI_TRIGGERS`] index.
+    Trigger,
 }
 
 /// The classes whose key begins with a table's OID.
-const PER_TABLE: [OidClass; 4] = [
+const PER_TABLE: [OidClass; 5] = [
     OidClass::SerialSequence,
     OidClass::Index,
     OidClass::ConstraintIndex,
     OidClass::IndexDecl,
+    OidClass::Trigger,
 ];
 
 /// The first number the counter hands out.
@@ -95,40 +99,22 @@ const fn tag(class: OidClass) -> u8 {
     class as u8
 }
 
+/// Every class, in tag order from 1.
+#[rustfmt::skip]
+const CLASSES: [OidClass; 29] = [
+    OidClass::Type, OidClass::CompositeRelation, OidClass::Function, OidClass::EnumLabel,
+    OidClass::Schema, OidClass::Extension, OidClass::Table, OidClass::View, OidClass::Sequence,
+    OidClass::SerialSequence, OidClass::Index, OidClass::ConstraintIndex, OidClass::IndexDecl,
+    OidClass::Conversion, OidClass::Collation, OidClass::TsConfig, OidClass::DefaultAcl,
+    OidClass::StatisticsExt, OidClass::ArrayType, OidClass::Database, OidClass::Cast,
+    OidClass::Operator, OidClass::EventTrigger, OidClass::TsDict, OidClass::ParameterAcl,
+    OidClass::Publication, OidClass::PublicationRel, OidClass::PublicationNamespace,
+    OidClass::Trigger,
+];
+
 pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
-    match tag {
-        1 => Ok(OidClass::Type),
-        2 => Ok(OidClass::CompositeRelation),
-        3 => Ok(OidClass::Function),
-        4 => Ok(OidClass::EnumLabel),
-        5 => Ok(OidClass::Schema),
-        6 => Ok(OidClass::Extension),
-        7 => Ok(OidClass::Table),
-        8 => Ok(OidClass::View),
-        9 => Ok(OidClass::Sequence),
-        10 => Ok(OidClass::SerialSequence),
-        11 => Ok(OidClass::Index),
-        12 => Ok(OidClass::ConstraintIndex),
-        13 => Ok(OidClass::IndexDecl),
-        14 => Ok(OidClass::Conversion),
-        15 => Ok(OidClass::Collation),
-        16 => Ok(OidClass::TsConfig),
-        17 => Ok(OidClass::DefaultAcl),
-        18 => Ok(OidClass::StatisticsExt),
-        19 => Ok(OidClass::ArrayType),
-        20 => Ok(OidClass::Database),
-        21 => Ok(OidClass::Cast),
-        22 => Ok(OidClass::Operator),
-        23 => Ok(OidClass::EventTrigger),
-        24 => Ok(OidClass::TsDict),
-        25 => Ok(OidClass::ParameterAcl),
-        26 => Ok(OidClass::Publication),
-        27 => Ok(OidClass::PublicationRel),
-        28 => Ok(OidClass::PublicationNamespace),
-        t => Err(StorageError::Corrupt(alloc::format!(
-            "unknown OID class {t}"
-        ))),
-    }
+    (CLASSES.get(usize::from(tag).wrapping_sub(1)).copied())
+        .ok_or_else(|| StorageError::Corrupt(alloc::format!("unknown OID class {tag}")))
 }
 
 /// `key` with the parent number it embeds moved to the parent's new one (an
@@ -291,7 +277,7 @@ impl Catalog {
         self.prune_comments();
     }
 
-    pub(crate) fn move_oid(&mut self, class: OidClass, old: &str, new: &str) {
+    pub fn move_oid(&mut self, class: OidClass, old: &str, new: &str) {
         if let Some(oid) = self.oids.make_mut().remove(&(class, String::from(old))) {
             self.oids.make_mut().insert((class, String::from(new)), oid);
         }

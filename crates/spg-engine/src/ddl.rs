@@ -37,6 +37,7 @@ mod shared_serials;
 mod statistics_ext;
 mod table_move;
 mod temp_names;
+mod trigger_enable;
 pub(crate) mod ts_config_binding;
 mod ts_config_deps;
 mod ts_config_names;
@@ -299,6 +300,7 @@ impl Engine {
         {
             return Ok(self.alter_target_missing(&table_name));
         }
+        self.refuse_pending_trigger_events(&table_name)?;
         // a shape change invalidates a dependent matview's refresh watermark
         self.bump_table_change(&table_name);
         let key = self
@@ -2326,48 +2328,6 @@ impl Engine {
         let cat = self.active_catalog_mut();
         cat.forget_serial(&table_key, &dropped);
         cat.drop_statistics_on(&table_key, Some(&dropped));
-        Ok(())
-    }
-
-    fn alter_set_trigger_enabled(
-        &mut self,
-        tbl: &str,
-        which: spg_sql::ast::TriggerSelector,
-        enabled: u8,
-    ) -> Result<(), EngineError> {
-        // v7.16.1 — mailrs round-9 A.2.b. pg_dump
-        // --disable-triggers wraps each table's data
-        // block with `ALTER TABLE … DISABLE TRIGGER ALL`
-        // / `… ENABLE TRIGGER ALL`. Toggle the enabled
-        // flag on every matching trigger so the row-
-        // write paths skip them; the catalog snapshot
-        // persists the new state across restarts.
-        let table_name = tbl.to_string();
-        let trigs = self.active_catalog_mut().triggers_mut();
-        let mut touched = false;
-        for t in trigs.iter_mut() {
-            if !t.table.eq_ignore_ascii_case(&table_name) {
-                continue;
-            }
-            match &which {
-                spg_sql::ast::TriggerSelector::All => {
-                    t.enabled = enabled;
-                    touched = true;
-                }
-                spg_sql::ast::TriggerSelector::Named(name) => {
-                    if t.name.eq_ignore_ascii_case(name) {
-                        t.enabled = enabled;
-                        touched = true;
-                    }
-                }
-            }
-        }
-        // ALL on a table without triggers changes nothing; a missing name raises
-        if !touched && let spg_sql::ast::TriggerSelector::Named(name) = &which {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "trigger \"{name}\" for table \"{tbl}\" does not exist"
-            )));
-        }
         Ok(())
     }
 

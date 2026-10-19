@@ -159,6 +159,7 @@ pub(crate) fn resolve_foreign_key(
         initially_deferred: fk.initially_deferred,
         match_type,
         validated: !fk.not_valid,
+        ri_enabled: [b'O'; 4],
     })
 }
 
@@ -4110,6 +4111,7 @@ pub(crate) fn plan_fk_parent_deletions(
     to_delete_positions: &[usize],
     to_delete_rows: &[Vec<Value<'static>>],
     live: &spg_storage::snapshot::Snapshot,
+    fires: &dyn Fn(u8) -> bool,
 ) -> Result<ChildPlan, EngineError> {
     use alloc::collections::{BTreeMap, BTreeSet};
     if to_delete_rows.is_empty() {
@@ -4144,7 +4146,7 @@ pub(crate) fn plan_fk_parent_deletions(
             }
             let child_name = child.schema().name.clone();
             for fk in &child.schema().foreign_keys {
-                if fk.parent_table != cur_parent {
+                if fk.parent_table != cur_parent || !fires(fk.ri_enabled[2]) {
                     continue;
                 }
                 let parent_key: Vec<&Value> = fk
@@ -4345,6 +4347,7 @@ pub(crate) fn plan_fk_parent_updates(
     parent_table_name: &str,
     plan_with_old: &[(usize, Vec<Value<'static>>, Vec<Value<'static>>)],
     live: &spg_storage::snapshot::Snapshot,
+    fires: &dyn Fn(u8) -> bool,
 ) -> Result<ChildPlan, EngineError> {
     use alloc::collections::BTreeMap;
     if plan_with_old.is_empty() {
@@ -4352,10 +4355,7 @@ pub(crate) fn plan_fk_parent_updates(
     }
     let mut waits = InFlight::default();
     let mut removes = Vec::new();
-    // For each child table we may touch, build per-child step
-    // lists. UPDATE never deletes children — `delete_plan` stays
-    // empty here but is kept structurally aligned with
-    // `plan_fk_parent_deletions` for future use.
+    // per-child steps; UPDATE never deletes a child, so `delete_plan` stays empty
     let delete_plan: BTreeMap<String, alloc::collections::BTreeSet<usize>> = BTreeMap::new();
     let mut setnull_plan: BTreeMap<String, alloc::collections::BTreeSet<(usize, usize)>> =
         BTreeMap::new();
@@ -4363,11 +4363,7 @@ pub(crate) fn plan_fk_parent_updates(
     // Cascade-update plan: child_table → row_idx → col_idx → new_value
     let mut cascade_plan: BTreeMap<String, BTreeMap<(usize, usize), Value>> = BTreeMap::new();
 
-    // 9.1.1 — the tables themselves, not their names: this runs for
-    // every UPDATE of a table other tables reference, and the name list
-    // cost an allocation and a namespace resolution per table in the
-    // database before the first foreign key was even looked at. Only a
-    // table that does reference this parent has its name taken.
+    // walks the tables, not their names: only a referencing one has its name taken
     for child in catalog.iter_tables() {
         if !child
             .schema()
@@ -4379,7 +4375,7 @@ pub(crate) fn plan_fk_parent_updates(
         }
         let child_name = child.schema().name.clone();
         for fk in &child.schema().foreign_keys {
-            if fk.parent_table != parent_table_name {
+            if fk.parent_table != parent_table_name || !fires(fk.ri_enabled[3]) {
                 continue;
             }
             for (_pos, old_row, new_row) in plan_with_old {

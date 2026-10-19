@@ -32,10 +32,11 @@ pub(crate) mod extension_types;
 pub(crate) mod proc_argtypes;
 pub(crate) mod proc_strict;
 mod relation_oids;
+pub(crate) mod ri_triggers;
 pub(crate) mod row_types;
 pub(crate) mod selectivity_procs;
 pub(crate) mod srf_procs;
-mod triggerdef;
+pub(crate) mod triggerdef;
 mod type_procs;
 mod user_array_types;
 mod user_collations;
@@ -15180,11 +15181,15 @@ pub(crate) fn synth_pg_trigger(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
         ColumnSchema::new("tgnewtable", DataType::Name, true),
     ];
     let mut oid = OID_TRIGGER_BASE;
-    let rows: Vec<Row<'static>> = cat
+    let mut rows: Vec<Row<'static>> = cat
         .triggers()
         .iter()
         .map(|t| {
+            // a statement that made one in a function body has not numbered it yet
             oid += 1;
+            let oid = ri_triggers::trigger_key(cat, &t.table, &t.name)
+                .and_then(|k| cat.oid_of(spg_storage::OidClass::Trigger, &k))
+                .map_or(oid, i64::from);
             let mut tgtype: i16 = 0;
             if !t.timing.eq_ignore_ascii_case("INSTEAD OF")
                 && t.for_each.eq_ignore_ascii_case("ROW")
@@ -15229,6 +15234,7 @@ pub(crate) fn synth_pg_trigger(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
             ])
         })
         .collect();
+    rows.extend(ri_triggers::rows(cat));
     (schema, rows)
 }
 
@@ -15287,7 +15293,7 @@ pub(crate) fn synth_pg_proc(
     // - procost = 1 (default cost; planner uses for tie-breaking)
     // - prorows and proretset from `srf_procs` for a set-returning one
     // - provariadic = 0 (no built-in below is VARIADIC by signature)
-    // - provolatile: 'v' for the names below, 's' selectivity, else 'i'
+    // - provolatile: 'v' for the names below and trigger functions, 's' selectivity, else 'i'
     // - proparallel: 's' safe
     // - proisstrict: PostgreSQL 18.6's own, by oid (`proc_strict`)
     // - prosrc: PG's internal entry point; SPG writes the function name
@@ -15312,6 +15318,7 @@ pub(crate) fn synth_pg_proc(
         .chain(type_procs::FUNCS)
         .chain(selectivity_procs::FUNCS)
         .chain(agg_support_procs::FUNCS)
+        .chain(ri_triggers::FUNCS)
         .chain(unlisted.iter())
     {
         let srf = srf_procs::find(oid);
@@ -15338,7 +15345,7 @@ pub(crate) fn synth_pg_proc(
         };
         let provolatile: &str = if let Some(s) = srf {
             s.volatile
-        } else if volatile_names.contains(&name) {
+        } else if volatile_names.contains(&name) || (rettype == 2279 && nargs == 0) {
             "v"
         } else if selectivity_procs::FUNCS.iter().any(|f| f.0 == oid) {
             "s"
@@ -17531,9 +17538,9 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         ColumnSchema::new("conbin", DataType::PgNodeTree, true),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
-    let constraint_index: alloc::collections::BTreeMap<(String, usize), i64> = catalog_indexes(cat)
-        .into_iter()
-        .filter_map(|ix| Some(((ix.table, ix.backs_constraint?), ix.oid)))
+    let indexes = catalog_indexes(cat);
+    let constraint_index: alloc::collections::BTreeMap<(String, usize), i64> = (indexes.iter())
+        .filter_map(|ix| Some(((ix.table.clone(), ix.backs_constraint?), ix.oid)))
         .collect();
     // Build the same name → oid map pg_class uses (start at 16384).
     let names = cat.visible_relation_keys();
@@ -17622,9 +17629,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::Null, /* conbin */
             ]));
         }
-        // a bare unique index has no constraint row (one backing a
-        // constraint has it from the loop above)
-        // Foreign keys.
+        // a bare unique index has no constraint row; foreign keys
         for fk in t.schema().foreign_keys.iter() {
             let conname = fk
                 .name
@@ -17642,25 +17647,20 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                     .map(|p| parent_attnums.get(*p).copied())
                     .collect(),
             );
-            // confupdtype / confdeltype: 'a' no action, 'r' restrict,
-            // 'c' cascade, 'n' set null, 'd' set default. SPG's
-            // ForeignKey action enum already mirrors this.
             let upd_action = fk_action_char(fk.on_update);
             let del_action = fk_action_char(fk.on_delete);
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(next_con_oid()),
                 Value::text(conname),
                 Value::BigInt(connamespace),
-                char1("f"), // contype
-                // 9.2.0 — what the key was declared with; these were
-                // constants, so a DEFERRABLE key read as immediate.
+                char1("f"),                         // contype
                 Value::Bool(fk.deferrable),         // condeferrable
                 Value::Bool(fk.initially_deferred), // condeferred
                 Value::Bool(true),                  /* conenforced */
                 Value::Bool(fk.validated),          // convalidated
                 Value::BigInt(conrelid),
                 Value::BigInt(0),
-                Value::BigInt(0),
+                Value::BigInt(ri_triggers::key_index_oid(&indexes, fk)), // conindid
                 Value::BigInt(0),
                 Value::BigInt(confrelid),
                 char1(upd_action), // confupdtype
@@ -17683,8 +17683,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::Null, /* conbin */
             ]));
         }
-        // v7.37 U5 — CHECK constraints (contype 'c'). Previously
-        // omitted, so pg_constraint enumeration missed every CHECK.
+        // CHECK constraints (contype 'c')
         let check_names = pg_check_connames(t, bare, &t.schema().checks);
         for (conname, check_src) in check_names.into_iter().zip(t.schema().checks.iter()) {
             let inh = crate::ddl::inherited_columns::check_inherit_count(cat, t, &conname, None);

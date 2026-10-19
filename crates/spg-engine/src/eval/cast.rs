@@ -21,9 +21,6 @@ use super::{
     parse_timestamp_literal, value_to_text,
 };
 
-/// v7.39 (read01 regproc.c) — the reg* input types SPG carries as text:
-/// resolve the name and return its canonical rendering, with PG's
-/// distinct not-found / ambiguous errors.
 /// The type names each family below accepts, declared once so the value
 /// path and the NULL-target check cannot drift apart.
 pub(crate) const REG_MISC_TYPES: &[&str] = &[
@@ -99,6 +96,12 @@ fn cast_regproc(s: &str) -> Result<Value<'static>, EvalError> {
         return Ok(regproc_of_oid(oid));
     }
     let bare = t.strip_prefix("pg_catalog.").unwrap_or(t);
+    // a quoted name is taken as written, an unquoted one folds to lower case
+    let bare = match bare.strip_prefix('"').and_then(|b| b.strip_suffix('"')) {
+        Some(quoted) => String::from(quoted),
+        None => bare.to_ascii_lowercase(),
+    };
+    let bare = bare.as_str();
     let hits: Vec<i64> = crate::system_catalog::builtin_procs()
         .filter(|(_, n)| *n == bare)
         .map(|(oid, _)| oid)
@@ -109,7 +112,10 @@ fn cast_regproc(s: &str) -> Result<Value<'static>, EvalError> {
             detail: alloc::format!("function \"{t}\" does not exist"),
         }),
         _ => Err(EvalError::TypeMismatch {
-            detail: alloc::format!("more than one function named \"{bare}\""),
+            detail: alloc::format!(
+                "more than one function named \"{}\"",
+                t.strip_prefix("pg_catalog.").unwrap_or(t)
+            ),
         }),
     }
 }
@@ -123,9 +129,9 @@ fn regproc_of_oid(oid: i64) -> Value<'static> {
         _ if oid == 0 => String::from("-"),
         None => oid.to_string(),
         Some((_, n)) if funcs().filter(|f| f.1 == n).count() > 1 => {
-            alloc::format!("pg_catalog.{n}")
+            alloc::format!("pg_catalog.{}", super::strings::pg_quote_ident(n))
         }
-        Some((_, n)) => String::from(n),
+        Some((_, n)) => super::strings::pg_quote_ident(n),
     };
     Value::RegProc(oid, name.into())
 }
@@ -135,12 +141,8 @@ fn cast_mysql_binary(v: Value<'static>, name: &str) -> Result<Value<'static>, Ev
     let limit: Option<usize> = name
         .split_once('(')
         .and_then(|(_, rest)| rest.trim_end_matches(')').trim().parse().ok());
-    // v7.39.2 — a binary source STAYS binary. It used to be rendered
-    // with PG's bytea text, so `CAST(0x41 AS BINARY)` answered the six
-    // characters `\x41` where MySQL 9.7.2 answers the byte 'A', and
-    // `HEX(CAST(0x00FF AS BINARY))` would have described that text
-    // rather than the bytes. `(n)` truncates to n BYTES there —
-    // `HEX(CAST(0x4142 AS BINARY(1)))` is 41, measured.
+    // a binary source stays binary (MySQL: `CAST(0x41 AS BINARY)` is the
+    // byte 'A'); `(n)` truncates to n bytes
     if let Value::Bytes(b) = &v {
         let bytes = match limit {
             Some(n) if b.len() > n => b[..n].to_vec(),
@@ -169,12 +171,8 @@ fn cast_mysql_binary(v: Value<'static>, name: &str) -> Result<Value<'static>, Ev
 
 /// v7.39 (round 352, M8) — `CAST(x AS SIGNED)` / `CAST(x AS UNSIGNED)`.
 fn cast_mysql_integer(v: Value<'static>, unsigned: bool) -> Result<Value<'static>, EvalError> {
-    // v7.39 (round 527) — an EXACT integer source must not round-trip
-    // through f64. It loses precision above 2^53, and the float→int cast
-    // SATURATES, so `CAST(18446744073709551615 AS UNSIGNED)` answered
-    // 9223372036854775807 — a different number, with nothing to say so.
-    // The value stores, compares and sums correctly at full width
-    // (measured against MariaDB 11); only the cast reduced it.
+    // an exact integer source does not go through f64, which loses
+    // precision above 2^53 and saturates on the way back
     let exact: Option<i128> = match &v {
         Value::Bool(b) => Some(i128::from(u8::from(*b))),
         Value::SmallInt(x) => Some(i128::from(*x)),

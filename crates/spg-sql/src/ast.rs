@@ -1688,13 +1688,10 @@ pub enum AlterTableTarget {
     /// name; child catalog state (FKs pointing at this table, triggers watching this table) tracks
     /// the rename through the storage layer.
     RenameTable { new: String },
-    /// `ALTER TABLE t { ENABLE [REPLICA | ALWAYS] | DISABLE } TRIGGER …`:
-    /// the `pg_trigger.tgenabled` letter it sets.
+    /// `ALTER TABLE t … TRIGGER …`: the `pg_trigger.tgenabled` letter it sets.
     SetTriggerEnabled { which: TriggerSelector, enabled: u8 },
-    /// v7.39 (RLS) — `ALTER TABLE t { ENABLE | DISABLE | FORCE | NO FORCE }
-    /// ROW LEVEL SECURITY`. `enabled` = Some for ENABLE/DISABLE (sets
-    /// `relrowsecurity`); `force` = Some for FORCE/NO FORCE (sets
-    /// `relforcerowsecurity`). Exactly one is `Some` per statement.
+    /// `ALTER TABLE t { ENABLE | DISABLE | FORCE | NO FORCE } ROW LEVEL SECURITY`:
+    /// `enabled` sets `relrowsecurity`, `force` `relforcerowsecurity`; one is `Some`.
     SetRowSecurity {
         enabled: Option<bool>,
         force: Option<bool>,
@@ -1771,13 +1768,13 @@ pub enum AlterTableTarget {
     SetLogged(bool),
 }
 
-/// Target of `ALTER TABLE … { ENABLE | DISABLE } TRIGGER …`. PG also accepts `USER`, `REPLICA`,
-/// `ALWAYS` modifiers; v7.16.1 ships the two shapes pg_dump actually emits (`ALL` + per-name) — the
-/// rest parse-accept as `Named` shouldn't surface from a dump.
+/// Target of `ALTER TABLE … { ENABLE | DISABLE } TRIGGER …`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TriggerSelector {
-    /// Every trigger on the table.
+    /// Every trigger on the table, a foreign key's internal ones too.
     All,
+    /// Every trigger on the table but the internal ones.
+    User,
     /// A specific trigger by name.
     Named(String),
 }
@@ -8367,6 +8364,7 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
             })?;
             match which {
                 TriggerSelector::All => f.write_str("ALL"),
+                TriggerSelector::User => f.write_str("USER"),
                 TriggerSelector::Named(n) => f.write_str(&quote_ident(n)),
             }
         }

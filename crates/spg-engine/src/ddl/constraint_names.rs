@@ -88,17 +88,21 @@ impl Engine {
                 rel = spg_sql::namespace::relname(tbl)
             )));
         }
+        let table_key = table.schema().name.clone();
         let sch = table.schema_mut();
-        for f in &mut sch.foreign_keys {
-            if f.name.as_deref() == Some(old) {
-                f.name = Some(new);
-                return Ok(());
-            }
+        if let Some(f) = sch
+            .foreign_keys
+            .iter_mut()
+            .find(|f| f.name.as_deref() == Some(old))
+        {
+            f.name = Some(new.clone());
+            let cat = self.active_catalog_mut();
+            crate::system_catalog::ri_triggers::move_key(cat, &table_key, old, &new);
+            return Ok(());
         }
         for u in &mut sch.uniqueness_constraints {
             if u.name.as_deref() == Some(old) {
                 u.name = Some(new.clone());
-                let table_key = table.schema().name.clone();
                 self.active_catalog_mut().move_table_child_oid(
                     spg_storage::OidClass::ConstraintIndex,
                     &table_key,

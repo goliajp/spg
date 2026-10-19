@@ -277,6 +277,7 @@ mod e2e_file_access_sqlstate_round191;
     unused_mut,
     unused_variables
 )]
+mod e2e_fk_internal_triggers_920;
 mod e2e_flusher;
 mod e2e_flusher_idle_gate_round176;
 mod e2e_follower_920;

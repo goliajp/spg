@@ -548,7 +548,6 @@ impl Engine {
 
     pub(crate) fn record_tx_stmt(&mut self, class: &TxStmtClass, takes_snapshot: bool) {
         let Some(tx_id) = self.current_tx else { return };
-        let replica = self.replica_session();
         let Some(st) = self.tx_catalogs.get_mut(&tx_id) else {
             return;
         };
@@ -562,9 +561,6 @@ impl Engine {
             TxStmtClass::Dml(tables) => {
                 for t in tables {
                     st.touched_tables.insert(t.clone());
-                    if replica {
-                        st.unchecked_fk_tables.insert(t.clone());
-                    }
                 }
             }
             TxStmtClass::Other => {
@@ -980,12 +976,15 @@ impl Engine {
             let versions: Vec<u64> = core::iter::once(v)
                 .chain(st.place_savepoints.iter().map(|(_, s)| *s))
                 .collect();
-            // a replica session's rows were never checked, so none are here;
+            // rows written past a key that did not fire are not checked here;
             // the table's other rows in this transaction go unrechecked too
-            'fk: for tname in st.touched_tables.difference(&st.unchecked_fk_tables) {
+            'fk: for tname in &st.touched_tables {
                 let Some(t) = cat.get(tname) else {
                     continue;
                 };
+                if st.unchecked_fk_tables.contains(&t.schema().name) {
+                    continue;
+                }
                 // v7.39 (round 288) — DEFERRED constraints are handled by
                 // `run_deferred_fk_checks` just above, which re-verifies
                 // LIVE rows. This race check works off

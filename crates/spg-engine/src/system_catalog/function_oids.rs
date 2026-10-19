@@ -107,7 +107,11 @@ impl crate::Engine {
             .flat_map(|(e, s)| super::extension_types::type_keys(e, s))
             .collect();
         let ext_numbered = cat.number_types(&ext_types);
-        cat.number_missing_array_types() || renumbered || ext_numbered
+        let arrays = cat.number_missing_array_types();
+        let before = self.active_catalog().oid_numbers();
+        self.sync_trigger_oids();
+        let triggers = self.active_catalog().oid_numbers() != before;
+        arrays || renumbered || ext_numbered || triggers
     }
 
     fn renumber_legacy_numbers(&mut self, numbered: bool) -> bool {

@@ -85,9 +85,7 @@ pub(crate) fn deserialize_table(
     let t = alloc::sync::Arc::make_mut(cat.tables.last_mut().expect("create_table just pushed"));
     deserialize_rows(cur, t, n_cols)?;
     deserialize_indices(cur, t, version)?;
-    // v6.7.2 — per-table hot_tier_bytes appendix: v11+ writes
-    // `[u8 has_value][u64 LE value (if has_value)]`; older catalogs have
-    // none, and the value stays None.
+    // hot_tier_bytes (v11): `[u8 has][u64 LE value if has]`
     if version >= 11 {
         let has = cur.read_u8()?;
         let hot_tier_bytes = match has {
@@ -101,8 +99,7 @@ pub(crate) fn deserialize_table(
         };
         t.schema_mut().hot_tier_bytes = hot_tier_bytes;
     }
-    // v7.6.1 — FOREIGN KEY appendix (FILE_VERSION 13+). v12 / v11 / …
-    // catalogs skip this entirely.
+    // foreign keys (v13)
     if version >= 13 {
         let fk_count = cur.read_u16()? as usize;
         let mut fks = Vec::with_capacity(fk_count);
@@ -138,8 +135,7 @@ pub(crate) fn deserialize_table(
             let on_update = FkAction::from_tag(cur.read_u8()?).ok_or_else(|| {
                 StorageError::Corrupt("FK appendix: unknown on_update tag".into())
             })?;
-            // v7.38 (read01, T29) — MATCH type appendix (FILE_VERSION 55+); older
-            // catalogs default to Simple.
+            // MATCH type (v55); older keys are SIMPLE
             let match_type = if version >= 55 {
                 crate::MatchType::from_tag(cur.read_u8()?).ok_or_else(|| {
                     StorageError::Corrupt("FK appendix: unknown match_type tag".into())
@@ -147,15 +143,17 @@ pub(crate) fn deserialize_table(
             } else {
                 crate::MatchType::Simple
             };
-            // v7.39 (round 288) — constraint-timing byte (FILE_VERSION
-            // 79+); older catalogs are NOT DEFERRABLE, which is what
-            // they behaved as.
+            // timing (v79); older keys were immediate
             let (deferrable, initially_deferred, validated) = if version >= 79 {
                 let bits = cur.read_u8()?;
                 (bits & 1 != 0, bits & 2 != 0, bits & 4 == 0)
             } else {
                 (false, false, true)
             };
+            let mut ri_enabled = [b'O'; 4];
+            for b in ri_enabled.iter_mut().filter(|_| version >= 129) {
+                *b = cur.read_u8()?;
+            }
             fks.push(ForeignKeyConstraint {
                 name,
                 local_columns,
@@ -167,12 +165,12 @@ pub(crate) fn deserialize_table(
                 deferrable,
                 initially_deferred,
                 validated,
+                ri_enabled,
             });
         }
         t.schema_mut().foreign_keys = fks;
     }
-    // v7.9.19 — UniquenessConstraint appendix (FILE_VERSION 15+).
-    // v14 and below skip this entirely.
+    // uniqueness constraints (v15)
     if version >= 15 {
         let uc_count = cur.read_u16()? as usize;
         let mut ucs = Vec::with_capacity(uc_count);
@@ -215,8 +213,7 @@ pub(crate) fn deserialize_table(
             }
         }
     }
-    // v7.13.0 — CHECK constraints appendix (FILE_VERSION 23+).
-    // v22 and below leave the vec empty.
+    // CHECK constraints (v23)
     if version >= 23 {
         let check_count = cur.read_u16()? as usize;
         let mut checks = Vec::with_capacity(check_count);

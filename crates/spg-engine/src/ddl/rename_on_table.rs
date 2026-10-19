@@ -54,6 +54,7 @@ impl Engine {
             {
                 t.name = new_name.into();
             }
+            crate::system_catalog::ri_triggers::move_trigger(cat, &key, name, new_name);
         }
         Ok(QueryResult::CommandOk {
             affected: 0,

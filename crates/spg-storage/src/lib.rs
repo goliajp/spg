@@ -2540,30 +2540,20 @@ pub struct ExclusionConstraint {
     pub elements: Vec<(usize, String)>,
 }
 
-/// v7.6.1 — Storage-layer mirror of `spg_sql::ast::ForeignKeyConstraint`.
-/// The engine's CREATE TABLE path translates between the two; keeping
-/// them separate preserves the no-deps boundary between
-/// `spg-storage` and `spg-sql`.
+/// The stored form of `spg_sql::ast::ForeignKeyConstraint` (this crate does not depend on that one).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignKeyConstraint {
-    /// Optional user-supplied constraint name (`CONSTRAINT <name>`
-    /// prefix). Used by `ALTER TABLE DROP CONSTRAINT <name>` in
-    /// v7.6.8; ignored by enforcement.
+    /// The `CONSTRAINT <name>` given, if any.
     pub name: Option<String>,
-    /// Positions of local columns in this table's column list.
-    /// Same arity as `parent_columns`.
+    /// Positions of local columns in this table's column list, as many as `parent_columns`.
     pub local_columns: Vec<usize>,
     /// Referenced parent table name.
     pub parent_table: String,
-    /// Positions of parent columns in the parent's column list.
-    /// Engine resolves these at CREATE TABLE time (after the parent
-    /// schema is known) so enforcement paths can skip the name
-    /// lookup on every row.
+    /// Positions of parent columns in the parent's column list, resolved at creation.
     pub parent_columns: Vec<usize>,
     /// Referential action when a parent row is deleted.
     pub on_delete: FkAction,
-    /// Referential action when a parent row's referenced columns
-    /// are updated.
+    /// Referential action when a parent row's referenced columns are updated.
     pub on_update: FkAction,
     /// v7.38 (read01, T29) — `MATCH SIMPLE | FULL`. Defaults to `Simple`.
     pub match_type: MatchType,
@@ -2572,14 +2562,20 @@ pub struct ForeignKeyConstraint {
     /// `INITIALLY DEFERRED`: the check runs at COMMIT rather than at
     /// the statement, unless `SET CONSTRAINTS … IMMEDIATE` pulls it in.
     pub initially_deferred: bool,
-    /// 9.2.0 — `false` for a key added `NOT VALID`: the rows already there
-    /// were not checked, and `pg_constraint.convalidated` says so. New
-    /// rows are checked either way. Bit 2 of the timing byte; a catalog
-    /// written before it reads as validated, which every key it held was.
+    /// `false` for a key added `NOT VALID` (`pg_constraint.convalidated`):
+    /// the rows already there were not checked; new rows are either way
     pub validated: bool,
+    /// The `tgenabled` letters of the key's four internal triggers, in
+    /// [`RI_TRIGGERS`] order: the referencing table's two checks, then the
+    /// referenced table's two actions.
+    pub ri_enabled: [u8; 4],
 }
 
-/// v7.38 (read01, T29) — FK MATCH type. Mirrors `spg_sql::ast::MatchType`.
+/// A foreign key's internal triggers as `(on the referencing side, event)`.
+#[rustfmt::skip]
+pub const RI_TRIGGERS: [(bool, &str); 4] = [(true, "INSERT"), (true, "UPDATE"), (false, "DELETE"), (false, "UPDATE")];
+
+/// `MATCH SIMPLE | FULL`, as `spg_sql::ast::MatchType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MatchType {
     #[default]
@@ -9777,8 +9773,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators;
 /// v122 its event triggers; v123 its text search dictionaries; v124 an operator's
 /// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences; v127
-/// replica identities; v128 a trigger's REPLICA / ALWAYS firing.
-const FILE_VERSION: u8 = 128;
+/// replica identities; v128 a trigger's REPLICA / ALWAYS firing; v129 a foreign key's.
+const FILE_VERSION: u8 = 129;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10290,15 +10286,16 @@ impl Catalog {
                 }
                 out.push(fk.on_delete.tag());
                 out.push(fk.on_update.tag());
-                // v7.38 (read01, T29) — MATCH type tag (FILE_VERSION 55+).
                 out.push(fk.match_type.tag());
-                // v7.39 (round 288) — constraint timing (FILE_VERSION 79+).
-                // One byte, bit 0 = DEFERRABLE, bit 1 = INITIALLY DEFERRED.
+                // timing (v79): DEFERRABLE, INITIALLY DEFERRED, NOT VALID
                 out.push(
                     u8::from(fk.deferrable)
                         | (u8::from(fk.initially_deferred) << 1)
                         | (u8::from(!fk.validated) << 2),
                 );
+                if version >= 129 {
+                    out.extend_from_slice(&fk.ri_enabled);
+                }
             }
             // v7.9.19 — UniquenessConstraint appendix (catalog
             // FILE_VERSION 15+). Layout per table after the FK

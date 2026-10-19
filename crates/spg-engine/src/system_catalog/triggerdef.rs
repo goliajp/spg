@@ -9,9 +9,22 @@ use super::*;
 /// whatever order they were written in; the table always schema-qualified;
 /// the function qualified when the search path leaves `public` out; the
 /// WHEN predicate in catalog form, doubly parenthesised.
-pub(crate) fn trigger_def(cat: &Catalog, oid: i64, qualify: bool) -> Option<alloc::string::String> {
-    let index = usize::try_from(oid.checked_sub(OID_TRIGGER_BASE + 1)?).ok()?;
-    let t = cat.triggers().get(index)?;
+pub(crate) fn trigger_def(
+    cat: &Catalog,
+    oid: i64,
+    qualify: bool,
+    pretty: bool,
+) -> Option<alloc::string::String> {
+    let numbered = cat.triggers().iter().enumerate().find(|(i, t)| {
+        let key = super::ri_triggers::trigger_key(cat, &t.table, &t.name);
+        match key.and_then(|k| cat.oid_of(spg_storage::OidClass::Trigger, &k)) {
+            Some(o) => i64::from(o) == oid,
+            None => i64::try_from(*i).is_ok_and(|i| OID_TRIGGER_BASE + 1 + i == oid),
+        }
+    });
+    let Some((_, t)) = numbered else {
+        return super::ri_triggers::definition(cat, oid, qualify, pretty);
+    };
     let has = |ev: &str| t.events.iter().any(|e| e.eq_ignore_ascii_case(ev));
     let mut events: Vec<alloc::string::String> = Vec::new();
     for ev in ["INSERT", "DELETE", "UPDATE", "TRUNCATE"] {
@@ -45,15 +58,24 @@ pub(crate) fn trigger_def(cat: &Catalog, oid: i64, qualify: bool) -> Option<allo
         alloc::format!(" WHEN ({pred})")
     };
     Some(alloc::format!(
-        "CREATE TRIGGER {} {} {} ON {}.{} FOR EACH {level}{when} EXECUTE FUNCTION {}()",
+        "CREATE TRIGGER {} {} {} ON {} FOR EACH {level}{when} EXECUTE FUNCTION {}()",
         t.name,
         t.timing.to_ascii_uppercase(),
         events.join(" OR "),
-        spg_sql::namespace::schema_of(&t.table),
-        spg_sql::namespace::bare_of(&t.table),
+        relation_shown(&t.table, qualify, !pretty),
         match spg_sql::namespace::split_key(&t.function) {
             (schema, name) if qualify || schema != "public" => alloc::format!("{schema}.{name}"),
             (_, name) => alloc::string::String::from(name),
         },
     ))
+}
+
+/// A relation in a trigger's definition: bare where the search path finds
+/// it, unless `always` asks for its schema (`ON` outside pretty mode).
+pub(crate) fn relation_shown(key: &str, public_hidden: bool, always: bool) -> String {
+    let (schema, bare) = spg_sql::namespace::split_key(key);
+    if !always && schema == "public" && !public_hidden {
+        return String::from(bare);
+    }
+    alloc::format!("{schema}.{bare}")
 }

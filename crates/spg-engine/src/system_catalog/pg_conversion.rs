@@ -23,6 +23,7 @@ pub(crate) fn builtin_procs() -> impl Iterator<Item = (i64, &'static str)> {
         .map(|(oid, name, ..)| (*oid, *name))
         .chain(CONVERSION_PROCS.iter().map(|(oid, name, _)| (*oid, *name)))
         .chain(super::selectivity_procs::FUNCS.iter().map(|f| (f.0, f.1)))
+        .chain(super::ri_triggers::FUNCS.iter().map(|f| (f.0, f.1)))
 }
 
 /// A built-in function's argument types.

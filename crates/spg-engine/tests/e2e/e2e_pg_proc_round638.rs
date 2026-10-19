@@ -72,7 +72,7 @@ fn round638_pg_proc_lists_what_the_engine_has() {
     // `pg_config`; then 1453, `has_parameter_privilege`'s and
     // `has_largeobject_privilege`'s three overloads each; then 1528, the 75
     // set-returning built-ins the engine runs.
-    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["1528"]);
+    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["1540"]);
     assert_eq!(
         vals(&mut e, "SELECT count(DISTINCT proname) FROM pg_proc"),
         // 9.0.0 — 574 to 807: the 233 I/O and access-method-handler
@@ -86,7 +86,7 @@ fn round638_pg_proc_lists_what_the_engine_has() {
         // then 1136, `pg_control_*`, `pg_hba_file_rules` and `pg_config`;
         // then 1138, the two privilege functions; then 1197, the
         // set-returning built-ins.
-        vec!["1197"]
+        vec!["1209"]
     );
     // Signatures byte for byte with PG18's for the same names.
     assert_eq!(
@@ -119,7 +119,7 @@ fn round638_no_row_is_orphaned_by_the_join() {
             &mut e,
             "SELECT count(*) FROM pg_proc p JOIN pg_type t ON t.oid = p.prorettype"
         ),
-        vec!["1528"],
+        vec!["1540"],
         "as many as pg_proc has — nothing points at a type pg_type omits"
     );
 }

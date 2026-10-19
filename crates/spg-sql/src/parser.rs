@@ -11590,21 +11590,13 @@ impl Parser {
                     new,
                 }])
             }
-            // v7.16.1 — `ALTER TABLE t { ENABLE | DISABLE } TRIGGER
-            // { ALL | <name> }`. pg_dump --disable-triggers wraps
-            // every data block with these. Real disable semantics —
-            // not no-op — because reload correctness assumes the
-            // triggers don't fire (rows already carry their
-            // computed values from prod).
+            // `ALTER TABLE t { ENABLE [REPLICA | ALWAYS] | DISABLE } TRIGGER …`
             Token::Ident(s)
                 if s.eq_ignore_ascii_case("enable") || s.eq_ignore_ascii_case("disable") =>
             {
                 let enabled = s.eq_ignore_ascii_case("enable");
                 self.advance();
-                // v7.22 (round-13 T3) — mysqldump wraps every data
-                // section in `/*!40000 ALTER TABLE t DISABLE KEYS */`
-                // + ENABLE KEYS (a MyISAM index-rebuild hint). SPG
-                // maintains indexes incrementally — engine no-op.
+                // MySQL's DISABLE / ENABLE KEYS: indexes here are kept as rows change
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("keys")) {
                     self.advance();
                     return Ok(Vec::new());
@@ -11627,17 +11619,23 @@ impl Parser {
                     )));
                 }
                 self.advance();
-                // USER (every user trigger) is ALL here: SPG has no internal ones;
                 // REPLICA / ALWAYS name one trigger
-                let which = if matches!(self.peek(), Token::All)
-                    || matches!(self.peek(), Token::Ident(s)
-                        if s.eq_ignore_ascii_case("all") || s.eq_ignore_ascii_case("user"))
-                {
+                let which = match self.peek() {
+                    Token::All => Some(crate::ast::TriggerSelector::All),
+                    Token::Ident(s) if s.eq_ignore_ascii_case("all") => {
+                        Some(crate::ast::TriggerSelector::All)
+                    }
+                    Token::Ident(s) if s.eq_ignore_ascii_case("user") => {
+                        Some(crate::ast::TriggerSelector::User)
+                    }
+                    _ => None,
+                };
+                let which = if let Some(which) = which {
                     if matches!(mode, b'R' | b'A') {
                         return Err(self.err(String::from("expected a trigger name")));
                     }
                     self.advance();
-                    crate::ast::TriggerSelector::All
+                    which
                 } else {
                     let name = self.expect_ident_like()?;
                     crate::ast::TriggerSelector::Named(name)

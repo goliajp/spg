@@ -23,7 +23,8 @@ fn check(s: &mut TcpStream) {
     assert_eq!(
         one(
             s,
-            "SELECT string_agg(tgname || tgenabled::text, ',' ORDER BY tgname) FROM pg_trigger"
+            "SELECT string_agg(tgname || tgenabled::text, ',' ORDER BY tgname) FROM pg_trigger \
+             WHERE NOT tgisinternal"
         ),
         "t_aA,t_oO,t_rR"
     );
