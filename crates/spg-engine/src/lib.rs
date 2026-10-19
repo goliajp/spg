@@ -240,6 +240,7 @@ mod session_auth;
 mod show;
 mod spg_admin;
 pub mod sqlstate;
+mod statement_triggers;
 pub mod statistics;
 mod stmt_sequences;
 pub mod subquery;
@@ -1198,6 +1199,8 @@ pub(crate) struct SessionBag {
     pub(crate) path_role: String,
     /// The channels this session LISTENs on, never serialized.
     pub(crate) listen_channels: BTreeSet<String>,
+    /// The table a COPY is filling: its INSERTs wait on statement triggers.
+    pub(crate) copy_hold: Option<String>,
     /// 9.2.0 — the shared plan epoch this session's plan cache is
     /// current with; see `Shared::plan_epoch`.
     pub(crate) plan_epoch_seen: u64,
@@ -1284,6 +1287,7 @@ impl Default for SessionBag {
             plan_cache: plan_cache::PlanCache::new(),
             plan_notices: BTreeMap::new(),
             listen_channels: BTreeSet::new(),
+            copy_hold: None,
             plan_epoch_seen: 0,
             settings_gen: 1,
             published_gen: 0,
@@ -2299,18 +2303,9 @@ impl Engine {
         self.parallel_runner = ParallelRunnerSlot(Some(runner));
     }
 
-    /// v7.37.15 (Phase C) — allocate a fresh version number for
-    /// the next write. Always strictly monotonic + process-wide
-    /// shared so concurrent engines on the same process agree on
-    /// "tx 17 commits before tx 18". Phase C writer paths call
-    /// this once per INSERT / UPDATE / DELETE statement to obtain
-    /// the version they'll stamp on the new row's `xmin` (or the
-    /// existing row's `xmax`).
-    ///
-    /// Returns [`XMIN_FROZEN`] when MVCC stamping is intentionally
-    /// off (legacy `in_memory` flow / WAL replay): the writer
-    /// then takes the legacy frozen-insert short-circuit path
-    /// inside `Table::insert_with_xmin`.
+    /// A fresh, strictly increasing, process-wide version for the next
+    /// write to stamp as `xmin` / `xmax`; [`XMIN_FROZEN`] when MVCC stamping
+    /// is off (the legacy in-memory flow, WAL replay).
     #[must_use]
     pub fn next_writer_version(&self) -> u64 {
         spg_storage::row_header::next_version()

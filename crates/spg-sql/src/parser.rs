@@ -2620,9 +2620,28 @@ impl Parser {
                 } else {
                     None
                 };
-                // v7.39 (round 249) — `COPY t FROM '<path>'`: the file
-                // endpoint. (FROM STDIN still rides the wire/import path —
-                // its data arrives out of band.)
+                if columns.is_none()
+                    && matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("statement"))
+                    && matches!(self.tokens.get(self.pos + 1),
+                        Some(Token::Ident(s)) if s.eq_ignore_ascii_case("triggers"))
+                {
+                    self.advance();
+                    self.advance();
+                    let before = match self.advance() {
+                        Token::Ident(s) if s.eq_ignore_ascii_case("before") => true,
+                        Token::Ident(s) if s.eq_ignore_ascii_case("after") => false,
+                        other => {
+                            return Err(self.err(format!("expected BEFORE or AFTER, got {other:?}")));
+                        }
+                    };
+                    return Ok(Statement::CopyStatementTriggers {
+                        table,
+                        table_qualified,
+                        before,
+                    });
+                }
+                // `COPY t FROM '<path>'`: the file endpoint; FROM STDIN's data
+                // arrives out of band
                 if matches!(self.peek(), Token::From)
                     && matches!(self.tokens.get(self.pos + 1), Some(Token::String(_)))
                 {
@@ -14165,20 +14184,10 @@ impl Parser {
             limit_with_ties: false,
             window_check_exprs,
         };
-        // Grouping expansion (ROLLUP / CUBE / GROUPING SETS): the
-        // first set is the primary (already on stmt.group_by); each
-        // further set becomes a UNION ALL peer with its dropped
-        // keys (universe minus the set) replaced by NULL literals
-        // in the peer's items and group_by. PG-legal: non-grouped
-        // select items must be group keys or aggregates, so a
-        // dropped key's occurrences in the projection are exactly
-        // the ones to nullify.
-        // v7.39 (round 242) — grouping() OUTSIDE an expansion: PG allows it
-        // over a plain GROUP BY (every argument must be a group key; the
-        // mask is then 0) and rejects anything else with 42803. SPG's
-        // rewrite only ran during the ROLLUP/CUBE expansion, so a plain
-        // `SELECT grouping(a) … GROUP BY a` died at eval with "unknown
-        // function `grouping`".
+        // ROLLUP / CUBE / GROUPING SETS: the first set is the primary, each
+        // further one a UNION ALL peer with its dropped keys NULL in its items
+        // and group_by. grouping() over a plain GROUP BY is 0 for group keys
+        // and 42803 for anything else, as on PG.
         if grouping_sets.len() <= 1 {
             let keys: Vec<Expr> = stmt.group_by.clone().unwrap_or_default();
             let mut calls: Vec<Expr> = Vec::new();
@@ -14381,20 +14390,10 @@ impl Parser {
         Ok(stmt)
     }
 
-    /// v7.39 (round 472) — the row order MySQL's `WITH ROLLUP` promises,
-    /// as ORDER BY keys.
-    ///
-    /// Per key: the rollup marker, then the key. Sorting on the key alone
-    /// is not enough, and a table with a NULL in it says why — MariaDB puts
-    /// the DATA-NULL group where a plain GROUP BY puts it (first) and only
-    /// the ROLLUP-introduced NULL last, and both print as NULL.
-    /// `GROUPING(k)` is the one thing that tells them apart: 0 for every
-    /// real group including the data-NULL one, 1 only for the row the
-    /// rollup added. Measured on MariaDB 11 — `('a',1),(NULL,2),('b',3)`
-    /// rolls up to NULL|2, a|1, b|3, NULL|6.
-    ///
-    /// `#[inline(never)]`: its locals must not join the statement parser's
-    /// frame, which round 430 measured sitting against the nesting guard.
+    /// The row order MySQL's `WITH ROLLUP` promises, as ORDER BY keys: per
+    /// key the rollup marker, then the key, since `GROUPING(k)` alone tells
+    /// a data NULL (sorted first) from the rollup's NULL (last). Out of line
+    /// so its locals stay off the statement parser's frame.
     #[inline(never)]
     fn mysql_rollup_order(keys: &[Expr]) -> Vec<OrderBy> {
         let mut out: Vec<OrderBy> = Vec::with_capacity(keys.len() * 2);

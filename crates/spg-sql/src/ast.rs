@@ -790,6 +790,13 @@ pub enum Statement {
         columns: Option<Vec<String>>,
         options: CopyOptions,
     },
+    /// `COPY <table> STATEMENT TRIGGERS BEFORE | AFTER`: a COPY's INSERT
+    /// statement triggers, fired once around its rows.
+    CopyStatementTriggers {
+        table: String,
+        table_qualified: bool,
+        before: bool,
+    },
     /// v7.39 (round 249/252) — `COPY <table> [(cols)] TO '<file>'` (and
     /// the `COPY (<query>) TO '<file>'` form). The engine is no_std and
     /// cannot write the file itself: the host renders the payload via
@@ -1569,16 +1576,9 @@ pub enum AlterTableTarget {
         /// the column goes. `None` is the PostgreSQL form and appends.
         position: Option<ColumnPosition>,
     },
-    /// v7.39.9 — MySQL's `MODIFY COLUMN c <definition>` and
-    /// `CHANGE COLUMN old new <definition>`.
-    ///
-    /// Both REPLACE the column's definition rather than amending it,
-    /// which is the part that cannot be expressed by the PostgreSQL
-    /// spellings SPG already had. Measured on MySQL 9.7.2: a column
-    /// declared `INT NOT NULL DEFAULT 5`, after `MODIFY COLUMN b
-    /// BIGINT`, is `bigint` NULLABLE with NO default — restating them
-    /// keeps them, omitting them drops them. `CHANGE` is the same and
-    /// also renames.
+    /// MySQL's `MODIFY COLUMN c <definition>` and `CHANGE COLUMN old new
+    /// <definition>`: the definition is replaced, so NOT NULL and DEFAULT
+    /// not restated are dropped (MySQL 9.7.2); CHANGE also renames.
     ModifyColumn {
         /// The column as it is named now.
         column: String,
@@ -3250,16 +3250,7 @@ pub enum ColumnTypeName {
     /// v7.11.13 `BIGINT[]` — single-dimension i64 array. PG wire
     /// OID 1016.
     BigIntArray,
-    /// v7.40.0 `OID[]` — single-dimension oid array. PG wire OID
-    /// 1028.
-    ///
-    /// `DataType::OidArray` and its value, codec tag, wire encoding
-    /// and every naming surface have existed since v7.39 (round 694);
-    /// what was missing was only the DDL spelling, so
-    /// `CREATE TABLE t (c oid[])` answered `Oid[] not yet supported`
-    /// while PostgreSQL 18.6 accepts it. Capability present, routing
-    /// absent — the same shape as this repository's other hand-kept
-    /// lists.
+    /// `OID[]` (wire OID 1028).
     OidArray,
     /// v7.12.0 `tsvector` — PG full-text search lexeme set. PG
     /// wire OID 3614. Literal: `'foo:1 bar:2'::tsvector` (PG
@@ -3506,16 +3497,8 @@ impl fmt::Display for ColumnTypeName {
     }
 }
 
-/// `UPDATE <table> SET col = expr [, ...] [WHERE cond]`. v4.4 — the
-/// engine evaluates `expr` per matched row in the table's row order
-/// and rewrites cells in place. Indexed columns are dropped + re-
-/// inserted into the affected B-tree on each row change.
-/// v7.39 (round 413) — the boxed payload for MySQL's `ORDER BY [LIMIT]`
-/// tail on a DML statement. Boxed off the statement struct so the PG-only
-/// common path stays at its pre-r413 size (see the round-305 nesting-stack
-/// lesson). v7.39 (round 431+1) — DELETE carries the identical clause with
-/// the identical meaning, so both share this one payload rather than each
-/// growing its own.
+/// MySQL's `ORDER BY [LIMIT]` tail on an UPDATE or DELETE, boxed so the
+/// statements keep their size on the PG path.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DmlOrderLimit {
     pub order_by: Vec<OrderBy>,
@@ -3708,16 +3691,9 @@ pub struct InsertStatement {
     pub on_conflict: Option<OnConflictClause>,
     /// v7.9.4 — `RETURNING <projection>`.
     pub returning: Option<Vec<SelectItem>>,
-    /// v7.38 (read01) — `OVERRIDING { SYSTEM | USER } VALUE` clause
-    /// between the column list and VALUES. Governs how explicitly-supplied
-    /// values interact with `GENERATED … AS IDENTITY` columns:
-    ///   * `None` — default. A `GENERATED ALWAYS` identity column rejects
-    ///     an explicit non-DEFAULT value; a `BY DEFAULT` one accepts it.
-    ///   * `System` — override the ALWAYS restriction: the explicit value
-    ///     is used verbatim, as for a `BY DEFAULT` column.
-    ///   * `User` — ignore any explicit value on a `BY DEFAULT` identity
-    ///     column and generate from the sequence instead (no effect on
-    ///     non-identity columns).
+    /// `OVERRIDING { SYSTEM | USER } VALUE`: SYSTEM lets an explicit value
+    /// into a GENERATED ALWAYS identity column; USER ignores one given to a
+    /// BY DEFAULT identity column and draws from the sequence.
     pub overriding: Overriding,
     /// v7.39 (round 434) — the statement was spelled `INSERT IGNORE`.
     /// Round 406 lowered that to `ON CONFLICT DO NOTHING`, which covers the
@@ -3861,7 +3837,9 @@ impl Statement {
                 OwnedAction::Reassign(_) => "REASSIGN OWNED",
                 OwnedAction::Drop { .. } => "DROP OWNED",
             }),
-            Self::CopyFromFile { .. } | Self::CopyFromStdin { .. } => Some("COPY FROM"),
+            Self::CopyFromFile { .. }
+            | Self::CopyFromStdin { .. }
+            | Self::CopyStatementTriggers { .. } => Some("COPY FROM"),
 
             // A SELECT that takes row locks writes lock state, and PG
             // names the strength it was asked for.
@@ -4129,16 +4107,9 @@ pub struct SelectStatement {
     /// accepting `WITH TIES` since Phase 5.1; this field captures
     /// the choice so the executor can act on it.
     pub limit_with_ties: bool,
-    /// v7.39 (round 705) — the key expressions of WINDOW-clause definitions
-    /// that NOTHING referenced. PG analyses every definition whether
-    /// referenced or not, so `WINDOW w AS (ORDER BY nosuch)` fails there
-    /// and silently succeeded here — the referenced ones get their columns
-    /// resolved through the WindowFunction nodes they were inlined into,
-    /// and the unreferenced ones used to be dropped at parse, unexamined.
-    /// The engine resolves these with a LIMIT-0 probe of the same FROM.
-    ///
-    /// Not part of `Display`: an unreferenced definition has no effect on
-    /// the result, so a deparsed body (a stored view) omits it.
+    /// The key expressions of WINDOW definitions nothing references, which
+    /// PG still analyses (`WINDOW w AS (ORDER BY nosuch)` fails); checked
+    /// by a LIMIT-0 probe, and left out of `Display`, having no effect.
     pub window_check_exprs: Vec<Expr>,
 }
 
@@ -6178,6 +6149,7 @@ impl Statement {
             | Statement::Unlisten(_)
             | Statement::CopyFromFile { .. }
             | Statement::CopyFromStdin { .. }
+            | Statement::CopyStatementTriggers { .. }
             | Statement::AlterDomain { .. } => false,
         }
     }
@@ -6660,6 +6632,18 @@ impl fmt::Display for Statement {
             } => {
                 write_copy_source(f, table, *table_qualified, columns.as_deref(), None)?;
                 write!(f, " FROM STDIN{options}")
+            }
+            Self::CopyStatementTriggers {
+                table,
+                table_qualified,
+                before,
+            } => {
+                write_copy_source(f, table, *table_qualified, None, None)?;
+                f.write_str(if *before {
+                    " STATEMENT TRIGGERS BEFORE"
+                } else {
+                    " STATEMENT TRIGGERS AFTER"
+                })
             }
             Self::CopyToFile {
                 table,

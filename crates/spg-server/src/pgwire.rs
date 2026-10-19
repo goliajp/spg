@@ -1531,44 +1531,14 @@ fn run_pg_session(
         if !startup_db.is_empty() {
             let _ = e.execute(&format!("SET spg.database = '{startup_db}'"));
         }
-        // v7.40.11 — PostgreSQL's order of specificity, lowest first:
-        // the SERVER's own `-c name=value`, then the recorded
-        // `ALTER DATABASE/ROLE SET` defaults, then whatever this
-        // connection asked for in its startup packet.
-        //
-        // The first and the third did not exist. `-c` was read as a
-        // positional path and killed the container (sentori §3.14), and
-        // the startup packet's settings were parsed and thrown away
-        // (§3.13) — on BOTH channels, the named parameters and the
-        // `options` string. sqlx sends `extra_float_digits = 2` on
-        // every connection it opens and was told `1`; a client that
-        // pins `search_path` at connect time, which is the only place a
-        // POOLED client can put it, read and wrote the wrong tables.
-        // v7.39 (round 547) — the GUC defaults `ALTER ROLE … SET` and
-        // `ALTER DATABASE … SET` recorded, applied in PG's order of
-        // specificity, under the server's own `-c` settings.
-        // v7.40.11 — through the shared seeder, so the mysql wire gets
-        // the same two in the same order.
+        // PostgreSQL's order, lowest first: the server's `-c` settings, the
+        // ALTER DATABASE / ROLE SET defaults, then the startup packet's
+        // (sqlx sends extra_float_digits, a pooled client its search_path)
         e.apply_server_defaults(&state.boot_gucs, &startup_db, &user);
-        // And this connection's own request, on top of both.
-        //
-        // 8.0.2 — as an AST, NOT as text pasted into a `SET`.
-        //
-        // `format!("SET {k} = '{v}'")` was reparsed, so the VALUE was
-        // read as SQL. asyncpg writes `client_encoding` as `'utf-8'`
-        // — quotes included — in every startup packet it opens
-        // (`protocol/coreproto.pyx`, `"'{}'".format(encoding)`), which
-        // became `SET client_encoding = ''utf-8''` and answered
-        // `syntax error at or near "utf"`. Every asyncpg connection to
-        // every build since 7.40.11 was refused, and there is nothing
-        // an operator can set to avoid it.
-        //
-        // Stripping the quotes would fix that spelling and leave the
-        // construction, and the construction is the defect: a startup
-        // value carrying a quote, a semicolon or a newline is a
-        // statement of the client's choosing, run before the
-        // connection is handed over. The value is data here and never
-        // meets the parser.
+        // The startup packet's own settings, as data, never pasted into a
+        // SET: asyncpg's client_encoding arrives as `'utf-8'`, quotes
+        // included, and a value with a quote or a semicolon must not
+        // become a statement of the client's choosing.
         if let Err(err) = e.apply_startup_settings(&requested_settings) {
             let (code, msg) = engine_error_to_wire(&err);
             startup_setting_error = Some((code.into_owned(), msg));
@@ -3967,23 +3937,9 @@ fn handle_bind(
         }
         let s = std::str::from_utf8(&body[cur..cur + len])
             .map_err(|_| "Bind: text parameter not valid UTF-8".to_string())?;
-        // 8.0.2 — the parameter's DECLARED type, which this path had.
-        //
-        // The binary arm above dispatches on `param_type_oids`; the text
-        // arm read the value's LOOK instead, so `'1'` bound into a text
-        // column arrived as an integer:
-        //
-        //   INSERT INTO t(txt) VALUES ($1)   with '1'
-        //     PG 18.6    stored '1', pg_typeof text
-        //     SPG 8.0.1  ERROR: type mismatch in column "txt": expected TEXT, got INT
-        //   SELECT * FROM t WHERE txt = $1   with '1'
-        //     SPG 8.0.1  ERROR: operator does not exist: text = integer
-        //
-        // And the OID was RIGHT the whole time — Describe answered 25
-        // for that statement on both engines. Only the decoder did not
-        // ask. sentori's §3.24. Text format is what every driver sends
-        // for a string unless it is told otherwise, so this is the
-        // ordinary road.
+        // A text parameter by its declared type, not by how its value
+        // looks: '1' bound into a text column is text (PG 18.6 stores '1'),
+        // and text format is what drivers send for a string.
         let oid = stmt.param_type_oids.get(i).copied().unwrap_or(0);
         let v = match spg_engine::param_from_text(s, oid, i + 1) {
             Some(read) => read.map_err(BindError::Value)?,
@@ -4078,27 +4034,10 @@ fn text_param_to_value_typed(s: &str, oid: u32) -> spg_storage::Value<'static> {
     spg_storage::Value::text(s)
 }
 
-/// v6.3.4 — decode a binary-format Bind parameter according to its
-/// PG type OID. Returns an `EngineError`-shaped string on
-/// type/length mismatch so the wire layer can lift it into a Bind
-/// error.
-///
-/// Supported OIDs (matches `pg_type.oid` in stock Postgres):
-///   16   = bool          (1 byte: 0/1)
-///   17   = bytea         (raw bytes)
-///   20   = int8 / bigint (8 bytes BE)
-///   21   = int2          (2 bytes BE → SmallInt)
-///   23   = int4 / int    (4 bytes BE)
-///   25   = text          (UTF-8)
-///   700  = float4 / real (4 bytes BE float)
-///   701  = float8 / double precision (8 bytes BE float)
-///   1043 = varchar       (UTF-8)
-///   1082 = date          (4 bytes BE; days since 2000-01-01)
-///   1114 = timestamp     (8 bytes BE; microseconds since 2000-01-01 UTC)
-///   1184 = timestamptz   (same wire as 1114; UTC)
-///   1700 = numeric       (variable-precision packed-digit format)
-///
-/// Unknown OID + binary format → error (text is the safe default).
+/// Decode a binary-format Bind parameter by its type OID (bool, bytea,
+/// int2/4/8, text, varchar, float4/8, date, timestamp, timestamptz,
+/// numeric); any other OID in binary is an error, text being the safe
+/// default. The error string becomes the Bind error.
 fn decode_binary_param(oid: u32, bytes: &[u8]) -> Result<spg_storage::Value<'static>, String> {
     use spg_storage::Value;
     match oid {
@@ -4858,24 +4797,10 @@ fn handle_execute(
         let mut section = crate::handles::Section::first(
             crate::statement_starts_alone(&stmt.sql, ext_conn_in_tx) && !splits,
         );
-        // v7.39 (round 443) — bound to THIS connection's transaction slot.
-        //
-        // `execute_prepared_with_cancel` hardcodes `IMPLICIT_TX`, so a
-        // `BEGIN` arriving over the extended protocol registered its
-        // transaction on slot 0 instead of the connection's. Nothing
-        // downstream could then see it: `is_tx_open(conn tx_id)` stayed
-        // false, so ReadyForQuery kept reporting 'I', every following
-        // DML took the `tx_state == b'I'` group-commit route, and the
-        // client's COMMIT closed a slot that held none of the writes.
-        // The WAL still recorded BEGIN / … / COMMIT as text, so a
-        // restart replayed the rows the live engine had never applied —
-        // measured in round 442 as a disk image that disagrees with
-        // memory. Every client that prepares statements — sqlx's
-        // `query()`, JDBC, psycopg3, the ORMs on top of them — is on this
-        // path.
-        //
-        // 9.1.0 — with the Parse message's own text, so this statement
-        // reaches `spg_stat_query` and the slow-query log.
+        // On this connection's transaction slot: on slot 0 an extended-
+        // protocol BEGIN was invisible, ReadyForQuery said 'I', and the WAL
+        // replayed writes the live engine never applied. With the Parse
+        // message's text, so the statement reaches spg_stat_query.
         let mut run = |section: &crate::handles::Section| -> Result<
             (Result<QueryResult, EngineError>, std::io::Result<Logged>),
             (std::borrow::Cow<'static, str>, String),
@@ -5976,6 +5901,10 @@ fn handle_copy_from_file(
     if wrap && let Err(f) = copy_in_begin(state, conn_state) {
         return send_copy_in_failure(stream, &f);
     }
+    let target_name = (spec.table.as_str(), spec.table_qualified);
+    if let Err(f) = copy_in_triggers(state, conn_state, target_name, wrap, true) {
+        return send_copy_in_failure(stream, &f);
+    }
     let mut inserted: u64 = 0;
     let mut notices: Vec<String> = Vec::new();
     for (line, values) in &rows {
@@ -5993,6 +5922,9 @@ fn handle_copy_from_file(
             }
             return send_copy_in_failure(stream, &f);
         }
+    }
+    if let Err(f) = copy_in_triggers(state, conn_state, target_name, wrap, false) {
+        return send_copy_in_failure(stream, &f);
     }
     if wrap {
         if let Err(f) = copy_in_commit(state, conn_state) {
@@ -6088,6 +6020,31 @@ fn copy_in_rollback(state: &Arc<ServerState>, conn_state: &crate::ConnState) {
 /// The COMMIT is the durability point: one fsync covers every row
 /// (session `synchronous_commit` honoured, like the normal statement
 /// path).
+/// A COPY's INSERT statement triggers, once around its rows, logged like
+/// them so recovery fires them the same way; none outside a transaction
+/// (per-row autocommit under `ON_ERROR`). A failure rolls `wrap`'s back.
+fn copy_in_triggers(
+    state: &Arc<ServerState>,
+    conn_state: &crate::ConnState,
+    (table, table_qualified): (&str, bool),
+    wrap: bool,
+    before: bool,
+) -> Result<(), CopyInFailure> {
+    if !crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id)) {
+        return Ok(());
+    }
+    let stmt = spg_sql::ast::Statement::CopyStatementTriggers {
+        table: table.to_string(),
+        table_qualified,
+        before,
+    };
+    let r = copy_in_execute(state, conn_state, &stmt.to_string(), false);
+    if r.is_err() && wrap {
+        copy_in_rollback(state, conn_state);
+    }
+    r
+}
+
 fn copy_in_commit(
     state: &Arc<ServerState>,
     conn_state: &crate::ConnState,
@@ -6297,6 +6254,11 @@ fn handle_copy_from_stdin(
         send_copy_in_failure(stream, &f)?;
         return drain_copy_in_frames(stream);
     }
+    let target_name = (spec.table.as_str(), spec.table_qualified);
+    if let Err(f) = copy_in_triggers(state, conn_state, target_name, wrap, true) {
+        send_copy_in_failure(stream, &f)?;
+        return drain_copy_in_frames(stream);
+    }
     let mut buf: Vec<u8> = Vec::new();
     let mut inserted: u64 = 0;
     let mut notices: Vec<String> = Vec::new();
@@ -6433,6 +6395,9 @@ fn handle_copy_from_stdin(
         if done {
             break;
         }
+    }
+    if let Err(f) = copy_in_triggers(state, conn_state, target_name, wrap, false) {
+        return send_copy_in_failure(stream, &f);
     }
     if wrap {
         if let Err(f) = copy_in_commit(state, conn_state) {
@@ -7694,24 +7659,10 @@ fn send_row_description_cached(out: &mut Vec<u8>, body: &[u8]) -> std::io::Resul
     send_msg(out, b'T', body)
 }
 
-/// 8.0.2 — `formats` are the Bind message's result-format codes, and
-/// the per-column format field has to carry what they say.
-///
-/// It was hardcoded to 0 (text) for every column on every path. A
-/// binary Bind therefore got a RowDescription announcing text and a
-/// DataRow carrying binary, and a client that believes the field —
-/// which is the field's entire purpose — decodes binary bytes with a
-/// text loader. Measured through psycopg against PG 18.6:
-///
-/// ```text
-///   asked binary   PG 18.6   RowDescription says binary, bytes b'\x00\x00\x00\x01'
-///                  SPG 8.0.1 RowDescription says text,   bytes b'\x00\x00\x00\x01'
-/// ```
-///
-/// Same bytes, contradictory label. Pass `&[]` where all columns are
-/// text — the simple query protocol, and Describe on a prepared
-/// STATEMENT, which PostgreSQL also answers all-text because the
-/// formats are not known until Bind.
+/// Each column's format code in RowDescription follows the Bind message's
+/// result formats; a binary column announced as text is decoded with a
+/// text loader. `&[]` is all text: the simple query protocol, and Describe
+/// on a statement, which PostgreSQL also answers all text.
 fn encode_row_description_body(
     cols: &[ColumnSchema],
     formats: &[i16],

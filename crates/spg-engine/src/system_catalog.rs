@@ -15186,8 +15186,9 @@ pub(crate) fn synth_pg_trigger(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
         .map(|t| {
             oid += 1;
             let mut tgtype: i16 = 0;
-            if !t.timing.eq_ignore_ascii_case("INSTEAD OF") {
-                // SPG's triggers are row-level; PG sets bit 1 for those.
+            if !t.timing.eq_ignore_ascii_case("INSTEAD OF")
+                && t.for_each.eq_ignore_ascii_case("ROW")
+            {
                 tgtype |= 1;
             }
             if t.timing.eq_ignore_ascii_case("BEFORE") {
@@ -17420,20 +17421,6 @@ pub(crate) fn synth_info_routines() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     (schema, Vec::new())
 }
 
-/// v7.17.0 Phase 3.P0-54 — synthesise `pg_catalog.pg_constraint`.
-/// ORM compilers (Diesel, sea-orm) and admin tools probe this for
-/// FK / UNIQUE / PK / CHECK definitions to surface relationship
-/// graphs and validation rules. SPG ships one row per
-/// uniqueness constraint + foreign key declared in the catalog.
-///
-/// Schema columns exposed:
-///   * conname (Text) — constraint name (synthetic when anonymous)
-///   * contype (Text) — `p` PK, `u` UNIQUE, `f` FK, `c` CHECK
-///   * conrelid (Text) — owner table name
-///   * confrelid (Text) — referenced parent table (FK only;
-///     empty string otherwise)
-///   * conkey (Text) — comma-separated column names
-///   * confkey (Text) — comma-separated parent column names (FK only)
 /// v7.37 U11 — synthesise `pg_catalog.pg_sequence`. One row per CREATE
 /// SEQUENCE, exposing PG's seqstart/seqincrement/seqmax/seqmin/seqcache/
 /// seqcycle columns from the catalog SequenceDef. Previously absent, so

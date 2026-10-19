@@ -552,18 +552,9 @@ impl Engine {
         crate::statement_volatiles()
     }
 
-    /// 9.0.4 — run `sql` the way recovery has to: at the instant it
-    /// first ran, drawing from the random state it first drew from.
-    ///
-    /// SPG's WAL records the SQL TEXT, so recovery RUNS the statement
-    /// again. Every value it derived from the clock or the PRNG was
-    /// therefore derived afresh: on the published 9.0.3, a
-    /// `DEFAULT now()` column came back holding the moment of
-    /// recovery, one restart after another, and stopped moving only
-    /// once a CHECKPOINT had written the row out. PostgreSQL 18.6
-    /// keeps what it stored. Handing the statement back its own
-    /// readings is what makes running it again produce what it
-    /// produced.
+    /// Run `sql` as recovery must: with the clock and random readings it
+    /// first drew, since the WAL holds the SQL text and a re-run `now()`
+    /// default would otherwise store the moment of recovery.
     ///
     /// # Errors
     /// Whatever the statement raises.
@@ -1525,25 +1516,9 @@ where
     Ok(rows.len())
 }
 
-/// One row's cells, in whichever shape the producer already holds them.
-///
-/// The channel used to be `&[&Value]` only, which cost a `Vec<&Value>`
-/// per row at the two producers that build their cells into a
-/// contiguous buffer: they had a `&[Value]` in hand and collected a
-/// second vector of pointers into it purely to satisfy the type. That
-/// is one heap allocation and one free per row — measured at 400k rows
-/// (round 957) as **9 ns/row**, which on a narrow scan was 54-56% of
-/// the whole walk and on a wide one 8-19%.
-///
-/// The reason it could not simply reuse one buffer is that the values
-/// buffer is refilled each row, so any pointers into it die at the top
-/// of the next iteration; only an owner of the storage (the
-/// materialising path, whose rows outlive the loop) can hoist the
-/// pointer vector out. Handing the contiguous slice over directly
-/// removes the question instead of answering it.
-///
-/// `Refs` stays for producers whose cells really are scattered (a join
-/// projecting out of several rows).
+/// One row's cells, in whichever shape the producer already holds them: a
+/// contiguous slice (collecting pointers into it cost an allocation a row,
+/// 9 ns of a narrow scan's 16), or `Refs` for cells scattered over a join.
 #[derive(Debug, Clone, Copy)]
 pub enum RowCells<'a> {
     Refs(&'a [&'a Value<'static>]),
@@ -2340,7 +2315,9 @@ impl Engine {
         if publishes_warnings {
             self.sess_mut().mysql_stmt_warnings.clear();
         }
-        let result = self.dispatch_stmt_body(stmt, cancel);
+        let fires = self.statement_fires(&stmt);
+        let result =
+            self.with_statement_triggers(fires, cancel, |e| e.dispatch_stmt_body(stmt, cancel));
         if publishes_warnings {
             self.sess_mut().mysql_warnings =
                 core::mem::take(&mut self.sess_mut().mysql_stmt_warnings);
@@ -3092,6 +3069,9 @@ impl Engine {
             ))),
             // 9.0.3 — the rows arrive out of band; the host streams them
             // through `copy_target` / `copy_row`.
+            Statement::CopyStatementTriggers { table, before, .. } => {
+                self.exec_copy_statement_triggers(&table, before, cancel)
+            }
             Statement::CopyFromStdin { .. } => Err(EngineError::Unsupported(
                 "COPY FROM STDIN: the host must stream the rows".into(),
             )),
@@ -3167,8 +3147,10 @@ impl Engine {
                     modified_catalog: false,
                 })
             }
-            Statement::Commit => self.exec_commit(),
-            Statement::Rollback => self.exec_rollback(),
+            Statement::Commit => self.end_copy_hold(true).and_then(|()| self.exec_commit()),
+            Statement::Rollback => self
+                .end_copy_hold(false)
+                .and_then(|()| self.exec_rollback()),
             Statement::Savepoint(name) => self.exec_savepoint(name),
             Statement::RollbackToSavepoint(name) => self.exec_rollback_to_savepoint(&name),
             Statement::ReleaseSavepoint(name) => self.exec_release_savepoint(&name),
@@ -3329,7 +3311,9 @@ impl Engine {
                 // It decides whether emptying a table that another one
                 // references is refused or takes that one with it, so
                 // the flag has to reach the truncate.
-                self.exec_truncate(tables.as_slice(), restart_identity, only, cascade)
+                self.with_truncate_triggers(&tables, cancel, |e| {
+                    e.exec_truncate(tables.as_slice(), restart_identity, only, cascade)
+                })
             }
             // v6.7.3 — COMPACT COLD SEGMENTS.
             Statement::CompactColdSegments => self.exec_compact_cold_segments(),
@@ -3788,6 +3772,7 @@ impl Engine {
         }
         let mut affected: usize = 0;
         let outcome = (|| {
+            self.copy_trigger_statement(&key, qualified, true)?;
             for (line, values) in &rows {
                 let insert =
                     match self.copy_row(crate::IMPLICIT_TX, &target, &mut errors, *line, values)? {
@@ -3804,7 +3789,7 @@ impl Engine {
                     Err(e) => return Err(e),
                 }
             }
-            Ok(())
+            self.copy_trigger_statement(&key, qualified, false)
         })();
         if let Err(e) = outcome {
             if wrap {

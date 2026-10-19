@@ -346,3 +346,50 @@ fn copy_inside_an_explicit_transaction_joins_it() {
     assert_eq!(exec(&mut s, "COMMIT"), None);
     assert_eq!(first_cell(&mut s, "SELECT count(*) FROM ct"), "2");
 }
+
+/// 9.2.0 — a COPY fires its table's INSERT statement triggers once around
+/// all its rows, as PostgreSQL 18.6 does, and recovery after kill -9
+/// replays the same: one BEFORE, one AFTER, not one a row.
+#[test]
+fn a_copy_fires_its_statement_triggers_once_and_replays_the_same() {
+    let dir = unique_dir("stmt-trig");
+    let db = dir.join("d.spgdb");
+    let wal = dir.join("d.wal");
+    let spawn = || {
+        common::ServerBuilder::new()
+            .arg_path(&db)
+            .arg("-")
+            .arg_path(&wal)
+            .with_pgwire()
+            .spawn()
+    };
+    let log = |s: &mut TcpStream| first_cell(s, "SELECT string_agg(msg, ',' ORDER BY n) FROM log");
+    {
+        let (raw, addrs) = spawn();
+        let mut guard = common::ChildGuard(raw);
+        let mut s = pg_connect(addrs.pgwire.as_ref().unwrap());
+        for sql in [
+            "CREATE TABLE log (n serial, msg text)",
+            "CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+             INSERT INTO log (msg) VALUES (TG_NAME); RETURN NULL; END $$",
+            "CREATE TABLE ct (id int)",
+            "CREATE TRIGGER b BEFORE INSERT ON ct FOR EACH STATEMENT EXECUTE FUNCTION tf()",
+            "CREATE TRIGGER a AFTER INSERT ON ct FOR EACH STATEMENT EXECUTE FUNCTION tf()",
+        ] {
+            assert_eq!(exec(&mut s, sql), None, "{sql}");
+        }
+        assert_eq!(
+            copy_in(&mut s, "COPY ct FROM STDIN", "1\n2\n3\n").unwrap(),
+            "COPY 3"
+        );
+        assert_eq!(log(&mut s), "b,a");
+        let _ = guard.0.kill();
+        let _ = guard.0.wait();
+    }
+    let (raw, addrs) = spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut s = pg_connect(addrs.pgwire.as_ref().unwrap());
+    assert_eq!(first_cell(&mut s, "SELECT count(*) FROM ct"), "3");
+    assert_eq!(log(&mut s), "b,a");
+    let _ = std::fs::remove_dir_all(&dir);
+}
