@@ -708,6 +708,7 @@ mod e2e_row_locks_round297;
 mod e2e_row_redo_920;
 mod e2e_row_star_920;
 mod e2e_row_types_920;
+mod e2e_rule_firing_920;
 mod e2e_rule_recursion_920;
 mod e2e_scalar_fn_in_from_920;
 mod e2e_schema_catalog_surfaces_901;

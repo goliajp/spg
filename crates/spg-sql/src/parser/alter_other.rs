@@ -46,6 +46,23 @@ impl Parser {
         {
             return Ok(Some(alter));
         }
+        // ALTER VIEW takes ALTER TABLE's ENABLE / DISABLE, which refuse a view
+        let switch =
+            |w: &str| w.eq_ignore_ascii_case("enable") || w.eq_ignore_ascii_case("disable");
+        if matches!(kind, AlterObjectKind::View)
+            && matches!(self.peek(), Token::Ident(w) if switch(w))
+        {
+            let targets = self.parse_alter_table_subaction()?;
+            let only = false;
+            return Ok(Some(Statement::AlterTable(
+                crate::ast::AlterTableStatement {
+                    name,
+                    if_exists,
+                    only,
+                    targets,
+                },
+            )));
+        }
         self.consume_until_statement_boundary();
         Ok(Some(Statement::AlterObjectOther {
             kind,

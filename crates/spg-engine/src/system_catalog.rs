@@ -19431,8 +19431,7 @@ pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            // PG's ev_type is a single char: 1 SELECT, 2 UPDATE,
-            // 3 INSERT, 4 DELETE.
+            // PG's ev_type: 1 SELECT, 2 UPDATE, 3 INSERT, 4 DELETE
             let ev_type = match r.event.to_ascii_uppercase().as_str() {
                 "SELECT" => "1",
                 "UPDATE" => "2",
@@ -19444,7 +19443,7 @@ pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                 Value::text(r.name.clone()),
                 Value::BigInt(relation_oid(cat, &r.table).unwrap_or(0)),
                 Value::text(ev_type),
-                Value::text("O"),
+                Value::text(String::from(char::from(r.enabled))),
                 Value::Bool(r.instead),
                 if r.when_condition.is_empty() {
                     Value::text("<>")

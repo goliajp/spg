@@ -935,6 +935,7 @@ mod e2e_rowtypes_round28;
 mod e2e_rule_conditional_instead_nothing_round141;
 mod e2e_rule_do_also_round140;
 mod e2e_rule_do_instead_command_round142;
+mod e2e_rule_firing_920;
 mod e2e_rule_instead_nothing_round139;
 mod e2e_rule_pg_rules_round143;
 mod e2e_ruledef_deparse_round329;

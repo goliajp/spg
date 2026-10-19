@@ -10598,7 +10598,7 @@ impl Parser {
         }
     }
 
-    fn parse_alter_table_subaction(
+    pub(super) fn parse_alter_table_subaction(
         &mut self,
     ) -> Result<Vec<crate::ast::AlterTableTarget>, ParseError> {
         match self.peek() {
@@ -11611,6 +11611,12 @@ impl Parser {
                 if matches!(mode, b'R' | b'A') {
                     self.advance();
                 }
+                if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("rule")) {
+                    self.advance();
+                    let name = self.expect_ident_like()?;
+                    let enabled = mode;
+                    return Ok(alloc::vec![crate::ast::AlterTableTarget::SetRuleEnabled { name, enabled }]);
+                }
                 if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("trigger")) {
                     return Err(self.err(alloc::format!(
                         "expected TRIGGER after {}, got {:?}",
@@ -11709,15 +11715,8 @@ impl Parser {
         }
     }
 
-    /// v7.37.16 (16.3) — parse the `FOR VALUES …` / `DEFAULT`
-    /// tail used by both CREATE TABLE … PARTITION OF and ALTER
-    /// TABLE … ATTACH PARTITION. Shares the same grammar as
-    /// `parse_partition_of_tail`'s bounds branch.
-    /// v7.37.18 (18.1 + 18.2) — parse the tail of `ALTER COLUMN
-    /// col DROP …`. Accepts `DROP DEFAULT` and `DROP NOT NULL`,
-    /// lowering each to the respective AlterTableTarget. Any
-    /// other DROP subject (IDENTITY, EXPRESSION, etc.) stays a
-    /// no-op via consume_until_statement_boundary.
+    /// The tail of `ALTER COLUMN col DROP …`: `DEFAULT` and `NOT NULL`; any
+    /// other subject (IDENTITY, EXPRESSION, …) is consumed and changes nothing.
     fn parse_alter_column_drop_tail(
         &mut self,
         col_name: String,

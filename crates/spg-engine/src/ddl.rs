@@ -314,8 +314,7 @@ impl Engine {
         for target in s.targets {
             self.exec_alter_table_subaction(&table_name, target, s.only)?;
         }
-        // What the statement added is named now, the way it is named on
-        // PostgreSQL: at creation, not whenever it is next read.
+        // what the statement added is named now, at creation, as PostgreSQL names it
         if let Some(key) = self
             .active_catalog()
             .get(&table_name)
@@ -324,8 +323,7 @@ impl Engine {
         {
             self.freeze_constraint_names(&key);
         }
-        // range-exclusion indexes are rebuilt from the constraints' column
-        // positions after any ALTER (ADD EXCLUDE, or DROP COLUMN shifting them)
+        // range-exclusion indexes are rebuilt after any ALTER that moves their columns
         self.install_excl_range_indexes(&table_name);
         Ok(QueryResult::CommandOk {
             affected: 0,
@@ -343,8 +341,7 @@ impl Engine {
         self.alter_in_hierarchy(tbl, target, reach)
     }
 
-    /// One subaction on `table_name_outer` alone; `alter_in_hierarchy`
-    /// takes it to the children.
+    /// One subaction on `table_name_outer` alone; `alter_in_hierarchy` takes it further.
     pub(super) fn apply_subaction(
         &mut self,
         table_name_outer: &str,
@@ -467,6 +464,7 @@ impl Engine {
             T::SetTriggerEnabled { which, enabled } => {
                 self.alter_set_trigger_enabled(tbl, which, enabled)
             }
+            T::SetRuleEnabled { name, enabled } => self.alter_set_rule_enabled(tbl, &name, enabled),
             T::SetColumnAutoIncrement { column, seq_name } => {
                 self.alter_set_column_auto_increment(tbl, column, seq_name)
             }
@@ -5565,6 +5563,7 @@ impl Engine {
                 .map(|e| e.to_string())
                 .unwrap_or_default(),
             commands: s.commands.iter().map(|c| c.to_string()).collect(),
+            enabled: b'O',
         };
         self.active_catalog_mut()
             .create_rule(def, s.or_replace)

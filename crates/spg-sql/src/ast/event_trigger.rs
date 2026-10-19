@@ -53,10 +53,7 @@ impl fmt::Display for AlterEventTriggerStatement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "ALTER EVENT TRIGGER {} ", self.name)?;
         match &self.change {
-            EventTriggerChange::Enabled(b'D') => f.write_str("DISABLE"),
-            EventTriggerChange::Enabled(b'R') => f.write_str("ENABLE REPLICA"),
-            EventTriggerChange::Enabled(b'A') => f.write_str("ENABLE ALWAYS"),
-            EventTriggerChange::Enabled(_) => f.write_str("ENABLE"),
+            EventTriggerChange::Enabled(state) => f.write_str(firing_keywords(*state)),
             EventTriggerChange::Owner(r) => write!(f, "OWNER TO {r}"),
             EventTriggerChange::Rename(n) => write!(f, "RENAME TO {n}"),
         }
@@ -68,5 +65,15 @@ impl fmt::Display for DropEventTriggerStatement {
         let if_exists = if self.if_exists { "IF EXISTS " } else { "" };
         let cascade = if self.cascade { " CASCADE" } else { "" };
         write!(f, "DROP EVENT TRIGGER {if_exists}{}{cascade}", self.name)
+    }
+}
+
+/// `ENABLE [REPLICA | ALWAYS]` or `DISABLE`, for a `tgenabled` letter.
+pub(crate) fn firing_keywords(enabled: u8) -> &'static str {
+    match enabled {
+        b'D' => "DISABLE",
+        b'R' => "ENABLE REPLICA",
+        b'A' => "ENABLE ALWAYS",
+        _ => "ENABLE",
     }
 }

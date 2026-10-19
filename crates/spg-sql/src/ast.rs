@@ -1546,19 +1546,11 @@ pub enum AlterTableTarget {
     /// Per-table hot-tier byte budget override. The freezer
     /// reads this before falling back to `SPG_HOT_TIER_BYTES`.
     SetHotTierBytes(u64),
-    /// 9.0.0 (C9) — `ALTER TABLE t SET SCHEMA s`, which MOVES the
-    /// relation. Consumed and ignored since v7.37.18, on the reasoning
-    /// that SPG had one schema; now that a relation belongs to one, the
-    /// no-op was a statement reporting success while nothing moved.
+    /// `ALTER TABLE t SET SCHEMA s`, which moves the relation.
     SetSchema(String),
-    /// v7.6.8 — `ALTER TABLE t ADD CONSTRAINT name FOREIGN KEY
-    /// (cols) REFERENCES parent[(pcols)] [ON DELETE/UPDATE …]`.
-    /// Engine validates existing rows against the new constraint
-    /// before installing it.
+    /// `ALTER TABLE t ADD CONSTRAINT name FOREIGN KEY …`, checked against the rows there.
     AddForeignKey(ForeignKeyConstraint),
-    /// v7.6.8 — `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name`.
-    /// `if_exists` (v7.13.2 mailrs round-6 S7) makes the drop a
-    /// no-op when no FK with that name exists; otherwise raises.
+    /// `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name`.
     DropForeignKey { name: String, if_exists: bool },
     /// v7.39 (round 431) — MySQL's `ALTER TABLE t DROP {INDEX|KEY} name`,
     /// the counterpart of `ADD INDEX`. Lowers to the same catalog action
@@ -1690,6 +1682,8 @@ pub enum AlterTableTarget {
     RenameTable { new: String },
     /// `ALTER TABLE t … TRIGGER …`: the `pg_trigger.tgenabled` letter it sets.
     SetTriggerEnabled { which: TriggerSelector, enabled: u8 },
+    /// `ALTER TABLE t … RULE name`: the `pg_rewrite.ev_enabled` letter it sets.
+    SetRuleEnabled { name: String, enabled: u8 },
     /// `ALTER TABLE t { ENABLE | DISABLE | FORCE | NO FORCE } ROW LEVEL SECURITY`:
     /// `enabled` sets `relrowsecurity`, `force` `relforcerowsecurity`; one is `Some`.
     SetRowSecurity {
@@ -8355,13 +8349,16 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
         AlterTableTarget::RenameTable { new } => {
             write!(f, "RENAME TO {}", quote_ident(new))
         }
+        AlterTableTarget::SetRuleEnabled { name, enabled } => {
+            write!(
+                f,
+                "{} RULE {}",
+                event_trigger::firing_keywords(*enabled),
+                quote_ident(name)
+            )
+        }
         AlterTableTarget::SetTriggerEnabled { which, enabled } => {
-            f.write_str(match enabled {
-                b'D' => "DISABLE TRIGGER ",
-                b'R' => "ENABLE REPLICA TRIGGER ",
-                b'A' => "ENABLE ALWAYS TRIGGER ",
-                _ => "ENABLE TRIGGER ",
-            })?;
+            write!(f, "{} TRIGGER ", event_trigger::firing_keywords(*enabled))?;
             match which {
                 TriggerSelector::All => f.write_str("ALL"),
                 TriggerSelector::User => f.write_str("USER"),

@@ -5930,16 +5930,11 @@ pub struct TriggerDef {
     /// `pg_trigger.tgenabled`: b'O' fires unless the session is a replica,
     /// b'R' only in one, b'A' always, b'D' never.
     pub enabled: u8,
-    /// v7.39 (round 138) — the deparsed `WHEN ( condition )` predicate text
-    /// (re-parsed at fire time to filter row triggers). Empty = no WHEN.
-    /// Persisted from FILE_VERSION 70; older catalogs read back empty.
+    /// The deparsed `WHEN ( condition )`, re-parsed at fire time; empty without one.
     pub when_condition: String,
 }
 
-/// v7.39 (round 139) — a catalogued query-rewrite RULE. Stored flat like
-/// `TriggerDef`, keyed by `(name, table)`. Command / WHEN text is deparsed SQL
-/// re-parsed at rewrite time (the same round-trip trick as
-/// `TriggerDef.when_condition`). Persisted from FILE_VERSION 71.
+/// A query-rewrite RULE, keyed by `(name, table)`; its texts are re-parsed at rewrite time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleDef {
     pub name: String,
@@ -5952,6 +5947,8 @@ pub struct RuleDef {
     pub when_condition: String,
     /// Deparsed DO command statements; empty = `NOTHING`.
     pub commands: Vec<String>,
+    /// `pg_rewrite.ev_enabled`, as [`TriggerDef::enabled`].
+    pub enabled: u8,
 }
 
 /// v7.17.0 — sequence integer width.
@@ -7240,8 +7237,10 @@ impl Catalog {
                 "rule \"{}\" for relation \"{}\" already exists",
                 def.name, def.table
             ))),
+            // a replaced rule keeps whether it fires
             (Some(i), true) => {
-                self.rules.make_mut()[i] = def;
+                let enabled = self.rules[i].enabled;
+                self.rules.make_mut()[i] = RuleDef { enabled, ..def };
                 Ok(())
             }
             (None, _) => {
@@ -9773,8 +9772,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// privileges on a view's columns; v120 the casts `CREATE CAST` made; v121 its operators;
 /// v122 its event triggers; v123 its text search dictionaries; v124 an operator's
 /// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences; v127
-/// replica identities; v128 a trigger's REPLICA / ALWAYS firing; v129 a foreign key's.
-const FILE_VERSION: u8 = 129;
+/// replica identities; v128 a trigger's REPLICA / ALWAYS firing; v129 a foreign key's;
+/// v130 a rule's.
+const FILE_VERSION: u8 = 130;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11190,11 +11190,8 @@ impl Catalog {
             }
             schema_acls::write_opt_acl(&mut out, f.acl.as_deref(), version);
         }
-        // v7.39 (round 139) — RULE catalog block (FILE_VERSION 71+), catalog-
-        // wide and written last (right before the CRC trailer) so every older
-        // reader stops cleanly before it. Layout: [u32 count] then per rule
-        // [str name][str table][str event][u8 instead][str when]
-        // [u16 cmd_count]([str cmd] × cmd_count).
+        // rules (v71): [u32 count] then per rule [str name][str table][str event]
+        // [u8 instead][str when][u16 n]([str cmd] × n), then (v130) [u8 enabled]
         write_u32(
             &mut out,
             u32::try_from(self.rules.len()).expect("≤ 4G rules"),
@@ -11212,13 +11209,13 @@ impl Catalog {
             for c in &r.commands {
                 write_str(&mut out, c);
             }
+            if version >= 130 {
+                out.push(r.enabled);
+            }
         }
         // extended statistics (FILE_VERSION 77+)
         self.write_statistics_ext(&mut out);
-        // v7.39 (round 287) — large-object block (FILE_VERSION 78+),
-        // appended after the statistics block for the same reason: an
-        // older reader stops cleanly before it. Layout: [u32 count]
-        // then per object [u32 oid][u32 len][len bytes].
+        // large objects (v78): [u32 count] then per object [u32 oid][u32 len][bytes]
         write_u32(
             &mut out,
             u32::try_from(self.large_objects.len()).expect("≤ 4G large objects"),
@@ -11825,8 +11822,7 @@ impl Catalog {
                 }
             }
         }
-        // v7.39 (round 139) — RULE catalog block (FILE_VERSION 71+), read from
-        // the tail right before the CRC trailer. Pre-71 images stop before it.
+        // rules (v71), at the tail before the CRC trailer
         if version >= 71 {
             let rule_count = cur.read_u32()? as usize;
             for _ in 0..rule_count {
@@ -11840,6 +11836,7 @@ impl Catalog {
                 for _ in 0..cmd_count {
                     commands.push(cur.read_str()?);
                 }
+                let enabled = if version >= 130 { cur.read_u8()? } else { b'O' };
                 cat.rules.make_mut().push(RuleDef {
                     name,
                     table,
@@ -11847,6 +11844,7 @@ impl Catalog {
                     instead,
                     when_condition,
                     commands,
+                    enabled,
                 });
             }
         }

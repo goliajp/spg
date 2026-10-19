@@ -5,6 +5,7 @@
 //! `pg_dump --disable-triggers` loads each table between a DISABLE and an
 //! ENABLE TRIGGER ALL, its keys unchecked meanwhile.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::TriggerSelector;
@@ -19,6 +20,7 @@ impl Engine {
         which: TriggerSelector,
         enabled: u8,
     ) -> Result<(), EngineError> {
+        self.switchable(tbl, enabled, "TRIGGER")?;
         let internal: Vec<ri_triggers::Internal> =
             ri_triggers::on_table(self.active_catalog(), tbl)
                 .into_iter()
@@ -64,6 +66,60 @@ impl Engine {
 }
 
 impl Engine {
+    /// `ALTER TABLE t { ENABLE [REPLICA | ALWAYS] | DISABLE } RULE name`.
+    pub(crate) fn alter_set_rule_enabled(
+        &mut self,
+        tbl: &str,
+        name: &str,
+        enabled: u8,
+    ) -> Result<(), EngineError> {
+        self.switchable(tbl, enabled, "RULE")?;
+        let cat = self.active_catalog_mut();
+        let key = cat
+            .get(tbl)
+            .map_or_else(|| tbl.into(), |t| t.schema().name.clone());
+        match (cat.rules_mut().iter_mut()).find(|r| r.name == name && r.table == key) {
+            Some(r) => {
+                r.enabled = enabled;
+                Ok(())
+            }
+            None => Err(EngineError::Unsupported(alloc::format!(
+                "rule \"{name}\" for relation \"{}\" does not exist",
+                spg_sql::namespace::bare_of(&key)
+            ))),
+        }
+    }
+
+    /// A table's triggers and rules can be switched; a view's cannot, as
+    /// PostgreSQL 18.6 says.
+    fn switchable(&self, tbl: &str, enabled: u8, what: &str) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        if cat.get(tbl).is_some() {
+            return Ok(());
+        }
+        let shown = spg_sql::namespace::bare_of(tbl);
+        if !cat.has_view(tbl) {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "relation \"{shown}\" does not exist"
+            )));
+        }
+        let action = match enabled {
+            b'D' => "DISABLE",
+            b'R' => "ENABLE REPLICA",
+            b'A' => "ENABLE ALWAYS",
+            _ => "ENABLE",
+        };
+        Err(EngineError::Hinted {
+            hint: String::from("DETAIL:  This operation is not supported for views."),
+            inner: alloc::boxed::Box::new(EngineError::Raised {
+                sqlstate: alloc::borrow::Cow::Borrowed("42809"),
+                message: alloc::format!(
+                    "ALTER action {action} {what} cannot be performed on relation \"{shown}\""
+                ),
+            }),
+        })
+    }
+
     /// PostgreSQL will not alter a table whose foreign keys still have
     /// checks queued for COMMIT in this transaction.
     pub(crate) fn refuse_pending_trigger_events(&self, table: &str) -> Result<(), EngineError> {

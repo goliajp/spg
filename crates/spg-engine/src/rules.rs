@@ -1,17 +1,6 @@
-// v7.39 (read01 round 139) — CREATE RULE query-rewrite engine.
-//
-// Phase 1 scope: unconditional `DO INSTEAD NOTHING` rules on
-// INSERT / UPDATE / DELETE. Such a rule turns the whole statement into a
-// no-op. Every other rule form (conditional `WHERE`, `DO ALSO <command>`,
-// `DO INSTEAD <command>`, multi-command bodies, `ON SELECT`) is rejected at
-// CREATE RULE time (see `exec_create_rule`), so nothing is silently swallowed
-// and the only rules that ever reach here are unconditional blockers.
-//
-// A blocked statement is realised by AND-ing a constant `FALSE` predicate into
-// the target's WHERE (or, for a VALUES INSERT, by clearing the value tuples).
-// Routing the block through the normal execution path keeps RETURNING and the
-// wire command tag byte-identical with PostgreSQL — a blocked
-// `DELETE ... RETURNING` still emits a RowDescription and `DELETE 0`.
+// CREATE RULE's query rewriting. A blocking rule ANDs a constant FALSE into
+// the target's WHERE (or empties a VALUES INSERT), so RETURNING and the
+// command tag stay PostgreSQL's: a blocked `DELETE … RETURNING` is `DELETE 0`.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -153,6 +142,7 @@ impl Engine {
             .rules()
             .iter()
             .filter(|r| r.table == table && r.event.eq_ignore_ascii_case(event))
+            .filter(|r| self.fires_now(r.enabled))
             .cloned()
             .collect()
     }
