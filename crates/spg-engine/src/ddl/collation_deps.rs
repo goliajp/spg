@@ -86,6 +86,7 @@ impl Engine {
                 name: table,
                 if_exists: false,
                 only: false,
+                view: false,
                 targets: alloc::vec![spg_sql::ast::AlterTableTarget::DropColumn {
                     column,
                     if_exists: false,

@@ -5,7 +5,7 @@ mod aggregate_attrs;
 mod aggregate_deps;
 pub(crate) mod aggregates;
 mod alter_hierarchy;
-mod alter_privileges;
+pub(crate) mod alter_privileges;
 mod builtin_functions;
 mod builtin_objects;
 mod collation_deps;

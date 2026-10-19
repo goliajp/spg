@@ -2370,6 +2370,10 @@ impl Engine {
         // v7.39 (read01 round 57) — the table-privilege gate. A superuser
         // session (the default login, or `SET ROLE admin`) skips it entirely,
         // so nothing changes for a customer who never assumes another role.
+        stmt = match self.relation_kind_gate(stmt)? {
+            core::ops::ControlFlow::Continue(stmt) => stmt,
+            core::ops::ControlFlow::Break(done) => return Ok(done),
+        };
         self.acl_check_statement(&stmt)?;
         // MySQL commits an open transaction before it runs DDL (and before
         // a nested START TRANSACTION), where PG keeps the DDL inside it.
@@ -2582,6 +2586,7 @@ impl Engine {
                 ref name,
                 ref args,
                 ref schema,
+                ..
             } => {
                 self.set_aggregate_schema(name, args.as_deref().unwrap_or_default(), schema)?;
                 Ok(QueryResult::CommandOk {
@@ -2613,19 +2618,8 @@ impl Engine {
                     modified_catalog: self.catalog_change_is_committed(),
                 })
             }
-            // 9.0.0 — `ALTER {SEQUENCE|VIEW|…|FUNCTION} … OWNER TO <role>`
-            Statement::AlterObjectOwner {
-                kind,
-                name,
-                args,
-                role,
-            } => {
-                let role = self.role_named_by(&role);
-                self.exec_alter_object_owner(kind, &name, args.as_deref(), &role)?;
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: self.catalog_change_is_committed(),
-                })
+            s @ (Statement::AlterObjectOwner { .. } | Statement::AlterObjectRename { .. }) => {
+                self.exec_alter_object(s)
             }
             Statement::AlterObjectOther {
                 kind,
@@ -2633,18 +2627,6 @@ impl Engine {
                 args,
                 if_exists,
             } => self.exec_alter_object_other(kind, &name, args.as_deref(), if_exists),
-            Statement::AlterObjectRename {
-                kind,
-                name,
-                args,
-                new_name,
-            } => {
-                self.exec_alter_object_rename(kind, &name, args.as_deref(), &new_name)?;
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: self.catalog_change_is_committed(),
-                })
-            }
             Statement::LockTable {
                 names,
                 mode,
@@ -2690,6 +2672,7 @@ impl Engine {
                 name,
                 args,
                 schema,
+                ..
             } => self.exec_move_object(kind, &name, args.as_deref(), &schema),
             ref s @ (Statement::AlterObjectSetSchema { .. }
             | Statement::DropObjects { .. }

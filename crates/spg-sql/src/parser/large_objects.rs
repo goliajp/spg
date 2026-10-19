@@ -42,6 +42,7 @@ impl Parser {
         }
         let role = self.parse_owner_to_role()?;
         Ok(Some(Statement::AlterObjectOwner {
+            if_exists: false,
             kind: AlterObjectKind::LargeObject,
             name: String::from(oid),
             args: None,

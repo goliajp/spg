@@ -8,9 +8,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{AlterIndexTarget, AlterObjectKind, MaintainKind, Statement};
+use spg_sql::ast::{AlterIndexTarget, MaintainKind, Statement};
 use spg_sql::namespace::{bare_of, schema_of};
 
+use crate::ddl::alter_privileges::relation_kind;
 use crate::{Engine, EngineError};
 
 /// The relations a utility statement acts on, when it reports a missing
@@ -79,18 +80,9 @@ fn utility_targets(stmt: &Statement) -> Vec<&str> {
         {
             one(&a.name)
         }
-        Statement::AlterObjectRename { kind, name, .. }
-        | Statement::AlterObjectOther { kind, name, .. }
-        | Statement::AlterObjectOwner { kind, name, .. }
-            if matches!(
-                kind,
-                AlterObjectKind::View
-                    | AlterObjectKind::MaterializedView
-                    | AlterObjectKind::Sequence
-            ) =>
-        {
-            one(name)
-        }
+        s @ (Statement::AlterObjectRename { .. }
+        | Statement::AlterObjectOther { .. }
+        | Statement::AlterObjectOwner { .. }) => relation_kind::required(s).into_iter().collect(),
         Statement::RenameTables(pairs) => pairs.iter().map(|(from, _)| from.as_str()).collect(),
         Statement::Maintain {
             kind: MaintainKind::ReindexRelation | MaintainKind::ClusterRelation,

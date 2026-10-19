@@ -11,6 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
+mod alter_object;
 mod cast;
 mod comment;
 mod default_privileges;
@@ -523,13 +524,15 @@ pub enum Statement {
         name: String,
         args: Option<Vec<String>>,
         role: RoleSpec,
+        if_exists: bool,
     },
-    /// `ALTER {…} <name>[(args)] RENAME TO <new>`.
+    /// `ALTER {…} [IF EXISTS] <name>[(args)] RENAME TO <new>`.
     AlterObjectRename {
         kind: AlterObjectKind,
         name: String,
         args: Option<Vec<String>>,
         new_name: String,
+        if_exists: bool,
     },
     /// `ALTER {…} <name>[(args)] SET SCHEMA <schema>`.
     AlterObjectSetSchema {
@@ -537,6 +540,7 @@ pub enum Statement {
         name: String,
         args: Option<Vec<String>>,
         schema: String,
+        if_exists: bool,
     },
     /// `ALTER {VIEW|MATERIALIZED VIEW|FUNCTION} [IF EXISTS] <name>[(args)] …`
     /// in a form SPG does not perform: the object and its owner are checked.
@@ -1516,6 +1520,8 @@ pub struct AlterTableStatement {
     pub only: bool,
     /// The comma-separated subactions, applied in order.
     pub targets: Vec<AlterTableTarget>,
+    /// Written `ALTER VIEW`, which reaches only a view.
+    pub view: bool,
 }
 /// v7.39.9 — the `FIRST` / `AFTER c` trailer, written back the way it
 /// was read.
@@ -6305,46 +6311,11 @@ impl fmt::Display for Statement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => Ok(()),
-            Self::AlterObjectRename {
-                kind,
-                name,
-                args,
-                new_name,
-            } => {
-                let what = kind.keyword();
-                let sig = args.as_ref().map(|a| alloc::format!("({})", a.join(", ")));
-                write!(
-                    f,
-                    "ALTER {what} {}{} RENAME TO {}",
-                    quote_ident(name),
-                    sig.unwrap_or_default(),
-                    quote_ident(new_name)
-                )
-            }
-            Self::AlterObjectOther {
-                kind,
-                name,
-                args,
-                if_exists,
-            } => {
-                let sig = args.as_ref().map(|a| alloc::format!("({})", a.join(", ")));
-                let flag = if *if_exists { "IF EXISTS " } else { "" };
-                let (what, name) = (kind.keyword(), quote_ident(name));
-                write!(f, "ALTER {what} {flag}{name}{}", sig.unwrap_or_default())
-            }
-            Self::AlterObjectOwner {
-                kind,
-                name,
-                args,
-                role,
-            } => {
-                let what = kind.keyword();
-                let sig = args.as_ref().map(|a| alloc::format!("({})", a.join(", ")));
-                let sig = sig.unwrap_or_default();
-                write!(f, "ALTER {what} {}{sig} OWNER TO {role}", quote_ident(name))
-            }
-            Self::AlterObjectSetSchema { .. }
-            | Self::DropObjects { .. }
+            Self::AlterObjectRename { .. }
+            | Self::AlterObjectOther { .. }
+            | Self::AlterObjectOwner { .. }
+            | Self::AlterObjectSetSchema { .. } => alter_object::fmt(self, f),
+            Self::DropObjects { .. }
             | Self::CreateConversion { .. }
             | Self::CreateCollation { .. }
             | Self::RefreshCollationVersion(_)
@@ -6959,7 +6930,8 @@ impl fmt::Display for Statement {
             Self::AlterTable(a) => {
                 let if_exists = if a.if_exists { "IF EXISTS " } else { "" };
                 let only = if a.only { "ONLY " } else { "" };
-                write!(f, "ALTER TABLE {if_exists}{only}{} ", quote_ident(&a.name))?;
+                let what = if a.view { "VIEW" } else { "TABLE" };
+                write!(f, "ALTER {what} {if_exists}{only}{} ", quote_ident(&a.name))?;
                 for (i, t) in a.targets.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;

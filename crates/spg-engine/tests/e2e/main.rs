@@ -1187,6 +1187,7 @@ mod e2e_zero_arg_crashes_round636;
 // v7.38 元机制 D unit pins.
 mod constraint_on_existing_rows_904;
 mod dependency_refusals_904;
+mod e2e_alter_relation_kind_920;
 mod e2e_anyall_subquery;
 mod e2e_array_operators;
 mod e2e_array_pg_differential;

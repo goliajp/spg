@@ -39,7 +39,7 @@ impl Parser {
             None
         };
         if let Some(schema) = self.set_schema_target()? {
-            return Ok(Some(set_schema(kind, name, args, schema)));
+            return Ok(Some(set_schema(kind, name, args, schema, if_exists)));
         }
         if matches!(kind, AlterObjectKind::View)
             && let Some(alter) = self.parse_alter_view_options(&name, if_exists)?
@@ -60,6 +60,7 @@ impl Parser {
                     if_exists,
                     only,
                     targets,
+                    view: true,
                 },
             )));
         }
@@ -77,9 +78,11 @@ impl Parser {
         &mut self,
         kind: AlterObjectKind,
         name: &str,
+        if_exists: bool,
     ) -> Result<Option<Statement>, ParseError> {
         let target = self.set_schema_target()?;
-        Ok(target.map(|schema| set_schema(kind, String::from(name), None, schema)))
+        let name = String::from(name);
+        Ok(target.map(|schema| set_schema(kind, name, None, schema, if_exists)))
     }
 
     /// `SET SCHEMA <schema>` next (not `SET <option>`): the schema.
@@ -100,12 +103,14 @@ fn set_schema(
     name: String,
     args: Option<alloc::vec::Vec<String>>,
     schema: String,
+    if_exists: bool,
 ) -> Statement {
     Statement::AlterObjectSetSchema {
         kind,
         name,
         args,
         schema,
+        if_exists,
     }
 }
 
@@ -120,6 +125,7 @@ impl Parser {
                 let name = self.expect_ident_like()?;
                 let new_name = self.parse_rename_to_name()?;
                 Ok(Statement::AlterObjectRename {
+                    if_exists: false,
                     kind: AlterObjectKind::Database,
                     name,
                     args: None,
@@ -136,6 +142,7 @@ impl Parser {
             self.advance(); // TO
             let role = self.parse_role_spec()?;
             Ok(Statement::AlterObjectOwner {
+                if_exists: false,
                 kind: AlterObjectKind::Database,
                 name,
                 args: None,

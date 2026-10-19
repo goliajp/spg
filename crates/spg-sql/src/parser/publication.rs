@@ -72,6 +72,7 @@ impl Parser {
         if self.peek_keyword_ident("rename") {
             let new_name = self.parse_rename_to_name()?;
             return Ok(Statement::AlterObjectRename {
+                if_exists: false,
                 kind,
                 name,
                 args: None,
@@ -81,6 +82,7 @@ impl Parser {
         if self.peek_keyword_ident("owner") {
             let role = self.parse_owner_to_role()?;
             return Ok(Statement::AlterObjectOwner {
+                if_exists: false,
                 kind,
                 name,
                 args: None,

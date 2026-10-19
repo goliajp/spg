@@ -96,6 +96,7 @@ impl Parser {
         &mut self,
         kind: &crate::ast::AlterObjectKind,
         name: &str,
+        if_exists: bool,
     ) -> Result<Option<Statement>, ParseError> {
         if matches!(
             kind,
@@ -119,9 +120,11 @@ impl Parser {
         Ok(Some(Statement::AlterTable(
             crate::ast::AlterTableStatement {
                 name: String::from(name),
-                if_exists: false,
+                if_exists,
                 only: false,
                 targets: alloc::vec![crate::ast::AlterTableTarget::RenameColumn { old, new }],
+                // any relation's column, as on PostgreSQL
+                view: false,
             },
         )))
     }

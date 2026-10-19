@@ -98,21 +98,6 @@ fn signature(args: &[String]) -> String {
 
 pub(crate) fn fmt(stmt: &Statement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match stmt {
-        Statement::AlterObjectSetSchema {
-            kind,
-            name,
-            args,
-            schema,
-        } => {
-            let sig = args.as_ref().map(|a| alloc::format!("({})", a.join(", ")));
-            let (what, sig) = (kind.keyword(), sig.unwrap_or_default());
-            let name = quote_ident(name);
-            write!(
-                f,
-                "ALTER {what} {name}{sig} SET SCHEMA {}",
-                quote_ident(schema)
-            )
-        }
         Statement::DropObjects {
             kind,
             names,
