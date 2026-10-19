@@ -44,6 +44,7 @@ mod assignment;
 mod attribute_calls;
 mod auto_counter;
 mod baregroup;
+mod before_row_triggers;
 mod bind_names;
 mod bind_params;
 pub mod brin;
@@ -489,12 +490,9 @@ pub enum EngineError {
     /// concurrent serializable writer; as with `LockWouldBlock` the host
     /// retries outside the engine lock. `statement_timeout` cancels it.
     DeferrableWouldBlock,
-    /// v7.39 (round 299) — granting the wait would close a wait-for
-    /// cycle. PG's 40P01.
+    /// Granting the wait would close a wait-for cycle (PG's 40P01).
     LockDeadlock,
-    /// v7.38 (read01 P4.02) — a scalar / row subquery used as an
-    /// expression returned more than one row. PG raises this as
-    /// SQLSTATE 21000 (CARDINALITY_VIOLATION) with a fixed message.
+    /// A scalar or row subquery returned more than one row (21000).
     CardinalityViolation,
     /// A REPEATABLE READ / SERIALIZABLE commit found a write-write conflict with a
     /// concurrently-committed transaction (a row this tx wrote was deleted/updated by another

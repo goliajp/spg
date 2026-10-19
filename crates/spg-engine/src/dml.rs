@@ -2084,6 +2084,9 @@ impl Engine {
         {
             self.epq_retain(t, &mut planned, |(p, _)| *p);
         }
+        let (cfg, mysql) = (trigger_session_cfg.as_deref(), self.sess().speaks_mysql);
+        let target = (stmt.table.as_str(), stmt.table_qualified);
+        planned = self.before_update_rows(target, schema_cols, cfg, planned, mysql)?;
         let plan_with_old = self.check_update_plan(
             &stmt.table,
             stmt.table_qualified,
@@ -2257,80 +2260,15 @@ impl Engine {
         table.set_prune_horizon(prune_horizon);
         let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
         let key_columns = expr_plan.as_ref().map(|_| table.schema_shared());
-        // v7.12.5 — fire BEFORE/AFTER UPDATE row-level triggers
-        // around the apply loop. BEFORE sees NEW=candidate +
-        // OLD=current; may rewrite NEW or RETURN NULL to skip.
-        // AFTER sees NEW=post-write + OLD=pre-write (both read-
-        // only).
-        //
-        // Filter `planned` through the BEFORE pass first so the
-        // RETURNING snapshot reflects what actually got written
-        // (triggers may rewrite cells, including a cancellation).
+        // the rows as the BEFORE triggers left them (`before_update_rows`),
+        // each with its current version as OLD for the AFTER ones
         let mut applied_after_before: Vec<(usize, Row, Row)> = Vec::with_capacity(planned.len());
         // v7.12.7 — embedded SQL queue.
         let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         for (pos, new_vals) in &planned {
             let old_row = table.rows()[*pos].clone();
-            let mut new_row = Row::new(new_vals.clone());
-            let mut skip = false;
-            for (fd, filter, when, tgname) in &before_update_triggers {
-                // v7.13.0 — `UPDATE OF cols` filter (mailrs round-5
-                // G7). Skip this trigger when the filter is set and
-                // no listed column actually differs between OLD and
-                // NEW for this row.
-                if !filter.is_empty()
-                    && !any_column_changed(filter, schema_cols, &old_row, &new_row)
-                {
-                    continue;
-                }
-                // v7.39 (round 138) — WHEN filter over OLD / NEW.
-                if !triggers::trigger_when_holds(when, Some(&new_row), Some(&old_row), schema_cols)?
-                {
-                    continue;
-                }
-                let raise_sink = triggers::NoticeSink::default();
-                let fired = triggers::fire_row_trigger_reading(
-                    fd,
-                    (Some(new_row.clone()), Some(&old_row)),
-                    &stmt.table,
-                    schema_cols,
-                    &[],
-                    trigger_session_cfg.as_deref(),
-                    false,
-                    &triggers::TgMeta {
-                        op: "UPDATE",
-                        name: tgname,
-                        level: "ROW",
-                    },
-                    Some(&raise_sink),
-                    trigger_reader.as_ref(),
-                );
-                raised_notices.extend(raise_sink.into_inner());
-                let (outcome, deferred) =
-                    fired.map_err(|e| crate::triggers::trigger_error_to_engine(e))?;
-                deferred_embedded.extend(deferred);
-                match outcome {
-                    triggers::TriggerOutcome::Row(r) => new_row = r,
-                    triggers::TriggerOutcome::Skip => {
-                        skip = true;
-                        break;
-                    }
-                }
-            }
-            if !skip {
-                // v7.39 (read01 round 82) — recompute stored generated columns
-                // over the BEFORE trigger's OUTPUT. The pre-loop pass above ran
-                // before the triggers, so a `w GENERATED AS (v*2)` kept the value
-                // for the pre-trigger `v` when a BEFORE UPDATE trigger changed
-                // `NEW.v`. PG's order is BEFORE trigger → generated → write.
-                if !before_update_triggers.is_empty() {
-                    let mut one = [core::mem::take(&mut new_row.values)];
-                    apply_generated_stored_columns(schema_cols, &mut one, mysql_dialect)?;
-                    new_row.values = core::mem::take(&mut one[0]);
-                }
-                applied_after_before.push((*pos, new_row, old_row));
-            }
+            applied_after_before.push((*pos, Row::new(new_vals.clone()), old_row));
         }
         // v7.9.4 — snapshot post-update values for RETURNING (post-
         // BEFORE-trigger because triggers can rewrite cells).
@@ -3339,16 +3277,7 @@ impl Engine {
         // new version (both stamped with the shared `xmin`) instead of
         // an in-place replace. Default OFF → legacy update_row.
         let inplace = self.mvcc_inplace();
-        // 9.0.3 — MERGE's UPDATE action makes every check an UPDATE
-        // makes. It made none: `WHEN MATCHED THEN UPDATE SET v = -1`
-        // stored -1 through a `CHECK (v >= 0)`, and a key change through
-        // a UNIQUE. The WITH CHECK OPTION pass above already covered the
-        // view, so it is not repeated here.
         let mut updates = updates;
-        if !updates.is_empty() {
-            let cols = target_cols.clone();
-            self.check_update_plan(&stmt.target, false, &cols, &mut updates, &merge_sess, None)?;
-        }
         // 9.0.3 — and MERGE fires the row triggers of the action it took,
         // as PostgreSQL 18.6 does. It fired none: an audit trigger saw a
         // MERGE's UPDATE and DELETE as if they had not happened.
@@ -3410,6 +3339,12 @@ impl Engine {
             affected -= updates.len() - kept.len();
             updates = kept;
             update_old_rows = kept_olds;
+        }
+        // MERGE's UPDATE action makes every check an UPDATE makes, on what
+        // the BEFORE triggers left; the view's WITH CHECK OPTION ran above
+        if !updates.is_empty() {
+            let cols = target_cols.clone();
+            self.check_update_plan(&stmt.target, false, &cols, &mut updates, &merge_sess, None)?;
         }
         if !before_delete_trg.is_empty() || !after_delete_trg.is_empty() {
             let cols = target_cols.clone();
@@ -3622,6 +3557,12 @@ impl Engine {
                 mysql_ignore: false,
             };
             let done = self.exec_insert_inner(insert)?;
+            // a BEFORE INSERT trigger may have dropped the row
+            let wrote = match &done {
+                QueryResult::CommandOk { affected, .. } => *affected > 0,
+                QueryResult::Rows { rows, .. } => !rows.is_empty(),
+            };
+            affected -= usize::from(!wrote);
             // PostgreSQL's MERGE … RETURNING shows the row as stored, so
             // the record carries what the INSERT made of it.
             if let Some(slot) = ret_slot
@@ -4297,13 +4238,8 @@ impl Engine {
         // SET NULL / SET DEFAULT remain Unsupported until v7.6.5.
         let _ = table;
         self.put_epq_rows(epq);
-        // v7.12.5 — BEFORE DELETE row-level triggers. Each fires
-        // with NEW=None / OLD=pre-delete row; RETURN OLD (or NEW)
-        // = proceed, RETURN NULL = skip the row entirely. The
-        // filter must run BEFORE the FK cascade plan so cascaded
-        // child rows track the trigger's skip-decision on the
-        // parent.
-        // v7.12.7 — embedded SQL queue.
+        // BEFORE DELETE row triggers, ahead of the foreign keys' plan: a row
+        // returned as NULL stays, and so do the rows it would cascade to
         let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         let fired = before_delete_triggers.iter().chain(&after_delete_triggers);
@@ -4352,6 +4288,9 @@ impl Engine {
             }
             positions = filtered_positions;
             to_delete_rows = filtered_old_rows;
+            // what the triggers ran happens before the keys are checked
+            let ran = core::mem::take(&mut deferred_embedded);
+            self.execute_deferred_trigger_stmts(ran, CancelToken::none())?;
         }
         // where each victim is, before the delete can move anything
         let versions: Vec<returning::Version> = match &stmt.returning {
@@ -5666,6 +5605,15 @@ impl Engine {
         // assembled rows so a violation aborts the whole statement (no partial
         // rows) and carries PG's `DETAIL: Failing row contains (...)`. Runs
         // before FK / CHECK, matching PG's not-null-first ordering.
+        let cfg = trigger_session_cfg.as_deref();
+        all_values = self.before_insert_rows(
+            &stmt.table,
+            &before_insert_triggers,
+            column_meta,
+            cfg,
+            all_values,
+            insert_mysql_dialect,
+        )?;
         enforce_not_null(self.active_catalog(), &stmt.table, &all_values)?;
         let fks = self.firing_checks(&stmt.table, fks, 0);
         if !fks.is_empty() {
@@ -5724,6 +5672,16 @@ impl Engine {
             }
             None => (Vec::new(), 0usize),
         };
+        let pending_updates = self.before_upsert_updates(
+            &stmt.table,
+            column_meta,
+            trigger_session_cfg.as_deref(),
+            pending_updates,
+            insert_mysql_dialect,
+        )?;
+        let upsert_written: Vec<_> = (pending_updates.iter())
+            .map(|(_, new, old)| (old.clone(), new.clone()))
+            .collect();
         // 8.0.3 — the upsert's UPDATE arm is an UPDATE, and it is held to
         // the table's unique rules like one.
         //
@@ -5896,6 +5854,7 @@ impl Engine {
                 pending_updates,
                 &mut raised_notices,
             )?;
+            // a table with triggers never takes this path (`section_safety`)
             return self.finish_insert(
                 InsertTarget {
                     table: &stmt.table,
@@ -5935,7 +5894,6 @@ impl Engine {
             inplace_for_stmt,
             all_values,
             pending_updates,
-            &before_insert_triggers,
             &after_insert_triggers,
             column_meta,
             &stmt.table,
@@ -5944,13 +5902,9 @@ impl Engine {
             &mut raised_notices,
             (insert_mysql_dialect, reader.as_ref()),
         )?;
-        let _ = skipped_count;
-        // v7.12.7 — drop the table mut borrow and drain any
-        // trigger-emitted embedded SQL queued during this INSERT.
-        // The borrow has to release first because each deferred
-        // stmt may UPDATE / INSERT / DELETE the same (or another)
-        // table — including, in principle, this one.
-        let _ = table;
+        let _ = (skipped_count, table);
+        let cfg = trigger_session_cfg.as_deref();
+        self.after_upsert_updates(&stmt.table, column_meta, cfg, upsert_written)?;
         self.finish_insert(
             InsertTarget {
                 table: &stmt.table,
@@ -8153,7 +8107,6 @@ impl crate::Engine {
                     rows,
                     pending,
                     &[],
-                    &[],
                     l.column_meta,
                     l.table,
                     l.trigger_session_cfg,
@@ -8212,11 +8165,7 @@ fn insert_parsed_rows(
     inplace: bool,
     all_values: Vec<Vec<Value<'static>>>,
     pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>,
-    before_insert_triggers: &[(
-        spg_storage::FunctionDef,
-        alloc::string::String,
-        alloc::string::String,
-    )],
+    // BEFORE INSERT ones ran before the checks (`before_insert_rows`)
     after_insert_triggers: &[(
         spg_storage::FunctionDef,
         alloc::string::String,
@@ -8258,54 +8207,8 @@ fn insert_parsed_rows(
     // fire across the row loop; engine drains the queue after
     // the table mut borrow drops.
     let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
-    'rowloop: for values in all_values {
-        let mut row = Row::new(values);
-        // v7.12.4 — BEFORE INSERT row-level triggers. Each
-        // trigger may rewrite NEW cells (e.g. populate
-        // `search_vector := to_tsvector(...)`) and may return
-        // NULL to skip the row entirely.
-        for (fd, when, tgname) in before_insert_triggers {
-            // v7.39 (round 138) — WHEN filter over the incoming NEW row.
-            if !triggers::trigger_when_holds(when, Some(&row), None, column_meta)? {
-                continue;
-            }
-            let raise_sink = triggers::NoticeSink::default();
-            let fired = triggers::fire_row_trigger_reading(
-                fd,
-                (Some(row.clone()), None),
-                table_name,
-                column_meta,
-                &[],
-                trigger_session_cfg,
-                false,
-                &triggers::TgMeta {
-                    op: "INSERT",
-                    name: tgname,
-                    level: "ROW",
-                },
-                Some(&raise_sink),
-                reader,
-            );
-            raised_notices.extend(raise_sink.into_inner());
-            let (outcome, deferred) =
-                fired.map_err(|e| crate::triggers::trigger_error_to_engine(e))?;
-            deferred_embedded.extend(deferred);
-            match outcome {
-                triggers::TriggerOutcome::Row(r) => row = r,
-                triggers::TriggerOutcome::Skip => continue 'rowloop,
-            }
-        }
-        // v7.39 (read01 round 82) — a stored generated column is computed AFTER
-        // the BEFORE trigger runs, not before: PG's order is BEFORE trigger →
-        // generated columns → write. The pre-loop `apply_generated_stored_columns`
-        // saw only the incoming NEW, so `w GENERATED AS (v*2)` kept the value for
-        // the ORIGINAL v when a BEFORE trigger changed `NEW.v`. Recompute here
-        // over the trigger's output. (No-op when there are no generated columns.)
-        if !before_insert_triggers.is_empty() {
-            let mut one = [core::mem::take(&mut row.values)];
-            apply_generated_stored_columns(column_meta, &mut one, mysql_dialect)?;
-            row.values = core::mem::take(&mut one[0]);
-        }
+    for values in all_values {
+        let row = Row::new(values);
         if returning_enabled {
             returning_rows.push(row.values.clone());
             // A plain insert has no prior row — OLD is all-NULL.

@@ -1,0 +1,166 @@
+//! BEFORE row triggers in PostgreSQL 18.6's order: ahead of every check,
+//! so the row a trigger returns is the one held to NOT NULL, CHECK and the
+//! keys, matched against ON CONFLICT and written. The row ON CONFLICT DO
+//! UPDATE changes is an UPDATE's, with its BEFORE and AFTER UPDATE triggers.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_storage::{ColumnSchema, Row, Value};
+
+use crate::dml::apply_generated_stored_columns;
+use crate::{CancelToken, Engine, EngineError};
+
+/// An ON CONFLICT DO UPDATE's row: its position, the new values, the old.
+pub(crate) type Upsert = (usize, Vec<Value<'static>>, Vec<Value<'static>>);
+
+impl Engine {
+    /// The proposed rows through `table`'s BEFORE INSERT row triggers: as
+    /// they return them, a row returned as NULL left out.
+    pub(crate) fn before_insert_rows(
+        &mut self,
+        table: &str,
+        triggers: &[(spg_storage::FunctionDef, String, String)],
+        columns: &[ColumnSchema],
+        session_cfg: Option<&str>,
+        rows: Vec<Vec<Value<'static>>>,
+        mysql: bool,
+    ) -> Result<Vec<Vec<Value<'static>>>, EngineError> {
+        if triggers.is_empty() {
+            return Ok(rows);
+        }
+        let list: Vec<_> = (triggers.iter())
+            .map(|(fd, when, name)| (fd.clone(), Vec::new(), when.clone(), name.clone()))
+            .collect();
+        let (mut deferred, mut notices) = (Vec::new(), Vec::new());
+        let mut out = Vec::with_capacity(rows.len());
+        for values in rows {
+            let new = Some(Row::new(values));
+            let fired = self.fire_row_trigger_list(
+                table,
+                columns,
+                &list,
+                "INSERT",
+                false,
+                new,
+                None,
+                session_cfg,
+                &mut deferred,
+                &mut notices,
+            )?;
+            out.extend(fired.map(|r| r.values));
+        }
+        // stored generated columns follow what the triggers made of the row
+        apply_generated_stored_columns(columns, &mut out, mysql)?;
+        self.queue_raised(notices);
+        self.execute_deferred_trigger_stmts(deferred, CancelToken::none())?;
+        Ok(out)
+    }
+
+    /// An UPDATE's planned rows (position, new values) through `table`'s
+    /// BEFORE UPDATE row triggers, each with its current row as OLD.
+    pub(crate) fn before_update_rows(
+        &mut self,
+        (table, qualified): (&str, bool),
+        columns: &[ColumnSchema],
+        session_cfg: Option<&str>,
+        planned: Vec<(usize, Vec<Value<'static>>)>,
+        mysql: bool,
+    ) -> Result<Vec<(usize, Vec<Value<'static>>)>, EngineError> {
+        if planned.is_empty()
+            || self
+                .snapshot_update_row_triggers(table, "BEFORE")
+                .is_empty()
+        {
+            return Ok(planned);
+        }
+        let olds: Vec<Vec<Value<'static>>> =
+            match self.active_catalog().get_written(table, qualified) {
+                Some(t) => planned
+                    .iter()
+                    .map(|(pos, _)| t.rows()[*pos].values.clone())
+                    .collect(),
+                None => return Ok(planned),
+            };
+        let pending = planned
+            .into_iter()
+            .zip(olds)
+            .map(|((p, n), o)| (p, n, o))
+            .collect();
+        let kept = self.before_upsert_updates(table, columns, session_cfg, pending, mysql)?;
+        Ok(kept.into_iter().map(|(pos, new, _)| (pos, new)).collect())
+    }
+
+    /// The DO UPDATE rows through `table`'s BEFORE UPDATE row triggers.
+    pub(crate) fn before_upsert_updates(
+        &mut self,
+        table: &str,
+        columns: &[ColumnSchema],
+        session_cfg: Option<&str>,
+        pending: Vec<Upsert>,
+        mysql: bool,
+    ) -> Result<Vec<Upsert>, EngineError> {
+        let list = self.snapshot_update_row_triggers(table, "BEFORE");
+        if list.is_empty() || pending.is_empty() {
+            return Ok(pending);
+        }
+        let (mut deferred, mut notices) = (Vec::new(), Vec::new());
+        let mut kept = Vec::with_capacity(pending.len());
+        for (pos, new, old) in pending {
+            let old_row = Row::new(old);
+            let fired = self.fire_row_trigger_list(
+                table,
+                columns,
+                &list,
+                "UPDATE",
+                false,
+                Some(Row::new(new)),
+                Some(&old_row),
+                session_cfg,
+                &mut deferred,
+                &mut notices,
+            )?;
+            if let Some(row) = fired {
+                let mut one = [row.values];
+                apply_generated_stored_columns(columns, &mut one, mysql)?;
+                let [new] = one;
+                kept.push((pos, new, old_row.values));
+            }
+        }
+        self.queue_raised(notices);
+        self.execute_deferred_trigger_stmts(deferred, CancelToken::none())?;
+        Ok(kept)
+    }
+
+    /// The DO UPDATE rows, written, through `table`'s AFTER UPDATE row
+    /// triggers; `pairs` is (old, new).
+    pub(crate) fn after_upsert_updates(
+        &mut self,
+        table: &str,
+        columns: &[ColumnSchema],
+        session_cfg: Option<&str>,
+        pairs: Vec<(Vec<Value<'static>>, Vec<Value<'static>>)>,
+    ) -> Result<(), EngineError> {
+        let list = self.snapshot_update_row_triggers(table, "AFTER");
+        if list.is_empty() {
+            return Ok(());
+        }
+        let (mut deferred, mut notices) = (Vec::new(), Vec::new());
+        for (old, new) in pairs {
+            self.fire_row_trigger_list(
+                table,
+                columns,
+                &list,
+                "UPDATE",
+                true,
+                Some(Row::new(new)),
+                Some(&Row::new(old)),
+                session_cfg,
+                &mut deferred,
+                &mut notices,
+            )?;
+        }
+        self.queue_raised(notices);
+        self.execute_deferred_trigger_stmts(deferred, CancelToken::none())
+    }
+}

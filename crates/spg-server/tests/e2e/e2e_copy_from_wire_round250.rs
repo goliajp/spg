@@ -10,10 +10,8 @@
 //!   * NO transaction wrap — a bad row mid-COPY left the earlier rows
 //!     inserted, where PG's COPY is all-or-nothing.
 //!
-//! The fix drives the same BEGIN / per-row / COMMIT-or-ROLLBACK
-//! sequence through both the engine and the WAL, so a crash mid-COPY
-//! replays to the end-of-WAL auto-rollback (0 rows — exactly PG: the
-//! client never saw success), and a bad row rolls the whole COPY back.
+//! The fix drives BEGIN / per-row / COMMIT-or-ROLLBACK through both the
+//! engine and the WAL: a crash mid-COPY replays to 0 rows, as on PG.
 //! Inside a client's explicit transaction the COPY joins it unwrapped,
 //! like any other statement.
 
@@ -25,7 +23,7 @@ use std::time::Duration;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn unique_dir(tag: &str) -> PathBuf {
+pub(crate) fn unique_dir(tag: &str) -> PathBuf {
     let nanos = crate::common::unique_nanos();
     let p = crate::common::tmp_base().join(format!("spg-copywire-{tag}-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
@@ -44,7 +42,7 @@ fn pg_msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
     (ty, body)
 }
 
-fn pg_connect(addr: &str) -> TcpStream {
+pub(crate) fn pg_connect(addr: &str) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     let mut body = Vec::new();
@@ -75,9 +73,8 @@ fn send_query(s: &mut TcpStream, sql: &str) {
     s.write_all(&out).unwrap();
 }
 
-/// Run a non-COPY statement to ReadyForQuery; returns the first
-/// ErrorResponse (code, message) if one arrived.
-fn exec(s: &mut TcpStream, sql: &str) -> Option<(String, String)> {
+/// A non-COPY statement to ReadyForQuery: its first error (code, message), if any.
+pub(crate) fn exec(s: &mut TcpStream, sql: &str) -> Option<(String, String)> {
     send_query(s, sql);
     read_to_ready(s)
 }
@@ -112,7 +109,7 @@ fn parse_error(body: &[u8]) -> (String, String) {
     (code, msg)
 }
 
-fn first_cell(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn first_cell(s: &mut TcpStream, sql: &str) -> String {
     send_query(s, sql);
     let mut cell = None;
     loop {
@@ -135,10 +132,12 @@ fn first_cell(s: &mut TcpStream, sql: &str) -> String {
     }
 }
 
-/// Drive one COPY … FROM STDIN: expects CopyInResponse, sends `data`
-/// as one CopyData frame + CopyDone, reads to ReadyForQuery. Returns
-/// the CommandComplete tag or the error (code, message).
-fn copy_in(s: &mut TcpStream, sql: &str, data: &str) -> Result<String, (String, String)> {
+/// One COPY … FROM STDIN with `data` as one CopyData frame: its tag or error.
+pub(crate) fn copy_in(
+    s: &mut TcpStream,
+    sql: &str,
+    data: &str,
+) -> Result<String, (String, String)> {
     send_query(s, sql);
     // Wait for CopyInResponse (or an immediate error).
     loop {

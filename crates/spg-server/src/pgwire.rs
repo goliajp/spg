@@ -5961,40 +5961,39 @@ fn send_copy_in_failure(stream: &mut dyn Write, f: &CopyInFailure) -> std::io::R
     }
 }
 
-/// Run `sql` on this connection's slot and, when it succeeds, log it —
-/// under one engine guard, so the record lands where the statement ran
-/// (9.2.0; see `log_wire_statement`). The fsync `sync` asks for happens
-/// after the guard is gone.
-///
-/// COPY writes its own records rather than going through
-/// `log_wire_statement`: every one of them is inside a transaction (the
-/// client's, or the one COPY wraps itself in).
+/// Run `sql` on this connection's slot and log it under the same engine
+/// guard; `sync`'s fsync follows once the guard is gone. COPY logs its own
+/// records, all inside a transaction: the client's or the one it opened.
+/// The rows written come back.
 fn copy_in_execute(
     state: &Arc<ServerState>,
     conn_state: &crate::ConnState,
     sql: &str,
     sync: bool,
-) -> Result<(), CopyInFailure> {
-    let end = {
+) -> Result<u64, CopyInFailure> {
+    let (end, wrote) = {
         let mut engine = crate::handles::write(state).map_err(|_| {
             CopyInFailure::Engine(EngineError::Unsupported("engine rwlock poisoned".into()))
         })?;
-        engine
-            .execute_in(sql, conn_state.tx_id)
-            .map_err(CopyInFailure::Engine)?;
-        copy_log(state, &mut engine, conn_state, sql)
-            .map_err(|e| CopyInFailure::Wal(format!("{e}")))?
+        // the rows written: a BEFORE trigger may leave one out
+        let wrote = match engine.execute_in(sql, conn_state.tx_id) {
+            Ok(QueryResult::CommandOk { affected, .. }) => affected as u64,
+            Ok(QueryResult::Rows { rows, .. }) => rows.len() as u64,
+            Ok(_) => 0,
+            Err(e) => return Err(CopyInFailure::Engine(e)),
+        };
+        let end = copy_log(state, &mut engine, conn_state, sql)
+            .map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
+        (end, wrote)
     };
     if sync {
         crate::wal::wal_flush_to(state, end).map_err(|e| CopyInFailure::Wal(format!("{e}")))?;
     }
-    Ok(())
+    Ok(wrote)
 }
 
-/// v7.39 (round 250) — COPY is ONE command: the rows go in inside one
-/// transaction (engine AND WAL) unless the client already opened one, so
-/// a bad row leaves nothing — including on replay after a crash, where a
-/// BEGIN without its COMMIT is rolled back.
+/// COPY is one command: its rows go in one transaction (engine and WAL)
+/// unless the client opened one, so a bad row leaves nothing, on replay too.
 fn copy_in_begin(
     state: &Arc<ServerState>,
     conn_state: &crate::ConnState,
@@ -6042,7 +6041,7 @@ fn copy_in_triggers(
     if r.is_err() && wrap {
         copy_in_rollback(state, conn_state);
     }
-    r
+    r.map(|_| ())
 }
 
 fn copy_in_commit(
@@ -6059,7 +6058,7 @@ fn copy_in_commit(
         }
         other => {
             copy_tx_closed(conn_state);
-            other
+            other.map(|_| ())
         }
     }
 }
@@ -6156,17 +6155,17 @@ fn copy_in_row(
     };
     // v7.39 (round 250) — the row is in the wrapping transaction; its WAL
     // record must be too (no fsync — COMMIT covers).
-    match copy_in_execute(state, conn_state, &sql, false) {
-        Ok(()) => {}
+    let wrote = match copy_in_execute(state, conn_state, &sql, false) {
+        Ok(n) => n,
         // SPG's `ON_ERROR set_null`: the row is dropped, the COPY goes on.
         Err(CopyInFailure::Engine(_)) if errors.drops_any_failure() => return Ok(()),
         Err(CopyInFailure::Engine(e)) => return Err(in_context(e)),
         Err(e) => return Err(e),
-    }
+    };
     conn_state
         .tx_wrote
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    *inserted += 1;
+    *inserted += wrote;
     Ok(())
 }
 
@@ -6299,11 +6298,11 @@ fn handle_copy_from_stdin(
                 }
             };
             return match copy_in_execute(state, conn_state, &sql, false) {
-                Ok(()) => {
+                Ok(wrote) => {
                     conn_state
                         .tx_wrote
                         .store(true, std::sync::atomic::Ordering::Relaxed);
-                    *inserted += 1;
+                    *inserted += wrote;
                     Ok(())
                 }
                 Err(CopyInFailure::Engine(_)) if errors.drops_any_failure() => Ok(()),
