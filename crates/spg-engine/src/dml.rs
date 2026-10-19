@@ -1687,25 +1687,9 @@ impl Engine {
                 // the table's cold-row count.
                 let pre_promote_keys: Vec<spg_storage::IndexKey> = {
                     let mut keys = Vec::new();
-                    // v7.39 (round 456) — `has_cold_rows_fast()` first.
-                    //
-                    // A profile of a range-predicated DELETE put 57.8% of
-                    // self-time in `count_cold_locators`, which walks every
-                    // (key, locator) pair of every BTree index — O(table) —
-                    // to answer a question that is only ever asked as
-                    // "> 0". That is the whole of this shape's cost scaling
-                    // with table size: a one-row range DELETE costs 0.024 ms
-                    // at 10k rows and 1.220 ms at 200k, while the same
-                    // delete by equality (which never reaches here) stays at
-                    // 0.006 ms.
-                    //
-                    // `has_cold_rows_fast` is the O(1) predicate v7.36 added
-                    // for exactly this, and its own doc comment says the
-                    // O(N) walk is "unsuitable per join stage". It is
-                    // conservative — true when the cached count is stale —
-                    // so it short-circuits rather than replaces: the exact
-                    // walk still runs whenever cold rows might exist, and
-                    // the answer is unchanged.
+                    // the O(1) `has_cold_rows_fast` first: counting the cold
+                    // locators walks every index (O(table)) for a "> 0"; it is
+                    // conservative, so the exact walk still runs when it says yes
                     if let Some(t) = self
                         .active_catalog()
                         .get_written(&stmt.table, stmt.table_qualified)
@@ -2247,6 +2231,7 @@ impl Engine {
             });
         }
         // Stage 3b — apply the original UPDATE.
+        let collect = self.collects(&stmt.table);
         let fired = before_update_triggers.iter().chain(&after_update_triggers);
         let trigger_reader = self.reader_for(&stmt.table, fired.map(|(fd, ..)| fd));
         let table = self
@@ -2314,6 +2299,10 @@ impl Engine {
             spg_storage::row_header::RowId,
         )> = Vec::new();
         let (mut versions, mut old_versions) = (Vec::new(), Vec::new());
+        let transition: Vec<_> = (applied_after_before.iter())
+            .filter(|_| collect)
+            .map(|(_, new, old)| (old.values.clone(), new.values.clone()))
+            .collect();
         for (pos, new_row, old_row) in applied_after_before {
             let was = stmt
                 .returning
@@ -2392,7 +2381,7 @@ impl Engine {
         // v7.37.17 (Phase E4 fix) — persist the UPDATE pairs on the
         // open tx (no-op in autocommit).
         self.record_update_pairs(&stmt.table, update_rid_pairs);
-        // v7.12.7 — drain trigger-emitted embedded SQL for this UPDATE.
+        self.note_updated(&stmt.table, transition);
         self.queue_raised(raised_notices);
         self.execute_deferred_trigger_stmts(deferred_embedded, cancel)?;
         // v6.2.1 — auto-analyze modified-row tracking for UPDATE.
@@ -3388,6 +3377,7 @@ impl Engine {
             delete_indices = kept;
             deleted_old_rows = olds;
         }
+        self.note_merge_rows(&stmt.target, &updates, &delete_indices);
         // 9.0.3 — see `ExprKeyPlan::row_keys`: every row MERGE writes
         // carries the keys of the indexes storage cannot key itself.
         let key_functions =
@@ -3859,25 +3849,9 @@ impl Engine {
                 // reclaims).
                 let pre_shadow_keys: Vec<spg_storage::IndexKey> = {
                     let mut keys = Vec::new();
-                    // v7.39 (round 456) — `has_cold_rows_fast()` first.
-                    //
-                    // A profile of a range-predicated DELETE put 57.8% of
-                    // self-time in `count_cold_locators`, which walks every
-                    // (key, locator) pair of every BTree index — O(table) —
-                    // to answer a question that is only ever asked as
-                    // "> 0". That is the whole of this shape's cost scaling
-                    // with table size: a one-row range DELETE costs 0.024 ms
-                    // at 10k rows and 1.220 ms at 200k, while the same
-                    // delete by equality (which never reaches here) stays at
-                    // 0.006 ms.
-                    //
-                    // `has_cold_rows_fast` is the O(1) predicate v7.36 added
-                    // for exactly this, and its own doc comment says the
-                    // O(N) walk is "unsuitable per join stage". It is
-                    // conservative — true when the cached count is stale —
-                    // so it short-circuits rather than replaces: the exact
-                    // walk still runs whenever cold rows might exist, and
-                    // the answer is unchanged.
+                    // the O(1) `has_cold_rows_fast` first: counting the cold
+                    // locators walks every index (O(table)) for a "> 0"; it is
+                    // conservative, so the exact walk still runs when it says yes
                     if let Some(t) = self
                         .active_catalog()
                         .get_written(&stmt.table, stmt.table_qualified)
@@ -4013,6 +3987,7 @@ impl Engine {
         // RETURNING are the only consumers of `to_delete_rows`.
         let need_old_rows = !before_delete_triggers.is_empty()
             || !after_delete_triggers.is_empty()
+            || self.collects(&stmt.table)
             || stmt.returning.is_some()
             || crate::constraints::any_fk_child_references(self.active_catalog(), &stmt.table);
         // v7.39 (read01 round 54) — carry the catalog. Without it an
@@ -4299,6 +4274,7 @@ impl Engine {
         // and every index — to write one row (sentori's ingest: two of its
         // three UPDATEs did this on the UPDATE path, 1.8% of the transaction).
         drop(cat_for_ctx);
+        self.note_deleted(&stmt.table, to_delete_rows.iter().cloned());
         let cascade_plan = match plan_fk_parent_deletions(
             self.active_catalog(),
             &stmt.table,
@@ -5861,6 +5837,7 @@ impl Engine {
         }
         let fired = before_insert_triggers.iter().chain(&after_insert_triggers);
         let reader = self.reader_for(&stmt.table, fired.map(|(fd, _, _)| fd));
+        let collect = self.collects(&stmt.table);
         let table = self
             .active_catalog_mut()
             .get_written_mut(&stmt.table, stmt.table_qualified)
@@ -5890,7 +5867,7 @@ impl Engine {
             column_meta,
             &stmt.table,
             trigger_session_cfg.as_deref(),
-            stmt.returning.is_some() || !also_ins.is_empty(),
+            stmt.returning.is_some() || !also_ins.is_empty() || collect,
             &mut raised_notices,
             (insert_mysql_dialect, reader.as_ref()),
         )?;
@@ -5931,8 +5908,8 @@ impl Engine {
             written,
         ) = applied;
         let (versions, old_versions) = written.into_iter().unzip();
-        // v7.37.17 (E4 r3) — persist ON CONFLICT update pairs on the tx
-        // (after the table borrow drops).
+        self.note_written(stmt.table, &returning_rows, &oc_xmax, &oc_old_images);
+        // ON CONFLICT's update pairs go on the transaction once the table is free
         self.record_update_pairs(stmt.table, oc_pairs);
         self.queue_raised(raised_notices);
         self.execute_deferred_trigger_stmts(deferred_embedded, CancelToken::none())?;
@@ -6602,7 +6579,10 @@ impl Engine {
             collect_insert_reads(&stmt, &mut reads);
             shadow_rename_leak_check(&shadow_renames, &reads)?;
         }
-        self.run_with_cte_temps(&cte_defs, |engine| engine.exec_insert(stmt))
+        self.run_with_cte_temps(&cte_defs, |engine| {
+            engine.resolve_insert_subqueries(&mut stmt, CancelToken::none())?;
+            engine.exec_insert(stmt)
+        })
     }
 
     /// v7.39 (round 150) — PG rejects REFERENCING a data-modifying CTE

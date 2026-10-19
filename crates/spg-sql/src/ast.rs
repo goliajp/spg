@@ -15,6 +15,8 @@ mod cast;
 mod comment;
 mod default_privileges;
 mod event_trigger;
+mod trigger_transition;
+pub use trigger_transition::TriggerTransition;
 mod grant_scope;
 mod maintain;
 mod objects;
@@ -2371,6 +2373,8 @@ pub struct CreateTriggerStatement {
     /// on any UPDATE matching the listed columns or rewriting them at the row level. Empty vec = no
     /// filter (fire on every UPDATE).
     pub update_columns: Vec<String>,
+    /// `REFERENCING { OLD | NEW } TABLE [AS] name`, as written.
+    pub referencing: Vec<TriggerTransition>,
     /// v7.39 (round 138) — `WHEN ( condition )` row-level filter: the row
     /// trigger fires only when the condition (over NEW / OLD) is true. `None`
     /// = no WHEN (fire unconditionally). Not allowed on INSTEAD OF triggers.
@@ -2805,16 +2809,8 @@ pub enum TableConstraint {
     Index {
         name: Option<String>,
         columns: Vec<String>,
-        /// v7.40.0 — MySQL's per-column index prefix, `KEY k (b(4))`,
-        /// positionally aligned with `columns`. `None` for a column
-        /// written without one, which is every PostgreSQL index key.
-        ///
-        /// It was skipped by the parser and dropped, so the declaration
-        /// was accepted and the index built over the whole column with
-        /// nothing recording that a prefix had been asked for —
-        /// `SHOW INDEX` then reported `Sub_part` NULL and
-        /// `SHOW CREATE TABLE` printed `(b)` where MySQL 9.7.2 prints
-        /// `(b(4))`.
+        /// MySQL's per-column index prefix, `KEY k (b(4))`, aligned with
+        /// `columns`; `None` for a column without one (every PostgreSQL key).
         prefix_lengths: Vec<Option<u32>>,
     },
     /// v7.17.0 Phase 2.2 — MySQL `FULLTEXT KEY/INDEX [name]
@@ -7968,7 +7964,8 @@ impl fmt::Display for CreateTriggerStatement {
                 TriggerEvent::Truncate => f.write_str("TRUNCATE")?,
             }
         }
-        write!(f, " ON {} FOR EACH ", quote_ident(&self.table))?;
+        let referencing = trigger_transition::Referencing(&self.referencing);
+        write!(f, " ON {}{referencing} FOR EACH ", quote_ident(&self.table))?;
         match self.for_each {
             TriggerForEach::Row => f.write_str("ROW")?,
             TriggerForEach::Statement => f.write_str("STATEMENT")?,

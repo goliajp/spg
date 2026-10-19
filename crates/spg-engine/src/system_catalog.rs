@@ -37,6 +37,7 @@ pub(crate) mod row_types;
 pub(crate) mod selectivity_procs;
 pub(crate) mod srf_procs;
 pub(crate) mod triggerdef;
+use triggerdef::transition_name;
 mod type_procs;
 mod user_array_types;
 mod user_collations;
@@ -15229,8 +15230,8 @@ pub(crate) fn synth_pg_trigger(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                 Value::Int2Vector(Vec::new()), // tgattr — empty, as PG has it
                 Value::Bytes(alloc::borrow::Cow::Owned(Vec::new())), // tgargs
                 Value::Null,                   // tgqual — no WHEN clause
-                Value::Null,                   // tgoldtable
-                Value::Null,                   // tgnewtable
+                transition_name(&t.old_table), // tgoldtable
+                transition_name(&t.new_table), // tgnewtable
             ])
         })
         .collect();
@@ -21061,14 +21062,8 @@ pub(crate) fn synth_pg_index_raw(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
 
 pub(crate) use crate::schema_acl::pg_namespace::synth_pg_namespace;
 
-/// v7.16.2 — drop the synthesised meta view into the enriched
-/// catalog so the regular FROM-resolution path can see it.
-/// v7.39 (round 313, V34) — pg_catalog's identifier columns are typed
-/// `name`, not `text`, so `pg_typeof(relname)` answers `name`. Every
-/// synth view built them as Text, and reflection tooling that keys off
-/// the reported type saw the wrong one.
-///
-/// The list is EXHAUSTIVE and taken from PG 18.4 itself — the columns
+/// pg_catalog's identifier columns are typed `name`, not `text`, as
+/// `pg_typeof(relname)` answers. The list is EXHAUSTIVE and taken from PG 18.4 itself — the columns
 /// whose `pg_type.typname` is `name`, intersected with the views this
 /// engine synthesises. It is not derived from the column NAME, because
 /// that does not work: `pg_config.name`, `pg_cursors.name` and

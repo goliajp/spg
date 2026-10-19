@@ -18,6 +18,8 @@ mod tests {
                 update_columns: alloc::vec::Vec::new(),
                 enabled,
                 when_condition: alloc::string::String::new(),
+                old_table: alloc::string::String::new(),
+                new_table: alloc::string::String::new(),
             });
         }
         c
@@ -32,6 +34,21 @@ mod tests {
         let c = with_triggers(b"ODRA");
         let back = Catalog::deserialize(&c.serialize()).unwrap();
         assert_eq!(states(&back), b"ODRA");
+    }
+
+    #[test]
+    fn transition_table_names_survive_a_reload() {
+        let mut c = with_triggers(b"O");
+        c.triggers_mut()[0].old_table = alloc::string::String::from("gone");
+        c.triggers_mut()[0].new_table = alloc::string::String::from("came");
+        let back = Catalog::deserialize(&c.serialize()).unwrap();
+        let t = &back.triggers()[0];
+        assert_eq!(
+            (t.old_table.as_str(), t.new_table.as_str()),
+            ("gone", "came")
+        );
+        let older = Catalog::deserialize(&c.serialize_at(130)).unwrap();
+        assert_eq!(older.triggers()[0].old_table, "");
     }
 
     #[test]

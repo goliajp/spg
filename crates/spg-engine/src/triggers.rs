@@ -1336,10 +1336,8 @@ pub(crate) fn error_state(err: &TriggerError) -> alloc::borrow::Cow<'static, str
     diagnostics::full_error(err).0
 }
 
-/// 8.0.3 — PG refuses a block naming a condition it does not know, before
-/// any of the block runs: `unrecognized exception condition "foo"`, 42704.
-/// SPG used to accept any word and match it against the RAISE message by
-/// substring, so a misspelt handler silently never fired.
+/// A block naming a condition PostgreSQL does not know is refused before
+/// it runs: `unrecognized exception condition "foo"`, 42704.
 pub(crate) fn check_exception_conditions(
     function: &str,
     block: &spg_sql::ast::PlPgSqlBlock,
@@ -1381,10 +1379,9 @@ fn check_nested_exception_conditions(
 /// cue to retry, which no handler may swallow.
 pub(crate) const INTERNAL_WAIT_SQLSTATE: &str = "SPGWT";
 
-/// Whether an `EXCEPTION WHEN <condition>` arm catches `sqlstate`: a
-/// condition name stands for its code, one ending in `000` for its class
-/// (`integrity_constraint_violation` catches 23505); `SQLSTATE 'xxxxx'`
-/// names a code; `OTHERS` catches all but a cancel and a failed ASSERT.
+/// Whether `EXCEPTION WHEN <condition>` catches `sqlstate`: a name for its
+/// code (one ending in `000` its class), `SQLSTATE 'x'`, or `OTHERS`
+/// (all but a cancel and a failed ASSERT).
 pub(crate) fn condition_matches(condition: &str, sqlstate: &str) -> bool {
     if let Some(code) = condition.strip_prefix("sqlstate:") {
         return code.eq_ignore_ascii_case(sqlstate);
@@ -1668,10 +1665,8 @@ fn condition_code(name: &str) -> Option<&'static str> {
         .map(|(_, c)| *c)
 }
 
-/// Execute a DO block's body at top level. Unlike a trigger it has no
-/// NEW/OLD row, and its embedded SQL is returned in execution order for
-/// the caller to run at once (a trigger defers its SQL because it fires
-/// inside a row write). Errors propagate as they are.
+/// A DO block's body at top level: no NEW/OLD, and its SQL returned in
+/// order for the caller to run at once.
 pub fn execute_do_block_top_level<'a>(
     block: &spg_sql::ast::PlPgSqlBlock,
     default_text_search_config: Option<&'a str>,
@@ -2199,10 +2194,8 @@ pub(crate) fn substitute_new_old(
     Ok(())
 }
 
-/// A NEW/OLD cell or a local, inlined into an expression as a literal of
-/// its type: the column's, else the value's own (a `bigint` stays one, a
-/// `numeric` keeps its digits). A value of a type with no SQL name to cast
-/// to goes as its text.
+/// A NEW/OLD cell or a local as a literal of the column's type, else its
+/// own; a type with no SQL name to cast to goes as text.
 fn value_to_literal_expr(columns: &[ColumnSchema], pos: usize, v: Value) -> Expr {
     let declared = columns.get(pos).map(|c| c.ty).or_else(|| v.data_type());
     crate::substitute::value_to_literal_expr_typed(v.clone(), declared).unwrap_or_else(|_| {
@@ -2229,6 +2222,9 @@ pub(crate) fn substitute_trigger_context_in_statement(
                 for e in tuple {
                     walk(e)?;
                 }
+            }
+            if let Some(source) = &mut s.select_source {
+                substitute_trigger_context_in_select(source, new_row, old_row, locals, columns)?;
             }
         }
         Statement::Update(s) => {
@@ -2308,6 +2304,7 @@ pub fn matching_trigger_names<'a>(
             t.table == table
                 && t.timing.eq_ignore_ascii_case(timing)
                 && t.for_each.eq_ignore_ascii_case("row")
+                && !crate::transition_tables::fires_at_statement_end(t)
                 && t.events.iter().any(|e| e.eq_ignore_ascii_case(event))
         })
         .collect()
@@ -2336,6 +2333,7 @@ impl Engine {
                     && t.table == table
                     && t.timing.eq_ignore_ascii_case(timing)
                     && t.for_each.eq_ignore_ascii_case("row")
+                    && !crate::transition_tables::fires_at_statement_end(t)
                     && t.events.iter().any(|e| e.eq_ignore_ascii_case(event))
             })
             .collect();
@@ -2374,6 +2372,7 @@ impl Engine {
                     && t.table == table
                     && t.timing.eq_ignore_ascii_case(timing)
                     && t.for_each.eq_ignore_ascii_case("row")
+                    && !crate::transition_tables::fires_at_statement_end(t)
                     && t.events.iter().any(|e| e.eq_ignore_ascii_case("UPDATE"))
             })
             .collect();

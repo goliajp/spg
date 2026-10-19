@@ -68,6 +68,7 @@ mod constraints;
 mod conversions;
 pub mod copy;
 pub mod copy_from;
+mod copy_triggers;
 mod cursor;
 mod database_size;
 mod ddl;
@@ -118,6 +119,7 @@ mod index_access;
 mod index_def;
 mod info_schema;
 mod info_schema_columns;
+mod insert_subqueries;
 mod int_input;
 mod merge_after;
 mod mutable_builtins;
@@ -127,6 +129,7 @@ mod routine_defaults;
 mod routine_pseudo;
 mod schema_acl;
 mod session_scope;
+mod transition_tables;
 mod trigger_when;
 mod type_acl;
 mod user_casts;
@@ -1190,6 +1193,8 @@ pub(crate) struct SessionBag {
     pub(crate) copy_hold: Option<String>,
     /// The next INSERT leaves its AFTER row triggers to its MERGE.
     pub(crate) defer_after_insert: bool,
+    /// What each statement under way changed, for transition tables.
+    pub(crate) transitions: Vec<crate::transition_tables::Frame>,
     /// 9.2.0 — the shared plan epoch this session's plan cache is
     /// current with; see `Shared::plan_epoch`.
     pub(crate) plan_epoch_seen: u64,
@@ -1278,6 +1283,7 @@ impl Default for SessionBag {
             listen_channels: BTreeSet::new(),
             copy_hold: None,
             defer_after_insert: false,
+            transitions: Vec::new(),
             plan_epoch_seen: 0,
             settings_gen: 1,
             published_gen: 0,
@@ -2073,18 +2079,9 @@ impl Engine {
         versions.aborted.insert(v);
     }
 
-    /// v7.37.15 (Phase C.2) — the visibility oracle's terminal-status
-    /// lookup for one version. In-flight if still allocated, Aborted
-    /// if it rolled back, otherwise Committed (the default for a
-    /// version that left the in-flight set the normal way, and for
-    /// every frozen / pruned old version the engine no longer tracks).
-    ///
-    /// `aborted_versions` is bounded by pruning below `oldest_active`
-    /// during vacuum (Phase D): once no live snapshot can still see an
-    /// aborted version's stamps, its entry is dropped. Until Phase D
-    /// lands the set only grows with rolled-back transactions — noted
-    /// as a never-die follow-up, not a steady-state leak on the
-    /// commit path.
+    /// One version's terminal status: in flight while allocated, Aborted if
+    /// it rolled back, else Committed (also every pruned old version).
+    /// `aborted_versions` is pruned below `oldest_active` by vacuum.
     #[must_use]
     pub fn xact_status(&self, v: u64) -> spg_storage::snapshot::XactStatus {
         crate::eval::XactView::new(None, &self.shared.tx_versions).status(v)

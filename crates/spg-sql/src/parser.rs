@@ -776,6 +776,7 @@ mod sequence_options;
 mod signature;
 mod statistics;
 mod time_zone_value;
+mod trigger_referencing;
 mod truncate;
 mod ts_dict;
 mod type_attributes;
@@ -6699,6 +6700,7 @@ impl Parser {
             let _reftable = self.expect_ident_like()?;
         }
         self.consume_optional_deferrable_clauses()?;
+        let referencing = self.parse_trigger_referencing()?;
         // FOR EACH ROW / FOR EACH STATEMENT. FOR is a reserved
         // keyword (Token::For); EACH / ROW / STATEMENT are bare
         // idents.
@@ -6770,6 +6772,7 @@ impl Parser {
             for_each,
             function,
             update_columns,
+            referencing,
             when_condition,
         }))
     }
@@ -28180,17 +28183,9 @@ mod tests {
     // v7.30.2 (mailrs round-25 ask 2) — nesting / chain budgets must
     // surface as parse errors, never stack overflows (embed hosts
     // abort on overflow).
-    /// The nesting budget is a COUNT; what it has to fit inside is a
-    /// number of BYTES, and only one of those two is stable across
-    /// compiler versions. Round 847 measured 30,336 bytes per level
-    /// after a toolchain move, which puts 64 levels at 1.94 MB and
-    /// overflows a 2 MiB thread — `nesting_budget_errors_cleanly`
-    /// aborted instead of erroring, which is precisely the outcome it
-    /// exists to rule out.
-    ///
-    /// So the budget is metered rather than assumed. The ceiling leaves
-    /// the depth SPG advertises fitting in a default 2 MiB thread with
-    /// room to spare, in the debug build, where frames are widest.
+    /// The budget is a count of levels, the stack a number of bytes per
+    /// level that moves with the compiler, so it is measured: the depth
+    /// advertised fits a default 2 MiB thread in a debug build.
     #[test]
     fn nesting_frame_cost_stays_under_ceiling() {
         // Room for MAX_NEST_DEPTH levels inside 1.2 MB, so a 2 MiB

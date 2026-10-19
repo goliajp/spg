@@ -2940,28 +2940,9 @@ impl Engine {
             }
             Statement::Insert(mut s) => {
                 self.validate_insert(&s, self.active_catalog())?;
-                // scalar subqueries in VALUES are resolved before the row
-                // walk, as UPDATE and DELETE do; not with a WITH clause,
-                // whose temps are not installed yet
+                // not with a WITH clause, whose temps are not installed yet
                 if s.ctes.is_empty() {
-                    for row in &mut s.rows {
-                        for e in row.iter_mut() {
-                            self.resolve_expr_subqueries(e, cancel)?;
-                        }
-                    }
-                    if let Some(clause) = &mut s.on_conflict
-                        && let spg_sql::ast::OnConflictAction::Update {
-                            assignments,
-                            where_,
-                        } = &mut clause.action
-                    {
-                        for (_, e) in assignments.iter_mut() {
-                            self.resolve_expr_subqueries(e, cancel)?;
-                        }
-                        if let Some(w) = where_ {
-                            self.resolve_expr_subqueries(w, cancel)?;
-                        }
-                    }
+                    self.resolve_insert_subqueries(&mut s, cancel)?;
                 }
                 // n_tup_ins goes to the statement's target (a routed insert
                 // charges the parent, and ON CONFLICT updates count here)

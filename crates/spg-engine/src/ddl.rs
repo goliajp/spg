@@ -4408,18 +4408,9 @@ impl Engine {
             )));
         };
         ci.table = child_name.to_string();
-        // 9.0.0 — the child's index is named the way PostgreSQL names
-        // one: after the CHILD and its columns. Measured on PG 18.6,
-        // `CREATE INDEX pt_v ON pt (v)` over a partition `pt1` gives
-        // `pt1_v_idx` there; SPG suffixed the parent's name instead
-        // (`pt_v__pt1`), which is a name no PostgreSQL client expects
-        // and which a dump would restore under.
-        //
-        // Clearing it hands the name to `choose_auto_index_name`, the
-        // same generator an unnamed `CREATE INDEX` on the child uses,
-        // so the two cannot disagree. Replay stays idempotent because
-        // the generated name is a function of the child and its
-        // columns, and `if_not_exists` below matches it.
+        // the child's index is named after the child and its columns, as on
+        // PostgreSQL (`pt1_v_idx`), by the generator an unnamed CREATE INDEX
+        // uses; replay regenerates the same name
         ci.name = String::new();
         // IF NOT EXISTS to make replay idempotent — when this is
         // called from the CREATE INDEX ON parent fan-out we want to
@@ -5443,6 +5434,7 @@ impl Engine {
         let mut s = s;
         s.table = self.trigger_target(&s.table)?;
         self.check_trigger_when(&s)?;
+        let (old_table, new_table) = crate::transition_tables::names(&s)?;
         // v7.39 (round 137) — INSTEAD OF triggers may only target views; BEFORE /
         // AFTER row triggers may only target base tables. PG's exact wording.
         let target_is_view = self.active_catalog().has_view(&s.table);
@@ -5488,6 +5480,8 @@ impl Engine {
                 .as_ref()
                 .map(|e| e.to_string())
                 .unwrap_or_default(),
+            old_table,
+            new_table,
         };
         self.active_catalog_mut()
             .create_trigger(def, s.or_replace)

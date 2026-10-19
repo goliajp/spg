@@ -58,11 +58,12 @@ pub(crate) fn trigger_def(
         alloc::format!(" WHEN ({pred})")
     };
     Some(alloc::format!(
-        "CREATE TRIGGER {} {} {} ON {} FOR EACH {level}{when} EXECUTE FUNCTION {}()",
+        "CREATE TRIGGER {} {} {} ON {}{} FOR EACH {level}{when} EXECUTE FUNCTION {}()",
         t.name,
         t.timing.to_ascii_uppercase(),
         events.join(" OR "),
         relation_shown(&t.table, qualify, !pretty),
+        referencing(t),
         match spg_sql::namespace::split_key(&t.function) {
             (schema, name) if qualify || schema != "public" => alloc::format!("{schema}.{name}"),
             (_, name) => alloc::string::String::from(name),
@@ -78,4 +79,25 @@ pub(crate) fn relation_shown(key: &str, public_hidden: bool, always: bool) -> St
         return String::from(bare);
     }
     alloc::format!("{schema}.{bare}")
+}
+
+/// ` REFERENCING OLD TABLE AS x NEW TABLE AS y`, as much as `t` declares.
+fn referencing(t: &spg_storage::TriggerDef) -> String {
+    let mut out = String::new();
+    for (side, name) in [("OLD", &t.old_table), ("NEW", &t.new_table)] {
+        if !name.is_empty() {
+            out.push_str(if out.is_empty() { " REFERENCING" } else { "" });
+            out.push_str(&alloc::format!(" {side} TABLE AS {name}"));
+        }
+    }
+    out
+}
+
+/// A `pg_trigger` transition table name: NULL for none.
+pub(crate) fn transition_name(name: &str) -> Value<'static> {
+    if name.is_empty() {
+        Value::Null
+    } else {
+        Value::text(String::from(name))
+    }
 }

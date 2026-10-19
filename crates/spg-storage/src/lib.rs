@@ -3916,31 +3916,10 @@ impl Index {
         }
     }
 
-    /// v7.38.19 — the largest integer key this index holds.
-    ///
-    /// For the one question it answers — what number comes next for a
-    /// `serial` column — a tree already knows, and knew all along.
-    /// [`Table::next_auto_value`] read every row instead:
-    ///
-    /// ```text
-    ///   rows in the table    one INSERT      PostgreSQL 18
-    ///      1,000              1.831 ms          1.245
-    ///     10,000              1.814             1.289
-    ///     50,000              2.703             1.386
-    ///    200,000              3.666             1.375
-    /// ```
-    ///
-    /// Theirs is flat because a sequence is a counter. Ours grew with
-    /// the table, so an ingest workload got slower the longer it ran.
-    ///
-    /// A dead row version's key is still in the tree, so this can be
-    /// HIGHER than the maximum over live rows. That is the safe
-    /// direction — it hands out a value no row has ever held — and it
-    /// is the direction PostgreSQL goes too, which never reuses a
-    /// number a deleted row was given.
-    ///
-    /// `None` = no B-tree, or its keys are not integers, and the caller
-    /// falls back to the scan.
+    /// The largest integer key this index holds, for a `serial` column's
+    /// next value without reading every row. A dead version's key counts,
+    /// so it can exceed the live maximum: the safe side, which PostgreSQL
+    /// takes too. `None`: no B-tree or not integer keys (the caller scans).
     pub fn max_int_key(&self) -> Option<i64> {
         let IndexKind::BTree(map) = &self.kind else {
             return None;
@@ -5932,6 +5911,9 @@ pub struct TriggerDef {
     pub enabled: u8,
     /// The deparsed `WHEN ( condition )`, re-parsed at fire time; empty without one.
     pub when_condition: String,
+    /// The `REFERENCING OLD TABLE` / `NEW TABLE` names; empty without one.
+    pub old_table: String,
+    pub new_table: String,
 }
 
 /// A query-rewrite RULE, keyed by `(name, table)`; its texts are re-parsed at rewrite time.
@@ -9773,8 +9755,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v122 its event triggers; v123 its text search dictionaries; v124 an operator's
 /// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences; v127
 /// replica identities; v128 a trigger's REPLICA / ALWAYS firing; v129 a foreign key's;
-/// v130 a rule's.
-const FILE_VERSION: u8 = 130;
+/// v130 a rule's; v131 a trigger's transition tables.
+const FILE_VERSION: u8 = 131;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10986,8 +10968,11 @@ impl Catalog {
             } else {
                 u8::from(td.enabled != b'D')
             });
-            // v7.39 (round 138) — WHEN condition text (FILE_VERSION 70+).
             write_str(&mut out, &td.when_condition);
+            if version >= 131 {
+                write_str(&mut out, &td.old_table);
+                write_str(&mut out, &td.new_table);
+            }
         }
         // v7.17.0 Phase 1.1 — SEQUENCE catalog block (FILE_VERSION 26+).
         write_u32(
@@ -11520,11 +11505,15 @@ impl Catalog {
                 };
                 // v7.39 (round 138) — WHEN condition text added at FILE_VERSION
                 // 70; older catalogs read back empty (no WHEN filter).
-                let when_condition = if version >= 70 {
-                    cur.read_str()?
-                } else {
-                    String::new()
+                let read = |cur: &mut Cursor, since: u8| {
+                    if version >= since {
+                        cur.read_str()
+                    } else {
+                        Ok(String::new())
+                    }
                 };
+                let when_condition = read(&mut cur, 70)?;
+                let (old_table, new_table) = (read(&mut cur, 131)?, read(&mut cur, 131)?);
                 cat.triggers.make_mut().push(TriggerDef {
                     name,
                     table,
@@ -11535,6 +11524,8 @@ impl Catalog {
                     update_columns,
                     enabled,
                     when_condition,
+                    old_table,
+                    new_table,
                 });
             }
         }

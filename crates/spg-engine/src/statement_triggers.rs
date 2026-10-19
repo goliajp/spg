@@ -113,7 +113,19 @@ impl Engine {
                 if !triggers::trigger_when_holds(when, None, None, &columns)? {
                     continue;
                 }
+                let after = timing.eq_ignore_ascii_case("AFTER");
+                let ctes = if after {
+                    self.transition_ctes(table, name, event)?
+                } else {
+                    Vec::new()
+                };
+                let own = (!ctes.is_empty()).then(|| self.reader_with(table, ctes.clone()));
                 let sink = triggers::NoticeSink::default();
+                let meta = triggers::TgMeta {
+                    op: event,
+                    name,
+                    level: "STATEMENT",
+                };
                 let fired = triggers::fire_row_trigger_reading(
                     function,
                     (None, None),
@@ -121,17 +133,16 @@ impl Engine {
                     &columns,
                     &[],
                     cfg.as_deref(),
-                    timing.eq_ignore_ascii_case("AFTER"),
-                    &triggers::TgMeta {
-                        op: event,
-                        name,
-                        level: "STATEMENT",
-                    },
+                    after,
+                    &meta,
                     Some(&sink),
-                    reader.as_ref(),
+                    own.as_ref().or(reader.as_ref()),
                 );
                 self.queue_raised(sink.into_inner());
-                let (_, deferred) = fired.map_err(triggers::trigger_error_to_engine)?;
+                let (_, mut deferred) = fired.map_err(triggers::trigger_error_to_engine)?;
+                for d in &mut deferred {
+                    crate::transition_tables::with_ctes(&mut d.stmt, &ctes);
+                }
                 self.execute_deferred_trigger_stmts(deferred, cancel)?;
             }
         }
@@ -150,7 +161,12 @@ impl Engine {
             return run(self);
         };
         self.fire_statement_triggers(&table, &events, "BEFORE", cancel)?;
-        let r = run(self)?;
+        let collecting = self.begin_transitions(&table);
+        let r = run(self).inspect_err(|_| {
+            if collecting {
+                self.end_transitions();
+            }
+        })?;
         let wrote = match &r {
             crate::QueryResult::CommandOk { affected, .. } => *affected > 0,
             crate::QueryResult::Rows { rows, .. } => !rows.is_empty(),
@@ -166,7 +182,7 @@ impl Engine {
             self.fire_statement_triggers(child, &[event], "BEFORE", cancel)?;
         }
         events.reverse();
-        self.fire_statement_triggers(&table, &events, "AFTER", cancel)?;
+        self.finish_transitions(&table, &events, collecting, cancel)?;
         for (child, event) in &children {
             self.fire_statement_triggers(child, &[event], "AFTER", cancel)?;
         }
@@ -207,48 +223,6 @@ impl Engine {
         out
     }
 
-    /// `COPY table STATEMENT TRIGGERS BEFORE | AFTER`: around a COPY's rows,
-    /// its INSERT statement triggers, once; between the two the session's
-    /// INSERTs into the table fire none.
-    pub(crate) fn copy_statement_triggers(
-        &mut self,
-        table: &str,
-        before: bool,
-        cancel: CancelToken<'_>,
-    ) -> Result<(), EngineError> {
-        let Some(key) = self
-            .active_catalog()
-            .get(table)
-            .map(|t| t.schema().name.clone())
-        else {
-            return Err(EngineError::Storage(
-                spg_storage::StorageError::TableNotFound { name: table.into() },
-            ));
-        };
-        if before {
-            self.fire_statement_triggers(&key, &["INSERT"], "BEFORE", cancel)?;
-            self.sess_mut().copy_hold = Some(key);
-            return Ok(());
-        }
-        if self.sess().copy_hold.as_deref() == Some(key.as_str()) {
-            self.sess_mut().copy_hold = None;
-            self.fire_statement_triggers(&key, &["INSERT"], "AFTER", cancel)?;
-        }
-        Ok(())
-    }
-
-    /// A transaction ending with a COPY's triggers still held: COMMIT
-    /// fires its AFTER ones first, ROLLBACK drops them.
-    pub(crate) fn end_copy_hold(&mut self, commit: bool) -> Result<(), EngineError> {
-        let Some(key) = self.sess_mut().copy_hold.take() else {
-            return Ok(());
-        };
-        if commit {
-            self.fire_statement_triggers(&key, &["INSERT"], "AFTER", CancelToken::none())?;
-        }
-        Ok(())
-    }
-
     /// What a statement fires statement triggers on, when any trigger exists.
     pub(crate) fn statement_fires(&self, stmt: &Statement) -> Option<(String, Vec<&'static str>)> {
         if self.active_catalog().triggers().is_empty() {
@@ -272,46 +246,5 @@ impl Engine {
             self.fire_statement_triggers(t, &["TRUNCATE"], "AFTER", cancel)?;
         }
         Ok(r)
-    }
-
-    /// `COPY table STATEMENT TRIGGERS …`, which only a transaction block may
-    /// run: the transaction's end is what bounds what it holds.
-    pub(crate) fn exec_copy_statement_triggers(
-        &mut self,
-        table: &str,
-        before: bool,
-        cancel: CancelToken<'_>,
-    ) -> Result<crate::QueryResult, EngineError> {
-        if !self.current_tx.is_some_and(|tx| self.is_tx_open(tx)) {
-            return Err(EngineError::Unsupported(String::from(
-                "COPY STATEMENT TRIGGERS can only be used in transaction blocks",
-            )));
-        }
-        // only for a table one may insert into, as COPY FROM requires
-        self.acl_require_write_columns(table, &[], spg_storage::priv_bits::INSERT)?;
-        self.copy_statement_triggers(table, before, cancel)?;
-        Ok(crate::QueryResult::CommandOk {
-            affected: 0,
-            modified_catalog: false,
-        })
-    }
-
-    /// Around an embedded COPY's rows, the statements a server logs a COPY
-    /// with, run as one would run them; none outside a transaction.
-    pub(crate) fn copy_trigger_statement(
-        &mut self,
-        table: &str,
-        table_qualified: bool,
-        before: bool,
-    ) -> Result<(), EngineError> {
-        if !self.is_tx_open(crate::IMPLICIT_TX) {
-            return Ok(());
-        }
-        let stmt = Statement::CopyStatementTriggers {
-            table: String::from(table),
-            table_qualified,
-            before,
-        };
-        self.execute(&alloc::format!("{stmt}")).map(drop)
     }
 }

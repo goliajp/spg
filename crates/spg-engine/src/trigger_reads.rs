@@ -20,6 +20,8 @@ use crate::{CancelToken, Engine, QueryResult};
 pub(crate) struct TriggerReader {
     engine: Engine,
     target: String,
+    /// the trigger's transition tables, ahead of each query's own WITH
+    ctes: Vec<spg_sql::ast::Cte>,
 }
 
 impl Engine {
@@ -48,7 +50,18 @@ impl Engine {
         defs.into_iter().any(reads).then(|| TriggerReader {
             engine: self.trigger_reader(),
             target,
+            ctes: Vec::new(),
         })
+    }
+
+    /// A reader whose queries see the transition tables `ctes`.
+    pub(crate) fn reader_with(&self, table: &str, ctes: Vec<spg_sql::ast::Cte>) -> TriggerReader {
+        let target = self.table_key(table).unwrap_or_else(|| String::from(table));
+        TriggerReader {
+            engine: self.trigger_reader(),
+            target,
+            ctes,
+        }
     }
 
     /// An engine over this one's catalog and session, for reading.
@@ -124,6 +137,15 @@ impl TriggerReader {
                     detail: "a trigger's query must be a SELECT".into(),
                 },
             });
+        };
+        let with_ctes;
+        let s = if self.ctes.is_empty() {
+            s
+        } else {
+            let mut own = s.clone();
+            own.ctes.splice(0..0, self.ctes.iter().cloned());
+            with_ctes = own;
+            &with_ctes
         };
         self.engine
             .exec_select_cancel(s, CancelToken::none())
