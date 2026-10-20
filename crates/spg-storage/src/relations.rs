@@ -260,6 +260,7 @@ impl Catalog {
                 self.set_object_acl(b'v', oid, None);
                 self.forget_view_column_acls(oid);
                 self.set_view_options(oid, alloc::vec::Vec::new());
+                self.forget_view_defaults(oid);
             }
             self.forget_oid(OidClass::View, name);
         }

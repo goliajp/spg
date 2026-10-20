@@ -153,32 +153,20 @@ impl Engine {
         if self.sess().speaks_mysql {
             return Ok(());
         }
+        if crate::subquery::expr_has_subquery(e) {
+            return Err(EngineError::Unsupported(String::from(
+                "cannot use subquery in DEFAULT expression",
+            )));
+        }
+        // an untyped constant is read as the column's type now
+        if let Expr::Literal(spg_sql::ast::Literal::String(s)) = &*e
+            && col.user_enum_type.is_none()
+        {
+            let text = spg_storage::Value::text(s.clone());
+            crate::coerce_value(text, col.ty, &col.name, 0)?;
+        }
         let none = Scope { tables: Vec::new() };
         assign(e, col, &none, self.active_catalog(), "default expression")
-    }
-
-    /// [`Self::fit_default`] for `ALTER COLUMN … SET DEFAULT`, answering
-    /// the default as written, which is what the catalog shows.
-    pub(crate) fn fit_set_default(
-        &self,
-        tbl: &str,
-        column: &str,
-        e: &mut Expr,
-    ) -> Result<Expr, EngineError> {
-        let cat = self.active_catalog();
-        let col = cat.get(tbl).and_then(|t| {
-            t.schema()
-                .columns
-                .iter()
-                .find(|c| c.name.eq_ignore_ascii_case(column))
-        });
-        let Some(col) = col.cloned() else {
-            return Ok(e.clone());
-        };
-        self.fold_relative_default(e, col.ty)?;
-        let written = e.clone();
-        self.fit_default(&col, e)?;
-        Ok(written)
     }
 }
 

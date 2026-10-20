@@ -233,6 +233,16 @@ pub fn word_position(input: &str, dialect: lexer::Dialect, w: &str) -> Option<us
     text.position(i)
 }
 
+/// The 1-based position of the first `(` that opens a subquery, in PG text.
+#[must_use]
+pub fn subquery_position(input: &str) -> Option<usize> {
+    let text = Text::of(input, lexer::Dialect::PG)?;
+    let toks = &text.tokens;
+    let i = (1..toks.len())
+        .find(|&i| matches!((&toks[i - 1], &toks[i]), (Token::LParen, Token::Select)))?;
+    text.position(i - 1)
+}
+
 /// The 1-based position of the first operator token spelled `op`.
 #[must_use]
 pub fn operator_position(input: &str, dialect: lexer::Dialect, op: &str) -> Option<usize> {

@@ -12,6 +12,7 @@ use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 pub(crate) mod merge_returning;
 pub(crate) mod returning;
 mod source_leaves;
+mod view_instead;
 mod view_shape;
 
 pub(crate) use view_shape::ViewNotUpdatable;
@@ -4603,136 +4604,10 @@ impl Engine {
         })
     }
 
-    /// v7.39 (round 137) — INSERT through a view carrying an INSTEAD OF INSERT
-    /// trigger: build a NEW row over the view's columns for each VALUES tuple and
-    /// fire the trigger(s). The function body does the real write; no row is
-    /// written to the view itself.
-    fn exec_insert_view_instead_of(
-        &mut self,
-        stmt: &spg_sql::ast::InsertStatement,
-        triggers_list: Vec<(
-            spg_storage::FunctionDef,
-            alloc::string::String,
-            alloc::string::String,
-        )>,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        let view_def = self
-            .active_catalog()
-            .views_all()
-            .get(&stmt.table)
-            .cloned()
-            .ok_or_else(|| {
-                EngineError::Storage(StorageError::TableNotFound {
-                    name: stmt.table.clone(),
-                })
-            })?;
-        let body = match spg_sql::parser::parse_statement(&view_def.body) {
-            Ok(spg_sql::ast::Statement::Select(b)) => b,
-            _ => {
-                return Err(EngineError::Unsupported(
-                    "INSTEAD OF: view body is not a SELECT".into(),
-                ));
-            }
-        };
-        let cols = self.view_output_columns(&body, &view_def.columns)?;
-        let col_schemas: Vec<ColumnSchema> = cols
-            .iter()
-            .map(|(n, t)| ColumnSchema::new(n.clone(), *t, true))
-            .collect();
-        let trigger_cfg: Option<String> = self
-            .sess()
-            .session_params
-            .get("default_text_search_config")
-            .cloned();
-        let eval_ctx = self.ev_ctx(&[], None);
-        let empty = Row::new(Vec::new());
-        let mut deferred_all: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
-        let trigger_reader = self.reader_for(&stmt.table, triggers_list.iter().map(|(fd, ..)| fd));
-        let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
-        let mut returned: Vec<Row<'static>> = Vec::new();
-        let mut affected = 0usize;
-        for tuple in &stmt.rows {
-            let mut new_vals: Vec<Value<'static>> = alloc::vec![Value::Null; col_schemas.len()];
-            match &stmt.columns {
-                Some(names) => {
-                    for (name, expr) in names.iter().zip(tuple) {
-                        let pos = col_schemas
-                            .iter()
-                            .position(|c| &c.name == name)
-                            .ok_or_else(|| {
-                                EngineError::Eval(EvalError::ColumnNotFound {
-                                    token: spg_sql::ast::SrcToken::NONE,
-                                    name: name.clone(),
-                                })
-                            })?;
-                        new_vals[pos] =
-                            self.eval_expr_with_correlated(expr, &empty, &eval_ctx, cancel, None)?;
-                    }
-                }
-                None => {
-                    for (i, expr) in tuple.iter().enumerate() {
-                        if let Some(slot) = new_vals.get_mut(i) {
-                            *slot = self
-                                .eval_expr_with_correlated(expr, &empty, &eval_ctx, cancel, None)?;
-                        }
-                    }
-                }
-            }
-            // The row RETURNING projects over is the one the trigger returns
-            // (chained through multiple INSTEAD OF triggers); RETURN NULL skips.
-            let mut current = Row::new(new_vals);
-            let mut skipped = false;
-            for (fd, _when, tgname) in &triggers_list {
-                let raise_sink = triggers::NoticeSink::default();
-                let fired = triggers::fire_row_trigger_reading(
-                    fd,
-                    (Some(current.clone()), None),
-                    &stmt.table,
-                    &col_schemas,
-                    &[],
-                    trigger_cfg.as_deref(),
-                    false,
-                    &triggers::TgMeta {
-                        op: "INSERT",
-                        name: tgname,
-                        level: "ROW",
-                    },
-                    Some(&raise_sink),
-                    trigger_reader.as_ref(),
-                );
-                raised_notices.extend(raise_sink.into_inner());
-                let (outcome, deferred) =
-                    fired.map_err(|e| crate::triggers::trigger_error_to_engine(e))?;
-                deferred_all.extend(deferred);
-                match outcome {
-                    triggers::TriggerOutcome::Row(r) => current = r,
-                    triggers::TriggerOutcome::Skip => {
-                        skipped = true;
-                        break;
-                    }
-                }
-            }
-            if !skipped {
-                returned.push(current);
-                affected += 1;
-            }
-        }
-        self.queue_raised(raised_notices);
-        self.execute_deferred_trigger_stmts(deferred_all, cancel)?;
-        if let Some(items) = &stmt.returning {
-            return self.project_instead_of_returning(items, &stmt.table, &col_schemas, &returned);
-        }
-        Ok(QueryResult::CommandOk {
-            affected,
-            modified_catalog: true,
-        })
-    }
-
     /// v7.39 (round 137, Phase 3) — project a RETURNING list over the rows an
     /// INSTEAD OF trigger returned (NEW for INSERT/UPDATE, OLD for DELETE). The
     /// items resolve against the view's column schema.
-    fn project_instead_of_returning(
+    pub(super) fn project_instead_of_returning(
         &self,
         items: &[spg_sql::ast::SelectItem],
         view_name: &str,
@@ -5155,6 +5030,9 @@ impl Engine {
         // v7.39 (round 137) — INSTEAD OF INSERT trigger on the target view: fire
         // the trigger per row instead of the auto-updatable redirect. The
         // function body does the real write. Takes precedence over redirect.
+        if let Some(done) = self.insert_view_by_rules(&stmt)? {
+            return Ok(done);
+        }
         let iof_triggers = self.snapshot_row_triggers(&stmt.table, "INSERT", "INSTEAD OF");
         if !iof_triggers.is_empty() {
             return self.exec_insert_view_instead_of(&stmt, iof_triggers, CancelToken::none());

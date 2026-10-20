@@ -14,7 +14,7 @@ use crate::{Engine, EngineError};
 impl Engine {
     /// The view's columns in attribute number order.
     pub(crate) fn view_column_names(&self, key: &str) -> Vec<String> {
-        crate::describe::describe_view_columns(self.active_catalog(), key)
+        crate::describe::describe_view_key_columns(self.active_catalog(), key)
             .into_iter()
             .map(|c| c.name)
             .collect()
@@ -162,7 +162,7 @@ pub(crate) fn view_column_privilege_rows(
         let Some(oid) = cat.oid_of(spg_storage::OidClass::View, key) else {
             continue;
         };
-        let names = crate::describe::describe_view_columns(cat, key);
+        let names = crate::describe::describe_view_key_columns(cat, key);
         let nsp = String::from(cat.listed_schema(key));
         let rel = String::from(spg_sql::namespace::bare_of(key));
         for (i, col) in names.iter().enumerate() {

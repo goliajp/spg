@@ -612,10 +612,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "42501"
     } else if msg.contains("role \"") && msg.contains("does not exist") {
         "42704"
-    // emptying a referenced table, a column in a DEFAULT, retyping a column
-    // a view reads: 0A000 on PG, with no "do it anyway"
+    // emptying a referenced table, a DEFAULT naming a column or a subquery, retyping a viewed column
     } else if msg.contains("cannot truncate a table referenced in a foreign key constraint")
-        || msg.contains("cannot use column reference in DEFAULT expression")
+        || (msg.contains("cannot use ") && msg.contains(" in DEFAULT expression"))
         || msg.contains("cannot alter type of a column used by a view or rule")
     {
         "0A000"

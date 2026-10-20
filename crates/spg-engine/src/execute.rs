@@ -2352,6 +2352,10 @@ impl Engine {
                 "cannot execute {tag} in a read-only transaction"
             )));
         }
+        let stmt = match self.relation_kind_gate(stmt)? {
+            core::ops::ControlFlow::Continue(stmt) => stmt,
+            core::ops::ControlFlow::Break(done) => return Ok(done),
+        };
         // calls that change engine state (writing functions, sequences,
         // advisory locks, `pg_sleep`, large objects) resolved before every
         // statement; `nextval` / `currval` outside VALUES draw per row
@@ -2370,10 +2374,6 @@ impl Engine {
         // v7.39 (read01 round 57) — the table-privilege gate. A superuser
         // session (the default login, or `SET ROLE admin`) skips it entirely,
         // so nothing changes for a customer who never assumes another role.
-        stmt = match self.relation_kind_gate(stmt)? {
-            core::ops::ControlFlow::Continue(stmt) => stmt,
-            core::ops::ControlFlow::Break(done) => return Ok(done),
-        };
         self.acl_check_statement(&stmt)?;
         // MySQL commits an open transaction before it runs DDL (and before
         // a nested START TRANSACTION), where PG keeps the DDL inside it.
@@ -3387,6 +3387,12 @@ impl Engine {
                     {
                         Some(self.canonical_ts_config(s)?)
                     }
+                    // `SET search_path = ''` is `""`; set_config keeps ''
+                    spg_sql::ast::SetValue::String(s)
+                        if name.eq_ignore_ascii_case("search_path") && s.trim().is_empty() =>
+                    {
+                        Some(String::from("\"\""))
+                    }
                     _ => None,
                 };
                 let value = config.map_or(value, spg_sql::ast::SetValue::String);
@@ -3402,16 +3408,9 @@ impl Engine {
                     modified_catalog: false,
                 })
             }
-            // v7.38 轴 4 — `SET TRANSACTION ISOLATION LEVEL …`. The
-            // surface is recorded on `Engine::current_isolation_level`
-            // and visible via `SHOW transaction_isolation`. Behavioural
-            // v7.39 — this comment used to end "today every level reads
-            // as effective READ COMMITTED". That stopped being true in
-            // v7.37.15, which caches the BEGIN snapshot for RR/SER;
-            // measured against PG 18.6, an open REPEATABLE READ
-            // transaction does not see a concurrent commit and a READ
-            // COMMITTED one does. The comment outlived the code by
-            // three versions.
+            // `SET TRANSACTION ISOLATION LEVEL …`, recorded on
+            // `Engine::current_isolation_level` and read by SHOW; REPEATABLE
+            // READ and SERIALIZABLE keep the BEGIN snapshot, as on PG 18.6
             Statement::SetTransaction { modes } => self.apply_set_transaction(modes),
             // `SHOW <parameter>`: one TEXT cell, as psql expects; a SET
             // override wins over the preset that pg_settings reports

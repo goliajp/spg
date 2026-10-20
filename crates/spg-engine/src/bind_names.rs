@@ -89,10 +89,12 @@ fn bind(cat: &Catalog, name: &mut String, exact: bool) {
         if !holds(cat, &key) {
             return;
         }
-        // the stored key, unless the path takes the bare name to another
-        // schema's relation: then a spelling every lookup takes exactly
+        // the stored key when the path takes the bare name to it; otherwise
+        // (another schema's relation, or none) a spelling every lookup takes
+        // exactly, since a bare key is looked up along the path
         *name = match cat.path_key(bare) {
-            Some(other) if exact && other != key => alloc::format!("{SEP}{PUBLIC}{SEP}{bare}"),
+            Some(other) if other == key => key,
+            _ if exact => alloc::format!("{SEP}{PUBLIC}{SEP}{bare}"),
             _ => key,
         };
         return;
@@ -152,6 +154,7 @@ fn written_names<'a>(
         Statement::CreateRule(c) => rel.push(&mut c.table),
         Statement::CreateStatistics { table, .. } => kept.push(table),
         Statement::AlterSequence(s) => rel.push(&mut s.name),
+        Statement::AlterViewOptions(a) => rel.push(&mut a.name),
         Statement::AlterTable(a) => {
             rel.push(&mut a.name);
             for t in &mut a.targets {

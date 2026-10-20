@@ -92,7 +92,7 @@ fn relation_attnums(cat: &Catalog, key: &str) -> Vec<(String, i32)> {
             .map(|i| (s.columns[i].name.clone(), i32::from(s.attnum_of(i))))
             .collect();
     }
-    crate::describe::describe_view_columns(cat, key)
+    crate::describe::describe_view_key_columns(cat, key)
         .into_iter()
         .zip(1..)
         .map(|(c, n)| (c.name, n))

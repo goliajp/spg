@@ -106,3 +106,32 @@ impl SequenceDef {
         Ok(value)
     }
 }
+
+impl crate::SequenceDataType {
+    /// PG default min/max per AS clause.
+    pub fn default_bounds(self, increment_positive: bool) -> (i64, i64) {
+        match self {
+            Self::SmallInt => {
+                if increment_positive {
+                    (1, i64::from(i16::MAX))
+                } else {
+                    (i64::from(i16::MIN), -1)
+                }
+            }
+            Self::Int => {
+                if increment_positive {
+                    (1, i64::from(i32::MAX))
+                } else {
+                    (i64::from(i32::MIN), -1)
+                }
+            }
+            Self::BigInt => {
+                if increment_positive {
+                    (1, i64::MAX)
+                } else {
+                    (i64::MIN, -1)
+                }
+            }
+        }
+    }
+}

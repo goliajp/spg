@@ -46,13 +46,14 @@ impl Parser {
         {
             return Ok(Some(alter));
         }
-        // ALTER VIEW takes ALTER TABLE's ENABLE / DISABLE, which refuse a view
-        let switch =
-            |w: &str| w.eq_ignore_ascii_case("enable") || w.eq_ignore_ascii_case("disable");
-        if matches!(kind, AlterObjectKind::View)
-            && matches!(self.peek(), Token::Ident(w) if switch(w))
-        {
-            let targets = self.parse_alter_table_subaction()?;
+        // ALTER VIEW takes ALTER TABLE's subcommands: a column's default,
+        // and the rest, which refuse a view
+        if matches!(kind, AlterObjectKind::View) {
+            let mut targets = self.parse_alter_table_subaction()?;
+            while matches!(self.peek(), Token::Comma) {
+                self.advance();
+                targets.extend(self.parse_alter_table_subaction()?);
+            }
             let only = false;
             return Ok(Some(Statement::AlterTable(
                 crate::ast::AlterTableStatement {

@@ -20,6 +20,7 @@ use crate::EngineError;
 use crate::system_catalog::pg_type_oid;
 
 mod rows;
+mod set_default;
 mod settled;
 mod statements;
 

@@ -41,11 +41,13 @@ pub(crate) fn required(stmt: &Statement) -> Option<&str> {
 impl Engine {
     /// `stmt` checked for the kind of relation it names; `Break` when
     /// `IF EXISTS` skips a missing one. `ALTER TABLE` on a view, a
-    /// materialized view or a sequence comes back as that object's form.
+    /// materialized view or a sequence comes back as that object's form,
+    /// and an INSERT or UPDATE through a view with the view's defaults.
     pub(crate) fn relation_kind_gate(
         &mut self,
-        stmt: Statement,
+        mut stmt: Statement,
     ) -> Result<ControlFlow<QueryResult, Statement>, EngineError> {
+        self.with_view_defaults(&mut stmt)?;
         let (kind, name, if_exists) = match &stmt {
             Statement::AlterObjectRename {
                 kind,

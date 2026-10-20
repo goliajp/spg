@@ -74,6 +74,7 @@ mod unlogged;
 mod user_casts;
 mod user_operators;
 mod view_column_acls;
+mod view_defaults;
 pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
 pub use collations::CollationDef;
@@ -5687,6 +5688,8 @@ pub struct Catalog {
     ts_dicts: CowMeta<BTreeMap<String, TsDictDef>>,
     /// A view's `WITH (…)` options besides `check_option`, by its oid.
     view_options: CowMeta<BTreeMap<u32, Vec<(String, String)>>>,
+    /// A view's column defaults, by its oid (see `view_defaults`).
+    view_defaults: CowMeta<BTreeMap<u32, Vec<(u16, String)>>>,
     /// The role that created each view and user-defined type (`relowner`,
     /// `typowner`), whose definitions have no room for one; keyed as the
     /// dirty window keys them. Persisted from FILE_VERSION 100.
@@ -6168,70 +6171,7 @@ pub struct ViewDef {
     pub check_option: u8,
 }
 
-impl SequenceDataType {
-    /// PG default min/max per AS clause.
-    pub fn default_bounds(self, increment_positive: bool) -> (i64, i64) {
-        match self {
-            Self::SmallInt => {
-                if increment_positive {
-                    (1, i64::from(i16::MAX))
-                } else {
-                    (i64::from(i16::MIN), -1)
-                }
-            }
-            Self::Int => {
-                if increment_positive {
-                    (1, i64::from(i32::MAX))
-                } else {
-                    (i64::from(i32::MIN), -1)
-                }
-            }
-            Self::BigInt => {
-                if increment_positive {
-                    (1, i64::MAX)
-                } else {
-                    (i64::MIN, -1)
-                }
-            }
-        }
-    }
-}
-
 impl Catalog {
-    /// v7.37.15 (Phase D) — fleet-wide vacuum pass. Walks every
-    /// user table and reclaims rows whose delete-commit version is
-    /// older than `oldest_active_snapshot`. Returns an aggregated
-    /// report with per-table breakdown so hosts can emit metrics.
-    ///
-    /// `dry_run = true` reports the work without doing it. Use it
-    /// to estimate the cost before scheduling a real pass.
-    pub fn vacuum_all(
-        &mut self,
-        oldest_active_snapshot: u64,
-        dry_run: bool,
-    ) -> vacuum::VacuumReport {
-        let mut total = vacuum::VacuumReport::default();
-        // Snapshot the table names so we don't hold an immutable
-        // borrow during the get_mut loop.
-        let names: Vec<String> = self
-            .tables
-            .iter()
-            .map(|t| t.schema().name.clone())
-            .collect();
-        for name in names {
-            let Some(t) = self.get_by_key_mut(&name) else {
-                continue;
-            };
-            let r = t.vacuum(oldest_active_snapshot, dry_run);
-            if r.rows_reclaimed > 0 {
-                total.per_table.push((name, r.rows_reclaimed));
-            }
-            total.rows_reclaimed += r.rows_reclaimed;
-            total.rows_examined += r.rows_examined;
-        }
-        total
-    }
-
     pub fn new() -> Self {
         Self {
             cold_read_stats: ColdReadStats {
@@ -6279,6 +6219,7 @@ impl Catalog {
             event_triggers: CowMeta::inline(BTreeMap::new()),
             ts_dicts: CowMeta::inline(BTreeMap::new()),
             view_options: CowMeta::inline(BTreeMap::new()),
+            view_defaults: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
             oids: CowMeta::inline(BTreeMap::new()),
             next_oid: NEW_OID_FLOOR,
@@ -6716,7 +6657,14 @@ impl Catalog {
         {
             return mangled;
         }
-        name.into()
+        // a spelling for an exact lookup names the view stored under its key
+        match self
+            .view(name)
+            .filter(|_| name.starts_with(spg_sql::namespace::SEP))
+        {
+            Some(v) => v.name.clone(),
+            None => name.into(),
+        }
     }
 
     /// 9.0.0 — `ALTER MATERIALIZED VIEW old RENAME TO new`: the source
@@ -9755,8 +9703,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v122 its event triggers; v123 its text search dictionaries; v124 an operator's
 /// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences; v127
 /// replica identities; v128 a trigger's REPLICA / ALWAYS firing; v129 a foreign key's;
-/// v130 a rule's; v131 a trigger's transition tables.
-const FILE_VERSION: u8 = 131;
+/// v130 a rule's; v131 a trigger's transition tables; v132 a view's column defaults.
+const FILE_VERSION: u8 = 132;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11377,6 +11325,9 @@ impl Catalog {
         if version >= 127 {
             self.write_replica_identities(&mut out);
         }
+        if version >= 132 {
+            self.write_view_defaults(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -12025,6 +11976,9 @@ impl Catalog {
         }
         if version >= 127 {
             cat.read_replica_identities(&mut cur)?;
+        }
+        if version >= 132 {
+            cat.read_view_defaults(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

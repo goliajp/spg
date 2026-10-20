@@ -14071,25 +14071,21 @@ impl crate::Engine {
         ins: &spg_sql::ast::InsertStatement,
         cat: &spg_storage::Catalog,
     ) -> Result<(), EngineError> {
-        {
-            {
-                self.require_relation(cat, &ins.table)?;
-                self.check_rule_recursion(&ins.table, "INSERT")?;
-                let mut scope = self.check_dml_ctes(&ins.ctes, cat)?;
-                if let Some(sel) = &ins.select_source {
-                    self.check_select_relations(sel, cat, &mut scope)?;
-                }
-                if let Some(cols) = &ins.columns {
-                    self.require_target_columns(
-                        cat,
-                        &ins.table,
-                        ins.table_qualified,
-                        cols.iter().map(String::as_str),
-                    )?;
-                }
-                Ok(())
-            }
+        self.require_relation(cat, &ins.table, ins.table_qualified)?;
+        self.check_rule_recursion(&ins.table, "INSERT")?;
+        let mut scope = self.check_dml_ctes(&ins.ctes, cat)?;
+        if let Some(sel) = &ins.select_source {
+            self.check_select_relations(sel, cat, &mut scope)?;
         }
+        if let Some(cols) = &ins.columns {
+            self.require_target_columns(
+                cat,
+                &ins.table,
+                ins.table_qualified,
+                cols.iter().map(String::as_str),
+            )?;
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_update(
@@ -14097,35 +14093,31 @@ impl crate::Engine {
         upd: &spg_sql::ast::UpdateStatement,
         cat: &spg_storage::Catalog,
     ) -> Result<(), EngineError> {
-        {
-            {
-                self.require_relation(cat, &upd.table)?;
-                self.check_rule_recursion(&upd.table, "UPDATE")?;
-                self.check_dml_ctes(&upd.ctes, cat)?;
-                self.require_target_columns(
-                    cat,
-                    &upd.table,
-                    upd.table_qualified,
-                    upd.assignments.iter().map(|(c, _)| c.as_str()),
-                )?;
-                // a CTE puts names in scope this one does not have
-                let both = written_where(upd.from_sources.as_deref(), upd.where_.as_ref());
-                if upd.ctes.is_empty() {
-                    let shaped = dml_shaped_select(
-                        &upd.table,
-                        upd.alias.as_deref(),
-                        both.as_ref(),
-                        upd.returning.as_deref(),
-                        &upd.assignments,
-                        upd.from_sources.as_ref().map(|f| &f.from),
-                    );
-                    self.validate_clause_columns_in(&shaped, cat)?;
-                    let mysql = self.sess().speaks_mysql;
-                    crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
-                }
-                Ok(())
-            }
+        self.require_relation(cat, &upd.table, upd.table_qualified)?;
+        self.check_rule_recursion(&upd.table, "UPDATE")?;
+        self.check_dml_ctes(&upd.ctes, cat)?;
+        self.require_target_columns(
+            cat,
+            &upd.table,
+            upd.table_qualified,
+            upd.assignments.iter().map(|(c, _)| c.as_str()),
+        )?;
+        // a CTE puts names in scope this one does not have
+        let both = written_where(upd.from_sources.as_deref(), upd.where_.as_ref());
+        if upd.ctes.is_empty() {
+            let shaped = dml_shaped_select(
+                &upd.table,
+                upd.alias.as_deref(),
+                both.as_ref(),
+                upd.returning.as_deref(),
+                &upd.assignments,
+                upd.from_sources.as_ref().map(|f| &f.from),
+            );
+            self.validate_clause_columns_in(&shaped, cat)?;
+            let mysql = self.sess().speaks_mysql;
+            crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
         }
+        Ok(())
     }
 
     pub(crate) fn validate_delete(
@@ -14133,28 +14125,24 @@ impl crate::Engine {
         del: &spg_sql::ast::DeleteStatement,
         cat: &spg_storage::Catalog,
     ) -> Result<(), EngineError> {
-        {
-            {
-                self.require_relation(cat, &del.table)?;
-                self.check_rule_recursion(&del.table, "DELETE")?;
-                self.check_dml_ctes(&del.ctes, cat)?;
-                let both = written_where(del.using.as_deref(), del.where_.as_ref());
-                if del.ctes.is_empty() {
-                    let shaped = dml_shaped_select(
-                        &del.table,
-                        del.alias.as_deref(),
-                        both.as_ref(),
-                        del.returning.as_deref(),
-                        &[],
-                        del.using.as_ref().map(|f| &f.from),
-                    );
-                    self.validate_clause_columns_in(&shaped, cat)?;
-                    let mysql = self.sess().speaks_mysql;
-                    crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
-                }
-                Ok(())
-            }
+        self.require_relation(cat, &del.table, del.table_qualified)?;
+        self.check_rule_recursion(&del.table, "DELETE")?;
+        self.check_dml_ctes(&del.ctes, cat)?;
+        let both = written_where(del.using.as_deref(), del.where_.as_ref());
+        if del.ctes.is_empty() {
+            let shaped = dml_shaped_select(
+                &del.table,
+                del.alias.as_deref(),
+                both.as_ref(),
+                del.returning.as_deref(),
+                &[],
+                del.using.as_ref().map(|f| &f.from),
+            );
+            self.validate_clause_columns_in(&shaped, cat)?;
+            let mysql = self.sess().speaks_mysql;
+            crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
         }
+        Ok(())
     }
 
     /// The CTE bodies of a DML statement, checked as the SELECTs they
@@ -14175,8 +14163,13 @@ impl crate::Engine {
         Ok(scope)
     }
 
-    fn require_relation(&self, cat: &spg_storage::Catalog, name: &str) -> Result<(), EngineError> {
-        if self.relation_resolves(cat, name) {
+    fn require_relation(
+        &self,
+        cat: &Catalog,
+        name: &str,
+        qualified: bool,
+    ) -> Result<(), EngineError> {
+        if self.relation_resolves(cat, name) || cat.view_written(name, qualified).is_some() {
             return Ok(());
         }
         Err(EngineError::Storage(

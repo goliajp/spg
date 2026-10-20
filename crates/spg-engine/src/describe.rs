@@ -551,10 +551,8 @@ fn describe_select_items(
     out
 }
 
-/// v7.39 (round 268) — a view's output columns, resolved from its
-/// stored body. `information_schema.columns` had no rows at all for a
-/// view before this, so a reflection tool saw every view as a relation
-/// with no columns.
+/// A view's output columns, resolved from its stored body, by the name
+/// a statement writes.
 ///
 /// The namespace a view body resolves against is wider than the
 /// prepared-statement describe path builds: the primary may itself be a
@@ -565,24 +563,30 @@ pub(crate) fn describe_view_columns(catalog: &Catalog, view_name: &str) -> Vec<C
     describe_view_columns_depth(catalog, view_name, 0)
 }
 
-fn describe_view_columns_depth(
+/// The same for a stored key, which the search path does not decide.
+pub(crate) fn describe_view_key_columns(catalog: &Catalog, key: &str) -> Vec<ColumnSchema> {
+    let view = catalog.views_all().get(key);
+    view.map_or_else(Vec::new, |v| describe_view(catalog, v, 0))
+}
+
+fn describe_view_columns_depth(catalog: &Catalog, name: &str, depth: usize) -> Vec<ColumnSchema> {
+    let view = catalog.view(name);
+    view.map_or_else(Vec::new, |v| describe_view(catalog, v, depth))
+}
+
+fn describe_view(
     catalog: &Catalog,
-    view_name: &str,
+    view: &spg_storage::ViewDef,
     depth: usize,
 ) -> Vec<ColumnSchema> {
-    if depth > MAX_DESCRIBE_DEPTH {
-        return Vec::new();
-    }
-    let Some(view) = catalog.view(view_name) else {
-        return Vec::new();
-    };
     let Ok(Statement::Select(select)) = spg_sql::parser::parse_statement(&view.body) else {
         return Vec::new();
     };
-    // v7.39 (round 462) — the body resolves through the same namespace
-    // walk a top-level SELECT uses, so a view over a join, a derived
-    // table or a CTE describes exactly as that query would. The body was
-    // parsed as PostgreSQL just above, so that is the dialect it types in.
+    if depth > MAX_DESCRIBE_DEPTH {
+        return Vec::new();
+    }
+    // the body resolves as a top-level SELECT does (joins, derived tables,
+    // CTEs), typed as the PostgreSQL it was parsed as
     let typing = Typing::Evaluated(Dialect::Postgres);
     let mut out = describe_select_columns(&select, catalog, typing, &[], depth);
     // A rename list overrides the body's own names, positionally.
@@ -591,12 +595,7 @@ fn describe_view_columns_depth(
             slot.name = name.clone();
         }
     }
-    // Every column of a view is nullable in PG, even where the base
-    // column is NOT NULL: the view's rows are a query result, and PG
-    // does not carry the base constraint through.
-    for c in &mut out {
-        c.nullable = true;
-    }
+    crate::view_columns::defaults::settle_view_columns(catalog, &view.name, &mut out);
     out
 }
 

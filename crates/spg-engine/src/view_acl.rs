@@ -40,9 +40,13 @@ impl Engine {
 
     /// The oid of the view filed under `key`, when there is one.
     pub(crate) fn view_oid(&self, key: &str) -> Option<u32> {
+        // a key first: a bare one is public's, wherever the path points
         let cat = self.active_catalog();
-        cat.view(key)?;
-        cat.oid_of(OidClass::View, key)
+        let by_key = cat
+            .views_all()
+            .contains_key(key)
+            .then(|| cat.oid_of(OidClass::View, key));
+        by_key.unwrap_or_else(|| cat.oid_of(OidClass::View, &cat.view(key)?.name))
     }
 
     /// The role a view's reads are checked as: its owner.

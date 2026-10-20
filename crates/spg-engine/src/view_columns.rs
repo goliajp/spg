@@ -9,12 +9,17 @@ use spg_sql::ast::{SelectItem, Statement};
 
 use crate::{Engine, EngineError};
 
+pub(crate) mod defaults;
+
 impl Engine {
     /// `ALTER TABLE … RENAME COLUMN` when it names a view; `None` otherwise.
     pub(crate) fn alter_view_columns(
         &mut self,
         s: &spg_sql::ast::AlterTableStatement,
     ) -> Result<Option<crate::QueryResult>, EngineError> {
+        if let Some(done) = self.alter_view_defaults(s)? {
+            return Ok(Some(done));
+        }
         let [spg_sql::ast::AlterTableTarget::RenameColumn { old, new }] = s.targets.as_slice()
         else {
             return Ok(None);
@@ -36,7 +41,7 @@ impl Engine {
             return None;
         }
         let key = self.relation_key(written);
-        cat.view(&key).map(|_| key)
+        cat.view(&key).map(|v| v.name.clone())
     }
 
     /// `RENAME COLUMN old TO new` of the view `key`.

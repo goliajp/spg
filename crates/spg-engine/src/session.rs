@@ -493,9 +493,6 @@ impl Engine {
             }
         } else if key == "session_replication_role" {
             normalised.to_ascii_lowercase()
-        } else if key == "search_path" && normalised.trim().is_empty() {
-            // an empty path reads back as the empty identifier, as on PG
-            String::from("\"\"")
         } else {
             normalised
         };

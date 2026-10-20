@@ -78,7 +78,7 @@ pub(crate) fn synth_information_schema_columns(
             continue;
         };
         // asked of the key: the bare name finds no view in another schema
-        let cols = crate::describe::describe_view_columns(cat, vkey);
+        let cols = crate::describe::describe_view_key_columns(cat, vkey);
         // writable when the view is auto-updatable and the column a plain
         // base column, as the write path asks
         let updatable = crate::dml::view_is_auto_updatable(cat, vkey);

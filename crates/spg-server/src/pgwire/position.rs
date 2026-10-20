@@ -192,6 +192,9 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     let pg = spg_sql::lexer::Dialect::PG;
                     return spg_sql::element_position::operator_position(sql, pg, op);
                 }
+                if bare == "cannot use subquery in DEFAULT expression" {
+                    return spg_sql::element_position::subquery_position(sql);
+                }
                 // the schema a name is written with, or the literal naming it
                 if let Some(schema) = bare.strip_prefix("permission denied for schema ") {
                     let pg = spg_sql::lexer::Dialect::PG;

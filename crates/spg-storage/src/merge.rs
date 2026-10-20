@@ -145,6 +145,11 @@ impl Catalog {
             &start.view_options,
         );
         merge_map(
+            &mut self.view_defaults,
+            &base.view_defaults,
+            &start.view_defaults,
+        );
+        merge_map(
             &mut self.default_acls,
             &base.default_acls,
             &start.default_acls,

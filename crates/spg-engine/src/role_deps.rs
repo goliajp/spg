@@ -188,7 +188,7 @@ impl Engine {
             let Some(o) = oid else {
                 continue;
             };
-            let cols = crate::describe::describe_view_columns(cat, key);
+            let cols = crate::describe::describe_view_key_columns(cat, key);
             for (i, c) in cols.iter().enumerate() {
                 let attnum = u16::try_from(i + 1).unwrap_or(u16::MAX);
                 if names(Some(cat.view_column_acl_of(o, attnum)), role) {
