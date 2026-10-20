@@ -29,7 +29,7 @@ enum Then {
 }
 
 /// `key` as a client reads it: bare when the search path reaches it so.
-fn shown(cat: &spg_storage::Catalog, key: &str) -> String {
+pub(crate) fn shown_relation(cat: &spg_storage::Catalog, key: &str) -> String {
     let (schema, bare) = spg_sql::namespace::split_key(key);
     if cat.path_key(bare).as_deref() == Some(key) {
         return String::from(bare);
@@ -92,7 +92,7 @@ impl Engine {
             let head = match targets {
                 [(_, key)] => format!(
                     "cannot drop sequence {} because other objects depend on it",
-                    shown(self.active_catalog(), key)
+                    shown_relation(self.active_catalog(), key)
                 ),
                 _ => String::from(
                     "cannot drop desired object(s) because other objects depend on them",
@@ -141,7 +141,7 @@ impl Engine {
     /// The defaults and the views that depend on the sequence `key`.
     fn sequence_dependents(&self, key: &str) -> Vec<Dependent> {
         let cat = self.active_catalog();
-        let on = format!("sequence {}", shown(cat, key));
+        let on = format!("sequence {}", shown_relation(cat, key));
         let mut out = Vec::new();
         for table in cat.table_names() {
             let Some(t) = cat.get_by_key(&table) else {
@@ -162,7 +162,7 @@ impl Engine {
                     what: format!(
                         "default value for column {} of table {}",
                         col.name,
-                        shown(cat, &table)
+                        shown_relation(cat, &table)
                     ),
                     on: on.clone(),
                     then: Then::TableDefault {
@@ -187,7 +187,7 @@ impl Engine {
                     order: (i64::from(oid), usize::from(*at)),
                     what: format!(
                         "default value for column {column} of view {}",
-                        shown(cat, view)
+                        shown_relation(cat, view)
                     ),
                     on: on.clone(),
                     then: Then::ViewDefault { oid, at: *at },
@@ -206,11 +206,11 @@ impl Engine {
             let on = if reads == key {
                 on.clone()
             } else {
-                format!("{} {}", kind(&reads), shown(cat, &reads))
+                format!("{} {}", kind(&reads), shown_relation(cat, &reads))
             };
             out.push(Dependent {
                 order: (oid, 0),
-                what: format!("{} {}", kind(&view), shown(cat, &view)),
+                what: format!("{} {}", kind(&view), shown_relation(cat, &view)),
                 on,
                 then: Then::View(view),
             });

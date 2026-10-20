@@ -195,7 +195,7 @@ impl Engine {
         cancel.check()?;
         self.install_statement_names();
         let _stmt_clock = self.begin_statement();
-        let s = &*self.zone_folded(s);
+        let s = &*self.run_ready(s);
         self.arm_row_marks(s);
         let result = self.exec_select_cancel(s, cancel)?;
         let rows = match &result {
@@ -225,7 +225,7 @@ impl Engine {
         self.install_statement_names();
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
-        let s = &*self.zone_folded(s);
+        let s = &*self.run_ready(s);
         // v7.39 (read01 round 57) — this path can short-circuit STRAIGHT into
         // the scalarsq streaming executor, below `exec_select_cancel` and its
         // gate. Check here too.
@@ -292,7 +292,7 @@ impl Engine {
         self.install_statement_names();
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
-        let s = &*self.zone_folded(s);
+        let s = &*self.run_ready(s);
         if self.read_calls_changing_function(s) {
             return Err(EngineError::NeedsWriteSection);
         }
@@ -361,7 +361,7 @@ impl Engine {
         // statement's `EXPLAIN ANALYZE` on the same connection, because
         // EXPLAIN went through `prepare` and the query did not.
         self.preprocess(&mut stmt);
-        self.fold_zone_casts(&mut stmt);
+        self.rewrite_for_run(&mut stmt);
         let Statement::Select(s) = stmt else {
             return Err(EngineError::Unsupported(
                 "execute_readonly_select_streaming: not a SELECT".into(),
@@ -405,7 +405,7 @@ impl Engine {
         // the same pre-pass `prepare` runs: every autocommit SELECT over
         // the wire comes through here
         self.preprocess(&mut stmt);
-        self.fold_zone_casts(&mut stmt);
+        self.rewrite_for_run(&mut stmt);
         self.execute_readonly_stmt_with_cancel(stmt, cancel)
             .map_err(|e| self.as_written(e, sql))
     }

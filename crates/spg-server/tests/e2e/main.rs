@@ -817,6 +817,7 @@ mod e2e_two_tier_server;
 mod e2e_tx;
 mod e2e_tx_single_fsync_round177;
 mod e2e_type_acls_920;
+mod e2e_type_casts_on_read_920;
 mod e2e_type_drop_readers_920;
 mod e2e_type_layout_920;
 mod e2e_type_precision_920;

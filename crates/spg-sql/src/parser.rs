@@ -1266,10 +1266,10 @@ impl Parser {
                 }
                 if matches!(lc.as_str(), "type" | "domain") {
                     self.advance();
-                    let mut names = alloc::vec![self.expect_object_name()?];
+                    let mut names = alloc::vec![self.expect_relation_name()?];
                     while matches!(self.peek(), Token::Comma) {
                         self.advance();
-                        names.push(self.expect_object_name()?);
+                        names.push(self.expect_relation_name()?);
                     }
                     let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
                     let domain = lc == "domain";
@@ -1885,12 +1885,6 @@ impl Parser {
             (Some(s), name) => crate::namespace::qualified_key(&s, &name),
             (None, name) => name,
         })
-    }
-
-    /// A name of an object that is not a relation (a type, a domain …),
-    /// keyed as written.
-    fn expect_object_name(&mut self) -> Result<String, ParseError> {
-        self.expect_relation_ref().map(|(name, _)| name)
     }
 
     /// 9.0.1 (C9) — the relation's key AND whether the client wrote a

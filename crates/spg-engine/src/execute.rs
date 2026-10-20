@@ -1298,7 +1298,7 @@ impl Engine {
     {
         let start_us = self.stat_window(sql);
         self.install_statement_names();
-        let stmt = &*self.zone_folded(stmt);
+        let stmt = &*self.run_ready(stmt);
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
         // 9.2.0 — the same question every statement entry asks; a SELECT
@@ -1979,8 +1979,7 @@ impl Engine {
         if self.fold_clock_calls(&mut stmt) {
             crate::constfold::fold_statement(&mut stmt);
         }
-        self.fold_zone_casts(&mut stmt);
-        self.bind_type_names(&mut stmt);
+        self.rewrite_for_run(&mut stmt);
         let is_rollback_to_savepoint = matches!(stmt, Statement::RollbackToSavepoint(_));
         // 9.2.0 — MySQL undoes a failed statement and keeps the
         // transaction (measured on 9.7: `BEGIN; INSERT 1; INSERT 1

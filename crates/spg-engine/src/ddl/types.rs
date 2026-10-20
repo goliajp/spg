@@ -113,7 +113,7 @@ impl Engine {
         let cat = self.active_catalog();
         let key = cat
             .user_type_key(name)
-            .unwrap_or_else(|| String::from(name));
+            .unwrap_or_else(|| spg_sql::namespace::unreached_key(name));
         let renamed =
             spg_sql::namespace::qualified_key(spg_sql::namespace::schema_of(&key), new_name);
         if type_name_taken(cat, &renamed) {

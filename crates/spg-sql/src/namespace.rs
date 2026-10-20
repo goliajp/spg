@@ -101,6 +101,18 @@ pub fn schema_of(key: &str) -> &str {
     split_key(key).0
 }
 
+/// The key a name stands for when no object answers to it: itself when
+/// it carries a schema, else `\0name`, which nothing is stored under and
+/// which shows as the bare name. A bare name the path does not reach must
+/// not fall back to `public`'s object, whose key is that bare name.
+#[must_use]
+pub fn unreached_key(name: &str) -> String {
+    if is_qualified(name) {
+        return name.to_string();
+    }
+    alloc::format!("{SEP}{name}")
+}
+
 /// The bare name inside a key — what a client is shown, and what
 /// `pg_class.relname` answers.
 #[must_use]

@@ -47,12 +47,12 @@ std::thread_local! {
 }
 
 /// The names this thread's statement can call a user aggregate by: each
-/// one's key, and the bare names the search path reaches.
+/// one's key and written name (`public.ag`), and the bare names the path reaches.
 #[cfg(feature = "std")]
 pub(crate) fn install(cat: &Catalog) {
     let mut names: Vec<String> = Vec::new();
     for a in cat.aggregates() {
-        names.push(a.name.clone());
+        names.extend([a.name.clone(), spg_sql::namespace::written_key(&a.name)]);
         let bare = spg_sql::namespace::bare_of(&a.name);
         if !cat.aggregates_on_path(bare).is_empty() {
             names.push(String::from(bare));

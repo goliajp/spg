@@ -17,7 +17,8 @@ impl Engine {
         collation: Option<(spg_sql::ast::Collation, alloc::string::String)>,
     ) -> Result<(), EngineError> {
         // not while a view reads the column or a column holds the table's rows
-        if let Some(v) = self.views_reading_column(tbl, &column).first() {
+        if let Some((_, v)) = self.views_reading(tbl, &column).first() {
+            let v = crate::ddl::shown_relation(self.active_catalog(), v);
             return Err(EngineError::Unsupported(alloc::format!(
                 "cannot alter type of a column used by a view or rule\n\
                  DETAIL:  rule _RETURN on view {v} depends on column \"{column}\""

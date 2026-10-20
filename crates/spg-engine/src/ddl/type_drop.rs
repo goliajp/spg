@@ -3,6 +3,9 @@
 //! domain built on it — and with CASCADE takes those along.
 
 use spg_sql::namespace::display_key;
+
+use super::sequence_drop::shown_relation;
+use crate::reg_names::visible_type;
 use spg_storage::{NonTableKind, TypeUse};
 
 use super::*;
@@ -43,7 +46,7 @@ impl Engine {
             let key = self
                 .active_catalog()
                 .user_type_key(name)
-                .unwrap_or_else(|| name.clone());
+                .unwrap_or_else(|| spg_sql::namespace::unreached_key(name));
             let cat = self.active_catalog();
             if !cat.domain_types().contains_key(&key) {
                 let other_type = cat.user_type_key(name).is_some()
@@ -82,7 +85,7 @@ impl Engine {
             let key = self
                 .active_catalog()
                 .user_type_key(name)
-                .unwrap_or_else(|| name.clone());
+                .unwrap_or_else(|| spg_sql::namespace::unreached_key(name));
             let cat = self.active_catalog();
             if !cat.enum_types().contains_key(&key)
                 && !cat.composite_types().contains_key(&key)
@@ -121,18 +124,18 @@ impl Engine {
         let described = |u: &Dependent| match u {
             Dependent::Type(TypeUse::Column { table, column }) => (
                 "column",
-                alloc::format!("{column} of table {}", display_key(table)),
+                alloc::format!("{column} of table {}", shown_relation(cat, table)),
             ),
             Dependent::Type(TypeUse::Field { composite, field }) => (
                 "column",
-                alloc::format!("{field} of composite type {}", display_key(composite)),
+                alloc::format!("{field} of composite type {}", visible_type(cat, composite)),
             ),
-            Dependent::Type(TypeUse::Domain { domain }) => ("type", display_key(domain)),
+            Dependent::Type(TypeUse::Domain { domain }) => ("type", visible_type(cat, domain)),
             Dependent::Function(k) => ("function", function_shown(cat, k)),
             Dependent::Cast(s, t) => ("cast", crate::user_casts::cast_shown(cat, s, t)),
             Dependent::Operator(k) => ("operator", crate::user_operators::signature(cat, k)),
-            Dependent::View(k, true) => ("materialized view", display_key(k)),
-            Dependent::View(k, false) => ("view", display_key(k)),
+            Dependent::View(k, true) => ("materialized view", shown_relation(cat, k)),
+            Dependent::View(k, false) => ("view", shown_relation(cat, k)),
         };
         if !cascade {
             let mut detail = String::new();
@@ -144,7 +147,7 @@ impl Engine {
             return Err(EngineError::Unsupported(alloc::format!(
                 "cannot drop {kind} {} because other objects depend on it\n\
                  {detail}HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
-                display_key(key)
+                visible_type(cat, key)
             )));
         }
         let listed: Vec<(&'static str, String)> = uses.iter().map(|(u, _)| described(u)).collect();

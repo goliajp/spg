@@ -118,7 +118,7 @@ impl Catalog {
             .enum_types
             .make_mut()
             .get_mut(type_name)
-            .ok_or_else(|| StorageError::Corrupt(format!("type \"{type_name}\" does not exist")))?;
+            .ok_or_else(|| missing_type(type_name))?;
         if def.labels.iter().any(|l| l == label) {
             if if_not_exists {
                 return Ok(false);
@@ -159,7 +159,7 @@ impl Catalog {
             .enum_types
             .make_mut()
             .get_mut(type_name)
-            .ok_or_else(|| StorageError::Corrupt(format!("type \"{type_name}\" does not exist")))?;
+            .ok_or_else(|| missing_type(type_name))?;
         if def.labels.iter().any(|l| l == new) {
             return Err(StorageError::Corrupt(format!(
                 "enum label \"{new}\" already exists"
@@ -176,4 +176,9 @@ impl Catalog {
         self.move_oid(OidClass::EnumLabel, &old, &new);
         Ok(())
     }
+}
+
+fn missing_type(key: &str) -> StorageError {
+    let shown = spg_sql::namespace::display_key(key);
+    StorageError::Corrupt(format!("type \"{shown}\" does not exist"))
 }

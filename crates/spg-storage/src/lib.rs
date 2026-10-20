@@ -69,6 +69,8 @@ mod ts_configs;
 mod ts_dicts;
 mod type_defs;
 mod type_names;
+mod type_table;
+pub use type_table::{TypeTable, stored_type_key};
 mod type_refs;
 mod unlogged;
 mod user_casts;
@@ -6756,12 +6758,6 @@ impl Catalog {
         self.materialized_views.make_mut().remove(name).is_some()
     }
 
-    /// v7.17.0 Phase 1.4 — read-only handle to user-defined ENUM
-    /// catalog.
-    pub fn enum_types(&self) -> &BTreeMap<String, EnumDef> {
-        &self.enum_types
-    }
-
     /// Record a GUC default for a scope (an empty database or role is PG's
     /// oid 0, "all"); `None` removes the parameter, as PG's RESET does.
     pub fn set_db_role_setting(
@@ -6921,19 +6917,6 @@ impl Catalog {
     #[must_use]
     pub fn db_role_settings(&self) -> &BTreeMap<(String, String), Vec<(String, String)>> {
         &self.db_role_settings
-    }
-
-    /// v7.17.0 Phase 1.5 — read-only handle to DOMAIN catalog.
-    pub fn domain_types(&self) -> &BTreeMap<String, DomainDef> {
-        &self.domain_types
-    }
-
-    /// v7.37.42-T2 ζ-B — read-only handle to user-defined COMPOSITE
-    /// catalog. Used by the engine to resolve
-    /// `ColumnSchema.user_composite_type` lookups + by
-    /// information_schema-style introspection.
-    pub fn composite_types(&self) -> &BTreeMap<String, CompositeDef> {
-        &self.composite_types
     }
 
     /// v7.17.0 — ALTER SEQUENCE option merge. Caller-provided

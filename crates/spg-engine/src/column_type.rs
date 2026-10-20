@@ -232,7 +232,7 @@ pub(crate) fn projected_user_type(
     };
     let find = |n: &str| {
         if holds(n) {
-            Some(String::from(n))
+            Some(String::from(spg_storage::stored_type_key(n)))
         } else {
             cat.user_type_key(n)
         }

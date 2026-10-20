@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Expr;
-use spg_sql::namespace::display_key;
+use spg_sql::namespace::{bare_of, schema_of};
 
 use crate::{Engine, EngineError};
 
@@ -109,11 +109,22 @@ impl Engine {
         let Some(f) = self.active_catalog().functions().get(fkey) else {
             return Ok(());
         };
+        // bare when the path reaches this very function by its name
+        let cat = self.active_catalog();
+        let bare = bare_of(&f.name);
+        let key = |g: &spg_storage::FunctionDef| {
+            spg_storage::function_signature_key(&g.name, &g.args_repr)
+        };
+        let name = if cat.functions_on_path(bare).iter().any(|g| key(g) == fkey) {
+            String::from(bare)
+        } else {
+            alloc::format!("{}.{bare}", schema_of(&f.name))
+        };
         let shown = alloc::format!(
-            "{}({})",
-            display_key(&f.name),
+            "{name}({})",
             crate::system_catalog::canonical_arg_types(&f.args_repr)
         );
+        let display_key = |k: &str| super::shown_relation(cat, k);
         let mut deps: Vec<Dependent> = Vec::new();
         let (mut detail, mut listed) = (Vec::new(), Vec::new());
         for view in self.views_calling_function(fkey) {

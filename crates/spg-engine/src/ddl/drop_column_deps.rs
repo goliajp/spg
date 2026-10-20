@@ -222,7 +222,8 @@ impl Engine {
                 (if matview { "materialized view" } else { "view" }, v)
             })
             .collect();
-        readers.sort_by_key(|(_, v)| crate::eval::regclass_name_to_oid(cat, v));
+        // by the stored key: a name lookup follows the path, which may not reach it
+        readers.sort_by_key(|(_, v)| crate::system_catalog::relation_oid(cat, v));
         readers
     }
 

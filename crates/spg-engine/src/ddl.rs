@@ -33,6 +33,7 @@ mod schema_dependents;
 mod schema_rename;
 pub(crate) mod sequence_checks;
 mod sequence_drop;
+pub(crate) use sequence_drop::shown_relation;
 mod set_schema;
 mod shared_serials;
 mod statistics_ext;
@@ -48,12 +49,13 @@ mod type_attributes;
 mod type_drop;
 mod types;
 mod view_columns;
+mod view_dependents;
 pub(crate) mod view_operators;
 pub(crate) mod view_routines;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use spg_sql::namespace::bare_of;
+use spg_sql::namespace::{bare_of, display_key};
 
 use spg_sql::ast::{
     ColumnDef, CreateIndexStatement, CreateTableStatement, Expr, IndexMethod, PartitionOfBoundsAst,
@@ -2173,6 +2175,10 @@ impl Engine {
     ) -> Vec<alloc::string::String> {
         use spg_sql::ast::Statement;
         let cat = self.active_catalog();
+        // a view's body names the table by its stored key
+        let tbl = &cat
+            .get(tbl)
+            .map_or_else(|| tbl.into(), |t| t.schema().name.clone());
         let mut out: Vec<alloc::string::String> = Vec::new();
         let bodies = cat
             .views_all()
@@ -2211,20 +2217,9 @@ impl Engine {
         // a view that reads this column is refused as PostgreSQL refuses
         // it; before the borrow below, because the check reads the catalog
         if !cascade {
-            let readers = self.views_reading_column(tbl, &column);
+            let readers = self.views_reading(tbl, &column);
             if !readers.is_empty() {
-                let mut detail = alloc::string::String::new();
-                for (i, v) in readers.iter().enumerate() {
-                    let head = if i == 0 { "DETAIL:  " } else { "" };
-                    detail.push_str(&alloc::format!(
-                        "{head}view {v} depends on column {column} of table {tbl}\n"
-                    ));
-                }
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "cannot drop column {column} of table {tbl} because other objects \
-                     depend on it\n{detail}HINT:  Use DROP ... CASCADE to drop the \
-                     dependent objects too."
-                )));
+                return Err(self.column_readers_refusal(tbl, &column, &readers));
             }
         } else {
             self.drop_views_reading(tbl, &column, true)?;
@@ -2392,147 +2387,6 @@ impl Engine {
         );
         self.active_catalog_mut()
             .register_serial(&table_key, &column);
-        Ok(())
-    }
-
-    /// The views and materialized views that read `name`, transitively:
-    /// a view over a view is as broken by the drop as the first one.
-    pub(crate) fn dependent_views(
-        &self,
-        name: &str,
-    ) -> Vec<(alloc::string::String, alloc::string::String)> {
-        use spg_sql::ast::Statement;
-        let reads = |body: &str, target: &str| -> bool {
-            let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
-                return false;
-            };
-            crate::substitute::select_reads_relation(&mut sel, target)
-        };
-        let mut found: Vec<(alloc::string::String, alloc::string::String)> = Vec::new();
-        let mut frontier = alloc::vec![alloc::string::String::from(name)];
-        while let Some(target) = frontier.pop() {
-            let cat = self.active_catalog();
-            let mut hits: Vec<alloc::string::String> = Vec::new();
-            let seen = |f: &[(alloc::string::String, alloc::string::String)], n: &str| {
-                f.iter().any(|(d, _)| d.eq_ignore_ascii_case(n))
-            };
-            for (vname, def) in cat.views_all() {
-                if vname.eq_ignore_ascii_case(&target) || seen(&found, vname) {
-                    continue;
-                }
-                if reads(&def.body, &target) {
-                    hits.push(vname.clone());
-                }
-            }
-            for (mname, body) in cat.materialized_views() {
-                if mname.eq_ignore_ascii_case(&target) || seen(&found, mname) {
-                    continue;
-                }
-                if reads(body, &target) {
-                    hits.push(mname.clone());
-                }
-            }
-            for h in hits {
-                frontier.push(h.clone());
-                found.push((h, target.clone()));
-            }
-        }
-        found
-    }
-
-    /// The foreign keys on other tables that point at `target`, as
-    /// `(child table, constraint name)` in catalog order: DROP TABLE and
-    /// TRUNCATE refuse while one exists. A self-reference is left out.
-    pub(crate) fn referencing_foreign_keys(
-        &self,
-        target: &str,
-    ) -> Vec<(alloc::string::String, alloc::string::String)> {
-        let cat = self.active_catalog();
-        let mut out = Vec::new();
-        for tname in cat.table_names() {
-            if tname.eq_ignore_ascii_case(target) {
-                continue;
-            }
-            let Some(t) = cat.get_by_key(&tname) else {
-                continue;
-            };
-            for fk in &t.schema().foreign_keys {
-                if fk.parent_table.eq_ignore_ascii_case(target) {
-                    out.push((
-                        tname.clone(),
-                        crate::system_catalog::pg_fk_conname(t, fk, &tname),
-                    ));
-                }
-            }
-        }
-        out
-    }
-
-    /// 9.0.0 — PostgreSQL's refusal, word for word. Measured: the DETAIL
-    /// names EVERY dependent, one per line, and a dependent of a
-    /// dependent says which one it hangs off.
-    fn dependent_views_refusal(
-        kind: &str,
-        name: &str,
-        dependents: &[(alloc::string::String, alloc::string::String)],
-    ) -> EngineError {
-        let mut detail = alloc::string::String::new();
-        for (i, (dep, on)) in dependents.iter().enumerate() {
-            let head = if i == 0 { "DETAIL:  " } else { "" };
-            let on_kind = if on.eq_ignore_ascii_case(name) {
-                kind
-            } else {
-                "view"
-            };
-            detail.push_str(&alloc::format!(
-                "{head}view {dep} depends on {on_kind} {on}\n"
-            ));
-        }
-        EngineError::Unsupported(alloc::format!(
-            "cannot drop {kind} {name} because other objects depend on it\n\
-             {detail}HINT:  Use DROP ... CASCADE to drop the dependent objects too."
-        ))
-    }
-
-    /// 9.0.0 — refuse the drop, or take the dependents with it.
-    fn settle_view_dependents(
-        &mut self,
-        kind: &str,
-        name: &str,
-        cascade: bool,
-    ) -> Result<(), EngineError> {
-        // the relation's row type goes with it, and the columns of that type
-        let cat = self.active_catalog();
-        let key = cat
-            .get(name)
-            .map_or_else(|| cat.view_key(name), |t| t.schema().name.clone());
-        self.settle_type_uses(kind, &key, cascade)?;
-        let deps = self.dependent_views(name);
-        if deps.is_empty() {
-            return Ok(());
-        }
-        if !cascade {
-            return Err(Self::dependent_views_refusal(kind, name, &deps));
-        }
-        if deps.len() == 1 {
-            self.notice(alloc::format!("drop cascades to view {}", deps[0].0));
-        } else {
-            let mut msg = alloc::format!("drop cascades to {} other objects", deps.len());
-            for (i, (dep, _)) in deps.iter().enumerate() {
-                let head = if i == 0 { "\nDETAIL:  " } else { "\n" };
-                msg.push_str(&alloc::format!("{head}drop cascades to view {dep}"));
-            }
-            self.notice(msg);
-        }
-        // deepest first: a view over a view goes before the view it reads
-        for (v, _) in deps.into_iter().rev() {
-            if self.active_catalog().materialized_views().contains_key(&v) {
-                self.active_catalog_mut().drop_materialized_view_source(&v);
-                self.active_catalog_mut().drop_table(&v);
-            } else {
-                self.active_catalog_mut().drop_view(&v);
-            }
-        }
         Ok(())
     }
 
@@ -3670,8 +3524,16 @@ impl Engine {
         if_exists: bool,
         cascade: bool,
     ) -> Result<QueryResult, EngineError> {
-        let all_named = names.clone();
+        // dependents are matched by the stored key: a written `public.t`
+        // binds to a spelling no dependent's reference has
+        let stored =
+            |e: &Self, n: &String| e.active_catalog().get(n).map(|t| t.schema().name.clone());
+        let all_named: Vec<String> = names
+            .iter()
+            .map(|n| stored(self, n).unwrap_or_default())
+            .collect();
         for name in names {
+            let key = stored(self, &name).unwrap_or_else(|| name.clone());
             // 9.0.0 — a view that reads this table is broken by the
             // drop; PostgreSQL refuses unless CASCADE takes it too.
             if self.active_catalog().get(&name).is_some() {
@@ -3684,15 +3546,19 @@ impl Engine {
                 // what `DROP TABLE parent, child` means and what
                 // PostgreSQL allows.
                 let refs: Vec<_> = self
-                    .referencing_foreign_keys(&name)
+                    .referencing_foreign_keys(&key)
                     .into_iter()
                     .filter(|(child, _)| !all_named.iter().any(|n| n.eq_ignore_ascii_case(child)))
                     .collect();
                 if !refs.is_empty() {
                     if !cascade {
                         let mut detail = alloc::string::String::new();
+                        let shown =
+                            |k: &str| sequence_drop::shown_relation(self.active_catalog(), k);
+                        let name = shown(&key);
                         for (i, (child, con)) in refs.iter().enumerate() {
                             let head = if i == 0 { "DETAIL:  " } else { "" };
+                            let child = shown(child);
                             detail.push_str(&alloc::format!(
                                 "{head}constraint {con} on table {child} depends on table {name}\n"
                             ));
@@ -3707,7 +3573,7 @@ impl Engine {
                         if let Some(t) = self.active_catalog_mut().get_mut(child) {
                             t.schema_mut()
                                 .foreign_keys
-                                .retain(|fk| !fk.parent_table.eq_ignore_ascii_case(&name));
+                                .retain(|fk| !fk.parent_table.eq_ignore_ascii_case(&key));
                         }
                     }
                 }
@@ -3715,18 +3581,20 @@ impl Engine {
             // A partition parent's DROP takes its partitions (with or
             // without CASCADE); an inheritance parent with a child is
             // refused and the child survives, as on PG18.
-            if crate::partition::has_inheritance_children(self.active_catalog(), &name) {
-                let kids = crate::partition::children_of_parent(self.active_catalog(), &name);
+            if crate::partition::has_inheritance_children(self.active_catalog(), &key) {
+                let cat = self.active_catalog();
+                let kids = crate::partition::children_of_parent(cat, &key);
+                let (name, kid) = (shown_relation(cat, &key), shown_relation(cat, &kids[0]));
                 return Err(EngineError::Unsupported(alloc::format!(
                     "cannot drop table {name} because other objects depend on it\n\
-                     DETAIL:  table {} depends on table {name}",
-                    kids.first().map_or("?", |k| k.as_str())
+                     DETAIL:  table {kid} depends on table {name}\n\
+                     HINT:  Use DROP ... CASCADE to drop the dependent objects too."
                 )));
             }
             // Depth-first: a partition may itself be partitioned, and
             // its children have to go before it does.
             let mut to_drop = alloc::vec::Vec::new();
-            let mut frontier = alloc::vec![name.clone()];
+            let mut frontier = alloc::vec![key.clone()];
             while let Some(cur) = frontier.pop() {
                 for kid in crate::partition::children_of_parent(self.active_catalog(), &cur) {
                     frontier.push(kid.clone());
@@ -6139,7 +6007,8 @@ impl Engine {
             K::Type => {
                 let cat = self.active_catalog();
                 let key = cat.user_type_key(name);
-                let name = key.as_deref().unwrap_or(name);
+                let (written, unreached) = (name, spg_sql::namespace::unreached_key(name));
+                let name = key.as_deref().unwrap_or(&unreached);
                 let which = if cat.enum_types().contains_key(name) {
                     N::EnumType
                 } else if cat.composite_types().contains_key(name) {
@@ -6147,8 +6016,9 @@ impl Engine {
                 } else if cat.domain_types().contains_key(name) {
                     N::DomainType
                 } else {
+                    let written = display_key(written);
                     return Err(EngineError::Unsupported(alloc::format!(
-                        "type \"{name}\" does not exist"
+                        "type \"{written}\" does not exist"
                     )));
                 };
                 self.type_acl_new_owner(name, role);
@@ -6177,8 +6047,9 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         use spg_sql::ast::AlterDomainAction as A;
         let key = self.active_catalog().user_type_key(name);
-        let (written, name) = (name, key.as_deref().unwrap_or(name));
-        let msg = alloc::format!("type \"{name}\" does not exist");
+        let unreached = spg_sql::namespace::unreached_key(name);
+        let (written, name) = (name, key.as_deref().unwrap_or(&unreached));
+        let msg = alloc::format!("type \"{}\" does not exist", display_key(written));
         let not_found = || EngineError::Storage(spg_storage::StorageError::Corrupt(msg.clone()));
         if !self.active_catalog().domain_types().contains_key(name) {
             self.check_type_exists(written, true)?;

@@ -6,17 +6,19 @@
 //! by that key before the statement runs. A prepared statement is bound
 //! at each execution, the path in force then deciding.
 
-use spg_sql::ast::{CastTarget, Expr, Statement};
+use alloc::borrow::Cow;
+
+use spg_sql::ast::{CastTarget, Expr, SelectStatement, Statement};
 
 use crate::{Engine, EngineError, QueryResult};
 
 impl Engine {
-    /// The stored key of the user type a written name reaches, or the
-    /// name itself for the caller to report as missing.
+    /// The stored key of the user type a written name reaches, or a key
+    /// no type has for the caller to report as missing.
     pub(crate) fn type_key(&self, written: &str) -> alloc::string::String {
         self.active_catalog()
             .user_type_key(written)
-            .unwrap_or_else(|| alloc::string::String::from(written))
+            .unwrap_or_else(|| spg_sql::namespace::unreached_key(written))
     }
 
     /// `ALTER TYPE … RENAME VALUE`.
@@ -62,14 +64,38 @@ impl Engine {
         })
     }
 
-    pub(crate) fn bind_type_names(&self, stmt: &mut Statement) {
+    /// This execution's rewrites of a statement it owns: constant casts
+    /// to timestamptz folded in the session zone, user types bound.
+    pub(crate) fn rewrite_for_run(&self, stmt: &mut Statement) {
+        self.fold_zone_casts(stmt);
+        self.bind_type_names(stmt);
+    }
+
+    /// The same for a prepared SELECT shared between executions, copied
+    /// only when there is something to rewrite.
+    pub(crate) fn run_ready<'s>(&self, s: &'s SelectStatement) -> Cow<'s, SelectStatement> {
+        let folded = self.zone_folded(s);
+        if !self.holds_user_types() {
+            return folded;
+        }
+        let mut owned = folded.into_owned();
         let cat = self.active_catalog();
-        if cat.enum_types().is_empty()
+        let _ = crate::substitute::walk_select_exprs_mut(&mut owned, &mut |e| bind_casts(e, cat));
+        Cow::Owned(owned)
+    }
+
+    fn holds_user_types(&self) -> bool {
+        let cat = self.active_catalog();
+        !(cat.enum_types().is_empty()
             && cat.composite_types().is_empty()
-            && cat.domain_types().is_empty()
-        {
+            && cat.domain_types().is_empty())
+    }
+
+    fn bind_type_names(&self, stmt: &mut Statement) {
+        if !self.holds_user_types() {
             return;
         }
+        let cat = self.active_catalog();
         let mut bind = |e: &mut Expr| bind_casts(e, cat);
         let _ = match stmt {
             Statement::Select(q) => crate::substitute::walk_select_exprs_mut(q, &mut bind),
@@ -91,7 +117,14 @@ fn bind_casts(e: &mut Expr, cat: &spg_storage::Catalog) -> Result<(), EngineErro
             } = n
                 && let Some(key) = cat.user_type_key(name)
             {
-                *name = key;
+                // a key the path reaches some other type by keeps its schema,
+                // so reading it again reaches the same type
+                let bare = spg_sql::namespace::bare_of(&key);
+                *name = if cat.user_type_key(bare).as_deref() == Some(key.as_str()) {
+                    key
+                } else {
+                    spg_sql::namespace::written_key(&key)
+                };
             }
             Ok(())
         },

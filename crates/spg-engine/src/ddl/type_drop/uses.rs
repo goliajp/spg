@@ -5,11 +5,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::namespace::display_key;
 use spg_storage::TypeUse;
 
 use super::Dependent;
 use crate::Engine;
+use crate::ddl::sequence_drop::shown_relation;
+use crate::reg_names::visible_type;
 
 impl Engine {
     /// What uses the type `on`, depth first and each level in the order it
@@ -57,7 +58,7 @@ impl Engine {
         for (_, _, d) in level {
             let shown = match &d {
                 Dependent::Type(u) => self.used_as(u, on),
-                _ => display_key(on),
+                _ => visible_type(cat, on),
             };
             let domain = match &d {
                 Dependent::Type(TypeUse::Domain { domain }) => Some(domain.clone()),
@@ -65,7 +66,8 @@ impl Engine {
             };
             let readers = match &d {
                 Dependent::Type(TypeUse::Column { table, column }) => {
-                    let on = alloc::format!("column {column} of table {}", display_key(table));
+                    let on =
+                        alloc::format!("column {column} of table {}", shown_relation(cat, table));
                     let views = self.views_reading(table, column);
                     views.into_iter().map(|(k, v)| (v, k, on.clone())).collect()
                 }
@@ -85,7 +87,8 @@ impl Engine {
             }
         }
         for (function, array) in cat.functions_using_type(on) {
-            let shown = alloc::format!("{}{}", display_key(on), if array { "[]" } else { "" });
+            let shown =
+                alloc::format!("{}{}", visible_type(cat, on), if array { "[]" } else { "" });
             uses.push((
                 Dependent::Function(function),
                 alloc::format!("type {shown}"),
@@ -94,13 +97,13 @@ impl Engine {
         for (s, t) in self.casts_on_type(on) {
             uses.push((
                 Dependent::Cast(s, t),
-                alloc::format!("type {}", display_key(on)),
+                alloc::format!("type {}", visible_type(cat, on)),
             ));
         }
         for k in self.operators_on_type(on) {
             uses.push((
                 Dependent::Operator(k),
-                alloc::format!("type {}", display_key(on)),
+                alloc::format!("type {}", visible_type(cat, on)),
             ));
         }
     }
@@ -123,6 +126,6 @@ impl Engine {
                 .unwrap_or(false),
             _ => false,
         };
-        alloc::format!("{}{}", display_key(on), if array { "[]" } else { "" })
+        alloc::format!("{}{}", visible_type(cat, on), if array { "[]" } else { "" })
     }
 }
