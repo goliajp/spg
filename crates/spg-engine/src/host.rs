@@ -174,3 +174,13 @@ pub(crate) fn server_setting(name: &str) -> Option<(alloc::string::String, &'sta
     let f = HOOKS.lock().server_setting;
     f.and_then(|f| f(name))
 }
+
+/// A session starts in the server's zone, as a PostgreSQL session starts in
+/// the one postgresql.conf names, and RESET returns it there; Etc/UTC is the
+/// UTC a session without a zone already reads in.
+pub(crate) fn seed_server_zone(bag: &mut crate::SessionBag) {
+    let zone = crate::host::server_setting("timezone").map(|s| s.0);
+    if let Some(zone) = zone.filter(|z| z != "Etc/UTC") {
+        bag.session_params.entry("timezone".into()).or_insert(zone);
+    }
+}

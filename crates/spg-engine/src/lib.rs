@@ -2617,11 +2617,8 @@ impl Engine {
     /// before every statement; embedded hosts never do and stay on
     /// session 0.
     ///
-    /// Until 9.2.0 this installed the session INTO the engine, which held
-    /// one: a statement ran in whichever session was installed last, and a
-    /// reader under the shared lock could not install at all. See
-    /// `session_scope`. Each session also keeps its own plan cache now,
-    /// so a switch no longer throws every plan away.
+    /// Each session keeps its own state and plan cache (see
+    /// `session_scope`), so a switch throws nothing away.
     pub fn set_current_session(&mut self, id: u32) {
         let slot = if id == 0 {
             0
@@ -2635,10 +2632,11 @@ impl Engine {
         self.install_thread_names();
     }
 
-    /// Give session `id` a slot, reusing an emptied one.
+    /// Give session `id` a slot, reusing an emptied one, in the server's zone.
     fn open_session(&mut self, id: u32) -> usize {
         let mut bag = SessionBag::default();
         bag.plan_cache.set_max_entries(self.plan_cache_max);
+        crate::host::seed_server_zone(&mut bag);
         let entry = Some(SessionEntry { id, bag });
         let slot = match self.sessions.iter().position(Option::is_none) {
             Some(free) => {

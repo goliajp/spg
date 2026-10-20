@@ -258,10 +258,8 @@ impl Engine {
     /// EMPTY STRING, not nothing: measured on PG 18.6, `SET app.z='1';
     /// RESET app.z; current_setting('app.z', true)` answers `''`, and so
     /// does the same read after a `SET LOCAL app.y` transaction commits.
-    /// SPG removed the key, so both answered NULL and `SHOW app.z`
-    /// errored — an application that branches on `IS NULL` versus `= ''`
-    /// branches the other way. A name this session never set still
-    /// answers NULL, which PG agrees with.
+    /// A name this session never set still answers NULL, as on PG. A
+    /// reset `timezone` goes back to the server's zone.
     pub(crate) fn clear_session_param(&mut self, name: &str) {
         let key = name.to_ascii_lowercase();
         let is_search_path = key == "search_path";
@@ -271,6 +269,7 @@ impl Engine {
                 .insert(key, alloc::string::String::new());
         } else {
             self.sess_settings_mut().session_params.remove(&key);
+            crate::host::seed_server_zone(self.sess_settings_mut());
         }
         self.refresh_render_style();
         if is_search_path {

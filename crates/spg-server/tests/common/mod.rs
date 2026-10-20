@@ -268,6 +268,8 @@ fn alloc_default_env_remove() -> Vec<String> {
         "SPG_PASSWORD".into(),
         "SPG_ADMIN_PASSWORD".into(),
         "SPG_PG_ADDR".into(),
+        // the server's zone: a test machine's own leaves every answer in UTC
+        "TZ".into(),
     ]
 }
 

@@ -19928,13 +19928,10 @@ pub(crate) fn pg_settings_schema() -> Vec<ColumnSchema> {
 }
 
 pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    // PG 18's 17 columns, which admin tools filter on
     let schema = pg_settings_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
     let defaults = canonical_gucs();
-    // Build a full 17-column row. `setting` honours session overrides;
-    // `source` reflects whether the value came from a SET; `boot_val` /
-    // `reset_val` stay at the compiled-in default.
+    // `setting` the session's value, `reset_val` the server's, `boot_val` PG's
     let mut push = |name: &str, boot: &str, cat: &str, vartype: &str, context: &str| {
         let overridden = engine
             .sess()
@@ -19944,6 +19941,7 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
             .map(|(_, v)| v.clone());
         let host = crate::host::server_setting(name);
         let source = match (&overridden, &host) {
+            (Some(v), Some((h, s))) if v == h => s,
             (Some(_), _) => "session",
             (None, Some((_, s))) => s,
             (None, None) => "default",
