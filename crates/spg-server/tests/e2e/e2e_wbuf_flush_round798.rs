@@ -313,20 +313,22 @@ fn a_cancel_mid_drain_keeps_the_flushed_rows_and_ends_in_57014() {
     // Not seed()'s 8 MB: macOS loopback buffering autotunes far enough
     // to swallow that whole, and the first run of this test measured
     // exactly that — rows=40000, complete=true, no backpressure ever.
-    // ~80 MB encoded cannot fit anywhere, so the server MUST block.
+    // ~80 MB encoded cannot fit anywhere, so the server MUST block. It goes
+    // in 5 MB at a time: writing it costs by the byte, and a 20 MB INSERT
+    // came within reach of the read timeout on a loaded machine.
     // Seeding must be CHECKED: a swallowed INSERT error here once left
     // the table empty, the SELECT answered with two frames, and the
     // fixed 20-frame read below sat on frame 3 for the full timeout —
     // a 30 s stall that pointed at everything except the actual error.
     let c = q(&mut s, "CREATE TABLE big (id INT PRIMARY KEY, pad TEXT)");
     assert_eq!(sqlstate(&c), None, "create failed: {}", message_of(&c));
-    for start in [1u32, 100_001, 200_001, 300_001] {
+    for start in (0..16u32).map(|i| i * 2_500 + 1) {
         let ins = q(
             &mut s,
             &format!(
-                "INSERT INTO big SELECT g, repeat('y', 200) FROM \
+                "INSERT INTO big SELECT g, repeat('y', 2000) FROM \
                  generate_series({start},{}) g",
-                start + 99_999
+                start + 2_499
             ),
         );
         assert_eq!(
@@ -381,7 +383,7 @@ fn a_cancel_mid_drain_keeps_the_flushed_rows_and_ends_in_57014() {
     let text = String::from_utf8_lossy(&e.body).to_string();
     assert!(text.contains("57014"), "PG's query_canceled, got {text:?}");
     assert!(
-        rows < 400_000,
+        rows < 40_000,
         "the query must not have finished; {rows} rows arrived"
     );
     assert!(!complete, "a cancelled SELECT owes no CommandComplete");
@@ -390,5 +392,5 @@ fn a_cancel_mid_drain_keeps_the_flushed_rows_and_ends_in_57014() {
     // statement, not the session.
     let after = q(&mut s, "SELECT count(*) FROM big");
     assert_eq!(sqlstate(&after), None);
-    assert_eq!(col0(&after), vec!["400000"]);
+    assert_eq!(col0(&after), vec!["40000"]);
 }

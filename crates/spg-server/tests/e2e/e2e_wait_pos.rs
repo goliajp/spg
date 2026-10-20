@@ -113,8 +113,11 @@ fn wait_for_position_zero_returns_immediately() {
     let reached = exec_ok_count(&mut client, "WAIT FOR WAL POSITION 0");
     let elapsed = t0.elapsed();
     assert_eq!(reached, 1, "WAIT FOR WAL POSITION 0 must always reach");
+    // a wait that blocked would run to the read timeout; a round trip on a
+    // loaded machine alone can pass 50 ms, which the server's 5 ms poll
+    // could never be told apart from anyway
     assert!(
-        elapsed < Duration::from_millis(50),
+        elapsed < Duration::from_secs(1),
         "expected immediate return, took {:?}",
         elapsed
     );
@@ -277,5 +280,5 @@ fn wait_for_no_timeout_with_zero_target_does_not_block() {
     let reached = exec_ok_count(&mut client, "WAIT FOR WAL POSITION 0");
     let elapsed = t0.elapsed();
     assert_eq!(reached, 1);
-    assert!(elapsed < Duration::from_millis(50));
+    assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
 }
