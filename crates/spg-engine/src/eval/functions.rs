@@ -14913,15 +14913,8 @@ fn apply_function_dispatch(
                 let n = ctx.engine.map_or(0, crate::Engine::mysql_warning_count);
                 return Ok(Value::BigInt(n as i64));
             }
-            // v7.39 — PG guarantees `current_setting('x')` and `SHOW x`
-            // give the same answer, and for this name the answer is the
-            // LIVE level. Measured on PG 18.6: inside
-            // `BEGIN ISOLATION LEVEL SERIALIZABLE` both report
-            // `serializable`. SPG's `SHOW` handler already read the live
-            // level; this one returned the literal `read committed`, so
-            // the two disagreed the moment a transaction asked for
-            // anything else — a silent wrong answer to a question about
-            // what guarantees the client is running under.
+            // the live level, as SHOW answers it (PG 18.6 reports
+            // `serializable` inside `BEGIN ISOLATION LEVEL SERIALIZABLE`)
             if lname == "transaction_isolation"
                 && let Some(e) = ctx.engine
             {

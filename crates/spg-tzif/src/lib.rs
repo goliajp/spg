@@ -16,7 +16,9 @@
 //! spg-embedded. Zero external dependencies.
 
 mod abbrevs;
+mod posix;
 pub use abbrevs::{tz_abbrev_meaning, tz_zone_abbrevs};
+use posix::PosixTz;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -270,285 +272,6 @@ pub fn parse_tzif(b: &[u8]) -> Option<Zone> {
     Some(zone)
 }
 
-// ---- POSIX TZ rule (footer) evaluation ----
-
-/// Day-of-year rule for a DST boundary.
-#[derive(Debug, Clone, Copy)]
-enum TzRuleDay {
-    /// `Jn` — Julian day 1..365, February 29 never counted.
-    JulianNoLeap(u16),
-    /// `n` — zero-based day 0..365, Feb 29 counted in leap years.
-    ZeroBased(u16),
-    /// `Mm.w.d` — month 1..12, week 1..5 (5 = last), weekday 0=Sunday.
-    MonthWeekDay(u8, u8, u8),
-}
-
-#[derive(Debug, Clone, Copy)]
-struct TzRule {
-    day: TzRuleDay,
-    /// Local seconds after midnight at which the change occurs
-    /// (default 02:00:00; RFC 8536 v3 allows -167h..167h).
-    at_local_secs: i64,
-}
-
-#[derive(Debug)]
-struct PosixTz {
-    std: LocalType,
-    std_name: String,
-    dst: Option<(LocalType, String, TzRule, TzRule)>,
-}
-
-impl PosixTz {
-    /// Parse `EST5EDT,M3.2.0,M11.1.0` / `JST-9` / `<+0545>-5:45` forms.
-    fn parse(s: &str) -> Option<Self> {
-        let mut rest = s;
-        let std_name = take_name(&mut rest)?.to_string();
-        let std_off_west = take_offset(&mut rest)?;
-        let std = LocalType {
-            utoff_secs: -std_off_west,
-            is_dst: false,
-        };
-        if rest.is_empty() {
-            return Some(Self {
-                std,
-                std_name,
-                dst: None,
-            });
-        }
-        let dst_name = take_name(&mut rest)?.to_string();
-        // DST offset defaults to one hour ahead of standard.
-        let dst_off_secs = if rest.starts_with(',') || rest.is_empty() {
-            std.utoff_secs + 3600
-        } else {
-            -take_offset(&mut rest)?
-        };
-        let dst = LocalType {
-            utoff_secs: dst_off_secs,
-            is_dst: true,
-        };
-        if !rest.starts_with(',') {
-            return None; // DST named but no rules — not representable
-        }
-        rest = &rest[1..];
-        let (start, r2) = take_rule(rest)?;
-        if !r2.starts_with(',') {
-            return None;
-        }
-        let (end, r3) = take_rule(&r2[1..])?;
-        if !r3.is_empty() {
-            return None;
-        }
-        Some(Self {
-            std,
-            std_name,
-            dst: Some((dst, dst_name, start, end)),
-        })
-    }
-
-    fn type_and_abbr_at_utc(&self, utc_secs: i64) -> (LocalType, &str) {
-        let Some((dst, dst_name, start, end)) = &self.dst else {
-            return (self.std, &self.std_name);
-        };
-        let year = civil_from_days(utc_secs.div_euclid(86_400)).0;
-        // Boundary instants in UTC for this year: the start rule is
-        // read on the standard clock, the end rule on the DST clock.
-        let start_utc = rule_utc(start, year, self.std.utoff_secs);
-        let end_utc = rule_utc(end, year, dst.utoff_secs);
-        let in_dst = if start_utc <= end_utc {
-            // Northern hemisphere: DST inside the year.
-            utc_secs >= start_utc && utc_secs < end_utc
-        } else {
-            // Southern hemisphere: DST wraps the new year.
-            utc_secs >= start_utc || utc_secs < end_utc
-        };
-        if in_dst {
-            (*dst, dst_name)
-        } else {
-            (self.std, &self.std_name)
-        }
-    }
-}
-
-fn take_name<'a>(rest: &mut &'a str) -> Option<&'a str> {
-    if let Some(stripped) = rest.strip_prefix('<') {
-        let end = stripped.find('>')?;
-        let name = &stripped[..end];
-        *rest = &stripped[end + 1..];
-        return Some(name);
-    }
-    let n = rest
-        .find(|c: char| !(c.is_ascii_alphabetic()))
-        .unwrap_or(rest.len());
-    if n < 3 {
-        return None;
-    }
-    let (name, r) = rest.split_at(n);
-    *rest = r;
-    Some(name)
-}
-
-/// `[+|-]hh[:mm[:ss]]` — POSIX sign convention: positive is WEST.
-fn take_offset(rest: &mut &str) -> Option<i64> {
-    let mut chars = rest.char_indices().peekable();
-    let mut neg = false;
-    if let Some(&(_, c)) = chars.peek()
-        && (c == '+' || c == '-')
-    {
-        neg = c == '-';
-        chars.next();
-    }
-    let mut fields = [0i64; 3];
-    let mut fi = 0usize;
-    let mut any = false;
-    let mut consumed = 0usize;
-    while let Some(&(i, c)) = chars.peek() {
-        if c.is_ascii_digit() {
-            fields[fi] = fields[fi] * 10 + i64::from(c as u8 - b'0');
-            any = true;
-            consumed = i + c.len_utf8();
-            chars.next();
-        } else if c == ':' && fi < 2 && any {
-            fi += 1;
-            consumed = i + 1;
-            chars.next();
-        } else {
-            break;
-        }
-    }
-    if !any {
-        return None;
-    }
-    *rest = &rest[consumed..];
-    let secs = fields[0] * 3600 + fields[1] * 60 + fields[2];
-    Some(if neg { -secs } else { secs })
-}
-
-fn take_rule(s: &str) -> Option<(TzRule, &str)> {
-    let mut rest = s;
-    let day = if let Some(r) = rest.strip_prefix('M') {
-        let (m, r) = take_num(r)?;
-        let r = r.strip_prefix('.')?;
-        let (w, r) = take_num(r)?;
-        let r = r.strip_prefix('.')?;
-        let (d, r) = take_num(r)?;
-        rest = r;
-        TzRuleDay::MonthWeekDay(
-            u8::try_from(m).ok()?,
-            u8::try_from(w).ok()?,
-            u8::try_from(d).ok()?,
-        )
-    } else if let Some(r) = rest.strip_prefix('J') {
-        let (n, r) = take_num(r)?;
-        rest = r;
-        TzRuleDay::JulianNoLeap(u16::try_from(n).ok()?)
-    } else {
-        let (n, r) = take_num(rest)?;
-        rest = r;
-        TzRuleDay::ZeroBased(u16::try_from(n).ok()?)
-    };
-    let at_local_secs = if let Some(r) = rest.strip_prefix('/') {
-        let mut rr = r;
-        let secs = take_offset(&mut rr)?; // reuses hh[:mm[:ss]] with sign
-        rest = rr;
-        secs
-    } else {
-        2 * 3600
-    };
-    Some((TzRule { day, at_local_secs }, rest))
-}
-
-fn take_num(s: &str) -> Option<(u32, &str)> {
-    let n = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    if n == 0 {
-        return None;
-    }
-    Some((s[..n].parse().ok()?, &s[n..]))
-}
-
-/// UTC instant of a rule boundary in `year`, where the rule's local
-/// clock runs at `local_off_secs` east of UTC.
-fn rule_utc(rule: &TzRule, year: i32, local_off_secs: i64) -> i64 {
-    let day = match rule.day {
-        TzRuleDay::JulianNoLeap(n) => {
-            // Day 1..365, Feb 29 never counted: day 60 is always Mar 1.
-            let n = i64::from(n);
-            let jan1 = days_from_civil(year, 1, 1);
-            let feb28 = days_from_civil(year, 2, 28);
-            let offset_within = n - 1;
-            let d = jan1 + offset_within;
-            if d > feb28 && is_leap(year) { d + 1 } else { d }
-        }
-        TzRuleDay::ZeroBased(n) => days_from_civil(year, 1, 1) + i64::from(n),
-        TzRuleDay::MonthWeekDay(m, w, dow) => month_week_day(year, m, w, dow),
-    };
-    day * 86_400 + rule.at_local_secs - local_off_secs
-}
-
-/// Day count (unix epoch days) of the `w`-th (5 = last) `dow`
-/// (0 = Sunday) of month `m` in `year`.
-fn month_week_day(year: i32, m: u8, w: u8, dow: u8) -> i64 {
-    let first = days_from_civil(year, u32::from(m), 1);
-    // 1970-01-01 (day 0) was a Thursday = weekday 4 (Sunday = 0).
-    let first_dow = (first + 4).rem_euclid(7);
-    let mut day = first + (i64::from(dow) - first_dow).rem_euclid(7);
-    let days_in = i64::from(days_in_month(year, u32::from(m)));
-    let mut count = 1u8;
-    while count < w && day + 7 < first + days_in {
-        day += 7;
-        count += 1;
-    }
-    day
-}
-
-// ---- Civil-calendar helpers (Howard Hinnant's algorithms, as used
-// throughout SPG) ----
-
-fn is_leap(y: i32) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
-}
-
-fn days_in_month(y: i32, m: u32) -> u32 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap(y) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 30,
-    }
-}
-
-fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
-    let y_adj = if m <= 2 {
-        i64::from(y) - 1
-    } else {
-        i64::from(y)
-    };
-    let era = y_adj.div_euclid(400);
-    let yoe = y_adj - era * 400;
-    let doy = i64::from((153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1);
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-fn civil_from_days(days: i64) -> (i32, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y as i32, m as u32, d as u32)
-}
-
 // ---- The database over the system zoneinfo directory ----
 
 /// Candidate zoneinfo roots, first that exists wins.
@@ -591,16 +314,20 @@ impl TzDb {
             .map(String::as_str)
     }
 
-    /// Load (and cache) a zone by any-case name.
+    /// Load (and cache) a zone by any-case name, or by the POSIX TZ string
+    /// it is when no zone file has it.
     pub fn zone(&self, name: &str) -> Option<Arc<Zone>> {
-        let canon = self.canonical(name)?.to_string();
+        let file = self.canonical(name).map(String::from);
+        let canon = file.clone().unwrap_or_else(|| name.to_ascii_uppercase());
         if let Ok(cache) = self.cache.lock()
             && let Some(z) = cache.get(&canon)
         {
             return Some(Arc::clone(z));
         }
-        let bytes = std::fs::read(self.root.join(&canon)).ok()?;
-        let zone = Arc::new(parse_tzif(&bytes)?);
+        let zone = Arc::new(match file {
+            Some(f) => parse_tzif(&std::fs::read(self.root.join(f)).ok()?)?,
+            None => posix::posix_zone(name)?.1,
+        });
         if let Ok(mut cache) = self.cache.lock() {
             cache.insert(canon, Arc::clone(&zone));
         }
@@ -709,11 +436,14 @@ pub fn tz_all_at(utc_micros: i64) -> Vec<(String, String, i64, bool)> {
 
 /// `TzCanonFn`-shaped: canonical zone spelling.
 pub fn tz_canonical(zone: &str) -> Option<String> {
-    global_db()?.canonical(zone).map(String::from)
+    let db = global_db()?;
+    let file = db.canonical(zone).map(String::from);
+    file.or_else(|| Some(posix::posix_zone(zone)?.0))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::posix::days_from_civil;
     use super::*;
 
     fn db() -> &'static TzDb {

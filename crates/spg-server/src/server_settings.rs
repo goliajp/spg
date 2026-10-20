@@ -17,12 +17,17 @@ pub(crate) fn note(name: &'static str, value: String, source: &'static str) {
 
 /// The server's value of `name` and where it came from.
 pub(crate) fn lookup(name: &str) -> Option<(String, &'static str)> {
+    let name = name.to_ascii_lowercase();
+    // the zone initdb writes into postgresql.conf on PostgreSQL's image
+    if matches!(name.as_str(), "timezone" | "log_timezone") {
+        return Some((String::from("Etc/UTC"), "configuration file"));
+    }
     if name == "hba_file" {
         let file = crate::hba_view::file();
         return (!file.file_name.is_empty()).then_some((file.file_name, "override"));
     }
     let s = SETTINGS.lock().ok()?;
     s.iter()
-        .find(|(n, ..)| *n == name)
+        .find(|(n, ..)| *n == name.as_str())
         .map(|(_, v, source)| (v.clone(), *source))
 }

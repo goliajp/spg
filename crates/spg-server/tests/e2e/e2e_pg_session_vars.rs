@@ -158,9 +158,10 @@ fn show_returns_default_when_never_set() {
     let msgs = drain_until_ready(&mut s);
     assert_eq!(first_cell(&msgs), "UTF8");
 
+    // the server's zone, as PostgreSQL's image is configured
     send_query(&mut s, "SHOW timezone");
     let msgs = drain_until_ready(&mut s);
-    assert_eq!(first_cell(&msgs), "UTC");
+    assert_eq!(first_cell(&msgs), "Etc/UTC");
 }
 
 #[test]

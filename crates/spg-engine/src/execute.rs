@@ -248,6 +248,12 @@ impl Engine {
         // the value as `SHOW` now reads it (`8192kB` reads `8MB`)
         self.check_parameter_change(&pname, crate::parameter_acls::Via::Set)?;
         validate_known_guc(&pname, &pval)?;
+        let tz = pname.eq_ignore_ascii_case("timezone");
+        let pval = if tz {
+            self.canonicalize_timezone(&pval)?
+        } else {
+            pval
+        };
         if is_local {
             self.set_local_param(pname.clone(), spg_sql::ast::SetValue::String(pval));
         } else {
@@ -1186,12 +1192,12 @@ impl Engine {
         // `SHOW ALL` is (name, setting, description) for every parameter, from the
         // inventory pg_settings reads, so the two never disagree on which exist
         let canon = crate::system_catalog::canonical_gucs();
+        // the session's value, else the server's, else the compiled-in one
         let effective = |n: &str, boot: &str| -> alloc::string::String {
-            self.sess()
-                .session_params
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(n))
-                .map(|(_, v)| v.clone())
+            let params = &self.sess().session_params;
+            let set = params.iter().find(|(k, _)| k.eq_ignore_ascii_case(n));
+            set.map(|(_, v)| v.clone())
+                .or_else(|| crate::host::server_setting(&n.to_ascii_lowercase()).map(|s| s.0))
                 .unwrap_or_else(|| boot.into())
         };
         if name.eq_ignore_ascii_case("all") {
@@ -1328,26 +1334,19 @@ impl Engine {
             "is_superuser" => {
                 alloc::string::String::from(if self.is_superuser() { "on" } else { "off" })
             }
-            // v7.40.12 — PG answers `SHOW session_authorization` with the
-            // LOGIN identity, and has no `pg_settings` row for it — the
-            // same shape as `is_superuser` directly above, measured on
-            // PG 18.6 (`SHOW session_authorization` -> testuser, and
-            // `SELECT … FROM pg_settings WHERE name='session_authorization'`
-            // -> no rows). SPG answered `unrecognized configuration
-            // parameter` while `SELECT session_user` on the same
-            // connection answered correctly: one identity, two surfaces,
-            // one of them denying the name exists.
+            // the login identity, with no pg_settings row, as PG 18.6 answers
             "session_authorization" => alloc::string::String::from(self.session_user()),
             _ => {
                 // Canonical GUC? report the session override or its
                 // boot default. Otherwise a user-set custom GUC, or a
                 // recognised-name error pointing at pg_settings.
-                if let Some((v, _)) = crate::host::server_setting(&name.to_ascii_lowercase()) {
-                    v
-                } else if let Some((_, boot, ..)) =
+                if let Some((_, boot, ..)) =
                     canon.iter().find(|(n, ..)| n.eq_ignore_ascii_case(&name))
                 {
                     effective(&name, boot)
+                } else if let Some((v, _)) = crate::host::server_setting(&name.to_ascii_lowercase())
+                {
+                    v
                 } else if let Some(v) = self.session_param(&name) {
                     alloc::string::String::from(v)
                 } else if let Some(boot) = crate::guc_catalog::guc_boot_value(&name) {

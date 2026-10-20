@@ -271,10 +271,10 @@ fn show_answers_derived_values_not_a_stale_copy() {
         "SHOW ALL returned {all} rows — the wire's 21-entry table is back"
     );
 
-    // (4) PG's two-word spelling of the timezone GUC. Only the shortcut knew
-    // it; with the shortcut gone the parser has to.
-    assert_eq!(first_cell(&mut s, "SHOW TIME ZONE"), "UTC");
-    assert_eq!(first_cell(&mut s, "SHOW timezone"), "UTC");
+    // (4) PG's two-word spelling of the timezone GUC, read by the parser; the
+    // server's zone is the one PostgreSQL's image is configured with.
+    assert_eq!(first_cell(&mut s, "SHOW TIME ZONE"), "Etc/UTC");
+    assert_eq!(first_cell(&mut s, "SHOW timezone"), "Etc/UTC");
 
     // (5) PG's spelling of the login identity, both ways. It has no
     // `pg_settings` row in PG either, so `SHOW ALL` above stays at PG's

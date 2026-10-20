@@ -1713,12 +1713,8 @@ fn run_pg_session(
     }
     // AuthenticationOk
     send_msg(stream, b'R', &0u32.to_be_bytes())?;
-    // ParameterStatus pairs.
-    //
-    // 8.0.2 — the sixteen PostgreSQL 18.6 sends, with the session's own
-    // answer where the value is a session's: a driver learns the session's
-    // zone only here (psycopg built its tz-aware datetimes from `TimeZone`
-    // and crashed without it)
+    // the sixteen ParameterStatus pairs PostgreSQL 18.6 sends, the session's
+    // own value where it has one: a driver learns the zone only here
     send_parameter_status(stream, "server_version", spg_engine::PG_SERVER_VERSION)?;
     send_parameter_status(stream, "server_encoding", "UTF8")?;
     send_parameter_status(stream, "client_encoding", "UTF8")?;
@@ -1742,7 +1738,10 @@ fn run_pg_session(
             },
             |e| {
                 (
-                    e.session_param("timezone").unwrap_or("UTC").to_string(),
+                    e.session_param("timezone").map_or_else(
+                        || crate::server_settings::lookup("timezone").map_or("UTC".into(), |s| s.0),
+                        String::from,
+                    ),
                     e.session_param("search_path")
                         .unwrap_or("\"$user\", public")
                         .to_string(),
