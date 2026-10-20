@@ -26,137 +26,6 @@ use crate::{
 /// v7.38 Epic P — turn a caught panic payload into an
 /// [`EngineError::Internal`], with the payload's text when it has one
 /// (`&str`, `String`, the injection framework's `InjectedError`).
-/// v7.38 (read01 P3.17) — reject a clearly-invalid value for a handful of
-/// well-known typed GUCs (boolean / memory-size / duration), so a typo
-/// like `SET work_mem = 'bogus'` errors like PG instead of silently
-/// storing junk. Conservative: only GUCs whose type is unambiguous are
-/// checked; every other name is accepted so pg_dump preambles and
-/// unknown settings still load.
-fn validate_known_guc(name: &str, value: &str) -> Result<(), EngineError> {
-    let key = name.to_ascii_lowercase();
-    let bad = || {
-        EngineError::Unsupported(alloc::format!(
-            "invalid value for parameter \"{name}\": \"{value}\""
-        ))
-    };
-    let is_bool = matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "on" | "off" | "true" | "false" | "yes" | "no" | "1" | "0"
-    );
-    // Split a `<number><unit>` GUC value into its numeric head + unit tail.
-    let split_unit = |s: &str| -> (String, String) {
-        let st = s.trim();
-        let cut = st
-            .find(|c: char| c.is_ascii_alphabetic())
-            .unwrap_or(st.len());
-        (
-            String::from(st[..cut].trim()),
-            st[cut..].trim().to_ascii_lowercase(),
-        )
-    };
-    let (num, unit) = split_unit(value);
-    let is_size =
-        num.parse::<f64>().is_ok() && matches!(unit.as_str(), "" | "b" | "kb" | "mb" | "gb" | "tb");
-    let is_duration = num.parse::<i64>().is_ok()
-        && matches!(unit.as_str(), "" | "us" | "ms" | "s" | "min" | "h" | "d");
-    match key.as_str() {
-        "enable_seqscan"
-        | "enable_indexscan"
-        | "enable_bitmapscan"
-        | "enable_indexonlyscan"
-        | "enable_hashjoin"
-        | "enable_mergejoin"
-        | "enable_nestloop"
-        | "autovacuum"
-        | "fsync"
-        | "full_page_writes" => {
-            if !is_bool {
-                return Err(bad());
-            }
-        }
-        "work_mem"
-        | "maintenance_work_mem"
-        | "shared_buffers"
-        | "temp_buffers"
-        | "effective_cache_size"
-        | "wal_buffers" => {
-            if !is_size {
-                return Err(bad());
-            }
-        }
-        "statement_timeout" | "lock_timeout" | "idle_in_transaction_session_timeout" => {
-            if !is_duration {
-                return Err(bad());
-            }
-        }
-        // synchronous_commit gates the WAL fsync wait: PG's value domain
-        "synchronous_commit" => {
-            if !matches!(
-                value.to_ascii_lowercase().as_str(),
-                "on" | "off"
-                    | "local"
-                    | "remote_write"
-                    | "remote_apply"
-                    | "true"
-                    | "false"
-                    | "0"
-                    | "1"
-            ) {
-                return Err(bad());
-            }
-        }
-        "session_replication_role" => crate::replication_role::validate(value)?,
-        "client_min_messages" => {
-            if !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "debug5"
-                    | "debug4"
-                    | "debug3"
-                    | "debug2"
-                    | "debug1"
-                    | "log"
-                    | "notice"
-                    | "warning"
-                    | "error"
-                    | "fatal"
-                    | "panic"
-            ) {
-                return Err(bad());
-            }
-        }
-        // v7.39 (GUC knife 3) — the render GUCs reject invalid values
-        // with PG's own texts (canonical-caps parameter names).
-        "datestyle" => {
-            if crate::session::parse_datestyle_parts(value, crate::eval::RenderStyle::default())
-                .is_none()
-            {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "invalid value for parameter \"DateStyle\": \"{value}\""
-                )));
-            }
-        }
-        "intervalstyle" => {
-            if crate::session::parse_intervalstyle(value).is_none() {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "invalid value for parameter \"IntervalStyle\": \"{value}\""
-                )));
-            }
-        }
-        "extra_float_digits" => match value.trim().parse::<i64>() {
-            Ok(n) if (-15..=3).contains(&n) => {}
-            Ok(n) => {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "{n} is outside the valid range for parameter \
-                         \"extra_float_digits\" (-15 .. 3)"
-                )));
-            }
-            Err(_) => return Err(bad()),
-        },
-        _ => {}
-    }
-    Ok(())
-}
-
 fn panic_payload_to_engine_error(payload: &(dyn core::any::Any + Send)) -> EngineError {
     // The injection framework panics with a typed error; surface its
     // message so tests get a deterministic, informative string.
@@ -247,14 +116,18 @@ impl Engine {
         // `SET` in function form: it refuses what `SET` refuses, and answers
         // the value as `SHOW` now reads it (`8192kB` reads `8MB`)
         self.check_parameter_change(&pname, crate::parameter_acls::Via::Set)?;
-        validate_known_guc(&pname, &pval)?;
+        crate::guc_values::validate(&pname, &pval)?;
         let tz = pname.eq_ignore_ascii_case("timezone");
         let pval = if tz {
             self.canonicalize_timezone(&pval)?
         } else {
             pval
         };
-        if is_local {
+        // outside a transaction a local change answers its value and lasts
+        // no longer than the call
+        let passing = is_local && self.own_open_tx().is_none();
+        let before = self.session_param(&pname).map(String::from);
+        if is_local && !passing {
             self.set_local_param(pname.clone(), spg_sql::ast::SetValue::String(pval));
         } else {
             self.set_param_in_session(pname.clone(), spg_sql::ast::SetValue::String(pval));
@@ -269,6 +142,12 @@ impl Engine {
                 )));
             }
         };
+        if passing {
+            match before {
+                Some(v) => self.set_session_param(pname, spg_sql::ast::SetValue::String(v)),
+                None => self.clear_session_param(&pname),
+            }
+        }
         Ok(Some(single(shown)))
     }
 
@@ -2415,6 +2294,9 @@ impl Engine {
                 self.check_alter_role_setting(st.role.as_deref(), st.database.as_deref())?;
                 if let Some(p) = &st.param {
                     self.check_parameter_change(p, crate::parameter_acls::Via::Set)?;
+                    if let Some(v) = &st.value {
+                        crate::guc_values::validate(p, v)?;
+                    }
                 }
                 let db = st.database.clone().unwrap_or_default();
                 let role = st.role.clone().unwrap_or_default();
@@ -3350,7 +3232,7 @@ impl Engine {
                 | spg_sql::ast::SetValue::Ident(s)
                 | spg_sql::ast::SetValue::Number(s) = &value
                 {
-                    validate_known_guc(&name, s)?;
+                    crate::guc_values::validate(&name, s)?;
                     // v7.39 (tz epic) — timezone accepts UTC / fixed
                     // offsets / abbreviations (resolve_zone_offset) and
                     // IANA names (host tzdb); anything else is PG's
@@ -3536,7 +3418,13 @@ impl Engine {
                     // RESET ALL keeps the login identity and database the
                     // server parks in the same map; they are not settings
                     None => self.reset_all_in_session(),
+                    Some(n) if n.eq_ignore_ascii_case("session_authorization") => {
+                        self.exec_set_session_authorization(None, false)?;
+                    }
                     Some(name) => {
+                        if let Some(refused) = crate::guc_values::refuse_reset(&name) {
+                            return Err(refused);
+                        }
                         self.check_parameter_change(&name, crate::parameter_acls::Via::Set)?;
                         self.clear_param_in_session(&name);
                     }

@@ -301,10 +301,8 @@ impl Engine {
             spg_sql::ast::SetValue::String(s) => s,
             spg_sql::ast::SetValue::Ident(s) => s,
             spg_sql::ast::SetValue::Number(s) => s,
-            // v7.39 (GUC) — `SET name = DEFAULT` / `SET TIME ZONE
-            // LOCAL` restore the default, i.e. drop the session
-            // override (storing "" would make SHOW render an empty
-            // string instead of the default).
+            // `SET name = DEFAULT` / `SET TIME ZONE LOCAL` drop the
+            // session's override (an empty value would SHOW as empty)
             spg_sql::ast::SetValue::Default => {
                 self.clear_session_param(&name);
                 return;
@@ -318,10 +316,11 @@ impl Engine {
             spg_sql::ast::SetValue::Null => alloc::string::String::new(),
         };
         let key = name.to_ascii_lowercase();
-        // mysqldump preamble emits `SET FOREIGN_KEY_CHECKS=0` so it can CREATE TABLE in any order
-        // despite cross-table FK references; the closing section emits `SET FOREIGN_KEY_CHECKS=1`
-        // (or `=@OLD_FOREIGN_KEY_CHECKS` which resolves to "ON" in our session-variable-aware
-        // path). Match both shapes.
+        // a boolean or enumerated parameter keeps the value as SHOW reads it
+        let settled = crate::guc_values::settled(&key, &normalised).ok().flatten();
+        let normalised = settled.unwrap_or(normalised);
+        // mysqldump's `SET FOREIGN_KEY_CHECKS=0` / `=1` (or `=@OLD_FOREIGN_KEY_CHECKS`, read
+        // as "ON"), around tables created in any order
         let value_off = matches!(
             normalised.to_ascii_lowercase().as_str(),
             "0" | "off" | "false"
@@ -1372,11 +1371,13 @@ mod tests {
             assert!(!e.notice_severity_reaches_client(Notice));
             assert!(e.notice_severity_reaches_client(Warning));
 
-            for above in ["error", "fatal", "panic"] {
-                e.execute(&alloc::format!("SET client_min_messages = {above}"))
-                    .unwrap();
-                assert!(!e.notice_severity_reaches_client(Notice), "{above}");
-                assert!(!e.notice_severity_reaches_client(Warning), "{above}");
+            e.execute("SET client_min_messages = error").unwrap();
+            assert!(!e.notice_severity_reaches_client(Notice));
+            assert!(!e.notice_severity_reaches_client(Warning));
+            // fatal and panic are the server's levels, refused here as on PG 18.6
+            for above in ["fatal", "panic"] {
+                let sql = alloc::format!("SET client_min_messages = {above}");
+                assert!(e.execute(&sql).is_err(), "{above}");
             }
 
             // Everything at or below `notice` lets both through — PG's order

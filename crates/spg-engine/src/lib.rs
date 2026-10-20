@@ -110,6 +110,7 @@ mod fts_fr;
 mod fts_stop;
 mod group_refs;
 mod guc_catalog;
+mod guc_values;
 #[cfg(feature = "std")]
 mod handle;
 mod hstore;
@@ -1426,9 +1427,7 @@ pub(crate) struct MaintenanceStats {
     pub(crate) ins_since_vacuum: u64,
 }
 
-// The engine carries several independent session/capture flags (dialect,
-// FK-checks, meta-view materialisation, redo capture); they're orthogonal
-// switches, not a state enum begging to be modelled.
+// independent session and capture flags: orthogonal switches, not one state
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
 pub struct Engine {

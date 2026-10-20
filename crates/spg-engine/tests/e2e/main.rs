@@ -1274,6 +1274,7 @@ mod e2e_gin_trgm_partial;
 mod e2e_greatest_least;
 mod e2e_group_by_all;
 mod e2e_groupby_pos_describe_limit;
+mod e2e_guc_values_920;
 mod e2e_hnsw_opclass;
 mod e2e_identity_always;
 mod e2e_identity_kind_900;

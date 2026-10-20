@@ -17900,27 +17900,29 @@ pub(crate) fn pg_roles_schema() -> Vec<ColumnSchema> {
 
 pub(crate) fn synth_pg_roles(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_roles_schema();
-    // 8.0.3 — every role, numbered once (see `role_directory`). The
-    // bootstrap superuser is oid 10 and PostgreSQL's predefined roles carry
-    // their own oids; `postgres` is listed only when it IS the bootstrap
-    // role, as in PostgreSQL started with another POSTGRES_USER.
-    // v7.39 (read01 round 58) — the three attributes are REAL. They used to
-    // be hard-coded (`false, true, true`) because SPG had no role attributes;
-    // a `CREATE ROLE devs NOLOGIN` would still have reported rolcanlogin=true.
-    // v7.39 (round 696) — and the SESSION's own identity is listed: a
-    // pg-wire client authenticates as some user, `current_user` reports
-    // that name, and `pg_roles` has to list it for `'bench'::regrole` and
-    // `SET ROLE bench` to agree.
+    // every role numbered once (`role_directory`), the session's login identity
+    // included for `::regrole` and SET ROLE; the bootstrap superuser is oid 10
+    let cat = engine.active_catalog();
     let rows = crate::role_directory::RoleDirectory::of(engine)
         .entries()
         .iter()
-        .map(pg_roles_row)
+        .map(|r| pg_roles_row(r, rolconfig(cat, &r.name)))
         .collect();
     (schema, rows)
 }
 
-/// One pg_roles row, so pg_user cannot drift from it.
-fn pg_roles_row(r: &crate::role_directory::RoleEntry) -> Row<'static> {
+/// What `ALTER ROLE … SET` gave the role in every database.
+fn rolconfig(cat: &Catalog, role: &str) -> Value<'static> {
+    let key = (String::new(), String::from(role));
+    let Some(params) = cat.db_role_settings().get(&key) else {
+        return Value::Null;
+    };
+    let shown = |(k, v): &(String, String)| Some(alloc::format!("{}={v}", canonical_guc_name(k)));
+    Value::TextArray(params.iter().map(shown).collect())
+}
+
+/// One pg_roles row.
+fn pg_roles_row(r: &crate::role_directory::RoleEntry, config: Value<'static>) -> Row<'static> {
     let f = r.flags;
     Row::new(alloc::vec![
         Value::text(alloc::string::String::from(r.name.as_str())),
@@ -17934,7 +17936,7 @@ fn pg_roles_row(r: &crate::role_directory::RoleEntry) -> Row<'static> {
         Value::text("********"),
         f.valid_until.map_or(Value::Null, Value::Timestamp),
         Value::Bool(f.bypassrls),
-        Value::Null, // rolconfig
+        config,
         Value::BigInt(r.oid),
     ])
 }
@@ -19894,7 +19896,7 @@ fn pg_guc_row(
         Value::text::<String>(source.into()),
         Value::Null, // min_val
         Value::Null, // max_val
-        crate::replication_role::enumvals(name),
+        crate::guc_values::enumvals(name),
         Value::text::<String>(boot.into()),
         Value::text::<String>(reset.into()),
         Value::Null,        // sourcefile
@@ -19931,7 +19933,6 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     let schema = pg_settings_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
     let defaults = canonical_gucs();
-    // `setting` the session's value, `reset_val` the server's, `boot_val` PG's
     let mut push = |name: &str, boot: &str, cat: &str, vartype: &str, context: &str| {
         let overridden = engine
             .sess()
@@ -19948,14 +19949,12 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
         };
         let boot = host.as_ref().map_or(boot, |(v, _)| v.as_str());
         let setting = overridden.unwrap_or_else(|| boot.into());
-        // time and memory settings read as the bare number in their unit
-        // (`7s` is 7000 | ms, `4MB` is 4096 | kB), boot_val and reset_val too
+        // time and memory as the bare number in their unit (`7s` 7000 ms)
         let raw = |v: &str| crate::session::guc_raw_setting(name, v);
         let unit =
             crate::session::guc_unit(name).map_or(Value::Null, |u| Value::text::<String>(u.into()));
         let setting = raw(&setting).unwrap_or(setting);
         let reset_raw = raw(boot).unwrap_or_else(|| boot.into());
-        // boot_val is PG's compiled-in value; what SPG starts with is reset_val
         let compiled = crate::guc_catalog::guc_boot_value(name).unwrap_or(boot);
         let boot_raw = raw(compiled).unwrap_or_else(|| compiled.into());
         rows.push(Row::new(alloc::vec![
@@ -19970,7 +19969,7 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
             Value::text::<String>(source.into()),
             Value::Null, // min_val
             Value::Null, // max_val
-            crate::replication_role::enumvals(name),
+            crate::guc_values::enumvals(name),
             Value::text(boot_raw),
             Value::text(reset_raw),
             Value::Null,        // sourcefile

@@ -6,7 +6,7 @@
 //! with its own letter (`ri_enabled`): two checks on the referencing
 //! table, two actions on the referenced one.
 
-use crate::{Engine, EngineError};
+use crate::Engine;
 
 pub(crate) const ROLES: [&str; 3] = ["origin", "replica", "local"];
 
@@ -48,29 +48,4 @@ impl Engine {
         }
         on
     }
-}
-
-pub(crate) fn validate(value: &str) -> Result<(), EngineError> {
-    if ROLES.iter().any(|r| r.eq_ignore_ascii_case(value)) {
-        return Ok(());
-    }
-    Err(EngineError::Hinted {
-        hint: alloc::format!("HINT:  Available values: {}.", ROLES.join(", ")),
-        inner: alloc::boxed::Box::new(EngineError::Unsupported(alloc::format!(
-            "invalid value for parameter \"session_replication_role\": \"{value}\""
-        ))),
-    })
-}
-
-/// `pg_settings.enumvals` for the parameters whose values SPG checks.
-pub(crate) fn enumvals(name: &str) -> spg_storage::Value<'static> {
-    if name.eq_ignore_ascii_case("session_replication_role") {
-        return spg_storage::Value::TextArray(
-            ROLES
-                .iter()
-                .map(|r| Some(alloc::string::String::from(*r)))
-                .collect(),
-        );
-    }
-    spg_storage::Value::Null
 }
