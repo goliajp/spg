@@ -1473,6 +1473,7 @@ mod e2e_rows_from;
 mod e2e_runtime_default;
 mod e2e_scalar_subquery_type_v73912;
 mod e2e_schema;
+mod e2e_schema_usage_ddl_920;
 mod e2e_select_into;
 mod e2e_select_star_agg;
 mod e2e_sentori_cutover;

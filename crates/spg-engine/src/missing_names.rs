@@ -15,7 +15,7 @@ use crate::ddl::alter_privileges::relation_kind;
 use crate::{Engine, EngineError};
 
 /// The relations a utility statement acts on, a missing schema an error (not under IF EXISTS).
-fn utility_targets(stmt: &Statement) -> Vec<&str> {
+pub(crate) fn utility_targets(stmt: &Statement) -> Vec<&str> {
     fn one(s: &str) -> Vec<&str> {
         alloc::vec![s]
     }

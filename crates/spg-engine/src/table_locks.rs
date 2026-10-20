@@ -30,9 +30,8 @@ pub(crate) enum Target {
     TableOfIndex(String),
 }
 
-/// The table locks a statement other than a plain SELECT takes: its
-/// targets in its write or DDL mode, and what it reads (`read_tables`) in
-/// `AccessShare`.
+/// The table locks a statement other than a plain SELECT takes: its targets in its write or
+/// DDL mode, and what it reads (`read_tables`) in `AccessShare`.
 fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Target, TableLockMode)> {
     use TableLockMode as M;
     fn tables<'a>(
@@ -211,6 +210,7 @@ impl crate::Engine {
                 "LOCK TABLE can only be used in transaction blocks",
             )));
         }
+        self.require_written_usage(&names.iter().map(String::as_str).collect::<Vec<_>>())?;
         for n in names {
             if self.active_catalog().get(n).is_none() {
                 return Err(EngineError::Storage(

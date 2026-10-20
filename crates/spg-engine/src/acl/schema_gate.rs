@@ -14,6 +14,8 @@ use spg_storage::priv_bits;
 
 use crate::{Engine, EngineError};
 
+mod schema_usage;
+
 impl Engine {
     /// The session acts on its grants alone: not a superuser, and no
     /// account-wide tier.
@@ -121,12 +123,14 @@ impl Engine {
         path
     }
 
-    /// USAGE on the schema a relation key is in.
+    /// USAGE on the schema a relation key is in; a bare name nothing
+    /// answers to (`\0t`) is the lookup's to report.
     pub(crate) fn acl_require_usage(&self, key: &str) -> Result<(), EngineError> {
-        if !self.acts_on_grants_alone() {
+        let schema = spg_sql::namespace::schema_of(key);
+        if !self.acts_on_grants_alone() || schema.is_empty() {
             return Ok(());
         }
-        self.acl_require_schema(spg_sql::namespace::schema_of(key), priv_bits::USAGE)
+        self.acl_require_schema(schema, priv_bits::USAGE)
     }
 
     /// Whether the session's role may look names up through `schema`.
