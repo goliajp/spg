@@ -1,8 +1,7 @@
 //! What a statement says when a name it acts on is not there.
 //!
-//! PostgreSQL 18.6: a utility statement reports a missing schema, a query the
-//! relation (`relation "nosch.t" does not exist`), a DROP that finds nothing
-//! the bare name (`table "t" does not exist`); IF EXISTS skips in those words.
+//! PostgreSQL 18.6: a utility statement reports a missing schema, a query the relation
+//! (`relation "nosch.t" does not exist`), a DROP the bare name; IF EXISTS skips in those words.
 
 use alloc::format;
 use alloc::string::String;
@@ -14,8 +13,7 @@ use spg_sql::namespace::{bare_of, schema_of};
 use crate::ddl::alter_privileges::relation_kind;
 use crate::{Engine, EngineError};
 
-/// The relations a utility statement acts on, when it reports a missing
-/// schema as an error; its IF EXISTS forms answer at the object instead.
+/// The relations a utility statement acts on, a missing schema an error (not under IF EXISTS).
 fn utility_targets(stmt: &Statement) -> Vec<&str> {
     fn one(s: &str) -> Vec<&str> {
         alloc::vec![s]
@@ -37,6 +35,7 @@ fn utility_targets(stmt: &Statement) -> Vec<&str> {
         | Statement::DropSequence {
             names,
             if_exists: false,
+            ..
         }
         | Statement::DropMaterializedView {
             names,

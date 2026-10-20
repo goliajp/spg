@@ -3421,9 +3421,7 @@ impl Parser {
                             cascade,
                         })
                     }
-                    // v7.17.0 — DROP SEQUENCE [IF EXISTS] name [,name…]
-                    // [CASCADE|RESTRICT]. Real removal from catalog
-                    // (was a silent no-op pre-v7.17).
+                    // DROP SEQUENCE [IF EXISTS] name [, …] [CASCADE | RESTRICT]
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("sequence") => {
                         self.advance();
                         let if_exists = self.consume_if_exists();
@@ -3432,14 +3430,12 @@ impl Parser {
                             self.advance();
                             names.push(self.expect_relation_name()?);
                         }
-                        if matches!(
-                            self.peek(),
-                            Token::Ident(s) if s.eq_ignore_ascii_case("cascade")
-                                || s.eq_ignore_ascii_case("restrict")
-                        ) {
-                            self.advance();
-                        }
-                        Ok(Statement::DropSequence { names, if_exists })
+                        let cascade = self.consume_cascade_or_restrict();
+                        Ok(Statement::DropSequence {
+                            names,
+                            if_exists,
+                            cascade,
+                        })
                     }
                     // v7.39 (RLS) — DROP POLICY [IF EXISTS] name ON table.
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("policy") => {

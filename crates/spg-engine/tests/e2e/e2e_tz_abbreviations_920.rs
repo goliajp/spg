@@ -81,7 +81,12 @@ fn abbreviations_read_as_postgres_reads_them() {
     ] {
         assert_eq!(row(&mut e, sql), want, "{sql}");
     }
-    for zone in ["JST", "CET"] {
+    // refused where the host's tzdata has no zone of the name, as on PG's
+    // Debian image; Ubuntu's and macOS's still carry a `CET` zone
+    for zone in ["JST", "CET"]
+        .into_iter()
+        .filter(|z| spg_tzif::tz_canonical(z).is_none())
+    {
         let err = e
             .execute(&format!("SET timezone = '{zone}'"))
             .unwrap_err()

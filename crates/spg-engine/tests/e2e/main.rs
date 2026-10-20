@@ -1211,6 +1211,7 @@ mod e2e_datetime_range_900;
 mod e2e_declared_access_method_900;
 mod e2e_default_expr_text;
 mod e2e_dml_row_locks_v7381;
+mod e2e_drop_sequence_deps_920;
 mod e2e_encode_bytea;
 mod e2e_env_cfg_disable_joinfold;
 mod e2e_env_cfg_disable_topk;

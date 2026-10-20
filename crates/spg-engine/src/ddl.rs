@@ -32,6 +32,7 @@ mod row_type_values;
 mod schema_dependents;
 mod schema_rename;
 pub(crate) mod sequence_checks;
+mod sequence_drop;
 mod set_schema;
 mod shared_serials;
 mod statistics_ext;
@@ -7028,33 +7029,6 @@ impl Engine {
             }
             if !was_present {
                 self.drop_target_missing("view", name, if_exists)?;
-            }
-            if was_present {
-                removed += 1;
-            }
-        }
-        Ok(QueryResult::CommandOk {
-            affected: removed,
-            modified_catalog: removed > 0 && self.catalog_change_is_committed(),
-        })
-    }
-
-    /// v7.17.0 — `DROP SEQUENCE [IF EXISTS] name [, name…]`.
-    pub(crate) fn exec_drop_sequence(
-        &mut self,
-        names: &[String],
-        if_exists: bool,
-    ) -> Result<QueryResult, EngineError> {
-        let mut removed = 0usize;
-        for name in names {
-            let key = self.active_catalog().sequence_key(name);
-            let was_present = self.active_catalog_mut().drop_sequence(&key);
-            if was_present && key != *name {
-                self.sess_mut().temp_sequences.remove(name);
-                self.refresh_temp_prefix();
-            }
-            if !was_present {
-                self.drop_target_missing("sequence", name, if_exists)?;
             }
             if was_present {
                 removed += 1;

@@ -40,9 +40,9 @@ impl Engine {
             Statement::DropMaterializedView { names, if_exists } => {
                 each(names, *if_exists, &|n| self.matview_found(n))
             }
-            Statement::DropSequence { names, if_exists } => {
-                each(names, *if_exists, &|n| self.sequence_found(n))
-            }
+            Statement::DropSequence {
+                names, if_exists, ..
+            } => each(names, *if_exists, &|n| self.sequence_found(n)),
             Statement::DropIndex {
                 name, table: None, ..
             } => self.require_found(self.index_found(name)),

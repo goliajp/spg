@@ -1121,6 +1121,7 @@ pub enum Statement {
     DropSequence {
         names: Vec<String>,
         if_exists: bool,
+        cascade: bool,
     },
     /// v7.17.0 Phase 1.2 — `CREATE [OR REPLACE] [TEMPORARY] VIEW
     /// [IF NOT EXISTS] name [(col, …)] AS <SELECT …>`. Closes the
@@ -7049,18 +7050,15 @@ impl fmt::Display for Statement {
             }
             Self::CreateSequence(s) => s.fmt(f),
             Self::AlterSequence(s) => s.fmt(f),
-            Self::DropSequence { names, if_exists } => {
-                f.write_str("DROP SEQUENCE ")?;
-                if *if_exists {
-                    f.write_str("IF EXISTS ")?;
-                }
-                for (i, n) in names.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{}", quote_ident(n))?;
-                }
-                Ok(())
+            Self::DropSequence {
+                names,
+                if_exists,
+                cascade,
+            } => {
+                let flag = if *if_exists { "IF EXISTS " } else { "" };
+                let names: Vec<String> = names.iter().map(|n| quote_ident(n)).collect();
+                let tail = if *cascade { " CASCADE" } else { "" };
+                write!(f, "DROP SEQUENCE {flag}{}{tail}", names.join(", "))
             }
             Self::CreateView(v) => v.fmt(f),
             Self::DropView {

@@ -203,7 +203,7 @@ impl Engine {
             Owned::View(k) => self.exec_drop_view(&one(k), true, true),
             Owned::MatView(k) => self.exec_drop_materialized_view(&one(k), true),
             Owned::Table(k) => self.exec_drop_table(one(k), true, true),
-            Owned::Sequence(k) => self.exec_drop_sequence(&one(k), true),
+            Owned::Sequence(k) => self.exec_drop_sequence(&one(k), true, true),
             Owned::Aggregate(n, a) => {
                 self.exec_drop_aggregates(&[(n.clone(), a.clone())], true, true)
             }

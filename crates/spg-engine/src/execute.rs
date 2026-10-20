@@ -3436,9 +3436,6 @@ impl Engine {
                     modified_catalog: false,
                 })
             }
-            // v7.12.4 — CREATE FUNCTION / CREATE TRIGGER / DROP …
-            // for the PL/pgSQL trigger surface. exec_* methods are
-            // defined alongside the existing CREATE handlers below.
             Statement::CreateFunction(s) => self.exec_create_function(s),
             Statement::CreateTrigger(s) => self.exec_create_trigger(s),
             Statement::DropTrigger {
@@ -3470,9 +3467,11 @@ impl Engine {
             } => self.exec_drop_function(kind, &items, if_exists, cascade),
             Statement::CreateSequence(s) => self.exec_create_sequence(s),
             Statement::AlterSequence(s) => self.exec_alter_sequence(s),
-            Statement::DropSequence { names, if_exists } => {
-                self.exec_drop_sequence(&names, if_exists)
-            }
+            Statement::DropSequence {
+                names,
+                if_exists,
+                cascade,
+            } => self.exec_drop_sequence(&names, if_exists, cascade),
             Statement::CreateView(s) => self.exec_create_view(s),
             Statement::DropView {
                 names,
