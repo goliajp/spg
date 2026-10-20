@@ -75,15 +75,15 @@ pub enum OidClass {
     /// A trigger (`pg_trigger`), by `table-oid/name`; a foreign key's
     /// internal ones by `table-oid/constraint/n`, `n` its [`crate::RI_TRIGGERS`] index.
     Trigger,
+    /// A constraint (`pg_constraint`), by `table-oid/name`, a domain's by `dtype-oid/name`.
+    Constraint,
 }
 
 /// The classes whose key begins with a table's OID.
-const PER_TABLE: [OidClass; 5] = [
-    OidClass::SerialSequence,
-    OidClass::Index,
-    OidClass::ConstraintIndex,
-    OidClass::IndexDecl,
-    OidClass::Trigger,
+#[rustfmt::skip]
+const PER_TABLE: [OidClass; 6] = [
+    OidClass::SerialSequence, OidClass::Index, OidClass::ConstraintIndex, OidClass::IndexDecl,
+    OidClass::Trigger, OidClass::Constraint,
 ];
 
 /// The first number the counter hands out.
@@ -101,7 +101,7 @@ const fn tag(class: OidClass) -> u8 {
 
 /// Every class, in tag order from 1.
 #[rustfmt::skip]
-const CLASSES: [OidClass; 29] = [
+const CLASSES: [OidClass; 30] = [
     OidClass::Type, OidClass::CompositeRelation, OidClass::Function, OidClass::EnumLabel,
     OidClass::Schema, OidClass::Extension, OidClass::Table, OidClass::View, OidClass::Sequence,
     OidClass::SerialSequence, OidClass::Index, OidClass::ConstraintIndex, OidClass::IndexDecl,
@@ -109,7 +109,7 @@ const CLASSES: [OidClass; 29] = [
     OidClass::StatisticsExt, OidClass::ArrayType, OidClass::Database, OidClass::Cast,
     OidClass::Operator, OidClass::EventTrigger, OidClass::TsDict, OidClass::ParameterAcl,
     OidClass::Publication, OidClass::PublicationRel, OidClass::PublicationNamespace,
-    OidClass::Trigger,
+    OidClass::Trigger, OidClass::Constraint,
 ];
 
 pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {

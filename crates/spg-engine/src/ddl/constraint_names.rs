@@ -74,6 +74,22 @@ impl Engine {
         old: &str,
         new: String,
     ) -> Result<(), EngineError> {
+        let renamed = new.clone();
+        self.rename_constraint_of(tbl, old, new)?;
+        // the constraint keeps its oid, and what hangs off it
+        let cat = self.active_catalog_mut();
+        if let Some(key) = cat.get(tbl).map(|t| t.schema().name.clone()) {
+            cat.move_table_child_oid(spg_storage::OidClass::Constraint, &key, old, &renamed);
+        }
+        Ok(())
+    }
+
+    fn rename_constraint_of(
+        &mut self,
+        tbl: &str,
+        old: &str,
+        new: String,
+    ) -> Result<(), EngineError> {
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;

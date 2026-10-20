@@ -209,7 +209,8 @@ fn written_names<'a>(
             target: Some(t), ..
         } => idx.push(t),
         Statement::CommentOn { kind, name, .. } => match kind.as_str() {
-            "table" | "view" | "sequence" | "materialized" | "foreign" => rel.push(name),
+            "table" | "view" | "sequence" | "materialized" | "foreign" | "constraint"
+            | "trigger" => rel.push(name),
             "index" => idx.push(name),
             _ => {}
         },

@@ -85,6 +85,12 @@ impl Engine {
         }
     }
 
+    /// What hangs off table `name` (a constraint, a trigger) is changed by
+    /// its owner; no table there is left to the caller.
+    pub(crate) fn require_table_owner_named(&self, name: &str) -> Result<(), EngineError> {
+        self.require_found(self.table_found("relation", name))
+    }
+
     fn require_found(&self, found: Option<Found>) -> Result<(), EngineError> {
         match found {
             Some((owner, what)) if !self.acts_as_owner(&owner) => {

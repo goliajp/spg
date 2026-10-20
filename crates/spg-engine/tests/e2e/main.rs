@@ -1202,6 +1202,7 @@ mod e2e_cast_time_arith;
 mod e2e_catalog_declared_types_900;
 mod e2e_catalog_deparse_920;
 mod e2e_catalog_oid_columns_900;
+mod e2e_comment_members_920;
 mod e2e_composite_component_types_v73913;
 mod e2e_composite_field;
 mod e2e_composite_index_v7381;

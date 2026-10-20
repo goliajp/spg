@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{AlterIndexTarget, MaintainKind, Statement};
 use spg_sql::namespace::{bare_of, schema_of};
 
+use crate::comment_on::commented_relation;
 use crate::ddl::alter_privileges::relation_kind;
 use crate::{Engine, EngineError};
 
@@ -88,11 +89,9 @@ fn utility_targets(stmt: &Statement) -> Vec<&str> {
             target: Some(t),
             ..
         } => one(t),
-        Statement::CommentOn { kind, name, .. } => match kind.as_str() {
-            "table" | "view" | "index" | "sequence" | "materialized view" => one(name),
-            "column" => name.rsplit_once('.').map(|(t, _)| t).into_iter().collect(),
-            _ => Vec::new(),
-        },
+        Statement::CommentOn { kind, name, .. } => {
+            commented_relation(kind, name).into_iter().collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -204,24 +203,23 @@ impl Engine {
         as_written(e, sql)
     }
 
-    /// Every name is a type (a domain, with `domain`), builtin or made.
-    pub(crate) fn check_types_exist(
-        &self,
-        names: &[String],
-        domain: bool,
-    ) -> Result<(), EngineError> {
-        let cat = self.active_catalog();
-        for name in names {
-            let builtin = !domain
-                && crate::conversions::regtype_name_to_oid(&name.to_ascii_lowercase()).is_some();
-            if !builtin && cat.user_type_key(name).is_none() {
-                return Err(EngineError::Unsupported(format!(
+    /// `name` is a type (a domain, with `domain`), builtin or made; a
+    /// missing one's schema is what is missing when that is.
+    pub(crate) fn check_type_exists(&self, name: &str, domain: bool) -> Result<(), EngineError> {
+        let builtin = !domain
+            && crate::conversions::regtype_name_to_oid(&name.to_ascii_lowercase()).is_some();
+        if builtin || self.active_catalog().user_type_key(name).is_some() {
+            return Ok(());
+        }
+        Err(EngineError::Unsupported(
+            match self.missing_schema_of(name) {
+                Some(schema) => format!("schema \"{schema}\" does not exist"),
+                None => format!(
                     "type \"{}\" does not exist",
                     spg_sql::namespace::display_key(name)
-                )));
-            }
-        }
-        Ok(())
+                ),
+            },
+        ))
     }
 
     /// `DROP {TYPE | DOMAIN} key` found nothing: its schema, or the type

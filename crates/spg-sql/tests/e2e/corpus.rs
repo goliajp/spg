@@ -62,6 +62,9 @@ const CORPUS: &[&str] = &[
     "SELECT LAG(v) IGNORE NULLS OVER (ORDER BY ts) FROM samples",
     "CREATE TABLE pk (id INT PRIMARY KEY, name TEXT NOT NULL)",
     "CREATE TABLE ints (n INT UNSIGNED NOT NULL)",
+    "COMMENT ON CONSTRAINT \"Pos\" ON public.t IS 'one'",
+    "COMMENT ON CONSTRAINT c ON DOMAIN sa.d IS NULL",
+    "COMMENT ON TRIGGER tg ON \"T\" IS 'it''s'",
 ];
 
 #[test]

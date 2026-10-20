@@ -6178,12 +6178,10 @@ impl Engine {
         use spg_sql::ast::AlterDomainAction as A;
         let key = self.active_catalog().user_type_key(name);
         let (written, name) = (name, key.as_deref().unwrap_or(name));
-        let not_found = || {
-            EngineError::Storage(spg_storage::StorageError::Corrupt(alloc::format!(
-                "type \"{name}\" does not exist"
-            )))
-        };
+        let msg = alloc::format!("type \"{name}\" does not exist");
+        let not_found = || EngineError::Storage(spg_storage::StorageError::Corrupt(msg.clone()));
         if !self.active_catalog().domain_types().contains_key(name) {
+            self.check_type_exists(written, true)?;
             return Err(not_found());
         }
         self.require_type_owner(name, written)?;

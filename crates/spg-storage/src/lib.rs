@@ -78,10 +78,7 @@ mod view_defaults;
 pub use aggregates::AggregateDef;
 pub use attnums::DroppedColumn;
 pub use collations::CollationDef;
-pub use comments::{
-    CommentTarget, PG_CLASS, PG_COLLATION, PG_CONVERSION, PG_NAMESPACE, PG_PROC, PG_TS_CONFIG,
-    PG_TYPE,
-};
+pub use comments::*;
 pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
 pub use event_triggers::EventTriggerDef;

@@ -17,6 +17,9 @@ use crate::ddl::conversions::Found;
 use crate::ddl::ts_configs::Found as TsConfigFound;
 use crate::{Engine, EngineError, QueryResult};
 
+mod members;
+pub(crate) use members::commented_relation;
+
 fn relation_missing(name: &str) -> EngineError {
     EngineError::Storage(StorageError::TableNotFound { name: name.into() })
 }
@@ -122,13 +125,8 @@ impl Engine {
                 .active_catalog()
                 .oid_of(OidClass::Function, &key)
                 .unwrap_or(0);
-            return Ok(Some((
-                CommentTarget::Object {
-                    class: PG_PROC,
-                    oid,
-                },
-                false,
-            )));
+            let class = PG_PROC;
+            return Ok(Some((CommentTarget::Object { class, oid }, false)));
         }
         if kind == "text search configuration" {
             let oid = match self.ts_config_named(name)? {
@@ -192,7 +190,7 @@ impl Engine {
                 })
             }
             "type" | "domain" => {
-                self.check_types_exist(&[name.into()], kind == "domain")?;
+                self.check_type_exists(name, kind == "domain")?;
                 let oid = type_oid(cat, name).ok_or_else(|| {
                     EngineError::Unsupported(alloc::format!("type \"{name}\" does not exist"))
                 })?;
@@ -219,7 +217,7 @@ impl Engine {
                 name: String::from(name),
             }),
             "role" => Some(self.role_comment_target(name)?),
-            _ => None,
+            _ => self.member_comment_target(kind, name, args)?,
         })
     }
 }

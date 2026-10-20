@@ -34,16 +34,16 @@ fn run(e: &mut Engine, sql: &str) -> String {
         Ok(_) => String::new(),
         Err(err) => {
             let (code, msg) = spg_engine::sqlstate::error_to_wire(&err);
-            let msg = msg.strip_prefix("parse: ").unwrap_or(&msg);
+            // the server peels `unsupported: ` off all but the generic 42000
+            let peeled = msg
+                .strip_prefix("unsupported: ")
+                .filter(|_| code != "42000");
+            let msg = msg.strip_prefix("parse: ").or(peeled).unwrap_or(&msg);
             // the wire sends DETAIL and the table as fields of their own
             let (main, detail) = msg.split_once(" DETAIL: ").unwrap_or((msg, ""));
             let main = spg_engine::sqlstate::without_table_suffix(&code, main);
-            let detail = if detail.is_empty() {
-                String::new()
-            } else {
-                format!("\nDETAIL:  {detail}")
-            };
-            format!("ERROR:  {code}: {main}{detail}")
+            let detail = (!detail.is_empty()).then(|| format!("\nDETAIL:  {detail}"));
+            format!("ERROR:  {code}: {main}{}", detail.unwrap_or_default())
         }
     }
 }

@@ -8,6 +8,7 @@ mod attrdef;
 use attrdef::attrdef_rows;
 pub(crate) use attrdef::{nextval_target, synth_pg_attrdef};
 mod builtin_descriptions;
+pub(crate) mod constraint_oids;
 mod descriptions;
 pub(crate) use descriptions::{has_builtin_description, synth_pg_description};
 mod builtin_relations;
@@ -3737,8 +3738,6 @@ pub(crate) const OID_CAST_BASE: i64 = 10_000;
 pub(crate) const OID_SEQ_BASE: i64 = 300_000;
 /// v7.39 (round 542) — pg_trigger row oids.
 pub(crate) const OID_TRIGGER_BASE: i64 = 600_000;
-/// 8.0.3 — domain constraints' own band (see `synth_pg_constraint`).
-pub(crate) const OID_DOMAIN_CONSTRAINT_BASE: i64 = 800_000;
 
 /// Resolve a relation name to the oid every catalog synth uses for it.
 /// The iteration order here IS the assignment order the synths replay.
@@ -17438,14 +17437,6 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         .iter()
         .map(|key| (key.clone(), table_oid(cat, key)))
         .collect();
-    // Constraint OIDs live in their own monotonically-increasing
-    // band (PG starts above 65536 for catalog-touch artefacts).
-    let mut con_oid: i64 = 65536;
-    let mut next_con_oid = || -> i64 {
-        let v = con_oid;
-        con_oid += 1;
-        v
-    };
     for tname in &names {
         let Some(t) = cat.get_by_key(tname) else {
             continue;
@@ -17487,7 +17478,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
             let conname = pg_unique_conname(t, uc, bare);
             let conkey_display = conkey_vec(&uc.columns);
             rows.push(Row::new(alloc::vec![
-                Value::BigInt(next_con_oid()),
+                Value::BigInt(0), // oid, from the register below
                 Value::text(conname),
                 Value::BigInt(connamespace),
                 char1(kind), // contype
@@ -17540,7 +17531,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
             let upd_action = fk_action_char(fk.on_update);
             let del_action = fk_action_char(fk.on_delete);
             rows.push(Row::new(alloc::vec![
-                Value::BigInt(next_con_oid()),
+                Value::BigInt(0), // oid, from the register below
                 Value::text(conname),
                 Value::BigInt(connamespace),
                 char1("f"),                         // contype
@@ -17578,7 +17569,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         for (conname, check_src) in check_names.into_iter().zip(t.schema().checks.iter()) {
             let inh = crate::ddl::inherited_columns::check_inherit_count(cat, t, &conname, None);
             rows.push(Row::new(alloc::vec![
-                Value::BigInt(next_con_oid()),
+                Value::BigInt(0), // oid, from the register below
                 Value::text(conname),
                 Value::BigInt(connamespace),
                 char1("c"), // contype
@@ -17631,7 +17622,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
             let positions: Vec<usize> = ex.elements.iter().map(|(p, _)| *p).collect();
             let conkey_display = conkey_vec(&positions);
             rows.push(Row::new(alloc::vec![
-                Value::BigInt(next_con_oid()),
+                Value::BigInt(0), // oid, from the register below
                 Value::text(ex.name.clone()),
                 Value::BigInt(connamespace),
                 char1("x"), // contype
@@ -17682,7 +17673,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
             let conname = crate::ddl::inherited_columns::not_null_conname(cat, t, col);
             let conkey_display = conkey_vec(&[i]);
             rows.push(Row::new(alloc::vec![
-                Value::BigInt(next_con_oid()),
+                Value::BigInt(0), // oid, from the register below
                 Value::text(conname),
                 Value::BigInt(connamespace),
                 char1("n"), // contype
@@ -17721,7 +17712,6 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
     // holds the materialised system views — so it resolved the domain's
     // CHECK to some table's NOT NULL (`NOT NULL oid`).
     let (_, _, domains) = user_type_oids(cat);
-    let mut domain_con_oid = OID_DOMAIN_CONSTRAINT_BASE;
     for (name, typid) in domains {
         let Some(d) = cat.domain_types().get(&name) else {
             continue;
@@ -17739,10 +17729,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         }
         for (conname, kind, bin) in cons {
             rows.push(Row::new(alloc::vec![
-                Value::BigInt({
-                    domain_con_oid += 1;
-                    domain_con_oid
-                }),
+                Value::BigInt(0), // oid, from the register below
                 Value::text(conname),
                 Value::BigInt(2200),
                 char1(kind), // contype
@@ -17773,6 +17760,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
             ]));
         }
     }
+    constraint_oids::number(cat, &mut rows);
     (schema, rows)
 }
 

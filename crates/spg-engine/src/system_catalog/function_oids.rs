@@ -109,7 +109,7 @@ impl crate::Engine {
         let ext_numbered = cat.number_types(&ext_types);
         let arrays = cat.number_missing_array_types();
         let before = self.active_catalog().oid_numbers();
-        self.sync_trigger_oids();
+        self.sync_member_oids();
         let triggers = self.active_catalog().oid_numbers() != before;
         arrays || renumbered || ext_numbered || triggers
     }

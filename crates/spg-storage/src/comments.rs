@@ -23,6 +23,8 @@ pub const PG_NAMESPACE: u32 = 2615;
 pub const PG_CONVERSION: u32 = 2607;
 pub const PG_COLLATION: u32 = 3456;
 pub const PG_TS_CONFIG: u32 = 3602;
+pub const PG_CONSTRAINT: u32 = 2606;
+pub const PG_TRIGGER: u32 = 2620;
 /// Roles, whose numbers the role store keeps, not this catalog.
 pub const PG_AUTHID: u32 = 1260;
 
@@ -60,6 +62,8 @@ const fn registry_classes(class: u32) -> &'static [OidClass] {
         PG_CONVERSION => &[OidClass::Conversion],
         PG_COLLATION => &[OidClass::Collation],
         PG_TS_CONFIG => &[OidClass::TsConfig],
+        PG_CONSTRAINT => &[OidClass::Constraint],
+        PG_TRIGGER => &[OidClass::Trigger],
         _ => &[],
     }
 }

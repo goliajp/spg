@@ -19,8 +19,9 @@ use spg_storage::{ColumnSchema, Value};
 
 use crate::describe;
 use crate::{
-    CancelToken, Engine, EngineError, IMPLICIT_TX, QueryResult, TxId, expand_group_by_all,
-    plan_cache, reorder, resolve_order_by_position, substitute_placeholders_typed,
+    CancelToken, Engine, EngineError, IMPLICIT_TX, QueryResult, TxId, TxStmtClass,
+    classify_stmt_for_tx, expand_group_by_all, plan_cache, reorder, resolve_order_by_position,
+    substitute_placeholders_typed,
 };
 
 /// v7.38 Epic P — turn a caught panic payload into an
@@ -1993,7 +1994,7 @@ impl Engine {
         // record the statement's targets afterwards. Both calls are
         // no-ops outside an explicit transaction.
         let tx_class = crate::classify_stmt_for_tx(&stmt);
-        if !matches!(tx_class, crate::TxStmtClass::TxControl) {
+        if !matches!(tx_class, TxStmtClass::TxControl) {
             // v7.37.17 (E4 r3) — a unique-key collision found while
             // rebasing fails THIS statement with 40001 (the tx aborts
             // via the standard failed-statement path below, like PG's
@@ -2158,11 +2159,7 @@ impl Engine {
         &self,
         stmt: &Statement,
     ) -> Option<crate::transaction::StatementImage> {
-        if !self.sess().speaks_mysql
-            || matches!(
-                crate::classify_stmt_for_tx(stmt),
-                crate::TxStmtClass::TxControl
-            )
+        if !self.sess().speaks_mysql || matches!(classify_stmt_for_tx(stmt), TxStmtClass::TxControl)
         {
             return None;
         }
@@ -2189,14 +2186,11 @@ impl Engine {
             self.sess_mut().mysql_stmt_warnings.clear();
         }
         let fires = self.statement_fires(&stmt);
-        let ddl = matches!(
-            crate::classify_stmt_for_tx(&stmt),
-            crate::TxStmtClass::Other
-        );
+        let ddl = matches!(classify_stmt_for_tx(&stmt), TxStmtClass::Other);
         let result =
             self.with_statement_triggers(fires, cancel, |e| e.dispatch_stmt_body(stmt, cancel));
         if ddl && result.is_ok() {
-            self.sync_trigger_oids();
+            self.sync_member_oids();
         }
         if publishes_warnings {
             self.sess_mut().mysql_warnings =
