@@ -94,6 +94,21 @@ impl Engine {
         })
     }
 
+    /// Whether a statement reads here as it would on a session nothing was
+    /// set on: no parameter, role, search path or database of its own, no
+    /// temporary object or user variable, the PostgreSQL dialect. A read
+    /// answered off a bare catalog snapshot is right only then.
+    #[must_use]
+    pub fn reads_as_fresh_session(&self) -> bool {
+        let s = self.sess();
+        s.session_params.is_empty()
+            && !s.speaks_mysql
+            && s.temp_tables.is_empty()
+            && s.temp_views.is_empty()
+            && s.temp_sequences.is_empty()
+            && s.user_vars.is_empty()
+    }
+
     /// `DISCARD ALL`'s first half: back to the login, with no role set.
     pub(crate) fn reset_session_authorization(&mut self) {
         let login = self.login_user();

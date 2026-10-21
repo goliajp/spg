@@ -154,8 +154,11 @@ impl Engine {
     }
 
     /// Set, for this thread, the names this statement can give a collation
-    /// or a text search configuration made here.
+    /// or a text search configuration made here, and the session's search
+    /// path: a pooled thread last served whichever session ran on it.
     pub(crate) fn install_statement_names(&self) {
+        #[cfg(feature = "std")]
+        spg_storage::name_context::install_for_thread(Some(self.usable_names()));
         crate::collate::names::install(self.statement_collation_names());
         crate::fts::names::install(self.statement_ts_config_names());
         crate::aggregate::user::install(self.active_catalog());

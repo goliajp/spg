@@ -2745,8 +2745,7 @@ impl Engine {
             + 1
     }
 
-    /// Put this session's name context on the calling thread, so the
-    /// catalog resolves names the way the session would.
+    /// Put this session's name context on the calling thread: names resolve as it reads them.
     fn install_thread_names(&mut self) {
         // `$user` is the current role: read the path again once it changed,
         // not on every lookup
@@ -2844,13 +2843,12 @@ impl Engine {
         self.update_session_names(|n| n.search_path = path);
     }
 
-    /// 9.2.0 — change what this session's names resolve against, and make
-    /// the change live on the calling thread.
+    /// 9.2.0 — change what this session's names resolve against, and make the change live on
+    /// the calling thread.
     ///
-    /// Until 9.2.0 each answer was installed INTO the catalog and every
-    /// open transaction's shadow, all shared by every connection; see
-    /// `spg_storage::name_context`. A `no_std` host has one session and
-    /// no threads, so there the catalogs still carry it.
+    /// Until 9.2.0 each answer was installed INTO the catalog and every open transaction's
+    /// shadow, all shared by every connection; see `spg_storage::name_context`. A `no_std`
+    /// host has one session and no threads, so there the catalogs still carry it.
     fn update_session_names(
         &mut self,
         f: impl FnOnce(&mut spg_storage::name_context::NameContext),

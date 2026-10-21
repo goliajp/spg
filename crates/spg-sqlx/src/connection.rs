@@ -381,7 +381,13 @@ async fn run_one(
         conn.cached_stmt(sql).await.ok()
     };
 
-    let result: EngineQueryResult = if let Some(c) = cached.filter(|c| c.readonly) {
+    // a snapshot reads as a fresh session: one with settings of its own
+    // (a search path, a role) answers on the writer path
+    let inline = match cached.filter(|c| c.readonly) {
+        Some(c) => conn.inner.clone_snapshot_if_fresh().await.map(|s| (c, s)),
+        None => None,
+    };
+    let result: EngineQueryResult = if let Some((c, snap)) = inline {
         // v7.20 P3 — readonly statements run INLINE on the async
         // executor: snapshot clone is an Arc bump (~0 µs), the
         // prepared execute is ~2 µs CPU. No spawn_blocking, no
@@ -394,24 +400,11 @@ async fn run_one(
         // bounded (SPG_SQLX_INLINE_BUDGET_MS, default 25 ms); on
         // budget expiry the SAME snapshot + statement re-runs to
         // completion on the blocking pool, off the async workers.
-        let snap = conn.inner.clone_snapshot_inline().await;
         let params = arguments.map(crate::SpgArguments::into_engine_values);
-        // v7.37.3 (mailrs prod /api/contacts 3.21× wall-clock gap) —
-        // default inline budget raised from 25 ms → 1000 ms. The
-        // v7.28 25 ms default was set to catch a runaway 60 s query
-        // family that saturated mailrs's tokio worker pool; the
-        // side-effect was that any query > 25 ms (including every
-        // inbox-listing-shape query: contacts, /api/conversations,
-        // /api/mail/stats — all 30-400 ms range in prod) burned the
-        // 25 ms inline budget, then cancelled, then re-executed
-        // from scratch on `tokio::spawn_blocking`. That's a
-        // structural double-execute the spg-sqlx adapter ate on
-        // every slow query. 1000 ms covers mailrs's reported worst
-        // p99 (~ 374 ms contacts) with 2.5× headroom and still
-        // catches the genuine catastrophic 10s+ runaway shapes the
-        // v7.28 protection was originally aimed at. SPG-side
-        // env-only knob — clients keep writing `sqlx::query!()`
-        // exactly the same as against `sqlx-postgres`.
+        // v7.37.3 — the default budget is 1000 ms: at 25 ms every 30–400 ms
+        // inbox query ran twice (cancelled inline, re-run on the blocking
+        // pool); 1000 ms covers mailrs's worst p99 (~374 ms) and still
+        // catches a 10 s+ runaway. An env-only knob on the SPG side.
         let budget_ms: u64 = std::env::var("SPG_SQLX_INLINE_BUDGET_MS")
             .ok()
             .and_then(|v| v.parse().ok())

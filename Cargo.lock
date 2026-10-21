@@ -1970,6 +1970,7 @@ dependencies = [
  "serde_json",
  "spg-embedded",
  "spg-embedded-tokio",
+ "spg-engine",
  "spg-storage",
  "sqlx",
  "sqlx-core",

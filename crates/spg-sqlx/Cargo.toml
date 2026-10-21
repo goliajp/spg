@@ -22,6 +22,8 @@ spg-embedded-tokio = { workspace = true }
 # transitive set via spg-embedded, but we declare it explicitly
 # so the use sites can name it without a glob re-export.
 spg-storage        = { workspace = true }
+# an engine error as PostgreSQL's ErrorResponse carries it
+spg-engine         = { workspace = true }
 # sqlx-core ONLY — we implement Database against sqlx-core's traits;
 # we don't ship our own runtime or macro layer. Users add sqlx
 # itself for the query!() macro + runtime selection.

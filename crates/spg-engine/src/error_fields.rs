@@ -162,3 +162,88 @@ pub fn take_internal_query(msg: &str) -> (&str, Option<(&str, &str)>) {
         None => (msg, None),
     }
 }
+
+/// An error as PostgreSQL's ErrorResponse carries it: the message, and the
+/// rest in fields of their own, SPG's layer names gone. The server writes
+/// these on the wire; an in-process client reads them here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WireError {
+    pub sqlstate: String,
+    pub message: String,
+    pub detail: Option<String>,
+    pub hint: Option<String>,
+    pub context: Option<String>,
+    /// The query an error inside a routine was raised parsing: its position
+    /// and its text.
+    pub internal: Option<(String, String)>,
+    pub fields: ErrorFields,
+}
+
+impl WireError {
+    /// `e` as a client is told it.
+    #[must_use]
+    pub fn of(e: &crate::EngineError) -> Self {
+        let (code, msg) = crate::sqlstate::error_to_wire(e);
+        Self::from_text(&code, &msg, reported_table(e))
+    }
+
+    /// The error with `sqlstate` and the engine's text `msg`; `table` is the
+    /// key of the table it was reported on, when it was.
+    #[must_use]
+    pub fn from_text(sqlstate: &str, msg: &str, table: Option<&str>) -> Self {
+        // contexts nested one in another are lines of one field, innermost first
+        let (msg, context) = match msg.split_once("\nCONTEXT:  ") {
+            Some((m, c)) => (m, Some(c.replace("\nCONTEXT:  ", "\n"))),
+            None => (msg, None),
+        };
+        let (msg, internal) = take_internal_query(msg);
+        let (main, detail, hint) = crate::sqlstate::split_detail_and_hint(msg);
+        let (main, named) = take_named(main);
+        // `unsupported: ` says something to a client only in the generic 42000
+        let shown = strip_layer_prefixes(main, sqlstate != "42000");
+        Self {
+            sqlstate: String::from(sqlstate),
+            message: String::from(crate::sqlstate::without_table_suffix(sqlstate, shown)),
+            detail: detail.map(String::from),
+            hint: hint.map(String::from),
+            context,
+            internal: internal.map(|(p, q)| (String::from(p), String::from(q))),
+            fields: named.or(error_fields(sqlstate, main, table)),
+        }
+    }
+}
+
+fn reported_table(e: &crate::EngineError) -> Option<&str> {
+    match e {
+        crate::EngineError::OnTable { table, .. } => Some(table),
+        crate::EngineError::At { inner, .. } | crate::EngineError::Located { inner, .. } => {
+            reported_table(inner)
+        }
+        _ => None,
+    }
+}
+
+/// `msg` without the names of SPG's own layers (`storage: `, `eval: `, …),
+/// which are no part of PostgreSQL's words, and without `unsupported: `
+/// when `peel_unsupported`.
+#[must_use]
+pub fn strip_layer_prefixes(msg: &str, peel_unsupported: bool) -> &str {
+    let mut m = msg;
+    loop {
+        let next = peel_unsupported
+            .then(|| m.strip_prefix("unsupported: "))
+            .flatten()
+            .or_else(|| m.strip_prefix("storage: "))
+            .or_else(|| m.strip_prefix("eval: "))
+            .or_else(|| m.strip_prefix("type mismatch: "))
+            // a duplicate object rides StorageError::Corrupt, whose Display
+            // adds this; a caller that got this far recognised the error
+            .or_else(|| m.strip_prefix("corrupt on-disk format: "))
+            .or_else(|| m.strip_prefix("parse: "))
+            .or_else(|| m.strip_prefix("lex: "));
+        match next {
+            Some(n) => m = n,
+            None => return m,
+        }
+    }
+}

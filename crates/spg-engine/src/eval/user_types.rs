@@ -112,24 +112,49 @@ fn apply_domain_checks_of(
     Ok(())
 }
 
-/// An explicit cast to a domain casts to its base type's length or
-/// precision first, as a cast to `varchar(3)` truncates.
-pub(super) fn to_base_typmod(
+/// An explicit cast to a domain, its base type first.
+pub(super) fn cast_to_domain(
+    v: Value<'static>,
+    dom: &spg_storage::DomainDef,
+    name: &str,
+    cat: &spg_storage::Catalog,
+) -> Result<Value<'static>, EvalError> {
+    let user_base =
+        cat.domain_enum_base(name).is_some() || cat.domain_composite_base(name).is_some();
+    let v = if user_base {
+        v
+    } else {
+        to_base_type(v, dom.base_type)?
+    };
+    apply_domain_constraints(v, dom, name, cat)
+}
+
+/// A value cast to a domain is first cast to its base type: `'15'::pos`
+/// compares as the integer 15, and a length or precision truncates or
+/// rounds as a cast to `varchar(3)` does.
+fn to_base_type(
     v: Value<'static>,
     base: spg_storage::DataType,
 ) -> Result<Value<'static>, EvalError> {
     use spg_storage::DataType as D;
+    if v.is_null() {
+        return Ok(v);
+    }
     let name = match base {
         D::Varchar(n) if n > 0 => alloc::format!("varchar({n})"),
         D::Char(n) if n > 0 => alloc::format!("char({n})"),
         D::Numeric { precision, scale } if precision > 0 => {
             alloc::format!("numeric({precision},{scale})")
         }
-        _ => return Ok(v),
+        _ => {
+            return crate::conversions::coerce_value(v, base, "", 0).map_err(|e| match e {
+                crate::EngineError::Eval(e) => e,
+                e => EvalError::TypeMismatch {
+                    detail: alloc::format!("{e}"),
+                },
+            });
+        }
     };
-    if v.is_null() {
-        return Ok(v);
-    }
     super::cast::cast_value_ref_in(v, &spg_sql::ast::CastTarget::Named(name), false)
 }
 

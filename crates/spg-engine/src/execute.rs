@@ -619,9 +619,8 @@ impl Engine {
         }
     }
 
-    /// v6.3.0 — `prepare`, through the plan cache: a hit skips the parse
-    /// and the join reordering. The statement is a clone, the cache being
-    /// the whole engine's and each session owning its prepared statements.
+    /// v6.3.0 — `prepare`, through the plan cache: a hit skips the parse and the join
+    /// reordering. The statement is a clone, each session owning its prepared statements.
     pub fn prepare_cached(&mut self, sql: &str) -> Result<Statement, ParseError> {
         // a large statement is not cached: the clone into the cache costs
         // more than the re-parse a hit would save (24 KB: 640 µs vs 190 µs)
@@ -643,8 +642,7 @@ impl Engine {
         }
         // a plan prepared before the latest ANALYZE is replanned
         let current_version = self.world.statistics.version();
-        // a clock-bearing hit is the parse, prepared here against this
-        // execution's clock (`PreparedPlan::needs_preprocess`)
+        // a clock-bearing hit is the parse, prepared here for this execution
         let hit = self
             .sess_mut()
             .plan_cache
@@ -668,8 +666,7 @@ impl Engine {
         }
         self.queue_parse_notices(notices);
         let mut stmt = parsed.clone();
-        // 9.2.0 — unfolded (see `prepare`); whether it reads the clock
-        // still decides what the cache keeps.
+        // unfolded (see `prepare`); reading the clock decides what is kept
         let clock_folded = crate::clock::statement_reads_the_clock(&stmt, self.sess().speaks_mysql);
         self.preprocess_rest(&mut stmt);
         let source_tables = plan_cache::collect_source_tables(&stmt);

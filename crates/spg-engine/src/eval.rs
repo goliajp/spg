@@ -2654,8 +2654,7 @@ fn eval_cast_arm(
         let key = cat.user_type_key(written);
         let name = key.as_ref().unwrap_or(written);
         if let Some(dom) = cat.domain_types().get(name.as_str()) {
-            let v = user_types::to_base_typmod(v, dom.base_type)?;
-            return apply_domain_constraints(v, dom, name, cat);
+            return user_types::cast_to_domain(v, dom, name, cat);
         }
         // an enum takes only its labels; a NULL passes
         if let Some(en) = cat.enum_types().get(name.as_str()) {

@@ -367,28 +367,13 @@ impl AsyncDatabase {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
         let log_enabled = open_path_log_enabled();
         let start = std::time::Instant::now();
-        // v7.37.11 (mailrs 06-23 cascade 7 P0 #2) — process-wide dedup
-        // of concurrent open_path calls for the same canonical path.
-        //
-        // Bug: spg-sqlx Pool spawns N concurrent connections, each
-        // calling AsyncDatabase::open_path → Database::open_path →
-        // LockRegistryGuard::try_acquire. The first registers in
-        // ACTIVE_OPEN_PATHS; the rest hit "in this process" refusal.
-        // Worse: tokio::sync::OnceCell in spg-sqlx drops its init
-        // future on caller cancel, but the underlying spawn_blocking
-        // keeps running + keeps holding the registry slot — so a
-        // canceled-then-retried connect() sees the slot held by its
-        // OWN previous spawn_blocking generation and lock-hangs.
-        //
-        // Fix: every concurrent open_path for the SAME path shares
-        // ONE detached spawn_blocking. Per-caller awaits are
-        // cancellation-safe (Notify-based; the spawn_blocking task
-        // is NOT a tokio future — cancel can't kill it). The first
-        // caller seeds the shared entry; subsequent callers attach
-        // before the result is published. On result publication, all
-        // waiters wake; map entry is removed.
-        // v7.39.12 — a handle that is still alive answers directly.
-        // See `LIVE_HANDLES`.
+        // v7.37.11 — concurrent opens of one path share ONE detached
+        // spawn_blocking: a pool's N connections each opening the file hit
+        // the process's lock registry, and a cancelled connect left its own
+        // open holding the slot its retry then waited on. Each caller's wait
+        // is cancellation-safe; the result wakes them all and the entry goes.
+        // v7.39.12 — a handle that is still alive answers directly
+        // (`LIVE_HANDLES`).
         if let Some(db) = live_handle(&canonical) {
             if log_enabled {
                 eprintln!(
@@ -717,18 +702,24 @@ impl AsyncDatabase {
         .await;
     }
 
-    /// v7.20 P3 — inline snapshot clone for the read fan-out hot
-    /// path. Takes the async read lock (not `blocking_read` +
-    /// `spawn_blocking` — the clone is an Arc-bump of the catalog
-    /// trie roots, ~0 µs per profile_breakdown, far below tokio's
-    /// inline-work threshold). spg-sqlx's per-statement
-    /// read-committed refresh runs through here; pairing it with
-    /// `Database::{prepare,execute_prepared}_on_snapshot` keeps
-    /// the whole readonly statement on the async executor with
-    /// zero thread hops.
+    /// v7.20 P3 — inline snapshot clone for the read fan-out hot path, under
+    /// the async read lock: the clone is an Arc bump of the catalog roots.
+    /// With `Database::execute_prepared_on_snapshot` a readonly statement
+    /// stays on the async executor with no thread hop.
     pub async fn clone_snapshot_inline(&self) -> CatalogSnapshot {
         let guard = self.inner.read().await;
         guard.engine().clone_snapshot()
+    }
+
+    /// [`Self::clone_snapshot_inline`], when this handle's session reads as
+    /// a fresh one does: a snapshot carries no search path, role or other
+    /// setting, so a session with any answers its reads itself.
+    pub async fn clone_snapshot_if_fresh(&self) -> Option<CatalogSnapshot> {
+        let guard = self.inner.read().await;
+        let engine = guard.engine();
+        engine
+            .reads_as_fresh_session()
+            .then(|| engine.clone_snapshot())
     }
 
     /// v7.11.2 — fan-out reader. Clones the engine's committed

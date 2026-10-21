@@ -7518,51 +7518,21 @@ fn send_error_full(
     body.push(b'C');
     body.extend_from_slice(sqlstate.as_bytes());
     body.push(0);
-    // a trailing CONTEXT, DETAIL and HINT each go in their own field
-    // contexts nested one in another are lines of one field, innermost first
-    let (msg, written_context) = match msg.split_once("\nCONTEXT:  ") {
-        Some((m, c)) => (m, Some(c.replace("\nCONTEXT:  ", "\n"))),
-        None => (msg, None),
-    };
-    let context = context.or(written_context.as_deref());
-    let (msg, internal) = spg_engine::error_fields::take_internal_query(msg);
-    let (main, detail, hint) = spg_engine::sqlstate::split_detail_and_hint(msg);
-    let (main, named) = spg_engine::error_fields::take_named(main);
-    // v7.39 — engine constraint errors ride EngineError::Unsupported,
-    // whose Display prefixes "unsupported: ". That prefix is only
-    // truthful for the generic 42000 class; a typed SQLSTATE means we
-    // understood the error precisely, so strip it from the client
-    // message (PG has no such prefix).
-    // Only that prefix depends on the class: SPG's own layer names
-    // (`storage: `, `eval: `) are peeled in every class.
-    let main_msg: &str = if sqlstate == "42000" {
-        crate::strip_layer_prefixes_keeping_unsupported(main)
-    } else {
-        crate::strip_internal_error_prefixes(main)
-    };
-    // PG's 23505 message carries no table suffix — the table lands in
-    // the PG_DIAG `t` field (extracted from `main` below, which keeps
-    // the suffix). ORMs regex the PG message shape exactly.
-    // v7.39 (round 210) — 23P01 EXCLUDE carries the same engine-side
-    // ` on table "…"` suffix; PG's exclusion message has none either.
-    let main_msg: &str = spg_engine::sqlstate::without_table_suffix(sqlstate, main_msg);
-    body.push(b'M');
-    body.extend_from_slice(main_msg.as_bytes());
-    body.push(0);
-    if let Some(d) = detail {
-        body.push(b'D');
-        body.extend_from_slice(d.as_bytes());
-        body.push(0);
+    let w =
+        spg_engine::error_fields::WireError::from_text(sqlstate, msg, violation::take().as_deref());
+    let fields = [
+        (b'M', Some(&w.message)),
+        (b'D', w.detail.as_ref()),
+        (b'H', w.hint.as_ref()),
+    ];
+    for (code, text) in fields {
+        if let Some(text) = text {
+            body.push(code);
+            body.extend_from_slice(text.as_bytes());
+            body.push(0);
+        }
     }
-    if let Some(h) = hint {
-        body.push(b'H');
-        body.extend_from_slice(h.as_bytes());
-        body.push(0);
-    }
-    // the objects the error concerns: schema, table, column, type, constraint
-    let found =
-        spg_engine::error_fields::error_fields(sqlstate, main, violation::take().as_deref());
-    send_fields(&mut body, &named.or(found));
+    send_fields(&mut body, &w.fields);
     // v7.39 (read01 round 95) — the P (position) field, when the error carries
     // one. PG numbers characters from 1; psql draws the `LINE n: … ^` caret at
     // this offset.
@@ -7571,12 +7541,12 @@ fn send_error_full(
         body.extend_from_slice(p.to_string().as_bytes());
         body.push(0);
     }
-    for (code, value) in internal.iter().flat_map(|(p, q)| [(b'p', *p), (b'q', *q)]) {
+    for (code, value) in w.internal.iter().flat_map(|(p, q)| [(b'p', p), (b'q', q)]) {
         body.push(code);
         body.extend_from_slice(value.as_bytes());
         body.push(0);
     }
-    if let Some(c) = context {
+    if let Some(c) = context.or(w.context.as_deref()) {
         body.push(b'W');
         body.extend_from_slice(c.as_bytes());
         body.push(0);

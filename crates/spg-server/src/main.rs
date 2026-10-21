@@ -3285,27 +3285,7 @@ pub(crate) fn strip_layer_prefixes_keeping_unsupported(msg: &str) -> &str {
 }
 
 fn strip_layer_prefixes(msg: &str, peel_unsupported: bool) -> &str {
-    let mut m = msg;
-    loop {
-        let next = peel_unsupported
-            .then(|| m.strip_prefix("unsupported: "))
-            .flatten()
-            .or_else(|| m.strip_prefix("storage: "))
-            .or_else(|| m.strip_prefix("eval: "))
-            .or_else(|| m.strip_prefix("type mismatch: "))
-            // v7.39 (read01 round 47) — duplicate-object errors for
-            // sequences / views / types still ride StorageError::Corrupt,
-            // whose Display adds this banner. A caller that reached here
-            // recognised the error, so it is not a corruption report.
-            .or_else(|| m.strip_prefix("corrupt on-disk format: "))
-            .or_else(|| m.strip_prefix("parse: "))
-            // r184 — lexer-level errors ride ParseError as "lex: <message>".
-            .or_else(|| m.strip_prefix("lex: "));
-        match next {
-            Some(n) => m = n,
-            None => return m,
-        }
-    }
+    spg_engine::error_fields::strip_layer_prefixes(msg, peel_unsupported)
 }
 
 /// This thread serves `conn` from now on.
