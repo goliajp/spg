@@ -123,6 +123,24 @@ impl Engine {
         self.edit_columns(table, &auth, &all, mask, grantees, false, grant_option)
     }
 
+    /// A REVOKE of a system relation by a role holding nothing to give:
+    /// each column says nothing was revoked, a table's system ones first.
+    pub(crate) fn warn_system_relation_columns(
+        &mut self,
+        rel: &str,
+        table: bool,
+        columns: &[String],
+    ) {
+        let system = if table { &SYSTEM[..] } else { &[] };
+        for c in system
+            .iter()
+            .copied()
+            .chain(columns.iter().map(String::as_str))
+        {
+            self.warn_column(false, 0, 1, c, rel);
+        }
+    }
+
     /// A GRANT or REVOKE of `mask` on the columns `written` of `table`.
     pub(crate) fn acl_apply_columns(
         &mut self,

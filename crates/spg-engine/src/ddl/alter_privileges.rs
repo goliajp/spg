@@ -12,6 +12,7 @@ use spg_sql::namespace::schema_of;
 use crate::{Engine, EngineError};
 
 pub(crate) mod relation_kind;
+pub(crate) mod system_relations;
 
 impl Engine {
     /// The checks for `stmt` when it is one of those forms; a superuser

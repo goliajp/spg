@@ -1875,25 +1875,26 @@ impl Parser {
     /// `public` and the catalog schemas key by the bare name, a MySQL
     /// qualifier names a database and is dropped, and `db.schema.rel`
     /// keeps the schema. 9.2.0 — a written `public.t` comes back as
-    /// `public\0t`, which no relation is stored under: the engine binds a
-    /// statement's names before it runs, a written schema exactly.
+    /// `public\0t` (and `pg_catalog.t`, `information_schema.t` alike),
+    /// which no relation is stored under: the engine binds a statement's
+    /// names before it runs, a written schema exactly.
     fn expect_relation_name(&mut self) -> Result<String, ParseError> {
         Ok(match self.relation_parts()? {
-            (Some(s), name) if s == crate::namespace::PUBLIC => {
-                crate::namespace::written_key(&name)
-            }
-            (Some(s), name) => crate::namespace::qualified_key(&s, &name),
+            (Some(s), name) => crate::namespace::written_relation_key(&s, &name),
             (None, name) => name,
         })
     }
 
     /// 9.0.1 (C9) — the relation's key AND whether the client wrote a
     /// schema: `t` and `public.t` have one key, and only the second names
-    /// `public`'s relation when another schema on the path holds a `t`.
+    /// `public`'s relation when another schema on the path holds a `t`. A
+    /// written catalog schema stays in the key (`pg_catalog\0t`): it is
+    /// not `public`.
     fn expect_relation_ref(&mut self) -> Result<(String, bool), ParseError> {
         Ok(match self.relation_parts()? {
             (None, name) => (name, false),
-            (Some(s), name) => (crate::namespace::qualified_key(&s, &name), true),
+            (Some(s), name) if s == crate::namespace::PUBLIC => (name, true),
+            (Some(s), name) => (crate::namespace::written_relation_key(&s, &name), true),
         })
     }
 
@@ -23033,10 +23034,7 @@ impl Parser {
                 }
             }
             let last = match schema {
-                Some(s) if !self.mysql_dialect && s == crate::namespace::PUBLIC => {
-                    crate::namespace::written_key(&last)
-                }
-                Some(s) if !self.mysql_dialect => crate::namespace::qualified_key(&s, &last),
+                Some(s) if !self.mysql_dialect => crate::namespace::written_relation_key(&s, &last),
                 _ => last,
             };
             out.push(last);

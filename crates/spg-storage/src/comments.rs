@@ -133,7 +133,7 @@ impl Catalog {
                 *class != PG_AUTHID && *oid >= FIRST_NUMBERED && !self.holds_oid(*class, *oid)
             }
             CommentTarget::Column { table, .. } => {
-                self.object_for_oid(OidClass::Table, *table).is_none()
+                *table >= FIRST_NUMBERED && self.object_for_oid(OidClass::Table, *table).is_none()
             }
             CommentTarget::Database { .. } => false,
         };

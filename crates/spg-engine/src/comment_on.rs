@@ -229,7 +229,11 @@ pub(crate) fn description_row(cat: &Catalog, target: &CommentTarget) -> Option<(
         // a dropped object's comments went with its OID (`prune_comments`)
         CommentTarget::Object { class, oid } => Some((*oid, *class, 0)),
         CommentTarget::Column { table, column } => {
-            let key = cat.object_for_oid(OidClass::Table, *table)?;
+            let Some(key) = cat.object_for_oid(OidClass::Table, *table) else {
+                let attnum =
+                    crate::ddl::alter_privileges::system_relations::attnum(cat, *table, column)?;
+                return Some((*table, PG_CLASS, attnum));
+            };
             let schema = cat.get_by_key(key)?.schema();
             let at = schema.columns.iter().position(|c| c.name == *column)?;
             Some((*table, PG_CLASS, i32::from(schema.attnum_of(at))))

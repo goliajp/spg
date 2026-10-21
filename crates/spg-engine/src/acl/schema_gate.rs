@@ -44,7 +44,11 @@ impl Engine {
         let Ok(key) = self.active_catalog().function_create_key(written) else {
             return Ok(());
         };
-        let schema = spg_sql::namespace::schema_of(&key);
+        // a written catalog schema is kept in the name, not in its key
+        let schema = match written.split_once(spg_sql::namespace::SEP) {
+            Some((s @ ("pg_catalog" | "information_schema"), _)) => s,
+            _ => spg_sql::namespace::schema_of(&key),
+        };
         if schema != "public" && !self.acts_on_grants_alone() {
             return Ok(());
         }

@@ -41,6 +41,16 @@ const NOT_PUBLIC_INFO: &[&str] = &[
     "transforms",
 ];
 
+/// Whether PUBLIC may read the system relation `name`, of
+/// `information_schema` when `info`.
+pub(crate) fn public_reads(name: &str, info: bool) -> bool {
+    if info {
+        !NOT_PUBLIC_INFO.contains(&name)
+    } else {
+        !NOT_PUBLIC_TABLES.contains(&name) && !NOT_PUBLIC_VIEWS.contains(&name)
+    }
+}
+
 impl Engine {
     /// The answer for a read of `table` when it is a system catalog
     /// materialised for this statement; `None` for anything else.

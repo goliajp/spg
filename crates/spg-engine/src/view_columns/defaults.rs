@@ -39,7 +39,7 @@ pub(crate) fn settle_view_columns(
 }
 
 /// How PostgreSQL names an `ALTER TABLE` subcommand a view cannot take.
-fn refused_on_views(t: &T) -> Option<&'static str> {
+pub(crate) fn refused_on_views(t: &T) -> Option<&'static str> {
     Some(match t {
         T::AddColumn { .. } => "ADD COLUMN",
         T::DropColumn { .. } => "DROP COLUMN",

@@ -233,6 +233,22 @@ pub fn same_key(a: &str, b: &str) -> bool {
     stored(a) == stored(b)
 }
 
+/// The key a relation written as `schema.name` is handed over under: a
+/// written `public`, `pg_catalog` or `information_schema` stays written
+/// (`pg_catalog\0t`), a key nothing is stored under, so the engine binds
+/// it to that schema exactly and can tell a system relation from a user one.
+#[must_use]
+pub fn written_relation_key(schema: &str, name: &str) -> String {
+    if !matches!(schema, PUBLIC | "pg_catalog" | "information_schema") {
+        return qualified_key(schema, name);
+    }
+    let mut out = String::with_capacity(schema.len() + 1 + name.len());
+    out.push_str(schema);
+    out.push(SEP);
+    out.push_str(name);
+    out
+}
+
 /// [`key_from_text`] keeping a written `public.`, for a lookup that must
 /// not go along the search path.
 #[must_use]

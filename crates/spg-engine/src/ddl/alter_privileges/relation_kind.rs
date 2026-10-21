@@ -48,6 +48,9 @@ impl Engine {
         mut stmt: Statement,
     ) -> Result<ControlFlow<QueryResult, Statement>, EngineError> {
         self.acl_require_written_usage(&stmt)?;
+        if let ControlFlow::Break(done) = self.system_relation_gate(&mut stmt)? {
+            return Ok(ControlFlow::Break(done));
+        }
         self.with_view_defaults(&mut stmt)?;
         let (kind, name, if_exists) = match &stmt {
             Statement::AlterObjectRename {

@@ -171,14 +171,10 @@ impl Parser {
         while parts.len() > want {
             parts.remove(0);
         }
-        // 9.2.0 — a written `public` is kept for every kind, as pg_dump
-        // writes it under an empty search path
+        // 9.2.0 — a written `public` (or catalog schema) is kept for every
+        // kind, as pg_dump writes it under an empty search path
         if let Some(schema) = schema {
-            parts[0] = if schema == crate::namespace::PUBLIC {
-                crate::namespace::written_key(&parts[0])
-            } else {
-                crate::namespace::qualified_key(&schema, &parts[0])
-            };
+            parts[0] = crate::namespace::written_relation_key(&schema, &parts[0]);
         }
         Ok(parts.join("."))
     }
