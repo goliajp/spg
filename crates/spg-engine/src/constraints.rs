@@ -20,6 +20,7 @@ use spg_storage::{Catalog, ColumnSchema, Row, StorageError, Value};
 
 use crate::aggregate;
 use crate::eval::{self, EvalError};
+use crate::reg_names::{domain_check_error, domain_null_error};
 use crate::{Engine, EngineError, check_unsigned_range, coerce_value, value_to_literal_expr};
 
 /// v7.38 — builds an index key string for a row, or `None` when the row is
@@ -3407,9 +3408,7 @@ pub(crate) fn enforce_not_null(
                         .get(dname)
                         .is_some_and(|d| !d.nullable)
                 {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "domain {dname} does not allow null values"
-                    )));
+                    return Err(EngineError::Unsupported(domain_null_error(catalog, dname)));
                 }
                 return Err(EngineError::Unsupported(alloc::format!(
                     "null value in column \"{}\" of relation \"{rel}\" \
@@ -3601,9 +3600,8 @@ pub(crate) fn enforce_check_constraints(
             for (ci, (cname, expr)) in checks.iter().enumerate() {
                 let v = eval::eval_expr(expr, &synth_row, &synth_ctx).map_err(EngineError::Eval)?;
                 if matches!(v, spg_storage::Value::Bool(false)) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "value for domain {} violates check constraint \"{cname}\"",
-                        spg_sql::namespace::display_key(dname)
+                    return Err(EngineError::Unsupported(domain_check_error(
+                        catalog, dname, cname,
                     )));
                 }
             }

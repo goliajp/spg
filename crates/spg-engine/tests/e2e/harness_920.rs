@@ -40,7 +40,8 @@ fn run(e: &mut Engine, sql: &str) -> String {
             {
                 msg = &msg[l.len()..];
             }
-            // the wire sends DETAIL and the table as fields of their own
+            // the wire sends DETAIL, the table and the named fields apart
+            let msg = spg_engine::error_fields::take_named(msg).0;
             let (main, detail) = msg.split_once(" DETAIL: ").unwrap_or((msg, ""));
             let main = spg_engine::sqlstate::without_table_suffix(&code, main);
             let detail = (!detail.is_empty()).then(|| format!("\nDETAIL:  {detail}"));

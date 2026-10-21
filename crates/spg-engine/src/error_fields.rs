@@ -53,9 +53,9 @@ pub fn error_fields(sqlstate: &str, main: &str, table: Option<&str>) -> ErrorFie
                 .strip_suffix(" does not allow null values")
         });
     if let Some(d) = domain {
-        let (schema, name) = d.split_once('.').unwrap_or(("public", d));
-        f.schema = Some(String::from(schema));
-        f.datatype = Some(String::from(name));
+        let (schema, name) = qualified_parts(d);
+        f.schema = Some(schema);
+        f.datatype = Some(name);
         return f;
     }
     let named = table.map(|k| {
@@ -112,6 +112,25 @@ pub fn take_named(main: &str) -> (&str, ErrorFields) {
         *slot = Some(String::from(chars.as_str()));
     }
     (text, f)
+}
+
+/// A type's name as a message writes it, `schema.name` or a bare name in
+/// `public`, each part maybe double-quoted: its schema and name.
+pub(crate) fn qualified_parts(written: &str) -> (String, String) {
+    let mut quoted = false;
+    let dot = written.char_indices().find(|&(_, c)| {
+        quoted ^= c == '"';
+        c == '.' && !quoted
+    });
+    let unquote = |p: &str| {
+        p.strip_prefix('"')
+            .and_then(|p| p.strip_suffix('"'))
+            .map_or_else(|| String::from(p), |p| p.replace("\"\"", "\""))
+    };
+    match dot {
+        Some((i, _)) => (unquote(&written[..i]), unquote(&written[i + 1..])),
+        None => (String::from(spg_sql::namespace::PUBLIC), unquote(written)),
+    }
 }
 
 impl ErrorFields {

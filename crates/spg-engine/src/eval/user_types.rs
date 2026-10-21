@@ -18,7 +18,7 @@ pub(crate) fn apply_domain_constraints<'a>(
         while let Some(d) = cur {
             if !d.nullable {
                 return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("domain {name} does not allow null values"),
+                    detail: crate::reg_names::domain_null_error(cat, name),
                 });
             }
             cur = d
@@ -69,9 +69,47 @@ pub(crate) fn apply_domain_constraints<'a>(
     };
     chain.reverse();
     for owner in chain {
-        apply_domain_checks_of(&v, owner, name)?;
+        apply_domain_checks_of(&v, owner, name, cat)?;
     }
     Ok(v)
+}
+
+/// v7.39 (round 259) — run ONE domain's own CHECK list against `v`. The
+/// error names `target` (the domain the value is being cast to) and
+/// `owner` (whose constraint failed); for a single-level domain they are
+/// the same, which is the pre-259 wording.
+fn apply_domain_checks_of(
+    v: &Value<'_>,
+    dom: &spg_storage::DomainDef,
+    target: &str,
+    cat: &spg_storage::Catalog,
+) -> Result<(), EvalError> {
+    let name = target;
+    for chk in &dom.checks {
+        let src = &chk.expr;
+        // v7.39 (round 260) — report the constraint that failed by NAME.
+        let owner = chk.name.as_str();
+        let expr = spg_sql::parser::parse_expression(src).map_err(|e| EvalError::TypeMismatch {
+            detail: alloc::format!("domain {name} CHECK ({src:?}) failed to re-parse: {e:?}"),
+        })?;
+        let synth_cols = alloc::vec![spg_storage::ColumnSchema::new(
+            "value",
+            dom.base_type,
+            dom.nullable,
+        )];
+        let synth_ctx = EvalContext::new(&synth_cols, None);
+        // Owned copy so the temporary row doesn't borrow `v`'s lifetime.
+        let synth_row = spg_storage::Row {
+            values: alloc::vec![v.clone().into_owned()],
+        };
+        let r = eval_expr(&expr, &synth_row, &synth_ctx)?;
+        if matches!(r, Value::Bool(false)) {
+            return Err(EvalError::TypeMismatch {
+                detail: crate::reg_names::domain_check_error(cat, name, owner),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// An explicit cast to a domain casts to its base type's length or

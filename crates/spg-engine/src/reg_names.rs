@@ -167,6 +167,41 @@ pub(crate) fn visible_type(cat: &Catalog, key: &str) -> String {
     }
 }
 
+/// A value domain `key`'s CHECK `constraint` refuses, in PostgreSQL's
+/// words: the domain named as the search path shows it, its schema carried
+/// as the error's own field where a bare name does not hold it.
+pub(crate) fn domain_check_error(cat: &Catalog, key: &str, constraint: &str) -> String {
+    let d = visible_type(cat, key);
+    with_domain_fields(
+        alloc::format!("value for domain {d} violates check constraint \"{constraint}\""),
+        &d,
+        key,
+    )
+}
+
+/// A NULL a NOT NULL domain refuses, named as [`domain_check_error`] names it.
+pub(crate) fn domain_null_error(cat: &Catalog, key: &str) -> String {
+    let d = visible_type(cat, key);
+    with_domain_fields(
+        alloc::format!("domain {d} does not allow null values"),
+        &d,
+        key,
+    )
+}
+
+/// `msg` with the domain's schema as a field of its own, where a bare name
+/// the path reaches does not say it; the name the message holds either way.
+fn with_domain_fields(mut msg: String, shown: &str, key: &str) -> String {
+    let (schema, name) = (
+        spg_sql::namespace::schema_of(key),
+        spg_sql::namespace::bare_of(key),
+    );
+    if crate::error_fields::qualified_parts(shown) != (String::from(schema), String::from(name)) {
+        crate::error_fields::write_named(&mut msg, b's', schema);
+    }
+    msg
+}
+
 /// `<oid>::regproc` of a user function or aggregate: its name.
 pub(crate) fn user_regproc(cat: &Catalog, v: &Value<'_>) -> Option<Value<'static>> {
     let oid = match v {

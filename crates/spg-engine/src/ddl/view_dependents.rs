@@ -80,37 +80,14 @@ impl Engine {
         out
     }
 
-    /// 9.0.0 — PostgreSQL's refusal, word for word. Measured: the DETAIL
-    /// names EVERY dependent, one per line, and a dependent of a
-    /// dependent says which one it hangs off.
-    pub(super) fn dependent_views_refusal(
-        kind: &str,
-        name: &str,
-        dependents: &[(alloc::string::String, alloc::string::String)],
-    ) -> EngineError {
-        let mut detail = alloc::string::String::new();
-        for (i, (dep, on)) in dependents.iter().enumerate() {
-            let head = if i == 0 { "DETAIL:  " } else { "" };
-            let on_kind = if on.eq_ignore_ascii_case(name) {
-                kind
-            } else {
-                "view"
-            };
-            detail.push_str(&alloc::format!(
-                "{head}view {dep} depends on {on_kind} {on}\n"
-            ));
-        }
-        EngineError::Unsupported(alloc::format!(
-            "cannot drop {kind} {name} because other objects depend on it\n\
-             {detail}HINT:  Use DROP ... CASCADE to drop the dependent objects too."
-        ))
-    }
-
-    /// 9.0.0 — refuse the drop, or take the dependents with it.
+    /// 9.0.0 — refuse the drop, or take the dependents with it: the views
+    /// over the relation, and the foreign keys `fks` (`(child, constraint)`)
+    /// that point at it, which go with CASCADE while their tables stay.
     pub(super) fn settle_view_dependents(
         &mut self,
         kind: &str,
         name: &str,
+        fks: &[(String, String)],
         cascade: bool,
     ) -> Result<(), EngineError> {
         // the relation's row type goes with it, and the columns of that type
@@ -120,30 +97,31 @@ impl Engine {
             .map_or_else(|| cat.view_key(name), |t| t.schema().name.clone());
         self.settle_type_uses(kind, &key, cascade)?;
         let deps = self.dependent_views(&key);
-        if deps.is_empty() {
+        if deps.is_empty() && fks.is_empty() {
             return Ok(());
         }
-        let shown = |k: &str| super::sequence_drop::shown_relation(self.active_catalog(), k);
+        let lines = self.dependent_lines(kind, &key, &deps, fks);
         if !cascade {
-            let named: Vec<_> = deps.iter().map(|(d, on)| (shown(d), shown(on))).collect();
-            return Err(Self::dependent_views_refusal(kind, &shown(&key), &named));
-        }
-        if deps.len() == 1 {
-            self.notice(alloc::format!(
-                "drop cascades to view {}",
-                shown(&deps[0].0)
-            ));
-        } else {
-            let mut msg = alloc::format!("drop cascades to {} other objects", deps.len());
-            for (i, (dep, _)) in deps.iter().enumerate() {
-                let head = if i == 0 { "\nDETAIL:  " } else { "\n" };
-                msg.push_str(&alloc::format!(
-                    "{head}drop cascades to view {}",
-                    shown(dep)
-                ));
+            let mut detail = String::new();
+            for (i, (line, _)) in lines.iter().enumerate() {
+                let head = if i == 0 { "DETAIL:  " } else { "" };
+                detail.push_str(&alloc::format!("{head}{line}\n"));
             }
-            self.notice(msg);
+            let shown = super::sequence_drop::shown_relation(self.active_catalog(), &key);
+            return Err(EngineError::Unsupported(alloc::format!(
+                "cannot drop {kind} {shown} because other objects depend on it\n\
+                 {detail}HINT:  Use DROP ... CASCADE to drop the dependent objects too."
+            )));
         }
+        let mut msg = match lines.as_slice() {
+            [(_, only)] => only.clone(),
+            _ => alloc::format!("drop cascades to {} other objects", lines.len()),
+        };
+        for (i, (_, line)) in lines.iter().enumerate().filter(|_| lines.len() > 1) {
+            let head = if i == 0 { "\nDETAIL:  " } else { "\n" };
+            msg.push_str(&alloc::format!("{head}{line}"));
+        }
+        self.notice(msg);
         // deepest first: a view over a view goes before the view it reads
         for (v, _) in deps.into_iter().rev() {
             if self.active_catalog().materialized_views().contains_key(&v) {
@@ -154,6 +132,51 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// Each dependent as the refusal and the cascade notice word it, in
+    /// PostgreSQL's order: a constraint among the views over the relation
+    /// by when it was made, a view over a view after the one it reads.
+    fn dependent_lines(
+        &self,
+        kind: &str,
+        key: &str,
+        deps: &[(String, String)],
+        fks: &[(String, String)],
+    ) -> Vec<(String, String)> {
+        let cat = self.active_catalog();
+        let shown = |k: &str| super::sequence_drop::shown_relation(cat, k);
+        let name = shown(key);
+        let constraint = |(child, con): &(String, String)| {
+            let child = shown(child);
+            (
+                alloc::format!("constraint {con} on table {child} depends on table {name}"),
+                alloc::format!("drop cascades to constraint {con} on table {child}"),
+            )
+        };
+        let oid_of = |f: &(String, String)| {
+            crate::system_catalog::constraint_oids::table_constraint_oid(cat, &f.0, &f.1)
+        };
+        let mut fks: Vec<_> = fks.iter().map(|f| (oid_of(f), f)).collect();
+        fks.sort_by_key(|(oid, _)| *oid);
+        let mut fks = fks.into_iter().peekable();
+        let mut out = Vec::new();
+        for (dep, on) in deps {
+            let direct = on.eq_ignore_ascii_case(key);
+            if direct {
+                let oid = crate::system_catalog::relation_oid(cat, dep);
+                while let Some((_, f)) = fks.next_if(|(o, _)| *o < oid) {
+                    out.push(constraint(f));
+                }
+            }
+            let on_kind = if direct { kind } else { "view" };
+            out.push((
+                alloc::format!("view {} depends on {on_kind} {}", shown(dep), shown(on)),
+                alloc::format!("drop cascades to view {}", shown(dep)),
+            ));
+        }
+        out.extend(fks.map(|(_, f)| constraint(f)));
+        out
     }
 
     /// `DROP COLUMN` refused while views read the column: each reader, oldest

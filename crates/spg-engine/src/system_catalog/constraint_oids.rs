@@ -28,6 +28,13 @@ fn identity(row: &Row<'_>) -> Option<(i64, i64, String)> {
     }
 }
 
+/// The oid of constraint `name` on table `table` (a key).
+pub(crate) fn table_constraint_oid(cat: &Catalog, table: &str, name: &str) -> Option<i64> {
+    let rel = super::relation_oid(cat, table)?;
+    cat.oid_of(OidClass::Constraint, &key(rel, 0, name))
+        .map(i64::from)
+}
+
 /// Fill in each row's oid from the register.
 pub(crate) fn number(cat: &Catalog, rows: &mut [Row<'static>]) {
     for row in rows {

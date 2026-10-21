@@ -3534,47 +3534,22 @@ impl Engine {
             .collect();
         for name in names {
             let key = stored(self, &name).unwrap_or_else(|| name.clone());
-            // 9.0.0 — a view that reads this table is broken by the
-            // drop; PostgreSQL refuses unless CASCADE takes it too.
+            // 9.0.0 — the views reading this table, and 9.0.4 the foreign
+            // keys pointing at it, hold it back unless CASCADE takes them
+            // (the child tables stay). A referencing table named in the
+            // same statement is not a dependency: both sides go together.
             if self.active_catalog().get(&name).is_some() {
-                self.settle_view_dependents("table", &name, cascade)?;
-                // 9.0.4 — and the foreign keys pointing AT it. Without
-                // CASCADE PostgreSQL refuses; with it, the dependent
-                // constraints go and the child tables stay.
-                // A referencing table named in the SAME statement is
-                // not a dependency: both sides go together, which is
-                // what `DROP TABLE parent, child` means and what
-                // PostgreSQL allows.
                 let refs: Vec<_> = self
                     .referencing_foreign_keys(&key)
                     .into_iter()
                     .filter(|(child, _)| !all_named.iter().any(|n| n.eq_ignore_ascii_case(child)))
                     .collect();
-                if !refs.is_empty() {
-                    if !cascade {
-                        let mut detail = alloc::string::String::new();
-                        let shown =
-                            |k: &str| sequence_drop::shown_relation(self.active_catalog(), k);
-                        let name = shown(&key);
-                        for (i, (child, con)) in refs.iter().enumerate() {
-                            let head = if i == 0 { "DETAIL:  " } else { "" };
-                            let child = shown(child);
-                            detail.push_str(&alloc::format!(
-                                "{head}constraint {con} on table {child} depends on table {name}\n"
-                            ));
-                        }
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "cannot drop table {name} because other objects depend on it\n\
-                             {detail}HINT:  Use DROP ... CASCADE to drop the dependent \
-                             objects too."
-                        )));
-                    }
-                    for (child, _) in &refs {
-                        if let Some(t) = self.active_catalog_mut().get_mut(child) {
-                            t.schema_mut()
-                                .foreign_keys
-                                .retain(|fk| !fk.parent_table.eq_ignore_ascii_case(&key));
-                        }
+                self.settle_view_dependents("table", &name, &refs, cascade)?;
+                for (child, _) in &refs {
+                    if let Some(t) = self.active_catalog_mut().get_mut(child) {
+                        t.schema_mut()
+                            .foreign_keys
+                            .retain(|fk| !fk.parent_table.eq_ignore_ascii_case(&key));
                     }
                 }
             }
@@ -6877,7 +6852,7 @@ impl Engine {
             // 9.0.0 — as for a table: a view another view reads cannot
             // go without taking it.
             if self.active_catalog().view(name).is_some() {
-                self.settle_view_dependents("view", name, cascade)?;
+                self.settle_view_dependents("view", name, &[], cascade)?;
             }
             // v7.39 (round 469) — a bare DROP names the session's
             // temporary view first, the way `Catalog::drop_table` resolves
