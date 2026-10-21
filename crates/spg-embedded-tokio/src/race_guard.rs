@@ -51,11 +51,11 @@
 //!   instantly if the version advanced between subscribe and
 //!   the call (which is exactly the gap the Notify variant
 //!   raced through).
-//! - **Senders never panic on receiver count = 0.** The leader's
-//!   `send(Done(…))` always succeeds; any followers that
-//!   subscribed beforehand wake. If no followers ever subscribed
-//!   (single-caller case), the result still sits in the channel
-//!   for the leader to read itself.
+//! - **The result is stored whoever is listening.** The leader
+//!   subscribes only after it starts the work, so the result may
+//!   land before anyone does; `send_replace` keeps it in the channel
+//!   (`send` would drop it with no receiver, and the leader would
+//!   wait forever).
 
 extern crate std;
 
@@ -191,15 +191,11 @@ where
         RaceLookup::First(shared)
     }
 
-    /// Leader-only: publish `value` to every subscriber + remove
-    /// the map entry so future lookups for the same key spawn a
-    /// fresh leader. Safe to call exactly once per `First`
-    /// lookup. Subsequent calls (or calls from followers) are
-    /// harmless no-ops — the watch::Sender::send is fail-safe
-    /// (returns Err only when no receivers exist, which we don't
-    /// care about here) and `remove` on an absent key is a no-op.
+    /// Leader-only: publish `value` to every subscriber, present or
+    /// still to come, and remove the map entry so the next lookup for
+    /// the key elects a fresh leader.
     pub fn publish_and_remove(&self, key: &K, shared: &Arc<RaceShared<V>>, value: V) {
-        let _ = shared.sender.send(RaceState::Done(value));
+        shared.sender.send_replace(RaceState::Done(value));
         if let Some(map) = self.map.get() {
             let _ = map.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
         }
@@ -284,6 +280,20 @@ mod tests {
             existing, 99,
             "99 followers attached to the leader's slot (got {existing})"
         );
+    }
+
+    /// The leader subscribes after it starts the work, so the result
+    /// can land first; it must still be there to read.
+    #[tokio::test]
+    async fn a_result_published_before_anyone_subscribes_is_kept() {
+        let guard: RaceGuard<u64, u32> = RaceGuard::new();
+        let RaceLookup::First(shared) = guard.lookup(&3) else {
+            panic!("first lookup must be First");
+        };
+        guard.publish_and_remove(&3, &shared, 9);
+        let got =
+            tokio::time::timeout(std::time::Duration::from_secs(5), shared.subscribe_done()).await;
+        assert_eq!(got, Ok(Some(9)));
     }
 
     /// After publish_and_remove the entry is gone, so a NEW
