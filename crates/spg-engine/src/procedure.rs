@@ -19,14 +19,16 @@ pub(crate) fn is_procedure(f: &FunctionDef) -> bool {
     f.returns == PROCEDURE
 }
 
-/// A refusal for naming a procedure where a function goes, or the reverse
-/// (42809 wrong_object_type).
+/// A refusal for naming a procedure where a function goes, the reverse, or
+/// a trigger on the wrong kind of relation (42809 wrong_object_type).
 pub(crate) fn names_the_wrong_kind(msg: &str) -> bool {
     [
         " is not a procedure",
         " is not a function",
         ") is a procedure\n",
         "cannot change routine kind",
+        "Tables cannot have INSTEAD OF triggers",
+        "Views cannot have row-level BEFORE or AFTER triggers",
     ]
     .iter()
     .any(|w| msg.contains(w))

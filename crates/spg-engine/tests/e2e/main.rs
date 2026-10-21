@@ -1528,6 +1528,7 @@ mod e2e_transactional_ddl;
 mod e2e_transition_tables_920;
 mod e2e_translate;
 mod e2e_trigger;
+mod e2e_trigger_policy_rule_acl_920;
 mod e2e_trim;
 mod e2e_trim_position_syntax;
 mod e2e_trunc;

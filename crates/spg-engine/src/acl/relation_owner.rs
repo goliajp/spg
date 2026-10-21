@@ -68,6 +68,11 @@ impl Engine {
             Statement::RenameTrigger { table, .. } | Statement::RenameRule { table, .. } => {
                 self.require_found(self.table_found("table", table))
             }
+            Statement::CreatePolicy(p) => self.require_found(self.table_found("table", &p.table)),
+            Statement::CreateRule(r) => self.require_found(
+                self.table_found("table", &r.table)
+                    .or_else(|| self.view_found(&r.table)),
+            ),
             Statement::DropPolicy(p) => self.require_found(self.table_found("relation", &p.table)),
             Statement::AlterPolicy(p) => self.require_found(self.table_found("table", &p.table)),
             Statement::CommentOn { kind, name, .. } => self.require_found(match kind.as_str() {

@@ -5302,10 +5302,7 @@ impl Engine {
         // the table or view the name reaches, not the name as written
         let mut s = s;
         s.table = self.trigger_target(&s.table)?;
-        self.check_trigger_when(&s)?;
-        let (old_table, new_table) = crate::transition_tables::names(&s)?;
-        // v7.39 (round 137) — INSTEAD OF triggers may only target views; BEFORE /
-        // AFTER row triggers may only target base tables. PG's exact wording.
+        // the kind of relation first (INSTEAD OF only on a view), then the privilege
         let target_is_view = self.active_catalog().has_view(&s.table);
         if matches!(s.timing, spg_sql::ast::TriggerTiming::InsteadOf) {
             if !target_is_view {
@@ -5332,6 +5329,9 @@ impl Engine {
                 s.table
             )));
         }
+        self.acl_require(&s.table, spg_storage::priv_bits::TRIGGER)?;
+        self.check_trigger_when(&s)?;
+        let (old_table, new_table) = crate::transition_tables::names(&s)?;
         let def = spg_storage::TriggerDef {
             name: s.name.clone(),
             table: s.table.clone(),
@@ -5405,8 +5405,7 @@ impl Engine {
         // INSTEAD INSERT INTO log …`, `UPDATE r SET v = 999` answers
         // `UPDATE 1` — only the non-matching row is updated — and the
         // matching rows produce log entries instead.
-        // Rules may target base tables (and, in PG, views); require the relation
-        // to exist so a typo does not silently create a dead rule.
+        // a rule on a name that reaches nothing would never fire
         let known = self.active_catalog().table_names().contains(&s.table)
             || self.active_catalog().has_view(&s.table);
         if !known {
