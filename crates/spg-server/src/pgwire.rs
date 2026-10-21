@@ -9089,6 +9089,16 @@ mod tests {
     }
 
     #[test]
+    fn splitter_keeps_a_rule_s_parenthesized_commands_whole() {
+        let rule =
+            "CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO l VALUES (1); DELETE FROM l;)";
+        let r = split_owned(&format!("{rule}; SELECT 2"));
+        assert_eq!(r, vec![rule, "SELECT 2"]);
+        // a stray `)` does not hold back the next split
+        assert_eq!(split_owned("SELECT 1); SELECT 2").len(), 2);
+    }
+
+    #[test]
     fn splitter_drops_empty_statements_between_semicolons() {
         let r = split_owned("SELECT 1;;; SELECT 2;");
         assert_eq!(r, vec!["SELECT 1", "SELECT 2"]);

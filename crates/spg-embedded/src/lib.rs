@@ -5873,14 +5873,11 @@ pub fn split_statements(sql: &str) -> Vec<&str> {
     let mut stmts = Vec::new();
     let mut start = 0usize;
     let mut has_content = false;
-    // v7.22 (round-13 T3) — stream-tracked string dialect, mirroring
-    // the engine's session flag: a statement mentioning `sql_mode`
-    // (mysqldump preamble, often inside `/*!…*/`) switches plain
-    // strings to backslash-escape scanning;
-    // `standard_conforming_strings` (pg_dump preamble) switches
-    // back. Without this the scanner ends a MySQL `'…\'…'` literal
-    // early and splits inside data.
+    // a statement naming `sql_mode` (mysqldump's preamble) switches plain
+    // strings to backslash escapes, `standard_conforming_strings` back
     let mut mysql_escapes = false;
+    // a rule's `DO (cmd; cmd)` keeps the `;`s inside its parentheses
+    let mut parens = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
@@ -5984,17 +5981,21 @@ pub fn split_statements(sql: &str) -> Vec<&str> {
                 }
                 continue;
             }
+            b'(' => {
+                has_content = true;
+                parens += 1;
+            }
+            b')' => {
+                has_content = true;
+                parens = parens.saturating_sub(1);
+            }
+            b';' if parens > 0 => {}
             b';' => {
                 if has_content {
                     let head = &sql[start..i];
-                    // v7.22 (round-13 T2) — a `COPY … FROM stdin;`
-                    // statement owns its following data block
-                    // through the `\.` terminator line (data lines
-                    // may contain `;`, so generic splitting would
-                    // shred them). Swallow head + data into ONE
-                    // chunk; `execute_script` lowers it to INSERTs.
-                    // pg_dump prefixes the COPY with a comment
-                    // banner — strip it before the head check.
+                    // `COPY … FROM stdin;` owns its data through the `\.`
+                    // line, `;`s and all; pg_dump's comment banner is
+                    // stripped before the head is read
                     let head_clean = strip_leading_sql_noise(head);
                     let is_copy_head = head_clean
                         .get(..4)
@@ -6006,9 +6007,7 @@ pub fn split_statements(sql: &str) -> Vec<&str> {
                             Ok(None)
                         );
                     if is_copy_head {
-                        // Scan whole lines after the ';' until the
-                        // `\.` terminator (or EOF — torn dumps lose
-                        // their tail, same as psql would error).
+                        // whole lines up to `\.`, or the end of a torn dump
                         let mut j = i + 1;
                         let data_end;
                         loop {
@@ -6085,6 +6084,8 @@ mod tests {
             split_statements("CREATE TABLE a (x INT); INSERT INTO a VALUES (1)"),
             vec!["CREATE TABLE a (x INT)", " INSERT INTO a VALUES (1)"]
         );
+        // a stray `)` does not hold back the next split
+        assert_eq!(split_statements("SELECT 1); SELECT 2").len(), 2);
         // whitespace/comment-only chunks drop
         assert_eq!(split_statements("  ;; -- nothing\n;").len(), 0);
     }
@@ -6101,6 +6102,7 @@ mod tests {
             "CREATE TABLE \"odd;name\" (x INT)",
             "DO $body$ BEGIN PERFORM 1; END $body$",
             "DO $$ SELECT 1; $$",
+            "CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO l VALUES (1); DELETE FROM l;)",
         ];
         for sql in cases {
             assert_eq!(split_statements(sql), vec![sql], "must stay whole: {sql}");

@@ -5397,14 +5397,10 @@ impl Engine {
                 spg_sql::namespace::display_key(&s.table)
             )));
         }
-        // v7.39 (round 333, V59) — the conditional `DO INSTEAD <command>`
-        // form is supported now: the rows the WHERE holds for take the
-        // command, the rest run the original operation. It used to be
-        // refused up front, which made a rule PG accepts a hard error.
-        // Measured on PG 18.4: with `ON UPDATE TO r WHERE old.id > 1 DO
-        // INSTEAD INSERT INTO log …`, `UPDATE r SET v = 999` answers
-        // `UPDATE 1` — only the non-matching row is updated — and the
-        // matching rows produce log entries instead.
+        // a conditional `DO INSTEAD <command>`: the rows its WHERE holds for
+        // take the command, the rest the original operation (PG 18.4: `ON
+        // UPDATE TO r WHERE old.id > 1 DO INSTEAD INSERT INTO log …` makes
+        // `UPDATE r SET v = 999` answer `UPDATE 1` and log the others)
         // a rule on a name that reaches nothing would never fire
         let known = self.active_catalog().table_names().contains(&s.table)
             || self.active_catalog().has_view(&s.table);
@@ -5414,6 +5410,7 @@ impl Engine {
                 s.table
             )));
         }
+        self.check_rule_body(&s)?;
         let def = spg_storage::RuleDef {
             name: s.name.clone(),
             table: s.table.clone(),

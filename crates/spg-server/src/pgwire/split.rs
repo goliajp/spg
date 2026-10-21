@@ -9,6 +9,7 @@
 ///   * dollar-quoted strings `$tag$ … $tag$` (incl. `$$` empty tag,
 ///     used by `DO $$ … $$` blocks in sentori migrations 0009 / 0021)
 ///   * a `BEGIN ATOMIC … END` routine body
+///   * parentheses, as round a rule's `DO (cmd; cmd)`
 ///
 /// Returns the slice range for each non-empty statement (no trailing
 /// `;`, leading/trailing whitespace preserved — the downstream
@@ -21,6 +22,7 @@ pub(crate) fn split_top_level_statements(body: &[u8]) -> Vec<&[u8]> {
     let mut i = 0usize;
     let n = body.len();
     let mut atomic = 0u32;
+    let mut parens = 0u32;
     let mut last_word: &[u8] = b"";
     while i < n {
         let b = body[i];
@@ -136,7 +138,15 @@ pub(crate) fn split_top_level_statements(body: &[u8]) -> Vec<&[u8]> {
                 last_word = w;
                 i = end;
             }
-            b';' if atomic > 0 => {
+            b'(' => {
+                parens += 1;
+                i += 1;
+            }
+            b')' => {
+                parens = parens.saturating_sub(1);
+                i += 1;
+            }
+            b';' if atomic > 0 || parens > 0 => {
                 i += 1;
             }
             b';' => {

@@ -1,0 +1,80 @@
+//! What a rule's commands name must be there when the rule is made, as
+//! PostgreSQL 18.6 reads them then: each relation, each column written,
+//! and each column of NEW or OLD. SPG stored the rule and failed only
+//! when it fired.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{CreateRuleStatement, Expr, Statement};
+
+use crate::{Engine, EngineError};
+
+impl Engine {
+    pub(crate) fn check_rule_body(&self, r: &CreateRuleStatement) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        let pseudo: Vec<String> = cat
+            .get(&r.table)
+            .map(|t| t.schema().columns.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default();
+        for command in &r.commands {
+            match command {
+                Statement::Insert(i) => {
+                    self.require_relation(cat, &i.table, i.table_qualified)?;
+                    if let Some(cols) = &i.columns {
+                        let cols = cols.iter().map(String::as_str);
+                        self.require_target_columns(cat, &i.table, i.table_qualified, cols)?;
+                    }
+                }
+                Statement::Update(u) => {
+                    self.require_relation(cat, &u.table, u.table_qualified)?;
+                    let cols = u.assignments.iter().map(|(c, _)| c.as_str());
+                    self.require_target_columns(cat, &u.table, u.table_qualified, cols)?;
+                }
+                Statement::Delete(d) => self.require_relation(cat, &d.table, d.table_qualified)?,
+                Statement::Select(s) => self.validate_from_relations(s, cat)?,
+                _ => {}
+            }
+            // a view's NEW and OLD are not checked here
+            if !pseudo.is_empty() {
+                pseudo_columns(command.clone(), &pseudo)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Each `new.c` / `old.c` in `command` names a column of the rule's table.
+fn pseudo_columns(mut command: Statement, columns: &[String]) -> Result<(), EngineError> {
+    let mut each = |e: &mut Expr| known(e, columns);
+    match &mut command {
+        Statement::Insert(i) => crate::substitute::walk_insert_exprs_mut(i, &mut each),
+        Statement::Update(u) => crate::substitute::walk_update_exprs_mut(u, &mut each),
+        Statement::Delete(d) => crate::substitute::walk_delete_exprs_mut(d, &mut each),
+        Statement::Select(s) => crate::substitute::walk_select_exprs_mut(s, &mut each),
+        _ => Ok(()),
+    }
+}
+
+fn known(e: &mut Expr, columns: &[String]) -> Result<(), EngineError> {
+    e.for_each_node_mut(
+        &mut |n| {
+            if let Expr::Column(c) = n
+                && let Some(q) = c.qualifier.as_deref()
+                && (q.eq_ignore_ascii_case("new") || q.eq_ignore_ascii_case("old"))
+                && !columns.iter().any(|col| col.eq_ignore_ascii_case(&c.name))
+            {
+                return Err(EngineError::Unsupported(format!(
+                    "column {}.{} does not exist",
+                    q.to_ascii_lowercase(),
+                    c.name
+                )));
+            }
+            Ok(())
+        },
+        &mut |sub| {
+            crate::substitute::walk_select_exprs_mut(sub, &mut |inner| known(inner, columns))
+        },
+    )
+}

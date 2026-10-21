@@ -1470,6 +1470,7 @@ mod e2e_row_redo_920;
 mod e2e_row_sections_920;
 mod e2e_row_stream_types_v73912;
 mod e2e_rows_from;
+mod e2e_rule_bodies_920;
 mod e2e_runtime_default;
 mod e2e_scalar_subquery_type_v73912;
 mod e2e_schema;

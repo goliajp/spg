@@ -14145,9 +14145,8 @@ impl crate::Engine {
         Ok(())
     }
 
-    /// The CTE bodies of a DML statement, checked as the SELECTs they
-    /// are; returns their names so the statement's own sources can see
-    /// them.
+    /// The CTE bodies of a DML statement, checked as the SELECTs they are; returns their
+    /// names so the statement's own sources can see them.
     fn check_dml_ctes(
         &self,
         ctes: &[spg_sql::ast::Cte],
@@ -14163,7 +14162,7 @@ impl crate::Engine {
         Ok(scope)
     }
 
-    fn require_relation(
+    pub(crate) fn require_relation(
         &self,
         cat: &Catalog,
         name: &str,
@@ -14181,7 +14180,7 @@ impl crate::Engine {
 
     /// The columns a DML statement writes must exist on its target; PG's
     /// refusal names the relation as well as the column.
-    fn require_target_columns<'n>(
+    pub(crate) fn require_target_columns<'n>(
         &self,
         cat: &spg_storage::Catalog,
         table: &str,

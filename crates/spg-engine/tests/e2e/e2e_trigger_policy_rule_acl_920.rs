@@ -147,6 +147,10 @@ const ORDER: &[(&str, &str)] = &[
         "ERROR:  42P01: relation \"nosuch\" does not exist",
     ),
     (
+        "create rule r3 as on insert to t do also insert into nosuch values (1)",
+        "ERROR:  42P01: relation \"nosuch\" does not exist",
+    ),
+    (
         "create rule r4 as on insert to v do instead nothing",
         "ERROR:  42501: must be owner of view v",
     ),
