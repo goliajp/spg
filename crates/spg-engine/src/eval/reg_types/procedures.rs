@@ -40,13 +40,10 @@ pub(super) fn procedure_oid(scope: RegScope, t: &str) -> Result<i64, EvalError> 
         }
     }
     let bare = ident(unqualified(name));
-    crate::system_catalog::builtin_procs()
-        .filter(|(_, n)| *n == bare)
-        .map(|(oid, _)| oid)
-        .find(|oid| {
-            crate::system_catalog::builtin_argtypes(*oid).is_some_and(|a| {
-                a.len() == want.len() && a.iter().zip(&want).all(|(x, y)| i64::from(*x) == *y)
-            })
-        })
+    let takes =
+        |a: &[u32]| a.len() == want.len() && a.iter().zip(&want).all(|(x, y)| i64::from(*x) == *y);
+    crate::system_catalog::builtin_routines()
+        .find(|(_, n, _, types)| *n == bare && takes(types))
+        .map(|(oid, ..)| oid)
         .ok_or_else(missing)
 }

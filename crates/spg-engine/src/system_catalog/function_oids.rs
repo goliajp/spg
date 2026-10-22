@@ -217,23 +217,34 @@ pub(crate) fn builtin_signature(oid: u32) -> Option<alloc::string::String> {
     Some(signature(name, types))
 }
 
+/// Every built-in `pg_proc` row the lists hold: `(oid, name, kind, nargs,
+/// rettype)`. The set-returning ones the lists leave out are not here.
+pub(crate) fn listed_procs()
+-> impl Iterator<Item = &'static (i64, &'static str, &'static str, i32, i64)> {
+    PG_PROC_FUNCS
+        .iter()
+        .chain(super::type_procs::FUNCS)
+        .chain(super::selectivity_procs::FUNCS)
+        .chain(super::agg_support_procs::FUNCS)
+        .chain(super::ri_triggers::FUNCS)
+}
+
 /// The built-in routines a GRANT or a call can name, with their argument
 /// types: oid, name, kind (`f`, `w`, `a`), types. The set-returning ones
-/// the main list leaves out are among them.
+/// the main list leaves out, and the conversion functions, are among them.
 pub(crate) fn builtin_routines()
 -> impl Iterator<Item = (i64, &'static str, &'static str, &'static [u32])> {
-    let listed = PG_PROC_FUNCS.iter().filter_map(|(oid, name, kind, ..)| {
-        Some((
-            *oid,
-            *name,
-            *kind,
-            super::proc_argtypes::proc_argtypes(*oid)?,
-        ))
+    let listed = listed_procs().filter_map(|(oid, name, kind, nargs, _)| {
+        let none: &'static [u32] = &[];
+        let types = super::proc_argtypes::proc_argtypes(*oid).or((*nargs == 0).then_some(none))?;
+        Some((*oid, *name, *kind, types))
     });
     let unlisted = (super::srf_procs::SRFS.iter())
-        .filter(|s| !PG_PROC_FUNCS.iter().any(|f| f.0 == s.oid))
+        .filter(|s| !listed_procs().any(|f| f.0 == s.oid))
         .map(|s| (s.oid, s.name, "f", s.args));
-    listed.chain(unlisted)
+    listed
+        .chain(unlisted)
+        .chain(super::pg_conversion::conversion_routines())
 }
 
 /// Whether some built-in function is called `name`, whatever it takes.

@@ -1,8 +1,5 @@
-//! System-catalog view synthesis — `information_schema.*`, `pg_catalog.*`,
-//! and `mysql.*` metadata tables materialised on demand. Split out of
-//! `lib.rs` (v7.32 engine modularisation). Each `synth_*` maps the live
-//! catalog (or Engine state, for roles/settings/users) to a
-//! `(schema, rows)` pair that `materialise_meta_view` installs.
+//! The `information_schema`, `pg_catalog` and `mysql` views: each `synth_*` maps the
+//! catalog (or Engine state) to the `(schema, rows)` pair `materialise_meta_view` installs.
 
 mod attrdef;
 use attrdef::attrdef_rows;
@@ -12,7 +9,7 @@ pub(crate) mod constraint_oids;
 mod descriptions;
 pub(crate) use descriptions::{has_builtin_description, synth_pg_description};
 mod builtin_relations;
-mod builtin_types;
+pub(crate) mod builtin_types;
 mod databases;
 pub(crate) mod object_address;
 pub(crate) use databases::{current_database_oid, database_oid, databases};
@@ -21,6 +18,8 @@ pub(crate) use builtin_types::{
     name as builtin_type_name, oid_of as builtin_type_oid, typname as builtin_typname,
 };
 pub(crate) use catalog_acls::initial_relation_acls;
+mod builtin_aggregates;
+pub(crate) mod builtin_signatures;
 mod conversions;
 mod dropped_attributes;
 mod function_oids;

@@ -1,6 +1,5 @@
 //! The aggregates `CREATE AGGREGATE` made: their `pg_proc` rows and
-//! `pg_aggregate`. The built-in aggregates' `pg_aggregate` rows are not
-//! here yet.
+//! `pg_aggregate`, after the built-in aggregates' rows.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -249,45 +248,43 @@ pub(crate) fn synth_pg_aggregate(
     }
     schema.push(ColumnSchema::new("agginitval", DataType::Text, true));
     schema.push(ColumnSchema::new("aggminitval", DataType::Text, true));
-    let rows = by_oid(cat)
-        .into_iter()
-        .map(|def| {
-            let opt = |k: &str| def.options.iter().find(|(o, _)| o == k).map(|(_, v)| v);
-            let modify = |k: &str| match opt(k).map(|v| v.to_ascii_lowercase()) {
-                Some(v) if v == "shareable" => char1("s"),
-                Some(v) if v == "read_write" => char1("w"),
-                _ => char1("r"),
-            };
-            let space = |k: &str| opt(k).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
-            let key = def.key();
-            Row::new(alloc::vec![
-                Value::RegProc(
-                    oid_of(cat, &key),
-                    crate::qualify::user_object_name(&def.name, hidden).into()
-                ),
-                char1("n"),
-                Value::SmallInt(0),
-                regproc(cat, Some(&def.sfunc), hidden),
-                regproc(cat, def.finalfunc.as_deref(), hidden),
-                named_support(cat, def, hidden, "combinefunc"),
-                named_support(cat, def, hidden, "serialfunc"),
-                named_support(cat, def, hidden, "deserialfunc"),
-                named_support(cat, def, hidden, "msfunc"),
-                named_support(cat, def, hidden, "minvfunc"),
-                named_support(cat, def, hidden, "mfinalfunc"),
-                Value::Bool(def.finalfunc_extra),
-                Value::Bool(opt("mfinalfunc_extra").is_some()),
-                modify("finalfunc_modify"),
-                modify("mfinalfunc_modify"),
-                Value::BigInt(0),
-                Value::BigInt(type_oid(&def.stype)),
-                Value::Int(space("sspace")),
-                Value::BigInt(opt("mstype").map_or(0, |t| type_oid(t))),
-                Value::Int(space("msspace")),
-                def.initcond.clone().map_or(Value::Null, Value::text),
-                opt("minitcond").cloned().map_or(Value::Null, Value::text),
-            ])
-        })
-        .collect();
+    let users = by_oid(cat).into_iter().map(|def| {
+        let opt = |k: &str| def.options.iter().find(|(o, _)| o == k).map(|(_, v)| v);
+        let modify = |k: &str| match opt(k).map(|v| v.to_ascii_lowercase()) {
+            Some(v) if v == "shareable" => char1("s"),
+            Some(v) if v == "read_write" => char1("w"),
+            _ => char1("r"),
+        };
+        let space = |k: &str| opt(k).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+        let key = def.key();
+        Row::new(alloc::vec![
+            Value::RegProc(
+                oid_of(cat, &key),
+                crate::qualify::user_object_name(&def.name, hidden).into()
+            ),
+            char1("n"),
+            Value::SmallInt(0),
+            regproc(cat, Some(&def.sfunc), hidden),
+            regproc(cat, def.finalfunc.as_deref(), hidden),
+            named_support(cat, def, hidden, "combinefunc"),
+            named_support(cat, def, hidden, "serialfunc"),
+            named_support(cat, def, hidden, "deserialfunc"),
+            named_support(cat, def, hidden, "msfunc"),
+            named_support(cat, def, hidden, "minvfunc"),
+            named_support(cat, def, hidden, "mfinalfunc"),
+            Value::Bool(def.finalfunc_extra),
+            Value::Bool(opt("mfinalfunc_extra").is_some()),
+            modify("finalfunc_modify"),
+            modify("mfinalfunc_modify"),
+            Value::BigInt(0),
+            Value::BigInt(type_oid(&def.stype)),
+            Value::Int(space("sspace")),
+            Value::BigInt(opt("mstype").map_or(0, |t| type_oid(t))),
+            Value::Int(space("msspace")),
+            def.initcond.clone().map_or(Value::Null, Value::text),
+            opt("minitcond").cloned().map_or(Value::Null, Value::text),
+        ])
+    });
+    let rows = super::builtin_aggregates::rows().chain(users).collect();
     (schema, rows)
 }

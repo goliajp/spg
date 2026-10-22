@@ -63,7 +63,13 @@ impl Engine {
         let element_of_user = lower
             .strip_prefix('_')
             .is_some_and(|e| cat.user_type_key(e).is_some());
-        let builtin = crate::conversions::regtype_name_to_oid(&lower);
+        // a built-in is `pg_catalog`'s, written so or bare, and named by its
+        // `typname`: `char` is `"char"`, and `integer` names none
+        let builtin = match spg_sql::namespace::split_key(&lower) {
+            ("pg_catalog", bare) => crate::system_catalog::builtin_types::oid_of(bare),
+            _ if spg_sql::namespace::is_qualified(&lower) => None,
+            _ => crate::system_catalog::builtin_types::oid_of(&lower),
+        };
         if element_of_user
             || builtin.is_some_and(|o| crate::conversions::array_oid_element(o).is_some())
         {
@@ -75,7 +81,8 @@ impl Engine {
                 owner: self.bootstrap_role(),
             }),
             Some(_) => Err(EngineError::Unsupported(alloc::format!(
-                "\"{written}\" is not a domain"
+                "\"{}\" is not a domain",
+                spg_sql::namespace::display_key(written)
             ))),
             None => Err(EngineError::Unsupported(alloc::format!(
                 "type \"{}\" does not exist",

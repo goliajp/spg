@@ -12,6 +12,7 @@ use crate::eval::NO_FUNCTION_HINT;
 
 mod agg_support;
 mod function_privilege_fns;
+mod function_text;
 mod object_privilege_fns;
 mod operator_call;
 mod privilege_roles;
@@ -15556,34 +15557,9 @@ fn apply_function_dispatch(
             };
             Ok(Value::text(crate::system_catalog::render_function_def(cat, def)))
         }
-        // pg_dump's pieces, spelled as pg_get_functiondef (OUT stays listed)
-        "pg_get_function_arguments" | "pg_get_function_identity_arguments" => {
-            let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
-                return Ok(Value::Null);
-            };
-            if let Some(a) = crate::system_catalog::aggregate_for_oid(cat, oid) {
-                return Ok(Value::text(crate::system_catalog::aggregate_arguments(a)));
-            }
-            Ok(crate::system_catalog::user_function_for_oid(cat, oid).map_or(Value::Null, |f| {
-                let list = crate::system_catalog::function_argument_list(cat, f);
-                Value::text(if name == "pg_get_function_arguments" {
-                    crate::routine_defaults::listed_with_defaults(f, &list)
-                } else {
-                    list
-                })
-            }))
-        }
-        "pg_get_function_result" => {
-            let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
-                return Ok(Value::Null);
-            };
-            if let Some(a) = crate::system_catalog::aggregate_for_oid(cat, oid) {
-                return Ok(Value::text(crate::system_catalog::aggregate_result(cat, a)));
-            }
-            Ok(crate::system_catalog::user_function_for_oid(cat, oid).map_or(Value::Null, |f| {
-                Value::text(crate::system_catalog::function_result_type(cat, f))
-            }))
-        }
+        "pg_get_function_arguments"
+        | "pg_get_function_identity_arguments"
+        | "pg_get_function_result" => Ok(function_text::answer(name, args, ctx)),
         // NULL unless the body is `BEGIN ATOMIC`, which SPG does not parse.
         "pg_get_function_sqlbody" => Ok(Value::Null),
         "pg_get_ruledef" => {
