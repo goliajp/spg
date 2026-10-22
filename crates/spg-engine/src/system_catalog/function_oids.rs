@@ -155,6 +155,22 @@ pub(crate) fn builtin_function(
     name: &str,
     args: Option<&[alloc::string::String]>,
 ) -> Result<Option<(i64, alloc::string::String)>, crate::EngineError> {
+    builtin_proc(name, args, &["f", "w"])
+}
+
+/// [`builtin_function`] for a GRANT, which names an aggregate the same way.
+pub(crate) fn builtin_routine(
+    name: &str,
+    args: Option<&[alloc::string::String]>,
+) -> Result<Option<(i64, alloc::string::String)>, crate::EngineError> {
+    builtin_proc(name, args, &["f", "w", "a"])
+}
+
+fn builtin_proc(
+    name: &str,
+    args: Option<&[alloc::string::String]>,
+    kinds: &[&str],
+) -> Result<Option<(i64, alloc::string::String)>, crate::EngineError> {
     let bare = match name.split_once(spg_sql::namespace::SEP) {
         Some((schema, bare)) if schema.eq_ignore_ascii_case("pg_catalog") => bare,
         Some(_) => return Ok(None),
@@ -172,10 +188,9 @@ pub(crate) fn builtin_function(
             })
             .collect()
     });
-    let mut found = PG_PROC_FUNCS
-        .iter()
-        .filter(|(_, n, kind, ..)| *n == bare && matches!(*kind, "f" | "w"))
-        .filter_map(|(oid, ..)| Some((*oid, super::proc_argtypes::proc_argtypes(*oid)?)))
+    let mut found = builtin_routines()
+        .filter(|(_, n, kind, _)| *n == bare && kinds.contains(kind))
+        .map(|(oid, _, _, types)| (oid, types))
         .filter(|(_, types)| wanted.as_deref().is_none_or(|w| w == *types));
     let Some((oid, types)) = found.next() else {
         return Ok(None);
@@ -185,11 +200,40 @@ pub(crate) fn builtin_function(
             "function name \"{bare}\" is not unique\nHINT:  Specify the argument list to select the function unambiguously."
         )));
     }
+    Ok(Some((oid, signature(bare, types))))
+}
+
+fn signature(bare: &str, types: &[u32]) -> alloc::string::String {
     let shown: alloc::vec::Vec<&str> = types
         .iter()
         .map(|t| crate::conversions::regtype_oid_to_name(i64::from(*t)).unwrap_or("-"))
         .collect();
-    Ok(Some((oid, alloc::format!("{bare}({})", shown.join(", ")))))
+    alloc::format!("{bare}({})", shown.join(", "))
+}
+
+/// Built-in `oid` as a dependency line names it: `lower(text)`.
+pub(crate) fn builtin_signature(oid: u32) -> Option<alloc::string::String> {
+    let (_, name, _, types) = builtin_routines().find(|p| p.0 == i64::from(oid))?;
+    Some(signature(name, types))
+}
+
+/// The built-in routines a GRANT or a call can name, with their argument
+/// types: oid, name, kind (`f`, `w`, `a`), types. The set-returning ones
+/// the main list leaves out are among them.
+pub(crate) fn builtin_routines()
+-> impl Iterator<Item = (i64, &'static str, &'static str, &'static [u32])> {
+    let listed = PG_PROC_FUNCS.iter().filter_map(|(oid, name, kind, ..)| {
+        Some((
+            *oid,
+            *name,
+            *kind,
+            super::proc_argtypes::proc_argtypes(*oid)?,
+        ))
+    });
+    let unlisted = (super::srf_procs::SRFS.iter())
+        .filter(|s| !PG_PROC_FUNCS.iter().any(|f| f.0 == s.oid))
+        .map(|s| (s.oid, s.name, "f", s.args));
+    listed.chain(unlisted)
 }
 
 /// Whether some built-in function is called `name`, whatever it takes.

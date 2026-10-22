@@ -155,11 +155,8 @@ impl Engine {
             name: shown,
             owner: &t.owner,
         };
-        let Some((mask, grantor)) =
-            self.grant_authority(&target, &in_force, change.mask, change.grant)?
-        else {
-            return Ok(());
-        };
+        let (mask, grantor) =
+            self.grant_authority(&target, &in_force, change.mask, change.grant)?;
         let mut next = in_force;
         list::edit(
             &mut next,

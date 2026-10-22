@@ -187,6 +187,20 @@ pub(super) fn dependencies(cat: &Catalog, role: &str, out: &mut Vec<Dep>) {
             .map_or(i64::MAX - 1000 + i as i64, i64::from);
         out.push(((1, oid, 0), line));
     }
+    for (kind, oid, acl) in cat.builtin_acls_here() {
+        let what = match kind {
+            b'f' => crate::system_catalog::builtin_signature(oid)
+                .map(|s| alloc::format!("function {s}")),
+            b'L' => (["internal", "c", "sql", "plpgsql"].into_iter())
+                .find(|l| crate::languages::language_oid(l).is_ok_and(|o| o == oid))
+                .map(|l| alloc::format!("language {l}")),
+            _ => crate::conversions::regtype_oid_to_name(i64::from(oid))
+                .map(|t| alloc::format!("type {t}")),
+        };
+        if let Some(what) = what {
+            object(out, i64::from(oid), &what, false, names(Some(acl), role));
+        }
+    }
     for name in (cat.extensions().keys()).filter(|e| is(cat.extension_owner(e), role)) {
         let oid = cat.extension_oid(name).map_or(0, i64::from);
         object(out, oid, &alloc::format!("extension {name}"), true, false);

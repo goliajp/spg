@@ -171,6 +171,9 @@ impl Catalog {
                 rename_acl(a, old, new);
             }
         }
+        self.edit_builtin_acls(false, |a| {
+            rename_acl(a, old, new);
+        });
         self.edit_view_column_acls(|_, a| {
             rename_acl(a, old, new);
         });

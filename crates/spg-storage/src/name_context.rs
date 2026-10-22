@@ -107,3 +107,73 @@ pub(crate) fn effective(own: &NameContext) -> Names<'_> {
     }
     Names::Own(own)
 }
+
+impl crate::Catalog {
+    /// 9.0.0 (C8) — install the database this session is connected to.
+    /// `None` is the datadir's own. Same shape as
+    /// [`Catalog::set_search_path`].
+    pub fn set_database(&mut self, database: Option<String>) {
+        self.names.database = database;
+    }
+
+    /// The database this catalog's OWN context names — not the calling
+    /// thread's, which a lookup prefers; see this module.
+    #[must_use]
+    #[deprecated(
+        since = "9.2.0",
+        note = "a server thread's own context overrides it; use `effective_database`"
+    )]
+    pub fn database(&self) -> Option<&str> {
+        self.names.database.as_deref()
+    }
+
+    /// 9.2.0 — the database a lookup made now would use: the calling
+    /// thread's context when it installed one, this catalog's otherwise.
+    #[must_use]
+    pub fn effective_database(&self) -> Option<String> {
+        self.names().database.clone()
+    }
+
+    /// 9.0.0 (C9) — install the calling session's `search_path`. Same
+    /// shape as [`Catalog::set_temp_prefix`] and for the same reason: one
+    /// catalog serves every connection, so a per-session answer has to be
+    /// re-installed on each switch. An empty path reaches no schema.
+    pub fn set_search_path(&mut self, path: Vec<String>) {
+        self.names.search_path = path;
+    }
+
+    /// The search path this catalog's OWN context holds — not the calling
+    /// thread's, which a lookup prefers; see this module.
+    #[must_use]
+    #[deprecated(
+        since = "9.2.0",
+        note = "a server thread's own context overrides it; use `effective_search_path`"
+    )]
+    pub fn search_path(&self) -> &[String] {
+        &self.names.search_path
+    }
+
+    /// 9.2.0 — the schemas a lookup made now would search, in order: the
+    /// calling thread's context when it installed one, this catalog's
+    /// otherwise.
+    #[must_use]
+    pub fn effective_search_path(&self) -> Vec<String> {
+        self.names().search_path.clone()
+    }
+
+    /// The name context lookups use right now; see this module.
+    pub(crate) fn names(&self) -> Names<'_> {
+        if self.follows_thread_names {
+            effective(&self.names)
+        } else {
+            Names::Own(&self.names)
+        }
+    }
+
+    /// 9.2.0 — make lookups on this catalog (and on every clone made from
+    /// it afterwards) prefer the calling thread's name context; see
+    /// [`name_context`]. For the catalog a multi-session host shares.
+    pub fn follow_thread_names(&mut self, on: bool) {
+        self.follows_thread_names = on;
+    }
+}

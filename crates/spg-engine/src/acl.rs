@@ -7,6 +7,7 @@ pub(crate) mod builtin_functions;
 mod column_grants;
 pub(crate) mod explode;
 mod function_calls;
+mod function_grants;
 pub(crate) mod list;
 mod relation_owner;
 mod schema_gate;
@@ -164,63 +165,6 @@ impl Engine {
             "must be owner of table {}",
             spg_sql::namespace::bare_of(table)
         )))
-    }
-
-    /// `GRANT … ON FUNCTION`.
-    fn exec_grant_functions_or_all_tables(
-        &mut self,
-        g: &GrantStatement,
-        grantees: &[String],
-        grant: bool,
-    ) -> Result<crate::QueryResult, EngineError> {
-        for r in grantees {
-            self.acl_check_role_exists(r)?;
-        }
-        if let GrantObject::Functions(names) = &g.object {
-            let mut mask = 0u16;
-            if g.privileges.is_empty() {
-                mask = priv_bits::ALL_FUNCTION;
-            } else {
-                for p in &g.privileges {
-                    mask |= if p.word.eq_ignore_ascii_case("ALL") {
-                        priv_bits::ALL_FUNCTION
-                    } else {
-                        priv_from_word(&p.word).ok_or_else(|| {
-                            EngineError::Unsupported(alloc::format!(
-                                "unrecognized privilege type \"{}\"",
-                                p.word.to_ascii_lowercase()
-                            ))
-                        })?
-                    };
-                }
-            }
-            // a GRANT names one overload: by its signature, or an unambiguous name
-            let mut keys = alloc::vec::Vec::new();
-            for (n, sig) in names {
-                let key = match self.routine_key(n, sig.as_deref())? {
-                    Some(k) => (Some(k), false),
-                    None => (self.aggregate_for_grant(n, sig.as_deref())?, true),
-                };
-                let missing = || crate::drop_routine::function_missing(n, sig.as_deref());
-                keys.push((key.0.ok_or_else(missing)?, key.1));
-            }
-            let change = crate::acl::list::Change {
-                mask,
-                grantees,
-                grant,
-                grant_option: g.grant_option,
-            };
-            for (k, aggregate) in &keys {
-                match aggregate {
-                    true => self.acl_apply_aggregate(k, &change)?,
-                    false => self.acl_apply_function(k, &change)?,
-                }
-            }
-        }
-        Ok(crate::QueryResult::CommandOk {
-            affected: 0,
-            modified_catalog: true,
-        })
     }
 
     fn exec_grant_non_table(
@@ -679,7 +623,7 @@ impl Engine {
         if let GrantObject::AllInSchema { kind, schemas } = &g.object {
             return self.exec_grant_all_in_schema(g, *kind, schemas, grantees, grant);
         }
-        if let GrantObject::Functions(_) = &g.object {
+        if let GrantObject::Functions { .. } = &g.object {
             return self.exec_grant_functions_or_all_tables(g, grantees, grant);
         }
         if let GrantObject::Types { .. } = &g.object {

@@ -71,6 +71,7 @@ mod type_defs;
 mod type_names;
 mod type_table;
 pub use type_table::{LocalTable, TypeTable, stored_type_key};
+mod builtin_acls;
 mod type_refs;
 mod unlogged;
 mod user_casts;
@@ -5678,8 +5679,10 @@ pub struct Catalog {
     /// 9.2.0 — every schema's ACL, `public`'s included; see `schema_acls`.
     schema_acls: CowMeta<BTreeMap<String, Vec<AclItem>>>,
     default_acls: CowMeta<BTreeMap<DefaultAclKey, Vec<AclItem>>>,
-    /// Every type and view granted on, by kind and oid.
+    /// Every type and view granted on, by kind and oid; a built-in's, by
+    /// database too, in `builtin_acls`.
     object_acls: CowMeta<BTreeMap<(u8, u32), Vec<AclItem>>>,
+    builtin_acls: CowMeta<BTreeMap<builtin_acls::BuiltinAclKey, builtin_acls::BuiltinAcl>>,
     view_column_acls: CowMeta<BTreeMap<(u32, u16), Vec<AclItem>>>,
     user_casts: CowMeta<BTreeMap<(String, String), CastDef>>,
     user_operators: CowMeta<BTreeMap<OperatorKey, OperatorDef>>,
@@ -6212,6 +6215,7 @@ impl Catalog {
             schema_acls: CowMeta::inline(BTreeMap::new()),
             default_acls: CowMeta::inline(BTreeMap::new()),
             object_acls: CowMeta::inline(BTreeMap::new()),
+            builtin_acls: CowMeta::inline(BTreeMap::new()),
             view_column_acls: CowMeta::inline(BTreeMap::new()),
             user_casts: CowMeta::inline(BTreeMap::new()),
             user_operators: CowMeta::inline(BTreeMap::new()),
@@ -8133,74 +8137,6 @@ impl Catalog {
             || spg_sql::namespace::database_of(key) == self.names().database.as_deref()
     }
 
-    /// 9.0.0 (C8) — install the database this session is connected to.
-    /// `None` is the datadir's own. Same shape as
-    /// [`Catalog::set_search_path`].
-    pub fn set_database(&mut self, database: Option<String>) {
-        self.names.database = database;
-    }
-
-    /// The database this catalog's OWN context names — not the calling
-    /// thread's, which a lookup prefers; see [`name_context`].
-    #[must_use]
-    #[deprecated(
-        since = "9.2.0",
-        note = "a server thread's own context overrides it; use `effective_database`"
-    )]
-    pub fn database(&self) -> Option<&str> {
-        self.names.database.as_deref()
-    }
-
-    /// 9.2.0 — the database a lookup made now would use: the calling
-    /// thread's context when it installed one, this catalog's otherwise.
-    #[must_use]
-    pub fn effective_database(&self) -> Option<String> {
-        self.names().database.clone()
-    }
-
-    /// 9.0.0 (C9) — install the calling session's `search_path`. Same
-    /// shape as [`Catalog::set_temp_prefix`] and for the same reason: one
-    /// catalog serves every connection, so a per-session answer has to be
-    /// re-installed on each switch. An empty path reaches no schema.
-    pub fn set_search_path(&mut self, path: Vec<String>) {
-        self.names.search_path = path;
-    }
-
-    /// The search path this catalog's OWN context holds — not the calling
-    /// thread's, which a lookup prefers; see [`name_context`].
-    #[must_use]
-    #[deprecated(
-        since = "9.2.0",
-        note = "a server thread's own context overrides it; use `effective_search_path`"
-    )]
-    pub fn search_path(&self) -> &[String] {
-        &self.names.search_path
-    }
-
-    /// 9.2.0 — the schemas a lookup made now would search, in order: the
-    /// calling thread's context when it installed one, this catalog's
-    /// otherwise.
-    #[must_use]
-    pub fn effective_search_path(&self) -> Vec<String> {
-        self.names().search_path.clone()
-    }
-
-    /// The name context lookups use right now; see [`name_context`].
-    fn names(&self) -> name_context::Names<'_> {
-        if self.follows_thread_names {
-            name_context::effective(&self.names)
-        } else {
-            name_context::Names::Own(&self.names)
-        }
-    }
-
-    /// 9.2.0 — make lookups on this catalog (and on every clone made from
-    /// it afterwards) prefer the calling thread's name context; see
-    /// [`name_context`]. For the catalog a multi-session host shares.
-    pub fn follow_thread_names(&mut self, on: bool) {
-        self.follows_thread_names = on;
-    }
-
     /// The stored KEY of every relation this session may see, in catalog
     /// order.
     ///
@@ -9679,8 +9615,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v122 its event triggers; v123 its text search dictionaries; v124 an operator's
 /// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences; v127
 /// replica identities; v128 a trigger's REPLICA / ALWAYS firing; v129 a foreign key's;
-/// v130 a rule's; v131 a trigger's transition tables; v132 a view's column defaults.
-const FILE_VERSION: u8 = 132;
+/// v130 a rule's; v131 a trigger's transition tables; v132 a view's column defaults; v133
+/// each database's ACLs of built-in types and functions.
+const FILE_VERSION: u8 = 133;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11304,6 +11241,9 @@ impl Catalog {
         if version >= 132 {
             self.write_view_defaults(&mut out);
         }
+        if version >= 133 {
+            self.write_builtin_acls(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11955,6 +11895,11 @@ impl Catalog {
         }
         if version >= 132 {
             cat.read_view_defaults(&mut cur)?;
+        }
+        if version >= 133 {
+            cat.read_builtin_acls(&mut cur)?;
+        } else {
+            cat.file_shared_builtin_acls();
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

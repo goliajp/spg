@@ -1,6 +1,8 @@
-//! What a routine is declared with, and which word a `DROP` of one used.
+//! What a routine is declared with, and which word a `DROP` or a `GRANT`
+//! of one used.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use super::{ColumnTypeName, PlPgSqlBlock};
 
@@ -89,6 +91,22 @@ pub enum RoutineKind {
     Function,
     Procedure,
     Routine,
+}
+
+/// `FUNCTION f(int), g` as a GRANT names its routines, under the word it wrote.
+pub(crate) fn grant_target(kind: RoutineKind, names: &[(String, Option<Vec<String>>)]) -> String {
+    let word = match kind {
+        RoutineKind::Function => "FUNCTION",
+        RoutineKind::Procedure => "PROCEDURE",
+        RoutineKind::Routine => "ROUTINE",
+    };
+    let names: Vec<String> = (names.iter())
+        .map(|(name, args)| match args {
+            Some(a) => alloc::format!("{}({})", super::quote_ident(name), a.join(", ")),
+            None => super::quote_ident(name),
+        })
+        .collect();
+    alloc::format!("{word} {}", names.join(", "))
 }
 
 /// A called function's name as SQL writes it: a written schema is kept, as

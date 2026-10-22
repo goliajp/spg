@@ -86,7 +86,7 @@ fn named_objects(stmt: &Statement) -> Vec<&str> {
             GrantObject::Tables(names)
             | GrantObject::Sequences(names)
             | GrantObject::Types { names, .. } => all(names),
-            GrantObject::Functions(items) => items.iter().map(|(n, _)| n.as_str()).collect(),
+            GrantObject::Functions { names, .. } => names.iter().map(|(n, _)| n.as_str()).collect(),
             _ => Vec::new(),
         },
         _ => crate::missing_names::utility_targets(stmt),

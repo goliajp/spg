@@ -125,9 +125,10 @@ pub(crate) fn synth_pg_namespace(
     (schema, rows)
 }
 
-/// `pg_init_privs`: the ACLs `pg_catalog`, `public` and the catalog's own
-/// relations start with, which pg_dump diffs each ACL against; one missing
-/// is written into every dump as a GRANT.
+/// `pg_init_privs`: the ACLs `pg_catalog`, `public`, the catalog's own
+/// relations and the built-in functions PUBLIC may not execute start with,
+/// which pg_dump diffs each ACL against; one missing is written into every
+/// dump as a GRANT or REVOKE.
 pub(crate) fn synth_pg_init_privs(
     cat: &Catalog,
     dir: &crate::role_directory::RoleDirectory,
@@ -157,8 +158,20 @@ pub(crate) fn synth_pg_init_privs(
                 Value::text(acl),
             ])
         });
+    let functions = crate::acl::builtin_functions::initial_function_acls(owner)
+        .into_iter()
+        .map(|(oid, acl)| {
+            Row::new(alloc::vec![
+                Value::BigInt(oid),
+                Value::BigInt(1255),
+                Value::Int(0),
+                Value::text("i"),
+                Value::text(acl),
+            ])
+        });
     let mut rows = alloc::vec![initial(11, "pg_catalog"), initial(2200, "public")];
     rows.extend(relations);
+    rows.extend(functions);
     (schema, rows)
 }
 

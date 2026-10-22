@@ -66,11 +66,7 @@ impl Engine {
                 name: rel,
                 owner: &owner,
             };
-            let Some((got, grantor)) =
-                self.grant_authority(&target, &in_force, mask, change.grant)?
-            else {
-                continue;
-            };
+            let (got, grantor) = self.grant_authority(&target, &in_force, mask, change.grant)?;
             let mut next = self
                 .active_catalog()
                 .view_column_acl_of(oid, attnum)

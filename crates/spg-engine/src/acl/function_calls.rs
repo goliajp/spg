@@ -49,7 +49,7 @@ impl Engine {
         let cat = self.active_catalog();
         let all = cat.functions_on_path(&name.to_ascii_lowercase());
         if all.is_empty() {
-            return self.builtin_call_denied(name);
+            return self.builtin_call_denied(name, arity, None);
         }
         let candidates: Vec<_> = all
             .iter()

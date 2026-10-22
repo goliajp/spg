@@ -50,9 +50,10 @@ pub(crate) use view_rules::{view_of_rule, view_rule_def};
 pub(crate) mod user_types;
 
 pub(crate) use function_oids::{
-    builtin_aggregate_takes, builtin_function, complete_loaded_catalog, declared_arg_oids,
-    declared_return_oid, function_oid, function_oid_by_signature, function_oid_of_key,
-    has_builtin_named, is_builtin_function, user_function_for_oid,
+    builtin_aggregate_takes, builtin_function, builtin_routine, builtin_routines,
+    builtin_signature, complete_loaded_catalog, declared_arg_oids, declared_return_oid,
+    function_oid, function_oid_by_signature, function_oid_of_key, has_builtin_named,
+    is_builtin_function, user_function_for_oid,
 };
 pub(crate) use indexes::{CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes};
 pub(crate) use pg_aggregate::{
@@ -15174,16 +15175,10 @@ pub(crate) fn synth_pg_proc(
         ColumnSchema::new("proacl", DataType::AclItemArray, true),
     ];
     let funcs: &[(i64, &str, &str, i32, i64)] = PG_PROC_FUNCS;
+    let builtin_acl = |oid: i64| crate::acl::builtin_functions::builtin_proacl(cat, oid, roles);
     let mut rows: Vec<Row<'static>> = Vec::with_capacity(funcs.len());
-    // PG conventions for SPG-internal builtins:
-    // - prolang = 12 (internal: built-in C function)
-    // - procost = 1 (default cost; planner uses for tie-breaking)
-    // - prorows and proretset from `srf_procs` for a set-returning one
-    // - provariadic = 0 (no built-in below is VARIADIC by signature)
-    // - provolatile: 'v' for the names below and trigger functions, 's' selectivity, else 'i'
-    // - proparallel: 's' safe
-    // - proisstrict: PostgreSQL 18.6's own, by oid (`proc_strict`)
-    // - prosrc: PG's internal entry point; SPG writes the function name
+    // provariadic 0: no built-in below is VARIADIC by signature; provolatile
+    // 'v' for the names below and trigger functions, 's' selectivity, else 'i'
     let volatile_names: &[&str] = &[
         "now",
         "random",
@@ -15288,7 +15283,8 @@ pub(crate) fn synth_pg_proc(
             Value::Null,                        // probin
             Value::Null,                        // prosqlbody
             Value::Null,                        // proconfig
-            Value::Null,                        // proacl — a builtin's is never set
+            crate::acl::list::render(builtin_acl(oid).as_deref())
+                .map_or(Value::Null, crate::acl::list::acl_value),
         ]));
     }
     // one row per user function (two overloads: two rows sharing a name)

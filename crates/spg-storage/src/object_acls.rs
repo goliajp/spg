@@ -1,4 +1,5 @@
-//! ACLs kept by object oid — types (`T`) and views (`v`) — and a view's
+//! ACLs kept by object oid — types (`T`), views (`v`) and built-in
+//! functions (`f`), a built-in's per database — and a view's
 //! `WITH (…)` options (FILE_VERSION 113). Keyed by oid, so a rename or a
 //! move to another schema carries them along.
 
@@ -14,11 +15,17 @@ impl Catalog {
     /// `None` when it was never granted on.
     #[must_use]
     pub fn object_acl_of(&self, kind: u8, oid: u32) -> Option<&[AclItem]> {
+        if crate::builtin_acls::per_database(kind, oid) {
+            return self.builtin_acl_of(kind, oid);
+        }
         self.object_acls.get(&(kind, oid)).map(Vec::as_slice)
     }
 
     /// Replace an object's ACL; `None` returns it to the default.
     pub fn set_object_acl(&mut self, kind: u8, oid: u32, acl: Option<Vec<AclItem>>) {
+        if crate::builtin_acls::per_database(kind, oid) {
+            return self.set_builtin_acl(kind, oid, acl);
+        }
         match acl {
             Some(a) => {
                 self.object_acls.make_mut().insert((kind, oid), a);

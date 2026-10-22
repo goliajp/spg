@@ -6181,8 +6181,12 @@ pub enum GrantObject {
     Schemas(Vec<String>),
     /// `ON DATABASE d`: CREATE / CONNECT / TEMP.
     Databases(Vec<String>),
-    /// `ON FUNCTION f(int)`: the signature, when written, picks the overload.
-    Functions(Vec<(String, Option<Vec<String>>)>),
+    /// `ON {FUNCTION | PROCEDURE | ROUTINE} f(int)`: the word is the kind
+    /// each name must be; the signature, when written, picks the overload.
+    Functions {
+        kind: RoutineKind,
+        names: Vec<(String, Option<Vec<String>>)>,
+    },
     /// `ON ALL <kind> IN SCHEMA a, b`: every such object at GRANT time.
     AllInSchema {
         kind: AllInSchemaKind,
@@ -6249,16 +6253,7 @@ impl GrantStatement {
                 alloc::format!("DATABASE {}", names.join(", "))
             }
             GrantObject::LargeObjects(n) => alloc::format!("LARGE OBJECT {}", n.join(", ")),
-            GrantObject::Functions(n) => {
-                let names: Vec<_> = n
-                    .iter()
-                    .map(|(name, args)| match args {
-                        Some(a) => alloc::format!("{}({})", quote_ident(name), a.join(", ")),
-                        None => quote_ident(name),
-                    })
-                    .collect();
-                alloc::format!("FUNCTION {}", names.join(", "))
-            }
+            GrantObject::Functions { kind, names } => routine::grant_target(*kind, names),
             GrantObject::AllInSchema { kind, schemas } => {
                 let names: Vec<String> = schemas.iter().map(|n| quote_ident(n)).collect();
                 alloc::format!("ALL {kind} IN SCHEMA {}", names.join(", "))

@@ -757,6 +757,7 @@ mod default_privileges;
 mod event_trigger;
 mod field_assign;
 mod fn_column_defs;
+mod grant_routines;
 mod language;
 mod large_objects;
 mod not_null;
@@ -1236,34 +1237,8 @@ impl Parser {
                         },
                     ));
                 }
-                // `ON FUNCTION f(int)`: the signature picks the overload
-                if matches!(lc.as_str(), "function" | "procedure" | "routine") {
-                    self.advance();
-                    let mut names: Vec<(String, Option<Vec<String>>)> = Vec::new();
-                    loop {
-                        let fname = self.expect_routine_name()?;
-                        let sig = if matches!(self.peek(), Token::LParen) {
-                            Some(self.parse_function_signature_types()?)
-                        } else {
-                            None
-                        };
-                        names.push((fname, sig));
-                        if matches!(self.peek(), Token::Comma) {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                    let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
-                    return Ok(finish_grant(
-                        grant,
-                        GrantStatement {
-                            privileges,
-                            object: GrantObject::Functions(names),
-                            grantees,
-                            grant_option,
-                        },
-                    ));
+                if let Some(kind) = grant_routines::routine_kind(&lc) {
+                    return self.parse_grant_routines(kind, privileges, grant, grant_option);
                 }
                 if matches!(lc.as_str(), "type" | "domain") {
                     self.advance();

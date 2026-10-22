@@ -1024,10 +1024,9 @@ fn apply_function_dispatch(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // a built-in PostgreSQL takes EXECUTE from PUBLIC on is refused where it
-    // is called: a function body, a view, VALUES
+    // a built-in the role may not execute is refused where it is called
     if let Some(eng) = ctx.engine
-        && let Some(detail) = eng.builtin_call_denied(name)
+        && let Some(detail) = eng.builtin_call_denied(name, args.len(), Some(args))
     {
         return Err(EvalError::TypeMismatch { detail });
     }

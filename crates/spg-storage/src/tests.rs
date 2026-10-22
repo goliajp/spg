@@ -1065,8 +1065,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     // 88+): a `u16` count of 0 when no column was declared with an explicit
     // COLLATE, which is this fixture's case.
     const EMPTY_COLLATION_APPENDIX: usize = 2;
-    // v7.39 (round 711) — the PK/UNIQUE timing appendix (FILE_VERSION 89+):
-    // a `u16` count of 0 — this fixture's table declares no PK or UNIQUE.
+    // the PK/UNIQUE timing appendix (89+): a u16 0, as the table declares neither
     const EMPTY_UNIQUE_TIMING_APPENDIX: usize = 2;
     // v7.39.2 — the declared-TIMESTAMP appendix (93+): a u16 0. TWELFTH.
     const EMPTY_MYSQL_DECLARED_TS_APPENDIX: usize = 2;
@@ -1082,10 +1081,9 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     const EMPTY_TIME_PRECISION_APPENDIX: usize = 2;
     const EMPTY_ELEM_LEN_APPENDIX: usize = 2;
     const EMPTY_SUB_PARTITION_APPENDIX: usize = 1;
-    // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two
-    // `u32` counts of 0. SIXTEENTH.
+    // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two u32 zeros.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
-    // 9.2.0 — the appendices of 108-110, 112, 113, 116, 119-127 and 132 come off.
+    // 9.2.0 — the appendices of 108-110, 112, 113, 116, 119-127, 132 and 133 come off.
     let oids_appendix = {
         let mut buf = Vec::new();
         c.write_oids(&mut buf);
@@ -1108,6 +1106,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_unlogged(&mut buf);
         c.write_replica_identities(&mut buf);
         c.write_view_defaults(&mut buf);
+        c.write_builtin_acls(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

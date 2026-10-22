@@ -120,6 +120,9 @@ pub(crate) fn edit(
     grant_option: bool,
     grantor: &str,
 ) {
+    if mask == 0 {
+        return;
+    }
     for g in grantees {
         let at = acl.iter().position(|a| a.grantee.eq_ignore_ascii_case(g));
         match (grant, at) {
@@ -201,16 +204,17 @@ impl Engine {
 
     /// What a GRANT or REVOKE by the current role may touch on `target`,
     /// whose list in force is `acl`, and the grantor it is recorded under.
-    /// `None`: nothing to do, and a WARNING already said so.
+    /// Nothing (a WARNING says so) still writes the list out, as on
+    /// PostgreSQL.
     pub(crate) fn grant_authority(
         &mut self,
         target: &Target<'_>,
         acl: &[AclItem],
         mask: u16,
         grant: bool,
-    ) -> Result<Option<(u16, String)>, EngineError> {
+    ) -> Result<(u16, String), EngineError> {
         if self.acts_as_owner(target.owner) {
-            return Ok(Some((mask, String::from(target.owner))));
+            return Ok((mask, String::from(target.owner)));
         }
         let roles = self.effective_users().effective_roles(self.current_role());
         if held(Some(acl), TABLE, target.owner, &roles) == 0 {
@@ -234,12 +238,12 @@ impl Engine {
         let passable = grantable(acl, &roles);
         if passable & mask == 0 {
             self.warning(alloc::format!("{none} for \"{}\"", target.name));
-            return Ok(None);
+            return Ok((0, String::from(self.current_role())));
         }
         if passable & mask != mask && !self.granting_all() {
             self.warning(alloc::format!("{some} for \"{}\"", target.name));
         }
-        Ok(Some((passable & mask, String::from(self.current_role()))))
+        Ok((passable & mask, String::from(self.current_role())))
     }
 
     /// GRANT or REVOKE on one object's list: write the default out if there
@@ -254,11 +258,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let current = slot(self, key).ok_or_else(|| target.missing())?.clone();
         let in_force = current.unwrap_or_else(|| defaults.list(target.owner));
-        let Some((mask, grantor)) =
-            self.grant_authority(target, &in_force, change.mask, change.grant)?
-        else {
-            return Ok(());
-        };
+        let (mask, grantor) = self.grant_authority(target, &in_force, change.mask, change.grant)?;
         let mut next = in_force;
         edit(
             &mut next,

@@ -1,7 +1,14 @@
 //! The built-in functions PostgreSQL 18 takes EXECUTE away from PUBLIC on
 //! (`REVOKE EXECUTE … FROM public` in its system functions), and the
 //! predefined roles it grants it back to. `lo_import` / `lo_export` are
-//! refused where large objects are.
+//! refused where large objects are. A database's own GRANT or REVOKE on a
+//! built-in replaces this default there; a call is checked against the
+//! overload its arguments reach.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_storage::{AclItem, Value, priv_bits};
 
 use crate::Engine;
 
@@ -77,17 +84,135 @@ pub(crate) fn builtin_executable_by(
     }
 }
 
+/// The list built-in `bare` starts with in a database, owned by `owner`.
+pub(crate) fn builtin_default_acl(bare: &str, owner: &str) -> Vec<AclItem> {
+    let item = |grantee: &str| AclItem {
+        grantee: String::from(grantee),
+        privs: priv_bits::EXECUTE,
+        grantable: 0,
+        grantor: String::from(owner),
+    };
+    match SUPERUSER_FUNCTIONS.binary_search_by(|(n, _)| (*n).cmp(bare)) {
+        Ok(at) => core::iter::once(owner)
+            .chain(SUPERUSER_FUNCTIONS[at].1.iter().copied())
+            .map(item)
+            .collect(),
+        Err(_) => super::list::FUNCTION.list(owner),
+    }
+}
+
+/// `pg_init_privs` of the built-ins PostgreSQL takes EXECUTE from PUBLIC
+/// on: each one's oid and the list it starts with, which its `proacl`
+/// shows until a GRANT changes it.
+pub(crate) fn initial_function_acls(owner: &str) -> Vec<(i64, String)> {
+    let revoked = |name: &str| {
+        SUPERUSER_FUNCTIONS
+            .binary_search_by(|(n, _)| (*n).cmp(name))
+            .is_ok()
+    };
+    crate::system_catalog::builtin_routines()
+        .filter(|p| revoked(p.1))
+        .filter_map(|p| {
+            Some((
+                p.0,
+                super::render_acl_list(&builtin_default_acl(p.1, owner))?,
+            ))
+        })
+        .collect()
+}
+
+/// `pg_proc.proacl` of built-in `oid`: the database's own list, or for a
+/// function PostgreSQL takes EXECUTE from PUBLIC on, its default; NULL for
+/// the others' default.
+pub(crate) fn builtin_proacl(
+    cat: &spg_storage::Catalog,
+    oid: i64,
+    roles: &crate::role_directory::RoleDirectory,
+) -> Option<Vec<AclItem>> {
+    let oid32 = u32::try_from(oid).ok()?;
+    if let Some(acl) = cat.object_acl_of(b'f', oid32) {
+        return Some(acl.to_vec());
+    }
+    let (_, bare, ..) = crate::system_catalog::builtin_routines().find(|p| p.0 == oid)?;
+    (SUPERUSER_FUNCTIONS
+        .binary_search_by(|(n, _)| (*n).cmp(bare))
+        .is_ok())
+    .then(|| builtin_default_acl(bare, roles.owner_name(None)))
+}
+
+/// The overloads of built-in `bare` a call with `args` reaches: those its
+/// argument types match exactly, else those a polymorphic parameter
+/// takes them in, else every one of that many arguments. Without the
+/// values (`None`), those of `arity` arguments no polymorphic parameter
+/// takes, as a call of a column or a literal reaches, else every one.
+fn reached(bare: &str, arity: usize, args: Option<&[Value<'_>]>) -> Vec<u32> {
+    const POLYMORPHIC: [u32; 10] = [2276, 2277, 2283, 2776, 3500, 3831, 4537, 5077, 5078, 5079];
+    let all: Vec<(u32, &[u32])> = crate::system_catalog::builtin_routines()
+        .filter(|p| p.1 == bare && p.3.len() == arity)
+        .filter_map(|p| Some((u32::try_from(p.0).ok()?, p.3)))
+        .collect();
+    let Some(args) = args else {
+        let plain = |t: &&(u32, &[u32])| !t.1.iter().any(|t| POLYMORPHIC.contains(t));
+        let some: Vec<u32> = all.iter().filter(plain).map(|(o, _)| *o).collect();
+        if some.is_empty() {
+            return all.into_iter().map(|(oid, _)| oid).collect();
+        }
+        return some;
+    };
+    let given: Vec<Option<u32>> = args.iter().map(value_type).collect();
+    let fits = |types: &[u32], loose: bool| {
+        types.iter().zip(&given).all(|(t, g)| match g {
+            Some(g) => t == g || (loose && POLYMORPHIC.contains(t)),
+            None => true,
+        })
+    };
+    for loose in [false, true] {
+        let some: Vec<u32> = (all.iter())
+            .filter(|(_, t)| fits(t, loose))
+            .map(|(o, _)| *o)
+            .collect();
+        if !some.is_empty() {
+            return some;
+        }
+    }
+    all.into_iter().map(|(oid, _)| oid).collect()
+}
+
+/// A value's type as PostgreSQL numbers it; `None` for a NULL.
+fn value_type(v: &Value<'_>) -> Option<u32> {
+    let name = crate::conversions::pg_type_name_for_error(v.data_type()?);
+    crate::conversions::regtype_name_to_oid(&name.to_ascii_lowercase())
+        .and_then(|o| u32::try_from(o).ok())
+}
+
 impl Engine {
-    /// PostgreSQL's refusal of a call to built-in `name` the current role
-    /// may not execute; `None` for any other function.
-    pub(crate) fn builtin_call_denied(&self, name: &str) -> Option<alloc::string::String> {
-        let bare = spg_sql::namespace::bare_of(name).to_ascii_lowercase();
+    /// PostgreSQL's refusal of a call to built-in `name` with `arity`
+    /// arguments the current role may not execute; `None` for any other
+    /// function. With the argument values, refused when the overload they
+    /// reach is; without, when every one [`reached`] gives is.
+    pub(crate) fn builtin_call_denied(
+        &self,
+        name: &str,
+        arity: usize,
+        args: Option<&[Value<'_>]>,
+    ) -> Option<String> {
         if self.is_superuser() {
             return None;
         }
+        let bare = spg_sql::namespace::bare_of(name).to_ascii_lowercase();
         let roles = self.effective_users().effective_roles(self.current_role());
-        (!builtin_executable_by(&bare, &roles))
-            .then(|| alloc::format!("permission denied for function {bare}"))
+        let denied = if self.active_catalog().has_builtin_function_acl(&bare) {
+            let shut =
+                |oid: &u32| self.builtin_privs(*oid, &bare, &roles) & priv_bits::EXECUTE == 0;
+            let overloads = reached(&bare, arity, args);
+            match args {
+                Some(_) => overloads.iter().any(shut),
+                None => !overloads.is_empty() && overloads.iter().all(shut),
+            }
+        } else {
+            !builtin_executable_by(&bare, &roles)
+        };
+        denied.then(|| alloc::format!("permission denied for function {bare}"))
     }
 }
 

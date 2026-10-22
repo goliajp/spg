@@ -1,6 +1,7 @@
 //! `has_function_privilege`: a user function by its ACL, an aggregate by
-//! its own, a built-in by whether PostgreSQL takes EXECUTE from PUBLIC on
-//! it; the text names one overload exactly, as a `regprocedure` does.
+//! its own, a built-in by the list its database keeps or, with none, by
+//! whether PostgreSQL takes EXECUTE from PUBLIC on it; the text names one
+//! overload exactly, as a `regprocedure` does.
 
 use super::object_privilege_fns::{as_oid, written_usage};
 use super::*;
@@ -13,7 +14,7 @@ pub(super) fn function_privilege(
 ) -> Result<Value<'static>, EvalError> {
     enum Called<'a> {
         User(&'a spg_storage::FunctionDef),
-        Builtin(&'static str),
+        Builtin(u32, &'static str),
     }
     let base = usize::from(args.len() == 3);
     let (Some(fn_arg), Some(priv_arg)) = (args.get(base), args.get(base + 1)) else {
@@ -32,11 +33,8 @@ pub(super) fn function_privilege(
             let oid = as_oid(v).unwrap_or(0);
             match crate::system_catalog::user_function_for_oid(cat, oid) {
                 Some(def) => Called::User(def),
-                None => match crate::system_catalog::PG_PROC_FUNCS
-                    .iter()
-                    .find(|p| p.0 == oid)
-                {
-                    Some(p) => Called::Builtin(p.1),
+                None => match crate::system_catalog::builtin_routines().find(|p| p.0 == oid) {
+                    Some(p) => Called::Builtin(u32::try_from(p.0).unwrap_or(0), p.1),
                     None => return Ok(Value::Null),
                 },
             }
@@ -77,7 +75,7 @@ pub(super) fn function_privilege(
             match found.as_slice() {
                 [def] => Called::User(def),
                 _ => builtin_by_signature(bare, &types)
-                    .map(Called::Builtin)
+                    .map(|(oid, name)| Called::Builtin(oid, name))
                     .ok_or_else(|| EvalError::Raised {
                         sqlstate: "42883".into(),
                         message: alloc::format!("function \"{text}\" does not exist"),
@@ -109,10 +107,16 @@ pub(super) fn function_privilege(
             };
             (crate::acl::function_privs(def, &roles), passable)
         }
-        Called::Builtin(name) => {
-            let can = crate::acl::builtin_functions::builtin_executable_by(name, &roles);
-            (if can { all } else { 0 }, 0)
-        }
+        Called::Builtin(oid, name) => match ctx.engine {
+            Some(e) => (
+                e.builtin_privs(oid, name, &roles),
+                e.builtin_grantable(oid, name, &roles),
+            ),
+            None => {
+                let can = crate::acl::builtin_functions::builtin_executable_by(name, &roles);
+                (if can { all } else { 0 }, 0)
+            }
+        },
     };
     Ok(Value::Bool(wanted.iter().any(|(bit, grant_option)| {
         let have = if *grant_option { passable } else { held };
@@ -121,7 +125,10 @@ pub(super) fn function_privilege(
 }
 
 /// The built-in `bare(types)` names, matched on its exact argument types.
-fn builtin_by_signature(bare: &str, types: &[alloc::string::String]) -> Option<&'static str> {
+fn builtin_by_signature(
+    bare: &str,
+    types: &[alloc::string::String],
+) -> Option<(u32, &'static str)> {
     let bare = bare
         .strip_prefix("pg_catalog.")
         .unwrap_or(bare)
@@ -131,11 +138,9 @@ fn builtin_by_signature(bare: &str, types: &[alloc::string::String]) -> Option<&
         .map(|t| crate::conversions::regtype_name_to_oid(t).and_then(|o| u32::try_from(o).ok()))
         .collect();
     let oids = oids?;
-    crate::system_catalog::PG_PROC_FUNCS
-        .iter()
-        .filter(|p| p.1 == bare)
-        .find(|p| crate::system_catalog::builtin_argtypes(p.0) == Some(oids.as_slice()))
-        .map(|p| p.1)
+    crate::system_catalog::builtin_routines()
+        .find(|p| p.1 == bare && p.3 == oids.as_slice())
+        .map(|p| (u32::try_from(p.0).unwrap_or(0), p.1))
 }
 
 /// The privilege word asked of a function, as its bit; `None` for a word

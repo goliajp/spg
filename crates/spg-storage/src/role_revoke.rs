@@ -100,6 +100,7 @@ impl Catalog {
                 }
             }
         }
+        self.edit_builtin_acls(true, |a| revoke(a, role));
         self.edit_view_column_acls(|oid, a| {
             if !elsewhere.contains(&(b'v', oid)) {
                 revoke(a, role);
