@@ -44,7 +44,7 @@ fn type_oid(cat: &Catalog, name: &str) -> Option<u32> {
 fn schema_oid(cat: &Catalog, name: &str) -> Option<u32> {
     crate::system_catalog::builtin_schema_oid(name)
         .and_then(|o| u32::try_from(o).ok())
-        .or_else(|| cat.oid_of(OidClass::Schema, name))
+        .or_else(|| cat.schema_oid(name))
 }
 
 impl Engine {

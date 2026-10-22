@@ -6308,7 +6308,7 @@ impl Engine {
 
     pub(crate) fn relations_in_schema(&self, schema: &str) -> Vec<String> {
         let cat = self.active_catalog();
-        let mine = |key: &String| spg_sql::namespace::schema_of(key) == schema;
+        let mine = |key: &String| cat.in_schema_here(key, schema);
         let mut out: Vec<String> = cat.table_names().into_iter().filter(mine).collect();
         out.extend(cat.sequences_all().keys().filter(|k| mine(k)).cloned());
         out.extend(cat.views_all().keys().filter(|k| mine(k)).cloned());

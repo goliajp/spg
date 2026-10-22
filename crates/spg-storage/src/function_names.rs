@@ -2,15 +2,16 @@
 //! registry itself.
 //!
 //! A function is keyed the way a relation is: its bare name in `public`,
-//! `schema\0name` in any other schema. A name the client wrote arrives the
-//! way the parser keeps it — `schema\0name` when a schema was written
-//! (`public` included), bare when none was.
+//! `schema\0name` in any other schema, `db\0schema\0name` in a database
+//! `CREATE DATABASE` made. A name the client wrote arrives the way the
+//! parser keeps it — `schema\0name` when a schema was written (`public`
+//! included), bare when none was.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of};
+use spg_sql::namespace::{bare_of, database_of, is_qualified, qualified_key, schema_of};
 
 use crate::{Catalog, FunctionDef, OidClass, StorageError, function_signature_key};
 
@@ -33,11 +34,11 @@ impl Catalog {
     #[must_use]
     pub fn functions_on_path(&self, written: &str) -> Vec<&FunctionDef> {
         if is_qualified(written) {
-            return self.functions_named(&qualified_key(schema_of(written), bare_of(written)));
+            return self.functions_named(&self.here(schema_of(written), bare_of(written)));
         }
         let mut found: Vec<&FunctionDef> = Vec::new();
         for schema in self.object_path() {
-            for f in self.functions_named(&qualified_key(&schema, written)) {
+            for f in self.functions_named(&self.here(&schema, written)) {
                 // the same function by identity, not by what a call accepts
                 let hidden = found.iter().any(|seen| {
                     crate::signature::identity_types(&seen.args_repr)
@@ -51,13 +52,28 @@ impl Catalog {
         found
     }
 
+    /// The functions made in the session's database, by key.
+    pub fn functions_here(&self) -> impl Iterator<Item = (&String, &FunctionDef)> {
+        (self.functions.iter()).filter(|(_, f)| self.in_current_database(&f.name))
+    }
+
+    /// The views made in the session's database, by key.
+    pub fn views_here(&self) -> impl Iterator<Item = &String> {
+        (self.views_all().keys()).filter(|k| self.in_current_database(k))
+    }
+
+    /// The composite types made in the session's database, by key.
+    pub fn composite_types_here(&self) -> impl Iterator<Item = (&String, &crate::CompositeDef)> {
+        (self.composite_types().iter()).filter(|(k, _)| self.in_current_database(k))
+    }
+
     /// Whether a bare name reaches any user function on the path; a range
     /// probe per schema, for a check made on every call.
     #[must_use]
     pub fn path_has_function(&self, bare: &str) -> bool {
         !self.functions.is_empty()
             && self.names().search_path.iter().any(|schema| {
-                let head = format!("{}(", qualified_key(schema, bare)).to_ascii_lowercase();
+                let head = format!("{}(", self.here(schema, bare)).to_ascii_lowercase();
                 self.functions
                     .range(head.clone()..)
                     .next()
@@ -100,7 +116,11 @@ impl Catalog {
         let Some(mut def) = self.functions.make_mut().remove(key) else {
             return false;
         };
-        let renamed = qualified_key(def.schema(), new_name);
+        let renamed = Self::in_database(
+            database_of(&def.name),
+            &qualified_key(def.schema(), new_name),
+        )
+        .into_owned();
         let old_name = core::mem::replace(&mut def.name, renamed);
         let new_key = function_signature_key(&def.name, &def.args_repr);
         self.move_oid(OidClass::Function, key, &new_key);
@@ -114,7 +134,11 @@ impl Catalog {
     /// taken or no function has `key`.
     pub fn move_function(&mut self, key: &str, schema: &str) -> Option<String> {
         let def = self.functions.get(key)?;
-        let name = qualified_key(schema, bare_of(&def.name));
+        let name = Self::in_database(
+            database_of(&def.name),
+            &qualified_key(schema, bare_of(&def.name)),
+        )
+        .into_owned();
         let new_key = function_signature_key(&name, &def.args_repr);
         if self.functions.contains_key(&new_key) {
             return None;
@@ -125,6 +149,20 @@ impl Catalog {
         self.retarget_function_uses((&old_name, key), (&def.name, &new_key), &def.args_repr);
         self.functions.make_mut().insert(new_key.clone(), def);
         Some(new_key)
+    }
+
+    /// The function keyed `key`, now of database `db` (a renamed one),
+    /// keeping its schema, name, argument types and OID.
+    pub(crate) fn move_function_to_database(&mut self, key: &str, db: &str) {
+        let Some(mut def) = self.functions.make_mut().remove(key) else {
+            return;
+        };
+        let name = spg_sql::namespace::database_key(db, def.schema(), def.bare_name());
+        let old_name = core::mem::replace(&mut def.name, name);
+        let new_key = function_signature_key(&def.name, &def.args_repr);
+        self.move_oid(OidClass::Function, key, &new_key);
+        self.retarget_function_uses((&old_name, key), (&def.name, &new_key), &def.args_repr);
+        self.functions.make_mut().insert(new_key, def);
     }
 
     /// What names a function that moved or was renamed follows it: a
@@ -157,7 +195,7 @@ impl Catalog {
         if is_qualified(written) {
             let schema = schema_of(written);
             return if self.schema_exists(schema) {
-                Ok(qualified_key(schema, bare_of(written)))
+                Ok(self.here(schema, bare_of(written)))
             } else {
                 Err(String::from(schema))
             };
@@ -165,8 +203,14 @@ impl Catalog {
         self.object_path()
             .iter()
             .find(|s| self.schema_exists(s))
-            .map(|s| qualified_key(s, written))
+            .map(|s| self.here(s, written))
             .ok_or_else(String::new)
+    }
+
+    /// The key `schema.name` takes in the session's database.
+    pub(crate) fn here(&self, schema: &str, name: &str) -> String {
+        self.in_this_database(&qualified_key(schema, name))
+            .into_owned()
     }
 }
 
@@ -213,12 +257,12 @@ impl Catalog {
     #[must_use]
     pub fn user_type_key(&self, written: &str) -> Option<String> {
         if is_qualified(written) {
-            let key = qualified_key(schema_of(written), bare_of(written));
+            let key = self.here(schema_of(written), bare_of(written));
             return self.holds_user_type(&key).then_some(key);
         }
         self.object_path()
             .iter()
-            .map(|s| qualified_key(s, written))
+            .map(|s| self.here(s, written))
             .find(|key| self.holds_user_type(key))
     }
 

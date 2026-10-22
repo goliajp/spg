@@ -2325,12 +2325,11 @@ impl Engine {
         alloc::string::String,
     )> {
         let cat = self.active_catalog();
-        let mut matching: Vec<&spg_storage::TriggerDef> = cat
-            .triggers()
-            .iter()
+        let key = cat.stored_relation_key(table);
+        let mut matching: Vec<&spg_storage::TriggerDef> = (cat.triggers().iter())
             .filter(|t| {
                 self.fires_now(t.enabled)
-                    && t.table == table
+                    && cat.stored_relation_key(&t.table) == key
                     && t.timing.eq_ignore_ascii_case(timing)
                     && t.for_each.eq_ignore_ascii_case("row")
                     && !crate::transition_tables::fires_at_statement_end(t)
@@ -2364,12 +2363,11 @@ impl Engine {
         alloc::string::String,
     )> {
         let cat = self.active_catalog();
-        let mut matching: Vec<&spg_storage::TriggerDef> = cat
-            .triggers()
-            .iter()
+        let key = cat.stored_relation_key(table);
+        let mut matching: Vec<&spg_storage::TriggerDef> = (cat.triggers().iter())
             .filter(|t| {
                 self.fires_now(t.enabled)
-                    && t.table == table
+                    && cat.stored_relation_key(&t.table) == key
                     && t.timing.eq_ignore_ascii_case(timing)
                     && t.for_each.eq_ignore_ascii_case("row")
                     && !crate::transition_tables::fires_at_statement_end(t)

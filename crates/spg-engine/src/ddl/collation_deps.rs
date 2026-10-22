@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::namespace::{display_key, schema_of};
+use spg_sql::namespace::display_key;
 use spg_storage::OidClass;
 
 use super::collations::refused;
@@ -102,7 +102,9 @@ impl Engine {
         let cat = self.active_catalog();
         let mut keys: Vec<&str> = cat
             .collations()
-            .filter(|c| spg_sql::namespace::is_qualified(&c.key) && schema_of(&c.key) == schema)
+            .filter(|c| {
+                spg_sql::namespace::is_qualified(&c.key) && cat.in_schema_here(&c.key, schema)
+            })
             .map(|c| c.key.as_str())
             .collect();
         keys.sort_by_key(|k| cat.oid_of(OidClass::Collation, k));

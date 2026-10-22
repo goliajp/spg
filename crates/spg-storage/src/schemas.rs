@@ -1,28 +1,92 @@
 //! The schemas `CREATE SCHEMA` makes and the extensions `CREATE EXTENSION`
 //! installs.
 
+use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use crate::{Catalog, NonTableKind, OidClass, StorageError, is_builtin_schema};
 
 impl Catalog {
-    /// v7.17.0 Phase 1.6 — read-only handle to the user-created
-    /// schema registry. Built-in schemas (`public`, `pg_catalog`,
-    /// `information_schema`) are NOT included here; use
-    /// [`schema_exists`](Self::schema_exists) for the full
-    /// check.
-    pub fn user_schemas(&self) -> &alloc::collections::BTreeSet<String> {
-        &self.schemas
+    /// 9.2.0 — the key the schema `name` is kept under in the session's
+    /// database: the name itself in the datadir's own, `db\0name` in one
+    /// `CREATE DATABASE` made, as each database has schemas of its own.
+    /// Its ACL, owner and number are kept under the same key.
+    #[must_use]
+    pub fn schema_key<'a>(&self, name: &'a str) -> Cow<'a, str> {
+        match self.names().database.as_deref() {
+            None => Cow::Borrowed(name),
+            Some(db) => Cow::Owned(format!("{db}{}{name}", spg_sql::namespace::SEP)),
+        }
     }
 
-    /// v7.17.0 Phase 1.6 — schema-name resolver. Returns true
-    /// for built-in schemas + every user-CREATEd one. Used by
-    /// CREATE SCHEMA collision checks and (future) by
-    /// information_schema.schemata.
+    /// The number of the schema `name` made in the session's database.
+    #[must_use]
+    pub fn schema_oid(&self, name: &str) -> Option<u32> {
+        self.oid_of(OidClass::Schema, self.schema_key(name).as_ref())
+    }
+
+    /// Record `role` as the owner of the schema `name` in the session's
+    /// database.
+    pub fn set_schema_owner(&mut self, name: &str, role: &str) {
+        let key = self.schema_key(name).into_owned();
+        self.set_object_owner(NonTableKind::Schema, &key, role);
+    }
+
+    /// Whether the object keyed `key` is in the schema `schema` of the
+    /// session's database: a schema's name alone also matches another
+    /// database's schema of that name.
+    #[must_use]
+    pub fn in_schema_here(&self, key: &str, schema: &str) -> bool {
+        spg_sql::namespace::schema_of(key) == schema && self.in_current_database(key)
+    }
+
+    /// 9.2.0 — the key of the relation a statement's written name reaches,
+    /// as a trigger or a rule records its table: a database's own keys
+    /// carry its name, so a written name matches one only once resolved.
+    #[must_use]
+    pub fn stored_relation_key(&self, written: &str) -> String {
+        if let Some(t) = self.get(written) {
+            return t.schema().name.clone();
+        }
+        if spg_sql::namespace::is_qualified(written) {
+            return self.in_this_database(written).into_owned();
+        }
+        self.path_key(written)
+            .unwrap_or_else(|| String::from(written))
+    }
+
+    /// The schema a [`Self::schema_key`] names, without its database.
+    #[must_use]
+    pub fn schema_name_of_key(key: &str) -> &str {
+        key.rsplit(spg_sql::namespace::SEP).next().unwrap_or(key)
+    }
+
+    /// The schemas `CREATE SCHEMA` made in the session's database, by name.
+    /// Built-in schemas (`public`, `pg_catalog`, `information_schema`)
+    /// are not among them; [`schema_exists`](Self::schema_exists) knows
+    /// those too.
+    #[must_use]
+    pub fn user_schemas(&self) -> Vec<String> {
+        let db = self.names().database.clone();
+        self.schemas
+            .iter()
+            .filter_map(
+                |k| match (k.split_once(spg_sql::namespace::SEP), db.as_deref()) {
+                    (None, None) => Some(k.clone()),
+                    (Some((d, name)), Some(db)) if d == db => Some(String::from(name)),
+                    _ => None,
+                },
+            )
+            .collect()
+    }
+
+    /// Whether `name` is a built-in schema or one made in the session's
+    /// database.
     pub fn schema_exists(&self, name: &str) -> bool {
-        is_builtin_schema(name) || self.schemas.contains(name)
+        is_builtin_schema(name) || self.schemas.contains(self.schema_key(name).as_ref())
     }
 
     /// v7.17.0 Phase 1.6 — register a new schema. Errors if the
@@ -37,7 +101,8 @@ impl Catalog {
                 "schema {name:?} is built-in and cannot be redeclared"
             )));
         }
-        if self.schemas.contains(&name) {
+        let key = self.schema_key(&name).into_owned();
+        if self.schemas.contains(&key) {
             if if_not_exists {
                 return Ok(());
             }
@@ -45,8 +110,8 @@ impl Catalog {
                 "schema \"{name}\" already exists"
             )));
         }
-        self.assign_oid(OidClass::Schema, &name);
-        self.schemas.make_mut().insert(name);
+        self.assign_oid(OidClass::Schema, &key);
+        self.schemas.make_mut().insert(key);
         Ok(())
     }
 
@@ -54,17 +119,17 @@ impl Catalog {
     /// default privileges set for it and the extensions installed in it.
     /// Its objects are the caller's to move.
     pub fn rename_schema(&mut self, old: &str, new: &str) -> Result<(), StorageError> {
-        if !self.schemas.make_mut().remove(old) {
+        let (from, to) = (
+            self.schema_key(old).into_owned(),
+            self.schema_key(new).into_owned(),
+        );
+        if !self.schemas.make_mut().remove(&from) {
             return Err(StorageError::Corrupt(format!(
                 "schema \"{old}\" does not exist"
             )));
         }
-        self.schemas.make_mut().insert(String::from(new));
-        self.move_oid(OidClass::Schema, old, new);
-        if let Some(acl) = self.schema_acls.make_mut().remove(old) {
-            self.schema_acls.make_mut().insert(String::from(new), acl);
-        }
-        self.move_object_owner(NonTableKind::Schema, old, new);
+        self.schemas.make_mut().insert(to.clone());
+        self.move_schema_key(&from, &to);
         self.move_schema_default_acls(old, new);
         self.rename_published_schema(old, new);
         if self.extensions.values().any(|s| s == old) {
@@ -80,25 +145,67 @@ impl Catalog {
         Ok(())
     }
 
+    /// The number, grants and owner kept under schema key `from`, now
+    /// under `to`.
+    fn move_schema_key(&mut self, from: &str, to: &str) {
+        self.move_oid(OidClass::Schema, from, to);
+        if let Some(acl) = self.schema_acls.make_mut().remove(from) {
+            self.schema_acls.make_mut().insert(String::from(to), acl);
+        }
+        self.move_object_owner(NonTableKind::Schema, from, to);
+    }
+
     /// v7.17.0 Phase 1.6 — drop a user-created schema. Returns
     /// true if a schema was removed. Built-in names always
-    /// return false (cannot be dropped). Tables that previously
-    /// used the schema as a prefix keep their bare name and stay
-    /// queryable — this is the "prefix routing, not isolation"
-    /// posture documented in v7.17 Phase 1.6.
+    /// return false (cannot be dropped).
     pub fn drop_schema(&mut self, name: &str) -> Result<bool, StorageError> {
         if is_builtin_schema(name) {
             return Err(StorageError::Corrupt(format!(
                 "schema {name:?} is built-in and cannot be dropped"
             )));
         }
-        let removed = self.schemas.make_mut().remove(name);
+        let key = self.schema_key(name).into_owned();
+        let removed = self.schemas.make_mut().remove(&key);
         if removed {
-            self.forget_schema(name);
+            self.forget_schema(&key);
             self.forget_published_schema(name);
-            self.forget_oid(OidClass::Schema, name);
+            self.forget_oid(OidClass::Schema, &key);
         }
         Ok(removed)
+    }
+
+    /// 9.2.0 — a dropped database's schemas, with their grants, owners
+    /// and numbers; `public`'s grants and owner there too.
+    pub(crate) fn forget_database_schemas(&mut self, db: &str) {
+        let prefix = format!("{db}{}", spg_sql::namespace::SEP);
+        let keys: Vec<String> = (self.schemas.iter())
+            .chain(self.schema_acls.keys())
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.schemas.make_mut().remove(&key);
+            self.forget_schema(&key);
+            self.forget_oid(OidClass::Schema, &key);
+        }
+    }
+
+    /// 9.2.0 — the schemas of database `old`, now of `new`.
+    pub(crate) fn move_database_schemas(&mut self, old: &str, new: &str) {
+        let sep = spg_sql::namespace::SEP;
+        let prefix = format!("{old}{sep}");
+        let keys: Vec<String> = (self.schemas.iter())
+            .chain(self.schema_acls.keys())
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for from in keys {
+            let to = format!("{new}{sep}{}", &from[prefix.len()..]);
+            if self.schemas.make_mut().remove(&from) {
+                self.schemas.make_mut().insert(to.clone());
+            }
+            self.move_schema_key(&from, &to);
+        }
     }
 
     /// 8.0.3 — the installed extensions, name → schema.

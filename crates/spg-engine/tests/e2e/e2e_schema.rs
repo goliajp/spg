@@ -9,7 +9,7 @@ fn create_schema_registers_it() {
     let mut e = Engine::new();
     e.execute("CREATE SCHEMA app").unwrap();
     assert!(e.catalog().schema_exists("app"));
-    assert!(e.catalog().user_schemas().contains("app"));
+    assert!(e.catalog().user_schemas().iter().any(|s| s == "app"));
 }
 
 #[test]
@@ -19,7 +19,7 @@ fn builtin_schemas_always_exist_without_create() {
     assert!(e.catalog().schema_exists("pg_catalog"));
     assert!(e.catalog().schema_exists("information_schema"));
     // But they are NOT in user_schemas.
-    assert!(e.catalog().user_schemas().is_empty());
+    assert_eq!(e.catalog().user_schemas(), Vec::<String>::new());
 }
 
 #[test]

@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::namespace::{SEP, display_key, schema_of};
+use spg_sql::namespace::{SEP, display_key};
 
 use super::drop_schema::{
     AGGREGATE_MARK, COLLATION_MARK, CONVERSION_MARK, TS_CONFIG_MARK, TYPE_MARK,
@@ -62,7 +62,10 @@ impl Engine {
             .active_catalog()
             .statistics_ext()
             .iter()
-            .filter(|s| spg_sql::namespace::is_qualified(&s.name) && schema_of(&s.name) == schema)
+            .filter(|s| {
+                spg_sql::namespace::is_qualified(&s.name)
+                    && self.active_catalog().in_schema_here(&s.name, schema)
+            })
             .map(|s| s.name.clone())
             .collect();
         self.active_catalog_mut()

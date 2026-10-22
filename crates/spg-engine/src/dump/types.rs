@@ -23,7 +23,7 @@ pub(super) fn qualified(key: &str) -> String {
 pub(super) fn schemas(cat: &Catalog) -> String {
     let mut out = String::new();
     for s in cat.user_schemas() {
-        out.push_str(&format!("CREATE SCHEMA {};\n", quote_ident(s)));
+        out.push_str(&format!("CREATE SCHEMA {};\n", quote_ident(&s)));
     }
     out
 }

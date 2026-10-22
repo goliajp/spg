@@ -270,9 +270,9 @@ impl Engine {
 
     /// The conversions in `schema`, marked for `DROP SCHEMA`'s listing.
     pub(crate) fn conversions_in_schema(&self, schema: &str) -> Vec<(String, String)> {
-        self.active_catalog()
-            .conversions()
-            .filter(|c| spg_sql::namespace::is_qualified(&c.key) && schema_of(&c.key) == schema)
+        let cat = self.active_catalog();
+        cat.conversions()
+            .filter(|c| c.key.contains(SEP) && cat.in_schema_here(&c.key, schema))
             .map(|c| {
                 (
                     format!("{}{}", super::drop_schema::CONVERSION_MARK, c.key),

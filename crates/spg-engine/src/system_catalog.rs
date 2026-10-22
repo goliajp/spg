@@ -1928,7 +1928,7 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
     // identity one. Measured on PG 18.6. `pg_dump` reads exactly these
     // edges to write `ALTER SEQUENCE … OWNED BY` or the identity clause;
     // with none, a serial column's sequence restored unattached.
-    for (stored, def) in crate::sequence::catalog_sequences(cat) {
+    for (stored, def) in relation_oids::sequences_here(cat) {
         let Some((table, column)) = &def.owned_by else {
             continue;
         };
@@ -3491,7 +3491,7 @@ pub(crate) fn synth_information_schema_attributes(
         ColumnSchema::new("is_nullable", DataType::Text, false),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for (_name, def) in cat.composite_types() {
+    for (_name, def) in cat.composite_types_here() {
         for (i, (field_name, field_type)) in def.fields.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
             let ordinal = (i + 1) as i32;
@@ -3788,7 +3788,7 @@ pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::stri
     if let Ok(oid) = u32::try_from(oid)
         && let Some(name) = cat.object_for_oid(spg_storage::OidClass::Schema, oid)
     {
-        return Some(name.into());
+        return Some(Catalog::schema_name_of_key(name).into());
     }
     // a session's temporary namespace, `pg_temp_N`, while that session
     // holds a temporary relation (an oid naming none is just a number)
@@ -3854,8 +3854,7 @@ pub(crate) fn schema_oid(cat: &Catalog, schema: &str) -> i64 {
 /// A `CREATE SCHEMA` schema's oid; `None` for `public` and the built-ins.
 #[must_use]
 pub(crate) fn user_schema_oid(cat: &Catalog, schema: &str) -> Option<i64> {
-    cat.oid_of(spg_storage::OidClass::Schema, schema)
-        .map(i64::from)
+    cat.schema_oid(schema).map(i64::from)
 }
 
 /// v7.39 (round 623, S05b) — pg_class's own columns, hoisted for the same
@@ -4070,7 +4069,7 @@ pub(crate) fn synth_pg_class(
     // relacl lookups) dead-ended. PG's values, measured: relam 0,
     // relfilenode 0 (a view has no storage), relpages 0, reltuples -1,
     // relhasrules TRUE (the _RETURN rule), relreplident 'n'.
-    for stored in cat.views_all().keys() {
+    for stored in cat.views_here() {
         let Some(vname) = cat.listed_name(stored) else {
             continue;
         };
@@ -4144,7 +4143,7 @@ pub(crate) fn synth_pg_class(
     // its column data refused to restore anywhere. The row's OID is the
     // one the type's relation was given when created (typrelid in
     // synth_pg_type and attrelid in synth_pg_attribute read the same).
-    for (cname, def) in cat.composite_types() {
+    for (cname, def) in cat.composite_types_here() {
         let comp_oid = user_types::composite_relation_oid(cat, cname);
         let relnatts = i16::try_from(def.fields.len()).unwrap_or(0);
         rows.push(Row::new(alloc::vec![
@@ -4244,7 +4243,7 @@ pub(crate) fn synth_pg_class(
         }
     }
     // a row per sequence (relkind 'S'), where its privileges are read
-    for (stored, def) in crate::sequence::catalog_sequences(cat) {
+    for (stored, def) in relation_oids::sequences_here(cat) {
         let (stored, def) = (stored.as_str(), def.as_ref());
         let Some(name) = cat.listed_name(stored) else {
             continue;
@@ -4721,7 +4720,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
     // — the join psql \d and every reflection tool run to learn a view's
     // shape — came back empty even though information_schema.columns
     // (round 268) already knew the answer. Same resolver, so the two agree.
-    for stored in cat.views_all().keys() {
+    for stored in cat.views_here() {
         let Some(vname) = cat.listed_name(stored) else {
             continue;
         };
@@ -4781,7 +4780,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
     // 7.38.1 S5.2 — the fields of each COMPOSITE TYPE, keyed to the
     // relkind-'c' pg_class rows: pg_dump reads
     // `CREATE TYPE x AS (…)` field lists from here via typrelid.
-    for (cname, def) in cat.composite_types() {
+    for (cname, def) in cat.composite_types_here() {
         let comp_oid = user_types::composite_relation_oid(cat, cname);
         for (i, (fname, fty)) in def.fields.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
@@ -15294,7 +15293,7 @@ pub(crate) fn synth_pg_proc(
         ]));
     }
     // one row per user function (two overloads: two rows sharing a name)
-    for (key, def) in cat.functions().iter() {
+    for (key, def) in cat.functions_here() {
         let user_oid = function_oid_of_key(cat, key);
         let inputs = proc_args::input_repr(&def.args_repr);
         let nargs = crate::acl::function_arg_count(&inputs);
@@ -16963,7 +16962,7 @@ pub(crate) fn synth_info_sequences(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
         ColumnSchema::new("cycle_option", DataType::Text, false),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for (name, def) in crate::sequence::catalog_sequences(cat) {
+    for (name, def) in relation_oids::sequences_here(cat) {
         let Some(name) = cat.listed_name(&name) else {
             continue;
         };
@@ -17346,7 +17345,7 @@ pub(crate) fn synth_pg_sequence(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
     // 32768 while pg_class numbered them from 300_000, which broke PG's
     // canonical `pg_class JOIN pg_sequence ON oid = seqrelid` outright —
     // and 32768 was the view band, so the two kinds collided besides.
-    for (stored, def) in crate::sequence::catalog_sequences(cat) {
+    for (stored, def) in relation_oids::sequences_here(cat) {
         if cat.listed_name(&stored).is_none() {
             continue;
         }
@@ -18611,7 +18610,7 @@ pub(crate) fn synth_pg_sequences(
         ColumnSchema::new("last_value", DataType::BigInt, true),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for (stored, def) in crate::sequence::catalog_sequences(cat) {
+    for (stored, def) in relation_oids::sequences_here(cat) {
         let def = def.as_ref();
         let Some(name) = cat.listed_name(&stored) else {
             continue;

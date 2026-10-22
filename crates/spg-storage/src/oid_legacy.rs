@@ -7,6 +7,15 @@ use alloc::vec::Vec;
 use crate::{Catalog, NEW_OID_FLOOR, OidClass};
 
 impl Catalog {
+    /// Every key numbered in `class`.
+    #[must_use]
+    pub fn oid_keys(&self, class: OidClass) -> Vec<String> {
+        (self.oids.keys())
+            .filter(|(c, _)| *c == class)
+            .map(|(_, k)| k.clone())
+            .collect()
+    }
+
     /// Number the objects of an image from before 108 the way that image's binary did, each
     /// class in key order from its own base (enums 50,001, functions 400,001, tables 16,384 in
     /// stored order, …); recovery replays that binary's WAL on top ([`Self::renumber_legacy`]).

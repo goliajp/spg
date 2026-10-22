@@ -99,7 +99,7 @@ impl Engine {
         for s in &schemas {
             let oid = crate::system_catalog::builtin_schema_oid(s)
                 .map(i64::from)
-                .or_else(|| cat.oid_of(OidClass::Schema, s).map(i64::from))
+                .or_else(|| cat.schema_oid(s).map(i64::from))
                 .unwrap_or(0);
             let what = alloc::format!("schema {s}");
             object(

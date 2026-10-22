@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, Statement};
-use spg_sql::namespace::{display_key, schema_of};
+use spg_sql::namespace::display_key;
 
 use crate::{Engine, EngineError};
 
@@ -124,7 +124,10 @@ impl Engine {
     pub(crate) fn aggregates_in_schema(&self, schema: &str) -> Vec<(String, String)> {
         self.active_catalog()
             .aggregates()
-            .filter(|a| spg_sql::namespace::is_qualified(&a.name) && schema_of(&a.name) == schema)
+            .filter(|a| {
+                spg_sql::namespace::is_qualified(&a.name)
+                    && self.active_catalog().in_schema_here(&a.name, schema)
+            })
             .map(|a| {
                 let key = a.key();
                 let shown = self.aggregate_shown(&key);

@@ -241,7 +241,7 @@ pub(crate) fn synth_pg_default_acl(engine: &Engine) -> (Vec<ColumnSchema>, Vec<R
             } else {
                 crate::system_catalog::builtin_schema_oid(ns)
                     .map(i64::from)
-                    .or_else(|| cat.oid_of(spg_storage::OidClass::Schema, ns).map(i64::from))
+                    .or_else(|| cat.schema_oid(ns).map(i64::from))
                     .unwrap_or(0)
             };
             Row::new(alloc::vec![

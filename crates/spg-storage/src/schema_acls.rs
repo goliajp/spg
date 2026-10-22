@@ -86,15 +86,18 @@ impl Catalog {
     /// `schema`'s ACL; `None` when nothing was ever granted on it.
     #[must_use]
     pub fn schema_acl_of(&self, schema: &str) -> Option<&[AclItem]> {
-        self.schema_acls.get(schema).map(Vec::as_slice)
+        self.schema_acls
+            .get(self.schema_key(schema).as_ref())
+            .map(Vec::as_slice)
     }
 
     /// `schema`'s ACL for writing, when it has one.
     pub fn schema_acl_mut(&mut self, schema: &str) -> Option<&mut Vec<AclItem>> {
-        if !self.schema_acls.contains_key(schema) {
+        let key = self.schema_key(schema).into_owned();
+        if !self.schema_acls.contains_key(&key) {
             return None;
         }
-        self.schema_acls.make_mut().get_mut(schema)
+        self.schema_acls.make_mut().get_mut(&key)
     }
 
     /// `schema`'s ACL for writing, set to `default()` first if it had none.
@@ -103,20 +106,22 @@ impl Catalog {
         schema: &str,
         default: impl FnOnce() -> Vec<AclItem>,
     ) -> &mut Vec<AclItem> {
+        let key = self.schema_key(schema).into_owned();
         self.schema_acls
             .make_mut()
-            .entry(String::from(schema))
+            .entry(key)
             .or_insert_with(default)
     }
 
     /// Replace `schema`'s ACL; `None` returns it to the default.
     pub fn set_schema_acl(&mut self, schema: &str, acl: Option<Vec<AclItem>>) {
+        let key = self.schema_key(schema).into_owned();
         match acl {
             Some(a) => {
-                self.schema_acls.make_mut().insert(String::from(schema), a);
+                self.schema_acls.make_mut().insert(key, a);
             }
             None => {
-                self.schema_acls.make_mut().remove(schema);
+                self.schema_acls.make_mut().remove(&key);
             }
         }
     }
@@ -124,7 +129,7 @@ impl Catalog {
     /// The role that owns `schema`, when one was recorded.
     #[must_use]
     pub fn schema_owner(&self, schema: &str) -> Option<&str> {
-        self.object_owner(NonTableKind::Schema, schema)
+        self.object_owner(NonTableKind::Schema, self.schema_key(schema).as_ref())
     }
 
     /// The default privileges set `IN SCHEMA old`, now for `new`.
@@ -172,7 +177,7 @@ impl Catalog {
         self.oid_of(OidClass::DefaultAcl, &default_acl_oid_key(key))
     }
 
-    /// A dropped schema takes its ACL and owner with it.
+    /// A dropped schema takes its ACL and owner with it, by its key.
     pub(crate) fn forget_schema(&mut self, schema: &str) {
         self.schema_acls.make_mut().remove(schema);
         self.clear_object_owner(NonTableKind::Schema, schema);

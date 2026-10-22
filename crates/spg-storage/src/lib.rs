@@ -6423,7 +6423,9 @@ impl Catalog {
         {
             return Some(def);
         }
-        if let Some(def) = self.sequences.get(name) {
+        if self.in_current_database(name)
+            && let Some(def) = self.sequences.get(name)
+        {
             return Some(def);
         }
         self.sequences.get(self.resolved_key(name).as_ref())
@@ -6446,7 +6448,7 @@ impl Catalog {
         {
             return mangled;
         }
-        if self.sequences.contains_key(name) {
+        if self.in_current_database(name) && self.sequences.contains_key(name) {
             return name.into();
         }
         self.resolved_key(name).into_owned()
@@ -6614,7 +6616,7 @@ impl Catalog {
             return alloc::borrow::Cow::Owned(self.in_this_database(name).into_owned());
         }
         if spg_sql::namespace::is_qualified(name) {
-            return alloc::borrow::Cow::Borrowed(name);
+            return self.in_this_database(name);
         }
         let names = self.names();
         for schema in &names.search_path {
@@ -6893,12 +6895,6 @@ impl Catalog {
     /// The names `CREATE DATABASE` has been asked for.
     pub fn created_databases(&self) -> &alloc::collections::BTreeSet<String> {
         &self.created_databases
-    }
-
-    /// `DROP DATABASE` takes the name off the list; the caller drops its relations.
-    pub fn forget_created_database(&mut self, name: &str) -> bool {
-        self.forget_oid(OidClass::Database, name);
-        self.created_databases.make_mut().remove(name)
     }
 
     pub fn replication_slots(&self) -> &BTreeMap<String, (String, String)> {

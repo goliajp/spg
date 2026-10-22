@@ -138,11 +138,11 @@ impl Engine {
     /// Rules catalogued for `(table, event)`, cloned so the borrow on the
     /// catalog is released before any mutation.
     pub(crate) fn snapshot_rules(&self, table: &str, event: &str) -> Vec<RuleDef> {
-        self.active_catalog()
-            .rules()
-            .iter()
-            .filter(|r| r.table == table && r.event.eq_ignore_ascii_case(event))
-            .filter(|r| self.fires_now(r.enabled))
+        let cat = self.active_catalog();
+        let key = cat.stored_relation_key(table);
+        (cat.rules().iter())
+            .filter(|r| r.event.eq_ignore_ascii_case(event) && self.fires_now(r.enabled))
+            .filter(|r| cat.stored_relation_key(&r.table) == key)
             .cloned()
             .collect()
     }

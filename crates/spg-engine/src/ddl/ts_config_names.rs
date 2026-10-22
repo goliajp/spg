@@ -93,7 +93,9 @@ impl Engine {
         let cat = self.active_catalog();
         let mut keys: Vec<&str> = cat
             .ts_configs()
-            .filter(|c| spg_sql::namespace::is_qualified(&c.key) && schema_of(&c.key) == schema)
+            .filter(|c| {
+                spg_sql::namespace::is_qualified(&c.key) && cat.in_schema_here(&c.key, schema)
+            })
             .map(|c| c.key.as_str())
             .collect();
         keys.sort_by_key(|k| cat.oid_of(OidClass::TsConfig, k));

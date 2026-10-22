@@ -54,10 +54,14 @@ impl Engine {
     }
 
     /// Give every constraint made since the last statement its oid, and
-    /// forget a dropped one's.
+    /// forget a dropped one's. pg_constraint lists this database's, so
+    /// another database's still standing keep theirs.
     fn sync_constraint_oids(&mut self) {
         let cat = self.active_catalog();
         let (_, rows) = super::synth_pg_constraint(cat);
+        let elsewhere = (cat.oid_keys(OidClass::Constraint).into_iter())
+            .filter(|k| of_another_database(cat, k))
+            .map(|k| (OidClass::Constraint, k, false));
         let wanted: Vec<(OidClass, String, bool)> = rows
             .iter()
             .filter_map(identity)
@@ -68,10 +72,30 @@ impl Engine {
                     });
                 (OidClass::Constraint, key(rel, typ, &name), temporary)
             })
+            .chain(elsewhere)
             .collect();
         self.active_catalog_mut()
             .sync_oids(&[OidClass::Constraint], &wanted);
     }
+}
+
+/// Whether constraint key `k` belongs to a table or domain of another
+/// database that is still there.
+fn of_another_database(cat: &Catalog, k: &str) -> bool {
+    let Some(owner) = k.split_once('/').map(|(o, _)| o) else {
+        return false;
+    };
+    let found = match owner.strip_prefix('d') {
+        Some(typ) => typ
+            .parse()
+            .ok()
+            .and_then(|o| cat.object_for_oid(OidClass::Type, o)),
+        None => owner
+            .parse()
+            .ok()
+            .and_then(|o| cat.object_for_oid(OidClass::Table, o)),
+    };
+    found.is_some_and(|key| !cat.in_current_database(key))
 }
 
 /// A constraint of relation `conrelid` renamed `old` → `new` keeps its number.

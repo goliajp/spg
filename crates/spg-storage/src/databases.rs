@@ -3,6 +3,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use spg_sql::namespace::{database_key, database_of, split_key};
+
 use crate::{Catalog, NonTableKind, OidClass};
 
 impl Catalog {
@@ -14,6 +16,8 @@ impl Catalog {
             return false;
         }
         self.created_databases.make_mut().insert(String::from(new));
+        self.move_database_schemas(old, new);
+        self.move_database_routines(old, new);
         self.move_object_owner(NonTableKind::Database, old, new);
         self.move_oid(OidClass::Database, old, new);
         let comment = crate::CommentTarget::Database {
@@ -42,6 +46,84 @@ impl Catalog {
                 .insert((String::from(new), key.1), settings);
         }
         true
+    }
+
+    /// A dropped database, with its number and its schemas.
+    pub fn forget_created_database(&mut self, name: &str) -> bool {
+        self.forget_oid(OidClass::Database, name);
+        self.forget_database_schemas(name);
+        self.forget_database_routines(name);
+        self.created_databases.make_mut().remove(name)
+    }
+
+    /// The functions, aggregates and types of database `db`: function and
+    /// aggregate keys first, then each type's key and kind.
+    fn database_routines(
+        &self,
+        db: &str,
+    ) -> (Vec<String>, Vec<String>, Vec<(String, NonTableKind)>) {
+        let here = |name: &str| database_of(name) == Some(db);
+        let functions = (self.functions.iter()).filter(|(_, f)| here(&f.name));
+        let aggregates = (self.aggregates.iter()).filter(|(_, a)| here(&a.name));
+        let types = (self.enum_types.keys().map(|k| (k, NonTableKind::EnumType)))
+            .chain(
+                self.composite_types
+                    .keys()
+                    .map(|k| (k, NonTableKind::CompositeType)),
+            )
+            .chain(
+                self.domain_types
+                    .keys()
+                    .map(|k| (k, NonTableKind::DomainType)),
+            )
+            .filter(|(k, _)| here(k));
+        (
+            functions.map(|(k, _)| k.clone()).collect(),
+            aggregates.map(|(k, _)| k.clone()).collect(),
+            types.map(|(k, kind)| (k.clone(), kind)).collect(),
+        )
+    }
+
+    /// A renamed database's functions, aggregates and types, under its new name.
+    fn move_database_routines(&mut self, old: &str, new: &str) {
+        let (functions, aggregates, types) = self.database_routines(old);
+        for key in functions {
+            self.move_function_to_database(&key, new);
+        }
+        for key in aggregates {
+            let name = self.aggregates.get(&key).map(|a| {
+                let (schema, bare) = split_key(&a.name);
+                database_key(new, schema, bare)
+            });
+            if let Some(name) = name {
+                self.rename_aggregate(&key, &name);
+            }
+        }
+        for (key, _) in types {
+            let (schema, bare) = split_key(&key);
+            let to = database_key(new, schema, bare);
+            self.rename_type(&key, &to);
+        }
+    }
+
+    /// A dropped database's functions, aggregates and types, with their
+    /// numbers and owners.
+    fn forget_database_routines(&mut self, db: &str) {
+        let (functions, aggregates, types) = self.database_routines(db);
+        for key in functions {
+            self.drop_function_by_key(&key);
+        }
+        for key in aggregates {
+            self.drop_aggregate(&key);
+        }
+        for (key, kind) in types {
+            match kind {
+                NonTableKind::EnumType => self.drop_enum_type(&key),
+                NonTableKind::CompositeType => self.drop_composite_type(&key),
+                _ => self.drop_domain_type(&key),
+            };
+            self.clear_object_owner(kind, &key);
+        }
     }
 
     /// A number for each database `CREATE DATABASE` made that has none: one

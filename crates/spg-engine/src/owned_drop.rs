@@ -182,7 +182,10 @@ impl Engine {
             .iter()
             .filter(|s| owns(cat.schema_owner(s)))
         {
-            out.push((oid(OidClass::Schema, s), Owned::Schema(s.clone())));
+            out.push((
+                cat.schema_oid(s).unwrap_or(u32::MAX),
+                Owned::Schema(s.clone()),
+            ));
         }
         for lo in cat.large_objects().keys() {
             if owns(cat.object_owner(NonTableKind::LargeObject, &alloc::format!("{lo}"))) {

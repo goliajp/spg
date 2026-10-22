@@ -79,6 +79,7 @@ impl Engine {
         let mine = self.sess();
         let theirs = &mut engine.session0;
         theirs.session_params = mine.session_params.clone();
+        (theirs.names, theirs.path_role) = (mine.names.clone(), mine.path_role.clone());
         theirs.speaks_mysql = mine.speaks_mysql;
         theirs.backslash_escapes = mine.backslash_escapes;
         theirs.render_style = mine.render_style;

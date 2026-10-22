@@ -15,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::CreateSchemaStatement;
-use spg_storage::{AclItem, Catalog, NonTableKind, priv_bits};
+use spg_storage::{AclItem, Catalog, priv_bits};
 
 use crate::role_directory::RoleDirectory;
 
@@ -111,7 +111,7 @@ impl Engine {
         } else {
             let acl = self.initial_acl(b'n', &owner, "");
             let cat = self.active_catalog_mut();
-            cat.set_object_owner(NonTableKind::Schema, &name, &owner);
+            cat.set_schema_owner(&name, &owner);
             if acl.is_some() {
                 cat.set_schema_acl(&name, acl);
             }
@@ -145,7 +145,7 @@ impl Engine {
         let cat = self.active_catalog();
         let old = String::from(schema_owner(cat, schema).unwrap_or(&bootstrap));
         let cat = self.active_catalog_mut();
-        cat.set_object_owner(NonTableKind::Schema, schema, role);
+        cat.set_schema_owner(schema, role);
         // With no list of its own the default follows the owner by itself.
         if let Some(acl) = cat.schema_acl_mut(schema) {
             crate::acl::list::change_owner(acl, &old, role);

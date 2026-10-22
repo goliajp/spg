@@ -103,7 +103,7 @@ pub(crate) fn synth_pg_namespace(
     // held these names since v7.17.0 and nothing published them, so a
     // client asking whether its schema exists was told no while
     // `CREATE SCHEMA … IF NOT EXISTS` said it already did.
-    for name in cat.user_schemas() {
+    for name in &cat.user_schemas() {
         let Some(oid) = user_schema_oid(cat, name) else {
             continue;
         };

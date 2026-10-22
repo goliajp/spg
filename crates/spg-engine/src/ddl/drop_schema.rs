@@ -139,7 +139,7 @@ impl Engine {
             .iter()
             .filter(|(_, f)| {
                 spg_sql::namespace::is_qualified(&f.name)
-                    && spg_sql::namespace::schema_of(&f.name) == schema
+                    && self.active_catalog().in_schema_here(&f.name, schema)
             })
             .map(|(key, f)| {
                 let shown = alloc::format!(
@@ -160,9 +160,7 @@ impl Engine {
             .keys()
             .chain(cat.composite_types().keys())
             .chain(cat.domain_types().keys())
-            .filter(|k| {
-                spg_sql::namespace::is_qualified(k) && spg_sql::namespace::schema_of(k) == schema
-            })
+            .filter(|k| spg_sql::namespace::is_qualified(k) && cat.in_schema_here(k, schema))
             .map(|k| {
                 (
                     alloc::format!("{TYPE_MARK}{k}"),

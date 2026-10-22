@@ -55,8 +55,9 @@ fn read_opt(cur: &mut Cursor) -> Result<Option<String>, StorageError> {
 }
 
 impl Catalog {
+    /// The aggregates made in the session's database.
     pub fn aggregates(&self) -> impl Iterator<Item = &AggregateDef> {
-        self.aggregates.values()
+        (self.aggregates.values()).filter(|a| self.in_current_database(&a.name))
     }
 
     #[must_use]
@@ -69,7 +70,7 @@ impl Catalog {
     /// path, in path order.
     #[must_use]
     pub fn aggregates_on_path(&self, written: &str) -> Vec<&AggregateDef> {
-        use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of};
+        use spg_sql::namespace::{bare_of, is_qualified, schema_of};
         let named = |key: &str| {
             self.aggregates
                 .values()
@@ -77,11 +78,11 @@ impl Catalog {
                 .collect::<Vec<_>>()
         };
         if is_qualified(written) {
-            return named(&qualified_key(schema_of(written), bare_of(written)));
+            return named(&self.here(schema_of(written), bare_of(written)));
         }
         self.object_path()
             .iter()
-            .flat_map(|schema| named(&qualified_key(schema, written)))
+            .flat_map(|schema| named(&self.here(schema, written)))
             .collect()
     }
 

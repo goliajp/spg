@@ -1,0 +1,375 @@
+//! 9.2.0 — each database has schemas, functions, aggregates and types of
+//! its own, as on PostgreSQL 18.6: another database can make one of the
+//! same name, a call or a cast reaches this database's, the catalogs list
+//! this database's, and dropping or renaming a schema, or dropping or
+//! renaming a database, touches that database's objects alone. They were
+//! shared, so `CREATE SCHEMA sa` in a second database said it existed,
+//! and `DROP SCHEMA sa CASCADE` there dropped the first database's
+//! tables, sequences, functions and types with it. A trigger on a table
+//! outside the datadir's own database never fired, and a statement that
+//! ran a part of itself on its own read the rest in the datadir's own
+//! database and the default search path.
+
+use crate::e2e_before_row_triggers_920::check;
+
+#[test]
+fn each_database_has_its_own_schemas_functions_and_types() {
+    check(SCHEMAS);
+}
+
+#[test]
+fn a_database_s_objects_are_its_own_through_drop_and_rename() {
+    check(OBJECTS);
+}
+
+// a trigger's reads, a rule, a query that runs a part on its own and a
+// constraint's number all keep to the session's database and search path
+#[test]
+fn a_session_s_database_holds_inside_one_statement() {
+    check(SESSIONS);
+}
+
+// a type named in another database is not reached from this one, and
+// its labels, fields and rows are not listed here
+#[test]
+fn another_database_s_types_are_out_of_reach() {
+    check(TYPES);
+}
+
+// a trigger whose body reads a system view through a part run on its
+// own leaves the statement in the session's database
+#[test]
+fn a_trigger_s_reads_keep_the_session_s_database() {
+    check(TRIGGER_READS);
+}
+
+const SCHEMAS: &[(&str, &str)] = &[
+    ("create schema sa", "CREATE SCHEMA"),
+    ("create table sa.t (a int)", "CREATE TABLE"),
+    (
+        "create function sa.f() returns int language sql as 'select 1'",
+        "CREATE FUNCTION",
+    ),
+    ("create type sa.e as enum ('x')", "CREATE TYPE"),
+    ("create domain sa.d as int", "CREATE DOMAIN"),
+    ("create sequence sa.s", "CREATE SEQUENCE"),
+    (
+        "create function public.pf() returns int language sql as 'select 2'",
+        "CREATE FUNCTION",
+    ),
+    ("create type public.pe as enum ('y')", "CREATE TYPE"),
+    ("create sequence public.ps", "CREATE SEQUENCE"),
+    ("comment on schema sa is 'in postgres'", "COMMENT"),
+    ("create database r", "CREATE DATABASE"),
+    ("set spg.database = 'r'", "SET"),
+    (
+        "select nspname from pg_namespace where nspname in ('sa', 'sb') order by 1",
+        "",
+    ),
+    (
+        "select proname from pg_proc where proname in ('f', 'pf') order by 1",
+        "",
+    ),
+    (
+        "select typname from pg_type where typname in ('e', 'pe', 'd') order by 1",
+        "",
+    ),
+    (
+        "select relname from pg_class where relname in ('t', 's', 'ps') order by 1",
+        "",
+    ),
+    ("create schema sa", "CREATE SCHEMA"),
+    ("create schema sb", "CREATE SCHEMA"),
+    (
+        "create function sa.f() returns int language sql as 'select 10'",
+        "CREATE FUNCTION",
+    ),
+    ("select sa.f()", "10"),
+    ("create type public.pe as enum ('z')", "CREATE TYPE"),
+    ("create sequence public.ps", "CREATE SEQUENCE"),
+    ("select nextval('public.ps')", "1"),
+    ("comment on schema sa is 'in r'", "COMMENT"),
+    (
+        "select obj_description(oid, 'pg_namespace') from pg_namespace where nspname = 'sa'",
+        "in r",
+    ),
+    ("alter schema sb rename to sc", "ALTER SCHEMA"),
+    ("drop schema sa cascade", "DROP SCHEMA"),
+    ("set spg.database = 'postgres'", "SET"),
+    (
+        "select nspname from pg_namespace where nspname in ('sa', 'sb', 'sc') order by 1",
+        "sa",
+    ),
+    (
+        "select obj_description(oid, 'pg_namespace') from pg_namespace where nspname = 'sa'",
+        "in postgres",
+    ),
+    ("select sa.f()", "1"),
+    ("select count(*) from sa.t", "0"),
+    ("select nextval('public.ps')", "1"),
+    ("select enum_range(null::public.pe)", "{y}"),
+];
+const OBJECTS: &[(&str, &str)] = &[
+    ("create role ro login", "CREATE ROLE"),
+    ("create schema sa", "CREATE SCHEMA"),
+    (
+        "create domain sa.pos as int check (value > 0)",
+        "CREATE DOMAIN",
+    ),
+    ("create type sa.mood as enum ('sad', 'ok')", "CREATE TYPE"),
+    (
+        "create function sa.dbl(int) returns int language sql as 'select $1 * 2'",
+        "CREATE FUNCTION",
+    ),
+    (
+        "create aggregate sa.mysum(int) (sfunc = int4pl, stype = int, initcond = '0')",
+        "CREATE AGGREGATE",
+    ),
+    ("create table sa.t (a sa.pos, m sa.mood)", "CREATE TABLE"),
+    ("insert into sa.t values (1, 'ok')", "INSERT 0 1"),
+    ("create database r", "CREATE DATABASE"),
+    ("set spg.database = 'r'", "SET"),
+    ("create schema sa", "CREATE SCHEMA"),
+    (
+        "create domain sa.pos as int check (value > 10)",
+        "CREATE DOMAIN",
+    ),
+    ("create type sa.mood as enum ('happy')", "CREATE TYPE"),
+    (
+        "create function sa.dbl(int) returns int language sql as 'select $1 * 3'",
+        "CREATE FUNCTION",
+    ),
+    (
+        "create aggregate sa.mysum(int) (sfunc = int4pl, stype = int, initcond = '100')",
+        "CREATE AGGREGATE",
+    ),
+    ("create table sa.t (a sa.pos, m sa.mood)", "CREATE TABLE"),
+    ("insert into sa.t values (11, 'happy')", "INSERT 0 1"),
+    (
+        "insert into sa.t values (5, 'happy')",
+        "ERROR:  value for domain sa.pos violates check constraint \"pos_check\"",
+    ),
+    (
+        "insert into sa.t values (11, 'ok')",
+        "ERROR:  invalid input value for enum sa.mood: \"ok\"",
+    ),
+    (
+        "create view sa.v as select sa.dbl(a) as d, m from sa.t",
+        "CREATE VIEW",
+    ),
+    ("select * from sa.v", "33|happy"),
+    ("select sa.mysum(a) from sa.t", "111"),
+    (
+        "create function sa.tg() returns trigger language plpgsql as $$ begin new.a := new.a + 1; return new; end $$",
+        "CREATE FUNCTION",
+    ),
+    (
+        "create trigger t_tg before insert on sa.t for each row execute function sa.tg()",
+        "CREATE TRIGGER",
+    ),
+    ("insert into sa.t values (20, 'happy')", "INSERT 0 1"),
+    ("select a from sa.t order by a", "11\n21"),
+    ("alter function sa.dbl(int) rename to tpl", "ALTER FUNCTION"),
+    ("select sa.tpl(2)", "6"),
+    ("grant usage on schema sa to ro", "GRANT"),
+    ("grant execute on function sa.tpl(int) to ro", "GRANT"),
+    ("comment on function sa.tpl(int) is 'r fn'", "COMMENT"),
+    ("comment on type sa.mood is 'r mood'", "COMMENT"),
+    (
+        "select n.nspname, has_schema_privilege('ro', n.oid, 'usage') from pg_namespace n where nspname = 'sa'",
+        "sa|t",
+    ),
+    (
+        "select count(*) from pg_proc where proname in ('dbl', 'tpl', 'mysum', 'tg')",
+        "3",
+    ),
+    (
+        "select typname from pg_type where typname in ('pos', 'mood') order by 1",
+        "mood\npos",
+    ),
+    ("alter schema sa rename to sb", "ALTER SCHEMA"),
+    ("select sb.tpl(1)", "3"),
+    ("set spg.database = 'postgres'", "SET"),
+    (
+        "select n.nspname, has_schema_privilege('ro', n.oid, 'usage') from pg_namespace n where nspname in ('sa', 'sb') order by 1",
+        "sa|f",
+    ),
+    ("select sa.dbl(2), (select sa.mysum(a) from sa.t)", "4|1"),
+    ("select a, m from sa.t", "1|ok"),
+    ("insert into sa.t values (5, 'sad')", "INSERT 0 1"),
+    (
+        "select obj_description('sa.dbl(int)'::regprocedure, 'pg_proc'), obj_description('sa.mood'::regtype, 'pg_type')",
+        "|",
+    ),
+    (
+        "select proname from pg_proc where proname in ('dbl', 'tpl', 'mysum', 'tg') order by 1",
+        "dbl\nmysum",
+    ),
+    ("alter database r rename to r2", "ALTER DATABASE"),
+    ("set spg.database = 'r2'", "SET"),
+    ("select sb.tpl(4)", "12"),
+    ("select count(*) from sb.t", "2"),
+    ("set spg.database = 'postgres'", "SET"),
+    ("drop database r2", "DROP DATABASE"),
+    (
+        "select nspname from pg_namespace where nspname in ('sa', 'sb') order by 1",
+        "sa",
+    ),
+    ("select sa.dbl(5)", "10"),
+    ("select count(*) from sa.t", "2"),
+    ("create database r2", "CREATE DATABASE"),
+    ("set spg.database = 'r2'", "SET"),
+    (
+        "select nspname from pg_namespace where nspname in ('sa', 'sb') order by 1",
+        "",
+    ),
+    (
+        "select count(*) from pg_proc where proname in ('dbl', 'tpl', 'mysum', 'tg')",
+        "0",
+    ),
+    (
+        "select count(*) from pg_type where typname in ('pos', 'mood')",
+        "0",
+    ),
+];
+
+const SESSIONS: &[(&str, &str)] = &[
+    ("create schema sa", "CREATE SCHEMA"),
+    (
+        "create domain sa.pos as int check (value > 0)",
+        "CREATE DOMAIN",
+    ),
+    ("create table t2 (a int)", "CREATE TABLE"),
+    ("insert into t2 values (1)", "INSERT 0 1"),
+    ("create view vv as select 1 as x", "CREATE VIEW"),
+    ("set search_path = sa, public", "SET"),
+    (
+        "select format_type(t.oid, null), array(select x from unnest(array[2,1]) x order by x) from pg_catalog.pg_type t where t.typname = 'pos'",
+        "pos|{1,2}",
+    ),
+    ("reset search_path", "RESET"),
+    ("create database r", "CREATE DATABASE"),
+    ("set spg.database = 'r'", "SET"),
+    ("create schema sa", "CREATE SCHEMA"),
+    (
+        "create domain sa.pos as int check (value > 10)",
+        "CREATE DOMAIN",
+    ),
+    ("create table t2 (a int)", "CREATE TABLE"),
+    ("insert into t2 values (1), (2), (3)", "INSERT 0 3"),
+    ("create table t (a int, b int)", "CREATE TABLE"),
+    (
+        "create function tg() returns trigger language plpgsql as $$ declare n int; begin select count(*) into n from t2; new.b := n; return new; end $$",
+        "CREATE FUNCTION",
+    ),
+    (
+        "create trigger t_tg before insert on t for each row execute function tg()",
+        "CREATE TRIGGER",
+    ),
+    ("insert into t (a) values (1)", "INSERT 0 1"),
+    ("select a, b from t", "1|3"),
+    ("create table log (a int)", "CREATE TABLE"),
+    (
+        "create rule r_log as on insert to t do also insert into log values (new.a)",
+        "CREATE RULE",
+    ),
+    ("insert into t (a) values (2)", "INSERT 0 1"),
+    ("select a from log", "2"),
+    ("create view vr as select 2 as y", "CREATE VIEW"),
+    (
+        "select relname from pg_class where relname in ('vv', 'vr') order by 1",
+        "vr",
+    ),
+    (
+        "select format_type(t.oid, null), array(select x from unnest(array[2,1]) x order by x) from pg_catalog.pg_type t where t.typname = 'pos'",
+        "sa.pos|{1,2}",
+    ),
+    ("set spg.database = 'postgres'", "SET"),
+    (
+        "select relname from pg_class where relname in ('vv', 'vr') order by 1",
+        "vv",
+    ),
+    ("create table x (a int)", "CREATE TABLE"),
+    ("set spg.database = 'r'", "SET"),
+    (
+        "select pg_get_constraintdef(c.oid) from pg_constraint c join pg_type t on t.oid = c.contypid where t.typname = 'pos'",
+        "CHECK ((VALUE > 10))",
+    ),
+    ("set spg.database = 'postgres'", "SET"),
+    ("alter database r rename to r2", "ALTER DATABASE"),
+    ("set spg.database = 'r2'", "SET"),
+    (
+        "select nspname from pg_namespace where nspname = 'sa'",
+        "sa",
+    ),
+    ("create schema sa", "ERROR:  schema \"sa\" already exists"),
+    (
+        "select pg_get_constraintdef(c.oid) from pg_constraint c join pg_type t on t.oid = c.contypid where t.typname = 'pos'",
+        "CHECK ((VALUE > 10))",
+    ),
+];
+
+const TYPES: &[(&str, &str)] = &[
+    ("create schema sa", "CREATE SCHEMA"),
+    ("create type sa.mood as enum ('sad', 'ok')", "CREATE TYPE"),
+    ("create type sa.pair as (x int, y text)", "CREATE TYPE"),
+    (
+        "create domain sa.pos as int check (value > 0)",
+        "CREATE DOMAIN",
+    ),
+    ("create database r", "CREATE DATABASE"),
+    ("set spg.database = 'r'", "SET"),
+    ("select count(*) from pg_enum", "0"),
+    (
+        "select count(*) from pg_type where typname in ('mood', 'pair', 'pos')",
+        "0",
+    ),
+    (
+        "select count(*) from pg_attribute a join pg_class c on c.oid = a.attrelid where c.relname = 'pair'",
+        "0",
+    ),
+    (
+        "select 'ok'::sa.mood",
+        "ERROR:  schema \"sa\" does not exist",
+    ),
+    (
+        "select '(1,x)'::sa.pair",
+        "ERROR:  schema \"sa\" does not exist",
+    ),
+    ("select 5::sa.pos", "ERROR:  schema \"sa\" does not exist"),
+    (
+        "create table tt (m sa.mood)",
+        "ERROR:  schema \"sa\" does not exist",
+    ),
+    ("create schema sa", "CREATE SCHEMA"),
+    (
+        "create table tt (m sa.mood)",
+        "ERROR:  type \"sa.mood\" does not exist",
+    ),
+    ("create type sa.mood as enum ('happy')", "CREATE TYPE"),
+    ("select count(*) from pg_enum", "1"),
+    ("select enum_range(null::sa.mood)", "{happy}"),
+    ("create table tt (m sa.mood)", "CREATE TABLE"),
+    ("insert into tt values ('happy')", "INSERT 0 1"),
+    (
+        "insert into tt values ('ok')",
+        "ERROR:  invalid input value for enum sa.mood: \"ok\"",
+    ),
+];
+
+const TRIGGER_READS: &[(&str, &str)] = &[
+    ("create database r", "CREATE DATABASE"),
+    ("set spg.database = 'r'", "SET"),
+    ("create view vr as select 1 as y", "CREATE VIEW"),
+    ("create table t (a int, b int)", "CREATE TABLE"),
+    (
+        "create function tg() returns trigger language plpgsql as $$ declare n int; begin select count(*) into n from pg_catalog.pg_class c where c.relname = 'vr' and array(select x from unnest(array[2, 1]) x order by x) is not null; new.b := n; return new; end $$",
+        "CREATE FUNCTION",
+    ),
+    (
+        "create trigger t_tg before insert on t for each row execute function tg()",
+        "CREATE TRIGGER",
+    ),
+    ("insert into t (a) values (1)", "INSERT 0 1"),
+    ("select a, b from t", "1|1"),
+];

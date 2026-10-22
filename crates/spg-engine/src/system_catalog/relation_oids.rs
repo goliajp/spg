@@ -248,3 +248,13 @@ fn relation_oid_by_key(cat: &Catalog, want: &str) -> Option<i64> {
         .contains_key(want)
         .then(|| super::user_types::composite_relation_oid(cat, want))
 }
+
+/// The sequences a listing of this database shows: another database's
+/// are numbered and found by key, but not listed here.
+pub(crate) fn sequences_here(
+    cat: &Catalog,
+) -> alloc::vec::Vec<(String, alloc::borrow::Cow<'_, spg_storage::SequenceDef>)> {
+    let mut all = crate::sequence::catalog_sequences(cat);
+    all.retain(|(k, _)| cat.in_current_database(k));
+    all
+}

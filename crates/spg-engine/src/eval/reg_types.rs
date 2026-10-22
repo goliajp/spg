@@ -122,8 +122,7 @@ pub(crate) fn from_text(
                 .map(i64::from)
                 .or_else(|| {
                     let cat = scope.cat?;
-                    cat.oid_of(spg_storage::OidClass::Schema, &name)
-                        .map(i64::from)
+                    cat.schema_oid(&name).map(i64::from)
                 });
             oid.ok_or_else(|| fail(alloc::format!("schema \"{name}\" does not exist")))?
         }

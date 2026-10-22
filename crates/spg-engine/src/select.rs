@@ -1679,14 +1679,12 @@ impl Engine {
         }
     }
 
-    /// An engine over `catalog` that answers as this session: its clock
-    /// and salt, its parameters (where the session user, the role in
-    /// effect, the time zone and every `SET` live), the role store, the
-    /// dialect, the rendering settings and the zone database. A query run
-    /// on it sees the identity and settings the statement was run with.
+    /// An engine over `catalog` that answers as this session: its clock and salt, its
+    /// parameters (where the session user, the role in effect, the time zone and every `SET`
+    /// live), its names (a part run on it installs them), the role store, the dialect, the
+    /// rendering settings and the zone database; what a part raises is the statement's.
     fn session_engine(&self, catalog: crate::Catalog) -> Engine {
         let mut e = Engine::restore(catalog);
-        // what the statement's parts raise is the statement's
         e.eval_notices = alloc::sync::Arc::clone(&self.eval_notices);
         if let Some(c) = self.clock {
             e = e.with_clock(c);
@@ -1695,6 +1693,7 @@ impl Engine {
             e = e.with_salt_fn(f);
         }
         let (from, to) = (self.sess(), e.sess_mut());
+        (to.names, to.path_role) = (from.names.clone(), from.path_role.clone());
         to.session_params.clone_from(&from.session_params);
         to.backslash_escapes = from.backslash_escapes;
         to.speaks_mysql = from.speaks_mysql;
