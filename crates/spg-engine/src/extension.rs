@@ -73,11 +73,8 @@ impl Engine {
         let types = crate::system_catalog::extension_types::type_keys(&name, &schema);
         self.active_catalog_mut().number_types(&types);
         let role = String::from(self.current_role());
-        self.active_catalog_mut().set_object_owner(
-            spg_storage::NonTableKind::Extension,
-            &name,
-            &role,
-        );
+        self.active_catalog_mut()
+            .set_extension_owner(&name, Some(&role));
         // 9.0.0 — PostgreSQL's parameters arrive with the shared library,
         // and `CREATE EXTENSION` is what loads it: measured on 18.6, the
         // creating session answers `SHOW pg_trgm.similarity_threshold`
@@ -117,9 +114,7 @@ impl Engine {
                 continue;
             }
             if self.active_catalog().extensions().contains_key(name) {
-                let owner = self
-                    .active_catalog()
-                    .object_owner(spg_storage::NonTableKind::Extension, name);
+                let owner = self.active_catalog().extension_owner(name);
                 self.require_owner(owner, || format!("extension {name}"))?;
                 present.push(name.clone());
             } else if if_exists {
@@ -136,13 +131,16 @@ impl Engine {
         let mut changed = false;
         for name in present {
             let cat = self.active_catalog_mut();
-            if let Some(schema) = cat.extensions().get(&name).cloned() {
+            // another database's install in the same schema numbers the same types
+            if let Some(schema) = cat.extensions().get(&name).cloned()
+                && !cat.extension_installed_elsewhere(&name, &schema)
+            {
                 cat.forget_types(&crate::system_catalog::extension_types::type_keys(
                     &name, &schema,
                 ));
             }
             changed |= cat.uninstall_extension(&name);
-            cat.clear_object_owner(spg_storage::NonTableKind::Extension, &name);
+            cat.set_extension_owner(&name, None);
         }
         Ok(changed && self.catalog_change_is_committed())
     }

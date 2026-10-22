@@ -5,7 +5,10 @@
 //! renaming a database, touches that database's objects alone. They were
 //! shared, so `CREATE SCHEMA sa` in a second database said it existed,
 //! and `DROP SCHEMA sa CASCADE` there dropped the first database's
-//! tables, sequences, functions and types with it. A trigger on a table
+//! tables, sequences, functions and types with it. Extensions, operators,
+//! event triggers, publications and default privileges were shared too:
+//! a default grant made in one database applied in every other, and an
+//! event trigger fired in all of them. A trigger on a table
 //! outside the datadir's own database never fired, and a statement that
 //! ran a part of itself on its own read the rest in the datadir's own
 //! database and the default search path.
@@ -41,6 +44,13 @@ fn another_database_s_types_are_out_of_reach() {
 #[test]
 fn a_trigger_s_reads_keep_the_session_s_database() {
     check(TRIGGER_READS);
+}
+
+// extensions, operators, event triggers, publications and default
+// privileges belong to the database they were made in
+#[test]
+fn objects_kept_by_name_belong_to_their_database() {
+    check(BY_NAME);
 }
 
 const SCHEMAS: &[(&str, &str)] = &[
@@ -372,4 +382,111 @@ const TRIGGER_READS: &[(&str, &str)] = &[
     ),
     ("insert into t (a) values (1)", "INSERT 0 1"),
     ("select a, b from t", "1|1"),
+];
+
+const BY_NAME: &[(&str, &str)] = &[
+    ("create role ro login", "CREATE ROLE"),
+    ("create extension hstore", "CREATE EXTENSION"),
+    (
+        "create function f_eq(int, text) returns bool language sql as 'select $1::text = $2'",
+        "CREATE FUNCTION",
+    ),
+    (
+        "create operator === (leftarg = int, rightarg = text, function = f_eq)",
+        "CREATE OPERATOR",
+    ),
+    ("create type tcast as (a int)", "CREATE TYPE"),
+    (
+        "create function tc(int) returns tcast language sql as 'select row($1)::tcast'",
+        "CREATE FUNCTION",
+    ),
+    (
+        "create cast (int as tcast) with function tc(int)",
+        "CREATE CAST",
+    ),
+    (
+        "create function evf() returns event_trigger language plpgsql as $$ begin raise notice 'ddl in postgres'; end $$",
+        "CREATE FUNCTION",
+    ),
+    (
+        "create event trigger evt on ddl_command_start execute function evf()",
+        "CREATE EVENT TRIGGER",
+    ),
+    ("create table pt (a int)", "CREATE TABLE"),
+    ("create publication pub for table pt", "CREATE PUBLICATION"),
+    (
+        "alter default privileges grant select on tables to ro",
+        "ALTER DEFAULT PRIVILEGES",
+    ),
+    ("create database r", "CREATE DATABASE"),
+    ("set spg.database = 'r'", "SET"),
+    (
+        "select extname from pg_extension where extname = 'hstore'",
+        "",
+    ),
+    ("create extension hstore", "CREATE EXTENSION"),
+    ("drop extension hstore", "DROP EXTENSION"),
+    ("set spg.database = 'postgres'", "SET"),
+    ("select count(*) from pg_type where typname = 'hstore'", "1"),
+    ("set spg.database = 'r'", "SET"),
+    ("create extension hstore", "CREATE EXTENSION"),
+    (
+        "select count(*) from pg_operator where oprname = '==='",
+        "0",
+    ),
+    (
+        "select 1 === '1'",
+        "ERROR:  operator does not exist: integer === unknown\nHINT:  No operator matches the given name and argument types. You might need to add explicit type casts.",
+    ),
+    (
+        "select count(*) from pg_cast c join pg_type t on t.oid = c.casttarget where t.typname = 'tcast'",
+        "0",
+    ),
+    ("select evtname from pg_event_trigger", ""),
+    ("create table x (a int)", "CREATE TABLE"),
+    ("select pubname from pg_publication", ""),
+    ("create publication pub", "CREATE PUBLICATION"),
+    ("select count(*) from pg_default_acl", "0"),
+    ("create table y (a int)", "CREATE TABLE"),
+    ("select has_table_privilege('ro', 'y', 'select')", "f"),
+    ("set spg.database = 'postgres'", "SET"),
+    ("select pubname from pg_publication order by 1", "pub"),
+    (
+        "select extname from pg_extension where extname = 'hstore'",
+        "hstore",
+    ),
+    (
+        "alter default privileges grant select on tables to ro",
+        "ALTER DEFAULT PRIVILEGES",
+    ),
+    ("set spg.database = 'r'", "SET"),
+    ("select count(*) from pg_default_acl", "0"),
+    (
+        "drop event trigger evt",
+        "ERROR:  event trigger \"evt\" does not exist",
+    ),
+    ("set spg.database = 'postgres'", "SET"),
+    ("select evtname from pg_event_trigger", "evt"),
+    ("alter database r rename to r2", "ALTER DATABASE"),
+    ("set spg.database = 'r2'", "SET"),
+    (
+        "select extname from pg_extension where extname = 'hstore'",
+        "hstore",
+    ),
+    ("select pubname from pg_publication order by 1", "pub"),
+    ("select count(*) from pg_default_acl", "0"),
+    (
+        "select count(*) from pg_operator where oprname = '==='",
+        "0",
+    ),
+    ("set spg.database = 'postgres'", "SET"),
+    ("drop database r2", "DROP DATABASE"),
+    ("create database r2", "CREATE DATABASE"),
+    ("set spg.database = 'r2'", "SET"),
+    (
+        "select extname from pg_extension where extname = 'hstore'",
+        "",
+    ),
+    ("select pubname from pg_publication order by 1", ""),
+    ("select count(*) from pg_default_acl", "0"),
 ];

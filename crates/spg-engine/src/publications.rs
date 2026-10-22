@@ -90,7 +90,7 @@ impl Engine {
             ColumnSchema::new("scope", DataType::Text, false),
             ColumnSchema::new("table_count", DataType::Int, true),
         ];
-        let mut pubs: Vec<&PublicationDef> = self.publications().iter().collect();
+        let mut pubs: Vec<PublicationDef> = self.publications();
         pubs.sort_by(|a, b| a.name.cmp(&b.name));
         let rows = pubs
             .into_iter()
@@ -102,7 +102,7 @@ impl Engine {
                 };
                 Row::new(alloc::vec![
                     Value::text(p.name.clone()),
-                    Value::text(scope_text(p)),
+                    Value::text(scope_text(&p)),
                     count,
                 ])
             })
@@ -175,7 +175,7 @@ impl Engine {
         &mut self,
         s: AlterPublicationStatement,
     ) -> Result<QueryResult, EngineError> {
-        let Some(mut def) = self.publication(&s.name).cloned() else {
+        let Some(mut def) = self.publication(&s.name) else {
             return Err(missing(&s.name));
         };
         self.require_publication_owner(&s.name)?;
@@ -380,9 +380,7 @@ impl Engine {
             return Err(missing(name));
         }
         self.require_publication_owner(name)?;
-        let cat = self.active_catalog_mut();
-        cat.clear_object_owner(spg_storage::NonTableKind::Publication, name);
-        cat.drop_publication(name);
+        self.active_catalog_mut().drop_publication(name);
         Ok(QueryResult::CommandOk {
             affected: 1,
             modified_catalog: true,
@@ -418,14 +416,14 @@ impl Engine {
             .map(|t| t.schema().name.clone())
     }
 
-    /// Every publication, in the order made.
+    /// Every publication of the session's database, in the order made.
     #[must_use]
-    pub fn publications(&self) -> &[PublicationDef] {
+    pub fn publications(&self) -> Vec<PublicationDef> {
         self.active_catalog().publications()
     }
 
     #[must_use]
-    pub fn publication(&self, name: &str) -> Option<&PublicationDef> {
+    pub fn publication(&self, name: &str) -> Option<PublicationDef> {
         self.active_catalog().publication(name)
     }
 

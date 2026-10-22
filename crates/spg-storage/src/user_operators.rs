@@ -46,9 +46,9 @@ impl Catalog {
         !self.user_operators.is_empty()
     }
 
-    /// Every user operator.
+    /// Every user operator of the session's database.
     pub fn user_operators(&self) -> impl Iterator<Item = (&OperatorKey, &OperatorDef)> {
-        self.user_operators.iter()
+        (self.user_operators.iter()).filter(|((name, ..), _)| self.in_current_database(name))
     }
 
     /// The operators a name reaches: one written with its schema there,
@@ -56,15 +56,11 @@ impl Catalog {
     #[must_use]
     pub fn operators_named(&self, written: &str) -> Vec<(&OperatorKey, &OperatorDef)> {
         let names: Vec<String> = if spg_sql::namespace::is_qualified(written) {
-            alloc::vec![spg_sql::namespace::qualified_key(
-                spg_sql::namespace::schema_of(written),
-                spg_sql::namespace::bare_of(written),
-            )]
+            let (schema, bare) = spg_sql::namespace::split_key(written);
+            alloc::vec![self.here(schema, bare)]
         } else {
             let path = self.object_path();
-            path.iter()
-                .map(|s| spg_sql::namespace::qualified_key(s, written))
-                .collect()
+            path.iter().map(|s| self.here(s, written)).collect()
         };
         names
             .iter()

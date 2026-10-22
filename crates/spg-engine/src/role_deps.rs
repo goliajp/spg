@@ -240,15 +240,8 @@ impl Engine {
                 object(&mut out, i64::from(oid), &what, false, true);
             }
         }
-        let owned = |kind, key: &String| is(cat.object_owner(kind, key), role);
-        for name in cat
-            .extensions()
-            .keys()
-            .filter(|k| owned(NonTableKind::Extension, k))
-        {
-            let oid = cat
-                .oid_of(spg_storage::OidClass::Extension, name)
-                .map_or(0, i64::from);
+        for name in (cat.extensions().keys()).filter(|e| is(cat.extension_owner(e), role)) {
+            let oid = cat.extension_oid(name).map_or(0, i64::from);
             object(
                 &mut out,
                 oid,
@@ -259,7 +252,7 @@ impl Engine {
         }
         for p in self.publications() {
             let name = &p.name;
-            if owned(NonTableKind::Publication, name) {
+            if is(cat.publication_owner(name), role) {
                 object(
                     &mut out,
                     i64::MAX - 2000,

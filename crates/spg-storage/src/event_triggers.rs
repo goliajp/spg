@@ -20,55 +20,89 @@ pub struct EventTriggerDef {
 }
 
 impl Catalog {
+    /// The session database's event trigger `name`; each database has its own.
     #[must_use]
     pub fn event_trigger(&self, name: &str) -> Option<&EventTriggerDef> {
-        self.event_triggers.get(name)
+        self.event_triggers.get(self.db_local_key(name).as_ref())
     }
 
-    /// Every event trigger, in name order.
-    pub fn event_triggers(&self) -> impl Iterator<Item = (&String, &EventTriggerDef)> {
-        self.event_triggers.iter()
+    /// The session database's event triggers, by name in name order.
+    pub fn event_triggers(&self) -> impl Iterator<Item = (&str, &EventTriggerDef)> {
+        (self.event_triggers.iter()).filter_map(|(k, def)| Some((self.local_name(k)?, def)))
     }
 
-    /// Whether any event trigger exists, asked before every statement.
+    /// Whether the session's database has an event trigger, asked before
+    /// every statement.
     #[must_use]
     pub fn has_event_triggers(&self) -> bool {
-        !self.event_triggers.is_empty()
+        !self.event_triggers.is_empty() && self.event_triggers().next().is_some()
     }
 
     /// Make an event trigger and number it.
     pub fn add_event_trigger(&mut self, name: &str, def: EventTriggerDef) {
-        self.assign_oid(OidClass::EventTrigger, name);
-        self.event_triggers
-            .make_mut()
-            .insert(String::from(name), def);
+        let key = self.db_local_key(name).into_owned();
+        self.assign_oid(OidClass::EventTrigger, &key);
+        self.event_triggers.make_mut().insert(key, def);
     }
 
     /// Replace an event trigger's definition, keeping its number.
     pub fn set_event_trigger(&mut self, name: &str, def: EventTriggerDef) {
-        self.event_triggers
-            .make_mut()
-            .insert(String::from(name), def);
+        let key = self.db_local_key(name).into_owned();
+        self.event_triggers.make_mut().insert(key, def);
     }
 
     /// Rename an event trigger, keeping its number.
     pub fn rename_event_trigger(&mut self, from: &str, to: &str) {
-        if let Some(def) = self.event_triggers.make_mut().remove(from) {
-            self.event_triggers.make_mut().insert(String::from(to), def);
-            self.move_oid(OidClass::EventTrigger, from, to);
+        let (from, to) = (
+            self.db_local_key(from).into_owned(),
+            self.db_local_key(to).into_owned(),
+        );
+        if let Some(def) = self.event_triggers.make_mut().remove(&from) {
+            self.event_triggers.make_mut().insert(to.clone(), def);
+            self.move_oid(OidClass::EventTrigger, &from, &to);
         }
     }
 
     /// Drop an event trigger; `true` when there was one.
     pub fn drop_event_trigger(&mut self, name: &str) -> bool {
-        let gone = self.event_triggers.make_mut().remove(name).is_some();
+        let key = self.db_local_key(name).into_owned();
+        let gone = self.event_triggers.make_mut().remove(&key).is_some();
         if gone {
-            self.forget_oid(OidClass::EventTrigger, name);
+            self.forget_oid(OidClass::EventTrigger, &key);
         }
         gone
     }
 
-    /// `[u32 n]([str name][str event][str fn][u8 enabled][u32 m][str tag]×m[str owner] × n)`.
+    /// A dropped database's event triggers (keys starting `prefix`).
+    pub(crate) fn forget_database_event_triggers(&mut self, prefix: &str) {
+        let keys: Vec<String> = (self.event_triggers.keys())
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.event_triggers.make_mut().remove(&key);
+            self.forget_oid(OidClass::EventTrigger, &key);
+        }
+    }
+
+    /// A renamed database's event triggers, from keys starting `old` to `new`.
+    pub(crate) fn move_database_event_triggers(&mut self, old: &str, new: &str) {
+        let keys: Vec<String> = (self.event_triggers.keys())
+            .filter(|k| k.starts_with(old))
+            .cloned()
+            .collect();
+        for from in keys {
+            let to = alloc::format!("{new}{}", &from[old.len()..]);
+            let def = self
+                .event_triggers
+                .make_mut()
+                .remove(&from)
+                .expect("listed");
+            self.event_triggers.make_mut().insert(to.clone(), def);
+            self.move_oid(OidClass::EventTrigger, &from, &to);
+        }
+    }
+
     pub(crate) fn write_event_triggers(&self, out: &mut Vec<u8>) {
         let count = |n: usize| u32::try_from(n).expect("≤ 4G entries");
         write_u32(out, count(self.event_triggers.len()));

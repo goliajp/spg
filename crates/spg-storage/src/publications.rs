@@ -6,8 +6,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::codec::{Cursor, write_str, write_u16, write_u32};
-use crate::{Catalog, OidClass, StorageError};
+use crate::{Catalog, NonTableKind, OidClass};
+
+mod codec;
 
 /// One publication.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,36 +75,70 @@ fn member_key(publication: &str, member: &str) -> String {
 }
 
 impl Catalog {
+    /// The session database's publications, each under its own name.
     #[must_use]
-    pub fn publications(&self) -> &[PublicationDef] {
-        &self.publications
+    pub fn publications(&self) -> Vec<PublicationDef> {
+        (self.publications.iter())
+            .filter_map(|p| self.as_local(p))
+            .collect()
     }
 
     #[must_use]
-    pub fn publication(&self, name: &str) -> Option<&PublicationDef> {
-        self.publications.iter().find(|p| p.name == name)
+    pub fn publication(&self, name: &str) -> Option<PublicationDef> {
+        let key = self.db_local_key(name);
+        (self.publications.iter())
+            .find(|p| p.name == key)
+            .and_then(|p| self.as_local(p))
+    }
+
+    /// `p` as the session's database names it; `None` for another's.
+    fn as_local(&self, p: &PublicationDef) -> Option<PublicationDef> {
+        let name = String::from(self.local_name(&p.name)?);
+        Some(PublicationDef { name, ..p.clone() })
+    }
+
+    fn stored_at(&self, name: &str) -> Option<usize> {
+        let key = self.db_local_key(name);
+        self.publications.iter().position(|p| p.name == key)
+    }
+
+    /// The number of the session database's publication `name`.
+    #[must_use]
+    pub fn publication_oid(&self, name: &str) -> Option<u32> {
+        self.oid_of(OidClass::Publication, self.db_local_key(name).as_ref())
+    }
+
+    /// The owner of the session database's publication `name`.
+    #[must_use]
+    pub fn publication_owner(&self, name: &str) -> Option<&str> {
+        self.object_owner(NonTableKind::Publication, self.db_local_key(name).as_ref())
+    }
+
+    pub fn set_publication_owner(&mut self, name: &str, role: &str) {
+        let key = self.db_local_key(name).into_owned();
+        self.set_object_owner(NonTableKind::Publication, &key, role);
     }
 
     /// The `pg_publication_rel` OID of `table` in `publication`.
     #[must_use]
     pub fn published_table_oid(&self, publication: &str, table: &str) -> Option<u32> {
-        self.oid_of(OidClass::PublicationRel, &member_key(publication, table))
+        let key = member_key(&self.db_local_key(publication), table);
+        self.oid_of(OidClass::PublicationRel, &key)
     }
 
     /// The `pg_publication_namespace` OID of `schema` in `publication`.
     #[must_use]
     pub fn published_schema_oid(&self, publication: &str, schema: &str) -> Option<u32> {
-        self.oid_of(
-            OidClass::PublicationNamespace,
-            &member_key(publication, schema),
-        )
+        let key = member_key(&self.db_local_key(publication), schema);
+        self.oid_of(OidClass::PublicationNamespace, &key)
     }
 
     /// False when the name is taken.
-    pub fn create_publication(&mut self, def: PublicationDef) -> bool {
-        if self.publication(&def.name).is_some() {
+    pub fn create_publication(&mut self, mut def: PublicationDef) -> bool {
+        if self.stored_at(&def.name).is_some() {
             return false;
         }
+        def.name = self.db_local_key(&def.name).into_owned();
         self.assign_oid(OidClass::Publication, &def.name);
         self.number_members(&def);
         self.publications.make_mut().push(def);
@@ -112,10 +147,11 @@ impl Catalog {
 
     /// Replace the publication of `def`'s name: members it no longer lists
     /// give up their OIDs, new ones are given one.
-    pub fn set_publication(&mut self, def: PublicationDef) {
-        let Some(at) = self.publications.iter().position(|p| p.name == def.name) else {
+    pub fn set_publication(&mut self, mut def: PublicationDef) {
+        let Some(at) = self.stored_at(&def.name) else {
             return;
         };
+        def.name = self.db_local_key(&def.name).into_owned();
         let old = self.publications[at].clone();
         for t in old
             .tables
@@ -147,10 +183,18 @@ impl Catalog {
     }
 
     pub fn drop_publication(&mut self, name: &str) -> bool {
-        let Some(at) = self.publications.iter().position(|p| p.name == name) else {
+        let Some(at) = self.stored_at(name) else {
             return false;
         };
+        self.forget_publication_at(at);
+        true
+    }
+
+    /// The publication stored at `at` goes, with its owner and the numbers
+    /// of it and its members.
+    fn forget_publication_at(&mut self, at: usize) {
         let def = self.publications.make_mut().remove(at);
+        let name = &def.name;
         for t in &def.tables {
             self.forget_oid(OidClass::PublicationRel, &member_key(name, &t.table));
         }
@@ -158,35 +202,39 @@ impl Catalog {
             self.forget_oid(OidClass::PublicationNamespace, &member_key(name, s));
         }
         self.forget_oid(OidClass::Publication, name);
-        true
+        self.clear_object_owner(NonTableKind::Publication, name);
+    }
+
+    /// The publication stored at `at`, now kept under `to`, with its owner
+    /// and the numbers of it and its members.
+    fn move_publication_at(&mut self, at: usize, to: String) {
+        let def = &mut self.publications.make_mut()[at];
+        let from = core::mem::replace(&mut def.name, to.clone());
+        let members: Vec<(OidClass, String)> = (def.tables.iter())
+            .map(|t| (OidClass::PublicationRel, t.table.clone()))
+            .chain((def.schemas.iter()).map(|s| (OidClass::PublicationNamespace, s.clone())))
+            .collect();
+        self.move_oid(OidClass::Publication, &from, &to);
+        for (class, m) in &members {
+            self.move_oid(*class, &member_key(&from, m), &member_key(&to, m));
+        }
+        if let Some(owner) = self.object_owner(NonTableKind::Publication, &from) {
+            let owner = String::from(owner);
+            self.clear_object_owner(NonTableKind::Publication, &from);
+            self.set_object_owner(NonTableKind::Publication, &to, &owner);
+        }
     }
 
     /// False when `old` is absent or `new` taken.
     pub fn rename_publication(&mut self, old: &str, new: &str) -> bool {
-        if self.publication(new).is_some() {
+        if self.stored_at(new).is_some() {
             return false;
         }
-        let Some(at) = self.publications.iter().position(|p| p.name == old) else {
+        let Some(at) = self.stored_at(old) else {
             return false;
         };
-        let def = &mut self.publications.make_mut()[at];
-        def.name = String::from(new);
-        let (tables, schemas): (Vec<String>, Vec<String>) = (
-            def.tables.iter().map(|t| t.table.clone()).collect(),
-            def.schemas.clone(),
-        );
-        self.move_oid(OidClass::Publication, old, new);
-        for t in &tables {
-            self.move_oid(
-                OidClass::PublicationRel,
-                &member_key(old, t),
-                &member_key(new, t),
-            );
-        }
-        for s in &schemas {
-            let (from, to) = (member_key(old, s), member_key(new, s));
-            self.move_oid(OidClass::PublicationNamespace, &from, &to);
-        }
+        let to = self.db_local_key(new).into_owned();
+        self.move_publication_at(at, to);
         true
     }
 
@@ -244,7 +292,11 @@ impl Catalog {
             return;
         }
         let mut gone = Vec::new();
-        for p in self.publications.make_mut().iter_mut() {
+        let here = self.names().database.clone();
+        let in_db = |p: &PublicationDef| {
+            p.name.split_once(spg_sql::namespace::SEP).map(|(d, _)| d) == here.as_deref()
+        };
+        for p in self.publications.make_mut().iter_mut().filter(|p| in_db(p)) {
             if p.schemas.iter().any(|s| s == schema) {
                 gone.push(member_key(&p.name, schema));
             }
@@ -264,7 +316,11 @@ impl Catalog {
             return;
         }
         let mut moved = Vec::new();
-        for p in self.publications.make_mut().iter_mut() {
+        let here = self.names().database.clone();
+        let in_db = |p: &PublicationDef| {
+            p.name.split_once(spg_sql::namespace::SEP).map(|(d, _)| d) == here.as_deref()
+        };
+        for p in self.publications.make_mut().iter_mut().filter(|p| in_db(p)) {
             for s in p.schemas.iter_mut().filter(|s| *s == old) {
                 *s = String::from(new);
                 moved.push(p.name.clone());
@@ -276,116 +332,22 @@ impl Catalog {
         }
     }
 
-    /// Layout: `[u32 n]`, then per publication `[str name][u8 flags][u16
-    /// e]([str table] × e)[u16 t]([str table][u8 has cols]([u16 c]([str
-    /// col] × c))?[u8 has filter]([str filter])? × t)[u16 s]([str schema] ×
-    /// s)`; the flags are all tables, insert, update, delete, truncate, via
-    /// root and stored generated columns, from the low bit.
-    pub(crate) fn write_publications(&self, out: &mut Vec<u8>) {
-        let n16 = |n: usize| u16::try_from(n).expect("≤ 65k members");
-        write_u32(
-            out,
-            u32::try_from(self.publications.len()).expect("≤ 4G publications"),
-        );
-        for p in self.publications.iter() {
-            write_str(out, &p.name);
-            let a = p.publish;
-            let flags = [
-                p.all_tables,
-                a.insert,
-                a.update,
-                a.delete,
-                a.truncate,
-                p.via_root,
-                p.stored_generated,
-            ];
-            out.push(
-                flags
-                    .iter()
-                    .rev()
-                    .fold(0u8, |acc, &b| (acc << 1) | u8::from(b)),
-            );
-            write_u16(out, n16(p.except.len()));
-            for t in &p.except {
-                write_str(out, t);
-            }
-            write_u16(out, n16(p.tables.len()));
-            for t in &p.tables {
-                write_str(out, &t.table);
-                match &t.columns {
-                    Some(cols) => {
-                        out.push(1);
-                        write_u16(out, n16(cols.len()));
-                        for c in cols {
-                            write_str(out, c);
-                        }
-                    }
-                    None => out.push(0),
-                }
-                match &t.filter {
-                    Some(f) => {
-                        out.push(1);
-                        write_str(out, f);
-                    }
-                    None => out.push(0),
-                }
-            }
-            write_u16(out, n16(p.schemas.len()));
-            for s in &p.schemas {
-                write_str(out, s);
-            }
+    /// A dropped database's publications (names starting `prefix`).
+    pub(crate) fn forget_database_publications(&mut self, prefix: &str) {
+        while let Some(at) = (self.publications.iter()).position(|p| p.name.starts_with(prefix)) {
+            self.forget_publication_at(at);
         }
     }
 
-    pub(crate) fn read_publications(&mut self, cur: &mut Cursor) -> Result<(), StorageError> {
-        let list = self.publications.make_mut();
-        for _ in 0..cur.read_u32()? {
-            let name = cur.read_str()?;
-            let flags = cur.read_u8()?;
-            let bit = |i: u8| flags & (1 << i) != 0;
-            let except = (0..cur.read_u16()?)
-                .map(|_| cur.read_str())
-                .collect::<Result<_, _>>()?;
-            let mut tables = Vec::new();
-            for _ in 0..cur.read_u16()? {
-                let table = cur.read_str()?;
-                let columns = match cur.read_u8()? {
-                    0 => None,
-                    _ => Some(
-                        (0..cur.read_u16()?)
-                            .map(|_| cur.read_str())
-                            .collect::<Result<_, _>>()?,
-                    ),
-                };
-                let filter = match cur.read_u8()? {
-                    0 => None,
-                    _ => Some(cur.read_str()?),
-                };
-                tables.push(PublishedTable {
-                    table,
-                    columns,
-                    filter,
-                });
-            }
-            let schemas = (0..cur.read_u16()?)
-                .map(|_| cur.read_str())
-                .collect::<Result<_, _>>()?;
-            list.push(PublicationDef {
-                name,
-                all_tables: bit(0),
-                except,
-                tables,
-                schemas,
-                publish: PublishedActions {
-                    insert: bit(1),
-                    update: bit(2),
-                    delete: bit(3),
-                    truncate: bit(4),
-                },
-                via_root: bit(5),
-                stored_generated: bit(6),
-            });
+    /// A renamed database's publications, from names starting `old` to `new`.
+    pub(crate) fn move_database_publications(&mut self, old: &str, new: &str) {
+        let ats: Vec<usize> = (self.publications.iter().enumerate())
+            .filter(|(_, p)| p.name.starts_with(old))
+            .map(|(at, _)| at)
+            .collect();
+        for at in ats {
+            let to = alloc::format!("{new}{}", &self.publications[at].name[old.len()..]);
+            self.move_publication_at(at, to);
         }
-        Ok(())
     }
 }

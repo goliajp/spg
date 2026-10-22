@@ -1,8 +1,9 @@
 //! The schemas `CREATE SCHEMA` makes and the extensions `CREATE EXTENSION`
 //! installs.
 
+mod extensions;
+
 use alloc::borrow::Cow;
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -16,9 +17,31 @@ impl Catalog {
     /// Its ACL, owner and number are kept under the same key.
     #[must_use]
     pub fn schema_key<'a>(&self, name: &'a str) -> Cow<'a, str> {
+        self.db_local_key(name)
+    }
+
+    /// The key an object a database owns by its name alone (a schema, an
+    /// event trigger, a publication, an extension) has in the session's:
+    /// the name in the datadir's own database, `db\0name` in another.
+    #[must_use]
+    pub fn db_local_key<'a>(&self, name: &'a str) -> Cow<'a, str> {
         match self.names().database.as_deref() {
             None => Cow::Borrowed(name),
             Some(db) => Cow::Owned(format!("{db}{}{name}", spg_sql::namespace::SEP)),
+        }
+    }
+
+    /// The name a [`Self::db_local_key`] stands for when it is the session
+    /// database's.
+    #[must_use]
+    pub fn local_name<'k>(&self, key: &'k str) -> Option<&'k str> {
+        match (
+            key.split_once(spg_sql::namespace::SEP),
+            self.names().database.as_deref(),
+        ) {
+            (None, None) => Some(key),
+            (Some((d, name)), Some(db)) if d == db => Some(name),
+            _ => None,
         }
     }
 
@@ -70,16 +93,8 @@ impl Catalog {
     /// those too.
     #[must_use]
     pub fn user_schemas(&self) -> Vec<String> {
-        let db = self.names().database.clone();
-        self.schemas
-            .iter()
-            .filter_map(
-                |k| match (k.split_once(spg_sql::namespace::SEP), db.as_deref()) {
-                    (None, None) => Some(k.clone()),
-                    (Some((d, name)), Some(db)) if d == db => Some(String::from(name)),
-                    _ => None,
-                },
-            )
+        (self.schemas.iter())
+            .filter_map(|k| self.local_name(k).map(String::from))
             .collect()
     }
 
@@ -132,15 +147,12 @@ impl Catalog {
         self.move_schema_key(&from, &to);
         self.move_schema_default_acls(old, new);
         self.rename_published_schema(old, new);
-        if self.extensions.values().any(|s| s == old) {
-            for s in self
-                .extensions
-                .make_mut()
-                .values_mut()
-                .filter(|s| *s == old)
-            {
-                *s = String::from(new);
-            }
+        let here: Vec<String> = (self.extensions().iter())
+            .filter(|(_, s)| *s == old)
+            .map(|(e, _)| self.db_local_key(e).into_owned())
+            .collect();
+        for key in here {
+            self.extensions.make_mut().insert(key, String::from(new));
         }
         Ok(())
     }
@@ -188,6 +200,10 @@ impl Catalog {
             self.forget_schema(&key);
             self.forget_oid(OidClass::Schema, &key);
         }
+        self.forget_default_acls(|schema| schema.starts_with(&prefix));
+        self.forget_database_event_triggers(&prefix);
+        self.forget_database_publications(&prefix);
+        self.forget_database_extensions(&prefix);
     }
 
     /// 9.2.0 — the schemas of database `old`, now of `new`.
@@ -206,34 +222,14 @@ impl Catalog {
             }
             self.move_schema_key(&from, &to);
         }
-    }
-
-    /// 8.0.3 — the installed extensions, name → schema.
-    #[must_use]
-    pub fn extensions(&self) -> &BTreeMap<String, String> {
-        &self.extensions
-    }
-
-    /// 8.0.3 — record an installed extension; `false` when it already was.
-    pub fn install_extension(&mut self, name: &str, schema: &str) -> bool {
-        if self.extensions.contains_key(name) {
-            return false;
-        }
-        self.mark_nontable_dirty(NonTableKind::Extension, name);
-        self.assign_oid(OidClass::Extension, name);
-        self.extensions
-            .make_mut()
-            .insert(String::from(name), String::from(schema));
-        true
-    }
-
-    /// 8.0.3 — remove an installed extension; `false` when it was not.
-    pub fn uninstall_extension(&mut self, name: &str) -> bool {
-        self.mark_nontable_dirty(NonTableKind::Extension, name);
-        let gone = self.extensions.make_mut().remove(name).is_some();
-        if gone {
-            self.forget_oid(OidClass::Extension, name);
-        }
-        gone
+        let to_new = |schema: &str| {
+            schema
+                .strip_prefix(&prefix)
+                .map(|s| format!("{new}{sep}{s}"))
+        };
+        self.rekey_default_acls(to_new);
+        self.move_database_event_triggers(&prefix, &format!("{new}{sep}"));
+        self.move_database_publications(&prefix, &format!("{new}{sep}"));
+        self.move_database_extensions(&prefix, &format!("{new}{sep}"));
     }
 }

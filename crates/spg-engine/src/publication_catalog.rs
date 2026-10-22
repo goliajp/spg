@@ -5,9 +5,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_storage::{
-    Catalog, ColumnSchema, DataType, OidClass, PublicationDef, PublishedTable, Row, Value,
-};
+use spg_storage::{Catalog, ColumnSchema, DataType, PublicationDef, PublishedTable, Row, Value};
 
 use crate::Engine;
 
@@ -28,8 +26,8 @@ pub(crate) fn pg_publication_schema() -> Vec<ColumnSchema> {
     ]
 }
 
-fn oid(cat: &Catalog, class: OidClass, key: &str) -> Value<'static> {
-    cat.oid_of(class, key)
+fn publication_oid(cat: &Catalog, name: &str) -> Value<'static> {
+    cat.publication_oid(name)
         .map_or(Value::Null, |o| Value::BigInt(i64::from(o)))
 }
 
@@ -78,15 +76,14 @@ impl Engine {
             crate::system_catalog::synth_empty_pg_catalog(name).map_or_else(Vec::new, |(c, _)| c)
         };
         let pubs = cat.publications();
-        let pub_oid = |p: &PublicationDef| oid(cat, OidClass::Publication, &p.name);
+        let pub_oid = |p: &PublicationDef| publication_oid(cat, &p.name);
         let rows = match view {
             "__spg_pg_publication" => {
                 let roles = crate::role_directory::RoleDirectory::of(self);
                 let rows = pubs
                     .iter()
                     .map(|p| {
-                        let owner =
-                            cat.object_owner(spg_storage::NonTableKind::Publication, &p.name);
+                        let owner = cat.publication_owner(&p.name);
                         let gencols = if p.stored_generated { "s" } else { "n" };
                         Row::new(alloc::vec![
                             pub_oid(p),
@@ -201,7 +198,7 @@ impl Engine {
                     message: alloc::format!("publication \"{name}\" does not exist"),
                 });
             };
-            for (key, listed) in self.published_tables(p) {
+            for (key, listed) in self.published_tables(&p) {
                 let Some(t) = cat.get(&key).map(|t| t.schema()) else {
                     continue;
                 };
@@ -217,7 +214,7 @@ impl Engine {
                     .map(|(pos, _)| t.attnum_of(pos))
                     .collect();
                 rows.push(Row::new(alloc::vec![
-                    oid(cat, OidClass::Publication, &p.name),
+                    publication_oid(cat, &p.name),
                     table_oid(cat, &key),
                     Value::Int2Vector(attrs),
                     listed

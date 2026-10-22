@@ -32,7 +32,7 @@ pub(crate) fn type_keys(extension: &str, schema: &str) -> Vec<String> {
 fn installed(cat: &Catalog) -> Vec<(&'static str, &'static str, String, i64)> {
     let mut out = Vec::new();
     for (ext, ty, ..) in EXTENSION_TYPES {
-        let Some(schema) = cat.extensions().get(*ext) else {
+        let Some(schema) = cat.extensions().get(ext) else {
             continue;
         };
         let key = spg_sql::namespace::qualified_key(schema, ty);
@@ -93,7 +93,7 @@ pub(crate) fn shown_for_written(cat: &Catalog, written: &str) -> Option<String> 
     installed(cat)
         .into_iter()
         .find(|(e, t, ..)| {
-            *t == bare && schema.is_none_or(|s| cat.extensions().get(*e).is_some_and(|x| x == s))
+            *t == bare && schema.is_none_or(|s| cat.extensions().get(e).is_some_and(|x| x == s))
         })
         .map(|(_, t, ..)| shown(cat, t))
 }

@@ -84,6 +84,14 @@ impl Catalog {
         )
     }
 
+    /// The keys of database `db`'s operators.
+    fn database_operators(&self, db: &str) -> Vec<crate::OperatorKey> {
+        (self.user_operators.keys())
+            .filter(|k| database_of(&k.0) == Some(db))
+            .cloned()
+            .collect()
+    }
+
     /// A renamed database's functions, aggregates and types, under its new name.
     fn move_database_routines(&mut self, old: &str, new: &str) {
         let (functions, aggregates, types) = self.database_routines(old);
@@ -104,6 +112,15 @@ impl Catalog {
             let to = database_key(new, schema, bare);
             self.rename_type(&key, &to);
         }
+        for key in self.database_operators(old) {
+            let (schema, bare) = split_key(&key.0);
+            let to = (
+                database_key(new, schema, bare),
+                key.1.clone(),
+                key.2.clone(),
+            );
+            self.rekey_user_operator(&key, to);
+        }
     }
 
     /// A dropped database's functions, aggregates and types, with their
@@ -123,6 +140,9 @@ impl Catalog {
                 _ => self.drop_domain_type(&key),
             };
             self.clear_object_owner(kind, &key);
+        }
+        for key in self.database_operators(db) {
+            self.drop_user_operator(&key);
         }
     }
 

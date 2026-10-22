@@ -4,8 +4,6 @@
 
 use alloc::string::String;
 
-use spg_storage::NonTableKind;
-
 use crate::{Engine, EngineError};
 
 fn missing(name: &str) -> EngineError {
@@ -16,8 +14,7 @@ impl Engine {
     /// The role creating publication `name` owns it.
     pub(crate) fn note_publication_owner(&mut self, name: &str) {
         let role = String::from(self.current_role());
-        self.active_catalog_mut()
-            .set_object_owner(NonTableKind::Publication, name, &role);
+        self.active_catalog_mut().set_publication_owner(name, &role);
     }
 
     /// Refuse a role that does not own publication `name`.
@@ -25,9 +22,7 @@ impl Engine {
         if self.publication(name).is_none() {
             return Err(missing(name));
         }
-        let owner = self
-            .active_catalog()
-            .object_owner(NonTableKind::Publication, name);
+        let owner = self.active_catalog().publication_owner(name);
         self.require_owner(owner, || alloc::format!("publication {name}"))
     }
 
@@ -55,8 +50,7 @@ impl Engine {
                  HINT:  The owner of a FOR ALL TABLES publication must be a superuser."
             )));
         }
-        self.active_catalog_mut()
-            .set_object_owner(NonTableKind::Publication, name, role);
+        self.active_catalog_mut().set_publication_owner(name, role);
         Ok(())
     }
 
@@ -71,16 +65,8 @@ impl Engine {
                 "publication \"{new_name}\" already exists"
             )));
         }
-        let cat = self.active_catalog_mut();
-        if !cat.rename_publication(name, new_name) {
+        if !self.active_catalog_mut().rename_publication(name, new_name) {
             return Err(missing(name));
-        }
-        let owner = cat
-            .object_owner(NonTableKind::Publication, name)
-            .map(String::from);
-        cat.clear_object_owner(NonTableKind::Publication, name);
-        if let Some(owner) = owner {
-            cat.set_object_owner(NonTableKind::Publication, new_name, &owner);
         }
         Ok(())
     }

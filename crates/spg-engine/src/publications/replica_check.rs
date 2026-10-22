@@ -100,7 +100,7 @@ impl Engine {
         }
         // each publication publishing this change, with the entry that lists it
         let mut entries: Vec<Option<&PublishedTable>> = Vec::new();
-        for p in pubs {
+        for p in &pubs {
             let wanted = match change {
                 Change::Update => p.publish.update,
                 Change::Delete => p.publish.delete,

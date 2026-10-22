@@ -77,6 +77,70 @@ impl<'a, T> IntoIterator for &TypeTable<'a, T> {
     }
 }
 
+/// A table of objects a database owns by name alone (its extensions), as
+/// the session's database sees it: a name finds this database's, and a
+/// listing holds this database's under their own names.
+#[derive(Debug, Clone)]
+pub struct LocalTable<'a, T>(
+    pub(crate) &'a BTreeMap<String, T>,
+    pub(crate) Option<String>,
+);
+
+impl<'a, T> LocalTable<'a, T> {
+    fn key<'k>(&self, name: &'k str) -> Cow<'k, str> {
+        match self.1.as_deref() {
+            None => Cow::Borrowed(name),
+            Some(db) => Cow::Owned(alloc::format!("{db}{}{name}", spg_sql::namespace::SEP)),
+        }
+    }
+
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&'a T> {
+        self.0.get(self.key(name).as_ref())
+    }
+
+    #[must_use]
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.0.contains_key(self.key(name).as_ref())
+    }
+
+    pub fn iter(&self) -> alloc::vec::IntoIter<(&'a str, &'a T)> {
+        let db = self.1.as_deref();
+        let here = |k: &'a String| match (k.split_once(spg_sql::namespace::SEP), db) {
+            (None, None) => Some(k.as_str()),
+            (Some((d, name)), Some(db)) if d == db => Some(name),
+            _ => None,
+        };
+        let all = self.0.iter().filter_map(|(k, v)| Some((here(k)?, v)));
+        all.collect::<Vec<_>>().into_iter()
+    }
+
+    pub fn keys(&self) -> alloc::vec::IntoIter<&'a str> {
+        self.iter().map(|(k, _)| k).collect::<Vec<_>>().into_iter()
+    }
+
+    pub fn values(&self) -> alloc::vec::IntoIter<&'a T> {
+        self.iter().map(|(_, v)| v).collect::<Vec<_>>().into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &LocalTable<'a, T> {
+    type Item = (&'a str, &'a T);
+    type IntoIter = alloc::vec::IntoIter<(&'a str, &'a T)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<T> core::ops::Index<&str> for LocalTable<'_, T> {
+    type Output = T;
+
+    fn index(&self, name: &str) -> &T {
+        self.get(name).expect("a name this table holds")
+    }
+}
+
 /// The key a user type is stored under, for a key written with `public`.
 #[must_use]
 pub fn stored_type_key(key: &str) -> &str {

@@ -20,7 +20,7 @@ pub(crate) fn pg_event_trigger_rows(
             };
             Row::new(alloc::vec![
                 Value::BigInt(oid_of(spg_storage::OidClass::EventTrigger, name)),
-                Value::text(name.clone()),
+                Value::text(String::from(name)),
                 Value::text(d.event.clone()),
                 Value::BigInt(roles.owner_oid(Some(&d.owner))),
                 Value::BigInt(oid_of(spg_storage::OidClass::Function, &d.function)),

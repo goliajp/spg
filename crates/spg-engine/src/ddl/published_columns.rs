@@ -86,7 +86,7 @@ impl Engine {
             .collect();
         self.notice_cascade(&cascaded);
         for name in naming {
-            if let Some(mut def) = self.publication(&name).cloned() {
+            if let Some(mut def) = self.publication(&name) {
                 def.tables.retain(|t| t.table != key);
                 self.active_catalog_mut().set_publication(def);
             }
@@ -129,7 +129,7 @@ impl Engine {
         new: &str,
     ) -> Result<(), EngineError> {
         for name in self.publications_naming(key, old) {
-            let Some(mut def) = self.publication(&name).cloned() else {
+            let Some(mut def) = self.publication(&name) else {
                 continue;
             };
             for t in def.tables.iter_mut().filter(|t| t.table == key) {

@@ -226,7 +226,7 @@ impl Engine {
         self.active_catalog()
             .event_triggers()
             .filter(|(_, d)| d.function == fkey)
-            .map(|(n, _)| n.clone())
+            .map(|(n, _)| String::from(n))
             .collect()
     }
 

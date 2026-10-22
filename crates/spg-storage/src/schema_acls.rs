@@ -132,17 +132,25 @@ impl Catalog {
         self.object_owner(NonTableKind::Schema, self.schema_key(schema).as_ref())
     }
 
-    /// The default privileges set `IN SCHEMA old`, now for `new`.
+    /// The default privileges set `IN SCHEMA old`, now for `new`; each
+    /// database's are its own, kept under the schema's key there.
     pub(crate) fn move_schema_default_acls(&mut self, old: &str, new: &str) {
-        let keys: Vec<DefaultAclKey> = self
-            .default_acls
-            .keys()
-            .filter(|k| k.1 == old)
-            .cloned()
+        let (old, new) = (
+            self.schema_key(old).into_owned(),
+            self.schema_key(new).into_owned(),
+        );
+        self.rekey_default_acls(|schema| (schema == old).then(|| new.clone()));
+    }
+
+    /// Each default-privileges row whose schema part `to` maps, under the
+    /// schema it gives, with its number.
+    pub(crate) fn rekey_default_acls(&mut self, to: impl Fn(&str) -> Option<String>) {
+        let keys: Vec<(DefaultAclKey, String)> = (self.default_acls.keys())
+            .filter_map(|k| to(&k.1).map(|s| (k.clone(), s)))
             .collect();
-        for key in keys {
+        for (key, schema) in keys {
             let acl = self.default_acls.make_mut().remove(&key).expect("listed");
-            let moved = (key.0.clone(), String::from(new), key.2);
+            let moved = (key.0.clone(), schema, key.2);
             self.move_oid(
                 OidClass::DefaultAcl,
                 &default_acl_oid_key(&key),
@@ -152,13 +160,39 @@ impl Catalog {
         }
     }
 
+    /// The default-privileges rows whose schema part `gone` names, with their numbers.
+    pub(crate) fn forget_default_acls(&mut self, gone: impl Fn(&str) -> bool) {
+        let keys: Vec<DefaultAclKey> = (self.default_acls.keys())
+            .filter(|k| gone(&k.1))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.default_acls.make_mut().remove(&key);
+            self.forget_oid(OidClass::DefaultAcl, &default_acl_oid_key(&key));
+        }
+    }
+
+    /// `key` as this database keeps it: the schema part under its key, and
+    /// "every schema" as this database's.
+    fn default_acl_key_here(&self, key: &DefaultAclKey) -> DefaultAclKey {
+        (key.0.clone(), self.schema_key(&key.1).into_owned(), key.2)
+    }
+
+    /// The default privileges set in the session's database, by role, schema
+    /// name (empty for every schema) and object type.
     #[must_use]
-    pub fn default_acls(&self) -> &BTreeMap<DefaultAclKey, Vec<AclItem>> {
-        &self.default_acls
+    pub fn default_acls(&self) -> BTreeMap<DefaultAclKey, Vec<AclItem>> {
+        (self.default_acls.iter())
+            .filter_map(|(k, acl)| {
+                let schema = String::from(self.local_name(&k.1)?);
+                Some(((k.0.clone(), schema, k.2), acl.clone()))
+            })
+            .collect()
     }
 
     /// A default-privileges row, made (and numbered) if there was none.
     pub fn default_acl_mut(&mut self, key: DefaultAclKey) -> &mut Vec<AclItem> {
+        let key = self.default_acl_key_here(&key);
         let k = default_acl_oid_key(&key);
         if self.oid_of(OidClass::DefaultAcl, &k).is_none() {
             self.assign_oid(OidClass::DefaultAcl, &k);
@@ -167,14 +201,16 @@ impl Catalog {
     }
 
     pub fn remove_default_acl(&mut self, key: &DefaultAclKey) {
-        self.default_acls.make_mut().remove(key);
-        self.forget_oid(OidClass::DefaultAcl, &default_acl_oid_key(key));
+        let key = self.default_acl_key_here(key);
+        self.default_acls.make_mut().remove(&key);
+        self.forget_oid(OidClass::DefaultAcl, &default_acl_oid_key(&key));
     }
 
     /// The oid of a default-privileges row, in the order rows were made.
     #[must_use]
     pub fn default_acl_oid(&self, key: &DefaultAclKey) -> Option<u32> {
-        self.oid_of(OidClass::DefaultAcl, &default_acl_oid_key(key))
+        let key = self.default_acl_key_here(key);
+        self.oid_of(OidClass::DefaultAcl, &default_acl_oid_key(&key))
     }
 
     /// A dropped schema takes its ACL and owner with it, by its key.

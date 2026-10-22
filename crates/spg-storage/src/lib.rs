@@ -70,7 +70,7 @@ mod ts_dicts;
 mod type_defs;
 mod type_names;
 mod type_table;
-pub use type_table::{TypeTable, stored_type_key};
+pub use type_table::{LocalTable, TypeTable, stored_type_key};
 mod type_refs;
 mod unlogged;
 mod user_casts;

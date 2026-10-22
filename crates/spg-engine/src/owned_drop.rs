@@ -193,7 +193,7 @@ impl Engine {
             }
         }
         for p in cat.publications() {
-            if owns(cat.object_owner(NonTableKind::Publication, &p.name)) {
+            if owns(cat.publication_owner(&p.name)) {
                 out.push((u32::MAX, Owned::Publication(p.name.clone())));
             }
         }

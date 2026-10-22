@@ -15003,8 +15003,7 @@ pub(crate) fn synth_pg_type(
             &name,
         ));
     }
-    let ext_owner =
-        |ext: &str| roles.owner_oid(cat.object_owner(spg_storage::NonTableKind::Extension, ext));
+    let ext_owner = |ext: &str| roles.owner_oid(cat.extension_owner(ext));
     extension_types::push_rows(cat, &schema, ext_owner, &mut rows);
     user_array_types::push_rows(cat, &schema, &mut rows);
     extension_types::fix_array_rows(cat, &schema, &mut rows);
@@ -18900,7 +18899,7 @@ pub(crate) fn synth_pg_extension(
             .map_or("", |(_, v)| v)
     };
     let owner = |name: &str| {
-        let recorded = cat.object_owner(spg_storage::NonTableKind::Extension, name);
+        let recorded = cat.extension_owner(name);
         roles.map_or(crate::role_directory::BOOTSTRAP_OID, |r| {
             r.owner_oid(recorded)
         })
@@ -18937,14 +18936,14 @@ fn extension_oids(cat: &Catalog) -> Vec<(i64, String)> {
     out.extend(
         cat.extensions()
             .keys()
-            .map(|name| (extension_oid(cat, name), name.clone())),
+            .map(|name| (extension_oid(cat, name), String::from(name))),
     );
     out
 }
 
 fn extension_oid(cat: &Catalog, name: &str) -> i64 {
     i64::from(
-        cat.oid_of(spg_storage::OidClass::Extension, name)
+        cat.extension_oid(name)
             .expect("every extension is given an OID when installed"),
     )
 }
