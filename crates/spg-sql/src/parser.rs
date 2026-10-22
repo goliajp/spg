@@ -758,6 +758,7 @@ mod event_trigger;
 mod field_assign;
 mod fn_column_defs;
 mod grant_routines;
+mod grant_tail;
 mod language;
 mod large_objects;
 mod not_null;
@@ -1154,6 +1155,7 @@ impl Parser {
                     },
                     grantees,
                     grant_option,
+                    cascade: false,
                 },
             ));
         }
@@ -1192,15 +1194,10 @@ impl Parser {
                     self.advance();
                     schemas.push(self.expect_ident_like()?);
                 }
-                let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
+                let tail = self.grant_tail(grant, grant_option)?;
                 return Ok(finish_grant(
                     grant,
-                    GrantStatement {
-                        privileges,
-                        object: GrantObject::AllInSchema { kind, schemas },
-                        grantees,
-                        grant_option,
-                    },
+                    tail.statement(privileges, GrantObject::AllInSchema { kind, schemas }),
                 ));
             }
             Token::Ident(w) | Token::QuotedIdent(w) => {
@@ -1221,21 +1218,13 @@ impl Parser {
                             break;
                         }
                     }
-                    let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
+                    let tail = self.grant_tail(grant, grant_option)?;
                     let object = match lc.as_str() {
                         "sequence" => GrantObject::Sequences(names),
                         "schema" => GrantObject::Schemas(names),
                         _ => GrantObject::Databases(names),
                     };
-                    return Ok(finish_grant(
-                        grant,
-                        GrantStatement {
-                            privileges,
-                            object,
-                            grantees,
-                            grant_option,
-                        },
-                    ));
+                    return Ok(finish_grant(grant, tail.statement(privileges, object)));
                 }
                 if let Some(kind) = grant_routines::routine_kind(&lc) {
                     return self.parse_grant_routines(kind, privileges, grant, grant_option);
@@ -1247,16 +1236,11 @@ impl Parser {
                         self.advance();
                         names.push(self.expect_relation_name()?);
                     }
-                    let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
+                    let tail = self.grant_tail(grant, grant_option)?;
                     let domain = lc == "domain";
                     return Ok(finish_grant(
                         grant,
-                        GrantStatement {
-                            privileges,
-                            object: GrantObject::Types { domain, names },
-                            grantees,
-                            grant_option,
-                        },
+                        tail.statement(privileges, GrantObject::Types { domain, names }),
                     ));
                 }
                 if lc == "large" {
@@ -1284,26 +1268,10 @@ impl Parser {
                 break;
             }
         }
-        let grantees = self.parse_grantee_list(grant)?;
-        if grant && self.peek_keyword_ident("with") {
-            self.advance();
-            self.expect_keyword_ident("grant")?;
-            self.expect_keyword_ident("option")?;
-            grant_option = true;
-        }
-        // REVOKE's trailing CASCADE / RESTRICT — SPG has no dependent grants
-        // to cascade to (no re-granting), so both are accepted and ignored.
-        if !grant && (self.peek_keyword_ident("cascade") || self.peek_keyword_ident("restrict")) {
-            self.advance();
-        }
+        let tail = self.strict_grant_tail(grant, grant_option)?;
         Ok(finish_grant(
             grant,
-            GrantStatement {
-                privileges,
-                object: GrantObject::Tables(tables),
-                grantees,
-                grant_option,
-            },
+            tail.statement(privileges, GrantObject::Tables(tables)),
         ))
     }
 
@@ -1331,23 +1299,6 @@ impl Parser {
 
     /// `TO <roles>` (grant) / `FROM <roles>` (revoke). An empty-string entry is
     /// PUBLIC.
-    /// `TO | FROM <roles> [WITH GRANT OPTION] …`, to the statement's end.
-    fn grant_tail(
-        &mut self,
-        grant: bool,
-        mut grant_option: bool,
-    ) -> Result<(Vec<crate::ast::RoleSpec>, bool), ParseError> {
-        let grantees = self.parse_grantee_list(grant)?;
-        if grant && self.peek_keyword_ident("with") {
-            self.advance();
-            self.expect_keyword_ident("grant")?;
-            self.expect_keyword_ident("option")?;
-            grant_option = true;
-        }
-        self.consume_until_statement_boundary();
-        Ok((grantees, grant_option))
-    }
-
     fn parse_grantee_list(&mut self, grant: bool) -> Result<Vec<crate::ast::RoleSpec>, ParseError> {
         if grant {
             if matches!(self.peek(), Token::To) {

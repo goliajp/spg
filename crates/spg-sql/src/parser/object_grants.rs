@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::{GrantObject, GrantPriv, GrantStatement, Statement};
+use crate::ast::{GrantObject, GrantPriv, Statement};
 use crate::lexer::Token;
 
 impl Parser {
@@ -45,13 +45,10 @@ impl Parser {
             _ if wrapper => GrantObject::ForeignDataWrappers(names),
             _ => GrantObject::ForeignServers(names),
         };
-        let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
-        let g = GrantStatement {
-            privileges,
-            object,
-            grantees,
-            grant_option,
-        };
-        Ok(super::finish_grant(grant, g))
+        let tail = self.grant_tail(grant, grant_option)?;
+        Ok(super::finish_grant(
+            grant,
+            tail.statement(privileges, object),
+        ))
     }
 }

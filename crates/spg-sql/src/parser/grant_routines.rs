@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{ParseError, Parser, finish_grant};
-use crate::ast::{GrantObject, GrantPriv, GrantStatement, RoutineKind, Statement};
+use crate::ast::{GrantObject, GrantPriv, RoutineKind, Statement};
 use crate::lexer::Token;
 
 /// The kind a GRANT's object word names, if it names routines.
@@ -42,16 +42,8 @@ impl Parser {
             }
             self.advance();
         }
-        let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
+        let tail = self.grant_tail(grant, grant_option)?;
         let object = GrantObject::Functions { kind, names };
-        Ok(finish_grant(
-            grant,
-            GrantStatement {
-                privileges,
-                object,
-                grantees,
-                grant_option,
-            },
-        ))
+        Ok(finish_grant(grant, tail.statement(privileges, object)))
     }
 }

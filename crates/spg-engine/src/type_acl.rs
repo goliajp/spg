@@ -131,12 +131,7 @@ impl Engine {
         for r in grantees {
             self.acl_check_role_exists(r)?;
         }
-        let change = Change {
-            mask,
-            grantees,
-            grant,
-            grant_option: g.grant_option,
-        };
+        let change = Change::of(g, mask, grantees, grant);
         for (t, name) in targets.iter().zip(names) {
             self.acl_apply_type(t, name, &change)?;
         }
@@ -172,7 +167,8 @@ impl Engine {
             change.grant,
             change.grant_option,
             &grantor,
-        );
+            change.cascade,
+        )?;
         self.active_catalog_mut().set_type_acl(t.oid, Some(next));
         Ok(())
     }

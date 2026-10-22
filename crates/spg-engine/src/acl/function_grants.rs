@@ -117,12 +117,7 @@ impl Engine {
                 }
                 keys.push(named);
             }
-            let change = Change {
-                mask,
-                grantees,
-                grant,
-                grant_option: g.grant_option,
-            };
+            let change = Change::of(g, mask, grantees, grant);
             for named in &keys {
                 match named {
                     Named::Function(k) => self.acl_apply_function(k, &change)?,
@@ -212,7 +207,8 @@ impl Engine {
             change.grant,
             change.grant_option,
             &grantor,
-        );
+            change.cascade,
+        )?;
         (self.active_catalog_mut()).set_builtin_function_acl(b.oid, &b.bare, next);
         Ok(())
     }

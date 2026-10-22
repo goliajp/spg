@@ -21,14 +21,12 @@ impl Parser {
             self.advance();
             oids.push(self.large_object_oid()?);
         }
-        let (grantees, grant_option) = self.grant_tail(grant, grant_option)?;
-        let g = crate::ast::GrantStatement {
-            privileges,
-            object: GrantObject::LargeObjects(oids),
-            grantees,
-            grant_option,
-        };
-        Ok(super::finish_grant(grant, g))
+        let tail = self.grant_tail(grant, grant_option)?;
+        let object = GrantObject::LargeObjects(oids);
+        Ok(super::finish_grant(
+            grant,
+            tail.statement(privileges, object),
+        ))
     }
 
     /// `OWNER TO role` after `ALTER LARGE OBJECT oid`, or `None` for another

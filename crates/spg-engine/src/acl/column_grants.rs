@@ -111,6 +111,7 @@ impl Engine {
         mask: u16,
         grantees: &[String],
         grant_option: bool,
+        cascade: bool,
     ) -> Result<(), EngineError> {
         let auth = self.column_authority(table)?;
         let rel = spg_sql::namespace::bare_of(table);
@@ -120,7 +121,16 @@ impl Engine {
             }
         }
         let all: Vec<usize> = (0..auth.names.len()).collect();
-        self.edit_columns(table, &auth, &all, mask, grantees, false, grant_option)
+        self.edit_columns(
+            table,
+            &auth,
+            &all,
+            mask,
+            grantees,
+            false,
+            grant_option,
+            cascade,
+        )
     }
 
     /// A REVOKE of a system relation by a role holding nothing to give:
@@ -150,6 +160,7 @@ impl Engine {
         grantees: &[String],
         grant: bool,
         grant_option: bool,
+        cascade: bool,
     ) -> Result<(), EngineError> {
         let auth = self.column_authority(table)?;
         let rel = spg_sql::namespace::bare_of(table);
@@ -166,7 +177,16 @@ impl Engine {
             }
             at.push(i);
         }
-        self.edit_columns(table, &auth, &at, mask, grantees, grant, grant_option)
+        self.edit_columns(
+            table,
+            &auth,
+            &at,
+            mask,
+            grantees,
+            grant,
+            grant_option,
+            cascade,
+        )
     }
 
     /// Each column at `at` passes on what the role may of `mask`, with a
@@ -181,6 +201,7 @@ impl Engine {
         grantees: &[String],
         grant: bool,
         grant_option: bool,
+        cascade: bool,
     ) -> Result<(), EngineError> {
         let rel = spg_sql::namespace::bare_of(table);
         let mut got = Vec::with_capacity(at.len());
@@ -203,7 +224,8 @@ impl Engine {
                 grant,
                 grant_option,
                 &auth.grantor,
-            );
+                cascade,
+            )?;
         }
         Ok(())
     }

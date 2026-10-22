@@ -14,8 +14,63 @@ fn granted(items: &[AclItem], role: &str) -> bool {
     items.iter().any(|a| a.grantee == role)
 }
 
+fn same(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// What `DROP OWNED` takes from a list: what its owner granted `role`, as
+/// the owner's `REVOKE ALL … CASCADE`. Every grantor but the owner holds a
+/// grant option in the list, so the owner is a grantor holding none; what
+/// another role granted `role` stays.
 fn revoke(items: &mut Vec<AclItem>, role: &str) {
-    items.retain(|a| a.grantee != role);
+    let passes =
+        |acl: &[AclItem], g: &str| acl.iter().any(|a| same(&a.grantee, g) && a.grantable != 0);
+    let owners: Vec<String> = (items.iter())
+        .filter(|a| a.grantee == role && !passes(items, &a.grantor))
+        .map(|a| a.grantor.clone())
+        .collect();
+    for owner in owners {
+        acl_revoke(items, role, &owner, u16::MAX, false);
+    }
+}
+
+/// Take `mask` (only its grant option, `option_only`) from what `grantee`
+/// holds from `grantor`, then what `grantee` granted on an option it no
+/// longer holds from anyone; whether there was any such dependent privilege.
+pub fn acl_revoke(
+    acl: &mut Vec<AclItem>,
+    grantee: &str,
+    grantor: &str,
+    mask: u16,
+    option_only: bool,
+) -> bool {
+    if let Some(i) =
+        (acl.iter()).position(|a| same(&a.grantee, grantee) && same(&a.grantor, grantor))
+    {
+        acl[i].grantable &= !mask;
+        if !option_only {
+            acl[i].privs &= !mask;
+        }
+        if acl[i].privs == 0 {
+            acl.remove(i);
+        }
+    }
+    let still = (acl.iter())
+        .filter(|a| same(&a.grantee, grantee))
+        .fold(0, |held, a| held | a.grantable);
+    let lost = mask & !still;
+    // an owner's own entry is self-granted, and the owner can always grant
+    if grantee.is_empty() || lost == 0 || same(grantee, grantor) {
+        return false;
+    }
+    let dependents: Vec<String> = (acl.iter())
+        .filter(|a| same(&a.grantor, grantee) && a.privs & lost != 0)
+        .map(|a| a.grantee.clone())
+        .collect();
+    for d in &dependents {
+        acl_revoke(acl, d, grantee, lost, false);
+    }
+    !dependents.is_empty()
 }
 
 impl Catalog {

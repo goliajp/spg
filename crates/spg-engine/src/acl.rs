@@ -8,6 +8,7 @@ mod column_grants;
 pub(crate) mod explode;
 mod function_calls;
 mod function_grants;
+mod grant_chain;
 pub(crate) mod list;
 mod relation_owner;
 mod schema_gate;
@@ -213,12 +214,7 @@ impl Engine {
         for r in grantees {
             self.acl_check_role_exists(r)?;
         }
-        let change = crate::acl::list::Change {
-            mask,
-            grantees,
-            grant,
-            grant_option: g.grant_option,
-        };
+        let change = crate::acl::list::Change::of(g, mask, grantees, grant);
         match &g.object {
             GrantObject::Sequences(names) => {
                 for n in names {
@@ -278,6 +274,7 @@ impl Engine {
         grantees: &[String],
         grant: bool,
         grant_option: bool,
+        cascade: bool,
     ) -> Result<(), EngineError> {
         let owner = {
             let t = self.active_catalog().get(table).ok_or_else(|| {
@@ -295,6 +292,7 @@ impl Engine {
             grantees,
             grant,
             grant_option,
+            cascade,
         };
         self.grant_on(&target, crate::acl::list::TABLE, &change, table, |e, k| {
             e.active_catalog_mut()
@@ -302,7 +300,7 @@ impl Engine {
                 .map(|t| &mut t.schema_mut().acl)
         })?;
         if !grant {
-            self.revoke_table_columns(table, mask, grantees, grant_option)?;
+            self.revoke_table_columns(table, mask, grantees, grant_option, cascade)?;
         }
         Ok(())
     }
@@ -698,24 +696,14 @@ impl Engine {
             || g.privileges
                 .iter()
                 .any(|p| p.word.eq_ignore_ascii_case("ALL"));
-        let as_seq = crate::acl::list::Change {
-            mask: 0,
-            grantees,
-            grant,
-            grant_option: g.grant_option,
-        };
+        let as_seq = crate::acl::list::Change::of(g, 0, grantees, grant);
         for t in tables {
             if self.active_catalog().sequence(t).is_some() {
                 self.grant_sequence_as_table(t, all, table_mask, &as_seq)?;
                 continue;
             }
             if self.view_oid(t).is_some() {
-                let change = crate::acl::list::Change {
-                    mask: table_mask,
-                    grantees,
-                    grant,
-                    grant_option: g.grant_option,
-                };
+                let change = crate::acl::list::Change::of(g, table_mask, grantees, grant);
                 if table_mask != 0 || column_masks.is_empty() {
                     self.acl_apply_view(t, &change)?;
                 }
@@ -730,10 +718,10 @@ impl Engine {
                 continue;
             }
             if table_mask != 0 {
-                self.acl_apply(t, table_mask, grantees, grant, g.grant_option)?;
+                self.acl_apply(t, table_mask, grantees, grant, g.grant_option, g.cascade)?;
             }
             for (bit, cols) in &column_masks {
-                self.acl_apply_columns(t, *bit, cols, grantees, grant, g.grant_option)?;
+                self.acl_apply_columns(t, *bit, cols, grantees, grant, g.grant_option, g.cascade)?;
             }
         }
         Ok(crate::QueryResult::CommandOk {

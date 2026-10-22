@@ -6154,10 +6154,11 @@ pub struct GrantStatement {
     pub grantees: Vec<RoleSpec>,
     /// GRANT's `WITH GRANT OPTION`; REVOKE's `GRANT OPTION FOR`.
     pub grant_option: bool,
+    /// REVOKE's `CASCADE`: what the grantees granted on goes too.
+    pub cascade: bool,
 }
 
-/// One privilege in a GRANT and its columns (`SELECT (a, b)`); none is the
-/// whole table.
+/// One privilege in a GRANT and its columns (`SELECT (a, b)`), none for the whole table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrantPriv {
     pub word: String,
@@ -6168,7 +6169,6 @@ pub struct GrantPriv {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GrantObject {
-    /// `ON [TABLE] a, b`.
     Tables(Vec<String>),
     /// `GRANT devs TO alice`: role membership; the grantees are the members.
     Roles {
@@ -6181,8 +6181,7 @@ pub enum GrantObject {
     Schemas(Vec<String>),
     /// `ON DATABASE d`: CREATE / CONNECT / TEMP.
     Databases(Vec<String>),
-    /// `ON {FUNCTION | PROCEDURE | ROUTINE} f(int)`: the word is the kind
-    /// each name must be; the signature, when written, picks the overload.
+    /// `ON FUNCTION | PROCEDURE | ROUTINE f(int)`: the kind each name is; a signature picks one.
     Functions {
         kind: RoutineKind,
         names: Vec<(String, Option<Vec<String>>)>,
@@ -6192,7 +6191,6 @@ pub enum GrantObject {
         kind: AllInSchemaKind,
         schemas: Vec<String>,
     },
-    /// `ON {TYPE | DOMAIN} a, b`.
     Types {
         domain: bool,
         names: Vec<String>,
@@ -6297,6 +6295,7 @@ impl GrantStatement {
                 s.push_str("GRANT OPTION FOR ");
             }
             let _ = write!(s, "{privs} ON {obj} FROM {}", who.join(", "));
+            s.push_str(if self.cascade { " CASCADE" } else { "" });
         }
         s
     }

@@ -154,12 +154,7 @@ impl Engine {
         for r in grantees {
             self.acl_check_role_exists(r)?;
         }
-        let change = Change {
-            mask,
-            grantees,
-            grant,
-            grant_option: g.grant_option,
-        };
+        let change = Change::of(g, mask, grantees, grant);
         let owner = self.parameter_owner();
         for name in names {
             let in_force = self
@@ -181,7 +176,8 @@ impl Engine {
                 grant,
                 change.grant_option,
                 &grantor,
-            );
+                change.cascade,
+            )?;
             // back to the default, the row goes
             let acl = (next != PARAMETER.list(&owner)).then_some(next);
             self.active_catalog_mut().set_parameter_acl(name, acl);

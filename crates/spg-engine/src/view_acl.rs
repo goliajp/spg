@@ -94,7 +94,8 @@ impl Engine {
             change.grant,
             change.grant_option,
             &grantor,
-        );
+            change.cascade,
+        )?;
         self.active_catalog_mut()
             .set_object_acl(b'v', oid, Some(next));
         Ok(())

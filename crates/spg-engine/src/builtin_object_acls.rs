@@ -166,12 +166,7 @@ impl Engine {
         for r in grantees {
             self.acl_check_role_exists(r)?;
         }
-        let change = Change {
-            mask,
-            grantees,
-            grant,
-            grant_option: g.grant_option,
-        };
+        let change = Change::of(g, mask, grantees, grant);
         let owner = self.builtin_object_owner();
         let (kind, defaults) = class.kind_and_defaults();
         for (name, oid) in names.iter().zip(oids) {
@@ -193,7 +188,8 @@ impl Engine {
                 grant,
                 change.grant_option,
                 &grantor,
-            );
+                change.cascade,
+            )?;
             self.active_catalog_mut()
                 .set_object_acl(kind, oid, Some(next));
         }

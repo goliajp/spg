@@ -927,6 +927,7 @@ mod e2e_return_next_round66;
 mod e2e_returning_old_new_round126;
 mod e2e_returning_xmax_is_new_v7382;
 mod e2e_reverse;
+mod e2e_revoke_by_grantor_920;
 mod e2e_rls_role_membership_round202;
 mod e2e_role_admin_920;
 mod e2e_role_cleanup_pg_dump_compat;

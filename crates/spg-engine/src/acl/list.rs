@@ -111,48 +111,7 @@ pub(crate) fn acl_value(rendered: String) -> spg_storage::Value<'static> {
     }
 }
 
-/// Apply a GRANT or REVOKE of `mask` to a written-out list.
-pub(crate) fn edit(
-    acl: &mut Vec<AclItem>,
-    mask: u16,
-    grantees: &[String],
-    grant: bool,
-    grant_option: bool,
-    grantor: &str,
-) {
-    if mask == 0 {
-        return;
-    }
-    for g in grantees {
-        let at = acl.iter().position(|a| a.grantee.eq_ignore_ascii_case(g));
-        match (grant, at) {
-            (true, Some(i)) => {
-                acl[i].privs |= mask;
-                if grant_option {
-                    acl[i].grantable |= mask;
-                }
-            }
-            (true, None) => acl.push(AclItem {
-                grantee: g.clone(),
-                privs: mask,
-                grantable: if grant_option { mask } else { 0 },
-                grantor: String::from(grantor),
-            }),
-            (false, Some(i)) => {
-                // `REVOKE GRANT OPTION FOR` takes only the right to pass on.
-                acl[i].grantable &= !mask;
-                if !grant_option {
-                    acl[i].privs &= !mask;
-                }
-                if acl[i].privs == 0 {
-                    acl.remove(i);
-                }
-            }
-            (false, None) => {}
-        }
-    }
-}
-
+pub(crate) use super::grant_chain::edit;
 pub(crate) use spg_storage::acl_new_owner as change_owner;
 
 /// The object a GRANT or REVOKE names, for its sentences: `kind` as in
@@ -267,7 +226,8 @@ impl Engine {
             change.grant,
             change.grant_option,
             &grantor,
-        );
+            change.cascade,
+        )?;
         *slot(self, key).ok_or_else(|| target.missing())? = Some(next);
         Ok(())
     }
@@ -282,6 +242,25 @@ pub(crate) struct Change<'a> {
     pub grantees: &'a [String],
     pub grant: bool,
     pub grant_option: bool,
+    pub cascade: bool,
+}
+
+impl<'a> Change<'a> {
+    /// What GRANT or REVOKE `g` does with `mask` for `grantees`.
+    pub(crate) fn of(
+        g: &spg_sql::ast::GrantStatement,
+        mask: u16,
+        grantees: &'a [String],
+        grant: bool,
+    ) -> Self {
+        Self {
+            mask,
+            grantees,
+            grant,
+            grant_option: g.grant_option,
+            cascade: g.cascade,
+        }
+    }
 }
 
 /// A GRANT naming a relation that is not there, in PostgreSQL's words: the

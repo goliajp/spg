@@ -133,7 +133,15 @@ impl Engine {
                     None if schema.is_empty() => base.list(role),
                     None => Vec::new(),
                 };
-                list::edit(&mut acl, mask, &grantees, s.grant, s.grant_option, role);
+                list::edit(
+                    &mut acl,
+                    mask,
+                    &grantees,
+                    s.grant,
+                    s.grant_option,
+                    role,
+                    true,
+                )?;
                 self.sort_acl(&mut acl);
                 let unchanged = if schema.is_empty() {
                     same(&acl, &base.list(role))
@@ -174,14 +182,17 @@ impl Engine {
         let mut acl = global.cloned().unwrap_or_else(|| builtin.clone());
         for item in local.into_iter().flatten() {
             let grantee = [item.grantee.clone()];
-            list::edit(&mut acl, item.privs, &grantee, true, false, &item.grantor);
-            list::edit(
+            // a GRANT is never refused
+            let grantor = &item.grantor;
+            let _ = list::edit(&mut acl, item.privs, &grantee, true, false, grantor, true);
+            let _ = list::edit(
                 &mut acl,
                 item.grantable,
                 &grantee,
                 true,
                 true,
-                &item.grantor,
+                grantor,
+                true,
             );
         }
         if same(&acl, &builtin) {

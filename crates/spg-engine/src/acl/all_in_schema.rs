@@ -61,12 +61,7 @@ impl Engine {
         for r in grantees {
             self.acl_check_role_exists(r)?;
         }
-        let change = Change {
-            mask,
-            grantees,
-            grant,
-            grant_option: g.grant_option,
-        };
+        let change = Change::of(g, mask, grantees, grant);
         let within = |key: &str| schemas.iter().any(|s| s == schema_of(key));
         let cat = self.active_catalog();
         match kind {
@@ -83,7 +78,7 @@ impl Engine {
                     .cloned()
                     .collect();
                 for t in &tables {
-                    self.acl_apply(t, mask, grantees, grant, g.grant_option)?;
+                    self.acl_apply(t, mask, grantees, grant, g.grant_option, g.cascade)?;
                 }
                 for v in &views {
                     self.acl_apply_view(v, &change)?;

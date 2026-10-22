@@ -182,7 +182,8 @@ impl Engine {
             change.grant,
             change.grant_option,
             &grantor,
-        );
+            change.cascade,
+        )?;
         self.active_catalog_mut().set_schema_acl(schema, Some(next));
         Ok(())
     }

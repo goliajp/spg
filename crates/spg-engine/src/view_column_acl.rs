@@ -78,7 +78,8 @@ impl Engine {
                 change.grant,
                 change.grant_option,
                 &grantor,
-            );
+                change.cascade,
+            )?;
             self.active_catalog_mut()
                 .set_view_column_acl(oid, attnum, next);
         }
