@@ -2628,15 +2628,14 @@ impl Engine {
                     K::LargeObjectOid => {
                         if let Some(n) = names.first() {
                             let oid: u32 = n.parse().unwrap_or(0);
-                            if !self.active_catalog().large_objects().contains_key(&oid) {
+                            if self.active_catalog().large_object(oid).is_none() {
                                 return Err(EngineError::Unsupported(alloc::format!(
                                     "large object {n} does not exist"
                                 )));
                             }
                         }
                     }
-                    // v7.39 (round 706) — see ValidateOnlyKind::ForeignInfra
-                    // for why this warns instead of copying PG's refusal.
+                    // see ValidateOnlyKind::ForeignInfra for why this warns, not refuses
                     K::ForeignInfra => {
                         self.warning(alloc::string::String::from(
                             "foreign-data infrastructure is not provided by this build; \

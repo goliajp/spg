@@ -56,8 +56,7 @@ impl Engine {
         comment: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
         self.require_comment_owner(kind, name, args)?;
-        // an empty comment reads as none; removing a built-in object's own
-        // leaves an empty one to hide it
+        // an empty comment is none; a built-in's own, removed, leaves an empty one to hide it
         if let Some((target, builtin)) = self.comment_target(kind, name, args)? {
             let described = match &target {
                 CommentTarget::Object { class, oid } => {
@@ -66,7 +65,7 @@ impl Engine {
                 CommentTarget::Database { name } => {
                     crate::shared_comments::builtin_database_description(name).is_some()
                 }
-                CommentTarget::Column { .. } => false,
+                CommentTarget::Column { .. } | CommentTarget::LargeObject { .. } => false,
             };
             let comment = if builtin || described {
                 comment.or(Some(""))
@@ -81,9 +80,8 @@ impl Engine {
         })
     }
 
-    /// What `COMMENT ON <kind> <name>` is on, and whether that is a
-    /// built-in object with a comment of its own; `None` for a kind SPG
-    /// does not hold comments for.
+    /// What `COMMENT ON <kind> <name>` is on, and whether it is a built-in with a comment
+    /// of its own; `None` for a kind SPG does not hold comments for.
     fn comment_target(
         &self,
         kind: &str,
@@ -212,6 +210,7 @@ impl Engine {
                     schema_oid(cat, name).ok_or_else(|| crate::schema_acl::schema_missing(name))?;
                 object(PG_NAMESPACE, oid)
             }
+            "large object" => Some(self.large_object_comment_target(name)?),
             // one database under every name it answers to; held by name
             "database" => Some(CommentTarget::Database {
                 name: String::from(name),
@@ -222,8 +221,7 @@ impl Engine {
     }
 }
 
-/// Where a comment's `pg_description` row points: `(objoid, classoid,
-/// objsubid)`; a database's is in `pg_shdescription`.
+/// Where a comment's `pg_description` row points; a database's is in `pg_shdescription`.
 pub(crate) fn description_row(cat: &Catalog, target: &CommentTarget) -> Option<(u32, u32, i32)> {
     match target {
         // a dropped object's comments went with its OID (`prune_comments`)
@@ -239,12 +237,13 @@ pub(crate) fn description_row(cat: &Catalog, target: &CommentTarget) -> Option<(
             Some((*table, PG_CLASS, i32::from(schema.attnum_of(at))))
         }
         CommentTarget::Database { .. } => None,
+        CommentTarget::LargeObject { oid, .. } => (*target == cat.large_object_comment(*oid))
+            .then_some((*oid, spg_storage::PG_LARGEOBJECT, 0)),
     }
 }
 
-/// Re-key the comments an image before FILE_VERSION 110 held by
-/// `"<kind>:<name>"`, once its objects have their numbers; one that names
-/// nothing still there goes, as it could not be read back.
+/// Re-key the comments an image before FILE_VERSION 110 held by `"<kind>:<name>"`, once
+/// its objects have their numbers; one naming nothing still there goes.
 pub(crate) fn adopt_legacy(cat: &mut Catalog) {
     for (key, text) in cat.take_legacy_comments() {
         let Some((kind, name)) = key.split_once(':') else {

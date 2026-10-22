@@ -52,6 +52,7 @@ impl Parser {
                 | "role"
                 | "constraint"
                 | "trigger"
+                | "large"
         ) && !self.at_ts_configuration()
         {
             self.consume_until_statement_boundary();
@@ -67,6 +68,25 @@ impl Parser {
         }
         if matches!(kind.as_str(), "constraint" | "trigger") {
             return self.comment_on_member(kind);
+        }
+        if kind == "large" {
+            self.expect_keyword_ident("object")?;
+            let name = match self.advance() {
+                Token::Integer(n) => alloc::format!("{n}"),
+                other => {
+                    return Err(
+                        self.err(alloc::format!("expected large object oid, got {other:?}"))
+                    );
+                }
+            };
+            let comment = self.comment_text()?;
+            let kind = String::from("large object");
+            return Ok(Statement::CommentOn {
+                kind,
+                name,
+                args: None,
+                comment,
+            });
         }
         let name = self.comment_object_name(&kind)?;
         // `COMMENT ON FUNCTION f(int, text)`: the signature picks the overload

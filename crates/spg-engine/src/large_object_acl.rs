@@ -25,10 +25,9 @@ fn missing(oid: u32) -> EngineError {
 impl Engine {
     /// The role that owns large object `oid`.
     pub(crate) fn large_object_owner(&self, oid: u32) -> String {
-        let key = alloc::format!("{oid}");
-        let recorded = self
-            .active_catalog()
-            .object_owner(NonTableKind::LargeObject, &key);
+        let cat = self.active_catalog();
+        let recorded =
+            cat.object_owner(NonTableKind::LargeObject, &cat.large_object_owner_key(oid));
         String::from(RoleDirectory::of(self).owner_name(recorded))
     }
 
@@ -40,18 +39,18 @@ impl Engine {
     /// The role creating large object `oid` owns it.
     pub(crate) fn note_large_object_owner(&mut self, oid: u32) {
         let role = String::from(self.current_role());
-        self.active_catalog_mut().set_object_owner(
-            NonTableKind::LargeObject,
-            &alloc::format!("{oid}"),
-            &role,
-        );
+        let key = self.active_catalog().large_object_owner_key(oid);
+        (self.active_catalog_mut()).set_object_owner(NonTableKind::LargeObject, &key, &role);
     }
 
     /// An unlinked large object's owner and privileges go with it.
     pub(crate) fn forget_large_object(&mut self, oid: u32) {
         let cat = self.active_catalog_mut();
-        cat.clear_object_owner(NonTableKind::LargeObject, &alloc::format!("{oid}"));
+        let key = cat.large_object_owner_key(oid);
+        cat.clear_object_owner(NonTableKind::LargeObject, &key);
         cat.set_object_acl(KIND, oid, None);
+        let comment = cat.large_object_comment(oid);
+        cat.set_comment(comment, None);
     }
 
     /// Refuse a role that does not own large object `oid`; a missing one is
@@ -152,14 +151,28 @@ impl Engine {
             list::change_owner(&mut acl, &old, role);
             cat.set_object_acl(KIND, oid, Some(acl));
         }
-        cat.set_object_owner(NonTableKind::LargeObject, written, role);
+        let key = cat.large_object_owner_key(oid);
+        cat.set_object_owner(NonTableKind::LargeObject, &key, role);
         Ok(())
+    }
+
+    /// What `COMMENT ON LARGE OBJECT n` is on, refused as PostgreSQL does.
+    pub(crate) fn large_object_comment_target(
+        &self,
+        written: &str,
+    ) -> Result<spg_storage::CommentTarget, EngineError> {
+        let oid = written.parse::<u32>().unwrap_or(u32::MAX);
+        if self.active_catalog().large_object(oid).is_none() {
+            return Err(missing(oid));
+        }
+        self.require_large_object_owner(oid)?;
+        Ok(self.active_catalog().large_object_comment(oid))
     }
 
     /// `pg_largeobject_metadata`'s `lomowner` and `lomacl` for `oid`.
     pub(crate) fn large_object_metadata(&self, oid: u32) -> (i64, Option<String>) {
-        let key = alloc::format!("{oid}");
         let cat = self.active_catalog();
+        let key = cat.large_object_owner_key(oid);
         let owner =
             RoleDirectory::of(self).owner_oid(cat.object_owner(NonTableKind::LargeObject, &key));
         (owner, list::render(cat.object_acl_of(KIND, oid)))

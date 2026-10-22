@@ -188,9 +188,9 @@ impl Engine {
                 Owned::Schema(s.clone()),
             ));
         }
-        for lo in cat.large_objects().keys() {
-            if owns(cat.object_owner(NonTableKind::LargeObject, &alloc::format!("{lo}"))) {
-                out.push((*lo, Owned::LargeObject(*lo)));
+        for (lo, _) in cat.large_objects() {
+            if owns(cat.object_owner(NonTableKind::LargeObject, &cat.large_object_owner_key(lo))) {
+                out.push((lo, Owned::LargeObject(lo)));
             }
         }
         for p in cat.publications() {

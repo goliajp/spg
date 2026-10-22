@@ -205,6 +205,7 @@ impl Catalog {
         self.forget_database_publications(&prefix);
         self.forget_database_extensions(&prefix);
         self.forget_database_builtin_acls(db);
+        self.forget_database_large_objects(db);
     }
 
     /// 9.2.0 — the schemas of database `old`, now of `new`.
@@ -233,5 +234,6 @@ impl Catalog {
         self.move_database_publications(&prefix, &format!("{new}{sep}"));
         self.move_database_extensions(&prefix, &format!("{new}{sep}"));
         self.move_database_builtin_acls(old, new);
+        self.move_database_large_objects(old, new);
     }
 }

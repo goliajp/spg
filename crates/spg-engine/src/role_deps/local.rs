@@ -201,6 +201,18 @@ pub(super) fn dependencies(cat: &Catalog, role: &str, out: &mut Vec<Dep>) {
             object(out, i64::from(oid), &what, false, names(Some(acl), role));
         }
     }
+    for (oid, _) in cat.large_objects() {
+        let key = cat.large_object_owner_key(oid);
+        let owns = is(cat.object_owner(NonTableKind::LargeObject, &key), role);
+        let what = alloc::format!("large object {oid}");
+        object(
+            out,
+            i64::from(oid),
+            &what,
+            owns,
+            names(cat.object_acl_of(b'l', oid), role),
+        );
+    }
     for name in (cat.extensions().keys()).filter(|e| is(cat.extension_owner(e), role)) {
         let oid = cat.extension_oid(name).map_or(0, i64::from);
         object(out, oid, &alloc::format!("extension {name}"), true, false);

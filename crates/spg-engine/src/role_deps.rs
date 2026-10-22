@@ -13,7 +13,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_storage::{AclItem, NonTableKind};
+use spg_storage::AclItem;
 
 use crate::Engine;
 
@@ -64,18 +64,6 @@ impl Engine {
         }
         local::dependencies(cat, role, &mut out);
         out.extend(self.dependencies_elsewhere(role));
-        for oid in cat.large_objects().keys() {
-            let key = alloc::format!("{oid}");
-            let owns = is(cat.object_owner(NonTableKind::LargeObject, &key), role);
-            let granted = names(cat.object_acl_of(b'l', *oid), role);
-            object(
-                &mut out,
-                i64::from(*oid),
-                &alloc::format!("large object {oid}"),
-                owns,
-                granted,
-            );
-        }
         for (oid, name, acl) in cat.parameter_acls() {
             if names(Some(acl), role) {
                 let what = alloc::format!("parameter {name}");

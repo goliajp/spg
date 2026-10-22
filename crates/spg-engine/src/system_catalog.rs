@@ -2175,7 +2175,7 @@ pub(crate) fn synth_pg_largeobject(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
         // An empty object has no page rows at all — PG writes none.
         for (pageno, chunk) in bytes.chunks(PAGE).enumerate() {
             rows.push(Row::new(alloc::vec![
-                Value::BigInt(i64::from(*oid)),
+                Value::BigInt(i64::from(oid)),
                 Value::Int(i32::try_from(pageno).unwrap_or(i32::MAX)),
                 Value::Bytes(chunk.to_vec().into()),
             ]));
@@ -2197,11 +2197,10 @@ pub(crate) fn synth_pg_largeobject_metadata(
     ];
     let rows: Vec<Row<'static>> = cat
         .large_objects()
-        .keys()
-        .map(|oid| {
-            let (owner, acl) = eng.map_or((10, None), |e| e.large_object_metadata(*oid));
+        .map(|(oid, _)| {
+            let (owner, acl) = eng.map_or((10, None), |e| e.large_object_metadata(oid));
             Row::new(alloc::vec![
-                Value::BigInt(i64::from(*oid)),
+                Value::BigInt(i64::from(oid)),
                 Value::BigInt(owner),
                 acl.map_or(Value::Null, crate::acl::list::acl_value),
             ])

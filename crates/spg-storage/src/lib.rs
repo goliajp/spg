@@ -72,6 +72,7 @@ mod type_names;
 mod type_table;
 pub use type_table::{LocalTable, TypeTable, stored_type_key};
 mod builtin_acls;
+mod large_objects;
 mod type_refs;
 mod unlogged;
 mod user_casts;
@@ -5591,7 +5592,7 @@ pub struct Catalog {
     aggregates: CowMeta<BTreeMap<String, AggregateDef>>,
     hidden_builtins: CowMeta<alloc::collections::BTreeSet<(OidClass, u32)>>,
     /// Large objects by OID, each one byte string (`pg_largeobject` pages on read).
-    large_objects: CowMeta<alloc::collections::BTreeMap<u32, Vec<u8>>>,
+    large_objects: CowMeta<alloc::collections::BTreeMap<(String, u32), Vec<u8>>>,
     /// Sequences `CREATE SEQUENCE` made; `nextval` advances them here
     /// (FILE_VERSION 26+).
     sequences: CowMeta<BTreeMap<String, SequenceDef>>,
@@ -7050,83 +7051,6 @@ impl Catalog {
 
     pub fn rules_mut(&mut self) -> &mut Vec<RuleDef> {
         self.rules.make_mut()
-    }
-
-    /// v7.39 (round 287) — every large object, ascending by OID.
-    #[must_use]
-    pub fn large_objects(&self) -> &alloc::collections::BTreeMap<u32, Vec<u8>> {
-        &self.large_objects
-    }
-
-    /// The bytes of one large object, or `None` when no such OID exists.
-    #[must_use]
-    pub fn large_object(&self, oid: u32) -> Option<&[u8]> {
-        self.large_objects.get(&oid).map(Vec::as_slice)
-    }
-
-    /// Create a large object. `oid` of 0 means "pick one" — PG's
-    /// `lo_create(0)` / `lo_creat(-1)` spelling. Errors when the
-    /// requested OID is taken.
-    pub fn create_large_object(&mut self, oid: u32, bytes: Vec<u8>) -> Result<u32, String> {
-        let id = if oid == 0 {
-            self.next_large_object_oid()
-        } else {
-            oid
-        };
-        if self.large_objects.contains_key(&id) {
-            return Err(format!("large object {id} already exists"));
-        }
-        self.large_objects.make_mut().insert(id, bytes);
-        Ok(id)
-    }
-
-    /// Overwrite `len` bytes at `offset` (0-based), growing the object
-    /// with zero bytes if the write starts past the end — PG's
-    /// `lo_put` semantics.
-    pub fn put_large_object(&mut self, oid: u32, offset: usize, data: &[u8]) -> Result<(), String> {
-        let Some(buf) = self.large_objects.make_mut().get_mut(&oid) else {
-            return Err(format!("large object {oid} does not exist"));
-        };
-        let end = offset.saturating_add(data.len());
-        if buf.len() < end {
-            buf.resize(end, 0);
-        }
-        buf[offset..end].copy_from_slice(data);
-        Ok(())
-    }
-
-    /// v7.39 (round 306) — `lo_truncate`. PG's truncate sets the object
-    /// to exactly `len` bytes in BOTH directions: it shortens, and it
-    /// GROWS with zero fill when `len` exceeds the current size
-    /// (measured — `lo_truncate(fd, 8)` over a 4-byte object leaves
-    /// eight bytes, the last four zero).
-    pub fn truncate_large_object(&mut self, oid: u32, len: usize) -> Result<(), String> {
-        let Some(buf) = self.large_objects.make_mut().get_mut(&oid) else {
-            return Err(format!("large object {oid} does not exist"));
-        };
-        buf.resize(len, 0);
-        Ok(())
-    }
-
-    /// Remove a large object. `false` when the OID was not there.
-    pub fn unlink_large_object(&mut self, oid: u32) -> bool {
-        self.large_objects.make_mut().remove(&oid).is_some()
-    }
-
-    /// The next free OID in PG's user band.
-    /// v7.39 (round 343, V40) — large objects have their own oid band.
-    /// It used to start at 16_384, which is where user TABLES start, so
-    /// the first large object and the first table shared an oid — and
-    /// `pg_largeobject_metadata.oid` is joinable against `pg_class.oid`,
-    /// so a join across them matched a row that has nothing to do with
-    /// it. (PG cannot collide: every oid there comes off one counter.)
-    /// An object already stored keeps the oid it was given; only new
-    /// ones land in the band.
-    fn next_large_object_oid(&self) -> u32 {
-        self.large_objects
-            .keys()
-            .next_back()
-            .map_or(500_000, |m| m.saturating_add(1))
     }
 
     /// v7.39 (round 139) — register a RULE. Its target relation (table or view)
@@ -9615,8 +9539,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences; v127
 /// replica identities; v128 a trigger's REPLICA / ALWAYS firing; v129 a foreign key's;
 /// v130 a rule's; v131 a trigger's transition tables; v132 a view's column defaults; v133
-/// each database's ACLs of built-in types and functions.
-const FILE_VERSION: u8 = 133;
+/// each database's ACLs of built-in types and functions; v134 its large objects.
+const FILE_VERSION: u8 = 134;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11061,11 +10985,15 @@ impl Catalog {
         // extended statistics (FILE_VERSION 77+)
         self.write_statistics_ext(&mut out);
         // large objects (v78): [u32 count] then per object [u32 oid][u32 len][bytes]
+        let datadir_own = self
+            .large_objects
+            .iter()
+            .filter(|((db, _), _)| db.is_empty());
         write_u32(
             &mut out,
-            u32::try_from(self.large_objects.len()).expect("≤ 4G large objects"),
+            u32::try_from(datadir_own.clone().count()).expect("≤ 4G large objects"),
         );
-        for (oid, bytes) in self.large_objects.iter() {
+        for ((_, oid), bytes) in datadir_own {
             write_u32(&mut out, *oid);
             write_u32(
                 &mut out,
@@ -11242,6 +11170,9 @@ impl Catalog {
         }
         if version >= 133 {
             self.write_builtin_acls(&mut out);
+        }
+        if version >= 134 {
+            self.write_database_large_objects(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -11716,7 +11647,9 @@ impl Catalog {
                 let oid = cur.read_u32()?;
                 let len = cur.read_u32()? as usize;
                 let bytes = cur.read_bytes(len)?;
-                cat.large_objects.make_mut().insert(oid, bytes);
+                cat.large_objects
+                    .make_mut()
+                    .insert((String::new(), oid), bytes);
             }
         }
         // v7.39 (round 322, V46) — function-attribute block (FILE_VERSION
@@ -11899,6 +11832,11 @@ impl Catalog {
             cat.read_builtin_acls(&mut cur)?;
         } else {
             cat.file_shared_builtin_acls();
+        }
+        if version >= 134 {
+            cat.read_database_large_objects(&mut cur)?;
+        } else {
+            cat.file_shared_large_object_comments();
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

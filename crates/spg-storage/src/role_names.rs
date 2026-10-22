@@ -63,10 +63,11 @@ impl Catalog {
     /// of one every database shares.
     pub(crate) fn owner_row_here(&self, kind: NonTableKind, name: &str) -> bool {
         match kind {
-            NonTableKind::Database | NonTableKind::LargeObject => true,
-            NonTableKind::Schema | NonTableKind::Extension | NonTableKind::Publication => {
-                self.local_name(name).is_some()
-            }
+            NonTableKind::Database => true,
+            NonTableKind::Schema
+            | NonTableKind::Extension
+            | NonTableKind::Publication
+            | NonTableKind::LargeObject => self.local_name(name).is_some(),
             _ => self.in_current_database(name),
         }
     }

@@ -23,9 +23,10 @@ pub(crate) struct BuiltinAcl {
 }
 
 /// Whether `(kind, oid)` is a built-in type (`T`), function (`f`) or
-/// language (`L`), whose list each database keeps for itself.
+/// language (`L`), or a large object (`l`), whose list each database
+/// keeps for itself.
 pub(crate) fn per_database(kind: u8, oid: u32) -> bool {
-    matches!(kind, b'T' | b'f' | b'L') && oid < crate::oids::NEW_OID_FLOOR
+    kind == b'l' || matches!(kind, b'T' | b'f' | b'L') && oid < crate::oids::NEW_OID_FLOOR
 }
 
 impl Catalog {

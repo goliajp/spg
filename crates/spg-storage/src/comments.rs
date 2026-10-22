@@ -27,6 +27,8 @@ pub const PG_CONSTRAINT: u32 = 2606;
 pub const PG_TRIGGER: u32 = 2620;
 /// Roles, whose numbers the role store keeps, not this catalog.
 pub const PG_AUTHID: u32 = 1260;
+/// `pg_largeobject`, the `classoid` of a comment on a large object.
+pub const PG_LARGEOBJECT: u32 = 2613;
 
 /// OIDs below this are built in: not numbered here, never dropped.
 const FIRST_NUMBERED: u32 = 16_384;
@@ -41,6 +43,9 @@ pub enum CommentTarget {
     /// A database, by name: SPG is one database under every name it
     /// answers to, and numbers them by the order a session lists them.
     Database { name: String },
+    /// A large object, by its database (`""` the datadir's own) and OID:
+    /// two databases can each have one under a number.
+    LargeObject { database: String, oid: u32 },
 }
 
 /// The registry classes whose OIDs live in `class`.
@@ -135,7 +140,7 @@ impl Catalog {
             CommentTarget::Column { table, .. } => {
                 *table >= FIRST_NUMBERED && self.object_for_oid(OidClass::Table, *table).is_none()
             }
-            CommentTarget::Database { .. } => false,
+            CommentTarget::Database { .. } | CommentTarget::LargeObject { .. } => false,
         };
         let doomed: Vec<CommentTarget> =
             self.comments.keys().filter(|t| gone(t)).cloned().collect();
@@ -218,6 +223,11 @@ impl Catalog {
                     out.push(2);
                     write_str(out, name);
                 }
+                CommentTarget::LargeObject { database, oid } => {
+                    out.push(3);
+                    write_str(out, database);
+                    write_u32(out, *oid);
+                }
             }
             write_str_long(out, text);
         }
@@ -238,6 +248,10 @@ impl Catalog {
                 },
                 2 => CommentTarget::Database {
                     name: cur.read_str()?,
+                },
+                3 => CommentTarget::LargeObject {
+                    database: cur.read_str()?,
+                    oid: cur.read_u32()?,
                 },
                 t => {
                     return Err(StorageError::Corrupt(alloc::format!(
