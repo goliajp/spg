@@ -9,6 +9,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use spg_sql::namespace::database_of;
+
 use crate::{AclItem, Catalog, NonTableKind, TableSchema};
 
 fn rename(name: &mut String, old: &str, new: &str) -> bool {
@@ -49,20 +51,35 @@ impl Catalog {
         self.retarget_role(old, new, true);
     }
 
-    /// `REASSIGN OWNED BY old TO new`: what `old` owns, `new` owns; its
-    /// grants and policies stay `old`'s.
+    /// `REASSIGN OWNED BY old TO new`: what `old` owns in the session's
+    /// database, and the databases it owns, `new` owns; its grants and
+    /// policies stay `old`'s.
     pub fn reassign_owned(&mut self, old: &str, new: &str) {
         self.reassign_owned_acls(old, new);
         self.retarget_role(old, new, false);
     }
 
+    /// Whether an owner row is of an object of the session's database, or
+    /// of one every database shares.
+    pub(crate) fn owner_row_here(&self, kind: NonTableKind, name: &str) -> bool {
+        match kind {
+            NonTableKind::Database | NonTableKind::LargeObject => true,
+            NonTableKind::Schema | NonTableKind::Extension | NonTableKind::Publication => {
+                self.local_name(name).is_some()
+            }
+            _ => self.in_current_database(name),
+        }
+    }
+
     /// Owners of `old` become `new`, and with `grants` every grant and
-    /// policy naming it too.
+    /// policy naming it too; without, in the session's database alone.
     fn retarget_role(&mut self, old: &str, new: &str, grants: bool) {
+        let here = self.names().database.clone();
+        let in_scope = |key: &str| grants || database_of(key) == here.as_deref();
         let tables: Vec<String> = self
             .tables
             .iter()
-            .filter(|t| table_names(&t.schema, old))
+            .filter(|t| in_scope(&t.schema.name) && table_names(&t.schema, old))
             .map(|t| t.schema.name.clone())
             .collect();
         for key in tables {
@@ -87,9 +104,11 @@ impl Catalog {
             }
         }
         if self.functions.values().any(|f| {
-            f.owner.as_deref() == Some(old) || f.acl.as_deref().is_some_and(|a| acl_names(a, old))
+            in_scope(&f.name)
+                && (f.owner.as_deref() == Some(old)
+                    || f.acl.as_deref().is_some_and(|a| acl_names(a, old)))
         }) {
-            for f in self.functions.make_mut().values_mut() {
+            for f in (self.functions.make_mut().values_mut()).filter(|f| in_scope(&f.name)) {
                 rename_owner(&mut f.owner, old, new);
                 if let Some(a) = f.acl.as_mut().filter(|_| grants) {
                     rename_acl(a, old, new);
@@ -99,9 +118,10 @@ impl Catalog {
         let sequences: Vec<String> = self
             .sequences
             .iter()
-            .filter(|(_, d)| {
-                d.owner.as_deref() == Some(old)
-                    || d.acl.as_deref().is_some_and(|a| acl_names(a, old))
+            .filter(|(k, d)| {
+                in_scope(k)
+                    && (d.owner.as_deref() == Some(old)
+                        || d.acl.as_deref().is_some_and(|a| acl_names(a, old)))
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -114,46 +134,30 @@ impl Catalog {
                 }
             }
         }
-        if self
-            .aggregates
-            .values()
-            .any(|d| d.owner.as_deref() == Some(old))
-        {
-            for d in self.aggregates.make_mut().values_mut() {
+        if (self.aggregates.iter()).any(|(k, d)| in_scope(k) && d.owner.as_deref() == Some(old)) {
+            for (_, d) in (self.aggregates.make_mut().iter_mut()).filter(|(k, _)| in_scope(k)) {
                 rename_owner(&mut d.owner, old, new);
             }
         }
-        if self
-            .conversions
-            .values()
-            .any(|d| d.owner.as_deref() == Some(old))
-        {
-            for d in self.conversions.make_mut().values_mut() {
+        if (self.conversions.iter()).any(|(k, d)| in_scope(k) && d.owner.as_deref() == Some(old)) {
+            for (_, d) in (self.conversions.make_mut().iter_mut()).filter(|(k, _)| in_scope(k)) {
                 rename_owner(&mut d.owner, old, new);
             }
         }
-        if self
-            .collations
-            .values()
-            .any(|d| d.owner.as_deref() == Some(old))
-        {
-            for d in self.collations.make_mut().values_mut() {
+        if (self.collations.iter()).any(|(k, d)| in_scope(k) && d.owner.as_deref() == Some(old)) {
+            for (_, d) in (self.collations.make_mut().iter_mut()).filter(|(k, _)| in_scope(k)) {
                 rename_owner(&mut d.owner, old, new);
             }
         }
-        if self
-            .ts_configs
-            .values()
-            .any(|d| d.owner.as_deref() == Some(old))
-        {
-            for d in self.ts_configs.make_mut().values_mut() {
+        if (self.ts_configs.iter()).any(|(k, d)| in_scope(k) && d.owner.as_deref() == Some(old)) {
+            for (_, d) in (self.ts_configs.make_mut().iter_mut()).filter(|(k, _)| in_scope(k)) {
                 rename_owner(&mut d.owner, old, new);
             }
         }
         let owned: Vec<(NonTableKind, String)> = self
             .object_owners
             .iter()
-            .filter(|(_, o)| *o == old)
+            .filter(|((kind, name), o)| *o == old && (grants || self.owner_row_here(*kind, name)))
             .map(|(k, _)| k.clone())
             .collect();
         for (kind, name) in owned {

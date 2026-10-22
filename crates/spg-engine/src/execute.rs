@@ -2705,37 +2705,28 @@ impl Engine {
                 what,
                 collation,
                 name,
+                owner,
             } => {
                 self.require_no_transaction_block(&what)?;
                 // the collation is not a no-op: an ORDER BY answers by it
                 let mut modified_catalog = false;
                 if name.is_some() {
+                    self.check_create_database_owner(owner.as_deref())?;
                     self.check_create_database()?;
                 }
                 // recorded so `pg_database` lists it
                 if let Some(n) = &name
                     && self.active_catalog_mut().record_created_database(n)
                 {
-                    self.record_database_owner(n);
+                    self.record_database_owner(n, owner.as_deref());
                     modified_catalog = true;
                 }
                 if let Some(c) = collation {
                     if self.declare_database_collation(&c)? {
                         modified_catalog = true;
-                        // v7.38.19 — and say so. SPG serves ONE database
-                        // and answers to any name, so a collation asked
-                        // for by any name is server-wide; under
-                        // PostgreSQL's model nothing a CREATE DATABASE
-                        // does can reach an existing database, and
-                        // sentori watched a statement naming `dd` change
-                        // how `d` compares text. The behaviour is what
-                        // being single-database means and cannot be
-                        // fixed without a second database; being silent
-                        // about it can be.
-                        // 9.0.0 (C8) — a database made here owns its
-                        // relations, but the COLLATION is still one
-                        // setting for the whole datadir: index keys are
-                        // built under it, and they are not per database.
+                        // the collation is one setting for the whole
+                        // datadir, as index keys are built under it; on
+                        // PostgreSQL it is the new database's alone
                         self.warning(alloc::format!(
                             "SPG stores one collation per datadir, so {c:?} now \
                              applies to every database it holds. PostgreSQL \

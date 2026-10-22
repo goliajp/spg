@@ -28,11 +28,28 @@ impl Engine {
         )))
     }
 
-    /// The role that ran `CREATE DATABASE name` owns it.
-    pub(crate) fn record_database_owner(&mut self, name: &str) {
-        let me = String::from(self.current_role());
+    /// `CREATE DATABASE … OWNER role`: a role that exists, and one the
+    /// role running it can become.
+    pub(crate) fn check_create_database_owner(
+        &self,
+        owner: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let Some(role) = owner else {
+            return Ok(());
+        };
+        if !self.role_exists(role) {
+            return Err(EngineError::Unsupported(format!(
+                "role \"{role}\" does not exist"
+            )));
+        }
+        self.require_can_set_role(role)
+    }
+
+    /// The role `OWNER` names owns a new database, else the role that made it.
+    pub(crate) fn record_database_owner(&mut self, name: &str, owner: Option<&str>) {
+        let owner = String::from(owner.unwrap_or(self.current_role()));
         self.active_catalog_mut()
-            .set_object_owner(NonTableKind::Database, name, &me);
+            .set_object_owner(NonTableKind::Database, name, &owner);
     }
 
     /// The owner `pg_database.datdba` names; the bootstrap superuser for a

@@ -475,13 +475,12 @@ pub enum Statement {
     /// transaction block.
     NoOpPreventedInTransaction {
         what: String,
-        /// `LOCALE` / `LC_COLLATE` (SPG has no separate ctype): every text
-        /// comparison follows it, so it is not a no-op.
+        /// `LOCALE` / `LC_COLLATE`, which every text comparison follows.
         collation: Option<String>,
-        /// v7.38.19 — the database's name, so `pg_database` can list one
-        /// that was created and can be connected to. It was thrown away
-        /// with the rest of the statement.
+        /// The database's name, which `pg_database` lists.
         name: Option<String>,
+        /// `OWNER role`; `None` for the role running it.
+        owner: Option<String>,
     },
     /// `DROP AGGREGATE [IF EXISTS] name(argtypes)[, …] [CASCADE]`; `(*)`
     /// is no argument types.

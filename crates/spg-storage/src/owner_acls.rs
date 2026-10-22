@@ -43,10 +43,12 @@ impl Catalog {
     /// change rewrites them; called before the owners themselves change.
     pub(crate) fn reassign_owned_acls(&mut self, old: &str, new: &str) {
         let owned = |o: Option<&str>| o == Some(old);
+        let here = self.names().database.clone();
+        let in_scope = |key: &str| spg_sql::namespace::database_of(key) == here.as_deref();
         let tables: Vec<String> = self
             .tables
             .iter()
-            .filter(|t| owned(t.schema.owner.as_deref()))
+            .filter(|t| in_scope(&t.schema.name) && owned(t.schema.owner.as_deref()))
             .map(|t| t.schema.name.clone())
             .collect();
         for key in tables {
@@ -60,9 +62,11 @@ impl Catalog {
                 }
             }
         }
-        if self.functions.values().any(|f| owned(f.owner.as_deref())) {
+        let mine = |f: &crate::FunctionDef| in_scope(&f.name) && owned(f.owner.as_deref());
+        if self.functions.values().any(mine) {
             for f in self.functions.make_mut().values_mut() {
-                if let Some(a) = f.acl.as_mut().filter(|_| owned(f.owner.as_deref())) {
+                let mine = mine(f);
+                if let Some(a) = f.acl.as_mut().filter(|_| mine) {
                     acl_new_owner(a, old, new);
                 }
             }
@@ -70,7 +74,7 @@ impl Catalog {
         let sequences: Vec<String> = self
             .sequences
             .iter()
-            .filter(|(_, d)| owned(d.owner.as_deref()))
+            .filter(|(k, d)| in_scope(k) && owned(d.owner.as_deref()))
             .map(|(k, _)| k.clone())
             .collect();
         for key in sequences {
@@ -87,14 +91,14 @@ impl Catalog {
         let mut by_oid: Vec<(u8, u32)> = self
             .aggregates
             .iter()
-            .filter(|(_, d)| owned(d.owner.as_deref()))
+            .filter(|(k, d)| in_scope(k) && owned(d.owner.as_deref()))
             .filter_map(|(k, _)| self.oid_of(OidClass::Function, k))
             .map(|oid| (b'a', oid))
             .collect();
         let objects: Vec<(NonTableKind, String)> = self
             .object_owners
             .iter()
-            .filter(|(_, o)| *o == old)
+            .filter(|((kind, name), o)| *o == old && self.owner_row_here(*kind, name))
             .map(|(k, _)| k.clone())
             .collect();
         for (kind, name) in objects {

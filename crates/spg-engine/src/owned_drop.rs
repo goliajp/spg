@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::RoutineKind;
+use spg_sql::namespace::written_key;
 use spg_storage::{NonTableKind, OidClass};
 
 use crate::{Engine, EngineError};
@@ -115,7 +116,7 @@ impl Engine {
         let cat = self.active_catalog();
         let oid = |class: OidClass, key: &str| cat.oid_of(class, key).unwrap_or(u32::MAX);
         let mut out: Vec<(u32, Owned)> = Vec::new();
-        for k in cat.views_all().keys() {
+        for k in cat.views_here() {
             if owns(cat.object_owner(NonTableKind::View, k)) {
                 out.push((oid(OidClass::View, k), Owned::View(k.clone())));
             }
@@ -135,7 +136,7 @@ impl Engine {
             }
         }
         out.extend(tables);
-        for (k, d) in cat.sequences_all() {
+        for (k, d) in (cat.sequences_all().iter()).filter(|(k, _)| cat.in_current_database(k)) {
             if owns(d.owner.as_deref()) {
                 out.push((oid(OidClass::Sequence, k), Owned::Sequence(k.clone())));
             }
@@ -146,7 +147,7 @@ impl Engine {
             let args = types(&a.args_repr);
             out.push((u32::MAX, Owned::Aggregate(a.name.clone(), args)));
         }
-        for (k, f) in cat.functions() {
+        for (k, f) in cat.functions_here() {
             if owns(f.owner.as_deref()) {
                 let args = types(&f.args_repr);
                 out.push((
@@ -212,7 +213,7 @@ impl Engine {
             }
             Owned::Function(n, a) => self.exec_drop_function(
                 RoutineKind::Function,
-                &[(n.clone(), Some(a.clone()))],
+                &[(written_key(n), Some(a.clone()))],
                 true,
                 true,
             ),

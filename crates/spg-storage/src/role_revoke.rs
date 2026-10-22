@@ -1,12 +1,14 @@
 //! Every privilege granted to a role taken back, as `DROP OWNED BY`
-//! revokes them: on relations and their columns, sequences, functions,
-//! schemas, the database, types and views, and the default privileges the
-//! role holds or set.
+//! revokes them: on the session database's relations and their columns,
+//! sequences, functions, schemas, types and views, and the default
+//! privileges the role holds or set there; on the databases themselves,
+//! which every database shares. Another database's objects keep theirs.
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{AclItem, Catalog, NonTableKind};
+use crate::{AclItem, Catalog, NonTableKind, OidClass};
 
 fn granted(items: &[AclItem], role: &str) -> bool {
     items.iter().any(|a| a.grantee == role)
@@ -25,8 +27,9 @@ impl Catalog {
             .iter()
             .filter(|t| {
                 let s = &t.schema;
-                s.acl.as_deref().is_some_and(|a| granted(a, role))
-                    || s.columns.iter().any(|c| granted(&c.acl, role))
+                self.in_current_database(&s.name)
+                    && (s.acl.as_deref().is_some_and(|a| granted(a, role))
+                        || s.columns.iter().any(|c| granted(&c.acl, role)))
             })
             .map(|t| t.schema.name.clone())
             .collect();
@@ -41,13 +44,13 @@ impl Catalog {
                 }
             }
         }
-        if self
-            .functions
-            .values()
-            .any(|f| f.acl.as_deref().is_some_and(|a| granted(a, role)))
+        let here = self.names().database.clone();
+        let in_here = |key: &str| spg_sql::namespace::database_of(key) == here.as_deref();
+        if (self.functions.values())
+            .any(|f| in_here(&f.name) && f.acl.as_deref().is_some_and(|a| granted(a, role)))
         {
             for f in self.functions.make_mut().values_mut() {
-                if let Some(a) = &mut f.acl {
+                if let Some(a) = f.acl.as_mut().filter(|_| in_here(&f.name)) {
                     revoke(a, role);
                 }
             }
@@ -55,7 +58,7 @@ impl Catalog {
         let sequences: Vec<String> = self
             .sequences
             .iter()
-            .filter(|(_, d)| d.acl.as_deref().is_some_and(|a| granted(a, role)))
+            .filter(|(k, d)| in_here(k) && d.acl.as_deref().is_some_and(|a| granted(a, role)))
             .map(|(k, _)| k.clone())
             .collect();
         for key in sequences {
@@ -69,9 +72,16 @@ impl Catalog {
                 revoke(a, role);
             }
         }
-        if self.schema_acls.values().any(|a| granted(a, role)) {
-            for a in self.schema_acls.make_mut().values_mut() {
-                revoke(a, role);
+        if (self.schema_acls.iter()).any(|(k, a)| self.local_name(k).is_some() && granted(a, role))
+        {
+            let keys: Vec<String> = (self.schema_acls.keys())
+                .filter(|k| self.local_name(k).is_some())
+                .cloned()
+                .collect();
+            for k in keys {
+                if let Some(a) = self.schema_acls.make_mut().get_mut(&k) {
+                    revoke(a, role);
+                }
             }
         }
         if self
@@ -82,25 +92,61 @@ impl Catalog {
         {
             revoke(a, role);
         }
+        let elsewhere = self.objects_elsewhere();
         if self.object_acls.values().any(|a| granted(a, role)) {
-            for a in self.object_acls.make_mut().values_mut() {
-                revoke(a, role);
+            for (k, a) in self.object_acls.make_mut().iter_mut() {
+                if !elsewhere.contains(k) {
+                    revoke(a, role);
+                }
             }
         }
-        self.edit_view_column_acls(|_, a| revoke(a, role));
+        self.edit_view_column_acls(|oid, a| {
+            if !elsewhere.contains(&(b'v', oid)) {
+                revoke(a, role);
+            }
+        });
         self.view_column_acls
             .make_mut()
             .retain(|_, a| !a.is_empty());
-        if self
-            .default_acls
-            .iter()
-            .any(|((owner, _, _), a)| owner == role || granted(a, role))
+        let mine = |(owner, schema, _): &(String, String, u8)| {
+            owner == role && self.local_name(schema).is_some()
+        };
+        let here: Vec<_> = (self.default_acls.keys())
+            .filter(|(_, schema, _)| self.local_name(schema).is_some())
+            .cloned()
+            .collect();
+        if (self.default_acls.iter())
+            .any(|(k, a)| here.contains(k) && (mine(k) || granted(a, role)))
         {
+            let gone: Vec<_> = here.iter().filter(|k| mine(k)).cloned().collect();
             let acls = self.default_acls.make_mut();
-            acls.retain(|(owner, _, _), _| owner != role);
-            for a in acls.values_mut() {
-                revoke(a, role);
+            for k in &here {
+                if gone.contains(k) {
+                    acls.remove(k);
+                } else if let Some(a) = acls.get_mut(k) {
+                    revoke(a, role);
+                }
             }
         }
+    }
+
+    /// The views, types and aggregates another database made, as their ACLs
+    /// are filed: by kind and number.
+    fn objects_elsewhere(&self) -> BTreeSet<(u8, u32)> {
+        let elsewhere = |k: &String| !self.in_current_database(k);
+        let mut out = BTreeSet::new();
+        for k in self.views_all().keys().filter(|k| elsewhere(k)) {
+            out.extend(self.oid_of(OidClass::View, k).map(|o| (b'v', o)));
+        }
+        let types = (self.enum_types.keys())
+            .chain(self.domain_types.keys())
+            .chain(self.composite_types.keys());
+        for k in types.filter(|k| elsewhere(k)) {
+            out.extend(self.oid_of(OidClass::Type, k).map(|o| (b'T', o)));
+        }
+        for a in self.aggregates.values().filter(|a| elsewhere(&a.name)) {
+            out.extend(self.oid_of(OidClass::Function, &a.key()).map(|o| (b'a', o)));
+        }
+        out
     }
 }
