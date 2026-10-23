@@ -81,7 +81,12 @@ fn changes_state(f: &FunctionDef) -> bool {
 /// A PL/pgSQL function whose body writes.
 fn writes(f: &FunctionDef) -> bool {
     f.language.eq_ignore_ascii_case("plpgsql")
-        && spg_sql::parse_function_body(f.body.trim()).is_ok_and(|b| body_writes(&b))
+        && spg_sql::parse_function_body(f.body.trim()).is_ok_and(|b| block_writes(f, &b))
+}
+
+/// Whether `f`'s body `block` writes, a large object too.
+pub(crate) fn block_writes(f: &FunctionDef, block: &spg_sql::ast::PlPgSqlBlock) -> bool {
+    body_writes(block) || large_objects::names_writing(&f.body)
 }
 
 impl Engine {

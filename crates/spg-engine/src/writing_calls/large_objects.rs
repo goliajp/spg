@@ -42,6 +42,18 @@ pub(crate) fn large_object_value_expr(v: spg_storage::Value<'static>) -> Expr {
     }
 }
 
+/// Whether `text` calls a large-object function, which may write.
+pub(crate) fn names_writing(text: &str) -> bool {
+    use spg_sql::lexer::Token;
+    let Ok(tokens) = spg_sql::lexer::tokenize(text) else {
+        return false;
+    };
+    tokens.windows(2).any(|w| match w {
+        [Token::Ident(f), Token::LParen] => large_object_function(f).is_some(),
+        _ => false,
+    })
+}
+
 /// The value `v` of a call of `name` with `n` arguments as an expression of
 /// the type it returns: an oid is no integer to `pg_typeof`.
 pub(crate) fn typed_value_expr(name: &str, n: usize, v: spg_storage::Value<'static>) -> Expr {

@@ -6415,9 +6415,8 @@ impl crate::Engine {
         args: &spg_storage::Row<'static>,
     ) -> Result<Value<'static>, EvalError> {
         let block = plpgsql_block(self, def, &args.values)?;
-        // a body that writes is left to the caller that can let it, before
-        // any of it runs
-        if crate::writing_calls::body_writes(&block) {
+        // a body that writes is left to a caller that can let it, before it runs
+        if crate::writing_calls::block_writes(def, &block) {
             let def = alloc::boxed::Box::new(def.clone());
             return Err(EvalError::WritingCall {
                 def,

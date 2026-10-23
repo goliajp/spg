@@ -18811,14 +18811,13 @@ pub(crate) fn call_user_function<'v>(
     .or_else(|e| crate::plpgsql::errors::casting_return_of(plpgsql, def, e))
 }
 
-/// v7.39 (read01 round 64) — is this plpgsql body just `BEGIN RETURN <expr>; END`?
-/// That shape needs no interpreter and no engine, so it stays on the pure
-/// expression path — which is also what lets it work in a bare context.
+/// Whether this body is just `BEGIN RETURN <expr>; END`, changing no large object.
 fn plpgsql_is_single_return(def: &spg_storage::FunctionDef) -> bool {
     let Ok(block) = spg_sql::parse_function_body(def.body.trim()) else {
         return false;
     };
-    block.declarations.is_empty()
+    !crate::writing_calls::large_objects::names_writing(&def.body)
+        && block.declarations.is_empty()
         && block.exception_handlers.is_empty()
         && block.statements.len() == 1
         && matches!(

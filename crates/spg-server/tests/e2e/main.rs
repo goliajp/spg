@@ -354,6 +354,7 @@ mod e2e_json_timestamptz_wire_v7409;
 mod e2e_key_wait_holds_table_920;
 mod e2e_language_ddl_920;
 mod e2e_large_object_correlated_920;
+mod e2e_large_object_plpgsql_920;
 mod e2e_large_object_privileges_920;
 mod e2e_large_object_subqueries_920;
 mod e2e_lateral_item_types_920;
