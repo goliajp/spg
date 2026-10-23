@@ -227,6 +227,7 @@ pub(crate) fn listed_procs()
         .chain(super::selectivity_procs::FUNCS)
         .chain(super::agg_support_procs::FUNCS)
         .chain(super::ri_triggers::FUNCS)
+        .chain(super::lo_procs::FUNCS)
 }
 
 /// The built-in routines a GRANT or a call can name, with their argument
@@ -266,4 +267,31 @@ pub(crate) fn builtin_aggregate_takes(name: &str, oids: &[u32]) -> bool {
         .iter()
         .filter(|(_, n, kind, ..)| *n == name && *kind == "a")
         .any(|(oid, ..)| super::proc_argtypes::proc_argtypes(*oid) == Some(oids))
+}
+
+impl crate::Engine {
+    /// The function a fastpath call names by `oid`: how SQL calls it, the
+    /// types it takes and the type it returns; `None` for no such function.
+    #[must_use]
+    pub fn fastpath_function(
+        &self,
+        oid: u32,
+    ) -> Option<(alloc::string::String, alloc::vec::Vec<u32>, u32)> {
+        let cat = self.active_catalog();
+        if let Some(f) = user_function_for_oid(cat, i64::from(oid)) {
+            let call = spg_sql::namespace::written_sql(&f.name, true);
+            let returns = u32::try_from(declared_return_oid(cat, &f.returns)).unwrap_or(0);
+            return Some((call, declared_arg_oids(cat, &f.args_repr), returns));
+        }
+        let (_, name, _, types) =
+            builtin_routines().find(|p| p.0 == i64::from(oid) && p.2 != "a")?;
+        let returns = listed_procs()
+            .find(|p| p.0 == i64::from(oid))
+            .map_or(0, |p| p.4);
+        let call = alloc::format!(
+            "pg_catalog.{}",
+            spg_sql::namespace::written_sql(name, false)
+        );
+        Some((call, types.to_vec(), u32::try_from(returns).unwrap_or(0)))
+    }
 }

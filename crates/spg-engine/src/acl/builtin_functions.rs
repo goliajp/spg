@@ -127,13 +127,13 @@ pub(crate) fn initial_function_acls(owner: &str) -> Vec<(i64, String)> {
 pub(crate) fn builtin_proacl(
     cat: &spg_storage::Catalog,
     oid: i64,
+    bare: &str,
     roles: &crate::role_directory::RoleDirectory,
 ) -> Option<Vec<AclItem>> {
     let oid32 = u32::try_from(oid).ok()?;
     if let Some(acl) = cat.object_acl_of(b'f', oid32) {
         return Some(acl.to_vec());
     }
-    let (_, bare, ..) = crate::system_catalog::builtin_routines().find(|p| p.0 == oid)?;
     (SUPERUSER_FUNCTIONS
         .binary_search_by(|(n, _)| (*n).cmp(bare))
         .is_ok())

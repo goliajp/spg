@@ -46,6 +46,9 @@ impl crate::Engine {
             .ok_or(EngineError::NoActiveTransaction)?;
         let saved = self.current_tx.replace(tx);
         let r = self.finish_commit(tx);
+        // its large-object descriptors end with it, numbering from 0 again
+        self.sess_mut().lo_descriptors.clear();
+        self.sess_mut().lo_next_fd = 0;
         self.current_tx = saved;
         r
     }

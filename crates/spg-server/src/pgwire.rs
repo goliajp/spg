@@ -20,6 +20,7 @@
 
 mod bind_error;
 mod copy_context;
+mod fastpath;
 mod missing;
 mod position;
 mod split;
@@ -2193,6 +2194,22 @@ fn run_pg_session(
                 stream.write_all(&wbuf)?;
                 wbuf.clear();
             }
+            b'F' => {
+                let (p, s) = (&mut prepared, &settings);
+                fastpath::call(
+                    body,
+                    p,
+                    &mut portals,
+                    s,
+                    &mut wbuf,
+                    state,
+                    role,
+                    &mut tx_state,
+                    &conn_state,
+                )?;
+                stream.write_all(&wbuf)?;
+                wbuf.clear();
+            }
             // CopyData / CopyDone / CopyFail outside of an active
             // COPY block — protocol error from the client.
             b'd' | b'c' | b'f' => {
@@ -4033,6 +4050,12 @@ fn text_param_to_value_typed(s: &str, oid: u32) -> spg_storage::Value<'static> {
     spg_storage::Value::text(s)
 }
 
+/// A binary Bind parameter's `N` bytes, refused as a `what` of another length.
+fn fixed<const N: usize>(bytes: &[u8], what: &str) -> Result<[u8; N], String> {
+    <[u8; N]>::try_from(bytes)
+        .map_err(|_| format!("Bind binary {what} must be {N} bytes, got {}", bytes.len()))
+}
+
 /// Decode a binary-format Bind parameter by its type OID (bool, bytea,
 /// int2/4/8, text, varchar, float4/8, date, timestamp, timestamptz,
 /// numeric); any other OID in binary is an error, text being the safe
@@ -4078,56 +4101,17 @@ fn decode_binary_param(oid: u32, bytes: &[u8]) -> Result<spg_storage::Value<'sta
                 Ok(Value::text(s))
             }
         }
-        20 => {
-            if bytes.len() != 8 {
-                return Err(format!(
-                    "Bind binary BIGINT must be 8 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            let n = i64::from_be_bytes(bytes.try_into().unwrap());
-            Ok(Value::BigInt(n))
-        }
-        21 => {
-            if bytes.len() != 2 {
-                return Err(format!(
-                    "Bind binary INT2 must be 2 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            let n = i16::from_be_bytes(bytes.try_into().unwrap());
-            Ok(Value::SmallInt(n))
-        }
-        23 => {
-            if bytes.len() != 4 {
-                return Err(format!(
-                    "Bind binary INT must be 4 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            let n = i32::from_be_bytes(bytes.try_into().unwrap());
-            Ok(Value::Int(n))
-        }
-        700 => {
-            if bytes.len() != 4 {
-                return Err(format!(
-                    "Bind binary REAL must be 4 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            let f = f32::from_be_bytes(bytes.try_into().unwrap()) as f64;
-            Ok(Value::Float(f))
-        }
-        701 => {
-            if bytes.len() != 8 {
-                return Err(format!(
-                    "Bind binary DOUBLE must be 8 bytes, got {}",
-                    bytes.len()
-                ));
-            }
-            let f = f64::from_be_bytes(bytes.try_into().unwrap());
-            Ok(Value::Float(f))
-        }
+        20 => Ok(Value::BigInt(i64::from_be_bytes(fixed(bytes, "BIGINT")?))),
+        21 => Ok(Value::SmallInt(i16::from_be_bytes(fixed(bytes, "INT2")?))),
+        23 => Ok(Value::Int(i32::from_be_bytes(fixed(bytes, "INT")?))),
+        // an oid is an unsigned four bytes
+        26 => Ok(Value::BigInt(i64::from(u32::from_be_bytes(fixed(
+            bytes, "OID",
+        )?)))),
+        700 => Ok(Value::Float(f64::from(f32::from_be_bytes(fixed(
+            bytes, "REAL",
+        )?)))),
+        701 => Ok(Value::Float(f64::from_be_bytes(fixed(bytes, "DOUBLE")?))),
         1082 => {
             if bytes.len() != 4 {
                 return Err(format!(

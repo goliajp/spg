@@ -274,6 +274,7 @@ mod e2e_explain_sort_spilled_wire_v7405;
 mod e2e_explain_typed_filters_920;
 mod e2e_extension_type_wire_920;
 mod e2e_failing_dml_keeps_the_session_900;
+mod e2e_fastpath_920;
 mod e2e_file_access_sqlstate_round191;
 #[allow(
     clippy::doc_markdown,

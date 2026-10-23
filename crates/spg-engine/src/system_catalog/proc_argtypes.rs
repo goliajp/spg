@@ -1046,5 +1046,5 @@ pub(crate) fn proc_argtypes(oid: i64) -> Option<&'static [u32]> {
         .ok()
         .map(|i| PROC_ARGTYPES[i].1)
         .or_else(|| super::type_procs::argtypes(oid).or(super::selectivity_procs::argtypes(oid)))
-        .or_else(|| super::agg_support_procs::argtypes(oid))
+        .or_else(|| super::agg_support_procs::argtypes(oid).or(super::lo_procs::argtypes(oid)))
 }

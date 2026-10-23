@@ -948,25 +948,10 @@ impl Engine {
         args: &[Expr],
     ) -> Result<Option<spg_storage::Value<'static>>, EngineError> {
         use spg_storage::Value;
-        if !matches!(
-            lc,
-            "lo_from_bytea"
-                | "lo_get"
-                | "lo_put"
-                | "lo_unlink"
-                | "lo_create"
-                | "lo_creat"
-                | "lo_open"
-                | "loread"
-                | "lowrite"
-                | "lo_lseek"
-                | "lo_lseek64"
-                | "lo_tell"
-                | "lo_tell64"
-                | "lo_close"
-                | "lo_truncate"
-                | "lo_truncate64"
-        ) {
+        if !crate::system_catalog::lo_procs::FUNCS
+            .iter()
+            .any(|f| f.1 == lc)
+        {
             return Ok(None);
         }
         // Fold each argument through the catalog-aware literal
@@ -991,6 +976,8 @@ impl Engine {
                 Value::SmallInt(n) => Some(i64::from(*n)),
                 Value::Int(n) => Some(i64::from(*n)),
                 Value::BigInt(n) => Some(*n),
+                // a quoted number, as pg_dump writes `lo_create('4242')`
+                Value::Text(t) => t.trim().parse().ok(),
                 _ => None,
             }
         };
@@ -1002,19 +989,24 @@ impl Engine {
             }
         };
         let missing = |oid: i64| {
-            EngineError::Unsupported(alloc::format!("large object {oid} does not exist"))
+            crate::large_object_acl::refused(alloc::format!("large object {oid} does not exist"))
         };
         match lc {
             "lo_creat" | "lo_create" => {
                 let Some(req) = int_arg(0) else {
                     return Ok(None);
                 };
-                // lo_creat(-1) and lo_create(0) both mean "pick an OID".
-                let want = u32::try_from(req).unwrap_or(0);
+                // lo_creat's argument is an open mode, ignored, so it always
+                // picks an OID; lo_create(0) picks one too
+                let want = if lc == "lo_creat" {
+                    0
+                } else {
+                    u32::try_from(req).unwrap_or(0)
+                };
                 let oid = self
                     .active_catalog_mut()
                     .create_large_object(want, alloc::vec::Vec::new())
-                    .map_err(EngineError::Unsupported)?;
+                    .map_err(crate::large_object_acl::refused)?;
                 self.note_large_object_owner(oid);
                 Ok(Some(Value::Int(i32::try_from(oid).unwrap_or(0))))
             }
@@ -1026,7 +1018,7 @@ impl Engine {
                 let oid = self
                     .active_catalog_mut()
                     .create_large_object(want, data)
-                    .map_err(EngineError::Unsupported)?;
+                    .map_err(crate::large_object_acl::refused)?;
                 self.note_large_object_owner(oid);
                 Ok(Some(Value::Int(i32::try_from(oid).unwrap_or(0))))
             }
@@ -1062,7 +1054,7 @@ impl Engine {
                 self.require_large_object_privilege(key, spg_storage::priv_bits::UPDATE)?;
                 self.active_catalog_mut()
                     .put_large_object(key, usize::try_from(off).unwrap_or(0), &data)
-                    .map_err(EngineError::Unsupported)?;
+                    .map_err(crate::large_object_acl::refused)?;
                 // PG's lo_put returns void.
                 Ok(Some(Value::Null))
             }
@@ -1141,7 +1133,7 @@ impl Engine {
                 // does when the position is past the end.
                 self.active_catalog_mut()
                     .put_large_object(d.oid, at, &data)
-                    .map_err(EngineError::Unsupported)?;
+                    .map_err(crate::large_object_acl::refused)?;
                 let written = data.len();
                 self.lo_descriptor_mut(fd)?.pos = d.pos.saturating_add(written as u64);
                 Ok(Some(Value::Int(i32::try_from(written).unwrap_or(0))))
@@ -1213,7 +1205,7 @@ impl Engine {
                 }
                 self.active_catalog_mut()
                     .truncate_large_object(d.oid, usize::try_from(len).unwrap_or(0))
-                    .map_err(EngineError::Unsupported)?;
+                    .map_err(crate::large_object_acl::refused)?;
                 Ok(Some(Value::Int(0)))
             }
             _ => Ok(None),
@@ -1226,7 +1218,9 @@ impl Engine {
     fn lo_descriptor(&self, fd: i64) -> Result<&crate::LargeObjectDescriptor, EngineError> {
         let key = i32::try_from(fd).unwrap_or(-1);
         self.sess().lo_descriptors.get(&key).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!("invalid large-object descriptor: {fd}"))
+            crate::large_object_acl::refused(alloc::format!(
+                "invalid large-object descriptor: {fd}"
+            ))
         })
     }
 
@@ -1236,7 +1230,9 @@ impl Engine {
     ) -> Result<&mut crate::LargeObjectDescriptor, EngineError> {
         let key = i32::try_from(fd).unwrap_or(-1);
         self.sess_mut().lo_descriptors.get_mut(&key).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!("invalid large-object descriptor: {fd}"))
+            crate::large_object_acl::refused(alloc::format!(
+                "invalid large-object descriptor: {fd}"
+            ))
         })
     }
 }

@@ -24,6 +24,7 @@ mod conversions;
 mod dropped_attributes;
 mod function_oids;
 pub(crate) mod indexes;
+pub(crate) mod lo_procs;
 mod pg_aggregate;
 mod pg_conversion;
 pub(crate) mod pg_statistic_ext;
@@ -15173,7 +15174,8 @@ pub(crate) fn synth_pg_proc(
         ColumnSchema::new("proacl", DataType::AclItemArray, true),
     ];
     let funcs: &[(i64, &str, &str, i32, i64)] = PG_PROC_FUNCS;
-    let builtin_acl = |oid: i64| crate::acl::builtin_functions::builtin_proacl(cat, oid, roles);
+    let builtin_acl =
+        |oid, name| crate::acl::builtin_functions::builtin_proacl(cat, oid, name, roles);
     let mut rows: Vec<Row<'static>> = Vec::with_capacity(funcs.len());
     // provariadic 0: no built-in below is VARIADIC by signature; provolatile
     // 'v' for the names below and trigger functions, 's' selectivity, else 'i'
@@ -15193,13 +15195,7 @@ pub(crate) fn synth_pg_proc(
         .filter(|s| !listed(s.oid))
         .map(|s| (s.oid, s.name, "f", s.nargs, s.rettype))
         .collect();
-    for &(oid, name, kind, nargs, rettype) in funcs
-        .iter()
-        .chain(type_procs::FUNCS)
-        .chain(selectivity_procs::FUNCS)
-        .chain(agg_support_procs::FUNCS)
-        .chain(ri_triggers::FUNCS)
-        .chain(unlisted.iter())
+    for (oid, name, kind, nargs, rettype) in function_oids::listed_procs().copied().chain(unlisted)
     {
         let srf = srf_procs::find(oid);
         let (nargs, rettype) = srf.map_or((nargs, rettype), |s| (s.nargs, s.rettype));
@@ -15225,7 +15221,10 @@ pub(crate) fn synth_pg_proc(
         };
         let provolatile: &str = if let Some(s) = srf {
             s.volatile
-        } else if volatile_names.contains(&name) || (rettype == 2279 && nargs == 0) {
+        } else if volatile_names.contains(&name)
+            || (rettype == 2279 && nargs == 0)
+            || lo_procs::FUNCS.iter().any(|f| f.0 == oid)
+        {
             "v"
         } else if selectivity_procs::FUNCS.iter().any(|f| f.0 == oid) {
             "s"
@@ -15281,7 +15280,7 @@ pub(crate) fn synth_pg_proc(
             Value::Null,                        // probin
             Value::Null,                        // prosqlbody
             Value::Null,                        // proconfig
-            crate::acl::list::render(builtin_acl(oid).as_deref())
+            crate::acl::list::render(builtin_acl(oid, name).as_deref())
                 .map_or(Value::Null, crate::acl::list::acl_value),
         ]));
     }

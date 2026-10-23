@@ -19,7 +19,21 @@ fn denied(oid: u32) -> EngineError {
 }
 
 fn missing(oid: u32) -> EngineError {
-    EngineError::Unsupported(alloc::format!("large object {oid} does not exist"))
+    refused(alloc::format!("large object {oid} does not exist"))
+}
+
+/// A refusal about a large object with PostgreSQL's SQLSTATE: one taken
+/// is 42710, one missing or a descriptor not open 42704.
+pub(crate) fn refused(message: String) -> EngineError {
+    let sqlstate = if message.ends_with("already exists") {
+        "42710"
+    } else {
+        "42704"
+    };
+    EngineError::Raised {
+        sqlstate: alloc::borrow::Cow::Borrowed(sqlstate),
+        message,
+    }
 }
 
 impl Engine {
