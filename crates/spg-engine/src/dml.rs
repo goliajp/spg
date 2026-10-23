@@ -1168,7 +1168,12 @@ impl Engine {
                 .iter()
                 .map(|(_pos, new_vals)| new_vals.clone())
                 .collect();
-            apply_generated_stored_columns(schema_cols, &mut staged, self.sess().speaks_mysql)?;
+            apply_generated_stored_columns(
+                self,
+                schema_cols,
+                &mut staged,
+                self.sess().speaks_mysql,
+            )?;
             for ((_pos, new_vals), recomputed) in planned.iter_mut().zip(staged) {
                 *new_vals = recomputed;
             }
@@ -5368,7 +5373,7 @@ impl Engine {
         // (so the expression sees the materialised row)but BEFORE
         // FK / CHECK / UNIQUE so those guards reason about the
         // computed value the way they would for any literal column.
-        apply_generated_stored_columns(column_meta, &mut all_values, insert_mysql_dialect)?;
+        apply_generated_stored_columns(self, column_meta, &mut all_values, insert_mysql_dialect)?;
         // v7.39 (round 141) — conditional DO INSTEAD NOTHING: drop the proposed
         // rows a rule's WHERE (over NEW = the post-default row) blocks, before any
         // constraint check, matching PG's query-rewrite ordering.
@@ -7063,6 +7068,7 @@ fn build_tuple_pos(
 /// regular column-value coercion runs, so the expression sees
 /// fully-typed sibling cells.
 pub(crate) fn apply_generated_stored_columns(
+    engine: &Engine,
     column_meta: &[ColumnSchema],
     rows: &mut [Vec<Value<'static>>],
     // v7.39.2 — the stored expression is evaluated once, at write time, and
@@ -7088,44 +7094,17 @@ pub(crate) fn apply_generated_stored_columns(
     if parsed.iter().all(Option::is_none) {
         return Ok(());
     }
-    // Empty params slice + no sequence resolver — a stored generated
-    // expression is row-local and can't reference $N or sequences.
-    let no_params: [spg_storage::Value; 0] = [];
     for row_values in rows.iter_mut() {
         let row = spg_storage::Row::new(row_values.clone());
         for (idx, slot) in parsed.iter().enumerate() {
             let Some(pe) = slot else {
                 continue;
             };
-            let ctx = crate::eval::EvalContext {
-                columns: column_meta,
-                table_alias: None,
-                params: &no_params,
-                default_text_search_config: None,
-                sequence_resolver: None,
-                catalog: None,
-                db_collation: None,
-                mysql_dialect,
-                session_gucs: None,
-                users: None,
-                fn_depth: 0,
-                engine: None,
-                roles: None,
-                sample_rng: None,
-                recursion_base: core::cell::Cell::new(0),
-                render_style: crate::eval::RenderStyle::default(),
-                tz_offset_fn: None,
-                tz_localize_fn: None,
-                tz_abbrev_fn: None,
-                // No engine handle here; gen_random_bytes / uuidv7 are not
-                // expected in a column DEFAULT, so deterministic fallbacks do.
-                salt_fn: None,
-                clock: None,
-                xact: None,
-                assigned_xid: core::cell::Cell::new(None),
-                typing_only: false,
-                padded: core::cell::RefCell::new(alloc::vec::Vec::new()),
-            };
+            // a user function the expression calls runs as a query's would
+            let mut ctx = crate::eval::EvalContext::new(column_meta, None)
+                .with_catalog(engine.active_catalog())
+                .with_engine_session(engine);
+            ctx.mysql_dialect = mysql_dialect;
             let value = crate::eval::eval_expr(&pe.expr, &row, &ctx).map_err(EngineError::Eval)?;
             let coerced = crate::coerce_value(value, pe.ty, &pe.col_name, idx)?;
             row_values[idx] = coerced;

@@ -51,7 +51,7 @@ impl Engine {
             out.extend(fired.map(|r| r.values));
         }
         // stored generated columns follow what the triggers made of the row
-        apply_generated_stored_columns(columns, &mut out, mysql)?;
+        apply_generated_stored_columns(self, columns, &mut out, mysql)?;
         self.queue_raised(notices);
         self.execute_deferred_trigger_stmts(deferred, CancelToken::none())?;
         Ok(out)
@@ -122,7 +122,7 @@ impl Engine {
             )?;
             if let Some(row) = fired {
                 let mut one = [row.values];
-                apply_generated_stored_columns(columns, &mut one, mysql)?;
+                apply_generated_stored_columns(self, columns, &mut one, mysql)?;
                 let [new] = one;
                 kept.push((pos, new, old_row.values));
             }

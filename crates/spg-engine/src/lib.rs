@@ -125,6 +125,7 @@ mod insert_subqueries;
 mod int_input;
 mod merge_after;
 mod mutable_builtins;
+mod mutable_expr;
 mod procedure;
 mod role_deps;
 mod routine_defaults;
@@ -431,11 +432,10 @@ use crate::eval::EvalError;
 #[non_exhaustive]
 pub enum QueryResult {
     /// DDL or DML succeeded; `affected` is the row count for `INSERT`, else 0.
-    /// `modified_catalog` tells the server whether this statement
-    /// caused the *committed* catalog to change — it's the signal to
-    /// snapshot/audit. False for `BEGIN`/`ROLLBACK`, false for writeful
-    /// statements executed inside a transaction (those only touch the
-    /// shadow), and true for `COMMIT` and for writes outside a TX.
+    /// `modified_catalog` tells the server whether the *committed* catalog
+    /// changed, the signal to snapshot/audit: false for `BEGIN`/`ROLLBACK`
+    /// and for writes inside a transaction (those only touch the shadow),
+    /// true for `COMMIT` and for writes outside one.
     CommandOk {
         affected: usize,
         modified_catalog: bool,
@@ -496,10 +496,9 @@ pub enum EngineError {
     LockDeadlock,
     /// A scalar or row subquery returned more than one row (21000).
     CardinalityViolation,
-    /// A REPEATABLE READ / SERIALIZABLE commit found a write-write conflict with a
-    /// concurrently-committed transaction (a row this tx wrote was deleted/updated by another
-    /// committed writer, or a unique key this tx inserted was taken). PG raises SQLSTATE 40001; the
-    /// client retries the transaction. The failing COMMIT rolls the transaction back, like PG.
+    /// A REPEATABLE READ / SERIALIZABLE commit met a concurrent committed writer that changed a
+    /// row this transaction wrote, or took a unique key it inserted: PG's 40001, which the client
+    /// retries. The failing COMMIT rolls the transaction back, like PG.
     SerializationFailure(String),
     /// v4.0 sentinel: `execute_readonly` got a statement that mutates engine state (INSERT / CREATE
     /// / BEGIN / COMMIT / …). The caller should retake the write lock and dispatch through

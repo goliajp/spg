@@ -338,6 +338,7 @@ mod e2e_grouped_spellings_920;
 mod e2e_half;
 mod e2e_hba_file_rules_920;
 mod e2e_identifier_truncation_920;
+mod e2e_immutable_expressions_920;
 mod e2e_implicit_tx_multi_round803;
 mod e2e_index;
 mod e2e_index_only_stream_round564;

@@ -572,8 +572,7 @@ impl Engine {
         column: String,
         expr: spg_sql::ast::Expr,
     ) -> Result<(), EngineError> {
-        let expr_str = alloc::format!("{expr}");
-        let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
+        let table = self.active_catalog().get(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
         let pos = table
@@ -586,34 +585,28 @@ impl Engine {
                     "ALTER COLUMN SET EXPRESSION: column {column:?} not in table {tbl:?}"
                 ))
             })?;
-        if table.schema().columns[pos].generated_stored_expr.is_none() {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "ALTER COLUMN SET EXPRESSION: column {column:?} is not a stored generated column"
-            )));
+        let mut cols = table.schema().columns.clone();
+        if cols[pos].generated_stored_expr.is_none() {
+            return Err(EngineError::Raised {
+                sqlstate: "55000".into(),
+                message: alloc::format!(
+                    "column \"{column}\" of relation \"{}\" is not a generated column",
+                    spg_sql::namespace::relname(tbl)
+                ),
+            });
         }
-        table.schema_mut().columns[pos].generated_stored_expr = Some(expr_str);
-        // Recompute existing rows against the new expression.
-        let schema_cols = table.schema().columns.clone();
-        let col_ty = schema_cols[pos].ty;
-        let ctx = crate::eval::EvalContext::new(&schema_cols, None);
-        let mut new_values: Vec<Value<'static>> = Vec::with_capacity(table.rows().len());
-        for row in table.rows().iter() {
-            let v = eval::eval_expr(&expr, row, &ctx).map_err(|e| {
-                EngineError::Unsupported(alloc::format!(
-                    "ALTER COLUMN SET EXPRESSION: recompute failed: {e:?}"
-                ))
-            })?;
-            new_values.push(coerce_value(v, col_ty, &column, pos)?);
-        }
-        for (i, v) in new_values.into_iter().enumerate() {
-            let mut row_values = table
-                .rows()
-                .get(i)
-                .expect("bounds-checked by the loop above")
-                .values
-                .clone();
-            row_values[pos] = v;
-            table.update_row(i, row_values)?;
+        cols[pos].generated_stored_expr = Some(alloc::format!("{expr}"));
+        self.refuse_mutable_column(&cols[pos], &cols)?;
+        // every row again, through the new expression
+        let mut rows: Vec<Vec<Value<'static>>> =
+            table.rows().iter().map(|r| r.values.clone()).collect();
+        let mysql = self.sess().speaks_mysql;
+        crate::dml::apply_generated_stored_columns(self, &cols, &mut rows, mysql)?;
+        let table = self.active_catalog_mut().get_mut(tbl).expect("found above");
+        table.schema_mut().columns[pos].generated_stored_expr =
+            cols[pos].generated_stored_expr.take();
+        for (i, values) in rows.into_iter().enumerate() {
+            table.update_row(i, values)?;
         }
         Ok(())
     }
@@ -2821,6 +2814,7 @@ impl Engine {
         for e in stmt.partial_predicate.iter().chain(stmt.expression.iter()) {
             self.check_table_expr(&stmt.table, e, crate::expr_names::Place::Row)?;
         }
+        self.refuse_mutable_index(&stmt)?;
         let parts = stmt
             .expression
             .iter_mut()
@@ -4418,9 +4412,9 @@ impl Engine {
             .into_iter()
             .map(|c| self.column_schema_of(c, mysql))
             .collect::<Result<Vec<_>, _>>()?;
-        // a declared collation this build cannot perform is stored with a
-        // WARNING, so a restore succeeds without the gap being silent; C and
-        // POSIX are performed and warn about nothing
+        self.refuse_mutable_generation(&cols)?;
+        // a declared collation this build cannot perform is stored with a WARNING,
+        // so a restore succeeds without the gap being silent; C and POSIX warn of nothing
         for c in &mut cols {
             let Some(written) = c.collation_name.clone() else {
                 continue;

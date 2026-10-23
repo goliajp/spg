@@ -51,18 +51,16 @@ impl Engine {
         let identity_options = column
             .identity
             .map(|_| column.identity_options.clone().unwrap_or_default());
-        {
-            let mut cols = table.schema().columns.clone();
-            cols.push(ColumnSchema::new(column.name.clone(), DataType::Text, true));
-            for (e, place) in
-                crate::expr_names::stored_exprs_of(core::slice::from_ref(&column), &[])
-            {
-                self.check_expr_names(&e, &cols, place)?;
-            }
+        let mut cols = table.schema().columns.clone();
+        cols.push(ColumnSchema::new(column.name.clone(), DataType::Text, true));
+        for (e, place) in crate::expr_names::stored_exprs_of(core::slice::from_ref(&column), &[]) {
+            self.check_expr_names(&e, &cols, place)?;
         }
         let mut col_schema = self.column_schema_of(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
         self.bind_column_collation(&mut col_schema);
+        *cols.last_mut().expect("the column just pushed") = col_schema.clone();
+        self.refuse_mutable_column(&col_schema, &cols)?;
         // a computed default or a counter is computed for each row, as
         // PostgreSQL does by writing the table out again
         let per_row = identity_options.is_none()
