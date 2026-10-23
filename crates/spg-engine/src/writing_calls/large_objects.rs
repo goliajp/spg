@@ -42,6 +42,19 @@ pub(crate) fn large_object_value_expr(v: spg_storage::Value<'static>) -> Expr {
     }
 }
 
+/// The value `v` of a call of `name` with `n` arguments as an expression of
+/// the type it returns: an oid is no integer to `pg_typeof`.
+pub(crate) fn typed_value_expr(name: &str, n: usize, v: spg_storage::Value<'static>) -> Expr {
+    let e = large_object_value_expr(v);
+    if returns(name, n) != Some("oid") {
+        return e;
+    }
+    Expr::Cast {
+        expr: alloc::boxed::Box::new(e),
+        target: crate::eval::declared_return_cast_target("oid"),
+    }
+}
+
 /// The type a call of the large-object function `name` with `n` arguments
 /// returns.
 pub(crate) fn returns(name: &str, n: usize) -> Option<&'static str> {
@@ -161,7 +174,7 @@ impl Engine {
             return Ok(None);
         };
         let v = self.eval_large_object_call(&lc, args)?;
-        Ok(v.map(large_object_value_expr))
+        Ok(v.map(|v| typed_value_expr(&lc, args.len(), v)))
     }
 
     /// `oid`'s bytes as a read sees them: as the statement found them.

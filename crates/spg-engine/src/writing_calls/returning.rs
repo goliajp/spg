@@ -130,6 +130,7 @@ impl Engine {
             let run = Rows {
                 alias: &alias,
                 names: &names,
+                outer: &names,
                 calls: &calls,
                 filter: None,
             };

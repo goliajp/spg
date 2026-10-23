@@ -283,25 +283,20 @@ impl Engine {
                     *expr = Expr::Literal(value_to_literal(v));
                     return Ok(());
                 }
-                // v7.39 (round 287) — the large-object functions land here
-                // for the same reason: lo_from_bytea / lo_put / lo_unlink
-                // mutate the catalog, and the value dispatch only ever
-                // holds `&EvalContext`. lo_get is read-only but resolves
-                // alongside them so the whole family reads one way.
-                // v7.39 (round 550) — replication slots, for the same
-                // reason. The whole family used to answer NULL from the
-                // value dispatch, so a setup script created nothing and
-                // `pg_drop_replication_slot('nosuchslot')` reported
-                // success.
+                // replication slots land here for the same reason: from the
+                // value dispatch `pg_drop_replication_slot('nosuchslot')`
+                // answered NULL and reported success
                 if let Some(v) = self.eval_replication_slot_call(&lc, args)? {
                     *expr = Expr::Literal(value_to_literal(v));
                     return Ok(());
                 }
-                // a user function the name reaches is that function
+                // the large-object functions change the catalog too; a user
+                // function the name reaches is that function
                 let catalog = crate::writing_calls::large_objects::written_catalog(*syntax);
                 let user = !catalog && !self.active_catalog().functions_on_path(name).is_empty();
                 if !user && let Some(v) = self.eval_large_object_call(&lc, args)? {
-                    *expr = crate::writing_calls::large_objects::large_object_value_expr(v);
+                    *expr =
+                        crate::writing_calls::large_objects::typed_value_expr(&lc, args.len(), v);
                     return Ok(());
                 }
                 if lc == "nextval" || lc == "currval" || lc == "setval" || lc == "lastval" {

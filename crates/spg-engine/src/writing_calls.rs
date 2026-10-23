@@ -9,6 +9,7 @@ use spg_storage::{FunctionDef, Value};
 use crate::eval::EvalError;
 use crate::{CancelToken, Engine, EngineError, triggers};
 
+mod correlated;
 mod filters;
 pub(crate) mod large_objects;
 mod per_row;
@@ -146,6 +147,13 @@ impl Engine {
         let mut failed: Option<EngineError> = None;
         let mut replaced = false;
         crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| {
+            if failed.is_none() && self.is_writing_subquery(n) {
+                match self.writing_subquery_value(n) {
+                    Ok(v) => (*n, replaced) = (v, true),
+                    Err(e) => failed = Some(e),
+                }
+                return true;
+            }
             let Expr::FunctionCall { name, .. } = n else {
                 return false;
             };

@@ -73,6 +73,13 @@ impl Engine {
         });
         let mut values = Vec::with_capacity(calls.len());
         for mut call in calls {
+            super::correlated::bind_subqueries(
+                &mut call,
+                row.0,
+                row.1,
+                row.2,
+                self.active_catalog(),
+            );
             bind_row(&mut call, row.0, row.1, row.2)?;
             self.resolve_writing_calls_in(&mut call)?;
             values.push(call);
@@ -149,6 +156,13 @@ impl Engine {
             let (tid, values) = (&row.values[0], &row.values[1..]);
             if let Some(w) = filter {
                 let mut e = w.clone();
+                super::correlated::bind_subqueries(
+                    &mut e,
+                    alias,
+                    names,
+                    values,
+                    self.active_catalog(),
+                );
                 bind_row(&mut e, alias, names, values)?;
                 self.resolve_writing_calls_in(&mut e)?;
                 if !matches!(self.value_of(e)?, Value::Bool(true)) {

@@ -58,10 +58,11 @@ pub(super) fn bind_row(
 }
 
 impl Engine {
-    /// Whether `n` calls a function whose body writes.
+    /// Whether `n` calls a function whose body writes, or is a subquery
+    /// that does.
     pub(super) fn is_writing_call(&self, n: &Expr) -> bool {
         let Expr::FunctionCall { name, .. } = n else {
-            return false;
+            return self.is_writing_subquery(n);
         };
         let cat = self.active_catalog();
         self.is_large_object_call(n) || cat.functions_on_path(name).iter().any(|f| super::writes(f))
@@ -158,6 +159,7 @@ impl Engine {
         });
         if filter.is_none()
             && !sorts_by_call
+            && !super::correlated::run_before_sort(s, &calls)
             && s.group_by.is_none()
             && s.having.is_none()
             && !s.distinct
@@ -177,6 +179,7 @@ impl Engine {
         let run = Rows {
             alias: &alias,
             names: &names,
+            outer: &names,
             calls: &calls,
             filter: filter.as_ref(),
         };
@@ -235,7 +238,7 @@ impl Engine {
         for row in rows {
             if let Some(w) = run.filter {
                 let mut e = w.clone();
-                bind_row(&mut e, run.alias, run.names, &row.values)?;
+                self.bind_whole_row(&mut e, run, &row.values)?;
                 self.resolve_writing_calls_in(&mut e)?;
                 if !matches!(self.value_of(e)?, Value::Bool(true)) {
                     continue;
@@ -247,7 +250,7 @@ impl Engine {
             }
             for call in run.calls {
                 let mut e = call.clone();
-                bind_row(&mut e, run.alias, run.names, &row.values)?;
+                self.bind_whole_row(&mut e, run, &row.values)?;
                 self.resolve_writing_calls_in(&mut e)?;
                 cells.push(alloc::format!("{e}"));
             }
@@ -280,6 +283,9 @@ impl Engine {
 pub(super) struct Rows<'a> {
     pub(super) alias: &'a str,
     pub(super) names: &'a [String],
+    /// The names a subquery reads the row's columns by, `names` but over
+    /// a join, where they are `alias.column`.
+    pub(super) outer: &'a [String],
     pub(super) calls: &'a [Expr],
     pub(super) filter: Option<&'a Expr>,
 }

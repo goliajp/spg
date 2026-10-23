@@ -4997,7 +4997,7 @@ fn eval_with_in_sets(
     }
 }
 
-fn substitute_outer_columns(
+pub(crate) fn substitute_outer_columns(
     stmt: &mut SelectStatement,
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
@@ -5235,26 +5235,20 @@ fn substitute_in_expr(
                 substitute_in_expr(o, row, ctx, outer_alias, cat, visible);
             }
         }
-        Expr::ScalarSubquery(s) => substitute_in_select(s, row, ctx, outer_alias, cat),
-        Expr::Exists { subquery, .. } | Expr::InSubquery { subquery, .. } => {
+        Expr::ScalarSubquery(s) | Expr::Exists { subquery: s, .. } => {
+            substitute_in_select(s, row, ctx, outer_alias, cat);
+        }
+        Expr::InSubquery { expr, subquery, .. } => {
+            substitute_in_expr(expr, row, ctx, outer_alias, cat, visible);
             substitute_in_select(subquery, row, ctx, outer_alias, cat);
         }
         Expr::RowInSubquery {
-            row: row_exprs,
-            subquery,
-            ..
-        } => {
-            for el in row_exprs.iter_mut() {
-                substitute_in_expr(el, row, ctx, outer_alias, cat, visible);
-            }
-            substitute_in_select(subquery, row, ctx, outer_alias, cat);
+            row: els, subquery, ..
         }
-        Expr::RowCmpSubquery {
-            row: row_exprs,
-            subquery,
-            ..
+        | Expr::RowCmpSubquery {
+            row: els, subquery, ..
         } => {
-            for el in row_exprs.iter_mut() {
+            for el in els.iter_mut() {
                 substitute_in_expr(el, row, ctx, outer_alias, cat, visible);
             }
             substitute_in_select(subquery, row, ctx, outer_alias, cat);

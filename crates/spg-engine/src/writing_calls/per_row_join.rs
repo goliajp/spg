@@ -172,7 +172,8 @@ impl Engine {
             && s.having.is_none()
             && !s.distinct
             && !folds
-            && !s.order_by.iter().any(|o| writes(&o.expr));
+            && !s.order_by.iter().any(|o| writes(&o.expr))
+            && !super::correlated::run_before_sort(s, &calls);
         let mut source = SelectStatement {
             items: (0..cols.len())
                 .map(|i| SelectItem::Expr {
@@ -213,10 +214,15 @@ impl Engine {
             return Ok(());
         }
         let names: Vec<String> = (0..cols.len()).map(|i| alloc::format!("__c{i}")).collect();
+        let outer: Vec<String> = cols
+            .iter()
+            .map(|(a, c)| alloc::format!("{a}.{c}"))
+            .collect();
         let before = self.active_catalog().clone();
         let run = Rows {
             alias: "__j",
             names: &names,
+            outer: &outer,
             calls: &calls,
             filter: None,
         };
