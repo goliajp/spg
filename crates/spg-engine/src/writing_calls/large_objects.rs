@@ -42,14 +42,15 @@ pub(crate) fn large_object_value_expr(v: spg_storage::Value<'static>) -> Expr {
     }
 }
 
-/// Whether `text` calls a large-object function, which may write.
+/// Whether `text` calls a large-object function other than `lo_get`, which
+/// reads in place wherever it is, a CHECK too.
 pub(crate) fn names_writing(text: &str) -> bool {
     use spg_sql::lexer::Token;
     let Ok(tokens) = spg_sql::lexer::tokenize(text) else {
         return false;
     };
     tokens.windows(2).any(|w| match w {
-        [Token::Ident(f), Token::LParen] => large_object_function(f).is_some(),
+        [Token::Ident(f), Token::LParen] => large_object_function(f).is_some_and(|f| f != "lo_get"),
         _ => false,
     })
 }

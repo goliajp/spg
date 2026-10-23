@@ -3442,7 +3442,7 @@ impl Engine {
             self.bind_column_collation(&mut col_schema);
             let fill_value: Value<'static> = if has_default || col_schema.runtime_default.is_some()
             {
-                resolve_column_default_free(&col_schema, clock, None)?
+                resolve_column_default_free(&col_schema, clock, None, None)?
             } else if nullable || row_count == 0 {
                 Value::Null
             } else {
@@ -6908,9 +6908,10 @@ pub(crate) fn resolve_column_default_free(
     now_us: Option<i64>,
     // v7.39 (round 525) — the session, for a DEFAULT that names one.
     sess: Option<&crate::eval::DmlSession>,
+    engine: Option<&crate::Engine>,
 ) -> Result<Value<'static>, EngineError> {
     if let Some(rt) = &col.runtime_default {
-        return eval_runtime_default_free(rt, col.ty, now_us, sess);
+        return eval_runtime_default_free(rt, col.ty, now_us, sess, engine);
     }
     Ok(col.default.clone().unwrap_or(Value::Null))
 }
@@ -6929,13 +6930,11 @@ pub(crate) fn eval_runtime_default_free(
     ty: DataType,
     now_us: Option<i64>,
     sess: Option<&crate::eval::DmlSession>,
+    engine: Option<&crate::Engine>,
 ) -> Result<Value<'static>, EngineError> {
     let s = rt.trim().to_ascii_lowercase();
-    // v7.17.0 Phase 2.1 — also strip `(N)` precision suffix
-    // so MySQL `CURRENT_TIMESTAMP(6)` resolves the same as
-    // bare `CURRENT_TIMESTAMP`. SPG stores TIMESTAMP at fixed
-    // microsecond resolution; the precision modifier is
-    // parser-only.
+    // `(N)` is stripped too: MySQL's `CURRENT_TIMESTAMP(6)` is the bare one,
+    // timestamps being held to the microsecond whatever the precision
     let with_no_parens = s.trim_end_matches("()");
     let canonical: &str = if let Some(open_idx) = with_no_parens.find('(') {
         if with_no_parens.ends_with(')') {
@@ -6957,12 +6956,9 @@ pub(crate) fn eval_runtime_default_free(
         // INSERT evaluates the function fresh; the per-row UUID
         // is the storage value, not a cached literal.
         "gen_random_uuid" | "uuid_generate_v4" => Value::Uuid(eval::gen_random_uuid_bytes()),
-        // v7.39 (round 525) — anything else is EVALUATED, not refused.
-        // PG takes any expression as a DEFAULT; the eight names above are
-        // a fast path that skips a parse per row, and this was the whole
-        // list SPG accepted — `DEFAULT current_setting('app.tenant')`,
-        // `DEFAULT upper(…)`, `DEFAULT 2 * 3` all failed the INSERT.
-        _ => return crate::eval::dml_session::eval_default(rt, ty, sess),
+        // anything else is evaluated: the names above are a fast path that
+        // skips a parse per row
+        _ => return crate::eval::dml_session::eval_default(rt, ty, sess, engine),
     };
     coerce_value(v, ty, "DEFAULT", 0)
 }

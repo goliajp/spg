@@ -17,6 +17,8 @@ pub(crate) fn eval_default(
     rt: &str,
     ty: DataType,
     sess: Option<&eval::DmlSession>,
+    // the engine a user function the DEFAULT calls runs on
+    engine: Option<&Engine>,
 ) -> Result<Value<'static>, EngineError> {
     let unparsable = |e: &dyn core::fmt::Display| {
         EngineError::Unsupported(alloc::format!(
@@ -37,6 +39,9 @@ pub(crate) fn eval_default(
     crate::stmt_sequences::rewrite_to_draws(&mut expr);
     let no_cols: [ColumnSchema; 0] = [];
     let mut ctx = eval::EvalContext::new(&no_cols, None);
+    if let Some(e) = engine {
+        ctx = ctx.with_catalog(e.active_catalog()).with_engine_session(e);
+    }
     if let Some(sv) = sess {
         ctx = ctx.with_session(sv);
     }

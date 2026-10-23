@@ -190,7 +190,7 @@ impl crate::Engine {
         clock: Option<i64>,
         sess: Option<&crate::eval::DmlSession>,
     ) -> Result<spg_storage::Value<'static>, crate::EngineError> {
-        let v = crate::ddl::resolve_column_default_free(col, clock, sess)?;
+        let v = crate::ddl::resolve_column_default_free(col, clock, sess, Some(self))?;
         let v = crate::conversions::normalize_composite_for_column(
             v,
             col,

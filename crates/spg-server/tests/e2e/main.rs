@@ -148,6 +148,7 @@ mod e2e_chaos_logical;
 )]
 mod e2e_chaos_netsplit;
 mod e2e_char_array_lengths_920;
+mod e2e_check_default_functions_920;
 mod e2e_checkpoint_defaults_920;
 mod e2e_checkpoint_streams_920;
 mod e2e_checkpoint_wire_v7411;

@@ -1249,7 +1249,7 @@ impl Engine {
             // pre-write with PG's `DETAIL: Failing row contains (...)`. Before
             // CHECK, matching PG's ordering.
             enforce_not_null(self.active_catalog(), table_name, &new_rows)?;
-            enforce_check_constraints(self.active_catalog(), table_name, &new_rows, Some(sess))?;
+            enforce_check_constraints(self, table_name, &new_rows, Some(sess))?;
             // v7.39 (RLS) Phase 2 — UPDATE WITH CHECK on the post-update rows.
             let schema = self
                 .active_catalog()
@@ -2004,6 +2004,7 @@ impl Engine {
                     schema_cols[*pos].ty,
                     clock_for_on_update,
                     Some(&sess),
+                    None,
                 )?;
                 new_vals[*pos] = v;
             }
@@ -5481,12 +5482,7 @@ impl Engine {
         // v7.13.0 — CHECK constraint enforcement (mailrs round-5 G3).
         // v7.39 (round 525) — with the session: a CHECK may name one.
         let check_sess = self.dml_session();
-        enforce_check_constraints(
-            self.active_catalog(),
-            &stmt.table,
-            &all_values,
-            Some(&check_sess),
-        )?;
+        enforce_check_constraints(self, &stmt.table, &all_values, Some(&check_sess))?;
         // v7.39 (RLS) Phase 2 — INSERT WITH CHECK: a policy-subject session's
         // new rows must satisfy the combined WITH CHECK predicate.
         self.rls_check_new_rows(
@@ -7606,9 +7602,9 @@ fn parse_insert_rows(
                 let mut raw = match map[i] {
                     Some(j) => match &raw_tuple[j] {
                         Some(v) => v.clone(),
-                        None => resolve_column_default_free(col, clock, insert_sess)?,
+                        None => resolve_column_default_free(col, clock, insert_sess, engine)?,
                     },
-                    None => resolve_column_default_free(col, clock, insert_sess)?,
+                    None => resolve_column_default_free(col, clock, insert_sess, engine)?,
                 };
                 if auto_increment_needs_value(col, &raw, mysql) {
                     let next = if mysql {
@@ -7740,13 +7736,13 @@ fn parse_insert_rows(
                 let mut raw = if i < tuple_len {
                     let e = tuple_iter.next().expect("i < tuple_len has a value");
                     if is_column_default_marker(&e) {
-                        resolve_column_default_free(col, clock, insert_sess)?
+                        resolve_column_default_free(col, clock, insert_sess, engine)?
                     } else {
                         src_is_tstz = expr_names_an_instant(&e, date_order);
                         values_cell_to_value(e, catalog, insert_sess, date_order, engine)?
                     }
                 } else {
-                    resolve_column_default_free(col, clock, insert_sess)?
+                    resolve_column_default_free(col, clock, insert_sess, engine)?
                 };
                 if auto_increment_needs_value(col, &raw, mysql) {
                     let next = if mysql {

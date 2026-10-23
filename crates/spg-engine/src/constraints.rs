@@ -3465,12 +3465,13 @@ fn parse_check_cached(src: &str) -> Result<alloc::rc::Rc<Expr>, spg_sql::parser:
 }
 
 pub(crate) fn enforce_check_constraints(
-    catalog: &Catalog,
+    engine: &crate::Engine,
     table_name: &str,
     rows: &[alloc::vec::Vec<spg_storage::Value<'static>>],
     // the writing session, whose settings a CHECK may read
     sess: Option<&crate::eval::DmlSession>,
 ) -> Result<(), EngineError> {
+    let catalog = engine.active_catalog();
     let table = catalog.get(table_name).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: table_name.into(),
@@ -3531,7 +3532,8 @@ pub(crate) fn enforce_check_constraints(
     if schema.checks.is_empty() && domain_checks_per_col.is_empty() && domain_enums.is_empty() {
         return Ok(());
     }
-    let mut ctx = eval::EvalContext::new(&schema.columns, None);
+    let ctx = eval::EvalContext::new(&schema.columns, None).with_catalog(catalog);
+    let mut ctx = ctx.with_engine_session(engine);
     if let Some(s) = sess {
         ctx = ctx.with_session(s);
     }
@@ -3546,14 +3548,11 @@ pub(crate) fn enforce_check_constraints(
         parsed.push((i, expr));
     }
     for (batch_idx, row_values) in rows.iter().enumerate() {
-        let tmp_row = spg_storage::Row {
-            values: row_values.clone(),
-        };
+        let tmp_row = spg_storage::Row::new(row_values.clone());
         for (i, expr) in &parsed {
             let v = eval::eval_expr(expr, &tmp_row, &ctx).map_err(EngineError::Eval)?;
             // PG: NULL passes (CHECK rejects on definite-false only).
             if matches!(v, spg_storage::Value::Bool(false)) {
-                // v7.39 (SQLSTATE fidelity) — PG's exact 23514 phrasing.
                 let names =
                     crate::system_catalog::pg_check_connames(table, table_name, &schema.checks);
                 let conname = names
