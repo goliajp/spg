@@ -53,6 +53,7 @@ mod bytebudget;
 mod cancel;
 mod casts;
 mod catalog_deparse;
+mod catalog_named;
 mod catalog_views;
 mod char_arrays;
 mod clock;
@@ -601,8 +602,7 @@ impl fmt::Display for EngineError {
                 f.write_str("more than one row returned by a subquery used as an expression")
             }
             Self::SerializationFailure(detail) => {
-                // a detail already in PG's words (40001 has two) passes
-                // through
+                // a detail already in PG's words (40001 has two) passes through
                 if detail.starts_with("could not serialize access") {
                     f.write_str(detail)
                 } else {
@@ -2138,8 +2138,7 @@ impl Engine {
         if in_tx {
             return;
         }
-        // 9.2.0 — a statement that waits keeps what it holds until it ends
-        // (see `lock_waits`).
+        // a statement that waits keeps what it holds until it ends (`lock_waits`)
         if self.statement_waits() {
             return;
         }

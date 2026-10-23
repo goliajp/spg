@@ -242,7 +242,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         match expr {
             Expr::Literal(_) | Expr::Column(_) | Expr::Placeholder(_) => Ok(()),
-            Expr::FunctionCall { name, args, .. } => {
+            Expr::FunctionCall { name, args, syntax } => {
                 // Descend first so nested calls — e.g.
                 // setval('seq', currval('other')) — resolve
                 // innermost-first.
@@ -298,11 +298,9 @@ impl Engine {
                     return Ok(());
                 }
                 // a user function the name reaches is that function
-                let catalog = lc.strip_prefix("pg_catalog.");
-                let user =
-                    catalog.is_none() && !self.active_catalog().functions_on_path(name).is_empty();
-                let lo = catalog.unwrap_or(&lc);
-                if !user && let Some(v) = self.eval_large_object_call(lo, args)? {
+                let catalog = crate::writing_calls::large_objects::written_catalog(*syntax);
+                let user = !catalog && !self.active_catalog().functions_on_path(name).is_empty();
+                if !user && let Some(v) = self.eval_large_object_call(&lc, args)? {
                     *expr = crate::writing_calls::large_objects::large_object_value_expr(v);
                     return Ok(());
                 }

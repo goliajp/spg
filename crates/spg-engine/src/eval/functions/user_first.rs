@@ -56,7 +56,13 @@ pub(crate) fn eval(
                      candidate function. You might need to add explicit type casts."
                 ),
             }),
-            None => crate::eval::eval_function_call_arm(name, args, row, ctx),
+            None => crate::eval::eval_function_call_arm(name, args, row, ctx).map_err(|e| {
+                if syntax == spg_sql::ast::CallSyntax::Catalog {
+                    crate::catalog_named::named_as_written(e)
+                } else {
+                    e
+                }
+            }),
         },
     }
 }

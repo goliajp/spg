@@ -7,6 +7,8 @@ use spg_engine::EngineError;
 mod literals;
 use literals::{cast_elsewhere, cast_spellings, reg_cast_literal_position};
 
+const PG: spg_sql::lexer::Dialect = spg_sql::lexer::Dialect::PG;
+
 pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     // An error that states its own code (RAISE, a setting's check) carries
     // no position in PostgreSQL.
@@ -14,7 +16,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
         return None;
     }
     if let EngineError::Located { at, .. } = e {
-        return spg_sql::element_position::element_position(sql, spg_sql::lexer::Dialect::PG, at);
+        return spg_sql::element_position::element_position(sql, PG, at);
     }
     // an error inside a PL/pgSQL body: its token in this statement plus the
     // offset inside the body, where PG draws the caret
@@ -34,11 +36,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 if let EngineError::Storage(spg_storage::StorageError::TableNotFound { name }) =
                     other
                 {
-                    return spg_sql::parser::relation_name_position(
-                        sql,
-                        spg_sql::lexer::Dialect::PG,
-                        name,
-                    );
+                    return spg_sql::parser::relation_name_position(sql, PG, name);
                 }
                 // an allow-list of other messages naming what they could not
                 // resolve, located by that name (a qualified one's qualifier)
@@ -61,18 +59,13 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                                 == Some(bare_msg)
                         })
                     };
-                    return spg_sql::parser::string_literal_position_where(
-                        sql,
-                        spg_sql::lexer::Dialect::PG,
-                        explains,
-                    );
+                    return spg_sql::parser::string_literal_position_where(sql, PG, explains);
                 }
                 // hstore's message names no text: the first literal it is about
                 if bare_msg.starts_with("syntax error in hstore") {
-                    let pg = spg_sql::lexer::Dialect::PG;
                     let same =
                         |s: &str| spg_engine::hstore_input_error(s).as_deref() == Some(bare_msg);
-                    return spg_sql::parser::string_literal_position_where(sql, pg, same);
+                    return spg_sql::parser::string_literal_position_where(sql, PG, same);
                 }
                 let input_type = bare_msg
                     .strip_prefix("invalid input syntax for type ")
@@ -91,11 +84,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     })
                     .and_then(|rest| rest.split('"').nth(1))
                 {
-                    let at = spg_sql::parser::string_literal_position(
-                        sql,
-                        spg_sql::lexer::Dialect::PG,
-                        v,
-                    )?;
+                    let at = spg_sql::parser::string_literal_position(sql, PG, v)?;
                     // a literal read as another type converted later, at run
                     // time, where PostgreSQL has no position
                     return match input_type {
@@ -114,11 +103,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                             .rsplit_once(' ')
                             .is_some_and(|(_, z)| z.to_ascii_lowercase() == zone)
                     };
-                    return spg_sql::parser::string_literal_position_where(
-                        sql,
-                        spg_sql::lexer::Dialect::PG,
-                        names,
-                    );
+                    return spg_sql::parser::string_literal_position_where(sql, PG, names);
                 }
                 // A reg* literal that names no single object: the caret is
                 // under the literal (`'abs'::regproc`, `'+'::regoper`).
@@ -127,9 +112,9 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .or_else(|| msg.strip_prefix("more than one operator named "))
                     .or_else(|| msg.strip_prefix("operator does not exist: "))
                     .map(|n| n.trim_matches('"'));
-                if let Some(pos) = reg_name.and_then(|n| {
-                    spg_sql::parser::string_literal_position(sql, spg_sql::lexer::Dialect::PG, n)
-                }) {
+                if let Some(pos) =
+                    reg_name.and_then(|n| spg_sql::parser::string_literal_position(sql, PG, n))
+                {
                     return Some(pos);
                 }
                 // A malformed reg* literal: the caret is under the literal.
@@ -138,7 +123,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 if bare == "aggregate functions are not allowed in GROUP BY" {
                     return spg_sql::element_position::call_position_preferring_group_by(
                         sql,
-                        spg_sql::lexer::Dialect::PG,
+                        PG,
                         spg_engine::aggregate::is_aggregate_name,
                     );
                 }
@@ -163,7 +148,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     ];
                     return spg_sql::element_position::call_position_after(
                         sql,
-                        spg_sql::lexer::Dialect::PG,
+                        PG,
                         |t| match clause {
                             "WHERE" => matches!(t, spg_sql::lexer::Token::Where),
                             _ => matches!(t, spg_sql::lexer::Token::Having),
@@ -176,8 +161,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 }
                 // an operator no types match: at the operator
                 if bare.starts_with("collations are not supported by type ") {
-                    let pg = spg_sql::lexer::Dialect::PG;
-                    return spg_sql::element_position::word_position(sql, pg, "collate");
+                    return spg_sql::element_position::word_position(sql, PG, "collate");
                 }
                 if let Some(op) = bare
                     .strip_prefix("operator does not exist: ")
@@ -189,24 +173,21 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         })
                     })
                 {
-                    let pg = spg_sql::lexer::Dialect::PG;
-                    return spg_sql::element_position::operator_position(sql, pg, op);
+                    return spg_sql::element_position::operator_position(sql, PG, op);
                 }
                 if bare == "cannot use subquery in DEFAULT expression" {
                     return spg_sql::element_position::subquery_position(sql);
                 }
                 // the schema a name is written with, or the literal naming it
                 if let Some(schema) = bare.strip_prefix("permission denied for schema ") {
-                    let pg = spg_sql::lexer::Dialect::PG;
-                    return spg_sql::parser::identifier_position(sql, pg, schema)
-                        .or_else(|| spg_sql::element_position::literal_naming(sql, pg, schema));
+                    return spg_sql::parser::identifier_position(sql, PG, schema)
+                        .or_else(|| spg_sql::element_position::literal_naming(sql, PG, schema));
                 }
                 // a row that cannot become a composite type: at the `::`
                 if let Some(rest) = bare.strip_prefix("cannot cast type record to ") {
                     let ty = rest.split('\n').next().unwrap_or(rest);
                     let bare_ty = ty.rsplit('.').next().unwrap_or(ty).trim_matches('"');
-                    let pg = spg_sql::lexer::Dialect::PG;
-                    return spg_sql::element_position::cast_position(sql, pg, bare_ty);
+                    return spg_sql::element_position::cast_position(sql, PG, bare_ty);
                 }
                 // any other cast with no conversion: at the `::` naming the
                 // target, or at `CAST`
@@ -214,22 +195,17 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .strip_prefix("cannot cast type ")
                     .and_then(|r| r.rsplit_once(" to "))
                 {
-                    let pg = spg_sql::lexer::Dialect::PG;
                     return cast_spellings(to)
                         .iter()
-                        .find_map(|n| spg_sql::element_position::cast_position(sql, pg, n))
-                        .or_else(|| spg_sql::element_position::cast_call_position(sql, pg));
+                        .find_map(|n| spg_sql::element_position::cast_position(sql, PG, n))
+                        .or_else(|| spg_sql::element_position::cast_call_position(sql, PG));
                 }
                 let malformed = bare.ends_with("expected a left parenthesis")
                     || bare.ends_with("expected a right parenthesis")
                     || (bare.starts_with("type \"") && bare.ends_with("does not exist"));
                 let quoted = msg.split('"').nth(1).unwrap_or("");
                 if malformed && let Some(pos) = reg_cast_literal_position(sql, quoted) {
-                    let named = spg_sql::parser::identifier_position(
-                        sql,
-                        spg_sql::lexer::Dialect::PG,
-                        quoted,
-                    );
+                    let named = spg_sql::parser::identifier_position(sql, PG, quoted);
                     return named.or(Some(pos));
                 }
                 // `function f(...) does not exist` / `is not unique`: under
@@ -238,15 +214,15 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     && (msg.contains("does not exist") || msg.contains("is not unique"))
                     && let Some((fname, _)) = rest.split_once('(')
                 {
-                    // `pg_catalog.extract` is written `extract`
-                    let fname = fname.trim().rsplit('.').next().unwrap_or(fname);
-                    let pg = spg_sql::lexer::Dialect::PG;
-                    return spg_sql::parser::identifier_position(sql, pg, fname)
-                        .or_else(|| spg_sql::element_position::word_position(sql, pg, fname))
+                    // under the schema written; `pg_catalog.extract` written `extract`
+                    let written = fname.trim();
+                    let fname = written.rsplit('.').next().unwrap_or(written);
+                    return spg_sql::parser::identifier_position(sql, PG, written)
+                        .or_else(|| spg_sql::element_position::word_position(sql, PG, fname))
                         // AT TIME ZONE's call is under its AT
                         .or_else(|| {
                             (fname == "timezone")
-                                .then(|| spg_sql::parser::identifier_position(sql, pg, "at"))
+                                .then(|| spg_sql::parser::identifier_position(sql, PG, "at"))
                                 .flatten()
                         });
                 }
@@ -263,9 +239,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         .or_else(|| bare.contains(") is not a procedure").then_some(bare))
                         .and_then(|r| r.split('(').next())
                 {
-                    let pg = spg_sql::lexer::Dialect::PG;
                     let first = name.split('.').next().unwrap_or(name);
-                    return spg_sql::parser::identifier_position(sql, pg, first);
+                    return spg_sql::parser::identifier_position(sql, PG, first);
                 }
                 if bare.starts_with("RETURN cannot have a parameter in function ") {
                     return super::missing::void_return_position(sql);
@@ -284,8 +259,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     return None;
                 }
                 let quoted = msg.split('"').nth(1)?;
-                let at =
-                    spg_sql::parser::identifier_position(sql, spg_sql::lexer::Dialect::PG, quoted)?;
+                let at = spg_sql::parser::identifier_position(sql, PG, quoted)?;
                 // a name a COLLATE clause gives is pointed at the COLLATE
                 let before: String = sql.chars().take(at - 1).collect();
                 let lead = before.trim_end().to_ascii_lowercase();
@@ -296,5 +270,5 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
             }
         },
     };
-    spg_sql::parser::syntax_error_position(sql, spg_sql::lexer::Dialect::PG, token)
+    spg_sql::parser::syntax_error_position(sql, PG, token)
 }

@@ -933,9 +933,8 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 _ => steps.push(Step::Subtree(e.clone())),
             }
         }
-        // a call a user function answers is the interpreter's
         Expr::FunctionCall { name, args, syntax }
-            if super::functions::user_first::picks_user(name, *syntax, args, ctx) =>
+            if crate::catalog_named::interpreted(name, *syntax, args, ctx) =>
         {
             steps.push(Step::Subtree(e.clone()));
         }

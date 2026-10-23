@@ -35,14 +35,10 @@ impl Engine {
         cols: &[ColumnSchema],
     ) -> Option<EngineError> {
         let cat = self.active_catalog();
-        // A qualified name no user function or aggregate answers is judged
-        // as the built-in it reaches, where it reaches one.
-        if spg_sql::namespace::is_qualified(lowered)
-            && cat.functions_on_path(lowered).is_empty()
-            && cat.aggregates_on_path(lowered).is_empty()
-            && cat.schema_reaches_builtins(spg_sql::namespace::schema_of(lowered))
+        if let core::ops::ControlFlow::Break(answer) =
+            self.unresolved_qualified(lowered, args, cols)
         {
-            return self.unresolved_call(spg_sql::namespace::bare_of(lowered), args, cols);
+            return answer;
         }
         if crate::eval::arity::KNOWN_FUNCTION_NAMES
             .binary_search(&lowered)
@@ -259,9 +255,10 @@ impl Engine {
                             c.name
                         )));
                     }
-                    Expr::FunctionCall { name, args, .. } => {
+                    Expr::FunctionCall { name, args, syntax } => {
                         let args: Vec<Expr> = args.clone();
-                        found = self.unresolved_call(&name.to_ascii_lowercase(), &args, cols);
+                        let name = crate::catalog_named::called_name(name, *syntax);
+                        found = self.unresolved_call(&name, &args, cols);
                     }
                     _ => {}
                 }

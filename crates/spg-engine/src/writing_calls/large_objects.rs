@@ -9,18 +9,18 @@ use spg_sql::ast::{Expr, SelectStatement};
 
 use crate::{Engine, EngineError};
 
-/// `name` as the large-object function it calls, `pg_catalog`'s, if any;
-/// whether it was written with `pg_catalog.`.
-fn large_object_function(name: &str) -> Option<(String, bool)> {
+/// `name` as the large-object function it calls, if any: a bare name,
+/// `pg_catalog.` having been read off it.
+fn large_object_function(name: &str) -> Option<String> {
     let lc = name.to_ascii_lowercase();
-    let (bare, written) = match lc.strip_prefix("pg_catalog.") {
-        Some(bare) => (bare, true),
-        None if lc.contains('.') || spg_sql::namespace::is_qualified(&lc) => return None,
-        None => (lc.as_str(), false),
-    };
     (crate::system_catalog::lo_procs::FUNCS.iter())
-        .any(|f| f.1 == bare)
-        .then(|| (String::from(bare), written))
+        .any(|f| f.1 == lc)
+        .then_some(lc)
+}
+
+/// Whether `pg_catalog.` was written before a call's name.
+pub(crate) fn written_catalog(syntax: spg_sql::ast::CallSyntax) -> bool {
+    matches!(syntax, spg_sql::ast::CallSyntax::Catalog)
 }
 
 /// A large-object function's value as an expression: `lo_get` yields
@@ -42,12 +42,12 @@ impl Engine {
     /// Whether `n` calls a large-object function: `pg_catalog`'s written, or
     /// a bare name no user function answers to.
     pub(super) fn is_large_object_call(&self, n: &Expr) -> bool {
-        let Expr::FunctionCall { name, .. } = n else {
+        let Expr::FunctionCall { name, syntax, .. } = n else {
             return false;
         };
-        large_object_function(name).is_some_and(|(_, written)| {
-            written || self.active_catalog().functions_on_path(name).is_empty()
-        })
+        large_object_function(name).is_some()
+            && (written_catalog(*syntax)
+                || self.active_catalog().functions_on_path(name).is_empty())
     }
 
     /// Whether an expression of `exprs` calls one.
@@ -77,7 +77,7 @@ impl Engine {
         let Expr::FunctionCall { name, args, .. } = n else {
             return Ok(None);
         };
-        let Some((lc, _)) = large_object_function(name) else {
+        let Some(lc) = large_object_function(name) else {
             return Ok(None);
         };
         let v = self.eval_large_object_call(&lc, args)?;
