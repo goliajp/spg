@@ -623,6 +623,7 @@ mod e2e_plpgsql_foreach_targets_920;
 mod e2e_plpgsql_found_920;
 mod e2e_plpgsql_fresh_subqueries_920;
 mod e2e_plpgsql_get_diagnostics_920;
+mod e2e_plpgsql_index_keys_920;
 mod e2e_plpgsql_internal_query_920;
 mod e2e_plpgsql_into_forms_920;
 mod e2e_plpgsql_jumps_920;

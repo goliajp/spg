@@ -10,6 +10,7 @@ use spg_storage::{StorageError, Value};
 use crate::{CancelToken, Engine, EngineError, QueryResult, eval, triggers};
 
 pub(crate) mod conflicts;
+pub(crate) mod detached;
 pub(crate) mod errors;
 pub(crate) mod labels;
 pub(crate) mod records;

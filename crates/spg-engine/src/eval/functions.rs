@@ -18698,16 +18698,10 @@ pub(crate) fn call_user_function<'v>(
         engine.hold_named_sequences(&def.body);
     }
     if def.language.eq_ignore_ascii_case("plpgsql") && !plpgsql_is_single_return(def) {
-        let Some(engine) = ctx.engine else {
-            return Err(EvalError::TypeMismatch {
-                detail: format!(
-                    "function {:?}: a multi-statement plpgsql body needs the engine \
-                     (this context has none)",
-                    def.name
-                ),
-            });
+        return match ctx.engine {
+            Some(engine) => engine.call_plpgsql_scalar_fn(def, &row),
+            None => crate::plpgsql::detached::call(def, &row.values, ctx),
         };
-        return engine.call_plpgsql_scalar_fn(def, &row);
     }
     if let Some(stmt) = user_fn_body_query(def)? {
         let Some(engine) = ctx.engine else {

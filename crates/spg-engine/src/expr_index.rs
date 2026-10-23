@@ -25,6 +25,9 @@ use spg_storage::{Table, Value};
 /// a supplied key.
 pub(crate) struct ExprKeyPlan {
     slots: Vec<KeySlot>,
+    // the database's, which a key's text comparisons are made under as a
+    // query's are
+    collation: String,
 }
 
 /// One index's supplied key.
@@ -80,7 +83,10 @@ impl ExprKeyPlan {
             };
             slots.push(slot);
         }
-        Ok(Some(Self { slots }))
+        Ok(Some(Self {
+            slots,
+            collation: table.db_collation().into(),
+        }))
     }
 
     /// 9.0.3 — [`Self::keys_for`] with its evaluation context built from
@@ -104,6 +110,7 @@ impl ExprKeyPlan {
     ) -> Result<Vec<Option<Value<'static>>>, EngineError> {
         let mut ctx = eval::EvalContext::new(columns, None);
         ctx.catalog = functions;
+        ctx.db_collation = Some(&self.collation);
         self.keys_for(values, &ctx)
     }
 
@@ -132,8 +139,7 @@ impl ExprKeyPlan {
                     let row = row.get_or_insert_with(|| spg_storage::Row {
                         values: values.to_vec(),
                     });
-                    let v = eval::eval_expr(e, row, ctx)
-                        .map_err(|e| EngineError::Unsupported(alloc::format!("{e:?}")))?;
+                    let v = eval::eval_expr(e, row, ctx).map_err(EngineError::Eval)?;
                     (!v.is_null()).then_some(v)
                 }
             });
@@ -283,6 +289,7 @@ pub(crate) fn function_scope_all(cat: &spg_storage::Catalog) -> spg_storage::Cat
         // A signature the source catalog already holds once cannot collide.
         let _ = scope.create_function(def.clone(), true);
     }
+    let _ = scope.set_db_collation(cat.db_collation());
     scope
 }
 
@@ -320,8 +327,10 @@ pub(crate) fn refresh(
         return Ok(());
     }
     let schema = table.schema().clone();
+    let collation = String::from(table.db_collation());
     let mut ctx = eval::EvalContext::new(&schema.columns, None);
     ctx.catalog = functions;
+    ctx.db_collation = Some(&collation);
     for (name, src) in stale {
         let expr = spg_sql::parser::parse_expression(&src).map_err(|e| {
             EngineError::Unsupported(alloc::format!(
@@ -336,8 +345,7 @@ pub(crate) fn refresh(
             let row = spg_storage::Row {
                 values: values.to_vec(),
             };
-            let v = eval::eval_expr(&expr, &row, &ctx)
-                .map_err(|e| EngineError::Unsupported(alloc::format!("{e:?}")))?;
+            let v = eval::eval_expr(&expr, &row, &ctx).map_err(EngineError::Eval)?;
             keys.push((!v.is_null()).then_some(v));
         }
         table

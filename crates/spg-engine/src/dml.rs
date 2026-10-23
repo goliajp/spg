@@ -8049,12 +8049,7 @@ fn insert_parsed_rows(
         // see all the rows commit together (autocommit) or stay
         // hidden until the enclosing tx COMMIT (explicit tx).
         let expr_keys = match &expr_plan {
-            Some(plan) => {
-                let schema = table.schema().clone();
-                let mut ctx = crate::eval::EvalContext::new(&schema.columns, None);
-                ctx.catalog = functions;
-                Some(plan.keys_for(&row.values, &ctx)?)
-            }
+            Some(plan) => Some(plan.row_keys(&table.schema().columns, &row.values, functions)?),
             None => None,
         };
         table.insert_with_xmin_keyed(row, xmin, expr_keys.as_deref())?;

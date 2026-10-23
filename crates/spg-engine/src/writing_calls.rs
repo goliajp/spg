@@ -254,12 +254,12 @@ pub(crate) fn scalar_result(
         if declared.eq_ignore_ascii_case("VOID") {
             return Ok(Value::Void);
         }
-        // PG: a non-void function that falls out of the bottom.
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!(
-                "control reached end of function {:?} without RETURN",
-                def.name
-            ),
+        return Err(EvalError::InContext {
+            inner: alloc::boxed::Box::new(EvalError::Raised {
+                sqlstate: "2F005".into(),
+                message: "control reached end of function without RETURN".into(),
+            }),
+            context: alloc::format!("PL/pgSQL function {}", crate::plpgsql::routine_label(def)),
         });
     };
     // a row of OUT parameters is already the result
