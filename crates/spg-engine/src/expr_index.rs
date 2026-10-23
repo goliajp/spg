@@ -342,6 +342,10 @@ pub(crate) fn refresh(
             let Some(values) = table.row_values_at(i) else {
                 return Ok(());
             };
+            if table.dead_to_all(i) {
+                keys.push(None);
+                continue;
+            }
             let row = spg_storage::Row {
                 values: values.to_vec(),
             };

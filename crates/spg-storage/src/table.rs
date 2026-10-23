@@ -317,18 +317,18 @@ impl Table {
         self.prune_horizon = horizon;
     }
 
-    /// v7.37.15 (Phase D) — single-table vacuum pass. Walks the
-    /// header vec and physically removes any row whose delete
-    /// commit is older than `oldest_active_snapshot`. Returns the
-    /// number of reclaimable rows (with `dry_run == true`) or the
-    /// number actually reclaimed.
-    ///
-    /// `oldest_active_snapshot` is the floor of every live
-    /// snapshot's `version` — the engine maintains this; hosts
-    /// pass it through.
-    ///
-    /// Phase D ships the storage primitive. Hosts (spg-embedded /
-    /// spg-server) schedule the pass on their own thread.
+    /// Whether the row at `position` was deleted before the floor
+    /// [`Self::set_prune_horizon`] published: no snapshot can see it.
+    pub fn dead_to_all(&self, position: usize) -> bool {
+        self.headers
+            .get(position)
+            .is_some_and(|h| crate::vacuum::is_reclaimable(h.xmax, self.prune_horizon))
+    }
+
+    /// Single-table vacuum: physically removes every row whose delete
+    /// committed before `oldest_active_snapshot`, the floor of every live
+    /// snapshot's version. Returns the number reclaimable (`dry_run`) or
+    /// reclaimed; hosts schedule the pass on their own thread.
     pub fn vacuum(
         &mut self,
         oldest_active_snapshot: u64,

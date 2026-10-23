@@ -114,3 +114,35 @@ fn an_index_key_compares_text_as_a_query_does() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+// A row whose delete committed before every open snapshot is in no
+// snapshot's sight and enters no index, so its key is never computed: SPG
+// computed it and failed the CREATE INDEX. One the building transaction
+// deleted itself is still computed, as PostgreSQL 18.6 computes it.
+#[test]
+fn a_row_no_snapshot_sees_is_not_keyed() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "create table z (n int)",
+        "insert into z values (1), (0)",
+        "delete from z where n = 0",
+        "create index z1 on z ((10 / n))",
+        "create table y (n int)",
+        "insert into y values (1), (0)",
+        "begin",
+        "delete from y where n = 0",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(ok(&mut s, "select n from z where 10 / n = 10"), ["1"]);
+    assert_eq!(
+        err_detail(&mut s, "create index y1 on y ((10 / n))").0,
+        "22012 division by zero"
+    );
+    assert!(err_detail(&mut s, "select 1").0.starts_with("25P02 "));
+    ok(&mut s, "rollback");
+    assert_eq!(ok(&mut s, "select count(*) from y"), ["2"]);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
