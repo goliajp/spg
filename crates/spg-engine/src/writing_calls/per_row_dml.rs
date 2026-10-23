@@ -53,13 +53,7 @@ fn target(stmt: &Statement) -> Option<Target<'_>> {
 
 impl Engine {
     fn writes_in(&self, e: &Expr) -> bool {
-        let mut found = false;
-        let mut probe = e.clone();
-        crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
-            found |= self.is_writing_call(n);
-            found
-        });
-        found
+        self.calls_writing(e)
     }
 
     /// `e` with each call in it to a function that writes run for this row.
@@ -105,12 +99,13 @@ impl Engine {
         &mut self,
         stmt: &Statement,
     ) -> Result<Option<QueryResult>, EngineError> {
-        if self.active_catalog().functions().is_empty() {
-            return Ok(None);
-        }
         let Some(t) = target(stmt) else {
             return Ok(None);
         };
+        let calls = t.sets.iter().copied().chain(t.filter);
+        if self.active_catalog().functions().is_empty() && !self.calls_large_objects(calls) {
+            return Ok(None);
+        }
         let in_filter = t.filter.is_some_and(|w| self.writes_in(w));
         if !in_filter && !t.sets.iter().any(|e| self.writes_in(e)) {
             return Ok(None);
@@ -124,9 +119,11 @@ impl Engine {
         let Statement::Select(mut source) = table else {
             return Ok(None);
         };
-        if !in_filter {
-            source.where_ = t.filter.cloned();
-        }
+        let (plain, writing) = match t.filter {
+            Some(w) if in_filter => self.split_filter(w),
+            other => (other.cloned(), None),
+        };
+        source.where_ = plain;
         let QueryResult::Rows { columns, rows } =
             self.exec_select_cancel(&source, CancelToken::none())?
         else {
@@ -134,9 +131,8 @@ impl Engine {
         };
         let names: Vec<String> = columns.iter().skip(1).map(|c| c.name.clone()).collect();
         // a failure is the statement's: its undo takes back the calls' writes
-        let filter = if in_filter { t.filter.cloned() } else { None };
         let alias = t.alias.clone();
-        self.dml_rows(stmt, (&alias, &names, filter.as_ref()), &rows)
+        self.dml_rows(stmt, (&alias, &names, writing.as_ref()), &rows)
             .map(Some)
     }
 

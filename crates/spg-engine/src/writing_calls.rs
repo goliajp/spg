@@ -9,10 +9,13 @@ use spg_storage::{FunctionDef, Value};
 use crate::eval::EvalError;
 use crate::{CancelToken, Engine, EngineError, triggers};
 
+mod filters;
+pub(crate) mod large_objects;
 mod per_row;
 mod per_row_dml;
 mod per_row_join;
 mod returning;
+mod values;
 
 /// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
 /// runs (with RETURNING … INTO too), or a CALL or an EXECUTE, which may.
@@ -104,10 +107,16 @@ impl Engine {
         &mut self,
         stmt: &mut Statement,
     ) -> Result<(), EngineError> {
-        let Statement::Select(s) = stmt else {
-            return Ok(());
+        let s = match stmt {
+            Statement::Select(s) => s,
+            // an INSERT's source, run before its rows are written
+            Statement::Insert(i) => match i.select_source.as_deref_mut() {
+                Some(s) if s.from.is_some() => s,
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
         };
-        if self.active_catalog().functions().is_empty() {
+        if self.active_catalog().functions().is_empty() && !self.select_calls_large_objects(s) {
             return Ok(());
         }
         if s.from.is_some() {
@@ -128,47 +137,6 @@ impl Engine {
         Ok(())
     }
 
-    /// An INSERT's VALUES cells that call a user function, as their values:
-    /// they are read later with no engine to run a body with.
-    pub(crate) fn pre_resolve_values_calls(
-        &mut self,
-        rows: &mut [Vec<Expr>],
-    ) -> Result<(), EngineError> {
-        if self.active_catalog().functions().is_empty() {
-            return Ok(());
-        }
-        for cell in rows.iter_mut().flatten() {
-            let mut calls = false;
-            let mut probe = cell.clone();
-            crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
-                let user = |name: &str| !self.active_catalog().functions_on_path(name).is_empty();
-                calls |= matches!(n, Expr::FunctionCall { name, .. } if user(name));
-                false
-            });
-            if !calls {
-                continue;
-            }
-            self.resolve_writing_calls_in(cell)?;
-            let probe = spg_sql::ast::SelectStatement {
-                items: alloc::vec![SelectItem::Expr {
-                    expr: cell.clone(),
-                    alias: None
-                }],
-                ..spg_sql::ast::SelectStatement::default()
-            };
-            if let crate::QueryResult::Rows { rows, .. } =
-                self.exec_select_cancel(&probe, CancelToken::none())?
-            {
-                let v = rows
-                    .into_iter()
-                    .next()
-                    .and_then(|r| r.values.into_iter().next());
-                *cell = value_expr(v.unwrap_or(Value::Null))?;
-            }
-        }
-        Ok(())
-    }
-
     /// Each call in `e` to a function whose body writes, run now and read
     /// as its value; whether there was one.
     fn resolve_writing_calls_in(&mut self, e: &mut Expr) -> Result<bool, EngineError> {
@@ -181,10 +149,16 @@ impl Engine {
             // only a name a writing body answers to is probed: the probe
             // runs any other call once more
             let fns = self.active_catalog().functions_on_path(name);
-            if failed.is_some() || !fns.iter().any(|f| writes(f)) {
+            let large_object = self.is_large_object_call(n);
+            if failed.is_some() || !large_object && !fns.iter().any(|f| writes(f)) {
                 return false;
             }
-            match self.writing_call_value(n) {
+            let value = if large_object {
+                self.large_object_call_value(n)
+            } else {
+                self.writing_call_value(n)
+            };
+            match value {
                 Ok(Some(e)) => {
                     *n = e;
                     replaced = true;

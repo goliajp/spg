@@ -63,10 +63,8 @@ impl Engine {
         let Expr::FunctionCall { name, .. } = n else {
             return false;
         };
-        self.active_catalog()
-            .functions_on_path(name)
-            .iter()
-            .any(|f| super::writes(f))
+        let cat = self.active_catalog();
+        self.is_large_object_call(n) || cat.functions_on_path(name).iter().any(|f| super::writes(f))
     }
 
     /// `s`, a SELECT over one FROM item, with each call in its output to a
@@ -124,19 +122,21 @@ impl Engine {
         // the rows the scan yields, filtered; a filter that itself writes is
         // run row by row, before the row's other calls. A LIMIT stops the
         // calls after the sort, unless the sort or a fold needs them
-        let writes_filter = s.where_.as_ref().is_some_and(|w| {
-            let mut found = false;
-            let mut probe = w.clone();
-            crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
-                found |= self.is_writing_call(n);
-                found
-            });
-            found
-        });
+        let writes_filter = s.where_.as_ref().is_some_and(|w| self.calls_writing(w));
         if calls.is_empty() && !writes_filter {
             return Ok(());
         }
-        let filter = if writes_filter { s.where_.take() } else { None };
+        let filter = match s.where_.take() {
+            Some(w) if writes_filter => {
+                let (plain, writing) = self.split_filter(&w);
+                s.where_ = plain;
+                writing
+            }
+            other => {
+                s.where_ = other;
+                None
+            }
+        };
         let mut source = SelectStatement {
             items: alloc::vec![SelectItem::Wildcard],
             from: s.from.clone(),

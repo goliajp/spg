@@ -297,19 +297,13 @@ impl Engine {
                     *expr = Expr::Literal(value_to_literal(v));
                     return Ok(());
                 }
-                if let Some(v) = self.eval_large_object_call(&lc, args)? {
-                    // `lo_get` yields bytea, and the AST has no bytes
-                    // literal — folding it to a bare literal would hand
-                    // downstream a TEXT of the hex form, so `length()`
-                    // answered 12 for five bytes. Re-attach the type.
-                    *expr = if matches!(v, spg_storage::Value::Bytes(_)) {
-                        Expr::Cast {
-                            expr: alloc::boxed::Box::new(Expr::Literal(value_to_literal(v))),
-                            target: spg_sql::ast::CastTarget::Bytea,
-                        }
-                    } else {
-                        Expr::Literal(value_to_literal(v))
-                    };
+                // a user function the name reaches is that function
+                let catalog = lc.strip_prefix("pg_catalog.");
+                let user =
+                    catalog.is_none() && !self.active_catalog().functions_on_path(name).is_empty();
+                let lo = catalog.unwrap_or(&lc);
+                if !user && let Some(v) = self.eval_large_object_call(lo, args)? {
+                    *expr = crate::writing_calls::large_objects::large_object_value_expr(v);
                     return Ok(());
                 }
                 if lc == "nextval" || lc == "currval" || lc == "setval" || lc == "lastval" {

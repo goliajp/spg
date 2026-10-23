@@ -45,7 +45,17 @@ impl Engine {
         &mut self,
         stmt: &Statement,
     ) -> Result<Option<QueryResult>, EngineError> {
-        if self.active_catalog().functions().is_empty() {
+        let returning = match stmt {
+            Statement::Insert(i) => i.returning.as_ref(),
+            Statement::Update(u) => u.returning.as_ref(),
+            Statement::Delete(d) => d.returning.as_ref(),
+            _ => None,
+        };
+        let exprs = returning.into_iter().flatten().filter_map(|i| match i {
+            SelectItem::Expr { expr, .. } => Some(expr),
+            _ => None,
+        });
+        if self.active_catalog().functions().is_empty() && !self.calls_large_objects(exprs) {
             return Ok(None);
         }
         let mut run = stmt.clone();
