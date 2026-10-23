@@ -13,6 +13,7 @@ mod concat;
 mod lateral;
 pub(crate) mod params;
 mod qualified_star;
+mod routine_shape;
 pub(crate) mod series;
 mod set_types;
 mod whole_row;
@@ -737,28 +738,6 @@ pub(crate) fn describe_expr_type(e: &Expr, schema_cols: &[ColumnSchema]) -> Opti
     }
 }
 
-/// The declared return type of a user aggregate or function, as a shape;
-/// `None` without a catalog, for no such routine, or for a type this build
-/// cannot map (the select-item loop then names a TEXT column).
-fn user_function_shape(name: &str, cat: Option<&Catalog>) -> Option<ExprShape> {
-    let cat = cat?;
-    let declared = match cat.aggregates_on_path(name).first() {
-        Some(a) => crate::system_catalog::aggregate_result(cat, a),
-        None => cat.functions_on_path(name).first()?.returns.clone(),
-    };
-    let declared = declared.trim();
-    let lower = declared.to_ascii_lowercase();
-    if lower == "void" || lower.starts_with("setof") || lower.starts_with("table") {
-        return None;
-    }
-    let ty = crate::conversions::type_name_to_data_type(declared)?;
-    Some(ExprShape {
-        name: spg_sql::namespace::bare_of(name).to_ascii_lowercase(),
-        ty,
-        nullable: true,
-    })
-}
-
 /// The catalog-free walk, for callers outside this file.
 pub(crate) fn describe_expr(e: &Expr, schema_cols: &[ColumnSchema]) -> Option<ExprShape> {
     describe_expr_in(e, schema_cols, None)
@@ -1020,7 +999,7 @@ pub(crate) fn describe_expr_in(
         // a function call's type, which the wire advertises, by its name
         // an unaliased call is named after the function (`count`), as the
         // executed RowDescription names it
-        Expr::FunctionCall { name, args, .. } => {
+        Expr::FunctionCall { name, args, syntax } => {
             function_return_shape(name, args, schema_cols)
                 .map(|mut sh| {
                     if sh.name == "?column?" {
@@ -1030,7 +1009,7 @@ pub(crate) fn describe_expr_in(
                 })
                 // a call the map does not know is a user function, typed
                 // by its declared return type at any depth (`f() + 1`)
-                .or_else(|| user_function_shape(name, cat))
+                .or_else(|| routine_shape::user_function_shape(name, *syntax, args.len(), cat))
         }
         // aggregate modifiers keep the inner call's type; of the ordered-set
         // aggregates percentile_cont is double precision (an array of them

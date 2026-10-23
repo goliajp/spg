@@ -191,8 +191,7 @@ impl Engine {
         self.current_tx = Some(tx_id);
         // the search path leaves out what the role may not use now
         self.install_thread_names();
-        // v7.40.12 — an undrained `pg_sleep` request must not leak into
-        // the next statement.
+        // v7.40.12 — an undrained `pg_sleep` request must not leak into the next statement
         *self.booked_sleep_us.get_mut() = 0;
         // v7.37.15 (Epic W slice 2) — memoized autocommit writer version
         // is scoped to one statement. Save + reset like `current_tx` so
@@ -399,8 +398,7 @@ impl Engine {
         match self.session_param("log_min_duration_statement") {
             Some(v) => match v.trim().trim_end_matches("ms").parse::<i64>() {
                 Ok(ms) => u64::try_from(ms).ok().map(|ms| ms.saturating_mul(1_000)),
-                // Unparseable is not a reason to change what the server
-                // was started with.
+                // Unparseable is not a reason to change what the server was started with.
                 Err(_) => self.slow_query_threshold_us,
             },
             None => self.slow_query_threshold_us,
@@ -1599,8 +1597,7 @@ impl Engine {
         cancel: CancelToken<'_>,
         sql: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
-        // 9.0.0 — one clock reading for this statement; see
-        // `Engine::begin_statement`.
+        // 9.0.0 — one clock reading for this statement; see `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
         // a timestamp bound without a type takes the one its place
         // implies, as PostgreSQL infers an unknown parameter's
@@ -1785,7 +1782,9 @@ impl Engine {
         let as_rows =
             core::mem::take(&mut self.row_redo_requested) && self.autocommit_logs_rows(&mut stmt);
         crate::stmt_sequences::clear();
+        crate::stmt_large_objects::clear();
         let result = self.execute_stmt_with_cancel(stmt, cancel);
+        self.take_back_large_objects(result.is_err());
         self.stmt_table_wants.lock().clear();
         self.finish_draws();
         // what a first run matched, its wait note and what it holds meanwhile

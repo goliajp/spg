@@ -94,14 +94,14 @@ impl Catalog {
     }
 
     /// The next free OID in the large objects' own band, above the
-    /// session database's highest; it starts at 500 000, clear of the
+    /// session database's highest and never below 500 000, clear of the
     /// tables' band, so a join of `pg_largeobject_metadata` against
     /// `pg_class` matches nothing by accident.
     fn next_large_object_oid(&self) -> u32 {
         self.large_objects()
             .map(|(oid, _)| oid)
             .max()
-            .map_or(500_000, |m| m.saturating_add(1))
+            .map_or(500_000, |m| m.saturating_add(1).max(500_000))
     }
 
     /// Database `db`'s large objects, their owners and comments, gone

@@ -84,9 +84,8 @@ impl crate::Engine {
         }
     }
 
-    /// May `stmt` run while other statements share the committed database?
-    /// `stmt` is only read; it is `&mut` because the expression walkers
-    /// are.
+    /// May `stmt` run while other statements share the committed database? `stmt` is only read; it
+    /// is `&mut` because the expression walkers are.
     pub(crate) fn runs_in_a_read_section(&self, stmt: &mut Statement) -> bool {
         let facts = self.section_facts(stmt);
         self.runs_in_a_read_section_with(stmt, &facts)
@@ -190,7 +189,8 @@ impl crate::Engine {
     /// rows it stamps.
     pub(crate) fn stays_in_place_with(&self, f: &SectionFacts) -> bool {
         match &f.class {
-            TxStmtClass::ReadOnly | TxStmtClass::TxControl => true,
+            // a call that writes the catalog in place is out of a ROLLBACK's reach
+            TxStmtClass::ReadOnly | TxStmtClass::TxControl => !f.calls_writer,
             TxStmtClass::Dml(_) => self.writes_only_stamped_rows_with(f),
             TxStmtClass::Other => false,
         }

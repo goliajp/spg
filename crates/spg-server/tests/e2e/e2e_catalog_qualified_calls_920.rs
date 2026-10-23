@@ -104,6 +104,7 @@ fn a_catalog_qualified_large_object_call_is_the_built_in() {
         "select pg_catalog.lo_get(5001)",
         "select pg_catalog.lo_get(lo) from d",
         "select pg_catalog.lo_get(lo::oid) from d",
+        "with w as (select pg_catalog.lo_get(5001) as b) select b from w",
     ] {
         assert_eq!(one(&mut s, sql), "\\x6f6e65", "{sql}");
     }

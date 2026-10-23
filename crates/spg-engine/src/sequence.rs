@@ -963,15 +963,9 @@ impl Engine {
                 Err(_) => return Ok(None),
             }
         }
-        let int_arg = |i: usize| -> Option<i64> {
-            match vals.get(i)? {
-                Value::SmallInt(n) => Some(i64::from(*n)),
-                Value::Int(n) => Some(i64::from(*n)),
-                Value::BigInt(n) => Some(*n),
-                // a quoted number, as pg_dump writes `lo_create('4242')`
-                Value::Text(t) => t.trim().parse().ok(),
-                _ => None,
-            }
+        let int_arg = |i: usize| {
+            vals.get(i)
+                .and_then(crate::writing_calls::large_objects::int_of)
         };
         let bytes_arg = |i: usize| -> Option<alloc::vec::Vec<u8>> {
             match vals.get(i)? {
@@ -995,10 +989,12 @@ impl Engine {
                 } else {
                     u32::try_from(req).unwrap_or(0)
                 };
+                crate::stmt_large_objects::keep(self.active_catalog());
                 let oid = self
                     .active_catalog_mut()
                     .create_large_object(want, alloc::vec::Vec::new())
                     .map_err(crate::large_object_acl::refused)?;
+                crate::stmt_large_objects::mark(oid);
                 self.note_large_object_owner(oid);
                 Ok(Some(Value::Int(i32::try_from(oid).unwrap_or(0))))
             }
@@ -1007,35 +1003,25 @@ impl Engine {
                     return Ok(None);
                 };
                 let want = u32::try_from(req).unwrap_or(0);
+                crate::stmt_large_objects::keep(self.active_catalog());
                 let oid = self
                     .active_catalog_mut()
                     .create_large_object(want, data)
                     .map_err(crate::large_object_acl::refused)?;
+                crate::stmt_large_objects::mark(oid);
                 self.note_large_object_owner(oid);
                 Ok(Some(Value::Int(i32::try_from(oid).unwrap_or(0))))
             }
             "lo_get" => {
+                let range = match (int_arg(1), int_arg(2)) {
+                    (Some(off), Some(len)) => Some((off, len)),
+                    _ if args.len() == 1 => None,
+                    _ => return Ok(None),
+                };
                 let Some(oid) = int_arg(0) else {
                     return Ok(None);
                 };
-                let key = u32::try_from(oid).map_err(|_| missing(oid))?;
-                self.require_large_object_privilege(key, spg_storage::priv_bits::SELECT)?;
-                let all = self
-                    .active_catalog()
-                    .large_object(key)
-                    .ok_or_else(|| missing(oid))?
-                    .to_vec();
-                if args.len() == 1 {
-                    return Ok(Some(Value::Bytes(all.into())));
-                }
-                let (Some(off), Some(len)) = (int_arg(1), int_arg(2)) else {
-                    return Ok(None);
-                };
-                let start = usize::try_from(off).unwrap_or(0).min(all.len());
-                let end = start
-                    .saturating_add(usize::try_from(len).unwrap_or(0))
-                    .min(all.len());
-                Ok(Some(Value::Bytes(all[start..end].to_vec().into())))
+                self.large_object_bytes(oid, range).map(Some)
             }
             "lo_put" => {
                 let (Some(oid), Some(off), Some(data)) = (int_arg(0), int_arg(1), bytes_arg(2))
@@ -1044,11 +1030,11 @@ impl Engine {
                 };
                 let key = u32::try_from(oid).map_err(|_| missing(oid))?;
                 self.require_large_object_privilege(key, spg_storage::priv_bits::UPDATE)?;
+                self.large_object_changing(key);
                 self.active_catalog_mut()
                     .put_large_object(key, usize::try_from(off).unwrap_or(0), &data)
                     .map_err(crate::large_object_acl::refused)?;
-                // PG's lo_put returns void.
-                Ok(Some(Value::Null))
+                Ok(Some(Value::Void))
             }
             "lo_unlink" => {
                 let Some(oid) = int_arg(0) else {
@@ -1056,6 +1042,7 @@ impl Engine {
                 };
                 let key = u32::try_from(oid).map_err(|_| missing(oid))?;
                 self.require_large_object_owner(key)?;
+                self.large_object_changing(key);
                 if self.active_catalog_mut().unlink_large_object(key) {
                     self.forget_large_object(key);
                     Ok(Some(Value::Int(1)))
@@ -1076,7 +1063,8 @@ impl Engine {
                     )));
                 }
                 let key = u32::try_from(oid).map_err(|_| missing(oid))?;
-                if self.active_catalog().large_object(key).is_none() {
+                // one opened only to read sees it as the statement found it
+                if !self.large_object_visible(key, mode & 0x0002_0000 == 0) {
                     return Err(missing(oid));
                 }
                 self.require_large_object_open(key, mode)?;
@@ -1123,6 +1111,7 @@ impl Engine {
                 let at = usize::try_from(d.pos).unwrap_or(usize::MAX);
                 // `put_large_object` zero-fills a gap, which is what PG
                 // does when the position is past the end.
+                self.large_object_changing(d.oid);
                 self.active_catalog_mut()
                     .put_large_object(d.oid, at, &data)
                     .map_err(crate::large_object_acl::refused)?;
@@ -1195,6 +1184,7 @@ impl Engine {
                         "large object descriptor {fd} was not opened for writing"
                     )));
                 }
+                self.large_object_changing(d.oid);
                 self.active_catalog_mut()
                     .truncate_large_object(d.oid, usize::try_from(len).unwrap_or(0))
                     .map_err(crate::large_object_acl::refused)?;

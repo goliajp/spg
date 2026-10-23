@@ -43,6 +43,7 @@ impl Engine {
         if crate::eval::arity::KNOWN_FUNCTION_NAMES
             .binary_search(&lowered)
             .is_ok()
+            || crate::writing_calls::large_objects::returns(lowered, args.len()).is_some()
         {
             return None;
         }

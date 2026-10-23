@@ -67,6 +67,40 @@ impl Engine {
         cat.set_comment(comment, None);
     }
 
+    /// The statement ended: when it `failed` outside a transaction, each
+    /// large object it changed as it found it (a transaction's ROLLBACK
+    /// takes them back from its copy).
+    pub(crate) fn take_back_large_objects(&mut self, failed: bool) {
+        let found = crate::stmt_large_objects::take();
+        if let (true, None, Some((before, changed))) = (failed, self.own_open_tx(), found) {
+            for oid in changed {
+                self.restore_large_object(&before, oid);
+            }
+        }
+    }
+
+    /// `oid` as it was in `before`: its bytes, owner, privileges and comment.
+    fn restore_large_object(&mut self, before: &spg_storage::Catalog, oid: u32) {
+        let key = before.large_object_owner_key(oid);
+        let owner = before
+            .object_owner(NonTableKind::LargeObject, &key)
+            .map(String::from);
+        let acl = before.object_acl_of(KIND, oid).map(<[_]>::to_vec);
+        let comment = before.large_object_comment(oid);
+        let text = before.comments().get(&comment).cloned();
+        let cat = self.active_catalog_mut();
+        cat.unlink_large_object(oid);
+        if let Some(bytes) = before.large_object(oid) {
+            (cat.create_large_object(oid, bytes.to_vec())).expect("the object was just removed");
+        }
+        match owner {
+            Some(o) => cat.set_object_owner(NonTableKind::LargeObject, &key, &o),
+            None => cat.clear_object_owner(NonTableKind::LargeObject, &key),
+        }
+        cat.set_object_acl(KIND, oid, acl);
+        cat.set_comment(comment, text.as_deref());
+    }
+
     /// Refuse a role that does not own large object `oid`; a missing one is
     /// left to the statement's own error.
     pub(crate) fn require_large_object_owner(&self, oid: u32) -> Result<(), EngineError> {

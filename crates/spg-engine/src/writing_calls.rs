@@ -15,6 +15,7 @@ mod per_row;
 mod per_row_dml;
 mod per_row_join;
 mod returning;
+mod subqueries;
 mod values;
 
 /// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
@@ -111,12 +112,23 @@ impl Engine {
             Statement::Select(s) => s,
             // an INSERT's source, run before its rows are written
             Statement::Insert(i) => match i.select_source.as_deref_mut() {
-                Some(s) if s.from.is_some() => s,
-                _ => return Ok(()),
+                Some(s) => s,
+                None => return Ok(()),
             },
             _ => return Ok(()),
         };
-        if self.active_catalog().functions().is_empty() && !self.select_calls_large_objects(s) {
+        self.resolve_select_writing_calls(s)
+    }
+
+    /// Each call in `s`, a subquery's first, to a function that writes, run.
+    fn resolve_select_writing_calls(
+        &mut self,
+        s: &mut spg_sql::ast::SelectStatement,
+    ) -> Result<(), EngineError> {
+        self.resolve_writing_calls_in_subqueries(s)?;
+        // `lo_get` alone the evaluation answers; next to a call that
+        // writes it runs in its turn with the rest of the row's calls
+        if !self.writes_anywhere(s) {
             return Ok(());
         }
         if s.from.is_some() {
@@ -125,16 +137,7 @@ impl Engine {
         if !s.unions.is_empty() || !s.ctes.is_empty() {
             return Ok(());
         }
-        for item in &mut s.items {
-            let SelectItem::Expr { expr, alias } = item else {
-                continue;
-            };
-            let named = spg_sql::ast::figure_column_name(expr);
-            if self.resolve_writing_calls_in(expr)? && alias.is_none() {
-                *alias = named;
-            }
-        }
-        Ok(())
+        self.resolve_from_less(s)
     }
 
     /// Each call in `e` to a function whose body writes, run now and read
@@ -264,11 +267,15 @@ pub(crate) fn scalar_result(
 /// so a void value is a call that answers one and does nothing else.
 fn value_expr(v: Value<'static>) -> Result<Expr, EngineError> {
     if matches!(v, Value::Void) {
-        return Ok(Expr::FunctionCall {
-            syntax: spg_sql::ast::CallSyntax::Catalog,
-            name: alloc::string::String::from("pg_sleep"),
-            args: alloc::vec![Expr::Literal(spg_sql::ast::Literal::Integer(0))],
-        });
+        return Ok(void_expr());
     }
     crate::substitute::value_to_literal_expr_permissive(v)
+}
+
+fn void_expr() -> Expr {
+    Expr::FunctionCall {
+        syntax: spg_sql::ast::CallSyntax::Catalog,
+        name: alloc::string::String::from("pg_sleep"),
+        args: alloc::vec![Expr::Literal(spg_sql::ast::Literal::Integer(0))],
+    }
 }

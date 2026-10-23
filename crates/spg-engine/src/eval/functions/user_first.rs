@@ -32,6 +32,11 @@ pub(crate) fn eval(
     if let Some(v) = crate::eval::at_time_zone::call(name, syntax, args, row, ctx)? {
         return Ok(v);
     }
+    if let Some(v) =
+        crate::writing_calls::large_objects::read_in_place(name, syntax, args, row, ctx)?
+    {
+        return Ok(v);
+    }
     match call(name, syntax, args, row, ctx)? {
         Some(v) => Ok(v),
         None => match taken_over(name, args, ctx) {

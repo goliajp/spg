@@ -250,6 +250,7 @@ mod spg_admin;
 pub mod sqlstate;
 mod statement_triggers;
 pub mod statistics;
+mod stmt_large_objects;
 mod stmt_sequences;
 pub mod subquery;
 pub mod subscriptions;
@@ -500,9 +501,8 @@ pub enum EngineError {
     /// committed writer, or a unique key this tx inserted was taken). PG raises SQLSTATE 40001; the
     /// client retries the transaction. The failing COMMIT rolls the transaction back, like PG.
     SerializationFailure(String),
-    /// v4.0 sentinel: `execute_readonly` got a statement that
-    /// mutates engine state (INSERT / CREATE / BEGIN / COMMIT / …).
-    /// The caller should retake the write lock and dispatch through
+    /// v4.0 sentinel: `execute_readonly` got a statement that mutates engine state (INSERT / CREATE
+    /// / BEGIN / COMMIT / …). The caller should retake the write lock and dispatch through
     /// `execute(&mut self)` instead.
     WriteRequired,
     /// v4.2: a SELECT would have returned more rows than the
@@ -2746,8 +2746,7 @@ impl Engine {
 
     /// Put this session's name context on the calling thread: names resolve as it reads them.
     fn install_thread_names(&mut self) {
-        // `$user` is the current role: read the path again once it changed,
-        // not on every lookup
+        // `$user` is the current role: read the path again once it changed, not on every lookup
         if self.sess().path_role != self.current_role() {
             self.refresh_search_path();
         }
