@@ -5,7 +5,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use spg_sql::ast::{Expr, Literal};
+use spg_sql::ast::{Expr, Literal, UnOp};
 use spg_storage::DataType;
 
 use super::{Ctx, render};
@@ -17,6 +17,21 @@ pub(super) fn typed_literal(e: &Expr, ty: Option<&str>, cx: &Ctx<'_>) -> String 
         }
         // a number meeting another type prints PG's coercion,
         // `(n > (0)::numeric)`; a decimal is already numeric
+        // a negative one around its own quoted form, `('-1'::integer)::numeric`
+        (
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr,
+            },
+            Some(t),
+        ) if matches!(&**expr, Expr::Literal(lit) if number_needs_cast(lit, t)) => {
+            let inner = render(e, cx);
+            if cx.pretty {
+                format!("{inner}::{t}")
+            } else {
+                format!("({inner})::{t}")
+            }
+        }
         (Expr::Literal(lit), Some(t)) if number_needs_cast(lit, t) => {
             let inner = render(e, cx);
             if cx.pretty {
@@ -34,9 +49,7 @@ pub(super) fn typed_literal(e: &Expr, ty: Option<&str>, cx: &Ctx<'_>) -> String 
 fn number_needs_cast(lit: &Literal, target: &str) -> bool {
     let is_exact_decimal = matches!(lit, Literal::Numeric { .. } | Literal::NumericBig(_));
     let is_number = is_exact_decimal || matches!(lit, Literal::Integer(_) | Literal::Float(_));
-    // A negative constant is printed by PostgreSQL in a quoted form of
-    // its own (`('-1'::integer)::numeric`), which this does not
-    // reproduce; leaving it alone is the rendering SPG already gives.
+    // a minus is a node of its own, cast by the caller
     let non_negative = match lit {
         Literal::Integer(n) => *n >= 0,
         Literal::Float(x) => *x >= 0.0,
@@ -69,4 +82,36 @@ pub(super) fn normalise_constant(src: &str, ty: &str) -> String {
     };
     crate::conversions::coerce_value(spg_storage::Value::text(String::from(src)), target, "", 0)
         .map_or_else(|_| String::from(src), |v| crate::eval::value_to_text(&v))
+}
+
+/// The type argument `i` of a call takes when PostgreSQL resolves it: a
+/// number constant keeps its own type where an overload takes it, so
+/// `abs(3)` and `round('-2.5'::numeric)` print bare; else the type an
+/// unknown argument resolves to, `sqrt((2)::double precision)`.
+pub(super) fn parameter_type(name: &str, n: usize, i: usize, arg: &Expr) -> Option<&'static str> {
+    let lit = match arg {
+        Expr::Unary {
+            op: UnOp::Neg,
+            expr,
+        } => &**expr,
+        other => other,
+    };
+    let own = match lit {
+        Expr::Literal(Literal::Integer(v)) if i32::try_from(*v).is_ok() => Some(23),
+        Expr::Literal(Literal::Integer(_)) => Some(20),
+        Expr::Literal(Literal::Float(_) | Literal::Numeric { .. } | Literal::NumericBig(_)) => {
+            Some(1700)
+        }
+        _ => None,
+    };
+    if own.is_some_and(|o| crate::default_text::overload_types(name, n, i).contains(&o)) {
+        return None;
+    }
+    crate::default_text::argument_type(name, n, i)
+}
+
+/// A minus over a number literal, which PostgreSQL folds into a constant.
+pub(super) fn negative(e: &Expr) -> bool {
+    matches!(e, Expr::Unary { op: UnOp::Neg, expr }
+        if crate::default_text::negative_constant(expr).is_some())
 }

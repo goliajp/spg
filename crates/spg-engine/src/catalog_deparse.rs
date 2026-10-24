@@ -18,7 +18,7 @@ mod case;
 mod casts;
 mod literals;
 
-use literals::typed_literal;
+use literals::{negative, typed_literal};
 
 /// The catalog form of a stored predicate, or `None` when it does not
 /// parse (the stored text then stands).
@@ -104,11 +104,8 @@ struct Ctx<'a> {
     case_depth: core::cell::Cell<usize>,
 }
 
-/// The SQL type a literal compared with `e` is printed as.
-///
-/// 9.0.0 — every type where PostgreSQL's deparse is reproducible without
-/// evaluating anything but the literal itself, not text alone. Measured
-/// on 18.6:
+/// The SQL type a literal compared with `e` is printed as, for every type
+/// whose deparse needs nothing but the literal itself. Measured on 18.6:
 ///
 /// ```text
 ///   n numeric  CHECK (n > 0)          ((n > (0)::numeric))
@@ -120,10 +117,8 @@ struct Ctx<'a> {
 ///   i int      CHECK (i > 1)          ((i > 1))
 /// ```
 ///
-/// `timestamptz` is left out on purpose: PostgreSQL folds the constant at
-/// CREATE time and prints it in the session's zone, so the text depends
-/// on when and where the statement ran, which SPG's stored source does
-/// not record.
+/// Not `timestamptz`: PostgreSQL prints the constant folded at CREATE in
+/// that session's zone, which SPG's stored source does not record.
 fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
     let ty = match e {
         // an untyped literal has no type of its own to give
@@ -290,10 +285,8 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             }
             wrap(joined, cx, e, parent)
         }
-        // 9.0.0 — `||` types its literal the way a comparison does. An
-        // index key `(a || 'x')` is deparsed by PostgreSQL as
-        // `((a || 'x'::text))`, in BOTH forms; SPG printed the literal
-        // bare, so a dump of the index did not match PG's.
+        // `||` types its literal as a comparison does: an index key `(a || 'x')`
+        // is `((a || 'x'::text))` in both forms
         Expr::Binary { lhs, op, rhs }
             if matches!(
                 op,
@@ -329,12 +322,13 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 parent,
             )
         }
-        // any other operator beside a cast constant: each side laid out on
-        // its own, so the constant takes the form its value prints in
+        // any other operator beside a cast or a negative constant: each side
+        // laid out on its own, so the constant takes the form it prints in
         Expr::Binary { lhs, op, rhs }
             if !matches!(op, BinOp::And | BinOp::Or)
                 && [lhs, rhs].iter().any(|s| {
-                    matches!(&***s, Expr::Cast { expr, .. }
+                    negative(s)
+                        || matches!(&***s, Expr::Cast { expr, .. }
                         if matches!(**expr, Expr::Literal(Literal::String(_))))
                 }) =>
         {
@@ -349,6 +343,10 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 parent,
             )
         }
+        Expr::Unary {
+            op: UnOp::Neg,
+            expr,
+        } if let Some(c) = crate::default_text::negative_constant(expr) => c,
         Expr::Unary {
             op: UnOp::Not,
             expr,
@@ -406,10 +404,8 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 parent,
             )
         }
-        // A varchar argument carries PG's implicit `::text`, and arguments
-        // are analysed like any operand (`COALESCE(a, 'z'::text)`); four
-        // calls are keywords PG's deparse writes in capitals.
-        // AT TIME ZONE is shown in its own syntax
+        // AT TIME ZONE in its own syntax; an argument is analysed like any
+        // operand (`COALESCE(a, 'z'::text)`); four calls PG writes in capitals
         Expr::FunctionCall {
             syntax: spg_sql::ast::CallSyntax::Sql,
             args,
@@ -432,7 +428,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 .enumerate()
                 .map(|(i, a)| {
                     let param = (!sibling_typed)
-                        .then(|| crate::default_text::argument_type(name, args.len(), i))
+                        .then(|| literals::parameter_type(name, args.len(), i, a))
                         .flatten();
                     side(a, param.or(ty.as_deref()), cx, Parent::Top)
                 })
@@ -515,6 +511,10 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         }
         // PG spells a boolean constant in lower case, SPG's Display `TRUE`
         Expr::Literal(Literal::Bool(b)) => String::from(if *b { "true" } else { "false" }),
+        // an integer wider than int4 is a bigint constant
+        Expr::Literal(Literal::Integer(n)) if i32::try_from(*n).is_err() => {
+            format!("'{n}'::bigint")
+        }
         // an interval constant is its normal form, cast
         Expr::Literal(lit @ Literal::Interval { .. }) => format!(
             "'{}'::interval",
@@ -526,8 +526,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             branches,
             else_branch,
         } => case::render(operand.as_deref(), branches, else_branch.as_deref(), cx),
-        // the rest: SPG's Display parenthesises every operand, as PG's
-        // plain deparse does; the precedence printer is the pretty form
+        // the rest: Display parenthesises every operand as PG's plain form does
         other if cx.pretty => wrap(spg_sql::ast::pretty_expr(other), cx, other, parent),
         other => format!("{other}"),
     }
@@ -535,10 +534,10 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
 
 fn side(e: &Expr, ty: Option<&str>, cx: &Ctx<'_>, parent: Parent) -> String {
     match e {
-        // 9.0.0 — any constant, not a string alone: a number meeting a
-        // numeric or float column carries the coercion PostgreSQL
-        // inserts. `typed_literal` leaves the ones PG prints bare.
+        // any constant: a number meeting a numeric or float column carries the
+        // coercion PostgreSQL inserts; `typed_literal` leaves the bare ones
         Expr::Literal(_) => typed_literal(e, ty, cx),
+        _ if negative(e) => typed_literal(e, ty, cx),
         _ if ty.is_some() => operand_at(e, cx, parent),
         _ => render_at(e, cx, parent),
     }

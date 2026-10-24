@@ -232,20 +232,10 @@ pub(super) fn nested(e: &Expr) -> String {
             alloc::format!("'{n}'::bigint")
         }
         Expr::Literal(Literal::Bool(b)) => String::from(if *b { "true" } else { "false" }),
-        // a negative constant folds into a typed one of the literal's type
         Expr::Unary {
             op: UnOp::Neg,
             expr: inner,
-        } => match inner.as_ref() {
-            Expr::Literal(Literal::Integer(n)) if i32::try_from(-*n).is_ok() => {
-                alloc::format!("'-{n}'::integer")
-            }
-            Expr::Literal(Literal::Integer(n)) => alloc::format!("'-{n}'::bigint"),
-            Expr::Literal(Literal::Float(_) | Literal::NumericBig(_) | Literal::Numeric { .. }) => {
-                alloc::format!("'-{inner}'::numeric")
-            }
-            _ => alloc::format!("{e}"),
-        },
+        } => negative_constant(inner).unwrap_or_else(|| alloc::format!("{e}")),
         Expr::FunctionCall { name, args, .. } => call(e, name, args),
         Expr::Binary { lhs, op, rhs } => {
             // an integer beside a numeric is converted to it
@@ -262,4 +252,20 @@ pub(super) fn nested(e: &Expr) -> String {
         }
         _ => alloc::format!("{e}"),
     }
+}
+
+/// A minus over a number literal as PostgreSQL prints it: the parser folds
+/// it into a negative constant of the literal's type, `'-1'::integer`,
+/// `'-9999999999'::bigint`, `'-1.5'::numeric`.
+pub(crate) fn negative_constant(inner: &Expr) -> Option<String> {
+    Some(match inner {
+        Expr::Literal(Literal::Integer(n)) if i32::try_from(-*n).is_ok() => {
+            alloc::format!("'-{n}'::integer")
+        }
+        Expr::Literal(Literal::Integer(n)) => alloc::format!("'-{n}'::bigint"),
+        Expr::Literal(Literal::Float(_) | Literal::NumericBig(_) | Literal::Numeric { .. }) => {
+            alloc::format!("'-{inner}'::numeric")
+        }
+        _ => return None,
+    })
 }
