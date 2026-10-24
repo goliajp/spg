@@ -21,6 +21,7 @@ pub(crate) mod drop_column_deps;
 mod drop_schema;
 mod function_deps;
 mod generated;
+mod index_names;
 pub(crate) mod inherited_columns;
 mod not_null_inherit;
 pub(crate) mod owner_checks;
@@ -2754,55 +2755,6 @@ impl Engine {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),
         })
-    }
-
-    /// v7.39 (read01 round 93) — derive PG's generated index name for an
-    /// unnamed `CREATE INDEX`. PG's `ChooseIndexName` builds
-    /// `<table>_<label1>_<label2>…_idx`, where each label is a key
-    /// column's name, an expression's leading function name, or `expr`
-    /// for a non-function expression; INCLUDE columns contribute labels
-    /// too. On a name clash within the relation an integer counter is
-    /// appended (`_idx`, `_idx1`, `_idx2`, …).
-    fn choose_auto_index_name(&self, stmt: &CreateIndexStatement) -> String {
-        // 9.0.0 — every key part is labelled the same way, whichever
-        // position it holds: `(p, lower(email))` is `…_p_lower_idx` on PG
-        // 18.6 (measured), where the extras were always labelled by column.
-        let label = |expression: Option<&Expr>, column: &str| match expression {
-            Some(Expr::FunctionCall { name, .. }) => name.to_ascii_lowercase(),
-            Some(_) => "expr".to_string(),
-            None => column.to_string(),
-        };
-        let mut labels: Vec<String> = alloc::vec![label(stmt.expression.as_ref(), &stmt.column)];
-        for (i, column) in stmt.extra_columns.iter().enumerate() {
-            labels.push(label(
-                stmt.extra_expressions.get(i).and_then(Option::as_ref),
-                column,
-            ));
-        }
-        labels.extend(stmt.included_columns.iter().cloned());
-        let mut base = alloc::format!("{}_{}_idx", stmt.table, labels.join("_"));
-        // PG truncates the generated name to NAMEDATALEN-1 (63) bytes.
-        truncate_ident(&mut base);
-        // Collision counter — index names live in the relation's index
-        // list (SPG keys index-name uniqueness per table), which is where
-        // a same-column repeat collides, matching PG's observable output.
-        let existing: Vec<String> = self
-            .active_catalog()
-            .get_written(&stmt.table, stmt.table_qualified)
-            .map(|t| t.indices().iter().map(|i| i.name.clone()).collect())
-            .unwrap_or_default();
-        if !existing.iter().any(|n| *n == base) {
-            return base;
-        }
-        let mut counter = 1u32;
-        loop {
-            let mut cand = alloc::format!("{base}{counter}");
-            truncate_ident(&mut cand);
-            if !existing.iter().any(|n| *n == cand) {
-                return cand;
-            }
-            counter += 1;
-        }
     }
 
     pub(crate) fn exec_create_index(

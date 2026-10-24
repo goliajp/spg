@@ -1,0 +1,64 @@
+//! The name PostgreSQL gives an index created without one.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{CreateIndexStatement, Expr};
+
+use super::truncate_ident;
+use crate::Engine;
+
+impl Engine {
+    /// `<table>_<label1>_<label2>…_idx` for an unnamed `CREATE INDEX`, as
+    /// PostgreSQL 18.6 names it: a key column by its name, an expression as
+    /// a select item over it is named (a call by its function, `extract`,
+    /// `case`, a cast by what it casts), else `expr`; INCLUDE columns label
+    /// too, and a clash within the relation appends a counter (`_idx1`, …).
+    pub(super) fn choose_auto_index_name(&self, stmt: &CreateIndexStatement) -> String {
+        let cols = (self
+            .active_catalog()
+            .get_written(&stmt.table, stmt.table_qualified))
+        .map(|t| t.schema().columns.clone())
+        .unwrap_or_default();
+        let label = |expression: Option<&Expr>, column: &str| match expression {
+            Some(Expr::FunctionCall { name, .. }) => {
+                spg_sql::namespace::bare_of(name).to_ascii_lowercase()
+            }
+            Some(Expr::Extract { .. }) => String::from("extract"),
+            Some(e) => crate::describe::describe_expr(e, &cols)
+                .map(|s| s.name)
+                .filter(|n| n != "?column?")
+                .unwrap_or_else(|| String::from("expr")),
+            None => String::from(column),
+        };
+        let mut labels: Vec<String> = alloc::vec![label(stmt.expression.as_ref(), &stmt.column)];
+        for (i, column) in stmt.extra_columns.iter().enumerate() {
+            labels.push(label(
+                stmt.extra_expressions.get(i).and_then(Option::as_ref),
+                column,
+            ));
+        }
+        labels.extend(stmt.included_columns.iter().cloned());
+        let mut base = alloc::format!("{}_{}_idx", stmt.table, labels.join("_"));
+        // PG truncates the generated name to NAMEDATALEN-1 (63) bytes.
+        truncate_ident(&mut base);
+        // a repeat collides in the relation's own index list, as PG's names show
+        let existing: Vec<String> = self
+            .active_catalog()
+            .get_written(&stmt.table, stmt.table_qualified)
+            .map(|t| t.indices().iter().map(|i| i.name.clone()).collect())
+            .unwrap_or_default();
+        if !existing.iter().any(|n| *n == base) {
+            return base;
+        }
+        let mut counter = 1u32;
+        loop {
+            let mut cand = alloc::format!("{base}{counter}");
+            truncate_ident(&mut cand);
+            if !existing.iter().any(|n| *n == cand) {
+                return cand;
+            }
+            counter += 1;
+        }
+    }
+}
