@@ -102,8 +102,8 @@ fn expression_index_does_not_break_basic_select() {
 fn create_index_expression_with_no_column_ref_errors() {
     let mut e = Engine::new();
     e.execute("CREATE TABLE t (id INT NOT NULL)").unwrap();
-    // `1 + 1` references no column — parser must surface this as
-    // an error before any catalog mutation lands.
+    // an expression key other than a call is written in its own parentheses,
+    // `((1 + 1))`; bare it is a syntax error, as on PostgreSQL
     let r = e.execute("CREATE INDEX i ON t (1 + 1)");
     assert!(r.is_err());
 }

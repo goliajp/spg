@@ -20,6 +20,31 @@ pub(crate) enum KeyPart<'a> {
     Expression(&'a str),
 }
 
+/// An expression key as PostgreSQL prints it among an index's columns, in
+/// a definition and in a key's DETAIL. Measured on 18.6: one that is not a
+/// call carries one pair of its own around its rendering, `((1))`,
+/// `(((a || 'x'::text)))`, pretty `(a || 'x'::text)`; a call none,
+/// `abs(b)`, `EXTRACT(year FROM d)`. Decided from the node, not the text:
+/// `lower('Q'::text || a)` is a call that reads like an operator.
+pub(crate) fn expression_key_text(
+    src: &str,
+    cols: &[spg_storage::ColumnSchema],
+    qualify_in: Option<&spg_storage::Catalog>,
+    pretty: bool,
+) -> String {
+    let text = crate::catalog_deparse::predicate_text_in(src, cols, qualify_in, pretty)
+        .unwrap_or_else(|| String::from(src));
+    let is_call = matches!(
+        spg_sql::parser::parse_expression(src),
+        Ok(Expr::FunctionCall { .. } | Expr::Extract { .. })
+    );
+    if is_call {
+        text
+    } else {
+        alloc::format!("({text})")
+    }
+}
+
 /// The key parts of `idx`, leading part first.
 pub(crate) fn key_parts(idx: &Index) -> Vec<KeyPart<'_>> {
     let n = 1 + idx.extra_column_positions.len();

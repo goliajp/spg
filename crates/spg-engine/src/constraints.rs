@@ -2885,7 +2885,9 @@ impl<'a> UniqueIndexKeyer<'a> {
                     .columns
                     .get(*p)
                     .map_or_else(|| alloc::format!("col{p}"), |c| c.name.clone()),
-                KeyerPart::Expression(_, src) => src.clone(),
+                KeyerPart::Expression(_, src) => {
+                    crate::index_def::expression_key_text(src, &self.schema.columns, None, true)
+                }
             })
             .collect()
     }
@@ -3192,24 +3194,9 @@ pub(crate) fn enforce_unique_updates(
             // 9.2.0 — the constraint's own name: a declared one was
             // reported as the synthesised `<table>_<cols>_key`.
             let conname = crate::system_catalog::pg_unique_conname(table, uc, table_name);
-            // 8.0.2 — it DOES have a key DETAIL to give.
-            //
-            // `pos` is the row being updated and `planned` carries its
-            // new values, so both halves of PostgreSQL's sentence are
-            // in scope here. They were passed as two empty slices, and
-            // the shared helper renders that as:
-            //
-            //   PG 18.6    DETAIL:  Key (k)=(a) already exists.
-            //   SPG 8.0.1  DETAIL:  Key ()=() already exists.
-            //
-            // Which names neither the column that collided nor the
-            // value that collided with it. Found by diffing an
-            // UPDATE-onto-an-existing-key case against PG 18.6 while
-            // sweeping for sentori's §3.22 siblings; they did not
-            // report it.
-            //
-            // The RAW new values, not the collation-folded ones: PG
-            // reports what the statement asked to store.
+            // the key DETAIL: `pos` is the row updated and `planned` its new
+            // values, the raw ones the statement asked to store, not the
+            // collation-folded (passed empty, it read `Key ()=() already exists.`)
             let names: Vec<String> = uc
                 .columns
                 .iter()

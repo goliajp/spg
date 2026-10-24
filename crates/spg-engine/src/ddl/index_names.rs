@@ -10,6 +10,24 @@ use super::truncate_ident;
 use crate::Engine;
 
 impl Engine {
+    /// A key that reads no column (`((1 + 1))`) is anchored on the table's
+    /// first one, which every index is stored under; its keys are the
+    /// expression's.
+    pub(super) fn anchor_constant_keys(&self, stmt: &mut CreateIndexStatement) {
+        let first = (self
+            .active_catalog()
+            .get_written(&stmt.table, stmt.table_qualified))
+        .and_then(|t| t.schema().columns.first().map(|c| c.name.clone()));
+        let Some(first) = first else {
+            return;
+        };
+        for column in core::iter::once(&mut stmt.column).chain(stmt.extra_columns.iter_mut()) {
+            if column.is_empty() {
+                column.clone_from(&first);
+            }
+        }
+    }
+
     /// `<table>_<label1>_<label2>…_idx` for an unnamed `CREATE INDEX`, as
     /// PostgreSQL 18.6 names it: a key column by its name, an expression as
     /// a select item over it is named (a call by its function, `extract`,

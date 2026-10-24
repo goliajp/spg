@@ -2765,6 +2765,7 @@ impl Engine {
             self.check_table_expr(&stmt.table, e, crate::expr_names::Place::Row)?;
         }
         self.refuse_mutable_index(&stmt)?;
+        self.anchor_constant_keys(&mut stmt);
         let parts = stmt
             .expression
             .iter_mut()
@@ -2772,11 +2773,8 @@ impl Engine {
         for e in parts.chain(stmt.partial_predicate.iter_mut()) {
             self.bind_ts_configs_in_expr(e);
         }
-        // v7.39 (read01 round 93) — an omitted index name (`CREATE INDEX
-        // ON t (a)`) is filled in with a PG-style generated name here, so
-        // the name is chosen against the live catalog (for the collision
-        // counter). Done before the partition-parent fan-out so children
-        // inherit a fully-named template.
+        // an omitted name is chosen against the live catalog, before the
+        // partition-parent fan-out, so children inherit a named template
         if stmt.name.is_empty() {
             stmt.name = self.choose_auto_index_name(&stmt);
         }

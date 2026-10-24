@@ -20464,36 +20464,7 @@ pub(crate) fn render_index_part_in(
         crate::index_def::KeyPart::Expression(expr) => {
             let configs = crate::ddl::ts_config_binding::write_expr_configs_for_path(expr, cat);
             let expr = configs.as_deref().unwrap_or(expr);
-            let text = crate::catalog_deparse::predicate_text_in(
-                expr,
-                &t.schema().columns,
-                qualify_in,
-                pretty,
-            )
-            .unwrap_or_else(|| alloc::string::String::from(expr));
-            // PG double-parenthesises an operator expression but not a
-            // call; the pretty form keeps one pair, put on here.
-            if pretty {
-                // Measured on 18.6: the pretty key carries exactly one
-                // pair, and a call carries none — `(a || 'x'::text)`,
-                // `(b::text)`, `(- b)`, `(a IS NULL)`, but `abs(b)` and
-                // `COALESCE(a, 'z'::text)`. Decided from the node, not
-                // from the text: `lower('Q'::text || a)` is a call whose
-                // rendering looks like an operator expression.
-                let is_call = matches!(
-                    spg_sql::parser::parse_expression(expr),
-                    Ok(spg_sql::ast::Expr::FunctionCall { .. })
-                );
-                if is_call {
-                    text
-                } else {
-                    alloc::format!("({text})")
-                }
-            } else if text.starts_with('(') {
-                alloc::format!("({text})")
-            } else {
-                text
-            }
+            crate::index_def::expression_key_text(expr, &t.schema().columns, qualify_in, pretty)
         }
     };
     // `pg_get_indexdef(oid, n)` prints the key alone (measured: column 2

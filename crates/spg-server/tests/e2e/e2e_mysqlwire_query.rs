@@ -70,7 +70,7 @@ fn build_handshake_response(username: &str) -> Vec<u8> {
 }
 
 /// Walk a handshake, leaving the stream in the command phase.
-fn auth_open_mode(addr: &str) -> TcpStream {
+pub(crate) fn auth_open_mode(addr: &str) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     let (_seqno, _greeting) = read_packet(&mut s);
@@ -117,7 +117,7 @@ fn send_query(s: &mut TcpStream, sql: &str) {
     write_packet(s, 0, &payload);
 }
 
-fn spawn() -> (common::ChildGuard, String) {
+pub(crate) fn spawn() -> (common::ChildGuard, String) {
     let dir = unique_tmpdir("svc");
     let db = dir.join("spg.db");
     let (child, addrs) = common::ServerBuilder::new()
@@ -374,7 +374,7 @@ fn query_scalar(s: &mut TcpStream, sql: &str) -> String {
     String::from_utf8(val).unwrap()
 }
 
-fn exec_ok(s: &mut TcpStream, sql: &str) {
+pub(crate) fn exec_ok(s: &mut TcpStream, sql: &str) {
     send_query(s, sql);
     let (_seq, ok) = read_packet(s);
     assert_eq!(ok[0], 0x00, "expected OK for `{sql}`, got {:#x}", ok[0]);
@@ -821,7 +821,7 @@ fn err_parts(pkt: &[u8]) -> (u16, String, String) {
     (errno, sqlstate, msg)
 }
 
-fn err_of(s: &mut TcpStream, sql: &str) -> (u16, String, String) {
+pub(crate) fn err_of(s: &mut TcpStream, sql: &str) -> (u16, String, String) {
     send_query(s, sql);
     let (_seq, pkt) = read_packet(s);
     err_parts(&pkt)

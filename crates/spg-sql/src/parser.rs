@@ -759,6 +759,7 @@ mod field_assign;
 mod fn_column_defs;
 mod grant_routines;
 mod grant_tail;
+mod index_keys;
 mod language;
 mod large_objects;
 mod not_null;
@@ -15717,15 +15718,13 @@ impl Parser {
         order
     }
 
-    /// 9.0.0 — one index key part: `column | expr | (expr)`, then an
-    /// optional `COLLATE name`, an optional operator class (possibly
-    /// schema-qualified, which is how `pg_dump` writes pgvector's), then
-    /// `ASC | DESC` and `NULLS FIRST | LAST`.
-    ///
-    /// An operator class is recognised by POSITION (r1038): whatever
-    /// identifier follows the key is one, because nothing else may stand
-    /// there.
+    /// One index key part: `column | call | (expr)`, then an optional
+    /// `COLLATE name`, an optional operator class (schema-qualified, as
+    /// `pg_dump` writes pgvector's), then `ASC | DESC` and `NULLS FIRST |
+    /// LAST`. An operator class is recognised by position: whatever
+    /// identifier follows the key is one, because nothing else may stand there.
     fn parse_index_elem(&mut self) -> Result<IndexElem, ParseError> {
+        let shape_from = self.index_key_start()?;
         let saved_key_ctx = self.in_order_by_key;
         let saved_coll = self.order_key_collation.take();
         self.in_order_by_key = true;
@@ -15733,9 +15732,8 @@ impl Parser {
         self.in_order_by_key = saved_key_ctx;
         let collation = core::mem::replace(&mut self.order_key_collation, saved_coll);
         let key_expr = parsed?;
-        // v7.39.2 — a key can only CARRY the byte-order spellings (and
-        // MySQL's folding ones on that wire); any other name is refused
-        // here rather than accepted and not honoured.
+        self.index_key_end(shape_from, &key_expr)?;
+        // a key carries only the byte-order spellings (and MySQL's folding ones)
         if let Some(name) = &collation {
             let lc = name.to_ascii_lowercase();
             let byte_order = matches!(
@@ -15779,12 +15777,11 @@ impl Parser {
         let order = self.consume_optional_index_column_qualifiers();
         let (column, expression) = match key_expr {
             Expr::Column(ref c) if c.qualifier.is_none() => (c.name.clone(), None),
-            other => {
-                let primary = extract_first_column(&other).ok_or_else(|| {
-                    self.err("expression index key must reference at least one column".into())
-                })?;
-                (primary, Some(other))
-            }
+            // a constant expression reads no column: the engine anchors it
+            other => (
+                extract_first_column(&other).unwrap_or_default(),
+                Some(other),
+            ),
         };
         Ok(IndexElem {
             column,

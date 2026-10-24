@@ -11,7 +11,10 @@ pub(crate) fn indexed_columns(table: &Table) -> Vec<usize> {
     let schema = table.schema();
     let mut cols = Vec::new();
     for idx in table.indices() {
-        cols.push(idx.column_position);
+        // an expression index is anchored on a column it need not read
+        if idx.expression.is_none() {
+            cols.push(idx.column_position);
+        }
         cols.extend(&idx.extra_column_positions);
         cols.extend(&idx.included_columns);
         let sources = (idx.expression.iter())
