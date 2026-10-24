@@ -785,6 +785,7 @@ mod e2e_streamed_error_runs_once_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_subqueries;
 mod e2e_subquery_columns_920;
+mod e2e_subquery_value_types_920;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]
 mod e2e_subscription;
 mod e2e_subscription_pgwire_920;

@@ -59,17 +59,9 @@ pub(crate) fn value_to_literal_expr_typed(
     declared: Option<spg_storage::DataType>,
 ) -> Result<Expr, EngineError> {
     use spg_storage::DataType as D;
-    // v7.39.13 — render through the COLUMN-AWARE renderer.
-    //
-    // `value_to_text` sees the value alone, and `Value::Timestamp` is
-    // what both `timestamp` and `timestamptz` hold — so it wrote
-    // `2026-01-01 00:00:00` with no offset. The re-parse on the other
-    // side then read that as a wall clock in the session's zone and
-    // subtracted the offset: under `Asia/Tokyo`, an instant assigned
-    // through a scalar subquery moved nine hours. The cast this arm
-    // adds was supposed to prevent exactly that and could not, because
-    // `expr_names_an_instant` asks whether the TEXT carries an offset
-    // and this text did not.
+    // rendered by the column-aware renderer: `Value::Timestamp` holds both
+    // timestamp and timestamptz, and written without its offset an instant
+    // assigned through a scalar subquery moved by the session's zone
     let cast_to = |v: &Value, name: &str, dt: Option<spg_storage::DataType>| -> Expr {
         let text = match dt {
             Some(d) => crate::eval::values::value_to_text_typed(v, &d),
@@ -89,8 +81,11 @@ pub(crate) fn value_to_literal_expr_typed(
         // JSON column is the same ambiguity from the other side.
         (Value::Json(_) | Value::Text(_), Some(D::Jsonb)) => return Ok(cast_to(&v, "jsonb", None)),
         (Value::Json(_) | Value::Text(_), Some(D::Json)) => return Ok(cast_to(&v, "json", None)),
-        // A bare string literal is `unknown` until something types it.
+        // A bare string literal is `unknown` until something types it; an
+        // integer is no oid, and text no name.
         (Value::Text(_), Some(D::Text)) => return Ok(cast_to(&v, "text", None)),
+        (Value::Text(_), Some(D::Name)) => return Ok(cast_to(&v, "name", None)),
+        (Value::Int(_) | Value::BigInt(_), Some(D::Oid)) => return Ok(cast_to(&v, "oid", None)),
         // An array of small integers rebuilds as `integer[]` unless the
         // declaration says otherwise.
         (
