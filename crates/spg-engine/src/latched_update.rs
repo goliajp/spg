@@ -31,10 +31,8 @@ use crate::dml::returning::Version;
 pub(crate) type UpdatedRow = (usize, Vec<Value<'static>>, Vec<Value<'static>>);
 
 impl crate::Engine {
-    /// Do the checks an UPDATE of `table` made against its snapshot still
-    /// hold when it writes later: none of the columns it changes is in a
-    /// unique key, an exclusion constraint or a foreign key, on either
-    /// side of it.
+    /// Do the checks an UPDATE of `table` made against its snapshot still hold
+    /// later: no column it changes is in a unique key, an exclusion or a foreign key.
     pub(crate) fn update_checks_hold_later(&self, table: &Table, rows: &[UpdatedRow]) -> bool {
         let mut changed: Vec<usize> = Vec::new();
         for (_pos, old, new) in rows {
@@ -80,15 +78,13 @@ impl crate::Engine {
         })
     }
 
-    /// Write `rows` into the table under catalog key `key`, as it is now,
-    /// under writer version `v`. `Ok(None)` when a row is no longer the
-    /// version this statement read: nothing was written, and the statement
-    /// runs again in a row section. Otherwise the (old, new) row ids of
-    /// each replacement, and where each new version was written.
+    /// Write `rows` into the table under `key` as it is now, under writer
+    /// version `v`: the (old, new) row ids of each replacement and where each
+    /// new version went, or `Ok(None)`, nothing written, when a row is no
+    /// longer the version read and the statement must run in a row section.
     ///
     /// # Errors
-    /// What writing a row version or its expression-index keys fails with;
-    /// nothing is published then.
+    /// What writing a row version or its index keys fails with; nothing is published.
     pub(crate) fn write_update_latched(
         &mut self,
         key: &str,
@@ -127,11 +123,10 @@ impl crate::Engine {
             .collect()
     }
 
-    /// Latch the table under `key` from this read section and, if `check`
-    /// holds on the database as it is now (under a snapshot taken now),
-    /// run `write` on that table and put it back. `Ok(None)` — nothing
-    /// written — when `check` fails or the table is gone. `data` goes to
-    /// `check` by reference and to `write` by value.
+    /// Latch the table under `key` from this read section and, if `check` holds
+    /// on the database as it is now, run `write` on that table and put it back;
+    /// `Ok(None)`, nothing written, when `check` fails or the table is gone.
+    /// `data` goes to `check` by reference and to `write` by value.
     ///
     /// # Errors
     /// What `write` fails with; nothing is published then.
@@ -280,11 +275,16 @@ fn write_rows(
     table.set_prune_horizon(prune_horizon);
     let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
     let columns = expr_plan.as_ref().map(|_| table.schema_shared());
-    let (mut pairs, mut versions) = (Vec::new(), Vec::new());
-    for (pos, _old, new) in rows {
+    let (mut pairs, mut versions, indexed) = (
+        Vec::new(),
+        Vec::new(),
+        crate::expr_index::indexed_columns(table),
+    );
+    for (pos, old, new) in rows {
         let (old_rid, was) = (table.rowids().get(*pos).copied(), Version::at(table, *pos));
+        let hot = crate::expr_index::heap_only(&indexed, old, new);
         table
-            .mark_row_deleted(*pos, v)
+            .mark_row_updated(*pos, v, hot)
             .map_err(EngineError::Storage)?;
         let keys = match (&expr_plan, &columns) {
             (Some(plan), Some(cols)) => Some(plan.row_keys(&cols.columns, new, key_functions)?),

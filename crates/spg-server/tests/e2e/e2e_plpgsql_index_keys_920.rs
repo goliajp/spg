@@ -146,3 +146,101 @@ fn a_row_no_snapshot_sees_is_not_keyed() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+// A version the building transaction replaced by a heap-only UPDATE, ON
+// CONFLICT DO UPDATE or MERGE (one that changed no column an index reads)
+// enters no index, as on PostgreSQL 18.6; its new version does, and is
+// found through it. SPG keyed the old version and failed. One an update of
+// an indexed column replaced is keyed, and so is a row whose update ROLLBACK
+// TO took back.
+#[test]
+fn a_version_the_transaction_updated_is_not_keyed() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "create table x (k int primary key, n int, m int)",
+        "insert into x values (1, 1, 0), (2, 0, 0)",
+        "create function tnop() returns trigger language plpgsql as \
+         $$ begin return null; end $$",
+    ] {
+        ok(&mut s, sql);
+    }
+    // a trigger sends the UPDATE down the path that is not the latched one
+    let sp = "savepoint a";
+    let trigger = "create trigger t after update on x for each row execute function tnop()";
+    for (setup, write, find, want) in [
+        (sp, "update x set n = 2 where n = 0", "10 / n = 5", "2"),
+        (trigger, "update x set n = 2 where n = 0", "10 / n = 5", "2"),
+        (sp, "update x set n = 4 where k = 2", "10 / n = 2", "2"),
+        (
+            sp,
+            "insert into x values (2, 5) on conflict (k) do update set n = 5",
+            "10 / n = 2",
+            "2",
+        ),
+        (
+            sp,
+            "merge into x using (values (2, 10)) v(k, n) on x.k = v.k \
+             when matched then update set n = v.n",
+            "10 / n = 1",
+            "2",
+        ),
+    ] {
+        for sql in ["begin", setup, write, "create index on x ((10 / n))"] {
+            ok(&mut s, sql);
+        }
+        assert_eq!(
+            ok(&mut s, &format!("select k from x where {find}")),
+            [want],
+            "{write}"
+        );
+        ok(&mut s, "rollback");
+    }
+    let zero = "22012 division by zero";
+    for writes in [
+        &["update x set k = 3, n = 2 where n = 0"][..],
+        &[
+            "create index on x (m)",
+            "update x set n = 2, m = 2 where n = 0",
+        ],
+        &[
+            "create index on x (k, m)",
+            "update x set n = 2, m = 2 where n = 0",
+        ],
+        &[
+            "create index on x (k) include (m)",
+            "update x set n = 2, m = 2 where n = 0",
+        ],
+        &[
+            "create index on x ((k + m))",
+            "update x set n = 2, m = 2 where n = 0",
+        ],
+        &[
+            "create index on x (k, (k + m))",
+            "update x set n = 2, m = 2 where n = 0",
+        ],
+        &[
+            "create index on x (k) where m > 0",
+            "update x set n = 2, m = 2 where n = 0",
+        ],
+        &[
+            "savepoint a",
+            "update x set n = 4 where n = 0",
+            "rollback to savepoint a",
+            "delete from x where n = 0",
+        ],
+    ] {
+        ok(&mut s, "begin");
+        for sql in writes {
+            ok(&mut s, sql);
+        }
+        assert_eq!(err_detail(&mut s, "create index on x ((10 / n))").0, zero);
+        ok(&mut s, "rollback");
+    }
+    assert_eq!(
+        ok(&mut s, "select k, n, m from x order by k"),
+        ["1|1|0", "2|0|0"]
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

@@ -325,6 +325,33 @@ impl Table {
             .is_some_and(|h| crate::vacuum::is_reclaimable(h.xmax, self.prune_horizon))
     }
 
+    /// Whether the row at `position` is a version `snap`'s own transaction
+    /// replaced by a heap-only UPDATE; the new version stands for it.
+    pub fn hot_updated_by(&self, position: usize, snap: &crate::snapshot::Snapshot) -> bool {
+        self.headers.get(position).is_some_and(|h| {
+            h.flags & crate::row_header::HEAP_HOT_UPDATED != 0 && snap.is_own(h.xmax)
+        })
+    }
+
+    /// [`Self::mark_row_deleted`], by an UPDATE whose new version follows;
+    /// `heap_only` when it changed no column an index reads.
+    pub fn mark_row_updated(
+        &mut self,
+        position: usize,
+        xmax: u64,
+        heap_only: bool,
+    ) -> Result<(), StorageError> {
+        self.mark_row_deleted(position, xmax)?;
+        let mut h = *self.headers.get(position).expect("marked above");
+        if heap_only && h.xmax == xmax {
+            h.flags |= crate::row_header::HEAP_HOT_UPDATED;
+            if let Some(new_headers) = self.headers.set(position, h) {
+                self.headers = new_headers;
+            }
+        }
+        Ok(())
+    }
+
     /// Single-table vacuum: physically removes every row whose delete
     /// committed before `oldest_active_snapshot`, the floor of every live
     /// snapshot's version. Returns the number reclaimable (`dry_run`) or
@@ -365,15 +392,9 @@ impl Table {
         }
     }
 
-    /// v7.37.15 (Phase C) — mark the row at `position` as deleted
-    /// by version `xmax`. The row stays physically present; later
-    /// vacuum (Phase D) reclaims it once no live snapshot can
-    /// still see it.
-    ///
-    /// Returns `Err(Corrupt)` on out-of-bounds and silently no-ops
-    /// when the row is already tombstoned (a later DELETE on an
-    /// already-deleted row should not change xmax — the original
-    /// deletion wins).
+    /// Mark the row at `position` deleted by version `xmax`; it stays until
+    /// vacuum reclaims it. Out of bounds is `Err(Corrupt)`; a row already
+    /// tombstoned keeps its first deleter.
     pub fn mark_row_deleted(&mut self, position: usize, xmax: u64) -> Result<(), StorageError> {
         if position >= self.headers.len() {
             return Err(StorageError::Corrupt(alloc::format!(
@@ -644,6 +665,7 @@ impl Table {
             let mut h = *self.headers.get(pos).expect("rowid_at found the slot");
             if h.xmax == v {
                 h.xmax = crate::row_header::XMAX_ALIVE;
+                h.flags &= !crate::row_header::HEAP_HOT_UPDATED;
                 if let Some(new_headers) = self.headers.set(pos, h) {
                     self.headers = new_headers;
                 }
@@ -1653,53 +1675,20 @@ impl Table {
             match &mut idx.kind {
                 IndexKind::BTree(map) => {
                     if let Some(key) = IndexKey::from_value(cell) {
-                        // the key's list is taken, not cloned: many versions
-                        // under one key (`SET flag = 'done'` over a batch) made
-                        // the k-th insert copy a k-element list, 44x slower
-                        // v7.39 (round 493) — drop this key's dead versions while
-                        // the list is already in hand.
+                        // the key's list is taken, not cloned: many versions under one key made
+                        // the k-th insert copy a k-element list, 44x slower.
                         //
-                        // "The Vec is 1-element for unique-key schemas" is what
-                        // churn breaks: a posting list carries one locator per row
-                        // VERSION, so deleting and re-inserting the same id grows
-                        // it without bound between vacuums. Round 492 counted 61
-                        // locators under one PK by cycle 60, each costing the
-                        // uniqueness probe a header lookup, and round 490 found the
-                        // range seek walking the same versions.
+                        // A posting list holds one locator per row VERSION, so churn on one id grows
+                        // it without bound between vacuums (61 locators under one PK by cycle 60),
+                        // and every probe walks them. This key's dead versions are dropped while the
+                        // list is in hand. Safety is vacuum's argument: `prune_horizon` is the floor
+                        // of every live snapshot, so a version reclaimable under it is invisible to
+                        // every reader that exists or can yet begin; a horizon of 0 keeps everything.
                         //
-                        // Vacuum already prunes them — by rebuilding every index,
-                        // which is why it runs rarely enough for this to matter.
-                        // Here the work is free: the list is already in hand.
-                        //
-                        // Safety is vacuum's own argument: `prune_horizon` is the
-                        // floor of every live snapshot, so a version reclaimable
-                        // under it is invisible to every reader that exists or can
-                        // yet begin (a later snapshot's version is >= the floor).
-                        // A horizon of 0 keeps everything.
-                        // v7.39 (round 558) — AMORTISE it.
-                        //
-                        // The retain walks the whole list, so running it on
-                        // every insert is O(M) per insert and O(n²) over a
-                        // statement that puts n row versions under one key.
-                        // Measured on a 50k table, 10k rows updated:
-                        //
-                        //                       retain every insert   off
-                        //   SET v = 1  (dupes)        135.9 ms       11.7
-                        //   SET v = v+1 (distinct)     31.4 ms       13.4
-                        //
-                        // and the second line has no colliding key at all —
-                        // the OTHER index (g, 100 distinct values over 50k
-                        // rows) supplies lists long enough on its own. Every
-                        // insert on every index was paying it.
-                        //
-                        // Pruning only when the list has DOUBLED keeps round
-                        // 493's bound — the list stays within 2x its pruned
-                        // size, so the seek still never walks an unbounded
-                        // version chain — while the total work over n inserts
-                        // becomes n + n/2 + n/4 + … = O(n). Skipping a prune
-                        // can only delay reclamation; it never drops a live
-                        // locator, so the safety argument in the note above is
-                        // untouched.
+                        // The retain walks the whole list, so it runs only once the list has DOUBLED:
+                        // run on every insert it made `SET v = 1` over 10k rows 135.9 ms against
+                        // 11.7. The list stays within 2x its pruned size and the total work over n
+                        // inserts is O(n); a skipped prune only delays reclamation.
                         append_version(map, key, RowLocator::Hot(new_row_idx), prune);
                     }
                 }

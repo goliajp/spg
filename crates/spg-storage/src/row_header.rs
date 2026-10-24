@@ -67,14 +67,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 /// existed at process start (loaded from a V1-V5 envelope) and is
 /// unconditionally visible to every snapshot.
 pub const HEAP_XMIN_FROZEN: u8 = 1 << 0;
-/// Bit 1: the row is the head of a HOT chain (v7.37.15 Phase D).
-/// Hot-tier in-place UPDATE optimisation; cold tier never sets this.
+/// Bit 1: an UPDATE that changed no indexed column replaced this version.
 pub const HEAP_HOT_UPDATED: u8 = 1 << 1;
 /// Bit 2: the row is a HOT chain non-head element (v7.37.15 Phase D).
 pub const HEAP_ONLY_TUPLE: u8 = 1 << 2;
-/// Bit 3: the row's `xmax` is conceptually-frozen — the delete is
-/// older than any live snapshot, so vacuum may reclaim it on the
-/// next pass.
+/// Bit 3: the delete is older than any live snapshot; vacuum may reclaim it.
 pub const HEAP_XMAX_FROZEN: u8 = 1 << 3;
 
 /// Sentinel value used for `xmax` when the row has NOT been deleted.

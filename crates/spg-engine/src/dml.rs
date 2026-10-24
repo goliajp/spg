@@ -2310,18 +2310,19 @@ impl Engine {
             .filter(|_| collect)
             .map(|(_, new, old)| (old.values.clone(), new.values.clone()))
             .collect();
+        let indexed = crate::expr_index::indexed_columns(table);
         for (pos, new_row, old_row) in applied_after_before {
             let was = stmt
                 .returning
                 .is_some()
                 .then(|| (returning::Version::at(table, pos), v));
             if inplace {
-                // MVCC: tombstone the old version (xmax = v) + append the
-                // new version (xmin = v). Appending does not shift earlier
-                // physical positions, so later `pos` values stay valid.
+                // MVCC: tombstone the old version and append the new; appending
+                // shifts no earlier position, so later `pos` values stay valid.
                 let old_rid = table.rowids().get(pos).copied();
                 not_updated_concurrently(table, pos, v)?;
-                let _ = table.mark_row_deleted(pos, v);
+                let hot = crate::expr_index::heap_only(&indexed, &old_row.values, &new_row.values);
+                let _ = table.mark_row_updated(pos, v, hot);
                 let keys = match (&expr_plan, &key_columns) {
                     (Some(plan), Some(cols)) => Some(plan.row_keys(
                         &cols.columns,
@@ -3434,16 +3435,16 @@ impl Engine {
         }
         let mut written_at: alloc::collections::BTreeMap<usize, returning::Version> =
             alloc::collections::BTreeMap::new();
-        // Apply updates first (in-place), then deletes (one batch),
-        // then inserts. The storage API uses `update_row(pos,
-        // new_values)`, `delete_rows(&[positions])`, and `insert(row)`.
+        // updates first, then deletes (one batch), then inserts
+        let indexed = crate::expr_index::indexed_columns(table);
         for (idx, new_vals) in &updates {
             if inplace {
-                // MVCC: tombstone old version (xmax = xmin) + append new
-                // version (xmin). Appending keeps earlier positions valid,
-                // so the remaining `idx` values in this loop stay correct.
+                // MVCC: tombstone the old version and append the new; appending
+                // keeps the remaining `idx` values in this loop valid
                 not_updated_concurrently(table, *idx, xmin)?;
-                let _ = table.mark_row_deleted(*idx, xmin);
+                let old = table.row_values_at(*idx).unwrap_or_default();
+                let hot = crate::expr_index::heap_only(&indexed, old, new_vals);
+                let _ = table.mark_row_updated(*idx, xmin, hot);
                 let keys = row_keys(new_vals)?;
                 table
                     .insert_with_xmin_keyed(Row::new(new_vals.clone()), xmin, keys.as_deref())
@@ -8088,16 +8089,14 @@ fn insert_parsed_rows(
             deferred_embedded.extend(deferred);
         }
     }
-    // v7.9.9 — apply ON CONFLICT DO UPDATE rewrites collected
-    // in the conflict-resolution pass. update_row handles
-    // index maintenance + body re-encoding.
+    // the ON CONFLICT DO UPDATE rewrites the conflict-resolution pass collected
+    let indexed = crate::expr_index::indexed_columns(table);
     for (pos, new_row, old_row) in pending_updates {
         let was = returning_enabled.then(|| (returning::Version::at(table, pos), xmin));
-        // v7.39 (round 427) — MySQL charges an upsert-resolved-by-update as
-        // delete+insert (2) only when the row really changed; an ON
-        // DUPLICATE that rewrote identical values counts 0, while a REPLACE
-        // still charges 1 for its insert. Compute before `old_row` moves.
+        // MySQL charges an upsert resolved by update 2 only when the row really
+        // changed (identical values count 0, a REPLACE still 1); before `old_row` moves
         let row_changed = new_row != old_row;
+        let hot = crate::expr_index::heap_only(&indexed, &old_row, &new_row);
         if returning_enabled {
             returning_rows.push(new_row.clone());
             // DO UPDATE: OLD is the pre-update conflicting row.
@@ -8107,11 +8106,10 @@ fn insert_parsed_rows(
             ret_xmax.push(xmin as i64);
         }
         if inplace {
-            // MVCC: tombstone the conflicting old version (xmax = xmin)
-            // + append the DO UPDATE result as a new version (xmin).
+            // MVCC: tombstone the conflicting version, append the DO UPDATE result
             let old_rid = table.rowids().get(pos).copied();
             not_updated_concurrently(table, pos, xmin)?;
-            let _ = table.mark_row_deleted(pos, xmin);
+            let _ = table.mark_row_updated(pos, xmin, hot);
             // 9.0.3 — the new version carries the keys the fresh rows
             // above carry; see `ExprKeyPlan::row_keys`.
             let keys = match &expr_plan {

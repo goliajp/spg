@@ -2886,7 +2886,7 @@ impl Engine {
                 names_user_function
                     .then(|| crate::expr_index::function_scope_all(self.active_catalog()))
             });
-        let horizon = self.version_prune_horizon();
+        let (horizon, seen) = (self.version_prune_horizon(), self.current_snapshot());
         let table = self
             .active_catalog_mut()
             .get_written_mut(&stmt.table, stmt.table_qualified)
@@ -2895,8 +2895,7 @@ impl Engine {
                     name: stmt.table.clone(),
                 })
             })?;
-        // a row deleted out of every snapshot's sight enters no index
-        table.set_prune_horizon(horizon);
+        table.set_prune_horizon(horizon); // a row no snapshot sees enters no index
         // `IF NOT EXISTS` reduces DuplicateIndex to a no-op CommandOk.
         if stmt.if_not_exists && table.indices().iter().any(|i| i.name == stmt.name) {
             // PG's NOTICE calls an index a relation
@@ -3188,7 +3187,7 @@ impl Engine {
             // now FILL it with the expression's values: until here the tree holds the
             // leading column's, which no lookup of `lower(s) = …` could match. A no-op
             // for a GIN full-text index, whose own maintenance reads its column.
-            crate::expr_index::refresh(table, functions.as_ref())?;
+            crate::expr_index::refresh_seen(table, functions.as_ref(), Some(&seen))?;
         }
         // v7.38.18 (S0) — and a locale-collated column index, for the
         // same reason: `Table::add_index` deliberately leaves its tree

@@ -20,6 +20,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use spg_storage::{Table, Value};
 
+mod hot;
+mod scope;
+pub(crate) use hot::{heap_only, indexed_columns};
+pub(crate) use scope::{function_scope, function_scope_all};
+
 /// What a new row version must carry for each entry of `table.indices()`,
 /// slot by slot. `None` from [`ExprKeyPlan::for_table`] when no slot needs
 /// a supplied key.
@@ -236,71 +241,30 @@ fn unwrap_bare_column_keys(cat: &mut spg_storage::Catalog) {
     }
 }
 
+/// 9.0.3 — whole-index rebuilds of an expression or locale-collated
+/// index. A write that carries its keys needs none; before 9.0.3 every
+/// UPDATE, ON CONFLICT DO UPDATE and MERGE on such a table ended in one.
+pub static INDEX_REBUILDS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 /// Bring every unusable expression index on `table` back into service by
 /// evaluating its expression over every stored row.
 ///
 /// Called where a statement is about to depend on one. Cheap to call when
 /// there is nothing to do: the common table reports no stale index and
 /// this returns without touching a row.
-/// 8.0.3 — a catalog holding only `cat`'s user functions, for evaluating
-/// index expressions while the table is borrowed mutably out of `cat`.
-///
-/// An index over a user function (`CREATE INDEX … (norm_name(name))`)
-/// was keyed by an evaluator with no catalog, so the call named a
-/// function that "does not exist" and every INSERT into the table failed.
-/// `None` unless one of `table`'s index expressions names a user function
-/// (every table, `None` for all of them), so an ordinary INSERT pays for
-/// one scan of its own index list and nothing else.
-pub(crate) fn function_scope(
-    cat: &spg_storage::Catalog,
-    table: Option<&str>,
-) -> Option<spg_storage::Catalog> {
-    if cat.functions().is_empty() {
-        return None;
-    }
-    let calls_user_function = |t: &Table| {
-        t.indices()
-            .iter()
-            .filter_map(|i| i.expression.as_deref())
-            .any(|src| {
-                cat.functions().values().any(|f| {
-                    src.contains(&alloc::format!("{}(", spg_sql::namespace::bare_of(&f.name)))
-                })
-            })
-    };
-    match table {
-        Some(name) if !cat.get(name).is_some_and(calls_user_function) => return None,
-        None if !cat
-            .table_names()
-            .iter()
-            .any(|n| cat.get(n).is_some_and(calls_user_function)) =>
-        {
-            return None;
-        }
-        _ => {}
-    }
-    Some(function_scope_all(cat))
-}
-
-/// Every user function of `cat`, in a catalog of their own.
-pub(crate) fn function_scope_all(cat: &spg_storage::Catalog) -> spg_storage::Catalog {
-    let mut scope = spg_storage::Catalog::new();
-    for def in cat.functions().values() {
-        // A signature the source catalog already holds once cannot collide.
-        let _ = scope.create_function(def.clone(), true);
-    }
-    let _ = scope.set_db_collation(cat.db_collation());
-    scope
-}
-
-/// 9.0.3 — whole-index rebuilds of an expression or locale-collated
-/// index. A write that carries its keys needs none; before 9.0.3 every
-/// UPDATE, ON CONFLICT DO UPDATE and MERGE on such a table ended in one.
-pub static INDEX_REBUILDS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-
 pub(crate) fn refresh(
     table: &mut Table,
     functions: Option<&spg_storage::Catalog>,
+) -> Result<(), EngineError> {
+    refresh_seen(table, functions, None)
+}
+
+/// [`refresh`] for a building transaction whose snapshot is `seen`: a
+/// version it replaced by UPDATE enters no entry, its new version does.
+pub(crate) fn refresh_seen(
+    table: &mut Table,
+    functions: Option<&spg_storage::Catalog>,
+    seen: Option<&spg_storage::snapshot::Snapshot>,
 ) -> Result<(), EngineError> {
     // v7.38.18 (S0) — the collated column indexes first: they are the
     // same mechanism, and `add_index` deliberately leaves theirs empty
@@ -342,7 +306,7 @@ pub(crate) fn refresh(
             let Some(values) = table.row_values_at(i) else {
                 return Ok(());
             };
-            if table.dead_to_all(i) {
+            if table.dead_to_all(i) || seen.is_some_and(|s| table.hot_updated_by(i, s)) {
                 keys.push(None);
                 continue;
             }
