@@ -1368,6 +1368,7 @@ fn function_return_shape(
         "concat"
         | "concat_ws"
         | "format"
+        | "current_setting"
         | "lower"
         | "upper"
         | "trim"
@@ -1416,11 +1417,9 @@ fn function_return_shape(
         // Integer-returning length / position helpers.
         "length" | "char_length" | "character_length" | "octet_length" | "bit_length"
         | "position" | "strpos" | "ascii" | "masklen"
-        // v7.39.12 — the array position / dimension helpers, which
-        // PostgreSQL returns as integer and this map did not carry, so
-        // the row stream declared them TEXT and psql left-aligned a
-        // number. Reported by sentori against 7.39.11 over a plain
-        // `smallint[]` — not only over the vector types v7.39.11 added.
+        // the array position / dimension helpers PostgreSQL returns as integer:
+        // missing here, the row stream declared them TEXT and psql left-aligned
+        // a number (sentori, over a plain `smallint[]`)
         | "array_position"
         | "array_length"
         | "array_lower"

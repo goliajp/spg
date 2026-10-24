@@ -1,0 +1,112 @@
+//! `+ - * / %` over an operand PostgreSQL defines none of them for: an oid,
+//! or a string typed as text, varchar, char or name. PostgreSQL refuses it
+//! from the declared types; SPG added the oid as an integer and refused the
+//! string only once a row was read.
+
+use spg_sql::ast::{BinOp, Expr, Literal, UnOp};
+use spg_storage::{Catalog, ColumnSchema, DataType};
+
+use crate::EngineError;
+use crate::eval::EvalError;
+
+fn symbol(op: BinOp) -> Option<&'static str> {
+    Some(match op {
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        BinOp::Mod => "%",
+        _ => return None,
+    })
+}
+
+fn without_arithmetic(t: DataType) -> bool {
+    t == DataType::Oid || super::is_text(t)
+}
+
+/// The type name PostgreSQL gives `e` in the message: `unknown` for a
+/// quoted literal, `None` where the type is not known here: a parameter,
+/// or a column of a user type, which a text type stands for.
+fn shown(
+    e: &Expr,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+) -> Option<(&'static str, Option<DataType>)> {
+    match e {
+        Expr::Literal(Literal::String(_)) => return Some(("unknown", None)),
+        Expr::Placeholder(_) | Expr::Literal(Literal::Null) => return None,
+        Expr::Column(c) => {
+            let col = cols.iter().find(|k| k.name == c.name)?;
+            if col.user_enum_type.is_some()
+                || col.user_domain_type.is_some()
+                || col.user_composite_type.is_some()
+            {
+                return None;
+            }
+        }
+        _ => {}
+    }
+    let t = crate::describe::describe_expr_in(e, cols, Some(cat))?.ty;
+    Some((crate::eval::pg_typeof_name_for_datatype(t)?, Some(t)))
+}
+
+/// Whether a user defined an operator `sym`, a prefix one or one with two operands.
+fn user_defined(cat: &Catalog, sym: &str, prefix: bool) -> bool {
+    cat.operators_named(sym)
+        .iter()
+        .any(|((_, left, _), _)| left.is_empty() == prefix)
+}
+
+pub(super) fn check(
+    lhs: &Expr,
+    op: BinOp,
+    rhs: &Expr,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+) -> Result<(), EngineError> {
+    // an operator a user defined under the name answers for its own types
+    let Some(sym) = symbol(op).filter(|s| !user_defined(cat, s, false)) else {
+        return Ok(());
+    };
+    let (Some((l, lt)), Some((r, rt))) = (shown(lhs, cols, cat), shown(rhs, cols, cat)) else {
+        return Ok(());
+    };
+    // `jsonb - text` removes a key; `text % text` is pg_trgm's similarity
+    let string = |t: Option<DataType>| t.is_none_or(super::is_text);
+    if op == BinOp::Sub && lt == Some(DataType::Jsonb)
+        || op == BinOp::Mod && string(lt) && string(rt)
+    {
+        return Ok(());
+    }
+    if !(lt.is_some_and(without_arithmetic) || rt.is_some_and(without_arithmetic)) {
+        return Ok(());
+    }
+    Err(EngineError::Eval(EvalError::TypeMismatch {
+        detail: alloc::format!(
+            "operator does not exist: {l} {sym} {r}\nHINT:  No operator matches the given name \
+             and argument types. You might need to add explicit type casts."
+        ),
+    }))
+}
+
+pub(super) fn check_unary(
+    op: UnOp,
+    e: &Expr,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+) -> Result<(), EngineError> {
+    if op != UnOp::Neg || user_defined(cat, "-", true) {
+        return Ok(());
+    }
+    match shown(e, cols, cat) {
+        Some((name, Some(t))) if without_arithmetic(t) => {
+            Err(EngineError::Eval(EvalError::TypeMismatch {
+                detail: alloc::format!(
+                    "operator does not exist: - {name}\nHINT:  No operator matches the given \
+                     name and argument type. You might need to add an explicit type cast."
+                ),
+            }))
+        }
+        _ => Ok(()),
+    }
+}

@@ -53,16 +53,19 @@ impl Engine {
             .map(|_| column.identity_options.clone().unwrap_or_default());
         let mut cols = table.schema().columns.clone();
         cols.push(ColumnSchema::new(column.name.clone(), DataType::Text, true));
-        for (e, place) in crate::expr_names::stored_exprs_of(core::slice::from_ref(&column), &[]) {
-            self.check_expr_names(&e, &cols, place)?;
+        let stored = crate::expr_names::stored_exprs_of(core::slice::from_ref(&column), &[]);
+        for (e, place) in &stored {
+            self.check_expr_names(e, &cols, *place)?;
         }
         let mut col_schema = self.column_schema_of(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
         self.bind_column_collation(&mut col_schema);
         *cols.last_mut().expect("the column just pushed") = col_schema.clone();
+        for (e, _) in &stored {
+            crate::operand_types::check_stored(e, &cols, self.active_catalog(), add_mysql)?;
+        }
         self.refuse_mutable_column(&col_schema, &cols)?;
-        // a computed default or a counter is computed for each row, as
-        // PostgreSQL does by writing the table out again
+        // a computed default or a counter is computed per row, as PG rewrites the table
         let per_row = identity_options.is_none()
             && (col_schema.runtime_default.is_some() || col_schema.auto_increment);
         let default = if !per_row && (has_default || col_schema.runtime_default.is_some()) {
@@ -123,8 +126,8 @@ impl Engine {
             .active_catalog_mut()
             .get_by_key_mut(&table_key)
             .expect("the column was just added");
-        // the CHECK is validated against the rows there once the column
-        // exists, as PG does; a refusal takes the column back out
+        // the CHECK is validated against the rows once the column exists, as PG
+        // does; a refusal takes the column back out
         if let Some(src) = inline_check {
             let pos = table.schema().columns.len() - 1;
             let name = inline_check_name
@@ -166,8 +169,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Give each existing row the new column's own value: the default
-    /// evaluated for it, or the counter's next number.
+    /// Each existing row's value of the new column: its default, or the next number.
     fn fill_added_column(
         &mut self,
         key: &str,

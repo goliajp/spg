@@ -3889,17 +3889,15 @@ impl Engine {
                 parent_names: stmt.inherits.clone(),
             });
         }
-        // v7.37.6-B — `CREATE TABLE p (...) PARTITION BY RANGE (key)`:
-        // attach the parent role to the freshly-built schema before
-        // it lands in the catalog. Key column must be TIMESTAMPTZ
-        // at v7.37.6-B (the only sentori shape); other key types are
-        // a phase-2 carve-out.
+        // `PARTITION BY RANGE (key)`: the parent role, before the schema lands
         if let Some(by) = &stmt.partition_by {
             let role = Self::partition_parent_role(&schema, &table_name, by)?;
             schema.partition_role = Some(role);
         }
         for (e, place) in &stored_exprs {
             self.check_expr_names(e, &schema.columns, *place)?;
+            let mysql = self.sess().speaks_mysql;
+            crate::operand_types::check_stored(e, &schema.columns, self.active_catalog(), mysql)?;
         }
         schema.unlogged = stmt.unlogged;
         self.active_catalog_mut().create_table(schema)?;

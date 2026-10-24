@@ -12,6 +12,7 @@ use spg_storage::{Catalog, ColumnSchema, DataType};
 use crate::EngineError;
 use crate::eval::EvalError;
 
+mod arithmetic;
 mod enums;
 
 /// Check every expression of `stmt` at its own level against `cols`. A
@@ -23,7 +24,7 @@ pub(crate) fn check(
     cat: &Catalog,
     mysql: bool,
 ) -> Result<(), EngineError> {
-    let pg = !mysql;
+    let pg = (!mysql).then_some(cat);
     let mut doubtful = Vec::new();
     let items = stmt.items.iter().filter_map(|i| match i {
         SelectItem::Expr { expr, .. } => Some(expr),
@@ -56,6 +57,17 @@ pub(crate) fn check(
     Ok(())
 }
 
+/// The same refusals for one expression a table stores (a CHECK, a
+/// generated column) or an INSERT writes, over `cols`.
+pub(crate) fn check_stored(
+    e: &Expr,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+    mysql: bool,
+) -> Result<(), EngineError> {
+    visit(e, cols, (!mysql).then_some(cat), &mut Vec::new())
+}
+
 fn collatable(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
     match typed(e, cols) {
         Some(t) if !crate::collate::is_collatable(&t) => Err(crate::collate::not_collatable_error(
@@ -66,11 +78,12 @@ fn collatable(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
 }
 
 /// Only the nodes named here are walked; anything else is left alone,
-/// so a node this walk does not know can never be refused.
+/// so a node this walk does not know can never be refused. `pg` is the
+/// catalog under the PostgreSQL dialect.
 fn visit<'e>(
     e: &'e Expr,
     cols: &[ColumnSchema],
-    pg: bool,
+    pg: Option<&Catalog>,
     doubtful: &mut Vec<&'e Expr>,
 ) -> Result<(), EngineError> {
     match e {
@@ -84,7 +97,7 @@ fn visit<'e>(
                 BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
             );
             if comparison
-                && pg
+                && pg.is_some()
                 && let (Some(l), Some(r)) = (typed(lhs, cols), typed(rhs, cols))
                 && !crate::conversions::types_unify(l, r)
             {
@@ -100,12 +113,19 @@ fn visit<'e>(
             if matches!(op, BinOp::Add) {
                 date_plus_unknown(lhs, rhs, cols)?;
             }
+            if let Some(cat) = pg {
+                arithmetic::check(lhs, *op, rhs, cols, cat)?;
+            }
             visit(lhs, cols, pg, doubtful)?;
             visit(rhs, cols, pg, doubtful)
         }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => {
+        Expr::Unary { op, expr } => {
+            if let Some(cat) = pg {
+                arithmetic::check_unary(*op, expr, cols, cat)?;
+            }
             visit(expr, cols, pg, doubtful)
         }
+        Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => visit(expr, cols, pg, doubtful),
         Expr::FunctionCall { args, .. } => {
             args.iter().try_for_each(|a| visit(a, cols, pg, doubtful))
         }

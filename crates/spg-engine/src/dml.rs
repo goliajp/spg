@@ -4995,28 +4995,20 @@ impl Engine {
     }
 
     fn exec_insert_inner(&mut self, mut stmt: InsertStatement) -> Result<QueryResult, EngineError> {
-        // v7.39.2 — the session's dialect, read once here: the stored
-        // generated columns are computed both before the row loop and again
-        // inside `insert_parsed_rows`, which is a free fn holding the table's
-        // mutable borrow and so cannot reach `self`.
+        // read once: `insert_parsed_rows` holds the table and cannot reach `self`
         let insert_mysql_dialect = self.sess().speaks_mysql;
-        // v7.37.43-T4.4 — writable CTE outer body: materialise every
-        // leading WITH clause first (running any modifying CTE
-        // bodies against the active catalog so their writes land
-        // in the same transaction as the outer INSERT), then
-        // execute the INSERT against an enriched catalog where
-        // the CTE alias resolves to the materialised RETURNING
-        // rows. Sentori 0065's
-        //   WITH new_scopes AS (INSERT … RETURNING id, name)
-        //   INSERT INTO org_identity_scopes …
-        //     SELECT … FROM orgs o JOIN new_scopes …
-        // is the exact shape we exercise here.
+        // a WITH clause first: its modifying bodies write in this transaction, and
+        // the INSERT reads each alias as the RETURNING rows it materialised
+        // (`WITH n AS (INSERT … RETURNING id) INSERT INTO … SELECT … FROM n`)
         if !stmt.ctes.is_empty() {
             return self.exec_insert_with_ctes(stmt);
         }
-        // The sequence calls and user function calls in VALUES, as their
-        // values before the row loop, which reads the cells with no engine
-        // at hand: a separate sequence value per row.
+        let (cat, mysql) = (self.active_catalog(), insert_mysql_dialect);
+        for cell in stmt.rows.iter().flatten() {
+            crate::operand_types::check_stored(cell, &[], cat, mysql)?;
+        }
+        // the sequence and user function calls in VALUES, resolved before the
+        // row loop, which has no engine: a separate sequence value per row
         for tuple in &mut stmt.rows {
             for cell in tuple.iter_mut() {
                 self.resolve_sequence_calls_in_expr(cell)?;
