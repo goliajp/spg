@@ -4,7 +4,7 @@
 //! `public.fv(n)` `j_public`; a partial index on a column took `expr`.
 
 use crate::e2e_drop_column_920::start;
-use crate::e2e_table_locks_920::{ok, unique_dir};
+use crate::e2e_table_locks_920::{err_detail, ok, unique_dir};
 
 #[test]
 fn an_unnamed_index_is_named_as_postgresql_names_it() {
@@ -63,6 +63,49 @@ fn an_unnamed_index_is_named_as_postgresql_names_it() {
             "j_substring_idx",
             "j_t_idx",
         ]
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+// A row constructor is of the pseudo-type record, which PostgreSQL 18.6
+// refuses as an index key; cast to a composite type it is stored, and
+// named as what it casts. SPG built the index on the bare row.
+#[test]
+fn a_bare_row_is_no_index_key() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "create table j (n int, s text)",
+        "create type pr as (a int, b text)",
+    ] {
+        ok(&mut s, sql);
+    }
+    for sql in [
+        "create index on j ((row(n, s)))",
+        "create index on j (((n, s)))",
+        "create index on j (n, (row(n)))",
+        "create index j_named on j ((row(n, s)))",
+    ] {
+        assert_eq!(
+            err_detail(&mut s, sql).0,
+            "42P16 column \"row\" has pseudo-type record",
+            "{sql}"
+        );
+    }
+    for sql in [
+        "create index on j (((n, s)::pr))",
+        "create index on j (((n + 1)::text))",
+        "create index on j ((s::varchar(3)))",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        ok(
+            &mut s,
+            "select indexname from pg_indexes where tablename = 'j' order by indexname"
+        ),
+        ["j_row_idx", "j_s_idx", "j_text_idx"]
     );
     child.kill().unwrap();
     child.wait().unwrap();

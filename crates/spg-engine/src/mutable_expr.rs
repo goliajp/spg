@@ -71,7 +71,7 @@ impl Engine {
     }
 
     /// PostgreSQL's error for an index whose expression or predicate is
-    /// not IMMUTABLE.
+    /// not IMMUTABLE, or whose key is a bare row constructor.
     pub(crate) fn refuse_mutable_index(
         &self,
         stmt: &spg_sql::ast::CreateIndexStatement,
@@ -85,6 +85,13 @@ impl Engine {
         let columns = &t.schema().columns;
         let keys = stmt.expression.iter();
         for e in keys.chain(stmt.extra_expressions.iter().flatten()) {
+            // a row constructor is of the pseudo-type record, which no index stores
+            if matches!(e, Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("row")) {
+                return Err(EngineError::Raised {
+                    sqlstate: "42P16".into(),
+                    message: "column \"row\" has pseudo-type record".into(),
+                });
+            }
             self.refuse_mutable(e, columns, INDEX_EXPRESSION)?;
         }
         match &stmt.partial_predicate {

@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{CreateIndexStatement, Expr};
+use spg_storage::ColumnSchema;
 
 use super::truncate_ident;
 use crate::Engine;
@@ -21,14 +22,7 @@ impl Engine {
         .map(|t| t.schema().columns.clone())
         .unwrap_or_default();
         let label = |expression: Option<&Expr>, column: &str| match expression {
-            Some(Expr::FunctionCall { name, .. }) => {
-                spg_sql::namespace::bare_of(name).to_ascii_lowercase()
-            }
-            Some(Expr::Extract { .. }) => String::from("extract"),
-            Some(e) => crate::describe::describe_expr(e, &cols)
-                .map(|s| s.name)
-                .filter(|n| n != "?column?")
-                .unwrap_or_else(|| String::from("expr")),
+            Some(e) => expr_label(e, &cols).unwrap_or_else(|| String::from("expr")),
             None => String::from(column),
         };
         let mut labels: Vec<String> = alloc::vec![label(stmt.expression.as_ref(), &stmt.column)];
@@ -60,5 +54,20 @@ impl Engine {
             }
             counter += 1;
         }
+    }
+}
+
+/// An expression's label, as a select item over it is named: a call by its
+/// function, a cast by what it casts or else by its type.
+fn expr_label(e: &Expr, cols: &[ColumnSchema]) -> Option<String> {
+    match e {
+        Expr::FunctionCall { name, .. } => {
+            Some(spg_sql::namespace::bare_of(name).to_ascii_lowercase())
+        }
+        Expr::Extract { .. } => Some(String::from("extract")),
+        Expr::Cast { expr, .. } if let Some(inner) = expr_label(expr, cols) => Some(inner),
+        _ => crate::describe::describe_expr(e, cols)
+            .map(|s| s.name)
+            .filter(|n| n != "?column?"),
     }
 }
