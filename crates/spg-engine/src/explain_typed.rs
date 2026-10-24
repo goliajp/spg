@@ -3,6 +3,7 @@
 //! (`'2026-01-01'::date`), a varchar column is read as text, `LIKE` is
 //! `~~`, an `IN` list is `= ANY` over an array, and a boolean column
 //! compared with `true` is the column. Anything else prints as written.
+//! An index scan's `Index Cond:` is the same with the indexed side first.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -20,6 +21,38 @@ pub(crate) fn cond(engine: &Engine, cols: &[ColumnSchema], e: &Expr) -> String {
         s
     } else {
         alloc::format!("({s})")
+    }
+}
+
+/// `e` as an `Index Cond:`: a comparison whose constant is written first
+/// is commuted, as PostgreSQL plans it (`5 < n` is `n > 5`).
+pub(crate) fn index_cond(engine: &Engine, cols: &[ColumnSchema], e: &Expr) -> String {
+    cond(engine, cols, &key_first(e))
+}
+
+fn key_first(e: &Expr) -> Expr {
+    let Expr::Binary { lhs, op, rhs } = e else {
+        return e.clone();
+    };
+    if matches!(op, BinOp::And | BinOp::Or) {
+        let (lhs, rhs) = (key_first(lhs).into(), key_first(rhs).into());
+        return Expr::Binary { lhs, op: *op, rhs };
+    }
+    let commuted = match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::LtEq => BinOp::GtEq,
+        BinOp::GtEq => BinOp::LtEq,
+        BinOp::Eq | BinOp::NotEq => *op,
+        _ => return e.clone(),
+    };
+    match (lhs.as_ref(), rhs.as_ref()) {
+        (Expr::Literal(_), r) if !matches!(r, Expr::Literal(_)) => Expr::Binary {
+            lhs: rhs.clone(),
+            op: commuted,
+            rhs: lhs.clone(),
+        },
+        _ => e.clone(),
     }
 }
 
@@ -57,11 +90,18 @@ fn render(engine: &Engine, cols: &[ColumnSchema], e: &Expr) -> String {
             }
         }
         Expr::Binary { lhs, op, rhs } if comparison(*op).is_some() => {
-            let sides = match (column(lhs), column(rhs), string(lhs), string(rhs)) {
-                (Some(c), _, _, Some(s)) => Some((side(c), constant(engine, c.ty, s), false)),
-                (_, Some(c), Some(s), _) => Some((side(c), constant(engine, c.ty, s), true)),
-                _ => None,
-            };
+            // an expression's constant takes the expression's type too
+            let typed = |e: &Expr| crate::describe::describe_expr_type(e, cols);
+            let sides =
+                match (column(lhs), column(rhs), written(lhs), written(rhs)) {
+                    (Some(c), _, _, Some(s)) => Some((side(c), constant(engine, c.ty, s), false)),
+                    (_, Some(c), Some(s), _) => Some((side(c), constant(engine, c.ty, s), true)),
+                    (None, _, None, Some(s)) => typed(lhs)
+                        .map(|ty| (alloc::format!("{lhs}"), constant(engine, ty, s), false)),
+                    (_, None, Some(s), None) => typed(rhs)
+                        .map(|ty| (alloc::format!("{rhs}"), constant(engine, ty, s), true)),
+                    _ => None,
+                };
             match (sides, comparison(*op)) {
                 (Some((col, Some(lit), swapped)), Some(sym)) => {
                     let (l, r) = if swapped { (lit, col) } else { (col, lit) };
@@ -200,6 +240,19 @@ fn element(e: &Expr) -> Option<String> {
 
 fn quote(s: &str) -> String {
     alloc::format!("'{}'", s.replace('\'', "''"))
+}
+
+/// A constant's text: a quoted literal's, or one a cast already folded
+/// into a date or a timestamp (`'2026-01-02'::date`), which prints the same.
+fn written(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Literal(
+            Literal::Date { text, .. }
+            | Literal::Timestamp { text, .. }
+            | Literal::TimestampTz { text, .. },
+        ) => Some(text.as_str()),
+        _ => string_lit(e),
+    }
 }
 
 fn string_lit(e: &Expr) -> Option<&str> {

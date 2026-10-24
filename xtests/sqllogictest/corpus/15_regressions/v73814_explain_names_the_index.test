@@ -47,7 +47,7 @@ EXPLAIN SELECT count(*) FROM exn WHERE j @> '{"k":42}'
 ----
 Aggregate  (cost=8.16..8.16 rows=1 width=16)
   ->  Index Scan using exn_j on exn  (cost=0.15..8.16 rows=1 width=40)
-        Index Cond: (j @> '{"k":42}')
+        Index Cond: (j @> '{"k": 42}'::jsonb)
 
 statement ok
 DROP TABLE exn

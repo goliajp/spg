@@ -547,27 +547,11 @@ fn split_index_cond<'a>(
     (None, conjuncts)
 }
 
-/// v7.39 (round 551) — the index that actually serves this condition.
-///
-/// `scan_node` named the table's FIRST BTree index whatever the
-/// predicate was, with a comment saying so ("Approximation … single-index
-/// tables are exact"). On a table with a primary key and a secondary
-/// index that is a plain misstatement:
-///
-/// ```text
-///     CREATE TABLE e (id INT PRIMARY KEY, k INT);
-///     CREATE INDEX ek ON e (k);
-///     EXPLAIN SELECT * FROM e WHERE k BETWEEN 10 AND 12;
-///     -> Index Scan using e_pkey on e
-/// ```
-///
-/// naming an index on `id` for a condition on `k`, which it cannot
-/// serve. EXPLAIN is what every perf investigation reads first — this
-/// one included — so an instrument that misnames the access path is
-/// worse than one that says nothing.
-///
-/// The column comes from the condition itself; the index is the one
-/// keyed on it.
+/// The index that actually serves this condition: the expression index
+/// whose expression is one side of it, else the one keyed on the column it
+/// reads. Naming the table's first B-tree whatever the predicate was put
+/// `e_pkey` on a plan for `k BETWEEN 10 AND 12`, and EXPLAIN is what every
+/// performance question reads first.
 fn index_name_for_cond(engine: &Engine, table: &str, alias: &str, cond: &Expr) -> Option<String> {
     fn column_of<'a>(e: &'a Expr, out: &mut Vec<&'a spg_sql::ast::ColumnName>) {
         match e {
@@ -580,9 +564,16 @@ fn index_name_for_cond(engine: &Engine, table: &str, alias: &str, cond: &Expr) -
             _ => {}
         }
     }
+    let t = engine.active_catalog().get(table)?;
+    // an expression index whose expression is one side of the condition
+    if let Expr::Binary { lhs, rhs, .. } = cond {
+        let keyed = |e: &Expr| crate::expr_index::index_for_expression(t, &unqualified(e));
+        if let Some(name) = keyed(lhs).or_else(|| keyed(rhs)) {
+            return Some(name);
+        }
+    }
     let mut refs: Vec<&spg_sql::ast::ColumnName> = Vec::new();
     column_of(cond, &mut refs);
-    let t = engine.active_catalog().get(table)?;
     let cols = &t.schema().columns;
     for r in refs {
         if let Some(q) = &r.qualifier
@@ -636,16 +627,11 @@ fn index_name_for_cond(engine: &Engine, table: &str, alias: &str, cond: &Expr) -
     None
 }
 
-/// Render a conjunct list the way PG prints a multi-branch Filter:
-/// `((a) AND (b))`, single conjunct as `(a)`.
-fn pg_conjuncts(list: &[&Expr]) -> String {
-    match list.len() {
-        0 => String::new(),
-        1 => pg_cond(list[0]),
-        _ => {
-            let parts: Vec<String> = list.iter().map(|e| pg_cond(e)).collect();
-            alloc::format!("({})", parts.join(" AND "))
-        }
+/// Rendered conjuncts the way PG prints a multi-branch Filter: `((a) AND (b))`.
+fn conjoined(parts: &[String]) -> String {
+    match parts {
+        [one] => one.clone(),
+        _ => alloc::format!("({})", parts.join(" AND ")),
     }
 }
 
@@ -686,6 +672,7 @@ fn scan_node(
         .map(|t| t.schema().columns.clone())
         .unwrap_or_default();
     let typed = |w: &Expr| crate::explain_typed::cond(engine, &cols, w);
+    let seek_shown = |w: &Expr| crate::explain_typed::index_cond(engine, &cols, w);
     let members = if crate::partition::is_partition_parent(cat, name) {
         where_
             .and_then(|_| engine.explain_partition_kept_children_by_where(name, where_))
@@ -815,13 +802,15 @@ fn scan_node(
             let (cond, residual) = split.expect("computed alongside where_");
             match cond {
                 Some(c) => {
-                    n.attrs
-                        .push(alloc::format!("Index Cond: {}", pg_cond(&unqualified(c))));
+                    n.attrs.push(alloc::format!(
+                        "Index Cond: {}",
+                        seek_shown(&unqualified(c))
+                    ));
                     if !residual.is_empty() {
-                        let owned: Vec<Expr> = residual.iter().map(|e| unqualified(e)).collect();
-                        let shown: Vec<&Expr> = owned.iter().collect();
+                        let shown = residual.iter().map(|e| typed(&unqualified(e)));
+                        let shown: Vec<String> = shown.collect();
                         n.attrs
-                            .push(alloc::format!("Filter: {}", pg_conjuncts(&shown)));
+                            .push(alloc::format!("Filter: {}", conjoined(&shown)));
                     }
                 }
                 // v7.39 (round 551) — the seek took the WHOLE predicate
@@ -829,7 +818,9 @@ fn scan_node(
                 // there is no residual. This used to print the same
                 // expression twice: once as Index Cond and again as a
                 // Filter, which reads as a re-check that does not happen.
-                None => n.attrs.push(alloc::format!("Index Cond: {}", pg_cond(w))),
+                None => n
+                    .attrs
+                    .push(alloc::format!("Index Cond: {}", seek_shown(w))),
             }
         }
         // r1035 — ask the index rather than guessing, when it is cheap.

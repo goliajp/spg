@@ -56,7 +56,7 @@ fn index_cond_and_filter_split_like_pg() {
         vec![
             "Index Scan using p1_pkey on p1",
             "  Index Cond: (id = 5)",
-            "  Filter: (s = 'x5')",
+            "  Filter: (s = 'x5'::text)",
         ]
     );
     // A lone indexed predicate keeps a single Index Cond, no Filter line.
