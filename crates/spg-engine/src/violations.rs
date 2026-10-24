@@ -40,32 +40,3 @@ impl EngineError {
         }
     }
 }
-
-/// The columns and the values of a key two rows of a new unique index
-/// share, as PostgreSQL's `Key (a)=(1) is duplicated.` shows them: an
-/// expression index shows its expression.
-pub(crate) fn duplicated_key(
-    idx: &spg_storage::Index,
-    schema: &spg_storage::TableSchema,
-    row: &spg_storage::Row<'_>,
-    positions: &[usize],
-) -> (String, String) {
-    let cols = match &idx.expression {
-        Some(x) => alloc::format!("({x})"),
-        None => positions
-            .iter()
-            .filter_map(|&p| schema.columns.get(p).map(|c| c.name.as_str()))
-            .collect::<alloc::vec::Vec<_>>()
-            .join(", "),
-    };
-    let vals = positions
-        .iter()
-        .map(|&p| {
-            row.values
-                .get(p)
-                .map_or_else(|| "null".into(), crate::eval::value_to_text)
-        })
-        .collect::<alloc::vec::Vec<_>>()
-        .join(", ");
-    (cols, vals)
-}

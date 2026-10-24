@@ -2446,61 +2446,43 @@ fn predicate_truthy(v: &spg_storage::Value) -> bool {
     }
 }
 
-/// v7.9.29 — at CREATE UNIQUE INDEX time, scan the table's
-/// committed rows for pre-existing duplicates. If any pair of rows
-/// matches the predicate AND has the same index key, refuse to
-/// create the index so the user fixes the data before retrying.
+/// At CREATE UNIQUE INDEX, the rows the statement sees, refused when two
+/// of those the predicate takes share a key. The key is the one inserts
+/// enforce, so an expression index compares `lower(s)`, not `s`, as
+/// PostgreSQL 18.6 does.
 pub(crate) fn check_existing_unique_violation(
     idx: &spg_storage::Index,
     schema: &spg_storage::TableSchema,
     rows: &[spg_storage::Row<'static>],
     mysql: bool,
 ) -> Result<(), EngineError> {
-    let predicate_expr = match idx.partial_predicate.as_deref() {
-        Some(s) => Some(spg_sql::parser::parse_expression(s).map_err(|e| {
-            EngineError::Unsupported(alloc::format!(
-                "stored partial predicate {s:?} failed to re-parse: {e:?}"
-            ))
-        })?),
-        None => None,
-    };
-    let ctx = eval::EvalContext::new(&schema.columns, None);
-    let key_positions = unique_key_positions(idx);
+    let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?;
     let mut seen: alloc::vec::Vec<alloc::vec::Vec<spg_storage::Value<'static>>> =
         alloc::vec::Vec::new();
     for row in rows {
-        if let Some(expr) = &predicate_expr {
-            let v = eval::eval_expr(expr, row, &ctx).map_err(|e| {
-                EngineError::Unsupported(alloc::format!(
-                    "evaluating UNIQUE INDEX predicate against existing row: {e:?}"
-                ))
-            })?;
-            if !predicate_truthy(&v) {
-                continue;
-            }
-        }
-        let key: alloc::vec::Vec<spg_storage::Value<'static>> = key_positions
-            .iter()
-            .map(|&p| {
-                let v = row
-                    .values
-                    .get(p)
-                    .cloned()
-                    .unwrap_or(spg_storage::Value::Null);
-                collated_key_cell(&v, p, schema, mysql)
-            })
-            .collect();
-        // v7.39 (read01 round 52) — NULLS NOT DISTINCT keeps NULL keys in the
-        // check, so CREATE UNIQUE INDEX … NULLS NOT DISTINCT over two all-NULL
-        // rows is rejected (PG: "could not create unique index").
-        if !idx.nulls_not_distinct && key.iter().any(|v| matches!(v, spg_storage::Value::Null)) {
+        if !keyer.participates(&row.values)? {
             continue;
         }
-        if seen.iter().any(|other| *other == key) {
-            let (cols, vals) = crate::violations::duplicated_key(idx, schema, row, &key_positions);
+        let key = keyer.key_of(&row.values)?;
+        // NULLS NOT DISTINCT keeps NULL keys in the check
+        if !idx.nulls_not_distinct && key.iter().any(spg_storage::Value::is_null) {
+            continue;
+        }
+        if seen.contains(&key) {
+            let shown: alloc::vec::Vec<alloc::string::String> = (key.iter())
+                .map(|v| {
+                    if v.is_null() {
+                        "null".into()
+                    } else {
+                        eval::value_to_text(v)
+                    }
+                })
+                .collect();
             return Err(EngineError::Unsupported(alloc::format!(
-                "could not create unique index {:?} DETAIL: Key ({cols})=({vals}) is duplicated.",
-                idx.name
+                "could not create unique index {:?} DETAIL: Key ({})=({}) is duplicated.",
+                idx.name,
+                keyer.key_col_names().join(", "),
+                shown.join(", ")
             )));
         }
         seen.push(key);

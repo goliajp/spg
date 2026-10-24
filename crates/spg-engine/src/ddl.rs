@@ -3226,13 +3226,14 @@ impl Engine {
                 // v7.39 (read01 round 52) — NULLS NOT DISTINCT (PG 15+).
                 idx.nulls_not_distinct = stmt.nulls_not_distinct;
             }
-            // At index-creation time, check the existing rows for
-            // pre-existing duplicates that would have violated the
-            // new constraint — otherwise CREATE UNIQUE INDEX would
-            // silently leave duplicates in place.
+            // the rows the statement sees, checked for duplicates the index would
+            // refuse: a deleted or replaced version is no duplicate
             let snapshot_indices = table.indices().to_vec();
-            let mut snapshot_rows: alloc::vec::Vec<spg_storage::Row> =
-                table.rows().iter().cloned().collect();
+            let mut snapshot_rows: alloc::vec::Vec<spg_storage::Row> = (table.rows().iter())
+                .enumerate()
+                .filter(|(i, _)| table.is_row_visible(*i, &seen))
+                .map(|(_, r)| r.clone())
+                .collect();
             // v7.36 (cold-tier coverage) — CREATE UNIQUE INDEX must
             // detect a duplicate that would violate the new
             // uniqueness contract even when the duplicate is in the
@@ -3247,10 +3248,8 @@ impl Engine {
                 .iter()
                 .find(|i| i.name == stmt.name)
                 .expect("just-added index");
-            // v7.39 (read01 round 52) — the index was already installed above,
-            // so a validation failure must ROLL IT BACK. PG's CREATE UNIQUE
-            // INDEX is atomic; SPG used to leave the half-built index in the
-            // catalog (pg_indexes listed an index that "failed" to create).
+            // the index is installed already: a refusal takes it back out, as
+            // PG's CREATE UNIQUE INDEX is atomic
             if let Err(e) = check_existing_unique_violation(
                 idx_ref,
                 &snapshot_schema,
