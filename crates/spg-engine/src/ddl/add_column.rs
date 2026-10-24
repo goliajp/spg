@@ -39,7 +39,6 @@ impl Engine {
         let col_name = column.name.clone();
         let nullable = column.nullable;
         let has_default = column.default.is_some() || column.auto_increment;
-        // the inline `CHECK (…)` on an ADD COLUMN
         let inline_check = column.check.clone().map(|e| e.to_string());
         let inline_no_inherit = column.check_no_inherit;
         let inline_check_name = column
@@ -77,7 +76,7 @@ impl Engine {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
         let row_count = table.row_count();
-        // NOT NULL without a DEFAULT errors when the table has rows, as in PG.
+        // NOT NULL without a DEFAULT errors when the table has rows, as in PG
         let fill_value: Value<'static> = if per_row {
             Value::Null
         } else if let Some(v) = default {
@@ -92,6 +91,7 @@ impl Engine {
             )));
         };
         let serial = col_schema.auto_increment;
+        let generated = col_schema.generated_stored_expr.is_some();
         let table_key = table.schema().name.clone();
         // MySQL's `AFTER a` / `FIRST` places the column (measured on 9.7.2)
         match &position {
@@ -119,6 +119,9 @@ impl Engine {
         if per_row {
             self.fill_added_column(&table_key, &col_name, clock)?;
         }
+        if generated {
+            self.regenerate_table(&table_key)?;
+        }
         if let Some(key) = inline_key {
             self.alter_add_table_constraint(tbl, key, spg_sql::ast::SrcToken::NONE)?;
         }
@@ -126,8 +129,7 @@ impl Engine {
             .active_catalog_mut()
             .get_by_key_mut(&table_key)
             .expect("the column was just added");
-        // the CHECK is validated against the rows once the column exists, as PG
-        // does; a refusal takes the column back out
+        // the CHECK is checked on the rows, as PG does; a refusal drops the column
         if let Some(src) = inline_check {
             let pos = table.schema().columns.len() - 1;
             let name = inline_check_name
@@ -220,8 +222,7 @@ impl Engine {
         Ok(())
     }
 
-    /// The rows of a new counter column, numbered in the order they are
-    /// stored, from the column's sequence — which then stands at the last.
+    /// A new counter column's rows, numbered in stored order from its sequence.
     fn number_rows(
         &mut self,
         key: &str,
@@ -270,9 +271,8 @@ impl Engine {
     }
 }
 
-/// 9.2.0 — `ADD COLUMN id bigserial PRIMARY KEY` and `ADD COLUMN k int
-/// UNIQUE` are the table constraints on that one column. The column was
-/// added and the keyword dropped: no index, and duplicates went in.
+/// `ADD COLUMN id bigserial PRIMARY KEY`, `ADD COLUMN k int UNIQUE`: the table
+/// constraint on that one column, which was once dropped with no index.
 fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
     use spg_sql::ast::TableConstraint as C;
     let columns = alloc::vec![column.name.clone()];

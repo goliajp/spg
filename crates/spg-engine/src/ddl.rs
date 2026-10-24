@@ -20,6 +20,7 @@ mod declared_key;
 pub(crate) mod drop_column_deps;
 mod drop_schema;
 mod function_deps;
+mod generated;
 pub(crate) mod inherited_columns;
 mod not_null_inherit;
 pub(crate) mod owner_checks;
@@ -597,17 +598,14 @@ impl Engine {
         }
         cols[pos].generated_stored_expr = Some(alloc::format!("{expr}"));
         self.refuse_mutable_column(&cols[pos], &cols)?;
-        // every row again, through the new expression
-        let mut rows: Vec<Vec<Value<'static>>> =
-            table.rows().iter().map(|r| r.values.clone()).collect();
-        let mysql = self.sess().speaks_mysql;
-        crate::dml::apply_generated_stored_columns(self, &cols, &mut rows, mysql)?;
-        let table = self.active_catalog_mut().get_mut(tbl).expect("found above");
+        let key = table.schema().name.clone();
+        self.regenerate_rows(&key, &cols)?;
+        let table = self
+            .active_catalog_mut()
+            .get_by_key_mut(&key)
+            .expect("found above");
         table.schema_mut().columns[pos].generated_stored_expr =
             cols[pos].generated_stored_expr.take();
-        for (i, values) in rows.into_iter().enumerate() {
-            table.update_row(i, values)?;
-        }
         Ok(())
     }
 
