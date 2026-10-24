@@ -132,3 +132,47 @@ fn arithmetic_over_an_oid_or_a_string_is_refused() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+// json and jsonb, boolean, uuid, bytea and arrays have no arithmetic
+// either, but for the keys and indexes `jsonb -` removes. The refusal of a
+// `->` over jsonb named it json, raised by the evaluator once a row was read.
+#[test]
+fn arithmetic_over_json_bool_uuid_bytea_or_an_array_is_refused() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    ok(
+        &mut s,
+        "create table d (j jsonb, js json, bo boolean, u uuid, by bytea, ia int[], i int)",
+    );
+    for (sql, refusal) in [
+        ("select (j->'a') + 1 from d", "jsonb + integer"),
+        ("select j + 1 from d", "jsonb + integer"),
+        ("select js + 1 from d", "json + integer"),
+        ("select js - 'k' from d", "json - unknown"),
+        ("select j * 2 from d", "jsonb * integer"),
+        ("select bo + 1 from d", "boolean + integer"),
+        ("select u + 1 from d", "uuid + integer"),
+        ("select by + 1 from d", "bytea + integer"),
+        ("select ia + 1 from d", "integer[] + integer"),
+        ("select ia - ia from d", "integer[] - integer[]"),
+        ("select 1 + j from d", "integer + jsonb"),
+        ("select j - j from d", "jsonb - jsonb"),
+        ("select -j from d", "- jsonb"),
+        ("select -bo from d", "- boolean"),
+    ] {
+        assert_eq!(
+            err_detail(&mut s, sql).0,
+            format!("42883 operator does not exist: {refusal}"),
+            "{sql}"
+        );
+    }
+    for sql in [
+        "select j - 'k' from d",
+        "select j - 1 from d",
+        "select j - array['a'] from d",
+    ] {
+        assert!(ok(&mut s, sql).is_empty(), "{sql}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

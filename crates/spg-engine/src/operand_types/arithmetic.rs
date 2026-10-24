@@ -1,7 +1,8 @@
 //! `+ - * / %` over an operand PostgreSQL defines none of them for: an oid,
-//! or a string typed as text, varchar, char or name. PostgreSQL refuses it
-//! from the declared types; SPG added the oid as an integer and refused the
-//! string only once a row was read.
+//! a string typed as text, varchar, char or name, a json or jsonb (but for
+//! the keys `jsonb -` removes), a boolean, a uuid, a bytea or an array.
+//! PostgreSQL refuses it from the declared types; SPG added the oid as an
+//! integer and refused the others only once a row was read.
 
 use spg_sql::ast::{BinOp, Expr, Literal, UnOp};
 use spg_storage::{Catalog, ColumnSchema, DataType};
@@ -21,7 +22,20 @@ fn symbol(op: BinOp) -> Option<&'static str> {
 }
 
 fn without_arithmetic(t: DataType) -> bool {
-    t == DataType::Oid || super::is_text(t)
+    use DataType as D;
+    matches!(
+        t,
+        D::Oid | D::Json | D::Jsonb | D::Bool | D::Uuid | D::Bytes
+    ) || super::is_text(t)
+        || crate::conversions::array_element_type(t).is_some()
+}
+
+/// What `jsonb -` takes: a key, an array element's index or keys.
+fn jsonb_key(t: Option<DataType>) -> bool {
+    use DataType as D;
+    t.is_none_or(|t| {
+        super::is_text(t) || matches!(t, D::SmallInt | D::Int | D::BigInt | D::TextArray)
+    })
 }
 
 /// The type name PostgreSQL gives `e` in the message: `unknown` for a
@@ -73,7 +87,7 @@ pub(super) fn check(
     };
     // `jsonb - text` removes a key; `text % text` is pg_trgm's similarity
     let string = |t: Option<DataType>| t.is_none_or(super::is_text);
-    if op == BinOp::Sub && lt == Some(DataType::Jsonb)
+    if op == BinOp::Sub && lt == Some(DataType::Jsonb) && jsonb_key(rt)
         || op == BinOp::Mod && string(lt) && string(rt)
     {
         return Ok(());
