@@ -16,15 +16,13 @@ const INCORRECT: &str = "Incorrect prefix key; the used key part isn't a string,
                          unique prefix keys";
 
 impl Engine {
-    /// Refuses a prefix MySQL refuses and drops one that covers the whole
-    /// column, which MySQL records as no prefix.
+    /// Refuses a prefix MySQL refuses, and a TEXT key part without one, and
+    /// drops a prefix that covers the whole column, which MySQL records as
+    /// no prefix.
     pub(super) fn apply_index_prefixes(
         &self,
         stmt: &mut CreateIndexStatement,
     ) -> Result<(), EngineError> {
-        if stmt.prefix_lengths.is_empty() {
-            return Ok(());
-        }
         let Some(t) = self
             .active_catalog()
             .get_written(&stmt.table, stmt.table_qualified)
@@ -32,6 +30,19 @@ impl Engine {
             return Ok(());
         };
         let columns = t.schema().columns.clone();
+        if self.sess().speaks_mysql {
+            let parts = core::iter::once((&stmt.column, &stmt.expression))
+                .chain(stmt.extra_columns.iter().zip(&stmt.extra_expressions));
+            for (k, (name, expression)) in parts.enumerate() {
+                let prefix = stmt.prefix_lengths.get(k).copied().flatten();
+                if expression.is_none() {
+                    super::text_keys::check_key(&columns, core::slice::from_ref(name), &[prefix])?;
+                }
+            }
+        }
+        if stmt.prefix_lengths.is_empty() {
+            return Ok(());
+        }
         for (i, slot) in stmt.prefix_lengths.iter_mut().enumerate() {
             let Some(n) = *slot else { continue };
             let name = if i == 0 {

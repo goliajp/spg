@@ -44,10 +44,11 @@ fn mysql() -> Engine {
     e
 }
 
+// VARCHAR: MySQL keys no whole TEXT column (1170)
 fn seed(e: &mut Engine) {
-    e.execute("CREATE TABLE c1 (id INT PRIMARY KEY, a TEXT)")
+    e.execute("CREATE TABLE c1 (id INT PRIMARY KEY, a VARCHAR(64))")
         .unwrap();
-    e.execute("CREATE TABLE c2 (id INT PRIMARY KEY, a TEXT)")
+    e.execute("CREATE TABLE c2 (id INT PRIMARY KEY, a VARCHAR(64))")
         .unwrap();
     e.execute("CREATE INDEX ix ON c1 (a)").unwrap();
 }

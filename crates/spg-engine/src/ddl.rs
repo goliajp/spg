@@ -38,6 +38,7 @@ mod schema_dependents;
 mod schema_rename;
 pub(crate) mod sequence_checks;
 mod sequence_drop;
+mod text_keys;
 pub(crate) use sequence_drop::shown_relation;
 mod set_schema;
 mod shared_serials;
@@ -1698,9 +1699,10 @@ impl Engine {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
         let is_pk = matches!(tc, spg_sql::ast::TableConstraint::PrimaryKey { .. });
-        // v7.39 (read01 round 48) — a constraint name must be unique on the
-        // table. PG rejects a re-used name with 42710; SPG used to drop the
-        // name on the floor entirely, so the collision was invisible.
+        if mysql {
+            text_keys::check_constraint(&table.schema().columns, &tc)?;
+        }
+        // a constraint name is unique on the table (42710)
         let con_name: Option<String> = match &tc {
             spg_sql::ast::TableConstraint::PrimaryKey { name, .. }
             | spg_sql::ast::TableConstraint::Unique { name, .. }
@@ -1727,10 +1729,7 @@ impl Engine {
             ) => Some(key_names::choose_key_name(table, tbl, columns, mysql)),
             (_, name) => name,
         };
-        // v7.39 (read01 round 45) — a table may have at most one PRIMARY
-        // KEY. PG rejects a second one (even on the same column) with
-        // 42P16; SPG used to install it silently. SPG's own dumps emit PK
-        // inline, so restore never reaches this ALTER path.
+        // a second PRIMARY KEY, even over the same columns, is 42P16
         if is_pk
             && table
                 .schema()
@@ -1742,10 +1741,7 @@ impl Engine {
                 "multiple primary keys for table {tbl:?} are not allowed"
             )));
         }
-        // v7.22 (mailrs round-13 gap 6) — carry the parsed
-        // NULLS NOT DISTINCT flag through the ALTER path;
-        // it was hardcoded false here while the CREATE
-        // TABLE path honoured it since v7.13.
+        // NULLS NOT DISTINCT, as the CREATE TABLE path carries it
         let nnd = matches!(
             tc,
             spg_sql::ast::TableConstraint::Unique {
@@ -3677,6 +3673,7 @@ impl Engine {
             )));
         }
         if self.sess().speaks_mysql {
+            text_keys::check_create_table(&stmt)?;
             key_names::name_mysql_keys(&mut stmt.table_constraints);
         }
         // The same name twice inside one PRIMARY KEY or UNIQUE list.

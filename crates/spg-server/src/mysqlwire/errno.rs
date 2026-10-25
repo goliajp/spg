@@ -17,6 +17,7 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Key column '", 1072, "42000"),
     ("Key part '", 1391, "HY000"),
     ("Incorrect prefix key;", 1089, "HY000"),
+    ("BLOB/TEXT column '", 1170, "42000"),
 ];
 
 pub(super) fn of_sentence(msg: &str) -> Option<(u16, &'static str)> {

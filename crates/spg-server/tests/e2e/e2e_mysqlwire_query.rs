@@ -1156,7 +1156,7 @@ fn an_index_does_not_change_the_answer_over_the_mysql_wire() {
 
     for stage in ["no index", "indexed"] {
         exec_ok(&mut s, "DROP TABLE IF EXISTS mw");
-        exec_ok(&mut s, "CREATE TABLE mw (k INT, s TEXT)");
+        exec_ok(&mut s, "CREATE TABLE mw (k INT, s VARCHAR(64))");
         exec_ok(
             &mut s,
             "INSERT INTO mw VALUES (1,'alpha'),(2,'Beta'),(3,'GAMMA'),(4,'delta')",
@@ -1198,8 +1198,8 @@ fn an_index_does_not_change_the_answer_over_the_mysql_wire() {
     for stage in ["no index", "indexed"] {
         exec_ok(&mut s, "DROP TABLE IF EXISTS ja");
         exec_ok(&mut s, "DROP TABLE IF EXISTS jb");
-        exec_ok(&mut s, "CREATE TABLE ja (k INT, s TEXT)");
-        exec_ok(&mut s, "CREATE TABLE jb (k INT, s TEXT)");
+        exec_ok(&mut s, "CREATE TABLE ja (k INT, s VARCHAR(64))");
+        exec_ok(&mut s, "CREATE TABLE jb (k INT, s VARCHAR(64))");
         exec_ok(&mut s, "INSERT INTO ja VALUES (1,'alpha'),(2,'Beta')");
         exec_ok(&mut s, "INSERT INTO jb VALUES (10,'ALPHA'),(20,'beta')");
         if stage == "indexed" {

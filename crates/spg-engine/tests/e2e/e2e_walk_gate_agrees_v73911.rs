@@ -113,7 +113,10 @@ fn index_does_not_change_the_answer(mysql: bool) {
         if mysql {
             e.set_mysql_dialect(true);
         }
-        e.execute("CREATE TABLE s (t text NOT NULL)").unwrap();
+        // MySQL keys no whole TEXT column (1170)
+        let ty = if mysql { "varchar(64)" } else { "text" };
+        e.execute(&format!("CREATE TABLE s (t {ty} NOT NULL)"))
+            .unwrap();
         for v in ["alpha", "Beta", "GAMMA", "delta"] {
             e.execute(&format!("INSERT INTO s VALUES ('{v}')")).unwrap();
         }
