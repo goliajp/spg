@@ -20517,31 +20517,11 @@ pub(crate) fn render_indexdef_in(
     // The leading key's ordering clause, printed only where it is not the
     // default (NULLS default flips with the direction), and an explicit
     // COLLATE on the key. UNIQUE only for the index that enforces a
-    // constraint, told by PG's auto-index naming (`<table>_pkey`,
-    // `<table>_<cols>_key`), not by a matching column set.
-    let col_name_at = |pos: usize| -> alloc::string::String {
-        t.schema()
-            .columns
-            .get(pos)
-            .map_or_else(|| "?".into(), |c| c.name.clone())
-    };
+    // constraint, told by the constraint's name, not by a matching column set.
     let backs_unique_constraint = t.schema().uniqueness_constraints.iter().any(|uc| {
-        if uc.columns.len() != positions.len() || !positions.iter().all(|p| uc.columns.contains(p))
-        {
-            return false;
-        }
-        let auto_name = if uc.is_primary_key {
-            alloc::format!("{tname}_pkey")
-        } else {
-            let cols_part = uc
-                .columns
-                .iter()
-                .map(|&p| col_name_at(p))
-                .collect::<Vec<_>>()
-                .join("_");
-            alloc::format!("{tname}_{cols_part}_key")
-        };
-        idx.name == auto_name
+        uc.columns.len() == positions.len()
+            && positions.iter().all(|p| uc.columns.contains(p))
+            && pg_unique_conname(t, uc, tname) == idx.name
     });
     let unique_kw = if idx.is_unique || backs_unique_constraint {
         "UNIQUE "

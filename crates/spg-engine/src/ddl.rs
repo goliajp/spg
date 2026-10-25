@@ -15,6 +15,7 @@ mod column_statistics;
 mod column_stats;
 mod constraint_names;
 pub(crate) mod conversions;
+mod create_keys;
 mod database_rename;
 mod declared_key;
 pub(crate) mod drop_column_deps;
@@ -24,6 +25,7 @@ mod generated;
 mod index_names;
 mod index_prefix;
 pub(crate) mod inherited_columns;
+mod key_names;
 mod not_null_inherit;
 pub(crate) mod owner_checks;
 mod partition_key;
@@ -1690,11 +1692,8 @@ impl Engine {
         if let spg_sql::ast::TableConstraint::Check { expr, .. } = &tc {
             self.check_table_expr(tbl, expr, crate::expr_names::Place::Row)?;
         }
-        // v7.14.0 — pg_dump emits PKs as a separate
-        // ALTER TABLE ADD CONSTRAINT post-CREATE-TABLE.
-        // For PRIMARY KEY / UNIQUE, install a UC entry
-        // and the implicit BTree index on the leading
-        // column. CHECK: append predicate to schema.
+        // PRIMARY KEY / UNIQUE install a key and its B-tree; CHECK a predicate
+        let mysql = self.sess().speaks_mysql;
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -1716,6 +1715,18 @@ impl Engine {
                 rel = spg_sql::namespace::relname(tbl)
             )));
         }
+        // an unnamed UNIQUE is named now, unless it adopts an index and its name
+        let con_name = match (&tc, con_name) {
+            (
+                spg_sql::ast::TableConstraint::Unique {
+                    columns,
+                    using_index: None,
+                    ..
+                },
+                None,
+            ) => Some(key_names::choose_key_name(table, tbl, columns, mysql)),
+            (_, name) => name,
+        };
         // v7.39 (read01 round 45) — a table may have at most one PRIMARY
         // KEY. PG rejects a second one (even on the same column) with
         // 42P16; SPG used to install it silently. SPG's own dumps emit PK
@@ -1913,14 +1924,11 @@ impl Engine {
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                // Skip if an equivalent UC is already there
-                // (idempotent — pg_dump's PK + a prior inline
-                // PK shouldn't double-install).
-                let already = table
-                    .schema()
-                    .uniqueness_constraints
-                    .iter()
-                    .any(|u| u.columns == positions);
+                // a second PRIMARY KEY over the same columns is not installed
+                // twice; a second UNIQUE is a second constraint
+                let already = is_pk
+                    && (table.schema().uniqueness_constraints.iter())
+                        .any(|u| u.columns == positions);
                 Self::check_partition_unique_covers_key(
                     table.schema(),
                     tbl,
@@ -1956,21 +1964,14 @@ impl Engine {
                                 && table.schema().columns[idx.column_position].name == *leading
                         });
                     if !already_idx {
-                        let suffix = if is_pk { "pkey" } else { "key" };
-                        let idx_name = alloc::format!("{}_{leading}_{suffix}", tbl);
+                        let idx_name = match (is_pk, &con_name) {
+                            (false, Some(name)) => name.clone(),
+                            _ => alloc::format!("{tbl}_{leading}_pkey"),
+                        };
                         let _ = table.add_index(idx_name.clone(), leading);
-                        // v7.39.13 — which of the two this index is.
-                        //
-                        // A SINGLE-column constraint's index covers the
-                        // whole key, so it IS the constraint's index. For a
-                        // COMPOSITE one this covers the leading column
-                        // only: a probe SPG builds because a composite
-                        // B-tree cannot answer a lookup that does not start
-                        // at its front, and one PostgreSQL has no
-                        // equivalent of. Recorded, because the catalog
-                        // otherwise has to guess from columns or a name —
-                        // and guessing renamed a user's own index and
-                        // called an expression index the primary key.
+                        // a single-column key's index is the key's own; a
+                        // composite key's covers its leading column only, a
+                        // probe PostgreSQL has no equivalent of
                         if let Some(ix) =
                             table.indices_mut().iter_mut().find(|i| i.name == idx_name)
                         {
@@ -4568,12 +4569,7 @@ impl Engine {
                 initially_deferred: timing.1,
             });
         }
-        // v7.24 (round-16 collateral) — inline `PRIMARY KEY` column
-        // constraints used to build only the implicit BTree index;
-        // uniqueness was NEVER registered, so duplicate keys were
-        // silently accepted (table-level PRIMARY KEY did enforce).
-        // Register the same UniquenessConstraint the table-level
-        // form gets, unless one already covers the column set.
+        // an inline PRIMARY KEY is registered as the table-level form is
         if !inline_pk_columns.is_empty() {
             let mut positions = Vec::with_capacity(inline_pk_columns.len());
             for n in inline_pk_columns {
@@ -4581,10 +4577,7 @@ impl Engine {
                     positions.push(pos);
                 }
             }
-            if !uc_storage
-                .iter()
-                .any(|uc| uc.is_primary_key || uc.columns == positions)
-            {
+            if !uc_storage.iter().any(|uc| uc.is_primary_key) {
                 uc_storage.push(spg_storage::UniquenessConstraint {
                     is_primary_key: true,
                     columns: positions,
@@ -4595,7 +4588,10 @@ impl Engine {
                 });
             }
         }
-        schema.uniqueness_constraints = uc_storage.clone();
+        if !self.sess().speaks_mysql {
+            uc_storage = create_keys::settle_pg_keys(uc_storage, table_name, &schema.columns);
+        }
+        schema.uniqueness_constraints = uc_storage;
         schema.checks = check_exprs;
         schema.exclusion_constraints = excl_storage;
         Ok(schema)
