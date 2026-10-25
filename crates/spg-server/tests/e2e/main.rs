@@ -842,6 +842,7 @@ mod e2e_type_drop_readers_920;
 mod e2e_type_layout_920;
 mod e2e_type_precision_920;
 mod e2e_uncorrelated_once_920;
+mod e2e_unique_build_duplicate_920;
 mod e2e_unique_index_existing_rows_920;
 mod e2e_unknown_column_empty_v7392;
 mod e2e_unknown_literal_calls_920;

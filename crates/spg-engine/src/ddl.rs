@@ -1101,18 +1101,7 @@ impl Engine {
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
                 ) {
-                    let cols = dup.columns.join(", ");
-                    let vals = dup
-                        .key
-                        .iter()
-                        .map(crate::eval::value_to_text)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let name = &dup.conname;
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "could not create unique index {name:?} \
-                         DETAIL: Key ({cols})=({vals}) is duplicated."
-                    )));
+                    return Err(dup.refusal(&child_name, self.sess().speaks_mysql));
                 }
             }
         }
@@ -1898,18 +1887,7 @@ impl Engine {
                     self.sess().speaks_mysql,
                     &self.check_snapshot(),
                 ) {
-                    let cols = dup.columns.join(", ");
-                    let vals = dup
-                        .key
-                        .iter()
-                        .map(crate::eval::value_to_text)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let name = &dup.conname;
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "could not create unique index {name:?} \
-                         DETAIL: Key ({cols})=({vals}) is duplicated."
-                    )));
+                    return Err(dup.refusal(tbl, self.sess().speaks_mysql));
                 }
             }
         }

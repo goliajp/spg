@@ -1,0 +1,198 @@
+//! The key two rows share when a unique index or constraint is added over
+//! rows already there. PostgreSQL 18.6 names the first repeat its scan
+//! meets, as the earlier of the two rows holds it (`1.5`, not `1.50`);
+//! MySQL 9.7.2 quotes the earliest row that has a twin anywhere, as stored
+//! rather than folded by its collation, and names the index: `Duplicate
+//! entry 'Ab' for key 't.u1'`.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use hashbrown::hash_map::Entry;
+use spg_storage::{Catalog, Value};
+
+use super::{UniqueIndexKeyer, collated_key_cell, unique_violation};
+use crate::{EngineError, aggregate, eval};
+
+/// The position and key of the row a repeated key among `keys`, given in
+/// scan order, is reported by: the earlier row of PostgreSQL's first
+/// repeat, or MySQL's earliest row with a twin. Keys are equal when SQL
+/// calls them equal (`5.0` and `5.00`).
+fn repeated(
+    keys: impl Iterator<Item = (usize, Vec<Value<'static>>)>,
+    mysql: bool,
+) -> Option<(usize, Vec<Value<'static>>)> {
+    // each key's first row: its place in the scan, its position, its key
+    type First = (usize, usize, Vec<Value<'static>>);
+    let mut first: hashbrown::HashMap<String, First> = hashbrown::HashMap::new();
+    let mut earliest: Option<First> = None;
+    for (seq, (at, key)) in keys.enumerate() {
+        match first.entry(aggregate::encode_canonical_key(&key)) {
+            Entry::Vacant(v) => {
+                v.insert((seq, at, key));
+            }
+            Entry::Occupied(e) if !mysql => return Some((e.get().1, e.get().2.clone())),
+            Entry::Occupied(e) => {
+                if earliest.as_ref().is_none_or(|(s, ..)| e.get().0 < *s) {
+                    earliest = Some(e.get().clone());
+                }
+            }
+        }
+    }
+    earliest.map(|(_, at, key)| (at, key))
+}
+
+/// MySQL's scan order: InnoDB keeps a table's rows in primary key order.
+fn in_primary_key_order(
+    keys: &mut [(usize, Vec<Value<'static>>)],
+    schema: &spg_storage::TableSchema,
+    cell: impl Fn(usize, usize) -> Value<'static>,
+) {
+    let Some(pk) = (schema.uniqueness_constraints.iter()).find(|u| u.is_primary_key) else {
+        return;
+    };
+    let pk_of = |at: usize| -> Vec<Value<'static>> {
+        (pk.columns.iter())
+            .map(|&c| collated_key_cell(&cell(at, c), c, schema, true))
+            .collect()
+    };
+    let mut ranked: Vec<_> = keys.iter().map(|(at, _)| (pk_of(*at), *at)).collect();
+    ranked.sort_by(|(a, _), (b, _)| {
+        let pairs = a.iter().zip(b);
+        (pairs.map(|(x, y)| crate::orderby::value_cmp(x, y)))
+            .find(|o| o.is_ne())
+            .unwrap_or(core::cmp::Ordering::Equal)
+    });
+    let order: hashbrown::HashMap<usize, usize> = ranked
+        .iter()
+        .enumerate()
+        .map(|(rank, (_, at))| (*at, rank))
+        .collect();
+    keys.sort_by_key(|(at, _)| order[at]);
+}
+
+/// PostgreSQL's refusal to build a unique index over a repeated key.
+fn could_not_create(name: &str, columns: &[String], key: &[Value<'_>]) -> EngineError {
+    let shown: Vec<String> = key
+        .iter()
+        .map(|v| {
+            if v.is_null() {
+                "null".into()
+            } else {
+                eval::value_to_text(v)
+            }
+        })
+        .collect();
+    EngineError::Unsupported(alloc::format!(
+        "could not create unique index {name:?} DETAIL: Key ({})=({}) is duplicated.",
+        columns.join(", "),
+        shown.join(", ")
+    ))
+}
+
+/// At CREATE UNIQUE INDEX, the rows the statement sees, refused when two
+/// of those the predicate takes share a key. The key is the one inserts
+/// enforce, so an expression index compares `lower(s)`, not `s`, as
+/// PostgreSQL 18.6 does.
+pub(crate) fn check_existing_unique_violation(
+    idx: &spg_storage::Index,
+    schema: &spg_storage::TableSchema,
+    rows: &[spg_storage::Row<'static>],
+    mysql: bool,
+) -> Result<(), EngineError> {
+    let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?;
+    let mut keys = Vec::new();
+    for (at, row) in rows.iter().enumerate() {
+        if !keyer.participates(&row.values)? {
+            continue;
+        }
+        let key = keyer.key_of(&row.values)?;
+        // NULLS NOT DISTINCT keeps NULL keys in the check
+        if idx.nulls_not_distinct || !key.iter().any(Value::is_null) {
+            keys.push((at, key));
+        }
+    }
+    if mysql {
+        let cell = |at: usize, c: usize| rows[at].values.get(c).cloned().unwrap_or(Value::Null);
+        in_primary_key_order(&mut keys, schema, cell);
+    }
+    let Some((at, key)) = repeated(keys.into_iter(), mysql) else {
+        return Ok(());
+    };
+    if mysql {
+        let stored = keyer.stored_key_of(&rows[at].values)?;
+        let table = spg_sql::namespace::relname(&schema.name);
+        return Err(unique_violation(
+            &idx.name,
+            table,
+            &[],
+            &stored,
+            false,
+            true,
+        ));
+    }
+    Err(could_not_create(&idx.name, &keyer.key_col_names(), &key))
+}
+
+/// A key two live rows share under a uniqueness constraint being added.
+pub(crate) struct DuplicateKey {
+    /// The RESOLVED constraint name, as `pg_unique_conname` gives it.
+    pub(crate) conname: String,
+    /// The constrained column names, in constraint order.
+    pub(crate) columns: Vec<String>,
+    /// The shared key, collated as the enforcement path collates it.
+    pub(crate) key: Vec<Value<'static>>,
+    /// The key as the row MySQL quotes stores it.
+    stored: Vec<Value<'static>>,
+    primary: bool,
+}
+
+impl DuplicateKey {
+    /// The refusal of table `table`'s constraint, in MySQL's words when `mysql`.
+    pub(crate) fn refusal(&self, table: &str, mysql: bool) -> EngineError {
+        if mysql {
+            let table = spg_sql::namespace::relname(table);
+            return unique_violation(&self.conname, table, &[], &self.stored, self.primary, true);
+        }
+        could_not_create(&self.conname, &self.columns, &self.key)
+    }
+}
+
+/// The key two live rows share, or `None` when they all differ. `ALTER
+/// TABLE … ADD` and `ATTACH PARTITION` ask it; the COMMIT sweep asks the
+/// same question and words the answer as a violation instead.
+pub(crate) fn first_duplicate_key(
+    catalog: &Catalog,
+    tname: &str,
+    uc: &spg_storage::UniquenessConstraint,
+    mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
+) -> Option<DuplicateKey> {
+    let table = catalog.get(tname)?;
+    let schema = table.schema();
+    let cell =
+        |at: usize, ci: usize| (table.rows()[at].values.get(ci).cloned()).unwrap_or(Value::Null);
+    let mut keys: Vec<_> = (0..table.rows().len())
+        .filter(|&at| table.is_row_visible(at, live))
+        .filter_map(|at| {
+            let key: Vec<Value<'static>> = (uc.columns.iter())
+                .map(|&ci| collated_key_cell(&cell(at, ci), ci, schema, mysql))
+                .collect();
+            // NULL keys pass each other unless NULLS NOT DISTINCT
+            (uc.nulls_not_distinct || !key.iter().any(Value::is_null)).then_some((at, key))
+        })
+        .collect();
+    if mysql {
+        in_primary_key_order(&mut keys, schema, cell);
+    }
+    let (at, key) = repeated(keys.into_iter(), mysql)?;
+    Some(DuplicateKey {
+        conname: crate::system_catalog::pg_unique_conname(table, uc, tname),
+        columns: (uc.columns.iter())
+            .map(|&ci| schema.columns[ci].name.clone())
+            .collect(),
+        key,
+        stored: uc.columns.iter().map(|&ci| cell(at, ci)).collect(),
+        primary: uc.is_primary_key,
+    })
+}

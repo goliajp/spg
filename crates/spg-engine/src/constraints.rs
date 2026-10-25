@@ -23,6 +23,9 @@ use crate::eval::{self, EvalError};
 use crate::reg_names::{domain_check_error, domain_null_error};
 use crate::{Engine, EngineError, check_unsigned_range, coerce_value, value_to_literal_expr};
 
+mod duplicates;
+pub(crate) use duplicates::{check_existing_unique_violation, first_duplicate_key};
+
 /// v7.38 — builds an index key string for a row, or `None` when the row is
 /// absent from the index (NULL key, or a false partial predicate).
 type KeyStrFn<'a> = dyn Fn(&[Value<'static>]) -> Result<Option<String>, EngineError> + 'a;
@@ -2446,50 +2449,6 @@ fn predicate_truthy(v: &spg_storage::Value) -> bool {
     }
 }
 
-/// At CREATE UNIQUE INDEX, the rows the statement sees, refused when two
-/// of those the predicate takes share a key. The key is the one inserts
-/// enforce, so an expression index compares `lower(s)`, not `s`, as
-/// PostgreSQL 18.6 does.
-pub(crate) fn check_existing_unique_violation(
-    idx: &spg_storage::Index,
-    schema: &spg_storage::TableSchema,
-    rows: &[spg_storage::Row<'static>],
-    mysql: bool,
-) -> Result<(), EngineError> {
-    let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?;
-    let mut seen: alloc::vec::Vec<alloc::vec::Vec<spg_storage::Value<'static>>> =
-        alloc::vec::Vec::new();
-    for row in rows {
-        if !keyer.participates(&row.values)? {
-            continue;
-        }
-        let key = keyer.key_of(&row.values)?;
-        // NULLS NOT DISTINCT keeps NULL keys in the check
-        if !idx.nulls_not_distinct && key.iter().any(spg_storage::Value::is_null) {
-            continue;
-        }
-        if seen.contains(&key) {
-            let shown: alloc::vec::Vec<alloc::string::String> = (key.iter())
-                .map(|v| {
-                    if v.is_null() {
-                        "null".into()
-                    } else {
-                        eval::value_to_text(v)
-                    }
-                })
-                .collect();
-            return Err(EngineError::Unsupported(alloc::format!(
-                "could not create unique index {:?} DETAIL: Key ({})=({}) is duplicated.",
-                idx.name,
-                keyer.key_col_names().join(", "),
-                shown.join(", ")
-            )));
-        }
-        seen.push(key);
-    }
-    Ok(())
-}
-
 /// v7.9.29 — full key tuple for a UNIQUE INDEX (leading +
 /// extra positions). For single-column indexes this is just
 /// `[column_position]`.
@@ -2878,13 +2837,33 @@ impl<'a> UniqueIndexKeyer<'a> {
         &self,
         values: &[spg_storage::Value<'static>],
     ) -> Result<alloc::vec::Vec<spg_storage::Value<'static>>, EngineError> {
+        self.key_with(values, true)
+    }
+
+    /// The key as stored, not folded by its collation, as MySQL quotes it.
+    pub(crate) fn stored_key_of(
+        &self,
+        values: &[spg_storage::Value<'static>],
+    ) -> Result<alloc::vec::Vec<spg_storage::Value<'static>>, EngineError> {
+        self.key_with(values, false)
+    }
+
+    fn key_with(
+        &self,
+        values: &[spg_storage::Value<'static>],
+        collated: bool,
+    ) -> Result<alloc::vec::Vec<spg_storage::Value<'static>>, EngineError> {
         let mut row: Option<spg_storage::Row<'static>> = None;
         let mut out = alloc::vec::Vec::with_capacity(self.parts.len());
         for part in &self.parts {
             out.push(match part {
                 KeyerPart::Column(p) => {
                     let v = values.get(*p).cloned().unwrap_or(spg_storage::Value::Null);
-                    collated_key_cell(&v, *p, self.schema, self.mysql)
+                    if collated {
+                        collated_key_cell(&v, *p, self.schema, self.mysql)
+                    } else {
+                        v
+                    }
                 }
                 KeyerPart::Expression(expr, _) => {
                     let r = row.get_or_insert_with(|| spg_storage::Row {
@@ -4945,67 +4924,6 @@ pub(crate) fn validate_uniqueness_whole_table(
             mysql,
         )),
     }
-}
-
-/// The first key two live rows share, or `None` when they all differ.
-///
-/// 9.0.0 — split out of [`validate_uniqueness_whole_table`] because
-/// `ATTACH PARTITION` asks the same question and PostgreSQL 18.6 answers
-/// it in a different sentence: the COMMIT sweep says `duplicate key value
-/// violates unique constraint …`, and attaching a child that already
-/// holds a duplicate says `could not create unique index "rc2_pkey" /
-/// Key (id)=(105) is duplicated.` One detector, two sentences — a second
-/// scan would be a second place for the NULL rule to drift.
-pub(crate) struct DuplicateKey {
-    /// The RESOLVED constraint name, as `pg_unique_conname` gives it.
-    pub conname: alloc::string::String,
-    /// The constrained column names, in constraint order.
-    pub columns: Vec<alloc::string::String>,
-    /// The shared key, collated as the enforcement path collates it.
-    pub key: Vec<Value<'static>>,
-}
-
-pub(crate) fn first_duplicate_key(
-    catalog: &Catalog,
-    tname: &str,
-    uc: &spg_storage::UniquenessConstraint,
-    mysql: bool,
-    live: &spg_storage::snapshot::Snapshot,
-) -> Option<DuplicateKey> {
-    let table = catalog.get(tname)?;
-    let schema = table.schema();
-    let mut seen: hashbrown::HashSet<alloc::string::String> = hashbrown::HashSet::new();
-    for (i, row) in table.rows().iter().enumerate() {
-        if !table.is_row_visible(i, live) {
-            continue;
-        }
-        let key: Vec<Value<'static>> = uc
-            .columns
-            .iter()
-            .map(|&ci| {
-                let v = row.values.get(ci).cloned().unwrap_or(Value::Null);
-                collated_key_cell(&v, ci, schema, mysql)
-            })
-            .collect();
-        // NULL keys pass each other unless NULLS NOT DISTINCT — the same
-        // rule the statement-time check applies.
-        if !uc.nulls_not_distinct && key.iter().any(Value::is_null) {
-            continue;
-        }
-        let encoded = alloc::format!("{key:?}");
-        if !seen.insert(encoded) {
-            return Some(DuplicateKey {
-                conname: crate::system_catalog::pg_unique_conname(table, uc, tname),
-                columns: uc
-                    .columns
-                    .iter()
-                    .map(|&ci| schema.columns[ci].name.clone())
-                    .collect(),
-                key,
-            });
-        }
-    }
-    None
 }
 
 /// A row's key under a foreign key's columns, as the deferred-check
