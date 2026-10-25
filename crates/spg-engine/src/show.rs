@@ -289,20 +289,10 @@ impl Engine {
             ColumnSchema::new("Visible", DataType::Text, false),
             ColumnSchema::new("Expression", DataType::Text, true),
         ];
-        // v7.40.0 — the rows come from `catalog_indexes`, the one
-        // table that already knew how to tell a constraint's index
-        // from a declared one, and how to synthesise the row for a
-        // constraint SPG enforces without a single covering index.
-        //
-        // The walk this replaces read `t.indices()` and matched the
-        // primary key by comparing an index's column list to the
-        // constraint's. That works only when ONE storage index covers
-        // the whole key. Measured against MySQL 9.7.2 with
-        // `PRIMARY KEY (a, b)`, SPG had two — `mc_i_a_pkey_0_0` and
-        // `mc_i_b_pkey_0_1` — neither matching, so the key was
-        // reported as two unrelated single-column indexes, both
-        // `Non_unique = 1`, and no row said `PRIMARY` at all. That is
-        // the v7.39.10 defect returning through the composite door.
+        // from `catalog_indexes`, which tells a constraint's index from a
+        // declared one and gives a row to a key no single index covers: a
+        // walk of `t.indices()` showed `PRIMARY KEY (a, b)` as two
+        // non-unique single-column indexes
         let all = crate::system_catalog::catalog_indexes(self.active_catalog());
         let mut push_index = |idx: &crate::system_catalog::CatalogIndex,
                               rows: &mut Vec<Row<'static>>| {
@@ -345,11 +335,15 @@ impl Engine {
             }
         };
         let mut rows: Vec<Row<'static>> = Vec::new();
-        // PRIMARY first, as MySQL lists it.
-        for idx in all.iter().filter(|i| i.table == name && i.is_primary) {
-            push_index(idx, &mut rows);
-        }
-        for idx in all.iter().filter(|i| i.table == name && !i.is_primary) {
+        // PRIMARY, then the other unique keys as they were made, then the rest
+        let rank = |i: &crate::system_catalog::CatalogIndex| match (i.is_primary, i.is_unique) {
+            (true, _) => (0, 0),
+            (false, true) => (1, i.backs_constraint.unwrap_or(usize::MAX)),
+            (false, false) => (2, 0),
+        };
+        let mut listed: Vec<_> = all.iter().filter(|i| i.table == name).collect();
+        listed.sort_by_key(|i| rank(i));
+        for idx in listed {
             push_index(idx, &mut rows);
         }
         Ok(QueryResult::Rows { columns, rows })

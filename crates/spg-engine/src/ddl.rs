@@ -2046,18 +2046,8 @@ impl Engine {
                 let leading = &columns[0];
                 let idx_name = match name {
                     Some(n) => n.clone(),
-                    // Unnamed `ADD INDEX (col)` takes the column's own
-                    // name, with `_2`, `_3`, … on collision — measured
-                    // on MariaDB 11.
-                    None => {
-                        let mut candidate = leading.clone();
-                        let mut n = 1;
-                        while table.indices().iter().any(|idx| idx.name == candidate) {
-                            n += 1;
-                            candidate = alloc::format!("{leading}_{n}");
-                        }
-                        candidate
-                    }
+                    // MySQL's name, past the keys' names as well as the indexes'
+                    None => key_names::choose_key_name(table, tbl, &columns, true),
                 };
                 table
                     .add_index(idx_name.clone(), leading)
@@ -3686,6 +3676,9 @@ impl Engine {
                 self.sess().speaks_mysql,
             )));
         }
+        if self.sess().speaks_mysql {
+            key_names::name_mysql_keys(&mut stmt.table_constraints);
+        }
         // The same name twice inside one PRIMARY KEY or UNIQUE list.
         // PostgreSQL has its own sentence for this one — measured,
         // `column "a" appears twice in primary key constraint` — and
@@ -4843,7 +4836,10 @@ impl Engine {
                     ix.prefix_len = declared_prefix;
                 }
                 if k == 0 {
-                    if let Some(ix) = table.indices_mut().iter_mut().find(|i| i.name == idx_name) {
+                    // a KEY's index is its own, not a constraint's
+                    if let Some(ix) = table.indices_mut().iter_mut().find(|i| i.name == idx_name)
+                        && suffix != "idx"
+                    {
                         ix.constraint_backing = true;
                     }
                     lead_added = Some(idx_name);

@@ -395,6 +395,7 @@ mod e2e_missing_position_920;
 mod e2e_multi_level_partitions_920;
 mod e2e_mysql_index_key_shape_920;
 mod e2e_mysql_index_prefix_920;
+mod e2e_mysql_key_names_920;
 mod e2e_mysql_long_names_920;
 mod e2e_mysql_statement_rollback_920;
 mod e2e_mysql_variable_surfaces_v7411;

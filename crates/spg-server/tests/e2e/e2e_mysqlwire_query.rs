@@ -675,7 +675,7 @@ fn auth_open_mode_with_id(addr: &str) -> (TcpStream, u32) {
 
 /// Read a whole text result set. This client takes no CLIENT_DEPRECATE_EOF,
 /// so an EOF closes the column definitions and another closes the rows.
-fn query_rows(s: &mut TcpStream, sql: &str) -> Vec<Vec<Option<String>>> {
+pub(crate) fn query_rows(s: &mut TcpStream, sql: &str) -> Vec<Vec<Option<String>>> {
     send_query(s, sql);
     let (_seq, cc) = read_packet(s);
     let (col_count, _) = read_lenenc(&cc, 0);
