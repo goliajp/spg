@@ -196,3 +196,20 @@ pub(crate) fn first_duplicate_key(
         primary: uc.is_primary_key,
     })
 }
+
+/// The key a refusal quotes: MySQL the inserted row's values as stored,
+/// PostgreSQL the key compared.
+pub(super) fn shown_key(
+    columns: &[usize],
+    row: &[Value<'static>],
+    key: &[Value<'static>],
+    mysql: bool,
+) -> Vec<Value<'static>> {
+    if mysql {
+        (columns.iter())
+            .map(|&c| row.get(c).cloned().unwrap_or(Value::Null))
+            .collect()
+    } else {
+        key.to_vec()
+    }
+}

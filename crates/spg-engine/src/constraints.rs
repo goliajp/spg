@@ -24,6 +24,7 @@ use crate::reg_names::{domain_check_error, domain_null_error};
 use crate::{Engine, EngineError, check_unsigned_range, coerce_value, value_to_literal_expr};
 
 mod duplicates;
+use duplicates::shown_key;
 pub(crate) use duplicates::{check_existing_unique_violation, first_duplicate_key};
 
 /// v7.38 — builds an index key string for a row, or `None` when the row is
@@ -1704,7 +1705,7 @@ pub(crate) fn enforce_uniqueness_inserts(
                             .iter()
                             .map(|&i| table.schema().columns[i].name.clone())
                             .collect::<Vec<_>>(),
-                        &key,
+                        &shown_key(&uc.columns, row_values, &key, mysql),
                         uc.is_primary_key,
                         mysql,
                     ));
@@ -1742,9 +1743,7 @@ pub(crate) fn enforce_uniqueness_inserts(
                 continue;
             }
             if !seen.insert(aggregate::encode_key(&key)) {
-                // v7.39 (SQLSTATE fidelity) — PG's exact 23505 phrasing;
-                // ORMs regex the constraint name out of this message and
-                // the wire layer lifts it into the PG_DIAG fields.
+                // PG's exact 23505 phrasing, which ORMs read the name out of
                 let conname = crate::system_catalog::pg_unique_conname(table, uc, child_table);
                 return Err(unique_violation(
                     &conname,
@@ -1753,7 +1752,7 @@ pub(crate) fn enforce_uniqueness_inserts(
                         .iter()
                         .map(|&i| table.schema().columns[i].name.clone())
                         .collect::<Vec<_>>(),
-                    &key,
+                    &shown_key(&uc.columns, row_values, &key, mysql),
                     uc.is_primary_key,
                     mysql,
                 ));
@@ -2617,14 +2616,12 @@ pub(crate) fn enforce_unique_index_inserts(
                     if !batch_seen.insert(aggregate::encode_key(&key))
                         || probe_key_conflict(table, idx, &ik, &key, &fold, live).is_some()
                     {
-                        // v7.39 (round 473) — a unique INDEX is a unique
-                        // constraint to a client, and PG gives it the same
-                        // DETAIL a table constraint gets. This path had none.
+                        // a unique INDEX gets a table constraint's DETAIL
                         return Err(unique_violation(
                             &idx.name,
                             table_name,
                             &key_col_names,
-                            &key,
+                            &shown_key(&positions, row_values, &key, mysql),
                             false,
                             mysql,
                         ));
@@ -2718,13 +2715,16 @@ pub(crate) fn enforce_unique_index_inserts(
                 continue;
             }
             if !seen.insert(aggregate::encode_key(&key)) {
-                // v7.39 (SQLSTATE fidelity) — a unique INDEX is a unique
-                // constraint to clients; same PG 23505 phrasing.
+                // a unique INDEX is a unique constraint to clients
                 return Err(unique_violation(
                     &idx.name,
                     table_name,
                     &key_col_names,
-                    &key,
+                    &if mysql {
+                        keyer.stored_key_of(row_values)?
+                    } else {
+                        key.clone()
+                    },
                     false,
                     mysql,
                 ));
@@ -2848,7 +2848,8 @@ impl<'a> UniqueIndexKeyer<'a> {
         self.key_with(values, false)
     }
 
-    fn key_with(
+    /// The key, folded by its collation when `collated`.
+    pub(crate) fn key_with(
         &self,
         values: &[spg_storage::Value<'static>],
         collated: bool,
@@ -3175,10 +3176,8 @@ pub(crate) fn enforce_unique_updates(
                 .unwrap_or_default();
             unique_violation(&conname, table_name, &names, &key, uc.is_primary_key, mysql)
         };
-        // v7.39 (round 166, attack A3) — probe path first.
-        // r1018 — same chooser as the insert path: the probe descends on
-        // whichever key column discriminates, and declines to the fold when
-        // none of them beats it.
+        // probe first, on whichever key column discriminates, as the insert
+        // path chooses; the fold when none beats it
         let sample = planned.iter().map(|(_, v)| v.as_slice()).find(|v| {
             !uc.columns
                 .iter()
@@ -3236,7 +3235,7 @@ pub(crate) fn enforce_unique_updates(
             let key = planned
                 .iter()
                 .find(|(p, _)| *p == pos)
-                .and_then(|(_, v)| keyer.key_of(v).ok())
+                .and_then(|(_, v)| keyer.key_with(v, !mysql).ok())
                 .unwrap_or_default();
             unique_violation(&idx.name, table_name, &key_names, &key, false, mysql)
         };

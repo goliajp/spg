@@ -168,16 +168,12 @@ impl Engine {
                 spg_storage::ColumnSchema::new("Msg_type", spg_storage::DataType::Text, false),
                 spg_storage::ColumnSchema::new("Msg_text", spg_storage::DataType::Text, false),
             ];
-            let db = self.session_param("spg.database").unwrap_or_default();
+            let db = self.session_param("spg.database").unwrap_or("spg");
             let rows = names
                 .iter()
                 .map(|n| {
                     spg_storage::Row::new(alloc::vec![
-                        spg_storage::Value::text(if db.is_empty() {
-                            n.clone()
-                        } else {
-                            alloc::format!("{db}.{n}")
-                        }),
+                        spg_storage::Value::text(alloc::format!("{db}.{n}")),
                         spg_storage::Value::text("analyze"),
                         spg_storage::Value::text("status"),
                         spg_storage::Value::text("OK"),

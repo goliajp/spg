@@ -11,6 +11,9 @@ use spg_storage::{ColumnSchema, DataType, Row, StorageError, Value};
 
 use crate::{Engine, EngineError, QueryResult};
 
+mod cardinality;
+use cardinality::distinct_prefixes;
+
 impl Engine {
     /// `SHOW TABLES` — one row per table in the active catalog.
     /// Column name is `name` so result-set consumers can downstream
@@ -91,8 +94,10 @@ impl Engine {
             })
             .collect();
         let mut body = cols.join(",\n");
-        // Append UNIQUE / PRIMARY KEY clauses.
-        for uc in &t.schema().uniqueness_constraints {
+        // PRIMARY KEY, then the UNIQUE KEYs, as MySQL prints them
+        let mut keys: Vec<_> = t.schema().uniqueness_constraints.iter().collect();
+        keys.sort_by_key(|uc| !uc.is_primary_key);
+        for uc in keys {
             let col_names: Vec<String> = uc
                 .columns
                 .iter()
@@ -103,11 +108,8 @@ impl Engine {
                     )
                 })
                 .collect();
-            // v7.40.0 — measured on MySQL 9.7.2, a KEY's column list has
-            // NO space after the comma while a FOREIGN KEY's does:
-            //   UNIQUE KEY `uq` (`x`,`y`),
-            //   CONSTRAINT `c` FOREIGN KEY (`x`, `y`) REFERENCES …
-            // and a UNIQUE KEY carries its name, which SPG omitted.
+            // a KEY's column list has no space after the comma, a FOREIGN
+            // KEY's does; a UNIQUE KEY carries its name (MySQL 9.7.2)
             body.push_str(",\n  ");
             if uc.is_primary_key {
                 body.push_str(&alloc::format!("PRIMARY KEY ({})", col_names.join(",")));
@@ -122,12 +124,7 @@ impl Engine {
                 ));
             }
         }
-        // v7.39 (round 358, M16) — the secondary indexes, which were
-        // absent entirely. MariaDB's order is PRIMARY KEY, then UNIQUE
-        // KEY, then KEY; the uniqueness constraints above already
-        // emitted the first two, so the plain ones follow here.
-        // MariaDB's order is PRIMARY KEY, then UNIQUE KEY, then KEY, so
-        // the unique ones go out first.
+        // the indexes: the unique ones, then the rest
         for unique_pass in [true, false] {
             for idx in t.indices() {
                 if idx.is_unique != unique_pass {
@@ -297,6 +294,7 @@ impl Engine {
         let mut push_index = |idx: &crate::system_catalog::CatalogIndex,
                               rows: &mut Vec<Row<'static>>| {
             let key_name = crate::system_catalog::mysql_index_name(idx);
+            let cardinality = distinct_prefixes(t, idx);
             for (seq, pos) in idx.columns.iter().enumerate() {
                 let col = t
                     .schema()
@@ -311,7 +309,7 @@ impl Engine {
                     Value::Int(i32::try_from(seq + 1).unwrap_or(1)),
                     Value::text(col),
                     Value::text("A"),
-                    Value::BigInt(0),
+                    Value::BigInt(cardinality.get(seq).copied().unwrap_or(0)),
                     // v7.40.0 — Sub_part: the declared prefix, `KEY kb
                     // (b(4))`. It was always NULL because the parser
                     // dropped the length.
