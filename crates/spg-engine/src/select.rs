@@ -719,12 +719,8 @@ impl Engine {
                 SelectItem::Expr { expr, alias } => {
                     let mut e = expr.clone();
                     rewrite_window_to_columns(&mut e, &window_nodes);
-                    // The rewrite swaps the window call for a synthetic
-                    // `__win_N` column, and the projection then reported
-                    // THAT as the column name — `SELECT count(*) OVER ()`
-                    // answered `__win_0`, an internal name, where PG18
-                    // answers `count`. Pin the name while the call the
-                    // column is named for is still in hand.
+                    // the call is named before a synthetic `__win_N` column
+                    // takes its place (`count`, not `__win_0`)
                     let alias = if alias.is_none() && e != *expr {
                         Some(default_output_name(expr, self.sess().speaks_mysql))
                     } else {
@@ -15834,8 +15830,7 @@ fn try_flatten_derived(stmt: &SelectStatement, primary: &TableRef) -> Option<Sel
         .clone()
         .unwrap_or_else(|| primary.name.clone())
         .to_ascii_lowercase();
-    // Substitute in a clone; bail (None) on the first reference the map
-    // cannot answer.
+    // substitute in a clone; bail on the first reference the map cannot answer
     let mut out = stmt.clone();
     let ok = core::cell::Cell::new(true);
     let mut subst = |e: &mut Expr| -> bool {
@@ -15870,7 +15865,11 @@ fn try_flatten_derived(stmt: &SelectStatement, primary: &TableRef) -> Option<Sel
     };
     for item in &mut out.items {
         match item {
-            SelectItem::Expr { expr, .. } => {
+            SelectItem::Expr { expr, alias } => {
+                // `q.uid` keeps its label once it reads the column behind it
+                if let (None, Expr::Column(c)) = (&alias, &expr) {
+                    *alias = Some(c.name.clone());
+                }
                 crate::expr_analysis::rewrite_nodes_mut(expr, &mut subst);
             }
             // `SELECT * FROM (…) q` means q's columns, in q's order.
