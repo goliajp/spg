@@ -360,7 +360,7 @@ fn com_quit_closes_connection_cleanly() {
 
 /// Read a single-column, single-row string result off the wire and
 /// return the decoded value. Consumes the trailing OK.
-fn query_scalar(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn query_scalar(s: &mut TcpStream, sql: &str) -> String {
     send_query(s, sql);
     let (_seq, cc) = read_packet(s);
     let (col_count, _) = read_lenenc(&cc, 0);

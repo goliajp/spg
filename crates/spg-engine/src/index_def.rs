@@ -166,5 +166,9 @@ pub(crate) fn create_index_statement_of(
         is_unique: idx.is_unique,
         opclass: opclass_of(0),
         method_name: None,
+        prefix_lengths: idx
+            .prefix_len
+            .map(|n| alloc::vec![Some(n)])
+            .unwrap_or_default(),
     })
 }

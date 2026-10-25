@@ -39,6 +39,8 @@ use std::sync::Arc;
 use std::thread;
 
 use spg_engine::QueryResult;
+
+mod errno;
 use spg_storage::{ColumnSchema, DataType, Value};
 
 use crate::ServerState;
@@ -1457,35 +1459,12 @@ fn mysql_error_parts_inner(
         {
             (1055, "42000", m.clone())
         }
-        // v7.39 — the strict-mode value-fitting refusals. The engine
-        // words these exactly as MySQL 9.7.2 does, and each wording
-        // belongs to one errno; measured, with `sql_mode` set both ways:
-        //
-        //   Out of range value for column 'n' at row 1   1264 (22003)
-        //   Data too long for column 'c' at row 1        1406 (22001)
-        //   Incorrect integer value: 'abc' for column…   1366 (HY000)
-        //   Data truncated for column 'i' at row 1       1265 (01000)
-        //   Field 'i' doesn't have a default value       1364 (HY000)
-        //
-        // From the message, not the SQLSTATE: PG's one 22003 is two
-        // MySQL errnos (1264, 1690).
-        spg_engine::EngineError::Unsupported(m)
-            if m.starts_with("Out of range value for column") =>
-        {
-            (1264, "22003", m.clone())
-        }
-        spg_engine::EngineError::Unsupported(m) if m.starts_with("Data too long for column") => {
-            (1406, "22001", m.clone())
-        }
-        spg_engine::EngineError::Unsupported(m) if m.starts_with("Incorrect integer value:") => {
-            (1366, "HY000", m.clone())
-        }
-        spg_engine::EngineError::Unsupported(m) if m.starts_with("Data truncated for column") => {
-            (1265, "01000", m.clone())
-        }
         _ => {
             let (pg_state, msg) = crate::pgwire::engine_error_to_wire(e);
             let msg = crate::strip_internal_error_prefixes(&msg).to_string();
+            if let Some((errno, state)) = errno::of_sentence(&msg) {
+                return (errno, state, msg);
+            }
             // v7.39.7 — an index this table does not have.
             //
             // PostgreSQL calls a missing index 42704 UNDEFINED_OBJECT,
@@ -1508,23 +1487,6 @@ fn mysql_error_parts_inner(
                     "42000",
                     format!("Can't DROP '{name}'; check that column/key exists"),
                 );
-            }
-            // v7.39.9 — a charset SPG cannot represent. MySQL numbers it
-            // 1115, measured: `ERROR 1115 (42000) Unknown character
-            // set: 'nosuchcs'`. It fell to 1064, a syntax error.
-            if msg.starts_with("Unknown character set: ") {
-                return (1115, "42000", msg);
-            }
-            // v7.39.9 — a key the table does not have, which is a
-            // DIFFERENT failure from one that cannot be dropped.
-            // Measured on 9.7.2: `ALTER TABLE m1 RENAME INDEX k_none TO
-            // k_new` answers `ERROR 1176 (42000) Key 'k_none' doesn't
-            // exist in table 'm1'`, where `DROP INDEX k_none ON m1`
-            // answers 1091. Two spellings, two numbers, and a client
-            // branching on them can tell "rename what is not there"
-            // from "cannot drop".
-            if msg.starts_with("Key '") && msg.contains("doesn't exist in table") {
-                return (1176, "42000", msg);
             }
             // v7.39.7 — and a missing TABLE gets MySQL's sentence, not
             // PostgreSQL's under MySQL's number.

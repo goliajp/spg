@@ -387,6 +387,8 @@ struct IndexElem {
     collation: Option<String>,
     opclass: Option<String>,
     order: crate::ast::IndexColumnOrder,
+    /// MySQL's column prefix length, `s(5)`.
+    prefix: Option<u32>,
 }
 
 fn is_vector_opclass_name(name: &str) -> bool {
@@ -15718,11 +15720,10 @@ impl Parser {
         order
     }
 
-    /// One index key part: `column | call | (expr)`, then an optional
-    /// `COLLATE name`, an optional operator class (schema-qualified, as
-    /// `pg_dump` writes pgvector's), then `ASC | DESC` and `NULLS FIRST |
-    /// LAST`. An operator class is recognised by position: whatever
-    /// identifier follows the key is one, because nothing else may stand there.
+    /// One index key part: `column | call | (expr)` (MySQL: `column(n)`), then
+    /// `COLLATE name`, an operator class (schema-qualified, as `pg_dump` writes
+    /// pgvector's), `ASC | DESC` and `NULLS FIRST | LAST`, each optional; an
+    /// operator class is whatever identifier follows the key.
     fn parse_index_elem(&mut self) -> Result<IndexElem, ParseError> {
         let shape_from = self.index_key_start()?;
         let saved_key_ctx = self.in_order_by_key;
@@ -15731,8 +15732,15 @@ impl Parser {
         let parsed = self.parse_expr(0);
         self.in_order_by_key = saved_key_ctx;
         let collation = core::mem::replace(&mut self.order_key_collation, saved_coll);
-        let key_expr = parsed?;
-        self.index_key_end(shape_from, &key_expr)?;
+        let mut key_expr = parsed?;
+        let prefix = self.index_key_end(shape_from, &key_expr)?;
+        if let (Some(_), Expr::FunctionCall { name, .. }) = (prefix, &key_expr) {
+            key_expr = Expr::Column(crate::ast::ColumnName {
+                token: crate::ast::SrcToken::NONE,
+                qualifier: None,
+                name: name.clone(),
+            });
+        }
         // a key carries only the byte-order spellings (and MySQL's folding ones)
         if let Some(name) = &collation {
             let lc = name.to_ascii_lowercase();
@@ -15789,6 +15797,7 @@ impl Parser {
             collation,
             opclass,
             order,
+            prefix,
         })
     }
 
@@ -15891,27 +15900,17 @@ impl Parser {
             )));
         }
         self.advance();
-        // v6.8.2 — accept either a bare column ident (legacy) or
-        // an expression `fn(col, …)` for expression indexes.
-        // Distinguish by peeking the token *after* the current
-        // ident: `ident )` is the legacy column-only path;
-        // anything else triggers the Pratt expression parser.
-        // (`advance()` uses `mem::replace` to nil out the current
-        // slot, so we can't save+rewind cleanly — peek-ahead via
-        // direct index avoids the mutation.)
-        // 9.0.0 — every key part is parsed the same way: a column or an
-        // expression, then COLLATE, operator class and order. Only the
-        // LEADING part used to be allowed an expression, a collation or an
-        // operator class; the rest had to be bare column names, so
-        // `(p, lower(email))` — ordinary PostgreSQL — was a syntax error.
-        let lead = self.parse_index_elem()?;
+        // every key part is parsed the same way: a column or an expression,
+        // then COLLATE, operator class and order
         let IndexElem {
             column,
             expression,
             collation: key_collation,
             opclass,
             order: key_order,
-        } = lead;
+            prefix,
+        } = self.parse_index_elem()?;
+        let mut prefix_lengths = alloc::vec![prefix];
         let mut extra_columns: Vec<String> = Vec::new();
         let mut extra_orders: Vec<crate::ast::IndexColumnOrder> = Vec::new();
         let mut extra_expressions: Vec<Option<Expr>> = Vec::new();
@@ -15925,6 +15924,10 @@ impl Parser {
             extra_collations.push(part.collation);
             extra_opclasses.push(part.opclass);
             extra_orders.push(part.order);
+            prefix_lengths.push(part.prefix);
+        }
+        if prefix_lengths.iter().all(Option::is_none) {
+            prefix_lengths.clear();
         }
         if !matches!(self.peek(), Token::RParen) {
             return Err(self.err(format!(
@@ -15933,9 +15936,7 @@ impl Parser {
             )));
         }
         self.advance();
-        // v6.8.0 — optional `INCLUDE (col1, col2, …)` clause for
-        // index-only-scan annotation. Bare ident (not a reserved
-        // keyword) so we test by case-insensitive string match.
+        // optional `INCLUDE (col1, …)`; INCLUDE is not a reserved keyword
         let included_columns = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("include"))
         {
             self.advance();
@@ -16022,17 +16023,13 @@ impl Parser {
                 self.advance(); // DISTINCT
             }
         }
-        // v6.8.1 — optional `WHERE <expr>` partial-index predicate.
         let partial_predicate = if matches!(self.peek(), Token::Where) {
             self.advance();
             Some(self.parse_expr(0)?)
         } else {
             None
         };
-        // v7.9.29 — UNIQUE on a vector index (HNSW) makes no
-        // sense: uniqueness over an ANN structure has no clean
-        // semantics. Reject early. (BRIN UNIQUE is similarly
-        // meaningless — block both.)
+        // UNIQUE has no meaning over an ANN structure, nor a BRIN one
         if is_unique && !matches!(method, IndexMethod::BTree) {
             return Err(self.err(alloc::format!(
                 "UNIQUE is only supported on BTree indexes, got USING {:?}",
@@ -16062,6 +16059,7 @@ impl Parser {
             is_unique,
             opclass,
             method_name,
+            prefix_lengths,
         }))
     }
 

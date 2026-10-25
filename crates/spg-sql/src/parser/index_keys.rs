@@ -27,25 +27,28 @@ impl Parser {
 
     /// A key read from `start` of no shape the grammar gives is refused: at
     /// the token after its leading column or call, or at a MySQL call's
-    /// first argument.
+    /// first argument. A MySQL column prefix answers its length.
     pub(super) fn index_key_end(
         &mut self,
         start: Option<usize>,
         key: &Expr,
-    ) -> Result<(), ParseError> {
+    ) -> Result<Option<u32>, ParseError> {
         let Some(start) = start else {
-            return Ok(());
+            return Ok(None);
         };
         let at = match key {
-            Expr::Column(_) => return Ok(()),
-            Expr::FunctionCall { args, .. } if self.mysql_dialect => {
-                if matches!(args.as_slice(), [Expr::Literal(Literal::Integer(_))]) {
-                    return Ok(());
+            Expr::Column(_) => return Ok(None),
+            Expr::FunctionCall { name, args, .. } if self.mysql_dialect => {
+                if let [Expr::Literal(Literal::Integer(n))] = args.as_slice()
+                    && !name.contains('.')
+                    && let Ok(n) = u32::try_from(*n)
+                {
+                    return Ok(Some(n));
                 }
                 start + 2
             }
             Expr::FunctionCall { .. } | Expr::Extract { .. } if !self.mysql_dialect => {
-                return Ok(());
+                return Ok(None);
             }
             _ => {
                 let resume = self.pos;

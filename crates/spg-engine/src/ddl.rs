@@ -22,6 +22,7 @@ mod drop_schema;
 mod function_deps;
 mod generated;
 mod index_names;
+mod index_prefix;
 pub(crate) mod inherited_columns;
 mod not_null_inherit;
 pub(crate) mod owner_checks;
@@ -2761,6 +2762,7 @@ impl Engine {
         &mut self,
         mut stmt: CreateIndexStatement,
     ) -> Result<QueryResult, EngineError> {
+        self.apply_index_prefixes(&mut stmt)?;
         self.refuse_mutable_index(&stmt)?;
         self.anchor_constant_keys(&mut stmt);
         let parts = stmt
@@ -2775,12 +2777,8 @@ impl Engine {
         if stmt.name.is_empty() {
             stmt.name = self.choose_auto_index_name(&stmt);
         }
-        // v7.37.6-B(sentori Epic 2 P0)— `CREATE INDEX … ON parent`
-        // when `parent` is a partition-parent fans out to every
-        // existing child and records the Display-form source so
-        // future children also build the same index at creation.
-        // Parent itself holds no rows, so the build is skipped on
-        // the parent table.
+        // an index on a partitioned parent fans out to every child and is
+        // recorded for future children; the parent holds no rows to build
         if crate::partition::is_partition_parent(self.active_catalog(), &stmt.table) {
             // 9.0.0 — a UNIQUE index on a partitioned table is a unique
             // constraint and answers to the same rule, measured on PG
@@ -3209,13 +3207,12 @@ impl Engine {
                 .convert_index_to_multi(&stmt.name)
                 .map_err(EngineError::Storage)?;
         }
-        // v7.39 (round 537) — the key column's ordering clause, as
-        // written. It changes no lookup; `indexdef` reproduces the DDL,
-        // and dropping it made `(a DESC NULLS LAST)` read back as `(a)`.
+        // the key's ordering clause and MySQL prefix, as written, for the definition
         if let Some(idx) = table.indices_mut().iter_mut().find(|i| i.name == stmt.name) {
             idx.descending = stmt.key_order.descending;
             idx.nulls_first = stmt.key_order.nulls_first;
             idx.collation.clone_from(&stmt.key_collation);
+            idx.prefix_len = stmt.prefix_lengths.first().copied().flatten();
         }
         if stmt.is_unique {
             if let Some(idx) = table.indices_mut().iter_mut().find(|i| i.name == stmt.name) {
@@ -3265,8 +3262,7 @@ impl Engine {
             .collect();
         self.active_catalog_mut()
             .set_index_opclasses(&stmt.name, opclasses);
-        // v6.3.1 — adding an index can change the optimal plan for
-        // any cached query that references this table.
+        // a new index can change the best plan of a cached query on this table
         self.evict_plans_referencing(&table_name);
         Ok(QueryResult::CommandOk {
             affected: 0,

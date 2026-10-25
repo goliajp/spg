@@ -2506,11 +2506,7 @@ pub struct CreateIndexStatement {
     /// *primary* column the expression touches so existing planner shortcuts that resolve a column
     /// position stay valid. `None` = plain column-reference index (the legacy shape).
     pub expression: Option<Expr>,
-    /// Extra column names after the leading column in a multi-column `CREATE INDEX … (a, b, c)`.
-    /// mailrs F2. The planner today still only uses the leading column for index seeks; the extras
-    /// are tracked verbatim so the same DDL round-trips through WAL replay + catalog snapshot, and
-    /// so the engine can emit a clear warning at INDEX CREATE time that only the leading column is
-    /// currently honoured. Composite BTree index keys land in v7.10.
+    /// The column names after the leading one in a multi-column key `(a, b, c)`.
     pub extra_columns: Vec<String>,
     /// v7.39.11 — each extra column's `ASC` / `DESC` / `NULLS FIRST`
     /// / `NULLS LAST`, positionally aligned with `extra_columns`. The
@@ -2552,6 +2548,9 @@ pub struct CreateIndexStatement {
     /// look the class up under the AM the user actually named and to say
     /// which AM it was missing from, the way PG's message does.
     pub method_name: Option<String>,
+    /// MySQL's column prefix length per key part, `s(5)`; empty when no
+    /// part has one.
+    pub prefix_lengths: Vec<Option<u32>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
