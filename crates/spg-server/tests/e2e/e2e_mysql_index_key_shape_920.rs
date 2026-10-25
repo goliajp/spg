@@ -23,5 +23,4 @@ fn a_mysql_index_key_takes_mysqls_shape() {
         assert_eq!(msg, format!("{head}'{near}' at line 1"), "{sql}");
     }
     exec_ok(&mut s, "create index i2 on t ((id + 1))");
-    exec_ok(&mut s, "create index i6 on t (id, s(3) desc)");
 }

@@ -17,8 +17,8 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     let found = super::position::raw_error_position(e, sql);
     let wire = super::engine_error_to_wire(e).1;
     let msg = crate::strip_internal_error_prefixes(&wire);
-    // a token the engine carried is where it was raised; only a name read
-    // back out of the message can land on the wrong statement part
+    // a token the engine carried is where it was raised; a name read back out
+    // of the message can land on the wrong statement part
     let carried = matches!(e, EngineError::Parse(_) | EngineError::Located { .. })
         || e.error_token().is_some();
     if carried || !msg.contains("does not exist") {
@@ -72,8 +72,7 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     if query.contains(&first.as_str()) {
         return Some(found);
     }
-    // a column's or an argument's type, not a type acted on, nor a
-    // composite type's attribute, nor a cast's
+    // a column's or an argument's type, not one acted on, an attribute's or a cast's
     let at = offsets.iter().position(|&o| o == found - 1);
     if msg.starts_with("type ") {
         // a routine's return type is not pointed at
@@ -93,9 +92,8 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
             && (created_table_at(&tokens, &offsets) == Some(found - 1) || qualifier))
             .then_some(found);
     }
-    // CREATE TABLE and CREATE INDEX point at a name an expression of
-    // theirs uses: a CHECK, a DEFAULT, a generated column, an index
-    // expression or predicate, a LIKE source
+    // CREATE TABLE and CREATE INDEX point at a name an expression of theirs
+    // uses: a CHECK, a DEFAULT, a generated column, an index key, a LIKE source
     let creates = ["table", "index", "unique", "temp", "temporary", "unlogged"];
     if first == "create" && creates.contains(&second.as_str()) {
         let at = offsets
@@ -133,11 +131,15 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
 /// acts on: the parenthesis around it follows `CHECK`, `AS`, a call's
 /// name or another parenthesis, or a `DEFAULT`, `WHERE` or `LIKE` leads.
 fn in_an_expression(tokens: &[Token], at: usize, word: &dyn Fn(&Token) -> String) -> bool {
-    // a call, wherever it stands, not a table the statement names
+    // a call, schema-qualified too, wherever it stands, not a table named
     let after = tokens.get(at + 1);
+    let qualified_call =
+        matches!(after, Some(Token::Dot)) && matches!(tokens.get(at + 3), Some(Token::LParen));
     let before = at.checked_sub(1).map(|i| word(&tokens[i]));
     let table = |w: &str| matches!(w, "references" | "on" | "table" | "exists" | "dot");
-    if matches!(after, Some(Token::LParen)) && !before.as_deref().is_some_and(table) {
+    if (matches!(after, Some(Token::LParen)) || qualified_call)
+        && !before.as_deref().is_some_and(table)
+    {
         return true;
     }
     let mut depth = 0usize;
@@ -189,8 +191,7 @@ fn created_table_at(tokens: &[Token], offsets: &[usize]) -> Option<usize> {
     (!ctas).then(|| offsets.get(name).copied()).flatten()
 }
 
-/// `COPY (<query>) TO STDOUT` runs its query on its own, but the caret
-/// belongs in the statement the client sent.
+/// `COPY (<query>) TO STDOUT` runs its query alone; the caret is the client's statement's.
 pub(crate) fn position_in_copy(e: &EngineError, source: &super::CopyToSource<'_>) -> Option<usize> {
     let super::CopyToSource::Query(query, whole) = source else {
         return None;

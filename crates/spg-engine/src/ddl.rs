@@ -2761,9 +2761,6 @@ impl Engine {
         &mut self,
         mut stmt: CreateIndexStatement,
     ) -> Result<QueryResult, EngineError> {
-        for e in stmt.partial_predicate.iter().chain(stmt.expression.iter()) {
-            self.check_table_expr(&stmt.table, e, crate::expr_names::Place::Row)?;
-        }
         self.refuse_mutable_index(&stmt)?;
         self.anchor_constant_keys(&mut stmt);
         let parts = stmt

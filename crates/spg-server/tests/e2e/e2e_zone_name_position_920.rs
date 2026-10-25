@@ -8,7 +8,7 @@ use crate::common;
 use crate::e2e_pg_extended::{local_spawn, open, read_until_ready, send_query, unique_tmpdir};
 
 /// The message and position of the error `sql` draws.
-fn error(s: &mut std::net::TcpStream, sql: &str) -> (String, Option<usize>) {
+pub(crate) fn error(s: &mut std::net::TcpStream, sql: &str) -> (String, Option<usize>) {
     send_query(s, sql);
     let msgs = read_until_ready(s);
     let err = msgs

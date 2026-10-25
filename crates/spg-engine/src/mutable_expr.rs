@@ -70,8 +70,9 @@ impl Engine {
             .try_for_each(|c| self.refuse_mutable_column(c, columns))
     }
 
-    /// PostgreSQL's error for an index whose expression or predicate is
-    /// not IMMUTABLE, or whose key is a bare row constructor.
+    /// PostgreSQL's error for an index whose expression or predicate names
+    /// what does not exist or is not IMMUTABLE, every key part's and the
+    /// predicate's, or whose key is a bare row constructor.
     pub(crate) fn refuse_mutable_index(
         &self,
         stmt: &spg_sql::ast::CreateIndexStatement,
@@ -85,6 +86,7 @@ impl Engine {
         let columns = &t.schema().columns;
         let keys = stmt.expression.iter();
         for e in keys.chain(stmt.extra_expressions.iter().flatten()) {
+            self.check_table_expr(&stmt.table, e, crate::expr_names::Place::Row)?;
             // a row constructor is of the pseudo-type record, which no index stores
             if matches!(e, Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("row")) {
                 return Err(EngineError::Raised {
@@ -95,7 +97,10 @@ impl Engine {
             self.refuse_mutable(e, columns, INDEX_EXPRESSION)?;
         }
         match &stmt.partial_predicate {
-            Some(p) => self.refuse_mutable(p, columns, INDEX_PREDICATE),
+            Some(p) => {
+                self.check_table_expr(&stmt.table, p, crate::expr_names::Place::Row)?;
+                self.refuse_mutable(p, columns, INDEX_PREDICATE)
+            }
             None => Ok(()),
         }
     }
