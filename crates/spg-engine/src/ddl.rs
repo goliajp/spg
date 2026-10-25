@@ -25,6 +25,7 @@ mod generated;
 mod index_names;
 mod index_prefix;
 pub(crate) mod inherited_columns;
+mod key_columns;
 mod key_names;
 mod not_null_inherit;
 pub(crate) mod owner_checks;
@@ -1090,8 +1091,7 @@ impl Engine {
         // duplicate key is refused before anything is installed. The scan
         // reads the child's visible rows, as the bound check above does.
         if !parent_uniqueness.is_empty() {
-            // The constraints are not on the child yet, so the scan is
-            // asked for explicitly rather than read off its schema.
+            // the child has no constraints yet: the scan is asked for explicitly
             for uc in &parent_uniqueness {
                 // The child names it after ITSELF (`rc2_pkey`), whatever
                 // the parent's constraint is called.
@@ -1685,7 +1685,7 @@ impl Engine {
     fn alter_add_table_constraint(
         &mut self,
         tbl: &str,
-        tc: spg_sql::ast::TableConstraint,
+        mut tc: spg_sql::ast::TableConstraint,
         // Where the constraint element starts; PostgreSQL's caret for a
         // refused `USING INDEX` sits there.
         at: spg_sql::ast::SrcToken,
@@ -1700,6 +1700,8 @@ impl Engine {
         })?;
         let is_pk = matches!(tc, spg_sql::ast::TableConstraint::PrimaryKey { .. });
         if mysql {
+            let declared = table.schema().columns.iter().map(|c| c.name.as_str());
+            key_columns::respell_constraint(&mut tc, declared);
             text_keys::check_constraint(&table.schema().columns, &tc)?;
         }
         // a constraint name is unique on the table (42710)
@@ -1749,7 +1751,7 @@ impl Engine {
                 ..
             }
         );
-        // v7.39 (round 711) — carry the timing through the ALTER path too.
+        // the timing, as the CREATE TABLE path carries it
         let timing = match tc {
             spg_sql::ast::TableConstraint::PrimaryKey {
                 deferrable,
@@ -1763,11 +1765,8 @@ impl Engine {
             } => (deferrable, initially_deferred),
             _ => (false, false),
         };
-        // 9.0.0 — `ADD CONSTRAINT … { PRIMARY KEY | UNIQUE } USING INDEX
-        // <name>`: the constraint adopts an index that already exists
-        // rather than building one, and PostgreSQL renames that index to
-        // the constraint's name. Measured on PG 18.6, including all four
-        // refusals; sentori reported the whole clause missing (§5.2).
+        // `… USING INDEX <name>` adopts an existing index, renamed to the
+        // constraint's name, rather than building one
         let using_index = match &tc {
             spg_sql::ast::TableConstraint::PrimaryKey { using_index, .. }
             | spg_sql::ast::TableConstraint::Unique { using_index, .. } => using_index.clone(),
@@ -1776,9 +1775,7 @@ impl Engine {
         let adopted: Option<(String, Vec<String>)> = match using_index {
             None => None,
             Some(idx_name) => {
-                // 9.0.0 — PostgreSQL 18.6 answers 42809 WRONG_OBJECT_TYPE
-                // for all three of these and points its caret at the
-                // constraint element, not at the index the message names.
+                // 42809, the caret at the constraint element, not the index
                 let cannot = |why: &str| EngineError::At {
                     token: at,
                     inner: alloc::boxed::Box::new(EngineError::Unsupported(alloc::format!(
@@ -2727,6 +2724,7 @@ impl Engine {
         &mut self,
         mut stmt: CreateIndexStatement,
     ) -> Result<QueryResult, EngineError> {
+        self.respell_index_columns(&mut stmt);
         self.apply_index_prefixes(&mut stmt)?;
         self.refuse_mutable_index(&stmt)?;
         self.anchor_constant_keys(&mut stmt);
@@ -3673,6 +3671,7 @@ impl Engine {
             )));
         }
         if self.sess().speaks_mysql {
+            key_columns::respell_create_table(&mut stmt);
             text_keys::check_create_table(&stmt)?;
             key_names::name_mysql_keys(&mut stmt.table_constraints);
         }
