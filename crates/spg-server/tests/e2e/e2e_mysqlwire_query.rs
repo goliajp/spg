@@ -374,6 +374,27 @@ pub(crate) fn query_scalar(s: &mut TcpStream, sql: &str) -> String {
     String::from_utf8(val).unwrap()
 }
 
+/// The column names a result set's definitions carry; its rows are read
+/// and dropped.
+pub(crate) fn column_names(s: &mut TcpStream, sql: &str) -> Vec<String> {
+    send_query(s, sql);
+    let (_seq, cc) = read_packet(s);
+    let (n, _) = read_lenenc(&cc, 0);
+    let mut names = Vec::new();
+    for _ in 0..n {
+        let (_seq, def) = read_packet(s);
+        // catalog, schema, table and org_table come before the name
+        let mut pos = 0;
+        for _ in 0..4 {
+            pos += read_lenenc_string(&def, pos).1;
+        }
+        names.push(String::from_utf8(read_lenenc_string(&def, pos).0).unwrap());
+    }
+    read_columns_eof(s);
+    while !is_result_eof(&read_packet(s).1) {}
+    names
+}
+
 pub(crate) fn exec_ok(s: &mut TcpStream, sql: &str) {
     send_query(s, sql);
     let (_seq, ok) = read_packet(s);

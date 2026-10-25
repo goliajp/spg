@@ -191,6 +191,7 @@ mod maintenance;
 pub mod memoize;
 mod meta_table_fns;
 mod missing_names;
+mod mysql_labels;
 mod mysql_names;
 mod mysql_vars;
 mod notify;
@@ -2820,11 +2821,9 @@ impl Engine {
 
     /// 9.0.0 (C8) — the database this session is connected to.
     ///
-    /// A name `CREATE DATABASE` made owns its own relations; any other
-    /// name is the datadir's own database, which is what every
-    /// connection reached before this and what keeps an existing
-    /// deployment — where nothing ever ran `CREATE DATABASE` — seeing
-    /// its own tables.
+    /// A name `CREATE DATABASE` made owns its own relations; any other name
+    /// is the datadir's own database, so a deployment that never ran
+    /// `CREATE DATABASE` keeps seeing its own tables.
     pub(crate) fn refresh_database(&mut self) {
         let named = self.session_param("spg.database").map(String::from);
         let db = named.filter(|n| self.world.catalog.created_databases().contains(n));

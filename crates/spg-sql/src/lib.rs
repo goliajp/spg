@@ -15,6 +15,7 @@ pub mod catalog_registry;
 pub mod charset;
 pub mod element_position;
 pub mod lexer;
+pub mod mysql_labels;
 pub mod namespace;
 pub mod parser;
 mod plpgsql_jumps;

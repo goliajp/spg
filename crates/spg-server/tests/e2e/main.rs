@@ -396,6 +396,7 @@ mod e2e_multi_level_partitions_920;
 mod e2e_mysql_index_key_shape_920;
 mod e2e_mysql_index_prefix_920;
 mod e2e_mysql_key_names_920;
+mod e2e_mysql_label_case_920;
 mod e2e_mysql_long_names_920;
 mod e2e_mysql_mixed_case_key_920;
 mod e2e_mysql_reported_values_920;

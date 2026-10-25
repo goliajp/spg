@@ -193,10 +193,8 @@ impl Engine {
         self.install_thread_names();
         // v7.40.12 — an undrained `pg_sleep` request must not leak into the next statement
         *self.booked_sleep_us.get_mut() = 0;
-        // v7.37.15 (Epic W slice 2) — memoized autocommit writer version
-        // is scoped to one statement. Save + reset like `current_tx` so
-        // a re-entrant execute (e.g. deferred trigger SQL) can't leak its
-        // version into ours, and ours never leaks to the next statement.
+        // the memoized autocommit writer version is one statement's: saved
+        // and reset so a re-entrant execute and the next statement keep apart
         let saved_stmt_wv = self.stmt_writer_version;
         self.stmt_writer_version = None;
         self.rel_lock_waiting
@@ -246,15 +244,15 @@ impl Engine {
         // caller turns whatever is here into `getGeneratedKeys()`.
         self.statement_insert_id
             .store(0, core::sync::atomic::Ordering::Relaxed);
-        let result = self.execute_inner_catching(sql, cancel);
+        let mut result = self.execute_inner_catching(sql, cancel);
+        if self.sess().speaks_mysql
+            && let Ok(QueryResult::Rows { columns, .. }) = &mut result
+        {
+            crate::mysql_labels::relabel(columns, sql, self.sql_dialect());
+        }
         let result = result.map_err(|e| self.as_written(e, sql));
-        // v7.39 (round 426) — MySQL's ROW_COUNT() reads what the LAST
-        // statement did (MariaDB 11: rows a DML statement changed, -1 for
-        // a row-returning one, 0 for DDL), after the dispatch, so
-        // ROW_COUNT()'s own SELECT sets -1 for the call after it.
-        //
-        // A failed statement leaves the previous value alone: MariaDB keeps
-        // the last successful statement's count through an error.
+        // ROW_COUNT() reads the last successful statement: rows a DML
+        // changed, -1 for a row-returning one, 0 for DDL (MariaDB 11)
         if let Ok(res) = &result {
             self.sess_mut().row_count = match res {
                 QueryResult::CommandOk { affected, .. } => i64::try_from(*affected).unwrap_or(-1),
