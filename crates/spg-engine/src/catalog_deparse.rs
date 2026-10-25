@@ -17,6 +17,7 @@ use spg_storage::{ColumnSchema, DataType};
 mod case;
 mod casts;
 mod literals;
+mod promote;
 
 use literals::{negative, typed_literal};
 
@@ -105,17 +106,8 @@ struct Ctx<'a> {
 }
 
 /// The SQL type a literal compared with `e` is printed as, for every type
-/// whose deparse needs nothing but the literal itself. Measured on 18.6:
-///
-/// ```text
-///   n numeric  CHECK (n > 0)          ((n > (0)::numeric))
-///   f float8   CHECK (f > 1)          ((f > (1)::double precision))
-///   r real     CHECK (r > 1)          ((r > (1)::double precision))
-///   d date     CHECK (d > '2020-1-1') ((d > '2020-01-01'::date))
-///   u uuid     CHECK (u <> '…A')      ((u <> '…a'::uuid))
-///   bi bigint  CHECK (bi > 1)         ((bi > 1))          -- no cast node
-///   i int      CHECK (i > 1)          ((i > 1))
-/// ```
+/// whose deparse needs nothing but the literal itself (18.6): `d > '2020-1-1'`
+/// is `(d > '2020-01-01'::date)`; numbers are `promote`'s.
 ///
 /// Not `timestamptz`: PostgreSQL prints the constant folded at CREATE in
 /// that session's zone, which SPG's stored source does not record.
@@ -174,8 +166,7 @@ fn operand_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             k.name == c.name && matches!(k.ty, DataType::Varchar(_)) && k.user_enum_type.is_none()
         })
     {
-        // 9.0.0 — the pretty form drops the parentheses around a cast's
-        // operand: PG prints `(v)::text` plain and `v::text` pretty.
+        // `(v)::text` plain, `v::text` pretty
         return if cx.pretty {
             format!("{}::text", c.name)
         } else {
@@ -284,6 +275,10 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 joined.push_str(part);
             }
             wrap(joined, cx, e, parent)
+        }
+        // numbers of two categories, the lower one cast
+        Expr::Binary { lhs, op, rhs } if let Some(s) = promote::render(lhs, *op, rhs, cx) => {
+            wrap(s, cx, e, parent)
         }
         // `||` types its literal as a comparison does: an index key `(a || 'x')`
         // is `((a || 'x'::text))` in both forms
