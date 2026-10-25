@@ -728,7 +728,7 @@ pub(crate) fn describe_expr_type(e: &Expr, schema_cols: &[ColumnSchema]) -> Opti
     match e {
         Expr::Column(c) => {
             // The same lookup `describe_expr` does, minus the name clone.
-            if let Some(col) = schema_cols.iter().find(|s| s.name == c.name) {
+            if let Some(col) = named_column(schema_cols, &c.name) {
                 return Some(col.ty);
             }
             describe_expr(e, schema_cols).map(|s| s.ty)
@@ -736,6 +736,13 @@ pub(crate) fn describe_expr_type(e: &Expr, schema_cols: &[ColumnSchema]) -> Opti
         Expr::Literal(lit) => literal_type(lit).map(|(ty, _)| ty),
         _ => describe_expr(e, schema_cols).map(|s| s.ty),
     }
+}
+
+/// The column `name` names: spelled so, else spelled so in any case (MySQL
+/// keeps `userId` as declared and folds a reference).
+fn named_column<'a>(cols: &'a [ColumnSchema], name: &str) -> Option<&'a ColumnSchema> {
+    (cols.iter().find(|s| s.name == name))
+        .or_else(|| cols.iter().find(|s| s.name.eq_ignore_ascii_case(name)))
 }
 
 /// The catalog-free walk, for callers outside this file.
@@ -851,7 +858,7 @@ pub(crate) fn describe_expr_in(
         Expr::Column(c) => {
             // Mirror resolve_projection_column's lookup: bare name first,
             // then qualified-prefix match.
-            let bare = schema_cols.iter().find(|s| s.name == c.name);
+            let bare = named_column(schema_cols, &c.name);
             if let Some(col) = bare {
                 return Some(ExprShape {
                     name: c.name.clone(),
@@ -914,18 +921,12 @@ pub(crate) fn describe_expr_in(
                 CastTarget::TextArray => DataType::TextArray,
                 CastTarget::IntArray => DataType::IntArray,
                 CastTarget::BigIntArray => DataType::BigIntArray,
-                // v7.12.0 — `::tsvector` / `::tsquery`.
                 CastTarget::TsVector => DataType::TsVector,
                 CastTarget::TsQuery => DataType::TsQuery,
                 CastTarget::Uuid => DataType::Uuid,
                 CastTarget::Bytea => DataType::Bytes,
-                // v7.37.5 — generic typed-cast escape. Resolve the
-                // ident to a `DataType` for prepare-time schema
-                // information; truly-unknown idents bail (describe
-                // returns None so prepare reports an Unsupported).
-                // `regproc` / `regclass` / `regtype` written quoted or
-                // qualified arrive Named; they are result types only, so
-                // they are not in the column-type table.
+                // a named type resolves, an unknown one bails; the reg types,
+                // result types only, are not in the column-type table
                 CastTarget::Named(name) if name.eq_ignore_ascii_case("regproc") => {
                     DataType::RegProc
                 }
@@ -945,10 +946,8 @@ pub(crate) fn describe_expr_in(
                 CastTarget::Named(name) => crate::conversions::type_name_to_data_type(name)?,
             };
             Some(ExprShape {
-                // v7.38.7 (sentori 3.2) — PG names a cast after its TARGET
-                // TYPE's internal name when the operand has none of its
-                // own, and leaves the operand's name alone when it has
-                // one: `7::bigint` is `int8`, `now()::date` stays `now`.
+                // a cast is named after its target type when the operand has
+                // no name of its own: `7::bigint` is `int8`, `now()::date` `now`
                 name: pg_select_item_name(e, schema_cols),
                 ty,
                 nullable: true,
@@ -1045,16 +1044,10 @@ pub(crate) fn describe_expr_in(
             })
         }
         Expr::AggregateOrdered { call, .. } => describe_expr_in(call, schema_cols, cat),
-        // v7.39 (round 268) — a window call. The pure window functions
-        // have fixed result types (measured on PG 18.4); everything else
-        // over OVER() is an aggregate and keeps the aggregate's type, so
-        // it delegates. Without this arm a view with any window column
-        // resolved to nothing at all, and reported no columns.
+        // a window call: the pure window functions have fixed types (PG
+        // 18.4); an aggregate over OVER() keeps the aggregate's
         Expr::WindowFunction { name, args, .. } => {
-            // v7.39.13 — the name the projection reports, from the same
-            // map. `count(*)` is held as `count_star`; this arm was
-            // handing the internal spelling to Describe while the row
-            // stream mapped it back, so one call had two names.
+            // the name the projection reports, `count` for `count_star`
             let lower = spg_sql::ast::canonical_function_name(name);
             let fixed = match lower.as_str() {
                 "row_number" | "rank" | "dense_rank" => Some(DataType::BigInt),

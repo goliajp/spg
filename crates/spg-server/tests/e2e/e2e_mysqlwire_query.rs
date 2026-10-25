@@ -377,22 +377,35 @@ pub(crate) fn query_scalar(s: &mut TcpStream, sql: &str) -> String {
 /// The column names a result set's definitions carry; its rows are read
 /// and dropped.
 pub(crate) fn column_names(s: &mut TcpStream, sql: &str) -> Vec<String> {
+    column_defs(s, sql)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Each column definition's name and MySQL type code; the rows are read
+/// and dropped.
+pub(crate) fn column_defs(s: &mut TcpStream, sql: &str) -> Vec<(String, u8)> {
     send_query(s, sql);
     let (_seq, cc) = read_packet(s);
     let (n, _) = read_lenenc(&cc, 0);
-    let mut names = Vec::new();
+    let mut defs = Vec::new();
     for _ in 0..n {
         let (_seq, def) = read_packet(s);
-        // catalog, schema, table and org_table come before the name
+        // catalog, schema, table and org_table come before the name, and
+        // org_name, the fixed-length marker, charset and length before the type
         let mut pos = 0;
         for _ in 0..4 {
             pos += read_lenenc_string(&def, pos).1;
         }
-        names.push(String::from_utf8(read_lenenc_string(&def, pos).0).unwrap());
+        let (name, used) = read_lenenc_string(&def, pos);
+        pos += used;
+        pos += read_lenenc_string(&def, pos).1;
+        defs.push((String::from_utf8(name).unwrap(), def[pos + 1 + 2 + 4]));
     }
     read_columns_eof(s);
     while !is_result_eof(&read_packet(s).1) {}
-    names
+    defs
 }
 
 pub(crate) fn exec_ok(s: &mut TcpStream, sql: &str) {
