@@ -394,6 +394,7 @@ mod e2e_midstream_error_round791;
 mod e2e_missing_names_920;
 mod e2e_missing_position_920;
 mod e2e_multi_level_partitions_920;
+mod e2e_mysql_having_filter_920;
 mod e2e_mysql_index_key_shape_920;
 mod e2e_mysql_index_prefix_920;
 mod e2e_mysql_key_names_920;

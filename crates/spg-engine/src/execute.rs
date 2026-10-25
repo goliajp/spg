@@ -1901,18 +1901,17 @@ impl Engine {
                 _ => return Err(EngineError::InFailedTransaction),
             }
         }
+        let mut stmt = stmt;
         if self.sess().speaks_mysql {
             crate::mysql_names::refuse_long_names(&stmt)?;
+            crate::mysql_having::lower_having(&mut stmt)?;
         }
         // a SELECT is checked with the rest of `validate_before_scan`
         if !matches!(stmt, Statement::Select(_)) {
             crate::collate_assign::check_statement(self, &stmt)?;
         }
-        // 9.2.0 — in a read section, a write of the committed database is sent
-        // back unrun, without aborting the transaction, to run again alone.
-        let mut stmt = stmt;
+        // in a read section a write of the committed database goes back unrun
         self.bind_written_relations(&mut stmt);
-        // 9.2.0 — classified once, for every question below that asks.
         let mut facts: Option<crate::section_safety::SectionFacts> = None;
         if self.world.is_shared() {
             let f = facts.get_or_insert_with(|| self.section_facts(&mut stmt));
