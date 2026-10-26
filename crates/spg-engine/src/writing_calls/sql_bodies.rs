@@ -1,0 +1,67 @@
+//! A LANGUAGE sql function whose body writes, PostgreSQL 18.6 runs as it
+//! runs any: each statement in turn, the value the last one answers, its
+//! first row (`insert into log values (x) returning x`). It runs here as
+//! the PL/pgSQL body it amounts to, which the path for a writing body
+//! called from a statement already runs before the statement.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::Statement;
+use spg_storage::FunctionDef;
+
+/// The variable the last statement's value is read into: its first row,
+/// as a SQL function takes it, where a PL/pgSQL write's INTO wants one.
+pub(crate) const RESULT: &str = "spg_sql_function_result";
+
+/// `def` as a PL/pgSQL function, when it is a scalar SQL function whose
+/// body writes a table or a large object.
+pub(crate) fn as_plpgsql(def: &FunctionDef) -> Option<FunctionDef> {
+    if !def.language.eq_ignore_ascii_case("sql") {
+        return None;
+    }
+    let returns = def.returns.trim();
+    let lower = returns.to_ascii_lowercase();
+    if lower.starts_with("setof") || lower.starts_with("table") || lower == "record" {
+        return None;
+    }
+    let stmts = spg_sql::parser::parse_statements(&def.body).ok()?;
+    let dml = |s: &Statement| {
+        matches!(
+            s,
+            Statement::Insert(_)
+                | Statement::Update(_)
+                | Statement::Delete(_)
+                | Statement::Merge(_)
+        )
+    };
+    if !stmts.iter().any(dml) && !super::large_objects::names_writing(&def.body) {
+        return None;
+    }
+    let (last, rest) = stmts.split_last()?;
+    let mut lines: Vec<String> = rest.iter().map(|s| alloc::format!("{s};")).collect();
+    let void = lower == "void";
+    let returning = match last {
+        Statement::Insert(i) => i.returning.is_some(),
+        Statement::Update(u) => u.returning.is_some(),
+        Statement::Delete(d) => d.returning.is_some(),
+        Statement::Merge(m) => m.returning.is_some(),
+        Statement::Select(_) => true,
+        _ => false,
+    };
+    if void || !returning {
+        lines.push(alloc::format!("{last};"));
+    } else {
+        lines.push(alloc::format!("{last} INTO {RESULT};"));
+        lines.push(alloc::format!("RETURN {RESULT};"));
+    }
+    let declare = if void || !returning {
+        String::new()
+    } else {
+        alloc::format!("DECLARE {RESULT} {returns}; ")
+    };
+    let mut out = def.clone();
+    out.language = String::from("plpgsql");
+    out.body = alloc::format!("{declare}BEGIN {} END", lines.join(" "));
+    Some(out)
+}

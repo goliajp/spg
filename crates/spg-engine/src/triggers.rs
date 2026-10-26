@@ -431,10 +431,7 @@ fn run_nested_block_body(
         deferred,
     );
     if let Ok(outcome) = body {
-        // 9.0.0 — `EXIT <label>` naming THIS block leaves it, which is
-        // the one jump a block answers: measured on PostgreSQL 18.6,
-        // `<<ob>> BEGIN BEGIN EXIT ob; END; RAISE NOTICE 'x'; END`
-        // prints nothing.
+        // `EXIT <label>` naming THIS block leaves it, the one jump a block answers
         if let BodyOutcome::Break(Some(t)) = &outcome
             && block
                 .label
@@ -466,10 +463,8 @@ fn run_nested_block_body(
     r
 }
 
-/// 9.0.0 — does a loop carrying `label` answer this `EXIT` / `CONTINUE`?
-/// The unlabelled form is answered by the innermost loop; a labelled one
-/// only by the loop that carries that name, and travels outward until it
-/// finds it.
+/// Does a loop carrying `label` answer this `EXIT` / `CONTINUE`: an unlabelled
+/// one the innermost loop, a labelled one the loop of that name, outward.
 fn jump_is_mine(loop_label: Option<&str>, target: Option<&str>) -> bool {
     match target {
         None => true,
@@ -2250,6 +2245,10 @@ pub(crate) fn substitute_trigger_context_in_statement(
         }
         // other statements take no NEW, OLD or variables here
         _ => {}
+    }
+    // and what a write returns, `returning x into r` with x a parameter
+    for e in into::returning_exprs(stmt) {
+        walk(e)?;
     }
     Ok(())
 }

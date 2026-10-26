@@ -18674,18 +18674,15 @@ pub(crate) fn call_user_function<'v>(
     if def.strict && args.iter().any(|v| matches!(v, Value::Null)) {
         return Ok(Value::Null);
     }
-    // the arguments as the columns of a one-row table the body reads
+    // the arguments as a one-row table the body reads, and by position as `$1`
     let owned = user_typed_call::as_declared(def, args, ctx.catalog)?;
-    // `$1`, `$2` in the body are the arguments by position
     let positional = owned.clone();
     let columns = user_call::parameter_columns(def, &names, &owned, ctx.catalog);
     let row = spg_storage::Row::new(owned);
 
-    // A body with its own FROM runs through the executor (the catalog's rows
-    // read from here would include dead ones); a plpgsql body other than one
-    // `RETURN <expr>` runs on the interpreter. One that moves a sequence draws
-    // from the statement's copy, which only a statement that writes it back
-    // holds: a read is turned back, as for a body that writes.
+    // a body with its own FROM runs through the executor, a plpgsql one beyond
+    // `RETURN <expr>` on the interpreter, a SQL one that writes as plpgsql; one
+    // moving a sequence draws from the statement's copy, turned back in a read
     let moves = crate::stmt_sequences::names_sequences(&def.body);
     if moves && !crate::stmt_sequences::open() {
         let def = alloc::boxed::Box::new(def.clone());
@@ -18697,6 +18694,8 @@ pub(crate) fn call_user_function<'v>(
     if moves && let Some(engine) = ctx.engine {
         engine.hold_named_sequences(&def.body);
     }
+    let as_plpgsql = crate::writing_calls::sql_bodies::as_plpgsql(def);
+    let def = as_plpgsql.as_ref().unwrap_or(def);
     if def.language.eq_ignore_ascii_case("plpgsql") && !plpgsql_is_single_return(def) {
         return match ctx.engine {
             Some(engine) => engine.call_plpgsql_scalar_fn(def, &row),

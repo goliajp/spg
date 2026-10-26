@@ -16,6 +16,7 @@ mod per_row;
 mod per_row_dml;
 mod per_row_join;
 mod returning;
+pub(crate) mod sql_bodies;
 mod subqueries;
 mod values;
 
@@ -78,10 +79,11 @@ fn changes_state(f: &FunctionDef) -> bool {
     crate::stmt_sequences::names_sequences(&f.body) || writes(f)
 }
 
-/// A PL/pgSQL function whose body writes.
+/// A PL/pgSQL function whose body writes, or a SQL one.
 fn writes(f: &FunctionDef) -> bool {
     f.language.eq_ignore_ascii_case("plpgsql")
         && spg_sql::parse_function_body(f.body.trim()).is_ok_and(|b| block_writes(f, &b))
+        || sql_bodies::as_plpgsql(f).is_some()
 }
 
 /// Whether `f`'s body `block` writes, a large object too.

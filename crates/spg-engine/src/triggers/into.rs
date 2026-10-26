@@ -131,7 +131,12 @@ pub(super) fn dml_into(
     let (cols, rows) = rows_of(ctx, &stmt)?;
     ctx.rows.set(rows.len() as u64);
     let found = !rows.is_empty();
-    bind(ctx, locals, (var, strict, From::Dml), &cols, rows)?;
+    let from = if var == crate::writing_calls::sql_bodies::RESULT {
+        From::Select
+    } else {
+        From::Dml
+    };
+    bind(ctx, locals, (var, strict, from), &cols, rows)?;
     locals.insert("found".into(), Value::Bool(found));
     Ok(())
 }
@@ -208,5 +213,19 @@ pub(super) fn bind_using(
             }
         }
         e => crate::plpgsql::errors::sql_error(ctx.function, &e),
+    })
+}
+
+/// The expressions a write's RETURNING list holds.
+pub(super) fn returning_exprs(stmt: &mut Statement) -> impl Iterator<Item = &mut Expr> {
+    let returning = match stmt {
+        Statement::Insert(s) => s.returning.as_mut(),
+        Statement::Update(s) => s.returning.as_mut(),
+        Statement::Delete(s) => s.returning.as_mut(),
+        _ => None,
+    };
+    (returning.into_iter().flatten()).filter_map(|item| match item {
+        spg_sql::ast::SelectItem::Expr { expr, .. } => Some(expr),
+        _ => None,
     })
 }
