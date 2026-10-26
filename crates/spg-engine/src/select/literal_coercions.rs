@@ -1,0 +1,75 @@
+//! The string literals a SELECT compares with, or computes against, a type
+//! known without reading a row.
+
+use alloc::vec::Vec;
+
+use spg_sql::ast::Expr;
+use spg_storage::ColumnSchema;
+
+/// 9.0.0 — every `(type, string literal)` pair a statement asks
+/// PostgreSQL to coerce: an unknown literal meeting an operand whose
+/// type is known without a row. See
+/// [`crate::Engine::validate_literal_coercions`].
+pub(super) fn collect_literal_coercions(
+    e: &Expr,
+    cols: &[ColumnSchema],
+    out: &mut Vec<(spg_storage::DataType, alloc::string::String)>,
+) {
+    use spg_sql::ast::{BinOp, Literal};
+    // The type an operand has without reading a row. A column or a cast
+    // only: a call's result type is knowable too, but PostgreSQL then
+    // resolves the OVERLOAD rather than the literal, which is a
+    // different question.
+    let certain = |x: &Expr| -> Option<spg_storage::DataType> {
+        match x {
+            Expr::Column(_) | Expr::Cast { .. } => crate::describe::describe_expr_type(x, cols),
+            _ => None,
+        }
+    };
+    // A string literal meeting a text-family type needs no coercion —
+    // it IS one — and a json column takes any text the parser accepts,
+    // which is the row-time path's question.
+    let text_like = |t: spg_storage::DataType| {
+        matches!(
+            t,
+            spg_storage::DataType::Text
+                | spg_storage::DataType::Varchar(_)
+                | spg_storage::DataType::Char(_)
+                | spg_storage::DataType::Name
+                | spg_storage::DataType::Json
+                | spg_storage::DataType::Jsonb
+        )
+    };
+    // The one walk, so a nested operand is reached the same way the top
+    // one is. `for_each_node_mut` hands over every node including this.
+    let mut walked = e.clone();
+    let Ok(()) = walked.for_each_node_mut::<core::convert::Infallible>(
+        &mut |node| {
+            if let Expr::Binary { lhs, op, rhs } = node
+                && matches!(
+                    op,
+                    BinOp::Eq
+                        | BinOp::NotEq
+                        | BinOp::Lt
+                        | BinOp::LtEq
+                        | BinOp::Gt
+                        | BinOp::GtEq
+                        | BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Div
+                )
+            {
+                for (a, b) in [(lhs.as_ref(), rhs.as_ref()), (rhs.as_ref(), lhs.as_ref())] {
+                    if let (Some(ty), Expr::Literal(Literal::String(s))) = (certain(a), b)
+                        && !text_like(ty)
+                    {
+                        out.push((crate::eval::binop::vectors::any_dimension(ty), s.clone()));
+                    }
+                }
+            }
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    );
+}

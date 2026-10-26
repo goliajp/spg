@@ -1,0 +1,137 @@
+//! pgvector 0.8's arithmetic over two vectors of one dimension, element by
+//! element (`'[1,2]'::vector + '[3,4]'::vector` is `[4,6]`; `-`, `*` too),
+//! and `||`, which joins them; the same for `halfvec`, each element rounded
+//! to half precision. Measured on PG 18.
+
+use alloc::borrow::Cow;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{BinOp, Expr};
+use spg_storage::halfvec::HalfVector;
+use spg_storage::{DataType, Value};
+
+use crate::eval::EvalError;
+
+fn error(sqlstate: &'static str, message: alloc::string::String) -> EvalError {
+    EvalError::Raised {
+        sqlstate: Cow::Borrowed(sqlstate),
+        message,
+    }
+}
+
+/// `x` rounded to half precision; past 65504 it is infinite.
+pub(crate) fn to_half(x: f32) -> f32 {
+    use spg_storage::halfvec::{f16_from_f32_bits, f16_to_f32_bits};
+    f32::from_bits(f16_to_f32_bits(f16_from_f32_bits(x.to_bits())))
+}
+
+/// `t`, a vector type taken without its declared dimension, which an
+/// operator's operand does not carry.
+pub(crate) fn any_dimension(t: DataType) -> DataType {
+    match t {
+        DataType::Vector { encoding, .. } => DataType::Vector { dim: 0, encoding },
+        t => t,
+    }
+}
+
+/// `l op r` where one side is an untyped literal read as the other side's
+/// tsquery or vector. Out of line: the evaluator's frame bounds expression
+/// depth.
+#[inline(never)]
+pub(crate) fn literal_beside_typed(
+    op: BinOp,
+    l: (&Expr, &Value<'static>),
+    r: (&Expr, &Value<'static>),
+) -> Option<Result<Value<'static>, EvalError>> {
+    crate::eval::textsearch::literal_beside_tsquery(op, l, r).or_else(|| literal_beside(op, l, r))
+}
+
+/// `l op r` where one side is a quoted literal still untyped, read as the
+/// other side's type of any dimension (`v * '[0.5,2]'`, `v || '[9]'`).
+fn literal_beside(
+    op: BinOp,
+    (lhs, l): (&Expr, &Value<'static>),
+    (rhs, r): (&Expr, &Value<'static>),
+) -> Option<Result<Value<'static>, EvalError>> {
+    if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Concat) {
+        return None;
+    }
+    let unknown = crate::eval::is_unknown_string_literal;
+    let read = |s: &str, like: &Value<'_>| {
+        let ty = any_dimension(like.data_type().expect("a vector's type"));
+        crate::conversions::coerce_value(Value::text(s), ty, "", 0).map_err(|e| match e {
+            crate::EngineError::Eval(e) => e,
+            e => EvalError::TypeMismatch {
+                detail: alloc::format!("{e}"),
+            },
+        })
+    };
+    let vector = |v: &Value<'_>| matches!(v, Value::Vector(_) | Value::HalfVector(_));
+    let pair = match (l, r) {
+        (Value::Text(s), r) if vector(r) && unknown(lhs) => read(s, r).map(|l| (l, r.clone())),
+        (l, Value::Text(s)) if vector(l) && unknown(rhs) => read(s, l).map(|r| (l.clone(), r)),
+        _ => return None,
+    };
+    Some(pair.and_then(|(l, r)| super::apply_binary(op, l, r)))
+}
+
+/// `l op r` where both are vectors or both halfvecs, else `None`.
+pub(crate) fn apply(
+    op: BinOp,
+    l: &Value<'_>,
+    r: &Value<'_>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Concat) {
+        return None;
+    }
+    let (a, b, half) = match (l, r) {
+        (Value::Vector(a), Value::Vector(b)) => (a.to_vec(), b.to_vec(), false),
+        (Value::HalfVector(a), Value::HalfVector(b)) => (a.to_f32_vec(), b.to_f32_vec(), true),
+        _ => return None,
+    };
+    let out = if op == BinOp::Concat {
+        if a.len() + b.len() > 16000 {
+            let message = alloc::format!(
+                "{} cannot have more than 16000 dimensions",
+                if half { "halfvec" } else { "vector" }
+            );
+            return Some(Err(error("54000", message)));
+        }
+        a.into_iter().chain(b).collect()
+    } else {
+        if a.len() != b.len() {
+            let message = alloc::format!(
+                "different {} dimensions {} and {}",
+                if half { "halfvec" } else { "vector" },
+                a.len(),
+                b.len()
+            );
+            return Some(Err(error("22000", message)));
+        }
+        let f = match op {
+            BinOp::Add => |x: f32, y: f32| x + y,
+            BinOp::Sub => |x: f32, y: f32| x - y,
+            _ => |x: f32, y: f32| x * y,
+        };
+        let mut out = Vec::with_capacity(a.len());
+        for (x, y) in a.iter().zip(&b) {
+            let v = if half { to_half(f(*x, *y)) } else { f(*x, *y) };
+            let bound = if v.is_infinite() {
+                "overflow"
+            } else if op == BinOp::Mul && v == 0.0 && *x != 0.0 && *y != 0.0 {
+                "underflow"
+            } else {
+                out.push(v);
+                continue;
+            };
+            let message = alloc::format!("value out of range: {bound}");
+            return Some(Err(error("22003", message)));
+        }
+        out
+    };
+    Some(Ok(if half {
+        Value::HalfVector(HalfVector::from_f32_slice(&out))
+    } else {
+        Value::Vector(Cow::Owned(out))
+    }))
+}

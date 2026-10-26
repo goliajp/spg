@@ -35,8 +35,10 @@ use crate::eval::{self, EvalContext, EvalError};
 use crate::join::AggRows;
 
 pub(crate) mod domain_args;
+mod result_type;
 pub(crate) mod user;
 mod user_first;
+mod vector_sum;
 
 impl crate::Engine {
     /// v7.39 (round 763, F31-C1) — expand a `*` / `alias.*` SELECT item
@@ -1629,6 +1631,8 @@ struct NumAcc {
     use_interval: bool,
     sum_money: i128,
     use_money: bool,
+    /// pgvector's: boxed, so the numeric lanes keep their size
+    sum_vec: Option<alloc::boxed::Box<vector_sum::VecSum>>,
     /// Inside the struct, not beside it. Measured: splitting it out gave
     /// `acc_cell` two base pointers where the copy it replaced had one,
     /// and `sum(int)` over 500k rows lost ~8% (paired, n=12, p=0.04).
@@ -1888,7 +1892,7 @@ fn fused_layout(
 /// decimal scales. Merging in shard order keeps float summation
 /// deterministic for a given shard count (PG's parallel aggregate
 /// makes the same no-serial-equivalence tradeoff for floats).
-fn merge_fused(a: &mut FusedAcc, b: &mut FusedAcc) {
+fn merge_fused(a: &mut FusedAcc, b: &mut FusedAcc) -> Result<(), EvalError> {
     // v7.39 (round 569) — fold the shard's extreme in the direction this
     // accumulator was built for.
     if let Some(be) = &b.extreme {
@@ -1939,12 +1943,14 @@ fn merge_fused(a: &mut FusedAcc, b: &mut FusedAcc) {
     a.num.use_interval |= b.num.use_interval;
     a.num.sum_money += b.num.sum_money;
     a.num.use_money |= b.num.use_money;
+    vector_sum::merge(&mut a.num.sum_vec, b.num.sum_vec.take())?;
     // v7.39 (round 724) — collection lanes concatenate; shard order is
     // row order. The merge takes `b` by reference (both call sites), so
     // this clones — the per-shard vectors are moved into place only at
     // fill time.
     a.items.extend(core::mem::take(&mut b.items));
     a.item_keys.extend(core::mem::take(&mut b.item_keys));
+    Ok(())
 }
 
 /// v7.39 — write fused accumulators into the per-spec AggStates
@@ -2072,6 +2078,7 @@ fn fill_states_from_fused(
                 state.num.use_interval = a.num.use_interval;
                 state.num.sum_money = a.num.sum_money;
                 state.num.use_money = a.num.use_money;
+                state.num.sum_vec = a.num.sum_vec.clone();
                 if a.extreme.is_some() {
                     state.extreme = a.extreme.clone();
                 }
@@ -2270,6 +2277,10 @@ fn acc_cell(a: &mut NumAcc, v: &Value<'_>) -> Result<(), EvalError> {
         Value::Money(c) => {
             a.sum_money += i128::from(*c);
             a.use_money = true;
+            a.count += 1;
+        }
+        other if let Some(added) = vector_sum::add(&mut a.sum_vec, other) => {
+            added?;
             a.count += 1;
         }
         other => {
@@ -2798,7 +2809,7 @@ fn accumulate_groups(
                         .expect("runner echoes the closure's box");
                     let mut shard_accs = (*shard)?;
                     for (si, b) in shard_accs.iter_mut().enumerate() {
-                        merge_fused(&mut accs[si], b);
+                        merge_fused(&mut accs[si], b)?;
                     }
                 }
             } else {
@@ -2979,7 +2990,7 @@ fn accumulate_groups(
                         match merged.get_mut(&k) {
                             Some((dst, cnt)) => {
                                 for (i, b) in accs.iter_mut().enumerate() {
-                                    merge_fused(&mut dst[i], b);
+                                    merge_fused(&mut dst[i], b)?;
                                 }
                                 *cnt += rows_k;
                             }
@@ -2993,7 +3004,7 @@ fn accumulate_groups(
                         match &mut merged_null {
                             Some((dst, cnt)) => {
                                 for (i, b) in nb.iter_mut().enumerate() {
-                                    merge_fused(&mut dst[i], b);
+                                    merge_fused(&mut dst[i], b)?;
                                 }
                                 *cnt += m.null_rows;
                             }
@@ -4168,7 +4179,7 @@ fn build_synth_schema(
     };
     let agg_types: Vec<DataType> = agg_specs
         .iter()
-        .map(|spec| infer_agg_type(spec, schema_cols))
+        .map(|spec| result_type::infer_agg_type(spec, schema_cols))
         .collect();
     let mut synth_schema: Vec<ColumnSchema> = Vec::new();
     for (i, ty) in group_types.iter().enumerate() {
@@ -4457,7 +4468,7 @@ fn finalize_synth_rows(
                     ctx.mysql_dialect,
                 )?
             } else {
-                finalize(&agg_specs[i].name, st_final, ctx.mysql_dialect)
+                finalize(&agg_specs[i].name, st_final, ctx.mysql_dialect)?
             };
             // the static type keeps the zone a runtime timestamptz array
             // does not carry
@@ -4548,7 +4559,7 @@ fn finalize_one_group(
         } else {
             st
         };
-        let v = finalize(&agg_specs[i].name, st_final, ctx.mysql_dialect);
+        let v = finalize(&agg_specs[i].name, st_final, ctx.mysql_dialect)?;
         let ty = synth_schema.get(group_len + i).map(|c| c.ty);
         crate::array_stack::null_refused(
             &agg_specs[i].name,
@@ -5938,8 +5949,21 @@ pub(crate) fn update_state(
     Ok(())
 }
 
+pub(crate) fn finalize(
+    name: &str,
+    st: &AggState,
+    mysql: bool,
+) -> Result<Value<'static>, EvalError> {
+    match &st.num.sum_vec {
+        Some(v) if matches!(name, "sum" | "avg") => {
+            vector_sum::finish(v, (name == "avg").then_some(st.num.count))
+        }
+        _ => Ok(finalize_value(name, st, mysql)),
+    }
+}
+
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-pub(crate) fn finalize(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
+fn finalize_value(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
     match name {
         "count" | "count_star" => Value::BigInt(st.num.count),
         "sum" => {
@@ -6759,113 +6783,6 @@ fn finalize_ordered_set(
         }
         _ => unreachable!(),
     })
-}
-
-fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> DataType {
-    if let Some(u) = &spec.user {
-        return u.result_type();
-    }
-    // v7.26 (round-20 C) — the argument's statically-derived shape
-    // types MIN/MAX/SUM/array_agg properly; RowDescription used to
-    // report TEXT for these, breaking every sqlx typed decode.
-    let arg_ty = spec
-        .arg
-        .as_ref()
-        .and_then(|a| crate::describe::describe_expr(a, schema_cols))
-        .map(|shape| shape.ty);
-    // v7.33 (array_agg argmax) — `(array_agg(x ORDER BY y))[1]` yields the
-    // ELEMENT type (x), not the array type.
-    if spec.first_ordered {
-        return arg_ty.unwrap_or(DataType::Text);
-    }
-    match spec.name.as_str() {
-        "count" | "count_star" => DataType::BigInt,
-        // v7.38 (read01, T4) — sum(int) → bigint, sum(bigint) → numeric (PG
-        // widens to numeric to defend against i64 overflow), sum(float) → float.
-        "sum" => match arg_ty {
-            Some(DataType::Float) => DataType::Float,
-            Some(DataType::BigInt) => DataType::Numeric {
-                precision: 0,
-                scale: 0,
-            },
-            _ => DataType::BigInt,
-        },
-        // v7.38 (read01, T4) — avg over any integer / numeric input is NUMERIC
-        // (PG); only avg(float8) stays double precision.
-        "avg" => match arg_ty {
-            Some(DataType::Float) => DataType::Float,
-            _ => DataType::Numeric {
-                precision: 0,
-                scale: 0,
-            },
-        },
-        // v7.17.0 — string_agg returns TEXT. v7.39.2 — except over bytea,
-        // where PG18's `string_agg(bytea, bytea)` returns BYTEA and the
-        // finalize agrees.
-        "string_agg" | "group_concat" | "xmlagg" => match arg_ty {
-            Some(DataType::Bytes) => DataType::Bytes,
-            _ => DataType::Text,
-        },
-        // the finalize's own rule, arrays stacking into one more dimension
-        "array_agg" => match arg_ty {
-            Some(DataType::IntArray) => DataType::IntArray2D,
-            Some(DataType::BigIntArray) => DataType::BigIntArray2D,
-            Some(DataType::BoolArray) => DataType::BoolArray2D,
-            Some(t) if crate::conversions::array_element_type(t).is_some() => DataType::TextArray2D,
-            Some(DataType::Int | DataType::SmallInt) => DataType::IntArray,
-            Some(DataType::BigInt) => DataType::BigIntArray,
-            Some(DataType::Bool) => DataType::BoolArray,
-            Some(DataType::Date) => DataType::DateArray,
-            Some(DataType::Timestamp) => DataType::TimestampArray,
-            Some(DataType::Timestamptz) => DataType::TimestamptzArray,
-            Some(DataType::Uuid) => DataType::UuidArray,
-            Some(DataType::Float) => DataType::FloatArray,
-            Some(DataType::Real) => DataType::RealArray,
-            Some(DataType::Time) => DataType::TimeArray,
-            Some(DataType::TimeTz) => DataType::TimeTzArray,
-            Some(DataType::Inet | DataType::Cidr) => DataType::InetArray,
-            Some(DataType::Xml) => DataType::XmlArray,
-            Some(DataType::Numeric { .. }) => DataType::NumericArray,
-            Some(DataType::Bytes) => DataType::BytesArray,
-            _ => DataType::TextArray,
-        },
-        // v7.17.0 — boolean aggregates always return BOOL (nullable
-        // — empty / all-NULL group → NULL).
-        "bool_and" | "bool_or" => DataType::Bool,
-        // v7.32 (round-29) — variance / stddev are floating point;
-        // percentile_cont interpolates to float; the regression family
-        // (except regr_count) is floating point.
-        // v7.38 (read01, T4.3) — PG stddev / variance return NUMERIC.
-        "std" | "stddev" | "stddev_samp" | "stddev_pop" | "variance" | "var_samp" | "var_pop" => {
-            DataType::Numeric {
-                precision: 0,
-                scale: 0,
-            }
-        }
-        "percentile_cont" | "covar_pop" | "covar_samp" | "corr" | "regr_avgx" | "regr_avgy"
-        | "regr_slope" | "regr_intercept" | "regr_r2" | "regr_sxx" | "regr_syy" | "regr_sxy" => {
-            DataType::Float
-        }
-        // v7.32 (round-29) — bitwise aggregates, regr_count, and the
-        // integer hypothetical-set ranks return an integer.
-        // v7.38 (read01, T4.4) — bit_and/or/xor return the INPUT integer type
-        // (PG: bit_and(int) → integer, bit_and(bigint) → bigint).
-        "bit_and" | "bit_or" | "bit_xor" => match arg_ty {
-            Some(DataType::SmallInt) => DataType::SmallInt,
-            Some(DataType::BigInt) => DataType::BigInt,
-            _ => DataType::Int,
-        },
-        "regr_count" | "rank" | "dense_rank" => DataType::BigInt,
-        // v7.32 (round-29) — hypothetical-set distribution functions.
-        "percent_rank" | "cume_dist" => DataType::Float,
-        // v7.32 (round-29) — JSON aggregates return JSON.
-        "json_agg" | "jsonb_agg" | "json_object_agg" | "jsonb_object_agg" | "json_arrayagg"
-        | "json_objectagg" => DataType::Json,
-        // min/max, percentile_disc, mode, and anything pass-through:
-        // the argument's shape (for ordered-set aggs `spec.arg` is the
-        // WITHIN GROUP value expression).
-        _ => arg_ty.unwrap_or(DataType::Text),
-    }
 }
 
 fn agg_or_group_type(e: &Expr, synth: &[ColumnSchema]) -> DataType {

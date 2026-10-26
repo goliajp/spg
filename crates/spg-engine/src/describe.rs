@@ -10,6 +10,7 @@
 
 mod bits;
 mod concat;
+mod json_table;
 mod lateral;
 pub(crate) mod params;
 mod qualified_star;
@@ -23,6 +24,8 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement, Statement, UnOp};
 use spg_storage::{Catalog, ColumnSchema, DataType, Value};
+
+use crate::eval::binop::vectors::any_dimension;
 
 pub(crate) use crate::describe_sample::{Dialect, Typing};
 
@@ -382,7 +385,7 @@ pub(crate) fn relation_columns(
             for c in cols {
                 if let spg_sql::ast::JsonTableColumn::Nested { columns, .. } = c {
                     flatten(out, columns);
-                } else if let Some(cs) = json_table_column_schema(c) {
+                } else if let Some(cs) = json_table::column_schema(c) {
                     out.push(cs);
                 }
             }
@@ -394,31 +397,6 @@ pub(crate) fn relation_columns(
     // VALUES / anything else the executor synthesises has no catalog
     // shape to read here.
     None
-}
-
-/// One JSON_TABLE column's schema entry, or `None` where the column
-/// contributes no single column of its own.
-///
-/// v7.40.10 — `NESTED` flattens into the parent's list, which is how
-/// the executor emits it and how PG describes it.
-fn json_table_column_schema(c: &spg_sql::ast::JsonTableColumn) -> Option<ColumnSchema> {
-    use spg_sql::ast::JsonTableColumn as J;
-    match c {
-        J::Ordinality { name } => Some(ColumnSchema::new(name.clone(), DataType::BigInt, false)),
-        J::Regular {
-            name, ty, exists, ..
-        } => Some(ColumnSchema::new(
-            name.clone(),
-            if *exists {
-                DataType::Bool
-            } else {
-                crate::conversions::column_type_to_data_type(*ty)
-            },
-            true,
-        )),
-        // Handled by the caller, which flattens the child list.
-        J::Nested { .. } => None,
-    }
 }
 
 /// The type a set-returning function's single column carries, for the
@@ -1202,7 +1180,8 @@ pub(crate) fn describe_expr_in(
                     {
                         ty = set_types::wider(ty, r.ty);
                     }
-                    let ty = bits::binary(op, ty).unwrap_or(ty);
+                    // an operator's vector answers no declared dimension
+                    let ty = bits::binary(op, ty).unwrap_or(any_dimension(ty));
                     Some(ExprShape {
                         name: "?column?".to_string(),
                         ty,

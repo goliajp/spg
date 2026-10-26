@@ -16,6 +16,8 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 pub(super) mod array_concat;
+mod unknown_numeric;
+pub(crate) mod vectors;
 
 use spg_sql::ast::{BinOp, UnOp};
 use spg_storage::{DataType, Value};
@@ -536,48 +538,15 @@ pub(crate) fn apply_binary(
     if l.is_null() || r.is_null() {
         return Ok(Value::Null);
     }
+    if let Some(out) = vectors::apply(op, &l, &r) {
+        return out;
+    }
     // `||` takes a string or an array on one side at least
     if matches!(op, BinOp::Concat) && plain_scalar(&l) && plain_scalar(&r) {
         return Err(no_such_operator(op, &l, &r));
     }
-    // v7.38 (read01 sweep) — arithmetic against an unknown-type string literal
-    // coerces the literal to the numeric operand's type (`5 + '3'`, `'10' - 2`,
-    // `1.5 + '2'`), mirroring PG's implicit unknown → typed cast. Only the
-    // arithmetic operators: `||` keeps its number→text rule and comparisons
-    // coerce inside compare(). A literal that won't parse falls through to the
-    // normal type-mismatch error.
-    if matches!(
-        op,
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod
-    ) {
-        let is_num = |v: &Value<'_>| {
-            matches!(
-                v.data_type(),
-                Some(
-                    DataType::Int
-                        | DataType::BigInt
-                        | DataType::SmallInt
-                        | DataType::Float
-                        | DataType::Numeric { .. }
-                )
-            )
-        };
-        if let Value::Text(s) = &l {
-            if let Some(dt) = is_num(&r).then(|| r.data_type()).flatten() {
-                if let Ok(c) = crate::conversions::coerce_value(Value::text(s.as_ref()), dt, "", 0)
-                {
-                    return apply_binary(op, c, r);
-                }
-            }
-        }
-        if let Value::Text(s) = &r {
-            if let Some(dt) = is_num(&l).then(|| l.data_type()).flatten() {
-                if let Ok(c) = crate::conversions::coerce_value(Value::text(s.as_ref()), dt, "", 0)
-                {
-                    return apply_binary(op, l, c);
-                }
-            }
-        }
+    if let Some((l, r)) = unknown_numeric::literal_as_number(op, &l, &r) {
+        return apply_binary(op, l, r);
     }
     // NUMERIC arithmetic and comparisons run in fixed-point; promote
     // integers to a common NUMERIC scale and stay in i128 throughout.

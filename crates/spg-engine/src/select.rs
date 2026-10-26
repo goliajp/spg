@@ -3,6 +3,7 @@
 //! modularisation). These `impl Engine` methods are dispatched from the
 //! bare-SELECT entry points and drive the non-trivial SELECT shapes.
 
+mod literal_coercions;
 mod record_fn;
 mod row_caps;
 use row_caps::{fuses_where, limit_expr, projection_cap, union_all_cap};
@@ -14000,7 +14001,7 @@ impl crate::Engine {
         let mut pairs: Vec<(spg_storage::DataType, alloc::string::String)> = Vec::new();
         let mut collect =
             |e: &Expr, out: &mut Vec<(spg_storage::DataType, alloc::string::String)>| {
-                collect_literal_coercions(e, &cols, out);
+                literal_coercions::collect_literal_coercions(e, &cols, out);
             };
         for it in &stmt.items {
             if let spg_sql::ast::SelectItem::Expr { expr, .. } = it {
@@ -14372,76 +14373,6 @@ fn collect_subqueries<'a>(e: &'a Expr, out: &mut Vec<&'a SelectStatement>) {
         }
         _ => {}
     }
-}
-
-/// 9.0.0 — the first comparison in `e` whose two operands have certain
-/// types, one of them oid-ish, that `types_unify` refuses. See
-/// 9.0.0 — every `(type, string literal)` pair a statement asks
-/// PostgreSQL to coerce: an unknown literal meeting an operand whose
-/// type is known without a row. See
-/// [`Engine::validate_literal_coercions`].
-fn collect_literal_coercions(
-    e: &Expr,
-    cols: &[ColumnSchema],
-    out: &mut Vec<(spg_storage::DataType, alloc::string::String)>,
-) {
-    use spg_sql::ast::{BinOp, Literal};
-    // The type an operand has without reading a row. A column or a cast
-    // only: a call's result type is knowable too, but PostgreSQL then
-    // resolves the OVERLOAD rather than the literal, which is a
-    // different question.
-    let certain = |x: &Expr| -> Option<spg_storage::DataType> {
-        match x {
-            Expr::Column(_) | Expr::Cast { .. } => crate::describe::describe_expr_type(x, cols),
-            _ => None,
-        }
-    };
-    // A string literal meeting a text-family type needs no coercion —
-    // it IS one — and a json column takes any text the parser accepts,
-    // which is the row-time path's question.
-    let text_like = |t: spg_storage::DataType| {
-        matches!(
-            t,
-            spg_storage::DataType::Text
-                | spg_storage::DataType::Varchar(_)
-                | spg_storage::DataType::Char(_)
-                | spg_storage::DataType::Name
-                | spg_storage::DataType::Json
-                | spg_storage::DataType::Jsonb
-        )
-    };
-    // The one walk, so a nested operand is reached the same way the top
-    // one is. `for_each_node_mut` hands over every node including this.
-    let mut walked = e.clone();
-    let Ok(()) = walked.for_each_node_mut::<core::convert::Infallible>(
-        &mut |node| {
-            if let Expr::Binary { lhs, op, rhs } = node
-                && matches!(
-                    op,
-                    BinOp::Eq
-                        | BinOp::NotEq
-                        | BinOp::Lt
-                        | BinOp::LtEq
-                        | BinOp::Gt
-                        | BinOp::GtEq
-                        | BinOp::Add
-                        | BinOp::Sub
-                        | BinOp::Mul
-                        | BinOp::Div
-                )
-            {
-                for (a, b) in [(lhs.as_ref(), rhs.as_ref()), (rhs.as_ref(), lhs.as_ref())] {
-                    if let (Some(ty), Expr::Literal(Literal::String(s))) = (certain(a), b)
-                        && !text_like(ty)
-                    {
-                        out.push((ty, s.clone()));
-                    }
-                }
-            }
-            Ok(())
-        },
-        &mut |_| Ok(()),
-    );
 }
 
 /// 9.0.0 (N23) — the roles `information_schema.enabled_roles` lists.

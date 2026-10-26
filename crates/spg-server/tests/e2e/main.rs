@@ -1013,6 +1013,7 @@ mod e2e_text_key_writes_903;
 mod e2e_type_attributes_920;
 mod e2e_user_type_arrays_920;
 mod e2e_values_describe_920;
+mod e2e_vector_arith_920;
 mod e2e_view_nested_set_ops_920;
 mod e2e_volatile_inputs_survive_restart_904;
 mod e2e_wal_functions_wire_920;

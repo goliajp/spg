@@ -2,10 +2,11 @@
 //! a string typed as text, varchar, char or name, a json or jsonb (but for
 //! the keys `jsonb -` removes), a boolean, a uuid, a bytea or an array.
 //! PostgreSQL refuses it from the declared types; SPG added the oid as an
-//! integer and refused the others only once a row was read.
+//! integer and refused the others only once a row was read. pgvector gives a
+//! vector `+ - *` with another of its own type alone.
 
 use spg_sql::ast::{BinOp, Expr, Literal, UnOp};
-use spg_storage::{Catalog, ColumnSchema, DataType};
+use spg_storage::{Catalog, ColumnSchema, DataType, VecEncoding};
 
 use crate::EngineError;
 use crate::eval::EvalError;
@@ -61,7 +62,15 @@ fn shown(
         _ => {}
     }
     let t = crate::describe::describe_expr_in(e, cols, Some(cat))?.ty;
-    Some((crate::eval::pg_typeof_name_for_datatype(t)?, Some(t)))
+    let name = match t {
+        DataType::Vector {
+            encoding: VecEncoding::F16,
+            ..
+        } => "halfvec",
+        DataType::Vector { .. } => "vector",
+        t => crate::eval::pg_typeof_name_for_datatype(t)?,
+    };
+    Some((name, Some(t)))
 }
 
 /// Whether a user defined an operator `sym`, a prefix one or one with two operands.
@@ -92,7 +101,19 @@ pub(super) fn check(
     {
         return Ok(());
     }
-    if !(lt.is_some_and(without_arithmetic) || rt.is_some_and(without_arithmetic)) {
+    let half = |t: Option<DataType>| match t {
+        Some(DataType::Vector { encoding, .. }) => Some(encoding == VecEncoding::F16),
+        _ => None,
+    };
+    // a vector's `+ - *` take another of its type, or an untyped literal
+    let defined = match (half(lt), half(rt)) {
+        (None, None) => !(lt.is_some_and(without_arithmetic) || rt.is_some_and(without_arithmetic)),
+        (l, r) => {
+            matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                && (l == r || lt.is_none() || rt.is_none())
+        }
+    };
+    if defined {
         return Ok(());
     }
     Err(EngineError::Eval(EvalError::TypeMismatch {
