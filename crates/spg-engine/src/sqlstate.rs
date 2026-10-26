@@ -7,8 +7,7 @@ use alloc::string::{String, ToString};
 
 use crate::EngineError;
 
-/// The internal class prefixes `Display for EngineError` (and `EvalError`) add.
-/// Longest first: "eval: type mismatch: " must strip before "eval: ".
+/// The internal class prefixes `Display for EngineError` (and `EvalError`) add, longest first.
 fn strip_error_class(msg: &str) -> String {
     const CLASSES: &[&str] = &[
         "eval: type mismatch: ",
@@ -62,7 +61,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     {
         return (sqlstate.clone(), message.clone());
     }
-    // a wait for the host, which no EXCEPTION clause may catch
+    if let EngineError::Eval(crate::eval::EvalError::StackDepthExceeded) = e {
+        return (alloc::borrow::Cow::Borrowed("54001"), e.to_string());
+    }
+    // a wait for the host, which no EXCEPTION clause catches
     if let EngineError::Eval(crate::eval::EvalError::LockWouldBlock) = e {
         return (
             alloc::borrow::Cow::Borrowed(crate::triggers::INTERNAL_WAIT_SQLSTATE),
@@ -147,12 +149,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }
-        // A cast target or a function argument (named unquoted) that names
-        // no type is PG's 42704 UNDEFINED_OBJECT.
+        // a cast target or argument naming no type is 42704 UNDEFINED_OBJECT
         if msg.contains("does not exist") && strip_error_class(&msg).starts_with("type ") {
             return (alloc::borrow::Cow::Borrowed("42704"), msg);
         }
-        // A setval outside the range is 22003; CREATE SEQUENCE's refusals 22023.
+        // setval outside the range is 22003; CREATE SEQUENCE's refusals 22023
         if msg.contains("is out of bounds for sequence") {
             return (alloc::borrow::Cow::Borrowed("22003"), msg);
         }
@@ -162,10 +163,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         {
             return (alloc::borrow::Cow::Borrowed("22023"), msg);
         }
-        if msg.contains("ON CONFLICT DO UPDATE requires inference specification") {
-            return (alloc::borrow::Cow::Borrowed("42601"), msg);
-        }
-        if msg.contains("query must have the same number of columns") {
+        if msg.contains("ON CONFLICT DO UPDATE requires inference specification")
+            || msg.contains("query must have the same number of columns")
+        {
             return (alloc::borrow::Cow::Borrowed("42601"), msg);
         }
         // LIMIT / OFFSET errors come from the parser: ahead of Parse→42601
@@ -220,8 +220,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         return (alloc::borrow::Cow::Borrowed(code), msg);
     }
     let msg = e.to_string();
-    // constraint violations take their class-23 codes; the qualifiers keep
-    // DDL errors that merely mention a constraint kind out of them
+    // constraint violations are class 23; DDL merely naming a kind is not
     let code = if msg.contains("cannot drop the currently open database")
         || msg.contains("current user cannot be dropped")
         || msg.contains("session user cannot be dropped")

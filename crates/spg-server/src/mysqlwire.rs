@@ -238,11 +238,15 @@ pub fn spawn_listener(
                 continue;
             };
             let state = Arc::clone(&state);
-            thread::spawn(move || {
-                if let Err(e) = handle_conn(stream, &state) {
-                    eprintln!("spg-server: mysql-wire conn error: {e}");
-                }
-            });
+            let _ = thread::Builder::new()
+                .name("spg-mysql-conn".into())
+                .stack_size(crate::CONN_STACK)
+                .spawn(move || {
+                    spg_engine::stack_depth::set_thread_stack(crate::CONN_STACK);
+                    if let Err(e) = handle_conn(stream, &state) {
+                        eprintln!("spg-server: mysql-wire conn error: {e}");
+                    }
+                });
         }
     });
     Ok(local)
@@ -357,16 +361,10 @@ fn handle_conn(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Resu
         }
     };
 
-    // v7.17.0 Phase 3.P0-71 / P0-72 — verify the auth response.
-    // Open mode (engine has no users) accepts any client and
-    // sends OK; users-present mode dispatches on the plugin
-    // name the client claimed:
-    //   * `mysql_native_password` → SHA1(SHA1(pw)) proof
-    //   * `caching_sha2_password` → SHA256(SHA256(pw)) fast path,
-    //     followed by an Auth More Data (0x01 + 0x03 fast auth
-    //     success) packet then OK. RSA full-auth is a v7.18
-    //     carve-out — fast-path failures surface as Access
-    //     Denied here.
+    // the auth response: open mode (no users) accepts any client; else by the
+    // plugin claimed, `mysql_native_password` (SHA1(SHA1(pw))) or the
+    // `caching_sha2_password` fast path (Auth More Data 0x01 0x03, then OK;
+    // no RSA full auth, so a fast-path failure is Access Denied)
     let scramble = std::mem::take(&mut greeting.scramble);
     complete_auth_and_command(
         &mut stream,

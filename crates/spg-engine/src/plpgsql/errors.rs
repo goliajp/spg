@@ -11,6 +11,15 @@ use crate::triggers::TriggerError;
 /// and HINT lines, and the table a violation names, which a handler's
 /// TABLE_NAME reads; SQLERRM and the wire show the primary message alone.
 pub(crate) fn sql_error(function: &str, e: &EngineError) -> TriggerError {
+    // a call that writes stays one, for a caller that can run it
+    if let EngineError::Eval(cause) = e
+        && crate::writing_calls::is_writing_call_error(cause)
+    {
+        return TriggerError::EvalFailed {
+            function: function.into(),
+            cause: cause.clone(),
+        };
+    }
     let (sqlstate, message) = match e {
         EngineError::LockWouldBlock | EngineError::Cancelled => (
             Cow::Borrowed(crate::triggers::INTERNAL_WAIT_SQLSTATE),

@@ -18679,7 +18679,6 @@ pub(crate) fn call_user_function<'v>(
     let positional = owned.clone();
     let columns = user_call::parameter_columns(def, &names, &owned, ctx.catalog);
     let row = spg_storage::Row::new(owned);
-
     // a body with its own FROM runs through the executor, a plpgsql one beyond
     // `RETURN <expr>` on the interpreter, a SQL one that writes as plpgsql; one
     // moving a sequence draws from the statement's copy, turned back in a read
@@ -18698,7 +18697,9 @@ pub(crate) fn call_user_function<'v>(
     let def = as_plpgsql.as_ref().unwrap_or(def);
     if def.language.eq_ignore_ascii_case("plpgsql") && !plpgsql_is_single_return(def) {
         return match ctx.engine {
-            Some(engine) => engine.call_plpgsql_scalar_fn(def, &row),
+            Some(engine) => engine
+                .call_plpgsql_scalar_fn(def, &row)
+                .map_err(|e| crate::writing_calls::as_callers(e, def, &row.values)),
             None => crate::plpgsql::detached::call(def, &row.values, ctx),
         };
     }
@@ -18743,15 +18744,13 @@ pub(crate) fn call_user_function<'v>(
     child.engine = ctx.engine;
 
     let plpgsql = def.language.eq_ignore_ascii_case("plpgsql");
-    let framed = |e| {
-        if plpgsql {
-            crate::plpgsql::errors::single_return_frame(def, e)
-        } else {
-            e
-        }
+    // a call the body makes that writes makes it one that writes
+    let framed = |e| match crate::writing_calls::as_callers(e, def, &row.values) {
+        e @ EvalError::WritingCall { .. } if plpgsql => e,
+        e if plpgsql => crate::plpgsql::errors::single_return_frame(def, e),
+        e => e,
     };
-    // a body expression with a subquery (`RETURN (SELECT count(*) FROM t)`)
-    // goes through the engine's evaluator: the row evaluator cannot run one
+    // a body expression with a subquery goes through the engine's evaluator
     let out = if crate::subquery::expr_has_subquery(&body_expr) {
         let Some(engine) = ctx.engine else {
             return Err(EvalError::TypeMismatch {

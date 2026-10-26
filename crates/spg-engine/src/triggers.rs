@@ -1837,7 +1837,6 @@ fn eval_with_new_old_and_locals(
     substitute_locals(&mut rewritten, locals);
     substitute_new_old(&mut rewritten, new_row, old_row, columns)?;
     crate::zone_casts::widen_expr(&mut rewritten, columns);
-    // the row evaluator cannot run a subquery: each runs here, now
     if let Some(resolver) = subquery_resolver {
         let mut failure: Option<EvalError> = None;
         substitute_locals_visiting(&mut rewritten, locals, &mut |node| {

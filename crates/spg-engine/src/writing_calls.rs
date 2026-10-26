@@ -3,80 +3,32 @@
 
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, PlPgSqlStmt, PlPgSqlStmtKind, SelectItem, Statement};
+use spg_sql::ast::{Expr, SelectItem, Statement};
 use spg_storage::{FunctionDef, Value};
 
 use crate::eval::EvalError;
 use crate::{CancelToken, Engine, EngineError, triggers};
 
+mod body_scan;
 mod correlated;
 mod filters;
 pub(crate) mod large_objects;
+mod nested;
 mod per_row;
 mod per_row_dml;
 mod per_row_join;
 mod returning;
 pub(crate) mod sql_bodies;
+
+pub(crate) use body_scan::{block_any, body_writes};
+pub(crate) use nested::{as_callers, is_writing_call_error, writes_in};
 mod subqueries;
 mod values;
 
-/// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
-/// runs (with RETURNING … INTO too), or a CALL or an EXECUTE, which may.
-pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
-    block_any(block, &|k| {
-        let into = matches!(k, PlPgSqlStmtKind::DmlInto { .. });
-        into || matches!(k, PlPgSqlStmtKind::ExecuteDynamic { .. })
-            || matches!(k, PlPgSqlStmtKind::EmbeddedSql(st) if matches!(
-                **st,
-                Statement::Insert(_)
-                    | Statement::Update(_)
-                    | Statement::Delete(_)
-                    | Statement::Merge(_)
-                    | Statement::Truncate { .. }
-                    | Statement::Call { .. }
-            ))
-    })
-}
-
-/// Whether any statement of `block`, at any depth, is one `f` names.
-pub(crate) fn block_any(
-    block: &spg_sql::ast::PlPgSqlBlock,
-    f: &dyn Fn(&PlPgSqlStmtKind) -> bool,
-) -> bool {
-    fn any(stmts: &[PlPgSqlStmt], f: &dyn Fn(&PlPgSqlStmtKind) -> bool) -> bool {
-        stmts.iter().any(|s| {
-            f(&s.kind)
-                || match &s.kind {
-                    PlPgSqlStmtKind::Block(b) => block_any(b, f),
-                    PlPgSqlStmtKind::If {
-                        branches,
-                        else_branch,
-                    } => branches.iter().any(|(_, b)| any(b, f)) || any(else_branch, f),
-                    PlPgSqlStmtKind::Case {
-                        branches,
-                        else_branch,
-                        ..
-                    } => {
-                        branches.iter().any(|(_, b)| any(b, f))
-                            || else_branch.as_deref().is_some_and(|b| any(b, f))
-                    }
-                    PlPgSqlStmtKind::While { body, .. }
-                    | PlPgSqlStmtKind::ForRange { body, .. }
-                    | PlPgSqlStmtKind::Loop { body, .. }
-                    | PlPgSqlStmtKind::ForEach { body, .. }
-                    | PlPgSqlStmtKind::ForQuery { body, .. }
-                    | PlPgSqlStmtKind::ForExecute { body, .. } => any(body, f),
-                    _ => false,
-                }
-        })
-    }
-    any(&block.statements, f) || block.exception_handlers.iter().any(|h| any(&h.body, f))
-}
-
 /// A function that moves a sequence, or a PL/pgSQL one that writes: only a statement
 /// that can write those back may run it.
-fn changes_state(f: &FunctionDef) -> bool {
-    crate::stmt_sequences::names_sequences(&f.body) || writes(f)
+fn changes_state(cat: &spg_storage::Catalog, f: &FunctionDef) -> bool {
+    crate::stmt_sequences::names_sequences(&f.body) || writes_in(cat, f)
 }
 
 /// A PL/pgSQL function whose body writes, or a SQL one.
@@ -106,7 +58,10 @@ impl Engine {
             [
                 spg_sql::lexer::Token::Ident(f),
                 spg_sql::lexer::Token::LParen,
-            ] => cat.functions_on_path(f).iter().any(|d| changes_state(d)),
+            ] => cat
+                .functions_on_path(f)
+                .iter()
+                .any(|d| changes_state(cat, d)),
             _ => false,
         })
     }
@@ -166,9 +121,13 @@ impl Engine {
             };
             // only a name a writing body answers to is probed: the probe
             // runs any other call once more
-            let fns = self.active_catalog().functions_on_path(name);
+            let cat = self.active_catalog();
+            let writing = cat
+                .functions_on_path(name)
+                .iter()
+                .any(|f| writes_in(cat, f));
             let large_object = self.is_large_object_call(n);
-            if failed.is_some() || !large_object && !fns.iter().any(|f| writes(f)) {
+            if failed.is_some() || !large_object && !writing {
                 return false;
             }
             let value = if large_object {

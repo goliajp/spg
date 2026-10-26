@@ -876,9 +876,11 @@ impl core::fmt::Display for EvalError {
                 f,
                 "parameter ${n} referenced but only {bound} bound by client"
             ),
-            Self::StackDepthExceeded => {
-                f.write_str("stack depth limit exceeded (expression nested too deeply)")
-            }
+            Self::StackDepthExceeded => f.write_str(
+                "stack depth limit exceeded\nHINT:  Increase the configuration parameter \
+                 \"max_stack_depth\" (currently 2048kB), after ensuring the platform's stack \
+                 depth limit is adequate.",
+            ),
             Self::WritingCall { def, .. } => write!(
                 f,
                 "function {} writes (INSERT / UPDATE / DELETE), which is supported only when a \
@@ -4389,13 +4391,8 @@ fn eval_function_call_positional(
                         *v = Value::json(alloc::format!("\"{txt}\""));
                     }
                 }
-                // A whole-row reference arrives as a composite whose
-                // fields carry names and values but no types. The row's
-                // own schema is in the context, so the field name is the
-                // way back to the type — and only when the name is
-                // unambiguous, because a joined schema can hold two
-                // columns called `ts` and picking either would be a
-                // guess.
+                // a whole-row composite's fields carry no types: the field name
+                // finds one in the row's schema, when only one column has it
                 Value::Composite(fields) => {
                     for (fname, fv) in fields.iter_mut() {
                         let Value::Timestamp(t) = fv else { continue };
@@ -5360,7 +5357,7 @@ pub fn eval_expr(
     let base = ctx.recursion_base.get();
     if base == 0 {
         ctx.recursion_base.set(sp);
-    } else if base.saturating_sub(sp) > MAX_EVAL_STACK_BYTES {
+    } else if base.saturating_sub(sp) > MAX_EVAL_STACK_BYTES || crate::stack_depth::exceeded() {
         return Err(EvalError::StackDepthExceeded);
     }
     match expr {
@@ -5404,8 +5401,7 @@ pub fn eval_expr(
         // answered by PG (`t`, `f`, and the input-syntax error respectively) and were all refused
         // here with `argument of … must be type boolean, not type text` — the message PG reserves
         // for an operand that really IS text (`''::TEXT AND true`), which stays refused.
-        // Out-of-line and behind a literal-shaped guard: this is the recursive frame the 768 KiB
-        // stack budget is tuned against.
+        // out of line, behind a literal-shaped guard: the recursive frame the stack budget is set by
         Expr::Unary {
             op: spg_sql::ast::UnOp::Not,
             expr,

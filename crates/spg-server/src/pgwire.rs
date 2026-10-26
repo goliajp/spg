@@ -126,7 +126,9 @@ pub fn spawn_listener(
                 let state = Arc::clone(&state);
                 let _ = thread::Builder::new()
                     .name("spg-pgwire-conn".into())
+                    .stack_size(crate::CONN_STACK)
                     .spawn(move || {
+                        spg_engine::stack_depth::set_thread_stack(crate::CONN_STACK);
                         let _guard = claimed.as_ref(); // released with this thread
                         if let Err(e) = handle_conn(stream, &state, claimed.is_none()) {
                             eprintln!("spg-server: pg-wire conn error: {e}");
@@ -214,21 +216,9 @@ fn handle_pg_simple_query(
             return Ok(());
         }
     }
-    // v7.37.x (SPGS PLUCK 红线) — ultra-hot early-out for pure-int
-    // `SELECT <int>` BEFORE the per-query activity-registry update
-    // (RWLock::write + String alloc per query). Liveness probes /
-    // pool keepalives don't need to show up in `spg_stat_activity` —
-    // an integer ping has no diagnostic value to surface there.
-    // Saves ~2-3 µs / query at the floor.
-    // v7.40.12 — ONLY outside a transaction block. A pool keepalive is
-    // sent in autocommit, which is the whole population this fast path
-    // exists for; inside a block `SELECT 1` is a query like any other,
-    // and PG counts it. Answering it here meant the engine never saw a
-    // statement run, so `BEGIN; SELECT 1; SET TRANSACTION ISOLATION
-    // LEVEL SERIALIZABLE` was ACCEPTED where PG raises 25001 — the
-    // refusal keys on the transaction's statement counter, and the
-    // counter had not moved. `SELECT * FROM t` in the same position
-    // refused correctly, which is what named the shortcut.
+    // a pool keepalive `SELECT <int>` answered before the activity registry,
+    // outside a transaction block only: inside one it is a statement PG
+    // counts (`BEGIN; SELECT 1; SET TRANSACTION ISOLATION …` is 25001)
     if *tx_state == b'I' {
         let trimmed_bytes = trim_ascii(sql_bytes);
         let trimmed_bytes = if trimmed_bytes.last() == Some(&b';') {

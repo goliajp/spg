@@ -2373,11 +2373,11 @@ pub(crate) const PG_GUC_CONTEXTS: &[(&str, &str, &str, &str, &str, &str, &str, &
     (
         "max_stack_depth",
         "superuser",
-        "100kB",
+        "2MB",
         "integer",
         "Resource Usage / Memory",
         "kB",
-        "100",
+        "2048",
         "Sets the maximum stack depth, in kilobytes.",
     ),
     (

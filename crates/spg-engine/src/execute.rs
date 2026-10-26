@@ -183,6 +183,7 @@ impl Engine {
         // the store on drop so nested or sibling engines don't see
         // ours. No-op in release builds (feature off).
         let _inj = self.enter_injection_scope();
+        let _stack = crate::stack_depth::enter();
         // v7.39 (read01 round 46) — NOTICEs are per-statement: clear the
         // buffer here so one statement's "…, skipping" can never leak into
         // the next one's NoticeResponse batch.
@@ -1622,21 +1623,9 @@ impl Engine {
         // Caught by spg-sqlx's first transaction-visibility test.
         let saved = self.current_tx;
         self.current_tx = Some(tx_id);
-        // v7.38 Epic P (panic isolation) — Slice 2: route the
-        // prepared / extended-query path (the one sqlx / asyncpg / most
-        // drivers actually use via pgwire `Bind`+`Execute`) through the
-        // SAME `catch_unwind` firewall as the simple-query path (Slice 1,
-        // `execute_inner_catching`). A panic in an extended-protocol
-        // statement is caught inside the engine, the in-flight tx is
-        // rolled back (shared `discard_tx_on_panic`), and the caller sees
-        // an ordinary `EngineError::Internal` — never a poisoned write
-        // guard or an aborted process. `current_tx` is `Some(IMPLICIT_TX)`
-        // for the duration, so a caught panic rolls back the right tx; the
-        // `saved` restore below still runs because the catch converts the
-        // unwind into a normal `Result` return.
-        // 9.1.0 — the same wall-clock window the simple-query path
-        // opens, so this protocol's statements reach `spg_stat_query`
-        // and the slow-query log too.
+        // the extended protocol behind the simple path's `catch_unwind`: a
+        // panic rolls the transaction back and is an `EngineError::Internal`;
+        // the same window reaches `spg_stat_query` and the slow-query log
         let start_us = self.stat_window(sql);
         let result = self.execute_stmt_catching(stmt, cancel);
         if let Ok(ok) = &result {

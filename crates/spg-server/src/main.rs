@@ -38,6 +38,10 @@ mod hba_view;
 mod logical;
 mod login_limits;
 mod mysqlwire;
+
+/// A connection thread's stack: a statement may nest calls that each run a
+/// statement of their own; the engine measures it to error before the end.
+pub(crate) const CONN_STACK: usize = 16 * 1024 * 1024;
 mod pgwire;
 mod replication;
 mod scram;
@@ -2351,18 +2355,9 @@ fn run(
         &cold_segment_paths,
     )?;
 
-    // v7.40.11 — validate the `-c` settings by APPLYING them, which is
-    // the same rule `SET` uses rather than a second list that could
-    // drift from it. A name the server does not know stops the boot and
-    // says which one: accepting a setting and discarding it is the
-    // worst of the three available behaviours, and that is exactly what
-    // the startup packet was doing (sentori §3.13).
-    // 8.0.2 — as an AST, for the reason the startup-packet path in
-    // `pgwire.rs` says at length: a value pasted into a `SET` and
-    // reparsed is a value that can carry a quote, a semicolon or a
-    // newline. `-c client_encoding='utf-8'` is the same shape asyncpg
-    // sends, and it broke the same way. One construction, both
-    // channels.
+    // the `-c` settings are validated by applying them as `SET` does, so an
+    // unknown name stops the boot and says which; built as an AST, as the
+    // startup packet's are, since a reparsed value can carry a quote or `;`
     for (k, v) in &boot_gucs {
         let stmt = spg_sql::ast::Statement::SetParameter {
             name: k.clone(),
