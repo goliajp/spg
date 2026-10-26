@@ -47,14 +47,21 @@ pub(crate) fn literal_beside_typed(
 }
 
 /// `l op r` where one side is a quoted literal still untyped, read as the
-/// other side's type of any dimension (`v * '[0.5,2]'`, `v || '[9]'`).
+/// other side's type of any dimension (`v * '[0.5,2]'`, `v <-> '[9,9]'`).
 fn literal_beside(
     op: BinOp,
     (lhs, l): (&Expr, &Value<'static>),
     (rhs, r): (&Expr, &Value<'static>),
 ) -> Option<Result<Value<'static>, EvalError>> {
-    if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Concat) {
-        return None;
+    let distance = match op {
+        BinOp::L2Distance => "<->",
+        BinOp::InnerProduct => "<#>",
+        BinOp::CosineDistance => "<=>",
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Concat => "",
+        _ => return None,
+    };
+    if !distance.is_empty() {
+        return crate::eval::pgvector::operator_beside(distance, (lhs, l), (rhs, r));
     }
     let unknown = crate::eval::is_unknown_string_literal;
     let read = |s: &str, like: &Value<'_>| {

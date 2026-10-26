@@ -942,8 +942,8 @@ pub(crate) fn apply_binary(
             )))
         }
         BinOp::L2Distance => l2_distance(l, r),
-        BinOp::InnerProduct => inner_product(l, r),
-        BinOp::CosineDistance => cosine_distance(l, r),
+        BinOp::InnerProduct => vector_distance("<#>", &l, &r),
+        BinOp::CosineDistance => vector_distance("<=>", &l, &r),
         // jsonb `||` merges or appends, text `||` concatenates, and tsquery
         // `||` is boolean OR (claimed before text concatenation)
         BinOp::Concat if matches!(l, Value::TsQuery(_)) && matches!(r, Value::TsQuery(_)) => {
@@ -3125,79 +3125,20 @@ fn text_concat<'a>(l: &'a Value<'static>, r: &'a Value<'static>) -> Value<'stati
     }
 }
 
-/// pgvector inner-product `<#>`. Returns the *negative* dot product so
-/// smaller still means more similar — same convention as pgvector.
-fn inner_product(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, EvalError> {
-    let (a, b) = unwrap_vec_pair(l, r, "<#>")?;
-    let mut dot: f64 = 0.0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        dot += f64::from(*x) * f64::from(*y);
-    }
-    Ok(Value::Float(-dot))
-}
-
-/// pgvector cosine distance `<=>` — `1 - (a·b) / (‖a‖ ‖b‖)`. A zero-norm
-/// operand produces NaN (matches pgvector).
-fn cosine_distance(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, EvalError> {
-    let (a, b) = unwrap_vec_pair(l, r, "<=>")?;
-    let mut dot: f64 = 0.0;
-    let mut na: f64 = 0.0;
-    let mut nb: f64 = 0.0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        let xf = f64::from(*x);
-        let yf = f64::from(*y);
-        dot += xf * yf;
-        na += xf * xf;
-        nb += yf * yf;
-    }
-    let denom = sqrt_newton(na) * sqrt_newton(nb);
-    if denom == 0.0 {
-        return Ok(Value::Float(f64::NAN));
-    }
-    Ok(Value::Float(1.0 - dot / denom))
-}
-
-fn unwrap_vec_pair(
-    l: Value<'static>,
-    r: Value<'static>,
-    op: &str,
-) -> Result<(Vec<f32>, Vec<f32>), EvalError> {
-    // v6.0.1: SQ8 cells coming through the SQL evaluator are
-    // dequantised to f32 here so the existing scalar distance
-    // arithmetic stays intact. HNSW kNN search continues to use
-    // the asymmetric ADC variant inside `cell_to_query_metric_
-    // distance` — this path only runs when a vector expression
-    // lands in the evaluator (full-scan ORDER BY, SELECT
-    // projection of `v <-> $1`, etc.).
-    let to_f32 = |v: Value| -> Option<Vec<f32>> {
-        match v {
-            Value::Vector(a) => Some(a.into_owned()),
-            Value::Sq8Vector(q) => Some(spg_storage::quantize::dequantize(&q)),
-            // v6.0.3: bit-exact dequant for halfvec cells.
-            Value::HalfVector(h) => Some(h.to_f32_vec()),
-            _ => None,
-        }
-    };
-    // 9.0.0 — name the two sides the way PG names them. It used to print
-    // the Rust `Debug` of an `Option<DataType>`, so `'cat' <-> 'hat'`
-    // answered `<-> requires two vectors, got Some(Text) and Some(Text)`.
-    let (l_name, r_name) = (
-        super::strings::pg_typeof_name(&l),
-        super::strings::pg_typeof_name(&r),
-    );
-    match (to_f32(l), to_f32(r)) {
-        (Some(a), Some(b)) => {
-            if a.len() != b.len() {
-                return Err(EvalError::TypeMismatch {
-                    detail: format!("vector dim mismatch in {op}: {} vs {}", a.len(), b.len()),
-                });
-            }
-            Ok((a, b))
-        }
-        _ => Err(EvalError::TypeMismatch {
-            detail: format!("operator does not exist: {l_name} {op} {r_name}"),
-        }),
-    }
+/// pgvector's `<->`, `<#>` and `<=>` over two vectors.
+fn vector_distance(op: &str, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'static>, EvalError> {
+    super::pgvector::operator(op, l, r).unwrap_or_else(|| {
+        let (l, r) = (
+            super::strings::pg_typeof_name(l),
+            super::strings::pg_typeof_name(r),
+        );
+        Err(EvalError::TypeMismatch {
+            detail: format!(
+                "operator does not exist: {l} {op} {r}\nHINT:  No operator matches the given \
+                 name and argument types. You might need to add explicit type casts."
+            ),
+        })
+    })
 }
 
 /// Numeric arithmetic with widening.
@@ -3703,17 +3644,7 @@ fn l2_distance(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, E
     if let Some(d) = geo_pair_distance(&l, &r) {
         return Ok(Value::Float(d));
     }
-    // v6.0.1: route both operands through `unwrap_vec_pair` so SQ8
-    // cells dequantise on the way in. Sub-f64 precision loss is
-    // negligible vs the dequantisation noise the SQ8 path already
-    // ships with.
-    let (a, b) = unwrap_vec_pair(l, r, "<->")?;
-    let mut sum: f64 = 0.0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        let d = f64::from(*x) - f64::from(*y);
-        sum += d * d;
-    }
-    Ok(Value::Float(sqrt_newton(sum)))
+    vector_distance("<->", &l, &r)
 }
 
 /// Self-built `sqrt` for `f64` — `std::f64::sqrt` lives in `std`, which the

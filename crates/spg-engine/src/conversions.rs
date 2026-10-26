@@ -6110,24 +6110,20 @@ pub(crate) fn coerce_value(
                 None
             }
         }
-        // text, and a vector of any kind, into a vector or halfvec column
-        (
-            v @ (Value::Text(_) | Value::Vector(_) | Value::HalfVector(_) | Value::Sq8Vector(_)),
-            DataType::Vector { dim, encoding },
-        ) => Some(
-            eval::cast::vector::convert(&v, dim, encoding)
-                .expect("a vector or text")
-                .map_err(EngineError::Eval)?,
-        ),
-        // v7.16.1 — Text → TSVECTOR auto-coerce for the
-        // INSERT-side wire path (mailrs round-9 A.2.a). PG
-        // implicitly promotes the TEXT literal at INSERT into a
-        // TSVECTOR column; SPG previously rejected with a hard
-        // type mismatch, blocking 23,276 pg_dump rows into
-        // `messages.search_vector`. We route through the same
-        // `decode_tsvector_external` the `::tsvector` cast
-        // already uses, so PG-canonical forms (`'word'`,
-        // `'word:1A,2B'`, multi-lexeme, empty `''`) all parse.
+        // text, a vector of any kind and a number array into a vector or
+        // halfvec column, and a vector into real[], as pgvector casts them
+        (v, DataType::Vector { dim, encoding })
+            if let Some(cast) = eval::cast::vector::convert(&v, dim, encoding) =>
+        {
+            Some(cast.map_err(EngineError::Eval)?)
+        }
+        (Value::Vector(a), DataType::RealArray) => {
+            Some(Value::RealArray(a.iter().map(|x| Some(*x)).collect()))
+        }
+        (Value::HalfVector(h), DataType::RealArray) => Some(Value::RealArray(
+            h.to_f32_vec().into_iter().map(Some).collect(),
+        )),
+        // text into tsvector, as the `::tsvector` cast reads it
         (Value::Text(s), DataType::TsVector) => {
             let lexs = eval::decode_tsvector_external(&s).map_err(|e| {
                 EngineError::Eval(EvalError::TypeMismatch {
@@ -6619,8 +6615,9 @@ pub(crate) fn pg_type_name_for_error(t: DataType) -> alloc::string::String {
         D::XmlArray => Some(D::Xml),
         _ => None,
     };
-    match elem {
-        Some(e) => alloc::format!("{}[]", crate::system_catalog::pg_data_type_text(e)),
-        None => crate::system_catalog::pg_data_type_text(t),
+    match (elem, crate::system_catalog::extension_types::type_of(t)) {
+        (Some(e), _) => alloc::format!("{}[]", crate::system_catalog::pg_data_type_text(e)),
+        (None, Some(name)) => alloc::string::String::from(name),
+        (None, None) => crate::system_catalog::pg_data_type_text(t),
     }
 }

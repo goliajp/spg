@@ -881,6 +881,7 @@ mod e2e_values_session_zone_920;
 mod e2e_varchar_array_concat_920;
 mod e2e_varchar_arrays_920;
 mod e2e_vector;
+mod e2e_vector_functions_920;
 mod e2e_view_acls_920;
 mod e2e_view_column_grants_920;
 mod e2e_view_defaults_920;

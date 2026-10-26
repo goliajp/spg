@@ -26,7 +26,7 @@ pub(crate) fn named_target(name: &str) -> Option<DataType> {
 }
 
 /// `v` as a vector of `encoding` and, unless 0, `dim` dimensions; `None`
-/// where `v` is neither a vector of some kind nor text.
+/// where `v` is not a vector of some kind, text or a number array.
 pub(crate) fn convert(
     v: &Value<'_>,
     dim: u32,
@@ -41,7 +41,7 @@ pub(crate) fn convert(
             Ok(cells) => cells,
             Err(e) => return Some(Err(e)),
         },
-        _ => return None,
+        _ => return crate::eval::pgvector::from_array(v, dim, encoding),
     };
     Some(build(cells, dim, encoding))
 }

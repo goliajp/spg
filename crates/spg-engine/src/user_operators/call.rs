@@ -60,6 +60,13 @@ pub(crate) fn eval(
     {
         return Ok(v);
     }
+    // pgvector's `<+>`, `<~>` and `<%>`, which the grammar does not know
+    if let (Some(le), Some(l)) = (left, &lv)
+        && let Some(answer) = crate::eval::pgvector::operator(name, l, &rv)
+            .or_else(|| crate::eval::pgvector::operator_beside(name, (le, l), (right, &rv)))
+    {
+        return answer;
+    }
     let lt = left
         .zip(lv.as_ref())
         .and_then(|(e, v)| operand_type(e, v, ctx));

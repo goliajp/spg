@@ -49,6 +49,7 @@ pub(crate) mod functions;
 mod inet;
 mod json_concat;
 pub(crate) mod math;
+pub(crate) mod pgvector;
 pub(crate) mod reg_arrays;
 pub(crate) mod reg_types;
 mod regexp;
@@ -2019,13 +2020,9 @@ fn apply_binary_mysql_unsigned(
         };
         let in_range = out.is_some_and(|v| (0..=i128::from(u64::MAX)).contains(&v));
         if !in_range {
-            // MariaDB names the offending expression in the message, with
-            // minimal parentheses — `a * 0 - 1`, not `((a * 0) - 1)`.
-            // `pretty_expr` is the deparser that already produces that
-            // shape. Residual, recorded rather than faked: MariaDB writes
-            // its columns fully qualified in backticks
-            // (`db`.`tbl`.`col`), and the database name is not something
-            // the evaluation context carries.
+            // MariaDB names the offending expression with minimal parentheses
+            // (`a * 0 - 1`); it also writes columns as `db`.`tbl`.`col`, and
+            // the evaluation context does not carry the database name
             return Err(EvalError::TypeMismatch {
                 detail: alloc::format!(
                     "BIGINT UNSIGNED value is out of range in '{}'",
@@ -3508,6 +3505,11 @@ fn eval_function_call_arm(
     if let Some(texts) = timestamptz_args_as_text(name, args, ctx) {
         return eval_function_call_arm(name, &texts, row, ctx);
     }
+    if let Some(v) = pgvector::untyped_call(name, args, ctx, |typed| {
+        eval_function_call_arm(name, typed, row, ctx)
+    }) {
+        return v;
+    }
     if let Some(v) = null_array_concat::append_call(name, args, row, ctx) {
         return v;
     }
@@ -4250,13 +4252,9 @@ fn eval_function_call_positional(
         }
         return apply_function(name, &[v], ctx);
     }
-    // v7.37 D.1 — COALESCE result-type coercion. PG gives COALESCE the
-    // common type of its branches, so a typed sibling (`NULL::time`,
-    // `col::time`) makes the whole expression that type and an untyped
-    // string-literal branch is coerced to it. Without this,
-    // `COALESCE(NULL::time, '12:00')::text` rendered the raw `12:00`
-    // instead of `12:00:00`. Only kicks in when the picked value is a
-    // bare Text and a non-text cast-target sibling exists.
+    // COALESCE takes the common type of its branches: a typed sibling
+    // (`NULL::time`) coerces an untyped literal branch, so
+    // `COALESCE(NULL::time, '12:00')::text` is `12:00:00`
     if name.eq_ignore_ascii_case("coalesce") && !args.is_empty() {
         // a branch past the first non-NULL one is read only for its type
         // (`COALESCE(1, 2.5)` is numeric), and its error is discarded:

@@ -1228,21 +1228,9 @@ fn apply_function_dispatch(
                     Ok(Value::Int(i32::try_from(t.chars().count()).unwrap_or(i32::MAX)))
                 }
                 Value::Text(s) => {
-                    // v7.36 (perf — mailrs Ask 1) — ASCII fast path.
-                    // `s.is_ascii()` is SIMD-vectorised; for the 1 KB
-                    // ASCII bodies in the storage / contact baselines
-                    // it's ~50 ns vs the 1 µs `s.chars().count()`
-                    // walk. PG `length(text)` returns character count,
-                    // which equals byte count when ASCII.
-                    //
-                    // v7.39 (round 348, M3) — except that MySQL's LENGTH
-                    // counts BYTES: MariaDB 11 answers 6 for 'héllo' and 9
-                    // for '日本語' where PG answers 5 and 3 (measured).
-                    // SPG answered PG's number on a MySQL session, so a
-                    // length check over multi-byte data was quietly short —
-                    // no error, just a smaller number than the client's
-                    // own database gives. CHAR_LENGTH is the character
-                    // count in BOTH dialects and is untouched.
+                    // characters, which an ASCII string counts as bytes
+                    // without walking it; MySQL's LENGTH counts bytes
+                    // ('héllo' is 6), its CHAR_LENGTH characters
                     let bytes = ctx.mysql_dialect && name == "length";
                     let n = if bytes || s.is_ascii() {
                         i32::try_from(s.len()).unwrap_or(i32::MAX)
@@ -18574,6 +18562,9 @@ fn apply_function_dispatch(
             }
             if let Some(v) = operator_call::call(other, args)? {
                 return Ok(v);
+            }
+            if let Some(v) = super::pgvector::call(other, args) {
+                return v;
             }
             // a window function (prokind `w` in pg_proc) called without OVER
             // gets PG's sentence, not `function lag(integer) does not exist`

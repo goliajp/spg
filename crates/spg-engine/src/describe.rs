@@ -10,6 +10,7 @@
 
 mod bits;
 mod concat;
+mod distances;
 mod json_table;
 mod lateral;
 pub(crate) mod params;
@@ -596,16 +597,10 @@ pub(crate) fn numeric_rank(t: DataType) -> Option<u8> {
     }
 }
 
-/// v7.38 (read01) — the PG common type for a set of sibling branch/argument
-/// types (`CASE`, `COALESCE`, `GREATEST`/`LEAST`, `NULLIF`). A safe subset of
-/// PG's type resolution; `None` for anything ambiguous, which leaves the
-/// value untouched:
-///   * all numeric-category → the widest (int ∪ numeric → numeric,
-///     … ∪ float8 → float8);
-///   * DATE/TIMESTAMP/TIMESTAMPTZ with at least one timestamp[tz] →
-///     timestamptz if any is tz, else timestamp (all are the same UTC
-///     instant, so widening is lossless);
-///   * exactly one concrete non-TEXT type mixed with TEXT → that type.
+/// The common type of sibling branches or arguments (`CASE`, `COALESCE`,
+/// `GREATEST`, `NULLIF`), a safe subset of PG's resolution: numbers widen,
+/// a date or timestamp beside a timestamp[tz] is that, one other type
+/// beside text is that type; `None` where it is ambiguous.
 pub(crate) fn common_type(types: &[DataType]) -> Option<DataType> {
     let mut distinct: Vec<&DataType> = Vec::new();
     for t in types {
@@ -726,16 +721,11 @@ pub(crate) fn describe_expr(e: &Expr, schema_cols: &[ColumnSchema]) -> Option<Ex
     describe_expr_in(e, schema_cols, None)
 }
 
-/// 8.0.3 — the shape of an expression that IS an output column: the
-/// static walk, with a computed expression's TYPE taken from evaluating it
-/// on representative values. The value the wire carries is the
-/// evaluator's, so the type a result announces has to be too. The name,
-/// and every other kind of expression, keep the static answer. See
-/// `describe_sample`.
-///
-/// Called only where a result's columns are decided — Describe and the
-/// executor's projection — and never from `describe_expr_in`, which the
-/// evaluator calls per row.
+/// The shape of an expression that is an output column: the static walk,
+/// with a computed expression's type taken from evaluating it on
+/// representative values (`describe_sample`), since the wire carries the
+/// evaluator's value. Called only where a result's columns are decided,
+/// never per row from `describe_expr_in`.
 pub(crate) fn describe_output_expr(
     e: &Expr,
     schema_cols: &[ColumnSchema],
@@ -929,15 +919,15 @@ pub(crate) fn describe_expr_in(
                 nullable: true,
             })
         }
-        // the predicate shapes, every one of which is BOOLEAN in PG (verified against PG18's own
-        // view columns, 2026-08-19). They had no arm at all, so a select item whose TOP-LEVEL
-        // expression was one of them fell to the `None` below, and Describe answered the whole
-        // statement with NO COLUMNS — a client asking what `SELECT id, k IS NOT NULL AS addressable
-        // FROM …` returns was told nothing at all. Nested inside another operator they already
-        // described, because the arm that consumed them (Binary, Case) never asked what they were;
-        // that is why `(a IS NOT NULL AND b IS NOT NULL)` worked and `a IS NOT NULL` did not.
-        // sentori hit three of these; the rest were the same hole and are closed with them rather
-        // than left for the next report.
+        // the predicate shapes, each boolean; without an arm a top-level one
+        // left Describe with no columns at all
+        Expr::UserOperator {
+            name,
+            left: Some(lhs),
+            ..
+        } if matches!(name.as_str(), "<+>" | "<~>" | "<%>") => {
+            distances::over(lhs, schema_cols, cat)
+        }
         Expr::IsNull { .. }
         | Expr::BoolTest { .. }
         | Expr::Like { .. }
@@ -1147,6 +1137,11 @@ pub(crate) fn describe_expr_in(
                     nullable: true,
                 }),
                 B::Concat => concat::shape(lhs, rhs, schema_cols, cat),
+                B::L2Distance | B::InnerProduct | B::CosineDistance
+                    if let Some(shape) = distances::over(lhs, schema_cols, cat) =>
+                {
+                    Some(shape)
+                }
                 // hstore's `->`: a value, or an array of them
                 B::JsonGet
                     if describe_expr_in(lhs, schema_cols, cat).map(|s| s.ty)
@@ -1279,7 +1274,11 @@ fn function_return_shape(
 ) -> Option<ExprShape> {
     let lc = name.to_ascii_lowercase();
     let first = args.first().and_then(|a| describe_expr(a, schema_cols));
-    if let Some(ty) = first.as_ref().and_then(|f| bits::function(&lc, f.ty)) {
+    if let Some(ty) = first
+        .as_ref()
+        .and_then(|f| bits::function(&lc, f.ty))
+        .or_else(|| crate::eval::pgvector::result_type(&lc, args, schema_cols))
+    {
         return Some(ExprShape {
             name: lc,
             ty,

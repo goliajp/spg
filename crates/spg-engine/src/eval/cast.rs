@@ -2493,18 +2493,15 @@ pub use super::vector_text::parse_vector_text;
 /// Parse a `Value::text("[1.0, 2.0, 3.0]")` into a `Value::vector(..)`. Mirrors
 /// pgvector's `'[..]'::vector` cast. NULL casts as NULL.
 pub fn cast_to_vector(v: Value) -> Result<Value<'static>, EvalError> {
-    match v {
-        Value::Null => Ok(Value::Null),
-        v @ (Value::Vector(_) | Value::HalfVector(_) | Value::Sq8Vector(_) | Value::Text(_)) => {
-            vector::convert(&v, 0, spg_storage::VecEncoding::F32).expect("a vector or text")
-        }
-        other => Err(EvalError::TypeMismatch {
-            detail: format!(
-                "::vector requires text input, got {}",
-                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-            ),
-        }),
+    if v.is_null() {
+        return Ok(Value::Null);
     }
+    vector::convert(&v, 0, spg_storage::VecEncoding::F32).unwrap_or_else(|| {
+        let from = crate::conversions::pg_type_name_for_error_opt(v.data_type());
+        Err(EvalError::TypeMismatch {
+            detail: format!("cannot cast type {from} to vector"),
+        })
+    })
 }
 
 #[cfg(test)]

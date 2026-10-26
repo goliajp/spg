@@ -273,4 +273,5 @@ pub(crate) fn supplying_extension(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(f, _)| f.eq_ignore_ascii_case(name))
         .map(|(_, e)| *e)
+        .or_else(|| crate::eval::pgvector::supplies(name).then_some("vector"))
 }
