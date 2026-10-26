@@ -81,3 +81,23 @@ fn database_ddl_includes_tables_and_users() {
     assert!(ddl.contains("CREATE TABLE u"));
     assert!(ddl.contains("NOT NULL"));
 }
+
+#[test]
+fn halfvec_columns_round_trip_through_table_ddl() {
+    let ddl_of = |eng: &mut Engine| {
+        let got = rows_of(eng.execute("SELECT ddl FROM spg_table_ddl").unwrap());
+        match &got[0][0] {
+            Value::Text(s) => s.to_string(),
+            other => panic!("expected text ddl, got {other:?}"),
+        }
+    };
+    let mut eng = Engine::new();
+    eng.execute("CREATE TABLE h (a halfvec, b halfvec(3))")
+        .unwrap();
+    let ddl = ddl_of(&mut eng);
+    assert_eq!(ddl, "CREATE TABLE h (a HALFVEC, b HALFVEC(3))");
+
+    let mut eng2 = Engine::new();
+    eng2.execute(&ddl).unwrap();
+    assert_eq!(ddl_of(&mut eng2), ddl);
+}

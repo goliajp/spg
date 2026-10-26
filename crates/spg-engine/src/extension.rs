@@ -215,6 +215,7 @@ const EXTENSION_FUNCTIONS: &[(&str, &str)] = &[
     ("uuid_ns_x500", "uuid-ossp"),
     // the extension types' send functions
     ("vector_send", "vector"),
+    ("halfvec_send", "vector"),
     ("hstore_send", "hstore"),
     ("akeys", "hstore"),
     ("avals", "hstore"),

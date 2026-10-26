@@ -1,6 +1,7 @@
 //! The binary forms of the extension types, as their own send and receive
 //! functions write and read them: pgvector's `vector` (a 16-bit dimension
-//! count, a 16-bit zero, then each element as a 4-byte float) and
+//! count, a 16-bit zero, then each element as a 4-byte float), `halfvec`
+//! (the same with each element as its 2 bytes of half precision) and
 //! `hstore` (a pair count, then each key and value length-prefixed, a NULL
 //! value's length -1, in hstore's own order of its keys).
 
@@ -25,6 +26,45 @@ pub fn vector_send(v: &Value<'_>) -> Option<Vec<u8>> {
         out.extend_from_slice(&x.to_be_bytes());
     }
     Some(out)
+}
+
+/// A halfvec's binary form; `None` for a value that is not one.
+#[must_use]
+pub fn halfvec_send(v: &Value<'_>) -> Option<Vec<u8>> {
+    let Value::HalfVector(h) = v else {
+        return None;
+    };
+    let mut out = Vec::with_capacity(4 + h.bytes.len());
+    out.extend_from_slice(&u16::try_from(h.dim()).ok()?.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    for b in h.bytes.as_chunks::<2>().0 {
+        out.extend_from_slice(&u16::from_le_bytes(*b).to_be_bytes());
+    }
+    Some(out)
+}
+
+/// A halfvec's binary form read back, each element widened.
+///
+/// # Errors
+/// Bytes that are not one.
+pub fn halfvec_recv(bytes: &[u8]) -> Result<Vec<f32>, String> {
+    let short = || String::from("insufficient data left in message");
+    let head = bytes.get(..4).ok_or_else(short)?;
+    let dim = usize::from(u16::from_be_bytes([head[0], head[1]]));
+    let body = &bytes[4..];
+    if body.len() != dim * 2 {
+        return Err(short());
+    }
+    Ok(body
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| {
+            f32::from_bits(spg_storage::halfvec::f16_to_f32_bits(u16::from_be_bytes(
+                *c,
+            )))
+        })
+        .collect())
 }
 
 /// An hstore's binary form.

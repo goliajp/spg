@@ -105,12 +105,12 @@ pub(super) fn check(
         Some(DataType::Vector { encoding, .. }) => Some(encoding == VecEncoding::F16),
         _ => None,
     };
-    // a vector's `+ - *` take another of its type, or an untyped literal
+    // a vector's `+ - *` take a vector or a halfvec, or an untyped literal
     let defined = match (half(lt), half(rt)) {
         (None, None) => !(lt.is_some_and(without_arithmetic) || rt.is_some_and(without_arithmetic)),
         (l, r) => {
             matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                && (l == r || lt.is_none() || rt.is_none())
+                && (l.is_some() && r.is_some() || lt.is_none() || rt.is_none())
         }
     };
     if defined {

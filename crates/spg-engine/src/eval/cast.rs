@@ -8,6 +8,8 @@
 //! tsquery casts defer to the FTS codecs re-exported from
 //! `eval::textsearch`.
 
+pub(crate) mod vector;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -375,16 +377,13 @@ pub fn cast_value_ref_in(
         }
         _ => v,
     };
-    // `vector(n)` takes a vector of n dimensions only, in pgvector's words
+    // `vector(n)`, `halfvec`, `halfvec(n)`
     if let CastTarget::Named(n) = target
-        && let Some(dim) = vector_dim(n)
+        && let Some(spg_storage::DataType::Vector { dim, encoding }) = vector::named_target(n)
     {
-        let v = cast_to_vector(v)?;
-        return match &v {
-            Value::Vector(x) if x.len() != dim => Err(EvalError::TypeMismatch {
-                detail: format!("expected {dim} dimensions, not {}", x.len()),
-            }),
-            _ => Ok(v),
+        return match vector::convert(&v, dim, encoding) {
+            Some(out) => out,
+            None => cast_to_vector(v),
         };
     }
     match target {
@@ -1433,14 +1432,11 @@ pub(crate) fn unknown_type_error_text(name: &str) -> alloc::string::String {
     alloc::format!("type \"{shown}\" does not exist")
 }
 
-/// The dimension count `vector(n)` names.
-fn vector_dim(name: &str) -> Option<usize> {
-    let d = name.strip_prefix("vector(")?.strip_suffix(')')?;
-    d.parse().ok()
-}
-
 pub(crate) fn builtin_target_resolves(name: &str, mysql: bool) -> bool {
-    if name == "__bit_literal" || bit_cast_width(name).is_some() || vector_dim(name).is_some() {
+    if name == "__bit_literal"
+        || bit_cast_width(name).is_some()
+        || vector::named_target(name).is_some()
+    {
         return true;
     }
     crate::conversions::with_lower_name(name, |lower| {
@@ -2499,8 +2495,9 @@ pub use super::vector_text::parse_vector_text;
 pub fn cast_to_vector(v: Value) -> Result<Value<'static>, EvalError> {
     match v {
         Value::Null => Ok(Value::Null),
-        Value::Vector(v) => Ok(Value::vector(v.into_owned())),
-        Value::Text(s) => super::vector_text::read_vector(&s, false).map(Value::vector),
+        v @ (Value::Vector(_) | Value::HalfVector(_) | Value::Sq8Vector(_) | Value::Text(_)) => {
+            vector::convert(&v, 0, spg_storage::VecEncoding::F32).expect("a vector or text")
+        }
         other => Err(EvalError::TypeMismatch {
             detail: format!(
                 "::vector requires text input, got {}",

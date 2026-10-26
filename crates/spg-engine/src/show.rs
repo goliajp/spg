@@ -1006,10 +1006,7 @@ fn prefix_of(idx_name: &str, cat: &spg_storage::Catalog, table: &str) -> Option<
 
 fn render_data_type(ty: DataType) -> String {
     match ty {
-        // v8.0 — `void` is never a column type, so this renderer (which
-        // names column types for SHOW CREATE TABLE / SHOW COLUMNS) can
-        // only reach it through a value that has no business being in a
-        // schema. Named rather than folded into TEXT so it is visible.
+        // never a column type: named, not folded into TEXT, so a stray one shows
         DataType::Void => "void".into(),
         DataType::SmallInt => "SMALLINT".into(),
         DataType::Int => "INT".into(),
@@ -1042,7 +1039,8 @@ fn render_data_type(ty: DataType) -> String {
             spg_storage::VecEncoding::F32 if dim == 0 => "VECTOR".into(),
             spg_storage::VecEncoding::F32 => alloc::format!("VECTOR({dim})"),
             spg_storage::VecEncoding::Sq8 => alloc::format!("VECTOR({dim}) USING SQ8"),
-            spg_storage::VecEncoding::F16 => alloc::format!("VECTOR({dim}) USING HALF"),
+            spg_storage::VecEncoding::F16 if dim == 0 => "HALFVEC".into(),
+            spg_storage::VecEncoding::F16 => alloc::format!("HALFVEC({dim})"),
         },
         DataType::Numeric { precision, scale } => {
             alloc::format!("NUMERIC({precision},{scale})")

@@ -16,10 +16,8 @@ pub(crate) use calls::{argument_type, overload_types, typed_unknown_args, typed_
 
 /// The name PostgreSQL prints for `ty`, `character varying` or `name`.
 pub(crate) fn type_name(ty: DataType) -> String {
-    match ty {
-        DataType::Vector { .. } => return String::from("vector"),
-        DataType::Hstore => return String::from("hstore"),
-        _ => {}
+    if let Some(name) = crate::system_catalog::extension_types::type_of(ty) {
+        return String::from(name);
     }
     crate::conversions::regtype_oid_to_name(crate::system_catalog::pg_type_oid(ty)).map_or_else(
         || crate::conversions::pg_type_name_for_error(ty),

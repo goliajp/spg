@@ -25,8 +25,6 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement, Statement, UnOp};
 use spg_storage::{Catalog, ColumnSchema, DataType, Value};
 
-use crate::eval::binop::vectors::any_dimension;
-
 pub(crate) use crate::describe_sample::{Dialect, Typing};
 
 /// One-shot describe of a prepared `Statement`.
@@ -885,7 +883,7 @@ pub(crate) fn describe_expr_in(
                 CastTarget::Float => DataType::Float,
                 CastTarget::Text => DataType::Text,
                 CastTarget::Bool => DataType::Bool,
-                CastTarget::Vector => return None,
+                CastTarget::Vector => crate::eval::cast::vector::named_target("vector")?,
                 CastTarget::Date => DataType::Date,
                 CastTarget::Timestamp => DataType::Timestamp,
                 CastTarget::Timestamptz => DataType::Timestamptz,
@@ -903,8 +901,7 @@ pub(crate) fn describe_expr_in(
                 CastTarget::TsQuery => DataType::TsQuery,
                 CastTarget::Uuid => DataType::Uuid,
                 CastTarget::Bytea => DataType::Bytes,
-                // a named type resolves, an unknown one bails; the reg types,
-                // result types only, are not in the column-type table
+                // the reg types, result types only, are not in the column-type table
                 CastTarget::Named(name) if name.eq_ignore_ascii_case("regproc") => {
                     DataType::RegProc
                 }
@@ -921,7 +918,8 @@ pub(crate) fn describe_expr_in(
                         name.trim_matches('"'),
                     )?)
                 }
-                CastTarget::Named(name) => crate::conversions::type_name_to_data_type(name)?,
+                CastTarget::Named(name) => crate::eval::cast::vector::named_target(name)
+                    .or_else(|| crate::conversions::type_name_to_data_type(name))?,
             };
             Some(ExprShape {
                 // a cast is named after its target type when the operand has
@@ -1181,7 +1179,8 @@ pub(crate) fn describe_expr_in(
                         ty = set_types::wider(ty, r.ty);
                     }
                     // an operator's vector answers no declared dimension
-                    let ty = bits::binary(op, ty).unwrap_or(any_dimension(ty));
+                    let ty = bits::binary(op, ty)
+                        .unwrap_or(crate::eval::binop::vectors::any_dimension(ty));
                     Some(ExprShape {
                         name: "?column?".to_string(),
                         ty,
@@ -1421,7 +1420,7 @@ fn function_return_shape(
         "daterange" => (DataType::Range(spg_storage::RangeKind::Date), true),
         // Boolean predicate-returning.
         "starts_with" => (DataType::Bool, true),
-        "vector_send" | "hstore_send" => (DataType::Bytes, true),
+        "vector_send" | "halfvec_send" | "hstore_send" => (DataType::Bytes, true),
         "akeys" | "avals" | "hstore_to_array" => (DataType::TextArray, true),
         "hstore_to_matrix" => (DataType::TextArray2D, true),
         "exist" | "defined" | "isexists" | "isdefined" => (DataType::Bool, true),

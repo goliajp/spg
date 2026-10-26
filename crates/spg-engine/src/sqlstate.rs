@@ -93,16 +93,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     if let EngineError::LockDeadlock = e {
         return (alloc::borrow::Cow::Borrowed("40P01"), e.to_string());
     }
-    {
-        let msg = e.to_string();
-        if msg.contains("canceling statement due to lock timeout") {
-            return (alloc::borrow::Cow::Borrowed("55P03"), msg);
-        }
-    }
     // NOWAIT on a row or table another holds is 55P03, which clients retry on
     {
         let msg = e.to_string();
-        if msg.contains("could not obtain lock on row in relation")
+        if msg.contains("canceling statement due to lock timeout")
+            || msg.contains("could not obtain lock on row in relation")
             || msg.contains("could not obtain lock on relation")
         {
             return (alloc::borrow::Cow::Borrowed("55P03"), msg);
@@ -201,6 +196,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 "42P21"
             } else if msg.contains("\" is declared CONSTANT") {
                 "22005"
+            } else if msg.contains("invalid input syntax for type integer: ") {
+                // a type modifier written as no integer
+                "22P02"
             } else if msg.contains("since it's declared NOT NULL") {
                 "22004"
             } else if msg.contains("cannot have a parameter in function")

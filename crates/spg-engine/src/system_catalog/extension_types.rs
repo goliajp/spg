@@ -13,6 +13,7 @@ use spg_storage::{Catalog, ColumnSchema, DataType, OidClass, Row, Value};
 /// subscript handler as pgvector 0.8 and hstore 1.8 declare them.
 const EXTENSION_TYPES: &[(&str, &str, u8, &str)] = &[
     ("vector", "vector", b'e', "-"),
+    ("vector", "halfvec", b'e', "-"),
     ("hstore", "hstore", b'x', "hstore_subscript_handler"),
 ];
 
@@ -46,6 +47,10 @@ fn installed(cat: &Catalog) -> Vec<(&'static str, &'static str, String, i64)> {
 /// The extension type a column of `ty` holds, by name.
 pub(crate) const fn type_of(ty: DataType) -> Option<&'static str> {
     match ty {
+        DataType::Vector {
+            encoding: spg_storage::VecEncoding::F16,
+            ..
+        } => Some("halfvec"),
         DataType::Vector { .. } => Some("vector"),
         DataType::Hstore => Some("hstore"),
         _ => None,
@@ -78,6 +83,14 @@ pub(crate) fn shown(cat: &Catalog, ty: &str) -> String {
         .map(|(e, ..)| *e);
     match ext.and_then(|e| cat.extensions().get(e)) {
         Some(schema) if !cat.schema_on_path(schema) => alloc::format!("{schema}.{ty}"),
+        _ => String::from(ty),
+    }
+}
+
+/// A type's name, an extension's as the search path needs it.
+pub(crate) fn type_name_shown(cat: Option<&Catalog>, ty: &str) -> String {
+    match cat {
+        Some(cat) if extension_of(ty).is_some() => shown(cat, ty),
         _ => String::from(ty),
     }
 }
@@ -204,7 +217,7 @@ pub(super) fn push_rows(
             ("typsend", proc("send")),
             (
                 "typmodin",
-                if ty == "vector" {
+                if takes_dimensions(ty) {
                     proc("typmod_in")
                 } else {
                     Value::RegProc(0, "-".into())
@@ -221,7 +234,13 @@ pub(super) fn push_rows(
     }
 }
 
-/// vector's array row takes its element's modifier input, as pgvector's.
+/// Whether the type takes a dimension count, as `vector(3)`.
+pub(crate) fn takes_dimensions(ty: &str) -> bool {
+    matches!(ty, "vector" | "halfvec")
+}
+
+/// The array row of a type with dimensions takes its element's modifier
+/// input, as pgvector's.
 pub(super) fn fix_array_rows(cat: &Catalog, schema: &[ColumnSchema], rows: &mut [Row<'static>]) {
     let col = |name: &str| schema.iter().position(|c| c.name == name);
     let (Some(oid_col), Some(modin)) = (col("oid"), col("typmodin")) else {
@@ -229,7 +248,7 @@ pub(super) fn fix_array_rows(cat: &Catalog, schema: &[ColumnSchema], rows: &mut 
     };
     for (_, ty, key, _) in installed(cat)
         .into_iter()
-        .filter(|(_, t, ..)| *t == "vector")
+        .filter(|(_, t, ..)| takes_dimensions(t))
     {
         let Some(arr) = cat.array_type_oid(&key).map(i64::from) else {
             continue;

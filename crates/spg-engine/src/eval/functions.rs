@@ -16574,11 +16574,11 @@ fn apply_function_dispatch(
                 Some(Value::SmallInt(n)) => i64::from(*n),
                 _ => -1,
             };
-            // an extension's type, with vector's dimension count
+            // an extension's type, with a vector's or halfvec's dimension count
             if let Some(cat) = ctx.catalog
                 && let Some((ty, arr)) = crate::system_catalog::extension_types::name_of_oid(cat, oid)
             {
-                let dims = if typmod >= 0 && ty == "vector" {
+                let dims = if typmod >= 0 && crate::system_catalog::extension_types::takes_dimensions(ty) {
                     alloc::format!("({typmod})")
                 } else {
                     String::new()
@@ -18305,17 +18305,13 @@ fn apply_function_dispatch(
                 Err(msg) => Value::text::<String>(msg),
             })
         }
-        // v7.17.0 Phase 3.P0-31 — `pg_typeof(any)` returns the
-        // canonical PG lowercase type name. sqlx / SQLAlchemy /
-        // Diesel emit this during describe; generic ORMs may
-        // branch on it (`CASE WHEN pg_typeof(x) = 'jsonb' ...`).
-        // NULL has no resolved value-level type → 'unknown' per
-        // PG semantics.
+        // the value's type name, NULL's `unknown`; an extension's type with
+        // its schema where the search path does not reach it
         "pg_typeof" => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_typeof"), types: arg_type_list(args) });
             }
-            Ok(Value::text::<String>(pg_typeof_name(&args[0]).into()))
+            Ok(Value::text(crate::system_catalog::extension_types::type_name_shown(ctx.catalog, pg_typeof_name(&args[0]))))
         }
         // v7.17.0 — `nextval` / `currval` / `setval` are handled
         // at the top of this match against the SequenceResolver.
@@ -18528,7 +18524,7 @@ fn apply_function_dispatch(
         "slice" => hstore_fn(name, args),
         "svals" => hstore_fn(name, args),
         "tconvert" => hstore_fn(name, args),
-        "vector_send" => ext_send(name, args),
+        "vector_send" | "halfvec_send" => ext_send(name, args),
         "hstore_send" => ext_send(name, args),
         "show_trgm" => {
             if args.len() != 1 {
@@ -19783,6 +19779,12 @@ fn ext_send(name: &str, args: &[Value<'_>]) -> Result<Value<'static>, EvalError>
     let bytes = match v {
         Value::Null => return Ok(Value::Null),
         Value::Hstore(pairs) => crate::ext_binary::hstore_send(pairs),
+        v if name == "halfvec_send" => {
+            match crate::eval::cast::vector::convert(v, 0, spg_storage::VecEncoding::F16) {
+                Some(half) => crate::ext_binary::halfvec_send(&half?).expect("a halfvec"),
+                None => return Err(refused()),
+            }
+        }
         v => crate::ext_binary::vector_send(v).ok_or_else(refused)?,
     };
     Ok(Value::Bytes(alloc::borrow::Cow::Owned(bytes)))

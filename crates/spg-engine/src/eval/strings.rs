@@ -757,8 +757,6 @@ pub(super) fn format_string(
 /// what real PostgreSQL emits (NOT SPG's UPPERCASE Display shape).
 pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
     match v {
-        // v8.0 — measured on PG 18.6: `pg_typeof(pg_sleep(0.001))` is
-        // `void`. It fell to the "unknown" arm while the value was NULL.
         Value::Void => "void",
         Value::SmallInt(_) => "smallint",
         Value::Int(_) => "integer",
@@ -767,13 +765,11 @@ pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
         Value::Real(_) => "real",
         Value::Text(_) => "text",
         Value::Bool(_) => "boolean",
-        Value::Vector(_) | Value::Sq8Vector(_) | Value::HalfVector(_) => "vector",
+        Value::Vector(_) | Value::Sq8Vector(_) => "vector",
+        Value::HalfVector(_) => "halfvec",
         Value::Numeric { .. } | Value::NumericBig(_) => "numeric",
         Value::Date(_) => "date",
         Value::Time(_) => "time without time zone",
-        // v7.39 (round 755, F31-B6) — fell to the "unknown" arm, so
-        // `pg_typeof(current_time)` had no name even once the keyword
-        // produced a real TIMETZ.
         Value::TimeTz { .. } => "time with time zone",
         // v7.39.13 — MySQL's `YEAR`. It fell to "unknown" below, which
         // is what a value of no type reads as, and this one has a type.

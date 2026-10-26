@@ -120,18 +120,17 @@ pub fn f16_from_f32_bits(bits: u32) -> u16 {
     }
 
     // 3b. Underflow + subnormal range. exp_unbiased < -14:
-    // representable only as subnormal half; below -24 flushes to 0.
+    // representable only as a subnormal half, a multiple of 2^-24; below
+    // 2^-25 it rounds to 0.
     if exp_unbiased < -14 {
-        if exp_unbiased < -24 {
+        if exp_unbiased < -25 {
             return sign << 15;
         }
-        // Subnormal half: the implied leading 1 becomes explicit
-        // and we shift right by (1 - exp_unbiased - (-14)) = (-14 -
-        // exp_unbiased - 1) extra positions on top of the standard
-        // 13-bit mantissa drop.
-        let shift = (1 - 14 - exp_unbiased) as u32; // 1..=10
+        // The f32 is (1.mant) * 2^exp, 24 significant bits with the
+        // leading 1 explicit; as a count of 2^-24 it drops -1 - exp bits.
         let mant_with_lead = mant32 | 0x80_0000;
-        let drop_bits = 13 + shift;
+        #[allow(clippy::cast_sign_loss)]
+        let drop_bits = (-1 - exp_unbiased) as u32; // 14..=24
         let mant16_pre = mant_with_lead >> drop_bits;
         // Round-to-nearest-even on the bits we just dropped.
         let half = 1u32 << (drop_bits - 1);
@@ -633,6 +632,24 @@ mod tests {
         assert_eq!(half_bits, 0x7c00, "huge positive → +∞");
         let half_back = f32::from_bits(f16_to_f32_bits(half_bits));
         assert_eq!(half_back, f32::INFINITY);
+    }
+
+    #[test]
+    fn f16_subnormals_round_to_multiples_of_2_pow_minus_24() {
+        let unit = 2f32.powi(-24);
+        for (x, want) in [
+            (unit, 0x0001),
+            (2f32.powi(-15), 0x0200),
+            (1023.0 * unit, 0x03ff),
+            // 1.0008e-6, pgvector's 0.001 squared in half precision
+            (1.000_801e-6, 17),
+            // a tie rounds to even: 2^-25 to 0, 3 * 2^-25 to 2 * 2^-24
+            (unit / 2.0, 0),
+            (1.5 * unit, 0x0002),
+            (unit * 0.75, 0x0001),
+        ] {
+            assert_eq!(f16_from_f32_bits(x.to_bits()), want, "{x:e}");
+        }
     }
 
     #[test]

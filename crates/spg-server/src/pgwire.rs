@@ -7646,6 +7646,17 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
         Value::Null => out.extend_from_slice(&(-1i32).to_be_bytes()),
         // the extension types, as their own send functions write them
         Value::Hstore(pairs) => put(&spg_engine::hstore_send(pairs)),
+        Value::HalfVector(_)
+            if matches!(
+                ty,
+                DataType::Vector {
+                    encoding: spg_storage::VecEncoding::F16,
+                    ..
+                }
+            ) =>
+        {
+            put(&spg_engine::halfvec_send(v).ok_or("a halfvec of more than 65535 dimensions")?);
+        }
         Value::Vector(_) | Value::HalfVector(_) | Value::Sq8Vector(_)
             if matches!(ty, DataType::Vector { .. }) =>
         {

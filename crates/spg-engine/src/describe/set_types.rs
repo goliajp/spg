@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement};
-use spg_storage::{ColumnSchema, DataType};
+use spg_storage::{ColumnSchema, DataType, VecEncoding};
 
 /// `out`, the first arm's columns, typed across the arms `rest` describes
 /// to: a bare NULL takes the type of the arms that have one, and numbers
@@ -43,7 +43,8 @@ pub(super) fn unify<'a>(
     Some(out)
 }
 
-/// The wider of two number types, else the first.
+/// The wider of two number types, or a halfvec over a vector (a vector
+/// becomes one implicitly, not back), else the first.
 pub(super) fn wider(a: DataType, b: DataType) -> DataType {
     let rank = |t: DataType| match t {
         DataType::SmallInt => Some(0),
@@ -56,6 +57,19 @@ pub(super) fn wider(a: DataType, b: DataType) -> DataType {
     };
     match (rank(a), rank(b)) {
         (Some(x), Some(y)) if y > x => b,
+        _ if matches!(
+            (a, b),
+            (
+                DataType::Vector { .. },
+                DataType::Vector {
+                    encoding: VecEncoding::F16,
+                    ..
+                }
+            )
+        ) =>
+        {
+            b
+        }
         _ => a,
     }
 }

@@ -224,10 +224,19 @@ pub fn sqlstate(msg: &str) -> Option<&'static str> {
     // past the engine's class prefixes
     let msg = msg.rsplit_once("type mismatch: ").map_or(msg, |(_, m)| m);
     let of_vector = |rest: &str| matches!(rest, "vector" | "halfvec");
+    let dimensions = |t: &str| {
+        msg.contains(&alloc::format!(
+            "dimensions for type {t} must be at least 1"
+        )) || msg.contains(&alloc::format!(
+            "dimensions for type {t} cannot exceed {MAX_DIM}"
+        ))
+    };
     if msg.starts_with("invalid input syntax for type vector: ")
         || msg.starts_with("invalid input syntax for type halfvec: ")
     {
         Some("22P02")
+    } else if dimensions("vector") || dimensions("halfvec") {
+        Some("22023")
     } else if msg
         .split_once("\" is out of range for type ")
         .is_some_and(|(_, t)| of_vector(t))

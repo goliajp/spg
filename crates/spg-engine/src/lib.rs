@@ -264,7 +264,9 @@ mod system_columns;
 mod tz_abbrev_default;
 mod tz_abbrevs;
 pub use bind_params::param_from_text;
-pub use ext_binary::{hstore_recv, hstore_send, vector_recv, vector_send};
+pub use ext_binary::{
+    halfvec_recv, halfvec_send, hstore_recv, hstore_send, vector_recv, vector_send,
+};
 pub use hstore::hstore_input_error;
 pub use system_catalog::{column_atttypmod, pg_atttypmod};
 pub use wire_types::{WireNode, WireType, wire_node};

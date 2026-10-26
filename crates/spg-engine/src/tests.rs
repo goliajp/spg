@@ -436,31 +436,30 @@ fn describe_prepared_on_snapshot_resolves_columns() {
 
 #[test]
 fn insert_into_half_column_dim_mismatch_errors() {
-    let mut e = Engine::new();
-    e.execute("CREATE TABLE t (v VECTOR(4) USING HALF)")
-        .unwrap();
-    let err = e.execute("INSERT INTO t VALUES ([1.0, 2.0])").unwrap_err();
-    assert!(matches!(
-        &err,
-        EngineError::Storage(StorageError::TypeMismatch { .. })
-    ));
+    assert_dim_mismatch_matches_f32("HALF");
 }
 
 #[test]
 fn insert_into_sq8_column_dim_mismatch_errors() {
-    // Dim mismatch falls through the `coerce_value` Vector→Sq8
-    // arm's guard and surfaces as `TypeMismatch` — the same
-    // error the F32 path produces today, so client error
-    // handling stays uniform across encodings.
-    let mut e = Engine::new();
-    e.execute("CREATE TABLE t (v VECTOR(4) USING SQ8)").unwrap();
-    let err = e.execute("INSERT INTO t VALUES ([1.0, 2.0])").unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            EngineError::Storage(StorageError::TypeMismatch { .. })
-        ),
-        "got: {err}",
+    assert_dim_mismatch_matches_f32("SQ8");
+}
+
+// every encoding refuses a wrong dimension count as pgvector does
+fn assert_dim_mismatch_matches_f32(encoding: &str) {
+    let refusal = |ddl: &str| {
+        let mut e = Engine::new();
+        e.execute(ddl).unwrap();
+        e.execute("INSERT INTO t VALUES ([1.0, 2.0])")
+            .unwrap_err()
+            .to_string()
+    };
+    let f32 = refusal("CREATE TABLE t (v VECTOR(4))");
+    assert!(f32.ends_with("expected 4 dimensions, not 2"), "got: {f32}");
+    assert_eq!(
+        refusal(&alloc::format!(
+            "CREATE TABLE t (v VECTOR(4) USING {encoding})"
+        )),
+        f32
     );
 }
 

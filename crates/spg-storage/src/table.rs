@@ -4706,6 +4706,10 @@ impl Table {
 /// once made a count over 500 000 rows 23x slower.
 #[inline]
 fn column_accepts(actual: DataType, declared: DataType) -> bool {
+    // a vector or halfvec column without a dimension takes any of its kind
+    if let DataType::Vector { dim: 0, encoding } = declared {
+        return matches!(actual, DataType::Vector { encoding: e, .. } if e == encoding);
+    }
     if actual == declared {
         return true;
     }
@@ -4723,11 +4727,6 @@ fn column_accepts(actual: DataType, declared: DataType) -> bool {
         )
             // a `bpchar` column without a length takes any blank-padded value
             | (DataType::Char(_), DataType::Char(0))
-            // and a `vector` column without a dimension any vector
-            | (
-                DataType::Vector { encoding: VecEncoding::F32, .. },
-                DataType::Vector { dim: 0, encoding: VecEncoding::F32 }
-            )
             // four types the catalogs announce whose cell is the text
             // PostgreSQL prints (`pg_node_tree`, `anyarray`, `"char"[]`), or
             // for `aclitem[]` an array of that text

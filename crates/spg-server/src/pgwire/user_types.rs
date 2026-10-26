@@ -110,10 +110,14 @@ fn text_of(wire: &WireType, bytes: &[u8]) -> Result<Option<String>, String> {
     let mut r = Reader { bytes, at: 0 };
     match wire {
         WireType::Base {
-            ty: DataType::Vector { .. },
+            ty: DataType::Vector { encoding, .. },
             ..
         } => {
-            let elems = spg_engine::vector_recv(bytes)?;
+            let elems = if *encoding == spg_storage::VecEncoding::F16 {
+                spg_engine::halfvec_recv(bytes)?
+            } else {
+                spg_engine::vector_recv(bytes)?
+            };
             let parts: Vec<String> = elems.iter().map(f32::to_string).collect();
             Ok(Some(format!("[{}]", parts.join(","))))
         }

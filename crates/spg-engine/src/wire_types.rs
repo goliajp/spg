@@ -168,13 +168,7 @@ impl Engine {
         let cat = self.active_catalog();
         let ext = crate::system_catalog::extension_types::name_of_oid(cat, i64::from(oid));
         if let Some((name, false)) = ext {
-            let ty = match name {
-                "vector" => DataType::Vector {
-                    dim: 0,
-                    encoding: spg_storage::VecEncoding::F32,
-                },
-                _ => DataType::Hstore,
-            };
+            let ty = crate::eval::cast::vector::named_target(name).unwrap_or(DataType::Hstore);
             return Some(WireType::Base { oid, ty });
         }
         if let Some(k) = cat.object_for_oid(OidClass::Type, oid) {

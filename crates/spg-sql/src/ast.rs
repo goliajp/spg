@@ -3146,7 +3146,6 @@ impl fmt::Display for VecEncoding {
         match self {
             Self::F32 => f.write_str("F32"),
             Self::Sq8 => f.write_str("SQ8"),
-            // pgvector convention: DDL keyword is `HALF`, not `F16`.
             Self::F16 => f.write_str("HALF"),
         }
     }
@@ -3389,10 +3388,12 @@ impl fmt::Display for ColumnTypeName {
             Self::Varchar(n) => write!(f, "VARCHAR({n})"),
             Self::Char(n) => write!(f, "CHAR({n})"),
             Self::Bool => f.write_str("BOOL"),
-            Self::Vector { dim, encoding } => match encoding {
-                VecEncoding::F32 => write!(f, "VECTOR({dim})"),
-                VecEncoding::Sq8 => write!(f, "VECTOR({dim}) USING SQ8"),
-                VecEncoding::F16 => write!(f, "VECTOR({dim}) USING HALF"),
+            Self::Vector { dim, encoding } => match (encoding, dim) {
+                (VecEncoding::F32, 0) => f.write_str("VECTOR"),
+                (VecEncoding::F32, _) => write!(f, "VECTOR({dim})"),
+                (VecEncoding::Sq8, _) => write!(f, "VECTOR({dim}) USING SQ8"),
+                (VecEncoding::F16, 0) => f.write_str("HALFVEC"),
+                (VecEncoding::F16, _) => write!(f, "HALFVEC({dim})"),
             },
             Self::Json => f.write_str("JSON"),
             Self::Jsonb => f.write_str("JSONB"),
@@ -10205,13 +10206,11 @@ impl fmt::Display for Literal {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
+                    // a dot or an exponent keeps the re-parse numeric, as Float's
                     let s = format!("{x}");
-                    // Mirror Float Display: force a dot so re-parse stays
-                    // numerically literal.
-                    if s.contains('.') || s.contains('e') || s.contains('E') {
-                        f.write_str(&s)?;
-                    } else {
-                        write!(f, "{s}.0")?;
+                    f.write_str(&s)?;
+                    if !s.contains(['.', 'e', 'E']) {
+                        f.write_str(".0")?;
                     }
                 }
                 f.write_str("]")

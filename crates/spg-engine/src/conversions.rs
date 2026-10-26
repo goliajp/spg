@@ -6110,30 +6110,15 @@ pub(crate) fn coerce_value(
                 None
             }
         }
-        // v7.17.0 Phase 3.P0-68 — Text → VECTOR auto-coerce.
-        // Matches the existing Text → TsVector arm and the
-        // `::vector` cast: PG-canonical pgvector external form
-        // (`'[1, 2, -3]'`) becomes a typed Vector value at the
-        // column boundary. Dim mismatch surfaces as TypeMismatch.
-        // For SQ8 / HALF encodings we chain through the standard
-        // quantise helpers so the storage shape matches the
-        // declared encoding without a second coerce pass.
-        (Value::Text(s), DataType::Vector { dim, encoding }) => {
-            let parsed = eval::vector_text::read_vector(&s, encoding == VecEncoding::F16)
-                .map_err(EngineError::Eval)?;
-            if dim != 0 && parsed.len() != dim as usize {
-                return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!("expected {dim} dimensions, not {}", parsed.len()),
-                }));
-            }
-            Some(match encoding {
-                VecEncoding::F32 => Value::vector(parsed),
-                VecEncoding::Sq8 => Value::Sq8Vector(spg_storage::quantize::quantize(&parsed)),
-                VecEncoding::F16 => {
-                    Value::HalfVector(spg_storage::halfvec::HalfVector::from_f32_slice(&parsed))
-                }
-            })
-        }
+        // text, and a vector of any kind, into a vector or halfvec column
+        (
+            v @ (Value::Text(_) | Value::Vector(_) | Value::HalfVector(_) | Value::Sq8Vector(_)),
+            DataType::Vector { dim, encoding },
+        ) => Some(
+            eval::cast::vector::convert(&v, dim, encoding)
+                .expect("a vector or text")
+                .map_err(EngineError::Eval)?,
+        ),
         // v7.16.1 — Text → TSVECTOR auto-coerce for the
         // INSERT-side wire path (mailrs round-9 A.2.a). PG
         // implicitly promotes the TEXT literal at INSERT into a
@@ -6438,48 +6423,6 @@ pub(crate) fn coerce_value(
                 }
             }
         }
-        // a vector into a column of any dimension, or of its own
-        (
-            Value::Vector(v),
-            DataType::Vector {
-                dim,
-                encoding: VecEncoding::F32,
-            },
-        ) => {
-            if dim != 0 && v.len() != dim as usize {
-                return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!("expected {dim} dimensions, not {}", v.len()),
-                }));
-            }
-            Some(Value::Vector(v))
-        }
-        // v6.0.1: f32 → SQ8 INSERT-time quantisation. Triggered
-        // when the column declares `VECTOR(N) USING SQ8` and
-        // the INSERT VALUES expression yields a raw f32 vector
-        // (the normal pgvector-shape literal). Dim mismatch
-        // falls through the `_ => None` arm and surfaces as
-        // `TypeMismatch` with the expected SQ8 column type —
-        // matching the F32 path's existing error.
-        (
-            Value::Vector(v),
-            DataType::Vector {
-                dim,
-                encoding: VecEncoding::Sq8,
-            },
-        ) if v.len() == dim as usize => Some(Value::Sq8Vector(spg_storage::quantize::quantize(&v))),
-        // v6.0.3: f32 → f16 INSERT-time conversion for HALF
-        // columns. Bit-exact at the storage layer (modulo
-        // half-precision rounding); no rerank pass needed at
-        // search time.
-        (
-            Value::Vector(v),
-            DataType::Vector {
-                dim,
-                encoding: VecEncoding::F16,
-            },
-        ) if v.len() == dim as usize => Some(Value::HalfVector(
-            spg_storage::halfvec::HalfVector::from_f32_slice(&v),
-        )),
         // CHAR(n) right-pads with U+0020 to exactly n chars. Overflow that
         // is only trailing blanks is trimmed to fit (PG: 'abcd  ' fits
         // CHAR(5)); real overflow is 22001.

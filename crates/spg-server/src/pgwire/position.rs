@@ -75,7 +75,14 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                             .into_iter()
                             .any(|half| input_refusal(s, half).as_deref() == Some(bare_msg))
                     };
-                    return spg_sql::parser::string_literal_position_where(sql, PG, same);
+                    let at = spg_sql::parser::string_literal_position_where(sql, PG, same)?;
+                    // a literal cast to another type first is not where it failed
+                    let ty = if bare_msg.contains("halfvec") {
+                        "halfvec"
+                    } else {
+                        "vector"
+                    };
+                    return (!cast_elsewhere(sql, at, ty)).then_some(at);
                 }
                 let input_type = bare_msg
                     .strip_prefix("invalid input syntax for type ")

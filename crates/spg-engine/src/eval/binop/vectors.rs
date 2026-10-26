@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{BinOp, Expr};
 use spg_storage::halfvec::HalfVector;
-use spg_storage::{DataType, Value};
+use spg_storage::{DataType, Value, VecEncoding};
 
 use crate::eval::EvalError;
 
@@ -87,6 +87,14 @@ pub(crate) fn apply(
     let (a, b, half) = match (l, r) {
         (Value::Vector(a), Value::Vector(b)) => (a.to_vec(), b.to_vec(), false),
         (Value::HalfVector(a), Value::HalfVector(b)) => (a.to_f32_vec(), b.to_f32_vec(), true),
+        // a vector beside a halfvec becomes one, as pgvector casts it implicitly
+        (Value::Vector(_) | Value::HalfVector(_), Value::Vector(_) | Value::HalfVector(_)) => {
+            let half = |v: &Value<'_>| {
+                crate::eval::cast::vector::convert(v, 0, VecEncoding::F16).expect("a vector")
+            };
+            let pair = half(l).and_then(|l| half(r).map(|r| (l, r)));
+            return Some(pair.and_then(|(l, r)| apply(op, &l, &r).expect("two halfvecs")));
+        }
         _ => return None,
     };
     let out = if op == BinOp::Concat {

@@ -61,12 +61,11 @@ impl Parser {
         let target = self.parse_cast_target_bare()?;
         Ok(match (schema, target) {
             (Some(s), target) if s.eq_ignore_ascii_case("pg_catalog") => target,
-            // an extension's type with a modifier is the built-in (`vector(3)`)
+            // an extension's type is the built-in (`halfvec`, `vector(3)`)
             (Some(_), CastTarget::Named(n))
-                if n.contains('(')
-                    && bare
-                        .as_deref()
-                        .is_some_and(crate::namespace::is_extension_type) =>
+                if bare
+                    .as_deref()
+                    .is_some_and(crate::namespace::is_extension_type) =>
             {
                 CastTarget::Named(n)
             }

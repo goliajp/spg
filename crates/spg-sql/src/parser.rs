@@ -790,6 +790,7 @@ mod ts_dict;
 mod type_attributes;
 mod unlogged;
 mod user_ops;
+mod vector_types;
 pub use truncate::may_name_long_identifier;
 mod ts_config;
 mod vacuum;
@@ -16441,16 +16442,7 @@ impl Parser {
                     ColumnTypeName::Char(1)
                 }
             }
-            // a bare `vector` takes vectors of any dimension: dim 0
-            "vector" if !matches!(self.peek(), Token::LParen) => ColumnTypeName::Vector {
-                dim: 0,
-                encoding: VecEncoding::F32,
-            },
-            "vector" => {
-                let dim = self.parse_paren_size("VECTOR")?;
-                let encoding = self.parse_optional_vector_encoding()?;
-                ColumnTypeName::Vector { dim, encoding }
-            }
+            "vector" | "halfvec" => self.parse_vector_column_type(&ty_ident)?,
             // v7.39 (round 345, M5) — `DECIMAL` and `DEC` are the SQL
             // standard's own spellings of NUMERIC, and PG 18.4 accepts both
             // (measured: `DECIMAL(10,2)` and `DEC(5,1)` both report as
@@ -17598,48 +17590,6 @@ impl Parser {
     /// Parse `(N)` where `N` is a positive integer literal — used by the
     /// `VARCHAR`/`CHAR`/`VECTOR` column types. `label` is the type name
     /// for the error message.
-    /// v6.0.1: parse the optional `USING <encoding>` clause that
-    /// follows `VECTOR(N)` in a column definition. Missing clause
-    /// → `VecEncoding::F32` (pre-v6 default). Unknown encoding
-    /// ident → `ParseError` listing the encodings recognised today.
-    fn parse_optional_vector_encoding(&mut self) -> Result<VecEncoding, ParseError> {
-        if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("using")) {
-            return Ok(VecEncoding::F32);
-        }
-        // v7.13.2 — mailrs round-6 S6: `USING` after a vector type
-        // overlaps with `ALTER COLUMN TYPE … USING <expr>`. Only
-        // consume the token when the very next token is a known
-        // vector-encoding keyword (SQ8 / HALF). Otherwise leave
-        // `USING` for the caller — it's the rewrite-expression form.
-        let n1 = self.tokens.get(self.pos + 1);
-        let next_is_encoding = matches!(
-            n1,
-            Some(Token::Ident(s))
-                if s.eq_ignore_ascii_case("sq8") || s.eq_ignore_ascii_case("half")
-        );
-        if !next_is_encoding {
-            return Ok(VecEncoding::F32);
-        }
-        self.advance();
-        let enc_ident = match self.advance() {
-            Token::Ident(s) => s,
-            other => {
-                return Err(self.err(format!(
-                    "expected vector encoding after USING, got {other:?}"
-                )));
-            }
-        };
-        match enc_ident.to_ascii_lowercase().as_str() {
-            "sq8" => Ok(VecEncoding::Sq8),
-            // v6.0.3: `HALF` (pgvector convention) selects IEEE-754
-            // binary16 per-element storage.
-            "half" => Ok(VecEncoding::F16),
-            other => Err(self.err(format!(
-                "unknown vector encoding {other:?}; supported: SQ8, HALF"
-            ))),
-        }
-    }
-
     /// v7.17.0 Phase 4.3 — peek at the MySQL display-width
     /// without consuming it. Returns `Some(N)` when the next
     /// tokens are `( <int> )`; None otherwise. Used by the
@@ -22416,7 +22366,7 @@ impl Parser {
                     }
                 }
                 "bool" | "boolean" => CastTarget::Bool,
-                "vector" if !matches!(self.peek(), Token::LParen) => CastTarget::Vector,
+                "vector" | "halfvec" => self.parse_vector_cast_target(&s.to_ascii_lowercase())?,
                 "date" => CastTarget::Date,
                 // `::timestamp(N)` carries its precision through the Named path
                 "timestamp" | "datetime" => {
@@ -24737,36 +24687,6 @@ impl Parser {
         }
         self.advance(); // consume `]`
         Ok(Expr::Array(items))
-    }
-
-    fn parse_vector_literal_body(&mut self) -> Result<Expr, ParseError> {
-        let mut elems = Vec::new();
-        if matches!(self.peek(), Token::RBracket) {
-            self.advance();
-            return Ok(Expr::Literal(Literal::Vector(elems)));
-        }
-        loop {
-            let e = self.parse_expr(0)?;
-            let x = extract_numeric_literal(&e).ok_or_else(|| ParseError {
-                message: format!("vector element must be a numeric literal, got {e:?}"),
-                token_pos: self.pos,
-                body_pos: None,
-            })?;
-            elems.push(x);
-            match self.peek() {
-                Token::Comma => {
-                    self.advance();
-                }
-                Token::RBracket => {
-                    self.advance();
-                    break;
-                }
-                other => {
-                    return Err(self.err(format!("expected ',' or ']' in vector, got {other:?}")));
-                }
-            }
-        }
-        Ok(Expr::Literal(Literal::Vector(elems)))
     }
 
     /// Atom that started with an identifier: could be `t.col`, `col`, or
