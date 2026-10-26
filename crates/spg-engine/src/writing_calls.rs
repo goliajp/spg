@@ -89,6 +89,24 @@ impl Engine {
         s: &mut spg_sql::ast::SelectStatement,
     ) -> Result<(), EngineError> {
         self.resolve_writing_calls_in_subqueries(s)?;
+        // the branches of a set operation in turn (a WITH query runs as a
+        // statement of its own, its calls with it)
+        if !s.unions.is_empty() {
+            let mut first = spg_sql::ast::SelectStatement {
+                unions: Vec::new(),
+                ctes: Vec::new(),
+                order_by: Vec::new(),
+                limit: None,
+                offset: None,
+                ..s.clone()
+            };
+            self.resolve_select_writing_calls(&mut first)?;
+            (s.items, s.from, s.where_) = (first.items, first.from, first.where_);
+            for (_, branch) in &mut s.unions {
+                self.resolve_select_writing_calls(branch)?;
+            }
+            return Ok(());
+        }
         // `lo_get` alone the evaluation answers; next to a call that
         // writes it runs in its turn with the rest of the row's calls
         if !self.writes_anywhere(s) {
@@ -97,7 +115,16 @@ impl Engine {
         if s.from.is_some() {
             return self.resolve_writing_calls_per_row(s);
         }
-        if !s.unions.is_empty() || !s.ctes.is_empty() {
+        // a call run on its own sees no WITH query a subquery of the list may read
+        let reads_ctes = !s.ctes.is_empty()
+            && (s.items.iter())
+                .filter_map(|i| match i {
+                    SelectItem::Expr { expr, .. } => Some(expr),
+                    _ => None,
+                })
+                .chain(s.where_.as_ref())
+                .any(crate::subquery::expr_has_subquery);
+        if reads_ctes {
             return Ok(());
         }
         self.resolve_from_less(s)
