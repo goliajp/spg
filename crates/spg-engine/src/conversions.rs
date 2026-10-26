@@ -6119,11 +6119,8 @@ pub(crate) fn coerce_value(
         // quantise helpers so the storage shape matches the
         // declared encoding without a second coerce pass.
         (Value::Text(s), DataType::Vector { dim, encoding }) => {
-            let parsed = eval::parse_vector_text(&s).ok_or_else(|| {
-                EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!("cannot parse {s:?} as VECTOR"),
-                })
-            })?;
+            let parsed = eval::vector_text::read_vector(&s, encoding == VecEncoding::F16)
+                .map_err(EngineError::Eval)?;
             if dim != 0 && parsed.len() != dim as usize {
                 return Err(EngineError::Eval(EvalError::TypeMismatch {
                     detail: alloc::format!("expected {dim} dimensions, not {}", parsed.len()),

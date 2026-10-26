@@ -340,27 +340,17 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
             out.push(')');
             out
         }
-        Value::Vector(v) => {
-            let cells: Vec<String> = v.iter().map(|x| format!("{x}")).collect();
-            format!("[{}]", cells.join(","))
-        }
+        Value::Vector(v) => super::vector_text::format_vector(v),
         // v6.0.1: render SQ8 cells dequantised, so SELECT output
         // matches the pgvector wire shape clients expect. The
         // recall envelope already absorbs the ≤ (max-min)/255/2
         // dequantisation error.
         Value::Sq8Vector(q) => {
-            let cells: Vec<String> = spg_storage::quantize::dequantize(q)
-                .iter()
-                .map(|x| format!("{x}"))
-                .collect();
-            format!("[{}]", cells.join(","))
+            super::vector_text::format_vector(&spg_storage::quantize::dequantize(q))
         }
         // v6.0.3: HalfVector cells dequantise bit-exactly to f32
         // for SELECT output.
-        Value::HalfVector(h) => {
-            let cells: Vec<String> = h.to_f32_vec().iter().map(|x| format!("{x}")).collect();
-            format!("[{}]", cells.join(","))
-        }
+        Value::HalfVector(h) => super::vector_text::format_vector(&h.to_f32_vec()),
         Value::Numeric {
             scaled,
             scale,

@@ -108,10 +108,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             return (alloc::borrow::Cow::Borrowed("55P03"), msg);
         }
     }
-    // COPY's refusals, many from the option grammar: ahead of Parse→42601
+    // COPY's refusals, ahead of Parse→42601, and a vector input's refusals
     {
         let msg = e.to_string();
-        if let Some(code) = copy_sqlstate(&msg) {
+        if let Some(code) = copy_sqlstate(&msg).or_else(|| crate::eval::vector_text::sqlstate(&msg))
+        {
             return (alloc::borrow::Cow::Borrowed(code), msg);
         }
     }
@@ -313,8 +314,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // v7.39 (read01 int.c) — PG's 22012 DIVISION_BY_ZERO.
     } else if msg.contains("division by zero") {
         "22012"
-    // log/power domain violations carry the SQL standard's states, range
-    // construction rejections PG's 22000
+    // range construction rejections are PG's 22000
     } else if msg.contains("range lower bound must be less than or equal")
         || (msg.contains("expected ") && msg.contains(" dimensions, not "))
         || msg.contains("result of range difference would not be contiguous")
@@ -362,8 +362,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.ends_with("cannot be set after connection start"))
     {
         "55P02"
-    // v7.39 (read01 round 89) — a column named twice in an INSERT target
-    // list is PG's 42701 DUPLICATE_COLUMN.
+    // a column named twice in an INSERT target list: 42701 DUPLICATE_COLUMN
     } else if msg.contains("\" specified more than once") {
         "42701"
     } else if (msg.contains("function \"") && msg.contains("\" does not exist"))

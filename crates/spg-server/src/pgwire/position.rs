@@ -67,6 +67,16 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         |s: &str| spg_engine::hstore_input_error(s).as_deref() == Some(bare_msg);
                     return spg_sql::parser::string_literal_position_where(sql, PG, same);
                 }
+                // a vector's input refusal: under the first literal refused alike
+                if spg_engine::eval::vector_text::sqlstate(bare_msg).is_some() {
+                    use spg_engine::eval::vector_text::input_refusal;
+                    let same = |s: &str| {
+                        [false, true]
+                            .into_iter()
+                            .any(|half| input_refusal(s, half).as_deref() == Some(bare_msg))
+                    };
+                    return spg_sql::parser::string_literal_position_where(sql, PG, same);
+                }
                 let input_type = bare_msg
                     .strip_prefix("invalid input syntax for type ")
                     .and_then(|r| r.split_once(':'))

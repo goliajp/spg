@@ -62,6 +62,7 @@ pub(crate) mod textsearch;
 mod time_of_day;
 mod unknown_operand;
 pub(crate) mod values;
+pub mod vector_text;
 
 pub use crate::conversions::format_money_array;
 pub(crate) use binop::{
@@ -151,21 +152,19 @@ use textsearch::{
     fts_ts_headline, fts_ts_rank, fts_ts_rank_cd, fts_ts_rewrite, fts_tsquery_bool,
     fts_websearch_to_tsquery, ts_match, tsvector_concat,
 };
-pub use values::gen_random_uuid_bytes;
 /// v7.39 (tz epic) — fixed-offset / abbreviation resolution, exposed
 /// for `SET timezone` validation (named zones go through the host tzdb).
 pub(crate) fn datetime_resolve_zone_offset(z: &str) -> Option<i64> {
     datetime::resolve_zone_offset(z)
 }
 
-pub use values::value_to_text;
-pub use values::value_to_text_styled;
-pub use values::value_to_text_typed;
-pub use values::value_to_text_typed_styled;
-pub use values::value_to_text_with_fsp;
 use values::{
     array_2d_dims, array_element_at, array_len, array_rebuild, value_cmp_for_min_max, value_to_f64,
     values_equal_for_nullif,
+};
+pub use values::{
+    gen_random_uuid_bytes, value_to_text, value_to_text_styled, value_to_text_typed,
+    value_to_text_typed_styled, value_to_text_with_fsp,
 };
 
 /// Resolution context for evaluating a single row. `table_alias` is the alias

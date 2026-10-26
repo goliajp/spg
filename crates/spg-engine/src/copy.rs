@@ -633,29 +633,6 @@ pub fn copy_cell_text(
             crate::eval::format_interval_styled(*months, *days, *micros, style)
         }
         Value::Interval { kind, .. } => crate::eval::format_interval_kinded(0, 0, 0, *kind),
-        Value::Vector(v) => {
-            let parts: Vec<alloc::string::String> =
-                v.iter().map(alloc::string::ToString::to_string).collect();
-            alloc::format!("[{}]", parts.join(","))
-        }
-        // v6.0.1: COPY OUT a `VECTOR(N) USING SQ8` column — dequantise to f32
-        // so the COPY text stream stays pgvector-compatible.
-        Value::Sq8Vector(q) => {
-            let parts: Vec<alloc::string::String> = spg_storage::quantize::dequantize(q)
-                .iter()
-                .map(alloc::string::ToString::to_string)
-                .collect();
-            alloc::format!("[{}]", parts.join(","))
-        }
-        // v6.0.3: COPY OUT for `VECTOR(N) USING HALF` — bit-exact dequantise.
-        Value::HalfVector(h) => {
-            let parts: Vec<alloc::string::String> = h
-                .to_f32_vec()
-                .iter()
-                .map(alloc::string::ToString::to_string)
-                .collect();
-            alloc::format!("[{}]", parts.join(","))
-        }
         // v7.5.0 — Value is #[non_exhaustive].
         other => crate::eval::value_to_text(other),
     };

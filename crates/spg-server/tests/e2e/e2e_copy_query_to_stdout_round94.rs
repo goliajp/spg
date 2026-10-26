@@ -108,7 +108,7 @@ fn exec(s: &mut TcpStream, sql: &str) {
 
 /// Concatenate every CopyData ('d') frame's payload — this is exactly the
 /// byte stream a psql `\copy` would write out.
-fn copy_out(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn copy_out(s: &mut TcpStream, sql: &str) -> String {
     send_query(s, sql);
     let msgs = read_until_ready(s);
     // A COPY OUT must open with CopyOutResponse ('H') and close with

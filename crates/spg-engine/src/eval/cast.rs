@@ -2492,19 +2492,15 @@ fn cast_to_bool(v: Value) -> Result<Value, EvalError> {
     }
 }
 
+pub use super::vector_text::parse_vector_text;
+
 /// Parse a `Value::text("[1.0, 2.0, 3.0]")` into a `Value::vector(..)`. Mirrors
 /// pgvector's `'[..]'::vector` cast. NULL casts as NULL.
 pub fn cast_to_vector(v: Value) -> Result<Value<'static>, EvalError> {
     match v {
         Value::Null => Ok(Value::Null),
         Value::Vector(v) => Ok(Value::vector(v.into_owned())),
-        Value::Text(s) => {
-            parse_vector_text(&s)
-                .map(Value::vector)
-                .ok_or_else(|| EvalError::TypeMismatch {
-                    detail: format!("cannot parse {s:?} as a vector literal"),
-                })
-        }
+        Value::Text(s) => super::vector_text::read_vector(&s, false).map(Value::vector),
         other => Err(EvalError::TypeMismatch {
             detail: format!(
                 "::vector requires text input, got {}",
@@ -2512,22 +2508,6 @@ pub fn cast_to_vector(v: Value) -> Result<Value<'static>, EvalError> {
             ),
         }),
     }
-}
-
-/// Parse `"[1.0, 2.0, -3]"` into `Vec<f32>`. Returns `None` on malformed input.
-pub fn parse_vector_text(s: &str) -> Option<Vec<f32>> {
-    let trimmed = s.trim();
-    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?;
-    let trimmed_inner = inner.trim();
-    if trimmed_inner.is_empty() {
-        return Some(Vec::new());
-    }
-    let mut out = Vec::new();
-    for part in trimmed_inner.split(',') {
-        let f: f32 = part.trim().parse().ok()?;
-        out.push(f);
-    }
-    Some(out)
 }
 
 #[cfg(test)]

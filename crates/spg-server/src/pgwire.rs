@@ -8612,61 +8612,13 @@ fn value_to_pg_text<'a>(
             scale,
             kind,
         } => into_arena(&format_numeric_kind(*kind, *scaled, *scale)),
-        Value::Vector(vec) => {
-            // Inline join into the arena buffer — avoids
-            // intermediate `Vec<String> + parts.join(", ")` heap
-            // allocs (one per element + one for the join).
-            let mut buf = BumpString::new_in(arena);
-            buf.push('[');
-            let mut first = true;
-            for x in vec.iter() {
-                if !first {
-                    // pgvector's vector_out emits no spaces: [1,2,3].
-                    buf.push_str(",");
-                }
-                first = false;
-                use core::fmt::Write;
-                let _ = write!(&mut buf, "{x}");
-            }
-            buf.push(']');
-            buf.into_bump_str()
-        }
-        // v6.0.1: pgwire text-format render for SQ8 cells —
-        // dequantise so clients see the pgvector-style
-        // `[x, y, z]` payload.
-        Value::Sq8Vector(q) => {
-            let dequant = spg_storage::quantize::dequantize(q);
-            let mut buf = BumpString::new_in(arena);
-            buf.push('[');
-            let mut first = true;
-            for x in dequant.iter() {
-                if !first {
-                    buf.push_str(",");
-                }
-                first = false;
-                use core::fmt::Write;
-                let _ = write!(&mut buf, "{x}");
-            }
-            buf.push(']');
-            buf.into_bump_str()
-        }
-        // v6.0.3: pgwire text-format render for HALF cells.
-        Value::HalfVector(h) => {
-            let halfs = h.to_f32_vec();
-            let mut buf = BumpString::new_in(arena);
-            buf.push('[');
-            let mut first = true;
-            for x in halfs.iter() {
-                if !first {
-                    buf.push_str(",");
-                }
-                first = false;
-                use core::fmt::Write;
-                let _ = write!(&mut buf, "{x}");
-            }
-            buf.push(']');
-            buf.into_bump_str()
-        }
+        Value::Vector(v) => into_arena(&spg_engine::eval::vector_text::format_vector(v)),
+        Value::Sq8Vector(q) => into_arena(&spg_engine::eval::vector_text::format_vector(
+            &spg_storage::quantize::dequantize(q),
+        )),
+        Value::HalfVector(h) => into_arena(&spg_engine::eval::vector_text::format_vector(
+            &h.to_f32_vec(),
+        )),
         // v7.17.0 — UUID renders canonical 8-4-4-4-12 lowercase
         // hyphenated. Matches PG `uuid_out` so libpq clients,
         // psql `\d`, and sqlx text-mode decoders all read the
