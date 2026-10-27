@@ -76,16 +76,35 @@ pub(crate) fn variadic(f: &FunctionDef) -> bool {
 }
 
 /// The arguments a call of the VARIADIC `f` passes: its trailing ones
-/// gathered into the array its last parameter takes.
+/// gathered into the array its last parameter takes, or with `gathered`
+/// that array as the call wrote it, as [`as_variadic`] types it.
 pub(crate) fn gather_variadic(
     f: &FunctionDef,
     mut given: Vec<Value<'static>>,
-) -> Vec<Value<'static>> {
-    let n =
-        spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr)).len();
-    let rest = given.split_off(n.saturating_sub(1).min(given.len()));
-    given.push(crate::conversions::array_literal_widen(rest));
-    given
+    gathered: bool,
+) -> Result<Vec<Value<'static>>, EngineError> {
+    let n = spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr));
+    let rest = given.split_off(n.len().saturating_sub(1).min(given.len()));
+    let arr = if gathered {
+        rest.into_iter().next().unwrap_or(Value::Null)
+    } else {
+        crate::conversions::array_literal_widen(rest)
+    };
+    given.push(as_variadic(f, arr)?);
+    Ok(given)
+}
+
+/// `arr` as the array type `f`'s VARIADIC parameter declares; a
+/// polymorphic `anyarray` leaves it as it is.
+fn as_variadic(f: &FunctionDef, arr: Value<'static>) -> Result<Value<'static>, EngineError> {
+    let types = spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr));
+    match types
+        .last()
+        .and_then(|t| crate::conversions::type_name_to_data_type(t))
+    {
+        Some(t) => crate::conversions::coerce_value(arr, t, "", 0),
+        None => Ok(arr),
+    }
 }
 
 /// `f`'s argument list as `pg_get_function_arguments` prints it: each

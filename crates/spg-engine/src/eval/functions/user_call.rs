@@ -125,9 +125,16 @@ pub(super) fn call_def(
     while let Some(d) = crate::routine_defaults::default_of(def, given.len()) {
         given.push(crate::eval::eval_expr(&d, &empty, ctx)?);
     }
-    if !gathered && crate::routine_defaults::variadic(def) {
+    if crate::routine_defaults::variadic(def) {
         let owned = given.into_iter().map(Value::into_owned).collect();
-        given = crate::routine_defaults::gather_variadic(def, owned);
+        given = crate::routine_defaults::gather_variadic(def, owned, gathered).map_err(
+            |e| match e {
+                crate::EngineError::Eval(e) => e,
+                other => EvalError::TypeMismatch {
+                    detail: format!("{other}"),
+                },
+            },
+        )?;
     }
     call_user_function(def, &given, ctx)
 }
