@@ -74,19 +74,9 @@ pub(crate) enum JoinSrc<'a> {
     },
 }
 
-/// v7.39 (round 576) — a hash-join bucket that does not allocate for the
-/// row it usually holds.
-///
-/// The build side of an FK-to-PK join is unique, so nearly every bucket
-/// holds exactly one row — and each one was its own `Vec`. A counting
-/// allocator put the cost at ONE allocation per peer row: a 200k-row
-/// self-join made 200,127 allocations where a single-table scan of the
-/// same table makes 47, and it made them whether the query wanted
-/// 200,000 rows or 100. That is the allocator's 28% round 575 could not
-/// name, and the reason the join does not get cheaper when a predicate
-/// narrows it.
-///
-/// The first row lives inline; a second one promotes to a `Vec`.
+/// A hash-join bucket holding its first row inline, a second promoting it
+/// to a `Vec`: an FK-to-PK join's build side is unique, and a `Vec` per
+/// bucket was one allocation per row (200,127 for a 200k-row self-join).
 #[derive(Debug)]
 enum Bucket {
     One(usize),
@@ -218,21 +208,9 @@ pub(crate) fn build_pos_to_src(offsets: &[usize]) -> Vec<u16> {
     tab
 }
 
-/// v7.39 (round 656) — what the aggregate engine reads its input through.
-///
-/// The scan path used to hand `aggregate::run` a `Vec<RowRef>` built by
-/// `filtered.iter().map(RowRef::Owned).collect()` — one 64-byte enum per
-/// row to wrap an 8-byte reference. Measured, that is the whole of a
-/// scalar aggregate's working memory and it is O(rows): 7.0 MB at 100k
-/// rows, 19.8 at 250k, 40.4 at 500k, 79.6 at 1M — ~81 bytes a row for a
-/// query that returns one number. At 50M rows it is 3.2 GB, and what the
-/// customer meets is not slowness, it is OOM.
-///
-/// `RowRef` is 64 bytes because its `Tuple` variant carries four slice
-/// references for the join path; a single-table scan only ever uses
-/// `Owned`. So the scan now passes its `&[Row]` straight through and the
-/// `RowRef` is built per row on the stack, where it costs nothing. The
-/// join path keeps handing over its `&[RowRef]` exactly as before.
+/// What the aggregate engine reads its input through: a scan's rows as
+/// they are, each `RowRef` built on the stack, or a join's `&[RowRef]`. A
+/// `Vec<RowRef>` per scan was ~81 bytes a row (3.2 GB at 50M rows).
 #[derive(Clone, Copy)]
 pub(crate) enum AggRows<'a> {
     /// A single-table scan's rows, borrowed. No per-row allocation.
@@ -4253,7 +4231,7 @@ fn substitute_outer_in_select(
     let bare = stmt.from.is_none();
     for item in &mut stmt.items {
         if let SelectItem::Expr { expr, .. } = item {
-            substitute_outer_in_expr(expr, outer_row, outer_schema, bare);
+            substitute_outer_in_expr(expr, outer_row, outer_schema, bare, false);
         }
     }
     // v7.37.43-T4.5 — walk FROM-side SRF argument expressions
@@ -4266,23 +4244,23 @@ fn substitute_outer_in_select(
         for j in &mut from.joins {
             substitute_outer_in_table_ref(&mut j.table, outer_row, outer_schema);
             if let Some(on) = &mut j.on {
-                substitute_outer_in_expr(on, outer_row, outer_schema, bare);
+                substitute_outer_in_expr(on, outer_row, outer_schema, bare, false);
             }
         }
     }
     if let Some(w) = &mut stmt.where_ {
-        substitute_outer_in_expr(w, outer_row, outer_schema, bare);
+        substitute_outer_in_expr(w, outer_row, outer_schema, bare, false);
     }
     if let Some(gs) = &mut stmt.group_by {
         for g in gs {
-            substitute_outer_in_expr(g, outer_row, outer_schema, bare);
+            substitute_outer_in_expr(g, outer_row, outer_schema, bare, false);
         }
     }
     if let Some(h) = &mut stmt.having {
-        substitute_outer_in_expr(h, outer_row, outer_schema, bare);
+        substitute_outer_in_expr(h, outer_row, outer_schema, bare, false);
     }
     for o in &mut stmt.order_by {
-        substitute_outer_in_expr(&mut o.expr, outer_row, outer_schema, bare);
+        substitute_outer_in_expr(&mut o.expr, outer_row, outer_schema, bare, false);
     }
     for (_, peer) in &mut stmt.unions {
         substitute_outer_in_select(peer, outer_row, outer_schema);
@@ -4298,10 +4276,10 @@ pub(crate) fn substitute_outer_in_table_ref(
     // scope, so its unqualified column refs are outer refs
     // (`LATERAL unnest(<outer array col>)`).
     if let Some((_, arg)) = t.jsonb_each_text_arg.as_mut() {
-        substitute_outer_in_expr(arg, outer_row, outer_schema, true);
+        substitute_outer_in_expr(arg, outer_row, outer_schema, true, true);
     }
     if let Some(arg) = t.unnest_expr.as_deref_mut() {
-        substitute_outer_in_expr(arg, outer_row, outer_schema, true);
+        substitute_outer_in_expr(arg, outer_row, outer_schema, true, false);
     }
     // v7.39 (read01 round 69) — a user function on a JOIN's right side
     // (`t JOIN LATERAL dbl(t.id) AS d ON true`): its ARGUMENTS reference the
@@ -4309,12 +4287,12 @@ pub(crate) fn substitute_outer_in_table_ref(
     // see an unresolved column and the correlation would silently not happen.
     if let Some(call) = t.table_fn_call.as_deref_mut() {
         for a in call.1.iter_mut() {
-            substitute_outer_in_expr(a, outer_row, outer_schema, true);
+            substitute_outer_in_expr(a, outer_row, outer_schema, true, false);
         }
     }
     if let Some(args) = t.generate_series_args.as_mut() {
         for a in args.iter_mut() {
-            substitute_outer_in_expr(a, outer_row, outer_schema, true);
+            substitute_outer_in_expr(a, outer_row, outer_schema, true, false);
         }
     }
     if let Some(inner) = t.lateral_subquery.as_deref_mut() {
@@ -4325,9 +4303,9 @@ pub(crate) fn substitute_outer_in_table_ref(
     // / outer-qualified column refs are outer refs (implicit LATERAL:
     // `t, JSON_TABLE(t.arr, …)`).
     if let Some(jt) = t.json_table.as_deref_mut() {
-        substitute_outer_in_expr(&mut jt.doc, outer_row, outer_schema, true);
+        substitute_outer_in_expr(&mut jt.doc, outer_row, outer_schema, true, false);
         for (_, e) in jt.passing.iter_mut() {
-            substitute_outer_in_expr(e, outer_row, outer_schema, true);
+            substitute_outer_in_expr(e, outer_row, outer_schema, true, false);
         }
     }
 }
@@ -4374,7 +4352,11 @@ fn outer_col_index(
 /// have no scalar `Literal` form, so they become an `ARRAY[…]`
 /// constructor of element literals — this is what lets a correlated
 /// `unnest(<outer array>)` expand per row.
-fn outer_value_to_expr(v: Value<'static>, declared: Option<DataType>) -> Option<Expr> {
+fn outer_value_to_expr(
+    v: Value<'static>,
+    declared: Option<DataType>,
+    text_typed: bool,
+) -> Option<Expr> {
     match v {
         Value::TextArray(items) => Some(Expr::Array(
             items
@@ -4409,9 +4391,16 @@ fn outer_value_to_expr(v: Value<'static>, declared: Option<DataType>) -> Option<
                 })
                 .collect(),
         )),
+        // `each`'s argument keeps a text column's type, so a text is no
+        // hstore; elsewhere a text value goes untyped, as a correlated
+        // subquery's does (see `correlated_declared_type`)
         other => crate::substitute::value_to_literal_expr_typed(
             other,
-            crate::substitute::correlated_declared_type(declared),
+            if text_typed {
+                declared
+            } else {
+                crate::substitute::correlated_declared_type(declared)
+            },
         )
         .ok(),
     }
@@ -4422,17 +4411,20 @@ fn substitute_outer_in_expr(
     outer_row: &Row<'static>,
     outer_schema: &[ColumnSchema],
     bare_ok: bool,
+    text_typed: bool,
 ) {
     if let Expr::Column(c) = e
         && let Some(idx) = outer_col_index(outer_schema, c.qualifier.as_deref(), &c.name, bare_ok)
     {
         let v = outer_row.values.get(idx).cloned().unwrap_or(Value::Null);
-        if let Some(lit) = outer_value_to_expr(v, outer_schema.get(idx).map(|c| c.ty)) {
+        let declared = outer_schema.get(idx).map(|c| c.ty);
+        if let Some(lit) = outer_value_to_expr(v, declared, text_typed) {
             *e = lit;
             return;
         }
     }
-    let mut rec = |e: &mut Expr| substitute_outer_in_expr(e, outer_row, outer_schema, bare_ok);
+    let mut rec =
+        |e: &mut Expr| substitute_outer_in_expr(e, outer_row, outer_schema, bare_ok, text_typed);
     match e {
         Expr::Binary { lhs, rhs, .. } => {
             rec(lhs);
