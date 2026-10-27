@@ -326,20 +326,11 @@ pub(crate) fn probe_refuses_arity(name: &str, argc: usize) -> bool {
 }
 
 /// How many argument fillings [`probe_refuses_arity`] tries.
-/// 9.0.0 — whether the DISPATCH knows this name at all, at any arity.
-///
-/// A9b's first attempt asked three static lists whether a name was a
-/// function and over-refused 346 real ones, because three lists standing
-/// beside a dispatch do not describe it. This asks the dispatch: a name
-/// it does not know answers `function <name>(…) does not exist` to every
-/// filling at every count, and anything else — a value, a wrong-arity
-/// refusal, a type complaint — is the dispatch saying it knows the name.
-///
-/// The one shape this can still get wrong is a function that exists,
-/// refuses every probe filling on TYPE, and never reports a wrong arity;
-/// it would read as unknown. Under-refusal is the safe direction and
-/// this is the other one, which is why the answer is CHECKED IN and
-/// re-derived by a test rather than computed at runtime.
+/// Whether the dispatch knows this name at any arity: one it does not
+/// answers `function <name>(…) does not exist` to every filling, anything
+/// else means it does. A function refusing every filling on type alone
+/// would read as unknown, which is why the answer is checked in and
+/// re-derived by a test rather than computed at run time.
 pub(crate) fn probe_knows_name(name: &str) -> bool {
     use spg_sql::ast::{CallSyntax, Expr, Literal};
     let ctx_cols: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
@@ -2914,9 +2905,7 @@ fn apply_function_dispatch(
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::BigInt(0));
             };
-            // 9.0.1 (C9) — a written name becomes the KEY the registries are
-            // keyed by. Stripping only a leading `public.` is the
-            // single-schema rule, under which every `sa.x` missed.
+            // the written name as the key the registries are keyed by
             let bare = spg_sql::namespace::key_from_text(name_arg);
             let bare = bare.as_str();
             match cat.get(bare) {
@@ -15023,9 +15012,7 @@ fn apply_function_dispatch(
                 }
                 Some(_) => return Ok(Value::Null),
             };
-            // 9.0.1 (C9) — a written name becomes the KEY the registries are
-            // keyed by. Stripping only a leading `public.` is the
-            // single-schema rule, under which every `sa.x` missed.
+            // the written name as the key the registries are keyed by
             let bare = spg_sql::namespace::key_from_text(name_arg);
             let bare = bare.as_str();
             let col_no = match args.get(1) {
@@ -15426,12 +15413,21 @@ fn apply_function_dispatch(
                 return Ok(Value::Null);
             };
             // an oid (pg_dump's form) names one relation by its stored key
-            let oid_arg = match args.first() {
+            let mut oid_arg = match args.first() {
                 Some(Value::Int(n)) => Some(i64::from(*n)),
                 Some(Value::BigInt(n)) => Some(*n),
                 Some(Value::RegClass(oid, _)) => Some(*oid),
                 _ => None,
             };
+            // text names a relation as regclass input does, and must name one
+            if let Some(Value::Text(s)) = args.first() {
+                let (key, qualified) = super::relation_name::key(s)?;
+                let missing = || EvalError::Raised {
+                    sqlstate: alloc::borrow::Cow::Borrowed("42P01"),
+                    message: format!("relation \"{}\" does not exist", s.trim()),
+                };
+                oid_arg = Some(super::regclass_oid_for(cat, &key, qualified).ok_or_else(missing)?);
+            }
             let name_arg = match oid_arg {
                 Some(oid) => crate::system_catalog::relation_key_for_oid(cat, oid),
                 None => args.first().and_then(|v| regclass_name_of(v)),
@@ -15439,9 +15435,7 @@ fn apply_function_dispatch(
             let Some(name_arg) = name_arg else {
                 return Ok(Value::Null);
             };
-            // 9.0.1 (C9) — a written name becomes the KEY the registries are
-            // keyed by. Stripping only a leading `public.` is the
-            // single-schema rule, under which every `sa.x` missed.
+            // the written name as the key the registries are keyed by
             let bare = spg_sql::namespace::key_from_text(&name_arg);
             let bare = bare.as_str();
             let pretty = matches!(args.get(1), Some(Value::Bool(true)));
@@ -16887,9 +16881,7 @@ fn apply_function_dispatch(
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
-            // 9.0.1 (C9) — a written name becomes the KEY the registries are
-            // keyed by. Stripping only a leading `public.` is the
-            // single-schema rule, under which every `sa.x` missed.
+            // the written name as the key the registries are keyed by
             let bare = spg_sql::namespace::key_from_text(name_arg);
             let bare = bare.as_str();
             // v7.39 (read01 ruleutils.c) — to_regclass returns a DUAL-shape
@@ -18305,9 +18297,7 @@ fn apply_function_dispatch(
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
-            // 9.0.1 (C9) — a written name becomes the KEY the registries are
-            // keyed by. Stripping only a leading `public.` is the
-            // single-schema rule, under which every `sa.x` missed.
+            // the written name as the key the registries are keyed by
             let bare = spg_sql::namespace::key_from_text(name_arg);
             let bare = bare.as_str();
             match cat.sequence_current_value(bare) {

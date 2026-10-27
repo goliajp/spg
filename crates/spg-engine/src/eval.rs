@@ -54,6 +54,7 @@ pub(crate) mod reg_arrays;
 pub(crate) mod reg_types;
 mod regexp;
 mod regtype_input;
+pub(crate) mod relation_name;
 pub(crate) mod relative_dates;
 mod resolve;
 mod sequence_fns;
@@ -1612,13 +1613,6 @@ pub(crate) fn mysql_leading_number(s: &str) -> f64 {
     text.parse::<f64>().unwrap_or(0.0)
 }
 
-/// The name `::regclass` looks a relation up by: a qualified spelling as
-/// the catalog's key (`public`, `pg_catalog` and `information_schema`
-/// implicit), an unqualified one as written.
-fn regclass_lookup_name(text: &str) -> alloc::string::String {
-    spg_sql::namespace::key_from_text(text)
-}
-
 /// 9.0.1 (C9) — resolve a relation KEY to its oid, saying whether the
 /// client WROTE a qualifier. A qualified name is not the search path's
 /// to reinterpret: `public.t` means the one in `public` even while
@@ -2694,8 +2688,7 @@ fn eval_cast_arm(
         if let (Value::Text(s), Some(cat)) = (&v, ctx.catalog) {
             // `'sa.t'::regclass` names the relation in `sa` and no other,
             // whatever the search path reaches first
-            let bare = regclass_lookup_name(s);
-            let written_qualified = s.contains('.');
+            let (bare, written_qualified) = relation_name::key(s)?;
             // an all-digit string is the OID itself, the relation need not
             // exist (`'999999'::regclass` is `999999`); psql \d sends one
             if !bare.is_empty()

@@ -41,12 +41,16 @@ fn viewdef_returns_body() {
 }
 
 #[test]
-fn viewdef_unknown_view_is_null() {
+fn viewdef_unknown_view_is_refused_and_null_is_null() {
     let mut e = Engine::new();
-    assert!(matches!(
-        first(&mut e, "SELECT pg_get_viewdef('no_such_view')"),
-        spg_storage::Value::Null
-    ));
+    // PostgreSQL 18.6: `relation "no_such_view" does not exist` (42P01)
+    let err = e
+        .execute("SELECT pg_get_viewdef('no_such_view')")
+        .expect_err("no such relation");
+    assert!(
+        format!("{err}").contains("relation \"no_such_view\" does not exist"),
+        "{err}"
+    );
     assert!(matches!(
         first(&mut e, "SELECT pg_get_viewdef(NULL::text)"),
         spg_storage::Value::Null
