@@ -803,23 +803,9 @@ impl Engine {
         // ORDER BY + LIMIT/OFFSET on the projected rows.
         if !stmt.order_by.is_empty() {
             let descs: Vec<bool> = stmt.order_by.iter().map(|o| o.desc).collect();
-            // v7.39.11 — and the collation, which this path was sorting
-            // without.
-            //
-            // Reported by sentori against 7.39.10: `SELECT t, count(*)
-            // OVER () FROM t ORDER BY t` answered `A B a b` on a
-            // database collating `en_US.utf8` where the same query
-            // without the window function answers `a A b B`. No row is
-            // wrong and nothing raises; only the order changes.
-            //
-            // Same cause as the enum-ordinal defect the comment above
-            // records: this branch builds its order keys itself instead
-            // of going through `build_order_keys`, so anything that
-            // path resolves has to be resolved again here, and the
-            // collation was not. `order_by_collations` is the one place
-            // that answers it — explicit `COLLATE` first, then the
-            // column's declaration, then the database's — so calling it
-            // here cannot disagree with the ungrouped path.
+            // and the collation: this branch builds its own order keys, so
+            // it takes them from `order_by_collations`, as the ungrouped
+            // path does (a window query sorted `A B a b` under en_US)
             let colls = crate::orderby::order_by_collations(&stmt.order_by, &ctx)?;
             crate::orderby::sort_by_keys_in(
                 &mut tagged,
@@ -855,13 +841,7 @@ impl Engine {
         })
     }
 
-    /// v4.11: materialise each CTE into a temp table inside a
-    /// cloned catalog, then run the body SELECT against a fresh
-    /// engine instance that owns the enriched catalog. The clone
-    /// is moderately expensive — only paid by CTE-bearing queries.
-    /// Subqueries inside CTE bodies / the main body resolve as
-    /// usual; `clock_fn` is propagated so `NOW()` lines up.
-    /// v7.16.2 — mailrs round-10 A.3. Materialise the
+    /// Materialise the
     /// `information_schema.*` / `pg_catalog.*` virtual views
     /// the SELECT references, then re-execute the SELECT
     /// against an enriched catalog where those views are real
@@ -5464,6 +5444,12 @@ impl Engine {
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
         let ctx = EvalContext::new(&empty_schema, None);
         let dummy_row = Row::new(alloc::vec::Vec::new());
+        let typed = crate::eval::hstore_untyped::typed_args(
+            each_fn,
+            core::slice::from_ref(arg_expr),
+            Some(self.active_catalog()),
+        );
+        let arg_expr = typed.as_ref().map_or(arg_expr, |t| &t[0]);
         let arg_value = eval::eval_expr(arg_expr, &dummy_row, &ctx).map_err(EngineError::Eval)?;
         let rows =
             crate::each_table::rows(&arg_value, each_fn, value_ty).map_err(EngineError::Eval)?;

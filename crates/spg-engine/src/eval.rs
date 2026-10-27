@@ -12,6 +12,7 @@ use spg_storage::{ColumnSchema, Row, Value};
 pub(crate) mod arity;
 pub(crate) mod hstore_ops;
 pub(crate) mod hstore_record;
+pub(crate) mod hstore_untyped;
 mod named_row;
 mod no_such_function;
 pub(crate) mod null_array_concat;
@@ -215,18 +216,12 @@ pub struct EvalContext<'a> {
     /// grant to a group role answers `true` for its inheriting members). `None`
     /// in a context with no engine behind it — the role then stands alone.
     pub users: Option<&'a crate::users::UserStore>,
-    /// v7.39 (read01 round 61) — how deep we are inside USER-DEFINED function
-    /// bodies. A function's body is evaluated with a child context, and a body
-    /// may call another function, so this bounds the recursion (a function that
-    /// calls itself would otherwise blow the stack, which an embed host cannot
-    /// catch).
+    /// How deep we are inside user-defined function bodies, which bounds a
+    /// function that calls itself before it blows the stack.
     pub fn_depth: u16,
-    /// v7.39 (read01 round 63) — the ENGINE, for a user-function body that has
-    /// its own FROM (`SELECT v FROM t WHERE id = k`). Such a body has to run
-    /// through the real executor: reading `catalog`'s rows straight from eval
-    /// would bypass the row-header visibility filter, so under in-place MVCC a
-    /// function would happily read DEAD rows. `None` in a context with no
-    /// engine behind it — a body with a FROM then errors, saying so.
+    /// The engine, for a user-function body with its own FROM, which runs
+    /// through the executor so it sees only visible rows; with none, such a
+    /// body errors.
     pub engine: Option<&'a crate::Engine>,
     /// With no engine, the roles a reg* value written by a statement names.
     pub(crate) roles: Option<&'a crate::role_directory::RoleDirectory>,
@@ -3470,6 +3465,9 @@ fn eval_function_call_arm(
     }
     if let Some(texts) = timestamptz_args_as_text(name, args, ctx) {
         return eval_function_call_arm(name, &texts, row, ctx);
+    }
+    if let Some(typed) = hstore_untyped::typed_args(name, args, ctx.catalog) {
+        return eval_function_call_arm(name, &typed, row, ctx);
     }
     if let Some(v) = pgvector::untyped_call(name, args, ctx, |typed| {
         eval_function_call_arm(name, typed, row, ctx)
