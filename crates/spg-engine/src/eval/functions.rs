@@ -4798,10 +4798,8 @@ fn apply_function_dispatch(
             let n = i32::try_from(len).unwrap_or(i32::MAX);
             Ok(Value::Int(n))
         }
-        // PG `array_fill(value, dims [, lower_bounds])` — build an array of
-        // `dims[0]` copies of `value`. SPG stores 1-D arrays; multi-dim fill
-        // is an honest error. The optional lower-bounds arg is accepted and
-        // ignored (SPG arrays are 1-based).
+        // `array_fill(value, dims [, lower_bounds])`: 1-D and 2-D; the lower
+        // bounds are ignored, SPG's arrays starting at 1
         "array_fill" => {
             if args.len() != 2 && args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_fill"), types: arg_type_list(args) });
@@ -4818,8 +4816,7 @@ fn apply_function_dispatch(
                     });
                 }
             };
-            // v7.39 (read01 arrayfuncs.c) — the 2-dimensional fill
-            // (array_fill(v, ARRAY[r, c])) for the integer element types.
+            // the 2-D fill, for the integer element types
             if dims.len() == 2 {
                 let r = dims[0].unwrap_or(0);
                 let c = dims[1].unwrap_or(0);
@@ -4846,9 +4843,8 @@ fn apply_function_dispatch(
                 };
             }
             if dims.len() != 1 {
-                return Err(EvalError::TypeMismatch {
-                    detail: "array_fill(): only 1- and 2-dimensional fill are supported".into(),
-                });
+                let detail = "array_fill(): only 1- and 2-dimensional fill are supported".into();
+                return Err(EvalError::TypeMismatch { detail });
             }
             let n = dims[0].unwrap_or(0);
             if n < 0 {
@@ -4856,19 +4852,22 @@ fn apply_function_dispatch(
                     detail: "array_fill(): dimension must be non-negative".into(),
                 });
             }
-            let n = n as usize;
-            match &args[0] {
-                Value::Int(v) => Ok(Value::IntArray(alloc::vec![Some(*v); n])),
-                Value::SmallInt(v) => Ok(Value::IntArray(alloc::vec![Some(i32::from(*v)); n])),
-                Value::BigInt(v) => Ok(Value::BigIntArray(alloc::vec![Some(*v); n])),
-                Value::Text(s) => Ok(Value::TextArray(alloc::vec![Some(s.to_string()); n])),
-                other => Err(EvalError::TypeMismatch {
+            // an array of the value's own type, built from one element
+            let v = args[0].clone().into_owned();
+            let model = match &v {
+                Value::SmallInt(_) => Value::SmallIntArray(alloc::vec::Vec::new()),
+                // a value does not say json from jsonb; jsonb is the usual one
+                Value::Json(_) => Value::JsonbArray(alloc::vec::Vec::new()),
+                v => super::values::build_array_from_values(core::slice::from_ref(v)),
+            };
+            super::values::array_rebuild(&model, &alloc::vec![v; n as usize]).ok_or_else(|| {
+                EvalError::TypeMismatch {
                     detail: format!(
                         "array_fill(): unsupported element type {}",
-                        crate::conversions::pg_type_name_for_error_opt(other.data_type())
+                        crate::conversions::pg_type_name_for_error_opt(args[0].data_type())
                     ),
-                }),
-            }
+                }
+            })
         }
         "array_length" => {
             if args.len() != 2 {

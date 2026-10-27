@@ -39,6 +39,7 @@ mod e2e_application_name;
 mod e2e_array_agg_of_arrays_920;
 mod e2e_array_columns_920;
 mod e2e_array_concat_920;
+mod e2e_array_fill_920;
 mod e2e_array_type_oids_v7400;
 mod e2e_assignment_casts_920;
 mod e2e_assignment_defaults_920;
