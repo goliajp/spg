@@ -64,6 +64,7 @@ mod time_of_day;
 mod unknown_operand;
 pub(crate) mod values;
 pub mod vector_text;
+mod wrong_arity;
 
 pub use crate::conversions::format_money_array;
 pub(crate) use binop::{
@@ -643,12 +644,8 @@ pub(crate) fn resolve_zone_offset_pub(zone: &str) -> Option<i64> {
     datetime::resolve_zone_offset(zone)
 }
 
-/// v7.39 (round 523) — a wall-clock reading in `zone` as a UTC instant.
-///
-/// A free function because the INSERT path needs it too, and that path
-/// carries no `EvalContext`: it evaluates VALUES through a context-free
-/// literal walker. `EvalContext::zone_local_to_utc` delegates here so the
-/// two cannot drift.
+/// A wall-clock reading in `zone` as a UTC instant; free so the INSERT
+/// path, which has no `EvalContext`, shares it with `zone_local_to_utc`.
 #[must_use]
 pub(crate) fn zone_local_to_utc_with(
     zone: &str,
@@ -2235,12 +2232,9 @@ fn unknown_literal_cmp_error(
     let EvalError::TypeMismatch { detail } = &err else {
         return err;
     };
-    // Two spellings of the same fall-through: `compare`'s operator error,
-    // and the owned numeric path's conversion error (`f = 'y'` reaches
-    // "cannot convert text to FLOAT"). Both mean the literal failed to
-    // lift; neither is what PG says about an unknown literal.
-    // 9.0.0 — the numeric path has a third spelling for the same
-    // fall-through (`1.5 + 'x'` reaches "NUMERIC op against non-numeric").
+    // three spellings of an unknown literal that failed to lift, none of
+    // them PG's: `compare`'s operator error, "cannot convert text to
+    // FLOAT" (`f = 'y'`), "NUMERIC op against non-numeric" (`1.5 + 'x'`)
     if !detail.starts_with("operator does not exist")
         && !detail.starts_with("cannot convert text to")
         && !detail.starts_with("NUMERIC op against non-numeric")
@@ -3551,6 +3545,9 @@ pub(crate) fn name_the_call_pg_s_way(
     args: &[Expr],
     ctx: &EvalContext<'_>,
 ) -> EvalError {
+    if let EvalError::WrongArity { name: called, .. } = &err {
+        return wrong_arity::retyped(called, args, ctx).unwrap_or(err);
+    }
     let EvalError::TypeMismatch { detail } = &err else {
         return err;
     };
