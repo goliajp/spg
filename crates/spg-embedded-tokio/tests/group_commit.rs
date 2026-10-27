@@ -11,6 +11,8 @@
 //! * Ordering: replayed WAL preserves commit order (LSNs strictly
 //!   monotonic in the chunk stream).
 
+#![allow(unsafe_code)]
+
 use spg_embedded_tokio::AsyncDatabase;
 
 /// v7.40.11 — the three tests in this file run CONCURRENTLY, and
@@ -37,6 +39,23 @@ use spg_embedded_tokio::AsyncDatabase;
 static WAL_COUNTER: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
+/// The commit delay these tests run with, in µs. Writers meet at the
+/// commit point only while the leader waits longer than an INSERT takes,
+/// and a debug build's INSERT outlasts the default 150 µs: 64 writers cost
+/// 60 to 64 fsyncs there (14 to 17 in a release build), so whether they
+/// batched said more about the build than the engine. At 20 ms they cost 2.
+const COMMIT_DELAY_US: &str = "20000";
+
+/// Set the delay before this process opens a database; the engine reads
+/// it once. Called under `WAL_COUNTER`, so no other test thread reads the
+/// environment meanwhile.
+fn hold_commits_together() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: see above — the tests in this binary are serialised by
+    // `WAL_COUNTER` and none has opened a database yet
+    ONCE.call_once(|| unsafe { std::env::set_var("SPG_COMMIT_DELAY_US", COMMIT_DELAY_US) });
+}
+
 fn unique_dir(name: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -52,6 +71,7 @@ fn unique_dir(name: &str) -> std::path::PathBuf {
 async fn concurrent_writes_share_fsync() {
     // See `WAL_COUNTER`: these three share a process-global counter.
     let _serialised = WAL_COUNTER.lock().await;
+    hold_commits_together();
     let dir = unique_dir("share");
     let db_path = dir.join("gc.db");
     let db = AsyncDatabase::open_path(&db_path).await.unwrap();
@@ -108,31 +128,15 @@ async fn concurrent_writes_share_fsync() {
     // drifting toward the bound is the warning this test can give
     // before it starts costing anyone a red CI.
     eprintln!("group-commit: {N} concurrent INSERTs cost {fsyncs} WAL fsyncs");
-    // What the engine guarantees is that writers who meet at the commit
-    // point SHARE an fsync. How many meet there is the machine's
-    // business: `execute` hands each write to the blocking pool, and a
-    // two-core CI runner grows that pool a thread at a time, so the
-    // writers arrive staggered no matter what this test does before
-    // them. The barrier above tightened it — 2 fsyncs here, every run —
-    // but the same barrier left CI at 37, because arriving together at
-    // the barrier is not arriving together at the fsync.
-    //
-    // So the bound is the one that is about the ENGINE rather than the
-    // box: concurrent writes must not each pay their own fsync. Round
-    // 858 measured the shape this catches by holding the write lock
-    // across the shared fsync, so no two writers can ever meet — the
-    // v7.19 behaviour, 131 fsyncs for these 64 writes. A regression to
-    // exactly one apiece scores 64. Both fail; every degree of real
-    // batching passes, on any hardware.
-    //
-    // A tighter bound would need the test to hold writers AT the commit
-    // point, which is inside the engine and not reachable from here.
-    // The count is printed on every run, so the trend is visible in the
-    // log without being load-bearing in the assertion.
+    // With the leader holding its batch open for `COMMIT_DELAY_US`, the
+    // writers meet at the commit point whatever the machine, so they
+    // share fsyncs: 2 for these 64, measured on a debug build. Each write
+    // paying its own (v7.19, or the write lock held across the fsync)
+    // scores 64 or more.
     assert!(
-        fsyncs < N as u64,
-        "{N} concurrent INSERTs cost {fsyncs} WAL fsyncs — each write paid \
-         for its own, so group-commit is not batching at all"
+        fsyncs <= N as u64 / 4,
+        "{N} concurrent INSERTs cost {fsyncs} WAL fsyncs — writers held at the \
+         commit point did not share them"
     );
     drop(db);
 }
@@ -141,6 +145,7 @@ async fn concurrent_writes_share_fsync() {
 async fn durability_survives_reopen() {
     // See `WAL_COUNTER`: these three share a process-global counter.
     let _serialised = WAL_COUNTER.lock().await;
+    hold_commits_together();
     let dir = unique_dir("dura");
     let db_path = dir.join("gc.db");
     {
@@ -176,6 +181,7 @@ async fn durability_survives_reopen() {
 async fn wal_lsns_stay_monotonic_under_concurrency() {
     // See `WAL_COUNTER`: these three share a process-global counter.
     let _serialised = WAL_COUNTER.lock().await;
+    hold_commits_together();
     use spg_embedded::parse_wal_records;
     let dir = unique_dir("order");
     let db_path = dir.join("gc.db");
