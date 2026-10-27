@@ -206,28 +206,11 @@ pub fn f16_to_f32_bits(bits: u16) -> u32 {
     (sign << 31) | (exp32 << 23) | (mant16 << 13)
 }
 
-// ===========================================================================
-// v6.0.6 — NEON SIMD f16 → f32 conversion (fused into distance kernels).
-//
-// stable Rust 1.96 still gates `core::arch::aarch64::vcvt_f32_f16` behind
-// the unstable `stdarch_neon_f16` feature. Bit-manipulation in SIMD lanes
-// stays on stable NEON (`vshl`, `vand`, `vceq`, `vbsl`) and produces the
-// same f32 bit pattern for the cases ML embeddings actually hit:
-//
-//   * NaN / ±∞ (exp_h == 0x1f) — bit-exact.
-//   * ±0       (exp_h == 0 && mant_h == 0) — bit-exact.
-//   * Normal   (exp_h ∈ 1..=30) — bit-exact.
-//   * Subnormal (exp_h == 0 && mant_h != 0) — **flushed to ±0**. The
-//     scalar codec renormalises subnormals into f32 normals; SIMD path
-//     flushes them. f16 subnormals are |value| < 2^-14 ≈ 6.1e-5, which
-//     is below the precision of natural embeddings anyway. Distance
-//     queries on those values are dominated by other lanes.
-//
-// Public distance functions below dispatch the SIMD kernel under
-// `#[cfg(target_arch = "aarch64")]` when `dim ≥ 8 && dim % 8 == 0`,
-// falling back to scalar otherwise — same pre-condition shape as the
-// SQ8 / f32 NEON paths.
-// ===========================================================================
+// NEON f16 → f32 conversion, fused into the distance kernels, by bit
+// manipulation on stable NEON (`vcvt_f32_f16` is still unstable). It gives
+// the scalar codec's f32 for every half, subnormals included, so a
+// distance is the same on aarch64 and elsewhere. The distance functions
+// below take this path on aarch64 when `dim` is a multiple of 8.
 
 /// L2² distance between an f16 cell and an f32 query, fused so no
 /// `Vec<f32>` ever materialises. Dispatches to NEON for production-
@@ -394,8 +377,7 @@ fn sqrt_finite(x: f32) -> f32 {
 // f32 SIMD arithmetic (subtract / FMA / dot / norm).
 
 /// Convert eight half-precision lanes (loaded via `vld1q_u16` from raw
-/// `bytes`) into two `float32x4_t` registers. Bit-exact for normal /
-/// zero / inf / nan; subnormals flush to `±0` (see module docstring).
+/// `bytes`) into two `float32x4_t` registers, bit-exact.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 #[allow(clippy::many_single_char_names)]
@@ -404,16 +386,15 @@ unsafe fn half_to_f32x8_neon(
     h: core::arch::aarch64::uint16x8_t,
 ) -> [core::arch::aarch64::float32x4_t; 2] {
     use core::arch::aarch64::{
-        vaddq_u32, vandq_u32, vbslq_u32, vceqq_u32, vdupq_n_u32, vget_high_u16, vget_low_u16,
-        vmovl_u16, vorrq_u32, vreinterpretq_f32_u32, vshlq_n_u32, vshrq_n_u32,
+        vaddq_u32, vandq_u32, vbslq_u32, vceqq_u32, vcvtq_f32_u32, vdupq_n_u32, vget_high_u16,
+        vget_low_u16, vmovl_u16, vmulq_n_f32, vorrq_u32, vreinterpretq_f32_u32,
+        vreinterpretq_u32_f32, vshlq_n_u32, vshrq_n_u32,
     };
     // Widen u16x8 → 2× u32x4.
     let lo = vmovl_u16(vget_low_u16(h));
     let hi = vmovl_u16(vget_high_u16(h));
 
-    // Helper: convert one u32x4 of raw f16 bits → f32x4.
-    // Bit-exact for normal / zero / inf / nan; subnormals → ±0 via
-    // the `exp == 0` mask. ML embeddings never trip the latter.
+    // one u32x4 of raw f16 bits → f32x4
     let convert = |w: core::arch::aarch64::uint32x4_t| -> core::arch::aarch64::float32x4_t {
         let sign = vshlq_n_u32::<16>(vandq_u32(w, vdupq_n_u32(0x8000)));
         let mant = vandq_u32(w, vdupq_n_u32(0x3ff));
@@ -424,9 +405,12 @@ unsafe fn half_to_f32x8_neon(
         let normal = vorrq_u32(vorrq_u32(sign, exp_f32_shifted), mant_f32);
         let inf_nan = vorrq_u32(vorrq_u32(sign, vdupq_n_u32(0x7f80_0000)), mant_f32);
         let is_inf_nan = vceqq_u32(exp, vdupq_n_u32(0x1f));
+        // a zero or subnormal half is its mantissa times 2^-24, exactly
+        let tiny = vmulq_n_f32(vcvtq_f32_u32(mant), 1.0 / 16_777_216.0);
+        let tiny = vorrq_u32(sign, vreinterpretq_u32_f32(tiny));
         let is_zero_or_subnormal = vceqq_u32(exp, vdupq_n_u32(0));
         let result = vbslq_u32(is_inf_nan, inf_nan, normal);
-        let result = vbslq_u32(is_zero_or_subnormal, sign, result);
+        let result = vbslq_u32(is_zero_or_subnormal, tiny, result);
         vreinterpretq_f32_u32(result)
     };
 
@@ -730,6 +714,24 @@ mod tests {
             out.push(2.0 * u - 1.0);
         }
         out
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn neon_conversion_matches_the_scalar_codec_for_every_half() {
+        use core::arch::aarch64::{vld1q_u16, vst1q_f32};
+        for base in (0..=u16::MAX).step_by(8) {
+            let bits: [u16; 8] = core::array::from_fn(|i| base + i as u16);
+            let mut got = [0f32; 8];
+            unsafe {
+                let [lo, hi] = half_to_f32x8_neon(vld1q_u16(bits.as_ptr()));
+                vst1q_f32(got.as_mut_ptr(), lo);
+                vst1q_f32(got.as_mut_ptr().add(4), hi);
+            }
+            for (b, g) in bits.iter().zip(got) {
+                assert_eq!(g.to_bits(), f16_to_f32_bits(*b), "half {b:#06x}");
+            }
+        }
     }
 
     #[cfg(target_arch = "aarch64")]
