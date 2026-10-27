@@ -3164,29 +3164,12 @@ fn eval_array_arm(
     let mut has_numeric = false;
     let mut has_bigint = false;
     let mut has_int = false;
-    // A NumericBig or non-finite (NaN/Inf) numeric can't be held in
-    // NumericArray's `(i128, scale)` cells, so it forces the text[]
-    // fallback rather than a lossy/panicking conversion.
-    let mut numeric_representable = true;
     for v in &materialised {
         match v {
             Value::Null => {}
             Value::Int(_) | Value::SmallInt(_) => has_int = true,
             Value::BigInt(_) => has_bigint = true,
-            Value::Numeric {
-                kind: spg_storage::NumericKind::Finite,
-                ..
-            } => {
-                has_numeric = true;
-            }
-            Value::Numeric { .. } => {
-                has_numeric = true;
-                numeric_representable = false;
-            }
-            Value::NumericBig(_) => {
-                has_numeric = true;
-                numeric_representable = false;
-            }
+            Value::Numeric { .. } | Value::NumericBig(_) => has_numeric = true,
             Value::Float(_) => has_float = true,
             Value::Real(_) => has_real = true,
             Value::Text(_) | Value::Json(_) => has_text = true,
@@ -3201,7 +3184,7 @@ fn eval_array_arm(
         }
     }
     let any_numlike = has_int || has_bigint || has_numeric || has_float || has_real;
-    if has_text || !any_numlike || (has_numeric && !numeric_representable) {
+    if has_text || !any_numlike {
         let out: Vec<Option<String>> = materialised
             .into_iter()
             .map(|v| match v {
@@ -3226,9 +3209,8 @@ fn eval_array_arm(
                 Value::SmallInt(n) => Some(f32::from(n)),
                 #[allow(clippy::cast_precision_loss)]
                 Value::BigInt(n) => Some(n as f32),
-                #[allow(clippy::cast_precision_loss)]
-                Value::Numeric { scaled, scale, .. } => {
-                    Some((scaled as f64 / libm::pow(10.0, f64::from(scale))) as f32)
+                v @ (Value::Numeric { .. } | Value::NumericBig(_)) => {
+                    value_to_text(&v).parse().ok()
                 }
                 _ => None,
             })
@@ -3246,9 +3228,8 @@ fn eval_array_arm(
                 Value::SmallInt(n) => Some(f64::from(n)),
                 #[allow(clippy::cast_precision_loss)]
                 Value::BigInt(n) => Some(n as f64),
-                #[allow(clippy::cast_precision_loss)]
-                Value::Numeric { scaled, scale, .. } => {
-                    Some(scaled as f64 / libm::pow(10.0, f64::from(scale)))
+                v @ (Value::Numeric { .. } | Value::NumericBig(_)) => {
+                    value_to_text(&v).parse().ok()
                 }
                 _ => None,
             })
@@ -3256,15 +3237,13 @@ fn eval_array_arm(
         return Ok(Value::FloatArray(out));
     }
     if has_numeric {
-        let out: Vec<Option<(i128, u16)>> = materialised
-            .into_iter()
+        let out = materialised
+            .iter()
             .map(|v| match v {
-                Value::Null => None,
-                Value::SmallInt(n) => Some((i128::from(n), 0)),
-                Value::Int(n) => Some((i128::from(n), 0)),
-                Value::BigInt(n) => Some((i128::from(n), 0)),
-                Value::Numeric { scaled, scale, .. } => Some((scaled, scale)),
-                _ => None,
+                Value::SmallInt(n) => Some(values::integer_cell(i64::from(*n))),
+                Value::Int(n) => Some(values::integer_cell(i64::from(*n))),
+                Value::BigInt(n) => Some(values::integer_cell(*n)),
+                v => spg_storage::NumericCell::from_value(v),
             })
             .collect();
         return Ok(Value::NumericArray(out));

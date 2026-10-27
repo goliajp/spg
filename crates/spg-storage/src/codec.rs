@@ -1880,10 +1880,9 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
                 .sum::<usize>()
         }
         Value::NumericArray(items) => {
-            // i128 scaled (16) + u8 scale (1) + 1 null flag.
             2 + items
                 .iter()
-                .map(|x| if x.is_some() { 18 } else { 1 })
+                .map(|x| x.as_ref().map_or(1, NumericCell::encoded_len))
                 .sum::<usize>()
         }
         Value::UuidArray(items) => {
@@ -2486,19 +2485,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             for item in items {
                 match item {
                     None => out.push(1),
-                    Some((scaled, scale)) => {
-                        // v7.39 (round 271) — element flag 0 keeps the
-                        // one-byte scale; flag 2 carries the u16 one.
-                        if let Ok(narrow) = u8::try_from(*scale) {
-                            out.push(0);
-                            out.extend_from_slice(&scaled.to_le_bytes());
-                            out.push(narrow);
-                        } else {
-                            out.push(2);
-                            out.extend_from_slice(&scaled.to_le_bytes());
-                            out.extend_from_slice(&scale.to_le_bytes());
-                        }
-                    }
+                    Some(cell) => cell.write(out),
                 }
             }
         }
@@ -4311,30 +4298,9 @@ impl<'a> Cursor<'a> {
             }
             DataType::NumericArray => {
                 let count = self.read_u16()? as usize;
-                let mut items: Vec<Option<(i128, u16)>> = Vec::with_capacity(count);
-                for _ in 0..count {
-                    match self.read_u8()? {
-                        0 => {
-                            let arr: [u8; 16] = self.take(16)?.try_into().expect("checked");
-                            let scaled = i128::from_le_bytes(arr);
-                            let scale = u16::from(self.read_u8()?);
-                            items.push(Some((scaled, scale)));
-                        }
-                        2 => {
-                            let arr: [u8; 16] = self.take(16)?.try_into().expect("checked");
-                            let scaled = i128::from_le_bytes(arr);
-                            let lo = self.read_u8()?;
-                            let hi = self.read_u8()?;
-                            items.push(Some((scaled, u16::from_le_bytes([lo, hi]))));
-                        }
-                        1 => items.push(None),
-                        other => {
-                            return Err(StorageError::Corrupt(format!(
-                                "NUMERIC[] null flag: {other}"
-                            )));
-                        }
-                    }
-                }
+                let items = (0..count)
+                    .map(|_| NumericCell::read(self))
+                    .collect::<Result<Vec<_>, _>>()?;
                 Ok(Value::NumericArray(items))
             }
             DataType::DateArray => {

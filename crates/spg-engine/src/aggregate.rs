@@ -6469,16 +6469,14 @@ fn agg_value_to_f64(v: &Value) -> Option<f64> {
     }
 }
 
-/// The array form of a `percentile_cont/disc` direct argument
-/// (`percentile_cont(ARRAY[0.25,0.5,0.75])`), as f64 fractions. `None` when the
-/// direct argument is a plain scalar fraction. A NULL element stays `None` —
-/// PG yields a NULL result element for it.
+/// The fractions of an array `percentile_cont/disc` direct argument, a NULL
+/// element `None` (its result element is NULL); `None` for a scalar one.
 fn percentile_fraction_array(v: Option<&Value>) -> Option<Vec<Option<f64>>> {
     match v? {
         Value::FloatArray(a) => Some(a.clone()),
         Value::NumericArray(a) => Some(
             a.iter()
-                .map(|x| x.map(|(scaled, scale)| numeric_to_f64(scaled, scale)))
+                .map(|x| x.as_ref().map(spg_storage::NumericCell::to_float))
                 .collect(),
         ),
         Value::IntArray(a) => Some(a.iter().map(|x| x.map(f64::from)).collect()),
@@ -6534,13 +6532,13 @@ fn finalize_ordered_set(
     mysql: bool,
 ) -> Result<Value<'static>, EvalError> {
     let fraction = direct;
-    // v7.39 (read01 orderedsetaggs.c) — PG validates the percentile
-    // fraction before looking at the rows (an out-of-range fraction
-    // errors even over an empty group), and a NULL fraction is NULL.
+    // a fraction outside [0, 1] errors before any row is read, even over an
+    // empty group; a NULL fraction is NULL
     let check_fraction = |f: f64| -> Result<f64, EvalError> {
         if !(0.0..=1.0).contains(&f) || f.is_nan() {
+            let shown = crate::eval::format_float(f);
             return Err(EvalError::TypeMismatch {
-                detail: format!("percentile value {f} is not between 0 and 1"),
+                detail: format!("percentile value {shown} is not between 0 and 1"),
             });
         }
         Ok(f)

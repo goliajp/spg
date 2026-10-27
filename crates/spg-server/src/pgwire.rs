@@ -7747,15 +7747,8 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
             buf.extend_from_slice(&months.to_be_bytes());
             put(&buf);
         }
-        Value::Numeric { scaled, scale, .. } => {
-            put(&numeric_binary(*scaled, *scale));
-        }
-        Value::NumericBig(b) => {
-            // Route through the decimal string; big numerics are rare
-            // on hot paths and the digits fit the same wire shape.
-            let (scaled, scale) = decimal_str_to_scaled(&b.to_decimal_str())
-                .ok_or("binary numeric: value out of range")?;
-            put(&numeric_binary(scaled, scale));
+        v @ (Value::Numeric { .. } | Value::NumericBig(_)) => {
+            put(&numeric_binary(&spg_engine::eval::value_to_text(v)));
         }
         // v7.39 — 1-D arrays in PG's binary array format (`binary_array`)
         Value::IntArray(items) => put(&binary_array(items, 23, |v, b| {
@@ -7810,8 +7803,10 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
         Value::BytesArray(items) => put(&binary_array(items, 17, |v, b| {
             b.extend_from_slice(v);
         })),
-        Value::NumericArray(items) => put(&binary_array(items, 1700, |&(scaled, scale), b| {
-            b.extend_from_slice(&numeric_binary(scaled, scale));
+        Value::NumericArray(items) => put(&binary_array(items, 1700, |c, b| {
+            b.extend_from_slice(&numeric_binary(&spg_engine::eval::value_to_text(
+                &c.to_value(),
+            )));
         })),
         Value::DateArray(items) => put(&binary_array(items, 1082, |v, b| {
             b.extend_from_slice(&(v - PG_EPOCH_DAYS).to_be_bytes());
@@ -7880,71 +7875,53 @@ fn binary_array<T>(items: &[Option<T>], elem_oid: u32, enc: impl Fn(&T, &mut Vec
     buf
 }
 
-/// Parse a plain decimal string into (scaled i128, scale) — the big
-/// numeric bridge for the binary encoder.
-fn decimal_str_to_scaled(s: &str) -> Option<(i128, u16)> {
-    let (int_part, frac_part) = match s.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (s, ""),
+/// PG's `numeric` binary form of a numeric's text: digit count, the
+/// base-10000 exponent of the first digit, sign word, display scale, then
+/// the base-10000 digits without leading or trailing zero groups.
+fn numeric_binary(text: &str) -> Vec<u8> {
+    // no digits, a sign word of their own, and the display scale PG sends:
+    // 0 for NaN, 32 for an infinity
+    let special = match text {
+        "NaN" => Some((0xC000u16, 0u16)),
+        "Infinity" => Some((0xD000, 32)),
+        "-Infinity" => Some((0xF000, 32)),
+        _ => None,
     };
-    let digits: String = format!("{int_part}{frac_part}");
-    let scaled: i128 = digits.parse().ok()?;
-    Some((scaled, u16::try_from(frac_part.len()).ok()?))
-}
-
-/// v7.39 — PG `numeric` binary send format: base-10000 digit groups
-/// with a weight (exponent of the first group), sign word and
-/// display scale. Matches numeric_send in behaviour for finite
-/// values (SPG's Numeric kind NaN/Inf never reach the wire — they
-/// format as text through float paths).
-fn numeric_binary(scaled: i128, scale: u16) -> Vec<u8> {
-    let neg = scaled < 0;
-    let mut abs = scaled.unsigned_abs();
-    // Left-pad the fractional side to a whole number of 4-digit
-    // groups so group boundaries align with base-10000 positions.
-    let scale_usize = scale as usize;
-    let frac_pad = (4 - (scale_usize % 4)) % 4;
-    for _ in 0..frac_pad {
-        abs *= 10;
+    if let Some((sign, scale)) = special {
+        return [[0; 4].as_slice(), &sign.to_be_bytes(), &scale.to_be_bytes()].concat();
     }
-    let frac_groups = (scale_usize + frac_pad) / 4;
-    // Collect base-10000 digits, least significant first.
-    let mut groups: Vec<u16> = Vec::new();
-    if abs == 0 {
-        groups.push(0);
-    }
-    while abs > 0 {
-        groups.push((abs % 10_000) as u16);
-        abs /= 10_000;
-    }
-    while groups.len() <= frac_groups {
-        groups.push(0); // ensure at least one integer-part group
-    }
-    // Trim trailing zero groups on the fractional end and leading
-    // zero groups on the integer end (PG sends a minimal digit list).
-    let mut lo = 0;
-    while lo < frac_groups && groups[lo] == 0 {
-        lo += 1;
-    }
-    let mut hi = groups.len();
-    while hi > frac_groups + 1 && groups[hi - 1] == 0 {
-        hi -= 1;
-    }
-    let digits: Vec<u16> = groups[lo..hi].iter().rev().copied().collect();
-    // weight = base-10000 exponent of the FIRST sent digit.
-    let weight = (hi - frac_groups) as i32 - 1;
-    let all_zero = digits.iter().all(|&d| d == 0);
-    let (digits, weight) = if all_zero {
-        (Vec::new(), 0)
+    let (neg, abs) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (int, frac) = abs.split_once('.').unwrap_or((abs, ""));
+    let mut padded = "0".repeat((4 - int.len() % 4) % 4) + int + frac;
+    padded.push_str(&"0".repeat((4 - frac.len() % 4) % 4));
+    let groups: Vec<u16> = padded
+        .as_bytes()
+        .chunks(4)
+        .map(|g| g.iter().fold(0, |n, d| n * 10 + u16::from(d - b'0')))
+        .collect();
+    let lead = groups.iter().take_while(|g| **g == 0).count();
+    let trail = groups.iter().rev().take_while(|g| **g == 0).count();
+    let digits = if lead == groups.len() {
+        &[][..]
     } else {
-        (digits, weight)
+        &groups[lead..groups.len() - trail]
     };
+    let weight = if digits.is_empty() {
+        0
+    } else {
+        (int.len() + 3) as i32 / 4 - 1 - lead as i32
+    };
+    let sign: u16 = if neg && !digits.is_empty() { 0x4000 } else { 0 };
+    let scale = frac.len() as u16;
     let mut buf = Vec::with_capacity(8 + digits.len() * 2);
     buf.extend_from_slice(&(digits.len() as i16).to_be_bytes());
     buf.extend_from_slice(&(weight as i16).to_be_bytes());
-    buf.extend_from_slice(&(if neg { 0x4000u16 } else { 0 }).to_be_bytes());
+    buf.extend_from_slice(&sign.to_be_bytes());
     buf.extend_from_slice(&scale.to_be_bytes());
-    for d in &digits {
+    for d in digits {
         buf.extend_from_slice(&d.to_be_bytes());
     }
     buf

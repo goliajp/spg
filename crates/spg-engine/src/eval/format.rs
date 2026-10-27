@@ -1927,21 +1927,16 @@ pub fn format_float_array(items: &[Option<f64>]) -> String {
     out
 }
 
-/// v7.37.5 γ — render a NUMERIC[] in PG external form.
-pub fn format_numeric_array(items: &[Option<(i128, u16)>]) -> String {
-    let mut out = String::with_capacity(2 + items.len() * 6);
-    out.push('{');
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        match item {
-            None => out.push_str("NULL"),
-            Some((scaled, scale)) => out.push_str(&format_numeric(*scaled, *scale)),
-        }
-    }
-    out.push('}');
-    out
+/// A NUMERIC[] in PG's external form.
+pub fn format_numeric_array(items: &[Option<spg_storage::NumericCell>]) -> String {
+    let cells: Vec<String> = items
+        .iter()
+        .map(|c| {
+            c.as_ref()
+                .map_or_else(|| "NULL".into(), |c| super::value_to_text(&c.to_value()))
+        })
+        .collect();
+    format!("{{{}}}", cells.join(","))
 }
 
 /// v7.37.5 γ — render a DATE[] in PG external form. Each

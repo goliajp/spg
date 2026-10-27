@@ -601,13 +601,7 @@ pub(crate) fn array_element_at(v: &Value, pos: usize) -> Option<Value<'static>> 
         Value::OidVector(items) => items.get(pos).map(|n| Value::BigInt(i64::from(*n))),
         Value::BoolArray(items) => nth!(items, |b| Value::Bool(*b)),
         Value::FloatArray(items) => nth!(items, |f| Value::Float(*f)),
-        Value::NumericArray(items) => {
-            nth!(items, |t: &(i128, u16)| Value::Numeric {
-                scaled: t.0,
-                scale: t.1,
-                kind: spg_storage::NumericKind::Finite
-            })
-        }
+        Value::NumericArray(items) => nth!(items, spg_storage::NumericCell::to_value),
         Value::DateArray(items) => nth!(items, |d| Value::Date(*d)),
         Value::TimestampArray(items) | Value::TimestamptzArray(items) => {
             nth!(items, |t| Value::Timestamp(*t))
@@ -695,9 +689,8 @@ pub(super) fn array_rebuild(model: &Value<'_>, elems: &[Value<'static>]) -> Opti
             Value::Real(f) => Some(f64::from(*f)),
             other => as_i64(other).map(|n| n as f64),
         }),
-        Value::NumericArray(_) => build!(NumericArray, |e: &Value<'_>| match e {
-            Value::Numeric { scaled, scale, .. } => Some((*scaled, *scale)),
-            other => as_i64(other).map(|n| (i128::from(n), 0u16)),
+        Value::NumericArray(_) => build!(NumericArray, |e: &Value<'_>| {
+            spg_storage::NumericCell::from_value(e).or_else(|| as_i64(e).map(integer_cell))
         }),
         Value::DateArray(_) => build!(DateArray, |e: &Value<'_>| match e {
             Value::Date(d) => Some(*d),
@@ -761,6 +754,14 @@ pub(super) fn array_rebuild(model: &Value<'_>, elems: &[Value<'static>]) -> Opti
     }
 }
 
+/// An integer as an element of a numeric array.
+pub(super) fn integer_cell(n: i64) -> spg_storage::NumericCell {
+    spg_storage::NumericCell::Finite {
+        scaled: i128::from(n),
+        scale: 0,
+    }
+}
+
 /// An array Value from its element values, of the element type PG would
 /// choose: a homogeneous non-numeric list keeps its type, numbers unify
 /// (float > numeric > bigint > int), and a mixed list is `text[]`. Unlike
@@ -805,9 +806,8 @@ pub(crate) fn build_array_from_values(vals: &[Value<'static>]) -> Value<'static>
                     .map(|v| match v {
                         Value::Null => None,
                         Value::Real(f) => Some(*f),
-                        #[allow(clippy::cast_precision_loss)]
-                        Value::Numeric { scaled, scale, .. } => {
-                            Some((*scaled as f64 / libm::pow(10.0, f64::from(*scale))) as f32)
+                        v @ (Value::Numeric { .. } | Value::NumericBig(_)) => {
+                            value_to_text(v).parse().ok()
                         }
                         other => as_i64(other).map(|n| n as f32),
                     })
@@ -821,41 +821,20 @@ pub(crate) fn build_array_from_values(vals: &[Value<'static>]) -> Value<'static>
                         Value::Null => None,
                         Value::Float(f) => Some(*f),
                         Value::Real(f) => Some(f64::from(*f)),
-                        #[allow(clippy::cast_precision_loss)]
-                        Value::Numeric { scaled, scale, .. } => {
-                            Some(*scaled as f64 / libm::pow(10.0, f64::from(*scale)))
-                        }
                         other => as_i64(other).map(|n| n as f64),
                     })
                     .collect(),
             );
         }
         if has_numeric {
-            // A NumericBig / non-finite value cannot live in a (i128, scale)
-            // cell, so it falls through to text[] rather than losing precision.
-            if vals.iter().all(|v| {
-                matches!(
-                    v,
-                    Value::Null
-                        | Value::SmallInt(_)
-                        | Value::Int(_)
-                        | Value::BigInt(_)
-                        | Value::Numeric {
-                            kind: spg_storage::NumericKind::Finite,
-                            ..
-                        }
-                )
-            }) {
-                return Value::NumericArray(
-                    vals.iter()
-                        .map(|v| match v {
-                            Value::Null => None,
-                            Value::Numeric { scaled, scale, .. } => Some((*scaled, *scale)),
-                            other => as_i64(other).map(|n| (i128::from(n), 0u16)),
-                        })
-                        .collect(),
-                );
-            }
+            return Value::NumericArray(
+                vals.iter()
+                    .map(|v| {
+                        spg_storage::NumericCell::from_value(v)
+                            .or_else(|| as_i64(v).map(integer_cell))
+                    })
+                    .collect(),
+            );
         } else if has_bigint {
             return Value::BigIntArray(vals.iter().map(as_i64).collect());
         } else if has_int {

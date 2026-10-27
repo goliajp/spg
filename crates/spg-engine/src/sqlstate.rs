@@ -516,14 +516,12 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("INSERT has more target columns than expressions")
     {
         "42601"
-    // v7.39 (read01 utils/adt) — PG's multidim-search refusal is
-    // 0A000 FEATURE_NOT_SUPPORTED.
+    // 0A000 FEATURE_NOT_SUPPORTED
     } else if msg.contains("searching for elements in multidimensional arrays")
             || msg.contains("encoding conversion from UTF8 to ASCII")
             // v7.39 (read01 pseudotypes.c) — dummy pseudotype input funcs.
             || msg.contains("cannot accept a value of type")
-            // v7.39 (round 150) — referencing a no-RETURNING data-modifying
-            // CTE (parse_relation.c addRangeTableEntryForCTE).
+            // a data-modifying CTE without RETURNING, referenced
             || msg.contains("does not have a RETURNING clause")
             // where a data-modifying WITH may not stand: PG's 0A000
             || msg.contains("must be at the top level")
@@ -536,6 +534,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("must be a single one-byte character")
             // v7.39 (round 253) — EXTRACT field/type validity (PG 0A000).
             || (msg.contains("unit \"") && msg.contains("\" not supported for type"))
+            // a numeric NaN or infinity cast to an integer type
+            || msg.contains("cannot convert NaN to ")
+            || msg.contains("cannot convert infinity to ")
     {
         "0A000"
     } else if msg.contains("duplicate key value violates unique constraint")
@@ -640,9 +641,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         "42702"
     } else if msg.contains("does not allow null values") {
         "23502"
-    // 9.0.0 — `argument of WHERE must be type boolean` is PostgreSQL's
-    // 42804 DATATYPE_MISMATCH, measured on 18.6. It reached the client
-    // as 42883 UNDEFINED_FUNCTION, from the blanket arm below.
+    // `argument of WHERE must be type boolean`: 42804, not the blanket 42883 below
     } else if matches!(
         e,
         EngineError::Eval(crate::eval::EvalError::NotBoolean { .. })

@@ -775,32 +775,9 @@ pub fn cast_value_ref_in(
                         for it in items {
                             out.push(match it {
                                 None => None,
-                                Some((scaled, scale)) => {
-                                    match cast_value_ref_in(
-                                        Value::Numeric { scaled, scale, kind: spg_storage::NumericKind::Finite },
-                                        &scalar,
-                                        mysql,
-                                    )? {
-                                        Value::Numeric { scaled, scale, .. } => {
-                                            Some((scaled, scale))
-                                        }
-                                        Value::NumericBig(b) => {
-                                            return Err(EvalError::TypeMismatch {
-                                                detail: alloc::format!(
-                                                    "numeric value too large for {base_paren}[]: {b:?}"
-                                                ),
-                                            });
-                                        }
-                                        Value::Null => None,
-                                        other => {
-                                            return Err(EvalError::TypeMismatch {
-                                                detail: alloc::format!(
-                                                    "unexpected element cast result {other:?}"
-                                                ),
-                                            });
-                                        }
-                                    }
-                                }
+                                Some(cell) => spg_storage::NumericCell::from_value(
+                                    &cast_value_ref_in(cell.to_value(), &scalar, mysql)?,
+                                ),
                             });
                         }
                         Ok(Value::NumericArray(out))

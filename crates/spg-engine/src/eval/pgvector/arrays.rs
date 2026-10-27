@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_storage::halfvec::HalfVector;
-use spg_storage::{Value, VecEncoding};
+use spg_storage::{NumericCell, Value, VecEncoding};
 
 use super::{error, type_name};
 use crate::eval::EvalError;
@@ -68,33 +68,34 @@ pub(crate) fn from_array(
     dim: u32,
     encoding: VecEncoding,
 ) -> Option<Result<Value<'static>, EvalError>> {
-    fn whole<T: Copy>(
+    fn whole<T>(
         items: &[Option<T>],
-        f: impl Fn(T) -> Result<f32, EvalError>,
+        f: impl Fn(&T) -> Result<f32, EvalError>,
     ) -> Result<Vec<f32>, EvalError> {
         if items.iter().any(Option::is_none) {
             return Err(error("22004", String::from("array must not contain nulls")));
         }
-        items.iter().flatten().map(|x| f(*x)).collect()
+        items.iter().flatten().map(f).collect()
     }
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     let cells = match v {
-        Value::IntArray(xs) => whole(xs, |x| Ok(x as f32)),
-        Value::RealArray(xs) => whole(xs, Ok),
-        Value::FloatArray(xs) => whole(xs, |x| Ok(x as f32)),
-        Value::NumericArray(xs) => whole(xs, |(scaled, scale)| real_of_numeric(scaled, scale)),
+        Value::IntArray(xs) => whole(xs, |x| Ok(*x as f32)),
+        Value::RealArray(xs) => whole(xs, |x| Ok(*x)),
+        Value::FloatArray(xs) => whole(xs, |x| Ok(*x as f32)),
+        Value::NumericArray(xs) => whole(xs, real_of_numeric),
         Value::IntArray2D(_) => Err(error("22000", String::from("array must be 1-D"))),
         _ => return None,
     };
     Some(cells.and_then(|cells| build(cells, dim, encoding)))
 }
 
-/// A numeric read as `real`, through its text as PostgreSQL reads it; one
-/// too small for a real is refused, and none SPG holds is too large.
-fn real_of_numeric(scaled: i128, scale: u16) -> Result<f32, EvalError> {
-    let text = crate::eval::format::format_numeric(scaled, scale);
-    let x: f32 = text.parse().unwrap_or(f32::NAN);
-    if x == 0.0 && scaled != 0 {
+/// A numeric read as `real`, through its text as PostgreSQL reads it.
+pub(crate) fn real_of_numeric(cell: &NumericCell) -> Result<f32, EvalError> {
+    let text = crate::eval::value_to_text(&cell.to_value());
+    let x: f32 = text.parse().expect("a numeric's text reads as a real");
+    let finite = matches!(cell, NumericCell::Finite { .. } | NumericCell::Big(_));
+    let zero = matches!(cell, NumericCell::Finite { scaled: 0, .. });
+    if finite && (x.is_infinite() || (x == 0.0 && !zero)) {
         let message = alloc::format!("\"{text}\" is out of range for type real");
         return Err(error("22003", message));
     }
@@ -135,9 +136,9 @@ pub(super) fn binary_quantize(cells: &[f32]) -> Value<'static> {
 
 /// An array read as double precision, as the average's state is.
 pub(super) fn float8s(v: &Value<'_>) -> Vec<Option<f64>> {
-    let numeric = |(scaled, scale): (i128, u16)| {
-        let text = crate::eval::format::format_numeric(scaled, scale);
-        text.parse().unwrap_or(f64::NAN)
+    let numeric = |cell: &NumericCell| {
+        let text = crate::eval::value_to_text(&cell.to_value());
+        text.parse().expect("a numeric's text reads as a double")
     };
     match v {
         Value::FloatArray(xs) => xs.clone(),
@@ -146,7 +147,7 @@ pub(super) fn float8s(v: &Value<'_>) -> Vec<Option<f64>> {
         #[allow(clippy::cast_precision_loss)]
         Value::BigIntArray(xs) => xs.iter().map(|x| x.map(|x| x as f64)).collect(),
         Value::RealArray(xs) => xs.iter().map(|x| x.map(f64::from)).collect(),
-        Value::NumericArray(xs) => xs.iter().map(|x| x.map(numeric)).collect(),
+        Value::NumericArray(xs) => xs.iter().map(|x| x.as_ref().map(numeric)).collect(),
         _ => unreachable!("resolved as double precision[]"),
     }
 }

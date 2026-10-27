@@ -2273,6 +2273,7 @@ fn numeric_kind_of(v: &Value) -> Option<spg_storage::NumericKind> {
     match v {
         Value::Numeric { kind, .. } => Some(*kind),
         Value::Int(_) | Value::BigInt(_) | Value::SmallInt(_) => Some(Finite),
+        Value::NumericBig(_) => Some(Finite),
         _ => None,
     }
 }
@@ -6352,16 +6353,14 @@ pub(super) fn compare(
         // v7.37.18 — NUMERIC[] / FLOAT8[] / INTERVAL[] `=` / `<>` via
         // *value-based* element equality (PG `array_eq`), because the
         // stored repr's derived `Ord` is wrong for these element types:
-        //   * NUMERIC (scaled, scale): `1.10` (110,2) vs `1.1` (11,1)
-        //     differ in repr but are equal in value — must rescale.
+        //   * NUMERIC: `1.10` and `1.1` are equal in value, NaN = NaN.
         //   * FLOAT8: `NaN = NaN` is `t` and `+0.0 = -0.0` is `t` in PG.
         //   * INTERVAL: `1 day` = `24:00:00`, `1 mon` = `30 days` — equal
         //     by canonical microsecond span, not by (months, days, micros).
-        // These use the SAME element comparators as the scalar `numeric =
-        // numeric` / `interval = interval` paths so array and scalar
-        // agree. Ordering (`<` etc.) is DEFERRED (`eq_only_result`).
+        // Each element compares as its scalar does; ordering (`<` etc.) is
+        // DEFERRED (`eq_only_result`).
         (Value::NumericArray(a), Value::NumericArray(b)) => {
-            return cmp_result(op, array_value_cmp(a, b, |x, y| numeric_pair_cmp(*x, *y)));
+            return cmp_result(op, array_value_cmp(a, b, |x, y| x.key().cmp(&y.key())));
         }
         (Value::FloatArray(a), Value::FloatArray(b)) => {
             return cmp_result(op, array_value_cmp(a, b, |x, y| float_pg_cmp(*x, *y)));

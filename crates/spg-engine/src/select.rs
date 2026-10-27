@@ -11547,15 +11547,8 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
         Value::NumericArray(a) => Some(
             a.iter()
                 .map(|o| {
-                    o.map_or_else(inf, |(m, s)| {
-                        OrderKey::Numeric(alloc::boxed::Box::new(
-                            spg_storage::NumericKey::from_numeric(
-                                m,
-                                s,
-                                spg_storage::NumericKind::Finite,
-                            ),
-                        ))
-                    })
+                    o.as_ref()
+                        .map_or_else(inf, |c| OrderKey::Numeric(alloc::boxed::Box::new(c.key())))
                 })
                 .collect(),
         ),

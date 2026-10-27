@@ -163,16 +163,16 @@ fn parse_rank_args(name: &str, args: &[Value<'_>]) -> Result<RankArgs, EvalError
 fn parse_weight_array(name: &str, v: &Value<'_>) -> Result<crate::fts::RankWeights, EvalError> {
     let vals: Vec<f32> = match v {
         Value::FloatArray(a) => a.iter().map(|o| o.unwrap_or(0.0) as f32).collect(),
-        // v7.40.0 — `'{0.1,…}'::real[]` used to arrive as a FloatArray
-        // because `real[]` resolved to `float8[]`; it is a RealArray now,
-        // and this is the shape ts_rank wanted in the first place.
         Value::RealArray(a) => a.iter().map(|o| o.unwrap_or(0.0)).collect(),
         Value::IntArray(a) => a.iter().map(|o| o.unwrap_or(0) as f32).collect(),
         Value::SmallIntArray(a) => a.iter().map(|o| f32::from(o.unwrap_or(0))).collect(),
         Value::NumericArray(a) => a
             .iter()
-            .map(|o| o.map_or(0.0, |(m, s)| (m as f64 / 10f64.powi(i32::from(s))) as f32))
-            .collect(),
+            .map(|o| {
+                o.as_ref()
+                    .map_or(Ok(0.0), crate::eval::pgvector::real_of_numeric)
+            })
+            .collect::<Result<_, _>>()?,
         _ => {
             return Err(EvalError::TypeMismatch {
                 detail: format!("{name}() weight argument must be a numeric array"),
@@ -198,9 +198,7 @@ pub(super) fn ts_match(l: Value, r: Value) -> Result<Value<'static>, EvalError> 
         (Value::Null, _) | (_, Value::Null) => return Ok(Value::Null),
         (Value::TsVector(v), Value::TsQuery(q)) => (v, q),
         (Value::TsQuery(q), Value::TsVector(v)) => (v, q),
-        // `ts @@ 'a'`. PG reads the bare literal as a TSQUERY (an unknown literal takes the other
-        // operand's type), which is how the operator is actually written. Same family as the array
-        // and range coercions.
+        // `ts @@ 'a'`: an untyped literal takes the other operand's type, tsquery
         (Value::TsVector(v), Value::Text(q)) => {
             (v, crate::eval::decode_tsquery_external(q.as_ref())?)
         }

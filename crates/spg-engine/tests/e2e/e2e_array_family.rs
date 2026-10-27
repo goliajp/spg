@@ -13,7 +13,7 @@
 //! + (non-null) scalar body]`).
 
 use spg_engine::{Engine, QueryResult};
-use spg_storage::{DataType, Value};
+use spg_storage::{DataType, NumericCell, Value};
 
 fn first_row(e: &mut Engine, sql: &str) -> Vec<Value<'static>> {
     let r = e
@@ -93,7 +93,17 @@ fn numeric_array_round_trip() {
     // NUMERIC(10,2) — scaled = value × 10^2, scale = 2.
     assert_eq!(
         row[0],
-        Value::NumericArray(vec![Some((150, 2)), Some((-314, 2)), None])
+        Value::NumericArray(vec![
+            Some(NumericCell::Finite {
+                scaled: 150,
+                scale: 2
+            }),
+            Some(NumericCell::Finite {
+                scaled: -314,
+                scale: 2
+            }),
+            None
+        ])
     );
 }
 

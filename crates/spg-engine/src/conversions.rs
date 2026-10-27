@@ -171,12 +171,8 @@ impl UniformArrayKind {
             ),
             Self::Numeric => Value::NumericArray(
                 items
-                    .into_iter()
-                    .map(|v| match v {
-                        Value::Null => None,
-                        Value::Numeric { scaled, scale, .. } => Some((scaled, scale)),
-                        _ => unreachable!("uniform Numeric"),
-                    })
+                    .iter()
+                    .map(spg_storage::NumericCell::from_value)
                     .collect(),
             ),
             Self::Date => Value::DateArray(
@@ -261,7 +257,7 @@ fn widen_uniform_typed(items: &[Value<'static>]) -> Option<UniformArrayKind> {
             Value::Null => continue,
             Value::Bool(_) => UniformArrayKind::Bool,
             Value::Float(_) => UniformArrayKind::Float,
-            Value::Numeric { .. } => UniformArrayKind::Numeric,
+            Value::Numeric { .. } | Value::NumericBig(_) => UniformArrayKind::Numeric,
             Value::Date(_) => UniformArrayKind::Date,
             Value::Timestamp(_) => UniformArrayKind::Timestamp,
             Value::Uuid(_) => UniformArrayKind::Uuid,
@@ -3306,6 +3302,76 @@ pub(crate) fn check_unsigned_range(
     Ok(())
 }
 
+/// An array of numbers as an array of `target`, each element coerced as the
+/// scalar is: a numeric past the target's range or a special refused as
+/// there, an integer rounded half away from zero.
+fn number_array_to(
+    v: Value<'static>,
+    target: DataType,
+    col: &str,
+    position: usize,
+) -> Result<Value<'static>, EngineError> {
+    let items: alloc::vec::Vec<Option<Value<'static>>> = match v {
+        Value::NumericArray(xs) => xs
+            .iter()
+            .map(|x| x.as_ref().map(|x| x.to_value()))
+            .collect(),
+        Value::IntArray(xs) => xs.iter().map(|x| x.map(Value::Int)).collect(),
+        Value::BigIntArray(xs) => xs.iter().map(|x| x.map(Value::BigInt)).collect(),
+        Value::FloatArray(xs) => xs.iter().map(|x| x.map(Value::Float)).collect(),
+        _ => unreachable!("an array of numbers"),
+    };
+    let elem = array_element_type(target).expect("an array of numbers");
+    let mut out = alloc::vec::Vec::with_capacity(items.len());
+    for item in items {
+        out.push(
+            item.map(|x| coerce_value(x, elem, col, position))
+                .transpose()?,
+        );
+    }
+    let cells = out.iter().map(Option::as_ref);
+    Ok(match target {
+        DataType::NumericArray => Value::NumericArray(
+            cells
+                .map(|x| x.and_then(spg_storage::NumericCell::from_value))
+                .collect(),
+        ),
+        DataType::FloatArray => Value::FloatArray(
+            cells
+                .map(|x| match x? {
+                    Value::Float(f) => Some(*f),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        DataType::RealArray => Value::RealArray(
+            cells
+                .map(|x| match x? {
+                    Value::Real(f) => Some(*f),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        DataType::IntArray => Value::IntArray(
+            cells
+                .map(|x| match x? {
+                    Value::Int(n) => Some(*n),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        DataType::BigIntArray => Value::BigIntArray(
+            cells
+                .map(|x| match x? {
+                    Value::BigInt(n) => Some(*n),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => unreachable!("an array of numbers"),
+    })
+}
+
 /// Coerce a non-empty `TEXT[]` (how an array literal reaches a typed-array
 /// cast) into a typed array by parsing each element through the existing
 /// scalar `coerce_value` path. NULL elements pass through. Returns `None` for
@@ -3358,13 +3424,8 @@ fn coerce_text_array_to(
                 .collect(),
         ),
         DataType::NumericArray => Value::NumericArray(
-            scal.into_iter()
-                .map(|o| {
-                    o.map(|v| match v {
-                        Value::Numeric { scaled, scale, .. } => (scaled, scale),
-                        _ => (0, 0),
-                    })
-                })
+            scal.iter()
+                .map(|o| o.as_ref().and_then(spg_storage::NumericCell::from_value))
                 .collect(),
         ),
         DataType::DateArray => Value::DateArray(
@@ -4652,12 +4713,16 @@ pub(crate) fn coerce_value(
                     }
                     spg_sql::parser::SciExpanded::NotScientific => {}
                 }
-                // A plain decimal whose mantissa overflows i128 is still a
-                // valid unconstrained NUMERIC — keep it exact as NumericBig.
-                if precision == 0 && scale == 0 {
-                    if let Some(b) = spg_storage::bignum::BigNumeric::from_decimal_str(&s) {
-                        return Ok(Value::NumericBig(alloc::boxed::Box::new(b)));
-                    }
+                // a plain decimal whose mantissa overflows i128 is still a
+                // NUMERIC, kept exact and held to a declared typmod
+                if let Some(b) = spg_storage::bignum::BigNumeric::from_decimal_str(&s) {
+                    let big = Value::NumericBig(alloc::boxed::Box::new(b));
+                    return coerce_value(
+                        big,
+                        DataType::Numeric { precision, scale },
+                        col_name,
+                        position,
+                    );
                 }
                 return Err(EngineError::Eval(EvalError::TypeMismatch {
                     detail: alloc::format!("invalid input syntax for type numeric: \"{s}\""),
@@ -5669,11 +5734,8 @@ pub(crate) fn coerce_value(
                 col_name,
                 position,
             )?
-            .into_iter()
-            .map(|o| match o {
-                Some(Value::Numeric { scaled, scale, .. }) => Some((scaled, scale)),
-                _ => None,
-            })
+            .iter()
+            .map(|o| o.as_ref().and_then(spg_storage::NumericCell::from_value))
             .collect(),
         )),
         (Value::Text(s), DataType::DateArray) => Some(Value::DateArray(
@@ -5787,22 +5849,14 @@ pub(crate) fn coerce_value(
         (Value::BigIntArray(items), DataType::FloatArray) => Some(Value::FloatArray(
             items.into_iter().map(|o| o.map(|n| n as f64)).collect(),
         )),
-        // v7.38 (read01) — widen a NUMERIC[] into float8[] element-wise (PG
-        // accepts `ARRAY[1.5::numeric]::float8[]` and coerces a numeric array
-        // into a float8[] column on INSERT). Mirrors the scalar Numeric→Float.
-        #[allow(clippy::cast_precision_loss)]
-        (Value::NumericArray(items), DataType::FloatArray) => Some(Value::FloatArray(
-            items
-                .into_iter()
-                .map(|o| {
-                    o.map(|(scaled, scale)| {
-                        crate::eval::format_numeric(scaled, scale)
-                            .parse()
-                            .unwrap_or(f64::NAN)
-                    })
-                })
-                .collect(),
-        )),
+        (
+            v @ Value::NumericArray(_),
+            DataType::FloatArray | DataType::RealArray | DataType::IntArray | DataType::BigIntArray,
+        )
+        | (
+            v @ (Value::IntArray(_) | Value::BigIntArray(_) | Value::FloatArray(_)),
+            DataType::NumericArray,
+        ) => Some(number_array_to(v, expected, col_name, position)?),
         // v7.40.0 — the same widening ladder for `real[]`, which used to
         // resolve to `float8[]` and so borrowed those arms. PG 18.6
         // accepts `ARRAY[1,2]::float4[]` and `ARRAY[1.5]::real[]`.
@@ -5818,18 +5872,6 @@ pub(crate) fn coerce_value(
         #[allow(clippy::cast_precision_loss)]
         (Value::BigIntArray(items), DataType::RealArray) => Some(Value::RealArray(
             items.into_iter().map(|o| o.map(|n| n as f32)).collect(),
-        )),
-        (Value::NumericArray(items), DataType::RealArray) => Some(Value::RealArray(
-            items
-                .into_iter()
-                .map(|o| {
-                    o.map(|(scaled, scale)| {
-                        crate::eval::format_numeric(scaled, scale)
-                            .parse()
-                            .unwrap_or(f32::NAN)
-                    })
-                })
-                .collect(),
         )),
         #[allow(clippy::cast_possible_truncation)]
         (Value::RealArray(items), DataType::FloatArray) => Some(Value::FloatArray(
@@ -5867,84 +5909,6 @@ pub(crate) fn coerce_value(
             items.into_iter().map(|o| o.map(i64::from)).collect(),
         )),
         (Value::BigIntArray(items), DataType::OidArray) => Some(Value::BigIntArray(items)),
-        (Value::IntArray(items), DataType::NumericArray) => Some(Value::NumericArray(
-            items
-                .into_iter()
-                .map(|o| o.map(|n| (i128::from(n), 0_u16)))
-                .collect(),
-        )),
-        (Value::BigIntArray(items), DataType::NumericArray) => Some(Value::NumericArray(
-            items
-                .into_iter()
-                .map(|o| o.map(|n| (i128::from(n), 0_u16)))
-                .collect(),
-        )),
-        (Value::FloatArray(items), DataType::NumericArray) => {
-            let mut out = alloc::vec::Vec::with_capacity(items.len());
-            let mut ok = true;
-            for o in items {
-                match o {
-                    None => out.push(None),
-                    Some(x) => match parse_numeric_text(&alloc::format!("{x}")) {
-                        Some((mantissa, scale)) => out.push(Some((mantissa, scale))),
-                        None => {
-                            ok = false;
-                            break;
-                        }
-                    },
-                }
-            }
-            if ok {
-                Some(Value::NumericArray(out))
-            } else {
-                None
-            }
-        }
-        // v7.38 (read01) — narrow a NUMERIC[] into int[] / bigint[] element-wise,
-        // rounding half away from zero (PG) like the scalar Numeric→Int coercion.
-        // An out-of-range element fails the whole coercion (→ None).
-        (Value::NumericArray(items), DataType::IntArray) => {
-            let mut out = alloc::vec::Vec::with_capacity(items.len());
-            let mut ok = true;
-            for o in items {
-                match o {
-                    None => out.push(None),
-                    Some((scaled, scale)) => {
-                        match i32::try_from(numeric_round_to_integer(scaled, scale)) {
-                            Ok(v) => out.push(Some(v)),
-                            Err(_) => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if ok { Some(Value::IntArray(out)) } else { None }
-        }
-        (Value::NumericArray(items), DataType::BigIntArray) => {
-            let mut out = alloc::vec::Vec::with_capacity(items.len());
-            let mut ok = true;
-            for o in items {
-                match o {
-                    None => out.push(None),
-                    Some((scaled, scale)) => {
-                        match i64::try_from(numeric_round_to_integer(scaled, scale)) {
-                            Ok(v) => out.push(Some(v)),
-                            Err(_) => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if ok {
-                Some(Value::BigIntArray(out))
-            } else {
-                None
-            }
-        }
         // v7.38 (read01, T2) — float8[] → int[] / bigint[], rounding each element
         // half-to-even (PG's float→int rule, distinct from numeric's half-away).
         // A non-finite / out-of-range element fails the whole coercion.

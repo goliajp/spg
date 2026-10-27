@@ -7,7 +7,7 @@ mod arrays;
 mod kernels;
 mod signatures;
 
-pub(crate) use arrays::from_array;
+pub(crate) use arrays::{from_array, real_of_numeric};
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;

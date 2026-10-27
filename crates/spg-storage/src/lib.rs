@@ -34,6 +34,7 @@ pub mod keyed_redo;
 mod merge;
 pub mod name_context;
 mod nsw;
+mod numeric_cell;
 mod object_acls;
 mod oid_cursor;
 mod oid_legacy;
@@ -86,6 +87,7 @@ pub use comments::*;
 pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
 pub use event_triggers::EventTriggerDef;
+pub use numeric_cell::NumericCell;
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
 pub use publications::{PublicationDef, PublishedActions, PublishedTable};
 pub use reg_array::{RegElem, RegItem};
@@ -965,16 +967,12 @@ pub enum Value<'arena> {
     /// [per elem: u8 null + (non-null) scalar body]`.
     BoolArray(Vec<Option<bool>>),
     SmallIntArray(Vec<Option<i16>>),
-    /// v7.39.11 — PG `int2vector`. An array of `smallint` that prints
-    /// space-separated and subscripts from 0; see
-    /// [`DataType::Int2Vector`]. PG's own vectors never hold NULLs, so
-    /// the elements are plain.
+    /// PG `int2vector`, see [`DataType::Int2Vector`]; never holds NULLs.
     Int2Vector(Vec<i16>),
     /// v7.39.11 — PG `oidvector`; see [`Value::Int2Vector`].
     OidVector(Vec<u32>),
     FloatArray(Vec<Option<f64>>),
-    /// PG `NUMERIC[]` — `(scaled: i128, scale: u16)` per element.
-    NumericArray(Vec<Option<(i128, u16)>>),
+    NumericArray(Vec<Option<NumericCell>>),
     DateArray(Vec<Option<i32>>),
     TimestampArray(Vec<Option<i64>>),
     TimestamptzArray(Vec<Option<i64>>),
