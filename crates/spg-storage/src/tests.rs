@@ -3755,6 +3755,23 @@ fn row_body_encoded_len_matches_actual_encode_for_all_types() {
         let fast = row_body_encoded_len(row, &schema);
         assert_eq!(actual, fast, "row {row:?}");
     }
+    // the numeric column's other forms: a value past i128, a special, a wide scale
+    let big =
+        crate::bignum::BigNumeric::from_decimal_str("1000000000000000000000000000000000000000");
+    for numeric in [
+        Value::NumericBig(alloc::boxed::Box::new(big.unwrap())),
+        Value::numeric_special(crate::NumericKind::NaN),
+        Value::Numeric {
+            scaled: 7,
+            scale: 300,
+            kind: crate::NumericKind::Finite,
+        },
+    ] {
+        let mut row = cases[2].clone();
+        row.values[7] = numeric;
+        let actual = encode_row_body_dense(&row, &schema).len();
+        assert_eq!(actual, row_body_encoded_len(&row, &schema), "row {row:?}");
+    }
 }
 
 #[test]

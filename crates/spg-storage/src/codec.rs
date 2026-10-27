@@ -1773,11 +1773,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         // = 4 + 2 * dim bytes.
         Value::HalfVector(h) => 4 + h.bytes.len(),
         // [i128 scaled][u8 scale]
-        Value::Numeric { .. } => 1 + 16 + 1, // form byte + scaled + scale (T6.P4)
-        Value::NumericBig(b) => {
-            let (_, l, _) = b.parts();
-            1 + 1 + 2 + 4 * l.len()
-        }
+        Value::Numeric { .. } | Value::NumericBig(_) => crate::numeric_cell::numeric_len(v),
         // v7.10.4: BYTEA on-disk shape mirrors Text — [u16 len][bytes].
         // The 16-bit length cap is the same TEXT/JSON limit (~65 KB);
         // larger blobs need toast-style chunking which is a v7.11
@@ -2283,41 +2279,9 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             out.extend_from_slice(&dim.to_le_bytes());
             out.extend_from_slice(&h.bytes);
         }
-        (
-            Value::Numeric {
-                scaled,
-                scale,
-                kind,
-            },
-            DataType::Numeric { .. },
-        ) => {
-            // v7.38 (read01, T6.P4) — a form byte prefixes the body (FILE_VERSION
-            // 56+): 0 = finite (scaled + scale follow), 1 = NaN, 2 = +Infinity,
-            // 3 = -Infinity (specials carry no body). The value's OWN scale is
-            // written (not the column's), so an unconstrained NUMERIC keeps each
-            // value's scale across persist (a constrained column coerces on
-            // insert, so the two already agree there).
-            match kind {
-                crate::NumericKind::Finite => {
-                    // v7.39 (round 271) — scale widened to u16. A scale
-                    // that still fits a byte keeps form 0 byte-for-byte,
-                    // so nothing already on disk changes shape; only the
-                    // scales that could not previously EXIST take the new
-                    // form 4. No migration, no version fence.
-                    if let Ok(narrow) = u8::try_from(*scale) {
-                        out.push(0);
-                        out.extend_from_slice(&scaled.to_le_bytes());
-                        out.push(narrow);
-                    } else {
-                        out.push(4);
-                        out.extend_from_slice(&scaled.to_le_bytes());
-                        out.extend_from_slice(&scale.to_le_bytes());
-                    }
-                }
-                crate::NumericKind::NaN => out.push(1),
-                crate::NumericKind::PosInf => out.push(2),
-                crate::NumericKind::NegInf => out.push(3),
-            }
+        // a numeric column's form byte and body, see `write_numeric`
+        (v @ (Value::Numeric { .. } | Value::NumericBig(_)), DataType::Numeric { .. }) => {
+            crate::numeric_cell::write_numeric(out, v);
         }
         (Value::Date(d), DataType::Date) => out.extend_from_slice(&d.to_le_bytes()),
         (Value::Timestamp(t), DataType::Timestamp | DataType::Timestamptz) => {
@@ -2841,7 +2805,7 @@ fn write_value_encoded_len(v: &Value<'_>) -> usize {
         Value::Year(_) => 1 + 2,
         Value::Text(s) | Value::Json(s) => 1 + 4 + s.len(),
         Value::Bytes(b) => 1 + 4 + b.len(),
-        Value::Numeric { .. } => 1 + 1 + 16 + 1, // tag + form + scaled + scale (T6.P4)
+        Value::Numeric { .. } => 1 + crate::numeric_cell::numeric_len(v),
         Value::Uuid(_) => 1 + 16,
         Value::TimeTz { .. } => 1 + 12,
         Value::Hstore(pairs) => {
@@ -3008,34 +2972,9 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
             out.extend_from_slice(&dim.to_le_bytes());
             out.extend_from_slice(&h.bytes);
         }
-        Value::Numeric {
-            scaled,
-            scale,
-            kind,
-        } => {
+        v @ Value::Numeric { .. } => {
             out.push(8);
-            // v7.38 (read01, T6.P4) — form byte after the tag (FILE_VERSION 56+).
-            match kind {
-                crate::NumericKind::Finite => {
-                    // v7.39 (round 271) — scale widened to u16. A scale
-                    // that still fits a byte keeps form 0 byte-for-byte,
-                    // so nothing already on disk changes shape; only the
-                    // scales that could not previously EXIST take the new
-                    // form 4. No migration, no version fence.
-                    if let Ok(narrow) = u8::try_from(*scale) {
-                        out.push(0);
-                        out.extend_from_slice(&scaled.to_le_bytes());
-                        out.push(narrow);
-                    } else {
-                        out.push(4);
-                        out.extend_from_slice(&scaled.to_le_bytes());
-                        out.extend_from_slice(&scale.to_le_bytes());
-                    }
-                }
-                crate::NumericKind::NaN => out.push(1),
-                crate::NumericKind::PosInf => out.push(2),
-                crate::NumericKind::NegInf => out.push(3),
-            }
+            crate::numeric_cell::write_numeric(out, v);
         }
         // v7.38 (read01, T3.C3) — arbitrary-precision NUMERIC (FILE_VERSION 57+):
         // tag 33, then [neg u8][scale u8][nlimbs u16 LE][limb u32 LE]…
@@ -4076,36 +4015,7 @@ impl<'a> Cursor<'a> {
                 // v7.38 (read01, T6.P4) — FILE_VERSION 56+ prefixes a form byte;
                 // older catalogs stored a bare finite (scaled + scale).
                 if self.codec_version >= 56 {
-                    match self.read_u8()? {
-                        0 => {
-                            let arr: [u8; 16] = self.take(16)?.try_into().expect("checked");
-                            let scaled = i128::from_le_bytes(arr);
-                            let scale = u16::from(self.read_u8()?);
-                            Ok(Value::Numeric {
-                                scaled,
-                                scale,
-                                kind: crate::NumericKind::Finite,
-                            })
-                        }
-                        // v7.39 (round 271) — wide-scale finite form.
-                        4 => {
-                            let arr: [u8; 16] = self.take(16)?.try_into().expect("checked");
-                            let scaled = i128::from_le_bytes(arr);
-                            let lo = self.read_u8()?;
-                            let hi = self.read_u8()?;
-                            Ok(Value::Numeric {
-                                scaled,
-                                scale: u16::from_le_bytes([lo, hi]),
-                                kind: crate::NumericKind::Finite,
-                            })
-                        }
-                        1 => Ok(Value::numeric_special(crate::NumericKind::NaN)),
-                        2 => Ok(Value::numeric_special(crate::NumericKind::PosInf)),
-                        3 => Ok(Value::numeric_special(crate::NumericKind::NegInf)),
-                        f => Err(StorageError::Corrupt(alloc::format!(
-                            "unknown NUMERIC form byte {f}"
-                        ))),
-                    }
+                    crate::numeric_cell::read_numeric(self)
                 } else {
                     let arr: [u8; 16] = self.take(16)?.try_into().expect("checked");
                     let scaled = i128::from_le_bytes(arr);
@@ -4936,36 +4846,7 @@ impl<'a> Cursor<'a> {
             8 => {
                 // v7.38 (read01, T6.P4) — form byte after the tag (FILE_VERSION 56+).
                 if self.codec_version >= 56 {
-                    match self.read_u8()? {
-                        0 => {
-                            let arr: [u8; 16] = self.take(16)?.try_into().expect("checked");
-                            let scaled = i128::from_le_bytes(arr);
-                            let scale = u16::from(self.read_u8()?);
-                            Ok(Value::Numeric {
-                                scaled,
-                                scale,
-                                kind: crate::NumericKind::Finite,
-                            })
-                        }
-                        // v7.39 (round 271) — wide-scale finite form.
-                        4 => {
-                            let arr: [u8; 16] = self.take(16)?.try_into().expect("checked");
-                            let scaled = i128::from_le_bytes(arr);
-                            let lo = self.read_u8()?;
-                            let hi = self.read_u8()?;
-                            Ok(Value::Numeric {
-                                scaled,
-                                scale: u16::from_le_bytes([lo, hi]),
-                                kind: crate::NumericKind::Finite,
-                            })
-                        }
-                        1 => Ok(Value::numeric_special(crate::NumericKind::NaN)),
-                        2 => Ok(Value::numeric_special(crate::NumericKind::PosInf)),
-                        3 => Ok(Value::numeric_special(crate::NumericKind::NegInf)),
-                        f => Err(StorageError::Corrupt(alloc::format!(
-                            "unknown NUMERIC form byte {f}"
-                        ))),
-                    }
+                    crate::numeric_cell::read_numeric(self)
                 } else {
                     let arr: [u8; 16] = self.take(16)?.try_into().expect("checked");
                     let scaled = i128::from_le_bytes(arr);

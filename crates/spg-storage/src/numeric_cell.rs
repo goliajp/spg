@@ -94,7 +94,7 @@ impl NumericCell {
     pub(crate) fn encoded_len(&self) -> usize {
         match self {
             Self::Finite { scale, .. } => 1 + 16 + if *scale > 255 { 2 } else { 1 },
-            Self::Big(b) => 1 + 1 + 2 + 2 + 4 * b.parts().1.len(),
+            Self::Big(b) => 1 + big_len(b),
             Self::NaN | Self::PosInf | Self::NegInf => 1,
         }
     }
@@ -116,15 +116,8 @@ impl NumericCell {
                 }
             }
             Self::Big(b) => {
-                let (neg, limbs, scale) = b.parts();
                 out.push(3);
-                out.push(u8::from(neg));
-                out.extend_from_slice(&scale.to_le_bytes());
-                let count = u16::try_from(limbs.len()).expect("a numeric has at most 65535 limbs");
-                out.extend_from_slice(&count.to_le_bytes());
-                for limb in limbs {
-                    out.extend_from_slice(&limb.to_le_bytes());
-                }
+                write_big(out, b);
             }
             Self::NaN => out.push(4),
             Self::PosInf => out.push(5),
@@ -148,15 +141,7 @@ impl NumericCell {
                 scaled: scaled(c)?,
                 scale: c.read_u16()?,
             },
-            3 => {
-                let neg = c.read_u8()? != 0;
-                let scale = c.read_u16()?;
-                let count = c.read_u16()?;
-                let limbs = (0..count)
-                    .map(|_| c.read_u32())
-                    .collect::<Result<Vec<_>, _>>()?;
-                Self::Big(Box::new(BigNumeric::from_parts(neg, limbs, scale)))
-            }
+            3 => Self::Big(Box::new(read_big(c)?)),
             4 => Self::NaN,
             5 => Self::PosInf,
             6 => Self::NegInf,
@@ -167,6 +152,105 @@ impl NumericCell {
             }
         }))
     }
+}
+
+/// A decimal past `i128`: sign, two-byte scale, limb count, base-10^9 limbs.
+fn write_big(out: &mut Vec<u8>, b: &BigNumeric) {
+    let (neg, limbs, scale) = b.parts();
+    out.push(u8::from(neg));
+    out.extend_from_slice(&scale.to_le_bytes());
+    let count = u16::try_from(limbs.len()).expect("a numeric has at most 65535 limbs");
+    out.extend_from_slice(&count.to_le_bytes());
+    for limb in limbs {
+        out.extend_from_slice(&limb.to_le_bytes());
+    }
+}
+
+fn read_big(c: &mut Cursor<'_>) -> Result<BigNumeric, StorageError> {
+    let neg = c.read_u8()? != 0;
+    let scale = c.read_u16()?;
+    let count = c.read_u16()?;
+    let limbs = (0..count)
+        .map(|_| c.read_u32())
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(BigNumeric::from_parts(neg, limbs, scale))
+}
+
+fn big_len(b: &BigNumeric) -> usize {
+    1 + 2 + 2 + 4 * b.parts().1.len()
+}
+
+/// A numeric value as a numeric column, or tag 8, writes it: a form byte,
+/// 0 and 4 a decimal with a one- or two-byte scale (the value's own scale,
+/// so an unconstrained column keeps each value's), 1 NaN, 2 Infinity,
+/// 3 -Infinity, 5 a decimal past `i128`.
+pub(crate) fn write_numeric(out: &mut Vec<u8>, v: &Value<'_>) {
+    match v {
+        Value::Numeric {
+            scaled,
+            scale,
+            kind: NumericKind::Finite,
+        } => {
+            if let Ok(narrow) = u8::try_from(*scale) {
+                out.push(0);
+                out.extend_from_slice(&scaled.to_le_bytes());
+                out.push(narrow);
+            } else {
+                out.push(4);
+                out.extend_from_slice(&scaled.to_le_bytes());
+                out.extend_from_slice(&scale.to_le_bytes());
+            }
+        }
+        Value::Numeric { kind, .. } => out.push(match kind {
+            NumericKind::NaN => 1,
+            NumericKind::PosInf => 2,
+            _ => 3,
+        }),
+        Value::NumericBig(b) => {
+            out.push(5);
+            write_big(out, b);
+        }
+        other => unreachable!("a numeric, not {other:?}"),
+    }
+}
+
+/// The bytes [`write_numeric`] writes.
+pub(crate) fn numeric_len(v: &Value<'_>) -> usize {
+    match v {
+        Value::Numeric {
+            scale,
+            kind: NumericKind::Finite,
+            ..
+        } => 1 + 16 + if *scale > 255 { 2 } else { 1 },
+        Value::NumericBig(b) => 1 + big_len(b),
+        _ => 1,
+    }
+}
+
+/// A numeric as [`write_numeric`] wrote it.
+pub(crate) fn read_numeric(c: &mut Cursor<'_>) -> Result<Value<'static>, StorageError> {
+    let mut scaled = |c: &mut Cursor<'_>| -> Result<i128, StorageError> {
+        let bytes: [u8; 16] = c.take(16)?.try_into().expect("took 16");
+        Ok(i128::from_le_bytes(bytes))
+    };
+    let finite = |scaled, scale| Value::Numeric {
+        scaled,
+        scale,
+        kind: NumericKind::Finite,
+    };
+    Ok(match c.read_u8()? {
+        0 => finite(scaled(c)?, u16::from(c.read_u8()?)),
+        4 => finite(scaled(c)?, c.read_u16()?),
+        1 => Value::numeric_special(NumericKind::NaN),
+        2 => Value::numeric_special(NumericKind::PosInf),
+        3 => Value::numeric_special(NumericKind::NegInf),
+        5 => Value::NumericBig(Box::new(read_big(c)?)),
+        f => {
+            return Err(StorageError::Corrupt(format!(
+                "unknown NUMERIC form byte {f}"
+            )));
+        }
+    })
 }
 
 #[cfg(test)]
@@ -235,6 +319,34 @@ mod tests {
                 scale: 256
             })
         );
+    }
+
+    #[test]
+    fn a_numeric_column_value_round_trips_in_each_form() {
+        let big = BigNumeric::from_decimal_str("-1000000000000000000000000000000000000000.5");
+        for v in [
+            Value::Numeric {
+                scaled: 15,
+                scale: 1,
+                kind: NumericKind::Finite,
+            },
+            Value::Numeric {
+                scaled: 7,
+                scale: 300,
+                kind: NumericKind::Finite,
+            },
+            Value::numeric_special(NumericKind::NaN),
+            Value::numeric_special(NumericKind::PosInf),
+            Value::numeric_special(NumericKind::NegInf),
+            Value::NumericBig(Box::new(big.unwrap())),
+        ] {
+            let mut out = Vec::new();
+            write_numeric(&mut out, &v);
+            assert_eq!(out.len(), numeric_len(&v));
+            let mut cursor = Cursor::new(&out);
+            assert_eq!(read_numeric(&mut cursor).unwrap(), v);
+            assert!(cursor.take(1).is_err(), "every byte read");
+        }
     }
 
     #[test]
