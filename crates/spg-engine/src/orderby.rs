@@ -160,30 +160,29 @@ fn order_by_value_cmp_raw(
 /// comparators handle those). Shared by the ORDER BY / aggregate / min-max
 /// comparators.
 pub(crate) fn numeric_bignum_cmp(a: &Value, b: &Value) -> Option<core::cmp::Ordering> {
-    use spg_storage::bignum::BigNumeric;
     if !matches!(a, Value::NumericBig(_)) && !matches!(b, Value::NumericBig(_)) {
         return None;
     }
-    let to_big = |v: &Value| -> Option<BigNumeric> {
-        Some(match v {
-            Value::SmallInt(n) => BigNumeric::from_i128(i128::from(*n), 0),
-            Value::Int(n) => BigNumeric::from_i128(i128::from(*n), 0),
-            Value::BigInt(n) => BigNumeric::from_i128(i128::from(*n), 0),
-            Value::Numeric {
-                scaled,
-                scale,
-                kind,
-            } if *kind == spg_storage::NumericKind::Finite => {
-                BigNumeric::from_i128(*scaled, *scale)
-            }
-            Value::NumericBig(b) => (**b).clone(),
-            _ => return None,
-        })
-    };
-    match (to_big(a), to_big(b)) {
-        (Some(x), Some(y)) => Some(x.cmp(&y)),
-        _ => None,
-    }
+    Some(exact_numeric_key(a)?.cmp(&exact_numeric_key(b)?))
+}
+
+/// The canonical key of an integer or a numeric in any form, which orders
+/// and equates as PostgreSQL does: `1 = 1.0`, and `-Infinity < finite <
+/// Infinity < NaN`.
+pub(crate) fn exact_numeric_key(v: &Value) -> Option<spg_storage::NumericKey> {
+    use spg_storage::NumericKey as K;
+    Some(match v {
+        Value::SmallInt(n) => K::from_i128(i128::from(*n)),
+        Value::Int(n) => K::from_i128(i128::from(*n)),
+        Value::BigInt(n) => K::from_i128(i128::from(*n)),
+        Value::Numeric {
+            scaled,
+            scale,
+            kind,
+        } => K::from_numeric(*scaled, *scale, *kind),
+        Value::NumericBig(b) => K::from_big(b),
+        _ => return None,
+    })
 }
 
 /// One of four value comparators (with `eval::values::value_cmp`,

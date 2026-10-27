@@ -2293,14 +2293,8 @@ fn reg_array_of(n: &str) -> Option<spg_storage::RegElem> {
 }
 
 fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
-    // 9.0.0 — the table below is keyed on the `_array` suffix the parser
-    // canonicalises postfix `[]` into, so this function answered `None`
-    // for the SQL spelling of the same type. The one reader that hands it
-    // a name the parser never rewrote is `pg_prepared_statements
-    // .parameter_types`, which keeps the text as the user wrote it:
-    // `PREPARE p(int[])` read `{int[]}` there where PostgreSQL 18.6 reads
-    // `{integer[]}` (measured), because the name failed to resolve and
-    // was passed through unchanged.
+    // the SQL spelling `int[]` as well as the parser's `_array`, which
+    // `pg_prepared_statements.parameter_types` keeps as written
     if let Some(elem) = n.strip_suffix("[]") {
         let mut owned = alloc::string::String::with_capacity(elem.len() + 6);
         owned.push_str(elem.trim_end());
@@ -2392,15 +2386,7 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "bit" => DataType::Bit(0),
         "varbit" | "bit varying" => DataType::BitVarying(0),
         "xml" => DataType::Xml,
-        // v7.37 (round 894) — the four names a QUOTED cast could not
-        // reach. `::tsvector` parses as a keyword arm and works;
-        // `::"tsvector"` becomes `CastTarget::Named("tsvector")` and lands
-        // here, where these four were absent, so PG18's own spelling
-        // answered `type "tsvector" does not exist`. Everything a client
-        // generates with quoted identifiers — ORMs, pg_dump output — takes
-        // that path. Enumerated against PG18: of its 75 builtin scalar and
-        // range types, PG accepts every one quoted and SPG rejected exactly
-        // these.
+        // the quoted spellings, `::"tsvector"`, that ORMs and pg_dump write
         "tsvector" => DataType::TsVector,
         "tsquery" => DataType::TsQuery,
         // `regclass` / `regtype` are the other two PG18 accepts quoted and
@@ -6324,17 +6310,27 @@ pub(crate) fn coerce_value(
             #[allow(clippy::cast_possible_truncation)]
             Some(Value::SmallInt(r as i16))
         }
-        (Value::Numeric { scaled, scale, .. }, DataType::Int) => {
-            let rounded = numeric_round_to_integer(scaled, scale);
-            i32::try_from(rounded).ok().map(Value::Int)
-        }
-        (Value::Numeric { scaled, scale, .. }, DataType::BigInt) => {
-            let rounded = numeric_round_to_integer(scaled, scale);
-            i64::try_from(rounded).ok().map(Value::BigInt)
-        }
-        (Value::Numeric { scaled, scale, .. }, DataType::SmallInt) => {
-            let rounded = numeric_round_to_integer(scaled, scale);
-            i16::try_from(rounded).ok().map(Value::SmallInt)
+        // rounded half away from zero; past the type's range is 22003, and a
+        // decimal past i128 always is
+        (
+            v @ (Value::Numeric { .. } | Value::NumericBig(_)),
+            ty @ (DataType::Int | DataType::BigInt | DataType::SmallInt),
+        ) => {
+            let rounded = match v {
+                Value::Numeric { scaled, scale, .. } => numeric_round_to_integer(scaled, scale),
+                _ => i128::MAX,
+            };
+            let out = match ty {
+                DataType::SmallInt => i16::try_from(rounded).ok().map(Value::SmallInt),
+                DataType::Int => i32::try_from(rounded).ok().map(Value::Int),
+                _ => i64::try_from(rounded).ok().map(Value::BigInt),
+            };
+            let name = pg_type_name_for_error(ty);
+            Some(out.ok_or_else(|| {
+                EngineError::Eval(EvalError::TypeMismatch {
+                    detail: alloc::format!("{name} out of range"),
+                })
+            })?)
         }
         // VARCHAR(n) enforces an upper bound on character count. A bare
         // `varchar` (no typmod) is modelled as `Varchar(0)` and, like PG, holds

@@ -12606,10 +12606,14 @@ fn encode_row_key(row: &Row<'static>) -> Vec<u8> {
         // `{v:?}` key made `Numeric{10,1}` differ from `Numeric{100,2}`. Encode
         // the exact-decimal family through one scale-stripped canonical form.
         match v {
-            Value::SmallInt(n) => encode_numeric_key(&mut out, i128::from(*n), 0),
-            Value::Int(n) => encode_numeric_key(&mut out, i128::from(*n), 0),
-            Value::BigInt(n) => encode_numeric_key(&mut out, i128::from(*n), 0),
-            Value::Numeric { scaled, scale, .. } => encode_numeric_key(&mut out, *scaled, *scale),
+            v @ (Value::SmallInt(_)
+            | Value::Int(_)
+            | Value::BigInt(_)
+            | Value::Numeric { .. }
+            | Value::NumericBig(_)) => {
+                let key = crate::orderby::exact_numeric_key(v).expect("a number");
+                out.extend_from_slice(alloc::format!("\u{1}{key:?}|").as_bytes());
+            }
             other => {
                 let s = alloc::format!("{other:?}|");
                 out.extend_from_slice(s.as_bytes());
@@ -12617,18 +12621,6 @@ fn encode_row_key(row: &Row<'static>) -> Vec<u8> {
         }
     }
     out
-}
-
-/// Append a scale-independent canonical key for an exact-decimal value: strip
-/// trailing fractional zeros so `1`, `1.0`, `1.00` all key the same. The `\x01`
-/// tag keeps a numeric key from colliding with a text value's `{v:?}` form.
-fn encode_numeric_key(out: &mut Vec<u8>, mut scaled: i128, mut scale: u16) {
-    while scale > 0 && scaled % 10 == 0 {
-        scaled /= 10;
-        scale -= 1;
-    }
-    let s = alloc::format!("\u{1}{scaled}e-{scale}|");
-    out.extend_from_slice(s.as_bytes());
 }
 
 /// Multi-arg `unnest(a, b, …)` — evaluate each array argument

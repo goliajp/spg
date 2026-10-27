@@ -637,45 +637,27 @@ pub fn cast_value_ref_in(
                 }
                 decode_text_array_external(&s).map(Value::TextArray)
             }
-            // Other scalar arrays cast element-wise, each element
-            // rendered as its own text (NULLs preserved). PG allows
-            // `ARRAY[1,2,3]::text[]`.
-            Value::IntArray(items) => Ok(Value::TextArray(
-                items
-                    .into_iter()
-                    .map(|o| o.map(|n| alloc::format!("{n}")))
-                    .collect(),
-            )),
-            Value::BigIntArray(items) => Ok(Value::TextArray(
-                items
-                    .into_iter()
-                    .map(|o| o.map(|n| alloc::format!("{n}")))
-                    .collect(),
-            )),
-            Value::SmallIntArray(items) => Ok(Value::TextArray(
-                items
-                    .into_iter()
-                    .map(|o| o.map(|n| alloc::format!("{n}")))
-                    .collect(),
-            )),
             Value::BoolArray(items) => Ok(Value::TextArray(
                 items
                     .into_iter()
-                    .map(|o| o.map(|b| String::from(if b { "t" } else { "f" })))
+                    .map(|o| o.map(|b| String::from(if b { "true" } else { "false" })))
                     .collect(),
             )),
-            Value::FloatArray(items) => Ok(Value::TextArray(
-                items
-                    .into_iter()
-                    .map(|o| o.map(|x| value_to_text(&Value::Float(x))))
-                    .collect(),
-            )),
-            other => Err(EvalError::TypeMismatch {
-                detail: alloc::format!(
-                    "::TEXT[] only accepts TEXT / array inputs, got {}",
-                    crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                ),
-            }),
+            // any other array, each element as its text
+            other => match super::values::array_elements(&other) {
+                Some(items) => Ok(Value::TextArray(
+                    items
+                        .iter()
+                        .map(|e| (!e.is_null()).then(|| value_to_text(e)))
+                        .collect(),
+                )),
+                None => Err(EvalError::TypeMismatch {
+                    detail: alloc::format!(
+                        "::TEXT[] only accepts TEXT / array inputs, got {}",
+                        crate::conversions::pg_type_name_for_error_opt(other.data_type())
+                    ),
+                }),
+            },
         },
         // v7.11.13 — `::INT[]` / `::BIGINT[]`. Decode PG external
         // form `{1,2,3}` when input is Text; widen TextArray /
@@ -2213,12 +2195,7 @@ fn cast_numeric_special_reject(
 
 fn cast_numeric_to_int(v: Value) -> Result<Value, EvalError> {
     match v {
-        // v7.39 (round 633) — SMALLINT. `1::SMALLINT::INT` answered
-        // "cannot cast smallint to int": the arm was simply absent, next to
-        // the Int and BigInt ones. Widening a smallint is about as ordinary
-        // as a cast gets, and PG has it registered as an IMPLICIT cast.
-        // Same omission shape as the sum accumulator missing SmallInt in
-        // round 626 — a variant list written out by hand, one entry short.
+        // smallint widens, as PG's implicit cast does
         Value::SmallInt(n) => Ok(Value::Int(i32::from(n))),
         Value::Int(n) => Ok(Value::Int(n)),
         Value::BigInt(n) => i32::try_from(n)
@@ -2262,6 +2239,10 @@ fn cast_numeric_to_int(v: Value) -> Result<Value, EvalError> {
                     detail: "integer out of range".into(),
                 })
         }
+        // a decimal past i128 is past every integer
+        Value::NumericBig(_) => Err(EvalError::TypeMismatch {
+            detail: "integer out of range".into(),
+        }),
         Value::Text(s) => {
             let range = i64::from(i32::MIN)..=i64::from(i32::MAX);
             text_int(&s, "integer", range).map(|n| Value::Int(i32::try_from(n).unwrap_or_default()))
@@ -2342,9 +2323,12 @@ fn cast_numeric_to_bigint(v: Value) -> Result<Value, EvalError> {
             i64::try_from(rounded)
                 .map(Value::BigInt)
                 .map_err(|_| EvalError::TypeMismatch {
-                    detail: format!("numeric {rounded} does not fit in bigint"),
+                    detail: "bigint out of range".into(),
                 })
         }
+        Value::NumericBig(_) => Err(EvalError::TypeMismatch {
+            detail: "bigint out of range".into(),
+        }),
         Value::Text(s) => text_int(&s, "bigint", i64::MIN..=i64::MAX).map(Value::BigInt),
         Value::Bool(b) => Ok(Value::BigInt(i64::from(b))),
         // PG `bit`/`varbit` → bigint is the MSB-first bit value.

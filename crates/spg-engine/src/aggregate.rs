@@ -7565,13 +7565,8 @@ fn encode_one_raw(out: &mut String, v: &Value) {
     use core::fmt::Write;
     match v {
         Value::Null => out.push_str("N|"),
-        // v7.36 (perf — mailrs Phase 1) — switch the integer / float
-        // encoders to `write!`. `n.to_string()` allocates a fresh
-        // `String` per cell just to push its bytes into the
-        // (already-cleared) reuse buffer — for the 25 k-row JOIN
-        // probe in `count_messages` that's 25 k heap allocs per
-        // query. `write!(&mut String, ...)` formats straight into
-        // the buffer; no intermediate alloc.
+        // `write!` formats into the reused buffer; `to_string()` allocated
+        // per cell, 25 k allocations for a 25 k-row join probe
         Value::SmallInt(n) => {
             let _ = write!(out, "s{n}|");
         }
@@ -7617,11 +7612,7 @@ fn encode_one_raw(out: &mut String, v: &Value) {
             }
             out.push('|');
         }
-        // v6.0.1: GROUP BY on a `VECTOR(N) USING SQ8` column.
-        // Two cells with byte-identical `(min, max, bytes)`
-        // share the same group; equivalence is byte-equality
-        // (same as f32 grouping today — neither path tries to
-        // normalise nan/-0).
+        // an SQ8 vector groups by byte equality of (min, max, bytes)
         Value::Sq8Vector(q) => {
             out.push('Q');
             out.push_str(&q.min.to_string());
@@ -7634,9 +7625,7 @@ fn encode_one_raw(out: &mut String, v: &Value) {
             }
             out.push('|');
         }
-        // v6.0.3: GROUP BY on a `VECTOR(N) USING HALF` column.
-        // Byte-equality over the raw u16 bits; matches the SQ8
-        // path's byte-key model.
+        // a halfvec groups by byte equality of its u16 bits
         Value::HalfVector(h) => {
             out.push('H');
             for b in &h.bytes {
@@ -7645,10 +7634,20 @@ fn encode_one_raw(out: &mut String, v: &Value) {
             }
             out.push('|');
         }
+        // NaN, an infinity or a decimal past i128, by its canonical key
+        v @ (Value::NumericBig(_)
+        | Value::Numeric {
+            kind:
+                spg_storage::NumericKind::NaN
+                | spg_storage::NumericKind::PosInf
+                | spg_storage::NumericKind::NegInf,
+            ..
+        }) => {
+            let key = crate::orderby::exact_numeric_key(v).expect("a numeric");
+            let _ = write!(out, "D{key:?}|");
+        }
+        // a decimal keys as one regardless of scale (1.0 = 1.00)
         Value::Numeric { scaled, scale, .. } => {
-            // v7.38 (read01) — DISTINCT keys numerically-equal decimals as one
-            // regardless of scale (1.0 = 1.00), so strip trailing fractional
-            // zeros before encoding, matching PG (and set-op / GROUP BY dedup).
             let (mut s, mut sc) = (*scaled, *scale);
             while sc > 0 && s % 10 == 0 {
                 s /= 10;
