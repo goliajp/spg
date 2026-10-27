@@ -87,11 +87,74 @@ pub(crate) fn gather_variadic(
     let rest = given.split_off(n.len().saturating_sub(1).min(given.len()));
     let arr = if gathered {
         rest.into_iter().next().unwrap_or(Value::Null)
+    } else if last_type(f).eq_ignore_ascii_case("anycompatiblearray") {
+        // numbers meet at the widest, as in `ARRAY[1, 2.5]`
+        crate::eval::values::build_array_from_values(&rest)
     } else {
+        // each value read as the element type, an untyped literal included
+        let elem = crate::conversions::type_name_to_data_type(&last_type(f))
+            .and_then(crate::describe::array_element_type);
+        let rest = match elem {
+            Some(e) => rest
+                .into_iter()
+                .map(|v| crate::conversions::coerce_value(v, e, "", 0))
+                .collect::<Result<Vec<_>, _>>()?,
+            None => rest,
+        };
         crate::conversions::array_literal_widen(rest)
     };
     given.push(as_variadic(f, arr)?);
     Ok(given)
+}
+
+/// The type `f`'s last input argument declares.
+fn last_type(f: &FunctionDef) -> String {
+    let types = spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr));
+    types
+        .last()
+        .map_or_else(String::new, |t| String::from(t.trim()))
+}
+
+/// Whether the trailing `args` a call of the VARIADIC `f` gathers fit its
+/// last parameter, as PostgreSQL chooses a function: each reaches the
+/// declared element type without a written cast, `anyarray` takes values
+/// of one type, `anycompatiblearray` values of one type or numbers only. A
+/// NULL fits any, and so does a string, which may be an untyped literal.
+pub(crate) fn variadic_fits(f: &FunctionDef, args: &[Value<'_>]) -> bool {
+    use spg_storage::DataType as D;
+    let fixed =
+        spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr)).len();
+    let rest: Vec<D> = args
+        .get(fixed.saturating_sub(1)..)
+        .unwrap_or_default()
+        .iter()
+        .filter(|v| !matches!(v, Value::Text(_)))
+        .filter_map(Value::data_type)
+        .collect();
+    // the implicit casts between numbers run one way along this order
+    let rank = |t: &D| match t {
+        D::SmallInt => Some(0),
+        D::Int => Some(1),
+        D::BigInt => Some(2),
+        D::Numeric { .. } => Some(3),
+        D::Real => Some(4),
+        D::Float => Some(5),
+        _ => None,
+    };
+    let one_type = rest.windows(2).all(|w| w[0] == w[1]);
+    let last = last_type(f).to_ascii_lowercase();
+    match last.as_str() {
+        "anyarray" => one_type,
+        "anycompatiblearray" => one_type || rest.iter().all(|t| rank(t).is_some()),
+        name => match crate::conversions::type_name_to_data_type(name)
+            .and_then(crate::describe::array_element_type)
+        {
+            Some(elem) => rest.iter().all(|t| {
+                *t == elem || matches!((rank(t), rank(&elem)), (Some(a), Some(b)) if a <= b)
+            }),
+            None => true,
+        },
+    }
 }
 
 /// `arr` as the array type `f`'s VARIADIC parameter declares; a

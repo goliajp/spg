@@ -157,7 +157,9 @@ pub(super) fn resolve_overload<'c>(
         .copied()
         .filter(|f| {
             if !gathered {
-                return crate::routine_defaults::takes(f, args.len());
+                return crate::routine_defaults::takes(f, args.len())
+                    && (!crate::routine_defaults::variadic(f)
+                        || crate::routine_defaults::variadic_fits(f, args));
             }
             // `VARIADIC arr` passes the array as the last argument
             let inputs = spg_storage::signature::input_args(&f.args_repr);

@@ -51,3 +51,68 @@ fn a_variadic_parameter_receives_its_declared_array_type() {
         "22P02 invalid input syntax for type numeric: \"x\""
     );
 }
+
+#[test]
+fn a_variadic_call_resolves_as_postgresql_chooses_a_function() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = common::ChildGuard(child);
+    let body = "language sql as $$ select pg_typeof(a)::text || ' ' || a::text $$";
+    for (name, decl) in [
+        ("vin", "integer[]"),
+        ("vte", "text[]"),
+        ("van", "anyarray"),
+        ("vac", "anycompatiblearray"),
+        ("vfl", "float8[]"),
+    ] {
+        ok(
+            &mut s,
+            &format!("create function {name}(variadic a {decl}) returns text {body}"),
+        );
+    }
+    for (sql, want) in [
+        ("select vin('3', '4')", "integer[] {3,4}"),
+        ("select vin(1, null)", "integer[] {1,NULL}"),
+        ("select vin(1::smallint, 2)", "integer[] {1,2}"),
+        ("select van(1, null)", "integer[] {1,NULL}"),
+        ("select van(1, 2)", "integer[] {1,2}"),
+        ("select vac(1, 2.5, 3::bigint)", "numeric[] {1,2.5,3}"),
+        ("select vac(1.5::real, 2)", "real[] {1.5,2}"),
+        ("select vac(true, false)", "boolean[] {t,f}"),
+        ("select vte('a', 'b')", "text[] {a,b}"),
+    ] {
+        assert_eq!(ok(&mut s, sql), [want], "{sql}");
+    }
+    assert_eq!(
+        ok(&mut s, "select vfl(1, 2.5, 3::real)"),
+        ["double precision[] {1,2.5,3}"]
+    );
+    for (sql, want) in [
+        (
+            "select vin(1, 2.5)",
+            "42883 function vin(integer, numeric) does not exist",
+        ),
+        (
+            "select vin(1::bigint, 2)",
+            "42883 function vin(bigint, integer) does not exist",
+        ),
+        (
+            "select vte(1, 2)",
+            "42883 function vte(integer, integer) does not exist",
+        ),
+        (
+            "select van(1.5, 2)",
+            "42883 function van(numeric, integer) does not exist",
+        ),
+        (
+            "select vac(1, true)",
+            "42883 function vac(integer, boolean) does not exist",
+        ),
+        (
+            "select vin('x')",
+            "22P02 invalid input syntax for type integer: \"x\"",
+        ),
+    ] {
+        assert_eq!(err_detail(&mut s, sql).0, want, "{sql}");
+    }
+}
