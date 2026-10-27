@@ -210,6 +210,8 @@ impl Engine {
             let alias = tref.alias.clone().unwrap_or_else(|| "unnest".to_string());
             let col_name = tref.unnest_column_aliases.first().cloned().unwrap_or(alias);
             let mut cols = alloc::vec![ColumnSchema::new(col_name, elem_dtype, true)];
+            // a function returning a base type: its alias is that value
+            cols[0].scalar_row_source = tref.scalar_fn_item;
             // WITH ORDINALITY — trailing BIGINT counting rows from
             // 1 in element order; second column-alias entry renames.
             let rows = if tref.with_ordinality {
@@ -283,11 +285,8 @@ impl Engine {
         // (true LATERAL) refs never reach here — join.rs routes them
         // through the per-outer-row machinery before materialising.
         if let Some(inner) = tref.lateral_subquery.as_deref() {
-            // v7.40.11 — through `materialise_derived_rows`, which reads
-            // `work_mem`. This is the road a derived table takes as a
-            // JOIN peer, and the first cut of that fix reached only the
-            // FROM-primary road: `FROM ( … ) z` spilled and
-            // `JOIN ( … ) z ON …` did not. See that function.
+            // through `materialise_derived_rows`, which reads `work_mem`, as
+            // the FROM-primary road does
             let (mut columns, rows) =
                 self.materialise_derived_rows(inner, crate::CancelToken::none())?;
             for (i, new_name) in tref.unnest_column_aliases.iter().enumerate() {
