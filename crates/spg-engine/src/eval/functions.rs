@@ -903,19 +903,10 @@ fn reject_non_text_first_arg(name: &str, args: &[Value<'_>]) -> Result<(), EvalE
     if matches!(first, Value::Text(_) | Value::Null) {
         return Ok(());
     }
-    // v7.39 (round 625) — some of them have a bytea overload in PG and the
-    // rest do not, measured: `btrim(bytea, bytea)`, `ltrim`, `rtrim` and
-    // `trim(bytea FROM bytea)` all answer, while `left(bytea, integer)`,
-    // `repeat`, `replace` and `split_part` say the function does not exist.
-    // All four bytea forms are TWO-argument; the one-argument `btrim(bytea)`
-    // PG rejects like the rest. The first cut of this guard refused every
-    // one and took the working bytea forms with it.
-    //
-    // `strpos` is here for a different reason: PG's bytea entry point is
-    // `position(bytea IN bytea)`, which SPG desugars to strpos, so refusing
-    // bytea here would break a shape that works. The cost is that a direct
-    // `strpos(bytea, bytea)` — which PG refuses — is accepted; refusing a
-    // working `position` to catch that would be the worse trade.
+    // PG has a two-argument bytea form of btrim, ltrim, rtrim and trim only;
+    // the rest refuse bytea. `strpos` is not refused: SPG reads PG's
+    // `position(bytea IN bytea)` as strpos, so a direct `strpos(bytea,
+    // bytea)`, which PG refuses, is accepted rather than break `position`.
     const BYTEA_TWO_ARG: &[&str] = &["btrim", "ltrim", "rtrim", "trim"];
     if matches!(first, Value::Bytes(_)) && args.len() == 2 && BYTEA_TWO_ARG.contains(&name) {
         return Ok(());
@@ -1748,18 +1739,8 @@ fn apply_function_dispatch(
             }
             Ok(Value::Bytes(out.into()))
         }
-        // v7.37.17 (17.6 siblings) — index-property probes that
-        // psql \d output + monitoring exporters emit.
-        //
-        //   pg_index_has_property(indexoid, name)       → bool
-        //   pg_indexam_has_property(amoid, name)        → bool
-        //   pg_index_column_has_property(indexoid, col, name) → bool
-        //
-        // SPG's BTree AM supports all standard properties (ordered
-        // + scan / bitmapscan / search); custom AMs (Hash/GiST etc.)
-        // land with v7.39 indexes epic. Returning true here matches
-        // BTree's PG behavior for the common property queries
-        // ("returnable", "orderable", "search_array", etc.).
+        // the index-property probes psql's \d and monitoring exporters
+        // send: true, as PG's btree answers the common properties
         "pg_index_has_property"
         | "pg_indexam_has_property"
         | "pg_index_column_has_property" => Ok(Value::Bool(true)),
@@ -18700,7 +18681,9 @@ pub(crate) fn call_user_function<'v>(
                 ),
             });
         };
-        return engine.run_user_fn_query(def, &stmt, &names, &row, ctx.fn_depth + 1);
+        return crate::maintenance_path::body(|| {
+            engine.run_user_fn_query(def, &stmt, &names, &row, ctx.fn_depth + 1)
+        });
     }
 
     let body_expr = user_fn_body_expr(def)?;
@@ -18738,40 +18721,48 @@ pub(crate) fn call_user_function<'v>(
         e => e,
     };
     // a body expression with a subquery goes through the engine's evaluator
-    let out = if crate::subquery::expr_has_subquery(&body_expr) {
-        let Some(engine) = ctx.engine else {
-            return Err(EvalError::TypeMismatch {
-                detail: format!(
-                    "function {:?}: a body with a subquery needs the engine \
+    let out = crate::maintenance_path::body(|| -> Result<Value<'static>, EvalError> {
+        Ok(if crate::subquery::expr_has_subquery(&body_expr) {
+            let Some(engine) = ctx.engine else {
+                return Err(EvalError::TypeMismatch {
+                    detail: format!(
+                        "function {:?}: a body with a subquery needs the engine \
                      (this context has none)",
-                    def.name
-                ),
-            });
-        };
-        let mut body_expr = body_expr;
-        if let Some(cat) = ctx.catalog {
-            crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;
-        }
-        engine
-            .eval_expr_with_correlated(&body_expr, &row, &child, crate::CancelToken::none(), None)
-            .map_err(crate::plpgsql::errors::engine_to_eval)
-            .map_err(framed)?
-    } else {
-        // a row argument's field (`r.b`) is no column the row evaluator has
-        let mut body_expr = body_expr;
-        let mut field = false;
-        crate::describe::walk_expr(&body_expr, &mut |n| {
-            if let Expr::Column(c) = n
-                && let Some(q) = &c.qualifier
-            {
-                field |= names.iter().any(|a| a.eq_ignore_ascii_case(q));
+                        def.name
+                    ),
+                });
+            };
+            let mut body_expr = body_expr;
+            if let Some(cat) = ctx.catalog {
+                crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;
             }
-        });
-        if let (true, Some(cat)) = (field, ctx.catalog) {
-            crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;
-        }
-        crate::eval::eval_expr(&body_expr, &row, &child).map_err(framed)?
-    };
+            engine
+                .eval_expr_with_correlated(
+                    &body_expr,
+                    &row,
+                    &child,
+                    crate::CancelToken::none(),
+                    None,
+                )
+                .map_err(crate::plpgsql::errors::engine_to_eval)
+                .map_err(framed)?
+        } else {
+            // a row argument's field (`r.b`) is no column the row evaluator has
+            let mut body_expr = body_expr;
+            let mut field = false;
+            crate::describe::walk_expr(&body_expr, &mut |n| {
+                if let Expr::Column(c) = n
+                    && let Some(q) = &c.qualifier
+                {
+                    field |= names.iter().any(|a| a.eq_ignore_ascii_case(q));
+                }
+            });
+            if let (true, Some(cat)) = (field, ctx.catalog) {
+                crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;
+            }
+            crate::eval::eval_expr(&body_expr, &row, &child).map_err(framed)?
+        })
+    })?;
     // PG coerces the body's value to the DECLARED return type: a function
     // `RETURNS text` whose body yields an int returns text.
     let declared = def.returns.trim();

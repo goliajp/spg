@@ -188,6 +188,7 @@ pub mod locks;
 mod lru_map;
 mod maintain;
 mod maintenance;
+mod maintenance_path;
 pub mod memoize;
 mod meta_table_fns;
 mod missing_names;
@@ -1972,11 +1973,8 @@ impl Engine {
     /// versions (vacuum-floor).
     #[must_use]
     pub fn current_snapshot(&self) -> spg_storage::snapshot::Snapshot {
-        // v7.39 (round 297, E3 Phase 1b) — carry the SKIP LOCKED
-        // exclusions on the snapshot. Every row source threads a
-        // snapshot through `is_row_visible`, so this is the one place
-        // that cannot be routed around; adding the filter per scan site
-        // missed the live path three times.
+        // the SKIP LOCKED exclusions ride the snapshot, which every row
+        // source threads through `is_row_visible`, so no scan misses them
         let cat = self.active_catalog();
         let rows = |(t, set): &(String, _)| Some((cat.get(t)?.rel_id(), Clone::clone(set)));
         let locked_out = self.lock_skip_rows.iter().filter_map(rows).collect();

@@ -2557,15 +2557,9 @@ impl Engine {
                     // v7.39 (round 697) — one list answers both, which is
                     // why these and `pg_extension` cannot disagree.
                     //
-                    // A WARNING, not an error, and that is a deliberate
-                    // departure from PG. PG can error because an extension
-                    // can be installed there; SPG cannot be installed into,
-                    // so refusing would turn a customer dump that restores
-                    // today into one that needs editing. Saying nothing was
-                    // the actual defect: `CREATE EXTENSION hstore` reported
-                    // success and nothing hstore-shaped worked afterwards.
-                    // 8.0.3 — and the two now install and remove; see
-                    // `extension`.
+                    // an extension SPG lacks is a WARNING, not PG's error, so
+                    // a dump that restores today keeps restoring; the ones it
+                    // has install and remove, see `extension`
                     K::ExtensionAvailable => {
                         let modified_catalog = self.exec_create_extension(&names)?;
                         return Ok(QueryResult::CommandOk {
@@ -2763,7 +2757,8 @@ impl Engine {
                     self.require_no_transaction_block("CREATE INDEX CONCURRENTLY")?;
                 }
                 let key = self.target_key(&s.table, s.table_qualified);
-                let result = self.exec_create_index(s).map_err(|e| e.on_table(&key))?;
+                let result = crate::maintenance_path::during(|| self.exec_create_index(s))
+                    .map_err(|e| e.on_table(&key))?;
                 self.sync_index_oids();
                 Ok(result)
             }
@@ -3324,9 +3319,13 @@ impl Engine {
                 if_exists,
                 cascade,
             } => self.exec_drop_view(&names, if_exists, cascade),
-            Statement::CreateMaterializedView(s) => self.exec_create_materialized_view(s),
+            Statement::CreateMaterializedView(s) => {
+                crate::maintenance_path::during(|| self.exec_create_materialized_view(s))
+            }
             Statement::RefreshMaterializedView { name, with_data } => {
-                let done = self.exec_refresh_materialized_view(&name, with_data)?;
+                let done = crate::maintenance_path::during(|| {
+                    self.exec_refresh_materialized_view(&name, with_data)
+                })?;
                 if let Some(key) = self
                     .active_catalog()
                     .get(&name)

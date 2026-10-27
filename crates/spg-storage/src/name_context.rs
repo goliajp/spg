@@ -100,6 +100,27 @@ pub fn thread_context() -> Option<Arc<NameContext>> {
     THREAD_NAMES.with(|t| t.borrow().clone())
 }
 
+#[cfg(feature = "std")]
+std::thread_local! {
+    /// A search path that overrides every context's on this thread.
+    static PATH_OVERRIDE: core::cell::RefCell<Option<Vec<String>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// Run `f` with name lookups on this thread searching `path` in place of
+/// the session's search path, the context's other answers kept.
+#[cfg(feature = "std")]
+pub fn with_search_path<R>(path: Vec<String>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Vec<String>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PATH_OVERRIDE.with(|p| *p.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(PATH_OVERRIDE.with(|p| p.borrow_mut().replace(path)));
+    f()
+}
+
 pub(crate) fn effective(own: &NameContext) -> Names<'_> {
     #[cfg(feature = "std")]
     if let Some(ctx) = thread_context() {
@@ -163,11 +184,18 @@ impl crate::Catalog {
 
     /// The name context lookups use right now; see this module.
     pub(crate) fn names(&self) -> Names<'_> {
-        if self.follows_thread_names {
+        let names = if self.follows_thread_names {
             effective(&self.names)
         } else {
             Names::Own(&self.names)
+        };
+        #[cfg(feature = "std")]
+        if let Some(path) = PATH_OVERRIDE.with(|p| p.borrow().clone()) {
+            let mut ctx = (*names).clone();
+            ctx.search_path = path;
+            return Names::Thread(Arc::new(ctx));
         }
+        names
     }
 
     /// 9.2.0 — make lookups on this catalog (and on every clone made from
