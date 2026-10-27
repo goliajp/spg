@@ -17,6 +17,31 @@ pub(crate) fn value_type(name: &str) -> Option<DataType> {
     }
 }
 
+/// hstore's `each` exists once the extension is installed and takes an
+/// hstore (or a NULL, which is one); anything else names no function, as
+/// PostgreSQL says, an untyped literal or NULL naming its type `unknown`.
+pub(crate) fn refuse_unless_hstore(
+    arg: &spg_sql::ast::Expr,
+    value: &Value,
+    cat: &spg_storage::Catalog,
+) -> Result<(), EvalError> {
+    use spg_sql::ast::{Expr, Literal};
+    let installed = cat.extensions().contains_key("hstore");
+    if installed && matches!(value, Value::Hstore(_) | Value::Null) {
+        return Ok(());
+    }
+    let ty = match arg {
+        Expr::Literal(Literal::String(_) | Literal::Null) => alloc::string::String::from("unknown"),
+        _ => crate::conversions::pg_type_name_for_error_opt(value.data_type()),
+    };
+    Err(EvalError::TypeMismatch {
+        detail: alloc::format!(
+            "function each({ty}) does not exist{}",
+            crate::eval::NO_FUNCTION_HINT
+        ),
+    })
+}
+
 pub(crate) fn columns(value: DataType) -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("key", DataType::Text, false),

@@ -733,16 +733,9 @@ impl Engine {
             rewritten_items.push(new_item);
         }
 
-        // 7) Project into final rows. JOIN case uses None so the
-        // qualifier check in `resolve_column` falls through to the
-        // composite `alias.col` schema lookup; single-table case
-        // keeps the bare alias so `bare_col` resolution still
-        // works for the projection's per-row column references.
-        // v7.39 (read01 round 54) — build through `ev_ctx`, the canonical
-        // constructor: it threads the catalog (plus render style / tz / GUCs)
-        // that a bare `EvalContext::new` drops. Without the catalog the OUTER
-        // `ORDER BY <enum col>` of a windowed query sorted by TEXT — the
-        // window values were right, the row order silently was not.
+        // 7) Project into final rows: a join without an alias, so a
+        // qualified name falls to the `alias.col` lookup; through `ev_ctx`,
+        // which carries the catalog an outer `ORDER BY <enum col>` needs
         let ext_ctx = self.ev_ctx(&ext_cols, alias_opt);
         let projection = build_projection_hiding_tail(
             &rewritten_items,
@@ -5451,6 +5444,11 @@ impl Engine {
         );
         let arg_expr = typed.as_ref().map_or(arg_expr, |t| &t[0]);
         let arg_value = eval::eval_expr(arg_expr, &dummy_row, &ctx).map_err(EngineError::Eval)?;
+        if each_fn == "each" {
+            let cat = self.active_catalog();
+            crate::each_table::refuse_unless_hstore(arg_expr, &arg_value, cat)
+                .map_err(EngineError::Eval)?;
+        }
         let rows =
             crate::each_table::rows(&arg_value, each_fn, value_ty).map_err(EngineError::Eval)?;
         let alias = primary.alias.clone().unwrap_or_else(|| each_fn.to_string());

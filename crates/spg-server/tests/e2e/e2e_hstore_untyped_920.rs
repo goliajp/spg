@@ -15,8 +15,17 @@ fn an_untyped_literal_is_read_as_the_hstore_a_function_takes() {
     let (child, mut s) = start(&dir);
     let _guard = common::ChildGuard(child);
     // without the extension there is no such function to take it
-    err_detail(&mut s, "select * from each('a=>1')");
+    let missing = |ty: &str| format!("42883 function each({ty}) does not exist");
+    for sql in ["select * from each('a=>1')", "select * from each(null)"] {
+        assert_eq!(err_detail(&mut s, sql).0, missing("unknown"), "{sql}");
+    }
     ok(&mut s, "create extension hstore");
+    // and with it, one that takes an hstore and no JSON
+    assert_eq!(
+        err_detail(&mut s, "select * from each('{\"a\":1}'::json)").0,
+        missing("json")
+    );
+    assert_eq!(ok(&mut s, "select * from each(null)"), Vec::<String>::new());
     for (sql, want) in [
         ("select akeys('a=>1, b=>2')", vec!["{a,b}"]),
         ("select avals('a=>1')", vec!["{1}"]),
