@@ -5808,11 +5808,7 @@ pub(super) fn require_comparable(op: BinOp, a: &Value<'_>, b: &Value<'_>) -> Res
     if a.is_null() || b.is_null() {
         return Ok(());
     }
-    // `compare` is the authority: if it can answer, the pair is comparable.
-    match compare(op, a, b) {
-        Ok(_) => Ok(()),
-        Err(e) => Err(e),
-    }
+    compare(op, a, b).map(|_| ())
 }
 
 /// 9.0.0 — the pg_trgm function an operator resolves to over two texts.
@@ -5960,6 +5956,9 @@ pub(super) fn compare(
         (Value::Tid(..), Value::Text(_)) | (Value::Text(_), Value::Tid(..)) => {
             return tid_text_compare(op, l, r);
         }
+        (Value::Vector(_) | Value::HalfVector(_), Value::Vector(_) | Value::HalfVector(_)) => {
+            return vectors::apply(op, l, r).expect("two vectors");
+        }
         _ => {}
     }
     // v7.39 (round 641) — a transaction id has equality and nothing else (it
@@ -5977,7 +5976,7 @@ pub(super) fn compare(
             // drive a coercion. Everything else (numerics, bool, date/time,
             // inet, uuid, …) coerces the Text side to it — e.g. `true = 't'`.
             Some(DataType::Text) | None => None,
-            dt => dt,
+            dt => dt.map(vectors::any_dimension),
         }
     };
     if let (Value::Text(s), Some(dt)) = (l, needs_text_coerce(r)) {

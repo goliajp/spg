@@ -892,6 +892,7 @@ mod e2e_varchar_arrays_920;
 mod e2e_variadic_types_920;
 mod e2e_vector;
 mod e2e_vector_functions_920;
+mod e2e_vector_order_920;
 mod e2e_vector_sums_920;
 mod e2e_view_acls_920;
 mod e2e_view_column_grants_920;

@@ -284,6 +284,9 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         (Value::Text(x), Value::Text(y)) => return x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => return x.cmp(y),
         (Value::Hstore(x), Value::Hstore(y)) => return crate::hstore::cmp(x, y),
+        (Value::Vector(_) | Value::HalfVector(_), Value::Vector(_) | Value::HalfVector(_)) => {
+            return crate::eval::binop::vectors::value_order(a, b);
+        }
         _ => {}
     }
     if let Some(ord) = crate::array_order::array_order(a, b, value_cmp) {
@@ -866,15 +869,9 @@ pub(crate) fn canonical_value_repr(v: &Value) -> alloc::string::String {
             scale,
             kind,
         } => eval::format_numeric_kind(*kind, *scaled, *scale),
-        Value::Vector(_) | Value::Sq8Vector(_) | Value::HalfVector(_) => {
-            // Unreachable in practice (vector columns are filtered
-            // out before this). Defensive fallback so a future
-            // vector-stats path doesn't crash.
-            alloc::format!("{v:?}")
-        }
         // v7.5.0 — Value is #[non_exhaustive] for downstream
         // forward-compat. Future variants fall through to Debug
-        // form here (same shape as the vector fallback above).
+        // form here.
         _ => alloc::format!("{v:?}"),
     }
 }

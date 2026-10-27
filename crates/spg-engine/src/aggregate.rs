@@ -7604,10 +7604,15 @@ fn encode_one_raw(out: &mut String, v: &Value) {
             out.push_str(s.trim_end_matches(' '));
             out.push('|');
         }
-        Value::Vector(v) => {
-            out.push('V');
-            for x in v.iter() {
-                out.push_str(&x.to_string());
+        // by the elements, -0 adding to 0: pgvector calls the two equal
+        Value::Vector(_) | Value::HalfVector(_) => {
+            out.push(if matches!(v, Value::Vector(_)) {
+                'V'
+            } else {
+                'H'
+            });
+            for x in crate::eval::binop::vectors::cells(v) {
+                out.push_str(&(x + 0.0).to_string());
                 out.push(',');
             }
             out.push('|');
@@ -7620,15 +7625,6 @@ fn encode_one_raw(out: &mut String, v: &Value) {
             out.push_str(&q.max.to_string());
             out.push(':');
             for b in &q.bytes {
-                out.push_str(&b.to_string());
-                out.push(',');
-            }
-            out.push('|');
-        }
-        // a halfvec groups by byte equality of its u16 bits
-        Value::HalfVector(h) => {
-            out.push('H');
-            for b in &h.bytes {
                 out.push_str(&b.to_string());
                 out.push(',');
             }

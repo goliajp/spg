@@ -83,6 +83,8 @@ pub(crate) fn min_max_refuses(ty: DataType) -> bool {
             | DataType::TsQuery
             // a transaction id has no ordering operator, though its u32 compares
             | DataType::Xid
+            // pgvector orders its vectors but gives them no min or max
+            | DataType::Vector { .. }
     )
 }
 

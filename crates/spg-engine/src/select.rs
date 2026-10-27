@@ -11672,9 +11672,7 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
             }
         }
         Value::Vector(_) | Value::Sq8Vector(_) | Value::HalfVector(_) => {
-            return Err(EngineError::Unsupported(
-                "ORDER BY of a raw vector column is not meaningful — use `<->`".into(),
-            ));
+            return Ok(crate::eval::binop::vectors::order_key(v));
         }
         // v7.37 — PG orders INTERVAL by its total time, treating a month as
         // 30 days (`1 hour < 90 min < 1 day < 1 mon`). Project to total micros;

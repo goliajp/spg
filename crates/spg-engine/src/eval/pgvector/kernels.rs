@@ -114,4 +114,17 @@ impl Layout {
         let sum = a[main..].iter().fold(acc[0] + acc[1], |s, x| s + sq(*x));
         libm::sqrt(sum)
     }
+
+    /// The distance named `how` between `a` and `b`.
+    pub(super) fn measure(self, how: &str, a: &[f32], b: &[f32]) -> f64 {
+        match how {
+            "l2_distance" => libm::sqrt(f64::from(self.l2_squared(a, b))),
+            "l2_squared_distance" => f64::from(self.l2_squared(a, b)),
+            "inner_product" => f64::from(self.dot(a, b)),
+            "negative_inner_product" => -f64::from(self.dot(a, b)),
+            "cosine_distance" => self.cosine(a, b),
+            "l1_distance" => f64::from(self.l1(a, b)),
+            _ => libm::acos(f64::from(self.dot(a, b)).clamp(-1.0, 1.0)) / core::f64::consts::PI,
+        }
+    }
 }

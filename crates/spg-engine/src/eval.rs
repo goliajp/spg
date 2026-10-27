@@ -2218,6 +2218,7 @@ fn unknown_literal_cmp_error(
     lv: &Value<'_>,
     rv: &Value<'_>,
 ) -> EvalError {
+    use spg_storage::DataType as T;
     let EvalError::TypeMismatch { detail } = &err else {
         return err;
     };
@@ -2230,18 +2231,14 @@ fn unknown_literal_cmp_error(
     {
         return err;
     }
+    if let Some(e) = binop::vectors::unknown_literal_error((lhs, lv), (rhs, rv)) {
+        return e;
+    }
     let numeric = |v: &Value<'_>| {
         matches!(
             v.data_type(),
-            Some(
-                spg_storage::DataType::SmallInt
-                    | spg_storage::DataType::Int
-                    | spg_storage::DataType::BigInt
-                    | spg_storage::DataType::Float
-                    | spg_storage::DataType::Real
-                    | spg_storage::DataType::Numeric { .. }
-            )
-        )
+            Some(T::SmallInt | T::Int | T::BigInt | T::Float | T::Real)
+        ) || matches!(v.data_type(), Some(T::Numeric { .. }))
     };
     let rewrite = |s: &Value<'_>, other: &Value<'_>| -> Option<EvalError> {
         let Value::Text(text) = s else { return None };

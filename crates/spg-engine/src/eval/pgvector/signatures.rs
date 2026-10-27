@@ -69,7 +69,7 @@ const DISTANCES: [&str; 4] = [
     "cosine_distance",
     "l1_distance",
 ];
-const OWN: [&str; 7] = [
+const OWN: [&str; 8] = [
     "add",
     "sub",
     "mul",
@@ -77,6 +77,7 @@ const OWN: [&str; 7] = [
     "l2_squared_distance",
     "negative_inner_product",
     "spherical_distance",
+    "cmp",
 ];
 
 /// Whether `name` is one of pgvector's functions.
@@ -102,7 +103,9 @@ fn overloads(name: &str) -> impl Iterator<Item = (alloc::vec::Vec<P>, R)> + '_ {
             let rest = name
                 .strip_prefix(prefix)
                 .filter(|rest| OWN.contains(rest))?;
-            let r = if rest.ends_with("distance") || rest.ends_with("product") {
+            let r = if rest == "cmp" {
+                R::Int
+            } else if rest.ends_with("distance") || rest.ends_with("product") {
                 R::Float
             } else {
                 r

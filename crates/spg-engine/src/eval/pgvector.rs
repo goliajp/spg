@@ -19,6 +19,7 @@ use spg_storage::halfvec::HalfVector;
 use spg_storage::{ColumnSchema, DataType, Value, VecEncoding};
 
 use crate::eval::EvalError;
+use crate::eval::binop::vectors;
 use kernels::Layout;
 use signatures::{P, R, Refusal};
 
@@ -84,19 +85,6 @@ fn pair(l: &Value<'_>, r: &Value<'_>, half: bool) -> Result<(Vec<f32>, Vec<f32>)
     Ok((a, b))
 }
 
-/// The distance named `how` between `a` and `b`.
-fn measure(how: &str, a: &[f32], b: &[f32], layout: Layout) -> f64 {
-    match how {
-        "l2_distance" => libm::sqrt(f64::from(layout.l2_squared(a, b))),
-        "l2_squared_distance" => f64::from(layout.l2_squared(a, b)),
-        "inner_product" => f64::from(layout.dot(a, b)),
-        "negative_inner_product" => -f64::from(layout.dot(a, b)),
-        "cosine_distance" => layout.cosine(a, b),
-        "l1_distance" => f64::from(layout.l1(a, b)),
-        _ => libm::acos(f64::from(layout.dot(a, b)).clamp(-1.0, 1.0)) / core::f64::consts::PI,
-    }
-}
-
 /// A bit string's length and bytes.
 fn bits<'a>(v: &'a Value<'_>) -> (u32, &'a [u8]) {
     match v {
@@ -109,10 +97,8 @@ fn bits<'a>(v: &'a Value<'_>) -> (u32, &'a [u8]) {
 fn bit_distance(jaccard: bool, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'static>, EvalError> {
     let ((n, a), (m, b)) = (bits(l), bits(r));
     if n != m {
-        return Err(error(
-            "22000",
-            alloc::format!("different bit lengths {n} and {m}"),
-        ));
+        let message = alloc::format!("different bit lengths {n} and {m}");
+        return Err(error("22000", message));
     }
     let count = |f: fn(u8, u8) -> u8| {
         a.iter()
@@ -162,7 +148,7 @@ pub(crate) fn operator(
     let (lh, rh) = (half(l)?, half(r)?);
     let half = lh || rh;
     let layout = if half { Layout::Half } else { Layout::Vector };
-    Some(pair(l, r, half).map(|(a, b)| Value::Float(measure(how, &a, &b, layout))))
+    Some(pair(l, r, half).map(|(a, b)| Value::Float(layout.measure(how, &a, &b))))
 }
 
 /// `l op r` where one side is an untyped literal, read as the other
@@ -261,10 +247,13 @@ fn evaluate(name: &str, params: &[P], args: &[Value<'_>]) -> Result<Value<'stati
             return bit_distance(stem == "jaccard_distance", &args[0], &args[1]);
         }
         let (a, b) = pair(&args[0], &args[1], half)?;
-        return Ok(Value::Float(measure(stem, &a, &b, layout)));
+        return Ok(Value::Float(layout.measure(stem, &a, &b)));
     }
     Ok(match stem {
         "dims" => Value::Int(i32::try_from(cells(&args[0], half)?.len()).expect("at most 16000")),
+        "cmp" => {
+            Value::Int(vectors::order(&cells(&args[0], half)?, &cells(&args[1], half)?) as i32)
+        }
         "norm" | "l2_norm" => Value::Float(layout.norm(&cells(&args[0], half)?)),
         "add" | "sub" | "mul" | "concat" => {
             let op = match stem {
@@ -275,7 +264,7 @@ fn evaluate(name: &str, params: &[P], args: &[Value<'_>]) -> Result<Value<'stati
             };
             let (l, r) = (cells(&args[0], half)?, cells(&args[1], half)?);
             let (l, r) = (vector_of(l, half), vector_of(r, half));
-            crate::eval::binop::vectors::apply(op, &l, &r).expect("two of one type")?
+            vectors::apply(op, &l, &r).expect("two of one type")?
         }
         "l2_normalize" => {
             let a = cells(&args[0], half)?;

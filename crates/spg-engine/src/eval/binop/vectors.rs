@@ -1,10 +1,12 @@
 //! pgvector 0.8's arithmetic over two vectors of one dimension, element by
 //! element (`'[1,2]'::vector + '[3,4]'::vector` is `[4,6]`; `-`, `*` too),
 //! and `||`, which joins them; the same for `halfvec`, each element rounded
-//! to half precision. Measured on PG 18.
+//! to half precision; and the comparisons, which order two vectors element
+//! by element and then the shorter first. Measured on PG 18.
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
 
 use spg_sql::ast::{BinOp, Expr};
 use spg_storage::halfvec::HalfVector;
@@ -57,23 +59,13 @@ fn literal_beside(
         BinOp::L2Distance => "<->",
         BinOp::InnerProduct => "<#>",
         BinOp::CosineDistance => "<=>",
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Concat => "",
+        _ if arithmetic(op) => "",
         _ => return None,
     };
     if !distance.is_empty() {
         return crate::eval::pgvector::operator_beside(distance, (lhs, l), (rhs, r));
     }
     let unknown = crate::eval::is_unknown_string_literal;
-    let read = |s: &str, like: &Value<'_>| {
-        let ty = any_dimension(like.data_type().expect("a vector's type"));
-        crate::conversions::coerce_value(Value::text(s), ty, "", 0).map_err(|e| match e {
-            crate::EngineError::Eval(e) => e,
-            e => EvalError::TypeMismatch {
-                detail: alloc::format!("{e}"),
-            },
-        })
-    };
-    let vector = |v: &Value<'_>| matches!(v, Value::Vector(_) | Value::HalfVector(_));
     let pair = match (l, r) {
         (Value::Text(s), r) if vector(r) && unknown(lhs) => read(s, r).map(|l| (l, r.clone())),
         (l, Value::Text(s)) if vector(l) && unknown(rhs) => read(s, l).map(|r| (l.clone(), r)),
@@ -82,13 +74,84 @@ fn literal_beside(
     Some(pair.and_then(|(l, r)| super::apply_binary(op, l, r)))
 }
 
+fn vector(v: &Value<'_>) -> bool {
+    matches!(v, Value::Vector(_) | Value::HalfVector(_))
+}
+
+/// `s` read as `like`'s type of any dimension.
+fn read(s: &str, like: &Value<'_>) -> Result<Value<'static>, EvalError> {
+    let ty = any_dimension(like.data_type().expect("a vector's type"));
+    crate::conversions::coerce_value(Value::text(s), ty, "", 0).map_err(|e| match e {
+        crate::EngineError::Eval(e) => e,
+        e => EvalError::TypeMismatch {
+            detail: alloc::format!("{e}"),
+        },
+    })
+}
+
+/// The input error of an untyped literal `l` or `r` beside a vector it does
+/// not read as, which PostgreSQL raises in place of comparing.
+pub(crate) fn unknown_literal_error(
+    (lhs, l): (&Expr, &Value<'_>),
+    (rhs, r): (&Expr, &Value<'_>),
+) -> Option<EvalError> {
+    let unknown = crate::eval::is_unknown_string_literal;
+    match (l, r) {
+        (Value::Text(s), r) if vector(r) && unknown(lhs) => read(s, r).err(),
+        (l, Value::Text(s)) if vector(l) && unknown(rhs) => read(s, l).err(),
+        _ => None,
+    }
+}
+
+fn arithmetic(op: BinOp) -> bool {
+    matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Concat)
+}
+
+fn comparison(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
+    )
+}
+
+/// pgvector's order: element by element, then the shorter first. A vector
+/// holds no NaN.
+pub(crate) fn order(a: &[f32], b: &[f32]) -> Ordering {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| x.partial_cmp(y).expect("no NaN in a vector"))
+        .find(|o| o.is_ne())
+        .unwrap_or_else(|| a.len().cmp(&b.len()))
+}
+
+pub(crate) fn cells(v: &Value<'_>) -> Vec<f32> {
+    match v {
+        Value::Vector(a) => a.to_vec(),
+        Value::HalfVector(h) => h.to_f32_vec(),
+        Value::Sq8Vector(q) => spg_storage::quantize::dequantize(q),
+        _ => unreachable!("a vector"),
+    }
+}
+
+/// [`order`] over two vector values.
+pub(crate) fn value_order(a: &Value<'_>, b: &Value<'_>) -> Ordering {
+    order(&cells(a), &cells(b))
+}
+
+/// A vector's sort key: its elements, compared as [`order`] compares them.
+pub(crate) fn order_key(v: &Value<'_>) -> crate::orderby::OrderKey {
+    use crate::orderby::OrderKey;
+    let keys = cells(v).into_iter().map(|x| OrderKey::Num(f64::from(x)));
+    OrderKey::Array(keys.collect())
+}
+
 /// `l op r` where both are vectors or both halfvecs, else `None`.
 pub(crate) fn apply(
     op: BinOp,
     l: &Value<'_>,
     r: &Value<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
-    if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Concat) {
+    if !arithmetic(op) && !comparison(op) {
         return None;
     }
     let (a, b, half) = match (l, r) {
@@ -104,6 +167,17 @@ pub(crate) fn apply(
         }
         _ => return None,
     };
+    if comparison(op) {
+        let o = order(&a, &b);
+        return Some(Ok(Value::Bool(match op {
+            BinOp::Eq => o.is_eq(),
+            BinOp::NotEq => o.is_ne(),
+            BinOp::Lt => o.is_lt(),
+            BinOp::LtEq => o.is_le(),
+            BinOp::Gt => o.is_gt(),
+            _ => o.is_ge(),
+        })));
+    }
     let out = if op == BinOp::Concat {
         if a.len() + b.len() > 16000 {
             let message = alloc::format!(
