@@ -20,6 +20,9 @@ use alloc::string::String;
 
 use crate::{Engine, EngineError};
 
+mod uninstalled;
+pub(crate) use uninstalled::uninstalled_call;
+
 /// Every database has PL/pgSQL; PG lists it in `pg_extension` without
 /// anyone creating it, in `pg_catalog`.
 pub(crate) const ALWAYS_INSTALLED: &str = "plpgsql";

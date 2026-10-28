@@ -3653,31 +3653,8 @@ fn eval_function_call_inner(
     {
         return Ok(v);
     }
-    // a function an extension supplies exists once the extension is installed
-    if let Some(ext) = crate::extension::supplying_extension(name)
-        && !ctx
-            .catalog
-            .is_some_and(|c| c.extensions().keys().any(|k| k.eq_ignore_ascii_case(ext)))
-    {
-        let mut vals: alloc::vec::Vec<Value<'static>> = alloc::vec::Vec::with_capacity(args.len());
-        for a in args {
-            vals.push(eval_expr(a, row, ctx)?);
-        }
-        // a value does not carry a composite's name; the cast that made it does
-        let ty = |(a, v): (&Expr, &Value<'static>)| match a {
-            Expr::Cast {
-                target: spg_sql::ast::CastTarget::Named(n),
-                ..
-            } => n.clone(),
-            _ => crate::eval::functions::arg_type_list(core::slice::from_ref(v)),
-        };
-        let types: alloc::vec::Vec<String> = args.iter().zip(&vals).map(ty).collect();
-        return Err(EvalError::TypeMismatch {
-            detail: alloc::format!(
-                "function {name}({}) does not exist{NO_FUNCTION_HINT}",
-                types.join(", ")
-            ),
-        });
+    if let Some(refused) = crate::extension::uninstalled_call(name, args, row, ctx) {
+        return Err(refused);
     }
     // a `(x).*` the statement could not expand: its value is no record
     if name == "__record_expand"
