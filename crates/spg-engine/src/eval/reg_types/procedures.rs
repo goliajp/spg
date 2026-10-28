@@ -24,12 +24,19 @@ pub(super) fn procedure_oid(scope: RegScope, t: &str) -> Result<i64, EvalError> 
     if let Some(cat) = scope.cat {
         let canonical: Vec<String> = want.iter().map(|o| type_name(*o)).collect();
         let sig = canonical.join(",");
-        let written = spg_sql::namespace::key_from_text(name);
+        let written = crate::eval::relation_name::written_key(name)?;
         let declared = |f: &&spg_storage::FunctionDef| {
             let oids = crate::system_catalog::declared_arg_oids(cat, &f.args_repr);
             oids.len() == want.len() && oids.iter().zip(&want).all(|(d, w)| i64::from(*d) == *w)
         };
-        if let Some(f) = cat.functions_on_path(&written).into_iter().find(declared) {
+        let named =
+            |f: &&spg_storage::FunctionDef| f.bare_name() == spg_sql::namespace::bare_of(&written);
+        if let Some(f) = cat
+            .functions_on_path(&written)
+            .into_iter()
+            .filter(named)
+            .find(declared)
+        {
             let key = spg_storage::function_signature_key(&f.name, &f.args_repr);
             return Ok(crate::system_catalog::function_oid_of_key(cat, &key));
         }

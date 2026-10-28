@@ -13,6 +13,31 @@ use super::EvalError;
 /// between two (42602), or more than three parts (42601). Of three, the
 /// first is the database.
 pub(crate) fn key(text: &str) -> Result<(String, bool), EvalError> {
+    let mut parts = parts(text, "relation")?;
+    let n = parts.len();
+    Ok(if n == 1 {
+        (parts.swap_remove(0), false)
+    } else {
+        let key = spg_sql::namespace::qualified_key(&parts[n - 2], &parts[n - 1]);
+        (key, true)
+    })
+}
+
+/// [`key`] keeping a written `public.`, for a lookup that must not go
+/// along the search path, as `regproc` input reads a function's name.
+pub(crate) fn written_key(text: &str) -> Result<String, EvalError> {
+    use spg_sql::namespace as ns;
+    Ok(match parts(text, "qualified")?.as_slice() {
+        [.., schema, name] if schema == ns::PUBLIC => ns::written_key(name),
+        [.., schema, name] => ns::qualified_key(schema, name),
+        [name] => name.clone(),
+        [] => unreachable!("a name has at least one part"),
+    })
+}
+
+/// The names `text` is made of, refused as [`key`] says; too many is an
+/// improper `what` name.
+fn parts(text: &str, what: &str) -> Result<alloc::vec::Vec<String>, EvalError> {
     let invalid = || EvalError::Raised {
         sqlstate: Cow::Borrowed("42602"),
         message: String::from("invalid name syntax"),
@@ -56,17 +81,12 @@ pub(crate) fn key(text: &str) -> Result<(String, bool), EvalError> {
         return Err(EvalError::Raised {
             sqlstate: Cow::Borrowed("42601"),
             message: alloc::format!(
-                "improper relation name (too many dotted names): {}",
+                "improper {what} name (too many dotted names): {}",
                 parts.join(".")
             ),
         });
     }
-    Ok(if n == 1 {
-        (parts.swap_remove(0), false)
-    } else {
-        let key = spg_sql::namespace::qualified_key(&parts[n - 2], &parts[n - 1]);
-        (key, true)
-    })
+    Ok(parts)
 }
 
 #[cfg(test)]

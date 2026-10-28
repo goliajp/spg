@@ -23,15 +23,6 @@ pub(crate) fn function_oid(cat: &Catalog, bare: &str) -> Option<i64> {
     Some(function_oid_of_key(cat, key))
 }
 
-/// The oid of one specific overload, matched by its canonical argument
-/// types (`integer,text`).
-pub(crate) fn function_oid_by_signature(cat: &Catalog, bare: &str, arg_types: &str) -> Option<i64> {
-    cat.functions()
-        .iter()
-        .find(|(_, def)| def.name == bare && canonical_arg_types(&def.args_repr) == arg_types)
-        .map(|(key, _)| function_oid_of_key(cat, key))
-}
-
 /// The user function behind a `pg_proc` oid.
 pub(crate) fn user_function_for_oid(cat: &Catalog, oid: i64) -> Option<&spg_storage::FunctionDef> {
     let key = cat.object_for_oid(spg_storage::OidClass::Function, u32::try_from(oid).ok()?)?;

@@ -52,8 +52,8 @@ pub(crate) mod user_types;
 pub(crate) use function_oids::{
     builtin_aggregate_takes, builtin_function, builtin_routine, builtin_routines,
     builtin_signature, complete_loaded_catalog, declared_arg_oids, declared_return_oid,
-    function_oid, function_oid_by_signature, function_oid_of_key, has_builtin_named,
-    is_builtin_function, user_function_for_oid,
+    function_oid, function_oid_of_key, has_builtin_named, is_builtin_function,
+    user_function_for_oid,
 };
 pub(crate) use indexes::{CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes};
 pub(crate) use pg_aggregate::{

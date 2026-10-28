@@ -54,6 +54,7 @@ pub(crate) mod pgvector;
 pub(crate) mod reg_arrays;
 pub(crate) mod reg_types;
 mod regexp;
+mod regproc_text;
 mod regtype_input;
 pub(crate) mod relation_name;
 pub(crate) mod relative_dates;
@@ -2737,57 +2738,11 @@ fn eval_cast_arm(
     {
         return Ok(named);
     }
-    if let (CastTarget::Named(tname), Some(cat), Value::Text(s)) = (target, ctx.catalog, &v) {
-        let lower = tname.to_ascii_lowercase();
-        if matches!(lower.as_str(), "regproc" | "regprocedure") {
-            let raw = s.trim();
-            // regprocedure carries the argument list: `f(int,text)`.
-            let (name_part, args_part) = match raw.split_once('(') {
-                Some((n, rest)) => (n.trim(), Some(rest.trim_end_matches(')'))),
-                None => (raw, None),
-            };
-            let written = spg_sql::namespace::written_key_from_text(name_part);
-            let cands = cat.functions_on_path(&written);
-            if let Some(args_txt) = args_part {
-                // An overload IS distinguishable here — the argument list
-                // is what regprocedure exists to carry.
-                let want =
-                    crate::system_catalog::canonical_arg_types(&alloc::format!("({args_txt})"));
-                if let Some(f) = cands
-                    .iter()
-                    .find(|f| crate::system_catalog::canonical_arg_types(&f.args_repr) == want)
-                {
-                    let rendered = alloc::format!(
-                        "{}({})",
-                        spg_sql::namespace::display_key(&f.name),
-                        crate::system_catalog::canonical_arg_types(&f.args_repr)
-                    );
-                    // v7.39 (round 342, V65) — dual shape: the oid for
-                    // catalog joins, the rendering for display.
-                    let oid = crate::system_catalog::function_oid_by_signature(cat, &f.name, &want)
-                        .unwrap_or(0);
-                    return Ok(Value::RegProc(oid, rendered.into()));
-                }
-            } else {
-                match cands.len() {
-                    0 => {}
-                    1 => {
-                        let shown = spg_sql::namespace::display_key(&cands[0].name);
-                        let oid = crate::system_catalog::function_oid(cat, &cands[0].name);
-                        return Ok(Value::RegProc(oid.unwrap_or(0), shown.into()));
-                    }
-                    _ => {
-                        let written = spg_sql::namespace::display_key(&written);
-                        return Err(EvalError::TypeMismatch {
-                            detail: alloc::format!("more than one function named \"{written}\""),
-                        });
-                    }
-                }
-            }
-            if let Some(v) = crate::system_catalog::aggregate_regproc(cat, &written, args_part) {
-                return Ok(v);
-            }
-        }
+    if let (CastTarget::Named(tname), Some(cat), Value::Text(s)) = (target, ctx.catalog, &v)
+        && tname.eq_ignore_ascii_case("regproc")
+        && let Some(r) = regproc_text::user_function(cat, s)
+    {
+        return r;
     }
     if matches!(target, CastTarget::Text)
         && let Some(text) = timestamptz_text(expr, &v, ctx)
