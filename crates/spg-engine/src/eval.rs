@@ -56,7 +56,7 @@ pub(crate) mod reg_types;
 mod regexp;
 mod regproc_text;
 mod regtype_input;
-pub(crate) mod relation_name;
+pub mod relation_name;
 pub(crate) mod relative_dates;
 mod resolve;
 mod sequence_fns;

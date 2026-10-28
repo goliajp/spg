@@ -9,10 +9,10 @@ use spg_sql::lexer::{self, Dialect, Token};
 use spg_sql::parser::{identifier_position, string_literal_position};
 
 pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> {
-    // one raised with its own code, or inside a called routine, points nowhere here
+    // one raised with its own code, or inside a called routine: see raised_position
     use spg_engine::{EngineError as E, eval::EvalError as V};
     if let E::Raised { .. } | E::Eval(V::InContext { .. } | V::Raised { .. }) = e {
-        return None;
+        return super::position::raised_position(e, sql);
     }
     let found = super::position::raw_error_position(e, sql);
     let wire = super::engine_error_to_wire(e).1;

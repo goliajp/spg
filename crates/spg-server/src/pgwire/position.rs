@@ -5,7 +5,8 @@ use super::engine_error_to_wire;
 use spg_engine::EngineError;
 
 mod literals;
-use literals::{cast_elsewhere, cast_spellings, reg_cast_literal_position};
+pub(super) use literals::raised_position;
+use literals::{cast_elsewhere, cast_spellings, reg_cast_literal_position, reg_input_position};
 
 const PG: spg_sql::lexer::Dialect = spg_sql::lexer::Dialect::PG;
 
@@ -224,6 +225,9 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 if malformed && let Some(pos) = reg_cast_literal_position(sql, quoted) {
                     let named = spg_sql::parser::identifier_position(sql, PG, quoted);
                     return named.or(Some(pos));
+                }
+                if let Some(pos) = reg_input_position(sql, bare) {
+                    return Some(pos);
                 }
                 // `function f(...) does not exist` / `is not unique`: under
                 // the name, which the message carries unquoted

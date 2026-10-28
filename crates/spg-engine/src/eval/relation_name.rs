@@ -35,6 +35,16 @@ pub(crate) fn written_key(text: &str) -> Result<String, EvalError> {
     })
 }
 
+/// The message `text` is refused with as a name, `what` naming the kind
+/// for the too-many-parts case; `None` when it reads as one.
+#[must_use]
+pub fn refusal(text: &str, what: &str) -> Option<String> {
+    match parts(text, what) {
+        Err(EvalError::Raised { message, .. }) => Some(message),
+        _ => None,
+    }
+}
+
 /// The names `text` is made of, refused as [`key`] says; too many is an
 /// improper `what` name.
 fn parts(text: &str, what: &str) -> Result<alloc::vec::Vec<String>, EvalError> {

@@ -3,15 +3,47 @@
 /// The 1-based position of the string literal cast to a reg* type
 /// (`'…'::regoperator`) that reads `named`, else of the first.
 pub(super) fn reg_cast_literal_position(sql: &str, named: &str) -> Option<usize> {
+    reg_cast_literal_where(sql, &|s| s == named).or_else(|| reg_cast_literal_where(sql, &|_| true))
+}
+
+fn reg_cast_literal_where(sql: &str, pick: &dyn Fn(&str) -> bool) -> Option<usize> {
     use spg_sql::lexer::Token;
     let (tokens, offsets) =
         spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
-    let cast = |w: &[Token], pick: &dyn Fn(&str) -> bool| matches!(w, [Token::String(s), Token::DoubleColon, Token::Ident(t)] if t.starts_with("reg") && pick(s));
-    let i = (tokens.windows(3).position(|w| cast(w, &|s| s == named)))
-        .or_else(|| tokens.windows(3).position(|w| cast(w, &|_| true)))?;
+    let cast = |w: &[Token]| matches!(w, [Token::String(s), Token::DoubleColon, Token::Ident(t)] if t.starts_with("reg") && pick(s));
+    let i = tokens.windows(3).position(cast)?;
     let off = *offsets.get(i)?;
     sql.is_char_boundary(off)
         .then(|| sql[..off].chars().count() + 1)
+}
+
+/// An error that states its own code (RAISE, a setting's check) or comes
+/// from inside a called routine carries no position in PostgreSQL, but a
+/// reg* literal of this statement that its type's input refused does.
+pub(in crate::pgwire) fn raised_position(e: &spg_engine::EngineError, sql: &str) -> Option<usize> {
+    let msg = crate::pgwire::engine_error_to_wire(e).1;
+    reg_input_position(sql, crate::strip_internal_error_prefixes(&msg))
+}
+
+/// A reg* literal its type's input refused, under the literal: a name of
+/// bad syntax or of too many parts, which the message does not repeat, or
+/// a quoted name nothing has, which no identifier in the text spells.
+pub(super) fn reg_input_position(sql: &str, msg: &str) -> Option<usize> {
+    use spg_engine::eval::relation_name::refusal;
+    // the literal that reads this way, as a relation's or a routine's name
+    let refused = |s: &str| {
+        ["relation", "qualified"]
+            .iter()
+            .any(|w| refusal(s, w).as_deref() == Some(msg))
+    };
+    if let Some(at) = reg_cast_literal_where(sql, &refused) {
+        return Some(at);
+    }
+    let (_, named) = msg.strip_suffix(" does not exist")?.split_once('"')?;
+    let named = named.strip_suffix('"')?;
+    // the name with quotes of its own, or quoted to keep its case
+    let quoted = format!("\"{}\"", named.replace('"', "\"\""));
+    reg_cast_literal_where(sql, &|s| (s == named && s.contains('"')) || s == quoted)
 }
 
 /// The ways a cast target PostgreSQL names `to` may be written after `::`.
