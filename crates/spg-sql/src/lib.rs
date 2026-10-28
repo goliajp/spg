@@ -14,6 +14,7 @@ pub mod ast;
 pub mod catalog_registry;
 pub mod charset;
 pub mod element_position;
+pub mod keywords;
 pub mod lexer;
 pub mod mysql_labels;
 pub mod namespace;

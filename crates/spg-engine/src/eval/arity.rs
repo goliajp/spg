@@ -280,7 +280,6 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "field",
     "find_in_set",
     "first_value",
-    "float",
     "float4",
     "float4_accum",
     "float4larger",

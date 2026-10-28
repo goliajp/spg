@@ -1,0 +1,215 @@
+//! The keywords PostgreSQL 18.6 quotes in an identifier, and its rule for
+//! when an identifier needs quotes at all.
+
+/// The keywords whose `pg_get_keywords().catcode` is not `U` (reserved,
+/// type-or-function name, column name), sorted for `binary_search`.
+const QUOTED: &[&str] = &[
+    "all",
+    "analyse",
+    "analyze",
+    "and",
+    "any",
+    "array",
+    "as",
+    "asc",
+    "asymmetric",
+    "authorization",
+    "between",
+    "bigint",
+    "binary",
+    "bit",
+    "boolean",
+    "both",
+    "case",
+    "cast",
+    "char",
+    "character",
+    "check",
+    "coalesce",
+    "collate",
+    "collation",
+    "column",
+    "concurrently",
+    "constraint",
+    "create",
+    "cross",
+    "current_catalog",
+    "current_date",
+    "current_role",
+    "current_schema",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "dec",
+    "decimal",
+    "default",
+    "deferrable",
+    "desc",
+    "distinct",
+    "do",
+    "else",
+    "end",
+    "except",
+    "exists",
+    "extract",
+    "false",
+    "fetch",
+    "float",
+    "for",
+    "foreign",
+    "freeze",
+    "from",
+    "full",
+    "grant",
+    "greatest",
+    "group",
+    "grouping",
+    "having",
+    "ilike",
+    "in",
+    "initially",
+    "inner",
+    "inout",
+    "int",
+    "integer",
+    "intersect",
+    "interval",
+    "into",
+    "is",
+    "isnull",
+    "join",
+    "json",
+    "json_array",
+    "json_arrayagg",
+    "json_exists",
+    "json_object",
+    "json_objectagg",
+    "json_query",
+    "json_scalar",
+    "json_serialize",
+    "json_table",
+    "json_value",
+    "lateral",
+    "leading",
+    "least",
+    "left",
+    "like",
+    "limit",
+    "localtime",
+    "localtimestamp",
+    "merge_action",
+    "national",
+    "natural",
+    "nchar",
+    "none",
+    "normalize",
+    "not",
+    "notnull",
+    "null",
+    "nullif",
+    "numeric",
+    "offset",
+    "on",
+    "only",
+    "or",
+    "order",
+    "out",
+    "outer",
+    "overlaps",
+    "overlay",
+    "placing",
+    "position",
+    "precision",
+    "primary",
+    "real",
+    "references",
+    "returning",
+    "right",
+    "row",
+    "select",
+    "session_user",
+    "setof",
+    "similar",
+    "smallint",
+    "some",
+    "substring",
+    "symmetric",
+    "system_user",
+    "table",
+    "tablesample",
+    "then",
+    "time",
+    "timestamp",
+    "to",
+    "trailing",
+    "treat",
+    "trim",
+    "true",
+    "union",
+    "unique",
+    "user",
+    "using",
+    "values",
+    "varchar",
+    "variadic",
+    "verbose",
+    "when",
+    "where",
+    "window",
+    "with",
+    "xmlattributes",
+    "xmlconcat",
+    "xmlelement",
+    "xmlexists",
+    "xmlforest",
+    "xmlnamespaces",
+    "xmlparse",
+    "xmlpi",
+    "xmlroot",
+    "xmlserialize",
+    "xmltable",
+];
+
+/// True when `s` must be double-quoted to survive as a SQL
+/// identifier, mirroring PG's `quote_identifier`: an unquoted
+/// identifier must be non-empty, start with `[a-z_]`, contain only
+/// `[a-z0-9_]`, and not collide with a non-unreserved keyword.
+pub fn needs_quotes(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return true; // empty → always quote ("")
+    };
+    if !(first.is_ascii_lowercase() || first == '_') {
+        return true;
+    }
+    if s.chars()
+        .any(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+    {
+        return true;
+    }
+    // All-lowercase identifier-safe text: quote iff it is a keyword
+    // PG would otherwise reinterpret.
+    QUOTED.binary_search(&s).is_ok()
+}
+
+/// A relation key written as [`crate::namespace::display_key`] writes it,
+/// the schema and the name each quoted as an identifier needs:
+/// `"a""b".c`, `"Mixed"`.
+#[must_use]
+pub fn quote_key(key: &str) -> alloc::string::String {
+    use crate::namespace::{PUBLIC, SEP, split_key};
+    let (schema, name) = split_key(key);
+    if schema.is_empty() || (schema == PUBLIC && !key.contains(SEP)) {
+        return quote(name);
+    }
+    alloc::format!("{}.{}", quote(schema), quote(name))
+}
+
+/// `s` as PostgreSQL's `quote_ident` writes it: unchanged when it reads
+/// back as itself, else in double quotes with each `"` doubled.
+pub fn quote(s: &str) -> alloc::string::String {
+    if !needs_quotes(s) {
+        return s.into();
+    }
+    alloc::format!("\"{}\"", s.replace('"', "\"\""))
+}

@@ -8,7 +8,7 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use spg_sql::namespace::{bare_of, schema_of};
+use spg_sql::namespace::{SEP, bare_of, schema_of};
 
 use spg_sql::ast::{CastTarget, CteBody, Expr, Literal, SelectItem, SelectStatement, TableRef};
 use spg_storage::Catalog;
@@ -96,7 +96,7 @@ fn qualify_table_ref(t: &mut TableRef, cat: &Catalog, ctes: &[String]) {
     if let Some(written) = written_relation_name(cat, &t.name, t.qualified, true) {
         t.name = written;
     } else if is_relation(cat, &t.name) {
-        t.name = user_object_name(&t.name, true);
+        t.name = alloc::format!("{}{SEP}{}", schema_of(&t.name), bare_of(&t.name));
     }
 }
 
@@ -160,7 +160,7 @@ fn path_order(cat: &Catalog) -> Vec<String> {
 /// session's search path reaches that very relation by its bare name,
 /// qualified by its own schema otherwise. `public_hidden` is the
 /// `search_path = ''` case `pg_dump` runs under, where even `public`
-/// is off the path. `None` when the name is no relation of the catalog.
+/// is off the path. A key that keeps `public`; `None` for no relation.
 pub(crate) fn written_relation_name(
     cat: &Catalog,
     name: &str,
@@ -190,7 +190,7 @@ pub(crate) fn written_relation_name(
     Some(if reached {
         bare
     } else if in_public {
-        alloc::format!("public.{bare}")
+        alloc::format!("public{SEP}{bare}")
     } else {
         key
     })

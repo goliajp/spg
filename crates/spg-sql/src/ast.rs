@@ -10337,79 +10337,7 @@ pub(crate) fn quote_ident(s: &str) -> String {
         let (schema, name) = crate::namespace::split_key(s);
         return alloc::format!("{}.{}", quote_ident(schema), quote_ident(name));
     }
-    let needs_quote = match s.chars().next() {
-        None => true,
-        Some(c) if !c.is_ascii_alphabetic() && c != '_' => true,
-        _ => {
-            s.chars().any(|c| !(c.is_ascii_alphanumeric() || c == '_'))
-                || s.chars().any(|c| c.is_ascii_uppercase())
-                || is_keyword(s)
-        }
-    };
-    if !needs_quote {
-        return s.to_string();
-    }
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        if c == '"' {
-            out.push_str("\"\"");
-        } else {
-            out.push(c);
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn is_keyword(s: &str) -> bool {
-    matches!(
-        &*s.to_ascii_lowercase(),
-        "select"
-            | "from"
-            | "where"
-            | "as"
-            | "null"
-            | "true"
-            | "false"
-            | "and"
-            | "or"
-            | "not"
-            | "create"
-            | "table"
-            | "insert"
-            | "into"
-            | "values"
-            | "index"
-            | "on"
-            | "begin"
-            | "commit"
-            | "rollback"
-            | "is"
-            | "between"
-            | "in"
-            | "like"
-            | "group"
-            | "distinct"
-            | "union"
-            | "all"
-            | "join"
-            | "inner"
-            | "left"
-            | "cross"
-            | "outer"
-            | "default"
-            | "savepoint"
-            | "release"
-            | "to"
-            | "having"
-            | "show"
-            | "extract"
-            | "offset"
-            | "asc"
-            | "desc"
-            | "interval"
-    )
+    crate::keywords::quote(s)
 }
 
 #[cfg(test)]
@@ -10487,6 +10415,8 @@ mod tests {
         assert_eq!(quote_ident("foo"), "foo");
         assert_eq!(quote_ident("Foo"), "\"Foo\"");
         assert_eq!(quote_ident("select"), "\"select\"");
+        assert_eq!(quote_ident("order"), "\"order\"");
+        assert_eq!(quote_ident("begin"), "begin");
         assert_eq!(quote_ident(""), "\"\"");
         assert_eq!(quote_ident("a\"b"), "\"a\"\"b\"");
     }

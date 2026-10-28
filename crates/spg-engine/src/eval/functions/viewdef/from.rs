@@ -76,9 +76,9 @@ fn viewdef_relation_text(r: &spg_sql::ast::TableRef) -> String {
     // travel to a client: `pg_get_viewdef` on a view over `sa.t` came
     // back as `SELECT id\n   FROM sa`, truncated there, and `pg_dump`
     // reported `definition of view "v" appears to be empty`.
-    let name = spg_sql::namespace::display_key(&r.name);
+    let name = spg_sql::keywords::quote_key(&r.name);
     match &r.alias {
-        Some(a) if *a != r.name => alloc::format!("{name} {a}"),
+        Some(a) if *a != r.name => alloc::format!("{name} {}", spg_sql::keywords::quote(a)),
         _ => name,
     }
 }
