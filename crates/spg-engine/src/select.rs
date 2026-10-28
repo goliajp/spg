@@ -13908,19 +13908,15 @@ impl crate::Engine {
                 collect_function_calls(expr, &mut calls);
             }
         }
-        if let Some(w) = &stmt.where_ {
-            collect_function_calls(w, &mut calls);
+        let order_by = stmt.order_by.iter().map(|o| &o.expr);
+        for e in stmt.where_.iter().chain(&stmt.having).chain(order_by) {
+            collect_function_calls(e, &mut calls);
         }
-        if let Some(h) = &stmt.having {
-            collect_function_calls(h, &mut calls);
-        }
-        for o in &stmt.order_by {
-            collect_function_calls(&o.expr, &mut calls);
-        }
+        let (cat, mysql) = (self.active_catalog(), self.sess().speaks_mysql);
+        crate::json_args::refuse_from(cat, stmt, mysql)?;
         if calls.is_empty() {
             return Ok(());
         }
-        let cat = self.active_catalog();
         let cols = from_columns(cat, stmt);
         for (name, args) in calls {
             // a `(x).*` left unexpanded is of no record type
@@ -13932,7 +13928,8 @@ impl crate::Engine {
                 }
                 continue;
             }
-            if let Some(e) = self.unresolved_call(&name, &args, &cols) {
+            let refused = crate::json_args::refuse(&name, &args, &cols, mysql);
+            if let Some(e) = refused.or_else(|| self.unresolved_call(&name, &args, &cols)) {
                 return Err(e);
             }
         }

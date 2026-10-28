@@ -2,14 +2,9 @@
 
 use super::*;
 
-/// Evaluate generate_series arguments (uncorrelated — outer refs
-/// were substituted upstream where applicable) and build the row
-/// stream. Dispatches on the start value's shape and rejects
-/// mixed-shape calls early (e.g. start = timestamp, stop =
-/// integer) so the caller gets a clean error rather than a panic.
-/// Shared by the primary-position executor and the join-position
-/// materialiser.
-/// `ctx` carries the session, whose zone a timestamptz series is walked in.
+/// The rows of `generate_series(args)`, its outer references already
+/// substituted; `ctx` carries the session, whose zone a timestamptz series
+/// is walked in.
 pub(crate) fn generate_series_rows(
     args: &[Expr],
     ctx: &EvalContext<'_>,
@@ -78,14 +73,21 @@ pub(crate) fn generate_series_from_values(
             *v = Value::Timestamp(if tz { at } else { m });
         }
     }
-    // an untyped bound beside a timestamp one reads as the series' type
-    if arg_values
+    // an untyped argument beside a typed bound reads as the series' type;
+    // a timestamp series' step is an interval
+    let to = match arg_values
         .iter()
         .take(2)
-        .any(|v| matches!(v, Value::Timestamp(_)))
+        .find(|v| !matches!(v, Value::Text(_)))
     {
-        let to = if tz { "timestamptz" } else { "timestamp" };
-        for (v, a) in arg_values.iter_mut().zip(args).take(2) {
+        Some(Value::Timestamp(_)) => Some((if tz { "timestamptz" } else { "timestamp" }, 2)),
+        Some(Value::SmallInt(_) | Value::Int(_)) => Some(("integer", 3)),
+        Some(Value::BigInt(_)) => Some(("bigint", 3)),
+        Some(Value::Numeric { .. } | Value::NumericBig(_)) => Some(("numeric", 3)),
+        _ => None,
+    };
+    if let Some((to, n)) = to {
+        for (v, a) in arg_values.iter_mut().zip(args).take(n) {
             if matches!(v, Value::Text(_)) && eval::is_unknown_string_literal(a) {
                 let cast = Expr::Cast {
                     expr: alloc::boxed::Box::new(a.clone()),
@@ -242,23 +244,22 @@ pub(crate) fn generate_series_from_values(
                 rows,
             ))
         }
-        _ => Err(EngineError::Unsupported(alloc::format!(
-            "generate_series(): v7.17 supports integer or (timestamp, timestamp, interval) \
-             argument shapes; got {}",
-            arg_values
-                .iter()
-                .map(|v| crate::conversions::pg_type_name_for_error_opt(v.data_type()))
-                .collect::<alloc::vec::Vec<_>>()
-                .join(", ")
-        ))),
+        _ => Err(EngineError::Eval(eval::EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "function generate_series({}) does not exist{}",
+                arg_values
+                    .iter()
+                    .map(|v| crate::conversions::pg_type_name_for_error_opt(v.data_type()))
+                    .collect::<alloc::vec::Vec<_>>()
+                    .join(", "),
+                eval::NO_FUNCTION_HINT
+            ),
+        })),
     }
 }
 
-/// v7.17.0 Phase 3.10 — integer-mode generate_series materialiser.
-/// Step direction follows the sign: positive step iterates upward
-/// (stops when current > stop); negative iterates downward; zero
-/// errors. Caller-facing row stream is `BigInt`-typed so a single
-/// projection schema covers SmallInt / Int / BigInt callers.
+/// An integer series, upward for a positive step and downward for a
+/// negative one, of bigints when `wide`.
 fn generate_series_integers(
     start: i64,
     stop: i64,
@@ -279,10 +280,7 @@ fn generate_series_integers(
     const MAX_ROWS: usize = 10_000_000;
     loop {
         cancel.check()?;
-        if step > 0 && cur > stop {
-            break;
-        }
-        if step < 0 && cur < stop {
+        if (step > 0 && cur > stop) || (step < 0 && cur < stop) {
             break;
         }
         out.push(Row::new(alloc::vec![if wide {
@@ -339,10 +337,7 @@ fn generate_series_timestamps(
             Value::Timestamp(t) => t,
             _ => unreachable!("loop invariant: cur is Timestamp"),
         };
-        if ascending && cur_t > stop {
-            break;
-        }
-        if !ascending && cur_t < stop {
+        if (ascending && cur_t > stop) || (!ascending && cur_t < stop) {
             break;
         }
         out.push(Row::new(alloc::vec![Value::Timestamp(cur_t)]));

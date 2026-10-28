@@ -178,6 +178,7 @@ mod join;
 mod join_using;
 mod joinfold;
 pub mod json;
+mod json_args;
 pub mod json_errors;
 mod languages;
 mod large_object_acl;
