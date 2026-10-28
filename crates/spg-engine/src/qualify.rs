@@ -351,7 +351,7 @@ fn written_regclass_literal(cat: &Catalog, rel: &str, public_hidden: bool) -> Op
     // stored text names its relation by key when the path no longer does
     let written = written_relation_name(cat, &key, rel.contains('.'), public_hidden)
         .or_else(|| written_relation_name(cat, &key, true, public_hidden))?;
-    Some(spg_sql::namespace::display_key(&written))
+    Some(spg_sql::keywords::quote_key(&written))
 }
 
 /// 9.0.2 (C9) — `pg_get_expr` under a path that DOES reach `public`: a

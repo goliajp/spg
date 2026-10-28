@@ -83,7 +83,7 @@ pub(super) fn argument_list(cat: &Catalog, args_repr: &str) -> String {
             };
             let ty = super::shown_type_word(cat, &p.ty);
             match &p.name {
-                Some(n) => alloc::format!("{mode}{n} {ty}"),
+                Some(n) => alloc::format!("{mode}{} {ty}", spg_sql::keywords::quote(n)),
                 None => alloc::format!("{mode}{ty}"),
             }
         })

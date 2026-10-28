@@ -15045,7 +15045,7 @@ fn apply_function_dispatch(
                     t.schema()
                         .columns
                         .get(pos)
-                        .map_or_else(|| String::from("?"), |c| c.name.clone())
+                        .map_or_else(|| String::from("?"), |c| spg_sql::keywords::quote(&c.name))
                 };
                 let n = (col_no - 1) as usize;
                 // 9.0.0 — an expression part is its expression, rendered as
@@ -15166,10 +15166,8 @@ fn apply_function_dispatch(
                 };
                 let cols = &t.schema().columns;
                 let col_name_at = |pos: usize| -> String {
-                    cols.get(pos).map_or_else(
-                        || alloc::format!("col{pos}"),
-                        |c| c.name.clone(),
-                    )
+                    let c = cols.get(pos);
+                    c.map_or_else(|| alloc::format!("col{pos}"), |c| spg_sql::keywords::quote(&c.name))
                 };
                 for uc in t.schema().uniqueness_constraints.iter() {
                     let names: alloc::vec::Vec<String> =
@@ -15219,7 +15217,7 @@ fn apply_function_dispatch(
                                 .map(|&p| {
                                     parent.schema().columns.get(p).map_or_else(
                                         || alloc::format!("col{p}"),
-                                        |c| c.name.clone(),
+                                        |c| spg_sql::keywords::quote(&c.name),
                                     )
                                 })
                                 .collect(),
@@ -15246,7 +15244,7 @@ fn apply_function_dispatch(
                                 &fk.parent_table,
                                 public_hidden_in(ctx),
                             ),
-                            |w| spg_sql::namespace::display_key(&w),
+                            |w| spg_sql::keywords::quote_key(&w),
                         ),
                         parent_names.join(", "),
                         if fk.match_type == spg_storage::MatchType::Full {
@@ -15360,7 +15358,8 @@ fn apply_function_dispatch(
                         |n| n == bare,
                     ) {
                         let suffix = if col.not_null_no_inherit { " NO INHERIT" } else { "" };
-                        return Ok(Value::text(alloc::format!("NOT NULL {}{suffix}", col.name)));
+                        let col = spg_sql::keywords::quote(&col.name);
+                        return Ok(Value::text(alloc::format!("NOT NULL {col}{suffix}")));
                     }
                 }
             }

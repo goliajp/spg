@@ -18999,8 +18999,8 @@ pub(crate) fn render_function_def(
     }
     alloc::format!(
         "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {returns}\n LANGUAGE {}\n{attr_line}AS $function${}$function$\n",
-        f.schema(),
-        f.bare_name(),
+        spg_sql::keywords::quote(f.schema()),
+        spg_sql::keywords::quote(f.bare_name()),
         f.language,
         f.body,
     )
@@ -20328,7 +20328,7 @@ fn render_synthesised_indexdef(t: &spg_storage::Table, ci: &CatalogIndex) -> all
             t.schema()
                 .columns
                 .get(*p)
-                .map_or_else(|| "?".into(), |c| c.name.clone())
+                .map_or_else(|| "?".into(), |c| spg_sql::keywords::quote(&c.name))
         })
         .collect();
     // 9.0.0 — `UNIQUE` and `ONLY` are read off the entry. A constraint's
@@ -20342,10 +20342,10 @@ fn render_synthesised_indexdef(t: &spg_storage::Table, ci: &CatalogIndex) -> all
     alloc::format!(
         "CREATE {}INDEX {} ON {}{}.{} USING {} ({})",
         if ci.is_unique { "UNIQUE " } else { "" },
-        ci.name,
+        spg_sql::keywords::quote(spg_sql::namespace::bare_of(&ci.name)),
         if ci.only { "ONLY " } else { "" },
-        rel_schema,
-        rel_name,
+        spg_sql::keywords::quote(rel_schema),
+        spg_sql::keywords::quote(rel_name),
         am_name_of_oid(ci.am_oid),
         cols.join(", ")
     )
@@ -20427,7 +20427,7 @@ pub(crate) fn render_index_part_in(
         t.schema()
             .columns
             .get(pos)
-            .map_or_else(|| "?".into(), |c| c.name.clone())
+            .map_or_else(|| "?".into(), |c| spg_sql::keywords::quote(&c.name))
     };
     let opclasses = cat.index_opclasses(&idx.name);
     // v7.39.11 — PG omits the NULLS word when it matches the default for
@@ -20506,12 +20506,6 @@ pub(crate) fn render_indexdef_in(
     pretty: bool,
 ) -> alloc::string::String {
     let qualify_in = qualify.then_some(cat);
-    let col_at = |pos: usize| -> alloc::string::String {
-        t.schema()
-            .columns
-            .get(pos)
-            .map_or_else(|| "?".into(), |c| c.name.clone())
-    };
     let mut positions = alloc::vec![idx.column_position];
     positions.extend(idx.extra_column_positions.iter().copied());
     // The leading key's ordering clause, printed only where it is not the
@@ -20578,9 +20572,12 @@ pub(crate) fn render_indexdef_in(
     let schema = if pretty {
         alloc::string::String::new()
     } else {
-        alloc::format!("{rel_schema}.")
+        alloc::format!("{}.", spg_sql::keywords::quote(rel_schema))
     };
-    let tname = rel_name;
+    let (tname, name) = (
+        spg_sql::keywords::quote(rel_name),
+        spg_sql::namespace::bare_of(&idx.name),
+    );
     match &idx.partial_predicate {
         Some(pred) => {
             // 8.0.3 — PG's catalog form (see `catalog_deparse`): a bare
@@ -20601,12 +20598,12 @@ pub(crate) fn render_indexdef_in(
             });
             alloc::format!(
                 "CREATE {unique_kw}INDEX {} ON {schema}{tname} USING {am} ({key}){nnd} WHERE {wrapped}",
-                idx.name,
+                spg_sql::keywords::quote(name),
             )
         }
         None => alloc::format!(
             "CREATE {unique_kw}INDEX {} ON {schema}{tname} USING {am} ({key}){nnd}",
-            idx.name,
+            spg_sql::keywords::quote(name),
         ),
     }
 }
