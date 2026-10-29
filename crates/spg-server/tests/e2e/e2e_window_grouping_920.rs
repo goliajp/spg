@@ -4,6 +4,8 @@
 //! A column a primary key licenses can be read beside a window. And an
 //! aggregate inside CASE no longer sends the statement round the rewrite
 //! for ever: the server's stack overflowed and the whole process aborted.
+//! A column written with its table's name or alias is read too, where SPG
+//! answered `missing FROM-clause entry`, and keeps its name as a label.
 
 use crate::common;
 use crate::e2e_drop_column_920::start;
@@ -113,4 +115,76 @@ fn a_window_over_a_grouped_query_reads_only_grouped_columns() {
     }
     // the server is still there
     assert_eq!(ok(&mut s, "select 1"), vec!["1"]);
+}
+
+#[test]
+fn a_window_over_a_grouped_join_reads_qualified_columns() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = common::ChildGuard(child);
+    ok(&mut s, "create table p(id int primary key, v int, w int)");
+    ok(
+        &mut s,
+        "insert into p values (1,10,100),(2,20,100),(3,30,200)",
+    );
+    ok(&mut s, "create table q(id int, x int)");
+    ok(&mut s, "insert into q values (1,5),(2,6),(3,7)");
+    for (sql, want) in [
+        (
+            "select row_to_json(s) from (select p.w, sum(q.x), rank() over (order by sum(q.x)) \
+             from p join q on p.id = q.id group by p.w order by 1) s",
+            vec![
+                r#"{"w":100,"sum":11,"rank":2}"#,
+                r#"{"w":200,"sum":7,"rank":1}"#,
+            ],
+        ),
+        (
+            "select row_to_json(s) from (select w, v + 1, count(*) over () from p \
+             group by id order by id) s",
+            vec![
+                r#"{"w":100,"?column?":11,"count":3}"#,
+                r#"{"w":100,"?column?":21,"count":3}"#,
+                r#"{"w":200,"?column?":31,"count":3}"#,
+            ],
+        ),
+        (
+            "select row_to_json(s) from (select a.w, b.x as bx, count(*) over (partition by a.w) \
+             from p a join q b on a.id = b.id group by a.w, b.x order by 1, 2) s",
+            vec![
+                r#"{"w":100,"bx":5,"count":2}"#,
+                r#"{"w":100,"bx":6,"count":2}"#,
+                r#"{"w":200,"bx":7,"count":1}"#,
+            ],
+        ),
+        (
+            "select p.id, q.id, count(*) over () from p join q on p.id + 1 = q.id \
+             group by p.id, q.id order by 1",
+            vec!["1|2|2", "2|3|2"],
+        ),
+        (
+            "select w, max(v), lag(max(v)) over (order by w) from p group by w order by p.w",
+            vec!["100|20|NULL", "200|30|20"],
+        ),
+    ] {
+        assert_eq!(ok(&mut s, sql), want, "{sql}");
+    }
+    // `p.id` groups p's id, not q's
+    for (sql, position) in [
+        (
+            "select p.id, q.id, count(*) over () from p join q on p.id = q.id group by p.id",
+            14,
+        ),
+        (
+            "select q.id, sum(p.v) over () from p join q on p.id = q.id group by p.id",
+            8,
+        ),
+    ] {
+        let (code, msg, got) = refused(&mut s, sql);
+        assert_eq!(code, "42803", "{sql}");
+        assert!(
+            msg.starts_with("column \"q.id\" must appear"),
+            "{sql}: {msg}"
+        );
+        assert_eq!(got, Some(position.to_string()), "{sql}");
+    }
 }

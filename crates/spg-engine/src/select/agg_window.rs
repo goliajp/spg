@@ -88,18 +88,22 @@ pub(super) fn rewrite_agg_before_window(stmt: &SelectStatement) -> Option<Select
     for ob in &stmt.order_by {
         collect_agg_exprs(&ob.expr, &mut aggs);
     }
-    // Inner aggregate subquery: group cols (by name) + each aggregate as __aggN.
+    // Inner aggregate subquery: every column the outer query reads, as
+    // __colN, since a qualifier names a table the derived rows no longer
+    // come from, and each aggregate as __aggN.
+    let mut keys: Vec<ColumnName> = group_cols
+        .iter()
+        .filter_map(|g| match g {
+            Expr::Column(c) => Some(c.clone()),
+            _ => None,
+        })
+        .collect();
+    keys.extend(ungrouped_columns(stmt, &aggs));
     let mut inner_items: Vec<SelectItem> = Vec::new();
-    for g in &group_cols {
+    for (i, c) in keys.iter().enumerate() {
         inner_items.push(SelectItem::Expr {
-            expr: g.clone(),
-            alias: None,
-        });
-    }
-    for c in ungrouped_columns(stmt, &group_cols, &aggs) {
-        inner_items.push(SelectItem::Expr {
-            alias: Some(c.name.clone()),
-            expr: Expr::Column(c),
+            expr: Expr::Column(c.clone()),
+            alias: Some(alloc::format!("__col{i}")),
         });
     }
     for (i, a) in aggs.iter().enumerate() {
@@ -150,16 +154,21 @@ pub(super) fn rewrite_agg_before_window(stmt: &SelectStatement) -> Option<Select
             {
                 *alias = Some(name.to_ascii_lowercase());
             }
-            replace_agg_exprs(expr, &aggs);
+            if alias.is_none()
+                && let Expr::Column(c) = expr
+            {
+                *alias = Some(c.name.clone());
+            }
+            to_derived(expr, &aggs, &keys);
         }
     }
     let mut outer_order = stmt.order_by.clone();
     for ob in &mut outer_order {
-        replace_agg_exprs(&mut ob.expr, &aggs);
+        to_derived(&mut ob.expr, &aggs, &keys);
     }
     let mut outer_distinct_on = stmt.distinct_on.clone();
     for e in &mut outer_distinct_on {
-        replace_agg_exprs(e, &aggs);
+        to_derived(e, &aggs, &keys);
     }
     Some(SelectStatement {
         where_token: spg_sql::ast::SrcToken::NONE,
@@ -186,21 +195,12 @@ pub(super) fn rewrite_agg_before_window(stmt: &SelectStatement) -> Option<Select
     })
 }
 
-/// The columns the outer query reads outside its aggregates that the
-/// grouping does not name. The derived rows carry them, so the grouped
-/// query judges them as PostgreSQL does (`must appear in the GROUP BY
-/// clause`, or licensed by a primary key) instead of the outer query
-/// finding no such column.
-fn ungrouped_columns(
-    stmt: &SelectStatement,
-    group_cols: &[Expr],
-    aggs: &[Expr],
-) -> Vec<ColumnName> {
-    let grouped = |c: &ColumnName| {
-        group_cols
-            .iter()
-            .any(|g| matches!(g, Expr::Column(gc) if gc.name.eq_ignore_ascii_case(&c.name)))
-    };
+/// The columns the outer query reads outside its aggregates. The derived
+/// rows carry them, so the grouped query judges any the grouping does not
+/// name as PostgreSQL does (`must appear in the GROUP BY clause`, or
+/// licensed by a primary key) instead of the outer query finding no such
+/// column.
+fn ungrouped_columns(stmt: &SelectStatement, aggs: &[Expr]) -> Vec<ColumnName> {
     let items = stmt.items.iter().filter_map(|i| match i {
         SelectItem::Expr { expr, .. } => Some(expr),
         _ => None,
@@ -217,7 +217,6 @@ fn ungrouped_columns(
                 if let Expr::Column(c) = n
                     && !c.name.is_empty()
                     && !c.name.starts_with("__agg")
-                    && !grouped(c)
                 {
                     found.push(c.clone());
                 }
@@ -225,11 +224,38 @@ fn ungrouped_columns(
             },
             &mut |_| Ok(()),
         );
-        for c in found.into_iter().rev() {
-            if !out.iter().any(|o| o.name.eq_ignore_ascii_case(&c.name)) {
-                out.push(c);
-            }
-        }
+        out.extend(found.into_iter().rev());
     }
     out
+}
+
+/// Whether two references name the same column: one name, and the same
+/// qualifier when both have one.
+fn same(a: &ColumnName, b: &ColumnName) -> bool {
+    a.name.eq_ignore_ascii_case(&b.name)
+        && match (&a.qualifier, &b.qualifier) {
+            (Some(x), Some(y)) => x.eq_ignore_ascii_case(y),
+            _ => true,
+        }
+}
+
+/// An outer expression over the derived rows: aggregates read as
+/// `__aggN`, the columns `keys` lists as `__colN`.
+fn to_derived(e: &mut Expr, aggs: &[Expr], keys: &[ColumnName]) {
+    replace_agg_exprs(e, aggs);
+    let _ = e.for_each_node_mut::<()>(
+        &mut |n| {
+            if let Expr::Column(c) = n
+                && let Some(i) = keys.iter().position(|k| same(k, c))
+            {
+                *n = Expr::Column(ColumnName {
+                    token: spg_sql::ast::SrcToken::NONE,
+                    qualifier: None,
+                    name: alloc::format!("__col{i}"),
+                });
+            }
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    );
 }
