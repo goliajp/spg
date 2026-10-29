@@ -560,9 +560,8 @@ pub enum EngineError {
 }
 
 impl EngineError {
-    /// The statement token this error points at, when it points at one:
-    /// the reference whose name could not be resolved. The host maps it
-    /// to a character offset on the cold error path, by re-tokenizing.
+    /// The statement token this error points at, when it points at one. The
+    /// host maps it to a character offset on the cold error path, by re-tokenizing.
     #[must_use]
     pub fn error_token(&self) -> Option<usize> {
         match self {
@@ -570,10 +569,10 @@ impl EngineError {
                 eval::EvalError::ColumnNotFound { token, .. }
                 | eval::EvalError::QualifiedColumnNotFound { token, .. }
                 | eval::EvalError::UnknownQualifier { token, .. }
-                // 9.0.0 — a predicate that is not boolean points at where
-                // the predicate starts, which is where PostgreSQL's caret
-                // sits (measured on 18.6 for a column, a qualified column,
-                // a cast and a bare literal).
+                | eval::EvalError::UngroupedOuterColumn { token, .. }
+                // 9.0.0 — a predicate that is not boolean points where it
+                // starts, as PostgreSQL's caret does (measured on 18.6 for a
+                // column, a qualified column, a cast and a bare literal).
                 | eval::EvalError::NotBoolean { token, .. },
             ) => token.index(),
             Self::At { token, inner } => token.index().or_else(|| inner.error_token()),

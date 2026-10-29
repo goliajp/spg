@@ -134,12 +134,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         if msg.contains("table reference \"") && msg.contains("\" is ambiguous") {
             return (alloc::borrow::Cow::Borrowed("42P09"), msg);
         }
-        // grouping() over a non-key; parser-raised, so ahead of Parse→42601
-        if msg.contains("arguments to GROUPING must be grouping expressions") {
-            return (alloc::borrow::Cow::Borrowed("42803"), msg);
-        }
-        // an ungrouped column, and an aggregate grouped by, are the same class
+        // an ungrouped column, an aggregate grouped by, and grouping() over a
+        // non-key are the same class; parser-raised, so ahead of Parse→42601
         if msg.contains("must appear in the GROUP BY clause")
+            || msg.contains("from outer query")
+            || msg.contains("arguments to GROUPING must be grouping expressions")
             || msg.contains("aggregate functions are not allowed in GROUP BY")
             || msg.contains("aggregate functions are not allowed in WHERE")
         {

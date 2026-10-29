@@ -28,7 +28,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, SelectItem, SelectStatement};
+use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement};
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 use crate::eval::{self, EvalContext, EvalError};
@@ -36,6 +36,8 @@ use crate::join::AggRows;
 
 pub(crate) mod domain_args;
 mod result_type;
+mod ungrouped;
+use ungrouped::first_ungrouped_column;
 pub(crate) mod user;
 mod user_first;
 mod vector_sum;
@@ -927,30 +929,35 @@ pub(crate) fn run(
         // both ("Expression #2 of SELECT list", "Expression #1 of ORDER
         // BY clause"), so the search has to keep what it used to throw
         // away the moment it found a column.
+        let outside =
+            |e: &Expr| first_ungrouped_column(e, &group_exprs, schema_cols, &licensed).cloned();
+        // the column itself, or one a subquery reads from the grouped row
+        let check = |e: &Expr| {
+            outside(e).map(|c| (c, false)).or_else(|| {
+                let refused = |c: &ColumnName| outside(&Expr::Column(c.clone())).is_some();
+                ungrouped::subquery_ungrouped_column(e, &refused, catalog?).map(|c| (c, true))
+            })
+        };
         let offender = stmt
             .items
             .iter()
             .enumerate()
             .find_map(|(i, it)| match it {
                 SelectItem::Expr { expr, .. } => {
-                    first_ungrouped_column(expr, &group_exprs, schema_cols, &licensed)
-                        .map(|c| (c, "SELECT list", i + 1))
+                    check(expr).map(|(c, sub)| (c, sub, "SELECT list", i + 1))
                 }
                 _ => None,
             })
             .or_else(|| {
                 stmt.order_by.iter().enumerate().find_map(|(i, o)| {
-                    first_ungrouped_column(&o.expr, &group_exprs, schema_cols, &licensed)
-                        .map(|c| (c, "ORDER BY clause", i + 1))
+                    check(&o.expr).map(|(c, sub)| (c, sub, "ORDER BY clause", i + 1))
                 })
             })
             .or_else(|| {
-                stmt.having.as_ref().and_then(|h| {
-                    first_ungrouped_column(h, &group_exprs, schema_cols, &licensed)
-                        .map(|c| (c, "HAVING clause", 1))
-                })
+                let h = stmt.having.as_ref()?;
+                check(h).map(|(c, sub)| (c, sub, "HAVING clause", 1))
             });
-        if let Some((c, origin, position)) = offender {
+        if let Some((c, in_subquery, origin, position)) = offender {
             domain_args::refuse_before_grouping(stmt, schema_cols, catalog, engine)?;
             // PG qualifies the column with the alias when there is one, and
             // with the table name otherwise.
@@ -1001,6 +1008,12 @@ pub(crate) fn run(
                          dependent on columns in GROUP BY clause; this is incompatible with \
                          sql_mode=only_full_group_by"
                     ),
+                });
+            }
+            if in_subquery {
+                return Err(EvalError::UngroupedOuterColumn {
+                    column: alloc::format!("{qual}.{}", c.name),
+                    token: c.token,
                 });
             }
             return Err(EvalError::TypeMismatch {
@@ -6799,60 +6812,6 @@ fn agg_or_group_type(e: &Expr, synth: &[ColumnSchema]) -> DataType {
         .unwrap_or(DataType::Text)
 }
 
-/// v7.39 (round 620) — PG's strict GROUP BY rule, and the diagnosis it earns.
-///
-/// `SELECT id, count(*) FROM dc` answered `column "id" does not exist`. The
-/// column plainly exists; what it is not is grouped. The message came out that
-/// way because there was no rule at all — the grouped row carries only the
-/// grouping keys and the aggregates, so the reference simply failed to resolve
-/// at evaluation time, and the resolver said the only thing it knew. A user
-/// reading it goes looking for a typo or a missing table.
-///
-/// Returns the first bare column reference that is a real input column, is not
-/// covered by a grouping expression, and is not inside an aggregate. Variants
-/// this walker does not descend into are left alone, so an uncovered nesting
-/// keeps the old behaviour rather than inventing an error: under-reporting is
-/// the status quo, over-reporting would break queries that run today.
-fn first_ungrouped_column<'a>(
-    e: &'a Expr,
-    group_exprs: &[Expr],
-    columns: &[ColumnSchema],
-    licensed: &[alloc::string::String],
-) -> Option<&'a spg_sql::ast::ColumnName> {
-    if group_exprs.iter().any(|g| g == e) {
-        return None;
-    }
-    let rec = |x: &'a Expr| first_ungrouped_column(x, group_exprs, columns, licensed);
-    match e {
-        Expr::Column(c) => {
-            (column_ref_is_input(c, columns) && !column_is_key_determined(c, licensed)).then_some(c)
-        }
-        // An aggregate's arguments are exactly what does not need grouping.
-        Expr::FunctionCall { name, .. } if is_aggregate_name(&name.to_ascii_lowercase()) => None,
-        Expr::AggregateOrdered { .. } => None,
-        // A subquery carries its own scope and its own rules.
-        Expr::ScalarSubquery(_) | Expr::Exists { .. } | Expr::InSubquery { .. } => None,
-        Expr::FunctionCall { args, .. } => args.iter().find_map(rec),
-        Expr::Binary { lhs, rhs, .. } => rec(lhs).or_else(|| rec(rhs)),
-        Expr::Unary { expr, .. }
-        | Expr::Cast { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::BoolTest { expr, .. } => rec(expr),
-        Expr::Like { expr, pattern, .. } => rec(expr).or_else(|| rec(pattern)),
-        Expr::InList { expr, list, .. } => rec(expr).or_else(|| list.iter().find_map(rec)),
-        Expr::Case {
-            operand,
-            branches,
-            else_branch,
-        } => operand
-            .as_deref()
-            .and_then(rec)
-            .or_else(|| branches.iter().find_map(|(w, t)| rec(w).or_else(|| rec(t))))
-            .or_else(|| else_branch.as_deref().and_then(rec)),
-        _ => None,
-    }
-}
-
 /// v7.39 (round 620) — does this column reference name an INPUT column?
 ///
 /// A joined schema names its columns `a.s`; a single-table one names them `s`
@@ -7074,7 +7033,6 @@ fn wrap_loose_group_columns(
 /// the column unresolved (the pre-existing "column does not exist" error),
 /// never a wrong result.
 fn substitute_having_aliases(e: Expr, aliases: &[(String, Expr)]) -> Expr {
-    use spg_sql::ast::ColumnName;
     let sub = |x: Expr| substitute_having_aliases(x, aliases);
     match e {
         Expr::Column(ColumnName {
