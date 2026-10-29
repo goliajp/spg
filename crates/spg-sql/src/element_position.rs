@@ -10,6 +10,9 @@ use alloc::vec::Vec;
 
 use crate::lexer::{self, Token};
 
+mod ungrouped;
+pub use ungrouped::ungrouped_column_position;
+
 /// One value a statement writes, by its place in the statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Element {

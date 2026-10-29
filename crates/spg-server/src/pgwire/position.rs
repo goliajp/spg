@@ -3,6 +3,8 @@
 
 use super::engine_error_to_wire;
 use spg_engine::EngineError;
+use spg_engine::aggregate::is_aggregate_name;
+use spg_sql::element_position::ungrouped_column_position;
 
 mod literals;
 pub(super) use literals::raised_position;
@@ -142,7 +144,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     return spg_sql::element_position::call_position_preferring_group_by(
                         sql,
                         PG,
-                        spg_engine::aggregate::is_aggregate_name,
+                        is_aggregate_name,
                     );
                 }
                 // an aggregate or a window function filtered on: at the call
@@ -172,8 +174,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                             _ => matches!(t, spg_sql::lexer::Token::Having),
                         },
                         |n| {
-                            spg_engine::aggregate::is_aggregate_name(n)
-                                || WINDOW.iter().any(|w| n.eq_ignore_ascii_case(w))
+                            is_aggregate_name(n) || WINDOW.iter().any(|w| n.eq_ignore_ascii_case(w))
                         },
                     );
                 }
@@ -280,7 +281,11 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     return None;
                 }
                 let quoted = msg.split('"').nth(1)?;
-                let at = spg_sql::parser::identifier_position(sql, PG, quoted)?;
+                let at = msg
+                    .contains("must appear in the GROUP BY clause")
+                    .then(|| ungrouped_column_position(sql, PG, quoted, is_aggregate_name))
+                    .flatten()
+                    .or_else(|| spg_sql::parser::identifier_position(sql, PG, quoted))?;
                 // a name a COLLATE clause gives is pointed at the COLLATE
                 let before: String = sql.chars().take(at - 1).collect();
                 let lead = before.trim_end().to_ascii_lowercase();
