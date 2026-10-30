@@ -143,6 +143,11 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 }
                 // A malformed reg* literal: the caret is under the literal.
                 let bare = crate::strip_internal_error_prefixes(&msg);
+                if bare
+                    == "WITH clause containing a data-modifying statement must be at the top level"
+                {
+                    return spg_sql::element_position::modifying_with_position(sql, PG);
+                }
                 // an operator no types match: at the operator
                 if bare.starts_with("collations are not supported by type ") {
                     return spg_sql::element_position::word_position(sql, PG, "collate");
