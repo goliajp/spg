@@ -1,7 +1,7 @@
 //! `nextval` and `currval` evaluated row by row, where each call stands, as
-//! on PostgreSQL 18.6. The engine checks each named sequence before the
-//! statement runs, keeps a copy here for the thread running it, rewrites
-//! each call to a draw from it, and moves the sequences there at the end.
+//! on PostgreSQL 18.6: each named sequence is checked and copied for the
+//! thread before the statement, each call drawn from the copy, and the
+//! sequences moved back at the end.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -59,8 +59,8 @@ impl Draws {
     }
 }
 
-// Kept per thread: the value dispatch runs on the statement's thread, and
-// a process-wide map would put every embedded engine under one key.
+// per thread, where the value dispatch runs: one map per process would be
+// shared by every embedded engine
 #[cfg(feature = "std")]
 extern crate std;
 
@@ -95,8 +95,7 @@ pub(crate) fn holds(key: &str) -> bool {
     with(|d| d.slots.contains_key(key))
 }
 
-/// Replace the copy with the sequence as it now stands, after the engine
-/// moved it by another road.
+/// Replace the copy with the sequence as the engine moved it by another road.
 pub(crate) fn refresh(key: &str, def: SequenceDef) {
     with(|d| {
         if let Some(slot) = d.slots.get_mut(key) {
@@ -122,8 +121,7 @@ pub(crate) fn draw(key: &str) -> Result<i64, StorageError> {
     })
 }
 
-/// `setval(key, value, is_called)`. With `is_called` it is also what
-/// `currval` and `lastval` answer, as PostgreSQL 18.6 does.
+/// `setval(key, value, is_called)`, with `is_called` also `currval`'s and `lastval`'s.
 pub(crate) fn set(key: &str, value: i64, is_called: bool) -> Result<i64, StorageError> {
     with(|d| {
         d.clock += 1;
@@ -188,6 +186,7 @@ pub(crate) fn drawn_so_far() -> Vec<(String, SequenceDef)> {
 }
 
 mod defaults;
+mod from_calls;
 pub(crate) use defaults::rewrite_to_draws;
 
 use core::cell::RefCell;
@@ -272,7 +271,7 @@ impl crate::Engine {
         let cat = self.active_catalog();
         let mut on_expr = |e: &mut Expr| mark_expr(e, &found, cat);
         match stmt {
-            Statement::Select(s) => w::walk_select_exprs_mut(s, &mut on_expr)?,
+            Statement::Select(s) => from_calls::mark_select(s, &mut on_expr, &found, cat)?,
             Statement::Insert(i) => {
                 let rows = core::mem::take(&mut i.rows);
                 let walked = w::walk_insert_exprs_mut(i, &mut on_expr);

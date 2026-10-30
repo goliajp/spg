@@ -43,20 +43,13 @@ use spg_storage::FkAction;
 
 use crate::transaction::{TxStmtClass, classify_stmt_for_tx};
 
-/// 9.2.0 — what classifying one statement for its section found.
-///
-/// A statement is asked several questions on its way in — may it run next
-/// to readers, in a row section, in place; must it be logged as text — and
-/// each question walked its whole expression tree again (whether it calls
-/// a function that writes) and scanned every table's foreign keys, rules
-/// and partitions (whether its writes stay in its tables): three or four
-/// walks per statement, about 4% of sentori's ingest transaction. The
-/// answers do not change while one statement is classified, so they are
-/// worked out once, here, and the questions read them.
+/// What classifying one statement for its section found, worked out once
+/// for the several questions asked of it on its way in (may it run next
+/// to readers, in a row section, in place; must it be logged as text).
 pub(crate) struct SectionFacts {
     class: TxStmtClass,
-    /// An expression calls a user-defined function or a built-in that
-    /// writes the committed database.
+    /// It calls a user-defined function or a built-in that writes the
+    /// committed database, in an expression or in FROM.
     calls_writer: bool,
     /// A locking clause, at the top level or nested.
     locks_rows: bool,
@@ -335,7 +328,13 @@ impl crate::Engine {
             Ok(())
         };
         let walked = match stmt {
-            Statement::Select(s) => crate::substitute::walk_select_exprs_mut(s, &mut on_expr),
+            Statement::Select(s) => crate::substitute::walk_select_exprs_mut(s, &mut on_expr)
+                .and_then(|()| {
+                    crate::from_call_args::each_call_mut(s, &mut |c| {
+                        found.set(found.get() || self.function_writes(&c.0));
+                        Ok(())
+                    })
+                }),
             Statement::Insert(i) => crate::substitute::walk_insert_exprs_mut(i, &mut on_expr),
             Statement::Update(u) => crate::substitute::walk_update_exprs_mut(u, &mut on_expr),
             Statement::Delete(d) => crate::substitute::walk_delete_exprs_mut(d, &mut on_expr),

@@ -67,3 +67,35 @@ pub(crate) fn all_mut(stmt: &mut SelectStatement) -> Vec<&mut Expr> {
     }
     out
 }
+
+/// Every FROM-position call of `stmt` and of each statement nested in it,
+/// as its name and arguments: the call is no expression the statement
+/// walks see.
+pub(crate) fn each_call_mut(
+    stmt: &mut SelectStatement,
+    f: &mut dyn FnMut(&mut (alloc::string::String, Vec<Expr>)) -> Result<(), crate::EngineError>,
+) -> Result<(), crate::EngineError> {
+    for c in &mut stmt.ctes {
+        if let spg_sql::ast::CteBody::Select(b) = &mut c.body {
+            each_call_mut(b, f)?;
+        }
+    }
+    for (_, p) in &mut stmt.unions {
+        each_call_mut(p, f)?;
+    }
+    let items = stmt.from.iter_mut().flat_map(|from| {
+        core::iter::once(&mut from.primary).chain(from.joins.iter_mut().map(|j| &mut j.table))
+    });
+    for t in items {
+        if let Some(call) = t.table_fn_call.as_deref_mut() {
+            f(call)?;
+        }
+        if let Some(b) = t.lateral_subquery.as_deref_mut() {
+            each_call_mut(b, f)?;
+        }
+    }
+    // and in the FROM of a subquery in an expression
+    crate::substitute::walk_select_exprs_mut(stmt, &mut |e| {
+        e.for_each_node_mut(&mut |_| Ok(()), &mut |sub| each_call_mut(sub, f))
+    })
+}
