@@ -4090,30 +4090,14 @@ fn relation_name_matches(qualifier: &str, relation: &str) -> bool {
     rewritten.eq_ignore_ascii_case(relation)
 }
 
-/// v7.39 (round 545) — the column names this statement's own FROM
-/// scope makes visible, or `None` when they cannot all be determined.
-///
-/// SQL resolves an unqualified name innermost-first and walks OUTWARD
-/// when it is not there. SPG only ever looked inward, so every
-/// correlated subquery written the ordinary way failed outright:
-///
-/// ```text
-///     SELECT v, (SELECT w FROM ob WHERE bid = aid) FROM oa
-///     PG18  x|B1, y|B2       SPG  ERROR: column "aid" does not exist
-/// ```
-///
-/// Only the qualified spelling (`oa.aid`) worked — which is why the gap
-/// survived: the catalog queries and the tests that exercised
-/// correlation all wrote the qualifier.
-///
-/// A name in BOTH scopes belongs to the inner one, as in PG, so this
-/// set is what decides — and it has to be COMPLETE to decide anything.
-/// A FROM entry whose columns this cannot enumerate (a CTE, a view, a
-/// set-returning function) makes the whole answer `None`, and a `None`
-/// leaves bare names alone rather than guessing they are outer. Naming
-/// an inner column as outer would splice the wrong row's value in,
-/// which is silently wrong; leaving it alone is the behaviour that was
-/// already there.
+/// The column names this statement's own FROM scope makes visible, or
+/// `None` when they cannot all be determined. A bare name resolves
+/// innermost first, so a name in both scopes is the inner one's: the set
+/// has to be complete to decide anything. A FROM entry whose columns
+/// this cannot enumerate (a view, a set-returning function, a WITH query
+/// of an enclosing statement) makes the answer `None`, and a `None`
+/// leaves bare names alone: naming an inner column as outer would splice
+/// the wrong row's value in, which is silently wrong.
 pub(crate) fn inner_scope_column_names(
     s: &SelectStatement,
     cat: &spg_storage::Catalog,
@@ -4224,6 +4208,7 @@ pub(crate) fn inner_scope_column_names(
         for col in &tbl.schema().columns {
             names.insert(col.name.to_ascii_lowercase());
         }
+        names.extend(crate::select::SYSTEM_COLUMNS.map(alloc::string::String::from));
         true
     }
     let mut names: alloc::collections::BTreeSet<alloc::string::String> =
@@ -4231,6 +4216,25 @@ pub(crate) fn inner_scope_column_names(
     // with no FROM, the statement supplies no column at all
     if let Some(from) = &s.from {
         for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
+            // a WITH query of this statement's publishes its items, as a
+            // derived table does
+            let with = s.ctes.iter().find(|c| !t.qualified && c.name == t.name);
+            let derived;
+            let t = match with.map(|c| (&c.body, c)) {
+                Some((spg_sql::ast::CteBody::Select(body), c)) => {
+                    derived = spg_sql::ast::TableRef {
+                        lateral_subquery: Some(alloc::boxed::Box::new(body.clone())),
+                        unnest_column_aliases: if t.unnest_column_aliases.is_empty() {
+                            c.column_overrides.clone()
+                        } else {
+                            t.unnest_column_aliases.clone()
+                        },
+                        ..Default::default()
+                    };
+                    &derived
+                }
+                _ => t,
+            };
             if !add_table(t, cat, &mut names) {
                 return None;
             }
@@ -4242,11 +4246,6 @@ pub(crate) fn inner_scope_column_names(
         if let SelectItem::Expr { alias: Some(a), .. } = item {
             names.insert(a.to_ascii_lowercase());
         }
-    }
-    // A CTE the statement defines is inner too, and its columns are not
-    // in the catalog — so a WITH makes the answer unknowable here.
-    if !s.ctes.is_empty() {
-        return None;
     }
     Some(names)
 }

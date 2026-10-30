@@ -96,17 +96,23 @@ impl Engine {
             {
                 return None;
             }
+            // a `q.*` of no item here is of one further out, unknowable here
+            let mut found = only.is_none();
             for u in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
                 let qual = u.alias.as_deref().unwrap_or(&u.name);
                 if only.is_some_and(|o| o != qual) {
                     continue;
                 }
+                found = true;
                 if u.names_a_relation() {
                     let table = self.active_catalog().get_written(&u.name, u.qualified)?;
                     names.extend(table.schema().columns.iter().map(|c| c.name.clone()));
                 } else {
                     names.extend(self.derived_columns(u).ok()??);
                 }
+            }
+            if !found {
+                return None;
             }
         }
         Some(names)

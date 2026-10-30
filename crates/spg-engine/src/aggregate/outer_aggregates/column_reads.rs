@@ -24,6 +24,14 @@ pub(in crate::aggregate) fn reads_only(
     any && all
 }
 
+/// Whether `s` reads a column from outside it, in a nested subquery too.
+/// A scope whose columns are not knowable supplies every bare name.
+pub(crate) fn reads_outside(s: &SelectStatement, cat: &spg_storage::Catalog) -> bool {
+    let mut any = false;
+    select_reads(s, &mut Vec::new(), cat, &mut |_| any = true);
+    any
+}
+
 pub(super) fn expr_reads(
     e: &Expr,
     scopes: &mut Vec<Scope>,
@@ -62,6 +70,15 @@ fn select_reads(
         }
     }
     scopes.push(Scope::of(s, cat));
+    // a `q.*` reads its relation's columns
+    for i in &s.items {
+        if let SelectItem::QualifiedWildcard(q) = i {
+            let c = ColumnName::qualified(q.as_str(), "*");
+            if !scopes.iter().any(|s| s.supplies(&c)) {
+                see(&c);
+            }
+        }
+    }
     let items = s.items.iter().filter_map(|i| match i {
         SelectItem::Expr { expr, .. } => Some(expr),
         _ => None,

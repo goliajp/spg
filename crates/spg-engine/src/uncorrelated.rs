@@ -59,5 +59,9 @@ pub(crate) fn provably_uncorrelated(s: &SelectStatement, cat: &Catalog) -> bool 
             &mut |sub| subs_sure &= provably_uncorrelated(sub, cat),
         );
     }
-    sure && subs_sure && s.unions.iter().all(|(_, u)| provably_uncorrelated(u, cat))
+    let ctes_sure = s.ctes.iter().all(|c| match &c.body {
+        spg_sql::ast::CteBody::Select(b) => provably_uncorrelated(b, cat),
+        _ => false,
+    });
+    sure && subs_sure && ctes_sure && s.unions.iter().all(|(_, u)| provably_uncorrelated(u, cat))
 }

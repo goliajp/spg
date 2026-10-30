@@ -15,6 +15,7 @@ use spg_sql::ast::{Expr, FromClause, JoinKind, SelectItem, SelectStatement, Tabl
 use spg_storage::{ColumnSchema, DataType, Row, Table, Value};
 
 mod outer_reads;
+mod outer_stars;
 
 use crate::eval::EvalContext;
 use crate::{
@@ -1073,7 +1074,7 @@ impl Engine {
                 .unwrap_or(j.table.name.as_str())
                 .to_string();
             if let Some(inner_box) = &j.table.lateral_subquery {
-                let mut outer = crate::describe::relation_columns(
+                let primary = crate::describe::relation_columns(
                     &from.primary,
                     self.active_catalog(),
                     crate::describe_sample::Typing::Static,
@@ -1081,6 +1082,7 @@ impl Engine {
                     0,
                 )
                 .unwrap_or_default();
+                let mut outer = primary.clone();
                 outer.extend(joined.iter().flat_map(|p| p.cols.iter().cloned()));
                 // an uncorrelated derived table (a `VALUES` list among
                 // them) is materialised once and cross-joined; run per left
@@ -1089,7 +1091,10 @@ impl Engine {
                 // errs towards "yes", which only costs a re-evaluation
                 if is_constant_values_derived(inner_box)
                     || (derived_is_plain_table_select(inner_box, self.active_catalog())
-                        && !crate::subquery::select_is_correlated(inner_box))
+                        && !crate::aggregate::outer_aggregates::reads_outside(
+                            inner_box,
+                            self.active_catalog(),
+                        ))
                     || outer_reads::runs_once(inner_box, from, &outer)
                 {
                     let pidx = from
@@ -1123,7 +1128,10 @@ impl Engine {
                     continue;
                 }
                 // the probe gives the columns' shape; rows come per left row
-                let mut schema = self.lateral_probe_schema(inner_box, &outer)?;
+                let named = (from.primary.alias.as_deref())
+                    .unwrap_or_else(|| spg_sql::namespace::bare_of(&from.primary.name));
+                let probe = outer_stars::probe_body(inner_box, (named, &primary), &joined);
+                let mut schema = self.lateral_probe_schema(&probe, &outer)?;
                 // `AS y(a, b)` renames the probed columns positionally, as
                 // in the FROM-primary position
                 for (i, new_name) in j.table.unnest_column_aliases.iter().enumerate() {
@@ -2724,24 +2732,13 @@ impl Engine {
             peer.eager_rows.as_deref().or(lazy_rows.as_deref());
         let mut next: Vec<usize> = Vec::new();
         let right_or_full = matches!(peer.kind, JoinKind::Right | JoinKind::FullOuter);
-        // v7.37.16 — RIGHT / FULL OUTER over a *derived-table* right
-        // operand (VALUES / non-correlated subquery). `build_join_peers`
-        // routes every derived table through the "lateral" branch even
-        // when it is not correlated; materialise it ONCE here into a
-        // fixed row set so the unmatched-peer rows can be enumerated. A
-        // truly correlated peer would give per-left-row-varying rows, but
-        // PG rejects RIGHT/FULL LATERAL, so a single NULL-outer
-        // materialisation is the correct fixed set. Also handles the
-        // empty-drive case (no left tuples → every peer row unmatched).
+        // a derived table on the right of RIGHT / FULL is materialised once,
+        // so its unmatched rows can be listed: PostgreSQL refuses a LATERAL
+        // one there, so it reads nothing of the left
         let lateral_fixed: Option<Vec<Row<'static>>> =
             if right_or_full && let Some(inner) = peer.lateral {
-                // Materialise the derived table directly (no outer-column
-                // substitution): a RIGHT/FULL peer must be non-correlated
-                // (PG rejects RIGHT/FULL LATERAL), so its rows are the same
-                // for every drive row and independent of the outer context.
-                // Use the union-aware entry: a multi-row `VALUES (…),(…)` is
-                // stored as a head SELECT + `stmt.unions` tails, so the bare
-                // (non-union) executor would return only the first row.
+                // the union-aware entry: a `VALUES (…),(…)` is a head SELECT
+                // and union tails
                 match self.exec_select_cancel(inner, cancel)? {
                     QueryResult::Rows { rows, .. } => Some(rows),
                     _ => {
@@ -3095,19 +3092,17 @@ impl Engine {
         &self,
         inner: &SelectStatement,
     ) -> Result<QueryResult, EngineError> {
-        // the bare path runs no WITH clause of the subquery's own
-        if inner.ctes.is_empty() {
+        // the bare path runs no WITH clause of the subquery's own, nor a
+        // subquery in a body with no FROM
+        if inner.ctes.is_empty() && !crate::subquery::expr_tree_has_subquery(inner) {
             self.exec_bare_select_cancel(inner, CancelToken::none())
         } else {
             self.exec_select_cancel(inner, CancelToken::none())
         }
     }
 
-    /// v7.17.0 Phase 3.P0-41 — materialise a LATERAL subquery's rows
-    /// for one outer-row context. Walks the inner SELECT, replaces
-    /// every `<outer_alias>.<col>` reference whose alias appears in
-    /// the outer schema with the literal value from the outer row,
-    /// then runs the rewritten SELECT against the engine.
+    /// A LATERAL subquery's rows for one left row, its reads of that row
+    /// spliced in as literals.
     fn materialise_lateral_for_outer(
         &self,
         inner: &SelectStatement,
@@ -3116,6 +3111,17 @@ impl Engine {
     ) -> Result<Vec<Row<'static>>, EngineError> {
         let mut substituted = inner.clone();
         substitute_outer_columns_multi(&mut substituted, outer_row, outer_schema);
+        // a bare name the body's own scope does not supply, and one in a
+        // nested subquery, read the left row too
+        let ctx = EvalContext::new(outer_schema, None);
+        crate::subquery::substitute_outer_columns(
+            &mut substituted,
+            outer_row,
+            &ctx,
+            self.active_catalog(),
+        );
+        // last: a spliced item's name is no column of the body's
+        outer_stars::splice_all(&mut substituted, outer_row, outer_schema);
         match self.execute_readonly_select_for_lateral_probe(&substituted)? {
             QueryResult::Rows { rows, .. } => Ok(rows),
             _ => Err(EngineError::Unsupported(
@@ -4184,13 +4190,8 @@ pub(crate) fn substitute_outer_columns_multi(
     substitute_outer_in_select(stmt, outer_row, outer_schema);
 }
 
-/// v4.23: walk every Expr in `stmt` and replace each Column ref
-/// that targets the outer scope (qualifier matches the outer
-/// table alias) with a Literal carrying the outer row's value.
-/// Conservative: only qualified refs are substituted, so the user
-/// must write `outer_alias.col` to reference an outer column. This
-/// matches PG's lexical scoping for correlated subqueries and
-/// avoids accidentally rebinding inner columns of the same name.
+/// `stmt` with each reference to the outer row a literal: a qualified one
+/// anywhere, a bare one where the statement has no FROM of its own.
 fn substitute_outer_in_select(
     stmt: &mut SelectStatement,
     outer_row: &Row<'static>,
@@ -4220,11 +4221,7 @@ fn substitute_outer_in_select(
             }
         }
     }
-    // v7.37.43-T4.5 — walk FROM-side SRF argument expressions
-    // (`unnest(<expr>)` / `generate_series(<args>)` /
-    // `jsonb_each_text(<expr>)`) so a LATERAL SRF with an outer-
-    // column reference gets the reference substituted before
-    // per-row execution.
+    // a FROM-position function's arguments read the outer row too
     if let Some(from) = &mut stmt.from {
         substitute_outer_in_table_ref(&mut from.primary, outer_row, outer_schema);
         for j in &mut from.joins {
@@ -4284,10 +4281,7 @@ pub(crate) fn substitute_outer_in_table_ref(
     if let Some(inner) = t.lateral_subquery.as_deref_mut() {
         substitute_outer_in_select(inner, outer_row, outer_schema);
     }
-    // v7.39 (round 205, JSON_TABLE) — the document expr (and PASSING
-    // values) are evaluated with no inner scope, so their unqualified
-    // / outer-qualified column refs are outer refs (implicit LATERAL:
-    // `t, JSON_TABLE(t.arr, …)`).
+    // JSON_TABLE's document and PASSING values have no inner scope
     if let Some(jt) = t.json_table.as_deref_mut() {
         substitute_outer_in_expr(&mut jt.doc, outer_row, outer_schema, true, false);
         for (_, e) in jt.passing.iter_mut() {

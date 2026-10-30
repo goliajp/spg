@@ -12,6 +12,7 @@ use super::ungrouped::Scope;
 mod column_reads;
 use column_reads::expr_reads;
 pub(super) use column_reads::reads_only;
+pub(crate) use column_reads::reads_outside;
 
 /// Whether `e` calls an aggregate of `s`'s own: one reading a column `s`'s
 /// FROM supplies, or none (`count(*)`). An aggregate of outer columns alone
