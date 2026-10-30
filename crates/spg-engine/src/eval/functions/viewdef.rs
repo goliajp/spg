@@ -142,7 +142,15 @@ fn select_text(
         .enumerate()
         .map(|(n, i)| {
             let text = viewdef_item_text(i, &cols, qualify_in, pretty);
-            match names.and_then(|ns| ns.get(n)) {
+            // an item without an alias is named as PG names it; a bare column
+            // already is, by its own name
+            let implicit = match i {
+                spg_sql::ast::SelectItem::Expr { expr, alias: None } => {
+                    Some(crate::select::default_output_name(expr, false))
+                }
+                _ => None,
+            };
+            match names.and_then(|ns| ns.get(n)).cloned().or(implicit) {
                 Some(name) if output_name(i).as_deref() != Some(name.as_str()) => {
                     let bare = match i {
                         spg_sql::ast::SelectItem::Expr { expr, .. } => {
@@ -150,7 +158,7 @@ fn select_text(
                         }
                         _ => text,
                     };
-                    alloc::format!("{bare} AS {name}")
+                    alloc::format!("{bare} AS {}", spg_sql::keywords::quote(&name))
                 }
                 _ => text,
             }
