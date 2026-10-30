@@ -13,6 +13,7 @@ mod concat;
 mod distances;
 mod json_table;
 mod lateral;
+mod outer_scope;
 pub(crate) mod params;
 mod qualified_star;
 mod routine_shape;
@@ -155,6 +156,18 @@ pub(crate) fn describe_select_columns(
     outer_ctes: &[&spg_sql::ast::Cte],
     depth: usize,
 ) -> Vec<ColumnSchema> {
+    describe_select_columns_over(s, catalog, typing, outer_ctes, depth, &[])
+}
+
+/// The same, for a subquery read in a row of `outer`.
+fn describe_select_columns_over(
+    s: &SelectStatement,
+    catalog: &Catalog,
+    typing: Typing,
+    outer_ctes: &[&spg_sql::ast::Cte],
+    depth: usize,
+    outer: &[ColumnSchema],
+) -> Vec<ColumnSchema> {
     if depth > MAX_DESCRIBE_DEPTH {
         return Vec::new();
     }
@@ -165,9 +178,10 @@ pub(crate) fn describe_select_columns(
 
     // No FROM (`SELECT 1::INT AS one`) → describe items against an
     // empty namespace; literal / cast / function items still resolve.
-    let Some((ns, widths)) = from_namespace(s, catalog, typing, &ctes, depth) else {
+    let Some((mut ns, widths)) = from_namespace(s, catalog, typing, &ctes, depth) else {
         return Vec::new();
     };
+    outer_scope::widen(&mut ns, s, outer);
     let star = |i: &SelectItem| matches!(i, SelectItem::QualifiedWildcard(_));
     let out = match s.from.as_ref().filter(|f| !f.joins.is_empty()) {
         Some(from) if s.items.iter().any(star) => {
@@ -180,7 +194,7 @@ pub(crate) fn describe_select_columns(
         return out;
     }
     let arms = s.unions.iter().map(|(_, arm)| {
-        let cols = describe_select_columns(arm, catalog, typing, &ctes, depth + 1);
+        let cols = describe_select_columns_over(arm, catalog, typing, &ctes, depth + 1, outer);
         (cols, arm)
     });
     set_types::unify(s, out, arms).unwrap_or_default()
@@ -457,22 +471,15 @@ fn describe_select_items(
                         ty: DataType::Bool,
                         nullable: true,
                     }),
+                    // more than one column is a statement PG refuses, so NoData, not
+                    // the text fallback below that an undescribable one gets
                     Expr::ScalarSubquery(inner) => {
-                        let cols = describe_select_columns(inner, cat, typing, &[], 0);
-                        // two different Nones live here, and the fallback below must only catch one
-                        // of them. MORE than one column means the STATEMENT is invalid — PG refuses
-                        // `SELECT (SELECT a, b …)` outright — so describing it as a column would be
-                        // inventing an answer for something that cannot run. That keeps the honest
-                        // NoData (r1053). ZERO columns means the inner is merely undescribable,
-                        // which is the ordinary unknown the fallback exists for.
-                        if cols.len() > 1 {
+                        let Ok(shape) =
+                            outer_scope::subquery_shape(inner, schema_cols, cat, typing)
+                        else {
                             return Vec::new();
-                        }
-                        cols.first().map(|c| ExprShape {
-                            name: c.name.clone(),
-                            ty: c.ty,
-                            nullable: true,
-                        })
+                        };
+                        shape
                     }
                     _ => describe_output_expr(expr, schema_cols, Some(cat), typing),
                 };
@@ -736,15 +743,9 @@ pub(crate) fn describe_output_expr(
         return describe_expr_in(e, schema_cols, cat);
     };
     if let (Expr::ScalarSubquery(inner), Some(cat)) = (e, cat) {
-        let cols = describe_select_columns(inner, cat, typing, &[], 0);
-        if cols.len() > 1 {
-            return None;
-        }
-        return cols.first().map(|c| ExprShape {
-            name: c.name.clone(),
-            ty: c.ty,
-            nullable: true,
-        });
+        return outer_scope::subquery_shape(inner, schema_cols, cat, typing)
+            .ok()
+            .flatten();
     }
     let described = describe_expr_in(e, schema_cols, cat);
     if matches!(
@@ -807,19 +808,9 @@ pub(crate) fn describe_expr_in(
         // a scalar subquery, wherever it appears: the simple protocol's
         // RowDescription comes from here, and a value follows its type
         Expr::ScalarSubquery(inner) => {
-            let cat = cat?;
-            let cols = describe_select_columns(inner, cat, Typing::Static, &[], 0);
-            // More than one column is an invalid statement, not an
-            // unknown one — the same split `describe_select_items`
-            // makes, for the same reason.
-            if cols.len() > 1 {
-                return None;
-            }
-            cols.first().map(|c| ExprShape {
-                name: c.name.clone(),
-                ty: c.ty,
-                nullable: true,
-            })
+            outer_scope::subquery_shape(inner, schema_cols, cat?, Typing::Static)
+                .ok()
+                .flatten()
         }
         Expr::Column(c) => {
             // Mirror resolve_projection_column's lookup: bare name first,
