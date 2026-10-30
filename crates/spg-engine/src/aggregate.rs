@@ -897,15 +897,10 @@ pub(crate) fn run(
     let (aligned, group_exprs) = crate::group_refs::align(stmt, group_exprs, schema_cols);
     let stmt = aligned.as_ref().unwrap_or(stmt);
 
-    // v7.39 (round 620) — PG's strict rule, checked BEFORE the pipeline so the
-    // diagnosis names what is actually wrong. Skipped under the MySQL dialect,
-    // which licenses exactly what this rejects (the loose rewrite below), and
-    // skipped when the grouping is by a primary key, which licenses every other
-    // column of that table.
-    // A GROUP BY name that resolves to nothing is reported as the missing
-    // column it is, ahead of this rule — measured against PG, which answers
-    // `column "nosuch" does not exist` for `SELECT v FROM t GROUP BY nosuch`
-    // rather than complaining that `v` is ungrouped.
+    // PG's strict rule, checked before the pipeline so the diagnosis names what
+    // is wrong; MySQL's loose dialect and a grouped primary key license columns
+    // it would refuse. A GROUP BY name that resolves to nothing is reported as
+    // the missing column it is first, as PG does (`GROUP BY nosuch`).
     let group_keys_all_resolve = group_exprs.iter().all(|g| match g {
         Expr::Column(c) => {
             c.qualifier.is_some()
@@ -917,12 +912,8 @@ pub(crate) fn run(
     });
     let licensed = qualifiers_grouped_by_primary_key(stmt, &group_exprs, schema_cols, catalog);
     let fd_on_primary_key = !licensed.is_empty();
-    // v7.39.2 — "the dialect is MySQL" used to be the whole test here,
-    // so the strict rule was off even under MySQL's own default
-    // `sql_mode`, which carries ONLY_FULL_GROUP_BY. It asks sql_mode
-    // now. The other four dialect checks in this file ask DIFFERENT
-    // questions through the same flag — column naming, HAVING aliases,
-    // collation folding — and are deliberately left alone.
+    // the strict rule follows sql_mode (ONLY_FULL_GROUP_BY), not the dialect;
+    // the file's other dialect checks ask different questions
     if group_keys_all_resolve && !engine.is_some_and(crate::Engine::group_by_is_loose) {
         // v7.39.2 — WHERE the offender was found, and at which 1-based
         // position. PostgreSQL's sentence needs neither; MySQL's names
@@ -967,14 +958,9 @@ pub(crate) fn run(
                 .or(table_alias)
                 .or_else(|| stmt.from.as_ref().map(|f| f.primary.name.as_str()))
                 .unwrap_or("");
-            // MySQL 9.7.2's own sentences, measured. It names the clause, the 1-based expression
-            // position and the three-part `db.table.column`, and it uses a DIFFERENT errno when
-            // there is no GROUP BY at all: 1140 (ER_MIX_OF_GROUP_FUNC_AND_FIELDS) rather than 1055.
-            // SPG answered PostgreSQL's one sentence and 1055 to all of them, so a driver branching
-            // on the number could not tell the two faults apart. The HAVING case is not this error
-            // there at all: measured, `HAVING b > 1` over a query grouped by `a` answers 1054
-            // `Unknown column 'b' in 'having clause'`, because a grouped query's HAVING can only
-            // see the grouped columns and the aggregates. That is the scope rule, not the wording.
+            // MySQL 9.7.2's own sentences, measured: the clause, the 1-based position and
+            // `db.table.column`, 1140 rather than 1055 with no GROUP BY at all, and for HAVING
+            // 1054 `Unknown column`, since a grouped HAVING sees only keys and aggregates.
             if engine.is_some_and(|e| e.sess().speaks_mysql) {
                 let schema = engine.map_or_else(
                     || alloc::string::String::from("spg"),
@@ -1025,19 +1011,19 @@ pub(crate) fn run(
         }
     }
 
-    // v7.39 (round 405) — MySQL's loose GROUP BY: wrap each non-grouped,
-    // non-aggregated column in `any_value(col)` so the rest of the pipeline
-    // treats it as an aggregate (first-seen value per group). Only under the
-    // dialect and only when there is an explicit GROUP BY; PG keeps the
-    // strict "must appear in GROUP BY / be aggregated" rule.
-    // v7.39 (round 620) — the same rewrite serves PG's functional dependency.
-    // Letting the ungrouped column PAST the check above is not enough: the
-    // grouped row carries only the keys and the aggregates, so `s` still has
-    // nowhere to be read from and the query failed on `column "s" does not
-    // exist`. Grouping by a primary key means one input row per group, so
-    // "any value in the group" IS the value — the identical rewrite, reached
-    // for a different and much narrower reason.
     let mysql_loose = engine.is_some_and(crate::Engine::group_by_is_loose);
+    // a column the grouped primary key determines that a subquery reads joins the keys
+    let group_exprs = match catalog {
+        Some(cat) if !licensed.is_empty() => {
+            ungrouped::with_subquery_columns(stmt, group_exprs, cat)
+        }
+        _ => group_exprs,
+    };
+    // MySQL's loose GROUP BY wraps each ungrouped, unaggregated column in
+    // `any_value(col)`, the first value of its group. A grouped primary key gets
+    // the same rewrite for the columns it determines: past the check, such a
+    // column still has nowhere to be read from on the grouped row, and with
+    // one input row per group any value is the value.
     let loose_stmt;
     let stmt = if (mysql_loose || fd_on_primary_key) && !group_exprs.is_empty() {
         // The dialect claims every ungrouped column; the functional dependency

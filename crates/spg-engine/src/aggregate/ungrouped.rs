@@ -199,3 +199,31 @@ fn in_expr(
             .find_map(|s| in_select(s, scopes, ungrouped, cat))
     })
 }
+
+/// `group_exprs` with every column a subquery in the list, ORDER BY or
+/// HAVING reads from the grouped row. The grouping check lets through only
+/// what the grouping covers or a grouped primary key determines, so as keys
+/// they split no group, and the subquery reads them off the grouped row.
+pub(super) fn with_subquery_columns(
+    stmt: &SelectStatement,
+    mut group_exprs: Vec<Expr>,
+    cat: &spg_storage::Catalog,
+) -> Vec<Expr> {
+    let read = core::cell::RefCell::new(Vec::new());
+    let note = |c: &ColumnName| {
+        read.borrow_mut().push(Expr::Column(c.clone()));
+        false
+    };
+    let items = stmt.items.iter().filter_map(|i| match i {
+        SelectItem::Expr { expr, .. } => Some(expr),
+        _ => None,
+    });
+    for e in items
+        .chain(stmt.order_by.iter().map(|o| &o.expr))
+        .chain(&stmt.having)
+    {
+        subquery_ungrouped_column(e, &note, cat);
+    }
+    group_exprs.extend(read.into_inner());
+    group_exprs
+}

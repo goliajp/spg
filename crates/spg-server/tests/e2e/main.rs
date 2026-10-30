@@ -365,6 +365,7 @@ mod e2e_json_input_errors_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_json_path;
 mod e2e_json_timestamptz_wire_v7409;
+mod e2e_key_determined_subquery_920;
 mod e2e_key_wait_holds_table_920;
 mod e2e_language_ddl_920;
 mod e2e_large_object_correlated_920;
