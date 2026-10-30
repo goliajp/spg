@@ -10,7 +10,9 @@ use alloc::vec::Vec;
 
 use crate::lexer::{self, Token};
 
+mod enclosing;
 mod ungrouped;
+pub use enclosing::enclosing_call_position;
 pub use ungrouped::ungrouped_column_position;
 
 /// One value a statement writes, by its place in the statement.

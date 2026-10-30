@@ -2982,7 +2982,7 @@ impl Engine {
         };
         self.take_select_locks(stmt)?;
         self.acl_check_select_as(stmt, as_role)?;
-        validate_aggregate_placement(stmt, self.active_catalog())?;
+        validate_aggregate_placement(stmt, self.active_catalog(), self.sess().speaks_mysql)?;
         // before the fast paths below, or the count fast path and the
         // index-only scan answer a statement a name in it should refuse
         self.validate_before_scan(stmt)?;
@@ -14266,9 +14266,12 @@ pub(crate) fn collect_plain_column_refs(e: &Expr, out: &mut Vec<spg_sql::ast::Co
 fn validate_aggregate_placement(
     stmt: &SelectStatement,
     cat: &spg_storage::Catalog,
+    mysql: bool,
 ) -> Result<(), EngineError> {
     use spg_sql::ast::Expr;
-    if let Some(w) = &stmt.where_
+    // PostgreSQL's refusal is the column check's, which places the call
+    if mysql
+        && let Some(w) = &stmt.where_
         && aggregate::outer_aggregates::has_own_aggregate(w, stmt, cat)
     {
         return Err(EngineError::Unsupported(
@@ -14325,15 +14328,9 @@ fn sorts_by_computed_item(stmt: &SelectStatement) -> bool {
     })
 }
 
-/// v7.39 (read01 round 80) — `ORDER BY <n>` names the Nth OUTPUT column. Three
-/// executors (the single-table scan, the synthetic-table pipeline, and the
-/// unnest FROM path) each evaluated the key as an ordinary expression, where the
-/// literal `n` is just the constant n — the same sort key for every row. The
-/// sort therefore ran and changed nothing, which is why nobody noticed: rows came
-/// back in input order, not in a wrong order. Statement prep resolves the common
-/// case, but only when the SELECT item is an expression — a `*` is not one, and
-/// `SELECT unnest(a) x` becomes `SELECT * FROM unnest(a) x`, so the everyday
-/// spelling landed on exactly the shape prep could not resolve.
+/// `ORDER BY <n>` as the Nth output column, for the executors that would
+/// otherwise sort by the constant n and so not at all; statement prep misses
+/// a `*` item, which `SELECT unnest(a) x` becomes.
 ///
 /// A set-returning item is left alone: copying it into ORDER BY would make the
 /// key "the whole set", evaluated once per INPUT row.

@@ -4,21 +4,40 @@
 
 use alloc::vec::Vec;
 
-use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement};
+use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, SrcToken};
 
 use super::is_aggregate_name;
 use super::ungrouped::Scope;
+
+mod column_reads;
+use column_reads::expr_reads;
+pub(super) use column_reads::reads_only;
 
 /// Whether `e` calls an aggregate of `s`'s own: one reading a column `s`'s
 /// FROM supplies, or none (`count(*)`). An aggregate of outer columns alone
 /// belongs to the enclosing grouped query, and may stand in `s`'s WHERE.
 pub(crate) fn has_own_aggregate(e: &Expr, s: &SelectStatement, cat: &spg_storage::Catalog) -> bool {
+    own_aggregate(e, s, cat).is_some()
+}
+
+/// The first column of `s`'s an aggregate of `s`'s own in `e` reads, `NONE`
+/// for one reading none.
+fn own_aggregate(e: &Expr, s: &SelectStatement, cat: &spg_storage::Catalog) -> Option<SrcToken> {
     let scope = Scope::of(s, cat);
     let outer = |c: &ColumnName| !scope.supplies(c);
-    let mut own = false;
+    let mut own = None;
     let _ = e.clone().for_each_node_mut::<()>(
         &mut |n| {
-            own |= is_aggregate_call(n) && !reads_only(n, &outer);
+            if is_aggregate_call(n) && !reads_only(n, &outer, cat) {
+                let mut at = SrcToken::NONE;
+                let mut see = |c: &ColumnName| {
+                    if scope.supplies(c) {
+                        at = earlier(Some(at), c.token);
+                    }
+                };
+                expr_reads(n, &mut Vec::new(), cat, &mut see);
+                own = Some(earlier(own, at));
+            }
             Ok(())
         },
         &mut |_| Ok(()),
@@ -26,10 +45,48 @@ pub(crate) fn has_own_aggregate(e: &Expr, s: &SelectStatement, cat: &spg_storage
     own
 }
 
-/// Whether a subquery in `e` computes an aggregate of `s`'s, which
-/// PostgreSQL refuses in `s`'s WHERE (`where (select max(t.v)) > 0`).
-pub(crate) fn claimed_in(e: &Expr, s: &SelectStatement, cat: &spg_storage::Catalog) -> bool {
-    crate::subquery::expr_has_subquery(e) && claims(core::iter::once(e), s, cat)
+// the one written first; one of no place goes last
+fn earlier(a: Option<SrcToken>, b: SrcToken) -> SrcToken {
+    let at = |t: SrcToken| t.index().unwrap_or(usize::MAX);
+    match a {
+        Some(a) if at(a) <= at(b) => a,
+        _ => b,
+    }
+}
+
+/// PostgreSQL's refusal of an aggregate of `s`'s in its WHERE, or in a
+/// subquery of its FROM (`from t, lateral (select sum(t.v)) x`). One a
+/// subquery computes is located by a column of `s`'s it reads.
+pub(crate) fn refuse_misplaced(
+    s: &SelectStatement,
+    cat: &spg_storage::Catalog,
+) -> Result<(), crate::EngineError> {
+    let refused = |clause: &str| {
+        crate::EngineError::Unsupported(alloc::format!(
+            "aggregate functions are not allowed in {clause}"
+        ))
+    };
+    let at = |token, clause| crate::EngineError::At {
+        token,
+        inner: alloc::boxed::Box::new(refused(clause)),
+    };
+    if let Some(w) = &s.where_ {
+        // PostgreSQL points at the first one written
+        let own = own_aggregate(w, s, cat);
+        let claimed = claims(subqueries(core::iter::once(w)), s, cat);
+        if let Some(t) = claimed.map_or(own, |c| Some(earlier(own, c))) {
+            return Err(at(t, "WHERE"));
+        }
+    }
+    let from = s
+        .from
+        .iter()
+        .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)));
+    let bodies = from.filter_map(|t| t.lateral_subquery.as_deref().cloned());
+    match claims(bodies.collect(), s, cat) {
+        Some(t) => Err(at(t, "FROM clause of their own query level")),
+        None => Ok(()),
+    }
 }
 
 /// `stmt` with each branch grouped by `()` that has no grouping or aggregate
@@ -52,7 +109,7 @@ pub(crate) fn grouped_by_subquery(
     let keys = stmt.order_by.iter().filter(|_| stmt.unions.is_empty());
     let own = !super::uses_aggregate(stmt)
         && crate::subquery::expr_tree_has_subquery(stmt)
-        && claims(items.chain(keys.map(|o| &o.expr)), stmt, cat);
+        && claims(subqueries(items.chain(keys.map(|o| &o.expr))), stmt, cat).is_some();
     if !own && peers.iter().all(Option::is_none) {
         return None;
     }
@@ -68,18 +125,23 @@ pub(crate) fn grouped_by_subquery(
     Some(s)
 }
 
-/// Whether a subquery in `exprs` computes an aggregate of `stmt`'s: one
-/// reading only columns from outside the subquery, a column of `stmt`'s FROM
-/// among them (with none, it is a query further out's).
-fn claims<'e>(
-    exprs: impl Iterator<Item = &'e Expr>,
+/// A column of `stmt`'s FROM that an aggregate in `subs` reads with only
+/// columns from outside its subquery: such an aggregate is `stmt`'s (with
+/// none of `stmt`'s, it is a query further out's).
+fn claims(
+    subs: Vec<SelectStatement>,
     stmt: &SelectStatement,
     cat: &spg_storage::Catalog,
-) -> bool {
+) -> Option<SrcToken> {
     let home = Scope::of(stmt, cat);
-    let found = core::cell::Cell::new(false);
+    let found = core::cell::Cell::new(None);
     let place: &mut dyn FnMut(&Expr) -> Expr = &mut |call: &Expr| {
-        found.set(found.get() || !reads_only(call, &|c: &ColumnName| !home.supplies(c)));
+        let mut see = |c: &ColumnName| {
+            if home.supplies(c) {
+                found.set(Some(earlier(found.get(), c.token)));
+            }
+        };
+        expr_reads(call, &mut Vec::new(), cat, &mut see);
         call.clone()
     };
     let scopes = core::cell::RefCell::new(Vec::new());
@@ -91,15 +153,23 @@ fn claims<'e>(
         lifted: &lifted,
         cat,
     };
+    for mut sub in subs {
+        lift.select(&mut sub);
+    }
+    found.get()
+}
+
+fn subqueries<'e>(exprs: impl Iterator<Item = &'e Expr>) -> Vec<SelectStatement> {
+    let mut subs = Vec::new();
     for e in exprs {
         let _ = e
             .clone()
-            .for_each_node_mut::<()>(&mut |_| Ok(()), &mut |sub| {
-                lift.select(sub);
+            .for_each_node_mut::<()>(&mut |_| Ok(()), &mut |s| {
+                subs.push(s.clone());
                 Ok(())
             });
     }
-    found.get()
+    subs
 }
 
 pub(super) fn is_aggregate_call(e: &Expr) -> bool {
@@ -108,22 +178,6 @@ pub(super) fn is_aggregate_call(e: &Expr) -> bool {
         Expr::AggregateOrdered { .. } => true,
         _ => false,
     }
-}
-
-/// Whether `e` reads at least one column and only columns `outer` claims.
-pub(super) fn reads_only(e: &Expr, outer: &dyn Fn(&ColumnName) -> bool) -> bool {
-    let (mut any, mut all) = (false, true);
-    let _ = e.clone().for_each_node_mut::<()>(
-        &mut |n| {
-            if let Expr::Column(c) = n {
-                any = true;
-                all &= outer(c);
-            }
-            Ok(())
-        },
-        &mut |_| Ok(()),
-    );
-    any && all
 }
 
 /// `stmt` with every aggregate a subquery computes over the grouped query's
@@ -175,6 +229,12 @@ struct Lift<'a, 'p> {
 
 impl Lift<'_, '_> {
     fn select(&self, s: &mut SelectStatement) {
+        // a WITH query does not see the FROM of the statement it heads
+        for cte in &mut s.ctes {
+            if let spg_sql::ast::CteBody::Select(body) = &mut cte.body {
+                self.select(body);
+            }
+        }
         self.scopes.borrow_mut().push(Scope::of(s, self.cat));
         let items = s.items.iter_mut().filter_map(|i| match i {
             SelectItem::Expr { expr, .. } => Some(expr),
@@ -191,6 +251,12 @@ impl Lift<'_, '_> {
         {
             self.expr(e);
         }
+        let from = s.from.iter_mut().flat_map(|f| {
+            core::iter::once(&mut f.primary).chain(f.joins.iter_mut().map(|j| &mut j.table))
+        });
+        for body in from.filter_map(|t| t.lateral_subquery.as_deref_mut()) {
+            self.select(body);
+        }
         self.scopes.borrow_mut().pop();
         for (_, peer) in &mut s.unions {
             self.select(peer);
@@ -201,7 +267,7 @@ impl Lift<'_, '_> {
         let _ = e.for_each_node_mut::<()>(
             &mut |n| {
                 let outer = |c: &ColumnName| !self.scopes.borrow().iter().any(|s| s.supplies(c));
-                if is_aggregate_call(n) && reads_only(n, &outer) {
+                if is_aggregate_call(n) && reads_only(n, &outer, self.cat) {
                     *n = (self.place.borrow_mut())(n);
                     self.lifted.set(true);
                 }

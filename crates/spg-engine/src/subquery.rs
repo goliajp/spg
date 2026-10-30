@@ -5003,12 +5003,8 @@ pub(crate) fn substitute_outer_columns(
     ctx: &EvalContext<'_>,
     cat: &spg_storage::Catalog,
 ) {
-    // v7.24 (round-16 B) — joined outer contexts carry no single
-    // table alias; their schemas use composite "alias.column" names
-    // instead. Pass an unmatchable alias and let the composite
-    // lookup in substitute_in_expr do the work (a correlated EXISTS
-    // under a JOIN previously skipped substitution entirely and
-    // died with "unknown table qualifier").
+    // a joined outer row has no single alias; its columns are named
+    // "alias.column", which substitute_in_expr looks up instead
     let outer_alias = ctx.table_alias.unwrap_or("");
     substitute_in_select(stmt, row, ctx, outer_alias, cat);
 }
@@ -5020,13 +5016,25 @@ fn substitute_in_select(
     outer_alias: &str,
     cat: &spg_storage::Catalog,
 ) {
-    // v7.39 (round 545) — what this statement's own scope supplies. A
-    // bare name it does NOT supply is an outer reference and gets
-    // spliced; one it does belongs to the inner relation, as in PG.
+    for cte in &mut stmt.ctes {
+        if let spg_sql::ast::CteBody::Select(body) = &mut cte.body {
+            substitute_in_select(body, row, ctx, outer_alias, cat);
+        }
+    }
+    // a bare name this statement's own scope does not supply is an outer
+    // reference and gets spliced
     let visible = inner_scope_column_names(stmt, cat);
     for item in &mut stmt.items {
-        if let SelectItem::Expr { expr, .. } = item {
+        if let SelectItem::Expr { expr, alias } = item {
+            let name = match expr {
+                Expr::Column(c) if alias.is_none() => Some(c.name.clone()),
+                _ => None,
+            };
             substitute_in_expr(expr, row, ctx, outer_alias, cat, visible.as_ref());
+            // a spliced column still names its item (`(select t.v) x` has `x.v`)
+            if !matches!(expr, Expr::Column(_)) && name.is_some() {
+                *alias = name;
+            }
         }
     }
     if let Some(w) = &mut stmt.where_ {
@@ -5046,9 +5054,8 @@ fn substitute_in_select(
     for (_, peer) in &mut stmt.unions {
         substitute_in_select(peer, row, ctx, outer_alias, cat);
     }
-    // the FROM clause too: an outer reference in a JOIN's ON or a LATERAL
-    // body is spliced like one in WHERE; a sibling name inside the FROM is
-    // not in the outer schema and is left alone
+    // an outer reference in a JOIN's ON or a LATERAL body is spliced too;
+    // a sibling name inside the FROM is not in the outer schema
     if let Some(from) = &mut stmt.from {
         if let Some(body) = &mut from.primary.lateral_subquery {
             substitute_in_select(body, row, ctx, outer_alias, cat);
@@ -5077,11 +5084,8 @@ fn substitute_in_expr(
     cat: &spg_storage::Catalog,
     visible: Option<&alloc::collections::BTreeSet<alloc::string::String>>,
 ) {
-    // v7.25.2 (round-19 A) — bare synthetic columns. The aggregate
-    // rewriter replaces group-key references INSIDE subquery bodies
-    // with `__grp_N` so a correlated subquery in a GROUP BY select
-    // list can resolve against the synthesised group row. The names
-    // are engine-generated, so they can't shadow user columns.
+    // a grouping key or aggregate the rewriter named `__grp_N` / `__agg_N`
+    // reads the grouped row; no user column can have such a name
     if let Expr::Column(c) = e
         && c.qualifier.is_none()
         && (c.name.starts_with("__grp_") || c.name.starts_with("__agg_"))
@@ -5093,23 +5097,16 @@ fn substitute_in_expr(
             return;
         }
     }
-    // v7.39 (round 545) — a bare name this statement's own scope does
-    // not supply is an outer reference. SQL resolves innermost-first
-    // and walks outward; SPG only ever looked inward, so the ordinary
-    // spelling of a correlated subquery — `WHERE bid = aid` — died with
-    // "column does not exist" while `WHERE bid = oa.aid` worked.
+    // a bare name this statement's own scope does not supply is an outer
+    // reference (`where bid = aid`)
     if let Expr::Column(c) = e
         && c.qualifier.is_none()
         && c.name != "*"
         && !is_synthetic_column_name(&c.name.to_ascii_lowercase())
         && visible.is_some_and(|v| !v.contains(&c.name.to_ascii_lowercase()))
     {
-        // 7.38.1 S5.1 — a JOINED outer publishes composite
-        // "alias.column" names, so a bare outer reference must also
-        // try the suffix — but only an UNAMBIGUOUS one (two joined
-        // relations sharing the name would be PG's "ambiguous
-        // column"). pg_dump's per-attribute pass hits this: bare
-        // `attfdwoptions` under `FROM unnest(...) JOIN pg_attribute a`.
+        // a joined outer row names its columns "alias.column": a bare
+        // reference takes the one column with that suffix, if only one
         let idx = ctx
             .columns
             .iter()

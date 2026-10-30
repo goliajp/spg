@@ -121,7 +121,6 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         {
             return (alloc::borrow::Cow::Borrowed("42P10"), msg);
         }
-        // touching the same row twice in one command (ON CONFLICT)
         if msg.contains("cannot affect row a second time") {
             return (alloc::borrow::Cow::Borrowed("21000"), msg);
         }
@@ -134,13 +133,13 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         if msg.contains("table reference \"") && msg.contains("\" is ambiguous") {
             return (alloc::borrow::Cow::Borrowed("42P09"), msg);
         }
-        // an ungrouped column, an aggregate grouped by, and grouping() over a
-        // non-key are the same class; parser-raised, so ahead of Parse→42601
+        // the grouping errors; parser-raised, so ahead of Parse→42601
         if msg.contains("must appear in the GROUP BY clause")
             || msg.contains("from outer query")
             || msg.contains("arguments to GROUPING must be grouping expressions")
             || msg.contains("aggregate functions are not allowed in GROUP BY")
             || msg.contains("aggregate functions are not allowed in WHERE")
+            || msg.contains("aggregate functions are not allowed in FROM clause")
         {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }

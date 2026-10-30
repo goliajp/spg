@@ -6,6 +6,7 @@ use spg_engine::EngineError;
 use spg_engine::aggregate::is_aggregate_name;
 use spg_sql::element_position::ungrouped_column_position;
 
+mod aggregates;
 mod literals;
 pub(super) use literals::raised_position;
 use literals::{cast_elsewhere, cast_spellings, reg_cast_literal_position, reg_input_position};
@@ -20,6 +21,9 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     }
     if let EngineError::Located { at, .. } = e {
         return spg_sql::element_position::element_position(sql, PG, at);
+    }
+    if let Some(site) = aggregates::misplaced_call(e) {
+        return site.position(sql);
     }
     // an error inside a PL/pgSQL body: its token in this statement plus the
     // offset inside the body, where PG draws the caret
@@ -139,45 +143,6 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 }
                 // A malformed reg* literal: the caret is under the literal.
                 let bare = crate::strip_internal_error_prefixes(&msg);
-                // an aggregate grouped by: at the aggregate call
-                if bare == "aggregate functions are not allowed in GROUP BY" {
-                    return spg_sql::element_position::call_position_preferring_group_by(
-                        sql,
-                        PG,
-                        is_aggregate_name,
-                    );
-                }
-                // an aggregate or a window function filtered on: at the call
-                let clause = bare
-                    .strip_prefix("aggregate functions are not allowed in ")
-                    .or_else(|| bare.strip_prefix("window functions are not allowed in "))
-                    .filter(|c| matches!(*c, "WHERE" | "HAVING"));
-                if let Some(clause) = clause {
-                    const WINDOW: [&str; 11] = [
-                        "row_number",
-                        "rank",
-                        "dense_rank",
-                        "percent_rank",
-                        "cume_dist",
-                        "ntile",
-                        "lag",
-                        "lead",
-                        "first_value",
-                        "last_value",
-                        "nth_value",
-                    ];
-                    return spg_sql::element_position::call_position_after(
-                        sql,
-                        PG,
-                        |t| match clause {
-                            "WHERE" => matches!(t, spg_sql::lexer::Token::Where),
-                            _ => matches!(t, spg_sql::lexer::Token::Having),
-                        },
-                        |n| {
-                            is_aggregate_name(n) || WINDOW.iter().any(|w| n.eq_ignore_ascii_case(w))
-                        },
-                    );
-                }
                 // an operator no types match: at the operator
                 if bare.starts_with("collations are not supported by type ") {
                     return spg_sql::element_position::word_position(sql, PG, "collate");

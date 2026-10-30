@@ -173,7 +173,7 @@ fn in_expr(
     // an aggregate of the grouped query's columns alone is that query's own
     let _ = e.for_each_node_mut::<()>(
         &mut |n| {
-            if is_aggregate_call(n) && reads_only(n, &outer) {
+            if is_aggregate_call(n) && reads_only(n, &outer, cat) {
                 *n = Expr::Literal(spg_sql::ast::Literal::Null);
             }
             Ok(())

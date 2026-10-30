@@ -1,0 +1,75 @@
+//! Where PostgreSQL points an aggregate or a window function refused for
+//! the clause it stands in: at the call.
+
+use spg_engine::EngineError;
+use spg_engine::aggregate::is_aggregate_name;
+use spg_sql::element_position::{
+    call_position_after, call_position_preferring_group_by, enclosing_call_position,
+};
+use spg_sql::lexer::Token;
+
+use super::PG;
+
+const WINDOW: [&str; 11] = [
+    "row_number",
+    "rank",
+    "dense_rank",
+    "percent_rank",
+    "cume_dist",
+    "ntile",
+    "lag",
+    "lead",
+    "first_value",
+    "last_value",
+    "nth_value",
+];
+
+/// Where the call `misplaced_call` found refused stands.
+pub(super) enum Site {
+    GroupBy,
+    // a subquery computes it for this query: around a column it reads
+    Around(usize),
+    After { where_: bool },
+}
+
+/// `None` when `e` refuses no aggregate or window function for its clause.
+pub(super) fn misplaced_call(e: &EngineError) -> Option<Site> {
+    let (_, msg) = super::engine_error_to_wire(e);
+    let bare = crate::strip_internal_error_prefixes(&msg);
+    if bare == "aggregate functions are not allowed in GROUP BY" {
+        return Some(Site::GroupBy);
+    }
+    if bare.starts_with("aggregate functions are not allowed in ")
+        && let Some(t) = e.error_token()
+    {
+        return Some(Site::Around(t));
+    }
+    let clause = bare
+        .strip_prefix("aggregate functions are not allowed in ")
+        .or_else(|| bare.strip_prefix("window functions are not allowed in "))
+        .filter(|c| matches!(*c, "WHERE" | "HAVING"))?;
+    Some(Site::After {
+        where_: clause == "WHERE",
+    })
+}
+
+impl Site {
+    pub(super) fn position(self, sql: &str) -> Option<usize> {
+        match self {
+            Site::GroupBy => call_position_preferring_group_by(sql, PG, is_aggregate_name),
+            Site::Around(t) => enclosing_call_position(sql, PG, t, is_aggregate_name),
+            Site::After { where_ } => call_position_after(
+                sql,
+                PG,
+                |t| {
+                    if where_ {
+                        matches!(t, Token::Where)
+                    } else {
+                        matches!(t, Token::Having)
+                    }
+                },
+                |n| is_aggregate_name(n) || WINDOW.iter().any(|w| n.eq_ignore_ascii_case(w)),
+            ),
+        }
+    }
+}
