@@ -14,6 +14,8 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, FromClause, JoinKind, SelectItem, SelectStatement, TableRef};
 use spg_storage::{ColumnSchema, DataType, Row, Table, Value};
 
+mod outer_reads;
+
 use crate::eval::EvalContext;
 use crate::{
     ByteBudget, CancelToken, Engine, EngineError, OrderKey, QueryResult, aggregate,
@@ -1071,6 +1073,15 @@ impl Engine {
                 .unwrap_or(j.table.name.as_str())
                 .to_string();
             if let Some(inner_box) = &j.table.lateral_subquery {
+                let mut outer = crate::describe::relation_columns(
+                    &from.primary,
+                    self.active_catalog(),
+                    crate::describe_sample::Typing::Static,
+                    &[],
+                    0,
+                )
+                .unwrap_or_default();
+                outer.extend(joined.iter().flat_map(|p| p.cols.iter().cloned()));
                 // an uncorrelated derived table (a `VALUES` list among
                 // them) is materialised once and cross-joined; run per left
                 // row, it cost time linear in the left side, and a VALUES
@@ -1079,6 +1090,7 @@ impl Engine {
                 if is_constant_values_derived(inner_box)
                     || (derived_is_plain_table_select(inner_box, self.active_catalog())
                         && !crate::subquery::select_is_correlated(inner_box))
+                    || outer_reads::runs_once(inner_box, from, &outer)
                 {
                     let pidx = from
                         .joins
@@ -1110,19 +1122,7 @@ impl Engine {
                     });
                     continue;
                 }
-                // Probe schema by running the inner SELECT against a
-                // NULL-padded outer context. The probe gives us the
-                // projection's column shape; rows materialise per
-                // left-row below.
-                let mut outer = crate::describe::relation_columns(
-                    &from.primary,
-                    self.active_catalog(),
-                    crate::describe_sample::Typing::Static,
-                    &[],
-                    0,
-                )
-                .unwrap_or_default();
-                outer.extend(joined.iter().flat_map(|p| p.cols.iter().cloned()));
+                // the probe gives the columns' shape; rows come per left row
                 let mut schema = self.lateral_probe_schema(inner_box, &outer)?;
                 // `AS y(a, b)` renames the probed columns positionally, as
                 // in the FROM-primary position
@@ -1150,17 +1150,11 @@ impl Engine {
                     .iter()
                     .position(|jj| core::ptr::eq(jj, j))
                     .unwrap_or(0);
-                // v7.28 - defer materialisation for plain tables so the
-                // index-nested-loop path can seek the driver and look up
-                // only matched peer rows instead of cloning the whole
-                // table. v7.33 — defer EVEN WITH a pushed WHERE predicate:
-                // carry the predicate as `where_preds` for the stages to
-                // apply as a residual on matched pairs (the eager path
-                // here scanned + filtered the entire peer table, which on
-                // mailrs's snippet subquery cost a full email_analysis scan
-                // per seeked thread — 60× per IN-list group). Correctness
-                // is backstopped by filter_join_survivors re-applying the
-                // full WHERE to survivors.
+                // a plain table is not materialised, so the index nested
+                // loop looks up only matched peer rows; a pushed WHERE
+                // predicate rides along as `where_preds`, a residual on
+                // matched pairs (`filter_join_survivors` reapplies all of
+                // WHERE to the survivors)
                 let plain = j.table.unnest_expr.is_none() && j.table.as_of_segment.is_none();
                 if plain && let Some(t) = self.active_catalog().get(&j.table.name) {
                     // v7.34 (B5 ledger) — cost guard for 169ef66's INL

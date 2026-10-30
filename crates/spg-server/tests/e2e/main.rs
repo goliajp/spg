@@ -221,6 +221,7 @@ mod e2e_derived_column_types_920;
 mod e2e_derived_join_filters_920;
 mod e2e_derived_label_920;
 mod e2e_derived_repeated_names_920;
+mod e2e_derived_runs_once_920;
 mod e2e_derived_sort_work_mem_v7411;
 mod e2e_derived_text_case_920;
 #[allow(
