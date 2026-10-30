@@ -772,6 +772,7 @@ mod plpgsql_diagnostics;
 mod plpgsql_foreach;
 mod plpgsql_into;
 mod publication;
+mod recursive_cte;
 mod reg_type_names;
 mod returning;
 mod role;
@@ -23318,143 +23319,6 @@ impl Parser {
         Ok(maybe_not(combined, negated))
     }
 
-    /// `x IN (a, b, c)`  →  chained OR of equalities. Empty list collapses
-    /// to FALSE (TRUE under NOT IN), matching standard SQL semantics.
-    /// v4.11: parse `WITH name AS (SELECT ...) [, ...] SELECT ...`.
-    /// Caller already consumed the leading `WITH` ident.
-    /// v7.38 (read01) — recursive-CTE well-formedness. PG rejects ORDER BY
-    /// / LIMIT / OFFSET anywhere in a recursive query, and a recursive
-    /// self-reference that appears more than once in a single term.
-    fn validate_recursive_cte(&self, cte: &crate::ast::Cte) -> Result<(), ParseError> {
-        use crate::ast::{CteBody, SelectStatement};
-        if !cte.recursive {
-            return Ok(());
-        }
-        let CteBody::Select(body) = &cte.body else {
-            return Ok(());
-        };
-        // A recursive CTE body is `base UNION [ALL] recursive [UNION …]`;
-        // check the anchor and every peer term.
-        let has_order = |s: &SelectStatement| !s.order_by.is_empty();
-        let has_limit = |s: &SelectStatement| s.limit.is_some() || s.offset.is_some();
-        if has_order(body) || body.unions.iter().any(|(_, u)| has_order(u)) {
-            return Err(self.err(String::from(
-                "ORDER BY in a recursive query is not implemented",
-            )));
-        }
-        if has_limit(body) || body.unions.iter().any(|(_, u)| has_limit(u)) {
-            return Err(self.err(String::from(
-                "LIMIT in a recursive query is not implemented",
-            )));
-        }
-        let self_refs = |s: &SelectStatement| -> usize {
-            let Some(from) = &s.from else {
-                return 0;
-            };
-            let mut n = usize::from(from.primary.name.eq_ignore_ascii_case(&cte.name));
-            for j in &from.joins {
-                if j.table.name.eq_ignore_ascii_case(&cte.name) {
-                    n += 1;
-                }
-            }
-            n
-        };
-        if body.unions.iter().any(|(_, u)| self_refs(u) > 1) {
-            return Err(self.err(alloc::format!(
-                "recursive reference to query \"{}\" must not appear more than once",
-                cte.name
-            )));
-        }
-        // v7.39 (round 145, parse_cte.c) — the remaining well-formedness rules
-        // apply only when the body actually references itself (a non-self-
-        // referencing CTE under WITH RECURSIVE may use any set-op shape).
-        let anchor_refs = self_refs(body);
-        let union_refs = body.unions.iter().any(|(_, u)| self_refs(u) > 0);
-        if anchor_refs > 0 || union_refs {
-            // Shape: the top level must be UNION [ALL] arms only. A self-ref
-            // under INTERSECT / EXCEPT (or with no set-op at all) is PG's
-            // "does not have the form" error — SPG used to compute a value.
-            if body.unions.is_empty()
-                || body.unions.iter().any(|(k, _)| {
-                    !matches!(
-                        k,
-                        crate::ast::UnionKind::Distinct | crate::ast::UnionKind::All
-                    )
-                })
-            {
-                return Err(self.err(alloc::format!(
-                    "recursive query \"{}\" does not have the form non-recursive-term \
-                     UNION [ALL] recursive-term",
-                    cte.name
-                )));
-            }
-            if anchor_refs > 0 {
-                return Err(self.err(alloc::format!(
-                    "recursive reference to query \"{}\" must not appear within its non-recursive term",
-                    cte.name
-                )));
-            }
-        }
-        let is_self = |t: &crate::ast::TableRef| t.name.eq_ignore_ascii_case(&cte.name);
-        for (_, u) in &body.unions {
-            if self_refs(u) == 0 {
-                continue;
-            }
-            // The self-reference must not sit on the nullable side of an outer
-            // join (LEFT: right side; RIGHT: everything before it; FULL: both).
-            if let Some(from) = &u.from {
-                for (i, j) in from.joins.iter().enumerate() {
-                    let left_has_self = is_self(&from.primary)
-                        || from.joins[..i].iter().any(|pj| is_self(&pj.table));
-                    let violated = match j.kind {
-                        crate::ast::JoinKind::Left => is_self(&j.table),
-                        crate::ast::JoinKind::Right => left_has_self,
-                        crate::ast::JoinKind::FullOuter => is_self(&j.table) || left_has_self,
-                        _ => false,
-                    };
-                    if violated {
-                        return Err(self.err(alloc::format!(
-                            "recursive reference to query \"{}\" must not appear within an outer join",
-                            cte.name
-                        )));
-                    }
-                }
-            }
-            // No aggregates at the top level of the recursive term (SPG used
-            // to run them and surface a misleading downstream error).
-            let mut items_and_having: Vec<&Expr> = Vec::new();
-            for it in &u.items {
-                if let crate::ast::SelectItem::Expr { expr, .. } = it {
-                    items_and_having.push(expr);
-                }
-            }
-            if let Some(h) = &u.having {
-                items_and_having.push(h);
-            }
-            for e in items_and_having {
-                if expr_has_toplevel_aggregate(e) {
-                    return Err(self.err(String::from(
-                        "aggregate functions are not allowed in a recursive query's recursive term",
-                    )));
-                }
-            }
-        }
-        // A self-reference inside a sublink expression (EXISTS / IN / scalar
-        // subquery) anywhere in the body is rejected; a plain FROM derived
-        // table is legal in PG and untouched here.
-        let mut all_terms: Vec<&SelectStatement> = alloc::vec![body];
-        all_terms.extend(body.unions.iter().map(|(_, u)| u));
-        for term in all_terms {
-            if select_has_self_ref_in_sublink(term, &cte.name) {
-                return Err(self.err(alloc::format!(
-                    "recursive reference to query \"{}\" must not appear within a subquery",
-                    cte.name
-                )));
-            }
-        }
-        Ok(())
-    }
-
     /// v7.38 (read01 U16) — desugar a CTE's SEARCH / CYCLE clause into
     /// extra body columns, mirroring PG's `rewriteSearchAndCycle`. Runs
     /// right after parse so the engine sees a plain recursive CTE with the
@@ -23865,6 +23729,12 @@ impl Parser {
                 )));
             }
             self.advance();
+            let body_start = self.pos;
+            let body_tokens = if recursive {
+                self.body_snapshot()
+            } else {
+                Vec::new()
+            };
             // v7.37.43-T4.4 — accept INSERT / UPDATE / DELETE (with
             // RETURNING) as the CTE body in addition to SELECT.
             // PG writable CTE semantics. UPDATE / DELETE come in as
@@ -23999,7 +23869,7 @@ impl Parser {
                 cycle,
                 view: None,
             };
-            self.validate_recursive_cte(&cte)?;
+            self.validate_recursive_cte(&cte, body_start, &body_tokens)?;
             self.desugar_cte_search_cycle(&mut cte)?;
             ctes.push(cte);
             if matches!(self.peek(), Token::Comma) {
@@ -27150,6 +27020,7 @@ pub(crate) fn is_aggregate_function_name(name: &str) -> bool {
 
 const AGG_NAMES: &[&str] = &[
     "count",
+    "count_star",
     "sum",
     "min",
     "max",

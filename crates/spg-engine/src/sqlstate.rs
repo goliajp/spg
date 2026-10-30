@@ -143,6 +143,16 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }
+        // a recursive query's shape
+        if msg.contains("in a recursive query is not implemented") {
+            return (alloc::borrow::Cow::Borrowed("0A000"), msg);
+        }
+        if msg.contains("recursive query's recursive term")
+            || msg.contains("recursive reference to query")
+            || msg.contains("does not have the form non-recursive-term")
+        {
+            return (alloc::borrow::Cow::Borrowed("42P19"), msg);
+        }
         // a cast target or argument naming no type is 42704 UNDEFINED_OBJECT
         if msg.contains("does not exist") && strip_error_class(&msg).starts_with("type ") {
             return (alloc::borrow::Cow::Borrowed("42704"), msg);
@@ -475,22 +485,16 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("requested character too large for encoding")
     {
         "54000"
-    // v7.39 (tz epic) — bad GUC values (TimeZone / DateStyle /
-    // IntervalStyle / extra_float_digits range) are PG's 22023
-    // INVALID_PARAMETER_VALUE.
+    // bad setting values and function options: 22023
     } else if msg.contains("invalid value for parameter")
             || msg.contains("is outside the valid range for parameter")
             || msg.contains("sample size must be between")
-            // v7.39 (ts_headline validation) — PG's headline option
-            // errors are 22023 INVALID_PARAMETER_VALUE.
             || msg.contains("unrecognized headline parameter")
             || msg.contains("MinWords must be")
             || msg.contains("ShortWord must be")
             || msg.contains("MaxFragments must be")
             || msg.contains("step size cannot equal zero")
             || msg.contains("field position must not be zero")
-            // v7.39 (read01 numeric.c) — generate_series(numeric) bound /
-            // step rejections.
             || msg.contains("start value cannot be")
             || msg.contains("stop value cannot be")
             || msg.contains("step size cannot be")
@@ -504,14 +508,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || (msg.contains("unit \"") && msg.contains("\" not recognized for type"))
     {
         "22023"
-    // v7.39 (ts_headline validation) — a malformed key=value list is
-    // PG's 42601 SYNTAX_ERROR.
+    // a malformed option list, an INSERT's arity
     } else if msg.contains("invalid parameter list format")
-            || msg.contains("of jsonpath input")
-            // v7.39 (read01 round 88) — INSERT value/column arity mismatch is
-            // PG's 42601 SYNTAX_ERROR.
-            || msg.contains("INSERT has more expressions than target columns")
-            || msg.contains("INSERT has more target columns than expressions")
+        || msg.contains("of jsonpath input")
+        || msg.contains("INSERT has more expressions than target columns")
+        || msg.contains("INSERT has more target columns than expressions")
     {
         "42601"
     // 0A000 FEATURE_NOT_SUPPORTED
@@ -543,8 +544,6 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("could not create unique index")
     {
         "23505"
-    // v7.39 (round 210) — EXCLUDE constraint violation (PG 23P01
-    // exclusion_violation).
     } else if msg.contains("violates exclusion constraint") {
         "23P01"
     // a CYCLE-less sequence past its bound
@@ -620,8 +619,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("required by the database system")
     {
         "2BP01"
-    // v7.39 (read01 round 62) — an overloaded name with no signature to
-    // disambiguate it (PG 42725 ambiguous_function).
+    // an overloaded name with no signature to tell its functions apart
     } else if msg.contains("is not unique") {
         "42725"
     // …and a call / GRANT / DROP naming a function that has no such
