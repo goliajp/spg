@@ -374,6 +374,7 @@ mod e2e_large_object_privileges_920;
 mod e2e_large_object_subqueries_920;
 mod e2e_lateral_item_types_920;
 mod e2e_lateral_typed_args_920;
+mod e2e_lateral_with_920;
 mod e2e_ledger_red_l3_v7381;
 mod e2e_limits;
 mod e2e_logical_tx_920;

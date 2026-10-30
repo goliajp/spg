@@ -1071,36 +1071,11 @@ impl Engine {
                 .unwrap_or(j.table.name.as_str())
                 .to_string();
             if let Some(inner_box) = &j.table.lateral_subquery {
-                // v7.37 D.19 — a NON-correlated derived-table peer (a bare
-                // `(VALUES …)`, which lowers to a UNION-ALL SELECT, or an
-                // uncorrelated subquery) must be materialised ONCE as an eager
-                // peer and cross-joined against every left row. Forcing it
-                // through the per-left-row lateral path below dropped its
-                // UNION-ALL rows, so `JOIN (VALUES ('1'),('2')) b ON true`
-                // yielded only the first value per left row instead of the
-                // full product. Only genuinely correlated laterals (which
-                // reference an outer column) need per-left-row evaluation.
-                // v7.39 (round 572) — …and that is what this now asks.
-                //
-                // The gate was `is_constant_values_derived`, which only
-                // recognises a literal VALUES list, so an ordinary
-                // uncorrelated derived table — `JOIN (SELECT … FROM t
-                // WHERE …) b ON …`, as common a shape as SQL has — was
-                // re-executed once per LEFT ROW. Measured on a 500k
-                // table:
-                //
-                //     derived table alone                34.7 ms
-                //     … as a join peer, 500 rows      8,552 ms
-                //     … 2000 rows                    32,610 ms
-                //     … 20000 rows                  >120,000 ms (cancelled)
-                //     PG18, the 20000-row form           15.8 ms
-                //
-                // Linear in the LEFT side because the inner SELECT ran
-                // again for each of its rows. `select_is_correlated` is
-                // built to be wrong in the safe direction — its own
-                // comment says a wrong "yes" costs only a
-                // re-evaluation, while a wrong "no" is silently wrong —
-                // so it is exactly the question to ask here.
+                // an uncorrelated derived table (a `VALUES` list among
+                // them) is materialised once and cross-joined; run per left
+                // row, it cost time linear in the left side, and a VALUES
+                // list lost all but its first row. `select_is_correlated`
+                // errs towards "yes", which only costs a re-evaluation
                 if is_constant_values_derived(inner_box)
                     || (derived_is_plain_table_select(inner_box, self.active_catalog())
                         && !crate::subquery::select_is_correlated(inner_box))
@@ -3126,7 +3101,12 @@ impl Engine {
         &self,
         inner: &SelectStatement,
     ) -> Result<QueryResult, EngineError> {
-        self.exec_bare_select_cancel(inner, CancelToken::none())
+        // the bare path runs no WITH clause of the subquery's own
+        if inner.ctes.is_empty() {
+            self.exec_bare_select_cancel(inner, CancelToken::none())
+        } else {
+            self.exec_select_cancel(inner, CancelToken::none())
+        }
     }
 
     /// v7.17.0 Phase 3.P0-41 — materialise a LATERAL subquery's rows
@@ -3142,8 +3122,7 @@ impl Engine {
     ) -> Result<Vec<Row<'static>>, EngineError> {
         let mut substituted = inner.clone();
         substitute_outer_columns_multi(&mut substituted, outer_row, outer_schema);
-        let result = self.exec_bare_select_cancel(&substituted, CancelToken::none())?;
-        match result {
+        match self.execute_readonly_select_for_lateral_probe(&substituted)? {
             QueryResult::Rows { rows, .. } => Ok(rows),
             _ => Err(EngineError::Unsupported(
                 "LATERAL subquery must be a SELECT (cannot be a write statement)".into(),
@@ -4229,9 +4208,22 @@ fn substitute_outer_in_select(
     // keeps the conservative qualified-only rule: bare names resolve
     // against its own tables first (PG lexical scoping).
     let bare = stmt.from.is_none();
+    for cte in &mut stmt.ctes {
+        if let spg_sql::ast::CteBody::Select(body) = &mut cte.body {
+            substitute_outer_in_select(body, outer_row, outer_schema);
+        }
+    }
     for item in &mut stmt.items {
-        if let SelectItem::Expr { expr, .. } = item {
+        if let SelectItem::Expr { expr, alias } = item {
+            let name = match expr {
+                Expr::Column(c) if alias.is_none() => Some(c.name.clone()),
+                _ => None,
+            };
             substitute_outer_in_expr(expr, outer_row, outer_schema, bare, false);
+            // a spliced column still names its item (`with w as (select k)`)
+            if !matches!(expr, Expr::Column(_)) && name.is_some() {
+                *alias = name;
+            }
         }
     }
     // v7.37.43-T4.5 — walk FROM-side SRF argument expressions
