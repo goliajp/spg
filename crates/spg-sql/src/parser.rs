@@ -18638,18 +18638,8 @@ impl Parser {
             only = true;
             self.advance();
         }
-        // `LATERAL generate_series(...)` / `LATERAL unnest(...)` —
-        // for these SRFs the keyword is noise at parse time: the
-        // join executor already substitutes outer-column references
-        // into unnest_expr / generate_series_args per outer row
-        // (v7.37.43-T4.5 substitute_outer_in_table_ref), and PG
-        // licences the correlation even without the keyword. Absorb
-        // it and fall through to the SRF arms below.
-        // v7.39 (read01 round 69) — `LATERAL <fn>(args)` for ANY function, not
-        // just the four builtin SRFs: a user set-returning function on a JOIN's
-        // right side is the whole point of LATERAL. The keyword stays noise at
-        // parse time — the join executor substitutes the outer row into the
-        // call's arguments per outer row.
+        // `LATERAL <fn>(args)`: a function in FROM reads the items before
+        // it with or without the word, so it is noise here
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("lateral"))
             && matches!(
                 self.tokens.get(self.pos + 1),
@@ -18662,15 +18652,8 @@ impl Parser {
         {
             self.advance(); // LATERAL
         }
-        // v7.37.43-T4.5 — `LATERAL jsonb_each_text(<expr>)` —
-        // set-returning function whose argument may reference a
-        // preceding FROM item. We rewrite this to
-        // `LATERAL (SELECT key, value FROM jsonb_each_text(<expr>)
-        // AS __srf__) AS <alias>` so the existing LATERAL subquery
-        // executor handles per-outer-row evaluation and the
-        // SRF-primary jsonb_each_text path handles the inner
-        // materialisation. Sentori 0067 backfill is the dogfood
-        // shape.
+        // `LATERAL jsonb_each_text(<expr>)` becomes `LATERAL (SELECT key,
+        // value FROM jsonb_each_text(<expr>) AS __srf__) AS <alias>`
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("lateral"))
             && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s) | Token::QuotedIdent(s)) if is_json_each_name(s))
             && matches!(self.tokens.get(self.pos + 2), Some(Token::LParen))
@@ -18755,6 +18738,7 @@ impl Parser {
                 name: alias.clone(),
                 alias: Some(alias),
                 lateral_subquery: Some(Box::new(inner_select)),
+                lateral: true,
                 ..Default::default()
             });
         }
@@ -18859,6 +18843,7 @@ impl Parser {
                 alias: alias_ident,
                 unnest_column_aliases: column_aliases,
                 lateral_subquery: Some(Box::new(inner)),
+                lateral: true,
                 ..Default::default()
             });
         }
@@ -19018,6 +19003,7 @@ impl Parser {
                 with_ordinality,
                 generate_series_args: None,
                 lateral_subquery: Some(Box::new(inner)),
+                lateral: true,
                 jsonb_each_text_arg: None,
                 table_fn_call: None,
                 rows_from: None,
@@ -19777,6 +19763,7 @@ impl Parser {
             name,
             alias,
             lateral_subquery: Some(Box::new(inner)),
+            lateral: true,
             scalar_fn_item,
             ..Default::default()
         }
@@ -20176,6 +20163,7 @@ impl Parser {
             name: alias.clone(),
             alias: Some(alias),
             lateral_subquery: Some(Box::new(inner)),
+            lateral: true,
             ..Default::default()
         })
     }

@@ -4415,23 +4415,12 @@ impl SelectStatement {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cte {
     pub name: String,
-    /// v7.37.43-T4.4 — body is either a SELECT (read-only CTE, the
-    /// classical case) or a data-modifying statement
-    /// (INSERT / UPDATE / DELETE … RETURNING …) per PG writable
-    /// CTE semantics. The modifying body's RETURNING projection
-    /// becomes the materialised CTE table the outer query can
-    /// reference; the modifying statement runs once before the
-    /// outer query, within the same transaction.
+    /// A SELECT, or a data-modifying statement whose RETURNING list is the
+    /// table the query reads; it runs once, before the query.
     pub body: CteBody,
-    /// v4.22: `WITH RECURSIVE` — set when the WITH clause had the
-    /// RECURSIVE keyword. Applies to every CTE in the clause per
-    /// PG semantics. A non-recursive body in a RECURSIVE WITH is
-    /// allowed; the engine just runs it once.
+    /// The WITH clause had RECURSIVE, which applies to each of its queries.
     pub recursive: bool,
-    /// v4.22: optional `WITH name(a, b, c)` column-name list. When
-    /// non-empty, these override the body's output column names
-    /// position-by-position; the engine errors out if the count
-    /// doesn't match the body's projection width.
+    /// `WITH name(a, b)`: names for the body's columns, by position.
     pub column_overrides: Vec<String>,
     /// v7.38 (read01 U16) — `SEARCH { DEPTH | BREADTH } FIRST BY cols
     /// SET seqcol` on a recursive CTE. Desugared at parse time into an
@@ -4634,6 +4623,9 @@ pub struct TableRef {
     /// Mutually exclusive with `name` / `unnest_expr` /
     /// `generate_series_args`.
     pub lateral_subquery: Option<Box<SelectStatement>>,
+    /// The item may read the FROM items before it: it was written
+    /// `LATERAL`, or it is a function call, which is so without the word.
+    pub lateral: bool,
     /// `jsonb_each_text(<expr>)` as a FROM item: one (key, value) text row per
     /// member, evaluated per outer row under LATERAL.
     ///
@@ -4751,6 +4743,7 @@ impl TableRef {
             unnest_expr,
             generate_series_args,
             lateral_subquery,
+            lateral: _,
             jsonb_each_text_arg,
             table_fn_call,
             rows_from,
@@ -4807,6 +4800,7 @@ impl TableRef {
             unnest_expr,
             generate_series_args,
             lateral_subquery,
+            lateral: _,
             jsonb_each_text_arg,
             table_fn_call,
             rows_from,
@@ -4878,6 +4872,7 @@ impl TableRef {
             unnest_expr,
             generate_series_args,
             lateral_subquery,
+            lateral: _,
             jsonb_each_text_arg,
             table_fn_call,
             rows_from,

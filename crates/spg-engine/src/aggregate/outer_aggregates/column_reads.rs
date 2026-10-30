@@ -28,8 +28,18 @@ pub(in crate::aggregate) fn reads_only(
 /// A scope whose columns are not knowable supplies every bare name.
 pub(crate) fn reads_outside(s: &SelectStatement, cat: &spg_storage::Catalog) -> bool {
     let mut any = false;
-    select_reads(s, &mut Vec::new(), cat, &mut |_| any = true);
+    select_reads(s, &mut Vec::new(), cat, false, &mut |_, _| any = true);
     any
+}
+
+/// Each column `s` reads from outside it, as `reads_outside` finds them,
+/// and whether it stands in a FROM-position call's argument.
+pub(crate) fn outside_reads(
+    s: &SelectStatement,
+    cat: &spg_storage::Catalog,
+    see: &mut dyn FnMut(&ColumnName, bool),
+) {
+    select_reads(s, &mut Vec::new(), cat, false, see);
 }
 
 pub(super) fn expr_reads(
@@ -38,13 +48,23 @@ pub(super) fn expr_reads(
     cat: &spg_storage::Catalog,
     see: &mut dyn FnMut(&ColumnName),
 ) {
+    reads_in(e, scopes, cat, false, &mut |c, _| see(c));
+}
+
+fn reads_in(
+    e: &Expr,
+    scopes: &mut Vec<Scope>,
+    cat: &spg_storage::Catalog,
+    in_arg: bool,
+    see: &mut dyn FnMut(&ColumnName, bool),
+) {
     let mut subs = Vec::new();
     let _ = e.clone().for_each_node_mut::<()>(
         &mut |n| {
             if let Expr::Column(c) = n
                 && !scopes.iter().any(|s| s.supplies(c))
             {
-                see(c);
+                see(c, in_arg);
             }
             Ok(())
         },
@@ -54,7 +74,7 @@ pub(super) fn expr_reads(
         },
     );
     for s in &subs {
-        select_reads(s, scopes, cat, see);
+        select_reads(s, scopes, cat, in_arg, see);
     }
 }
 
@@ -62,11 +82,12 @@ fn select_reads(
     s: &SelectStatement,
     scopes: &mut Vec<Scope>,
     cat: &spg_storage::Catalog,
-    see: &mut dyn FnMut(&ColumnName),
+    in_arg: bool,
+    see: &mut dyn FnMut(&ColumnName, bool),
 ) {
     for cte in &s.ctes {
         if let spg_sql::ast::CteBody::Select(body) = &cte.body {
-            select_reads(body, scopes, cat, see);
+            select_reads(body, scopes, cat, in_arg, see);
         }
     }
     scopes.push(Scope::of(s, cat));
@@ -75,7 +96,7 @@ fn select_reads(
         if let SelectItem::QualifiedWildcard(q) = i {
             let c = ColumnName::qualified(q.as_str(), "*");
             if !scopes.iter().any(|s| s.supplies(&c)) {
-                see(&c);
+                see(&c, in_arg);
             }
         }
     }
@@ -91,17 +112,20 @@ fn select_reads(
         .chain(s.order_by.iter().map(|o| &o.expr))
         .chain(joins.clone().filter_map(|j| j.on.as_ref()))
     {
-        expr_reads(e, scopes, cat, see);
+        reads_in(e, scopes, cat, in_arg, see);
+    }
+    for a in crate::from_call_args::all(s) {
+        reads_in(a, scopes, cat, true, see);
     }
     let from = s.from.iter().map(|f| &f.primary);
     for body in from
         .chain(joins.map(|j| &j.table))
         .filter_map(|t| t.lateral_subquery.as_deref())
     {
-        select_reads(body, scopes, cat, see);
+        select_reads(body, scopes, cat, in_arg, see);
     }
     scopes.pop();
     for (_, peer) in &s.unions {
-        select_reads(peer, scopes, cat, see);
+        select_reads(peer, scopes, cat, in_arg, see);
     }
 }

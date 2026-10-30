@@ -11,7 +11,7 @@ use spg_sql::ast::{Expr, LimitExpr, SelectItem, SelectStatement};
 use spg_storage::Catalog;
 
 /// The expressions that evaluate in `s`'s own scope.
-fn own_exprs(s: &SelectStatement) -> Vec<&Expr> {
+pub(crate) fn own_exprs(s: &SelectStatement) -> Vec<&Expr> {
     let items = s.items.iter().filter_map(|i| match i {
         SelectItem::Expr { expr, .. } => Some(expr),
         _ => None,

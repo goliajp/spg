@@ -11,6 +11,8 @@ use crate::derived_qualifiers::Source;
 use crate::eval::EvalError;
 use crate::{Engine, EngineError};
 
+mod lateral_refs;
+
 impl Engine {
     /// v7.40.11 — the same check against a NAMED catalog.
     ///
@@ -27,6 +29,9 @@ impl Engine {
         stmt: &SelectStatement,
         cat: &spg_storage::Catalog,
     ) -> Result<(), EngineError> {
+        if !self.sess().speaks_mysql {
+            lateral_refs::refuse_unmarked(stmt, cat)?;
+        }
         self.columns_in_scope(stmt, cat, &[])
     }
 
