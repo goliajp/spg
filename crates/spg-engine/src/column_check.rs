@@ -43,11 +43,10 @@ impl Engine {
         crate::select::refuse_marked_qualifier(stmt)?;
         if !self.sess().speaks_mysql {
             crate::window::reject_window_in_row_clauses(stmt)?;
-            if stmt
-                .where_
-                .as_ref()
-                .is_some_and(crate::aggregate::contains_aggregate)
-            {
+            // one of outer columns alone is a grouped outer query's
+            let own =
+                |w: &Expr| crate::aggregate::outer_aggregates::has_own_aggregate(w, stmt, cat);
+            if stmt.where_.as_ref().is_some_and(own) {
                 return Err(EngineError::Unsupported(String::from(
                     "aggregate functions are not allowed in WHERE",
                 )));

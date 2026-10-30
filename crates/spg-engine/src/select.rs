@@ -2980,13 +2980,9 @@ impl Engine {
         };
         self.take_select_locks(stmt)?;
         self.acl_check_select_as(stmt, as_role)?;
-        validate_aggregate_placement(stmt)?;
-        // BEFORE the fast paths below, not after: a name that resolves to
-        // nothing is not a question the count fast path or the index-only
-        // scan should get to answer first. Placed after them at first,
-        // and the two of them swallowed `WHERE` and `ORDER BY` while
-        // `GROUP BY` and `HAVING`, which cannot take those routes, raised
-        // — the same statement answering two ways depending on the plan.
+        validate_aggregate_placement(stmt, self.active_catalog())?;
+        // before the fast paths below, or the count fast path and the
+        // index-only scan answer a statement a name in it should refuse
         self.validate_before_scan(stmt)?;
         // v7.39 (round 559) — the bare `count(*)` fast path, AFTER the
         // privilege gate above. Placed before it at first, and the
@@ -14269,10 +14265,13 @@ pub(crate) fn collect_plain_column_refs(e: &Expr, out: &mut Vec<spg_sql::ast::Co
     }
 }
 
-fn validate_aggregate_placement(stmt: &SelectStatement) -> Result<(), EngineError> {
+fn validate_aggregate_placement(
+    stmt: &SelectStatement,
+    cat: &spg_storage::Catalog,
+) -> Result<(), EngineError> {
     use spg_sql::ast::Expr;
     if let Some(w) = &stmt.where_
-        && aggregate::contains_aggregate(w)
+        && aggregate::outer_aggregates::has_own_aggregate(w, stmt, cat)
     {
         return Err(EngineError::Unsupported(
             "aggregate functions are not allowed in WHERE".into(),

@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement};
 use spg_storage::ColumnSchema;
 
+use super::outer_aggregates::{is_aggregate_call, reads_only};
 use super::{column_is_key_determined, column_ref_is_input, is_aggregate_name};
 
 /// v7.39 (round 620) — PG's strict GROUP BY rule, and the diagnosis it earns.
@@ -67,13 +68,13 @@ pub(super) fn first_ungrouped_column<'a>(
 
 /// What a subquery's own FROM supplies: the names its tables answer to, and
 /// its column names when they are knowable.
-struct Scope {
+pub(super) struct Scope {
     tables: Vec<String>,
     columns: Option<BTreeSet<String>>,
 }
 
 impl Scope {
-    fn of(s: &SelectStatement, cat: &spg_storage::Catalog) -> Self {
+    pub(super) fn of(s: &SelectStatement, cat: &spg_storage::Catalog) -> Self {
         let tables = s
             .from
             .iter()
@@ -90,7 +91,7 @@ impl Scope {
 
     // a scope whose columns are not knowable supplies every bare name, so
     // nothing is refused on a guess
-    fn supplies(&self, c: &ColumnName) -> bool {
+    pub(super) fn supplies(&self, c: &ColumnName) -> bool {
         match &c.qualifier {
             Some(q) => self.tables.iter().any(|t| t.eq_ignore_ascii_case(q)),
             None => self
@@ -112,12 +113,7 @@ pub(super) fn subquery_ungrouped_column(
     let mut subs = Vec::new();
     let _ = e.clone().for_each_node_mut::<()>(
         &mut |n| {
-            let aggregate = match n {
-                Expr::FunctionCall { name, .. } => is_aggregate_name(&name.to_ascii_lowercase()),
-                Expr::AggregateOrdered { .. } => true,
-                _ => false,
-            };
-            if aggregate {
+            if is_aggregate_call(n) {
                 *n = Expr::Literal(spg_sql::ast::Literal::Null);
             }
             Ok(())
@@ -174,6 +170,16 @@ fn in_expr(
 ) -> Option<ColumnName> {
     let outer = |c: &ColumnName| !scopes.iter().any(|s| s.supplies(c));
     let mut e = e.clone();
+    // an aggregate of the grouped query's columns alone is that query's own
+    let _ = e.for_each_node_mut::<()>(
+        &mut |n| {
+            if is_aggregate_call(n) && reads_only(n, &outer) {
+                *n = Expr::Literal(spg_sql::ast::Literal::Null);
+            }
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    );
     let mut found = Vec::new();
     let mut nested = Vec::new();
     let _ = e.for_each_node_mut::<()>(

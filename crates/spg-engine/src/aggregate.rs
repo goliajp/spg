@@ -35,6 +35,7 @@ use crate::eval::{self, EvalContext, EvalError};
 use crate::join::AggRows;
 
 pub(crate) mod domain_args;
+pub(crate) mod outer_aggregates;
 mod result_type;
 mod ungrouped;
 use ungrouped::first_ungrouped_column;
@@ -879,15 +880,10 @@ pub(crate) fn run(
     // is a QUERY and has to go through the real executor.
     engine: Option<&crate::Engine>,
 ) -> Result<AggResult, EvalError> {
-    // v7.38 P0 元机制 A — fires at the top of the aggregate
-    // executor with the number of input rows. Tests use this to
-    // block before a hypothetical spill decision; in release it
-    // expands to `let _ = (...);`.
+    // a test hook before any spill decision; nothing in release
     let __spg_row_count = rows.len();
     crate::injection_point!("aggregate_spill_trigger", &__spg_row_count);
-    // A pure `COUNT(*)` (no GROUP BY / HAVING / ORDER BY / DISTINCT /
-    // FILTER / window) over the rows WHERE kept is `rows.len()`; the
-    // four-stage pipeline below would allocate at every stage for it.
+    // a pure `COUNT(*)` over the rows WHERE kept is `rows.len()`, no pipeline
     if let Some(short) = try_pure_count_star_short_circuit(stmt, rows, schema_cols, table_alias) {
         return Ok(short);
     }
@@ -1068,6 +1064,9 @@ pub(crate) fn run(
     if let Some(h) = &stmt.having {
         collect_aggregates(h, &mut agg_specs);
     }
+    // a subquery's aggregate of this query's columns alone is this query's
+    let lifted = catalog.and_then(|c| outer_aggregates::lift(stmt, &mut agg_specs, c));
+    let stmt = lifted.as_ref().unwrap_or(stmt);
     let path = engine.and_then(|e| e.session_param("search_path"));
     user_first::claim(&mut agg_specs, schema_cols, catalog, path)?;
     let mysql = engine.is_some_and(|e| e.sess().speaks_mysql);
