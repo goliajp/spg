@@ -1596,6 +1596,9 @@ impl Engine {
         cancel: CancelToken<'_>,
         sql: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
+        // the folding below resolves names: on this session's path, not the
+        // one the thread last ran for
+        self.install_statement_names();
         // 9.0.0 — one clock reading for this statement; see `Engine::begin_statement`.
         let _stmt_clock = self.begin_statement();
         // a timestamp bound without a type takes the one its place
@@ -1608,19 +1611,11 @@ impl Engine {
             &[]
         };
         substitute_placeholders_typed(&mut stmt, params, oids)?;
-        // 9.2.0 — with the parameters in place, their constant parts fold
-        // (r1042): `fingerprint = 'fp' || $1` is `fingerprint = 'fp42'`,
-        // which an index seeks. Folded only at Parse, while it still held
-        // `$1`, it did not fold, and sentori's ingest scanned `issues`
-        // and evaluated the predicate on every row of its first statement
-        // (`SELECT … FOR UPDATE`, 0.28 ms against PostgreSQL's 0.07).
+        // with the parameters in place their constant parts fold, so
+        // `fingerprint = 'fp' || $1` is `fingerprint = 'fp42'`, which an
+        // index seeks
         crate::constfold::fold_statement(&mut stmt);
-        // set `current_tx` for the duration of the dispatch so the `exec_*` helpers see the right
-        // TX slot (matches what `execute_in_with_cancel` does for simple-query). Pre-v7.16 the
-        // simple-query path worked because every public entry point routed through
-        // `execute_in_with_cancel`; the prepared path skipped the wrap and so its INSERTs/UPDATEs
-        // landed in the no-tx default slot, silently invisible to a BEGIN/COMMIT-bracketed flow.
-        // Caught by spg-sqlx's first transaction-visibility test.
+        // the dispatch runs in this transaction's slot, as the simple path's does
         let saved = self.current_tx;
         self.current_tx = Some(tx_id);
         // the extended protocol behind the simple path's `catch_unwind`: a

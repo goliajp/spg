@@ -856,6 +856,7 @@ mod e2e_prefix_walk_nullable_v7411;
 mod e2e_prepare_execute_pg_dump_compat;
 mod e2e_prepare_param_deduction_v7384;
 mod e2e_prepared_array_param_v7411;
+mod e2e_prepared_search_path_920;
 mod e2e_prepared_sql_round277;
 mod e2e_preprocess_routes_r1043;
 mod e2e_privilege_by_oid_920;
