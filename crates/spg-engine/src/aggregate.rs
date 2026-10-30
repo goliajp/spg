@@ -974,7 +974,7 @@ pub(crate) fn run(
                         detail: alloc::format!("Unknown column '{}' in 'having clause'", c.name),
                     });
                 }
-                if stmt.group_by.is_none() {
+                if stmt.group_by.as_ref().is_none_or(Vec::is_empty) {
                     return Err(EvalError::TypeMismatch {
                         detail: alloc::format!(
                             "In aggregated query without GROUP BY, expression #{position} of \
@@ -4610,20 +4610,14 @@ fn project_groups(
                 let name = alias
                     .clone()
                     .unwrap_or_else(|| crate::select::default_output_name(expr, mysql));
-                // v7.38.14 — the type is looked up in the synthetic schema
-                // here; the COLLATION has to travel by the same route or the
-                // output column claims `ColumnSchema::new`'s default, which
-                // is `Binary` and reads downstream as "byte-wise on
-                // purpose". That is what made `SELECT DISTINCT ... GROUP BY`
-                // stop folding: the de-duplication asked the output schema
-                // and the output schema had forgotten.
-                //
-                // Third site with this exact shape in one release, after
-                // `join.rs::build_combined_schema` and `synth_schema` above.
-                // Each one hand-picks which attributes survive; none picks
-                // all of them. See S4 of the v7.38.14 roadmap.
-                let mut col =
-                    ColumnSchema::new(name, agg_or_group_type(&rewritten, synth_schema), true);
+                // the collation travels with the type from the synth schema,
+                // or the column claims `Binary` and `DISTINCT … GROUP BY`
+                // stops folding
+                let mut col = ColumnSchema::new(
+                    name,
+                    agg_or_group_type(&rewritten, synth_schema, catalog),
+                    true,
+                );
                 if let Expr::Column(c) = &rewritten
                     && let Some(sc) = schema_col(synth_schema, c)
                 {
@@ -6781,18 +6775,19 @@ fn finalize_ordered_set(
     })
 }
 
-fn agg_or_group_type(e: &Expr, synth: &[ColumnSchema]) -> DataType {
+fn agg_or_group_type(
+    e: &Expr,
+    synth: &[ColumnSchema],
+    cat: Option<&spg_storage::Catalog>,
+) -> DataType {
     if let Expr::Column(c) = e
         && let Some(s) = synth.iter().find(|s| s.name == c.name)
     {
         return s.ty;
     }
-    // v7.26 (round-20 C) — compound expressions over aggregates
-    // (COALESCE(BOOL_OR(…), false), (array_agg(…))[1], CASE …)
-    // derive their shape statically against the synth schema; the
-    // old Text fallback broke sqlx typed decodes of exactly these
-    // columns.
-    crate::describe::describe_expr(e, synth)
+    // an expression over aggregates (`coalesce(bool_or(…), false)`, a
+    // subquery reading `__agg_0`) is typed against the synth schema
+    crate::describe::describe_expr_in(e, synth, cat)
         .map(|shape| shape.ty)
         .unwrap_or(DataType::Text)
 }

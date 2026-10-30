@@ -2879,15 +2879,17 @@ impl Engine {
         if let Some(expanded) = self.expand_aggregate_wildcard(stmt) {
             return self.exec_select_cancel_as(&expanded, cancel, as_role);
         }
+        if let Some(grouped) =
+            aggregate::outer_aggregates::grouped_by_subquery(stmt, self.active_catalog())
+        {
+            return self.exec_select_cancel_as(&grouped, cancel, as_role);
+        }
         // `SELECT count(*) FROM t` counts visible row headers and reads no
         // row: materialising every row to take its length cost 2x PG
         // v7.39 (read01 round 57) — the table-privilege gate on the common
         // read core. A superuser session returns from it immediately.
-        // v7.39 (round 529) — resolve an ORDER BY that names an output
-        // ALIAS. The statement-level pass never reached a SELECT nested in
-        // a FROM clause, a CTE or a scalar subquery, so the same query
-        // worked on its own and failed the moment anything wrapped it —
-        // which is what generated SQL does constantly.
+        // an ORDER BY naming an output alias is resolved here, at every level:
+        // the statement-level pass never reaches a nested SELECT
         let aliased;
         let stmt = if crate::orderby::order_by_names_an_alias(stmt) {
             let mut s = stmt.clone();
@@ -2984,12 +2986,8 @@ impl Engine {
         // before the fast paths below, or the count fast path and the
         // index-only scan answer a statement a name in it should refuse
         self.validate_before_scan(stmt)?;
-        // v7.39 (round 559) — the bare `count(*)` fast path, AFTER the
-        // privilege gate above. Placed before it at first, and the
-        // security-definer e2e caught it immediately: a SECURITY INVOKER
-        // function whose body is `SELECT count(*) FROM t` answered
-        // instead of being refused, because the fast path never reached
-        // the check.
+        // the bare `count(*)` fast path comes after the privilege gate: a
+        // SECURITY INVOKER function's `SELECT count(*) FROM t` is still refused
         if let Some(r) = self.try_bare_count_star(stmt, as_role)? {
             return Ok(r);
         }

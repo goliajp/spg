@@ -97,3 +97,82 @@ fn a_subquerys_aggregate_of_outer_columns_is_the_outer_querys() {
     assert_eq!(msg, "aggregate functions are not allowed in WHERE");
     assert_eq!(position, Some("27".to_string()));
 }
+
+/// With no grouping or aggregate of its own, a query whose subquery
+/// aggregates its columns is aggregated into one row, as with `group by
+/// ()`. SPG answered one row per row of `t`.
+#[test]
+fn a_subquerys_aggregate_of_outer_columns_aggregates_the_outer_query() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = common::ChildGuard(child);
+    ok(&mut s, "create table t(k int, v int)");
+    ok(&mut s, "create table u(a int, v int)");
+    ok(&mut s, "insert into t values (1,10),(1,20),(2,30)");
+    ok(&mut s, "insert into u values (10,1),(30,2)");
+    for (sql, want) in [
+        ("select (select max(t.v)) from t", vec!["30"]),
+        ("select (select count(t.v)) from t where k = 9", vec!["0"]),
+        (
+            "select (select count(*) from u where u.a < max(t.v)) from t",
+            vec!["1"],
+        ),
+        (
+            "select 5 union all select (select max(t.v)) from t order by 1",
+            vec!["5", "30"],
+        ),
+        (
+            "select (select max(t.v)) from t union all select 5 order by 1",
+            vec!["5", "30"],
+        ),
+        (
+            "select k, (select sum(v)) from t group by k union all select 3, 5 order by 1",
+            vec!["1|30", "2|30", "3|5"],
+        ),
+    ] {
+        assert_eq!(ok(&mut s, sql), want, "{sql}");
+    }
+    let (code, msg, position) = refused(&mut s, "select k, (select max(t.v)) from t");
+    assert_eq!(code, "42803");
+    assert_eq!(
+        msg,
+        "column \"t.k\" must appear in the GROUP BY clause or be used in an aggregate function"
+    );
+    assert_eq!(position, Some("8".to_string()));
+    let (code, msg, position) = refused(&mut s, "select k from t where (select max(t.v)) > 0");
+    assert_eq!(code, "42803");
+    assert_eq!(msg, "aggregate functions are not allowed in WHERE");
+    assert_eq!(position, Some("31".to_string()));
+    // a union's ORDER BY reads the union's columns, not its first branch's
+    let (code, msg, _) = refused(
+        &mut s,
+        "select v from t union all select 5 order by (select max(t.v))",
+    );
+    assert_eq!(code, "42P01");
+    assert_eq!(msg, "missing FROM-clause entry for table \"t\"");
+}
+
+/// MySQL 9 aggregates the same way, but runs such a subquery in WHERE
+/// row by row and names the missing GROUP BY as 1140.
+#[test]
+fn a_mysql_subquerys_aggregate_of_outer_columns_aggregates_the_outer_query() {
+    use crate::e2e_mysqlwire_query::{auth_open_mode, err_of, exec_ok, query_rows, spawn};
+    let (_guard, addr) = spawn();
+    let mut m = auth_open_mode(&addr);
+    exec_ok(&mut m, "create table t(k int, v int)");
+    exec_ok(&mut m, "insert into t values (1,10),(1,20),(2,30)");
+    let one = |v: &str| vec![Some(v.to_string())];
+    assert_eq!(
+        query_rows(&mut m, "select (select max(t.v)) from t"),
+        [one("30")]
+    );
+    assert_eq!(
+        query_rows(
+            &mut m,
+            "select k from t where (select max(t.v)) > 0 order by k"
+        ),
+        [one("1"), one("1"), one("2")]
+    );
+    let (code, _, msg) = err_of(&mut m, "select k, (select max(t.v)) from t");
+    assert_eq!(code, 1140, "{msg}");
+}

@@ -234,14 +234,13 @@ impl Engine {
         // and the unknown-column checks: over an empty table this path
         // answered zero rows where the others raise
         self.validate_before_scan(s)?;
-        if crate::scalarsq_streaming::is_scalarsq_streaming_shape(s) {
+        // a subquery's aggregate of `s`'s columns aggregates `s` into one row
+        if crate::scalarsq_streaming::is_scalarsq_streaming_shape(s)
+            && crate::aggregate::outer_aggregates::grouped_by_subquery(s, self.active_catalog())
+                .is_none()
+        {
             return self.exec_scalarsq_streaming(s, cancel, arena, emit);
         }
-        // Generic fallback — same as `execute_readonly_select_prepared`
-        // but adapted to the streaming-shape API's columns+row
-        // callback signature. The arena isn't used here (cells are
-        // owned `Value<'static>`); the win for the fallback shape
-        // lands in later phases.
         let QueryResult::Rows { columns, rows } = self.exec_select_cancel(s, cancel)? else {
             return Err(EngineError::Unsupported(
                 "execute_readonly_select_with_arena fallback got a non-Rows result".into(),

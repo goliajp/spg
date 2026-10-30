@@ -26,6 +26,82 @@ pub(crate) fn has_own_aggregate(e: &Expr, s: &SelectStatement, cat: &spg_storage
     own
 }
 
+/// Whether a subquery in `e` computes an aggregate of `s`'s, which
+/// PostgreSQL refuses in `s`'s WHERE (`where (select max(t.v)) > 0`).
+pub(crate) fn claimed_in(e: &Expr, s: &SelectStatement, cat: &spg_storage::Catalog) -> bool {
+    crate::subquery::expr_has_subquery(e) && claims(core::iter::once(e), s, cat)
+}
+
+/// `stmt` with each branch grouped by `()` that has no grouping or aggregate
+/// of its own but a subquery computing one over its columns: PostgreSQL then
+/// aggregates that branch into one row (`select (select max(t.v)) from t`).
+pub(crate) fn grouped_by_subquery(
+    stmt: &SelectStatement,
+    cat: &spg_storage::Catalog,
+) -> Option<SelectStatement> {
+    let peers: Vec<_> = stmt
+        .unions
+        .iter()
+        .map(|(_, p)| grouped_by_subquery(p, cat))
+        .collect();
+    let items = stmt.items.iter().filter_map(|i| match i {
+        SelectItem::Expr { expr, .. } => Some(expr),
+        _ => None,
+    });
+    // a union's ORDER BY sorts the whole union
+    let keys = stmt.order_by.iter().filter(|_| stmt.unions.is_empty());
+    let own = !super::uses_aggregate(stmt)
+        && crate::subquery::expr_tree_has_subquery(stmt)
+        && claims(items.chain(keys.map(|o| &o.expr)), stmt, cat);
+    if !own && peers.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut s = stmt.clone();
+    if own {
+        s.group_by = Some(Vec::new());
+    }
+    for ((_, peer), grouped) in s.unions.iter_mut().zip(peers) {
+        if let Some(g) = grouped {
+            *peer = g;
+        }
+    }
+    Some(s)
+}
+
+/// Whether a subquery in `exprs` computes an aggregate of `stmt`'s: one
+/// reading only columns from outside the subquery, a column of `stmt`'s FROM
+/// among them (with none, it is a query further out's).
+fn claims<'e>(
+    exprs: impl Iterator<Item = &'e Expr>,
+    stmt: &SelectStatement,
+    cat: &spg_storage::Catalog,
+) -> bool {
+    let home = Scope::of(stmt, cat);
+    let found = core::cell::Cell::new(false);
+    let place: &mut dyn FnMut(&Expr) -> Expr = &mut |call: &Expr| {
+        found.set(found.get() || !reads_only(call, &|c: &ColumnName| !home.supplies(c)));
+        call.clone()
+    };
+    let scopes = core::cell::RefCell::new(Vec::new());
+    let place = core::cell::RefCell::new(place);
+    let lifted = core::cell::Cell::new(false);
+    let lift = Lift {
+        scopes: &scopes,
+        place: &place,
+        lifted: &lifted,
+        cat,
+    };
+    for e in exprs {
+        let _ = e
+            .clone()
+            .for_each_node_mut::<()>(&mut |_| Ok(()), &mut |sub| {
+                lift.select(sub);
+                Ok(())
+            });
+    }
+    found.get()
+}
+
 pub(super) fn is_aggregate_call(e: &Expr) -> bool {
     match e {
         Expr::FunctionCall { name, .. } => is_aggregate_name(&name.to_ascii_lowercase()),

@@ -44,8 +44,10 @@ impl Engine {
         if !self.sess().speaks_mysql {
             crate::window::reject_window_in_row_clauses(stmt)?;
             // one of outer columns alone is a grouped outer query's
-            let own =
-                |w: &Expr| crate::aggregate::outer_aggregates::has_own_aggregate(w, stmt, cat);
+            let own = |w: &Expr| {
+                crate::aggregate::outer_aggregates::has_own_aggregate(w, stmt, cat)
+                    || crate::aggregate::outer_aggregates::claimed_in(w, stmt, cat)
+            };
             if stmt.where_.as_ref().is_some_and(own) {
                 return Err(EngineError::Unsupported(String::from(
                     "aggregate functions are not allowed in WHERE",
