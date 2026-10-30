@@ -169,7 +169,8 @@ fn select_text(
     if let Some(g) = &stmt.group_by {
         let keys: Vec<String> = g.iter().map(|e| alloc::format!("{e}")).collect();
         out.push_str("\n  GROUP BY ");
-        out.push_str(&keys.join(", "));
+        let keys = keys.join(", ");
+        out.push_str(if keys.is_empty() { "()" } else { &keys });
     }
     if let Some(h) = &stmt.having {
         out.push_str("\n HAVING ");

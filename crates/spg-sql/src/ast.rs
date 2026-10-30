@@ -9112,13 +9112,10 @@ fn write_bare_select_body(s: &SelectStatement, f: &mut fmt::Formatter<'_>) -> fm
         write!(f, " WHERE {e}")?;
     }
     if let Some(gs) = &s.group_by {
-        f.write_str(" GROUP BY ")?;
-        for (i, g) in gs.iter().enumerate() {
-            if i > 0 {
-                f.write_str(", ")?;
-            }
-            write!(f, "{g}")?;
-        }
+        let keys: Vec<String> = gs.iter().map(|g| format!("{g}")).collect();
+        let keys = keys.join(", ");
+        let keys: &str = if keys.is_empty() { "()" } else { &keys };
+        write!(f, " GROUP BY {keys}")?;
     } else if s.group_by_all {
         // v7.30.1 (mailrs round-24 class audit) — the GROUP BY ALL
         // shortcut parses to group_by: None + this flag; dropping

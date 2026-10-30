@@ -12768,26 +12768,7 @@ impl Parser {
             loop {
                 if matches!(self.peek(), Token::LParen) {
                     // Composite unit: (a, b) rolls up as one.
-                    self.advance();
-                    let mut unit = Vec::new();
-                    if !matches!(self.peek(), Token::RParen) {
-                        loop {
-                            unit.push(self.parse_expr(0)?);
-                            match self.peek() {
-                                Token::Comma => {
-                                    self.advance();
-                                }
-                                Token::RParen => break,
-                                other => {
-                                    return Err(self.err(format!(
-                                        "expected ',' or ')' in grouping unit, got {other:?}"
-                                    )));
-                                }
-                            }
-                        }
-                    }
-                    self.advance(); // )
-                    units.push(unit);
+                    units.push(self.parse_grouping_keys("unit")?);
                 } else {
                     units.push(alloc::vec![self.parse_expr(0)?]);
                 }
@@ -12845,26 +12826,7 @@ impl Parser {
             loop {
                 if matches!(self.peek(), Token::LParen) {
                     // A parenthesized key list (or the empty set).
-                    self.advance();
-                    let mut set = Vec::new();
-                    if !matches!(self.peek(), Token::RParen) {
-                        loop {
-                            set.push(self.parse_expr(0)?);
-                            match self.peek() {
-                                Token::Comma => {
-                                    self.advance();
-                                }
-                                Token::RParen => break,
-                                other => {
-                                    return Err(self.err(format!(
-                                        "expected ',' or ')' in grouping set, got {other:?}"
-                                    )));
-                                }
-                            }
-                        }
-                    }
-                    self.advance(); // )
-                    sets.push(set);
+                    sets.push(self.parse_grouping_keys("set")?);
                 } else {
                     // A nested element: ROLLUP/CUBE/GROUPING SETS or a
                     // bare expression.
@@ -12885,7 +12847,33 @@ impl Parser {
             self.advance(); // outer )
             return Ok(sets);
         }
+        // `()` is the empty set: one group of every row
+        if matches!(self.peek(), Token::LParen)
+            && matches!(self.tokens.get(self.pos + 1), Some(Token::RParen))
+        {
+            return Ok(alloc::vec![self.parse_grouping_keys("set")?]);
+        }
         Ok(alloc::vec![alloc::vec![self.parse_expr(0)?]])
+    }
+
+    /// `( key [, key]* )` or `()`, the opening parenthesis next.
+    fn parse_grouping_keys(&mut self, what: &str) -> Result<Vec<Expr>, ParseError> {
+        self.advance(); // (
+        let mut keys = Vec::new();
+        while !matches!(self.peek(), Token::RParen) {
+            keys.push(self.parse_expr(0)?);
+            match self.peek() {
+                Token::Comma => drop(self.advance()),
+                Token::RParen => {}
+                other => {
+                    return Err(self.err(format!(
+                        "expected ',' or ')' in grouping {what}, got {other:?}"
+                    )));
+                }
+            }
+        }
+        self.advance(); // )
+        Ok(keys)
     }
 
     fn substitute_grouping_calls(expr: &mut Expr, dropped: &[Expr]) {
