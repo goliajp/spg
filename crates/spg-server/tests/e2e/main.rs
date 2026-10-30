@@ -8,6 +8,7 @@ mod e2e_aclexplode_920;
 mod e2e_add_column_default_920;
 mod e2e_advisory_locks_held_920;
 mod e2e_aggregate_acl_920;
+mod e2e_aggregate_over_no_rows_920;
 mod e2e_aggregate_support_functions_920;
 mod e2e_aliased_table_reference_920;
 mod e2e_alter_function_overloads_920;

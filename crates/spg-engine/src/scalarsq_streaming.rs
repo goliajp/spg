@@ -49,18 +49,13 @@ use crate::{Engine, EngineError};
 /// plus an items walk. Hot SELECT close paths can call it on every
 /// query without measurable overhead.
 pub fn is_scalarsq_streaming_shape(stmt: &SelectStatement) -> bool {
-    // CTEs / DISTINCT / GROUP BY / HAVING / UNION / ORDER BY / WITH TIES —
-    // any of these forces materialisation somewhere upstream of emit.
-    if !stmt.ctes.is_empty() {
+    // CTEs / DISTINCT / aggregates / UNION / ORDER BY / WITH TIES — any of
+    // these forces materialisation somewhere upstream of emit; an aggregate
+    // answers a row even when the scan finds none.
+    if !stmt.ctes.is_empty() || stmt.distinct {
         return false;
     }
-    if stmt.distinct {
-        return false;
-    }
-    if stmt.group_by.is_some() || stmt.group_by_all {
-        return false;
-    }
-    if stmt.having.is_some() {
+    if stmt.group_by_all || crate::aggregate::uses_aggregate_in(stmt, false) {
         return false;
     }
     if !stmt.unions.is_empty() {
