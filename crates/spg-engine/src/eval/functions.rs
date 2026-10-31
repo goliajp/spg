@@ -16345,9 +16345,8 @@ fn apply_function_dispatch(
             if include_implicit {
                 schemas.push(Some("pg_catalog".into()));
             }
-            for raw in path.split(',') {
-                let name = raw.trim().trim_matches('"');
-                let name = if name == "$user" { me.as_str() } else { name };
+            for name in crate::acl::schema_gate::path::entries(path) {
+                let name = if name == "$user" { me.as_str() } else { &name };
                 if name.is_empty() || (include_implicit && name == "pg_catalog") {
                     continue;
                 }
@@ -17826,9 +17825,8 @@ fn apply_function_dispatch(
                 .map(String::as_str)
                 .unwrap_or("\"$user\", public");
             let me = current_role_from_ctx(ctx);
-            let first = path.split(',').find_map(|raw| {
-                let name = raw.trim().trim_matches('"');
-                let name = if name == "$user" { me.as_str() } else { name };
+            let first = crate::acl::schema_gate::path::entries(path).into_iter().find_map(|name| {
+                let name = if name == "$user" { me.as_str() } else { &name };
                 if name.is_empty() {
                     return None;
                 }

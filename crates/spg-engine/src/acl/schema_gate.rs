@@ -14,6 +14,7 @@ use spg_storage::priv_bits;
 
 use crate::{Engine, EngineError};
 
+pub(crate) mod path;
 mod schema_usage;
 
 impl Engine {
@@ -111,15 +112,14 @@ impl Engine {
             .session_param("search_path")
             .unwrap_or("\"$user\", public");
         let mut path: alloc::vec::Vec<String> = alloc::vec::Vec::new();
-        for entry in raw.split(',') {
-            let e = entry.trim().trim_matches('"');
+        for e in path::entries(raw) {
             if e.is_empty()
                 || e.eq_ignore_ascii_case("pg_temp")
                 || e.eq_ignore_ascii_case("pg_catalog")
             {
                 continue;
             }
-            let name = String::from(if e == "$user" { role } else { e });
+            let name = if e == "$user" { String::from(role) } else { e };
             if !path.contains(&name) {
                 path.push(name);
             }

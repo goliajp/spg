@@ -143,7 +143,8 @@ fn set_to_variant_also_works() {
 
     send_query(&mut s, "SHOW search_path");
     let msgs = drain_until_ready(&mut s);
-    assert_eq!(first_cell(&msgs), "public,extra");
+    // one schema named `public,extra`, as PostgreSQL 18.6 shows it
+    assert_eq!(first_cell(&msgs), "\"public,extra\"");
 }
 
 #[test]

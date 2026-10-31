@@ -782,6 +782,7 @@ mod routine_body;
 mod schema;
 mod script;
 mod sequence_options;
+mod set_list;
 mod signature;
 mod statistics;
 mod time_zone_value;
@@ -4006,32 +4007,7 @@ impl Parser {
                             )));
                         }
                     }
-                    let mut value = self.parse_set_value()?;
-                    // v7.39 (GUC) — disambiguate the comma: `, name =` /
-                    // `, name TO` continues a MySQL-style multi-assign,
-                    // anything else is a PG list VALUE
-                    // (`SET search_path = myschema, public`) folded into
-                    // one comma-joined string.
-                    while matches!(self.peek(), Token::Comma) {
-                        let is_assign = matches!(
-                            self.tokens.get(self.pos + 1),
-                            Some(Token::Ident(_) | Token::QuotedIdent(_) | Token::SessionVar(_))
-                        ) && matches!(
-                            self.tokens.get(self.pos + 2),
-                            Some(Token::Eq | Token::To)
-                        );
-                        if is_assign {
-                            break;
-                        }
-                        self.advance(); // comma
-                        let next = self.parse_set_value()?;
-                        let joined = alloc::format!(
-                            "{}, {}",
-                            set_value_text(&value),
-                            set_value_text(&next)
-                        );
-                        value = crate::ast::SetValue::String(joined);
-                    }
+                    let value = self.parse_set_list(&lhs)?;
                     pairs.push((lhs, value));
                     if matches!(self.peek(), Token::Comma) {
                         self.advance();
@@ -7942,7 +7918,7 @@ impl Parser {
             if matches!(self.peek(), Token::Eq | Token::To) || self.peek_keyword_ident("to") {
                 self.advance();
             }
-            Some(self.take_guc_value())
+            Some(set_list::text(&self.parse_set_list(&param)?))
         };
         self.consume_until_statement_boundary();
         Ok(Statement::SetDbRoleSetting(Box::new(
@@ -7953,18 +7929,6 @@ impl Parser {
                 value,
             },
         )))
-    }
-
-    /// The remainder of a `SET <p> = …` clause as PG renders it back:
-    /// a quoted literal loses its quotes, a bare word or number does not.
-    fn take_guc_value(&mut self) -> String {
-        match self.advance() {
-            Token::String(s) => s,
-            Token::Integer(n) => format!("{n}"),
-            Token::Float(f) => format!("{f}"),
-            Token::Ident(s) | Token::QuotedIdent(s) => s,
-            other => format!("{other:?}"),
-        }
     }
 
     fn parse_create_user_after_keyword(&mut self, is_user: bool) -> Result<Statement, ParseError> {
@@ -26996,16 +26960,6 @@ fn parse_plpgsql_body(body: &str) -> Result<PlPgSqlBlock, ParseError> {
 }
 
 /// v7.39 (GUC) — the textual body of a SET value, for list joining.
-fn set_value_text(v: &crate::ast::SetValue) -> alloc::string::String {
-    match v {
-        crate::ast::SetValue::String(s)
-        | crate::ast::SetValue::Ident(s)
-        | crate::ast::SetValue::Number(s) => s.clone(),
-        crate::ast::SetValue::Default => "DEFAULT".into(),
-        crate::ast::SetValue::Null => "NULL".into(),
-    }
-}
-
 /// v7.39 (round 145, parse_cte.c / parse_agg.c) — true when an expression
 /// contains an aggregate call at ITS OWN query level (recursion stops at
 /// sublink boundaries — a sublink's aggregates belong to the sublink).

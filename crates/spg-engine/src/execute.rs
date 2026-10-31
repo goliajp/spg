@@ -3223,12 +3223,6 @@ impl Engine {
                     {
                         Some(self.canonical_ts_config(s)?)
                     }
-                    // `SET search_path = ''` is `""`; set_config keeps ''
-                    spg_sql::ast::SetValue::String(s)
-                        if name.eq_ignore_ascii_case("search_path") && s.trim().is_empty() =>
-                    {
-                        Some(String::from("\"\""))
-                    }
                     _ => None,
                 };
                 let value = config.map_or(value, spg_sql::ast::SetValue::String);

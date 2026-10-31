@@ -11,7 +11,7 @@ mod function_grants;
 mod grant_chain;
 pub(crate) mod list;
 mod relation_owner;
-mod schema_gate;
+pub(crate) mod schema_gate;
 mod sequence_as_table;
 mod words;
 

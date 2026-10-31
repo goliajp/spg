@@ -257,17 +257,16 @@ fn before_catalog(schema: &str, ctx: &EvalContext<'_>) -> bool {
 }
 
 /// The schemas a search path lists before an explicit `pg_catalog`.
-pub(crate) fn ahead_of_catalog(raw: Option<&str>) -> Vec<&str> {
-    let entries: Vec<&str> = raw
-        .unwrap_or_default()
-        .split(',')
-        .map(|e| e.trim().trim_matches('"'))
-        .collect();
+pub(crate) fn ahead_of_catalog(raw: Option<&str>) -> Vec<String> {
+    let mut entries = crate::acl::schema_gate::path::entries(raw.unwrap_or_default());
     match entries
         .iter()
         .position(|e| e.eq_ignore_ascii_case("pg_catalog"))
     {
-        Some(c) => entries[..c].to_vec(),
+        Some(c) => {
+            entries.truncate(c);
+            entries
+        }
         None => Vec::new(),
     }
 }
