@@ -94,10 +94,7 @@ impl Scope {
     pub(super) fn supplies(&self, c: &ColumnName) -> bool {
         match &c.qualifier {
             Some(q) => self.tables.iter().any(|t| t.eq_ignore_ascii_case(q)),
-            None => self
-                .columns
-                .as_ref()
-                .is_none_or(|n| n.contains(&c.name.to_ascii_lowercase())),
+            None => self.columns.as_ref().is_none_or(|n| n.contains(&c.name)),
         }
     }
 }

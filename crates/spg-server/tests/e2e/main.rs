@@ -826,6 +826,7 @@ mod e2e_streamed_error_runs_once_920;
 mod e2e_subqueries;
 mod e2e_subquery_columns_920;
 mod e2e_subquery_operand_types_920;
+mod e2e_subquery_quoted_names_920;
 mod e2e_subquery_ungrouped_920;
 mod e2e_subquery_value_types_920;
 #[allow(unused_mut, unused_variables, clippy::uninlined_format_args)]

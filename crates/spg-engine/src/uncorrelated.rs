@@ -53,7 +53,7 @@ pub(crate) fn provably_uncorrelated(s: &SelectStatement, cat: &Catalog) -> bool 
             &mut |c| {
                 // an engine-made name (a grouping key) may stand for an
                 // outer column, so it is not placed
-                let placed = c.qualifier.is_some() || names.contains(&c.name.to_ascii_lowercase());
+                let placed = c.qualifier.is_some() || names.contains(&c.name);
                 sure &= !c.name.is_empty() && placed;
             },
             &mut |sub| subs_sure &= provably_uncorrelated(sub, cat),

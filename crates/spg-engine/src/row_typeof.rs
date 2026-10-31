@@ -127,7 +127,7 @@ pub(crate) fn subquery_row(sub: &SelectStatement, cat: &spg_storage::Catalog) ->
         Expr::Column(c)
             if c.qualifier.is_none()
                 && crate::subquery::inner_scope_column_names(sub, cat)
-                    .is_none_or(|own| own.contains(&c.name.to_ascii_lowercase())) =>
+                    .is_none_or(|own| own.contains(&c.name)) =>
         {
             let typing = crate::describe_sample::Typing::Static;
             let cols = crate::describe::describe_select_columns(sub, cat, typing, &[], 0);
