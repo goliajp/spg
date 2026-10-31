@@ -4864,14 +4864,14 @@ fn substitute_in_select(
     }
     // a bare name this statement's own scope does not supply is an outer
     // reference and gets spliced
-    let visible = inner_scope_column_names(stmt, cat);
+    let visible = &scope_names::Scope::of(stmt, cat);
     for item in &mut stmt.items {
         if let SelectItem::Expr { expr, alias } = item {
             let name = match expr {
                 Expr::Column(c) if alias.is_none() => Some(c.name.clone()),
                 _ => None,
             };
-            substitute_in_expr(expr, row, ctx, outer_alias, cat, visible.as_ref());
+            substitute_in_expr(expr, row, ctx, outer_alias, cat, visible);
             // a spliced column still names its item (`(select t.v) x` has `x.v`)
             if !matches!(expr, Expr::Column(_)) && name.is_some() {
                 *alias = name;
@@ -4879,18 +4879,18 @@ fn substitute_in_select(
         }
     }
     if let Some(w) = &mut stmt.where_ {
-        substitute_in_expr(w, row, ctx, outer_alias, cat, visible.as_ref());
+        substitute_in_expr(w, row, ctx, outer_alias, cat, visible);
     }
     if let Some(gs) = &mut stmt.group_by {
         for g in gs {
-            substitute_in_expr(g, row, ctx, outer_alias, cat, visible.as_ref());
+            substitute_in_expr(g, row, ctx, outer_alias, cat, visible);
         }
     }
     if let Some(h) = &mut stmt.having {
-        substitute_in_expr(h, row, ctx, outer_alias, cat, visible.as_ref());
+        substitute_in_expr(h, row, ctx, outer_alias, cat, visible);
     }
     for o in &mut stmt.order_by {
-        substitute_in_expr(&mut o.expr, row, ctx, outer_alias, cat, visible.as_ref());
+        substitute_in_expr(&mut o.expr, row, ctx, outer_alias, cat, visible);
     }
     for (_, peer) in &mut stmt.unions {
         substitute_in_select(peer, row, ctx, outer_alias, cat);
@@ -4903,7 +4903,7 @@ fn substitute_in_select(
         }
         for j in &mut from.joins {
             if let Some(on) = &mut j.on {
-                substitute_in_expr(on, row, ctx, outer_alias, cat, visible.as_ref());
+                substitute_in_expr(on, row, ctx, outer_alias, cat, visible);
             }
             if let Some(body) = &mut j.table.lateral_subquery {
                 substitute_in_select(body, row, ctx, outer_alias, cat);
@@ -4913,7 +4913,7 @@ fn substitute_in_select(
     // a FROM-position call's arguments read the outer row too: pg_dump runs
     // `ARRAY(SELECT … FROM unnest(evttags))` over the outer catalog row
     for a in crate::from_call_args::all_mut(stmt) {
-        substitute_in_expr(a, row, ctx, outer_alias, cat, visible.as_ref());
+        substitute_in_expr(a, row, ctx, outer_alias, cat, visible);
     }
 }
 
@@ -4923,7 +4923,7 @@ fn substitute_in_expr(
     ctx: &EvalContext<'_>,
     outer_alias: &str,
     cat: &spg_storage::Catalog,
-    visible: Option<&alloc::collections::BTreeSet<alloc::string::String>>,
+    visible: &scope_names::Scope,
 ) {
     // a grouping key or aggregate the rewriter named `__grp_N` / `__agg_N`
     // reads the grouped row; no user column can have such a name
@@ -4944,7 +4944,7 @@ fn substitute_in_expr(
         && c.qualifier.is_none()
         && c.name != "*"
         && !is_synthetic_column_name(&c.name.to_ascii_lowercase())
-        && visible.is_some_and(|v| !v.contains(&c.name))
+        && visible.names.as_ref().is_some_and(|v| !v.contains(&c.name))
     {
         // a joined outer row names its columns "alias.column": a bare
         // reference takes the one column with that suffix, if only one
@@ -4993,6 +4993,7 @@ fn substitute_in_expr(
     }
     if let Expr::Column(c) = e
         && let Some(qual) = &c.qualifier
+        && !visible.hides(qual)
     {
         // Look up the column's index in the outer schema: plain name
         // when the qualifier is the outer table's alias, composite

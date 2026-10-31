@@ -24,6 +24,7 @@ pub(crate) fn check(
     cat: &Catalog,
     mysql: bool,
 ) -> Result<(), EngineError> {
+    let cols = &*crate::describe::columns::with_copies(stmt, cols, cat);
     let pg = (!mysql).then_some(cat);
     let mut doubtful = Vec::new();
     let items = stmt.items.iter().filter_map(|i| match i {

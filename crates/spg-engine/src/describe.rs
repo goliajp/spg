@@ -9,6 +9,7 @@
 //! over a shape corpus.
 
 mod bits;
+pub(crate) mod columns;
 mod concat;
 mod distances;
 mod json_table;
@@ -181,6 +182,7 @@ fn describe_select_columns_over(
     let Some((mut ns, widths)) = from_namespace(s, catalog, typing, &ctes, depth) else {
         return Vec::new();
     };
+    columns::qualify(&mut ns, s, &widths);
     outer_scope::widen(&mut ns, s, outer);
     let star = |i: &SelectItem| matches!(i, SelectItem::QualifiedWildcard(_));
     let out = match s.from.as_ref().filter(|f| !f.joins.is_empty()) {
@@ -704,23 +706,10 @@ fn literal_type(lit: &spg_sql::ast::Literal) -> Option<(DataType, bool)> {
 /// `coalesce(id, 0)`, whose answer needs none.
 pub(crate) fn describe_expr_type(e: &Expr, schema_cols: &[ColumnSchema]) -> Option<DataType> {
     match e {
-        Expr::Column(c) => {
-            // The same lookup `describe_expr` does, minus the name clone.
-            if let Some(col) = named_column(schema_cols, &c.name) {
-                return Some(col.ty);
-            }
-            describe_expr(e, schema_cols).map(|s| s.ty)
-        }
+        Expr::Column(c) => columns::find(schema_cols, c).map(|(ty, _)| ty),
         Expr::Literal(lit) => literal_type(lit).map(|(ty, _)| ty),
         _ => describe_expr(e, schema_cols).map(|s| s.ty),
     }
-}
-
-/// The column `name` names: spelled so, else spelled so in any case (MySQL
-/// keeps `userId` as declared and folds a reference).
-fn named_column<'a>(cols: &'a [ColumnSchema], name: &str) -> Option<&'a ColumnSchema> {
-    (cols.iter().find(|s| s.name == name))
-        .or_else(|| cols.iter().find(|s| s.name.eq_ignore_ascii_case(name)))
 }
 
 /// The catalog-free walk, for callers outside this file.
@@ -813,39 +802,11 @@ pub(crate) fn describe_expr_in(
                 .flatten()
         }
         Expr::Column(c) => {
-            // Mirror resolve_projection_column's lookup: bare name first,
-            // then qualified-prefix match.
-            let bare = named_column(schema_cols, &c.name);
-            if let Some(col) = bare {
-                return Some(ExprShape {
-                    name: c.name.clone(),
-                    ty: col.ty,
-                    nullable: col.nullable,
-                });
-            }
-            let suffix = alloc::format!(".{}", c.name);
-            let mut matches = schema_cols.iter().filter(|s| s.name.ends_with(&suffix));
-            let Some(first) = matches.next() else {
-                // 9.0.0 — a system column is on every table and in no
-                // schema, so it reaches here unfound; it has a type of
-                // its own all the same. A user column of the same name
-                // was found above and wins.
-                let ty = crate::select::system_column_type(&c.name)?;
-                return Some(ExprShape {
-                    name: c.name.clone(),
-                    ty,
-                    nullable: false,
-                });
-            };
-            if matches.next().is_some() {
-                // ambiguous — bail (describe should not assume an
-                // arbitrary tiebreak)
-                return None;
-            }
+            let (ty, nullable) = columns::find(schema_cols, c)?;
             Some(ExprShape {
                 name: c.name.clone(),
-                ty: first.ty,
-                nullable: first.nullable,
+                ty,
+                nullable,
             })
         }
         Expr::Literal(lit) => {

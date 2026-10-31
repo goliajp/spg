@@ -51,7 +51,7 @@ fn shown(
         Expr::Literal(Literal::String(_)) => return Some(("unknown", None)),
         Expr::Placeholder(_) | Expr::Literal(Literal::Null) => return None,
         Expr::Column(c) => {
-            let col = cols.iter().find(|k| k.name == c.name)?;
+            let col = crate::describe::columns::column(cols, c)?;
             if col.user_enum_type.is_some()
                 || col.user_domain_type.is_some()
                 || col.user_composite_type.is_some()

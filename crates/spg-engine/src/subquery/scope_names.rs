@@ -4,7 +4,38 @@
 use alloc::collections::BTreeSet;
 use alloc::string::String;
 
+use alloc::vec::Vec;
+
 use spg_sql::ast::{Expr, SelectItem, SelectStatement, TableRef};
+use spg_sql::namespace::bare_of;
+
+/// A statement's own scope: the column names it supplies, when they are
+/// known, and the names of its FROM items, which hide an outer item of
+/// the same name (`(select t.v from u t)` reads `u`'s `v`).
+pub(crate) struct Scope {
+    pub(crate) names: Option<BTreeSet<String>>,
+    items: Vec<String>,
+}
+
+impl Scope {
+    pub(crate) fn of(s: &SelectStatement, cat: &spg_storage::Catalog) -> Self {
+        let items = s
+            .from
+            .iter()
+            .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)))
+            .map(|t| t.alias.clone().unwrap_or_else(|| bare_of(&t.name).into()))
+            .collect();
+        Self {
+            names: inner_scope_column_names(s, cat),
+            items,
+        }
+    }
+
+    pub(crate) fn hides(&self, qualifier: &str) -> bool {
+        let q = bare_of(qualifier);
+        self.items.iter().any(|i| i.eq_ignore_ascii_case(q))
+    }
+}
 
 /// The column names this statement's own FROM scope makes visible, or
 /// `None` when they cannot all be determined. A bare name resolves
