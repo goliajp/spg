@@ -18310,8 +18310,8 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
             ("oid", DataType::BigInt),
             ("trftype", DataType::BigInt),
             ("trflang", DataType::BigInt),
-            ("trffromsql", DataType::Text),
-            ("trftosql", DataType::Text),
+            ("trffromsql", DataType::RegProc),
+            ("trftosql", DataType::RegProc),
         ],
     ),
     (

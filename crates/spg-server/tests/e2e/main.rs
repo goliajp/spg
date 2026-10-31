@@ -214,6 +214,7 @@ mod e2e_declared_types_binary_900;
 mod e2e_default_privileges_920;
 mod e2e_default_text_920;
 mod e2e_delete_using_columns_920;
+mod e2e_deparse_off_path_920;
 mod e2e_dependency_notices_920;
 mod e2e_dependent_renames_920;
 mod e2e_derived_column_check_920;

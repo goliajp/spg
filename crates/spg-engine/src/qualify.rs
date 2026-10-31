@@ -13,6 +13,8 @@ use spg_sql::namespace::{SEP, bare_of, schema_of};
 use spg_sql::ast::{CastTarget, CteBody, Expr, Literal, SelectItem, SelectStatement, TableRef};
 use spg_storage::Catalog;
 
+mod public_names;
+
 use crate::ddl::collations::written_collation;
 
 /// Whether a bare name of a user object would NOT resolve under
@@ -20,10 +22,9 @@ use crate::ddl::collations::written_collation;
 /// user's `$user`.
 pub(crate) fn public_hidden(search_path: Option<&str>, session_user: &str) -> bool {
     let path = search_path.unwrap_or("\"$user\", public");
-    !path.split(',').any(|raw| {
-        let entry = raw.trim().trim_matches('"');
-        entry == "public" || (entry == "$user" && session_user == "public")
-    })
+    !crate::acl::schema_gate::path::entries(path)
+        .iter()
+        .any(|e| e == "public" || (e == "$user" && session_user == "public"))
 }
 
 /// A key as SQL names it: another schema's object always with its schema,
@@ -289,13 +290,9 @@ pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
         &mut |node| {
             match node {
-                // the path finds it, so only `public`, which is off the path,
-                // needs its schema written
                 Expr::FunctionCall { name, .. } if !spg_sql::namespace::is_qualified(name) => {
-                    if let Some(f) = cat.functions_on_path(name).first()
-                        && f.schema() == spg_sql::namespace::PUBLIC
-                    {
-                        *name = f.written_name();
+                    if let Some(w) = public_names::function(cat, name) {
+                        *name = w;
                         changed.set(true);
                     }
                 }
@@ -309,10 +306,8 @@ pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool
                     target: CastTarget::Named(ty),
                     ..
                 } if !spg_sql::namespace::is_qualified(ty) => {
-                    if let Some(key) = cat.user_type_key(ty)
-                        && spg_sql::namespace::schema_of(&key) == spg_sql::namespace::PUBLIC
-                    {
-                        *ty = spg_sql::namespace::written_key(&key);
+                    if let Some(w) = public_names::user_type(cat, ty) {
+                        *ty = w;
                         changed.set(true);
                     }
                 }
@@ -411,6 +406,7 @@ pub(crate) fn render_qualified_expr(e: &Expr) -> String {
     match e {
         Expr::FunctionCall { name, args, .. } => {
             let rendered: Vec<String> = args.iter().map(render_call_argument).collect();
+            let name = spg_sql::keywords::quote_key(name);
             alloc::format!("{name}({})", rendered.join(", "))
         }
         other => render_call_argument(other),
