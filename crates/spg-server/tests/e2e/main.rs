@@ -68,6 +68,7 @@ mod e2e_audit_verify;
 mod e2e_auth;
 mod e2e_auto_analyze;
 mod e2e_autovacuum_worker_round173;
+mod e2e_available_extensions_920;
 #[allow(
     clippy::cast_possible_truncation,
     clippy::doc_markdown,

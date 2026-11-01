@@ -28,15 +28,16 @@ pub(super) const SOURCES: &[(&str, &str, &str)] = &[
     ),
     (
         "pg_available_extensions",
-        "name,default_version,installed_version",
-        "SELECT e.name, e.version AS default_version, x.extversion AS installed_version \
-         FROM ({extensions}) e LEFT JOIN pg_extension x ON x.extname = e.name",
+        "name,default_version,installed_version,comment",
+        "SELECT e.name, e.default_version, x.extversion AS installed_version, e.comment \
+         FROM pg_available_extensions() e LEFT JOIN pg_extension x ON x.extname = e.name",
     ),
     (
         "pg_available_extension_versions",
-        "name,version,installed,superuser",
-        "SELECT e.name, e.version, x.extname IS NOT NULL AS installed, true AS superuser \
-         FROM ({extensions}) e LEFT JOIN pg_extension x ON x.extname = e.name",
+        "name,version,installed,superuser,trusted,relocatable,schema,requires,comment",
+        "SELECT e.name, e.version, x.extname IS NOT NULL AS installed, e.superuser, e.trusted, \
+         e.relocatable, e.schema, e.requires, e.comment FROM pg_available_extension_versions() e \
+         LEFT JOIN pg_extension x ON x.extname = e.name AND x.extversion = e.version",
     ),
     ("pg_wait_events", "type,name,description", "{wait_events}"),
     (

@@ -92,6 +92,7 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
         "pg_timezone_names" => crate::system_catalog::pg_timezone_names_schema(),
         "pg_hba_file_rules" => crate::hba_rules::columns(),
         "pg_config" => crate::pg_config_fn::columns(),
+        name if let Some(cols) = crate::system_catalog::available_extensions::columns(name) => cols,
         name if let Some(cols) = crate::control_fns::columns(name) => cols,
         _ => return None,
     })

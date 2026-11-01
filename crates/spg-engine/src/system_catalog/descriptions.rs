@@ -6,9 +6,8 @@ use alloc::vec::Vec;
 
 use spg_storage::{Catalog, ColumnSchema, Row, Value};
 
-use super::{
-    EXTENSION_COMMENTS, builtin_descriptions, extension_oids, pg_conversion, pg_description_schema,
-};
+use super::{builtin_descriptions, extension_oids, pg_conversion, pg_description_schema};
+use crate::system_catalog::available_extensions::EXTENSION_COMMENTS;
 
 pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let cols = pg_description_schema();

@@ -35,6 +35,9 @@ impl Engine {
             "pg_timezone_names" => crate::system_catalog::synth_pg_timezone_names(self).1,
             "pg_hba_file_rules" => crate::hba_rules::rows(),
             "pg_config" => crate::pg_config_fn::rows(),
+            name if let Some(rows) = crate::system_catalog::available_extensions::rows(name) => {
+                rows
+            }
             "pg_control_system"
             | "pg_control_checkpoint"
             | "pg_control_init"

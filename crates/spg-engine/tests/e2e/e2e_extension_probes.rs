@@ -16,9 +16,15 @@ fn first(e: &mut Engine, sql: &str) -> spg_storage::Value<'static> {
 #[test]
 fn extension_introspection_returns_null() {
     let mut e = Engine::new();
+    // 9.2.0 — these two answer their rows, as PG 18.6 does
     for f in &[
         "pg_available_extensions()",
         "pg_available_extension_versions()",
+    ] {
+        let sql = format!("SELECT count(*) > 0 FROM (SELECT {f}) s");
+        assert_eq!(first(&mut e, &sql), spg_storage::Value::Bool(true), "{sql}");
+    }
+    for f in &[
         "pg_extension_update_paths('pgcrypto')",
         "pg_load_extension('pgcrypto')",
         "pg_extension_check_version('pgcrypto')",

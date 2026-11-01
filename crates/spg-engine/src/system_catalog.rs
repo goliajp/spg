@@ -2,6 +2,7 @@
 //! catalog (or Engine state) to the `(schema, rows)` pair `materialise_meta_view` installs.
 
 mod attrdef;
+pub(crate) mod available_extensions;
 use attrdef::attrdef_rows;
 pub(crate) use attrdef::{nextval_target, synth_pg_attrdef};
 mod builtin_descriptions;
@@ -18633,32 +18634,6 @@ fn extension_oid(cat: &Catalog, name: &str) -> i64 {
             .expect("every extension is given an OID when installed"),
     )
 }
-
-/// 8.0.3 — the comment each extension's control file gives it, measured on
-/// PG 18.6 (`pg_available_extensions.comment`). An extension not listed
-/// here gets no comment rather than an invented one.
-const EXTENSION_COMMENTS: &[(&str, &str)] = &[
-    ("citext", "data type for case-insensitive character strings"),
-    ("hstore", "data type for storing sets of (key, value) pairs"),
-    (
-        "pg_stat_statements",
-        "track planning and execution statistics of all SQL statements executed",
-    ),
-    (
-        "pg_trgm",
-        "text similarity measurement and index searching based on trigrams",
-    ),
-    ("pgcrypto", "cryptographic functions"),
-    ("plpgsql", "PL/pgSQL procedural language"),
-    (
-        "uuid-ossp",
-        "generate universally unique identifiers (UUIDs)",
-    ),
-    (
-        "vector",
-        "vector data type and ivfflat and hnsw access methods",
-    ),
-];
 
 /// `pg_get_functiondef`'s output, PostgreSQL's layout byte for byte:
 ///

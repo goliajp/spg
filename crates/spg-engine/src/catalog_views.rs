@@ -38,10 +38,6 @@ fn relations(kinds: &str, system: bool) -> String {
 
 fn source(text: &str) -> String {
     let quote = |s: &str| s.replace('\'', "''");
-    let extensions: Vec<String> = crate::system_catalog::INSTALLED_EXTENSIONS
-        .iter()
-        .map(|(n, v)| alloc::format!("SELECT '{}' AS name, '{}' AS version", quote(n), quote(v)))
-        .collect();
     let events: Vec<String> = wait_events::events()
         .map(|(t, n, d)| alloc::format!("('{}', '{}', '{}')", quote(t), quote(n), quote(d)))
         .collect();
@@ -50,18 +46,17 @@ fn source(text: &str) -> String {
          ci.relname AS indexrelname {RELATIONS} JOIN pg_index i ON i.indrelid = c.oid \
          JOIN pg_class ci ON ci.oid = i.indexrelid WHERE {SYSTEM}"
     );
-    text.replace("{extensions}", &extensions.join(" UNION ALL "))
-        .replace(
-            "{wait_events}",
-            &alloc::format!(
-                "SELECT * FROM (VALUES {}) w(type, name, description)",
-                events.join(", ")
-            ),
-        )
-        .replace("{sys_tables}", &relations("'r', 't', 'm'", true))
-        .replace("{sys_indexes}", &sys_indexes)
-        .replace("{user_sequences}", &relations("'S'", false))
-        .replace("{sys_sequences}", &relations("'S'", true))
+    text.replace(
+        "{wait_events}",
+        &alloc::format!(
+            "SELECT * FROM (VALUES {}) w(type, name, description)",
+            events.join(", ")
+        ),
+    )
+    .replace("{sys_tables}", &relations("'r', 't', 'm'", true))
+    .replace("{sys_indexes}", &sys_indexes)
+    .replace("{user_sequences}", &relations("'S'", false))
+    .replace("{sys_sequences}", &relations("'S'", true))
 }
 
 /// The query `view` is answered by, in PostgreSQL's columns.
