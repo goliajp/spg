@@ -7,6 +7,7 @@
 //! a rename changed it, and a dump or `DROP CONSTRAINT` then named another
 //! constraint than the one that had been created.
 
+use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -25,14 +26,30 @@ impl Engine {
                 .iter()
                 .map(|uc| crate::system_catalog::pg_unique_conname(tbl, uc, &bare_old))
                 .collect();
-            let fks: Vec<String> = tbl
-                .schema()
-                .foreign_keys
-                .iter()
-                .map(|fk| crate::system_catalog::pg_fk_conname(tbl, fk, &bare_old))
-                .collect();
             let checks =
                 crate::system_catalog::pg_check_connames(tbl, &bare_old, &tbl.schema().checks);
+            // an unnamed key's name is suffixed 1, 2, … past every name the
+            // relation's constraints already have, as PostgreSQL chooses it
+            let fk_list = &tbl.schema().foreign_keys;
+            let mut taken: BTreeSet<String> = (fk_list.iter().filter_map(|fk| fk.name.clone()))
+                .chain(uniq.iter().cloned())
+                .chain(checks.iter().cloned())
+                .collect();
+            let fks: Vec<String> = (fk_list.iter())
+                .map(|fk| {
+                    let base = crate::system_catalog::pg_fk_conname(tbl, fk, &bare_old);
+                    if fk.name.is_some() {
+                        return base;
+                    }
+                    let (mut name, mut i) = (base.clone(), 0);
+                    while taken.contains(&name) {
+                        i += 1;
+                        name = alloc::format!("{base}{i}");
+                    }
+                    taken.insert(name.clone());
+                    name
+                })
+                .collect();
             if let Some(tbl) = self.active_catalog_mut().get_written_mut(key, true) {
                 let sch = tbl.schema_mut();
                 for (uc, n) in sch.uniqueness_constraints.iter_mut().zip(uniq) {
