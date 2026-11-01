@@ -183,6 +183,7 @@ mod e2e_conn_control_round318;
 mod e2e_conn_identity_round317;
 mod e2e_connection_endpoints_920;
 mod e2e_constant_index_keys_920;
+mod e2e_constraints_after_references_920;
 mod e2e_conversions_920;
 mod e2e_copied_tx_merge_920;
 mod e2e_copy_errors_round91;

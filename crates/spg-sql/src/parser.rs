@@ -18,7 +18,7 @@ use core::fmt;
 use core::mem;
 
 use crate::ast::{
-    AssignTarget, BinOp, CallSyntax, CastTarget, Collation, ColumnDef, ColumnName, ColumnTypeName,
+    AssignTarget, BinOp, CallSyntax, CastTarget, Collation, ColumnName, ColumnTypeName,
     CreateFunctionStatement, CreateIndexStatement, CreateSubscriptionStatement,
     CreateTableStatement, CreateTriggerStatement, DiscardTarget, Expr, ExtractField, FkAction,
     ForeignKeyConstraint, FrameBound, FrameExclusion, FrameKind, FromClause, FromJoin, FunctionArg,
@@ -752,6 +752,8 @@ mod alter_relation;
 mod array_names;
 mod cast;
 mod collation;
+mod column_constraints;
+mod column_def;
 mod comment_on;
 mod conversion;
 mod create_database;
@@ -10081,7 +10083,7 @@ impl Parser {
                 } else {
                     None
                 };
-                let (definition, _fk) = self.parse_column_def_with_fk()?;
+                let (definition, _fks) = self.parse_column_def_with_fk()?;
                 let column = old_name.clone().unwrap_or_else(|| definition.name.clone());
                 let rename_to = if changing {
                     Some(definition.name.clone())
@@ -10626,9 +10628,8 @@ impl Parser {
                 }
                 // v7.13.2 — mailrs round-6 S3: `ADD COLUMN col TYPE
                 // REFERENCES other(col) [ON DELETE …]`. parse_column_def
-                // returns ColumnDef + an optional inline FK.
-                let (column, col_level_fk) = self.parse_column_def_with_fk()?;
-                let col_name = column.name.clone();
+                // returns ColumnDef + its inline FKs.
+                let (column, col_level_fks) = self.parse_column_def_with_fk()?;
                 // v7.39.9 — MySQL says where the column goes.
                 let position = self.parse_column_position();
                 let mut out = alloc::vec![crate::ast::AlterTableTarget::AddColumn {
@@ -10636,12 +10637,11 @@ impl Parser {
                     if_not_exists,
                     position,
                 }];
-                if let Some(mut fk) = col_level_fk {
-                    if fk.columns.is_empty() {
-                        fk.columns.push(col_name);
-                    }
-                    out.push(crate::ast::AlterTableTarget::AddForeignKey(fk));
-                }
+                out.extend(
+                    col_level_fks
+                        .into_iter()
+                        .map(crate::ast::AlterTableTarget::AddForeignKey),
+                );
                 Ok(out)
             }
             Token::Drop => {
@@ -14185,7 +14185,7 @@ impl Parser {
             } else if self.peek_constraint_or_fk_start() {
                 foreign_keys.push(self.parse_table_level_fk()?);
             } else {
-                let (col, col_level_fk) = self.parse_column_def_with_fk()?;
+                let (col, col_level_fks) = self.parse_column_def_with_fk()?;
                 // inline UNIQUE and CHECKs become table constraints
                 if col.is_unique {
                     table_constraints.push(crate::ast::TableConstraint::Unique {
@@ -14207,9 +14207,7 @@ impl Parser {
                     });
                 }
                 columns.push(col);
-                if let Some(fk) = col_level_fk {
-                    foreign_keys.push(fk);
-                }
+                foreign_keys.extend(col_level_fks);
             }
             match self.peek() {
                 Token::Comma => {
@@ -16017,58 +16015,6 @@ impl Parser {
         }))
     }
 
-    /// v7.6.0 — wraps `parse_column_def` and consumes an optional
-    /// column-level `REFERENCES ...` clause. The trailing FK is
-    /// normalised into table-level shape (single-element columns +
-    /// parent_columns) so the engine sees one uniform constraint list.
-    fn parse_column_def_with_fk(
-        &mut self,
-    ) -> Result<(ColumnDef, Option<ForeignKeyConstraint>), ParseError> {
-        let col = self.parse_column_def()?;
-        // v7.39 (round 308, V29) — an explicitly named inline FK:
-        // `col INT CONSTRAINT fk_a REFERENCES tbl(pcol)`. The column-def
-        // loop leaves this spelling intact precisely so the name can be
-        // kept here; PG reports it in violation messages and matches it
-        // in `SET CONSTRAINTS`.
-        let declared_name = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint"))
-        {
-            self.advance();
-            Some(self.expect_ident_like()?)
-        } else {
-            None
-        };
-        // Inline form: `col INT REFERENCES tbl(pcol) [ON DELETE ...] [ON UPDATE ...]`.
-        let inline_references = matches!(
-            self.peek(),
-            Token::Ident(s) if s.eq_ignore_ascii_case("references")
-        );
-        if !inline_references {
-            return Ok((col, None));
-        }
-        let (
-            parent_table,
-            parent_columns,
-            on_delete,
-            on_update,
-            match_type,
-            deferrable,
-            initially_deferred,
-        ) = self.parse_references_tail()?;
-        let fk = ForeignKeyConstraint {
-            name: declared_name,
-            columns: vec![col.name.clone()],
-            parent_table,
-            parent_columns,
-            on_delete,
-            on_update,
-            match_type,
-            deferrable,
-            initially_deferred,
-            not_valid: false,
-        };
-        Ok((col, Some(fk)))
-    }
-
     /// v7.13.0 — parse a column type (consuming the type ident and
     /// any trailing parameters / `[]`), without surrounding column
     /// constraints. Used by ALTER COLUMN TYPE (mailrs round-5 G8).
@@ -16951,510 +16897,6 @@ impl Parser {
             mysql_declared_timestamp,
             mysql_float_md,
         ))
-    }
-
-    fn parse_column_def(&mut self) -> Result<ColumnDef, ParseError> {
-        // v7.20 — PG reserves the table-constraint keywords, so a
-        // BARE `UNIQUE` / `PRIMARY` / … in column position is a
-        // malformed constraint clause (e.g. `UNIQUE a` missing its
-        // parens), not a column named "unique". Since v7.17's
-        // unknown-type leniency (`user_type_ref`) such a clause
-        // would otherwise parse as a column with a user-defined
-        // type — silently accepting invalid DDL. Quoted
-        // identifiers ("unique" / `unique`) remain valid names.
-        if let Token::Ident(s) = self.peek()
-            && [
-                "unique",
-                "primary",
-                "foreign",
-                "constraint",
-                "check",
-                "references",
-                "exclude",
-            ]
-            .iter()
-            .any(|kw| s.eq_ignore_ascii_case(kw))
-        {
-            return Err(self.err(alloc::format!(
-                "unexpected reserved keyword '{s}' at start of column definition \
-                 (malformed table constraint?)"
-            )));
-        }
-        let name_tok = self.pos;
-        let name = self.expect_ident_like()?;
-        // v7.39.3 — MySQL 9.7.2 reports a column by the SPELLING it was
-        // declared with: `MyCol` stays `MyCol` in SHOW COLUMNS, in
-        // information_schema, and in SHOW CREATE (measured). SPG folded
-        // an unquoted name, so a table restored from a dump reported
-        // names the application had never written.
-        //
-        // The written form comes back from the source span, which only
-        // the MySQL dialect keeps. The span runs to the START of the
-        // next token, so a comment or unusual spacing between them
-        // arrives with it — hence the check that what came back is the
-        // same identifier. It is not decoration: without it,
-        // `CREATE TABLE t (MyCol /* c */ INT)` names the column
-        // `MyCol /* c */`.
-        let name = self
-            .source_span(name_tok, name_tok)
-            .map(|raw| raw.trim().trim_matches('`').trim_matches('"'))
-            .filter(|raw| raw.eq_ignore_ascii_case(&name))
-            .map_or(name, alloc::string::String::from);
-        let (
-            ty,
-            implied_auto_increment,
-            implied_not_null,
-            user_type_ref,
-            collation,
-            collation_explicit,
-            collation_name,
-            is_unsigned,
-            inline_enum_variants,
-            inline_set_variants,
-            mysql_int_width,
-            mysql_fsp,
-            mysql_declared_timestamp,
-            mysql_float_md,
-        ) = self.parse_type_with_implied_flags()?;
-        let time_precision = self.time_precision.take();
-        let elem_len = self.elem_len.take();
-        // Column constraints: `DEFAULT <expr>`, `NOT NULL`, and the
-        // MySQL-flavoured `AUTO_INCREMENT` may appear in any order;
-        // each at most once.
-        let mut default: Option<Expr> = None;
-        let mut nullable = !implied_not_null;
-        let mut nullability_seen = implied_not_null;
-        let mut auto_increment = implied_auto_increment;
-        let mut is_primary_key = false;
-        let mut is_unique = false;
-        let mut unique_nulls_not_distinct = false;
-        let mut constraint_deferrable = false;
-        let mut constraint_initially_deferred = false;
-        let mut check: Option<Expr> = None;
-        let mut check_no_inherit = false;
-        let mut on_update_runtime: Option<Expr> = None;
-        let mut generated_stored_expr: Option<Box<Expr>> = None;
-        let mut identity: Option<crate::ast::IdentityKind> = None;
-        let mut identity_options: Option<crate::ast::SequenceOptions> = None;
-        let mut names = crate::ast::ColumnConstraintNames::default();
-        let mut pending_name: Option<String> = None;
-        loop {
-            // `CONSTRAINT name` names the constraint the next arm parses
-            if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint")) {
-                // v7.39 (round 308, V29) — a name on an inline
-                // REFERENCES belongs to the FOREIGN KEY, and the caller
-                // (`parse_column_def_with_fk`) is what builds it, so
-                // leave the whole clause for it. Dropping the name here
-                // is what made `CONSTRAINT fk_a REFERENCES …` come back
-                // as the synthesised `c_pid_fkey` — which then could
-                // not be matched by `SET CONSTRAINTS fk_a`. Peek only:
-                // `advance()` takes tokens by `mem::replace`, so there
-                // is no rewinding once consumed.
-                if matches!(
-                    self.tokens.get(self.pos + 2),
-                    Some(Token::Ident(s)) if s.eq_ignore_ascii_case("references")
-                ) {
-                    break;
-                }
-                self.advance();
-                pending_name = Some(self.expect_ident_like()?);
-                continue;
-            }
-            // v7.39 (round 379) — MySQL's SHORT generated-column form
-            // omits `GENERATED ALWAYS`: `<col> <type> AS (<expr>)
-            // [STORED | VIRTUAL]`. mysqldump emits the long form (handled
-            // below), but hand-written schemas and app migrations use this.
-            // STORED / VIRTUAL is optional (MySQL defaults to VIRTUAL);
-            // SPG computes-and-stores either way, like the long form.
-            if matches!(self.peek(), Token::As) {
-                self.advance();
-                if !matches!(self.peek(), Token::LParen) {
-                    return Err(self.err(alloc::format!(
-                        "expected '(' after AS in a generated column, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                let expr = self.parse_expr(0)?;
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(alloc::format!(
-                        "expected ')' after AS (<expr>), got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                if matches!(self.peek(), Token::Ident(s)
-                    if s.eq_ignore_ascii_case("stored") || s.eq_ignore_ascii_case("virtual"))
-                {
-                    self.advance();
-                }
-                generated_stored_expr = Some(alloc::boxed::Box::new(expr));
-                continue;
-            }
-            // v7.22 (round-13 T2) — inline `GENERATED { ALWAYS |
-            // BY DEFAULT } AS IDENTITY [(seq options)]` (PG 10+;
-            // the modern replacement for SERIAL in hand-written
-            // schemas). Both flavours map onto the auto-increment
-            // machinery — SPG's serial semantics ≈ BY DEFAULT;
-            // ALWAYS's reject-explicit-values nuance is documented
-            // leniency. Generated EXPRESSION columns
-            // (`AS (expr) STORED`) are not supported: error loudly
-            // instead of silently storing NULLs.
-            if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("generated")) {
-                self.advance();
-                let mut saw_generated_always = false;
-                match self.peek().clone() {
-                    Token::Ident(s) if s.eq_ignore_ascii_case("always") => {
-                        self.advance();
-                        saw_generated_always = true;
-                    }
-                    Token::Ident(b) | Token::QuotedIdent(b) if b.eq_ignore_ascii_case("by") => {
-                        self.advance();
-                        if !matches!(self.peek(), Token::Default) {
-                            return Err(self.err(alloc::format!(
-                                "expected DEFAULT after GENERATED BY, got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance();
-                    }
-                    other => {
-                        return Err(self.err(alloc::format!(
-                            "expected ALWAYS or BY DEFAULT after GENERATED, got {other:?}"
-                        )));
-                    }
-                }
-                if !matches!(self.peek(), Token::As) {
-                    return Err(self.err(alloc::format!(
-                        "expected AS after GENERATED ALWAYS/BY DEFAULT, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                // v7.37.7(sentori Epic 3 P1)— `GENERATED ALWAYS AS
-                // ( <expr> ) STORED` stored computed-column. The
-                // expression is captured for the engine to recompute
-                // on every INSERT / UPDATE. v7.37.7 accepts the
-                // STORED keyword only; PG also has VIRTUAL, which
-                // v7.37.7 carves out (sentori only uses STORED).
-                if matches!(self.peek(), Token::LParen) {
-                    self.advance();
-                    let expr = self.parse_expr(0)?;
-                    if !matches!(self.peek(), Token::RParen) {
-                        return Err(self.err(alloc::format!(
-                            "expected ')' after GENERATED ALWAYS AS (<expr>), got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    let stored = match self.peek() {
-                        Token::Ident(s) | Token::QuotedIdent(s)
-                            if s.eq_ignore_ascii_case("stored") =>
-                        {
-                            self.advance();
-                            true
-                        }
-                        // v7.38 (read01 P4.14) — accept PG 18's VIRTUAL
-                        // generated columns. SPG computes them on write and
-                        // persists like STORED; the two are observably
-                        // identical for query results (the value, recompute
-                        // on base-column change, and NOT NULL enforcement all
-                        // match), so a PG 18 schema/dump using VIRTUAL loads
-                        // and behaves correctly. The compute-on-read storage
-                        // saving is an invisible internal difference.
-                        Token::Ident(s) | Token::QuotedIdent(s)
-                            if s.eq_ignore_ascii_case("virtual") =>
-                        {
-                            self.advance();
-                            false
-                        }
-                        other => {
-                            return Err(self.err(alloc::format!(
-                                "expected STORED or VIRTUAL after GENERATED ALWAYS AS (<expr>), \
-                                 got {other:?}"
-                            )));
-                        }
-                    };
-                    let _ = stored; // STORED / VIRTUAL both compute-and-store.
-                    generated_stored_expr = Some(Box::new(expr));
-                    continue;
-                }
-                self.expect_keyword_ident("identity")?;
-                // Optional `(START WITH 1 INCREMENT BY 1 …)`: the options
-                // of the column's sequence.
-                identity_options = Some(self.parse_identity_sequence_options()?.1);
-                auto_increment = true;
-                // v7.38 (read01) — remember WHICH flavour so the engine
-                // can reject explicit non-DEFAULT INSERT values (unless
-                // OVERRIDING SYSTEM VALUE) the way PG does, and 9.0.0 so
-                // the catalogs can name it.
-                identity = Some(if saw_generated_always {
-                    crate::ast::IdentityKind::Always
-                } else {
-                    crate::ast::IdentityKind::ByDefault
-                });
-                // PG identity columns are implicitly NOT NULL.
-                nullable = false;
-                continue;
-            }
-            // v7.17.0 Phase 2.1 — MySQL `ON UPDATE
-            // CURRENT_TIMESTAMP[(N)]`. Only CURRENT_TIMESTAMP
-            // is accepted today. The "ON" token is an Ident
-            // (not reserved) — peek before consuming.
-            if matches!(self.peek(), Token::On)
-                && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("update"))
-            {
-                self.advance(); // ON
-                self.advance(); // update
-                // Accept CURRENT_TIMESTAMP / CURRENT_TIMESTAMP(N).
-                let next = self.peek().clone();
-                match next {
-                    Token::Ident(s) | Token::QuotedIdent(s)
-                        if s.eq_ignore_ascii_case("current_timestamp") =>
-                    {
-                        self.advance();
-                        // Optional `(N)` precision.
-                        if matches!(self.peek(), Token::LParen) {
-                            self.advance();
-                            if !matches!(self.peek(), Token::Integer(_)) {
-                                return Err(self.err(alloc::format!(
-                                    "expected integer precision inside CURRENT_TIMESTAMP(…), got {:?}",
-                                    self.peek()
-                                )));
-                            }
-                            self.advance();
-                            if !matches!(self.peek(), Token::RParen) {
-                                return Err(self.err(alloc::format!(
-                                    "expected ')' after CURRENT_TIMESTAMP precision, got {:?}",
-                                    self.peek()
-                                )));
-                            }
-                            self.advance();
-                        }
-                        on_update_runtime = Some(Expr::FunctionCall {
-                            syntax: CallSyntax::Written,
-                            name: "now".into(),
-                            args: Vec::new(),
-                        });
-                        continue;
-                    }
-                    other => {
-                        return Err(self.err(alloc::format!(
-                            "v7.17 only supports ON UPDATE CURRENT_TIMESTAMP, got {other:?}"
-                        )));
-                    }
-                }
-            }
-            if matches!(self.peek(), Token::Default) {
-                if default.is_some() {
-                    return Err(self.err("DEFAULT specified twice".into()));
-                }
-                self.advance();
-                default = Some(self.parse_expr(0)?);
-                continue;
-            }
-            // `NOT DEFERRABLE` also opens with NOT, so it is looked ahead for
-            if matches!(self.peek(), Token::Not)
-                && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("deferrable"))
-            {
-                // NOT DEFERRABLE — explicit immediate; nothing to carry.
-                self.consume_optional_deferrable_clauses()?;
-                continue;
-            }
-            if matches!(self.peek(), Token::Not) {
-                if nullability_seen {
-                    return Err(self.err("NOT NULL specified twice".into()));
-                }
-                self.advance();
-                if !matches!(self.peek(), Token::Null) {
-                    return Err(self.err(format!(
-                        "expected NULL after NOT in column def, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                nullable = false;
-                nullability_seen = true;
-                names.not_null = pending_name.take().or(names.not_null);
-                names.not_null_no_inherit = self.parse_no_inherit_suffix();
-                continue;
-            }
-            // a bare `NULL` marks the column nullable (mysqldump writes it)
-            if matches!(self.peek(), Token::Null) {
-                if nullability_seen && !nullable {
-                    // v7.39 (round 761, F31 tranche 2 #31) — PG's
-                    // sentence, PG18-measured (the table name is the
-                    // caller's; the column half is exact).
-                    return Err(self.err(alloc::format!(
-                        "conflicting NULL/NOT NULL declarations for column \"{name}\""
-                    )));
-                }
-                self.advance();
-                nullable = true;
-                nullability_seen = true;
-                continue;
-            }
-            // `AUTO_INCREMENT` or its abbreviated form `AUTOINCREMENT`
-            // arrives as a bare Ident. Match either, case-insensitive.
-            if let Token::Ident(s) = self.peek()
-                && (s.eq_ignore_ascii_case("auto_increment")
-                    || s.eq_ignore_ascii_case("autoincrement"))
-            {
-                if auto_increment {
-                    return Err(self.err("AUTO_INCREMENT specified twice".into()));
-                }
-                self.advance();
-                auto_increment = true;
-                continue;
-            }
-            // v7.9.13 — inline `PRIMARY KEY` column constraint
-            // (mailrs F1). Implies `NOT NULL`. The engine creates
-            // a BTree index for the PK column at CREATE TABLE time
-            // so FK parent-side index lookups resolve.
-            // v7.39 (round 621) — `[NOT] DEFERRABLE [INITIALLY {DEFERRED |
-            // IMMEDIATE}]` after an inline PK / UNIQUE / REFERENCES. Every
-            // spelling was a parse error, so a pg_dump carrying one stopped
-            // mid-restore. The clauses are consumed by the same helper the FK
-            // path has used since round 288 and recorded nowhere: SPG enforces
-            // the constraint IMMEDIATELY either way, which fails earlier than
-            // PG inside a transaction that violates-then-repairs — a refusal,
-            // not a wrong answer. True deferral is the open remainder of F08.
-            if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("deferrable") || s.eq_ignore_ascii_case("initially"))
-                || (matches!(self.peek(), Token::Not)
-                    && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("deferrable")))
-            {
-                // v7.39 (round 711) — CARRIED now (the storing half of
-                // F08); round 621 only consumed.
-                let (d, idef) = self.consume_deferrable_clauses_timed()?;
-                constraint_deferrable |= d;
-                constraint_initially_deferred |= idef;
-                continue;
-            }
-            if let Token::Ident(s) = self.peek()
-                && s.eq_ignore_ascii_case("primary")
-            {
-                if is_primary_key {
-                    return Err(self.err("PRIMARY KEY specified twice".into()));
-                }
-                // Peek-ahead for the required `KEY` token.
-                let next = self.tokens.get(self.pos + 1);
-                let next_is_key = matches!(
-                    next,
-                    Some(Token::Ident(k)) if k.eq_ignore_ascii_case("key")
-                );
-                if !next_is_key {
-                    return Err(self.err(format!(
-                        "expected KEY after PRIMARY in column def, got {:?}",
-                        next
-                    )));
-                }
-                self.advance(); // PRIMARY
-                self.advance(); // KEY
-                is_primary_key = true;
-                names.primary_key = pending_name.take();
-                if nullability_seen && nullable {
-                    return Err(self.err(
-                        "column declared NULL but inline PRIMARY KEY implies NOT NULL".into(),
-                    ));
-                }
-                nullable = false;
-                nullability_seen = true;
-                continue;
-            }
-            // inline `UNIQUE`, folded into a table-level one by CREATE TABLE
-            if let Token::Ident(s) = self.peek()
-                && s.eq_ignore_ascii_case("unique")
-            {
-                if is_unique {
-                    return Err(self.err("UNIQUE specified twice".into()));
-                }
-                self.advance();
-                is_unique = true;
-                names.unique = pending_name.take();
-                // v7.38 (read01 P4.19) — optional `NULLS [NOT] DISTINCT`
-                // (PG 15+); default is NULLS DISTINCT per the SQL standard.
-                if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("nulls")) {
-                    let n1 = self.tokens.get(self.pos + 1);
-                    let n2 = self.tokens.get(self.pos + 2);
-                    if matches!(n1, Some(Token::Not)) && matches!(n2, Some(Token::Distinct)) {
-                        self.advance(); // NULLS
-                        self.advance(); // NOT
-                        self.advance(); // DISTINCT
-                        unique_nulls_not_distinct = true;
-                    } else if matches!(n1, Some(Token::Distinct)) {
-                        self.advance(); // NULLS
-                        self.advance(); // DISTINCT
-                    }
-                }
-                continue;
-            }
-            // inline `CHECK (<expr>)`, a table-level CHECK in PG; each one
-            // stays its own constraint
-            if let Token::Ident(s) = self.peek()
-                && s.eq_ignore_ascii_case("check")
-            {
-                self.advance();
-                if !matches!(self.peek(), Token::LParen) {
-                    return Err(self.err(alloc::format!(
-                        "expected '(' after CHECK in column def, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                let pred = self.parse_expr(0)?;
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(alloc::format!(
-                        "expected ')' to close CHECK predicate, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                check_no_inherit |= self.parse_no_inherit_suffix();
-                names.checks.push((pending_name.take(), pred.clone()));
-                check = Some(match check.take() {
-                    Some(prev) => Expr::Binary {
-                        op: BinOp::And,
-                        lhs: Box::new(prev),
-                        rhs: Box::new(pred),
-                    },
-                    None => pred,
-                });
-                continue;
-            }
-            break;
-        }
-        Ok(ColumnDef {
-            name,
-            ty,
-            nullable,
-            default,
-            auto_increment,
-            is_primary_key,
-            is_unique,
-            unique_nulls_not_distinct,
-            constraint_deferrable,
-            constraint_initially_deferred,
-            check,
-            check_no_inherit,
-            constraint_names: names,
-            user_type_ref,
-            on_update_runtime,
-            collation,
-            collation_explicit,
-            collation_name,
-            is_unsigned,
-            inline_enum_variants,
-            inline_set_variants,
-            generated_stored_expr,
-            identity,
-            identity_options,
-            mysql_int_width,
-            mysql_fsp,
-            time_precision,
-            elem_len,
-            mysql_declared_timestamp,
-            mysql_float_md,
-        })
     }
 
     /// `NUMERIC` may appear without parameters, with one (precision
