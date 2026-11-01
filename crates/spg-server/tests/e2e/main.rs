@@ -104,6 +104,7 @@ mod e2e_catalog_commit_witness_round795;
 mod e2e_catalog_init_privs_920;
 mod e2e_catalog_qualified_calls_920;
 mod e2e_catalog_quoting_920;
+mod e2e_catalog_system_columns_920;
 mod e2e_catalog_views_920;
 #[allow(
     clippy::cast_lossless,

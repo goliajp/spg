@@ -20962,14 +20962,14 @@ pub(crate) fn materialise_meta_view(
     // its extension query being exactly that shape. Appending them once, here, is what makes them
     // resolve wherever the relation is read. `*` skips the trailing six by POSITION (round 512's
     // rule, so a genuine `xmin` column is not lost), and that skip now sees them through a join's
-    // `alias.column` naming too.
+    // `alias.column` naming too. A relation with a column of its own by one of those names
+    // (`pg_replication_slots.xmin`) is a view in PG and has none.
+    let system = !columns
+        .iter()
+        .any(|c| crate::select::is_system_column(&c.name));
     let sys_start = columns.len();
-    for sys in crate::select::SYSTEM_COLUMNS {
-        columns.push(ColumnSchema::new(
-            alloc::string::String::from(sys),
-            DataType::Text,
-            false,
-        ));
+    if system {
+        columns = crate::system_columns::with_system_columns(&columns);
     }
     let view_oid = relation_oid_for_meta_view(name);
     let schema = TableSchema::new(name.to_string(), columns);
@@ -20981,15 +20981,14 @@ pub(crate) fn materialise_meta_view(
         .expect("just-created meta view must exist");
     for (i, mut row) in rows.into_iter().enumerate() {
         row.values.truncate(sys_start);
-        // One block, offsets from 1, as PG numbers them; a catalog row
-        // is frozen, which is what PG reports for one too.
-        row.values
-            .push(Value::text(alloc::format!("(0,{})", i + 1)));
-        row.values.push(Value::text("2")); // xmin — FrozenTransactionId
-        row.values.push(Value::text("0")); // cmin
-        row.values.push(Value::text("0")); // xmax
-        row.values.push(Value::text("0")); // cmax
-        row.values.push(Value::text(alloc::format!("{view_oid}")));
+        // one block, offsets from 1, as PG numbers them; xmin is the
+        // bootstrap transaction (1), which PG reports for a built-in row
+        if system {
+            let (ctid, xmin) = (Value::Tid(0, i as u32 + 1), Value::Xid(1));
+            let (xmax, cmin, cmax) = (Value::Xid(0), Value::Cid(0), Value::Cid(0));
+            row.values
+                .extend([ctid, xmin, xmax, cmin, cmax, Value::BigInt(view_oid)]);
+        }
         table.insert(row).map_err(EngineError::Storage)?;
     }
     Ok(())

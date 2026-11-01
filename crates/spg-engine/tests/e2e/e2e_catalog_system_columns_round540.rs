@@ -75,9 +75,9 @@ fn round540_all_six_answer_on_a_catalog() {
             &mut e,
             "SELECT ctid, xmin, cmin, xmax, cmax, tableoid FROM pg_class LIMIT 1"
         ),
-        // One block, offsets from 1; a catalog row is frozen, which is
-        // what PG reports for one too.
-        vec!["(0,1)|2|0|0|0|1259"]
+        // One block, offsets from 1; a built-in row's xmin is the
+        // bootstrap transaction, 1, as PG reports it.
+        vec!["(0,1)|1|0|0|0|1259"]
     );
 }
 
