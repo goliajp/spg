@@ -896,6 +896,7 @@ mod e2e_unknown_literal_calls_920;
 mod e2e_unnamed_keys_920;
 mod e2e_update_delete;
 mod e2e_update_set_columns_920;
+mod e2e_upsert_update_checks_920;
 mod e2e_user_aggregate_overloads_920;
 mod e2e_user_aggregates_920;
 mod e2e_user_casts_920;

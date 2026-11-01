@@ -5512,77 +5512,38 @@ impl Engine {
             }
             None => (Vec::new(), 0usize),
         };
-        let pending_updates = self.before_upsert_updates(
+        let mut pending_updates = self.before_upsert_updates(
             &stmt.table,
             column_meta,
             trigger_session_cfg.as_deref(),
             pending_updates,
             insert_mysql_dialect,
         )?;
+        // the upsert's UPDATE arm is an UPDATE, held to everything a plain
+        // one is: its keys both ways, NOT NULL, CHECK, row security, its
+        // generated columns and its unique and exclusion rules (it checked
+        // only the last two, so a DO UPDATE wrote what an UPDATE refuses)
+        if !pending_updates.is_empty() {
+            let mut planned: Vec<(usize, Vec<Value<'static>>)> = (pending_updates.iter())
+                .map(|(pos, new_vals, _)| (*pos, new_vals.clone()))
+                .collect();
+            let sess = self.dml_session();
+            let check = view_check.as_ref();
+            self.check_update_plan(
+                &stmt.table,
+                stmt.table_qualified,
+                column_meta,
+                &mut planned,
+                &sess,
+                check,
+            )?;
+            for ((_, new_vals, _), (_, checked)) in pending_updates.iter_mut().zip(planned) {
+                *new_vals = checked;
+            }
+        }
         let upsert_written: Vec<_> = (pending_updates.iter())
             .map(|(_, new, old)| (old.clone(), new.clone()))
             .collect();
-        // 8.0.3 — the upsert's UPDATE arm is an UPDATE, and it is held to
-        // the table's unique rules like one.
-        //
-        // A plain `UPDATE` runs `enforce_unique_updates` and this arm did
-        // not, so `ON CONFLICT (id) DO UPDATE SET k = 10` wrote a value
-        // another row's UNIQUE `k` already held and the table ended up
-        // violating its own constraint. Reported by sentori; identical on
-        // every build back to 7.38.6, measured against PG 18.6:
-        //
-        //   CREATE TABLE t (id int PRIMARY KEY, k int UNIQUE);
-        //   INSERT INTO t VALUES (1, 10), (2, 20);
-        //   INSERT INTO t VALUES (2, 0) ON CONFLICT (id) DO UPDATE SET k = 10;
-        //     PG 18.6   ERROR: duplicate key … "t_k_key", rows unchanged
-        //     SPG       INSERT 0 1, rows (1,10) (2,10)
-        //
-        // Same check, same exclusion of each row's own pre-image, same
-        // restriction to the columns that changed — one rule for both
-        // spellings of an update.
-        if !pending_updates.is_empty() {
-            let mut changed_cols: hashbrown::HashSet<usize> = hashbrown::HashSet::new();
-            for (_pos, new_vals, old_vals) in &pending_updates {
-                for (i, (o, n)) in old_vals.iter().zip(new_vals.iter()).enumerate() {
-                    if o != n {
-                        changed_cols.insert(i);
-                    }
-                }
-            }
-            let planned: Vec<(usize, Vec<Value<'static>>)> = pending_updates
-                .iter()
-                .map(|(pos, new_vals, _)| (*pos, new_vals.clone()))
-                .collect();
-            // 9.2.0 — the DO UPDATE's new versions hold their keys (and
-            // wait for a key another transaction holds), as an UPDATE's
-            // do in `check_update_plan`. Found by a pin once the holders
-            // of uncommitted keys had to claim them.
-            let new_rows: Vec<Vec<Value<'static>>> =
-                planned.iter().map(|(_, v)| v.clone()).collect();
-            self.wait_for_uncommitted_unique_keys(&stmt.table, &new_rows, Some(&changed_cols))?;
-            let deferred = self.uniques_deferred_now(&stmt.table);
-            enforce_unique_updates(
-                self.active_catalog(),
-                &stmt.table,
-                &planned,
-                &changed_cols,
-                &deferred,
-                self.sess().speaks_mysql,
-                &self.check_snapshot(),
-            )?;
-            let exclusions = self
-                .active_catalog()
-                .get_written(&stmt.table, stmt.table_qualified)
-                .map(|t| t.schema().exclusion_constraints.clone())
-                .unwrap_or_default();
-            crate::constraints::enforce_exclusion_updates(
-                self.active_catalog(),
-                &stmt.table,
-                &exclusions,
-                &planned,
-                &self.check_snapshot(),
-            )?;
-        }
         // v7.9.19 — composite UNIQUE / PRIMARY KEY enforcement.
         // v7.9.29 — CREATE UNIQUE INDEX [WHERE pred] enforcement.
         // Both run on the post-ON-CONFLICT row set: conflicting rows
