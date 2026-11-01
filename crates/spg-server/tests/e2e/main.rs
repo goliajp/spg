@@ -99,6 +99,7 @@ mod e2e_case_null_branch_920;
 mod e2e_case_user_types_920;
 mod e2e_cast_exists_920;
 mod e2e_catalog_acls_920;
+mod e2e_catalog_column_types_920;
 mod e2e_catalog_commit_witness_round795;
 mod e2e_catalog_init_privs_920;
 mod e2e_catalog_qualified_calls_920;

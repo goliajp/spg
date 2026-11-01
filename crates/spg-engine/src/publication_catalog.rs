@@ -14,8 +14,8 @@ type Rows = (Vec<ColumnSchema>, Vec<Row<'static>>);
 pub(crate) fn pg_publication_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("pubname", DataType::Text, false),
-        ColumnSchema::new("pubowner", DataType::BigInt, false),
+        ColumnSchema::new("pubname", DataType::Name, false),
+        ColumnSchema::new("pubowner", DataType::Oid, false),
         ColumnSchema::new("puballtables", DataType::Bool, false),
         ColumnSchema::new("pubinsert", DataType::Bool, false),
         ColumnSchema::new("pubupdate", DataType::Bool, false),

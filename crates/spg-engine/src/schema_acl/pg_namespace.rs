@@ -142,7 +142,7 @@ pub(crate) fn synth_pg_init_privs(
             Value::BigInt(oid),
             Value::BigInt(2615),
             Value::Int(0),
-            Value::text("i"),
+            Value::Char1(b'i'),
             Value::text(acl),
         ])
     };
@@ -154,7 +154,7 @@ pub(crate) fn synth_pg_init_privs(
                 Value::BigInt(oid),
                 Value::BigInt(1259),
                 Value::Int(0),
-                Value::text("i"),
+                Value::Char1(b'i'),
                 Value::text(acl),
             ])
         });
@@ -165,7 +165,7 @@ pub(crate) fn synth_pg_init_privs(
                 Value::BigInt(oid),
                 Value::BigInt(1255),
                 Value::Int(0),
-                Value::text("i"),
+                Value::Char1(b'i'),
                 Value::text(acl),
             ])
         });

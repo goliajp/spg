@@ -18,6 +18,11 @@ use crate::{
 };
 use crate::{query_stats, statistics};
 
+mod view_shapes;
+pub(crate) use view_shapes::{
+    pg_locks_schema, pg_stat_activity_schema, pg_statio_user_tables_schema,
+};
+
 /// v7.37.16 (16.11) — render a PartitionBound for the
 /// `spg_partition_health.bound_desc` column. Mirrors
 /// `crate::partition::bound_to_diag` but lives here so this
@@ -509,11 +514,10 @@ impl Engine {
                     // client_hostname NULL unless log_hostname is on, which
                     // SPG has no equivalent of, so it stays NULL; the port
                     // is -1 for a connection with no TCP peer, as in PG.
-                    if r.client_addr.is_empty() {
-                        Value::Null
-                    } else {
-                        Value::text(r.client_addr)
-                    }, // client_addr
+                    crate::conversions::parse_inet_text(&r.client_addr).map_or(
+                        Value::Null,
+                        |(family, bits, addr)| Value::Inet { family, bits, addr }
+                    ), // client_addr
                     Value::Null,               // client_hostname
                     Value::Int(r.client_port), // client_port
                     started.clone(),           // backend_start
@@ -1512,80 +1516,3 @@ impl Engine {
 /// same read-only diagnostic model as the Step-VM counters).
 pub static AUTOVACUUM_FIRE_COUNT: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
-
-/// 9.0.0 (N19) — `pg_locks`'s shape, so the catalog can list its
-/// columns without running the view. It was a static vec inside
-/// `exec_pg_locks`, which is why `pg_locks` answered a query and had
-/// no `pg_attribute` rows.
-pub(crate) fn pg_locks_schema() -> Vec<ColumnSchema> {
-    // 9.2.0 — PostgreSQL 18's sixteen columns, in its order and with its
-    // types. There were nine, `database` and `relation` were names, and
-    // `waitstart` was `waitstart_us`: a monitor comparing `relation` with
-    // `'t'::regclass`, or joining it to `pg_class.oid`, failed.
-    alloc::vec![
-        ColumnSchema::new("locktype", DataType::Text, false),
-        ColumnSchema::new("database", DataType::Oid, true),
-        ColumnSchema::new("relation", DataType::Oid, true),
-        ColumnSchema::new("page", DataType::Int, true),
-        ColumnSchema::new("tuple", DataType::SmallInt, true),
-        ColumnSchema::new("virtualxid", DataType::Text, true),
-        ColumnSchema::new("transactionid", DataType::Xid, true),
-        ColumnSchema::new("classid", DataType::Oid, true),
-        ColumnSchema::new("objid", DataType::Oid, true),
-        ColumnSchema::new("objsubid", DataType::SmallInt, true),
-        ColumnSchema::new("virtualtransaction", DataType::Text, false),
-        ColumnSchema::new("pid", DataType::Int, false),
-        ColumnSchema::new("mode", DataType::Text, false),
-        ColumnSchema::new("granted", DataType::Bool, false),
-        ColumnSchema::new("fastpath", DataType::Bool, false),
-        // Nullable: a granted lock never waited.
-        ColumnSchema::new("waitstart", DataType::Timestamptz, true),
-    ]
-}
-
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without running the view.
-pub(crate) fn pg_stat_activity_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("datid", DataType::BigInt, true),
-        ColumnSchema::new("datname", DataType::Text, true),
-        ColumnSchema::new("pid", DataType::Int, false),
-        ColumnSchema::new("leader_pid", DataType::Int, true),
-        ColumnSchema::new("usesysid", DataType::BigInt, true),
-        ColumnSchema::new("usename", DataType::Text, true),
-        ColumnSchema::new("application_name", DataType::Text, false),
-        ColumnSchema::new("client_addr", DataType::Text, true),
-        ColumnSchema::new("client_hostname", DataType::Text, true),
-        ColumnSchema::new("client_port", DataType::Int, true),
-        ColumnSchema::new("backend_start", DataType::Timestamptz, true),
-        ColumnSchema::new("xact_start", DataType::Timestamptz, true),
-        ColumnSchema::new("query_start", DataType::Timestamptz, true),
-        ColumnSchema::new("state_change", DataType::Timestamptz, true),
-        ColumnSchema::new("wait_event_type", DataType::Text, true),
-        ColumnSchema::new("wait_event", DataType::Text, true),
-        ColumnSchema::new("state", DataType::Text, true),
-        ColumnSchema::new("backend_xid", DataType::BigInt, true),
-        ColumnSchema::new("backend_xmin", DataType::BigInt, true),
-        ColumnSchema::new("query_id", DataType::BigInt, true),
-        ColumnSchema::new("query", DataType::Text, false),
-        ColumnSchema::new("backend_type", DataType::Text, false),
-    ]
-}
-
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without running the view.
-pub(crate) fn pg_statio_user_tables_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("relid", DataType::Oid, false),
-        ColumnSchema::new("schemaname", DataType::Name, false),
-        ColumnSchema::new("relname", DataType::Name, false),
-        ColumnSchema::new("heap_blks_read", DataType::BigInt, false),
-        ColumnSchema::new("heap_blks_hit", DataType::BigInt, false),
-        ColumnSchema::new("idx_blks_read", DataType::BigInt, false),
-        ColumnSchema::new("idx_blks_hit", DataType::BigInt, false),
-        ColumnSchema::new("toast_blks_read", DataType::BigInt, false),
-        ColumnSchema::new("toast_blks_hit", DataType::BigInt, false),
-        ColumnSchema::new("tidx_blks_read", DataType::BigInt, false),
-        ColumnSchema::new("tidx_blks_hit", DataType::BigInt, false),
-    ]
-}

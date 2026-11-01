@@ -8,7 +8,7 @@ fn one(s: &mut TcpStream, sql: &str) -> String {
     ok(s, sql).join(",")
 }
 
-const STATES: &str = "SELECT string_agg(rulename || ev_enabled, ',' ORDER BY rulename) FROM pg_rewrite \
+const STATES: &str = "SELECT string_agg(rulename || ev_enabled::text, ',' ORDER BY rulename) FROM pg_rewrite \
                       WHERE ev_class = 't'::regclass";
 const AUDIT: &str = "SELECT string_agg(msg, ',' ORDER BY msg) FROM audit";
 

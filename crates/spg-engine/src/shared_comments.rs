@@ -58,8 +58,8 @@ impl Engine {
     /// comment; an empty comment hides a database's own.
     pub(crate) fn synth_pg_shdescription(&self) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
         let schema = alloc::vec![
-            ColumnSchema::new("objoid", DataType::BigInt, false),
-            ColumnSchema::new("classoid", DataType::BigInt, false),
+            ColumnSchema::new("objoid", DataType::Oid, false),
+            ColumnSchema::new("classoid", DataType::Oid, false),
             ColumnSchema::new("description", DataType::Text, false),
         ];
         let row = |oid: i64, class: u32, text: &str| {

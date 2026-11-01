@@ -24,7 +24,7 @@ pub(crate) fn pg_event_trigger_rows(
                 Value::text(d.event.clone()),
                 Value::BigInt(roles.owner_oid(Some(&d.owner))),
                 Value::BigInt(oid_of(spg_storage::OidClass::Function, &d.function)),
-                Value::text(String::from(char::from(d.enabled))),
+                Value::Char1(d.enabled),
                 tags,
             ])
         })

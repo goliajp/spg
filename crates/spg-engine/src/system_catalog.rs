@@ -7,7 +7,9 @@ pub(crate) use attrdef::{nextval_target, synth_pg_attrdef};
 mod builtin_descriptions;
 pub(crate) mod constraint_oids;
 mod descriptions;
+mod empty_catalogs;
 pub(crate) use descriptions::{has_builtin_description, synth_pg_description};
+pub(crate) use empty_catalogs::synth_empty_pg_catalog;
 mod builtin_relations;
 pub(crate) mod builtin_types;
 mod databases;
@@ -1278,9 +1280,9 @@ pub(crate) fn synth_information_schema_views(
 pub(crate) fn pg_stat_progress_vacuum_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("pid", DataType::Int, false),
-        ColumnSchema::new("datid", DataType::BigInt, false),
-        ColumnSchema::new("datname", DataType::Text, false),
-        ColumnSchema::new("relid", DataType::BigInt, false),
+        ColumnSchema::new("datid", DataType::Oid, false),
+        ColumnSchema::new("datname", DataType::Name, false),
+        ColumnSchema::new("relid", DataType::Oid, false),
         ColumnSchema::new("phase", DataType::Text, false),
         ColumnSchema::new("heap_blks_total", DataType::BigInt, false),
         ColumnSchema::new("heap_blks_scanned", DataType::BigInt, false),
@@ -1311,15 +1313,15 @@ pub(crate) fn synth_pg_stat_progress_vacuum(
 pub(crate) fn pg_stat_progress_create_index_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("pid", DataType::Int, false),
-        ColumnSchema::new("datid", DataType::BigInt, false),
-        ColumnSchema::new("datname", DataType::Text, false),
-        ColumnSchema::new("relid", DataType::BigInt, false),
-        ColumnSchema::new("index_relid", DataType::BigInt, false),
+        ColumnSchema::new("datid", DataType::Oid, false),
+        ColumnSchema::new("datname", DataType::Name, false),
+        ColumnSchema::new("relid", DataType::Oid, false),
+        ColumnSchema::new("index_relid", DataType::Oid, false),
         ColumnSchema::new("command", DataType::Text, false),
         ColumnSchema::new("phase", DataType::Text, false),
         ColumnSchema::new("lockers_total", DataType::BigInt, false),
         ColumnSchema::new("lockers_done", DataType::BigInt, false),
-        ColumnSchema::new("current_locker_pid", DataType::Int, false),
+        ColumnSchema::new("current_locker_pid", DataType::BigInt, false),
         ColumnSchema::new("blocks_total", DataType::BigInt, false),
         ColumnSchema::new("blocks_done", DataType::BigInt, false),
         ColumnSchema::new("tuples_total", DataType::BigInt, false),
@@ -1347,9 +1349,9 @@ pub(crate) fn synth_pg_stat_progress_create_index(
 pub(crate) fn pg_stat_progress_analyze_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("pid", DataType::Int, false),
-        ColumnSchema::new("datid", DataType::BigInt, false),
-        ColumnSchema::new("datname", DataType::Text, false),
-        ColumnSchema::new("relid", DataType::BigInt, false),
+        ColumnSchema::new("datid", DataType::Oid, false),
+        ColumnSchema::new("datname", DataType::Name, false),
+        ColumnSchema::new("relid", DataType::Oid, false),
         ColumnSchema::new("phase", DataType::Text, false),
         ColumnSchema::new("sample_blks_total", DataType::BigInt, false),
         ColumnSchema::new("sample_blks_scanned", DataType::BigInt, false),
@@ -1357,7 +1359,7 @@ pub(crate) fn pg_stat_progress_analyze_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("ext_stats_computed", DataType::BigInt, false),
         ColumnSchema::new("child_tables_total", DataType::BigInt, false),
         ColumnSchema::new("child_tables_done", DataType::BigInt, false),
-        ColumnSchema::new("current_child_table_relid", DataType::BigInt, false),
+        ColumnSchema::new("current_child_table_relid", DataType::Oid, false),
     ]
 }
 
@@ -2112,7 +2114,7 @@ pub(crate) fn pg_policies_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("schemaname", DataType::Name, false),
         ColumnSchema::new("tablename", DataType::Name, false),
-        ColumnSchema::new("policyname", DataType::Text, false),
+        ColumnSchema::new("policyname", DataType::Name, false),
         ColumnSchema::new("permissive", DataType::Text, false),
         ColumnSchema::new("roles", DataType::Text, false),
         ColumnSchema::new("cmd", DataType::Text, false),
@@ -2449,9 +2451,9 @@ pub(crate) fn synth_pg_stat_io(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
 /// a relation differently from how it answers.
 pub(crate) fn pg_stat_user_functions_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("funcid", DataType::BigInt, false),
+        ColumnSchema::new("funcid", DataType::Oid, false),
         ColumnSchema::new("schemaname", DataType::Name, false),
-        ColumnSchema::new("funcname", DataType::Text, false),
+        ColumnSchema::new("funcname", DataType::Name, false),
         ColumnSchema::new("calls", DataType::BigInt, false),
         ColumnSchema::new("total_time", DataType::Float, false),
         ColumnSchema::new("self_time", DataType::Float, false),
@@ -2732,14 +2734,14 @@ pub(crate) fn synth_pg_stat_archiver(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<
 pub(crate) fn pg_stat_replication_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("pid", DataType::Int, false),
-        ColumnSchema::new("usename", DataType::Text, true),
+        ColumnSchema::new("usename", DataType::Name, true),
         ColumnSchema::new("application_name", DataType::Text, true),
-        ColumnSchema::new("client_addr", DataType::Text, true),
+        ColumnSchema::new("client_addr", DataType::Inet, true),
         ColumnSchema::new("state", DataType::Text, false),
-        ColumnSchema::new("sent_lsn", DataType::Text, true),
-        ColumnSchema::new("write_lsn", DataType::Text, true),
-        ColumnSchema::new("flush_lsn", DataType::Text, true),
-        ColumnSchema::new("replay_lsn", DataType::Text, true),
+        ColumnSchema::new("sent_lsn", DataType::PgLsn, true),
+        ColumnSchema::new("write_lsn", DataType::PgLsn, true),
+        ColumnSchema::new("flush_lsn", DataType::PgLsn, true),
+        ColumnSchema::new("replay_lsn", DataType::PgLsn, true),
         ColumnSchema::new("sync_state", DataType::Text, false),
         ColumnSchema::new("reply_time", DataType::Timestamptz, true),
     ]
@@ -2786,8 +2788,8 @@ pub(crate) fn synth_pg_stat_slru(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
 /// a relation differently from how it answers.
 pub(crate) fn pg_stat_subscription_stats_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("subid", DataType::BigInt, false),
-        ColumnSchema::new("subname", DataType::Text, false),
+        ColumnSchema::new("subid", DataType::Oid, false),
+        ColumnSchema::new("subname", DataType::Name, false),
         ColumnSchema::new("apply_error_count", DataType::BigInt, false),
         ColumnSchema::new("sync_error_count", DataType::BigInt, false),
         ColumnSchema::new("confl_insert_exists", DataType::BigInt, false),
@@ -2861,7 +2863,14 @@ pub(crate) fn pg_stat_wal_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("wal_records", DataType::BigInt, false),
         ColumnSchema::new("wal_fpi", DataType::BigInt, false),
-        ColumnSchema::new("wal_bytes", DataType::BigInt, false),
+        ColumnSchema::new(
+            "wal_bytes",
+            DataType::Numeric {
+                precision: 0,
+                scale: 0,
+            },
+            false,
+        ),
         ColumnSchema::new("wal_buffers_full", DataType::BigInt, false),
         ColumnSchema::new("stats_reset", DataType::Timestamptz, true),
     ]
@@ -2872,7 +2881,11 @@ pub(crate) fn synth_pg_stat_wal(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
     let rows = alloc::vec![Row::new(alloc::vec![
         Value::BigInt(0),
         Value::BigInt(0),
-        Value::BigInt(0),
+        Value::Numeric {
+            scaled: 0,
+            scale: 0,
+            kind: spg_storage::NumericKind::Finite,
+        },
         Value::BigInt(0),
         Value::Null,
     ])];
@@ -3190,8 +3203,8 @@ pub(crate) fn synth_pg_stat_user_tables(
 /// place, so `pg_attribute` cannot describe it differently from its rows.
 pub(crate) fn pg_stat_database_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("datid", DataType::BigInt, false),
-        ColumnSchema::new("datname", DataType::Text, false),
+        ColumnSchema::new("datid", DataType::Oid, false),
+        ColumnSchema::new("datname", DataType::Name, false),
         ColumnSchema::new("numbackends", DataType::Int, false),
         ColumnSchema::new("xact_commit", DataType::BigInt, false),
         ColumnSchema::new("xact_rollback", DataType::BigInt, false),
@@ -3346,17 +3359,17 @@ pub(crate) fn synth_pg_stat_database(
 pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("subdbid", DataType::BigInt, false),
-        ColumnSchema::new("subname", DataType::Text, false),
-        ColumnSchema::new("subowner", DataType::BigInt, false),
+        ColumnSchema::new("subdbid", DataType::Oid, false),
+        ColumnSchema::new("subname", DataType::Name, false),
+        ColumnSchema::new("subowner", DataType::Oid, false),
         ColumnSchema::new("subenabled", DataType::Bool, false),
         ColumnSchema::new("subconninfo", DataType::Text, false),
-        ColumnSchema::new("subslotname", DataType::Text, true),
-        ColumnSchema::new("subpublications", DataType::Text, false),
+        ColumnSchema::new("subslotname", DataType::Name, true),
+        ColumnSchema::new("subpublications", DataType::TextArray, false),
         ColumnSchema::new("subbinary", DataType::Bool, false),
-        ColumnSchema::new("substream", DataType::Bool, false),
+        ColumnSchema::new("substream", DataType::Char1, false),
         // the columns pg_dump asks for by name, with PG's defaults
-        ColumnSchema::new("subskiplsn", DataType::Text, false),
+        ColumnSchema::new("subskiplsn", DataType::PgLsn, false),
         ColumnSchema::new("subtwophasestate", DataType::Char1, false),
         ColumnSchema::new("subdisableonerr", DataType::Bool, false),
         ColumnSchema::new("subpasswordrequired", DataType::Bool, false),
@@ -3376,7 +3389,7 @@ pub(crate) fn synth_pg_subscription(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row
     let mut oid: i64 = 80_000;
     for (name, sub) in eng.subscriptions().iter() {
         oid = oid.saturating_add(1);
-        let pubs = sub.publications.join(",");
+        let pubs = sub.publications.iter().cloned().map(Some).collect();
         rows.push(Row::new(alloc::vec![
             Value::BigInt(oid),
             Value::BigInt(16384), // subdbid (SPG single-db OID)
@@ -3385,11 +3398,11 @@ pub(crate) fn synth_pg_subscription(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row
             Value::Bool(sub.enabled),
             Value::text("[redacted]"), // subconninfo
             Value::Null,               // subslotname
-            Value::text(pubs),
+            Value::TextArray(pubs),
             Value::Bool(false), // subbinary
-            Value::Bool(false), // substream
+            char1("p"),         // substream
             // PostgreSQL's defaults for a subscription just created.
-            Value::text("0/0"), // subskiplsn
+            Value::PgLsn(0),    // subskiplsn
             char1("d"),         // subtwophasestate — disabled
             Value::Bool(false), // subdisableonerr
             Value::Bool(true),  // subpasswordrequired
@@ -3410,18 +3423,18 @@ pub(crate) fn synth_pg_subscription(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row
 /// a relation differently from how it answers.
 pub(crate) fn pg_replication_slots_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("slot_name", DataType::Text, false),
-        ColumnSchema::new("plugin", DataType::Text, true),
+        ColumnSchema::new("slot_name", DataType::Name, false),
+        ColumnSchema::new("plugin", DataType::Name, true),
         ColumnSchema::new("slot_type", DataType::Text, false),
-        ColumnSchema::new("datoid", DataType::BigInt, true),
-        ColumnSchema::new("database", DataType::Text, true),
+        ColumnSchema::new("datoid", DataType::Oid, true),
+        ColumnSchema::new("database", DataType::Name, true),
         ColumnSchema::new("temporary", DataType::Bool, false),
         ColumnSchema::new("active", DataType::Bool, false),
         ColumnSchema::new("active_pid", DataType::Int, true),
-        ColumnSchema::new("xmin", DataType::BigInt, true),
-        ColumnSchema::new("catalog_xmin", DataType::BigInt, true),
-        ColumnSchema::new("restart_lsn", DataType::Text, true),
-        ColumnSchema::new("confirmed_flush_lsn", DataType::Text, true),
+        ColumnSchema::new("xmin", DataType::Xid, true),
+        ColumnSchema::new("catalog_xmin", DataType::Xid, true),
+        ColumnSchema::new("restart_lsn", DataType::PgLsn, true),
+        ColumnSchema::new("confirmed_flush_lsn", DataType::PgLsn, true),
         ColumnSchema::new("wal_status", DataType::Text, true),
         ColumnSchema::new("safe_wal_size", DataType::BigInt, true),
     ]
@@ -17318,8 +17331,8 @@ pub(crate) fn synth_info_routines() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
 /// a relation differently from how it answers.
 pub(crate) fn pg_sequence_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("seqrelid", DataType::BigInt, false),
-        ColumnSchema::new("seqtypid", DataType::BigInt, false),
+        ColumnSchema::new("seqrelid", DataType::Oid, false),
+        ColumnSchema::new("seqtypid", DataType::Oid, false),
         ColumnSchema::new("seqstart", DataType::BigInt, false),
         ColumnSchema::new("seqincrement", DataType::BigInt, false),
         ColumnSchema::new("seqmax", DataType::BigInt, false),
@@ -17777,8 +17790,8 @@ fn fk_action_char(action: spg_storage::FkAction) -> &'static str {
 pub(crate) fn pg_database_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("datname", DataType::Text, false),
-        ColumnSchema::new("datdba", DataType::BigInt, false),
+        ColumnSchema::new("datname", DataType::Name, false),
+        ColumnSchema::new("datdba", DataType::Oid, false),
         ColumnSchema::new("encoding", DataType::Int, false),
         ColumnSchema::new("datlocprovider", DataType::Char1, false),
         ColumnSchema::new("datistemplate", DataType::Bool, false),
@@ -17786,8 +17799,8 @@ pub(crate) fn pg_database_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("dathasloginevt", DataType::Bool, false),
         ColumnSchema::new("datconnlimit", DataType::Int, false),
         ColumnSchema::new("datfrozenxid", DataType::Xid, false),
-        ColumnSchema::new("datminmxid", DataType::BigInt, false),
-        ColumnSchema::new("dattablespace", DataType::BigInt, false),
+        ColumnSchema::new("datminmxid", DataType::Xid, false),
+        ColumnSchema::new("dattablespace", DataType::Oid, false),
         ColumnSchema::new("datcollate", DataType::Text, false),
         ColumnSchema::new("datctype", DataType::Text, false),
         ColumnSchema::new("datlocale", DataType::Text, true),
@@ -17821,7 +17834,7 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
                 // wraparound monitor is watching, and SPG has one to give.
                 // v7.39 (round 640) — an `xid`, same as pg_class.relfrozenxid.
                 Value::Xid(u32::try_from(engine.vacuum_oldest_active()).unwrap_or(u32::MAX)),
-                Value::BigInt(1),    // datminmxid — SPG has no multixact
+                Value::Xid(1),       // datminmxid — SPG has no multixact
                 Value::BigInt(1663), // dattablespace — pg_default
                 // v7.38.18 (S1) — what this database was actually created with,
                 // not the constant `C` that stood here while there was no way to
@@ -17981,9 +17994,9 @@ pub(crate) fn synth_pg_user(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'sta
 pub(crate) fn pg_auth_members_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("roleid", DataType::BigInt, false),
-        ColumnSchema::new("member", DataType::BigInt, false),
-        ColumnSchema::new("grantor", DataType::BigInt, false),
+        ColumnSchema::new("roleid", DataType::Oid, false),
+        ColumnSchema::new("member", DataType::Oid, false),
+        ColumnSchema::new("grantor", DataType::Oid, false),
         ColumnSchema::new("admin_option", DataType::Bool, false),
         // v7.39 (round 543) — PG16+ split these out of admin_option.
         // Measured true/true for a plain GRANT <role> TO <member>.
@@ -18014,339 +18027,6 @@ pub(crate) fn synth_pg_auth_members(engine: &Engine) -> (Vec<ColumnSchema>, Vec<
         ]));
     }
     (schema, rows)
-}
-
-/// v7.17.0 Phase 3.P0-56 — synthesise `pg_catalog.pg_views`. PG's
-/// pg_views is a view listing every catalog view; SPG ships one
-/// row per declared view + its definition text.
-/// The pg_catalog relations PG 18 has that are empty in SPG because the
-/// feature behind them is absent by design (foreign-data wrappers, security
-/// labels, prepared transactions, shared-memory segments, configuration
-/// files): a catalog that exists and lists nothing lets a tool conclude
-/// there are none, where a missing one stops it. Column names and types are
-/// PG 18's.
-const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
-    (
-        "pg_event_trigger",
-        &[
-            ("oid", DataType::BigInt),
-            ("evtname", DataType::Text),
-            ("evtevent", DataType::Text),
-            ("evtowner", DataType::BigInt),
-            ("evtfoid", DataType::BigInt),
-            ("evtenabled", DataType::Text),
-            ("evttags", DataType::TextArray),
-        ],
-    ),
-    (
-        "pg_file_settings",
-        &[
-            ("sourcefile", DataType::Text),
-            ("sourceline", DataType::Int),
-            ("seqno", DataType::Int),
-            ("name", DataType::Text),
-            ("setting", DataType::Text),
-            ("applied", DataType::Bool),
-            ("error", DataType::Text),
-        ],
-    ),
-    (
-        "pg_foreign_data_wrapper",
-        &[
-            ("oid", DataType::BigInt),
-            ("fdwname", DataType::Text),
-            ("fdwowner", DataType::BigInt),
-            ("fdwhandler", DataType::BigInt),
-            ("fdwvalidator", DataType::BigInt),
-            ("fdwacl", DataType::TextArray),
-            ("fdwoptions", DataType::TextArray),
-        ],
-    ),
-    (
-        "pg_foreign_server",
-        &[
-            ("oid", DataType::BigInt),
-            ("srvname", DataType::Text),
-            ("srvowner", DataType::BigInt),
-            ("srvfdw", DataType::BigInt),
-            ("srvtype", DataType::Text),
-            ("srvversion", DataType::Text),
-            ("srvacl", DataType::TextArray),
-            ("srvoptions", DataType::TextArray),
-        ],
-    ),
-    (
-        "pg_hba_file_rules",
-        &[
-            ("rule_number", DataType::Int),
-            ("file_name", DataType::Text),
-            ("line_number", DataType::Int),
-            ("type", DataType::Text),
-            ("database", DataType::TextArray),
-            ("user_name", DataType::TextArray),
-            ("address", DataType::Text),
-            ("netmask", DataType::Text),
-            ("auth_method", DataType::Text),
-            ("options", DataType::TextArray),
-            ("error", DataType::Text),
-        ],
-    ),
-    (
-        "pg_ident_file_mappings",
-        &[
-            ("map_number", DataType::Int),
-            ("file_name", DataType::Text),
-            ("line_number", DataType::Int),
-            ("map_name", DataType::Text),
-            ("sys_name", DataType::Text),
-            ("pg_username", DataType::Text),
-            ("error", DataType::Text),
-        ],
-    ),
-    // Its shape; the rows are `pg_namespace::synth_pg_init_privs`'s.
-    (
-        "pg_init_privs",
-        &[
-            ("objoid", DataType::BigInt),
-            ("classoid", DataType::BigInt),
-            ("objsubid", DataType::Int),
-            ("privtype", DataType::Text),
-            ("initprivs", DataType::AclItemArray),
-        ],
-    ),
-    (
-        "pg_parameter_acl",
-        &[
-            ("oid", DataType::BigInt),
-            ("parname", DataType::Text),
-            ("paracl", DataType::AclItemArray),
-        ],
-    ),
-    (
-        "pg_prepared_xacts",
-        &[
-            ("transaction", DataType::BigInt),
-            ("gid", DataType::Text),
-            ("prepared", DataType::Timestamptz),
-            ("owner", DataType::Text),
-            ("database", DataType::Text),
-        ],
-    ),
-    (
-        "pg_publication_namespace",
-        &[
-            ("oid", DataType::BigInt),
-            ("pnpubid", DataType::BigInt),
-            ("pnnspid", DataType::BigInt),
-        ],
-    ),
-    (
-        "pg_publication_rel",
-        &[
-            ("oid", DataType::BigInt),
-            ("prpubid", DataType::BigInt),
-            ("prrelid", DataType::BigInt),
-            ("prqual", DataType::PgNodeTree),
-            ("prattrs", DataType::Int2Vector),
-        ],
-    ),
-    (
-        "pg_publication_tables",
-        &[
-            ("pubname", DataType::Text),
-            ("schemaname", DataType::Text),
-            ("tablename", DataType::Text),
-            ("attnames", DataType::TextArray),
-            ("rowfilter", DataType::Text),
-        ],
-    ),
-    (
-        "pg_replication_origin",
-        &[("roident", DataType::BigInt), ("roname", DataType::Text)],
-    ),
-    (
-        "pg_replication_origin_status",
-        &[
-            ("local_id", DataType::BigInt),
-            ("external_id", DataType::Text),
-            ("remote_lsn", DataType::Text),
-            ("local_lsn", DataType::Text),
-        ],
-    ),
-    (
-        "pg_seclabel",
-        &[
-            ("objoid", DataType::BigInt),
-            ("classoid", DataType::BigInt),
-            ("objsubid", DataType::Int),
-            ("provider", DataType::Text),
-            ("label", DataType::Text),
-        ],
-    ),
-    (
-        "pg_seclabels",
-        &[
-            ("objoid", DataType::BigInt),
-            ("classoid", DataType::BigInt),
-            ("objsubid", DataType::Int),
-            ("objtype", DataType::Text),
-            ("objnamespace", DataType::BigInt),
-            ("objname", DataType::Text),
-            ("provider", DataType::Text),
-            ("label", DataType::Text),
-        ],
-    ),
-    (
-        "pg_shdepend",
-        &[
-            ("dbid", DataType::BigInt),
-            ("classid", DataType::BigInt),
-            ("objid", DataType::BigInt),
-            ("objsubid", DataType::Int),
-            ("refclassid", DataType::BigInt),
-            ("refobjid", DataType::BigInt),
-            ("deptype", DataType::Char1),
-        ],
-    ),
-    (
-        "pg_shdescription",
-        &[
-            ("objoid", DataType::BigInt),
-            ("classoid", DataType::BigInt),
-            ("description", DataType::Text),
-        ],
-    ),
-    (
-        "pg_shmem_allocations",
-        &[
-            ("name", DataType::Text),
-            ("off", DataType::BigInt),
-            ("size", DataType::BigInt),
-            ("allocated_size", DataType::BigInt),
-        ],
-    ),
-    (
-        "pg_shmem_allocations_numa",
-        &[
-            ("name", DataType::Text),
-            ("numa_node", DataType::Int),
-            ("size", DataType::BigInt),
-        ],
-    ),
-    (
-        "pg_shseclabel",
-        &[
-            ("objoid", DataType::BigInt),
-            ("classoid", DataType::BigInt),
-            ("provider", DataType::Text),
-            ("label", DataType::Text),
-        ],
-    ),
-    (
-        "pg_statistic_ext_data",
-        &[
-            ("stxoid", DataType::BigInt),
-            ("stxdinherit", DataType::Bool),
-            ("stxdndistinct", DataType::Text),
-            ("stxddependencies", DataType::Text),
-            ("stxdmcv", DataType::Text),
-            ("stxdexpr", DataType::TextArray),
-        ],
-    ),
-    (
-        "pg_stats_ext",
-        &[
-            ("schemaname", DataType::Text),
-            ("tablename", DataType::Text),
-            ("statistics_schemaname", DataType::Text),
-            ("statistics_name", DataType::Text),
-            ("statistics_owner", DataType::Text),
-            ("attnames", DataType::TextArray),
-            ("exprs", DataType::TextArray),
-            ("kinds", DataType::TextArray),
-            ("inherited", DataType::Bool),
-            ("n_distinct", DataType::Text),
-            ("dependencies", DataType::Text),
-            ("most_common_vals", DataType::TextArray),
-            ("most_common_val_nulls", DataType::BoolArray),
-            ("most_common_freqs", DataType::FloatArray),
-            ("most_common_base_freqs", DataType::FloatArray),
-        ],
-    ),
-    (
-        "pg_stats_ext_exprs",
-        &[
-            ("schemaname", DataType::Text),
-            ("tablename", DataType::Text),
-            ("statistics_schemaname", DataType::Text),
-            ("statistics_name", DataType::Text),
-            ("statistics_owner", DataType::Text),
-            ("expr", DataType::Text),
-            ("inherited", DataType::Bool),
-            ("null_frac", DataType::Float),
-            ("avg_width", DataType::Int),
-            ("n_distinct", DataType::Float),
-            ("most_common_vals", DataType::TextArray),
-            ("most_common_freqs", DataType::FloatArray),
-            ("histogram_bounds", DataType::TextArray),
-            ("correlation", DataType::Float),
-            ("most_common_elems", DataType::TextArray),
-            ("most_common_elem_freqs", DataType::FloatArray),
-            ("elem_count_histogram", DataType::FloatArray),
-        ],
-    ),
-    (
-        "pg_subscription_rel",
-        &[
-            ("srsubid", DataType::BigInt),
-            ("srrelid", DataType::BigInt),
-            ("srsubstate", DataType::Text),
-            ("srsublsn", DataType::Text),
-        ],
-    ),
-    (
-        "pg_transform",
-        &[
-            ("oid", DataType::BigInt),
-            ("trftype", DataType::BigInt),
-            ("trflang", DataType::BigInt),
-            ("trffromsql", DataType::RegProc),
-            ("trftosql", DataType::RegProc),
-        ],
-    ),
-    (
-        "pg_user_mapping",
-        &[
-            ("oid", DataType::BigInt),
-            ("umuser", DataType::BigInt),
-            ("umserver", DataType::BigInt),
-            ("umoptions", DataType::TextArray),
-        ],
-    ),
-    (
-        "pg_user_mappings",
-        &[
-            ("umid", DataType::BigInt),
-            ("srvid", DataType::BigInt),
-            ("srvname", DataType::Text),
-            ("umuser", DataType::BigInt),
-            ("usename", DataType::Text),
-            ("umoptions", DataType::TextArray),
-        ],
-    ),
-];
-
-/// Look up an empty catalog by its `__spg_pg_`-rewritten name.
-pub(crate) fn synth_empty_pg_catalog(view: &str) -> Option<(Vec<ColumnSchema>, Vec<Row<'static>>)> {
-    let bare = view.strip_prefix("__spg_pg_")?;
-    let (_, cols) = EMPTY_PG_CATALOGS
-        .iter()
-        .find(|(name, _)| name.strip_prefix("pg_") == Some(bare))?;
-    let schema = cols
-        .iter()
-        .map(|(n, t)| ColumnSchema::new(*n, *t, true))
-        .collect();
-    Some((schema, Vec::new()))
 }
 
 /// v7.39 (round 546) — the three role views PG derives from pg_authid,
@@ -18415,9 +18095,9 @@ pub(crate) fn synth_pg_authid(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'s
 /// a relation differently from how it answers.
 pub(crate) fn pg_group_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("groname", DataType::Text, false),
-        ColumnSchema::new("grosysid", DataType::BigInt, false),
-        ColumnSchema::new("grolist", DataType::TextArray, true),
+        ColumnSchema::new("groname", DataType::Name, false),
+        ColumnSchema::new("grosysid", DataType::Oid, false),
+        ColumnSchema::new("grolist", DataType::OidArray, true),
     ]
 }
 
@@ -18433,14 +18113,12 @@ pub(crate) fn synth_pg_group(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'st
                 _ => 0,
             };
             // pg_auth_members positions: 1 roleid, 2 member.
-            let list: Vec<Option<alloc::string::String>> = members
+            let list: Vec<Option<i64>> = members
                 .iter()
                 .filter(|m| matches!(&m.values[1], Value::BigInt(o) if *o == oid))
-                .map(|m| {
-                    Some(alloc::format!(
-                        "{}",
-                        crate::eval::value_to_text(&m.values[2])
-                    ))
+                .map(|m| match &m.values[2] {
+                    Value::BigInt(o) => Some(*o),
+                    _ => None,
                 })
                 .collect();
             Row::new(alloc::vec![
@@ -18449,7 +18127,7 @@ pub(crate) fn synth_pg_group(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'st
                 if list.is_empty() {
                     Value::Null
                 } else {
-                    Value::TextArray(list)
+                    Value::BigIntArray(list)
                 },
             ])
         })
@@ -18481,8 +18159,8 @@ pub(crate) fn synth_pg_shadow(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'s
 /// a relation differently from how it answers.
 pub(crate) fn pg_db_role_setting_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("setdatabase", DataType::BigInt, false),
-        ColumnSchema::new("setrole", DataType::BigInt, false),
+        ColumnSchema::new("setdatabase", DataType::Oid, false),
+        ColumnSchema::new("setrole", DataType::Oid, false),
         ColumnSchema::new("setconfig", DataType::TextArray, true),
     ]
 }
@@ -18535,13 +18213,13 @@ pub(crate) fn synth_pg_db_role_setting(engine: &Engine) -> (Vec<ColumnSchema>, V
 pub(crate) fn pg_language_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("lanname", DataType::Text, false),
-        ColumnSchema::new("lanowner", DataType::BigInt, false),
+        ColumnSchema::new("lanname", DataType::Name, false),
+        ColumnSchema::new("lanowner", DataType::Oid, false),
         ColumnSchema::new("lanispl", DataType::Bool, false),
         ColumnSchema::new("lanpltrusted", DataType::Bool, false),
-        ColumnSchema::new("lanplcallfoid", DataType::BigInt, false),
-        ColumnSchema::new("laninline", DataType::BigInt, false),
-        ColumnSchema::new("lanvalidator", DataType::BigInt, false),
+        ColumnSchema::new("lanplcallfoid", DataType::Oid, false),
+        ColumnSchema::new("laninline", DataType::Oid, false),
+        ColumnSchema::new("lanvalidator", DataType::Oid, false),
         ColumnSchema::new("lanacl", DataType::AclItemArray, true),
     ]
 }
@@ -18643,39 +18321,63 @@ pub(crate) fn synth_pg_sequences(
 /// a relation differently from how it answers.
 pub(crate) fn pg_range_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("rngtypid", DataType::BigInt, false),
-        ColumnSchema::new("rngsubtype", DataType::BigInt, false),
-        ColumnSchema::new("rngmultitypid", DataType::BigInt, false),
-        ColumnSchema::new("rngcollation", DataType::BigInt, false),
-        ColumnSchema::new("rngsubopc", DataType::BigInt, false),
-        ColumnSchema::new("rngcanonical", DataType::BigInt, false),
-        ColumnSchema::new("rngsubdiff", DataType::BigInt, false),
+        ColumnSchema::new("rngtypid", DataType::Oid, false),
+        ColumnSchema::new("rngsubtype", DataType::Oid, false),
+        ColumnSchema::new("rngmultitypid", DataType::Oid, false),
+        ColumnSchema::new("rngcollation", DataType::Oid, false),
+        ColumnSchema::new("rngsubopc", DataType::Oid, false),
+        ColumnSchema::new("rngcanonical", DataType::RegProc, false),
+        ColumnSchema::new("rngsubdiff", DataType::RegProc, false),
     ]
 }
 
 pub(crate) fn synth_pg_range() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_range_schema();
-    // (range oid, subtype oid) — PG's own numbers, the ones pg_type
-    // already publishes here.
-    const RANGES: &[(i64, i64)] = &[
-        (3904, 23),   // int4range  -> int4
-        (3926, 20),   // int8range  -> int8
-        (3906, 1700), // numrange   -> numeric
-        (3908, 1114), // tsrange    -> timestamp
-        (3910, 1184), // tstzrange  -> timestamptz
-        (3912, 1082), // daterange  -> date
+    // PostgreSQL 18.6's own rows: range, subtype, multirange, subtype
+    // opclass, canonical function, subdiff function
+    type Range = (i64, i64, i64, i64, (i64, &'static str), (i64, &'static str));
+    const NONE: (i64, &str) = (0, "-");
+    const RANGES: &[Range] = &[
+        (
+            3904,
+            23,
+            4451,
+            1978,
+            (3914, "int4range_canonical"),
+            (3922, "int4range_subdiff"),
+        ),
+        (3906, 1700, 4532, 3125, NONE, (3924, "numrange_subdiff")),
+        (3908, 1114, 4533, 3128, NONE, (3929, "tsrange_subdiff")),
+        (3910, 1184, 4534, 3127, NONE, (3930, "tstzrange_subdiff")),
+        (
+            3912,
+            1082,
+            4535,
+            3122,
+            (3915, "daterange_canonical"),
+            (3925, "daterange_subdiff"),
+        ),
+        (
+            3926,
+            20,
+            4536,
+            3124,
+            (3928, "int8range_canonical"),
+            (3923, "int8range_subdiff"),
+        ),
     ];
+    let proc = |(oid, name): (i64, &str)| Value::RegProc(oid, name.into());
     let rows = RANGES
         .iter()
-        .map(|(rng, sub)| {
+        .map(|&(rng, sub, multi, opc, canonical, subdiff)| {
             Row::new(alloc::vec![
-                Value::BigInt(*rng),
-                Value::BigInt(*sub),
+                Value::BigInt(rng),
+                Value::BigInt(sub),
+                Value::BigInt(multi),
                 Value::BigInt(0),
-                Value::BigInt(0),
-                Value::BigInt(0),
-                Value::BigInt(0),
-                Value::BigInt(0),
+                Value::BigInt(opc),
+                proc(canonical),
+                proc(subdiff),
             ])
         })
         .collect();
@@ -18692,13 +18394,13 @@ pub(crate) fn synth_pg_range() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
 /// relation's columns without building its rows.
 pub(crate) fn pg_partitioned_table_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("partrelid", DataType::BigInt, false),
-        ColumnSchema::new("partstrat", DataType::Text, false),
+        ColumnSchema::new("partrelid", DataType::Oid, false),
+        ColumnSchema::new("partstrat", DataType::Char1, false),
         ColumnSchema::new("partnatts", DataType::SmallInt, false),
-        ColumnSchema::new("partdefid", DataType::BigInt, false),
-        ColumnSchema::new("partattrs", DataType::Text, false),
-        ColumnSchema::new("partclass", DataType::BigIntArray, false),
-        ColumnSchema::new("partcollation", DataType::Text, false),
+        ColumnSchema::new("partdefid", DataType::Oid, false),
+        ColumnSchema::new("partattrs", DataType::Int2Vector, false),
+        ColumnSchema::new("partclass", DataType::OidVector, false),
+        ColumnSchema::new("partcollation", DataType::OidVector, false),
         ColumnSchema::new("partexprs", DataType::PgNodeTree, true),
     ]
 }
@@ -18737,27 +18439,18 @@ pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, V
         };
         let attrs = key_column_positions
             .iter()
-            .map(|p| alloc::format!("{}", t.schema().attnum_of(*p)))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let zeros = key_column_positions
-            .iter()
-            .map(|_| alloc::string::String::from("0"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        // 7.38.1 S5.1 — partclass is a REAL oid array now (pg_dump
-        // probes `<opclass oid> = ANY(partclass)`); default opclass
-        // everywhere = zeros, matching the old rendered form.
-        let partclass_arr: Value<'static> =
-            Value::BigIntArray(key_column_positions.iter().map(|_| Some(0i64)).collect());
+            .map(|p| t.schema().attnum_of(*p))
+            .collect();
+        // pg_dump probes `<opclass oid> = ANY(partclass)`
+        let zeros = || Value::OidVector(alloc::vec![0; key_column_positions.len()]);
         rows.push(Row::new(alloc::vec![
             Value::BigInt(oid),
-            Value::text(strat),
+            char1(strat),
             Value::SmallInt(i16::try_from(key_column_positions.len()).unwrap_or(1)),
             Value::BigInt(0), // partdefid — no DEFAULT partition recorded
-            Value::text(attrs),
-            partclass_arr,
-            Value::text(zeros),
+            Value::Int2Vector(attrs),
+            zeros(),
+            zeros(),
             Value::Null, // partexprs — SPG partitions on columns, not expressions
         ]));
     }
@@ -18811,8 +18504,8 @@ pub(crate) fn synth_pg_cast(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'stati
 /// a relation differently from how it answers.
 pub(crate) fn pg_foreign_table_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("ftrelid", DataType::BigInt, false),
-        ColumnSchema::new("ftserver", DataType::BigInt, false),
+        ColumnSchema::new("ftrelid", DataType::Oid, false),
+        ColumnSchema::new("ftserver", DataType::Oid, false),
         ColumnSchema::new("ftoptions", DataType::TextArray, true),
     ]
 }
@@ -19283,13 +18976,13 @@ pub(crate) fn render_rule_def(
 pub(crate) fn pg_rewrite_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("rulename", DataType::Text, false),
-        ColumnSchema::new("ev_class", DataType::BigInt, false),
-        ColumnSchema::new("ev_type", DataType::Text, false),
-        ColumnSchema::new("ev_enabled", DataType::Text, false),
+        ColumnSchema::new("rulename", DataType::Name, false),
+        ColumnSchema::new("ev_class", DataType::Oid, false),
+        ColumnSchema::new("ev_type", DataType::Char1, false),
+        ColumnSchema::new("ev_enabled", DataType::Char1, false),
         ColumnSchema::new("is_instead", DataType::Bool, false),
-        ColumnSchema::new("ev_qual", DataType::Text, true),
-        ColumnSchema::new("ev_action", DataType::Text, true),
+        ColumnSchema::new("ev_qual", DataType::PgNodeTree, true),
+        ColumnSchema::new("ev_action", DataType::PgNodeTree, true),
     ]
 }
 
@@ -19313,8 +19006,8 @@ pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                 Value::BigInt(RULE_OID_BASE + i as i64),
                 Value::text(r.name.clone()),
                 Value::BigInt(relation_oid(cat, &r.table).unwrap_or(0)),
-                Value::text(ev_type),
-                Value::text(String::from(char::from(r.enabled))),
+                char1(ev_type),
+                Value::Char1(r.enabled),
                 Value::Bool(r.instead),
                 if r.when_condition.is_empty() {
                     Value::text("<>")
@@ -20288,8 +19981,8 @@ pub(crate) fn synth_info_column_privileges(
 /// relation's columns without building its rows.
 pub(crate) fn pg_description_schema() -> Vec<ColumnSchema> {
     alloc::vec![
-        ColumnSchema::new("objoid", DataType::Int, false),
-        ColumnSchema::new("classoid", DataType::Int, false),
+        ColumnSchema::new("objoid", DataType::Oid, false),
+        ColumnSchema::new("classoid", DataType::Oid, false),
         ColumnSchema::new("objsubid", DataType::Int, false),
         ColumnSchema::new("description", DataType::Text, false),
     ]
