@@ -1196,56 +1196,12 @@ impl Engine {
                 .collect();
             (with_old, table.schema().foreign_keys.clone())
         };
-        // v7.6.6 — Stage 2a: outbound FK check. For every row whose
-        // local FK columns changed, the new value must exist in the
-        // parent.
         // The post-update rows, once for every check below (each used to
         // copy them for itself).
         let new_rows: Vec<Vec<Value<'static>>> = planned
             .iter()
             .map(|(_pos, new_vals)| new_vals.clone())
             .collect();
-        let self_fks = self.firing_checks(table_name, self_fks, 1);
-        if !self_fks.is_empty() {
-            // a DEFERRED key is checked at COMMIT or SET CONSTRAINTS IMMEDIATE
-            let now = self.immediate_fks(&self_fks);
-            for fk in &self_fks {
-                let changed: Vec<Vec<Value<'static>>> = plan_with_old
-                    .iter()
-                    .filter(|(_, old, new)| {
-                        fk.local_columns.iter().any(|&c| old.get(c) != new.get(c))
-                    })
-                    .map(|(_, _, new)| new.clone())
-                    .collect();
-                self.note_deferred_fk_rows(table_name, core::slice::from_ref(fk), &changed);
-            }
-            // 9.2.0 — each key checks only the rows whose key columns the
-            // UPDATE changes, as the comment above always said and as
-            // PostgreSQL 18 does: a row that broke a key added NOT VALID
-            // could not have any other column updated.
-            for fk in &now {
-                let changed: Vec<Vec<Value<'static>>> = plan_with_old
-                    .iter()
-                    .filter(|(_, old, new)| {
-                        fk.local_columns.iter().any(|&c| old.get(c) != new.get(c))
-                    })
-                    .map(|(_, _, new)| new.clone())
-                    .collect();
-                if changed.is_empty() {
-                    continue;
-                }
-                let found = enforce_fk_inserts(
-                    self.active_catalog(),
-                    table_name,
-                    core::slice::from_ref(fk),
-                    &changed,
-                    self.sess().speaks_mysql,
-                    &self.check_snapshot(),
-                )?;
-                self.wait_for_versions(&found.waits.0)?;
-                self.rely_on_fk_keys(found.relies_on)?;
-            }
-        }
         // v7.13.0 — CHECK constraint enforcement on UPDATE
         // (mailrs round-5 G3). Predicates evaluated against the
         // candidate post-UPDATE row; false rejects the UPDATE.
@@ -1311,6 +1267,43 @@ impl Engine {
                 planned,
                 &self.check_snapshot(),
             )?;
+        }
+        // Stage 2a: a changed key must exist in its parent; checked after
+        // CHECK, row security and uniqueness, once the row is in, as on PG
+        let self_fks = self.firing_checks(table_name, self_fks, 1);
+        if !self_fks.is_empty() {
+            // 9.2.0 — each key checks only the rows whose key columns the
+            // UPDATE changes, as PostgreSQL 18 does: a row that broke a key
+            // added NOT VALID could not have any other column updated.
+            let changed = |fk: &spg_storage::ForeignKeyConstraint| -> Vec<Vec<Value<'static>>> {
+                (plan_with_old.iter())
+                    .filter(|(_, old, new)| {
+                        fk.local_columns.iter().any(|&c| old.get(c) != new.get(c))
+                    })
+                    .map(|(_, _, new)| new.clone())
+                    .collect()
+            };
+            // a DEFERRED key is checked at COMMIT or SET CONSTRAINTS IMMEDIATE
+            let now = self.immediate_fks(&self_fks);
+            for fk in &self_fks {
+                self.note_deferred_fk_rows(table_name, core::slice::from_ref(fk), &changed(fk));
+            }
+            for fk in &now {
+                let changed = changed(fk);
+                if changed.is_empty() {
+                    continue;
+                }
+                let found = enforce_fk_inserts(
+                    self.active_catalog(),
+                    table_name,
+                    core::slice::from_ref(fk),
+                    &changed,
+                    self.sess().speaks_mysql,
+                    &self.check_snapshot(),
+                )?;
+                self.wait_for_versions(&found.waits.0)?;
+                self.rely_on_fk_keys(found.relies_on)?;
+            }
         }
         // Stage 2b: each changed key some other table references acts per its `on_update`
         let child_plan = match plan_fk_parent_updates(
@@ -5460,23 +5453,6 @@ impl Engine {
             insert_mysql_dialect,
         )?;
         enforce_not_null(self.active_catalog(), &stmt.table, &all_values)?;
-        let fks = self.firing_checks(&stmt.table, fks, 0);
-        if !fks.is_empty() {
-            let now = self.immediate_fks(&fks);
-            self.note_deferred_fk_rows(&stmt.table, &fks, &all_values);
-            if !now.is_empty() {
-                let found = enforce_fk_inserts(
-                    self.active_catalog(),
-                    &stmt.table,
-                    &now,
-                    &all_values,
-                    self.sess().speaks_mysql,
-                    &self.check_snapshot(),
-                )?;
-                self.wait_for_versions(&found.waits.0)?;
-                self.rely_on_fk_keys(found.relies_on)?;
-            }
-        }
         // v7.13.0 — CHECK constraint enforcement (mailrs round-5 G3).
         // v7.39 (round 525) — with the session: a CHECK may name one.
         let check_sess = self.dml_session();
@@ -5591,6 +5567,26 @@ impl Engine {
             &all_values,
             &self.check_snapshot(),
         )?;
+        // a key is checked last, after CHECK, row security and uniqueness, and
+        // only for the rows ON CONFLICT kept: PostgreSQL checks it once the
+        // row is in, so a row DO NOTHING skipped is never checked
+        let fks = self.firing_checks(&stmt.table, fks, 0);
+        if !fks.is_empty() {
+            let now = self.immediate_fks(&fks);
+            self.note_deferred_fk_rows(&stmt.table, &fks, &all_values);
+            if !now.is_empty() {
+                let found = enforce_fk_inserts(
+                    self.active_catalog(),
+                    &stmt.table,
+                    &now,
+                    &all_values,
+                    self.sess().speaks_mysql,
+                    &self.check_snapshot(),
+                )?;
+                self.wait_for_versions(&found.waits.0)?;
+                self.rely_on_fk_keys(found.relies_on)?;
+            }
+        }
         // v7.39 (round 140) — DO ALSO INSERT rules: capture the post-image rows
         // (RETURNING is forced on so defaults / sequences are reflected) and run
         // each rule's command per inserted row after the write completes.

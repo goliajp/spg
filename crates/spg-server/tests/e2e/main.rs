@@ -291,6 +291,7 @@ mod e2e_extension_type_wire_920;
 mod e2e_failing_dml_keeps_the_session_900;
 mod e2e_fastpath_920;
 mod e2e_file_access_sqlstate_round191;
+mod e2e_fk_checked_last_920;
 #[allow(
     clippy::doc_markdown,
     clippy::cast_possible_truncation,
