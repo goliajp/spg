@@ -2,10 +2,13 @@
 //! depend on the row: scanning all of `pg_proc` for the overloads of a
 //! call whose arguments are all literals, asking whether the role is a
 //! superuser for a function nothing can refuse, and looking the name up
-//! among pgvector's functions for arguments that need no type chosen.
+//! among pgvector's functions for arguments that need no type chosen,
+//! and finding a compiled call's built-in by its name.
 
 use spg_engine::Engine;
-use spg_engine::cost_counters::{BUILTIN_ACL_CHECKS, PGVECTOR_NAME_LOOKUPS, PROC_ROWS_READ};
+use spg_engine::cost_counters::{
+    BUILTIN_ACL_CHECKS, BUILTIN_NAME_LOOKUPS, PGVECTOR_NAME_LOOKUPS, PROC_ROWS_READ,
+};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -65,4 +68,22 @@ fn typed_arguments_choose_no_pgvector_overload() {
     // choice asks only for an untyped literal or a NULL
     assert!(typed <= 210, "{typed} lookups for 200 typed calls");
     assert!(untyped > typed, "an untyped literal still asks ({untyped})");
+}
+
+#[test]
+fn a_compiled_call_finds_its_builtin_once_a_statement() {
+    let _one_at_a_time = crate::one_at_a_time();
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE t (id INT)").unwrap();
+    e.execute("INSERT INTO t SELECT g FROM generate_series(1, 200) g")
+        .unwrap();
+    let looked_up = moved(
+        &BUILTIN_NAME_LOOKUPS,
+        &mut e,
+        "SELECT count(*) FROM t WHERE abs(id) > 100",
+    );
+    if !crate::counting("builtin name lookups", looked_up > 0) {
+        return;
+    }
+    assert!(looked_up < 20, "{looked_up} lookups over 200 rows");
 }

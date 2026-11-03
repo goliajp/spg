@@ -155,10 +155,11 @@ pub(crate) enum Step {
         case_insensitive: bool,
     },
     /// A pure scalar function (in the `fully_compilable` list) applied to
-    /// the `n_args` values on the stack; `name_lower` is lowercased at
-    /// compile time so no row pays for it.
+    /// the `n_args` values on the stack; its name is lowercased and
+    /// numbered at compile time so no row pays for either.
     Function {
         name_lower: alloc::string::String,
+        id: u16,
         n_args: usize,
     },
     /// v7.36 (perf — mailrs Ask 1 SUM(LENGTH(text_body)) zero-copy)
@@ -1030,6 +1031,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                 return;
             }
             steps.push(Step::Function {
+                id: super::functions::ids::of(&lower),
                 name_lower: lower,
                 n_args: args.len(),
             });
@@ -2450,20 +2452,15 @@ where
                 };
                 stack.push(pushed);
             }
-            Step::Function { name_lower, n_args } => {
+            Step::Function {
+                name_lower,
+                id,
+                n_args,
+            } => {
                 crate::bump_counter!(STEP_VM_FUNCTION_FIRE);
                 let start = stack.len().saturating_sub(*n_args);
-                // `apply_function` borrows the trailing `n_args`
-                // values off the stack; we then truncate + push the
-                // result. `name_lower` is pre-lowercased at compile
-                // time, so dispatch skips the per-row
-                // `to_ascii_lowercase()` allocation.
-                // v7.37.9 T3 S6 — apply_function_lower signature relaxed
-                // to `&[Value<'_>]`; pass the borrowed stack slice
-                // directly. Eliminates the Vec materialise + per-arg
-                // String::clone that S1 introduced as a placeholder.
                 let result =
-                    super::functions::apply_function_lower(name_lower, &stack[start..], ctx)?;
+                    super::functions::apply_builtin(*id, name_lower, &stack[start..], ctx)?;
                 stack.truncate(start);
                 stack.push(result);
             }

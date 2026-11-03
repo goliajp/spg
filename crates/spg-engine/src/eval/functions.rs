@@ -13,6 +13,8 @@ use crate::eval::NO_FUNCTION_HINT;
 mod agg_support;
 mod function_privilege_fns;
 mod function_text;
+pub(super) mod ids;
+mod literal_args;
 mod object_privilege_fns;
 mod operator_call;
 mod privilege_roles;
@@ -996,9 +998,19 @@ fn substring_no_overload(args: &[Value<'_>]) -> EvalError {
     }
 }
 
-/// `apply_function` for a name the caller already lowercased (the Step VM),
-/// borrowing its arguments so the Step VM passes its stack slice.
+/// `apply_function` for a name the caller already lowercased.
 pub(super) fn apply_function_lower(
+    name: &str,
+    args: &[Value<'_>],
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    apply_builtin(ids::of(name), name, args, ctx)
+}
+
+/// Built-in `name`, numbered `id` in [`ids`], over arguments borrowed so
+/// the Step VM passes its stack slice.
+pub(super) fn apply_builtin(
+    id: u16,
     name: &str,
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
@@ -1085,68 +1097,24 @@ pub(super) fn apply_function_lower(
     if let Some(result) = crate::numeric::special_math(name, args) {
         return result;
     }
-    // An unknown-type string literal argument takes the parameter's type, per
-    // the registry: `N` numeric, `I` integer, `.` as is (`abs('-7')`). The
-    // ambiguous names (`trunc`, `mod`, `div`) are left out to error as on PG.
-    #[derive(Clone, Copy)]
-    enum Co {
-        N,
-        I,
-        F,
+    if let Some(new_args) = literal_args::coerced(id, args) {
+        return apply_function_lower(name, &new_args, ctx);
     }
-    let spec: Option<&[Option<Co>]> = match name {
-        "abs" | "sign" | "ceil" | "ceiling" | "floor" | "exp" | "ln" => Some(&[Some(Co::N)]),
-        // v7.38 (read01, C4) — sqrt/cbrt over an unknown-string arg resolve to
-        // the double overload in PG (`sqrt('16')` → double `4`, not numeric
-        // `4.0000…`), so coerce to float; a genuinely numeric-typed arg still
-        // reaches sqrt's numeric path.
-        "sqrt" | "cbrt" => Some(&[Some(Co::F)]),
-        "round" => Some(&[Some(Co::N), Some(Co::I)]),
-        // power/log with unknown-string args resolve to double in PG (the result
-        // is `8`, not numeric `8.0000…`), so coerce to float.
-        "power" | "pow" | "log" => Some(&[Some(Co::F), Some(Co::F)]),
-        "left" | "right" | "repeat" => Some(&[None, Some(Co::I)]),
-        "lpad" | "rpad" => Some(&[None, Some(Co::I), None]),
-        _ => None,
-    };
-    if let Some(spec) = spec {
-        let mut new_args: Option<alloc::vec::Vec<Value>> = None;
-        for (i, arg) in args.iter().enumerate() {
-            if let (Value::Text(s), Some(co)) = (arg, spec.get(i).copied().flatten()) {
-                let target = match co {
-                    Co::N => spg_storage::DataType::Numeric {
-                        precision: 0,
-                        scale: 0,
-                    },
-                    Co::I => spg_storage::DataType::Int,
-                    Co::F => spg_storage::DataType::Float,
-                };
-                if let Ok(coerced) =
-                    crate::conversions::coerce_value(Value::text(s.as_ref()), target, "", 0)
-                {
-                    new_args.get_or_insert_with(|| args.to_vec())[i] = coerced;
-                }
-            }
-        }
-        if let Some(new_args) = new_args {
-            return apply_function_lower(name, &new_args, ctx);
-        }
-    }
-    match name {
+    match id {
         // v7.38 — injection-point handles for tests; release builds
         // (feature off) reject them, so production cannot be deadlocked.
-        "spg_injection_attach" => spg_injection_attach(args),
-        "spg_injection_wakeup" => spg_injection_wakeup(args),
-        "spg_injection_detach" => spg_injection_detach(args),
-        "spg_injection_notice_count" => spg_injection_notice_count(args),
+        ids::spg_injection_attach => spg_injection_attach(args),
+        ids::spg_injection_wakeup => spg_injection_wakeup(args),
+        ids::spg_injection_detach => spg_injection_detach(args),
+        ids::spg_injection_notice_count => spg_injection_notice_count(args),
         // v7.17.0 Phase 1.1 — SEQUENCE accessor functions; see `sequence_fns`.
-        "__nextval_draw" | "__currval_draw" | "__lastval_draw" | "__setval_draw" | "nextval"
-        | "currval" | "setval" => {
+        ids::__nextval_draw | ids::__currval_draw | ids::__lastval_draw | ids::__setval_draw | ids::nextval
+        | ids::currval | ids::setval => {
             super::sequence_fns::apply(name, args, ctx)
         }
         // v7.39 (round 510) — `length(bytea, encoding)` counts CHARACTERS in
         // the named encoding; only UTF-8 is accepted, and another says so.
-        "length" if args.len() == 2 => match (&args[0], &args[1]) {
+        ids::length if args.len() == 2 => match (&args[0], &args[1]) {
             (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
             (Value::Bytes(b), enc) => {
                 let enc_name = crate::eval::value_to_text(enc);
@@ -1171,7 +1139,7 @@ pub(super) fn apply_function_lower(
                 ),
             }),
         },
-        "length" | "char_length" | "character_length" => {
+        ids::length | ids::char_length | ids::character_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -1254,7 +1222,7 @@ pub(super) fn apply_function_lower(
         // v7.10.4 — `OCTET_LENGTH(x)` returns byte count for both
         // TEXT (UTF-8 byte length) and BYTEA. PG-spec name; aliases
         // to length() for bytea by design.
-        "octet_length" => {
+        ids::octet_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("octet_length"), types: arg_type_list(args) });
             }
@@ -1293,7 +1261,7 @@ pub(super) fn apply_function_lower(
         // (or replacement.len() chars if `length` is omitted).
         //
         // Real implementation, multi-byte-safe via chars().
-        "overlay" => {
+        ids::overlay => {
             if args.len() < 3 || args.len() > 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("overlay"), types: arg_type_list(args) });
             }
@@ -1461,7 +1429,7 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — set_bit / get_bit / set_byte /
         // get_byte for bytea manipulation. PG-standard low-level
         // byte / bit access.
-        "get_byte" => {
+        ids::get_byte => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("get_byte"), types: arg_type_list(args) });
             }
@@ -1498,7 +1466,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::Int(i32::from(b[idx as usize])))
         }
-        "get_bit" => {
+        ids::get_bit => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("get_bit"), types: arg_type_list(args) });
             }
@@ -1566,7 +1534,7 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — set_byte(bytea, index, val) /
         // set_bit(bytea, bit_index, val). Complements get_byte /
         // get_bit; returns modified bytea copy.
-        "set_byte" => {
+        ids::set_byte => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("set_byte"), types: arg_type_list(args) });
             }
@@ -1619,7 +1587,7 @@ pub(super) fn apply_function_lower(
             out[idx as usize] = val as u8;
             Ok(Value::Bytes(out.into()))
         }
-        "set_bit" => {
+        ids::set_bit => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("set_bit"), types: arg_type_list(args) });
             }
@@ -1726,9 +1694,9 @@ pub(super) fn apply_function_lower(
         }
         // the index-property probes psql's \d and monitoring exporters
         // send: true, as PG's btree answers the common properties
-        "pg_index_has_property"
-        | "pg_indexam_has_property"
-        | "pg_index_column_has_property" => Ok(Value::Bool(true)),
+        ids::pg_index_has_property
+        | ids::pg_indexam_has_property
+        | ids::pg_index_column_has_property => Ok(Value::Bool(true)),
         // v7.37.17 (17.6 siblings) — schema-visibility probes. SPG uses a
         // single `public` namespace, so anything the caller can reference is
         // visible. psql \d + ORMs check these.
@@ -1740,15 +1708,15 @@ pub(super) fn apply_function_lower(
         // the constant-answer sweep: `pg_table_is_visible('pg_class')` and
         // `pg_table_is_visible(999999)` gave the same answer where PG's
         // differ.
-        "pg_type_is_visible"
-        | "pg_table_is_visible"
-        | "pg_function_is_visible"
-        | "pg_operator_is_visible"
-        | "pg_opclass_is_visible"
-        | "pg_ts_config_is_visible"
-        | "pg_ts_dict_is_visible"
-        | "pg_ts_parser_is_visible"
-        | "pg_ts_template_is_visible" => match args.first() {
+        ids::pg_type_is_visible
+        | ids::pg_table_is_visible
+        | ids::pg_function_is_visible
+        | ids::pg_operator_is_visible
+        | ids::pg_opclass_is_visible
+        | ids::pg_ts_config_is_visible
+        | ids::pg_ts_dict_is_visible
+        | ids::pg_ts_parser_is_visible
+        | ids::pg_ts_template_is_visible => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(v) => {
                 let oid = match v {
@@ -1768,83 +1736,83 @@ pub(super) fn apply_function_lower(
         // pg_get_serial_sequence is already handled above; keep
         // this location as the anchor for the visibility family.
         //
-        "pg_relation_is_publishable" => Ok(match (ctx.catalog, oid_arg(args.first())) {
+        ids::pg_relation_is_publishable => Ok(match (ctx.catalog, oid_arg(args.first())) {
             (Some(cat), Some(oid)) => crate::publication_catalog::is_publishable(cat, oid)
                 .map_or(Value::Null, Value::Bool),
             _ => Value::Null,
         }),
-        "pg_get_publication_tables" => Ok(Value::Null),
-        "pg_get_replica_identity_index" => {
+        ids::pg_get_publication_tables => Ok(Value::Null),
+        ids::pg_get_replica_identity_index => {
             super::replica_identity::identity_index(args.first(), ctx)
         }
         // pg_stat_get_activity(pid) — returns a row from the
         // activity view. Return NULL for the scalar surface;
         // real callers use the pg_stat_activity view.
-        "pg_stat_get_activity" | "pg_stat_get_backend_activity" => Ok(Value::Null),
+        ids::pg_stat_get_activity | ids::pg_stat_get_backend_activity => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — pg_stat_get_bgwriter_* +
         // pg_stat_get_wal_* + pg_stat_get_archiver families.
         // Aggregate cluster-wide counter probes emitted by
         // postgres_exporter's default scrape.
-        "pg_stat_get_bgwriter_timed_checkpoints"
-        | "pg_stat_get_bgwriter_requested_checkpoints"
-        | "pg_stat_get_bgwriter_buf_written_checkpoints"
-        | "pg_stat_get_bgwriter_buf_written_clean"
-        | "pg_stat_get_bgwriter_maxwritten_clean"
-        | "pg_stat_get_buf_written_backend"
-        | "pg_stat_get_buf_fsync_backend"
-        | "pg_stat_get_buf_alloc"
-        | "pg_stat_get_checkpoint_write_time"
-        | "pg_stat_get_checkpoint_sync_time"
-        | "pg_stat_get_wal_records"
-        | "pg_stat_get_wal_fpi"
-        | "pg_stat_get_wal_bytes"
-        | "pg_stat_get_wal_buffers_full"
-        | "pg_stat_get_wal_write"
-        | "pg_stat_get_wal_sync"
-        | "pg_stat_get_wal_write_time"
-        | "pg_stat_get_wal_sync_time"
-        | "pg_stat_get_archiver_archived_count"
-        | "pg_stat_get_archiver_failed_count"
-        | "pg_stat_get_analyze_count"
-        | "pg_stat_get_autoanalyze_count"
-        | "pg_stat_get_vacuum_count"
-        | "pg_stat_get_autovacuum_count"
-        | "pg_stat_get_live_tuples"
-        | "pg_stat_get_dead_tuples"
-        | "pg_stat_get_mod_since_analyze"
-        | "pg_stat_get_ins_since_vacuum"
-        | "pg_stat_get_tuples_inserted"
-        | "pg_stat_get_tuples_updated"
-        | "pg_stat_get_tuples_deleted"
-        | "pg_stat_get_tuples_hot_updated"
-        | "pg_stat_get_tuples_newpage_updated"
-        | "pg_stat_get_numscans"
-        | "pg_stat_get_tuples_returned"
-        | "pg_stat_get_tuples_fetched"
-        | "pg_stat_get_blocks_fetched"
-        | "pg_stat_get_blocks_hit"
-        | "pg_stat_get_xact_tuples_inserted"
-        | "pg_stat_get_xact_tuples_updated"
-        | "pg_stat_get_xact_tuples_deleted"
-        | "pg_stat_get_xact_tuples_hot_updated"
-        | "pg_stat_get_xact_tuples_newpage_updated"
-        | "pg_stat_get_xact_numscans"
-        | "pg_stat_get_xact_tuples_returned"
-        | "pg_stat_get_xact_tuples_fetched"
-        | "pg_stat_get_xact_blocks_fetched"
-        | "pg_stat_get_xact_blocks_hit" => Ok(Value::BigInt(0)),
+        ids::pg_stat_get_bgwriter_timed_checkpoints
+        | ids::pg_stat_get_bgwriter_requested_checkpoints
+        | ids::pg_stat_get_bgwriter_buf_written_checkpoints
+        | ids::pg_stat_get_bgwriter_buf_written_clean
+        | ids::pg_stat_get_bgwriter_maxwritten_clean
+        | ids::pg_stat_get_buf_written_backend
+        | ids::pg_stat_get_buf_fsync_backend
+        | ids::pg_stat_get_buf_alloc
+        | ids::pg_stat_get_checkpoint_write_time
+        | ids::pg_stat_get_checkpoint_sync_time
+        | ids::pg_stat_get_wal_records
+        | ids::pg_stat_get_wal_fpi
+        | ids::pg_stat_get_wal_bytes
+        | ids::pg_stat_get_wal_buffers_full
+        | ids::pg_stat_get_wal_write
+        | ids::pg_stat_get_wal_sync
+        | ids::pg_stat_get_wal_write_time
+        | ids::pg_stat_get_wal_sync_time
+        | ids::pg_stat_get_archiver_archived_count
+        | ids::pg_stat_get_archiver_failed_count
+        | ids::pg_stat_get_analyze_count
+        | ids::pg_stat_get_autoanalyze_count
+        | ids::pg_stat_get_vacuum_count
+        | ids::pg_stat_get_autovacuum_count
+        | ids::pg_stat_get_live_tuples
+        | ids::pg_stat_get_dead_tuples
+        | ids::pg_stat_get_mod_since_analyze
+        | ids::pg_stat_get_ins_since_vacuum
+        | ids::pg_stat_get_tuples_inserted
+        | ids::pg_stat_get_tuples_updated
+        | ids::pg_stat_get_tuples_deleted
+        | ids::pg_stat_get_tuples_hot_updated
+        | ids::pg_stat_get_tuples_newpage_updated
+        | ids::pg_stat_get_numscans
+        | ids::pg_stat_get_tuples_returned
+        | ids::pg_stat_get_tuples_fetched
+        | ids::pg_stat_get_blocks_fetched
+        | ids::pg_stat_get_blocks_hit
+        | ids::pg_stat_get_xact_tuples_inserted
+        | ids::pg_stat_get_xact_tuples_updated
+        | ids::pg_stat_get_xact_tuples_deleted
+        | ids::pg_stat_get_xact_tuples_hot_updated
+        | ids::pg_stat_get_xact_tuples_newpage_updated
+        | ids::pg_stat_get_xact_numscans
+        | ids::pg_stat_get_xact_tuples_returned
+        | ids::pg_stat_get_xact_tuples_fetched
+        | ids::pg_stat_get_xact_blocks_fetched
+        | ids::pg_stat_get_xact_blocks_hit => Ok(Value::BigInt(0)),
         // Timestamp-shaped ones.
-        "pg_stat_get_bgwriter_stat_reset_time"
-        | "pg_stat_get_archiver_last_archived_time"
-        | "pg_stat_get_archiver_last_failed_time"
-        | "pg_stat_get_archiver_stat_reset_time"
-        | "pg_stat_get_last_analyze_time"
-        | "pg_stat_get_last_autoanalyze_time"
-        | "pg_stat_get_last_vacuum_time"
-        | "pg_stat_get_last_autovacuum_time" => Ok(Value::Null),
+        ids::pg_stat_get_bgwriter_stat_reset_time
+        | ids::pg_stat_get_archiver_last_archived_time
+        | ids::pg_stat_get_archiver_last_failed_time
+        | ids::pg_stat_get_archiver_stat_reset_time
+        | ids::pg_stat_get_last_analyze_time
+        | ids::pg_stat_get_last_autoanalyze_time
+        | ids::pg_stat_get_last_vacuum_time
+        | ids::pg_stat_get_last_autovacuum_time => Ok(Value::Null),
         // Text-shaped ones.
-        "pg_stat_get_archiver_last_archived_wal"
-        | "pg_stat_get_archiver_last_failed_wal" => {
+        ids::pg_stat_get_archiver_last_archived_wal
+        | ids::pg_stat_get_archiver_last_failed_wal => {
             Ok(Value::text::<String>(String::new()))
         }
         // v7.37.17 (17.6 siblings) — pg_stat_get_db_* family.
@@ -1852,46 +1820,46 @@ pub(super) fn apply_function_lower(
         // these in the "high cardinality" scrape mode. Return
         // 0 (or NULL for timestamp-shaped ones) so scrapes
         // succeed with zero-baseline metrics.
-        "pg_stat_get_db_xact_commit"
-        | "pg_stat_get_db_xact_rollback"
-        | "pg_stat_get_db_blocks_fetched"
-        | "pg_stat_get_db_blocks_hit"
-        | "pg_stat_get_db_tuples_returned"
-        | "pg_stat_get_db_tuples_fetched"
-        | "pg_stat_get_db_tuples_inserted"
-        | "pg_stat_get_db_tuples_updated"
-        | "pg_stat_get_db_tuples_deleted"
-        | "pg_stat_get_db_conflict_all"
-        | "pg_stat_get_db_conflict_tablespace"
-        | "pg_stat_get_db_conflict_lock"
-        | "pg_stat_get_db_conflict_snapshot"
-        | "pg_stat_get_db_conflict_bufferpin"
-        | "pg_stat_get_db_conflict_startup_deadlock"
-        | "pg_stat_get_db_conflict_logicalslot"
-        | "pg_stat_get_db_deadlocks"
-        | "pg_stat_get_db_checksum_failures"
-        | "pg_stat_get_db_active_time"
-        | "pg_stat_get_db_idle_in_transaction_time"
-        | "pg_stat_get_db_session_time"
-        | "pg_stat_get_db_sessions"
-        | "pg_stat_get_db_sessions_abandoned"
-        | "pg_stat_get_db_sessions_fatal"
-        | "pg_stat_get_db_sessions_killed"
-        | "pg_stat_get_db_temp_bytes"
-        | "pg_stat_get_db_temp_files"
-        | "pg_stat_get_db_numbackends"
-        | "pg_stat_get_db_blk_read_time"
-        | "pg_stat_get_db_blk_write_time" => Ok(Value::BigInt(0)),
+        ids::pg_stat_get_db_xact_commit
+        | ids::pg_stat_get_db_xact_rollback
+        | ids::pg_stat_get_db_blocks_fetched
+        | ids::pg_stat_get_db_blocks_hit
+        | ids::pg_stat_get_db_tuples_returned
+        | ids::pg_stat_get_db_tuples_fetched
+        | ids::pg_stat_get_db_tuples_inserted
+        | ids::pg_stat_get_db_tuples_updated
+        | ids::pg_stat_get_db_tuples_deleted
+        | ids::pg_stat_get_db_conflict_all
+        | ids::pg_stat_get_db_conflict_tablespace
+        | ids::pg_stat_get_db_conflict_lock
+        | ids::pg_stat_get_db_conflict_snapshot
+        | ids::pg_stat_get_db_conflict_bufferpin
+        | ids::pg_stat_get_db_conflict_startup_deadlock
+        | ids::pg_stat_get_db_conflict_logicalslot
+        | ids::pg_stat_get_db_deadlocks
+        | ids::pg_stat_get_db_checksum_failures
+        | ids::pg_stat_get_db_active_time
+        | ids::pg_stat_get_db_idle_in_transaction_time
+        | ids::pg_stat_get_db_session_time
+        | ids::pg_stat_get_db_sessions
+        | ids::pg_stat_get_db_sessions_abandoned
+        | ids::pg_stat_get_db_sessions_fatal
+        | ids::pg_stat_get_db_sessions_killed
+        | ids::pg_stat_get_db_temp_bytes
+        | ids::pg_stat_get_db_temp_files
+        | ids::pg_stat_get_db_numbackends
+        | ids::pg_stat_get_db_blk_read_time
+        | ids::pg_stat_get_db_blk_write_time => Ok(Value::BigInt(0)),
         // Timestamp-shaped db-stat probes.
-        "pg_stat_get_db_stat_reset_time"
-        | "pg_stat_get_db_checksum_last_failure" => Ok(Value::Null),
+        ids::pg_stat_get_db_stat_reset_time
+        | ids::pg_stat_get_db_checksum_last_failure => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — pg_stat_get_snapshot_timestamp
         // returns the timestamp when the stats snapshot was taken.
         // Monitoring dashboards + postgres_exporter check this to
         // detect frozen stats. Return the 2020-01-01 anchor
         // consistent with pg_backend_start_time; v7.38 wall-clock
         // plumbing replaces this with a real per-scrape timestamp.
-        "pg_stat_get_snapshot_timestamp" | "pg_stat_get_stat_snapshot_timestamp" => {
+        ids::pg_stat_get_snapshot_timestamp | ids::pg_stat_get_stat_snapshot_timestamp => {
             const ANCHOR_2020_UTC: i64 = 1_577_836_800_000_000;
             Ok(Value::Timestamp(ANCHOR_2020_UTC))
         }
@@ -1899,7 +1867,7 @@ pub(super) fn apply_function_lower(
         // returns JSON text representation of an array. `pretty`
         // when true adds newlines between elements. Multi-dim arrays
         // queue with v7.40 array-model widening.
-        "array_to_json" => {
+        ids::array_to_json => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_to_json"), types: arg_type_list(args) });
             }
@@ -1951,7 +1919,7 @@ pub(super) fn apply_function_lower(
         //
         // Only the +wrap direction; negative slots stay signed in PG,
         // so we mirror that. NULL passthrough.
-        "justify_days" => {
+        ids::justify_days => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("justify_days"), types: arg_type_list(args) });
             }
@@ -1990,7 +1958,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "justify_hours" => {
+        ids::justify_hours => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("justify_hours"), types: arg_type_list(args) });
             }
@@ -2032,7 +2000,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "justify_interval" => {
+        ids::justify_interval => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("justify_interval"), types: arg_type_list(args) });
             }
@@ -2079,7 +2047,7 @@ pub(super) fn apply_function_lower(
         }
         // SPG cannot import a snapshot (no SET TRANSACTION SNAPSHOT), so it
         // exports none
-        "pg_export_snapshot" => Ok(Value::Null),
+        ids::pg_export_snapshot => Ok(Value::Null),
         // v7.39 (round 517) — `pg_visible_in_snapshot` used to answer TRUE
         // for everything, with a comment reading "no MVCC-yet model". SPG
         // has had MVCC since v7.37.15, and the stub outlived it: a caller
@@ -2088,7 +2056,7 @@ pub(super) fn apply_function_lower(
         // same function, PG just gives the two different argument types.
         // the WAL file holding an LSN's byte, its 16 MB segments named as
         // PG names them
-        "pg_walfile_name" => match args.first() {
+        ids::pg_walfile_name => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(v) => match crate::wal_names::lsn_of(v) {
                 Some(lsn) => Ok(Value::text(crate::wal_names::file_name(lsn))),
@@ -2101,18 +2069,18 @@ pub(super) fn apply_function_lower(
             },
         },
         // SPG's WAL is one file it never switches: the position it is at
-        "pg_switch_wal" => Ok(Value::PgLsn(crate::host::wal_lsn())),
+        ids::pg_switch_wal => Ok(Value::PgLsn(crate::host::wal_lsn())),
         // a primary is never in recovery
-        "pg_promote" => Err(EvalError::Raised {
+        ids::pg_promote => Err(EvalError::Raised {
             sqlstate: alloc::borrow::Cow::Borrowed("55000"),
             message: String::from(
                 "recovery is not in progress\nHINT:  Recovery control functions can only be \
                  executed during recovery.",
             ),
         }),
-        "pg_reload_conf" => Ok(Value::Bool(true)),
+        ids::pg_reload_conf => Ok(Value::Bool(true)),
         // SPG logs to stderr, not through a collector
-        "pg_rotate_logfile" => {
+        ids::pg_rotate_logfile => {
             if let Some(engine) = ctx.engine {
                 engine.eval_notices.lock().push((
                     crate::NoticeSeverity::Warning,
@@ -2125,8 +2093,8 @@ pub(super) fn apply_function_lower(
         // psql \d + tools query these. SPG uses stderr for logs and
         // env/CLI for config, so return NULL / empty text.
         // no log collector writes a file, so there is none (PG answers NULL then)
-        "pg_current_logfile" => Ok(Value::Null),
-        "pg_ident_file_mappings" => {
+        ids::pg_current_logfile => Ok(Value::Null),
+        ids::pg_ident_file_mappings => {
             Ok(Value::Null)
         }
         // Replication-origin family — pg_recvlogical / pglogical
@@ -2136,21 +2104,21 @@ pub(super) fn apply_function_lower(
         // was unreachable and `pg_typeof(pg_replication_origin_xact_reset())`
         // still answered `unknown`. Caught by running the whole family
         // against PG rather than the one function that started it.
-        "pg_replication_origin_create"
-        | "pg_replication_origin_oid"
-        | "pg_replication_origin_progress"
-        | "pg_replication_origin_session_is_setup"
-        | "pg_replication_origin_session_progress"
-        | "pg_show_replication_origin_status" => Ok(Value::Null),
+        ids::pg_replication_origin_create
+        | ids::pg_replication_origin_oid
+        | ids::pg_replication_origin_progress
+        | ids::pg_replication_origin_session_is_setup
+        | ids::pg_replication_origin_session_progress
+        | ids::pg_show_replication_origin_status => Ok(Value::Null),
         // v8.0 — the void-returning members of the same family. PG types
         // `advance` / `drop` / the four session+xact ones `void`; the
         // rest of the arm above returns a value or NULL and stays.
-        "pg_replication_origin_advance"
-        | "pg_replication_origin_drop"
-        | "pg_replication_origin_session_reset"
-        | "pg_replication_origin_session_setup"
-        | "pg_replication_origin_xact_reset"
-        | "pg_replication_origin_xact_setup" => Ok(Value::Void),
+        ids::pg_replication_origin_advance
+        | ids::pg_replication_origin_drop
+        | ids::pg_replication_origin_session_reset
+        | ids::pg_replication_origin_session_setup
+        | ids::pg_replication_origin_xact_reset
+        | ids::pg_replication_origin_xact_setup => Ok(Value::Void),
         // v7.39 (round 550) — replication-slot admin, for real.
         //
         // The whole family answered NULL, with a note saying a
@@ -2161,24 +2129,24 @@ pub(super) fn apply_function_lower(
         // handled by the caller against the catalog (they need &mut);
         // reaching here means a read-only context, which is an error
         // rather than a quiet NULL.
-        "pg_copy_physical_replication_slot"
-        | "pg_copy_logical_replication_slot"
-        | "pg_replication_slot_advance" => Err(EvalError::TypeMismatch {
+        ids::pg_copy_physical_replication_slot
+        | ids::pg_copy_logical_replication_slot
+        | ids::pg_replication_slot_advance => Err(EvalError::TypeMismatch {
             detail: alloc::format!("{name}() is not supported"),
         }),
         // Logical-decoding consumers — SETOF change streams +
         // message emission. SPG's replication protocol RFC
         // (MAGIC_SUB/MAGIC_REPL) owns the real semantics; NULL
         // keeps wal2json/debezium-style probe queries parseable.
-        "pg_logical_slot_get_changes"
-        | "pg_logical_slot_peek_changes"
-        | "pg_logical_slot_get_binary_changes"
-        | "pg_logical_slot_peek_binary_changes" => Ok(Value::Null),
+        ids::pg_logical_slot_get_changes
+        | ids::pg_logical_slot_peek_changes
+        | ids::pg_logical_slot_get_binary_changes
+        | ids::pg_logical_slot_peek_binary_changes => Ok(Value::Null),
         // pg_logical_emit_message(transactional, prefix, content) —
         // writes a message WAL record, returns its LSN. SPG's WAL
         // has no message record type; return the same '0/0' text
         // LSN as the pg_current_wal_lsn family.
-        "pg_logical_emit_message" => {
+        ids::pg_logical_emit_message => {
             Ok(Value::text::<String>("0/0".into()))
         }
         // Collation versioning — SPG collates via Rust's Unicode
@@ -2186,8 +2154,8 @@ pub(super) fn apply_function_lower(
         // ship (aligned with unicode_version() at 15.0). Never
         // reports a mismatch warning because there is exactly one
         // collation provider.
-        "pg_collation_actual_version"
-        | "pg_database_collation_actual_version" => {
+        ids::pg_collation_actual_version
+        | ids::pg_database_collation_actual_version => {
             match args.first() {
                 Some(Value::Null) => Ok(Value::Null),
                 _ => Ok(Value::text::<String>("15.0".into())),
@@ -2196,7 +2164,7 @@ pub(super) fn apply_function_lower(
         // pg_import_system_collations(schema) — count of collations
         // imported from the OS. SPG has a single builtin provider;
         // nothing to import → 0.
-        "pg_import_system_collations" => Ok(Value::Int(0)),
+        ids::pg_import_system_collations => Ok(Value::Int(0)),
         // Trigger-function names that appear in CREATE TRIGGER
         // statements from pg_dump. Calling them directly as scalars
         // (some ORMs probe existence this way) returns NULL.
@@ -2210,12 +2178,12 @@ pub(super) fn apply_function_lower(
         //
         // (`tsvector_update_trigger_column` reports under the first name in
         // PG too, which is why both spell it the same way.)
-        "tsvector_update_trigger" | "tsvector_update_trigger_column" => {
+        ids::tsvector_update_trigger | ids::tsvector_update_trigger_column => {
             Err(EvalError::TypeMismatch {
                 detail: "tsvector_update_trigger: not fired by trigger manager".into(),
             })
         }
-        "suppress_redundant_updates_trigger" => Err(EvalError::TypeMismatch {
+        ids::suppress_redundant_updates_trigger => Err(EvalError::TypeMismatch {
             detail: "suppress_redundant_updates_trigger: must be called as trigger".into(),
         }),
         // pg_nextoid(rel, col, index) — binary-upgrade-only oid
@@ -2224,47 +2192,47 @@ pub(super) fn apply_function_lower(
         // v8.0 — `pg_nextoid` is NOT in this group's return type: PG
         // types it `oid`, the ten setters below `void`. They were one
         // arm answering NULL for both.
-        "pg_nextoid" => Ok(Value::Null),
-        "binary_upgrade_set_next_pg_type_oid"
-        | "binary_upgrade_set_next_array_pg_type_oid"
-        | "binary_upgrade_set_next_heap_pg_class_oid"
-        | "binary_upgrade_set_next_index_pg_class_oid"
-        | "binary_upgrade_set_next_toast_pg_class_oid"
-        | "binary_upgrade_set_next_pg_enum_oid"
-        | "binary_upgrade_set_next_pg_authid_oid"
-        | "binary_upgrade_set_record_init_privs"
-        | "binary_upgrade_set_missing_value"
-        | "binary_upgrade_create_empty_extension" => Ok(Value::Void),
+        ids::pg_nextoid => Ok(Value::Null),
+        ids::binary_upgrade_set_next_pg_type_oid
+        | ids::binary_upgrade_set_next_array_pg_type_oid
+        | ids::binary_upgrade_set_next_heap_pg_class_oid
+        | ids::binary_upgrade_set_next_index_pg_class_oid
+        | ids::binary_upgrade_set_next_toast_pg_class_oid
+        | ids::binary_upgrade_set_next_pg_enum_oid
+        | ids::binary_upgrade_set_next_pg_authid_oid
+        | ids::binary_upgrade_set_record_init_privs
+        | ids::binary_upgrade_set_missing_value
+        | ids::binary_upgrade_create_empty_extension => Ok(Value::Void),
         // v7.37.17 (17.6 siblings) — pg_stat_reset* family. Returns
         // void (NULL) — monitoring / admin dashboards call these on
         // schedule to reset counters. SPG's counters are session-
         // scoped and reset on Engine::new() today; a real reset arm
         // that clears query_stats + storage counters queues with
         // v7.38 observability epic.
-        "pg_stat_reset"
-        | "pg_stat_reset_shared"
-        | "pg_stat_reset_single_table_counters"
-        | "pg_stat_reset_single_function_counters"
-        | "pg_stat_reset_slru"
-        | "pg_stat_reset_replication_slot"
-        | "pg_stat_reset_subscription_stats" => Ok(Value::Void),
+        ids::pg_stat_reset
+        | ids::pg_stat_reset_shared
+        | ids::pg_stat_reset_single_table_counters
+        | ids::pg_stat_reset_single_function_counters
+        | ids::pg_stat_reset_slru
+        | ids::pg_stat_reset_replication_slot
+        | ids::pg_stat_reset_subscription_stats => Ok(Value::Void),
         // pg_stat_clear_snapshot — clear the per-session stats
         // snapshot. Same treatment: return void.
-        "pg_stat_clear_snapshot" => Ok(Value::Void),
+        ids::pg_stat_clear_snapshot => Ok(Value::Void),
         // pg_stat_force_next_flush — force next stats flush to
         // shared memory. SPG's stats are synchronous; no-op.
-        "pg_stat_force_next_flush" => Ok(Value::Void),
+        ids::pg_stat_force_next_flush => Ok(Value::Void),
         // transaction ID probes. SPG uses u64 tx IDs that never wrap; these return the current tx
         // ID as BigInt. txid_ names are pre-PG 13 aliases for the pg_ names. v7.38 (T24) — SPG's
         // writer versions ARE its transaction ids, so these report the real id. A transaction's id
         // is allocated at BEGIN, hence stable across its statements (as in PG); in autocommit an id
         // exists only once the statement has written.
-        "txid_current" | "pg_current_xact_id" => {
+        ids::txid_current | ids::pg_current_xact_id => {
             let id = current_or_assign_xid(ctx);
             Ok(Value::BigInt(i64::try_from(id).unwrap_or(i64::MAX)))
         }
         // NULL until this transaction has been assigned an id, as in PG.
-        "txid_current_if_assigned" | "pg_current_xact_id_if_assigned" => Ok(ctx
+        ids::txid_current_if_assigned | ids::pg_current_xact_id_if_assigned => Ok(ctx
             .xact
             .and_then(|x| x.current)
             .or_else(|| ctx.assigned_xid.get())
@@ -2279,7 +2247,7 @@ pub(super) fn apply_function_lower(
         // against. The engine has one; this renders it in PG's
         // `xmin:xmax:xip_list` form, which is exactly what
         // `txid_visible_in_snapshot` (round 517) reads back.
-        "txid_current_snapshot" | "pg_current_snapshot" if args.is_empty() => {
+        ids::txid_current_snapshot | ids::pg_current_snapshot if args.is_empty() => {
             let Some(engine) = ctx.engine else {
                 return Ok(Value::Null);
             };
@@ -2295,20 +2263,20 @@ pub(super) fn apply_function_lower(
                     .join(",")
             )))
         }
-        "txid_current_snapshot"
-        | "pg_current_snapshot"
-        | "pg_snapshot_xmin"
-        | "pg_snapshot_xmax"
-        | "pg_snapshot_xip"
-        | "txid_snapshot_xmin"
-        | "txid_snapshot_xmax"
-        | "txid_snapshot_xip" => Ok(Value::Null),
+        ids::txid_current_snapshot
+        | ids::pg_current_snapshot
+        | ids::pg_snapshot_xmin
+        | ids::pg_snapshot_xmax
+        | ids::pg_snapshot_xip
+        | ids::txid_snapshot_xmin
+        | ids::txid_snapshot_xmax
+        | ids::txid_snapshot_xip => Ok(Value::Null),
         // v7.38 (T24 / U22) — txid_status / pg_xact_status report the real
         // three-state answer off the engine's version sets. Previously this
         // always said "committed", which is wrong for an in-flight or
         // rolled-back transaction. An id above the allocation cursor was never
         // handed out; PG errors on it rather than guessing.
-        "txid_status" | "pg_xact_status" => {
+        ids::txid_status | ids::pg_xact_status => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -2353,7 +2321,7 @@ pub(super) fn apply_function_lower(
         }
         // pg_notification_queue_usage — % of notification queue in
         // use. Return 0.0 (SPG has no notification queue yet).
-        "pg_notification_queue_usage" => Ok(Value::Float(0.0)),
+        ids::pg_notification_queue_usage => Ok(Value::Float(0.0)),
         // v7.37.17 (17.6 siblings) — jsonb_object_keys returns the
         // top-level keys of a jsonb object. v7.39 (round 771 audit) —
         // the FROM/SRF surface answers one row per key exactly as PG
@@ -2361,7 +2329,7 @@ pub(super) fn apply_function_lower(
         // TextArray simplification). This scalar arm remains the
         // projection-position building block. Errors on non-object
         // input (matches PG).
-        "jsonb_object_keys" | "json_object_keys" => {
+        ids::jsonb_object_keys | ids::json_object_keys => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -2411,7 +2379,7 @@ pub(super) fn apply_function_lower(
         // removes null-valued keys from object members (recurses
         // into nested objects + arrays). Array items are preserved
         // even if null (matches PG semantics).
-        "jsonb_strip_nulls" | "json_strip_nulls" => {
+        ids::jsonb_strip_nulls | ids::json_strip_nulls => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -2528,7 +2496,7 @@ pub(super) fn apply_function_lower(
         // re-emits with 2-space indent + newlines between object /
         // array members.
         // "json_pretty" is MySQL's spelling.
-        "jsonb_pretty" | "json_pretty" => {
+        ids::jsonb_pretty | ids::json_pretty => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -2619,7 +2587,7 @@ pub(super) fn apply_function_lower(
         // value: 'object' / 'array' / 'string' / 'number' /
         // 'boolean' / 'null'. Return NULL for SQL NULL input
         // (not JSON null — that returns text 'null').
-        "jsonb_typeof" | "json_typeof" => {
+        ids::jsonb_typeof | ids::json_typeof => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -2656,7 +2624,7 @@ pub(super) fn apply_function_lower(
         // json_array_length returns the element count of a JSON
         // array. Errors on non-array input (matches PG). NULL
         // passthrough.
-        "jsonb_array_length" | "json_array_length" => {
+        ids::jsonb_array_length | ids::json_array_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -2705,10 +2673,10 @@ pub(super) fn apply_function_lower(
         // jsonb_array_elements('[…]')` emits one row per element.
         // `_text`: JSON null → SQL NULL, scalars → lexeme; plain:
         // every element as compact JSON text.
-        "jsonb_array_elements"
-        | "json_array_elements"
-        | "jsonb_array_elements_text"
-        | "json_array_elements_text" => {
+        ids::jsonb_array_elements
+        | ids::json_array_elements
+        | ids::jsonb_array_elements_text
+        | ids::json_array_elements_text => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -2725,7 +2693,7 @@ pub(super) fn apply_function_lower(
         // text / bytea / bool / null); the value tree doesn't yet
         // carry TOAST length so composite/array types get their
         // ser bytes size approximation via alloc::format.
-        "pg_column_size" => {
+        ids::pg_column_size => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_column_size"), types: arg_type_list(args) });
             }
@@ -2777,7 +2745,7 @@ pub(super) fn apply_function_lower(
         // pg_dump / monitoring queries commonly emit this alongside
         // pg_column_size. Returns 'p' (plain) for text-like values,
         // NULL for others.
-        "pg_column_compression" => {
+        ids::pg_column_compression => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_column_compression"), types: arg_type_list(args) });
             }
@@ -2793,10 +2761,10 @@ pub(super) fn apply_function_lower(
         // marker so exporters can display something (real filepath
         // would leak the segment store to callers, which is not
         // meaningful outside the engine).
-        "pg_relation_filepath" => Ok(Value::text::<String>("spg://storage".into())),
+        ids::pg_relation_filepath => Ok(Value::text::<String>("spg://storage".into())),
         // v7.39 (round 518) — was a constant 0, so a dropped relation's oid
         // reported a filenode. PG answers NULL when the oid names nothing.
-        "pg_relation_filenode" => match args.first() {
+        ids::pg_relation_filenode => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(v) => {
                 let oid = match v {
@@ -2818,79 +2786,79 @@ pub(super) fn apply_function_lower(
         // / pg_backend_memory_contexts() — return NULL (no memory
         // context tree exposed today). Monitoring queries typically
         // fall back gracefully.
-        "pg_get_backend_memory_contexts" | "pg_backend_memory_contexts" => Ok(Value::Null),
+        ids::pg_get_backend_memory_contexts | ids::pg_backend_memory_contexts => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — pg_ls_dir / pg_ls_waldir /
         // pg_read_file / pg_read_binary_file — filesystem probes.
         // SPG doesn't expose the underlying store as PG-shaped paths;
         // return NULL. Admin tools that call these get a NULL back
         // instead of an "unknown function" error.
-        "pg_ls_dir"
-        | "pg_ls_waldir"
-        | "pg_ls_logdir"
-        | "pg_ls_tmpdir"
-        | "pg_ls_archive_statusdir"
-        | "pg_read_file"
-        | "pg_read_binary_file"
-        | "pg_stat_file" => Ok(Value::Null),
+        ids::pg_ls_dir
+        | ids::pg_ls_waldir
+        | ids::pg_ls_logdir
+        | ids::pg_ls_tmpdir
+        | ids::pg_ls_archive_statusdir
+        | ids::pg_read_file
+        | ids::pg_read_binary_file
+        | ids::pg_stat_file => Ok(Value::Null),
         // pg_tablespace_location(oid) — the filesystem path of a
         // tablespace. PG returns '' for the built-in pg_default /
         // pg_global; SPG parse-accepts tablespaces without location
         // semantics, so '' is the honest PG-shaped answer for all.
-        "pg_tablespace_location" => match args.first() {
+        ids::pg_tablespace_location => match args.first() {
             Some(Value::Null) => Ok(Value::Null),
             _ => Ok(Value::text::<String>(String::new())),
         },
         // pg_tablespace_databases(oid) — SRF of database oids in a
         // tablespace; pg_filenode_relation — filenode → regclass.
         // NULL for the scalar surface.
-        "pg_tablespace_databases" | "pg_filenode_relation" => Ok(Value::Null),
+        ids::pg_tablespace_databases | ids::pg_filenode_relation => Ok(Value::Null),
         // pageinspect extension surface — raw page readers used in
         // corruption forensics. SPG's storage is not page-organized
         // the way PG's heap is; NULL keeps forensic runbooks
         // parse-through (SPG's own equivalent is pg_amcheck's
         // verify_heapam / bt_index_check which ARE real here).
-        "get_raw_page"
-        | "page_header"
-        | "page_checksum"
-        | "fsm_page_contents"
-        | "heap_page_items"
-        | "heap_page_item_attrs"
-        | "heap_tuple_infomask_flags"
-        | "bt_metap"
-        | "bt_page_stats"
-        | "bt_page_items"
-        | "bt_multi_page_stats"
-        | "brin_page_type"
-        | "brin_metapage_info"
-        | "brin_revmap_data"
-        | "brin_page_items"
-        | "gin_metapage_info"
-        | "gin_page_opaque_info"
-        | "gin_leafpage_items"
-        | "gist_page_opaque_info"
-        | "gist_page_items"
-        | "gist_page_items_bytea"
-        | "hash_page_type"
-        | "hash_page_stats"
-        | "hash_page_items"
-        | "hash_bitmap_info"
-        | "hash_metapage_info" => Ok(Value::Null),
+        ids::get_raw_page
+        | ids::page_header
+        | ids::page_checksum
+        | ids::fsm_page_contents
+        | ids::heap_page_items
+        | ids::heap_page_item_attrs
+        | ids::heap_tuple_infomask_flags
+        | ids::bt_metap
+        | ids::bt_page_stats
+        | ids::bt_page_items
+        | ids::bt_multi_page_stats
+        | ids::brin_page_type
+        | ids::brin_metapage_info
+        | ids::brin_revmap_data
+        | ids::brin_page_items
+        | ids::gin_metapage_info
+        | ids::gin_page_opaque_info
+        | ids::gin_leafpage_items
+        | ids::gist_page_opaque_info
+        | ids::gist_page_items
+        | ids::gist_page_items_bytea
+        | ids::hash_page_type
+        | ids::hash_page_stats
+        | ids::hash_page_items
+        | ids::hash_bitmap_info
+        | ids::hash_metapage_info => Ok(Value::Null),
         // pgstattuple / pg_prewarm / pg_buffercache extension
         // probes. pgstattuple's record surface → NULL; pg_relpages
         // and pg_prewarm return counts → 0 (SPG has no PG-shaped
         // page cache to report or warm).
-        "pgstattuple"
-        | "pgstattuple_approx"
-        | "pgstatindex"
-        | "pgstatginindex"
-        | "pgstathashindex"
-        | "pg_buffercache_summary"
-        | "pg_buffercache_usage_counts"
-        | "pg_buffercache_evict" => Ok(Value::Null),
-        "pg_prewarm" => Ok(Value::BigInt(0)),
+        ids::pgstattuple
+        | ids::pgstattuple_approx
+        | ids::pgstatindex
+        | ids::pgstatginindex
+        | ids::pgstathashindex
+        | ids::pg_buffercache_summary
+        | ids::pg_buffercache_usage_counts
+        | ids::pg_buffercache_evict => Ok(Value::Null),
+        ids::pg_prewarm => Ok(Value::BigInt(0)),
         // pg_relpages — same 8 KiB-page meter pg_class.relpages
         // reports (hot_bytes / 8192).
-        "pg_relpages" => {
+        ids::pg_relpages => {
             let name_arg = match args.first() {
                 None | Some(Value::Null) => return Ok(Value::Null),
                 Some(Value::Text(s)) => s.as_ref(),
@@ -2914,7 +2882,7 @@ pub(super) fn apply_function_lower(
         // identical to PG18 (factorial(21) answers the exact numeric;
         // the old note claimed a BIGINT overflow at 20 that no longer
         // exists). Negative n = error, PG's sentence.
-        "factorial" => {
+        ids::factorial => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("factorial"), types: arg_type_list(args) });
             }
@@ -2952,7 +2920,7 @@ pub(super) fn apply_function_lower(
         // fall in given a histogram of `count` equal-width buckets
         // over [low, high]. Values < low return 0; values >= high
         // return count+1 (matches PG semantics).
-        "width_bucket" => {
+        ids::width_bucket => {
             // v7.38 (read01) — the array form
             // `width_bucket(operand, thresholds[])` returns the number of
             // (ascending-sorted) thresholds ≤ operand, i.e. the bucket the
@@ -3050,7 +3018,7 @@ pub(super) fn apply_function_lower(
         // NULL args are skipped and a float / decimal arg rounds. `CHAR(72,
         // 73)` is 'HI', `CHAR(256)` is 0x0100. A binary string renders
         // latin1 under the dialect. PG has no `char()` function.
-        "char" if ctx.mysql_dialect => {
+        ids::char if ctx.mysql_dialect => {
             let mut out: Vec<u8> = Vec::new();
             for a in args {
                 #[allow(clippy::cast_possible_truncation)]
@@ -3083,7 +3051,7 @@ pub(super) fn apply_function_lower(
         }
         // v7.37.17 (17.6 siblings) — chr(int) / ascii(text) /
         // initcap(text). PG-standard string builders.
-        "chr" => {
+        ids::chr => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("chr"), types: arg_type_list(args) });
             }
@@ -3122,7 +3090,7 @@ pub(super) fn apply_function_lower(
             s.push(ch);
             Ok(Value::text(s))
         }
-        "ascii" => {
+        ids::ascii => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ascii"), types: arg_type_list(args) });
             }
@@ -3143,7 +3111,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "initcap" => {
+        ids::initcap => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("initcap"), types: arg_type_list(args) });
             }
@@ -3194,7 +3162,7 @@ pub(super) fn apply_function_lower(
         // gcd(a, b) — greatest common divisor (BIGINT)
         // lcm(a, b) — least common multiple (BIGINT)
         // radians(x) / degrees(x)
-        "ln" => {
+        ids::ln => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ln"), types: arg_type_list(args) });
             }
@@ -3232,7 +3200,7 @@ pub(super) fn apply_function_lower(
                 }
             }
         }
-        "log" | "log10" => {
+        ids::log | ids::log10 => {
             let arg_count = args.len();
             if arg_count == 1 {
                 match &args[0] {
@@ -3313,7 +3281,7 @@ pub(super) fn apply_function_lower(
                 Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) })
             }
         }
-        "exp" => {
+        ids::exp => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("exp"), types: arg_type_list(args) });
             }
@@ -3335,7 +3303,7 @@ pub(super) fn apply_function_lower(
                 }
             }
         }
-        "cbrt" => {
+        ids::cbrt => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("cbrt"), types: arg_type_list(args) });
             }
@@ -3354,7 +3322,7 @@ pub(super) fn apply_function_lower(
                 }
             }
         }
-        "pi" => {
+        ids::pi => {
             if !args.is_empty() {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pi"), types: arg_type_list(args) });
             }
@@ -3364,7 +3332,7 @@ pub(super) fn apply_function_lower(
         // v7.39 (read01 geo) — point(box) is the box centre; point(circle)
         // is its centre; point(lseg) the midpoint. The 2-arg form is
         // point(x, y).
-        "point" if args.len() == 1 => match &args[0] {
+        ids::point if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             Value::PgBox(ur, ll) => Ok(Value::Point(spg_storage::Point2D {
                 x: (ur.x + ll.x) / 2.0,
@@ -3379,7 +3347,7 @@ pub(super) fn apply_function_lower(
                 detail: alloc::format!("point() not defined for {}", crate::conversions::pg_type_name_for_error_opt(v.data_type())),
             }),
         },
-        "point" => {
+        ids::point => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("point"), types: arg_type_list(args) });
             }
@@ -3397,7 +3365,7 @@ pub(super) fn apply_function_lower(
         // v7.38 (read01) — two-argument geometric constructors (PG). The
         // one-argument spellings (`circle('<...>')`) fall through to the
         // function-style typecast instead.
-        "circle" if args.len() == 2 => {
+        ids::circle if args.len() == 2 => {
             if args.iter().any(|v| matches!(v, Value::Null)) {
                 return Ok(Value::Null);
             }
@@ -3414,7 +3382,7 @@ pub(super) fn apply_function_lower(
                 radius,
             })
         }
-        "box" if args.len() == 2 => {
+        ids::r#box if args.len() == 2 => {
             if args.iter().any(|v| matches!(v, Value::Null)) {
                 return Ok(Value::Null);
             }
@@ -3437,7 +3405,7 @@ pub(super) fn apply_function_lower(
         // v7.39 (read01 geo) — line(point, point): the line Ax+By+C=0
         // through two points (PG normalizes A^2+B^2; a coincident pair
         // errors). We emit the PG-canonical (A,B,C) with A or B = 1.
-        "line" if args.len() == 2 => {
+        ids::line if args.len() == 2 => {
             if args.iter().any(|v| matches!(v, Value::Null)) {
                 return Ok(Value::Null);
             }
@@ -3462,7 +3430,7 @@ pub(super) fn apply_function_lower(
             };
             Ok(Value::Line { a, b, c })
         }
-        "lseg" if args.len() == 2 => {
+        ids::lseg if args.len() == 2 => {
             if args.iter().any(|v| matches!(v, Value::Null)) {
                 return Ok(Value::Null);
             }
@@ -3475,7 +3443,7 @@ pub(super) fn apply_function_lower(
         }
         // v7.38 (read01, T21) — slope(point, point) = (y2-y1)/(x2-x1); a
         // vertical segment yields Infinity (matching PG's float division).
-        "slope" if args.len() == 2 => {
+        ids::slope if args.len() == 2 => {
             if args.iter().any(|v| matches!(v, Value::Null)) {
                 return Ok(Value::Null);
             }
@@ -3487,7 +3455,7 @@ pub(super) fn apply_function_lower(
             Ok(Value::Float((b.y - a.y) / (b.x - a.x)))
         }
         // diagonal(box) — the lseg from the upper-right to the lower-left corner.
-        "diagonal" if args.len() == 1 => match &args[0] {
+        ids::diagonal if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             Value::PgBox(ur, ll) => Ok(Value::Lseg(*ur, *ll)),
             v => Err(EvalError::TypeMismatch {
@@ -3495,7 +3463,7 @@ pub(super) fn apply_function_lower(
             }),
         },
         // bound_box(box, box) — the smallest box enclosing both.
-        "bound_box" if args.len() == 2 => {
+        ids::bound_box if args.len() == 2 => {
             if args.iter().any(|v| matches!(v, Value::Null)) {
                 return Ok(Value::Null);
             }
@@ -3518,7 +3486,7 @@ pub(super) fn apply_function_lower(
         // box(circle) — the largest square inscribed in the circle (corners at
         // centre ± r/√2). Narrowed to a Circle operand so `box('(0,0),(1,1)')`
         // still resolves as a function-style typecast.
-        "box" if args.len() == 1 && matches!(&args[0], Value::Circle { .. }) => {
+        ids::r#box if args.len() == 1 && matches!(&args[0], Value::Circle { .. }) => {
             let Value::Circle { center, radius } = &args[0] else {
                 unreachable!()
             };
@@ -3537,7 +3505,7 @@ pub(super) fn apply_function_lower(
         // circle(box) — the smallest circle containing the box (centre at the
         // box centre, radius = half the diagonal). Narrowed to a box operand so
         // `circle('<(0,0),5>')` still resolves as a function-style typecast.
-        "circle" if args.len() == 1 && matches!(&args[0], Value::PgBox(..)) => {
+        ids::circle if args.len() == 1 && matches!(&args[0], Value::PgBox(..)) => {
             let Value::PgBox(ur, ll) = &args[0] else {
                 unreachable!()
             };
@@ -3551,7 +3519,7 @@ pub(super) fn apply_function_lower(
             })
         }
         // npoints(path | polygon) — the vertex count.
-        "npoints" if args.len() == 1 => match &args[0] {
+        ids::npoints if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             Value::Path { points, .. } => Ok(Value::Int(
                 i32::try_from(points.len()).unwrap_or(i32::MAX),
@@ -3571,16 +3539,16 @@ pub(super) fn apply_function_lower(
         // unknown-function arm and the prefix operators that desugar to
         // these (`@@` center, `?-` ishorizontal, `?|` isvertical) answered
         // "function center(unknown) does not exist" instead of NULL.
-        "area" | "width" | "height" | "center" | "radius" | "diameter"
-        | "isvertical" | "ishorizontal" | "isclosed" | "isopen"
-        | "pclose" | "popen"
+        ids::area | ids::width | ids::height | ids::center | ids::radius | ids::diameter
+        | ids::isvertical | ids::ishorizontal | ids::isclosed | ids::isopen
+        | ids::pclose | ids::popen
             if args.len() == 1 && matches!(&args[0], Value::Null) =>
         {
             Ok(Value::Null)
         }
-        "area" | "width" | "height" | "center" | "radius" | "diameter"
-        | "isvertical" | "ishorizontal" | "isclosed" | "isopen" | "npoints"
-        | "pclose" | "popen"
+        ids::area | ids::width | ids::height | ids::center | ids::radius | ids::diameter
+        | ids::isvertical | ids::ishorizontal | ids::isclosed | ids::isopen | ids::npoints
+        | ids::pclose | ids::popen
             if args.len() == 1
                 && matches!(
                     &args[0],
@@ -3649,12 +3617,12 @@ pub(super) fn apply_function_lower(
             }
         }
         // the session's temporary namespace, 0 while it holds no temp relation
-        "pg_my_temp_schema" if args.is_empty() => {
+        ids::pg_my_temp_schema if args.is_empty() => {
             let oid = ctx.catalog.map_or(0, crate::schema_acl::pg_namespace::my_temp_schema_oid);
             Ok(Value::BigInt(oid))
         }
         // another session's temp schema, which no oid here reaches
-        "pg_is_other_temp_schema" if args.len() == 1 => match &args[0] {
+        ids::pg_is_other_temp_schema if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             _ => Ok(Value::Bool(false)),
         },
@@ -3664,10 +3632,10 @@ pub(super) fn apply_function_lower(
         //
         // SPG has no `pg_opfamily` or statistics objects at all — so NO oid
         // names one, and NULL is not a stand-in there, it is PG's answer.
-        "pg_conversion_is_visible" if args.len() == 1 => Ok(oid_arg(args.first())
+        ids::pg_conversion_is_visible if args.len() == 1 => Ok(oid_arg(args.first())
             .and_then(|oid| crate::system_catalog::conversion_is_visible(ctx.catalog?, oid))
             .map_or(Value::Null, Value::Bool)),
-        "pg_collation_is_visible" if args.len() == 1 => Ok(oid_arg(args.first())
+        ids::pg_collation_is_visible if args.len() == 1 => Ok(oid_arg(args.first())
             .and_then(|oid| u32::try_from(oid).ok())
             .and_then(|oid| {
                 if crate::collation_catalog::PG_COLLATIONS.iter().any(|r| r.0 == oid) {
@@ -3676,7 +3644,7 @@ pub(super) fn apply_function_lower(
                 ctx.engine?.collation_is_visible(oid)
             })
             .map_or(Value::Null, Value::Bool)),
-        "pg_opfamily_is_visible" | "pg_statistics_obj_is_visible"
+        ids::pg_opfamily_is_visible | ids::pg_statistics_obj_is_visible
             if args.len() == 1 =>
         {
             Ok(Value::Null)
@@ -3686,13 +3654,13 @@ pub(super) fn apply_function_lower(
         // numeric's precision/scale become `(p << 16) | s`, then `+ 4`.
         // Measured: varchar(32) → 36, numeric(10,2) → 655366, a bare type →
         // -1, an unknown type → NULL.
-        "to_regtypemod" if args.len() == 1 => match &args[0] {
+        ids::to_regtypemod if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             v => Ok(type_modifier_of(&crate::eval::value_to_text(v))),
         },
         // v7.39 (round 517) — `xmlconcat2` is the two-argument concatenation
         // behind the `xmlconcat` aggregate; a NULL side is the other side.
-        "xmlconcat2" if args.len() == 2 => match (&args[0], &args[1]) {
+        ids::xmlconcat2 if args.len() == 2 => match (&args[0], &args[1]) {
             (Value::Null, b) => Ok(b.clone().into_owned()),
             (a, Value::Null) => Ok(a.clone().into_owned()),
             (a, b) => Ok(Value::Xml(alloc::borrow::Cow::Owned(alloc::format!(
@@ -3706,7 +3674,7 @@ pub(super) fn apply_function_lower(
         // not, and in between it is visible unless it is in the in-progress
         // list. Measured: (5,'10:20:') true, (15,'10:20:') true,
         // (15,'10:20:15') false.
-        "txid_visible_in_snapshot" | "pg_visible_in_snapshot" if args.len() == 2 => {
+        ids::txid_visible_in_snapshot | ids::pg_visible_in_snapshot if args.len() == 2 => {
             match (&args[0], &args[1]) {
                 (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
                 (xid, snap) => {
@@ -3734,7 +3702,7 @@ pub(super) fn apply_function_lower(
         }
         // v7.39 (round 516) — the function spellings of `?||` and `?-|`.
         // PG carries both, and a generated view writes the function.
-        "isparallel" | "isperp" if args.len() == 2 => {
+        ids::isparallel | ids::isperp if args.len() == 2 => {
             match (&args[0], &args[1]) {
                 (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
                 (a, b) => crate::eval::binop::apply_binary(
@@ -3752,7 +3720,7 @@ pub(super) fn apply_function_lower(
         // Unicode? Rust's `char` cannot hold a surrogate or a value past
         // U+10FFFF, so what is left to reject is the noncharacter and
         // unassigned-plane space PG checks.
-        "unicode_assigned" if args.len() == 1 => match &args[0] {
+        ids::unicode_assigned if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             v => {
                 let t = crate::eval::value_to_text(v);
@@ -3764,7 +3732,7 @@ pub(super) fn apply_function_lower(
                 })))
             }
         },
-        "isvertical" | "ishorizontal" if args.len() == 2 => {
+        ids::isvertical | ids::ishorizontal if args.len() == 2 => {
             const EPS: f64 = 1.0e-6;
             match (&args[0], &args[1]) {
                 (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
@@ -3780,7 +3748,7 @@ pub(super) fn apply_function_lower(
         // returns Infinity for a vertical pair (or coincident points, via
         // the epsilon-equal x test) and 0 for a horizontal pair; the
         // comparisons use PG's geometric EPSILON (1e-6).
-        "slope"
+        ids::slope
             if args.len() == 2
                 && matches!(&args[0], Value::Point(_))
                 && matches!(&args[1], Value::Point(_)) =>
@@ -3798,7 +3766,7 @@ pub(super) fn apply_function_lower(
             };
             Ok(Value::Float(r))
         }
-        "gcd" => {
+        ids::gcd => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("gcd"), types: arg_type_list(args) });
             }
@@ -3844,7 +3812,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(int_width_result(a as i64, &args[0], &args[1]))
         }
-        "lcm" => {
+        ids::lcm => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("lcm"), types: arg_type_list(args) });
             }
@@ -3895,7 +3863,7 @@ pub(super) fn apply_function_lower(
             })?;
             Ok(int_width_result(lcm as i64, &args[0], &args[1]))
         }
-        "radians" => {
+        ids::radians => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("radians"), types: arg_type_list(args) });
             }
@@ -3912,7 +3880,7 @@ pub(super) fn apply_function_lower(
                 }
             }
         }
-        "degrees" => {
+        ids::degrees => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("degrees"), types: arg_type_list(args) });
             }
@@ -3931,7 +3899,7 @@ pub(super) fn apply_function_lower(
         }
         // v7.37.17 (17.6 siblings) — to_hex(int|bigint) — PG's
         // integer-to-hex-string conversion. Returns TEXT.
-        "to_hex" => {
+        ids::to_hex => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("to_hex"), types: arg_type_list(args) });
             }
@@ -3947,7 +3915,7 @@ pub(super) fn apply_function_lower(
         // v7.38 (read01 sweep) — PG 16 to_bin() / to_oct(): the binary /
         // octal string of an int4 / int8 (two's-complement width, matching
         // to_hex's `as u32` / `as u64`).
-        "to_bin" | "to_oct" => {
+        ids::to_bin | ids::to_oct => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -3977,7 +3945,7 @@ pub(super) fn apply_function_lower(
         // fine for auth-token style usage. Real system-entropy
         // hardening queues with the crypto epic.
         // "random_bytes" is MySQL's spelling of gen_random_bytes.
-        "gen_random_bytes" | "random_bytes" => {
+        ids::gen_random_bytes | ids::random_bytes => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -4044,7 +4012,7 @@ pub(super) fn apply_function_lower(
         // 'md5' scheme is real (matching the real md5crypt in
         // crypt() below); bf/des/xdes error honestly — their
         // ciphers (blowfish/DES) queue with the pgcrypto epic.
-        "gen_salt" => {
+        ids::gen_salt => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("gen_salt"), types: arg_type_list(args) });
             }
@@ -4098,7 +4066,7 @@ pub(super) fn apply_function_lower(
         // '$1$' md5crypt scheme (FreeBSD algorithm) is real via
         // the md-5 crate; verifying is crypt(pw, stored) == stored,
         // exactly like PG. bcrypt/DES salts error honestly.
-        "crypt" => {
+        ids::crypt => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("crypt"), types: arg_type_list(args) });
             }
@@ -4218,7 +4186,7 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — pgcrypto hmac(data, key, algo)
         // returns keyed-hash MAC. Uses RustCrypto's `hmac` crate
         // with the sha1/sha2 backends already in the dep graph.
-        "hmac" => {
+        ids::hmac => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("hmac"), types: arg_type_list(args) });
             }
@@ -4325,7 +4293,7 @@ pub(super) fn apply_function_lower(
         // is PG's pgcrypto extension surface but many apps + ORMs
         // use it via the built-in sha functions we already ship.
         // Recognize the standard pgcrypto names.
-        "digest" => {
+        ids::digest => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("digest"), types: arg_type_list(args) });
             }
@@ -4406,7 +4374,7 @@ pub(super) fn apply_function_lower(
         // returns the 32-char lowercase hex digest text (matches
         // PG default), NOT the raw bytes like sha256 does. This is
         // the historical PG spec: md5() is text-in / text-out.
-        "md5" => {
+        ids::md5 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("md5"), types: arg_type_list(args) });
             }
@@ -4444,7 +4412,7 @@ pub(super) fn apply_function_lower(
         // MySQL wraps the encoded form at 76 chars per line; the
         // decoder tolerates whitespace. FROM_BASE64 returns binary
         // (Bytes); invalid input → NULL, not an error.
-        "to_base64" => {
+        ids::to_base64 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("to_base64"), types: arg_type_list(args) });
             }
@@ -4475,7 +4443,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "from_base64" => {
+        ids::from_base64 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("from_base64"), types: arg_type_list(args) });
             }
@@ -4507,7 +4475,7 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — MySQL SHA(str) (hex text — MySQL
         // semantics, unlike PG's bytes-returning sha1) and
         // SHA2(str, bits) with bits 0|224|256|384|512 (0 = 256).
-        "sha" => {
+        ids::sha => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("sha"), types: arg_type_list(args) });
             }
@@ -4533,7 +4501,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::text(hex))
         }
-        "sha2" => {
+        ids::sha2 => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("sha2"), types: arg_type_list(args) });
             }
@@ -4584,14 +4552,14 @@ pub(super) fn apply_function_lower(
         // secure_file_priv access — the shape unprivileged clients
         // always see. SPG does not expose host-filesystem reads
         // through SQL.
-        "load_file" => Ok(Value::Null),
+        ids::load_file => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — PG cryptographic hash functions.
         // sha1 is already in the dep graph (users.rs MySQL auth);
         // sha2 provides sha224/sha256/sha384/sha512. v7.39 (round
         // 771 audit) — the sha* builtins return BYTEA exactly as
         // PG's do (measured `\xca97…|bytea`; the old note described
         // a hex-text shape).
-        "sha1" => {
+        ids::sha1 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("sha1"), types: arg_type_list(args) });
             }
@@ -4628,7 +4596,7 @@ pub(super) fn apply_function_lower(
                 Ok(Value::Bytes(digest.into()))
             }
         }
-        "sha224" | "sha256" | "sha384" | "sha512" => {
+        ids::sha224 | ids::sha256 | ids::sha384 | ids::sha512 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -4673,7 +4641,7 @@ pub(super) fn apply_function_lower(
         }
         // v7.37.17 (17.6 siblings) — PG 14+ bit_count(x) counts
         // the 1-bits (popcount) in a bytea or integer input.
-        "bit_count" => {
+        ids::bit_count => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("bit_count"), types: arg_type_list(args) });
             }
@@ -4709,7 +4677,7 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — SQL:2003 BIT_LENGTH(x) is
         // OCTET_LENGTH(x) * 8. Uses the same input-type accepting
         // rules — TEXT (UTF-8 bytes) or BYTEA.
-        "bit_length" => {
+        ids::bit_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("bit_length"), types: arg_type_list(args) });
             }
@@ -4758,7 +4726,7 @@ pub(super) fn apply_function_lower(
         // element count across all dimensions. SPG v7.11 models only single-dim arrays, so the
         // answer equals array_length(arr, 1) for non-NULL arrays; NULL array → NULL. Routed here as
         // a synonym so dashboards / regression tools written against PG just work.
-        "cardinality" => {
+        ids::cardinality => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("cardinality"), types: arg_type_list(args) });
             }
@@ -4783,7 +4751,7 @@ pub(super) fn apply_function_lower(
         }
         // `array_fill(value, dims [, lower_bounds])`: 1-D and 2-D; the lower
         // bounds are ignored, SPG's arrays starting at 1
-        "array_fill" => {
+        ids::array_fill => {
             if args.len() != 2 && args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_fill"), types: arg_type_list(args) });
             }
@@ -4852,7 +4820,7 @@ pub(super) fn apply_function_lower(
                 }
             })
         }
-        "array_length" => {
+        ids::array_length => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_length"), types: arg_type_list(args) });
             }
@@ -4904,7 +4872,7 @@ pub(super) fn apply_function_lower(
         //   array_lower(arr, 1) → 1 (PG default), NULL for other dims
         //   array_upper(arr, 1) → length, NULL for other dims
         //   array_dims(arr)  → '[1:N]' text or NULL for empty
-        "array_upper" | "array_lower" => {
+        ids::array_upper | ids::array_lower => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -4952,7 +4920,7 @@ pub(super) fn apply_function_lower(
             };
             Ok(Value::Int(result))
         }
-        "array_ndims" => {
+        ids::array_ndims => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_ndims"), types: arg_type_list(args) });
             }
@@ -4975,7 +4943,7 @@ pub(super) fn apply_function_lower(
                 },
             }
         }
-        "array_dims" => {
+        ids::array_dims => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_dims"), types: arg_type_list(args) });
             }
@@ -5004,7 +4972,7 @@ pub(super) fn apply_function_lower(
         // index of the first element of `arr` equal to `val`, or
         // NULL if not found. PG NULL semantics: NULL array → NULL;
         // NULL val never matches (returns NULL if absent).
-        "array_position" => {
+        ids::array_position => {
             // v7.39 (round 257) — PG also has the three-argument form,
             // `array_position(arr, elem, start)`, which begins the scan at
             // subscript `start` (probed: a start past the end answers
@@ -5077,7 +5045,7 @@ pub(super) fn apply_function_lower(
         }
         // v7.39 (read01 utils/adt) — PG 17 array_reverse(arr): first
         // dimension reversed, lbound kept (SPG arrays are lbound-1).
-        "array_reverse" => {
+        ids::array_reverse => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_reverse"), types: arg_type_list(args) });
             }
@@ -5124,7 +5092,7 @@ pub(super) fn apply_function_lower(
         // v7.39 (read01 utils/adt) — PG 17 array_sort(arr [,desc
         // [,nulls_first]]): first dimension, element default ordering;
         // NULLS default LAST asc / FIRST desc (PG sort convention).
-        "array_sort" => {
+        ids::array_sort => {
             if args.is_empty() || args.len() > 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_sort"), types: arg_type_list(args) });
             }
@@ -5200,7 +5168,7 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — PG 16+ array_shuffle(arr)
         // returns a randomly-permuted copy. Fisher-Yates using the
         // internal prng_next_u64 splitter.
-        "array_shuffle" => {
+        ids::array_shuffle => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_shuffle"), types: arg_type_list(args) });
             }
@@ -5248,7 +5216,7 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — PG 16+ array_sample(arr, n)
         // returns a random subset of n items from arr (partial
         // Fisher-Yates — pick n distinct indices).
-        "array_sample" => {
+        ids::array_sample => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_sample"), types: arg_type_list(args) });
             }
@@ -5336,7 +5304,7 @@ pub(super) fn apply_function_lower(
         // `array_remove(tags,'a')` failed — and its guard blamed the caller (see
         // round 71). `array_element_at` + `array_rebuild` make the element type
         // somebody else's problem, which is the only way this stays complete.
-        "array_remove" => {
+        ids::array_remove => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_remove"), types: arg_type_list(args) });
             }
@@ -5371,7 +5339,7 @@ pub(super) fn apply_function_lower(
         // returns the array with every occurrence of `from` replaced
         // with `to`. NULL passthrough on NULL array. NULL from
         // replaces NULL items with to.
-        "array_replace" => {
+        ids::array_replace => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_replace"), types: arg_type_list(args) });
             }
@@ -5402,7 +5370,7 @@ pub(super) fn apply_function_lower(
                 ),
             })
         }
-        "array_positions" => {
+        ids::array_positions => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_positions"), types: arg_type_list(args) });
             }
@@ -5435,7 +5403,7 @@ pub(super) fn apply_function_lower(
         // `SET arr[lo:hi] = src` (a NULL `hi` is `arr[lo:]`): the slice is
         // replaced in place, a shorter source is an error, a longer one is
         // cut to the slice, a slice past the end pads with NULLs
-        "__array_assign_slice" => {
+        ids::__array_assign_slice => {
             if args.len() != 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("__array_assign_slice"), types: arg_type_list(args) });
             }
@@ -5489,7 +5457,7 @@ pub(super) fn apply_function_lower(
         }
         // `arr = __array_assign(arr, i, v)`. PG assigns to the i-th (1-based)
         // element, NULL-padding the array when i exceeds its current length.
-        "__array_assign" => {
+        ids::__array_assign => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("__array_assign"), types: arg_type_list(args) });
             }
@@ -5599,7 +5567,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "array_append" | "array_prepend" => {
+        ids::array_append | ids::array_prepend => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -5704,7 +5672,7 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — array_cat(arr1, arr2)
         // concatenates two arrays of the same element type. A NULL
         // side yields the other side unchanged (PG semantics).
-        "array_cat" => {
+        ids::array_cat => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_cat"), types: arg_type_list(args) });
             }
@@ -5770,7 +5738,7 @@ pub(super) fn apply_function_lower(
         // unbounded; equal bounds without '[]' inclusivity collapse
         // to the empty range (PG canonical). Element coercion
         // matches parse_range_element's shapes.
-        "int4range" | "int8range" | "numrange" | "daterange" | "tsrange" | "tstzrange" => {
+        ids::int4range | ids::int8range | ids::numrange | ids::daterange | ids::tsrange | ids::tstzrange => {
             if !matches!(args.len(), 2 | 3) {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -5917,8 +5885,8 @@ pub(super) fn apply_function_lower(
         // caller, mirroring PG's _construct_array pattern).
         // v7.39 (round 256) — PG also has the polymorphic `multirange(range)`
         // spelling, which takes its kind from the argument.
-        "int4multirange" | "int8multirange" | "nummultirange" | "datemultirange"
-        | "tsmultirange" | "tstzmultirange" | "multirange" => {
+        ids::int4multirange | ids::int8multirange | ids::nummultirange | ids::datemultirange
+        | ids::tsmultirange | ids::tstzmultirange | ids::multirange => {
             use spg_storage::RangeKind as K;
             let kind = match name {
                 "int4multirange" => K::Int4,
@@ -5988,7 +5956,7 @@ pub(super) fn apply_function_lower(
         // rewrites the FROM-clause SRF form into unnest over this).
         // SPG arrays are one-dimensional, so dim != 1 yields an
         // empty set — PG's behaviour for a missing dimension.
-        "generate_subscripts" => {
+        ids::generate_subscripts => {
             if !matches!(args.len(), 2 | 3) {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("generate_subscripts"), types: arg_type_list(args) });
             }
@@ -6046,7 +6014,7 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — PG 14+ trim_array(arr, n) removes
         // the last n elements. Errors like PG when n is negative or
         // exceeds the array length.
-        "trim_array" => {
+        ids::trim_array => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("trim_array"), types: arg_type_list(args) });
             }
@@ -6106,7 +6074,7 @@ pub(super) fn apply_function_lower(
         // makes the result NULL. Out-of-range windows return an
         // empty value, not NULL.
         // "mid" is the MySQL alias for 3-arg substring.
-        "substring" | "substr" | "mid" => {
+        ids::substring | ids::substr | ids::mid => {
             if !matches!(args.len(), 2 | 3) {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -6295,7 +6263,7 @@ pub(super) fn apply_function_lower(
         // and BYTEA (byte positions). (The PG-spec syntax `position(
         // needle IN haystack)` is not parsed in v7.11; clients must
         // call the function-call form.)
-        "position" => {
+        ids::position => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("position"), types: arg_type_list(args) });
             }
@@ -6345,7 +6313,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL hex(int|text) — uppercase hex of an integer's value
         // or of a string's bytes.
-        "hex" => {
+        ids::hex => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("hex"), types: arg_type_list(args) });
             }
@@ -6384,7 +6352,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL unhex(hex_text) — hex string back to bytes; NULL on
         // invalid input (MySQL semantics, not an error).
-        "unhex" => {
+        ids::unhex => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("unhex"), types: arg_type_list(args) });
             }
@@ -6417,7 +6385,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL conv(n, from_base, to_base) — base conversion
         // (2-36). Negative to_base renders as signed.
-        "conv" => {
+        ids::conv => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("conv"), types: arg_type_list(args) });
             }
@@ -6499,7 +6467,7 @@ pub(super) fn apply_function_lower(
             Ok(Value::text(rendered))
         }
         // MySQL bin(n) / oct(n) — binary / octal digit strings.
-        "bin" | "oct" => {
+        ids::bin | ids::oct => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -6533,7 +6501,7 @@ pub(super) fn apply_function_lower(
         // argument is `utf8mb4` / `utf8mb4_uca1400_ai_ci`; a number or a
         // binary string is `binary` / `binary` (measured on MariaDB 11).
         // PG has no such functions, so this only resolves under the dialect.
-        "charset" | "collation" if ctx.mysql_dialect => {
+        ids::charset | ids::collation if ctx.mysql_dialect => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -6557,7 +6525,7 @@ pub(super) fn apply_function_lower(
             };
             Ok(Value::text(out))
         }
-        "ord" => {
+        ids::ord => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ord"), types: arg_type_list(args) });
             }
@@ -6585,7 +6553,7 @@ pub(super) fn apply_function_lower(
             }
         }
         // MySQL lcase / ucase — aliases of lower / upper.
-        "upper" | "ucase" => {
+        ids::upper | ids::ucase => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -6627,7 +6595,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "lower" | "lcase" => {
+        ids::lower | ids::lcase => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -6668,7 +6636,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "abs" => {
+        ids::abs => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("abs"), types: arg_type_list(args) });
             }
@@ -6708,7 +6676,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "coalesce" => {
+        ids::coalesce => {
             let result = args
                 .iter()
                 .find(|a| !matches!(a, Value::Null))
@@ -6722,13 +6690,13 @@ pub(super) fn apply_function_lower(
                 args.iter().filter_map(Value::data_type).collect();
             Ok(super::widen_to_common(result, &types))
         }
-        "date_trunc" => date_trunc(args, ctx),
+        ids::date_trunc => date_trunc(args, ctx),
         // v7.37.17 (17.6 siblings) — PG 14+ date_bin(stride, ts, origin)
         // "bins" ts to the nearest lower multiple of stride from
         // origin. Real implementation: compute integer micros
         // between ts and origin, divide by stride, multiply back,
         // add to origin.
-        "date_bin" => {
+        ids::date_bin => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("date_bin"), types: arg_type_list(args) });
             }
@@ -6806,7 +6774,7 @@ pub(super) fn apply_function_lower(
             let binned = origin_us + bins * stride_us;
             Ok(Value::Timestamp(binned))
         }
-        "date_part" => date_part(args),
+        ids::date_part => date_part(args),
         // v7.37.17 (17.6 siblings) — isfinite(date|timestamp|interval)
         // returns whether the value is finite (not ±infinity). SPG
         // doesn't store infinite date/timestamp sentinels, so
@@ -6815,8 +6783,8 @@ pub(super) fn apply_function_lower(
         // MySQL date accessors — dayname / monthname / dayofweek /
         // dayofyear / weekofyear / last_day / datediff. All real,
         // computed on days-since-epoch via civil_from_days.
-        "dayname" | "monthname" | "dayofweek" | "dayofyear" | "weekofyear"
-        | "last_day" => {
+        ids::dayname | ids::monthname | ids::dayofweek | ids::dayofyear | ids::weekofyear
+        | ids::last_day => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -6894,7 +6862,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL quote(str) — single-quoted literal with backslash
         // escaping; SQL NULL renders as the word NULL (no quotes).
-        "quote" => {
+        ids::quote => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("quote"), types: arg_type_list(args) });
             }
@@ -6925,7 +6893,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL export_set(bits, on, off[, separator[, n_bits]]) —
         // one on/off string per bit, LSB first.
-        "export_set" => {
+        ids::export_set => {
             if !(3..=5).contains(&args.len()) {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("export_set"), types: arg_type_list(args) });
             }
@@ -6988,7 +6956,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL make_set(bits, str1, str2, ...) — the strings whose
         // bit is set, comma-joined; NULL members skipped.
-        "make_set" => {
+        ids::make_set => {
             if args.len() < 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("make_set"), types: arg_type_list(args) });
             }
@@ -7019,7 +6987,7 @@ pub(super) fn apply_function_lower(
         // MySQL bare date-component accessors — day / dayofmonth /
         // month / year / weekday / week. The single most common
         // MySQL report shape (`SELECT MONTH(created_at) ...`).
-        "day" | "dayofmonth" | "month" | "year" | "weekday" | "week" => {
+        ids::day | ids::dayofmonth | ids::month | ids::year | ids::weekday | ids::week => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -7074,7 +7042,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL bare time-component accessors — hour / minute /
         // second on time text or timestamps.
-        "hour" | "minute" | "second" => {
+        ids::hour | ids::minute | ids::second => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -7122,7 +7090,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL period_add(P, N) / period_diff(P1, P2) — YYYYMM
         // period arithmetic.
-        "period_add" | "period_diff" => {
+        ids::period_add | ids::period_diff => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -7195,7 +7163,7 @@ pub(super) fn apply_function_lower(
         // '25:00:00')` is 2020-01-06 01:00:00). The ONE-arg spelling is a
         // cast and is handled before function dispatch, so only the 2-arg
         // form lands here. MySQL only — PG has no `timestamp(a, b)` function.
-        "timestamp" if ctx.mysql_dialect && args.len() == 2 => {
+        ids::timestamp if ctx.mysql_dialect && args.len() == 2 => {
             if args.iter().any(|a| matches!(a, Value::Null)) {
                 return Ok(Value::Null);
             }
@@ -7218,8 +7186,8 @@ pub(super) fn apply_function_lower(
             };
             Ok(Value::text(format_datetime_us(base + offset)))
         }
-        "time_to_sec" | "sec_to_time" | "maketime" | "addtime" | "subtime"
-        | "timediff" | "microsecond" => {
+        ids::time_to_sec | ids::sec_to_time | ids::maketime | ids::addtime | ids::subtime
+        | ids::timediff | ids::microsecond => {
             fn parse_time_us(s: &str) -> Option<i64> {
                 let s = s.trim();
                 let (neg, body) = match s.strip_prefix('-') {
@@ -7430,7 +7398,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL quarter / to_days / yearweek — same date-input
         // handling as the accessor batch above.
-        "quarter" | "to_days" | "yearweek" => {
+        ids::quarter | ids::to_days | ids::yearweek => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -7481,7 +7449,7 @@ pub(super) fn apply_function_lower(
             }
         }
         // MySQL from_days(n) — inverse of to_days.
-        "from_days" => {
+        ids::from_days => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("from_days"), types: arg_type_list(args) });
             }
@@ -7502,7 +7470,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL makedate(year, dayofyear) — dayofyear must be ≥ 1;
         // 0 or negative → NULL (MySQL semantics).
-        "makedate" => {
+        ids::makedate => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("makedate"), types: arg_type_list(args) });
             }
@@ -7530,7 +7498,7 @@ pub(super) fn apply_function_lower(
             Ok(Value::Date(jan1 + doy as i32 - 1))
         }
         // MySQL datediff(a, b) — a - b in days (date parts only).
-        "datediff" => {
+        ids::datediff => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("datediff"), types: arg_type_list(args) });
             }
@@ -7562,7 +7530,7 @@ pub(super) fn apply_function_lower(
             }
         }
         // MySQL strcmp(a, b) — -1 / 0 / 1 string comparison.
-        "strcmp" => {
+        ids::strcmp => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("strcmp"), types: arg_type_list(args) });
             }
@@ -7580,7 +7548,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "isfinite" => {
+        ids::isfinite => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("isfinite"), types: arg_type_list(args) });
             }
@@ -7607,7 +7575,7 @@ pub(super) fn apply_function_lower(
         }
         // v7.37.17 (17.6 siblings) — PG 9.4+ make_date / make_time /
         // make_timestamp / make_interval constructors.
-        "make_date" => {
+        ids::make_date => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("make_date"), types: arg_type_list(args) });
             }
@@ -7667,7 +7635,7 @@ pub(super) fn apply_function_lower(
             let days = super::days_from_civil(y as i32, m as u32, d as u32);
             Ok(Value::Date(days))
         }
-        "make_time" => {
+        ids::make_time => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("make_time"), types: arg_type_list(args) });
             }
@@ -7722,7 +7690,7 @@ pub(super) fn apply_function_lower(
             // reported the wrong pg_typeof.
             Ok(Value::Time(us))
         }
-        "make_timestamp" | "make_timestamptz" => {
+        ids::make_timestamp | ids::make_timestamptz => {
             // v7.39 (round 221) — make_timestamptz takes an optional 7th
             // arg: the zone the wall-clock fields are IN (result = that
             // local time converted to UTC).
@@ -7822,7 +7790,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::Timestamp(us))
         }
-        "make_interval" => {
+        ids::make_interval => {
             // make_interval(years, months, weeks, days, hours,
             // mins, secs) — all optional positional (PG uses named
             // args; positional zero-padding accepted here).
@@ -7873,7 +7841,7 @@ pub(super) fn apply_function_lower(
         // and `date_subtract(ts, interval)`. Same as `ts + interval`
         // and `ts - interval` but as explicit function form (some
         // ORM query builders emit these).
-        "date_add" => {
+        ids::date_add => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("date_add"), types: arg_type_list(args) });
             }
@@ -7933,7 +7901,7 @@ pub(super) fn apply_function_lower(
         // (MySQL's ADDDATE(d, 31) shorthand); intervals shift like
         // date_add. Results follow MySQL: DATE + day-granular shift
         // stays a DATE, anything else is a TIMESTAMP.
-        "adddate" | "subdate" | "date_sub" => {
+        ids::adddate | ids::subdate | ids::date_sub => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -7994,7 +7962,7 @@ pub(super) fn apply_function_lower(
                 Ok(Value::Timestamp(out))
             }
         }
-        "date_subtract" => {
+        ids::date_subtract => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("date_subtract"), types: arg_type_list(args) });
             }
@@ -8038,7 +8006,7 @@ pub(super) fn apply_function_lower(
         // Deciding from the VALUE costs nothing and covers every
         // expression that produces one; PG's real two-arg `age` takes two
         // timestamps, so a trailing xid cannot be anything else.
-        "age" if (args.len() == 1 && matches!(&args[0], Value::Xid(_)))
+        ids::age if (args.len() == 1 && matches!(&args[0], Value::Xid(_)))
             || (args.len() == 2 && matches!(&args[1], Value::Xid(_))) =>
         {
             let Some(Value::Xid(x)) = args.last() else {
@@ -8054,7 +8022,7 @@ pub(super) fn apply_function_lower(
                 i32::try_from(now.saturating_sub(u64::from(*x))).unwrap_or(i32::MAX),
             ))
         }
-        "age" => age(args),
+        ids::age => age(args),
         // mxid_age(xid) — multixact wraparound distance. SPG has no
         // multixact machinery (single-writer model) → honestly 0.
         //
@@ -8064,7 +8032,7 @@ pub(super) fn apply_function_lower(
         // distance from the current snapshot and always has. A bare integer
         // is not an xid in either function, and PG says so
         // (`function mxid_age(integer) does not exist`).
-        "mxid_age" => match args.first() {
+        ids::mxid_age => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_)) => {
                 let n = match args.first() {
@@ -8078,7 +8046,7 @@ pub(super) fn apply_function_lower(
             }
             _ => Ok(Value::Int(0)),
         },
-        "to_char" => to_char(args),
+        ids::to_char => to_char(args),
         // v7.37.17 (17.6 siblings) — PG's `to_number(text, fmt)`
         // parses a formatted numeric string. Real implementation
         // strips the format-marker characters ($, ',', ' ', 'D',
@@ -8086,7 +8054,7 @@ pub(super) fn apply_function_lower(
         // is used for validation-shape but the parse is
         // permissive since many callers pass '9G999D99' style
         // masks that we can safely ignore.
-        "to_number" => {
+        ids::to_number => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("to_number"), types: arg_type_list(args) });
             }
@@ -8200,7 +8168,7 @@ pub(super) fn apply_function_lower(
         // classic). PG's fuzzystrmatch extension emits this. Used
         // by name-search / duplicate-detection ORM queries and by
         // pg_trgm's alt-search paths.
-        "soundex" => {
+        ids::soundex => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("soundex"), types: arg_type_list(args) });
             }
@@ -8264,7 +8232,7 @@ pub(super) fn apply_function_lower(
         // computes Soundex codes of both inputs and returns how
         // many characters (0-4) of the two codes match. Common
         // ORM idiom for name-similarity thresholds.
-        "difference" => {
+        ids::difference => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("difference"), types: arg_type_list(args) });
             }
@@ -8342,7 +8310,7 @@ pub(super) fn apply_function_lower(
         // levenshtein(a, b [, ins_cost, del_cost, sub_cost])
         // returns edit distance between two texts. Common ORM
         // fuzzy-match idiom + PG regression suite uses this.
-        "levenshtein" | "levenshtein_less_equal" => {
+        ids::levenshtein | ids::levenshtein_less_equal => {
             if args.len() < 2 || args.len() > 5 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -8402,22 +8370,22 @@ pub(super) fn apply_function_lower(
         // basebackup workflows. Return text '0/0' (LSN form) so
         // callers get valid text data — real backup surface will
         // return actual WAL positions once replication ships.
-        "pg_backup_start"
-        | "pg_start_backup" => Ok(Value::text::<String>("0/0".into())),
-        "pg_backup_stop"
-        | "pg_stop_backup" => Ok(Value::text::<String>("0/0".into())),
+        ids::pg_backup_start
+        | ids::pg_start_backup => Ok(Value::text::<String>("0/0".into())),
+        ids::pg_backup_stop
+        | ids::pg_stop_backup => Ok(Value::text::<String>("0/0".into())),
         // pg_is_in_backup — returns bool whether a backup is in
         // progress. SPG has no in-progress backup surface, so
         // always false.
-        "pg_is_in_backup" => Ok(Value::Bool(false)),
+        ids::pg_is_in_backup => Ok(Value::Bool(false)),
         // pg_create_restore_point returns the LSN at which a
         // restore-point label was recorded. Return '0/0'.
-        "pg_create_restore_point" => Ok(Value::text::<String>("0/0".into())),
+        ids::pg_create_restore_point => Ok(Value::text::<String>("0/0".into())),
         // pg_backup_labels probes basebackup-metadata; return NULL.
-        "pg_backup_label" | "pg_backup_labels" => Ok(Value::Null),
+        ids::pg_backup_label | ids::pg_backup_labels => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — `pg_bytes_pretty` alias for
         // pg_size_pretty (some monitoring tools emit either name).
-        "pg_bytes_pretty" => {
+        ids::pg_bytes_pretty => {
             // Delegate to pg_size_pretty by re-dispatching the same
             // arm inline.
             if args.len() != 1 {
@@ -8471,12 +8439,12 @@ pub(super) fn apply_function_lower(
         // `pg_object_size(oid)` — table + index size sum. Same
         // shape as pg_total_relation_size; ORM introspection
         // often emits this alias.
-        "pg_object_size" | "pg_relation_size_pretty" => Ok(Value::BigInt(0)),
+        ids::pg_object_size | ids::pg_relation_size_pretty => Ok(Value::BigInt(0)),
         // v7.37.17 (17.6 siblings) — PG's internal hash operator
         // support functions. These map a value to a 32-bit hash
         // used by hash indexes + hash join. Use Rust's DefaultHasher
         // for a deterministic-per-run answer.
-        "hashint4" | "hashint2" => {
+        ids::hashint4 | ids::hashint2 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -8500,7 +8468,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "hashint8" => {
+        ids::hashint8 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("hashint8"), types: arg_type_list(args) });
             }
@@ -8522,7 +8490,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "hashtext" => {
+        ids::hashtext => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("hashtext"), types: arg_type_list(args) });
             }
@@ -8545,7 +8513,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "hashbytea" => {
+        ids::hashbytea => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("hashbytea"), types: arg_type_list(args) });
             }
@@ -8571,7 +8539,7 @@ pub(super) fn apply_function_lower(
         // Real semantics thread with the enum type system in
         // v7.40. Callers get parse-through NULL so ORM
         // introspection queries don't crash.
-        "enum_first" | "enum_last" | "enum_range" | "enum_range_between" => {
+        ids::enum_first | ids::enum_last | ids::enum_range | ids::enum_range_between => {
             Ok(Value::Null)
         }
         // v7.37.17 (17.6 siblings) — object identifier text
@@ -8579,9 +8547,9 @@ pub(super) fn apply_function_lower(
         // both accept an OID or regclass and return the text form.
         // SPG uses table names as regclass keys, so the round-trip
         // is trivial when input is TEXT.
-        "regclass_to_text" | "regnamespace_to_text" | "regrole_to_text"
-        | "regtype_to_text" | "regoper_to_text" | "regoperator_to_text"
-        | "regproc_to_text" | "regprocedure_to_text" => {
+        ids::regclass_to_text | ids::regnamespace_to_text | ids::regrole_to_text
+        | ids::regtype_to_text | ids::regoper_to_text | ids::regoperator_to_text
+        | ids::regproc_to_text | ids::regprocedure_to_text => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("regclass_to_text"), types: arg_type_list(args) });
             }
@@ -8602,7 +8570,7 @@ pub(super) fn apply_function_lower(
         // support (xmlparse/xmlelement/xmlserialize/xpath) threads
         // with the xml2/xml crate epic; scalar surface accept-then-
         // NULL preserves parse-through.
-        "xmlcomment" => {
+        ids::xmlcomment => {
             // `xmlcomment(text)` wraps text in <!-- --> and returns
             // it as an xml value. Trivial to implement without a
             // real xml type — return a text-shaped result.
@@ -8633,9 +8601,9 @@ pub(super) fn apply_function_lower(
         // true only when the input is empty or looks like XML
         // (starts with '<'). Real xml crate integration is queued
         // with the XML epic.
-        "xml_is_well_formed"
-        | "xml_is_well_formed_document"
-        | "xml_is_well_formed_content" => {
+        ids::xml_is_well_formed
+        | ids::xml_is_well_formed_document
+        | ids::xml_is_well_formed_content => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("xml_is_well_formed"), types: arg_type_list(args) });
             }
@@ -8665,11 +8633,11 @@ pub(super) fn apply_function_lower(
         }
         // xpath / xpath_exists / xmlexists — SETOF or bool result.
         // Return NULL / false until real parser lands.
-        "xpath" | "xmlexists" => Ok(Value::Null),
-        "xpath_exists" => Ok(Value::Bool(false)),
+        ids::xpath | ids::xmlexists => Ok(Value::Null),
+        ids::xpath_exists => Ok(Value::Bool(false)),
         // xmltext(text) — PG 16+: escape a string into an XML text
         // node (&, <, > get entity-escaped). Real implementation.
-        "xmltext" => {
+        ids::xmltext => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("xmltext"), types: arg_type_list(args) });
             }
@@ -8703,7 +8671,7 @@ pub(super) fn apply_function_lower(
         // v7.39 (read01 xml.c) — XMLPARSE(DOCUMENT|CONTENT text): SPG
         // carries XML as text. A DOCUMENT-mode parse requires a single
         // root element (PG); CONTENT accepts any well-formed fragment.
-        "__xmlparse" => {
+        ids::__xmlparse => {
             let (src, mode) = match args {
                 [Value::Null, ..] => return Ok(Value::Null),
                 [Value::Text(s), Value::Text(m)] => (s.as_ref(), m.as_ref()),
@@ -8729,7 +8697,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::Xml(alloc::borrow::Cow::Owned(src.to_string())))
         }
-        "xmlelement" => {
+        ids::xmlelement => {
             if args.is_empty() {
                 return Err(EvalError::TypeMismatch {
                     detail: "xmlelement() needs an element name".into(),
@@ -8772,7 +8740,7 @@ pub(super) fn apply_function_lower(
         // `XMLFOREST(value AS name, …)` to alternating name/value args. Each
         // pair yields a `<name>value</name>` element (value text-escaped);
         // a NULL value omits its element. Result is the concatenation.
-        "xmlforest" => {
+        ids::xmlforest => {
             if args.len() % 2 != 0 {
                 return Err(EvalError::TypeMismatch {
                     detail: "xmlforest() expects name/value pairs".into(),
@@ -8808,7 +8776,7 @@ pub(super) fn apply_function_lower(
         }
         // xmlconcat(xml, ...) — variadic fragment concatenation.
         // NULL args are skipped; all-NULL → NULL (PG semantics).
-        "xmlconcat" => {
+        ids::xmlconcat => {
             let mut out = alloc::string::String::new();
             let mut any = false;
             for arg in args {
@@ -8849,20 +8817,20 @@ pub(super) fn apply_function_lower(
         // _and_xmlschema / _to_xmlschema variants. Mapping catalog
         // state into PG's XML Schema output queues with the XML
         // epic; NULL keeps exporter scripts parse-through.
-        "table_to_xml"
-        | "query_to_xml"
-        | "cursor_to_xml"
-        | "schema_to_xml"
-        | "database_to_xml"
-        | "table_to_xmlschema"
-        | "query_to_xmlschema"
-        | "cursor_to_xmlschema"
-        | "schema_to_xmlschema"
-        | "database_to_xmlschema"
-        | "table_to_xml_and_xmlschema"
-        | "query_to_xml_and_xmlschema"
-        | "schema_to_xml_and_xmlschema"
-        | "database_to_xml_and_xmlschema" => Ok(Value::Null),
+        ids::table_to_xml
+        | ids::query_to_xml
+        | ids::cursor_to_xml
+        | ids::schema_to_xml
+        | ids::database_to_xml
+        | ids::table_to_xmlschema
+        | ids::query_to_xmlschema
+        | ids::cursor_to_xmlschema
+        | ids::schema_to_xmlschema
+        | ids::database_to_xmlschema
+        | ids::table_to_xml_and_xmlschema
+        | ids::query_to_xml_and_xmlschema
+        | ids::schema_to_xml_and_xmlschema
+        | ids::database_to_xml_and_xmlschema => Ok(Value::Null),
         // xmlagg is aggregate; xmlparse / xmlserialize / xmlelement
         // are parser-level constructs (special-case in AST). This
         // arm covers only their scalar synonyms if any driver
@@ -8870,33 +8838,33 @@ pub(super) fn apply_function_lower(
         // v7.39 (round 520) — `xml(text)` is PG's text-to-xml constructor
         // and answered NULL for everything, so a value cast through it
         // vanished. It keeps the text, as `::xml` does.
-        "xml" if args.len() == 1 => match &args[0] {
+        ids::xml if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             Value::Xml(x) => Ok(Value::Xml(alloc::borrow::Cow::Owned(x.to_string()))),
             v => Ok(Value::Xml(alloc::borrow::Cow::Owned(
                 crate::eval::value_to_text(v),
             ))),
         },
-        "xml" => Ok(Value::Null),
+        ids::xml => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — replication-slot + subscription
         // + progress-info stat probes emitted by postgres_exporter
         // and Prometheus replication-lag scrapes.
-        "pg_stat_get_replication_slot"
-        | "pg_stat_get_subscription"
-        | "pg_stat_get_subscription_stats"
-        | "pg_stat_get_slru"
-        | "pg_stat_get_progress_info" => Ok(Value::Null),
+        ids::pg_stat_get_replication_slot
+        | ids::pg_stat_get_subscription
+        | ids::pg_stat_get_subscription_stats
+        | ids::pg_stat_get_slru
+        | ids::pg_stat_get_progress_info => Ok(Value::Null),
         // pg_stat_get_wal_senders / _receivers — return NULL for
         // scalar surface; row surface via pg_stat_replication view.
-        "pg_stat_get_wal_senders" | "pg_stat_get_wal_receivers" => Ok(Value::Null),
+        ids::pg_stat_get_wal_senders | ids::pg_stat_get_wal_receivers => Ok(Value::Null),
         // pg_stat_get_backend_client_addr fallback (v7.37.17 slice
         // handled parent; keep alt name too).
-        "pg_stat_get_client_addr" => Ok(Value::Null),
+        ids::pg_stat_get_client_addr => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — PG 16+ pg_input_is_valid(
         // text, type_name) probes whether a text value can be
         // parsed as the given type. Real implementation attempts
         // the cast and reports success.
-        "pg_input_is_valid" => {
+        ids::pg_input_is_valid => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_input_is_valid"), types: arg_type_list(args) });
             }
@@ -8938,12 +8906,12 @@ pub(super) fn apply_function_lower(
         // pg_input_error_info(text, type_name) returns error text
         // if invalid; NULL if valid. SPG returns NULL always for
         // now (real error surfaces after v7.38 type-cast overhaul).
-        "pg_input_error_info" | "pg_input_error_message" => Ok(Value::Null),
+        ids::pg_input_error_info | ids::pg_input_error_message => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — PG 15+ unicode_version() and
         // icu_unicode_version(). Return the Unicode version Rust's
         // std char tables track — matches what unistr / normalize
         // / lower / upper end up computing against.
-        "unicode_version" | "icu_unicode_version" => {
+        ids::unicode_version | ids::icu_unicode_version => {
             // Rust's std::char is at Unicode 15.0 as of Rust 1.85+;
             // pin to that so callers get a real answer. Real
             // introspection thread with libicu when ICU support
@@ -8954,7 +8922,7 @@ pub(super) fn apply_function_lower(
         // encoding introspection pair. pg_encoding_max_length
         // returns the max bytes for a codepoint under the encoding
         // (4 for UTF-8).
-        "pg_encoding_max_length" => {
+        ids::pg_encoding_max_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_encoding_max_length"), types: arg_type_list(args) });
             }
@@ -8990,7 +8958,7 @@ pub(super) fn apply_function_lower(
         }
         // pg_get_multixact_members(oid) — returns a set; scalar
         // surface NULL. pg_xact_commit_timestamp already handled.
-        "pg_get_multixact_members" => Ok(Value::Null),
+        ids::pg_get_multixact_members => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — PG 16+ unistr(text) processes
         // Unicode escape sequences in the input. Recognizes:
         //   \\        → literal backslash
@@ -8998,7 +8966,7 @@ pub(super) fn apply_function_lower(
         //   \+XXXXXX  → hex codepoint (6 hex digits)
         //   \uXXXX    → hex codepoint (4 hex digits, alt syntax)
         //   \UXXXXXXXX → hex codepoint (8 hex digits, alt syntax)
-        "unistr" => {
+        ids::unistr => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("unistr"), types: arg_type_list(args) });
             }
@@ -9080,7 +9048,7 @@ pub(super) fn apply_function_lower(
         // — the `^@` operator's function form. Also ends_with which
         // PG doesn't ship but many drivers still emit against
         // Amazon RDS / CockroachDB compat.
-        "starts_with" => {
+        ids::starts_with => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("starts_with"), types: arg_type_list(args) });
             }
@@ -9098,7 +9066,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "ends_with" => {
+        ids::ends_with => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ends_with"), types: arg_type_list(args) });
             }
@@ -9118,7 +9086,7 @@ pub(super) fn apply_function_lower(
         }
         // string_agg is aggregate, handled elsewhere. text_starts_with
         // is a PG internal alias for starts_with.
-        "text_starts_with" => {
+        ids::text_starts_with => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("text_starts_with"), types: arg_type_list(args) });
             }
@@ -9138,7 +9106,7 @@ pub(super) fn apply_function_lower(
         // Handles double-quoted parts (preserving embedded dots +
         // case) and PG's rule that a trailing garbage tail is
         // rejected in strict mode (default true).
-        "parse_ident" => {
+        ids::parse_ident => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("parse_ident"), types: arg_type_list(args) });
             }
@@ -9262,7 +9230,7 @@ pub(super) fn apply_function_lower(
         //   TB                → 1024^4
         //   PB                → 1024^5
         // No unit → bytes.
-        "pg_size_bytes" => {
+        ids::pg_size_bytes => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_size_bytes"), types: arg_type_list(args) });
             }
@@ -9331,7 +9299,7 @@ pub(super) fn apply_function_lower(
         // internally, so this is just a scale-and-round.
         // to_date(text, fmt) — format-template date parsing.
         // Tokens: YYYY YY MM DD MON MONTH + literal separators.
-        "to_date" => {
+        ids::to_date => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("to_date"), types: arg_type_list(args) });
             }
@@ -9351,7 +9319,7 @@ pub(super) fn apply_function_lower(
             })?;
             Ok(Value::Date(super::days_from_civil(y, m, d)))
         }
-        "to_timestamp" => {
+        ids::to_timestamp => {
             // 2-arg form: to_timestamp(text, fmt) — format parsing.
             if args.len() == 2 {
                 let (input, fmt) = match (&args[0], &args[1]) {
@@ -9428,19 +9396,19 @@ pub(super) fn apply_function_lower(
         // `unix_timestamp()` (bare) is folded by clock_replacement_for
         // into a BigInt literal — this arm only handles the 1-arg
         // form (TIMESTAMP / DATE → epoch seconds).
-        "date_format" => date_format_mysql(args),
+        ids::date_format => date_format_mysql(args),
         // v7.37.17 (17.6 siblings) — inverse/companion of
         // date_format.
-        "str_to_date" => super::datetime::str_to_date_mysql(args),
-        "time_format" => super::datetime::time_format_mysql(args),
-        "timestampadd" => super::datetime::timestampadd_mysql(args),
-        "timestampdiff" => super::datetime::timestampdiff_mysql(args),
-        "get_format" => super::datetime::get_format_mysql(args),
-        "convert_tz" => super::datetime::convert_tz_mysql(args),
+        ids::str_to_date => super::datetime::str_to_date_mysql(args),
+        ids::time_format => super::datetime::time_format_mysql(args),
+        ids::timestampadd => super::datetime::timestampadd_mysql(args),
+        ids::timestampdiff => super::datetime::timestampdiff_mysql(args),
+        ids::get_format => super::datetime::get_format_mysql(args),
+        ids::convert_tz => super::datetime::convert_tz_mysql(args),
         // PG timezone(zone, ts) — the function form of AT TIME ZONE.
-        "timezone" => super::datetime::timezone_pg(args, ctx),
-        "unix_timestamp" => unix_timestamp_of(args),
-        "from_unixtime" => from_unixtime(args),
+        ids::timezone => super::datetime::timezone_pg(args, ctx),
+        ids::unix_timestamp => unix_timestamp_of(args),
+        ids::from_unixtime => from_unixtime(args),
         // v7.17.0 Phase 3.8 — PG `format(fmt, args…)` sprintf-style.
         // Conversion specifiers: `%s` (literal string from arg),
         // `%I` (quoted identifier), `%L` (quoted SQL literal),
@@ -9453,7 +9421,7 @@ pub(super) fn apply_function_lower(
         // number first (round to D decimals + comma thousands
         // separators). Disambiguate on the first arg's type — PG's
         // form can never start with a number.
-        "format"
+        ids::format
             if args.len() == 2
                 && matches!(
                     args[0],
@@ -9529,11 +9497,11 @@ pub(super) fn apply_function_lower(
             };
             Ok(Value::text(out))
         }
-        "format" => format_string(args, &ctx.render_style),
+        ids::format => format_string(args, &ctx.render_style),
         // v7.37.17 (17.6 siblings) — MySQL NAME_CONST(name, value)
         // returns the value; the name only labels the output column
         // in MySQL (mysqlbinlog emits these).
-        "name_const" => {
+        ids::name_const => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("name_const"), types: arg_type_list(args) });
             }
@@ -9541,7 +9509,7 @@ pub(super) fn apply_function_lower(
         }
         // `concat(…)`: every argument's text form, NULL ones skipped; never
         // NULL itself (all NULL or none is '')
-        "concat" => {
+        ids::concat => {
             // v7.39 (round 374) — MySQL's CONCAT returns NULL if ANY
             // argument is NULL (measured: `CONCAT('a', NULL, 'b')` is
             // NULL on MariaDB 11), unlike PG's CONCAT which skips NULLs.
@@ -9571,7 +9539,7 @@ pub(super) fn apply_function_lower(
         // v7.38 (read01, T9) — a `row(...)` constructor builds a first-class
         // composite value (fields `f1..fN`), so row_to_json / to_json can emit
         // a JSON object and the text form renders as `(a,b)`.
-        "row" => {
+        ids::row => {
             let fields = args
                 .iter()
                 .enumerate()
@@ -9652,8 +9620,8 @@ pub(super) fn apply_function_lower(
         // type: integer, bigint or numeric. Only the zero-argument form
         // existed here, so the two-argument spelling — the one an
         // application reaches for — was "random() takes 0 args, got 2".
-        "random" if args.len() == 2 => random_in_range(&args[0], &args[1]),
-        "random" => {
+        ids::random if args.len() == 2 => random_in_range(&args[0], &args[1]),
+        ids::random => {
             if !args.is_empty() {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("random"), types: arg_type_list(args) });
             }
@@ -9666,7 +9634,7 @@ pub(super) fn apply_function_lower(
         // `random()` PRNG. Never surfaced to SQL directly — the parser
         // synthesises `__tsm_fract(seed) < prob/100` for a REPEATABLE
         // sample.
-        "__tsm_fract" => {
+        ids::__tsm_fract => {
             let Some(cell) = ctx.sample_rng else {
                 // Reached only when a REPEATABLE sample sits on a FROM item
                 // that isn't a direct single-table scan (e.g. a JOIN or
@@ -9711,7 +9679,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL rand([seed]) — same [0,1) uniform; the optional
         // seed reseeds the PRNG first (repeatable series).
-        "rand" => {
+        ids::rand => {
             match args.first() {
                 None => Ok(Value::Float(prng_next_f64())),
                 Some(Value::Null) => Ok(Value::Float(prng_next_f64())),
@@ -9747,10 +9715,10 @@ pub(super) fn apply_function_lower(
         // gets its own id (and `SHOW PROCESSLIST` can be joined against
         // it) instead of the constant 1 every connection used to see.
         // Embedded (no host slot) keeps 1: one logical connection.
-        "connection_id" => Ok(Value::BigInt(
+        ids::connection_id => Ok(Value::BigInt(
             i64::from(crate::host::backend_pid()),
         )),
-        "sleep" | "benchmark" => Ok(Value::Int(0)),
+        ids::sleep | ids::benchmark => Ok(Value::Int(0)),
         // v7.39 (round 347, M2) — LAST_INSERT_ID() answers the session's
         // real value. It was hard-coded 0, so a client that inserted a row
         // and then used the id as the parent key for the next insert wrote
@@ -9758,7 +9726,7 @@ pub(super) fn apply_function_lower(
         // One argument SETS it and returns it, which is MySQL's own way of
         // stashing a value in the session (measured: LAST_INSERT_ID(42)
         // answers 42 and every later bare call answers 42 too).
-        "last_insert_id" => {
+        ids::last_insert_id => {
             let Some(engine) = ctx.engine else {
                 return Ok(Value::BigInt(0));
             };
@@ -9781,7 +9749,7 @@ pub(super) fn apply_function_lower(
                 }
             }
         }
-        "found_rows" => Ok(Value::BigInt(0)),
+        ids::found_rows => Ok(Value::BigInt(0)),
         // v7.39 (round 426) — MySQL's ROW_COUNT(): how many rows the LAST
         // statement changed. The statement driver stamps it per session
         // (see `execute_in_with_cancel`); -1 after a row-returning
@@ -9789,13 +9757,13 @@ pub(super) fn apply_function_lower(
         // second time — the first one's SELECT is itself the "last
         // statement". Without an engine (a bare expression evaluation)
         // there is no session to read, so the never-ran answer stands.
-        "row_count" => Ok(Value::BigInt(
+        ids::row_count => Ok(Value::BigInt(
             ctx.engine.map_or(-1, |engine| engine.sess().row_count),
         )),
         // MySQL uuid_short() — 64-bit sequential-ish id off the
         // PRNG (uniqueness within a session, like MySQL's within-
         // server promise).
-        "uuid_short" => Ok(Value::BigInt(
+        ids::uuid_short => Ok(Value::BigInt(
             (super::math::prng_next_u64() >> 1) as i64,
         )),
         // MySQL is_uuid(text) — validates the 36-char dashed or
@@ -9805,7 +9773,7 @@ pub(super) fn apply_function_lower(
         // pos with newstr. pos out of range → original string; len
         // past the end → replace through the end. Char-based, so
         // multi-byte text is safe.
-        "insert" => {
+        ids::insert => {
             if args.len() != 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("insert"), types: arg_type_list(args) });
             }
@@ -9847,7 +9815,7 @@ pub(super) fn apply_function_lower(
             out.extend(&chars[end..]);
             Ok(Value::text(out))
         }
-        "is_uuid" => {
+        ids::is_uuid => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("is_uuid"), types: arg_type_list(args) });
             }
@@ -9874,8 +9842,8 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — trig family via libm. Real
         // sin/cos/tan/asin/acos/atan/atan2/sinh/cosh/tanh + arch
         // hyperbolic variants. All accept f64; NULL passthrough.
-        "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
-        | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" => {
+        ids::sin | ids::cos | ids::tan | ids::asin | ids::acos | ids::atan
+        | ids::sinh | ids::cosh | ids::tanh | ids::asinh | ids::acosh | ids::atanh => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -9921,7 +9889,7 @@ pub(super) fn apply_function_lower(
         }
         // cot(x) — cotangent. PG builtin missing from the trig
         // batch above.
-        "cot" => {
+        ids::cot => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("cot"), types: arg_type_list(args) });
             }
@@ -9947,7 +9915,7 @@ pub(super) fn apply_function_lower(
         }
         // log2(x) — base-2 logarithm (not PG builtin but MySQL-compat
         // + common in analytics SQL).
-        "log2" => {
+        ids::log2 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("log2"), types: arg_type_list(args) });
             }
@@ -9976,7 +9944,7 @@ pub(super) fn apply_function_lower(
             Ok(Value::Float(libm::log2(x)))
         }
         // atan2(y, x) takes 2 args.
-        "atan2" => {
+        ids::atan2 => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("atan2"), types: arg_type_list(args) });
             }
@@ -10006,7 +9974,7 @@ pub(super) fn apply_function_lower(
         }
         // sind/cosd/tand/asind/acosd/atand — PG's degree-input trig
         // variants (multiply/divide by π/180).
-        "sind" | "cosd" | "tand" | "cotd" | "asind" | "acosd" | "atand" | "atan2d" => {
+        ids::sind | ids::cosd | ids::tand | ids::cotd | ids::asind | ids::acosd | ids::atand | ids::atan2d => {
             const D2R: f64 = core::f64::consts::PI / 180.0;
             const R2D: f64 = 180.0 / core::f64::consts::PI;
             if name == "atan2d" {
@@ -10169,22 +10137,22 @@ pub(super) fn apply_function_lower(
         // terminate. SPG has no separate backends yet — the
         // function returns immediately with true. pgpool-II and
         // patroni emit this during failover coordination.
-        "pg_wait_for_backend_termination" => Ok(Value::Bool(true)),
+        ids::pg_wait_for_backend_termination => Ok(Value::Bool(true)),
         // pg_isolation_test_session_is_blocked / pg_safe_snapshot_blocking_pids
         // — regress-test helpers used by PG's isolation tests. SPG
         // has no session-blocking model yet; return NULL / false.
-        "pg_isolation_test_session_is_blocked" => Ok(Value::Bool(false)),
-        "pg_safe_snapshot_blocking_pids" => Ok(Value::Null),
+        ids::pg_isolation_test_session_is_blocked => Ok(Value::Bool(false)),
+        ids::pg_safe_snapshot_blocking_pids => Ok(Value::Null),
         // pg_stat_get_backend_activity_started_at etc — variants of
         // the activity_start probe (alt spellings by tooling).
-        "pg_stat_get_backend_activity_started_at" => Ok(Value::Null),
+        ids::pg_stat_get_backend_activity_started_at => Ok(Value::Null),
         // pg_terminate_backend can take (int, int) too (PG 14+
         // with timeout arg). Original arm handles the 1-arg form.
-        "pg_terminate_backend_with_timeout" => Ok(Value::Bool(true)),
+        ids::pg_terminate_backend_with_timeout => Ok(Value::Bool(true)),
         // v7.37.17 (17.6 siblings) — PG 17+ overload `random(min, max)`
         // returns a random value in [min, max]. Both int and numeric
         // widths are common. Also supports random_int(min, max) alias.
-        "random_int" => {
+        ids::random_int => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("random_int"), types: arg_type_list(args) });
             }
@@ -10246,7 +10214,7 @@ pub(super) fn apply_function_lower(
         // f ∈ [-1, 1] is enforced with PG's sentence (round 771 —
         // the old note claimed SPG allowed the full f64 range; it
         // refuses, measured). Returns void (NULL).
-        "setseed" => {
+        ids::setseed => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("setseed"), types: arg_type_list(args) });
             }
@@ -10293,7 +10261,7 @@ pub(super) fn apply_function_lower(
         // gen_random_uuid()`, the modern default PK pattern. v7.37.17 (17.6 siblings) — PG 16+
         // random_normal(mean, stddev) uses Box-Muller to produce a normally-distributed random
         // number. Real implementation using the internal prng.
-        "random_normal" => {
+        ids::random_normal => {
             if args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("random_normal"), types: arg_type_list(args) });
             }
@@ -10359,7 +10327,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::Float(mean + stddev * z))
         }
-        "gen_random_uuid" | "uuid_generate_v4" => {
+        ids::gen_random_uuid | ids::uuid_generate_v4 => {
             if !args.is_empty() {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -10381,7 +10349,7 @@ pub(super) fn apply_function_lower(
         // but lose the sort locality MariaDB users rely on. If the session
         // has no wall clock (embedded, `ctx.engine.clock == None`), the ts
         // bytes are zeroed and the UUID is effectively v4-random.
-        "uuid" if ctx.mysql_dialect => {
+        ids::uuid if ctx.mysql_dialect => {
             if !args.is_empty() {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("uuid"), types: arg_type_list(args) });
             }
@@ -10411,31 +10379,31 @@ pub(super) fn apply_function_lower(
         }
         // v7.37.17 (17.6 siblings) — uuid-ossp namespace constants
         // + uuid_generate_v5 (SHA-1 name-based) + v3 (MD5).
-        "uuid_nil" => {
+        ids::uuid_nil => {
             if !args.is_empty() {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("uuid_nil"), types: arg_type_list(args) });
             }
             Ok(Value::Uuid([0u8; 16]))
         }
-        "uuid_ns_dns" => Ok(Value::Uuid([
+        ids::uuid_ns_dns => Ok(Value::Uuid([
             0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1,
             0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
         ])),
-        "uuid_ns_url" => Ok(Value::Uuid([
+        ids::uuid_ns_url => Ok(Value::Uuid([
             0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1,
             0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
         ])),
-        "uuid_ns_oid" => Ok(Value::Uuid([
+        ids::uuid_ns_oid => Ok(Value::Uuid([
             0x6b, 0xa7, 0xb8, 0x12, 0x9d, 0xad, 0x11, 0xd1,
             0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
         ])),
-        "uuid_ns_x500" => Ok(Value::Uuid([
+        ids::uuid_ns_x500 => Ok(Value::Uuid([
             0x6b, 0xa7, 0xb8, 0x14, 0x9d, 0xad, 0x11, 0xd1,
             0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8,
         ])),
         // uuid_generate_v5(namespace, name) — SHA-1 name-based UUID.
         // Deterministic: same (ns, name) always yields the same UUID.
-        "uuid_generate_v5" => {
+        ids::uuid_generate_v5 => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("uuid_generate_v5"), types: arg_type_list(args) });
             }
@@ -10475,7 +10443,7 @@ pub(super) fn apply_function_lower(
             Ok(Value::Uuid(b))
         }
         // uuid_generate_v3(namespace, name) — MD5 name-based UUID.
-        "uuid_generate_v3" => {
+        ids::uuid_generate_v3 => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("uuid_generate_v3"), types: arg_type_list(args) });
             }
@@ -10525,7 +10493,7 @@ pub(super) fn apply_function_lower(
         // no host clock it falls back to the deterministic 2020-01-01
         // anchor. 9.2.0 — the statement's instant, ordered within the
         // statement by the call's number (see the arm).
-        "uuidv7" | "uuid_generate_v7" | "gen_uuid_v7" => {
+        ids::uuidv7 | ids::uuid_generate_v7 | ids::gen_uuid_v7 => {
             // v7.39 (round 510) — `uuidv7(shift interval)` offsets the
             // embedded timestamp, which is how PG18 lets a caller mint an
             // id ordered as of another moment. A NULL shift is NULL.
@@ -10604,7 +10572,7 @@ pub(super) fn apply_function_lower(
             Ok(Value::Uuid(b))
         }
         // PG 18 uuid_extract_version(uuid) — the version nibble.
-        "uuid_extract_version" => {
+        ids::uuid_extract_version => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("uuid_extract_version"), types: arg_type_list(args) });
             }
@@ -10621,7 +10589,7 @@ pub(super) fn apply_function_lower(
         }
         // PG 18 uuid_extract_timestamp(uuid) — the 48-bit millis
         // prefix of a v7 UUID as a timestamp. NULL for non-v7.
-        "uuid_extract_timestamp" => {
+        ids::uuid_extract_timestamp => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("uuid_extract_timestamp"), types: arg_type_list(args) });
             }
@@ -10648,7 +10616,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "sign" => {
+        ids::sign => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("sign"), types: arg_type_list(args) });
             }
@@ -10682,7 +10650,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "sqrt" => {
+        ids::sqrt => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("sqrt"), types: arg_type_list(args) });
             }
@@ -10725,7 +10693,7 @@ pub(super) fn apply_function_lower(
                 }
             }
         }
-        "power" | "pow" => {
+        ids::power | ids::pow => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -11083,7 +11051,7 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — div(y, x) — integer quotient
         // (truncated division). PG's div works on numeric; SPG
         // dispatches int/bigint/float.
-        "div" => {
+        ids::div => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("div"), types: arg_type_list(args) });
             }
@@ -11136,7 +11104,7 @@ pub(super) fn apply_function_lower(
         }
         // v7.37.17 (17.6 siblings) — PG 17+ erf(x) / erfc(x) — the
         // Gauss error function + complement, via libm.
-        "erf" | "erfc" => {
+        ids::erf | ids::erfc => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -11161,7 +11129,7 @@ pub(super) fn apply_function_lower(
             let r = if name == "erf" { libm::erf(x) } else { libm::erfc(x) };
             Ok(Value::Float(r))
         }
-        "mod" => {
+        ids::r#mod => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("mod"), types: arg_type_list(args) });
             }
@@ -11264,7 +11232,7 @@ pub(super) fn apply_function_lower(
         // textcat / byteacat — the catalog names behind the ||
         // concatenation operator (strict: NULL in → NULL out,
         // unlike the variadic concat() which skips NULLs).
-        "textcat" | "byteacat" => {
+        ids::textcat | ids::byteacat => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -11294,15 +11262,15 @@ pub(super) fn apply_function_lower(
         // v7.39 (round 516) — the catalog names for functions SPG already
         // has under their user-facing spelling. PG exposes both, and a
         // catalog query or a generated view can call either.
-        "numeric_ln" if args.len() == 1 => apply_function_lower("ln", args, ctx),
-        "numeric_sqrt" if args.len() == 1 => apply_function_lower("sqrt", args, ctx),
-        "numeric_exp" if args.len() == 1 => apply_function_lower("exp", args, ctx),
-        "numeric_log" if args.len() == 2 => apply_function_lower("log", args, ctx),
-        "numeric_div_trunc" if args.len() == 2 => apply_function_lower("div", args, ctx),
-        "textlen" if args.len() == 1 => apply_function_lower("length", args, ctx),
+        ids::numeric_ln if args.len() == 1 => apply_function_lower("ln", args, ctx),
+        ids::numeric_sqrt if args.len() == 1 => apply_function_lower("sqrt", args, ctx),
+        ids::numeric_exp if args.len() == 1 => apply_function_lower("exp", args, ctx),
+        ids::numeric_log if args.len() == 2 => apply_function_lower("log", args, ctx),
+        ids::numeric_div_trunc if args.len() == 2 => apply_function_lower("div", args, ctx),
+        ids::textlen if args.len() == 1 => apply_function_lower("length", args, ctx),
         // The aggregate transition functions for `count`: +1 and -1 on a
         // bigint. NULL in, NULL out.
-        "int8inc" | "int8dec" if args.len() == 1 => match &args[0] {
+        ids::int8inc | ids::int8dec if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             Value::BigInt(n) => Ok(Value::BigInt(if name == "int8inc" {
                 n.saturating_add(1)
@@ -11317,7 +11285,7 @@ pub(super) fn apply_function_lower(
         // `nameconcatoid('abc', 42)` is `abc_42` — PG builds a unique name
         // by appending the oid, truncating the stem so the result fits a
         // NAME (63 bytes).
-        "nameconcatoid" if args.len() == 2 => match (&args[0], &args[1]) {
+        ids::nameconcatoid if args.len() == 2 => match (&args[0], &args[1]) {
             (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
             (a, b) => {
                 let suffix = alloc::format!("_{}", crate::eval::value_to_text(b));
@@ -11333,19 +11301,19 @@ pub(super) fn apply_function_lower(
                 Ok(Value::text(alloc::format!("{}{suffix}", &stem[..cut])))
             }
         },
-        "greatest" | "least" | "text_larger" | "text_smaller"
-        | "bytea_larger" | "bytea_smaller" | "int2larger" | "int2smaller"
-        | "int4larger" | "int4smaller" | "int8larger" | "int8smaller"
-        | "float4larger" | "float4smaller" | "float8larger"
-        | "float8smaller" | "numeric_larger" | "numeric_smaller"
-        | "date_larger" | "date_smaller" | "timestamp_larger"
-        | "timestamp_smaller" | "interval_larger" | "interval_smaller"
+        ids::greatest | ids::least | ids::text_larger | ids::text_smaller
+        | ids::bytea_larger | ids::bytea_smaller | ids::int2larger | ids::int2smaller
+        | ids::int4larger | ids::int4smaller | ids::int8larger | ids::int8smaller
+        | ids::float4larger | ids::float4smaller | ids::float8larger
+        | ids::float8smaller | ids::numeric_larger | ids::numeric_smaller
+        | ids::date_larger | ids::date_smaller | ids::timestamp_larger
+        | ids::timestamp_smaller | ids::interval_larger | ids::interval_smaller
         // `is_greatest` reads the name's suffix
-        | "oidlarger" | "oidsmaller" | "network_larger" | "network_smaller"
-        | "bpchar_larger" | "bpchar_smaller" | "tidlarger" | "tidsmaller"
-        | "cashlarger" | "cashsmaller" | "xid8_larger" | "xid8_smaller"
-        | "time_larger" | "time_smaller" | "timetz_larger" | "timetz_smaller"
-        | "timestamptz_larger" | "timestamptz_smaller" => {
+        | ids::oidlarger | ids::oidsmaller | ids::network_larger | ids::network_smaller
+        | ids::bpchar_larger | ids::bpchar_smaller | ids::tidlarger | ids::tidsmaller
+        | ids::cashlarger | ids::cashsmaller | ids::xid8_larger | ids::xid8_smaller
+        | ids::time_larger | ids::time_smaller | ids::timetz_larger | ids::timetz_smaller
+        | ids::timestamptz_larger | ids::timestamptz_smaller => {
             if args.is_empty() {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -11486,7 +11454,7 @@ pub(super) fn apply_function_lower(
         // MySQL locate(substr, str[, pos]) — 1-based char position,
         // 0 when absent. NOTE the MySQL argument order (needle
         // first), the reverse of PG's strpos.
-        "locate" => {
+        ids::locate => {
             if !(2..=3).contains(&args.len()) {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("locate"), types: arg_type_list(args) });
             }
@@ -11537,7 +11505,7 @@ pub(super) fn apply_function_lower(
             }
         }
         // MySQL instr(str, substr) — same as locate with swapped args.
-        "instr" => {
+        ids::instr => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("instr"), types: arg_type_list(args) });
             }
@@ -11560,7 +11528,7 @@ pub(super) fn apply_function_lower(
         // MySQL substring_index(str, delim, count) — everything
         // before the count-th delimiter; negative count = from the
         // right.
-        "substring_index" => {
+        ids::substring_index => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("substring_index"), types: arg_type_list(args) });
             }
@@ -11626,7 +11594,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL find_in_set(str, strlist) — 1-based index of str in
         // a comma-separated list, 0 when absent.
-        "find_in_set" => {
+        ids::find_in_set => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("find_in_set"), types: arg_type_list(args) });
             }
@@ -11653,7 +11621,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL elt(n, a, b, ...) — the n-th string argument
         // (1-based); NULL when out of range.
-        "elt" => {
+        ids::elt => {
             if args.len() < 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("elt"), types: arg_type_list(args) });
             }
@@ -11691,7 +11659,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL field(str, a, b, ...) — 1-based index of str among
         // the rest; 0 when absent or str is NULL.
-        "field" => {
+        ids::field => {
             if args.len() < 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("field"), types: arg_type_list(args) });
             }
@@ -11741,7 +11709,7 @@ pub(super) fn apply_function_lower(
         // N < N1, k when Nk ≤ N < N(k+1). A NULL search value returns -1; a
         // NULL list element sorts below N (counted). Numbers compare as
         // doubles, strings via their leading-numeric prefix.
-        "interval" if ctx.mysql_dialect => {
+        ids::interval if ctx.mysql_dialect => {
             if args.len() < 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("interval"), types: arg_type_list(args) });
             }
@@ -11764,7 +11732,7 @@ pub(super) fn apply_function_lower(
             Ok(Value::Int(count))
         }
         // MySQL space(n) — a string of n spaces.
-        "space" => {
+        ids::space => {
             let n = match args.first() {
                 Some(Value::Null) | None => return Ok(Value::Null),
                 Some(Value::Int(n)) => i64::from(*n),
@@ -11791,7 +11759,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::text(" ".repeat(n as usize)))
         }
-        "ifnull" => {
+        ids::ifnull => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ifnull"), types: arg_type_list(args) });
             }
@@ -11811,7 +11779,7 @@ pub(super) fn apply_function_lower(
         // FROM t` over two rows answers two rows. On PostgreSQL 18.6 it
         // is a true aggregate and answers one, which is the path this
         // arm is never reached on.
-        "any_value" => {
+        ids::any_value => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity {
                     name: alloc::string::String::from("any_value"),
@@ -11824,7 +11792,7 @@ pub(super) fn apply_function_lower(
         // 0 otherwise. It is not `IS NULL` spelled as a call — it takes
         // one argument and returns an integer, which is what a query
         // written against MySQL expects to compare and to SUM.
-        "isnull" => {
+        ids::isnull => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity {
                     name: alloc::string::String::from("isnull"),
@@ -11836,7 +11804,7 @@ pub(super) fn apply_function_lower(
         // MySQL `if(cond, then, else)` — alias for CASE WHEN.
         // NULL condition → else branch (MySQL semantic).
         // Integer condition: nonzero is true.
-        "if" => {
+        ids::r#if => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("if"), types: arg_type_list(args) });
             }
@@ -11856,7 +11824,7 @@ pub(super) fn apply_function_lower(
                 Ok(args[2].clone().into_owned())
             }
         }
-        "nullif" => {
+        ids::nullif => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("nullif"), types: arg_type_list(args) });
             }
@@ -11899,7 +11867,7 @@ pub(super) fn apply_function_lower(
             }
         }
         // "truncate" is the MySQL name for 2-arg trunc.
-        "trunc" | "truncate" => {
+        ids::trunc | ids::truncate => {
             match args.len() {
                 1 => match &args[0] {
                     Value::Null => Ok(Value::Null),
@@ -12048,7 +12016,7 @@ pub(super) fn apply_function_lower(
                 _ => Err(EvalError::WrongArity { name: alloc::string::String::from("trunc"), types: arg_type_list(args) }),
             }
         }
-        "round" => {
+        ids::round => {
             match args.len() {
                 1 => match &args[0] {
                     Value::Null => Ok(Value::Null),
@@ -12217,7 +12185,7 @@ pub(super) fn apply_function_lower(
                 _ => Err(EvalError::WrongArity { name: alloc::string::String::from("round"), types: arg_type_list(args) }),
             }
         }
-        "ceil" | "ceiling" => {
+        ids::ceil | ids::ceiling => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -12246,7 +12214,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "floor" => {
+        ids::floor => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("floor"), types: arg_type_list(args) });
             }
@@ -12274,9 +12242,9 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "left" => string_left_right(args, true, "left", ctx.mysql_dialect),
-        "right" => string_left_right(args, false, "right", ctx.mysql_dialect),
-        "strpos" => {
+        ids::left => string_left_right(args, true, "left", ctx.mysql_dialect),
+        ids::right => string_left_right(args, false, "right", ctx.mysql_dialect),
+        ids::strpos => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("strpos"), types: arg_type_list(args) });
             }
@@ -12349,7 +12317,7 @@ pub(super) fn apply_function_lower(
         // to_lowercase applies the full Unicode lowercase mapping
         // (ß → ss requires the special foldings which str::
         // to_lowercase also handles).
-        "casefold" => {
+        ids::casefold => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("casefold"), types: arg_type_list(args) });
             }
@@ -12382,11 +12350,11 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "lpad" => string_pad(args, true, "lpad"),
-        "rpad" => string_pad(args, false, "rpad"),
+        ids::lpad => string_pad(args, true, "lpad"),
+        ids::rpad => string_pad(args, false, "rpad"),
         // v7.37.17 (17.6 siblings) — PG reverse(text) inverts the
         // char sequence. Multi-byte-safe via chars() iterator.
-        "reverse" => {
+        ids::reverse => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("reverse"), types: arg_type_list(args) });
             }
@@ -12411,7 +12379,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "repeat" => {
+        ids::repeat => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("repeat"), types: arg_type_list(args) });
             }
@@ -12454,7 +12422,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::text(s.repeat(n as usize)))
         }
-        "split_part" => {
+        ids::split_part => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("split_part"), types: arg_type_list(args) });
             }
@@ -12509,7 +12477,7 @@ pub(super) fn apply_function_lower(
         // longer than `to`, the extra `from` codepoints are
         // DELETED (not replaced). When `from` has duplicates,
         // the FIRST occurrence's mapping wins. NULL → NULL.
-        "translate" => {
+        ids::translate => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("translate"), types: arg_type_list(args) });
             }
@@ -12541,7 +12509,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::text(out))
         }
-        "replace" => {
+        ids::replace => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("replace"), types: arg_type_list(args) });
             }
@@ -12562,10 +12530,10 @@ pub(super) fn apply_function_lower(
             // edge cases independently.
             Ok(Value::text(s.replace(from.as_ref(), to.as_ref())))
         }
-        "trim" | "btrim" => string_trim(args, TrimSide::Both, "trim"),
-        "ltrim" => string_trim(args, TrimSide::Left, "ltrim"),
-        "rtrim" => string_trim(args, TrimSide::Right, "rtrim"),
-        "concat_ws" => {
+        ids::trim | ids::btrim => string_trim(args, TrimSide::Both, "trim"),
+        ids::ltrim => string_trim(args, TrimSide::Left, "ltrim"),
+        ids::rtrim => string_trim(args, TrimSide::Right, "rtrim"),
+        ids::concat_ws => {
             if args.is_empty() {
                 return Err(EvalError::TypeMismatch {
                     detail: "concat_ws() requires at least 1 arg (the separator)".into(),
@@ -12614,7 +12582,7 @@ pub(super) fn apply_function_lower(
         // v7.17.0 Phase 3.7 — PG regex function family.
         // v7.39 (read01 varlena.c) — the pg_proc-level text operator
         // support functions callable by name.
-        "texteq" | "textne" | "text_lt" | "text_le" | "text_gt" | "text_ge" => {
+        ids::texteq | ids::textne | ids::text_lt | ids::text_le | ids::text_gt | ids::text_ge => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -12637,11 +12605,11 @@ pub(super) fn apply_function_lower(
                 _ => ord != O::Less,
             }))
         }
-        "regexp_matches" => regexp_matches(args),
+        ids::regexp_matches => regexp_matches(args),
         // v7.39 (read01 regexp.c) — SIMILAR TO family.
-        "__similar_to" => super::regexp::similar_to_match(args),
-        "__substring_similar" => super::regexp::substring_similar(args),
-        "similar_to_escape" => {
+        ids::__similar_to => super::regexp::similar_to_match(args),
+        ids::__substring_similar => super::regexp::substring_similar(args),
+        ids::similar_to_escape => {
             if !matches!(args.len(), 1 | 2) {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("similar_to_escape"), types: arg_type_list(args) });
             }
@@ -12656,7 +12624,7 @@ pub(super) fn apply_function_lower(
             };
             super::regexp::similar_to_regex(pat.as_ref(), esc.as_deref()).map(Value::text)
         }
-        "similar_escape" => {
+        ids::similar_escape => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("similar_escape"), types: arg_type_list(args) });
             }
@@ -12674,21 +12642,21 @@ pub(super) fn apply_function_lower(
         }
         // PG 10+ singular form: first match as text[], NULL when
         // no match.
-        "regexp_match" => super::regexp::regexp_match(args),
-        "regexp_replace" => regexp_replace(args),
-        "regexp_split_to_array" => regexp_split_to_array(args),
+        ids::regexp_match => super::regexp::regexp_match(args),
+        ids::regexp_replace => regexp_replace(args),
+        ids::regexp_split_to_array => regexp_split_to_array(args),
         // v7.37.17 (17.6 siblings) — PG 15+ regexp family.
-        "regexp_count" => super::regexp::regexp_count(args),
-        "regexp_instr" => super::regexp::regexp_instr(args),
-        "regexp_substr" => super::regexp::regexp_substr(args),
-        "regexp_like" => super::regexp::regexp_like(args),
+        ids::regexp_count => super::regexp::regexp_count(args),
+        ids::regexp_instr => super::regexp::regexp_instr(args),
+        ids::regexp_substr => super::regexp::regexp_substr(args),
+        ids::regexp_like => super::regexp::regexp_like(args),
         // v7.17.0 Phase 3.P0-28 — PG JSON builder family.
         // to_json / to_jsonb coerce any value to JSON text (NULL
         // becomes the JSON literal 'null', not SQL NULL).
         // v7.38 (read01, T9) — row_to_json is to_json restricted to a composite;
         // it accepts an optional pretty-print flag (ignored here). A composite
         // argument renders as a JSON object via value_to_json_text.
-        "to_json" | "to_jsonb" | "row_to_json" | "row_to_jsonb" => {
+        ids::to_json | ids::to_jsonb | ids::row_to_json | ids::row_to_jsonb => {
             let is_row = name == "row_to_json" || name == "row_to_jsonb";
             let ok_arity = if is_row {
                 args.len() == 1 || args.len() == 2
@@ -12756,7 +12724,7 @@ pub(super) fn apply_function_lower(
         // v7.39 (read01 misc.c) — pg_basetype(regtype): the innermost
         // base type of a domain chain; a non-domain returns itself. SPG's
         // regtype carries the type NAME.
-        "pg_basetype" => {
+        ids::pg_basetype => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_basetype"), types: arg_type_list(args) });
             }
@@ -12804,7 +12772,7 @@ pub(super) fn apply_function_lower(
         // v7.39 (read01 like.c) — like_escape(pattern, esc): rewrite a
         // pattern that uses a custom escape into the default-backslash
         // convention (PG's ESCAPE-clause helper function).
-        "like_escape" => {
+        ids::like_escape => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("like_escape"), types: arg_type_list(args) });
             }
@@ -12843,7 +12811,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::text(out))
         }
-        "json_scalar" => {
+        ids::json_scalar => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("json_scalar"), types: arg_type_list(args) });
             }
@@ -12852,7 +12820,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::json(crate::json::value_to_json_text(&args[0])))
         }
-        "json_serialize" => {
+        ids::json_serialize => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("json_serialize"), types: arg_type_list(args) });
             }
@@ -12868,38 +12836,38 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "jsonb_build_object" => match crate::json::build_object_canonical(args) {
+        ids::jsonb_build_object => match crate::json::build_object_canonical(args) {
             Some(v) => Ok(v),
             None => crate::json::build_object(args).map(crate::json::canonicalize_value),
         },
-        "json_build_object" => crate::json::build_object(args),
+        ids::json_build_object => crate::json::build_object(args),
         // Catalog function forms of the ? / ?| / ?& / @> / <@
         // operators — same helpers the operators use.
-        "jsonb_exists" => {
+        ids::jsonb_exists => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("jsonb_exists"), types: arg_type_list(args) });
             }
             crate::json::key_exists(&args[0], &args[1])
         }
-        "jsonb_exists_any" => {
+        ids::jsonb_exists_any => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("jsonb_exists_any"), types: arg_type_list(args) });
             }
             crate::json::keys_any(&args[0], &args[1])
         }
-        "jsonb_exists_all" => {
+        ids::jsonb_exists_all => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("jsonb_exists_all"), types: arg_type_list(args) });
             }
             crate::json::keys_all(&args[0], &args[1])
         }
-        "jsonb_contains" => {
+        ids::jsonb_contains => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("jsonb_contains"), types: arg_type_list(args) });
             }
             crate::json::contains(&args[0], &args[1])
         }
-        "jsonb_contained" => {
+        ids::jsonb_contained => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("jsonb_contained"), types: arg_type_list(args) });
             }
@@ -12911,14 +12879,14 @@ pub(super) fn apply_function_lower(
         // + _text variants + jsonb_ twins. Some ORMs/drivers call
         // these by name instead of emitting the operator. Delegates
         // to the operators' path_walk with a single-step path.
-        "json_object_field"
-        | "jsonb_object_field"
-        | "json_object_field_text"
-        | "jsonb_object_field_text"
-        | "json_array_element"
-        | "jsonb_array_element"
-        | "json_array_element_text"
-        | "jsonb_array_element_text" => {
+        ids::json_object_field
+        | ids::jsonb_object_field
+        | ids::json_object_field_text
+        | ids::jsonb_object_field_text
+        | ids::json_array_element
+        | ids::jsonb_array_element
+        | ids::json_array_element_text
+        | ids::jsonb_array_element_text => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -12961,10 +12929,10 @@ pub(super) fn apply_function_lower(
         // #> / #>> operators. Delegates to the same path_walk used
         // by the operators, converting the variadic tail into the
         // '{a,b}' text-array form path_walk expects.
-        "json_extract_path"
-        | "jsonb_extract_path"
-        | "json_extract_path_text"
-        | "jsonb_extract_path_text" => {
+        ids::json_extract_path
+        | ids::jsonb_extract_path
+        | ids::json_extract_path_text
+        | ids::jsonb_extract_path_text => {
             if args.len() < 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -13000,7 +12968,7 @@ pub(super) fn apply_function_lower(
         // jsonb_object(text[]) build an object from a flat array
         // of alternating key/value pairs. 2-array form
         // json_object(keys, values) also supported.
-        "json_object" | "jsonb_object" => {
+        ids::json_object | ids::jsonb_object => {
             // v7.39 (round 391) — MySQL `JSON_OBJECT(k1, v1, k2, v2, …)` is
             // the variadic key/value constructor (PG's json_build_object),
             // not PG's array-based `json_object(text[] [, text[]])`. A NULL
@@ -13139,31 +13107,31 @@ pub(super) fn apply_function_lower(
             Ok(Value::json(out))
         }
         // "json_array" is MySQL's spelling of json_build_array.
-        "jsonb_build_array" => {
+        ids::jsonb_build_array => {
             crate::json::build_array(args).map(crate::json::canonicalize_value)
         }
-        "json_build_array" | "json_array" => crate::json::build_array(args),
+        ids::json_build_array | ids::json_array => crate::json::build_array(args),
         // v7.37.17 (17.6 siblings) — MySQL path-based JSON functions
         // (json.rs mysql_path_steps parser: $, .key, ."quoted", [N];
         // wildcards error honestly).
-        "json_extract" => crate::json::mysql_json_extract(args),
-        "json_contains_path" => crate::json::mysql_json_contains_path(args),
-        "json_array_append" => crate::json::mysql_json_array_append(args),
-        "json_array_insert" => crate::json::mysql_json_array_insert(args),
-        "json_contains" => crate::json::mysql_json_contains(args),
-        "json_merge_patch" => crate::json::mysql_json_merge_patch(args),
+        ids::json_extract => crate::json::mysql_json_extract(args),
+        ids::json_contains_path => crate::json::mysql_json_contains_path(args),
+        ids::json_array_append => crate::json::mysql_json_array_append(args),
+        ids::json_array_insert => crate::json::mysql_json_array_insert(args),
+        ids::json_contains => crate::json::mysql_json_contains(args),
+        ids::json_merge_patch => crate::json::mysql_json_merge_patch(args),
         // "json_merge" is the deprecated MySQL alias for _preserve.
-        "json_merge_preserve" | "json_merge" => {
+        ids::json_merge_preserve | ids::json_merge => {
             crate::json::mysql_json_merge_preserve(args)
         }
-        "json_overlaps" => crate::json::mysql_json_overlaps(args),
-        "json_search" => crate::json::mysql_json_search(args),
-        "json_value" => crate::json::mysql_json_value(args),
+        ids::json_overlaps => crate::json::mysql_json_overlaps(args),
+        ids::json_search => crate::json::mysql_json_search(args),
+        ids::json_value => crate::json::mysql_json_value(args),
         // v7.37.17 (17.6 siblings) — MySQL non-path JSON functions.
         // v7.37.17 (17.6 siblings) — the SQL:2016 / PG 16
         // `IS [NOT] JSON [kind]` predicate lowers onto this. Never
         // errors: invalid JSON is simply false.
-        "pg_is_json" => {
+        ids::pg_is_json => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_is_json"), types: arg_type_list(args) });
             }
@@ -13194,7 +13162,7 @@ pub(super) fn apply_function_lower(
                 _ => Ok(Value::Bool(false)),
             }
         }
-        "json_valid" => {
+        ids::json_valid => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("json_valid"), types: arg_type_list(args) });
             }
@@ -13208,7 +13176,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL JSON_TYPE: uppercase names with the INTEGER/DOUBLE
         // distinction (unlike PG's lowercase jsonb_typeof).
-        "json_type" => {
+        ids::json_type => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("json_type"), types: arg_type_list(args) });
             }
@@ -13253,7 +13221,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL JSON_LENGTH: object → member count, array → element
         // count, scalar → 1.
-        "json_length" => {
+        ids::json_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("json_length"), types: arg_type_list(args) });
             }
@@ -13282,7 +13250,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL JSON_KEYS: the object's top-level keys as a JSON
         // array (["a","b"]), not a SQL array.
-        "json_keys" => {
+        ids::json_keys => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("json_keys"), types: arg_type_list(args) });
             }
@@ -13328,7 +13296,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL JSON_DEPTH: scalar / empty object / empty array = 1;
         // each level of nesting adds 1.
-        "json_depth" => {
+        ids::json_depth => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("json_depth"), types: arg_type_list(args) });
             }
@@ -13362,7 +13330,7 @@ pub(super) fn apply_function_lower(
             }
         }
         // MySQL JSON_QUOTE: wrap a string as a JSON string literal.
-        "json_quote" => {
+        ids::json_quote => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("json_quote"), types: arg_type_list(args) });
             }
@@ -13396,7 +13364,7 @@ pub(super) fn apply_function_lower(
         }
         // MySQL JSON_UNQUOTE: a JSON string loses its quotes; other
         // JSON values render as their compact text.
-        "json_unquote" => {
+        ids::json_unquote => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("json_unquote"), types: arg_type_list(args) });
             }
@@ -13429,7 +13397,7 @@ pub(super) fn apply_function_lower(
         // MySQL JSON_STORAGE_SIZE: bytes used to store the value —
         // SPG stores JSON as text, so this is the compact text's
         // byte length (real for SPG's storage model).
-        "json_storage_size" => {
+        ids::json_storage_size => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("json_storage_size"), types: arg_type_list(args) });
             }
@@ -13447,23 +13415,23 @@ pub(super) fn apply_function_lower(
         // json_set serves two dialects: MySQL's '$.x' string paths
         // route to the MySQL mutator; PG's text-array path spelling
         // ('{a,b}') stays on crate::json::set.
-        "jsonb_set" | "json_set"
+        ids::jsonb_set | ids::json_set
             if args.len() >= 3
                 && matches!(&args[1], Value::Text(p) if p.trim_start().starts_with('$')) =>
         {
             crate::json::mysql_json_set(args)
         }
-        "jsonb_set" => crate::json::set(args).map(crate::json::canonicalize_value),
-        "json_set" => crate::json::set(args),
+        ids::jsonb_set => crate::json::set(args).map(crate::json::canonicalize_value),
+        ids::json_set => crate::json::set(args),
         // v7.37.17 (17.6 siblings) — MySQL JSON mutation family on
         // the '$.x' path machinery.
-        "json_replace" => crate::json::mysql_json_replace(args),
-        "json_remove" => crate::json::mysql_json_remove(args),
+        ids::json_replace => crate::json::mysql_json_replace(args),
+        ids::json_remove => crate::json::mysql_json_remove(args),
         // jsonb_set_lax — jsonb_set with configurable SQL-NULL
         // new_value handling (PG 13+). Treatments:
         //   use_json_null (default) / raise_exception /
         //   return_target / delete_key
-        "jsonb_set_lax" => {
+        ids::jsonb_set_lax => {
             if !(3..=5).contains(&args.len()) {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("jsonb_set_lax"), types: arg_type_list(args) });
             }
@@ -13525,7 +13493,7 @@ pub(super) fn apply_function_lower(
         // "string" / "numeric" / "boolean" / "key". Optional
         // leading config arg (3-arg form) is accepted and ignored
         // (SPG's FTS pipeline is single-config).
-        "json_to_tsvector" | "jsonb_to_tsvector" => {
+        ids::json_to_tsvector | ids::jsonb_to_tsvector => {
             let (doc_arg, filter_arg) = match args.len() {
                 2 => (&args[0], &args[1]),
                 3 => (&args[1], &args[2]),
@@ -13714,7 +13682,7 @@ pub(super) fn apply_function_lower(
         // pg_collation_for(any) — the collation of the argument's
         // type. Text is collatable → PG's '"default"'; everything
         // else errors like PG ("collations are not supported").
-        "pg_collation_for" => {
+        ids::pg_collation_for => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_collation_for"), types: arg_type_list(args) });
             }
@@ -13733,29 +13701,29 @@ pub(super) fn apply_function_lower(
         }
         // v7.37.17 (17.6 siblings) — jsonb_delete_path: function
         // form of the #- operator.
-        "jsonb_delete_path" => {
+        ids::jsonb_delete_path => {
             crate::json::delete_path(args).map(crate::json::canonicalize_value)
         }
-        "json_delete_path" => crate::json::delete_path(args),
+        ids::json_delete_path => crate::json::delete_path(args),
         // Same two-dialect routing as json_set above.
-        "jsonb_insert" | "json_insert"
+        ids::jsonb_insert | ids::json_insert
             if args.len() >= 3
                 && matches!(&args[1], Value::Text(p) if p.trim_start().starts_with('$')) =>
         {
             crate::json::mysql_json_insert(args)
         }
-        "jsonb_insert" => crate::json::insert(args).map(crate::json::canonicalize_value),
-        "json_insert" => crate::json::insert(args),
+        ids::jsonb_insert => crate::json::insert(args).map(crate::json::canonicalize_value),
+        ids::json_insert => crate::json::insert(args),
         // v7.17.0 Phase 3.9 — PG `jsonb_path_query` family.
         // v7.37.17 (17.6 siblings) — jsonb_concat / jsonb_delete —
         // function forms of || and - operators.
-        "jsonb_concat" | "json_concat" => {
+        ids::jsonb_concat | ids::json_concat => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
             crate::json::concat(&args[0], &args[1])
         }
-        "jsonb_delete" | "json_delete" => {
+        ids::jsonb_delete | ids::json_delete => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -13766,7 +13734,7 @@ pub(super) fn apply_function_lower(
         // jsonb_path_match(doc, path) evaluates a boolean-predicate
         // path (we approximate with exists — full predicate
         // evaluation queues with the jsonpath engine widening).
-        "jsonb_path_exists" | "json_path_exists" => {
+        ids::jsonb_path_exists | ids::json_path_exists => {
             if args.len() < 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -13784,7 +13752,7 @@ pub(super) fn apply_function_lower(
                 _ => Ok(Value::Bool(true)),
             }
         }
-        "jsonb_path_match" | "json_path_match" => {
+        ids::jsonb_path_match | ids::json_path_match => {
             if args.len() < 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -13828,7 +13796,7 @@ pub(super) fn apply_function_lower(
         // (doc, path[, vars[, silent]]). vars is a jsonb object whose
         // keys resolve `$name` references; silent only suppresses
         // structural errors (our lax evaluator already does).
-        "jsonb_path_query" | "json_path_query" => {
+        ids::jsonb_path_query | ids::json_path_query => {
             if args.len() < 2 || args.len() > 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -13838,7 +13806,7 @@ pub(super) fn apply_function_lower(
             };
             crate::json::path_query_vars(&args[0], &args[1], vars.as_ref())
         }
-        "jsonb_path_query_first" | "json_path_query_first" => {
+        ids::jsonb_path_query_first | ids::json_path_query_first => {
             if args.len() < 2 || args.len() > 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -13848,7 +13816,7 @@ pub(super) fn apply_function_lower(
             };
             crate::json::path_query_first_vars(&args[0], &args[1], vars.as_ref())
         }
-        "jsonb_path_query_array" | "json_path_query_array" => {
+        ids::jsonb_path_query_array | ids::json_path_query_array => {
             if args.len() < 2 || args.len() > 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -13859,49 +13827,49 @@ pub(super) fn apply_function_lower(
             crate::json::path_query_array_vars(&args[0], &args[1], vars.as_ref())
         }
         // v7.17.0 Phase 7 — INET / CIDR network helpers.
-        "host" => inet_host(args),
-        "network" => inet_network(args),
-        "masklen" => inet_masklen(args),
-        "set_masklen" => super::inet::inet_set_masklen(args),
-        "abbrev" => super::inet::inet_abbrev(args),
+        ids::host => inet_host(args),
+        ids::network => inet_network(args),
+        ids::masklen => inet_masklen(args),
+        ids::set_masklen => super::inet::inet_set_masklen(args),
+        ids::abbrev => super::inet::inet_abbrev(args),
         // v7.37.17 (17.6 siblings) — completing the INET family.
-        "family" => super::inet::inet_family(args),
-        "netmask" => super::inet::inet_netmask(args),
-        "hostmask" => super::inet::inet_hostmask(args),
-        "broadcast" => super::inet::inet_broadcast(args),
-        "inet_same_family" => super::inet::inet_same_family(args),
+        ids::family => super::inet::inet_family(args),
+        ids::netmask => super::inet::inet_netmask(args),
+        ids::hostmask => super::inet::inet_hostmask(args),
+        ids::broadcast => super::inet::inet_broadcast(args),
+        ids::inet_same_family => super::inet::inet_same_family(args),
         // inet_merge(a, b) — the smallest network including both.
-        "inet_merge" => super::inet::inet_merge(args),
+        ids::inet_merge => super::inet::inet_merge(args),
         // v7.37.17 (17.6 siblings) — MySQL network address helpers.
-        "inet_aton" => super::inet::mysql_inet_aton(args),
-        "inet_ntoa" => super::inet::mysql_inet_ntoa(args),
-        "inet6_aton" => super::inet::mysql_inet6_aton(args),
-        "inet6_ntoa" => super::inet::mysql_inet6_ntoa(args),
-        "is_ipv4" => super::inet::mysql_is_ipv4(args),
-        "is_ipv6" => super::inet::mysql_is_ipv6(args),
+        ids::inet_aton => super::inet::mysql_inet_aton(args),
+        ids::inet_ntoa => super::inet::mysql_inet_ntoa(args),
+        ids::inet6_aton => super::inet::mysql_inet6_aton(args),
+        ids::inet6_ntoa => super::inet::mysql_inet6_ntoa(args),
+        ids::is_ipv4 => super::inet::mysql_is_ipv4(args),
+        ids::is_ipv6 => super::inet::mysql_is_ipv6(args),
         // macaddr8_set7bit — EUI-64 → modified EUI-64.
-        "macaddr8_set7bit" => super::inet::macaddr8_set7bit(args),
-        "inet_client_addr" | "inet_server_addr" | "inet_client_port"
-        | "inet_server_port" => Ok(ctx.engine.map_or(Value::Null, |e| e.connection_endpoint(name))),
-        "timeofday" => {
+        ids::macaddr8_set7bit => super::inet::macaddr8_set7bit(args),
+        ids::inet_client_addr | ids::inet_server_addr | ids::inet_client_port
+        | ids::inet_server_port => Ok(ctx.engine.map_or(Value::Null, |e| e.connection_endpoint(name))),
+        ids::timeofday => {
             if !args.is_empty() {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("timeofday"), types: arg_type_list(args) });
             }
             Ok(super::time_of_day::timeofday(ctx))
         }
         // v6.4.3 — encode/decode + error_on_null SQL function bundle.
-        "encode" => encode_text(args),
-        "decode" => decode_text(args),
+        ids::encode => encode_text(args),
+        ids::decode => decode_text(args),
         // pgcrypto ASCII armor — real RFC 4880 §6 implementation
         // (base64 body + CRC-24 trailer).
-        "armor" => super::encoding::pgp_armor(args),
-        "dearmor" => super::encoding::pgp_dearmor(args),
+        ids::armor => super::encoding::pgp_armor(args),
+        ids::dearmor => super::encoding::pgp_dearmor(args),
         // PGP encryption surface — needs AES/blowfish ciphers not
         // in the dep graph; errors honestly (queued with the
         // pgcrypto epic) instead of producing fake ciphertext.
-        "pgp_sym_encrypt" | "pgp_sym_decrypt" | "pgp_sym_encrypt_bytea"
-        | "pgp_sym_decrypt_bytea" | "pgp_pub_encrypt" | "pgp_pub_decrypt"
-        | "pgp_pub_encrypt_bytea" | "pgp_pub_decrypt_bytea" => {
+        ids::pgp_sym_encrypt | ids::pgp_sym_decrypt | ids::pgp_sym_encrypt_bytea
+        | ids::pgp_sym_decrypt_bytea | ids::pgp_pub_encrypt | ids::pgp_pub_decrypt
+        | ids::pgp_pub_encrypt_bytea | ids::pgp_pub_decrypt_bytea => {
             Err(EvalError::TypeMismatch {
                 detail: alloc::format!(
                     "{name}(): PGP encryption not yet supported — \
@@ -13910,7 +13878,7 @@ pub(super) fn apply_function_lower(
             })
         }
         // pgp_key_id(bytea) — key-ID extraction from a PGP packet.
-        "pgp_key_id" => Ok(Value::Null),
+        ids::pgp_key_id => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — convert_from / convert_to
         // handle text ↔ bytea encoding conversion. SPG stores text as
         // UTF-8; UTF8 / SQL_ASCII therefore just reinterpret the bytes,
@@ -13924,7 +13892,7 @@ pub(super) fn apply_function_lower(
         //
         // Any other encoding name errors; the wider transcoding matrix
         // queues with the collation/encoding epic.
-        "convert_from" => {
+        ids::convert_from => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("convert_from"), types: arg_type_list(args) });
             }
@@ -14003,7 +13971,7 @@ pub(super) fn apply_function_lower(
             };
             Ok(Value::text(s))
         }
-        "convert_to" => {
+        ids::convert_to => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("convert_to"), types: arg_type_list(args) });
             }
@@ -14076,7 +14044,7 @@ pub(super) fn apply_function_lower(
         // UTF8→UTF8 is the identity PG returns for a same-encoding call.
         // First arg is bytea in PG; an unknown text literal reaches us as
         // Text whose UTF-8 bytes are the same bytea, so accept both.
-        "convert" => {
+        ids::convert => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("convert"), types: arg_type_list(args) });
             }
@@ -14121,36 +14089,36 @@ pub(super) fn apply_function_lower(
             let out = encode_utf8_to_bytes(&utf8, &dst)?;
             Ok(Value::Bytes(out.into()))
         }
-        "error_on_null" => error_on_null(args),
+        ids::error_on_null => error_on_null(args),
         // v7.12.1 — PG full-text search lexer / tsquery builders.
         // mailrs G-CRIT-3 acceptance path: `to_tsvector('english',
         // … || ' ' || … || …)` runs end-to-end against a tsvector
         // column with Porter stemming + standard english stopwords.
-        "to_tsvector" => fts_to_tsvector(args, ctx),
+        ids::to_tsvector => fts_to_tsvector(args, ctx),
         // v7.24 (round-16 C) — setweight(tsvector, 'A'..'D'): label
         // every lexeme. mailrs's migrate-016 search trigger builds
         // its vector as setweight(to_tsvector(…),'A') || ….
-        "setweight" => fts_setweight(args),
+        ids::setweight => fts_setweight(args),
         // v7.37.17 (17.6 siblings) — ts_headline([config,] doc,
         // query [, options]): wrap matched words in StartSel/StopSel.
-        "ts_headline" => fts_ts_headline(args, ctx),
+        ids::ts_headline => fts_ts_headline(args, ctx),
         // v7.37.17 (17.6 siblings) — ts_rewrite(query, target,
         // substitute): synonym-expansion subtree rewrite.
-        "ts_rewrite" => fts_ts_rewrite(args, ctx),
+        ids::ts_rewrite => fts_ts_rewrite(args, ctx),
         // v7.37.17 (17.6 siblings) — the boolean catalog forms of
         // the && / || / !! tsquery operators.
-        "tsquery_and" => fts_tsquery_bool(args, ctx, "and"),
-        "tsquery_or" => fts_tsquery_bool(args, ctx, "or"),
-        "tsquery_not" => fts_tsquery_bool(args, ctx, "not"),
+        ids::tsquery_and => fts_tsquery_bool(args, ctx, "and"),
+        ids::tsquery_or => fts_tsquery_bool(args, ctx, "or"),
+        ids::tsquery_not => fts_tsquery_bool(args, ctx, "not"),
         // v7.24 (round-15) — string_to_array(text, delim): inverse
         // of array_to_string. PG semantics: NULL text → NULL,
         // '' → empty array, NULL delim → one element per char.
-        "string_to_array" => fn_string_to_array(args),
+        ids::string_to_array => fn_string_to_array(args),
         // v7.37.17 (17.6 siblings) — PG's built-in
         // `array_to_string(arr, delimiter [, null_string])` joins
         // array elements with delimiter; NULL elements are dropped
         // unless null_string is given (then they're replaced).
-        "array_to_string" => {
+        ids::array_to_string => {
             if args.len() < 2 || args.len() > 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_to_string"), types: arg_type_list(args) });
             }
@@ -14214,34 +14182,34 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::text(pieces.join(&delim)))
         }
-        "plainto_tsquery" => fts_plainto_tsquery(args, ctx),
-        "phraseto_tsquery" => fts_phraseto_tsquery(args, ctx),
-        "websearch_to_tsquery" => fts_websearch_to_tsquery(args, ctx),
-        "to_tsquery" => fts_to_tsquery(args, ctx),
+        ids::plainto_tsquery => fts_plainto_tsquery(args, ctx),
+        ids::phraseto_tsquery => fts_phraseto_tsquery(args, ctx),
+        ids::websearch_to_tsquery => fts_websearch_to_tsquery(args, ctx),
+        ids::to_tsquery => fts_to_tsquery(args, ctx),
         // v7.12.2 — ranking functions. mailrs's fallback search
         // query ORDERs BY ts_rank(search_vector, q) DESC.
-        "ts_rank" => fts_ts_rank(args),
+        ids::ts_rank => fts_ts_rank(args),
         // v7.37.17 (17.6 siblings) — index-maintenance probes.
         // GIN / BRIN maintenance functions emitted by autovacuum
         // scripts + cron cleanups. Return 0 (count of pages/rows
         // processed) so scripts complete cleanly.
-        "gin_clean_pending_list"
-        | "brin_summarize_new_values" => Ok(Value::BigInt(0)),
+        ids::gin_clean_pending_list
+        | ids::brin_summarize_new_values => Ok(Value::BigInt(0)),
         // brin_summarize_range / brin_desummarize_range are void.
         // v8.0 — measured: PG types `brin_desummarize_range` void and
         // `brin_summarize_range` integer. One arm answered NULL for both.
-        "brin_summarize_range" => Ok(Value::Null),
-        "brin_desummarize_range" => Ok(Value::Void),
+        ids::brin_summarize_range => Ok(Value::Null),
+        ids::brin_desummarize_range => Ok(Value::Void),
         // amvalidate(oid) — validates an access-method operator
         // class. Always true for SPG's builtin BTree.
-        "amvalidate" => Ok(Value::Bool(true)),
+        ids::amvalidate => Ok(Value::Bool(true)),
         // gin/gist support probes.
-        "gin_cmp_tslexeme" | "gin_compare_jsonb" => Ok(Value::Int(0)),
+        ids::gin_cmp_tslexeme | ids::gin_compare_jsonb => Ok(Value::Int(0)),
         // v7.37.17 (17.6 siblings) — FTS introspection helpers.
         // strip(tsvector) removes position/weight info; SPG's
         // tsvector text form is 'word:pos' pairs — strip drops
         // the :pos suffixes.
-        "strip" => {
+        ids::strip => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("strip"), types: arg_type_list(args) });
             }
@@ -14290,7 +14258,7 @@ pub(super) fn apply_function_lower(
         // tsvector_length / length(tsvector) — count distinct
         // lexemes. SPG's length() handles text; this named form
         // counts whitespace-separated lexemes.
-        "tsvector_length" => {
+        ids::tsvector_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("tsvector_length"), types: arg_type_list(args) });
             }
@@ -14312,7 +14280,7 @@ pub(super) fn apply_function_lower(
         }
         // numnode(tsquery) — count lexeme + operator nodes.
         // Approximation: count words + explicit operators.
-        "numnode" => {
+        ids::numnode => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("numnode"), types: arg_type_list(args) });
             }
@@ -14340,7 +14308,7 @@ pub(super) fn apply_function_lower(
         }
         // querytree(tsquery) — the indexable part of the query.
         // SPG's simple form returns the input minus negated terms.
-        "querytree" => {
+        ids::querytree => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("querytree"), types: arg_type_list(args) });
             }
@@ -14372,11 +14340,11 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "ts_rank_cd" => fts_ts_rank_cd(args),
+        ids::ts_rank_cd => fts_ts_rank_cd(args),
         // ts_delete(tsvector, lexeme) / ts_delete(tsvector, text[])
         // — remove the given lexeme(s). SPG tsvector text form is
         // 'word:pos' pairs; match on the word part.
-        "ts_delete" => {
+        ids::ts_delete => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ts_delete"), types: arg_type_list(args) });
             }
@@ -14433,7 +14401,7 @@ pub(super) fn apply_function_lower(
         // at least one position tagged with one of the given weight
         // letters (A/B/C/D). Weights arrive as text like '{a,b}' or
         // a TextArray.
-        "ts_filter" => {
+        ids::ts_filter => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ts_filter"), types: arg_type_list(args) });
             }
@@ -14501,7 +14469,7 @@ pub(super) fn apply_function_lower(
         // dropped. PG returns them sorted; SPG's tsvector text form
         // is already sorted at construction, but sort defensively so
         // hand-written literals round-trip like PG.
-        "tsvector_to_array" => {
+        ids::tsvector_to_array => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("tsvector_to_array"), types: arg_type_list(args) });
             }
@@ -14541,7 +14509,7 @@ pub(super) fn apply_function_lower(
         // array_to_tsvector(text[]) — lexemes joined into a
         // position-less tsvector. PG sorts + dedups and rejects
         // NULL elements.
-        "array_to_tsvector" => {
+        ids::array_to_tsvector => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_to_tsvector"), types: arg_type_list(args) });
             }
@@ -14585,7 +14553,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "get_current_ts_config" => {
+        ids::get_current_ts_config => {
             let scope = crate::eval::reg_types::RegScope::of(ctx);
             let name = ctx.default_text_search_config.unwrap_or("pg_catalog.english");
             let kind = spg_storage::RegKind::Config;
@@ -14593,7 +14561,7 @@ pub(super) fn apply_function_lower(
         }
         // ts_lexize(dict, token): a stopword is the empty array; a
         // dictionary SPG lacks is PG's 42704, never the simple answer
-        "ts_lexize" => {
+        ids::ts_lexize => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ts_lexize"), types: arg_type_list(args) });
             }
@@ -14623,7 +14591,7 @@ pub(super) fn apply_function_lower(
                 _ => Ok(Value::TextArray(alloc::vec::Vec::new())),
             }
         }
-        "tsquery_phrase" => {
+        ids::tsquery_phrase => {
             if args.len() != 2 && args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("tsquery_phrase"), types: arg_type_list(args) });
             }
@@ -14679,14 +14647,14 @@ pub(super) fn apply_function_lower(
         // `SELECT pg_catalog.set_config('search_path', '', false);`
         // and friends. SPG is single-schema; accept-as-no-op
         // returning either the new value or NULL.
-        "set_config" => Ok(args
+        ids::set_config => Ok(args
             .get(1)
             .cloned()
             .map(Value::into_owned)
             .unwrap_or(Value::Null)),
         // a MySQL user variable (`@x`): its own per-session namespace, NULL
         // when unset; there is none without an engine
-        "__spg_user_var" => {
+        ids::__spg_user_var => {
             let Some(Value::Text(name)) = args.first() else {
                 return Ok(Value::Null);
             };
@@ -14697,7 +14665,7 @@ pub(super) fn apply_function_lower(
                     .unwrap_or(Value::Null)
             }))
         }
-        "__spg_session_var" => {
+        ids::__spg_session_var => {
             let Some(Value::Text(name)) = args.first() else {
                 return Ok(Value::Null);
             };
@@ -14816,7 +14784,7 @@ pub(super) fn apply_function_lower(
             };
             Ok(Value::text::<String>(val.into()))
         }
-        "current_setting" => {
+        ids::current_setting => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("current_setting"), types: arg_type_list(args) });
             }
@@ -14953,7 +14921,7 @@ pub(super) fn apply_function_lower(
         // view uses. Name input (regclass text) resolves; numeric
         // oids can't map (synthetic) → NULL. The 3-arg column form
         // returns the indexed column's name when col > 0.
-        "pg_get_indexdef" => {
+        ids::pg_get_indexdef => {
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
@@ -15083,7 +15051,7 @@ pub(super) fn apply_function_lower(
         // the same naming convention synth_pg_constraint emits
         // ({t}_pkey / {t}_uniq{i} / fk.name-or-{t}_fk{i}).
         // Numeric-oid input can't map (synthetic) → NULL.
-        "pg_get_constraintdef" => {
+        ids::pg_get_constraintdef => {
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
@@ -15360,7 +15328,7 @@ pub(super) fn apply_function_lower(
             Ok(Value::Null)
         }
         // pg_get_serial_sequence: how ORMs find auto-increment columns
-        "pg_get_serial_sequence" => {
+        ids::pg_get_serial_sequence => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_get_serial_sequence"), types: arg_type_list(args) });
             }
@@ -15401,7 +15369,7 @@ pub(super) fn apply_function_lower(
         }
         // pg_get_viewdef(view [, pretty]): the stored body, found by oid,
         // regclass or name
-        "pg_get_viewdef" => {
+        ids::pg_get_viewdef => {
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
@@ -15455,7 +15423,7 @@ pub(super) fn apply_function_lower(
         // deparsed default text (SPG has no real pg_node_tree), so the
         // canonical `pg_get_expr(adbin, adrelid) FROM pg_attrdef` form just
         // returns the first argument. A NULL / non-text first arg → NULL.
-        "pg_get_expr" => match args.first() {
+        ids::pg_get_expr => match args.first() {
             // 8.0.3 — with the names in it qualified as the session's search
             // path needs (a serial default's `'t_id_seq'::regclass`, a user
             // function); re-rendered only when one was.
@@ -15480,7 +15448,7 @@ pub(super) fn apply_function_lower(
             _ => Ok(Value::Null),
         },
         // the function and rule deparses: re-runnable statements, as PG gives
-        "pg_get_functiondef" => {
+        ids::pg_get_functiondef => {
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
@@ -15512,12 +15480,12 @@ pub(super) fn apply_function_lower(
             };
             Ok(Value::text(crate::system_catalog::render_function_def(cat, def)))
         }
-        "pg_get_function_arguments"
-        | "pg_get_function_identity_arguments"
-        | "pg_get_function_result" => Ok(function_text::answer(name, args, ctx)),
+        ids::pg_get_function_arguments
+        | ids::pg_get_function_identity_arguments
+        | ids::pg_get_function_result => Ok(function_text::answer(name, args, ctx)),
         // NULL unless the body is `BEGIN ATOMIC`, which SPG does not parse.
-        "pg_get_function_sqlbody" => Ok(Value::Null),
-        "pg_get_ruledef" => {
+        ids::pg_get_function_sqlbody => Ok(Value::Null),
+        ids::pg_get_ruledef => {
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);
             };
@@ -15536,7 +15504,7 @@ pub(super) fn apply_function_lower(
                 Some(cat),
             )))
         }
-        "pg_get_triggerdef" => {
+        ids::pg_get_triggerdef => {
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);
             };
@@ -15545,13 +15513,13 @@ pub(super) fn apply_function_lower(
             Ok((crate::system_catalog::trigger_def(cat, oid, qualify, pretty))
                 .map_or(Value::Null, Value::text))
         }
-        "pg_get_statisticsobjdef" => {
+        ids::pg_get_statisticsobjdef => {
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);
             };
             Ok(crate::system_catalog::statisticsobjdef(cat, oid).map_or(Value::Null, Value::text))
         }
-        "pg_get_statisticsobjdef_columns" => {
+        ids::pg_get_statisticsobjdef_columns => {
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);
             };
@@ -15559,7 +15527,7 @@ pub(super) fn apply_function_lower(
                 .map_or(Value::Null, Value::text))
         }
         // the partition key, which pg_dump writes after `PARTITION BY`
-        "pg_get_partkeydef" => {
+        ids::pg_get_partkeydef => {
             let (Some(cat), Some(oid)) = (
                 ctx.catalog,
                 args.first().and_then(|v| match v {
@@ -15585,7 +15553,7 @@ pub(super) fn apply_function_lower(
         // so `pg_get_userbyid(relowner)` named the caller rather than the
         // owner — every row of a catalog join looked self-owned. PG answers
         // the role's name, and `unknown (OID=n)` when the oid names none.
-        "pg_get_userbyid" => match args.first() {
+        ids::pg_get_userbyid => match args.first() {
             None | Some(Value::Null) => Ok(Value::Null),
             Some(v) => {
                 let oid = match v {
@@ -15613,7 +15581,7 @@ pub(super) fn apply_function_lower(
         //   [10 GB, 10 TB) → "N GB"
         //   [10 TB, ∞)     → "N TB"
         // Rounds to nearest integer at each unit boundary.
-        "pg_size_pretty" => {
+        ids::pg_size_pretty => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_size_pretty"), types: arg_type_list(args) });
             }
@@ -15665,11 +15633,11 @@ pub(super) fn apply_function_lower(
             };
             Ok(Value::text(s))
         }
-        "pg_relation_size"
-        | "pg_table_size"
-        | "pg_total_relation_size"
-        | "pg_indexes_size" => super::relation_size::relation_size(name, args, ctx),
-        "pg_database_size" => match (ctx.engine, args.first()) {
+        ids::pg_relation_size
+        | ids::pg_table_size
+        | ids::pg_total_relation_size
+        | ids::pg_indexes_size => super::relation_size::relation_size(name, args, ctx),
+        ids::pg_database_size => match (ctx.engine, args.first()) {
             (Some(engine), Some(arg)) => crate::database_size::database_size(engine, arg),
             _ => Ok(Value::Null),
         },
@@ -15679,7 +15647,7 @@ pub(super) fn apply_function_lower(
         // PG has a table: 0 is SQL_ASCII, 6 is UTF8, 8 is LATIN1, an unknown
         // NUMBER is NULL and an unknown NAME is -1 — the two directions do
         // not fail the same way, which is why both are spelled out.
-        "pg_encoding_to_char" => match args.first() {
+        ids::pg_encoding_to_char => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(v) => {
                 let n = match v {
@@ -15691,7 +15659,7 @@ pub(super) fn apply_function_lower(
                 Ok(Value::text(name.to_string()))
             }
         },
-        "pg_char_to_encoding" => match args.first() {
+        ids::pg_char_to_encoding => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(v) => {
                 let name = crate::eval::value_to_text(v);
@@ -15700,13 +15668,13 @@ pub(super) fn apply_function_lower(
         },
         // the has_*_privilege family answers from the real ACLs; a role
         // named that does not exist is refused before anything else
-        n if n.starts_with("has_")
-            && n.ends_with("_privilege")
-            && let Some(e) = privilege_roles::missing_role(n, args, ctx) =>
+        _ if name.starts_with("has_")
+            && name.ends_with("_privilege")
+            && let Some(e) = privilege_roles::missing_role(name, args, ctx) =>
         {
             Err(e)
         }
-        "has_table_privilege" => {
+        ids::has_table_privilege => {
             if let Some(answer) = object_privilege_fns::by_oid(name, args, ctx) {
                 return answer;
             }
@@ -15835,7 +15803,7 @@ pub(super) fn apply_function_lower(
         // Returning an unconditional `true` here (what round 51 did) would be
         // the same lie the round-57 ACL work went and killed: a role that
         // cannot read the table at all would be told it can read the column.
-        "has_column_privilege" | "has_any_column_privilege" => {
+        ids::has_column_privilege | ids::has_any_column_privilege => {
             if let Some(answer) = object_privilege_fns::by_oid(name, args, ctx) {
                 return answer;
             }
@@ -15968,7 +15936,7 @@ pub(super) fn apply_function_lower(
         // flow automatically (INHERIT); MEMBER asks whether a `SET ROLE` is
         // possible at all. SPG lets any member SET ROLE, so MEMBER is direct or
         // inherited membership and USAGE is the inheriting kind.
-        "pg_has_role" => {
+        ids::pg_has_role => {
             let (member, role_arg) = match args.len() {
                 3 => (
                     match &args[0] {
@@ -16071,25 +16039,25 @@ pub(super) fn apply_function_lower(
             Ok(Value::Bool(reached.iter().any(|r| r.eq_ignore_ascii_case(role))))
         }
         // The non-table privilege probes; see `object_privilege_fns`.
-        "has_schema_privilege" | "has_database_privilege" | "has_sequence_privilege" => {
+        ids::has_schema_privilege | ids::has_database_privilege | ids::has_sequence_privilege => {
             object_privilege_fns::apply(name, args, ctx)
         }
         // v7.39 (read01 round 61) — EXECUTE, for real. The default is `true`
         // because PG grants it to PUBLIC, not because we are guessing.
-        "has_function_privilege" => function_privilege_fns::function_privilege(args, ctx),
-        "has_type_privilege" => type_privilege_fns::type_privilege(args, ctx),
-        "has_language_privilege"
-        | "has_tablespace_privilege"
-        | "has_server_privilege"
-        | "has_foreign_data_wrapper_privilege" => {
+        ids::has_function_privilege => function_privilege_fns::function_privilege(args, ctx),
+        ids::has_type_privilege => type_privilege_fns::type_privilege(args, ctx),
+        ids::has_language_privilege
+        | ids::has_tablespace_privilege
+        | ids::has_server_privilege
+        | ids::has_foreign_data_wrapper_privilege => {
             privilege_roles::builtin_object_privilege(name, args, ctx)
         }
-        "has_parameter_privilege" => privilege_roles::parameter_privilege(args, ctx),
-        "has_largeobject_privilege" => privilege_roles::large_object_privilege(args, ctx),
+        ids::has_parameter_privilege => privilege_roles::parameter_privilege(args, ctx),
+        ids::has_largeobject_privilege => privilege_roles::large_object_privilege(args, ctx),
         // v7.39 (read01 pgstatfuncs.c) — pg_backend_pid reports the REAL
         // calling-connection id (the same value pg_stat_activity.pid and
         // BackendKeyData carry), via the host slot; embedded runs → 1.
-        "pg_backend_pid" => Ok(Value::Int(
+        ids::pg_backend_pid => Ok(Value::Int(
             i32::try_from(crate::host::backend_pid()).unwrap_or(i32::MAX),
         )),
         // v7.37.17 (17.6 siblings) — PG 16+ system_user() returns
@@ -16099,7 +16067,7 @@ pub(super) fn apply_function_lower(
         // "trust:admin" placeholder so callers get a non-NULL
         // formatted value.
         // v7.39 (read01 round 51) — follows the login identity now.
-        "system_user" => Ok(Value::text(alloc::format!(
+        ids::system_user => Ok(Value::text(alloc::format!(
             "trust:{}",
             session_user_from_ctx(ctx)
         ))),
@@ -16107,12 +16075,12 @@ pub(super) fn apply_function_lower(
         // string of the currently-executing query. SPG doesn't
         // expose the executing text back to itself; return empty
         // text. pg_dump/pg_dumpall probe this for lockcheck info.
-        "current_query" | "pg_current_query" => {
+        ids::current_query | ids::pg_current_query => {
             Ok(Value::text::<String>(String::new()))
         }
         // pg_column_summary — pg_stats-family helper. Return NULL
         // until real per-column stats land with the statistics epic.
-        "pg_column_summary" => Ok(Value::Null),
+        ids::pg_column_summary => Ok(Value::Null),
         // pg_conf_load_time / pg_postmaster_start_time — return
         // process start time in the embedded case; wire-layer has
         // real timestamps.
@@ -16120,34 +16088,34 @@ pub(super) fn apply_function_lower(
         // timestamp so monitoring exporters that emit these get a
         // valid timestamp (real per-session/per-cluster start time
         // threads with v7.38 wall-clock plumbing).
-        "pg_conf_load_time"
-        | "pg_postmaster_start_time"
-        | "pg_backend_start_time"
-        | "pg_stat_get_backend_start" => Ok(Value::Timestamp(crate::control_fns::started_at())),
+        ids::pg_conf_load_time
+        | ids::pg_postmaster_start_time
+        | ids::pg_backend_start_time
+        | ids::pg_stat_get_backend_start => Ok(Value::Timestamp(crate::control_fns::started_at())),
         // pg_stat_get_backend_activity/state/wait_event etc. —
         // per-backend probes. Return NULL until v7.38 backend
         // tracking.
-        "pg_stat_get_backend_activity_start"
-        | "pg_stat_get_backend_client_addr"
-        | "pg_stat_get_backend_client_port"
-        | "pg_stat_get_backend_dbid"
-        | "pg_stat_get_backend_pid"
-        | "pg_stat_get_backend_userid"
-        | "pg_stat_get_backend_wait_event"
-        | "pg_stat_get_backend_wait_event_type"
-        | "pg_stat_get_backend_xact_start"
-        | "pg_stat_get_backend_subxact"
-        | "pg_stat_get_backend_idset" => Ok(Value::Null),
+        ids::pg_stat_get_backend_activity_start
+        | ids::pg_stat_get_backend_client_addr
+        | ids::pg_stat_get_backend_client_port
+        | ids::pg_stat_get_backend_dbid
+        | ids::pg_stat_get_backend_pid
+        | ids::pg_stat_get_backend_userid
+        | ids::pg_stat_get_backend_wait_event
+        | ids::pg_stat_get_backend_wait_event_type
+        | ids::pg_stat_get_backend_xact_start
+        | ids::pg_stat_get_backend_subxact
+        | ids::pg_stat_get_backend_idset => Ok(Value::Null),
         // pg_notify(channel, payload) — LISTEN/NOTIFY delivery.
         // SPG has no async notification channel yet; accept + return
         // void (NULL).
-        "pg_notify" => Ok(Value::Void),
+        ids::pg_notify => Ok(Value::Void),
         // information_schema._pg_* internal helpers — SQLAlchemy,
         // asyncpg and JDBC's DatabaseMetaData introspection queries
         // call these. The typmod math is real (PG's atttypmod
         // encoding: varchar/bpchar typmod = len + 4; numeric
         // typmod = ((precision << 16) | scale) + 4).
-        "_pg_char_max_length" | "_pg_char_octet_length" => {
+        ids::_pg_char_max_length | ids::_pg_char_octet_length => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -16177,7 +16145,7 @@ pub(super) fn apply_function_lower(
                 _ => Ok(Value::Null),
             }
         }
-        "_pg_numeric_precision" | "_pg_numeric_scale" => {
+        ids::_pg_numeric_precision | ids::_pg_numeric_scale => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -16210,7 +16178,7 @@ pub(super) fn apply_function_lower(
                 _ => Ok(Value::Null),
             }
         }
-        "_pg_datetime_precision" => {
+        ids::_pg_datetime_precision => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -16244,11 +16212,11 @@ pub(super) fn apply_function_lower(
         // (SQLAlchemy walks index columns through it); truetypid /
         // truetypmod take pg_attribute+pg_type records. NULL keeps
         // the introspection queries parseable.
-        "_pg_expandarray"
-        | "_pg_index_position"
-        | "_pg_truetypid"
-        | "_pg_truetypmod"
-        | "_pg_interval_type" => Ok(Value::Null),
+        ids::_pg_expandarray
+        | ids::_pg_index_position
+        | ids::_pg_truetypid
+        | ids::_pg_truetypmod
+        | ids::_pg_interval_type => Ok(Value::Null),
         // Updatability probes — information_schema.views'
         // is_updatable/is_insertable_into and psql \d+ both test
         // pg_relation_is_updatable's event bitmask (8=INSERT,
@@ -16256,7 +16224,7 @@ pub(super) fn apply_function_lower(
         // are always updatable; views are too (the v7.37.19 auto-
         // updatable redirect handles INSERT/UPDATE/DELETE);
         // missing relation → 0.
-        "pg_relation_is_updatable" => {
+        ids::pg_relation_is_updatable => {
             let bare_owned;
             // v7.39 (round 337, V62) — read the `::regclass` spelling too;
             // PG's own signature is `pg_relation_is_updatable(regclass, bool)`.
@@ -16283,7 +16251,7 @@ pub(super) fn apply_function_lower(
         // pg_column_is_updatable(rel, attnum, include_triggers) —
         // per-column form; SPG has no generated/identity columns
         // blocking updates, so it mirrors the relation answer.
-        "pg_column_is_updatable" => {
+        ids::pg_column_is_updatable => {
             let bare_owned;
             let bare: &str = match args.first() {
                 None | Some(Value::Null) => return Ok(Value::Null),
@@ -16302,17 +16270,17 @@ pub(super) fn apply_function_lower(
             Ok(Value::Bool(known))
         }
         // row_security_active(rel) — SPG has no row-level security.
-        "row_security_active" => match args.first() {
+        ids::row_security_active => match args.first() {
             None | Some(Value::Null) => Ok(Value::Null),
             _ => Ok(Value::Bool(false)),
         },
         // getdatabaseencoding() — SPG is UTF-8-only, like
         // pg_client_encoding / pg_encoding_to_char.
-        "getdatabaseencoding" => Ok(Value::text::<String>("UTF8".into())),
+        ids::getdatabaseencoding => Ok(Value::text::<String>("UTF8".into())),
         // current_schemas(include_implicit) — the effective search
         // path. SPG is single-schema 'public'; with the implicit
         // flag PG prepends pg_catalog.
-        "current_schemas" => {
+        ids::current_schemas => {
             let include_implicit = match args.first() {
                 None | Some(Value::Null) => false,
                 Some(Value::Bool(b)) => *b,
@@ -16354,12 +16322,12 @@ pub(super) fn apply_function_lower(
         }
         // pg_trigger_depth() — nesting level of trigger execution.
         // SPG's trigger surface doesn't re-enter; top level = 0.
-        "pg_trigger_depth" => Ok(Value::Int(0)),
+        ids::pg_trigger_depth => Ok(Value::Int(0)),
         // pg_jit_available() — SPG has no LLVM JIT.
-        "pg_jit_available" => Ok(Value::Bool(false)),
+        ids::pg_jit_available => Ok(Value::Bool(false)),
         // pg_listening_channels() — LISTEN registrations (SRF).
         // Scalar surface: NULL (no channels).
-        "pg_listening_channels" => Ok(Value::Null),
+        ids::pg_listening_channels => Ok(Value::Null),
         // Event-trigger context readers — only meaningful inside a running
         // event trigger.
         //
@@ -16368,19 +16336,19 @@ pub(super) fn apply_function_lower(
         // noting PG errors. A tool reading NULL concludes there were no DDL
         // commands; PG tells it the question cannot be asked here. Each
         // message names the trigger kind it needs, measured from PG18.
-        "pg_event_trigger_ddl_commands" => Err(EvalError::TypeMismatch {
+        ids::pg_event_trigger_ddl_commands => Err(EvalError::TypeMismatch {
             detail: "pg_event_trigger_ddl_commands() can only be called in an event trigger function"
                 .into(),
         }),
-        "pg_event_trigger_dropped_objects" => Err(EvalError::TypeMismatch {
+        ids::pg_event_trigger_dropped_objects => Err(EvalError::TypeMismatch {
             detail: "pg_event_trigger_dropped_objects() can only be called in a sql_drop event trigger function"
                 .into(),
         }),
-        "pg_event_trigger_table_rewrite_oid" => Err(EvalError::TypeMismatch {
+        ids::pg_event_trigger_table_rewrite_oid => Err(EvalError::TypeMismatch {
             detail: "pg_event_trigger_table_rewrite_oid() can only be called in a table_rewrite event trigger function"
                 .into(),
         }),
-        "pg_event_trigger_table_rewrite_reason" => Err(EvalError::TypeMismatch {
+        ids::pg_event_trigger_table_rewrite_reason => Err(EvalError::TypeMismatch {
             detail: "pg_event_trigger_table_rewrite_reason() can only be called in a table_rewrite event trigger function"
                 .into(),
         }),
@@ -16395,7 +16363,7 @@ pub(super) fn apply_function_lower(
         // host raises that warning, since it is the side that knows.
         // Cancel stops the target's current statement; terminate also
         // closes it. Signalling yourself is legal and hits you.
-        "pg_cancel_backend" | "pg_terminate_backend" => {
+        ids::pg_cancel_backend | ids::pg_terminate_backend => {
             let pid = match args.first() {
                 Some(Value::Int(n)) => i64::from(*n),
                 Some(Value::BigInt(n)) => *n,
@@ -16410,7 +16378,7 @@ pub(super) fn apply_function_lower(
                 !ctx.typing_only && crate::host::signal_backend(pid, terminate),
             ))
         }
-        "quote_ident" => match args.first() {
+        ids::quote_ident => match args.first() {
             Some(Value::Text(s)) => Ok(Value::text(pg_quote_ident(s))),
             Some(Value::Null) | None => Ok(Value::Null),
             Some(other) => Ok(Value::text(pg_quote_ident(&value_to_format_text(other)))),
@@ -16421,7 +16389,7 @@ pub(super) fn apply_function_lower(
         // numbers/date/timestamp via the canonical renderer) rather than
         // leaking a Rust debug dump. pg_quote_literal handles the E'…'
         // backslash-escape form for both.
-        "quote_literal" => match args.first() {
+        ids::quote_literal => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(Value::Text(s)) => Ok(Value::text(pg_quote_literal(s))),
             Some(Value::Bool(b)) => {
@@ -16429,7 +16397,7 @@ pub(super) fn apply_function_lower(
             }
             Some(other) => Ok(Value::text(pg_quote_literal(&value_to_format_text(other)))),
         },
-        "quote_nullable" => match args.first() {
+        ids::quote_nullable => match args.first() {
             None | Some(Value::Null) => Ok(Value::text::<String>("NULL".into())),
             Some(Value::Text(s)) => Ok(Value::text(pg_quote_literal(s))),
             Some(Value::Bool(b)) => {
@@ -16439,7 +16407,7 @@ pub(super) fn apply_function_lower(
         },
         // format_type(type_oid [, typmod]): PG's names with its typmod
         // rendering; an unknown oid is `???`
-        "format_type" => {
+        ids::format_type => {
             // An `_`-prefixed internal name (`_int4`, `_text`) is an array
             // type: render the element spelling followed by `[]` (PG:
             // `integer[]`, `text[]`).
@@ -16624,7 +16592,7 @@ pub(super) fn apply_function_lower(
             }))
         }
         // obj_description / col_description read what COMMENT ON stored
-        "obj_description" => {
+        ids::obj_description => {
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
@@ -16666,7 +16634,7 @@ pub(super) fn apply_function_lower(
             };
             Ok(description_of(cat, oid, 1259, 0))
         }
-        "col_description" => {
+        ids::col_description => {
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
@@ -16689,7 +16657,7 @@ pub(super) fn apply_function_lower(
             };
             Ok(description_of(cat, oid, 1259, subid))
         }
-        "shobj_description" => Ok(match (ctx.engine, oid_arg(args.first()), args.get(1)) {
+        ids::shobj_description => Ok(match (ctx.engine, oid_arg(args.first()), args.get(1)) {
             (Some(e), Some(oid), Some(Value::Text(class))) => e.shared_description(oid, class),
             _ => Value::Null,
         }),
@@ -16697,7 +16665,7 @@ pub(super) fn apply_function_lower(
         // type has when nobody has granted anything, in PG's text form.
         // Every privilege string below is a PG18 reading, and the
         // owner's name comes from the oid, as `pg_get_userbyid` does.
-        "acldefault" => {
+        ids::acldefault => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("acldefault"), types: arg_type_list(args) });
             }
@@ -16792,7 +16760,7 @@ pub(super) fn apply_function_lower(
         // PUBLIC (empty name before '='); '*' suffix per privilege
         // when grantable. SPG's single-role model names every
         // non-zero oid 'admin'.
-        "makeaclitem" => {
+        ids::makeaclitem => {
             if args.len() != 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("makeaclitem"), types: arg_type_list(args) });
             }
@@ -16851,10 +16819,10 @@ pub(super) fn apply_function_lower(
             let grantee = if grantee_is_public { "" } else { "admin" };
             Ok(Value::text(alloc::format!("{grantee}={letters}/admin")))
         }
-        "pg_describe_object"
-        | "pg_identify_object"
-        | "pg_identify_object_as_address"
-        | "pg_get_object_address" => ctx.engine.map_or(Ok(Value::Null), |e| {
+        ids::pg_describe_object
+        | ids::pg_identify_object
+        | ids::pg_identify_object_as_address
+        | ids::pg_get_object_address => ctx.engine.map_or(Ok(Value::Null), |e| {
             e.object_address_value(name, args)
                 .map_err(crate::plpgsql::errors::engine_to_eval)
         }),
@@ -16864,7 +16832,7 @@ pub(super) fn apply_function_lower(
         // relation doesn't exist. The dominant caller shape is the
         // existence check Django/Alembic emit:
         //   SELECT to_regclass('tbl') IS NOT NULL
-        "to_regclass" => {
+        ids::to_regclass => {
             let name_arg = match args.first() {
                 None | Some(Value::Null) => return Ok(Value::Null),
                 Some(Value::Text(s)) => s.as_ref(),
@@ -16899,7 +16867,7 @@ pub(super) fn apply_function_lower(
         // to_regtype(name) — REAL for the builtin scalar map (the
         // same 38 names format_type renders); NULL for unknown.
         // the `::regtype` cast, NULL where it says the type does not exist
-        "to_regtype" => match args.first() {
+        ids::to_regtype => match args.first() {
             Some(Value::Text(s)) => {
                 let lit = Expr::Literal(spg_sql::ast::Literal::String(s.to_string()));
                 let empty = Row::new(Vec::new());
@@ -16918,7 +16886,7 @@ pub(super) fn apply_function_lower(
         // v7.39 (read01 regproc.c) — to_regproc resolves against the
         // static pg_proc table; ambiguous / unknown names are NULL
         // (unlike the ::regproc cast, which errors).
-        "to_regproc" => match args.first() {
+        ids::to_regproc => match args.first() {
             None | Some(Value::Null) => Ok(Value::Null),
             Some(Value::Text(s)) => {
                 let bare = s.strip_prefix("pg_catalog.").unwrap_or(s.as_ref());
@@ -16948,8 +16916,8 @@ pub(super) fn apply_function_lower(
         },
         // The rest of the family: the cast's own resolution, NULL where
         // the cast would raise.
-        "to_regnamespace" | "to_regrole" | "to_regprocedure" | "to_regoper" | "to_regoperator"
-        | "to_regcollation" => {
+        ids::to_regnamespace | ids::to_regrole | ids::to_regprocedure | ids::to_regoper | ids::to_regoperator
+        | ids::to_regcollation => {
             let kind = match name {
                 "to_regcollation" => spg_storage::RegKind::Collation,
                 "to_regnamespace" => spg_storage::RegKind::Namespace,
@@ -16967,16 +16935,16 @@ pub(super) fn apply_function_lower(
             })
         }
         // pg_client_encoding — SPG always speaks UTF8.
-        "pg_client_encoding" => Ok(Value::text::<String>("UTF8".into())),
+        ids::pg_client_encoding => Ok(Value::text::<String>("UTF8".into())),
         // pg_is_in_recovery / pg_is_wal_replay_paused — replication /
         // recovery status probes. SPG is primary-only in the drop-in
         // model.
-        "pg_is_in_recovery" | "pg_is_wal_replay_paused" => Ok(Value::Bool(false)),
+        ids::pg_is_in_recovery | ids::pg_is_wal_replay_paused => Ok(Value::Bool(false)),
         // v7.37.17 (17.6 siblings) — PG 13+ normalize(text [, form])
         // + is_normalized(text [, form]). Real Unicode normalization
         // via the unicode-normalization crate. Forms: NFC (default),
         // NFD, NFKC, NFKD.
-        "normalize" | "is_normalized" => {
+        ids::normalize | ids::is_normalized => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -17031,7 +16999,7 @@ pub(super) fn apply_function_lower(
         // PG restricts this to LATIN1/LATIN2/LATIN9/WIN1250 source
         // encodings; SPG operates on the already-decoded string:
         // NFD-decompose, drop combining marks, keep the rest.
-        "to_ascii" => {
+        ids::to_ascii => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("to_ascii"), types: arg_type_list(args) });
             }
@@ -17052,7 +17020,7 @@ pub(super) fn apply_function_lower(
         // cash_words(money) — spell out an amount in English words,
         // PG shape: 'One hundred and fourteen dollars and six cents'.
         // Accepts numeric-ish input (SPG stores money as numeric).
-        "cash_words" => {
+        ids::cash_words => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("cash_words"), types: arg_type_list(args) });
             }
@@ -17214,7 +17182,7 @@ pub(super) fn apply_function_lower(
         //   scale(numeric)      — declared scale of the value
         //   min_scale(numeric)  — minimum scale to represent exactly
         //   trim_scale(numeric) — value with trailing zeroes removed
-        "scale" => {
+        ids::scale => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("scale"), types: arg_type_list(args) });
             }
@@ -17236,7 +17204,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "min_scale" => {
+        ids::min_scale => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("min_scale"), types: arg_type_list(args) });
             }
@@ -17264,7 +17232,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "trim_scale" => {
+        ids::trim_scale => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("trim_scale"), types: arg_type_list(args) });
             }
@@ -17294,7 +17262,7 @@ pub(super) fn apply_function_lower(
         // variadic helpers. Count NULL / non-NULL args. Common in
         // CHECK constraints validating "exactly one of these
         // columns is set".
-        "num_nulls" => {
+        ids::num_nulls => {
             let n = args.iter().filter(|v| matches!(v, Value::Null)).count();
             Ok(Value::Int(n as i32))
         }
@@ -17309,7 +17277,7 @@ pub(super) fn apply_function_lower(
         // takes the endpoints in either order), then the periods share a point
         // when `s1 < e2 AND s2 < e1` — half-open, so touching endpoints do not
         // overlap. A NULL anywhere makes it NULL.
-        "overlaps" if args.len() == 4 => {
+        ids::overlaps if args.len() == 4 => {
             if args.iter().any(Value::is_null) {
                 return Ok(Value::Null);
             }
@@ -17329,14 +17297,14 @@ pub(super) fn apply_function_lower(
                     && ord(s2, e1) == core::cmp::Ordering::Less,
             ))
         }
-        "num_nonnulls" => {
+        ids::num_nonnulls => {
             let n = args.iter().filter(|v| !matches!(v, Value::Null)).count();
             Ok(Value::Int(n as i32))
         }
         // v7.37.17 (17.6 siblings) — pg_lsn operator support fns.
         // These accept text-form LSN strings (SPG doesn't have a
         // pg_lsn type yet; text is the wire format PG uses too).
-        "pg_lsn_larger" | "pg_lsn_smaller" => {
+        ids::pg_lsn_larger | ids::pg_lsn_smaller => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -17405,7 +17373,7 @@ pub(super) fn apply_function_lower(
             Ok(Value::text::<String>(alloc::format!("{hi:X}/{lo:X}")))
         }
         // pg_lsn_hash returns a hash for the LSN (for hash indexes).
-        "pg_lsn_hash" => {
+        ids::pg_lsn_hash => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_lsn_hash"), types: arg_type_list(args) });
             }
@@ -17432,63 +17400,63 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — SPG-specific introspection.
         // These aren't PG functions but SPG operators emit them
         // from spgctl / monitoring dashboards.
-        "spg_version" => Ok(Value::text::<String>(
+        ids::spg_version => Ok(Value::text::<String>(
             alloc::format!("SPG {}", env!("CARGO_PKG_VERSION")),
         )),
-        "spg_build_time" => {
+        ids::spg_build_time => {
             // Static build-time embedding.
             Ok(Value::text::<String>("2026-07".into()))
         }
-        "spg_edition" => {
+        ids::spg_edition => {
             Ok(Value::text::<String>("embedded".into()))
         }
-        "spg_uptime_seconds" => {
+        ids::spg_uptime_seconds => {
             // Wall-clock uptime queues with v7.38 wall-clock
             // plumbing; return 0 for now.
             Ok(Value::BigInt(0))
         }
         // Alias set for PG-name compat.
-        "pg_current_edition" => {
+        ids::pg_current_edition => {
             Ok(Value::text::<String>("SPG-compat".into()))
         }
         // v7.37.17 (17.6 siblings) — pg_stat_statements support
         // functions. Callers emit these to reset stats + probe
         // the module's status. SETOF probes → NULL, reset ops
         // → NULL (void).
-        "pg_stat_statements_info"
-        | "pg_stat_statements_reset"
-        | "pg_stat_statements_reset_shared_memory_stats" => Ok(Value::Null),
+        ids::pg_stat_statements_info
+        | ids::pg_stat_statements_reset
+        | ids::pg_stat_statements_reset_shared_memory_stats => Ok(Value::Null),
         // pg_stat_statements returns a large row per statement.
         // Scalar-surface NULL.
-        "pg_stat_statements" => Ok(Value::Null),
+        ids::pg_stat_statements => Ok(Value::Null),
         // pg_get_shmem_allocations — shared-memory allocation view
         // helper.
-        "pg_get_shmem_allocations" => Ok(Value::Null),
+        ids::pg_get_shmem_allocations => Ok(Value::Null),
         // pg_config — returns the compile-time config settings.
         // Already handled above via NULL; keep alt name.
-        "pg_config_env" => Ok(Value::Null),
+        ids::pg_config_env => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — extension introspection.
         // These SETOF functions are used by psql \dx + ORMs to
         // discover available extensions. Scalar-surface NULL so
         // scalar-context callers get parse-through.
-        "pg_available_extensions"
-        | "pg_available_extension_versions"
-        | "pg_extension_update_paths"
-        | "pg_visible_in_snapshot_txid" => Ok(Value::Null),
+        ids::pg_available_extensions
+        | ids::pg_available_extension_versions
+        | ids::pg_extension_update_paths
+        | ids::pg_visible_in_snapshot_txid => Ok(Value::Null),
         // v8.0 — measured: PG types this one `void`; its neighbours in
         // the arm above return values.
-        "pg_extension_config_dump" => Ok(Value::Void),
+        ids::pg_extension_config_dump => Ok(Value::Void),
         // pg_load_extension is used by CREATE EXTENSION machinery.
         // Return void.
-        "pg_load_extension" => Ok(Value::Null),
+        ids::pg_load_extension => Ok(Value::Null),
         // pg_extension_check_version returns the installed version
         // of an extension by name. SPG has no extensions yet.
-        "pg_extension_check_version" | "extension_version" => Ok(Value::Null),
+        ids::pg_extension_check_version | ids::extension_version => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — bytea bitwise ops. Not built
         // into PG (bit strings have varbit ops) but common in
         // custom crypto/token pipelines that emit bytea XOR for
         // simple stream-cipher / mask ops.
-        "bytea_xor" | "byteaxor" => {
+        ids::bytea_xor | ids::byteaxor => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -17521,7 +17489,7 @@ pub(super) fn apply_function_lower(
             }
         }
         // bytea_and / bytea_or — similar shape.
-        "bytea_and" => {
+        ids::bytea_and => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("bytea_and"), types: arg_type_list(args) });
             }
@@ -17549,7 +17517,7 @@ pub(super) fn apply_function_lower(
                 }),
             }
         }
-        "bytea_or" => {
+        ids::bytea_or => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("bytea_or"), types: arg_type_list(args) });
             }
@@ -17581,7 +17549,7 @@ pub(super) fn apply_function_lower(
         // Not built into PG but common in dblink/foreign-data
         // migration scripts and audit-log query helpers. Real
         // implementation via table-free polynomial.
-        "crc32" => {
+        ids::crc32 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("crc32"), types: arg_type_list(args) });
             }
@@ -17608,7 +17576,7 @@ pub(super) fn apply_function_lower(
             }
             Ok(Value::BigInt(!crc as i64))
         }
-        "crc32c" => {
+        ids::crc32c => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("crc32c"), types: arg_type_list(args) });
             }
@@ -17638,105 +17606,105 @@ pub(super) fn apply_function_lower(
         // v7.37.17 (17.6 siblings) — pg_stat_get_all_indexes /
         // _all_sequences family. Aggregate per-relation stats used
         // by monitoring exporters — return 0 counter.
-        "pg_stat_get_last_scan"
-        | "pg_stat_get_last_idx_scan"
-        | "pg_stat_get_lastscan"
-        | "pg_stat_get_lastidxscan" => Ok(Value::Null),
+        ids::pg_stat_get_last_scan
+        | ids::pg_stat_get_last_idx_scan
+        | ids::pg_stat_get_lastscan
+        | ids::pg_stat_get_lastidxscan => Ok(Value::Null),
         // pg_stat_get_backend_userid variant (with real userid arg).
         // Already covered above; keep alt spelling.
-        "pg_stat_get_backend_role" => Ok(Value::Null),
+        ids::pg_stat_get_backend_role => Ok(Value::Null),
         // pg_stat_get_seq_scan_pos / _tid_scan — pg 17+ new counters
         // for scan-position tracking.
-        "pg_stat_get_seq_scan_pos" | "pg_stat_get_tid_scan_pos" => {
+        ids::pg_stat_get_seq_scan_pos | ids::pg_stat_get_tid_scan_pos => {
             Ok(Value::BigInt(0))
         }
         // pg_stat_get_seq_tup_read / _idx_tup_fetch — tuple accessors
         // for per-table stat views.
-        "pg_stat_get_seq_tup_read" | "pg_stat_get_idx_tup_fetch" | "pg_stat_get_idx_tup_read"
-        | "pg_stat_get_idx_scan" | "pg_stat_get_seq_scan" => Ok(Value::BigInt(0)),
+        ids::pg_stat_get_seq_tup_read | ids::pg_stat_get_idx_tup_fetch | ids::pg_stat_get_idx_tup_read
+        | ids::pg_stat_get_idx_scan | ids::pg_stat_get_seq_scan => Ok(Value::BigInt(0)),
         // v7.37.17 (17.6 siblings) — pg_stat_get_wal / pg_stat_get_io
         // aggregate probes (PG 14+ / 16+). Both are SETOF probes;
         // scalar-surface NULL.
-        "pg_stat_get_wal"
-        | "pg_stat_get_io"
-        | "pg_stat_get_activity_start_time"
-        | "pg_stat_get_backend_query_start"
-        | "pg_stat_get_backend_leader_pid"
-        | "pg_stat_get_backend_pid_by_activity_start" => Ok(Value::Null),
+        ids::pg_stat_get_wal
+        | ids::pg_stat_get_io
+        | ids::pg_stat_get_activity_start_time
+        | ids::pg_stat_get_backend_query_start
+        | ids::pg_stat_get_backend_leader_pid
+        | ids::pg_stat_get_backend_pid_by_activity_start => Ok(Value::Null),
         // pg_get_backend_memory_contexts / pg_backend_memory_contexts
         // covered separately as _memory_contexts.
         //
         // v7.37.17 (17.6 siblings) — pg_stat_get_recovery_prefetch:
         // recovery-prefetch tuning stats (PG 15+).
-        "pg_stat_get_recovery_prefetch"
-        | "pg_stat_get_recovery_prefetch_reset_time" => Ok(Value::BigInt(0)),
+        ids::pg_stat_get_recovery_prefetch
+        | ids::pg_stat_get_recovery_prefetch_reset_time => Ok(Value::BigInt(0)),
         // v7.37.17 (17.6 siblings) — pg_stat_get_checkpointer_*:
         // separate checkpointer stats view (PG 17+).
-        "pg_stat_get_checkpointer_num_timed"
-        | "pg_stat_get_checkpointer_num_requested"
-        | "pg_stat_get_checkpointer_restartpoints_timed"
-        | "pg_stat_get_checkpointer_restartpoints_requested"
-        | "pg_stat_get_checkpointer_restartpoints_performed"
-        | "pg_stat_get_checkpointer_write_time"
-        | "pg_stat_get_checkpointer_sync_time"
-        | "pg_stat_get_checkpointer_buffers_written"
-        | "pg_stat_get_checkpointer_stat_reset_time" => Ok(Value::BigInt(0)),
+        ids::pg_stat_get_checkpointer_num_timed
+        | ids::pg_stat_get_checkpointer_num_requested
+        | ids::pg_stat_get_checkpointer_restartpoints_timed
+        | ids::pg_stat_get_checkpointer_restartpoints_requested
+        | ids::pg_stat_get_checkpointer_restartpoints_performed
+        | ids::pg_stat_get_checkpointer_write_time
+        | ids::pg_stat_get_checkpointer_sync_time
+        | ids::pg_stat_get_checkpointer_buffers_written
+        | ids::pg_stat_get_checkpointer_stat_reset_time => Ok(Value::BigInt(0)),
         // v7.37.17 (17.6 siblings) — pg_stat_get_function_* family.
         // Per-function invocation stats for track_function_calls
         // observability. Real per-function tracking threads with
         // v7.38 observability epic.
-        "pg_stat_get_function_calls"
-        | "pg_stat_get_function_total_time"
-        | "pg_stat_get_function_self_time"
-        | "pg_stat_get_xact_function_calls"
-        | "pg_stat_get_xact_function_total_time"
-        | "pg_stat_get_xact_function_self_time" => Ok(Value::BigInt(0)),
+        ids::pg_stat_get_function_calls
+        | ids::pg_stat_get_function_total_time
+        | ids::pg_stat_get_function_self_time
+        | ids::pg_stat_get_xact_function_calls
+        | ids::pg_stat_get_xact_function_total_time
+        | ids::pg_stat_get_xact_function_self_time => Ok(Value::BigInt(0)),
         // v7.37.17 (17.6 siblings) — pg_stat_get_slru_blks_zeroed /
         // _blks_hit / _blks_read family. Buffer stats. All 0.
-        "pg_stat_get_slru_blks_zeroed"
-        | "pg_stat_get_slru_blks_hit"
-        | "pg_stat_get_slru_blks_read"
-        | "pg_stat_get_slru_blks_written"
-        | "pg_stat_get_slru_blks_exists"
-        | "pg_stat_get_slru_flushes"
-        | "pg_stat_get_slru_truncates"
-        | "pg_stat_get_slru_stat_reset_time" => Ok(Value::BigInt(0)),
+        ids::pg_stat_get_slru_blks_zeroed
+        | ids::pg_stat_get_slru_blks_hit
+        | ids::pg_stat_get_slru_blks_read
+        | ids::pg_stat_get_slru_blks_written
+        | ids::pg_stat_get_slru_blks_exists
+        | ids::pg_stat_get_slru_flushes
+        | ids::pg_stat_get_slru_truncates
+        | ids::pg_stat_get_slru_stat_reset_time => Ok(Value::BigInt(0)),
         // v7.37.17 (17.6 siblings) — pg_lock_status / pg_locks
         // sibling probes. Return NULL until real lock tracking
         // threads with v7.38 MVCC.
-        "pg_lock_status" => Ok(Value::Null),
+        ids::pg_lock_status => Ok(Value::Null),
         // pg_stat_get_progress_command emits the command name for
         // an in-progress background operation. NULL when idle.
-        "pg_stat_get_progress_command"
-        | "pg_stat_get_progress_relid"
-        | "pg_stat_get_progress_datid"
-        | "pg_stat_get_progress_pid" => Ok(Value::Null),
+        ids::pg_stat_get_progress_command
+        | ids::pg_stat_get_progress_relid
+        | ids::pg_stat_get_progress_datid
+        | ids::pg_stat_get_progress_pid => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — recovery-control probes.
         // Streaming-replica orchestration tools (patroni, repmgr)
         // emit these.
-        "pg_wal_replay_pause"
-        | "pg_wal_replay_resume"
-        | "pg_xlog_replay_pause"   // pre-PG 10 name
-        | "pg_xlog_replay_resume" => Ok(Value::Void),
-        "pg_get_wal_replay_pause_state" => {
+        ids::pg_wal_replay_pause
+        | ids::pg_wal_replay_resume
+        | ids::pg_xlog_replay_pause   // pre-PG 10 name
+        | ids::pg_xlog_replay_resume => Ok(Value::Void),
+        ids::pg_get_wal_replay_pause_state => {
             Ok(Value::text::<String>("not paused".into()))
         }
         // pg_stat_get_progress_info takes a text arg naming the
         // progress view (VACUUM/CLUSTER/CREATE_INDEX/ANALYZE/
         // BASEBACKUP/COPY). Already handled above via NULL; keep
         // the alt spelling for pg_stat_get_progress_info_start.
-        "pg_stat_get_progress_info_start" => Ok(Value::Null),
+        ids::pg_stat_get_progress_info_start => Ok(Value::Null),
         // pg_get_wait_event_type / _name — resolve wait event to
         // its category / description. Return the text.
-        "pg_get_wait_event_type" => Ok(Value::text::<String>("Client".into())),
-        "pg_get_wait_event_name" => Ok(Value::text::<String>("Idle".into())),
+        ids::pg_get_wait_event_type => Ok(Value::text::<String>("Client".into())),
+        ids::pg_get_wait_event_name => Ok(Value::text::<String>("Idle".into())),
         // pg_wal_lsn_diff — WAL byte-position arithmetic. Return 0
         // until real LSN types land.
         // v7.37.17 (17.6 siblings) — real pg_wal_lsn_diff(a, b)
         // parses PG-format LSN strings ("hex/hex") and returns the
         // byte-count difference (a - b). SPG's WAL uses seq_no
         // internally, but ORM callers pass literal LSN text.
-        "pg_wal_lsn_diff" => {
+        ids::pg_wal_lsn_diff => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity {
                     name: alloc::string::String::from("pg_wal_lsn_diff"),
@@ -17762,7 +17730,7 @@ pub(super) fn apply_function_lower(
         // v7.39 — dialect-aware. A MySQL client asking `version()` used to
         // be told `PostgreSQL …`, which every driver that branches on it
         // reads as the wrong product.
-        "version" => Ok(Value::text(if ctx.mysql_dialect {
+        ids::version => Ok(Value::text(if ctx.mysql_dialect {
             crate::MYSQL_SERVER_VERSION
         } else {
             crate::PG_VERSION_STRING
@@ -17777,7 +17745,7 @@ pub(super) fn apply_function_lower(
         // v7.39 (read01 misc.c) — the connection's database name (the
         // wire layer records it in the session GUC map at startup);
         // "spg" stays the embedded default.
-        "current_database" => Ok(Value::text(
+        ids::current_database => Ok(Value::text(
             ctx.session_gucs
                 .and_then(|g| g.get("spg.database"))
                 .cloned()
@@ -17788,7 +17756,7 @@ pub(super) fn apply_function_lower(
         // MySQL 9.7.2: a connection opened without a database answers
         // NULL, and after `USE myapp` it answers `myapp`. SPG answered
         // the constant `spg` in all three states.
-        "database" | "schema" => Ok(ctx
+        ids::database | ids::schema => Ok(ctx
             .session_gucs
             .and_then(|g| g.get("spg.database"))
             .filter(|d| !d.is_empty())
@@ -17812,7 +17780,7 @@ pub(super) fn apply_function_lower(
         // does not. This was hardcoded "public", so it ignored the
         // client's own search_path (and pgwire canned the same constant a
         // layer above, which round 320 removed).
-        "current_schema" => {
+        ids::current_schema => {
             let path = ctx
                 .session_gucs
                 .and_then(|g| g.get("search_path"))
@@ -17834,8 +17802,8 @@ pub(super) fn apply_function_lower(
         }
         // v7.39 (RLS) — current_user / user follow `SET ROLE`; session_user is
         // the login identity (unaffected by SET ROLE). Both default to admin.
-        "current_user" | "user" => Ok(Value::text(current_role_from_ctx(ctx))),
-        "session_user" => Ok(Value::text(session_user_from_ctx(ctx))),
+        ids::current_user | ids::user => Ok(Value::text(current_role_from_ctx(ctx))),
+        ids::session_user => Ok(Value::text(session_user_from_ctx(ctx))),
         // v7.37.17 (17.6 siblings) — SQL:2003 spelling variants.
         // CURRENT_CATALOG is the SQL-standard synonym for
         // CURRENT_DATABASE; CURRENT_ROLE is the SQL-standard synonym
@@ -17844,20 +17812,20 @@ pub(super) fn apply_function_lower(
         // and PG psql accepts both. Mirror CURRENT_DATABASE /
         // CURRENT_USER so drivers that emit the SQL-standard names
         // don't get "unknown function" errors.
-        "current_catalog" => Ok(Value::text("spg")),
-        "current_role" => Ok(Value::text(current_role_from_ctx(ctx))),
+        ids::current_catalog => Ok(Value::text("spg")),
+        ids::current_role => Ok(Value::text(current_role_from_ctx(ctx))),
         // advisory locks, taken and released as they are evaluated
-        "pg_advisory_lock"
-        | "pg_advisory_xact_lock"
-        | "pg_advisory_lock_shared"
-        | "pg_advisory_xact_lock_shared"
-        | "pg_try_advisory_lock"
-        | "pg_try_advisory_xact_lock"
-        | "pg_try_advisory_lock_shared"
-        | "pg_try_advisory_xact_lock_shared"
-        | "pg_advisory_unlock"
-        | "pg_advisory_unlock_shared"
-        | "pg_advisory_unlock_all" => match ctx.engine {
+        ids::pg_advisory_lock
+        | ids::pg_advisory_xact_lock
+        | ids::pg_advisory_lock_shared
+        | ids::pg_advisory_xact_lock_shared
+        | ids::pg_try_advisory_lock
+        | ids::pg_try_advisory_xact_lock
+        | ids::pg_try_advisory_lock_shared
+        | ids::pg_try_advisory_xact_lock_shared
+        | ids::pg_advisory_unlock
+        | ids::pg_advisory_unlock_shared
+        | ids::pg_advisory_unlock_all => match ctx.engine {
             Some(e) => crate::advisory::call(name, args, e).unwrap_or(Ok(Value::Null)),
             None => Ok(Value::Null),
         },
@@ -17871,7 +17839,7 @@ pub(super) fn apply_function_lower(
         // here made both come out the other way. The comment this
         // replaces said "return void (NULL)", which is two different
         // things written as if they were one.
-        "pg_sleep" | "pg_sleep_for" | "pg_sleep_until" => {
+        ids::pg_sleep | ids::pg_sleep_for | ids::pg_sleep_until => {
             if let (Some(e), Some(v)) = (ctx.engine, args.first())
                 && let Some(us) = e.sleep_micros(name, v).filter(|us| *us > 0)
             {
@@ -17881,7 +17849,7 @@ pub(super) fn apply_function_lower(
         }
         // pg_xact_commit_timestamp(xid) — commit-timestamp
         // extension probe (typically off by default). Return NULL.
-        "pg_xact_commit_timestamp" | "pg_last_committed_xact" => Ok(Value::Null),
+        ids::pg_xact_commit_timestamp | ids::pg_last_committed_xact => Ok(Value::Null),
         // pg_current_wal_lsn / pg_current_wal_flush_lsn /
         // pg_current_wal_insert_lsn — return NULL (SPG's WAL
         // uses seq_no instead of PG-style LSN bytes; the real
@@ -17899,20 +17867,20 @@ pub(super) fn apply_function_lower(
         // file and its length IS an LSN in every sense a monitor uses one.
         // Embedded, or a server started without a WAL, still answers 0/0 —
         // there, nothing is being written and that is the truth.
-        "pg_current_wal_lsn" | "pg_current_wal_flush_lsn" | "pg_current_wal_insert_lsn" => {
+        ids::pg_current_wal_lsn | ids::pg_current_wal_flush_lsn | ids::pg_current_wal_insert_lsn => {
             Ok(Value::PgLsn(crate::host::wal_lsn()))
         }
         // a primary receives and replays nothing
-        "pg_last_wal_receive_lsn" | "pg_last_wal_replay_lsn" => Ok(Value::Null),
+        ids::pg_last_wal_receive_lsn | ids::pg_last_wal_replay_lsn => Ok(Value::Null),
         // pg_last_xact_replay_timestamp — replica lag probe.
-        "pg_last_xact_replay_timestamp" => Ok(Value::Null),
+        ids::pg_last_xact_replay_timestamp => Ok(Value::Null),
         // Range bound predicates — real text-form parsing. SPG
         // stores ranges in PG's canonical text form '[a,b)' /
         // '(a,b]' / 'empty'; the predicates read the brackets and
         // bound emptiness directly. (These returned constant false
         // before, which was wrong for the canonical '[a,b)' form
         // where lower_inc is true.)
-        "lower_inc" | "upper_inc" | "lower_inf" | "upper_inf" | "isempty" => {
+        ids::lower_inc | ids::upper_inc | ids::lower_inf | ids::upper_inf | ids::isempty => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -17984,7 +17952,7 @@ pub(super) fn apply_function_lower(
         }
         // range_adjacent(a, b) — the `-|-` operator: the ranges touch at
         // exactly one bound with no gap and no overlap.
-        "range_adjacent" => {
+        ids::range_adjacent => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("range_adjacent"), types: arg_type_list(args) });
             }
@@ -18000,7 +17968,7 @@ pub(super) fn apply_function_lower(
         }
         // range_merge(a, b) — the smallest range containing both.
         // Numeric bounds compare numerically, others lexically.
-        "range_merge" => {
+        ids::range_merge => {
             // v7.39 (read01 multirangetypes.c) — range_merge(multirange):
             // the smallest range spanning the whole multirange.
             if args.len() == 1 {
@@ -18109,7 +18077,7 @@ pub(super) fn apply_function_lower(
         // lock. It answered NULL, in every build, whoever was waiting; a
         // pid that waits for nothing (or is no session) answers `{}`, as
         // PostgreSQL 18 does.
-        "pg_blocking_pids" => {
+        ids::pg_blocking_pids => {
             let pid = match args.first() {
                 Some(Value::Int(n)) => i64::from(*n),
                 Some(Value::BigInt(n)) => *n,
@@ -18135,7 +18103,7 @@ pub(super) fn apply_function_lower(
         // PLAIN table answers NULL, PG18-measured; the walk helper
         // used to return the table itself under a comment claiming
         // that matched PG.
-        "pg_partition_root" => {
+        ids::pg_partition_root => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_partition_root"), types: arg_type_list(args) });
             }
@@ -18168,7 +18136,7 @@ pub(super) fn apply_function_lower(
         }
         // the set-returning form is the table function's; this scalar one
         // joins the chain, leaf to root, with commas
-        "pg_partition_ancestors" => {
+        ids::pg_partition_ancestors => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_partition_ancestors"), types: arg_type_list(args) });
             }
@@ -18208,7 +18176,7 @@ pub(super) fn apply_function_lower(
         // Each function takes a table name (TEXT) and returns NULL
         // on a clean check or a TEXT message describing the first
         // issue found.
-        "bt_index_check" | "spg_bt_index_check" => {
+        ids::bt_index_check | ids::spg_bt_index_check => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -18232,7 +18200,7 @@ pub(super) fn apply_function_lower(
                 Err(msg) => Value::text::<String>(msg),
             })
         }
-        "verify_heapam" | "spg_verify_heapam" => {
+        ids::verify_heapam | ids::spg_verify_heapam => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
@@ -18258,7 +18226,7 @@ pub(super) fn apply_function_lower(
         }
         // the value's type name, NULL's `unknown`; an extension's type with
         // its schema where the search path does not reach it
-        "pg_typeof" => {
+        ids::pg_typeof => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_typeof"), types: arg_type_list(args) });
             }
@@ -18272,14 +18240,14 @@ pub(super) fn apply_function_lower(
         // (sequence.rs) before eval; reaching this arm means a
         // read-only context with no resolver — NULL keeps it
         // parseable.
-        "lastval" => Ok(Value::Null),
+        ids::lastval => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — pg_sequence_last_value(regclass)
         // returns the sequence's most-recent value or NULL if not
         // yet advanced — REAL: reads the catalog's SequenceDef
         // (the pg_sequences view's last_value source). Missing
         // sequence or never advanced (is_called=false) → NULL,
         // matching PG.
-        "pg_sequence_last_value" => {
+        ids::pg_sequence_last_value => {
             let name_arg = match args.first() {
                 None | Some(Value::Null) => return Ok(Value::Null),
                 Some(Value::Text(s)) => s.as_ref(),
@@ -18300,25 +18268,25 @@ pub(super) fn apply_function_lower(
         // minimum, maximum, increment, cycle, cache, data_type).
         // Scalar surface returns NULL; the real row-shape is only
         // useful through the pg_sequence catalog view.
-        "pg_sequence_parameters" => Ok(Value::Null),
+        ids::pg_sequence_parameters => Ok(Value::Null),
         // 9.0.0 — the rest of pg_trgm's callable surface: the two word
         // variants and the ten wrapper functions its operators are built
         // from. Each wrapper is one of three shapes over one of three
         // scores, and the commutator ones score the arguments the other
         // way round — measured on PG 18.6, where `'cat' <% 'hat cat'` is
         // true and `'hat cat' <% 'cat'` is false.
-        "word_similarity"
-        | "strict_word_similarity"
-        | "similarity_op"
-        | "similarity_dist"
-        | "word_similarity_op"
-        | "word_similarity_commutator_op"
-        | "word_similarity_dist_op"
-        | "word_similarity_dist_commutator_op"
-        | "strict_word_similarity_op"
-        | "strict_word_similarity_commutator_op"
-        | "strict_word_similarity_dist_op"
-        | "strict_word_similarity_dist_commutator_op" => {
+        ids::word_similarity
+        | ids::strict_word_similarity
+        | ids::similarity_op
+        | ids::similarity_dist
+        | ids::word_similarity_op
+        | ids::word_similarity_commutator_op
+        | ids::word_similarity_dist_op
+        | ids::word_similarity_dist_commutator_op
+        | ids::strict_word_similarity_op
+        | ids::strict_word_similarity_commutator_op
+        | ids::strict_word_similarity_dist_op
+        | ids::strict_word_similarity_dist_commutator_op => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity {
                     name: alloc::string::String::from(name),
@@ -18378,7 +18346,7 @@ pub(super) fn apply_function_lower(
         // `execute.rs` is what makes it stick (same shape as
         // `set_config`). Reached here it still answers the value, which
         // is what PG's `set_limit` returns.
-        "show_limit" | "set_limit" => {
+        ids::show_limit | ids::set_limit => {
             let want = usize::from(name == "set_limit");
             if args.len() != want {
                 return Err(EvalError::WrongArity {
@@ -18424,7 +18392,7 @@ pub(super) fn apply_function_lower(
         // semantics: similarity returns Jaccard of trigram sets;
         // show_trgm returns the trigram set as TEXT[]. NULL on
         // any NULL arg.
-        "similarity" => {
+        ids::similarity => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("similarity"), types: arg_type_list(args) });
             }
@@ -18455,27 +18423,27 @@ pub(super) fn apply_function_lower(
         }
         // an extension type's binary form, as its send function writes it
         // hstore's functions
-        "akeys" => hstore_fn(name, args),
-        "avals" => hstore_fn(name, args),
-        "defined" => hstore_fn(name, args),
-        "delete" => hstore_fn(name, args),
-        "exist" => hstore_fn(name, args),
-        "hstore" => hstore_fn(name, args),
-        "hstore_to_array" => hstore_fn(name, args),
-        "hstore_to_json" => hstore_fn(name, args),
-        "hstore_to_json_loose" => hstore_fn(name, args),
-        "hstore_to_jsonb" => hstore_fn(name, args),
-        "hstore_to_jsonb_loose" => hstore_fn(name, args),
-        "hstore_to_matrix" => hstore_fn(name, args),
-        "isdefined" => hstore_fn(name, args),
-        "isexists" => hstore_fn(name, args),
-        "skeys" => hstore_fn(name, args),
-        "slice" => hstore_fn(name, args),
-        "svals" => hstore_fn(name, args),
-        "tconvert" => hstore_fn(name, args),
-        "vector_send" | "halfvec_send" => ext_send(name, args),
-        "hstore_send" => ext_send(name, args),
-        "show_trgm" => {
+        ids::akeys => hstore_fn(name, args),
+        ids::avals => hstore_fn(name, args),
+        ids::defined => hstore_fn(name, args),
+        ids::delete => hstore_fn(name, args),
+        ids::exist => hstore_fn(name, args),
+        ids::hstore => hstore_fn(name, args),
+        ids::hstore_to_array => hstore_fn(name, args),
+        ids::hstore_to_json => hstore_fn(name, args),
+        ids::hstore_to_json_loose => hstore_fn(name, args),
+        ids::hstore_to_jsonb => hstore_fn(name, args),
+        ids::hstore_to_jsonb_loose => hstore_fn(name, args),
+        ids::hstore_to_matrix => hstore_fn(name, args),
+        ids::isdefined => hstore_fn(name, args),
+        ids::isexists => hstore_fn(name, args),
+        ids::skeys => hstore_fn(name, args),
+        ids::slice => hstore_fn(name, args),
+        ids::svals => hstore_fn(name, args),
+        ids::tconvert => hstore_fn(name, args),
+        ids::vector_send | ids::halfvec_send => ext_send(name, args),
+        ids::hstore_send => ext_send(name, args),
+        ids::show_trgm => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("show_trgm"), types: arg_type_list(args) });
             }
@@ -18508,29 +18476,29 @@ pub(super) fn apply_function_lower(
                 .collect();
             Ok(Value::TextArray(trigrams))
         }
-        other => {
+        _ => {
             // `typename(expr)` is PG's shorthand for `expr::typename` when no
             // function of the name took the one argument (`int4('5')`)
-            if args.len() == 1 && crate::conversions::type_name_to_data_type(other).is_some() {
+            if args.len() == 1 && crate::conversions::type_name_to_data_type(name).is_some() {
                 return crate::eval::cast::cast_value(
                     args[0].clone().into_owned(),
-                    spg_sql::ast::CastTarget::Named(other.to_string()),
+                    spg_sql::ast::CastTarget::Named(name.to_string()),
                 );
             }
             // A user-defined function, then a built-in operator's function.
-            if let Some(v) = user_call::call(other, args, ctx)? {
+            if let Some(v) = user_call::call(name, args, ctx)? {
                 return Ok(v);
             }
-            if let Some(v) = operator_call::call(other, args)? {
+            if let Some(v) = operator_call::call(name, args)? {
                 return Ok(v);
             }
-            if let Some(v) = super::pgvector::call(other, args) {
+            if let Some(v) = super::pgvector::call(name, args) {
                 return v;
             }
             // a window function (prokind `w` in pg_proc) called without OVER
             // gets PG's sentence, not `function lag(integer) does not exist`
             if matches!(
-                other,
+                name,
                 "row_number"
                     | "rank"
                     | "dense_rank"
@@ -18544,7 +18512,7 @@ pub(super) fn apply_function_lower(
                     | "nth_value"
             ) {
                 return Err(EvalError::TypeMismatch {
-                    detail: format!("window function {other} requires an OVER clause"),
+                    detail: format!("window function {name} requires an OVER clause"),
                 });
             }
             // PG names the call's signature (42883); an untyped literal is
@@ -18561,7 +18529,7 @@ pub(super) fn apply_function_lower(
             Err(EvalError::TypeMismatch {
                 detail: format!(
                     "function {}({}) does not exist{NO_FUNCTION_HINT}",
-                    spg_sql::namespace::display_key(other),
+                    spg_sql::namespace::display_key(name),
                     sig.join(", ")
                 ),
             })
@@ -19810,6 +19778,12 @@ mod arity_table_generator {
                 }
             }
         }
+        // the dispatch's own arms name their built-ins by number
+        out.extend(
+            super::ids::NAMES
+                .iter()
+                .map(|(n, _)| alloc::string::String::from(*n)),
+        );
         out.sort();
         out.dedup();
         out

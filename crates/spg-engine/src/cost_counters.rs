@@ -30,3 +30,5 @@ pub static PROC_ROWS_READ: AtomicU64 = AtomicU64::new(0);
 pub static BUILTIN_ACL_CHECKS: AtomicU64 = AtomicU64::new(0);
 /// Names looked up among pgvector's functions.
 pub static PGVECTOR_NAME_LOOKUPS: AtomicU64 = AtomicU64::new(0);
+/// Built-in names looked up for their number in the function dispatch.
+pub static BUILTIN_NAME_LOOKUPS: AtomicU64 = AtomicU64::new(0);
