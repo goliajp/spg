@@ -77,3 +77,24 @@ fn calls_search_for_a_taken_over_builtin_only_while_one_is() {
     }
     assert_eq!(before, 0, "nothing taken over, nothing searched");
 }
+
+#[test]
+fn only_a_date_or_time_target_looks_for_a_relative_word() {
+    let _one_at_a_time = crate::one_at_a_time();
+    // a relative word reads the clock, which an embedded engine is given
+    let mut e = Engine::new().with_clock(|| 1_700_000_000_000_000);
+    e.execute("CREATE TABLE d (id INT, on_day DATE)").unwrap();
+    e.execute("CREATE TABLE t (id INT, pad TEXT)").unwrap();
+    let c = &spg_engine::cost_counters::RELATIVE_WORD_SCANS;
+
+    let dated = moved(c, &mut e, "INSERT INTO d VALUES (1, 'today')");
+    if !crate::counting("relative word", dated > 0) {
+        return;
+    }
+    let plain = moved(
+        c,
+        &mut e,
+        "INSERT INTO t SELECT g, repeat('y', 200) FROM generate_series(1, 500) g",
+    );
+    assert_eq!(plain, 0, "a text target never asks");
+}

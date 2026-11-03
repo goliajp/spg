@@ -20,3 +20,6 @@ pub static INSTANT_SOURCE_PARSES: AtomicU64 = AtomicU64::new(0);
 /// Calls that searched the built-in functions for one a superuser took
 /// over; none while no built-in function is taken over.
 pub static BUILTIN_TAKEOVER_SCANS: AtomicU64 = AtomicU64::new(0);
+/// Texts scanned for a relative date word (`today`, `now`, ...); only a
+/// date or time target asks.
+pub static RELATIVE_WORD_SCANS: AtomicU64 = AtomicU64::new(0);

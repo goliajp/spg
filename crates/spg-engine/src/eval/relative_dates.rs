@@ -94,6 +94,7 @@ pub(super) fn relative_date(
 /// none for other text or a type that is not a date or a time.
 /// Whether `text` starts with one of the relative words.
 pub(crate) fn is_relative_word(text: &str) -> bool {
+    crate::bump_counter!(crate::cost_counters::RELATIVE_WORD_SCANS);
     text.split_whitespace().next().is_some_and(|word| {
         ["now", "today", "tomorrow", "yesterday"]
             .iter()
@@ -102,7 +103,16 @@ pub(crate) fn is_relative_word(text: &str) -> bool {
 }
 
 pub(crate) fn relative_word_target(text: &str, ty: DataType) -> Option<CastTarget> {
-    if !is_relative_word(text) {
+    // only these types read the word, and the word test scans the text
+    let temporal = matches!(
+        ty,
+        DataType::Date
+            | DataType::Timestamp
+            | DataType::Timestamptz
+            | DataType::Time
+            | DataType::TimeTz
+    );
+    if !temporal || !is_relative_word(text) {
         return None;
     }
     Some(match ty {

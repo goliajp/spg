@@ -148,15 +148,13 @@ pub(crate) fn encode_wal_v3_record(type_tag: u8, payload: &[u8]) -> std::io::Res
             "WAL v3 payload size would alias the v4.41 sentinel bits (≥ 1 GiB)",
         ));
     }
-    let mut crc_input = Vec::with_capacity(1 + payload.len());
-    crc_input.push(type_tag);
-    crc_input.extend_from_slice(payload);
-    let crc = spg_crypto::crc32::crc32(&crc_input);
     let mut entry = Vec::with_capacity(9 + payload.len());
     entry.extend_from_slice(&(len | WAL_V3_SENTINEL).to_le_bytes());
-    entry.extend_from_slice(&crc.to_le_bytes());
+    entry.extend_from_slice(&[0; 4]);
     entry.push(type_tag);
     entry.extend_from_slice(payload);
+    let crc = spg_crypto::crc32::crc32(&entry[8..]);
+    entry[4..8].copy_from_slice(&crc.to_le_bytes());
     Ok(entry)
 }
 
