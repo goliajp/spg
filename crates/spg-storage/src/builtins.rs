@@ -19,6 +19,15 @@ impl Catalog {
         self.hidden_builtins.contains(&(class, oid))
     }
 
+    /// Whether any built-in of `class` was taken over or dropped.
+    #[must_use]
+    pub fn hides_any_builtin(&self, class: OidClass) -> bool {
+        self.hidden_builtins
+            .range((class, 0)..=(class, u32::MAX))
+            .next()
+            .is_some()
+    }
+
     /// Hide built-in `oid` of `class`; an object taking it over is filed
     /// under `key` with that same OID.
     pub fn hide_builtin(&mut self, class: OidClass, oid: u32, key: Option<&str>) {

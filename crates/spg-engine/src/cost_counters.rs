@@ -1,0 +1,22 @@
+//! Diagnostic counters a test or bench reads to see which path ran.
+//!
+//! The ones read through `bump_counter!` count only under
+//! `perf-counters`; the others count in every build.
+
+use core::sync::atomic::AtomicU64;
+
+/// Materialized-view refreshes that buffered a fan-out of changes.
+pub static MATVIEW_FANOUT_BUFFERED: AtomicU64 = AtomicU64::new(0);
+/// Materialized-view refreshes that applied a delta.
+pub static MATVIEW_DELTA_APPLIED: AtomicU64 = AtomicU64::new(0);
+/// Materialized-view refreshes that gave up on a delta and rebuilt.
+pub static MATVIEW_DELTA_BAILED: AtomicU64 = AtomicU64::new(0);
+/// Aggregate scans that took the sharded parallel path.
+pub static PARALLEL_AGG_FIRED: AtomicU64 = AtomicU64::new(0);
+
+/// Assignment sources parsed as text to see whether they name an
+/// instant; only a timestamp or timestamptz target asks.
+pub static INSTANT_SOURCE_PARSES: AtomicU64 = AtomicU64::new(0);
+/// Calls that searched the built-in functions for one a superuser took
+/// over; none while no built-in function is taken over.
+pub static BUILTIN_TAKEOVER_SCANS: AtomicU64 = AtomicU64::new(0);

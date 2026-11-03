@@ -10,6 +10,7 @@
 //! process now, and each holds [`one_at_a_time`] for its whole body.
 
 mod composite_eq_probe_903;
+mod per_row_parse_920;
 mod pred_int_lane_counters;
 mod prepared_fold_920;
 mod rebase_keeps_index_904;

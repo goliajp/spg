@@ -70,6 +70,7 @@ mod conversions;
 pub mod copy;
 pub mod copy_from;
 mod copy_triggers;
+pub mod cost_counters;
 mod cursor;
 mod database_size;
 mod ddl;
@@ -368,6 +369,9 @@ pub use conversions::{
     format_int_2d_text_pub, format_line, format_lseg, format_macaddr, format_macaddr8,
     format_multirange, format_path, format_pg_box, format_pg_lsn, format_point, format_polygon,
     format_range_text, format_text_2d_text_pub,
+};
+pub use cost_counters::{
+    MATVIEW_DELTA_APPLIED, MATVIEW_DELTA_BAILED, MATVIEW_FANOUT_BUFFERED, PARALLEL_AGG_FIRED,
 };
 pub(crate) use ddl::{
     canonicalize_set_value, enforce_enum_label, eval_runtime_default_free,
@@ -1393,20 +1397,6 @@ impl core::fmt::Debug for ParallelRunnerSlot {
 /// v7.39 (parallel-agg P0) — below this many input rows a query
 /// never parallelises: thread spin-up beats the win on small scans.
 pub(crate) const PARALLEL_MIN_ROWS: usize = 100_000;
-
-/// v7.39 — diagnostic counter: how many aggregate scans took the
-/// sharded path (read by benches to ground-truth activation).
-/// v7.39 (round 740) — matview delta ground-truth counters (the r735
-/// lesson: a green content pin cannot distinguish "delta applied" from
-/// "silently fell back to full"; these can).
-pub static MATVIEW_FANOUT_BUFFERED: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
-pub static MATVIEW_DELTA_APPLIED: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
-pub static MATVIEW_DELTA_BAILED: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
-pub static PARALLEL_AGG_FIRED: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
 
 /// 9.0.5 — what PostgreSQL 18's `pg_stat_user_tables` reports about
 /// maintenance, per table.

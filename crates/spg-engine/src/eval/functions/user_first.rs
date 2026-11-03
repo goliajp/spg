@@ -83,6 +83,10 @@ enum TakenOver {
 /// `None` when the call reaches a built-in or a user function as before.
 fn taken_over(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Option<TakenOver> {
     let cat = ctx.catalog?;
+    if !cat.hides_any_builtin(spg_storage::OidClass::Function) {
+        return None;
+    }
+    crate::bump_counter!(crate::cost_counters::BUILTIN_TAKEOVER_SCANS);
     let bare = match name.split_once(spg_sql::namespace::SEP) {
         Some((s, b)) if s.eq_ignore_ascii_case("pg_catalog") => b,
         Some(_) => return None,

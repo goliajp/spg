@@ -1,0 +1,183 @@
+//! Whether an assignment's source already names an instant, and the
+//! zone shift a timestamp or timestamptz column applies when it does not.
+
+use alloc::vec::Vec;
+
+use spg_sql::ast::Expr;
+use spg_storage::{ColumnSchema, DataType, Value};
+
+use crate::eval::EvalContext;
+use crate::{EngineError, literal_expr_to_value_in};
+
+/// Only these columns read whether their source is an instant; for any
+/// other column the answer is never asked, and asking costs a timestamp
+/// parse of every text value.
+pub(super) fn is_zoned(ty: DataType) -> bool {
+    matches!(ty, DataType::Timestamp | DataType::Timestamptz)
+}
+
+/// Is the source of an assignment already an instant, asked of its TYPE
+/// rather than of its syntax? The syntax alone (an offset-bearing string,
+/// a `::timestamptz` cast) missed every query source, so the session
+/// offset was subtracted from values that were already instants: under
+/// `TimeZone='Asia/Tokyo'` an `INSERT … SELECT ts`, `UPDATE … SET v =
+/// (SELECT ts …)` or `UPDATE … FROM` wrote nine hours off PostgreSQL
+/// 18.6. A column resolves against the schema being evaluated, and a
+/// scalar subquery is described as `pg_typeof` describes it.
+pub(super) fn source_names_an_instant(
+    e: &Expr,
+    cols: &[ColumnSchema],
+    catalog: Option<&spg_storage::Catalog>,
+    order: crate::eval::DateOrder,
+) -> bool {
+    if expr_names_an_instant(e, order) {
+        return true;
+    }
+    matches!(
+        source_temporal_type(e, cols, catalog),
+        Some(DataType::Timestamptz)
+    )
+}
+
+/// The declared type of an assignment's source, for the shapes that can
+/// carry a zone. `None` when nothing here can say, which leaves the
+/// syntactic answer standing.
+fn source_temporal_type(
+    e: &Expr,
+    cols: &[ColumnSchema],
+    catalog: Option<&spg_storage::Catalog>,
+) -> Option<DataType> {
+    match e {
+        Expr::ScalarSubquery(inner) => {
+            let cat = catalog?;
+            let described = crate::describe::describe_select_columns(
+                inner,
+                cat,
+                crate::describe::Typing::Static,
+                &[],
+                0,
+            );
+            match described.as_slice() {
+                [only] => Some(only.ty),
+                _ => None,
+            }
+        }
+        _ => crate::describe::describe_expr_type(e, cols),
+    }
+}
+
+/// One VALUES cell. The literal walker reads as though the session were
+/// on UTC, so a cell that turns an instant into a local reading, or names
+/// a relative date, goes to the session's evaluator instead.
+pub(super) fn values_cell_to_value(
+    e: Expr,
+    catalog: Option<&spg_storage::Catalog>,
+    sess: Option<&crate::eval::DmlSession>,
+    order: crate::eval::DateOrder,
+    engine: Option<&crate::Engine>,
+) -> Result<Value<'static>, EngineError> {
+    if let Some(v) = crate::reg_columns::eval_reg_cell(&e, catalog, sess, engine) {
+        return v;
+    }
+    if let Some(sess) = sess
+        && let Expr::Cast { expr, target } = &e
+        && ((matches!(
+            target,
+            spg_sql::ast::CastTarget::Timestamp
+                | spg_sql::ast::CastTarget::Date
+                | spg_sql::ast::CastTarget::Text
+        ) && expr_names_an_instant(expr, order))
+            // `today` and its kin read the session's calendar
+            || matches!(expr.as_ref(), Expr::Literal(spg_sql::ast::Literal::String(w))
+                if crate::eval::relative_dates::relative_word_target(w, spg_storage::DataType::Date).is_some()))
+    {
+        let no_columns: Vec<ColumnSchema> = Vec::new();
+        let mut ctx = EvalContext::new(&no_columns, None).with_session(sess);
+        if let Some(cat) = catalog {
+            ctx = ctx.with_catalog(cat);
+        }
+        let no_row = spg_storage::Row::new(Vec::new());
+        return crate::eval::eval_expr(&e, &no_row, &ctx).map_err(EngineError::Eval);
+    }
+    literal_expr_to_value_in(e, catalog)
+}
+
+pub(super) fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> bool {
+    crate::bump_counter!(crate::cost_counters::INSTANT_SOURCE_PARSES);
+    let text_carries_offset = |s: &str| {
+        crate::eval::parse_timestamp_literal_tz_ordered_pub(s, order)
+            .is_some_and(|(_, had_tz)| had_tz)
+            || crate::eval::split_trailing_zone_name(s, order).is_some()
+    };
+    // `today` and its kin read as a timestamptz are an instant already
+    let instant_text = |s: &str| {
+        text_carries_offset(s)
+            || crate::eval::relative_dates::relative_word_target(s, DataType::Date).is_some()
+    };
+    match e {
+        Expr::Literal(spg_sql::ast::Literal::String(s)) => text_carries_offset(s),
+        Expr::Literal(spg_sql::ast::Literal::TimestampTz { .. }) => true,
+        Expr::Cast { expr, target } => match target {
+            // A naive type, whatever the literal says.
+            spg_sql::ast::CastTarget::Timestamp | spg_sql::ast::CastTarget::Date => false,
+            spg_sql::ast::CastTarget::Timestamptz => match &**expr {
+                Expr::Literal(spg_sql::ast::Literal::String(s)) => instant_text(s),
+                _ => true,
+            },
+            // v7.39.13 — and the same cast spelled as a NAME.
+            //
+            // `value_to_literal_expr_typed` builds `CastTarget::Named
+            // ("timestamptz")`, not the dedicated variant, so every
+            // literal it produced for a timestamptz source fell into the
+            // `_` below and was read back as a wall clock. That is one
+            // half of why `INSERT … SELECT` moved an instant by the
+            // session offset: the type was carried all the way here and
+            // then not recognised at the last step. A probe that made
+            // this arm raise fired on exactly that statement.
+            spg_sql::ast::CastTarget::Named(n)
+                if n.eq_ignore_ascii_case("timestamptz")
+                    || n.eq_ignore_ascii_case("timestamp with time zone") =>
+            {
+                match &**expr {
+                    Expr::Literal(spg_sql::ast::Literal::String(s)) => instant_text(s),
+                    _ => true,
+                }
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// PG's assignment cast of a `timestamptz` into a plain `timestamp`
+/// column: the wall clock in the session's zone. A no-op unless that zone
+/// is not UTC, the column is naive and the source an instant.
+pub(super) fn naive_assignment_from_tstz(
+    v: Value<'static>,
+    col: &ColumnSchema,
+    src_names_an_instant: bool,
+    zone: Option<&crate::eval::SessionCoercion>,
+) -> Value<'static> {
+    if !src_names_an_instant || col.ty != DataType::Timestamp {
+        return v;
+    }
+    let (Some(z), Value::Timestamp(utc)) = (zone, &v) else {
+        return v;
+    };
+    z.utc_to_wall(*utc).map_or(v, Value::Timestamp)
+}
+
+pub(super) fn localize_assignment_to_tstz(
+    v: Value<'static>,
+    col: &ColumnSchema,
+    src_names_an_instant: bool,
+    zone: Option<&crate::eval::SessionCoercion>,
+) -> Value<'static> {
+    if src_names_an_instant || col.ty != DataType::Timestamptz {
+        return v;
+    }
+    let (Some(z), Value::Timestamp(wall)) = (zone, &v) else {
+        return v;
+    };
+    z.wall_to_utc(*wall).map_or(v, Value::Timestamp)
+}

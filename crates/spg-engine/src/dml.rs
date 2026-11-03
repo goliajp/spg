@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
+mod instant_source;
 pub(crate) mod merge_returning;
 pub(crate) mod returning;
 mod source_leaves;
@@ -17,6 +18,10 @@ mod view_shape;
 
 pub(crate) use view_shape::ViewNotUpdatable;
 
+use instant_source::{
+    expr_names_an_instant, is_zoned, localize_assignment_to_tstz, naive_assignment_from_tstz,
+    source_names_an_instant, values_cell_to_value,
+};
 use merge_returning::MergeRetRecord;
 
 /// One computed (expression) column of a view,
@@ -704,7 +709,7 @@ use crate::{
     apply_on_conflict_assignments, canonicalize_set_value, check_unsigned_range, coerce_value,
     enforce_check_constraints, enforce_enum_label, enforce_fk_inserts, enforce_not_null,
     enforce_unique_index_inserts, enforce_unique_updates, enforce_uniqueness_inserts, eval,
-    eval_runtime_default_free, expr_has_subquery, literal_expr_to_value, literal_expr_to_value_in,
+    eval_runtime_default_free, expr_has_subquery, literal_expr_to_value,
     lookup_row_position_by_keys, plan_fk_parent_deletions, plan_fk_parent_updates,
     resolve_column_default_free, triggers, try_index_seek_positions, try_pk_predicate,
 };
@@ -1980,12 +1985,13 @@ impl Engine {
                 let col = &schema_cols[*pos];
                 let v = crate::eval::session_read_temporal_text(v, col.ty, sc.as_ref());
                 let coerced = coerce_value(v, col.ty, &col.name, *pos)?;
-                let src_instant = source_names_an_instant(
-                    expr,
-                    ctx.columns,
-                    Some(&cat_for_ctx),
-                    sc.as_ref().map_or(crate::eval::DateOrder::Mdy, |c| c.order),
-                );
+                let src_instant = is_zoned(col.ty)
+                    && source_names_an_instant(
+                        expr,
+                        ctx.columns,
+                        Some(&cat_for_ctx),
+                        sc.as_ref().map_or(crate::eval::DateOrder::Mdy, |c| c.order),
+                    );
                 let coerced = localize_assignment_to_tstz(coerced, col, src_instant, sc.as_ref());
                 let coerced = naive_assignment_from_tstz(coerced, col, src_instant, sc.as_ref());
                 let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
@@ -7080,176 +7086,6 @@ mod spg_engine_no_alias {
     }
 }
 
-/// Stage 1 — parse every INSERT tuple into a coerced row of `Value`s:
-/// apply the column permutation, mint AUTO_INCREMENT ids (statement-
-/// scoped cursors), run DEFAULT / ENUM / SET / unsigned-range checks.
-/// Reads the table immutably (`next_auto_value`); no row is written yet.
-#[allow(clippy::too_many_arguments)]
-/// Is the source of an assignment already an instant, asked of its TYPE
-/// rather than of its syntax? The syntax alone (an offset-bearing string,
-/// a `::timestamptz` cast) missed every query source, so the session
-/// offset was subtracted from values that were already instants: under
-/// `TimeZone='Asia/Tokyo'` an `INSERT … SELECT ts`, `UPDATE … SET v =
-/// (SELECT ts …)` or `UPDATE … FROM` wrote nine hours off PostgreSQL
-/// 18.6. A column resolves against the schema being evaluated, and a
-/// scalar subquery is described as `pg_typeof` describes it.
-fn source_names_an_instant(
-    e: &Expr,
-    cols: &[ColumnSchema],
-    catalog: Option<&spg_storage::Catalog>,
-    order: crate::eval::DateOrder,
-) -> bool {
-    if expr_names_an_instant(e, order) {
-        return true;
-    }
-    matches!(
-        source_temporal_type(e, cols, catalog),
-        Some(DataType::Timestamptz)
-    )
-}
-
-/// The declared type of an assignment's source, for the shapes that can
-/// carry a zone. `None` when nothing here can say, which leaves the
-/// syntactic answer standing.
-fn source_temporal_type(
-    e: &Expr,
-    cols: &[ColumnSchema],
-    catalog: Option<&spg_storage::Catalog>,
-) -> Option<DataType> {
-    match e {
-        Expr::ScalarSubquery(inner) => {
-            let cat = catalog?;
-            let described = crate::describe::describe_select_columns(
-                inner,
-                cat,
-                crate::describe::Typing::Static,
-                &[],
-                0,
-            );
-            match described.as_slice() {
-                [only] => Some(only.ty),
-                _ => None,
-            }
-        }
-        _ => crate::describe::describe_expr_type(e, cols),
-    }
-}
-
-/// One VALUES cell. The literal walker reads as though the session were
-/// on UTC, so a cell that turns an instant into a local reading, or names
-/// a relative date, goes to the session's evaluator instead.
-fn values_cell_to_value(
-    e: Expr,
-    catalog: Option<&spg_storage::Catalog>,
-    sess: Option<&crate::eval::DmlSession>,
-    order: crate::eval::DateOrder,
-    engine: Option<&crate::Engine>,
-) -> Result<Value<'static>, EngineError> {
-    if let Some(v) = crate::reg_columns::eval_reg_cell(&e, catalog, sess, engine) {
-        return v;
-    }
-    if let Some(sess) = sess
-        && let Expr::Cast { expr, target } = &e
-        && ((matches!(
-            target,
-            spg_sql::ast::CastTarget::Timestamp
-                | spg_sql::ast::CastTarget::Date
-                | spg_sql::ast::CastTarget::Text
-        ) && expr_names_an_instant(expr, order))
-            // `today` and its kin read the session's calendar
-            || matches!(expr.as_ref(), Expr::Literal(spg_sql::ast::Literal::String(w))
-                if crate::eval::relative_dates::relative_word_target(w, spg_storage::DataType::Date).is_some()))
-    {
-        let no_columns: Vec<ColumnSchema> = Vec::new();
-        let mut ctx = EvalContext::new(&no_columns, None).with_session(sess);
-        if let Some(cat) = catalog {
-            ctx = ctx.with_catalog(cat);
-        }
-        let no_row = spg_storage::Row::new(Vec::new());
-        return crate::eval::eval_expr(&e, &no_row, &ctx).map_err(EngineError::Eval);
-    }
-    literal_expr_to_value_in(e, catalog)
-}
-
-fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> bool {
-    let text_carries_offset = |s: &str| {
-        crate::eval::parse_timestamp_literal_tz_ordered_pub(s, order)
-            .is_some_and(|(_, had_tz)| had_tz)
-            || crate::eval::split_trailing_zone_name(s, order).is_some()
-    };
-    // `today` and its kin read as a timestamptz are an instant already
-    let instant_text = |s: &str| {
-        text_carries_offset(s)
-            || crate::eval::relative_dates::relative_word_target(s, DataType::Date).is_some()
-    };
-    match e {
-        Expr::Literal(spg_sql::ast::Literal::String(s)) => text_carries_offset(s),
-        Expr::Literal(spg_sql::ast::Literal::TimestampTz { .. }) => true,
-        Expr::Cast { expr, target } => match target {
-            // A naive type, whatever the literal says.
-            spg_sql::ast::CastTarget::Timestamp | spg_sql::ast::CastTarget::Date => false,
-            spg_sql::ast::CastTarget::Timestamptz => match &**expr {
-                Expr::Literal(spg_sql::ast::Literal::String(s)) => instant_text(s),
-                _ => true,
-            },
-            // v7.39.13 — and the same cast spelled as a NAME.
-            //
-            // `value_to_literal_expr_typed` builds `CastTarget::Named
-            // ("timestamptz")`, not the dedicated variant, so every
-            // literal it produced for a timestamptz source fell into the
-            // `_` below and was read back as a wall clock. That is one
-            // half of why `INSERT … SELECT` moved an instant by the
-            // session offset: the type was carried all the way here and
-            // then not recognised at the last step. A probe that made
-            // this arm raise fired on exactly that statement.
-            spg_sql::ast::CastTarget::Named(n)
-                if n.eq_ignore_ascii_case("timestamptz")
-                    || n.eq_ignore_ascii_case("timestamp with time zone") =>
-            {
-                match &**expr {
-                    Expr::Literal(spg_sql::ast::Literal::String(s)) => instant_text(s),
-                    _ => true,
-                }
-            }
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// PG's assignment cast of a `timestamptz` into a plain `timestamp`
-/// column: the wall clock in the session's zone. A no-op unless that zone
-/// is not UTC, the column is naive and the source an instant.
-fn naive_assignment_from_tstz(
-    v: Value<'static>,
-    col: &ColumnSchema,
-    src_names_an_instant: bool,
-    zone: Option<&crate::eval::SessionCoercion>,
-) -> Value<'static> {
-    if !src_names_an_instant || col.ty != DataType::Timestamp {
-        return v;
-    }
-    let (Some(z), Value::Timestamp(utc)) = (zone, &v) else {
-        return v;
-    };
-    z.utc_to_wall(*utc).map_or(v, Value::Timestamp)
-}
-
-fn localize_assignment_to_tstz(
-    v: Value<'static>,
-    col: &ColumnSchema,
-    src_names_an_instant: bool,
-    zone: Option<&crate::eval::SessionCoercion>,
-) -> Value<'static> {
-    if src_names_an_instant || col.ty != DataType::Timestamptz {
-        return v;
-    }
-    let (Some(z), Value::Timestamp(wall)) = (zone, &v) else {
-        return v;
-    };
-    z.wall_to_utc(*wall).map_or(v, Value::Timestamp)
-}
-
 /// v7.39 — a STRICT MySQL session refuses a value that would not fit,
 /// in MySQL's own words.
 ///
@@ -7306,6 +7142,10 @@ fn mysql_strict_refuse(
     Ok(())
 }
 
+/// Stage 1 — parse every INSERT tuple into a coerced row of `Value`s:
+/// apply the column permutation, mint AUTO_INCREMENT ids (statement-
+/// scoped cursors), run DEFAULT / ENUM / SET / unsigned-range checks.
+/// Reads the table immutably (`next_auto_value`); no row is written yet.
 fn parse_insert_rows(
     engine: Option<&crate::Engine>,
     table: &spg_storage::Table,
@@ -7471,6 +7311,14 @@ fn parse_insert_rows(
             }
         }
     }
+    let mut slot_zoned = alloc::vec![false; expected_tuple_len];
+    for (col, slot) in column_meta.iter().zip(tuple_pos.iter().flatten()) {
+        if let Some(j) = slot
+            && is_zoned(col.ty)
+        {
+            slot_zoned[*j] = true;
+        }
+    }
     // MySQL numbers the rows of one statement from 1 in its warnings.
     let mut row_no = 0usize;
     for tuple in rows {
@@ -7508,7 +7356,8 @@ fn parse_insert_rows(
             // names an instant (see the fast path's note).
             let slot_is_tstz: Vec<bool> = tuple
                 .iter()
-                .map(|e| expr_names_an_instant(e, date_order))
+                .enumerate()
+                .map(|(j, e)| slot_zoned[j] && expr_names_an_instant(e, date_order))
                 .collect();
             let raw_tuple: Vec<Option<Value<'static>>> = tuple
                 .into_iter()
@@ -7667,7 +7516,7 @@ fn parse_insert_rows(
                     if is_column_default_marker(&e) {
                         resolve_column_default_free(col, clock, insert_sess, engine)?
                     } else {
-                        src_is_tstz = expr_names_an_instant(&e, date_order);
+                        src_is_tstz = is_zoned(col.ty) && expr_names_an_instant(&e, date_order);
                         values_cell_to_value(e, catalog, insert_sess, date_order, engine)?
                     }
                 } else {
