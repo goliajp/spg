@@ -25,16 +25,6 @@ mod viewdef;
 mod visibility;
 pub(crate) use viewdef::pg_viewdef_render_in;
 
-/// `apply_function` for a name the caller already lowercased (the Step VM).
-// args borrow (`&[Value<'_>]`) so the Step VM passes its stack slice
-pub(super) fn apply_function_lower(
-    name_lower: &str,
-    args: &[Value<'_>],
-    ctx: &EvalContext<'_>,
-) -> Result<Value<'static>, EvalError> {
-    apply_function_dispatch(name_lower, args, ctx)
-}
-
 /// PG's on-disk width for a `numeric`: a six-byte header and two bytes per
 /// base-10000 group (measured on 18.6):
 /// ```text
@@ -396,8 +386,12 @@ pub(crate) fn apply_function(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    let name = name.to_ascii_lowercase();
-    agg_support::call(&name, args, ctx).unwrap_or_else(|| apply_function_dispatch(&name, args, ctx))
+    let name: alloc::borrow::Cow<'_, str> = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        alloc::borrow::Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        alloc::borrow::Cow::Borrowed(name)
+    };
+    agg_support::call(&name, args, ctx).unwrap_or_else(|| apply_function_lower(&name, args, ctx))
 }
 
 /// v7.38 (read01, T17) — convert a SQL-standard SIMILAR substring pattern to an
@@ -1002,7 +996,9 @@ fn substring_no_overload(args: &[Value<'_>]) -> EvalError {
     }
 }
 
-fn apply_function_dispatch(
+/// `apply_function` for a name the caller already lowercased (the Step VM),
+/// borrowing its arguments so the Step VM passes its stack slice.
+pub(super) fn apply_function_lower(
     name: &str,
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
@@ -1055,7 +1051,7 @@ fn apply_function_dispatch(
                     coerced.push(a.clone());
                 }
             }
-            return apply_function_dispatch(name, &coerced, ctx);
+            return apply_function_lower(name, &coerced, ctx);
         }
     }
     // v7.39 (bpchar epic) — normalise bpchar arguments to stripped text
@@ -1070,7 +1066,7 @@ fn apply_function_dispatch(
                 other => other.clone(),
             })
             .collect();
-        return apply_function_dispatch(name, &stripped, ctx);
+        return apply_function_lower(name, &stripped, ctx);
     }
     // v7.39 (round 625, S05b/F29) — after the bpchar normalisation above, so
     // a CHAR(n) argument is already Text and still passes.
@@ -1114,8 +1110,7 @@ fn apply_function_dispatch(
         _ => None,
     };
     if let Some(spec) = spec {
-        let mut new_args: alloc::vec::Vec<Value> = args.to_vec();
-        let mut changed = false;
+        let mut new_args: Option<alloc::vec::Vec<Value>> = None;
         for (i, arg) in args.iter().enumerate() {
             if let (Value::Text(s), Some(co)) = (arg, spec.get(i).copied().flatten()) {
                 let target = match co {
@@ -1129,13 +1124,12 @@ fn apply_function_dispatch(
                 if let Ok(coerced) =
                     crate::conversions::coerce_value(Value::text(s.as_ref()), target, "", 0)
                 {
-                    new_args[i] = coerced;
-                    changed = true;
+                    new_args.get_or_insert_with(|| args.to_vec())[i] = coerced;
                 }
             }
         }
-        if changed {
-            return apply_function_dispatch(name, &new_args, ctx);
+        if let Some(new_args) = new_args {
+            return apply_function_lower(name, &new_args, ctx);
         }
     }
     match name {
@@ -5489,7 +5483,7 @@ fn apply_function_dispatch(
             for k in 0..want {
                 let elem = array_element_at(src, k).unwrap_or(Value::Null);
                 let idx = Value::BigInt(lo + i64::try_from(k).unwrap_or(0));
-                acc = apply_function_dispatch("__array_assign", &[acc, idx, elem], ctx)?;
+                acc = apply_function_lower("__array_assign", &[acc, idx, elem], ctx)?;
             }
             Ok(acc)
         }
@@ -11300,12 +11294,12 @@ fn apply_function_dispatch(
         // v7.39 (round 516) — the catalog names for functions SPG already
         // has under their user-facing spelling. PG exposes both, and a
         // catalog query or a generated view can call either.
-        "numeric_ln" if args.len() == 1 => apply_function_dispatch("ln", args, ctx),
-        "numeric_sqrt" if args.len() == 1 => apply_function_dispatch("sqrt", args, ctx),
-        "numeric_exp" if args.len() == 1 => apply_function_dispatch("exp", args, ctx),
-        "numeric_log" if args.len() == 2 => apply_function_dispatch("log", args, ctx),
-        "numeric_div_trunc" if args.len() == 2 => apply_function_dispatch("div", args, ctx),
-        "textlen" if args.len() == 1 => apply_function_dispatch("length", args, ctx),
+        "numeric_ln" if args.len() == 1 => apply_function_lower("ln", args, ctx),
+        "numeric_sqrt" if args.len() == 1 => apply_function_lower("sqrt", args, ctx),
+        "numeric_exp" if args.len() == 1 => apply_function_lower("exp", args, ctx),
+        "numeric_log" if args.len() == 2 => apply_function_lower("log", args, ctx),
+        "numeric_div_trunc" if args.len() == 2 => apply_function_lower("div", args, ctx),
+        "textlen" if args.len() == 1 => apply_function_lower("length", args, ctx),
         // The aggregate transition functions for `count`: +1 and -1 on a
         // bigint. NULL in, NULL out.
         "int8inc" | "int8dec" if args.len() == 1 => match &args[0] {
@@ -14813,7 +14807,7 @@ fn apply_function_dispatch(
                             detail: alloc::format!("Unknown system variable '{lname}'"),
                         });
                     }
-                    return apply_function_dispatch(
+                    return apply_function_lower(
                         "current_setting",
                         &[Value::text(lname.clone()), Value::Bool(false)],
                         ctx,

@@ -203,7 +203,7 @@ pub(super) fn by_oid(
     let at = oid_object_at(name, args)?;
     let schema = name.eq_ignore_ascii_case("has_schema_privilege");
     Some(match named_by_oid(args, at, schema, ctx) {
-        Some(named) => super::apply_function_dispatch(name, &named, ctx),
+        Some(named) => super::apply_function_lower(name, &named, ctx),
         None => Ok(Value::Null),
     })
 }

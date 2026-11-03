@@ -83,6 +83,7 @@ unsafe impl GlobalAlloc for PeakTracker {
 #[global_allocator]
 static PEAK_TRACKING_ALLOC: PeakTracker = PeakTracker;
 
+mod call_allocs;
 mod content_worker_top_n;
 mod count_unseen;
 mod join_reorder;

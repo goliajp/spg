@@ -16,15 +16,13 @@ pub(crate) fn overload_types(name: &str, n: usize, i: usize) -> Vec<u32> {
         return Vec::new();
     };
     let overloads = |exact: bool| -> Vec<u32> {
-        crate::system_catalog::PG_PROC_FUNCS
-            .iter()
-            .filter(|(_, f, _, nargs, _)| {
-                f.eq_ignore_ascii_case(name)
-                    && if exact {
-                        *nargs == n
-                    } else {
-                        (1..n).contains(nargs)
-                    }
+        procs_named(name)
+            .filter(|(.., nargs, _)| {
+                if exact {
+                    *nargs == n
+                } else {
+                    (1..n).contains(nargs)
+                }
             })
             .filter_map(|(oid, ..)| crate::system_catalog::proc_argtypes::proc_argtypes(*oid))
             .filter_map(|args| args.get(i.min(args.len().saturating_sub(1))).copied())
@@ -36,6 +34,33 @@ pub(crate) fn overload_types(name: &str, n: usize, i: usize) -> Vec<u32> {
     } else {
         exact
     }
+}
+
+type ProcRow = (i64, &'static str, &'static str, i32, i64);
+
+fn folded_cmp(a: &str, b: &str) -> core::cmp::Ordering {
+    a.bytes()
+        .map(|c| c.to_ascii_lowercase())
+        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+}
+
+/// The `pg_proc` rows named `name`, ignoring ASCII case, in table order.
+fn procs_named(name: &str) -> impl Iterator<Item = &'static ProcRow> {
+    static BY_NAME: spin::Once<Vec<usize>> = spin::Once::new();
+    let funcs = crate::system_catalog::PG_PROC_FUNCS;
+    let at = BY_NAME.call_once(|| {
+        let mut at: Vec<usize> = (0..funcs.len()).collect();
+        at.sort_by(|a, b| folded_cmp(funcs[*a].1, funcs[*b].1));
+        at
+    });
+    let start = at.partition_point(|r| folded_cmp(funcs[*r].1, name).is_lt());
+    at[start..]
+        .iter()
+        .map(|r| &funcs[*r])
+        .take_while(move |row| {
+            crate::bump_counter!(crate::cost_counters::PROC_ROWS_READ);
+            row.1.eq_ignore_ascii_case(name)
+        })
 }
 
 /// The type an untyped literal takes as argument `i` of `name` with `n`

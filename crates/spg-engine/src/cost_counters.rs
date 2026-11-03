@@ -23,3 +23,10 @@ pub static BUILTIN_TAKEOVER_SCANS: AtomicU64 = AtomicU64::new(0);
 /// Texts scanned for a relative date word (`today`, `now`, ...); only a
 /// date or time target asks.
 pub static RELATIVE_WORD_SCANS: AtomicU64 = AtomicU64::new(0);
+/// `pg_proc` rows read while looking up a built-in's overloads by name.
+pub static PROC_ROWS_READ: AtomicU64 = AtomicU64::new(0);
+/// Calls of a built-in checked against the role's EXECUTE privilege;
+/// none while no list could refuse the function.
+pub static BUILTIN_ACL_CHECKS: AtomicU64 = AtomicU64::new(0);
+/// Names looked up among pgvector's functions.
+pub static PGVECTOR_NAME_LOOKUPS: AtomicU64 = AtomicU64::new(0);

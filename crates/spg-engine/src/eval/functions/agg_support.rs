@@ -28,7 +28,7 @@ pub(super) fn call(
                 v => Ok(v.clone().into_owned()),
             })
             .collect();
-        return Some(typed.and_then(|t| super::apply_function_dispatch(name, &t, ctx)));
+        return Some(typed.and_then(|t| super::apply_function_lower(name, &t, ctx)));
     }
     let strict = !matches!(name, "int2_sum" | "int4_sum");
     let known = matches!(

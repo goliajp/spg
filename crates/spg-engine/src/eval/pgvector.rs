@@ -329,7 +329,7 @@ fn typed_call(
     args: &[Expr],
     cols: &[ColumnSchema],
 ) -> Option<Result<Vec<Expr>, EvalError>> {
-    if !signatures::known(name) || !args.iter().any(|a| untyped(a) || null(a)) {
+    if !args.iter().any(|a| untyped(a) || null(a)) || !signatures::known(name) {
         return None;
     }
     let types: Vec<Option<DataType>> = args

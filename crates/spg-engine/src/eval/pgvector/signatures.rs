@@ -82,6 +82,7 @@ const OWN: [&str; 8] = [
 
 /// Whether `name` is one of pgvector's functions.
 pub(super) fn known(name: &str) -> bool {
+    crate::bump_counter!(crate::cost_counters::PGVECTOR_NAME_LOOKUPS);
     overloads(name).next().is_some()
 }
 

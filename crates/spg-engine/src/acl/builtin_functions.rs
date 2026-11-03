@@ -196,10 +196,23 @@ impl Engine {
         arity: usize,
         args: Option<&[Value<'_>]>,
     ) -> Option<String> {
+        let bare = spg_sql::namespace::bare_of(name);
+        let bare: alloc::borrow::Cow<'_, str> = if bare.bytes().any(|b| b.is_ascii_uppercase()) {
+            alloc::borrow::Cow::Owned(bare.to_ascii_lowercase())
+        } else {
+            alloc::borrow::Cow::Borrowed(bare)
+        };
+        // nothing can refuse a built-in no list names and PG leaves to PUBLIC
+        let listed = SUPERUSER_FUNCTIONS
+            .binary_search_by(|(n, _)| (*n).cmp(&*bare))
+            .is_ok();
+        if !listed && !self.active_catalog().has_builtin_acls() {
+            return None;
+        }
+        crate::bump_counter!(crate::cost_counters::BUILTIN_ACL_CHECKS);
         if self.is_superuser() {
             return None;
         }
-        let bare = spg_sql::namespace::bare_of(name).to_ascii_lowercase();
         let roles = self.effective_users().effective_roles(self.current_role());
         let denied = if self.active_catalog().has_builtin_function_acl(&bare) {
             let shut =
