@@ -35,6 +35,7 @@ use crate::eval::{self, EvalContext, EvalError};
 use crate::join::AggRows;
 
 pub(crate) mod domain_args;
+mod int_key;
 pub(crate) mod outer_aggregates;
 mod result_type;
 mod ungrouped;
@@ -7503,17 +7504,11 @@ fn encode_one_raw(out: &mut String, v: &Value) {
     use core::fmt::Write;
     match v {
         Value::Null => out.push_str("N|"),
-        // `write!` formats into the reused buffer; `to_string()` allocated
+        // a cell is written into the reused buffer; `to_string()` allocated
         // per cell, 25 k allocations for a 25 k-row join probe
-        Value::SmallInt(n) => {
-            let _ = write!(out, "s{n}|");
-        }
-        Value::Int(n) => {
-            let _ = write!(out, "I{n}|");
-        }
-        Value::BigInt(n) => {
-            let _ = write!(out, "B{n}|");
-        }
+        Value::SmallInt(n) => int_key::push_int(out, 's', i64::from(*n)),
+        Value::Int(n) => int_key::push_int(out, 'I', i64::from(*n)),
+        Value::BigInt(n) => int_key::push_int(out, 'B', *n),
         Value::Float(x) => {
             // v7.37.16 — fold -0.0 into 0.0: PG's float8 equality (hash and
             // btree opclasses) treats them as one value, so GROUP BY /
@@ -7694,15 +7689,9 @@ pub(crate) fn encode_key_refs(vals: &[&Value]) -> String {
 pub(crate) fn push_canonical_key(out: &mut String, v: &Value) {
     use core::fmt::Write;
     match v {
-        Value::SmallInt(n) => {
-            let _ = write!(out, "n{n}|");
-        }
-        Value::Int(n) => {
-            let _ = write!(out, "n{n}|");
-        }
-        Value::BigInt(n) => {
-            let _ = write!(out, "n{n}|");
-        }
+        Value::SmallInt(n) => int_key::push_int(out, 'n', i64::from(*n)),
+        Value::Int(n) => int_key::push_int(out, 'n', i64::from(*n)),
+        Value::BigInt(n) => int_key::push_int(out, 'n', *n),
         // `-0.0` prints with its sign but equals `0`.
         Value::Float(f) if *f == 0.0 => out.push_str("n0|"),
         Value::Float(f) => {
