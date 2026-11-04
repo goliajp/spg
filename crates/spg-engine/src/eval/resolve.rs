@@ -12,20 +12,17 @@
 
 use super::*;
 
-/// v7.17.0 Phase 2.5 — look up the collation of a column reference
-/// in the current evaluation context. Returns `None` when the
-/// expression is not a column reference (e.g. literal / function
-/// call) or the column can't be resolved (caller falls back to
-/// `Collation::Binary` semantics).
+/// The collation enum of a column reference; `None` for anything else
+/// or a column that does not resolve (callers read that as byte-wise).
 pub(crate) fn column_collation(e: &Expr, ctx: &EvalContext<'_>) -> Option<spg_storage::Collation> {
+    column_schema(e, ctx).map(|s| s.collation)
+}
+
+/// The schema of a column reference, matched without allocating.
+fn column_schema<'c>(e: &Expr, ctx: &EvalContext<'c>) -> Option<&'c ColumnSchema> {
     let Expr::Column(c) = e else {
         return None;
     };
-    // v7.31 (perf 3e) — zero-allocation segment matching (the
-    // composite_eq pattern). This runs once per comparison eval —
-    // 24k × per-row format! calls showed up as an allocator line
-    // item in the inbox profile for a value that never changes
-    // across rows.
     let matches_composite = |s: &str| {
         c.qualifier.as_deref().is_some_and(|q| {
             s.len() == q.len() + 1 + c.name.len()
@@ -37,17 +34,15 @@ pub(crate) fn column_collation(e: &Expr, ctx: &EvalContext<'_>) -> Option<spg_st
     if c.qualifier.is_some()
         && let Some(s) = ctx.columns.iter().find(|s| matches_composite(&s.name))
     {
-        return Some(s.collation);
+        return Some(s);
     }
     if let Some(s) = ctx.columns.iter().find(|s| ctx.col_eq(&s.name, &c.name)) {
-        return Some(s.collation);
+        return Some(s);
     }
     // Bare-name fallback for joined schemas (same shape as
     // resolve_column): match a single composite ending in
     // ".<name>".
     let ends_with_dot_name = |s: &str| {
-        // usize: `len > name.len()` ≡ `len >= name.len() + 1`
-        // (rust 1.96 clippy::int_plus_one sweep).
         s.len() > c.name.len()
             && s.ends_with(c.name.as_str())
             && s.as_bytes()[s.len() - c.name.len() - 1] == b'.'
@@ -56,7 +51,7 @@ pub(crate) fn column_collation(e: &Expr, ctx: &EvalContext<'_>) -> Option<spg_st
     let first = matches.next();
     let extra = matches.next();
     match (first, extra) {
-        (Some(s), None) => Some(s.collation),
+        (Some(s), None) => Some(s),
         _ => None,
     }
 }
@@ -132,6 +127,13 @@ pub(crate) fn column_ordering_collation(e: &Expr, ctx: &EvalContext<'_>) -> Opti
     if ctx.mysql_dialect {
         return None;
     }
+    // nor a column whose type takes no collation (an integer range scan
+    // otherwise left the fast compare path) or collates as `C` (`name`)
+    if column_schema(e, ctx).is_some_and(|s| {
+        !crate::collate::is_collatable(&s.ty) || crate::collate::type_collates_as_c(&s.ty)
+    }) {
+        return None;
+    }
     // The CATALOG, not the engine: a scan filter's context carries the
     // catalog and not always the engine, and this must answer the same
     // there as in a projection or the two disagree inside one query.
@@ -183,12 +185,8 @@ pub(crate) fn text_compare_of(
         .or_else(|| column_collation_name(lhs, ctx))
         .or_else(|| column_collation_name(rhs, ctx))
         .or_else(|| session_collation_name(ctx));
-    // v7.38.18 (S2) — the ordering collation is asked SEPARATELY, and
-    // the separation is the point: `pads` is a MySQL property of a MySQL
-    // collation NAME, and a PostgreSQL database collating as
-    // `en_US.utf8` does not pad. Feeding the inherited name to
-    // `pads_space` would have made `'a' = 'a  '` true for every text
-    // column in such a database.
+    // asked apart from the padding name above: an inherited database
+    // collation orders but never pads (see `column_ordering_collation`)
     let order = column_ordering_collation(lhs, ctx)
         .or_else(|| column_ordering_collation(rhs, ctx))
         .filter(|n| !crate::collate::is_byte_wise(n) && crate::collate::is_supported(n));

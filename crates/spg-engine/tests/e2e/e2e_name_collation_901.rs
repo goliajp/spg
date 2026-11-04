@@ -217,3 +217,24 @@ fn a_catalog_listing_is_ordered_the_way_postgresql_orders_it() {
         "2"
     );
 }
+
+#[test]
+fn a_name_column_filters_by_bytes_in_a_where() {
+    // 9.2.0 — the ORDER BY above was right and a WHERE over the same
+    // column was not: a range filter took the database's collation.
+    // PostgreSQL 18.6 in an `en_US.utf8` database answers 0, 1, 1 and 0.
+    let mut e = locale_engine();
+    e.execute("CREATE TABLE nt(n name, t text)").unwrap();
+    e.execute("INSERT INTO nt VALUES ('tj','tj'),('t_pkey','t_pkey')")
+        .unwrap();
+    assert_eq!(
+        cells(
+            &mut e,
+            "SELECT (SELECT count(*) FROM nt WHERE n < 't_pkey'), \
+                    (SELECT count(*) FROM nt WHERE t < 't_pkey'), \
+                    (SELECT count(*) FROM nt WHERE n > 't_pkey'), \
+                    (SELECT count(*) FROM nt WHERE t > 't_pkey')"
+        ),
+        "0|1|1|0"
+    );
+}

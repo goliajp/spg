@@ -14,6 +14,7 @@ mod composite_eq_probe_903;
 mod per_row_parse_920;
 mod pred_int_lane_counters;
 mod prepared_fold_920;
+mod range_scan_920;
 mod rebase_keeps_index_904;
 mod uniq_collated_probe_903;
 mod uniq_composite_probe;
