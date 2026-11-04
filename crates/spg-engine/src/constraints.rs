@@ -23,6 +23,7 @@ use crate::eval::{self, EvalError};
 use crate::reg_names::{domain_check_error, domain_null_error};
 use crate::{Engine, EngineError, check_unsigned_range, coerce_value, value_to_literal_expr};
 
+mod batch_keys;
 mod duplicates;
 use duplicates::shown_key;
 pub(crate) use duplicates::{check_existing_unique_violation, first_duplicate_key};
@@ -1679,21 +1680,20 @@ pub(crate) fn enforce_uniqueness_inserts(
             sample,
             rows.len(),
         ) {
-            let mut batch_seen: hashbrown::HashSet<String> =
-                hashbrown::HashSet::with_capacity(rows.len());
+            let mut batch_seen = batch_keys::BatchKeys::with_capacity(rows.len());
             let mut probe_ok = true;
             for row_values in rows.iter() {
                 let key = fold_key(row_values);
                 if key.iter().any(|v| matches!(v, Value::Null)) && !uc.nulls_not_distinct {
                     continue;
                 }
-                let leading = row_values.get(probe_col).cloned().unwrap_or(Value::Null);
-                let Some(ik) = unique_probe_key(table, idx, probe_col, mysql, &leading) else {
+                let leading = row_values.get(probe_col).unwrap_or(&Value::Null);
+                let Some(ik) = unique_probe_key(table, idx, probe_col, mysql, leading) else {
                     // A value the tree can't key — fall back to the fold.
                     probe_ok = false;
                     break;
                 };
-                let dup_in_batch = !batch_seen.insert(aggregate::encode_key(&key));
+                let dup_in_batch = !batch_seen.insert(&key);
                 if dup_in_batch
                     || probe_key_conflict(table, idx, &ik, &key, &fold_key, live).is_some()
                 {
@@ -1719,15 +1719,8 @@ pub(crate) fn enforce_uniqueness_inserts(
         let mut seen: hashbrown::HashSet<String> =
             hashbrown::HashSet::with_capacity(table.rows().len() + rows.len());
         for (row_idx, prow) in table.rows().iter().enumerate() {
-            // v7.37.15 (Phase C.3) — under the gate-on in-place write
-            // path a DELETE tombstones the row (xmax stamped, row kept
-            // physically present) instead of removing it. A tombstoned
-            // key is freed, so it must NOT count toward the uniqueness
-            // set — otherwise re-inserting that key raises a false
-            // violation. `is_deleted()` is `xmax != XMAX_ALIVE`; under
-            // the default gate (physical delete) no header is ever
-            // tombstoned, so this skip is never taken and the gate-off
-            // path is byte-for-byte unchanged.
+            // a row a DELETE tombstoned has freed its key: counting it
+            // would refuse re-inserting that key
             if !table.is_row_visible(row_idx, live) {
                 continue;
             }
