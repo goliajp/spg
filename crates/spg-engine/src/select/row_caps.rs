@@ -53,6 +53,12 @@ impl Engine {
         let mut marks = self.filter_mark_recorder(stmt);
         let mut memo = memoize::MemoizeCache::default();
         let (mut kept, mut projected) = (Vec::new(), Vec::with_capacity(rows.len()));
+        // an item no row can change is evaluated once; one that fails is
+        // left to the row loop, so its error keeps the interpreter's wording
+        let consts: Vec<Option<Value<'static>>> = projection
+            .iter()
+            .map(|p| crate::eval::compiled::constant_projection_value(&p.expr, ctx))
+            .collect();
         for (i, row) in rows.into_iter().enumerate() {
             if cap.is_some_and(|c| projected.len() >= c) {
                 break;
@@ -65,14 +71,13 @@ impl Engine {
                 }
             }
             let mut vals = Vec::with_capacity(projection.len());
-            for p in projection {
-                vals.push(self.eval_expr_with_correlated(
-                    &p.expr,
-                    &row,
-                    ctx,
-                    cancel,
-                    Some(&mut memo),
-                )?);
+            for (p, c) in projection.iter().zip(&consts) {
+                vals.push(match c {
+                    Some(v) => v.clone(),
+                    None => {
+                        self.eval_expr_with_correlated(&p.expr, &row, ctx, cancel, Some(&mut memo))?
+                    }
+                });
             }
             projected.push(Row::new(vals));
             kept.push(row);

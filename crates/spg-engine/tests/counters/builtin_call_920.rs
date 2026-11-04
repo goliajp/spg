@@ -3,7 +3,8 @@
 //! call whose arguments are all literals, asking whether the role is a
 //! superuser for a function nothing can refuse, and looking the name up
 //! among pgvector's functions for arguments that need no type chosen,
-//! and finding a compiled call's built-in by its name.
+//! finding a compiled call's built-in by its name, and calling a
+//! function of constants once per row of a projection.
 
 use spg_engine::Engine;
 use spg_engine::cost_counters::{
@@ -81,6 +82,21 @@ fn a_compiled_call_finds_its_builtin_once_a_statement() {
         &BUILTIN_NAME_LOOKUPS,
         &mut e,
         "SELECT count(*) FROM t WHERE abs(id) > 100",
+    );
+    if !crate::counting("builtin name lookups", looked_up > 0) {
+        return;
+    }
+    assert!(looked_up < 20, "{looked_up} lookups over 200 rows");
+}
+
+#[test]
+fn a_constant_call_in_a_series_projection_runs_once() {
+    let _one_at_a_time = crate::one_at_a_time();
+    let mut e = Engine::new();
+    let looked_up = moved(
+        &BUILTIN_NAME_LOOKUPS,
+        &mut e,
+        "SELECT repeat('y', 2) FROM generate_series(1, 200) g",
     );
     if !crate::counting("builtin name lookups", looked_up > 0) {
         return;
