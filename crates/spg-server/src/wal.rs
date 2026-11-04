@@ -3,6 +3,8 @@
 //! the crate root via `pub(crate) use wal::*` so `crate::append_wal`,
 //! `crate::WAL_V2_SENTINEL`, etc. keep resolving for flusher / replication.
 
+#[cfg(test)]
+mod crc_tests;
 mod inputs;
 pub(crate) use inputs::encode_wal_volatile_inputs;
 use std::env;
@@ -126,7 +128,7 @@ pub(crate) fn encode_wal_record(sql: &str) -> std::io::Result<Vec<u8>> {
             "SQL byte count would alias the v4.37 WAL framing sentinel (≥ 2 GiB)",
         ));
     }
-    let crc = spg_crypto::crc32::crc32(sql.as_bytes());
+    let crc = crc32fast::hash(sql.as_bytes());
     let mut entry = Vec::with_capacity(8 + sql.len());
     entry.extend_from_slice(&(len | WAL_V2_SENTINEL).to_le_bytes());
     entry.extend_from_slice(&crc.to_le_bytes());
@@ -138,6 +140,15 @@ pub(crate) fn encode_wal_record(sql: &str) -> std::io::Result<Vec<u8>> {
 /// depend on `type_tag`); the returned slice is the framed record
 /// `[sentinel|len][crc32(type||payload)][type][payload]`. The CRC
 /// covers `type` so a corrupted type byte fails the replay check.
+/// The checksum a record carries: in v3 it covers the type byte before
+/// the payload, so a flipped type byte fails the check.
+fn record_crc(tag: Option<u8>, payload: &[u8]) -> u32 {
+    let mut h = crc32fast::Hasher::new();
+    h.update(tag.as_slice());
+    h.update(payload);
+    h.finalize()
+}
+
 pub(crate) fn encode_wal_v3_record(type_tag: u8, payload: &[u8]) -> std::io::Result<Vec<u8>> {
     let len = u32::try_from(payload.len())
         .map_err(|_| std::io::Error::other("WAL v3 payload too large"))?;
@@ -153,7 +164,7 @@ pub(crate) fn encode_wal_v3_record(type_tag: u8, payload: &[u8]) -> std::io::Res
     entry.extend_from_slice(&[0; 4]);
     entry.push(type_tag);
     entry.extend_from_slice(payload);
-    let crc = spg_crypto::crc32::crc32(&entry[8..]);
+    let crc = crc32fast::hash(&entry[8..]);
     entry[4..8].copy_from_slice(&crc.to_le_bytes());
     Ok(entry)
 }
@@ -1572,15 +1583,7 @@ fn records_follow(bytes: &[u8], at: usize) -> bool {
         }
         if let Some(expected) = expected {
             let payload = &bytes[cur..cur + len];
-            let actual = match tag {
-                Some(t) => {
-                    let mut buf = Vec::with_capacity(1 + payload.len());
-                    buf.push(t);
-                    buf.extend_from_slice(payload);
-                    spg_crypto::crc32::crc32(&buf)
-                }
-                None => spg_crypto::crc32::crc32(payload),
-            };
+            let actual = record_crc(tag, payload);
             if actual != expected {
                 return false;
             }
@@ -1723,16 +1726,7 @@ pub(crate) fn replay_wal_bytes_with(
         }
         let payload = &bytes[cur..cur + len];
         if let Some(expected) = expected_crc {
-            let actual = if let Some(tag) = v3_type_tag {
-                // CRC covers `[type byte || payload]` in v3 so a
-                // flipped type byte fails the check.
-                let mut buf = Vec::with_capacity(1 + payload.len());
-                buf.push(tag);
-                buf.extend_from_slice(payload);
-                spg_crypto::crc32::crc32(&buf)
-            } else {
-                spg_crypto::crc32::crc32(payload)
-            };
+            let actual = record_crc(v3_type_tag, payload);
             if actual != expected {
                 // 9.0.4 — a record that does not check out ends recovery,
                 // unless readable records follow it.
@@ -2117,15 +2111,7 @@ pub(crate) fn next_record(buf: &[u8]) -> std::io::Result<Option<RawRecord<'_>>> 
     let tag = is_v3.then(|| buf[8]);
     if is_v2 {
         let expected = u32::from_le_bytes(buf[4..8].try_into().expect("four bytes"));
-        let actual = match tag {
-            Some(t) => {
-                let mut b = Vec::with_capacity(1 + payload.len());
-                b.push(t);
-                b.extend_from_slice(payload);
-                spg_crypto::crc32::crc32(&b)
-            }
-            None => spg_crypto::crc32::crc32(payload),
-        };
+        let actual = record_crc(tag, payload);
         if actual != expected {
             return Err(std::io::Error::other(format!(
                 "WAL record CRC mismatch (expected={expected:#010x}, computed={actual:#010x}, payload_len={body})"

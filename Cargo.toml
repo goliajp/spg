@@ -50,6 +50,9 @@ bumpalo     = { version = "3", default-features = false, features = ["collection
 # 9.2.0 — the server's allocator, under its per-query budget accounting
 # (crates/spg-server/src/alloc_budget.rs).
 mimalloc    = { version = "0.1", default-features = false }
+# 9.2.0 — the WAL checksum, the same CRC-32 as spg-crypto's but with the
+# carry-less multiply or CRC instructions the CPU has.
+crc32fast   = "1.5"
 # v7.8.1 — internal crates declared once here so `cargo publish` sees
 # `version = "X.Y"` alongside the `path = …`. crates.io strips paths
 # and uses the version; `path` keeps local development from going via

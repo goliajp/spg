@@ -38,6 +38,7 @@ spg-storage  = { workspace = true }
 bumpalo      = { workspace = true }
 # 9.2.0 — the allocator under `alloc_budget::BudgetAllocator`.
 mimalloc     = { workspace = true }
+crc32fast    = { workspace = true }
 spg-audit    = { workspace = true }
 spg-crypto   = { workspace = true }
 # v7.1 — manifest format extracted into a standalone crate so
