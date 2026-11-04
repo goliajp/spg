@@ -103,7 +103,7 @@ criterion = { workspace = true }
 # `wait` / `wakeup` / `error` / `notice` actions to any
 # `injection_point!()` site. Release builds (no dev-deps) keep the
 # feature off; macros expand to no-ops.
-spg-engine = { path = ".", features = ["injection-points"] }
+spg-engine = { workspace = true, features = ["injection-points"] }
 
 [[bench]]
 name    = "execute"

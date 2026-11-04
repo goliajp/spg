@@ -119,6 +119,18 @@ cmd = "CARGO_TARGET_DIR=target/no-std cargo build -q --locked -p spg-engine -p s
 budget_s = 120
 
 [[step]]
+# 9.2.0 — the advisories and dependency rules GitHub CI checks. CI was red
+# on both through two releases (a rustls advisory, a wildcard dev
+# dependency) and nothing on the release path looked at it.
+tier = "prerelease"
+name = "supply-chain"
+impl = "external"
+cmd = "cargo deny check && cargo audit"
+# 1.5 s for both on studio with fetched advisory databases; a first run
+# also fetches them
+budget_s = 120
+
+[[step]]
 # v7.39.12 — doc tests moved off the release path.
 #
 # The step is rustdoc alone now: `--lib --bins` left it because that
