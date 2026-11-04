@@ -6,6 +6,9 @@
 //! left the in-place compare for the step that folds and collates text.
 //! `=` was never affected, which is how `id > 1999000` came to cost three
 //! times `v = 96` on the same two million rows.
+//!
+//! Two such comparisons joined by AND or OR, which is also what `BETWEEN`
+//! becomes, are decided off the row as well.
 
 use spg_engine::eval::compiled::STEP_VM_FASTPRED_FIRE;
 use spg_engine::{Engine, QueryResult};
@@ -67,4 +70,64 @@ fn a_range_on_a_non_text_column_compares_in_place_under_a_locale() {
         .map(spg_engine::eval::value_to_text)
         .collect();
     assert_eq!(got, ["43", "7", "44", "6", "2"]);
+}
+
+#[test]
+fn two_comparisons_joined_by_and_or_or_are_decided_in_place() {
+    let _one_at_a_time = crate::one_at_a_time();
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE p (i INT, b BIGINT, n NUMERIC, t TEXT)")
+        .unwrap();
+    e.execute(
+        "INSERT INTO p SELECT g, nullif(g % 7, 0), g * 1.5, g::text \
+         FROM generate_series(1, 50) g",
+    )
+    .unwrap();
+    let probe = fired(&mut e, "SELECT count(*) FROM p WHERE i > 10 AND b < 4");
+    if !crate::counting("comparison pair", probe > 0) {
+        return;
+    }
+    assert_eq!(probe, ROWS);
+    for sql in [
+        "SELECT count(*) FROM p WHERE i BETWEEN 5 AND 20",
+        "SELECT count(*) FROM p WHERE i < 3 OR b = 6",
+        "SELECT count(*) FROM p WHERE b <> 3 OR i >= 49",
+        "SELECT count(*) FROM p WHERE n > 30 AND i <= 30",
+    ] {
+        assert_eq!(fired(&mut e, sql), ROWS, "{sql}");
+    }
+    // the control: a NOT over the pair is another shape
+    assert_eq!(
+        fired(
+            &mut e,
+            "SELECT count(*) FROM p WHERE NOT (b > 2 AND i < 20)"
+        ),
+        0
+    );
+    // the answers, NULLs in `b` included, are PostgreSQL 18.6's
+    let QueryResult::Rows { rows, .. } = e
+        .execute(
+            "SELECT (SELECT count(*) FROM p WHERE i > 10 AND b < 4), \
+                    (SELECT count(*) FROM p WHERE i BETWEEN 5 AND 20), \
+                    (SELECT count(*) FROM p WHERE i < 3 OR b = 6), \
+                    (SELECT count(*) FROM p WHERE b <> 3 OR i >= 49), \
+                    (SELECT count(*) FROM p WHERE n > 30 AND i <= 30), \
+                    (SELECT count(*) FROM p WHERE NOT (b > 2 AND i < 20))",
+        )
+        .unwrap()
+    else {
+        panic!("rows expected");
+    };
+    let got: Vec<String> = rows[0]
+        .values
+        .iter()
+        .map(spg_engine::eval::value_to_text)
+        .collect();
+    assert_eq!(got, ["16", "16", "9", "37", "10", "37"]);
+    // and a pair PostgreSQL refuses is still refused
+    let err = e
+        .execute("SELECT count(*) FROM p WHERE i > 1 AND t > 5")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("operator does not exist"), "{err}");
 }

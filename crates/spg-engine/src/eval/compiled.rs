@@ -15,6 +15,8 @@ use alloc::vec::Vec;
 use spg_sql::ast::{BinOp, ColumnName, Expr, Literal, UnOp};
 use spg_storage::{Row, Value};
 
+mod cmp_pair;
+
 use super::{
     EvalContext, EvalError, apply_binary, apply_unary, column_collation, composite_eq, eval_expr,
     like_match_str, literal_to_value,
@@ -253,6 +255,7 @@ pub(crate) enum PredShape {
     ColumnCmpLit,
     ColumnInSet,
     ColumnLike,
+    CmpPair,
 }
 
 impl CompiledExpr {
@@ -386,17 +389,9 @@ impl CompiledExpr {
         None
     }
 
-    /// v7.39 (round 482) — is this exactly `<column> <cmp> <literal>`?
-    ///
-    /// Rounds 478-481 traced the per-row predicate cost to `Value` churn:
-    /// three steps a row (Column, Lit, Binary) means three `Value`s built
-    /// and destroyed, and `drop_glue<Value>` is an out-of-line call that
-    /// switches on the discriminant even when the value carries no heap.
-    /// Round 481's counter ruled out leftovers on the stack — the churn is
-    /// the VM's ordinary operands.
-    ///
-    /// This shape needs none of them: both operands can be read by
-    /// reference. It covers `g = 5` and `s = '…'`; `LIKE` is its own AST
+    /// Is this exactly `<column> <cmp> <literal>`? Both operands can then
+    /// be read by reference, where the VM builds and drops three `Value`s
+    /// a row. It covers `g = 5` and `s = '…'`; `LIKE` is its own AST
     /// node rather than a `BinOp`, so it compiles to a different step and
     /// is NOT covered here — measured, not assumed.
     ///
@@ -1650,6 +1645,8 @@ pub(crate) fn compile_expr(e: &Expr, ctx: &EvalContext<'_>) -> CompiledExpr {
         PredShape::ColumnInSet
     } else if c.as_column_like().is_some() {
         PredShape::ColumnLike
+    } else if c.as_cmp_pair().is_some() {
+        PredShape::CmpPair
     } else if c.is_int_arith_pred() {
         PredShape::IntArith
     } else {
@@ -1763,7 +1760,16 @@ pub(crate) fn eval_compiled_pred(
                 }
             }
         }
-        PredShape::Other => {}
+        // MySQL reads AND / OR by its own truth rules, in the VM
+        PredShape::CmpPair if !mysql => {
+            if let Some(pair) = c.as_cmp_pair()
+                && let Some(v) = cmp_pair::verdict(&pair, row)?
+            {
+                crate::bump_counter!(STEP_VM_FASTPRED_FIRE);
+                return crate::eval::predicate_is_true(&v, "WHERE", mysql);
+            }
+        }
+        PredShape::CmpPair | PredShape::Other => {}
     }
     let rowref = crate::join::RowRef::Owned(row);
     let mut local_stack: Vec<Value<'_>> = core::mem::take(stack);
@@ -1778,20 +1784,9 @@ pub(crate) fn eval_compiled_pred(
 /// the needle's family does not match the set's, which is the caller's
 /// cue to take the interpreter's coercion path on the whole node.
 ///
-/// v7.39 (round 489) — `#[inline(always)]` is load-bearing, and the
-/// measurement behind it is worth stating because round 486 got it wrong.
-/// Round 486 saw the shared-helper form cost `like_filter` 4.5 % and
-/// concluded "editing this loop is expensive"; it then duplicated the
-/// body into the arm to avoid touching it. Re-measured with the shape
-/// ISOLATED (round 488 found the panel's shapes contaminate each other),
-/// `like_filter` shows no such cost — that reading was its neighbours.
-/// What IS real is `big_in`: +4.6 % with a plain call, separated spreads,
-/// on a shape that takes the fast path and never executes this arm.
-/// `#[inline(always)]` returns it to parity (-0.1 %, overlapping), so the
-/// duplicate bought nothing and is gone.
-///
-/// `e2e_in_set_fast_path_round486` still runs every needle × set ×
-/// negated × has-NULL combination down BOTH entry points.
+/// `#[inline(always)]` is measured: a plain call cost `big_in` 4.6 %.
+/// `e2e_in_set_fast_path_round486` runs every needle × set × negated ×
+/// has-NULL combination down both entry points.
 #[allow(clippy::inline_always)] // measured: see the note above
 #[inline(always)]
 fn in_set_verdict(
