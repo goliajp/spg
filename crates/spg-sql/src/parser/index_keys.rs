@@ -19,7 +19,10 @@ impl Parser {
         if cast || matches!(self.peek(), Token::LParen) {
             return Ok(None);
         }
-        if !matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_)) {
+        // a keyword PostgreSQL leaves unreserved (`release`) names a column here too
+        if !matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_))
+            && super::unreserved_keyword_text(self.peek()).is_none()
+        {
             return Err(self.err(String::from("unexpected token in an index key")));
         }
         Ok(Some(self.pos))

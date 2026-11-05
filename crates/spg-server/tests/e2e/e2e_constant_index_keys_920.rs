@@ -141,6 +141,10 @@ fn a_key_is_a_column_a_call_or_parenthesised() {
             "{sql}"
         );
     }
+    assert_eq!(
+        err_detail(&mut s, "create index i9 on t (select)").0,
+        "42601 syntax error at or near \"select\""
+    );
     for sql in [
         "create index i3 on t (lower(s))",
         "create index i4 on t (s collate \"C\")",
@@ -148,6 +152,36 @@ fn a_key_is_a_column_a_call_or_parenthesised() {
     ] {
         ok(&mut s, sql);
     }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+// A keyword PostgreSQL leaves unreserved names a column in a key as it does
+// anywhere else: sentori's `(project_id, release, environment)` was a syntax
+// error at `release`.
+#[test]
+fn a_key_may_be_a_column_named_by_an_unreserved_keyword() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "create table s (a int, release text, environment text, \"index\" int, values int, show int)",
+        "create index s_rel on s (release)",
+        "create index s_mix on s (a, release, environment)",
+        "create index s_kw on s (index, values desc, show)",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        ok(
+            &mut s,
+            "select indexdef from pg_indexes where tablename = 's' order by indexname"
+        ),
+        [
+            "CREATE INDEX s_kw ON public.s USING btree (index, \"values\" DESC, show)",
+            "CREATE INDEX s_mix ON public.s USING btree (a, release, environment)",
+            "CREATE INDEX s_rel ON public.s USING btree (release)",
+        ]
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }
