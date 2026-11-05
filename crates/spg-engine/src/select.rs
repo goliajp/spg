@@ -8,6 +8,7 @@ mod record_fn;
 mod row_caps;
 use row_caps::{fuses_where, limit_expr, projection_cap, union_all_cap};
 mod agg_window;
+mod dml_shape;
 mod row_fields;
 mod series;
 mod setof;
@@ -13820,17 +13821,17 @@ impl crate::Engine {
         // a CTE puts names in scope this one does not have
         let both = written_where(upd.from_sources.as_deref(), upd.where_.as_ref());
         if upd.ctes.is_empty() {
-            let shaped = dml_shaped_select(
-                &upd.table,
-                upd.alias.as_deref(),
+            let from = upd.from_sources.as_ref().map(|f| &f.from);
+            let target = (upd.table.as_str(), upd.alias.as_deref());
+            let returning = upd.returning.as_deref();
+            self.validate_dml_shape(
+                target,
                 both.as_ref(),
-                upd.returning.as_deref(),
                 &upd.assignments,
-                upd.from_sources.as_ref().map(|f| &f.from),
-            );
-            self.validate_clause_columns_in(&shaped, cat)?;
-            let mysql = self.sess().speaks_mysql;
-            crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
+                from,
+                returning,
+                cat,
+            )?;
         }
         Ok(())
     }
@@ -13845,17 +13846,16 @@ impl crate::Engine {
         self.check_dml_ctes(&del.ctes, cat)?;
         let both = written_where(del.using.as_deref(), del.where_.as_ref());
         if del.ctes.is_empty() {
-            let shaped = dml_shaped_select(
-                &del.table,
-                del.alias.as_deref(),
+            let from = del.using.as_ref().map(|f| &f.from);
+            let target = (del.table.as_str(), del.alias.as_deref());
+            self.validate_dml_shape(
+                target,
                 both.as_ref(),
-                del.returning.as_deref(),
                 &[],
-                del.using.as_ref().map(|f| &f.from),
-            );
-            self.validate_clause_columns_in(&shaped, cat)?;
-            let mysql = self.sess().speaks_mysql;
-            crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
+                from,
+                del.returning.as_deref(),
+                cat,
+            )?;
         }
         Ok(())
     }
@@ -15868,56 +15868,6 @@ fn written_where(
             rhs: alloc::boxed::Box::new(b),
         }),
         (a, b) => a.or(b),
-    }
-}
-
-fn dml_shaped_select(
-    table: &str,
-    alias: Option<&str>,
-    where_: Option<&Expr>,
-    returning: Option<&[SelectItem]>,
-    set: &[(String, Expr)],
-    from: Option<&spg_sql::ast::FromClause>,
-) -> SelectStatement {
-    let mut primary = crate::acl::bare_table_ref(table.to_string());
-    primary.alias = alias.map(alloc::string::ToString::to_string);
-    // RETURNING's `old` and `new` are the target again, as two more sources;
-    // an UPDATE's SET values are read like a select list
-    let mut items = returning.map(<[SelectItem]>::to_vec).unwrap_or_default();
-    items.extend(set.iter().map(|(_, e)| SelectItem::Expr {
-        expr: e.clone(),
-        alias: None,
-    }));
-    let pseudo = |a: &str| spg_sql::ast::FromJoin {
-        kind: spg_sql::ast::JoinKind::Cross,
-        table: {
-            let mut t = crate::acl::bare_table_ref(table.to_string());
-            t.alias = Some(a.to_string());
-            t
-        },
-        on: None,
-        using_cols: None,
-        natural: false,
-        comma: false,
-    };
-    SelectStatement {
-        from: Some(spg_sql::ast::FromClause {
-            primary,
-            joins: from
-                .into_iter()
-                .flat_map(|f| {
-                    let first = spg_sql::ast::FromJoin {
-                        table: f.primary.clone(),
-                        ..pseudo("")
-                    };
-                    core::iter::once(first).chain(f.joins.iter().cloned())
-                })
-                .chain([pseudo("old"), pseudo("new")])
-                .collect(),
-        }),
-        items,
-        where_: where_.cloned(),
-        ..SelectStatement::default()
     }
 }
 

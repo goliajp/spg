@@ -8,7 +8,7 @@
 
 use crate::e2e_array_type_oids_v7400::{column_type_oids, row_description};
 use crate::e2e_drop_column_920::{one, reconnect, start};
-use crate::e2e_table_locks_920::{ok, unique_dir};
+use crate::e2e_table_locks_920::{err_detail, ok, unique_dir};
 
 #[test]
 fn returning_reads_the_old_and_new_images() {
@@ -108,6 +108,44 @@ fn returning_reads_the_old_and_new_images() {
         column_type_oids(&mut s, "UPDATE w SET a = 4 RETURNING old.ctid, new.xmin"),
         [27, 28]
     );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+// `old` and `new` name the row images in RETURNING only: a WHERE or SET that
+// reads them is refused whether or not the statement returns, and writes
+// nothing. SPG ran `where old.a = 1` against the row.
+#[test]
+fn only_returning_sees_old_and_new() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    ok(&mut s, "CREATE TABLE t (a int, b int)");
+    ok(&mut s, "INSERT INTO t VALUES (1, 2)");
+    for sql in [
+        "UPDATE t SET a = old.a + 1",
+        "UPDATE t SET a = 5 WHERE old.a = 1",
+        "UPDATE t SET a = 5 WHERE new.a = 1 RETURNING new.a",
+        "UPDATE t SET a = old.a RETURNING new.a",
+        "DELETE FROM t WHERE old.a = 1",
+        "DELETE FROM t WHERE old.a = 1 RETURNING old.a",
+    ] {
+        let table = if sql.contains("new.a = 1") {
+            "new"
+        } else {
+            "old"
+        };
+        assert_eq!(
+            err_detail(&mut s, sql).0,
+            format!("42P01 missing FROM-clause entry for table \"{table}\""),
+            "{sql}"
+        );
+    }
+    assert_eq!(one(&mut s, "SELECT a || '|' || b FROM t"), "1|2");
+    assert_eq!(
+        one(&mut s, "UPDATE t SET a = 7 RETURNING old.a, new.a"),
+        "1|7"
+    );
+    assert_eq!(one(&mut s, "DELETE FROM t RETURNING old.a"), "7");
     let _ = child.kill();
     let _ = child.wait();
 }

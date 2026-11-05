@@ -1,0 +1,90 @@
+//! A DML statement's written clauses checked as the SELECT they read like:
+//! its target and sources in FROM, its SET values and RETURNING as a select
+//! list, its WHERE as the WHERE.
+
+use alloc::string::{String, ToString};
+
+use spg_sql::ast::{Expr, SelectItem, SelectStatement};
+
+use super::from_columns;
+use crate::{Engine, EngineError};
+
+impl Engine {
+    /// The written clauses of a DML statement checked as a SELECT over its
+    /// sources. RETURNING alone also sees the target as `old` and `new`: a
+    /// WHERE or SET that reads them is refused, as on PostgreSQL 18.
+    pub(super) fn validate_dml_shape(
+        &self,
+        (table, alias): (&str, Option<&str>),
+        where_: Option<&Expr>,
+        set: &[(String, Expr)],
+        from: Option<&spg_sql::ast::FromClause>,
+        returning: Option<&[SelectItem]>,
+        cat: &spg_storage::Catalog,
+    ) -> Result<(), EngineError> {
+        let mysql = self.sess().speaks_mysql;
+        let shaped = dml_shaped_select(table, alias, where_, None, set, from);
+        let returned = returning.map(|r| dml_shaped_select(table, alias, None, Some(r), &[], from));
+        for shaped in core::iter::once(shaped).chain(returned) {
+            self.validate_clause_columns_in(&shaped, cat)?;
+            crate::operand_types::check(&shaped, &from_columns(cat, &shaped), cat, mysql)?;
+        }
+        Ok(())
+    }
+}
+
+fn dml_shaped_select(
+    table: &str,
+    alias: Option<&str>,
+    where_: Option<&Expr>,
+    returning: Option<&[SelectItem]>,
+    set: &[(String, Expr)],
+    from: Option<&spg_sql::ast::FromClause>,
+) -> SelectStatement {
+    let mut primary = crate::acl::bare_table_ref(table.to_string());
+    primary.alias = alias.map(alloc::string::ToString::to_string);
+    // RETURNING's `old` and `new` are the target again, as two more sources;
+    // an UPDATE's SET values are read like a select list
+    let mut items = returning.map(<[SelectItem]>::to_vec).unwrap_or_default();
+    items.extend(set.iter().map(|(_, e)| SelectItem::Expr {
+        expr: e.clone(),
+        alias: None,
+    }));
+    let pseudo = |a: &str| spg_sql::ast::FromJoin {
+        kind: spg_sql::ast::JoinKind::Cross,
+        table: {
+            let mut t = crate::acl::bare_table_ref(table.to_string());
+            t.alias = Some(a.to_string());
+            t
+        },
+        on: None,
+        using_cols: None,
+        natural: false,
+        comma: false,
+    };
+    SelectStatement {
+        from: Some(spg_sql::ast::FromClause {
+            primary,
+            joins: from
+                .into_iter()
+                .flat_map(|f| {
+                    let first = spg_sql::ast::FromJoin {
+                        table: f.primary.clone(),
+                        ..pseudo("")
+                    };
+                    core::iter::once(first).chain(f.joins.iter().cloned())
+                })
+                .chain(
+                    returning
+                        .is_some()
+                        .then(|| [pseudo("old"), pseudo("new")])
+                        .into_iter()
+                        .flatten(),
+                )
+                .collect(),
+        }),
+        items,
+        where_: where_.cloned(),
+        ..SelectStatement::default()
+    }
+}
