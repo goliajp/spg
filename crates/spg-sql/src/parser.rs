@@ -11553,13 +11553,10 @@ impl Parser {
     fn copy_option_bool_or_word(&mut self) -> Result<CopyBoolOrWord, ParseError> {
         let v = match self.peek() {
             Token::Comma | Token::RParen => return Ok(CopyBoolOrWord::Bool(true)),
-            Token::True => {
-                self.advance();
-                return Ok(CopyBoolOrWord::Bool(true));
-            }
-            Token::False => {
-                self.advance();
-                return Ok(CopyBoolOrWord::Bool(false));
+            // `on` lexes as the keyword, `off` as a word
+            Token::True | Token::On | Token::False => {
+                let on = !matches!(self.advance(), Token::False);
+                return Ok(CopyBoolOrWord::Bool(on));
             }
             Token::Integer(n) => {
                 let n = *n;
