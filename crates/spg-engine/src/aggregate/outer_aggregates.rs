@@ -24,12 +24,16 @@ pub(crate) fn has_own_aggregate(e: &Expr, s: &SelectStatement, cat: &spg_storage
 /// The first column of `s`'s an aggregate of `s`'s own in `e` reads, `NONE`
 /// for one reading none.
 fn own_aggregate(e: &Expr, s: &SelectStatement, cat: &spg_storage::Catalog) -> Option<SrcToken> {
-    let scope = Scope::of(s, cat);
-    let outer = |c: &ColumnName| !scope.supplies(c);
+    // the scope lists every column of the FROM: built only for an aggregate
+    let scope = core::cell::OnceCell::new();
     let mut own = None;
     let _ = e.clone().for_each_node_mut::<()>(
         &mut |n| {
-            if is_aggregate_call(n) && !reads_only(n, &outer, cat) {
+            if !is_aggregate_call(n) {
+                return Ok(());
+            }
+            let scope = scope.get_or_init(|| Scope::of(s, cat));
+            if !reads_only(n, &|c: &ColumnName| !scope.supplies(c), cat) {
                 let mut at = SrcToken::NONE;
                 let mut see = |c: &ColumnName| {
                     if scope.supplies(c) {
@@ -134,9 +138,13 @@ fn claims(
     stmt: &SelectStatement,
     cat: &spg_storage::Catalog,
 ) -> Option<SrcToken> {
-    let home = Scope::of(stmt, cat);
+    if subs.is_empty() {
+        return None;
+    }
+    let home = core::cell::OnceCell::new();
     let found = core::cell::Cell::new(None);
     let place: &mut dyn FnMut(&Expr) -> Expr = &mut |call: &Expr| {
+        let home = home.get_or_init(|| Scope::of(stmt, cat));
         let mut see = |c: &ColumnName| {
             if home.supplies(c) {
                 found.set(Some(earlier(found.get(), c.token)));
