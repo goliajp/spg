@@ -21,17 +21,22 @@ use spg_engine::{Engine, SectionToken};
 use crate::ServerState;
 
 thread_local! {
-    static CONN_ENGINE: RefCell<Option<Engine>> = const { RefCell::new(None) };
+    // boxed: a statement takes the handle out and puts it back, a move each way
+    static CONN_ENGINE: RefCell<Option<Box<Engine>>> = const { RefCell::new(None) };
 }
 
 /// Give this thread (a connection's, or a long-lived worker's) its handle.
 pub(crate) fn install(engine: Engine) {
+    put_back(Box::new(engine));
+}
+
+fn put_back(engine: Box<Engine>) {
     CONN_ENGINE.with(|c| *c.borrow_mut() = Some(engine));
 }
 
 /// Take this thread's handle back, at the end of its connection.
 pub(crate) fn uninstall() -> Option<Engine> {
-    CONN_ENGINE.with(|c| c.borrow_mut().take())
+    CONN_ENGINE.with(|c| c.borrow_mut().take()).map(|e| *e)
 }
 
 /// A handle made for one call, from the root.
@@ -45,7 +50,7 @@ pub(crate) fn temporary(state: &ServerState) -> Engine {
 
 /// The engine inside a section; see the module docs.
 pub(crate) struct EngineUse {
-    engine: Option<Engine>,
+    engine: Option<Box<Engine>>,
     token: Option<SectionToken>,
     /// Came from the thread's slot, and goes back there.
     installed: bool,
@@ -77,7 +82,7 @@ impl Drop for EngineUse {
             engine.end_section(token);
         }
         if self.installed {
-            install(engine);
+            put_back(engine);
         }
     }
 }
@@ -87,10 +92,10 @@ impl Drop for EngineUse {
 #[derive(Debug)]
 pub(crate) struct Unavailable;
 
-fn take_handle(state: &ServerState) -> (Engine, bool) {
+fn take_handle(state: &ServerState) -> (Box<Engine>, bool) {
     match CONN_ENGINE.with(|c| c.borrow_mut().take()) {
         Some(engine) => (engine, true),
-        None => (temporary(state), false),
+        None => (Box::new(temporary(state)), false),
     }
 }
 
