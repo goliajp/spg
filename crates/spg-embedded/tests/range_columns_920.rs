@@ -1,0 +1,66 @@
+//! 9.2.0 — a range or multirange column has its type's oid in
+//! pg_attribute, and a multirange is written from an INSERT … SELECT.
+//! The oid was 0, so pg_dump wrote `r ,` for the column (9.1.0) and the
+//! dump could not be restored; and a multirange's type name came out as
+//! its range's in upper case, so `INSERT … SELECT` of one was read as a
+//! range and refused. Expected values are PostgreSQL 18.6's.
+
+#[path = "common/mod.rs"]
+mod common;
+
+use spg_embedded::Database;
+use spg_storage::Value;
+
+fn text(db: &mut Database, sql: &str) -> String {
+    match db.query(sql).unwrap()[0][0].clone() {
+        Value::Text(s) => s.to_string(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_range_column_is_typed_and_written_as_postgresql_does() {
+    let dir = std::env::temp_dir()
+        .join("spg-tests")
+        .join(format!("spg-range-columns-{}", common::unique_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_path(dir.join("d.spgdb")).unwrap();
+    for sql in [
+        "CREATE TABLE rg (k int, r int4range, m int4multirange, d daterange, n nummultirange)",
+        "INSERT INTO rg (k, m) SELECT 1, '{[2,3)}'::int4multirange",
+        "INSERT INTO rg (k, m) SELECT 2, range_agg(int4range(2 * g, 2 * g + 1)) \
+         FROM generate_series(1, 3) g",
+        "INSERT INTO rg (k, m) VALUES (3, (SELECT '{[4,5)}'::int4multirange))",
+        "INSERT INTO rg (k, r, d, n) SELECT 4, int4range(1, 5), \
+         daterange('2020-01-01', '2020-02-01'), nummultirange(numrange(1.5, 2.5))",
+    ] {
+        db.execute(sql).unwrap();
+    }
+    assert_eq!(
+        text(
+            &mut db,
+            "SELECT string_agg(k || ':' || coalesce(r::text, '-') || '/' || coalesce(m::text, '-') \
+             || '/' || coalesce(d::text, '-') || '/' || coalesce(n::text, '-'), ' ' ORDER BY k) \
+             FROM rg"
+        ),
+        "1:-/{[2,3)}/-/- 2:-/{[2,3),[4,5),[6,7)}/-/- 3:-/{[4,5)}/-/- \
+         4:[1,5)/-/[2020-01-01,2020-02-01)/{[1.5,2.5)}"
+    );
+    assert_eq!(
+        text(
+            &mut db,
+            "SELECT string_agg(attname || ' ' || atttypid || ' ' || format_type(atttypid, atttypmod), \
+             ', ' ORDER BY attnum) FROM pg_attribute WHERE attrelid = 'rg'::regclass AND attnum > 0"
+        ),
+        "k 23 integer, r 3904 int4range, m 4451 int4multirange, d 3912 daterange, \
+         n 4532 nummultirange"
+    );
+    assert_eq!(
+        text(
+            &mut db,
+            "SELECT string_agg(data_type, ', ' ORDER BY ordinal_position) \
+             FROM information_schema.columns WHERE table_name = 'rg'"
+        ),
+        "integer, int4range, int4multirange, daterange, nummultirange"
+    );
+}

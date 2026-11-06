@@ -319,15 +319,15 @@ pub(crate) fn information_schema_data_type(ty: DataType) -> alloc::string::Strin
 }
 
 pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
-    // Ranges report their concrete type name (`int4range`, `numrange`,
-    // …); multiranges append `multirange` (`int4multirange`).
-    if let DataType::Range(k) = ty {
-        return alloc::string::String::from(k.keyword());
-    }
-    if let DataType::Multirange(k) = ty {
-        let base = k.keyword();
-        // keyword() yields e.g. "int4range" → "int4multirange".
-        return alloc::string::String::from(base).replace("range", "multirange");
+    // a range by its name (`int4range`), a multirange by its range's; the
+    // keyword is upper-case
+    match ty {
+        DataType::Range(k) => return k.keyword().to_ascii_lowercase(),
+        DataType::Multirange(k) => {
+            let range = k.keyword().to_ascii_lowercase();
+            return range.replace("range", "multirange");
+        }
+        _ => {}
     }
     let s = match ty {
         DataType::Int => "integer",
@@ -5057,13 +5057,8 @@ pub fn pg_atttypmod(ty: DataType) -> i32 {
     }
 }
 
-/// 7.38.1 S5.2 — a column's `pg_attribute.atttypid`, honouring USER
-/// types: a composite / enum / domain column carries the user type's
-/// own oid (the bands `user_type_oids` publishes), not the storage
-/// representation's builtin oid. `format_type` then names `addr`
-/// instead of `jsonb`, which is what pg_dump writes back into
-/// CREATE TABLE — a composite column restored as jsonb refuses its
-/// own COPY data.
+/// A column's `pg_attribute.atttypid`: a user type's or row type's own oid
+/// (pg_dump writes CREATE TABLE from it), else its stored type's.
 pub(crate) fn attr_type_oid(cat: &Catalog, col: &ColumnSchema) -> i64 {
     let user = match crate::user_type_arrays::column_user_type(cat, col) {
         Some((key, false)) => cat
@@ -5187,6 +5182,9 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::IntervalArray => 1187,
         DataType::JsonbArray => 3807,
         DataType::BoolArray2D => 1000,
+        DataType::Range(_) | DataType::Multirange(_) => {
+            builtin_type_oid(&pg_data_type_text(ty)).map_or(0, i64::from)
+        }
         _ => 0,
     }
 }
