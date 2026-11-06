@@ -882,11 +882,10 @@ pub(crate) fn udt_name_for(col: &ColumnSchema) -> &'static str {
         },
         DataType::XmlArray => "_xml",
         DataType::UuidArray => "_uuid",
-        // v7.39 (round 620) — two more element types whose arrays fell
-        // into the text catch-all and named themselves `text`.
         DataType::BytesArray => "_bytea",
         DataType::JsonArray => "_json",
-        _ => "text",
+        // any other built-in by its typname (`int4range`, `point`)
+        _ => builtin_typname(pg_type_oid(col.ty)).unwrap_or("text"),
     }
 }
 

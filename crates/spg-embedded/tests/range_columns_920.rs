@@ -3,7 +3,8 @@
 //! The oid was 0, so pg_dump wrote `r ,` for the column (9.1.0) and the
 //! dump could not be restored; and a multirange's type name came out as
 //! its range's in upper case, so `INSERT … SELECT` of one was read as a
-//! range and refused. Expected values are PostgreSQL 18.6's.
+//! range and refused. information_schema names each by its typname
+//! (`udt_name`), where SPG said text. Expected values are PostgreSQL 18.6's.
 
 #[path = "common/mod.rs"]
 mod common;
@@ -62,5 +63,16 @@ fn a_range_column_is_typed_and_written_as_postgresql_does() {
              FROM information_schema.columns WHERE table_name = 'rg'"
         ),
         "integer, int4range, int4multirange, daterange, nummultirange"
+    );
+    db.execute("CREATE TABLE ug (p point, i inet, y money, t tsvector, x xml)")
+        .unwrap();
+    assert_eq!(
+        text(
+            &mut db,
+            "SELECT string_agg(udt_name, ', ' ORDER BY table_name, ordinal_position) \
+             FROM information_schema.columns WHERE table_name IN ('rg', 'ug')"
+        ),
+        "int4, int4range, int4multirange, daterange, nummultirange, \
+         point, inet, money, tsvector, xml"
     );
 }
