@@ -16,9 +16,11 @@ use super::{EvalContext, EvalError};
 
 pub(crate) mod debug;
 mod empty;
+mod indexed;
 mod rewrite;
 pub(crate) use empty::{cast as cast_to_tsquery, drop_empty, tsquery_is_empty};
 use empty::{empty_query, has_words, noticed};
+pub(super) use indexed::indexed;
 
 /// `ts_rank([weights,] vec, query [, norm])`; see `parse_rank_args`.
 pub(super) fn fts_ts_rank(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
@@ -228,12 +230,11 @@ pub(super) fn fts_to_tsvector(
     let (config, text) = parse_fts_args("to_tsvector", args, ctx)?;
     match text {
         None => Ok(Value::Null),
-        Some(t) => Ok(Value::TsVector(crate::fts::to_tsvector(&config, &t))),
+        Some(t) => Ok(Value::TsVector(indexed(&config, &t, ctx))),
     }
 }
 
-/// v7.24 (round-16 C) — `setweight(tsvector, "char")`. Relabels
-/// every lexeme with the given PG weight letter (A=3 B=2 C=1 D=0).
+/// `setweight(tsvector, "char")`: each lexeme's weight (A=3 B=2 C=1 D=0).
 pub(super) fn fts_setweight(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     if args.len() != 2 && args.len() != 3 {
         return Err(crate::eval::functions::wrong_arity("setweight", args));
@@ -487,8 +488,7 @@ pub fn format_tsvector(lexs: &[TsLexeme]) -> String {
     out
 }
 
-/// v7.12.0 — render a `tsquery` in PG's external form. Operator
-/// precedence: `!` > `&` > `|`. Phrase distance shown as `<N>`.
+/// A `tsquery` in PG's external form: `!` binds before `&` before `|`.
 pub fn format_tsquery(ast: &TsQueryAst) -> String {
     if tsquery_is_empty(ast) {
         return String::new();
@@ -570,14 +570,9 @@ pub fn format_tsquery(ast: &TsQueryAst) -> String {
     out
 }
 
-/// v7.12.0 — decode PG external form `'word':1,2A 'other':3` into
-/// a `Vec<TsLexeme>`. Lexemes are sorted ascending by `word` (with
-/// duplicates merged on positions) so the output matches the
-/// engine invariant. Empty input yields an empty vector.
-///
-/// v7.12.0 only ships the cast-literal entry. Full `to_tsvector`
-/// (Unicode word-split + Porter stemming + stopwords) lands in
-/// v7.12.1.
+/// Decode PG's external form `'word':1,2A 'other':3`: lexemes sorted by
+/// word, a repeated one's positions merged and the lowest 256 of them kept,
+/// as PostgreSQL keeps them; a word of 2047 bytes or more is refused.
 pub fn decode_tsvector_external(s: &str) -> Result<Vec<TsLexeme>, EvalError> {
     let mut out: Vec<TsLexeme> = Vec::new();
     let mut i = 0;
@@ -630,6 +625,11 @@ pub fn decode_tsvector_external(s: &str) -> Result<Vec<TsLexeme>, EvalError> {
         if word.is_empty() {
             return Err(EvalError::TypeMismatch {
                 detail: "tsvector literal: empty lexeme".into(),
+            });
+        }
+        if word.len() >= 2047 {
+            return Err(EvalError::TypeMismatch {
+                detail: format!("word is too long ({} bytes, max 2046 bytes)", word.len()),
             });
         }
         // Optional `:pos[,pos][,pos]`. Each position is u16; each
@@ -705,6 +705,7 @@ pub fn decode_tsvector_external(s: &str) -> Result<Vec<TsLexeme>, EvalError> {
             }
         }
     }
+    out.iter_mut().for_each(|l| l.positions.truncate(256));
     Ok(out)
 }
 
@@ -1205,9 +1206,7 @@ pub(super) fn fts_ts_headline(
         }
         return Ok(Value::text(out));
     }
-    // v7.39 (FTS 研读轮) — an unmatched LONG document shows its first
-    // MinWords words in both selector modes (PG18 differential; the
-    // old whole-text answer was locked against short documents only).
+    // a document with no match shows its first MinWords words
     if match_pos.is_empty() {
         return Ok(Value::text(render(0, min_words.max(1).min(n))));
     }

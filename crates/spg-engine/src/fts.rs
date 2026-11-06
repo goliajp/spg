@@ -21,16 +21,22 @@ pub use config::{Lang, Lexized, TsConfig, TsDict, TsMap};
 pub use names::resolve;
 pub use parse::tokenize_typed;
 
-/// Tokenise + (optionally) stem `text` into a sorted + deduped lexeme set with merged positions.
-/// Each token's position is 1-based and clamped at 16383 (PG18-measured, round 753: a 20k-word
-/// document's positions top out at 16383 — the `MAXENTRYPOS - 1` clamp — while every lexeme is
-/// still recorded).
-pub fn to_tsvector(config: &TsConfig, text: &str) -> Vec<TsLexeme> {
+/// PG indexes no word this many bytes long or longer, and keeps this many
+/// positions of a lexeme.
+const MAX_WORD_BYTES: usize = 2047;
+const MAX_POSITIONS: usize = 255;
+
+/// `text` as a sorted lexeme set with merged positions, 1-based and clamped
+/// at 16383 as PostgreSQL clamps them, and how many words were too long to
+/// index (each one a NOTICE there).
+pub fn to_tsvector(config: &TsConfig, text: &str) -> (Vec<TsLexeme>, usize) {
     let mut out: Vec<TsLexeme> = Vec::new();
-    for (lex, position) in collect_lexemes_positioned(config, text) {
+    let (lexemes, too_long) = collect_lexemes_positioned(config, text);
+    for (lex, position) in lexemes {
         match out.binary_search_by(|l| l.word.as_str().cmp(lex.as_str())) {
             Ok(idx) => {
-                if !out[idx].positions.contains(&position) {
+                let held = &out[idx].positions;
+                if held.len() < MAX_POSITIONS && !held.contains(&position) {
                     out[idx].positions.push(position);
                 }
             }
@@ -46,7 +52,7 @@ pub fn to_tsvector(config: &TsConfig, text: &str) -> Vec<TsLexeme> {
             }
         }
     }
-    out
+    (out, too_long)
 }
 
 /// `plainto_tsquery(config, text)`: the lexemes ANDed together; an
@@ -61,20 +67,14 @@ pub fn plainto_tsquery(config: &TsConfig, text: &str) -> TsQueryAst {
 /// stopwords still advance the position counter (as in `to_tsvector`), so `'cats and dogs'` yields
 /// `'cat' <2> 'dog'`, matching PG.
 pub fn phraseto_tsquery(config: &TsConfig, text: &str) -> TsQueryAst {
-    let lexs = collect_lexemes_positioned(config, text);
+    let (lexs, _) = collect_lexemes_positioned(config, text);
     fold_phrase_positioned(&lexs)
 }
 
-/// v7.12.1 — `websearch_to_tsquery(config, text)`: Google-style
-/// syntax. Quoted phrases → phrase node; `OR` (case-insensitive)
-/// → OR; leading `-` → NOT; otherwise AND.
-///
-/// The grammar is liberal — malformed input degrades instead of
-/// erroring. PG18-measured (round 753): an unclosed quote still
-/// forms a phrase (`"unclosed phrase` → `'unclosed' <-> 'phrase'`,
-/// SPG agrees); bare operator words become terms (`or or and -` →
-/// `'or' | 'and'` in PG, SPG answers `'and'` — the leading or-term
-/// is dropped; ledgered as F31-B7).
+/// `websearch_to_tsquery(config, text)`: a quoted phrase, `OR` in any case,
+/// a leading `-` for NOT, AND otherwise. Malformed input degrades instead of
+/// erroring: an unclosed quote still forms a phrase, and bare operator words
+/// are terms (`or or and -` is `'or' | 'and'`).
 pub fn websearch_to_tsquery(config: &TsConfig, text: &str) -> TsQueryAst {
     let mut tokens = web_tokens(text);
     // Apply config to each plain term + each phrase part.
@@ -210,7 +210,7 @@ fn map_terms(ast: &TsQueryAst, f: &impl Fn(&str) -> Option<String>) -> Option<Ts
 }
 
 fn collect_lexemes(config: &TsConfig, text: &str) -> Vec<String> {
-    collect_lexemes_positioned(config, text)
+    (collect_lexemes_positioned(config, text).0)
         .into_iter()
         .map(|(lex, _)| lex)
         .collect()
@@ -267,15 +267,20 @@ fn fold_phrase(lexs: &[String]) -> TsQueryAst {
 
 /// Each lexeme `text` yields, with its tsvector position; the gap between
 /// two is PG's phrase distance.
-fn collect_lexemes_positioned(config: &TsConfig, text: &str) -> Vec<(String, u16)> {
+fn collect_lexemes_positioned(config: &TsConfig, text: &str) -> (Vec<(String, u16)>, usize) {
     let mut out: Vec<(String, u16)> = Vec::new();
     let mut position: u16 = 0;
+    let mut too_long = 0;
     // The TOKEN's type picks the dictionary, as `pg_ts_config_map` records:
     // a tag maps to nothing and never reaches the index, and a number
     // under `english` goes to `simple` rather than through the stemmer.
     for token in tokenize_typed(text) {
-        // a stopword yields no lexeme but takes its position; a word no
-        // dictionary recognises takes none
+        // a word too long to index takes no position, nor does one no
+        // dictionary recognises; a stopword takes one
+        if token.text.len() >= MAX_WORD_BYTES {
+            too_long += 1;
+            continue;
+        }
         let lex = match config.lexize_token(token.ty, &token.text.to_lowercase()) {
             None | Some((_, Lexized::Unknown)) => continue,
             Some((_, Lexized::Stop)) => None,
@@ -287,7 +292,7 @@ fn collect_lexemes_positioned(config: &TsConfig, text: &str) -> Vec<(String, u16
             out.push((lex, position));
         }
     }
-    out
+    (out, too_long)
 }
 
 /// v7.39 (read01 round 43) — fold positioned lexemes into a phrase
@@ -504,12 +509,9 @@ pub fn ts_rank_cd(weights: &RankWeights, vec: &[TsLexeme], query: &TsQueryAst) -
     wdoc
 }
 
-/// v7.38 (read01, T12.1) — apply PG's ranking normalization bitmask to a raw
-/// rank. Flags are applied in PG's order over the tsvector's total position
-/// count (`len`) and distinct-lexeme count (`uniq`):
-///   1 → /log2(len+1) · 2 → /len · 8 → /uniq · 16 → /log2(uniq+1) · 32 → r/(r+1)
-/// (flag 4, the cover-extent distance, is cover-density only and handled by the
-/// caller.) Verified against live PG 18.4.
+/// PG's ranking normalization over the total position count `len` and the
+/// lexeme count `uniq`: 1 → /log2(len+1), 2 → /len, 8 → /uniq,
+/// 16 → /log2(uniq+1), 32 → r/(r+1); flag 4 is cover density's, the caller's.
 #[must_use]
 pub fn apply_rank_norm(mut rank: f32, norm: i64, vec: &[TsLexeme]) -> f32 {
     let len: usize = vec.iter().map(|l| l.positions.len()).sum();
@@ -697,15 +699,10 @@ fn sqrt_approx(x: f32) -> f32 {
 /// Tokenise on Unicode word boundaries — anything that is not an
 /// alphanumeric scalar value (or `_`) splits the token. Lowercases
 /// each emitted token.
-/// v7.39 (round 651) — PG's token types, as `ts_token_type('default')`
-/// publishes them. Only the ones SPG's parser actually produces are
-/// here; the numbering is PG's so `pg_ts_config_map.maptokentype` and
-/// `ts_debug.alias` agree with it.
-///
-/// The four PG does NOT map to any dictionary — blank(12), tag(13),
-/// protocol(14), entity(23) — are recognised precisely so they can be
-/// DROPPED. That is the difference between indexing `<b>x</b>` as `x`,
-/// which PG does, and as `b`, `x`, `b`, which SPG did.
+/// The token types SPG's parser produces, numbered as PG's
+/// `ts_token_type('default')` numbers them. The four no dictionary maps
+/// (blank, tag, protocol, entity) are recognised to be dropped: `<b>x</b>`
+/// is indexed as `x`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TokenType {
@@ -1366,7 +1363,7 @@ mod tests {
 
     #[test]
     fn english_drops_stopwords_and_stems() {
-        let v = to_tsvector(
+        let (v, _) = to_tsvector(
             &TsConfig::English,
             "The quick brown foxes are jumping over the lazy dogs",
         );
@@ -1382,7 +1379,7 @@ mod tests {
 
     #[test]
     fn simple_preserves_words() {
-        let v = to_tsvector(&TsConfig::Simple, "The Quick brown Foxes");
+        let (v, _) = to_tsvector(&TsConfig::Simple, "The Quick brown Foxes");
         let words: Vec<&str> = v.iter().map(|l| l.word.as_str()).collect();
         // Sorted ascending.
         assert_eq!(words, alloc::vec!["brown", "foxes", "quick", "the"]);

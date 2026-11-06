@@ -13638,15 +13638,13 @@ pub(super) fn apply_builtin(
             let Some(config) = super::textsearch::ts_config_of(name, config_arg, ctx)? else {
                 return Ok(Value::Null);
             };
-            // PG runs each selected scalar through to_tsvector separately
-            // and concatenates with a one-position gap between values, so a
-            // phrase can't span two JSON scalars. Replicate that: accumulate
-            // a base offset advanced by each segment's max position + 1.
+            // each scalar is indexed alone, a one-position gap after it, so
+            // no phrase spans two of them
             let mut merged: alloc::vec::Vec<spg_storage::TsLexeme> =
                 alloc::vec::Vec::new();
             let mut base: u16 = 0;
             for seg in &segments {
-                let lexs = crate::fts::to_tsvector(&config, seg);
+                let lexs = super::textsearch::indexed(&config, seg, ctx);
                 let mut seg_max: u16 = 0;
                 for lex in &lexs {
                     for p in &lex.positions {

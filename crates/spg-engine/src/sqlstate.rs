@@ -471,18 +471,16 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("cannot take square root of a negative number")
     {
         "2201F"
-    // v7.39 (read01 json.c) — 22030 DUPLICATE_JSON_OBJECT_KEY_VALUE.
     } else if msg.contains("duplicate JSON object key value") {
         "22030"
-    // v7.39 (read01 like_match.c) — 22025 INVALID_ESCAPE_SEQUENCE.
     } else if msg.contains("LIKE pattern must not end with escape")
         || msg.contains("invalid escape string")
     {
         "22025"
-    // v7.39 (read01 oracle_compat.c) — chr() limits are PG's 54000
-    // PROGRAM_LIMIT_EXCEEDED.
+    // PROGRAM_LIMIT_EXCEEDED: chr()'s limits, a tsvector's word length
     } else if msg.contains("null character not permitted")
         || msg.contains("requested character too large for encoding")
+        || msg.contains("word is too long (")
     {
         "54000"
     // bad setting values and function options: 22023

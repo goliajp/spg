@@ -3,10 +3,11 @@
 //! empty string) and comes with a NOTICE, and text with no word at all
 //! gives the other NOTICE PostgreSQL gives. SPG kept the stopwords as
 //! terms (`to_tsquery('english', 'the')` was `'the'`), raised no notice,
-//! and refused `''::tsquery`.
+//! and refused `''::tsquery`. A word of 2047 bytes or more is not indexed
+//! (a NOTICE each) and a lexeme keeps 255 positions, 256 when written.
 
 use crate::e2e_collations_920::notices;
-use crate::e2e_drop_column_920::{one, start};
+use crate::e2e_drop_column_920::{err, one, start};
 use crate::e2e_table_locks_920::unique_dir;
 
 const ONLY_STOPWORDS: &str =
@@ -72,6 +73,72 @@ fn a_query_of_stopwords_is_empty_and_says_so() {
     assert_eq!(
         notices(&mut s, "SELECT 'cats & dogs'::tsquery"),
         Vec::<(String, String)>::new()
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_word_too_long_is_not_indexed_and_a_lexeme_keeps_its_first_positions() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for (sql, want) in [
+        (
+            "SELECT array_length(regexp_split_to_array(split_part( \
+             to_tsvector('simple', repeat('a ', 300))::text, ':', 2), ','), 1)",
+            "255",
+        ),
+        (
+            "SELECT length(to_tsvector('simple', repeat('y', 2046) || ' ok'))",
+            "2",
+        ),
+        (
+            "SELECT right(('a:5 a:' || array_to_string(array(SELECT g::text \
+             FROM generate_series(300, 1, -1) g), ','))::tsvector::text, 12)",
+            ",254,255,256",
+        ),
+    ] {
+        assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+    let too_long = (
+        String::from("word is too long to be indexed"),
+        String::from("Words longer than 2047 characters are ignored."),
+    );
+    for (sql, raised) in [
+        (
+            "SELECT to_tsvector('simple', repeat('y', 2047) || ' ok')",
+            1,
+        ),
+        (
+            "SELECT to_tsvector('simple', repeat('é', 1100) || ' ok')",
+            1,
+        ),
+        (
+            "SELECT to_tsvector('simple', repeat('y', 2100) || ' ok ' || repeat('z', 2100))",
+            2,
+        ),
+        (
+            "SELECT jsonb_to_tsvector('simple', jsonb_build_object('a', repeat('y', 2100) || ' ok'), \
+             '\"string\"')",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            notices(&mut s, sql),
+            vec![too_long.clone(); raised],
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT to_tsvector('simple', repeat('y', 2047) || ' ok')::text"
+        ),
+        "'ok':1"
+    );
+    assert_eq!(
+        err(&mut s, "SELECT repeat('w', 2047)::tsvector"),
+        "54000 word is too long (2047 bytes, max 2046 bytes)"
     );
     child.kill().unwrap();
     child.wait().unwrap();
