@@ -1,7 +1,10 @@
-//! The oid of a table's or view's row type. PostgreSQL gives every
-//! relation a composite type of the same name with an oid of its own
-//! (`pg_class.reltype`, which `pg_type.typrelid` points back from); it is
-//! numbered with the relation and follows its key through renames.
+//! The oids of a table's or view's row type and of its array type.
+//! PostgreSQL gives every relation a composite type of the same name with
+//! an oid of its own (`pg_class.reltype`, which `pg_type.typrelid` points
+//! back from) and an array type of it (`_t`); both are numbered with the
+//! relation, the array first, and follow its key through renames. The
+//! array is numbered by the relation's key, as a user type's array is by
+//! the type's.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -10,14 +13,26 @@ use crate::Catalog;
 use crate::oids::OidClass;
 
 impl Catalog {
-    /// Number the row type of the relation keyed `key`, on the process's
-    /// counter when the relation is `transient`.
+    /// Number the array type and the row type of the relation keyed
+    /// `key`, on the process's counter when the relation is `transient`.
     pub(crate) fn number_row_type(&mut self, key: &str, transient: bool) {
-        if transient {
-            self.assign_transient_oid(OidClass::RowType, key);
-        } else {
-            self.assign_relation_oid(OidClass::RowType, key);
+        for class in [OidClass::ArrayType, OidClass::RowType] {
+            if transient {
+                self.assign_transient_oid(class, key);
+            } else {
+                self.assign_relation_oid(class, key);
+            }
         }
+    }
+
+    pub(crate) fn move_row_type(&mut self, old: &str, new: &str) {
+        self.move_oid(OidClass::ArrayType, old, new);
+        self.move_oid(OidClass::RowType, old, new);
+    }
+
+    pub(crate) fn forget_row_type(&mut self, key: &str) {
+        self.forget_oid(OidClass::ArrayType, key);
+        self.forget_oid(OidClass::RowType, key);
     }
 
     /// The oid of the row type of the relation keyed `key`.
@@ -72,12 +87,18 @@ mod tests {
             c.row_type_oid("t1").unwrap(),
         );
         assert_ne!(rel, ty);
+        // relation, array, row type, as PostgreSQL numbers them
+        assert_eq!(c.array_type_oid("t1"), Some(rel + 1));
+        assert_eq!(ty, rel + 2);
         assert_ne!(c.row_type_oid("t2"), c.row_type_oid("t1"));
         c.rename_table("t1", "t3").unwrap();
         assert_eq!(c.row_type_oid("t3"), Some(ty));
+        assert_eq!(c.array_type_oid("t3"), Some(rel + 1));
+        assert_eq!(c.array_type_oid("t1"), None);
         assert_eq!(c.row_type_oid("t1"), None);
         assert!(c.drop_table_by_key("t3"));
         assert_eq!(c.object_for_oid(OidClass::RowType, ty), None);
+        assert_eq!(c.object_for_oid(OidClass::ArrayType, rel + 1), None);
         let view = crate::ViewDef {
             name: String::from("v"),
             columns: Vec::new(),
@@ -88,8 +109,10 @@ mod tests {
         let ty = c.row_type_oid("v").unwrap();
         c.rename_view("v", "w").unwrap();
         assert_eq!(c.row_type_oid("w"), Some(ty));
+        let arr = c.array_type_oid("w").unwrap();
         assert!(c.drop_view("w"));
         assert_eq!(c.object_for_oid(OidClass::RowType, ty), None);
+        assert_eq!(c.object_for_oid(OidClass::ArrayType, arr), None);
     }
 
     #[test]

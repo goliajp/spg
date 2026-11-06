@@ -28,10 +28,12 @@ pub(crate) fn type_oid(cat: &Catalog, key: &str) -> i64 {
     )
 }
 
-/// The element type of a user type's array type, by OID.
+/// The element type of a user type's or a relation's array type, by OID.
 pub(crate) fn array_element_oid(cat: &Catalog, oid: i64) -> Option<i64> {
     let key = cat.object_for_oid(spg_storage::OidClass::ArrayType, u32::try_from(oid).ok()?)?;
-    cat.oid_of(spg_storage::OidClass::Type, key).map(i64::from)
+    (cat.oid_of(spg_storage::OidClass::Type, key))
+        .or_else(|| cat.row_type_oid(key))
+        .map(i64::from)
 }
 
 /// The OID of a composite type's `pg_class` row.

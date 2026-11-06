@@ -75,6 +75,11 @@ impl Catalog {
     pub(crate) fn follow_type_rename(&mut self, old: &str, new: &str) {
         self.move_oid(OidClass::Type, old, new);
         self.move_oid(OidClass::ArrayType, old, new);
+        self.retarget_signatures(old, new);
+    }
+
+    /// The signatures naming the type keyed `old`, or its array, name `new`.
+    pub(crate) fn retarget_signatures(&mut self, old: &str, new: &str) {
         let (was, now) = (display_key(old), display_key(new));
         for (key, _) in self.functions_using_type(old) {
             let Some(mut def) = self.functions.make_mut().remove(&key) else {

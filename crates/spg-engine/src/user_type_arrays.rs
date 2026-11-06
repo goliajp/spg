@@ -77,13 +77,20 @@ pub(crate) fn array_of(elem: DataType) -> Option<DataType> {
 
 /// The user type a written type name reaches, by key, and whether the name
 /// is its array's: `mood[]`, `_mood`, or `mood_array`, the parser's
-/// spelling of `mood[]`. A type of the exact name wins.
+/// spelling of `mood[]`; a table's or view's array type too. A type of the
+/// exact name wins.
 pub(crate) fn resolve_type_name(cat: &Catalog, written: &str) -> Option<(String, bool)> {
     // a written `public.` names public's type, not the search path's
     let key = |name: &str| cat.user_type_key(&spg_sql::namespace::written_key_from_text(name));
     if let Some(k) = key(written) {
         return Some((k, false));
     }
+    let key = |name: &str| {
+        key(name).or_else(|| {
+            let rel = crate::system_catalog::row_types::row_type_key(cat, name)?;
+            cat.array_type_oid(&rel).map(|_| rel)
+        })
+    };
     if let Some(stem) = written
         .strip_suffix("[]")
         .or_else(|| written.strip_suffix("_array"))
@@ -163,9 +170,14 @@ pub(crate) fn cast(
 }
 
 /// The name `pg_typeof` gives a cast to a user type's array, a column of
-/// one, or a call of a user function returning the type or its array.
+/// one, or a call of a user function returning the type or its array; an
+/// element of one of those arrays is of the type.
 pub(crate) fn typeof_name(e: &Expr, columns: &[ColumnSchema], cat: &Catalog) -> Option<String> {
     let key = match e {
+        Expr::ArraySubscript { target, .. } => {
+            let array = typeof_name(target, columns, cat)?;
+            return array.strip_suffix("[]").map(String::from);
+        }
         Expr::Cast {
             target: CastTarget::Named(n),
             ..
@@ -201,6 +213,12 @@ pub(crate) fn typeof_name(e: &Expr, columns: &[ColumnSchema], cat: &Catalog) -> 
 /// path finds this type by its bare name, else with its schema, `public`
 /// included.
 pub(crate) fn typeof_shown(cat: &Catalog, key: &str) -> String {
+    // a relation's row type, named as regtype names it
+    if let Some(shown) = (cat.row_type_oid(key))
+        .and_then(|oid| crate::system_catalog::row_types::row_type_name(cat, i64::from(oid)))
+    {
+        return shown;
+    }
     let q = crate::eval::strings::pg_quote_ident;
     let bare = spg_sql::namespace::bare_of(key);
     let held = cat

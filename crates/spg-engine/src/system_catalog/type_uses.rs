@@ -14,10 +14,15 @@ pub(super) fn type_use_dependencies(
     cat: &Catalog,
 ) -> Vec<((i64, i64, i32), (i64, i64, i32), &'static str)> {
     // a row type is internal to its relation, which is how pg_dump turns
-    // a dependency on the type into one on the table or view
-    let mut out: Vec<_> = (row_types::row_types(cat).into_iter())
-        .map(|(_, rel, ty)| ((1247, ty, 0), (1259, rel, 0), "i"))
-        .collect();
+    // a dependency on the type into one on the table or view; its array
+    // type is internal to it
+    let mut out = Vec::new();
+    for (key, rel, ty) in row_types::row_types(cat) {
+        out.push(((1247, ty, 0), (1259, rel, 0), "i"));
+        if let Some(arr) = cat.array_type_oid(&key) {
+            out.push(((1247, i64::from(arr), 0), (1247, ty, 0), "i"));
+        }
+    }
     for (key, def) in cat.functions_here() {
         let proc = function_oids::function_oid_of_key(cat, key);
         let mut used: Vec<i64> = proc_args::every_type_oid(cat, &def.args_repr)

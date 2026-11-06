@@ -174,7 +174,7 @@ fn a_statement_and_a_temporary_table_take_no_number_a_restart_would_not() {
         "{scratch}"
     );
     write(&mut a, "CREATE TABLE second (a int)");
-    assert_eq!(oid(&mut a, "second").parse::<u64>().unwrap(), first + 2);
+    assert_eq!(oid(&mut a, "second").parse::<u64>().unwrap(), first + 3);
 }
 
 #[test]

@@ -255,7 +255,7 @@ impl Catalog {
             .oids
             .iter()
             .filter(|((c, k), _)| {
-                (matches!(c, OidClass::Table | OidClass::RowType) && k == key)
+                (*c == OidClass::Table && k == key)
                     || (PER_TABLE.contains(c) && k.starts_with(&prefix))
             })
             .map(|(k, o)| (k.clone(), *o))

@@ -98,8 +98,9 @@ pub(crate) fn pg_type_rows(
             };
             r.values[2] = Value::BigInt(super::namespace_oid_for_relname(cat, &key));
             r.values[3] = Value::BigInt(roles.owner_oid(owner));
-            // typrelid
+            // typrelid, typarray
             r.values[11] = Value::BigInt(rel);
+            r.values[14] = Value::BigInt(cat.array_type_oid(&key).map_or(0, i64::from));
             Some(r)
         })
         .collect()

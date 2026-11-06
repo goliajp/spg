@@ -116,7 +116,7 @@ impl Catalog {
             self.forget_table_children(table_oid);
         }
         self.forget_oid(OidClass::Table, &key);
-        self.forget_oid(OidClass::RowType, &key);
+        self.forget_row_type(&key);
         self.drop_statistics_on(&key, None);
         self.forget_published_table(&key);
         // its triggers and rules go with it, or a table made later under the
@@ -162,7 +162,8 @@ impl Catalog {
         Arc::make_mut(&mut self.tables[idx]).schema_mut().name = new.to_string();
         self.by_name.make_mut().insert(new.to_string(), idx);
         self.move_oid(OidClass::Table, old, new);
-        self.move_oid(OidClass::RowType, old, new);
+        self.move_row_type(old, new);
+        self.retarget_signatures(old, new);
         for t in self.tables.iter_mut().map(Arc::make_mut) {
             for fk in &mut t.schema_mut().foreign_keys {
                 if fk.parent_table == old {
@@ -242,7 +243,8 @@ impl Catalog {
         }
         self.move_object_owner(NonTableKind::View, old, new);
         self.move_oid(OidClass::View, old, new);
-        self.move_oid(OidClass::RowType, old, new);
+        self.move_row_type(old, new);
+        self.retarget_signatures(old, new);
         self.retarget_type_uses(old, new);
         Ok(())
     }
@@ -259,7 +261,7 @@ impl Catalog {
                 self.forget_view_defaults(oid);
             }
             self.forget_oid(OidClass::View, name);
-            self.forget_oid(OidClass::RowType, name);
+            self.forget_row_type(name);
         }
         gone
     }
