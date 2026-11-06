@@ -20,6 +20,7 @@
 
 mod bind_error;
 mod copy_context;
+mod copy_freeze;
 mod fastpath;
 mod missing;
 mod position;
@@ -442,27 +443,14 @@ fn handle_pg_simple_query(
         wbuf.clear();
         return Ok(());
     }
-    // v7.17.0 Phase 2.3 — resolve per-statement deadline
-    // from the session `statement_timeout` GUC (default
-    // `0` → `CancelToken::none()`, hot path unchanged).
-    // v7.39 (query cancel) — arm this statement with the session's
-    // CancelRequest flag (cleared first: an idle-time cancel must not
-    // kill the NEXT statement, matching PG).
+    // the statement's deadline and cancel flag, cleared first so an idle
+    // cancel does not kill it
     conn_state
         .cancel_flag
         .store(false, std::sync::atomic::Ordering::Relaxed);
     let cancel = statement_cancel(settings, &conn_state.cancel_flag);
-    // v7.37.x (SPGS PROJ wire encode tax) — streaming simple-query
-    // SELECT. When the SQL is a pure read (first word == SELECT, no
-    // sequence-mutating function), bypass the materialising
-    // `execute_with_role → QueryResult::Rows { rows: Vec<Row> }` path
-    // and stream rows from the engine straight into `wbuf`. Saves the
-    // engine-side `Vec<Row>` allocation (25 k Row alloc + 125 k cell
-    // clone on the wire-probe PROJ shape) + the read-then-iterate
-    // tax in the response loop below. Non-streamable shapes
-    // (aggregate, ORDER BY, DISTINCT, subqueries, …) bail out of the
-    // streaming engine pass and the caller's `Vec<Row>` path still
-    // runs them.
+    // a plain SELECT streams its rows into `wbuf` without collecting them
+    // first; a shape that cannot stream falls back to the collecting path
     let streaming_select_attempt = {
         let trimmed_start = sql.trim_start();
         let first = trimmed_start.split_ascii_whitespace().next().unwrap_or("");
@@ -5860,6 +5848,10 @@ fn handle_copy_from_file(
             return Ok(());
         }
     };
+    let freeze = (&spec.options, spec.table.as_str(), spec.table_qualified);
+    if let Some(e) = copy_freeze::refusal(state, conn_state, freeze, tx_state)? {
+        return send_engine_error(stream, &e);
+    }
     let rows = match reader.read_all(&data) {
         Ok(r) => r,
         Err(e) => {
@@ -6215,6 +6207,11 @@ fn handle_copy_from_stdin(
         body.extend_from_slice(&0u16.to_be_bytes());
     }
     send_msg(stream, b'G', &body)?;
+    let freeze = (&spec.options, spec.table.as_str(), spec.table_qualified);
+    if let Some(e) = copy_freeze::refusal(state, conn_state, freeze, tx_state)? {
+        send_engine_error(stream, &e)?;
+        return drain_copy_in_frames(stream);
+    }
 
     // `ON_ERROR set_null` (an SPG extension) is per-row: a bad row must
     // not poison the rest, and an error inside an engine transaction

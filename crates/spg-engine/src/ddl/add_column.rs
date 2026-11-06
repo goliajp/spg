@@ -84,7 +84,6 @@ impl Engine {
         } else if nullable || row_count == 0 {
             Value::Null
         } else {
-            // PG's wording (23502)
             return Err(EngineError::Unsupported(alloc::format!(
                 "column \"{col_name}\" of relation \"{rel}\" contains null values",
                 rel = spg_sql::namespace::relname(tbl)
@@ -121,6 +120,7 @@ impl Engine {
         }
         if generated {
             self.regenerate_table(&table_key)?;
+            self.note_fresh_table(&table_key, false);
         }
         if let Some(key) = inline_key {
             self.alter_add_table_constraint(tbl, key, spg_sql::ast::SrcToken::NONE)?;
@@ -217,7 +217,7 @@ impl Engine {
             .get_by_key_mut(key)
             .expect("the column was just added")
             .set_column_values(pos, values);
-        // and its indexes are built again, as after any rewrite
+        self.note_fresh_table(key, false);
         self.measure_rebuilt(key, None, false);
         Ok(())
     }

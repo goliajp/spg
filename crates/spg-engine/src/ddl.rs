@@ -3809,10 +3809,10 @@ impl Engine {
         }
         schema.unlogged = stmt.unlogged;
         self.active_catalog_mut().create_table(schema)?;
+        self.note_fresh_table(&table_name, true);
         self.create_identity_sequences(&table_name, identity_specs)?;
         self.serials_take_defaults(&table_name, None);
-        // v7.39 (round 621) — the indexes an `INCLUDING INDEXES` asked for,
-        // created once the table they sit on exists.
+        // the indexes an `INCLUDING INDEXES` asked for
         for mut ci in like_indexes {
             ci.table = table_name.clone();
             self.exec_create_index(ci)?;
@@ -4121,9 +4121,9 @@ impl Engine {
         }
         schema.unlogged = stmt.unlogged;
         self.active_catalog_mut().create_table(schema)?;
+        self.note_fresh_table(&stmt.name, true);
         self.install_partition_constraint_indexes(&stmt.name)?;
-        // Replay parent's CREATE INDEX templates against the new
-        // child so every parent-declared index materialises now.
+        // the parent's indexes, built on the new child now
         for tmpl in &index_template_sources {
             self.execute_partition_index_template(&stmt.name, tmpl)?;
         }
@@ -6358,12 +6358,7 @@ impl Engine {
         schema.unlogged = s.unlogged;
         let cat = self.active_catalog_mut();
         cat.create_table(schema).map_err(EngineError::Storage)?;
-        // v7.38.19 — the materialised row count is the statement's
-        // answer, not a detail. PG tags CTAS and CREATE MATERIALIZED
-        // VIEW `SELECT <n>`, and a driver reads that to learn how many
-        // rows it wrote. Returning 0 here made every CTAS report writing
-        // nothing while writing the right rows -- silent, and the wrong
-        // half is the one a program acts on.
+        // the rows written are the statement's answer: `SELECT <n>`
         let mut materialised = 0usize;
         if s.with_data {
             let table = cat
@@ -6385,6 +6380,7 @@ impl Engine {
                 self.world.matview_maintainable.insert(s.name.clone(), base);
             }
         }
+        self.note_fresh_table(&s.name, true);
         Ok(QueryResult::CommandOk {
             affected: materialised,
             modified_catalog: self.catalog_change_is_committed(),

@@ -100,11 +100,8 @@ pub enum CopyLogVerbosity {
     Silent,
 }
 
-/// Options for `COPY … TO STDOUT [WITH] (…)`. Defaults reproduce the
-/// bare `COPY … TO STDOUT` text-format behaviour, so an empty option
-/// list is a no-op. `delimiter` / `null_str` / `quote` fall back to the
-/// per-format defaults (text: `\t` / `\N`; csv: `,` / `` / `"`) when
-/// unset.
+/// A COPY's `WITH (…)` options; the default is a bare text-format COPY.
+/// Unset `delimiter`, `null_str` and `quote` take the format's defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CopyOptions {
     pub format: CopyFormat,
@@ -115,21 +112,17 @@ pub struct CopyOptions {
     pub delimiter: Option<char>,
     pub null_str: Option<String>,
     pub quote: Option<char>,
-    /// v7.39 (round 247) — CSV `ESCAPE`: the character that precedes a
-    /// quote (or itself) inside a quoted cell. Defaults to the quote
-    /// character (PG's doubling behavior).
+    /// CSV `ESCAPE`: what precedes a quote (or itself) inside a quoted
+    /// cell; by default the quote character, doubled.
     pub escape: Option<char>,
-    /// v7.39 (round 247) — CSV `FORCE_QUOTE (col, …)` / `FORCE_QUOTE *`:
-    /// columns whose non-NULL cells always quote. `Some(vec![])` is the
-    /// `*` spelling (every column).
+    /// CSV `FORCE_QUOTE (col, …)`: columns whose non-NULL cells always
+    /// quote; `Some(vec![])` is `FORCE_QUOTE *`, every column.
     pub force_quote: Option<Vec<String>>,
-    /// v7.39 (round 265) — CSV `FORCE_NOT_NULL (col, …)`: for these
-    /// columns an UNQUOTED empty field reads as the empty string rather
-    /// than NULL (probed). COPY FROM only.
+    /// CSV `FORCE_NOT_NULL (col, …)` (COPY FROM only): for these columns
+    /// an unquoted empty field reads as the empty string, not NULL.
     pub force_not_null: Option<Vec<String>>,
-    /// v7.39 (round 265) — CSV `FORCE_NULL (col, …)`: for these columns
-    /// a QUOTED empty field (`""`) also reads as NULL (probed). COPY
-    /// FROM only.
+    /// CSV `FORCE_NULL (col, …)` (COPY FROM only): for these columns a
+    /// quoted empty field (`""`) also reads as NULL.
     pub force_null: Option<Vec<String>>,
     /// `ON_ERROR` (COPY FROM only); `None` when the statement did not
     /// write it — PostgreSQL refuses even `ON_ERROR stop` on a COPY TO.
@@ -142,6 +135,8 @@ pub struct CopyOptions {
     /// SPG extension `SKIP n` (COPY FROM only): drop the first `n` data
     /// rows.
     pub skip: u64,
+    /// `FREEZE` (COPY FROM only): load the rows already frozen.
+    pub freeze: bool,
 }
 
 /// Renders the parenthesised option list, `WITH (…)` included, or
@@ -211,6 +206,9 @@ impl fmt::Display for CopyOptions {
         }
         if self.skip > 0 {
             parts.push(format!("SKIP {}", self.skip));
+        }
+        if self.freeze {
+            parts.push("FREEZE true".to_string());
         }
         if parts.is_empty() {
             return Ok(());

@@ -107,8 +107,7 @@ pub fn parse_copy_to_file(sql: &str) -> Option<CopyToFileSpec> {
     }
 }
 
-/// v7.39 (round 265) — the COPY option rules that depend on DIRECTION,
-/// probed against live PG18.4:
+/// The COPY option rules that depend on direction, as in PostgreSQL:
 ///
 ///   * `FORCE_QUOTE` is COPY TO only; `FORCE_NOT_NULL` and `FORCE_NULL`
 ///     are COPY FROM only. PG checks the CSV requirement FIRST, so a
@@ -150,10 +149,8 @@ pub fn validate_copy_option_direction(
             return Err(wrong_way(name));
         }
     }
-    // 9.0.3 — the options that only make sense while reading rows in.
-    // PostgreSQL 18.6: `ON_ERROR` names itself; `HEADER match` answers
-    // `cannot use "match" with HEADER in COPY TO`. `SKIP` and `FORMAT
-    // json` are SPG's own and follow the same rule.
+    // the options only reading rows in can use; `SKIP` and `FORMAT json`
+    // are SPG's own
     if to_direction {
         if options.on_error.is_some() {
             return Err(wrong_way("ON_ERROR"));
@@ -163,13 +160,14 @@ pub fn validate_copy_option_direction(
                 "cannot use \"match\" with HEADER in COPY TO".into(),
             ));
         }
-        if options.skip > 0 {
-            return Err(wrong_way("SKIP"));
-        }
-        if options.format == spg_sql::ast::CopyFormat::Json {
-            return Err(crate::EngineError::Unsupported(
-                "COPY FORMAT json cannot be used with COPY TO".into(),
-            ));
+        let json = options.format == spg_sql::ast::CopyFormat::Json;
+        let from_only = [
+            (options.freeze, "FREEZE"),
+            (options.skip > 0, "SKIP"),
+            (json, "FORMAT json"),
+        ];
+        if let Some((_, name)) = from_only.iter().find(|(set, _)| *set) {
+            return Err(wrong_way(name));
         }
     }
     Ok(())

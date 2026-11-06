@@ -178,15 +178,10 @@ impl Engine {
         tx_id: TxId,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        // v7.38 P0 元机制 A — establish the per-engine injection
-        // scope for the duration of this execute. The guard pops
-        // the store on drop so nested or sibling engines don't see
-        // ours. No-op in release builds (feature off).
+        // this engine's injection scope, popped on drop (no-op in release builds)
         let _inj = self.enter_injection_scope();
         let _stack = crate::stack_depth::enter();
-        // v7.39 (read01 round 46) — NOTICEs are per-statement: clear the
-        // buffer here so one statement's "…, skipping" can never leak into
-        // the next one's NoticeResponse batch.
+        // notices are per statement
         self.sess_mut().pending_notices.clear();
         let saved = self.current_tx;
         self.current_tx = Some(tx_id);
@@ -3565,6 +3560,9 @@ impl Engine {
         let qualified = table.trim().rsplit_once('.').is_some();
         let key = spg_sql::namespace::key_from_text(table);
         let target = self.copy_target(crate::IMPLICIT_TX, &key, qualified, columns)?;
+        if options.freeze {
+            self.check_copy_freeze(crate::IMPLICIT_TX, &key, qualified)?;
+        }
         let rows =
             crate::copy_from::CopyFromReader::new(options, &target)?.read_all(data.as_ref())?;
         let mut errors = crate::copy_from::CopyRowErrors::new(options);

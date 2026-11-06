@@ -200,8 +200,6 @@ impl Engine {
         only: bool,
         cascade: bool,
     ) -> Result<QueryResult, EngineError> {
-        // v7.39 (round 647) — PG18: TRUNCATE of a parent empties its children
-        // too, `ONLY` the parent alone, and is an error on a partitioned one.
         // a view or a sequence is a relation TRUNCATE cannot empty
         for n in tables {
             let cat = self.active_catalog();
@@ -285,6 +283,7 @@ impl Engine {
             t.truncate();
             let key = t.schema().name.clone();
             self.forget_measurements(&key);
+            self.note_fresh_table(&key, false);
             emptied.push(key);
         }
         if restart_identity {

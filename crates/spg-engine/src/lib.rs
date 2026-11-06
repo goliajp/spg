@@ -68,6 +68,7 @@ mod constfold;
 mod constraints;
 mod conversions;
 pub mod copy;
+mod copy_freeze;
 pub mod copy_from;
 mod copy_triggers;
 pub mod cost_counters;
@@ -1016,6 +1017,8 @@ struct TxState {
     /// and only those, as PostgreSQL does.
     deferred_fk_keys:
         alloc::collections::BTreeMap<(String, Vec<usize>), alloc::collections::BTreeSet<String>>,
+    /// the tables COPY FREEZE may load (see `copy_freeze`)
+    fresh_tables: copy_freeze::FreshTables,
 }
 
 /// A frozen read-only view of the engine's committed state, from
@@ -1106,11 +1109,7 @@ pub(crate) struct SessionBag {
     /// Next descriptor number to hand out. PG starts at 0 and counts up
     /// within a transaction, restarting once the transaction ends.
     pub(crate) lo_next_fd: i32,
-    /// v7.39 (round 321, V54) — open server-side cursors. They lived on
-    /// the shared engine until now, i.e. in ONE namespace for every
-    /// connection: two clients could not both `DECLARE c`, a `FETCH`
-    /// could read another client's rows, and `CLOSE ALL` closed
-    /// everybody's.
+    /// This connection's open cursors.
     pub(crate) cursors: BTreeMap<String, cursor::OpenCursor>,
     /// v7.39 (round 347, M2) — MySQL's `LAST_INSERT_ID()`. Per SESSION
     /// from the start (r277/r279/r283 each paid for landing per-connection

@@ -189,6 +189,7 @@ mod e2e_conversions_920;
 mod e2e_copied_tx_merge_920;
 mod e2e_copy_bool_on_920;
 mod e2e_copy_errors_round91;
+mod e2e_copy_freeze_920;
 mod e2e_copy_from_file_wire_round251;
 mod e2e_copy_from_wire_round250;
 #[allow(

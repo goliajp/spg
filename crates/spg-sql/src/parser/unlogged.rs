@@ -7,7 +7,7 @@ use crate::ast::Statement;
 use crate::lexer::Token;
 
 /// A refusal PostgreSQL's grammar raises without a position.
-fn unplaced(message: &str) -> ParseError {
+pub(super) fn unplaced(message: &str) -> ParseError {
     ParseError {
         message: String::from(message),
         token_pos: usize::MAX,

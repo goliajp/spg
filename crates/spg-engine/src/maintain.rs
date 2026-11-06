@@ -76,6 +76,9 @@ impl Engine {
         };
         let clusters = kind == MaintainKind::ClusterRelation;
         for (key, index) in &rebuilt {
+            if clusters {
+                self.note_fresh_table(key, false);
+            }
             self.measure_rebuilt(key, index.as_deref(), clusters);
         }
         Ok(QueryResult::CommandOk {

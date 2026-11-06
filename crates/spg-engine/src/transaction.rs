@@ -592,13 +592,8 @@ impl Engine {
         if self.tx_catalogs.contains_key(&tx_id) {
             return Err(EngineError::TransactionAlreadyOpen);
         }
-        // v7.39 (read01 round 118, B3) — `BEGIN ISOLATION LEVEL …` applies the
-        // level for THIS transaction (PG scopes it to the block, reverting to
-        // the default at COMMIT/ROLLBACK). Set it before the RR/SER snapshot is
-        // cached below so a fresh `BEGIN ISOLATION LEVEL REPEATABLE READ` freezes
-        // its view without a preceding `SET TRANSACTION`.
-        // v7.39 — and when it does NOT name one, take the session default
-        // rather than leaving whatever the previous transaction set.
+        // the level this BEGIN names, else the session default; set before
+        // the snapshot below is cached
         self.sess_mut().current_isolation_level =
             isolation.unwrap_or_else(|| self.default_isolation_level());
         // v7.39 — same rule for the read/write mode: what the statement
@@ -621,10 +616,7 @@ impl Engine {
         // `tx_id = 0` and the tx would not recognise its own writes.
         let v = self.begin_writer_version();
         self.tx_writer_versions.insert(tx_id, v);
-        // v7.37.15 Phase E — cache an MVCC snapshot at BEGIN for
-        // REPEATABLE READ / SERIALIZABLE so the tx sees a frozen
-        // view across statements. READ COMMITTED (the default)
-        // gets None so every statement uses a fresh snapshot.
+        // REPEATABLE READ and SERIALIZABLE keep the snapshot taken here
         let cached_snapshot = match self.sess().current_isolation_level {
             spg_sql::ast::IsolationLevel::RepeatableRead
             | spg_sql::ast::IsolationLevel::Serializable => Some(self.current_snapshot()),
@@ -682,6 +674,7 @@ impl Engine {
                 stamped_world: false,
                 // r196 — the BEGIN-time clone IS the current base.
                 rebased_at_epoch: self.world.commit_epoch,
+                fresh_tables: crate::copy_freeze::FreshTables::default(),
             },
         );
         self.publish_tx(tx_id);
@@ -1336,6 +1329,7 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
+        self.with_fresh_tables(|f| f.savepoint(&name));
         // 9.2.0 (N4) — an in-place transaction marks a savepoint with a
         // writer version of its own: what is written after it carries that
         // version, so ROLLBACK TO takes back exactly that. A name already
@@ -1407,6 +1401,7 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
+        self.with_fresh_tables(|f| f.rollback_to(name));
         // one made while the transaction wrote in place, unless a later one
         // on its copy has the name
         let on_copy = self
@@ -1472,6 +1467,7 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
+        self.with_fresh_tables(|f| f.release(name));
         let on_copy = self
             .tx_catalogs
             .get(&tx_id)

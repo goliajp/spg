@@ -291,6 +291,7 @@ impl Engine {
         }
         // PostgreSQL writes the table out again and builds its indexes anew
         if rewrites {
+            self.note_fresh_table(&key, false);
             self.measure_rebuilt(&key, None, false);
         }
         Ok(())

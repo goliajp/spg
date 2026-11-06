@@ -206,6 +206,7 @@ mod e2e_constraint_names_920;
 mod e2e_constraintdef_pretty_round311;
 mod e2e_constraintdef_round290;
 mod e2e_convert_from_to;
+mod e2e_copy_freeze_920;
 mod e2e_copy_from_csv;
 mod e2e_copy_from_file_round249;
 mod e2e_copy_options_round247;

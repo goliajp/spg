@@ -11343,19 +11343,17 @@ impl Parser {
                         opts.header_match = true;
                     }
                     CopyBoolOrWord::Word(_) => {
-                        return Err(
-                            self.err(String::from("header requires a Boolean value or \"match\""))
-                        );
+                        let wrong = "header requires a Boolean value or \"match\"";
+                        return Err(unlogged::unplaced(wrong));
                     }
                 }
             }
             "freeze" => {
                 self.claim_copy_option(seen, "freeze")?;
-                // r1066 (7.38 S5.1) — pgbench 14+ loads with `COPY … WITH
-                // (FREEZE ON)`. The hint's PG effect is vacuum bookkeeping
-                // on a freshly created/truncated table; SPG's per-statement
-                // visibility makes it a faithful no-op.
-                self.copy_option_bool_or_word()?;
+                let CopyBoolOrWord::Bool(on) = self.copy_option_bool_or_word()? else {
+                    return Err(unlogged::unplaced("freeze requires a Boolean value"));
+                };
+                opts.freeze = on;
             }
             "delimiter" => {
                 self.claim_copy_option(seen, "delimiter")?;
@@ -11470,6 +11468,7 @@ impl Parser {
             }
             "freeze" => {
                 self.claim_copy_option(seen, "freeze")?;
+                opts.freeze = true;
             }
             "delimiter" | "quote" | "escape" | "null" => {
                 if matches!(self.peek(), Token::As) {
@@ -11559,19 +11558,15 @@ impl Parser {
                 return Ok(CopyBoolOrWord::Bool(on));
             }
             Token::Integer(n) => {
-                let n = *n;
+                let n = n.to_string();
                 self.advance();
-                return match n {
-                    0 => Ok(CopyBoolOrWord::Bool(false)),
-                    1 => Ok(CopyBoolOrWord::Bool(true)),
-                    _ => Err(self.err(String::from("requires a Boolean value"))),
-                };
+                n
             }
             _ => self.copy_option_word()?,
         };
         Ok(match v.as_str() {
-            "on" | "true" => CopyBoolOrWord::Bool(true),
-            "off" | "false" => CopyBoolOrWord::Bool(false),
+            "on" | "true" | "1" => CopyBoolOrWord::Bool(true),
+            "off" | "false" | "0" => CopyBoolOrWord::Bool(false),
             _ => CopyBoolOrWord::Word(v),
         })
     }
