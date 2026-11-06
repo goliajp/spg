@@ -10,7 +10,12 @@
 
 use super::*;
 
+mod counts;
 mod reg;
+
+use counts::{
+    LEXEME_COUNT_EXTENDED, elem_count_len, marked_count_len, write_elem_count, write_marked_count,
+};
 
 /// Per-table deserialize body — schema, rows, indices. Pulled out of
 /// `Catalog::deserialize` to keep the latter under the line-budget lint
@@ -1866,7 +1871,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         // Multirange: [u16 count][per range: u8 flags + bounds], estimated
         // at 16 B per non-empty bound
         Value::Multirange { ranges, .. } => {
-            let mut n = 2;
+            let mut n = elem_count_len(ranges.len());
             for r in ranges {
                 n += 1; // flags
                 if r.lower.is_some() {
@@ -1915,7 +1920,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         // lex: u16 word_len + utf-8 word + u16 pos_count + (u16
         // LE * pos_count) + u8 weight].
         Value::TsVector(lexs) => {
-            let mut n = 2;
+            let mut n = marked_count_len(lexs.len(), LEXEME_COUNT_EXTENDED.len());
             for l in lexs {
                 n += 2 + l.word.len() + 2 + 2 * l.positions.len() + 1;
             }
@@ -2589,8 +2594,8 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         // scalar tags). RangeKind is on the DataType slot, not
         // repeated per range.
         (Value::Multirange { kind: _, ranges }, DataType::Multirange(_)) => {
-            let count = u16::try_from(ranges.len()).expect("multirange ≤ 65k ranges");
-            out.extend_from_slice(&count.to_le_bytes());
+            // flags use the low five bits, so the marker is no range's
+            write_elem_count(out, ranges.len());
             for r in ranges {
                 let mut flags: u8 = 0;
                 if r.empty {
@@ -2809,11 +2814,19 @@ macro_rules! tagless_values {
     };
 }
 
+/// A value with no tag of its own, written outside a column (a row in the
+/// redo log): its data type, then its body.
+const TYPED_BODY_TAG: u8 = 72;
+
 pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
     match v {
-        // no tag of its own: a column's rows and its default encode it by
-        // the column's type (`write_value_body`, `write_default`)
-        tagless_values!() => unreachable!("{v:?} has no schema-less codec tag"),
+        // no tag of its own: its type, then the body its column would hold
+        tagless_values!() => {
+            let ty = v.data_type().expect("a tagless value has a type");
+            out.push(TYPED_BODY_TAG);
+            write_data_type(out, ty);
+            write_value_body(out, v, ty);
+        }
         // v7.38 (read01, T9) — a composite is transient: encoded as absent.
         Value::Composite(_) => out.push(0),
         Value::Void => out.push(0),
@@ -3226,8 +3239,7 @@ fn write_hstore_body(out: &mut Vec<u8>, pairs: &[(String, Option<String>)]) {
 /// v7.12.0: shared tsvector body writer (used by both dense and
 /// schema-agnostic codecs).
 fn write_tsvector_body(out: &mut Vec<u8>, lexs: &[TsLexeme]) {
-    let count = u16::try_from(lexs.len()).expect("tsvector ≤ 65k lexemes");
-    out.extend_from_slice(&count.to_le_bytes());
+    write_marked_count(out, lexs.len(), &LEXEME_COUNT_EXTENDED);
     for l in lexs {
         // v7.27 — escaped length (codec sweep, round-21).
         write_bytes_escaped(out, l.word.as_bytes());
@@ -3308,30 +3320,6 @@ pub(crate) fn write_u64(out: &mut Vec<u8>, n: u64) {
 /// A u16 length of `0xFFFF` says the real length follows as a u32 (v46 on);
 /// older containers may hold a plain 0xFFFF length, so decoding checks the version.
 pub(crate) const STR_LEN_ESCAPE: u16 = u16::MAX;
-
-/// An array's element count: a u16 below 0xFFFF, else 0xFFFF, the byte
-/// [`ELEM_COUNT_EXTENDED`] and a u32. Every array body this is used for
-/// starts each element with a null flag (0 or 1), so an older array of
-/// exactly 0xFFFF elements, written as a plain u16, is still read as one.
-const ELEM_COUNT_EXTENDED: u8 = 0xA5;
-
-fn write_elem_count(out: &mut Vec<u8>, n: usize) {
-    match u16::try_from(n) {
-        Ok(short) if short < u16::MAX => write_u16(out, short),
-        _ => {
-            write_u16(out, u16::MAX);
-            out.push(ELEM_COUNT_EXTENDED);
-            write_u32(
-                out,
-                u32::try_from(n).expect("an array fits in u32 elements"),
-            );
-        }
-    }
-}
-
-const fn elem_count_len(n: usize) -> usize {
-    if n < u16::MAX as usize { 2 } else { 7 }
-}
 
 /// The encoded length of an array whose elements are `width` bytes each.
 fn fixed_array_len<T>(items: &[Option<T>], width: usize) -> usize {
@@ -3721,14 +3709,6 @@ impl<'a> Cursor<'a> {
     pub(crate) fn read_u16(&mut self) -> Result<u16, StorageError> {
         let s = self.take(2)?;
         Ok(u16::from_le_bytes([s[0], s[1]]))
-    }
-    pub(crate) fn read_elem_count(&mut self) -> Result<usize, StorageError> {
-        let short = self.read_u16()?;
-        if short == u16::MAX && self.buf.get(self.pos) == Some(&ELEM_COUNT_EXTENDED) {
-            self.pos += 1;
-            return Ok(self.read_u32()? as usize);
-        }
-        Ok(usize::from(short))
     }
     pub(crate) fn read_u32(&mut self) -> Result<u32, StorageError> {
         let s = self.take(4)?;
@@ -4481,7 +4461,7 @@ impl<'a> Cursor<'a> {
             // range read u8 flags and optional bounds via
             // read_value (schema-agnostic).
             DataType::Multirange(kind) => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut ranges: Vec<RangeSpan> = Vec::with_capacity(count);
                 for _ in 0..count {
                     let flags = self.read_u8()?;
@@ -4690,7 +4670,7 @@ impl<'a> Cursor<'a> {
 
     /// v7.12.0 — read a tsvector body emitted by `write_tsvector_body`.
     pub(crate) fn read_tsvector_body(&mut self) -> Result<Vec<TsLexeme>, StorageError> {
-        let count = self.read_u16()? as usize;
+        let count = self.read_marked_count(&LEXEME_COUNT_EXTENDED)?;
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
             let word = self.read_str_escaped_v47()?;
@@ -4753,6 +4733,10 @@ impl<'a> Cursor<'a> {
         match tag {
             0 => Ok(Value::Null),
             68 => self.read_reg_tagged(),
+            TYPED_BODY_TAG => {
+                let ty = self.read_data_type()?;
+                self.read_value_body(ty)
+            }
             69 => self.read_reg_array_tagged(),
             1 => Ok(Value::Int(self.read_i32()?)),
             2 => Ok(Value::BigInt(self.read_i64()?)),
