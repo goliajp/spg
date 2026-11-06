@@ -2006,7 +2006,8 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
             8 + if n.len() >= STR_LEN_ESCAPE as usize { 6 } else { 2 } + n.len()
         }
         Value::RegArray(_, items) => crate::reg_array::tagged_len(items) - 1,
-        Value::Tid(..) | Value::Cid(_) => 0,
+        Value::Tid(..) => 16,
+        Value::Cid(_) => 8,
         Value::Null => 0,
         // v7.37.5 β-P2 — INTERVAL is a 16-byte fixed body:
         // 8 i64 micros + 4 i32 days + 4 i32 months. PG byte-equal
@@ -2148,6 +2149,11 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             out.extend_from_slice(&n.to_le_bytes())
         }
         (Value::Xid(x), DataType::Xid) => out.extend_from_slice(&i64::from(*x).to_le_bytes()),
+        (Value::Tid(block, offset), DataType::Tid) => {
+            out.extend_from_slice(&i64::from(*block).to_le_bytes());
+            out.extend_from_slice(&i64::from(*offset).to_le_bytes());
+        }
+        (Value::Cid(c), DataType::Cid) => out.extend_from_slice(&i64::from(*c).to_le_bytes()),
         (Value::RegClass(oid, _), DataType::RegClass)
         | (Value::RegType(oid, _), DataType::RegType)
         | (Value::RegProc(oid, _), DataType::RegProc)
@@ -2627,12 +2633,9 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         (Value::TsVector(lexs), DataType::TsVector) => write_tsvector_body(out, lexs),
         // v7.12.0: tsquery dense body — prefix-coded tree.
         (Value::TsQuery(ast), DataType::TsQuery) => write_tsquery_body(out, ast),
-        // v7.17.0: UUID dense body — raw 16 bytes (RFC 4122 byte
-        // order). No length prefix; the type's fixed width makes
-        // the codec stateless.
+        // uuid: the raw 16 bytes, RFC 4122 order, no length prefix
         (Value::Uuid(b), DataType::Uuid) => out.extend_from_slice(&b[..]),
-        // v7.17.0 Phase 3.P0-32: TIME dense body — i64 LE
-        // microseconds since 00:00:00.
+        // time: i64 LE microseconds since midnight
         (Value::Time(us), DataType::Time) => out.extend_from_slice(&us.to_le_bytes()),
         // v7.17.0 Phase 3.P0-33: YEAR dense body — u16 LE.
         (Value::Year(y), DataType::Year) => out.extend_from_slice(&y.to_le_bytes()),
@@ -2811,6 +2814,8 @@ macro_rules! tagless_values {
             | Value::Xml(_)
             | Value::Char1(_)
             | Value::MoneyArray(_)
+            | Value::Tid(..)
+            | Value::Cid(_)
     };
 }
 
@@ -2834,7 +2839,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
             reg::write_tagged(out, v);
         }
         Value::RegArray(e, items) => crate::reg_array::write_tagged(out, *e, items),
-        Value::Tid(..) | Value::Xid(_) | Value::Cid(_) => out.push(0),
+        Value::Xid(_) => out.push(0),
         Value::Null => out.push(0),
         Value::SmallInt(n) => {
             out.push(7);
@@ -3866,19 +3871,11 @@ impl<'a> Cursor<'a> {
                 Ok(Value::SmallInt(i16::from_le_bytes([s[0], s[1]])))
             }
             DataType::Int => Ok(Value::Int(self.read_i32()?)),
-            // v7.39 (round 640) — xid8 rides in a BigInt cell; so does
-            // xid, but it reads back as the Value::Xid round 512 already
-            // gave the type, so a stored column and a `'5'::xid` literal
-            // are the same thing to everything downstream.
+            // xid8 rides in a BigInt cell; so does xid, read back as Value::Xid
             DataType::BigInt | DataType::Xid8 | DataType::Oid => {
                 Ok(Value::BigInt(self.read_i64()?))
             }
             DataType::Xid => Ok(Value::Xid(self.read_i64()? as u32)),
-            // 9.0.0 — `tid` and `cid` are the types of the VIRTUAL system
-            // columns (`ctid`, `cmin`, `cmax`), which are never stored, so
-            // no on-disk cell has ever had one of these declared types.
-            // They are here because the decoder must answer for every
-            // variant, not because a catalog can reach them.
             DataType::Tid => Ok(Value::Tid(self.read_i64()? as u32, self.read_i64()? as u32)),
             DataType::Cid => Ok(Value::Cid(self.read_i64()? as u32)),
             // an object-identifier column: the oid, and the name it read

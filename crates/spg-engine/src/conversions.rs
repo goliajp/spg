@@ -2369,13 +2369,12 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "macaddr" => DataType::Macaddr,
         "macaddr8" => DataType::Macaddr8,
         "pg_lsn" => DataType::PgLsn,
-        // v7.39 (read01 varbit.c) — the B'...' literal's internal target.
-        // 9.0.0 — and it is the FIXED-width type. PostgreSQL 18.6 types
-        // `B'101'` as `"bit"`, and this said `bit varying`, so `\gdesc`
-        // and `pg_typeof` both named the wrong one of the two types the
-        // one `Value::BitString` stands for. The width is 0 because the
-        // target does not carry one; the VALUE carries the bits, and
-        // nothing reads the width off this.
+        "tid" => DataType::Tid,
+        "cid" => DataType::Cid,
+        "oidvector" => DataType::OidVector,
+        "int2vector" => DataType::Int2Vector,
+        // `B'101'` is the fixed-width `bit`, as PostgreSQL types it; its value
+        // carries the width
         "__bit_literal" => DataType::Bit(0),
         // v7.39 (round 640) — a transaction id has its own identity now.
         // The name used to resolve to `bigint`, which is why
@@ -5507,12 +5506,7 @@ pub(crate) fn coerce_value(
             Some(Value::text(format_path(&points, closed)))
         }
         (Value::Polygon(points), DataType::Text) => Some(Value::text(format_polygon(&points))),
-        // v7.37.5 δ — Text → Multirange. Accepts `{}` empty and
-        // `{[a,b),[c,d),...}` comma-separated ranges; each
-        // subrange parses with the parent kind.
-        // v7.39 (round 256) — `range::<type>multirange`: PG casts a range
-        // to the one-element multirange containing it (an empty range
-        // gives the empty multirange).
+        // a range casts to the multirange holding just it (none when empty)
         (ref rv @ Value::Range { kind: rk, .. }, DataType::Multirange(kind)) => {
             if rk != kind {
                 return Err(EngineError::Eval(EvalError::TypeMismatch {
@@ -5525,12 +5519,15 @@ pub(crate) fn coerce_value(
             }
             crate::eval::binop::range_as_multirange(rv)
         }
+        (
+            Value::Text(s),
+            DataType::Tid | DataType::Cid | DataType::OidVector | DataType::Int2Vector,
+        ) => Some(
+            crate::eval::cast::catalog_columns::from_text(&s, expected)
+                .map_err(EngineError::Eval)?,
+        ),
         (Value::Text(s), DataType::Multirange(kind)) => match parse_multirange_str(&s, kind) {
-            // v7.39 (round 231) — a multirange is normalized whatever built
-            // it. The constructor function already sorted / merged / dropped
-            // empties; the text cast kept the literal's spans verbatim, so
-            // `'{[1,3),[3,5)}'::int4multirange` printed back two adjacent
-            // spans where PG prints the merged `{[1,5)}`.
+            // normalized however it was built: `'{[1,3),[3,5)}'` is `{[1,5)}`
             Some(ranges) => Some(Value::Multirange {
                 kind,
                 ranges: crate::eval::binop::normalize_multirange_spans(kind, &ranges),
