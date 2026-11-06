@@ -1783,7 +1783,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         // v7.10.9: TEXT[] on-disk shape — [u16 count][per element:
         // u8 null flag + (when non-null) u16 len + utf-8 bytes].
         Value::TextArray(items) => {
-            let mut n = 2; // count prefix
+            let mut n = elem_count_len(items.len());
             for item in items {
                 n += 1; // null flag
                 if let Some(s) = item {
@@ -1794,99 +1794,35 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         }
         // v7.11.12: INT[] / BIGINT[] — [u16 count][per element:
         // u8 null + (when non-null) fixed-width LE].
-        Value::IntArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 5 } else { 1 })
-                .sum::<usize>()
-        }
-        Value::BigIntArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 9 } else { 1 })
-                .sum::<usize>()
-        }
+        Value::IntArray(items) => fixed_array_len(items, 4),
+        Value::BigIntArray(items) => fixed_array_len(items, 8),
         // v7.37.5 β-P4: INTERVAL[] — [u16 count][per elem: u8 null +
         // (when non-null) 16-byte interval body].
-        Value::IntervalArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 17 } else { 1 })
-                .sum::<usize>()
-        }
+        Value::IntervalArray(items) => fixed_array_len(items, 16),
         // v7.37.5 γ — fixed-width per-element bodies.
-        Value::BoolArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 2 } else { 1 })
-                .sum::<usize>()
-        }
-        Value::SmallIntArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 3 } else { 1 })
-                .sum::<usize>()
-        }
+        Value::BoolArray(items) => fixed_array_len(items, 1),
+        Value::SmallIntArray(items) => fixed_array_len(items, 2),
         // v7.39.11 — PG's vectors never hold NULLs, so no null flags.
         Value::Int2Vector(items) => 2 + items.len() * 2,
         Value::OidVector(items) => 2 + items.len() * 4,
-        Value::FloatArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 9 } else { 1 })
-                .sum::<usize>()
-        }
-        Value::TimestampArray(items) | Value::TimestamptzArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 9 } else { 1 })
-                .sum::<usize>()
-        }
-        Value::DateArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 5 } else { 1 })
-                .sum::<usize>()
-        }
+        Value::FloatArray(items) => fixed_array_len(items, 8),
+        Value::TimestampArray(items) | Value::TimestamptzArray(items) => fixed_array_len(items, 8),
+        Value::DateArray(items) => fixed_array_len(items, 4),
         // v7.40.0 — flag byte plus the element's fixed width.
-        Value::RealArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 5 } else { 1 })
-                .sum::<usize>()
-        }
-        Value::TimeArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 9 } else { 1 })
-                .sum::<usize>()
-        }
+        Value::RealArray(items) => fixed_array_len(items, 4),
+        Value::TimeArray(items) => fixed_array_len(items, 8),
         // us + offset_secs.
-        Value::TimeTzArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 13 } else { 1 })
-                .sum::<usize>()
-        }
+        Value::TimeTzArray(items) => fixed_array_len(items, 12),
         // family + bits + sixteen address bytes.
-        Value::InetArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 19 } else { 1 })
-                .sum::<usize>()
-        }
+        Value::InetArray(items) => fixed_array_len(items, 18),
         Value::NumericArray(items) => {
-            2 + items
+            elem_count_len(items.len())
+                + items
                 .iter()
                 .map(|x| x.as_ref().map_or(1, NumericCell::encoded_len))
                 .sum::<usize>()
         }
-        Value::UuidArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 17 } else { 1 })
-                .sum::<usize>()
-        }
+        Value::UuidArray(items) => fixed_array_len(items, 16),
         // v7.37.5 γ — variable-width per-element bodies. The codec
         // uses v47 escape lengths for string/bytes bodies; size
         // includes the 1-byte null flag + escaped length header +
@@ -1900,7 +1836,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         | Value::XmlArray(items)
         | Value::ElemArray(_, items)
         | Value::CharArray(items) => {
-            let mut n = 2;
+            let mut n = elem_count_len(items.len());
             for it in items {
                 n += 1; // null flag
                 if let Some(s) = it {
@@ -1914,7 +1850,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
             n
         }
         Value::BytesArray(items) => {
-            let mut n = 2;
+            let mut n = elem_count_len(items.len());
             for it in items {
                 n += 1;
                 if let Some(b) = it {
@@ -1974,12 +1910,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
             }
         }
         Value::Char1(_) => 1,
-        Value::MoneyArray(items) => {
-            2 + items
-                .iter()
-                .map(|x| if x.is_some() { 9 } else { 1 })
-                .sum::<usize>()
-        }
+        Value::MoneyArray(items) => fixed_array_len(items, 8),
         // v7.12.0: tsvector dense body — [u16 lexeme_count][per
         // lex: u16 word_len + utf-8 word + u16 pos_count + (u16
         // LE * pos_count) + u8 weight].
@@ -2323,8 +2254,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         // v7.10.9: TEXT[] dense body — [u16 count][per element:
         // u8 null flag + (when non-null) u16 len + utf-8 bytes].
         (Value::TextArray(items), DataType::TextArray) => {
-            let count = u16::try_from(items.len()).expect("TEXT[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2338,8 +2268,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         // v7.11.12: INT[] dense body — [u16 count][per element:
         // u8 null + (when non-null) i32 LE].
         (Value::IntArray(items), DataType::IntArray) => {
-            let count = u16::try_from(items.len()).expect("INT[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2353,8 +2282,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         // v7.11.12: BIGINT[] dense body — [u16 count][per element:
         // u8 null + (when non-null) i64 LE].
         (Value::BigIntArray(items), DataType::BigIntArray) => {
-            let count = u16::try_from(items.len()).expect("BIGINT[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2372,8 +2300,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         // so a future binary array BIND path can splat both with
         // the same byte layout.
         (Value::IntervalArray(items), DataType::IntervalArray) => {
-            let count = u16::try_from(items.len()).expect("INTERVAL[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2391,8 +2318,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         // scalar body]. Per-element body matches the scalar's LE
         // codec form so a future binary array BIND path can splat.
         (Value::BoolArray(items), DataType::BoolArray) => {
-            let count = u16::try_from(items.len()).expect("BOOL[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2418,8 +2344,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             }
         }
         (Value::SmallIntArray(items), DataType::SmallIntArray) => {
-            let count = u16::try_from(items.len()).expect("SMALLINT[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2431,8 +2356,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             }
         }
         (Value::FloatArray(items), DataType::FloatArray) => {
-            let count = u16::try_from(items.len()).expect("FLOAT[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2444,8 +2368,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             }
         }
         (Value::NumericArray(items), DataType::NumericArray) => {
-            let count = u16::try_from(items.len()).expect("NUMERIC[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2454,8 +2377,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             }
         }
         (Value::DateArray(items), DataType::DateArray) => {
-            let count = u16::try_from(items.len()).expect("DATE[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2468,8 +2390,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         }
         (Value::TimestampArray(items), DataType::TimestampArray)
         | (Value::TimestamptzArray(items), DataType::TimestamptzArray) => {
-            let count = u16::try_from(items.len()).expect("TIMESTAMP[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2483,8 +2404,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         // v7.40.0 — five array types PG has had all along and SPG
         // refused at the type name. Bodies mirror their scalars.
         (Value::RealArray(items), DataType::RealArray) => {
-            let count = u16::try_from(items.len()).expect("REAL[] \u{2264} 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2496,8 +2416,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             }
         }
         (Value::TimeArray(items), DataType::TimeArray) => {
-            let count = u16::try_from(items.len()).expect("TIME[] \u{2264} 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2509,8 +2428,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             }
         }
         (Value::TimeTzArray(items), DataType::TimeTzArray) => {
-            let count = u16::try_from(items.len()).expect("TIMETZ[] \u{2264} 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2523,8 +2441,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             }
         }
         (Value::InetArray(items), DataType::InetArray) => {
-            let count = u16::try_from(items.len()).expect("INET[] \u{2264} 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2538,8 +2455,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             }
         }
         (Value::UuidArray(items), DataType::UuidArray) => {
-            let count = u16::try_from(items.len()).expect("UUID[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2556,8 +2472,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         | (Value::XmlArray(items), DataType::XmlArray)
         | (Value::ElemArray(_, items), DataType::ElemArray(_))
         | (Value::CharArray(items), DataType::CharArray) => {
-            let count = u16::try_from(items.len()).expect("string-array ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2569,8 +2484,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
             }
         }
         (Value::BytesArray(items), DataType::BytesArray) => {
-            let count = u16::try_from(items.len()).expect("BYTEA[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -2657,8 +2571,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         // v7.37.5 ζ-A — MONEY[] dense body. Same shape as
         // BigIntArray (per-elem i64 LE cents).
         (Value::MoneyArray(items), DataType::MoneyArray) => {
-            let count = u16::try_from(items.len()).expect("MONEY[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -3029,8 +2942,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
         // null + (if non-null) u16 len + utf-8 bytes].
         Value::TextArray(items) => {
             out.push(15);
-            let count = u16::try_from(items.len()).expect("TEXT[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -3045,8 +2957,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
         // (if non-null) i32 LE].
         Value::IntArray(items) => {
             out.push(16);
-            let count = u16::try_from(items.len()).expect("INT[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -3061,8 +2972,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
         // (if non-null) i64 LE].
         Value::BigIntArray(items) => {
             out.push(17);
-            let count = u16::try_from(items.len()).expect("BIGINT[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -3080,8 +2990,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
         // arms below); 31 is the next free schema-less slot.
         Value::IntervalArray(items) => {
             out.push(31);
-            let count = u16::try_from(items.len()).expect("INTERVAL[] ≤ 65k elements");
-            out.extend_from_slice(&count.to_le_bytes());
+            write_elem_count(out, items.len());
             for item in items {
                 match item {
                     None => out.push(1),
@@ -3399,6 +3308,39 @@ pub(crate) fn write_u64(out: &mut Vec<u8>, n: u64) {
 /// A u16 length of `0xFFFF` says the real length follows as a u32 (v46 on);
 /// older containers may hold a plain 0xFFFF length, so decoding checks the version.
 pub(crate) const STR_LEN_ESCAPE: u16 = u16::MAX;
+
+/// An array's element count: a u16 below 0xFFFF, else 0xFFFF, the byte
+/// [`ELEM_COUNT_EXTENDED`] and a u32. Every array body this is used for
+/// starts each element with a null flag (0 or 1), so an older array of
+/// exactly 0xFFFF elements, written as a plain u16, is still read as one.
+const ELEM_COUNT_EXTENDED: u8 = 0xA5;
+
+fn write_elem_count(out: &mut Vec<u8>, n: usize) {
+    match u16::try_from(n) {
+        Ok(short) if short < u16::MAX => write_u16(out, short),
+        _ => {
+            write_u16(out, u16::MAX);
+            out.push(ELEM_COUNT_EXTENDED);
+            write_u32(
+                out,
+                u32::try_from(n).expect("an array fits in u32 elements"),
+            );
+        }
+    }
+}
+
+const fn elem_count_len(n: usize) -> usize {
+    if n < u16::MAX as usize { 2 } else { 7 }
+}
+
+/// The encoded length of an array whose elements are `width` bytes each.
+fn fixed_array_len<T>(items: &[Option<T>], width: usize) -> usize {
+    elem_count_len(items.len())
+        + items
+            .iter()
+            .map(|x| 1 + if x.is_some() { width } else { 0 })
+            .sum::<usize>()
+}
 
 /// v7.27 (round-21) — escaped length for RAW BYTE payloads (BYTEA
 /// cells, TEXT[] elements when paired with their own validity
@@ -3780,6 +3722,14 @@ impl<'a> Cursor<'a> {
         let s = self.take(2)?;
         Ok(u16::from_le_bytes([s[0], s[1]]))
     }
+    pub(crate) fn read_elem_count(&mut self) -> Result<usize, StorageError> {
+        let short = self.read_u16()?;
+        if short == u16::MAX && self.buf.get(self.pos) == Some(&ELEM_COUNT_EXTENDED) {
+            self.pos += 1;
+            return Ok(self.read_u32()? as usize);
+        }
+        Ok(usize::from(short))
+    }
     pub(crate) fn read_u32(&mut self) -> Result<u32, StorageError> {
         let s = self.take(4)?;
         Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
@@ -4057,7 +4007,7 @@ impl<'a> Cursor<'a> {
             }
             // v7.10.9: TEXT[] dense body.
             DataType::TextArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<String>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4074,7 +4024,7 @@ impl<'a> Cursor<'a> {
             }
             // v7.11.12: INT[] dense body.
             DataType::IntArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<i32>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4091,7 +4041,7 @@ impl<'a> Cursor<'a> {
             }
             // v7.11.12: BIGINT[] dense body.
             DataType::BigIntArray | DataType::OidArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<i64>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4110,7 +4060,7 @@ impl<'a> Cursor<'a> {
             // [u16 count][per elem: u8 null + (non-null) i64 LE
             // micros + i32 LE days + i32 LE months].
             DataType::IntervalArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<IntervalSpan>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4139,7 +4089,7 @@ impl<'a> Cursor<'a> {
             // reads [u16 count][per elem: u8 null + (non-null)
             // scalar body LE].
             DataType::BoolArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<bool>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4155,7 +4105,7 @@ impl<'a> Cursor<'a> {
                 Ok(Value::BoolArray(items))
             }
             DataType::SmallIntArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<i16>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4191,7 +4141,7 @@ impl<'a> Cursor<'a> {
                 Ok(Value::OidVector(items))
             }
             DataType::FloatArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<f64>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4207,14 +4157,14 @@ impl<'a> Cursor<'a> {
                 Ok(Value::FloatArray(items))
             }
             DataType::NumericArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let items = (0..count)
                     .map(|_| NumericCell::read(self))
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(Value::NumericArray(items))
             }
             DataType::DateArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<i32>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4230,7 +4180,7 @@ impl<'a> Cursor<'a> {
                 Ok(Value::DateArray(items))
             }
             DataType::TimestampArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<i64>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4246,7 +4196,7 @@ impl<'a> Cursor<'a> {
                 Ok(Value::TimestampArray(items))
             }
             DataType::TimestamptzArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<i64>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4263,7 +4213,7 @@ impl<'a> Cursor<'a> {
             }
             // v7.40.0 — see the matching write arms.
             DataType::RealArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<f32>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4279,7 +4229,7 @@ impl<'a> Cursor<'a> {
                 Ok(Value::RealArray(items))
             }
             DataType::TimeArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<i64>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4295,7 +4245,7 @@ impl<'a> Cursor<'a> {
                 Ok(Value::TimeArray(items))
             }
             DataType::TimeTzArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<(i64, i32)>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4315,7 +4265,7 @@ impl<'a> Cursor<'a> {
                 Ok(Value::TimeTzArray(items))
             }
             DataType::InetArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<(u8, u8, [u8; 16])>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4337,7 +4287,7 @@ impl<'a> Cursor<'a> {
                 Ok(Value::InetArray(items))
             }
             DataType::UuidArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<[u8; 16]>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4364,7 +4314,7 @@ impl<'a> Cursor<'a> {
             | DataType::ElemArray(_)
             | DataType::CharArray => {
                 let kind = ty;
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<String>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4388,7 +4338,7 @@ impl<'a> Cursor<'a> {
                 })
             }
             DataType::BytesArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<Vec<u8>>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4511,7 +4461,7 @@ impl<'a> Cursor<'a> {
             DataType::Xml => Ok(Value::Xml(Cow::Owned(self.read_str()?))),
             DataType::Char1 => Ok(Value::Char1(self.read_u8()?)),
             DataType::MoneyArray => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<i64>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4889,7 +4839,7 @@ impl<'a> Cursor<'a> {
             // v7.10.9: tag 15 — TEXT[]. [u16 count][per elem: u8
             // null + (when non-null) u16 len + utf-8 bytes].
             15 => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<String>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4906,7 +4856,7 @@ impl<'a> Cursor<'a> {
             }
             // v7.11.12: tags 16/17 — INT[] / BIGINT[].
             16 => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<i32>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4922,7 +4872,7 @@ impl<'a> Cursor<'a> {
                 Ok(Value::IntArray(items))
             }
             17 => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<i64>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
@@ -4987,7 +4937,7 @@ impl<'a> Cursor<'a> {
             // v7.37.5 β-P4: tag 31 — INTERVAL[] (schema-less). Body
             // mirrors the schema-aware DataType::IntervalArray read.
             31 => {
-                let count = self.read_u16()? as usize;
+                let count = self.read_elem_count()?;
                 let mut items: Vec<Option<IntervalSpan>> = Vec::with_capacity(count);
                 for _ in 0..count {
                     match self.read_u8()? {
