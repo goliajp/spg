@@ -152,6 +152,12 @@ pub(crate) const CASTS: &[(i64, i64, &str, &str)] = &[
     (3802, 700, "e", "f"),  // jsonb -> float4
     (3802, 701, "e", "f"),  // jsonb -> float8
     (3802, 1700, "e", "f"), // jsonb -> numeric
+    (3904, 4451, "e", "f"), // int4range -> int4multirange
+    (3906, 4532, "e", "f"), // numrange -> nummultirange
+    (3908, 4533, "e", "f"), // tsrange -> tsmultirange
+    (3910, 4534, "e", "f"), // tstzrange -> tstzmultirange
+    (3912, 4535, "e", "f"), // daterange -> datemultirange
+    (3926, 4536, "e", "f"), // int8range -> int8multirange
 ];
 
 /// Whether a value of type `from` may be written to a column of type
@@ -189,9 +195,10 @@ fn registered(f: i64, t: i64) -> Option<&'static str> {
 }
 
 /// The types the table holds every cast of, in order; uuid has none.
-const KNOWN: [i64; 30] = [
+const KNOWN: [i64; 42] = [
     16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 114, 142, 650, 700, 701, 790, 869, 1042, 1043, 1082,
-    1083, 1114, 1184, 1186, 1266, 1560, 1562, 1700, 2950, 3802,
+    1083, 1114, 1184, 1186, 1266, 1560, 1562, 1700, 2950, 3802, 3904, 3906, 3908, 3910, 3912, 3926,
+    4451, 4532, 4533, 4534, 4535, 4536,
 ];
 
 fn known(oid: i64) -> bool {

@@ -75,4 +75,40 @@ fn a_range_column_is_typed_and_written_as_postgresql_does() {
         "int4, int4range, int4multirange, daterange, nummultirange, \
          point, inet, money, tsvector, xml"
     );
+    // a value of another type is refused by PostgreSQL's assignment rule
+    for (sql, refused) in [
+        (
+            "INSERT INTO rg (r) VALUES (1)",
+            "column \"r\" is of type int4range but expression is of type integer",
+        ),
+        (
+            "INSERT INTO rg (m) SELECT int4range(1, 2)",
+            "column \"m\" is of type int4multirange but expression is of type int4range",
+        ),
+        (
+            "INSERT INTO rg (m) SELECT nummultirange(numrange(1, 2))",
+            "column \"m\" is of type int4multirange but expression is of type nummultirange",
+        ),
+        (
+            "SELECT 1::int4range",
+            "cannot cast type integer to int4range",
+        ),
+        ("SELECT 1::point", "cannot cast type integer to point"),
+    ] {
+        let e = format!("{}", db.execute(sql).unwrap_err());
+        assert!(e.contains(refused), "{sql}: {e}");
+    }
+    for sql in [
+        "INSERT INTO rg (k, r) VALUES (5, '[1,2)')",
+        "INSERT INTO rg (k, m) SELECT 6, int4range(1, 2)::int4multirange",
+    ] {
+        db.execute(sql).unwrap();
+    }
+    assert_eq!(
+        text(
+            &mut db,
+            "SELECT string_agg(coalesce(r::text, m::text), ' ' ORDER BY k) FROM rg WHERE k > 4"
+        ),
+        "[1,2) {[1,2)}"
+    );
 }

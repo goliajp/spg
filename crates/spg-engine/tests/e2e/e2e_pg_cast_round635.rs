@@ -41,14 +41,14 @@ fn vals(e: &mut Engine, sql: &str) -> Vec<String> {
 #[test]
 fn round635_pg_cast_has_the_registry() {
     let mut e = Engine::new();
-    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_cast"), vec!["129"]);
+    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_cast"), vec!["135"]);
     // The three contexts, in PG's proportions for this set.
     assert_eq!(
         vals(
             &mut e,
             "SELECT castcontext, count(*) FROM pg_cast GROUP BY 1 ORDER BY 1"
         ),
-        vec!["a|53", "e|24", "i|52"]
+        vec!["a|53", "e|30", "i|52"]
     );
     // …and the three methods.
     assert_eq!(
@@ -56,7 +56,7 @@ fn round635_pg_cast_has_the_registry() {
             &mut e,
             "SELECT castmethod, count(*) FROM pg_cast GROUP BY 1 ORDER BY 1"
         ),
-        vec!["b|16", "f|111", "i|2"]
+        vec!["b|16", "f|117", "i|2"]
     );
 }
 
@@ -97,7 +97,7 @@ fn round635_the_join_against_pg_type_resolves() {
              JOIN pg_type ts ON ts.oid = c.castsource \
              JOIN pg_type tt ON tt.oid = c.casttarget"
         ),
-        vec!["129"]
+        vec!["135"]
     );
 }
 

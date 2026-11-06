@@ -1255,12 +1255,8 @@ fn finish_named_cast(
     }
     let coerced =
         crate::conversions::coerce_value(v, dt, resolve_name, 0).map_err(|e| match e {
-            // v7.39 (read01 round 113) — pass an already-classed engine
-            // error through unchanged. Re-stringifying via Display would
-            // double the "eval: type mismatch: " class prefix (the wire
-            // strips only the outermost one), leaking it into the message
-            // — visible now that jsonb → numeric casts error with PG's
-            // exact "cannot cast jsonb string to type numeric" wording.
+            // an engine error passes as it is: rendering it again would
+            // double the "eval: type mismatch: " prefix
             crate::EngineError::Eval(ev) => ev,
             // the column coercion's refusal reworded as a cast's (`cannot
             // cast type integer to inet`), its type names taken off the error
@@ -1271,7 +1267,7 @@ fn finish_named_cast(
                 ..
             }) => EvalError::TypeMismatch {
                 detail: alloc::format!(
-                    "cannot cast {} to {}",
+                    "cannot cast type {} to {}",
                     crate::conversions::pg_type_name_for_error(actual),
                     crate::conversions::pg_type_name_for_error(expected)
                 ),
