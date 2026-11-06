@@ -16,3 +16,22 @@ pub(crate) fn slice(
         .collect();
     super::values::array_rebuild(v, &elems)
 }
+
+/// A catalog vector (`proargtypes`, `indkey`) is subscripted from 0, and its
+/// slice is an ordinary array: the vector as its array, with the slice's
+/// bounds moved to that array's 1-based subscripts.
+pub(crate) fn from_vector(
+    v: Value<'static>,
+    lo: Option<i64>,
+    hi: Option<i64>,
+) -> (Value<'static>, Option<i64>, Option<i64>) {
+    let array = match v {
+        Value::OidVector(items) => {
+            Value::BigIntArray(items.into_iter().map(|o| Some(i64::from(o))).collect())
+        }
+        Value::Int2Vector(items) => Value::SmallIntArray(items.into_iter().map(Some).collect()),
+        other => return (other, lo, hi),
+    };
+    let up = |b: Option<i64>| b.map(|b| b.saturating_add(1));
+    (array, up(lo), up(hi))
+}

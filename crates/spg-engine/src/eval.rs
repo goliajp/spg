@@ -4513,8 +4513,7 @@ fn eval_case_arm(
     }
 }
 
-/// Out-of-lined `eval_expr` arm — keeps the recursive frame small
-/// (stack-depth guard budget); body unchanged.
+/// Out of `eval_expr`'s frame, which the stack-depth guard budgets.
 #[inline(never)]
 fn eval_array_slice_arm(
     target: &Expr,
@@ -4544,8 +4543,8 @@ fn eval_array_slice_arm(
             },
         }
     };
-    let lo_b = bound(lo.as_deref())?;
-    let hi_b = bound(hi.as_deref())?;
+    let (target_v, lo_b, hi_b) =
+        array_slices::from_vector(target_v, bound(lo.as_deref())?, bound(hi.as_deref())?);
     fn window(len: usize, lo: Option<i64>, hi: Option<i64>) -> (usize, usize) {
         let start = lo.map_or(0, |l| (l.max(1) - 1) as usize).min(len);
         let end = hi.map_or(len, |h| h.max(0) as usize).min(len);

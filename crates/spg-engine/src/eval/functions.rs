@@ -4910,15 +4910,13 @@ pub(super) fn apply_builtin(
                     ),
                 });
             };
-            if dim != 1 || len == 0 {
+            // a catalog vector's subscripts start at 0, even when it is empty
+            let lower = array_lower_bound(&args[0]);
+            if dim != 1 || (len == 0 && lower == 1) {
                 return Ok(Value::Null);
             }
-            let result = if name == "array_lower" {
-                1
-            } else {
-                i32::try_from(len).unwrap_or(i32::MAX)
-            };
-            Ok(Value::Int(result))
+            let upper = (i32::try_from(len).unwrap_or(i32::MAX) + lower).saturating_sub(1);
+            Ok(Value::Int(if name == "array_lower" { lower } else { upper }))
         }
         ids::array_ndims => {
             if args.len() != 1 {
@@ -4962,11 +4960,12 @@ pub(super) fn apply_builtin(
                     ),
                 });
             };
-            if len == 0 {
-                Ok(Value::Null)
-            } else {
-                Ok(Value::text(alloc::format!("[1:{}]", len)))
+            let lower = array_lower_bound(&args[0]);
+            if len == 0 && lower == 1 {
+                return Ok(Value::Null);
             }
+            let upper = (i32::try_from(len).unwrap_or(i32::MAX) + lower).saturating_sub(1);
+            Ok(Value::text(alloc::format!("[{lower}:{upper}]")))
         }
         // v7.11.6 — `array_position(arr, val)` returns 1-based
         // index of the first element of `arr` equal to `val`, or
