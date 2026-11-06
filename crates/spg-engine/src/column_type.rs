@@ -33,6 +33,13 @@ impl Engine {
                 {
                     return self.require_columns_type_usage(core::slice::from_ref(col));
                 }
+                // a built-in the parser has no column spelling for (`pg_lsn`)
+                if col.ty == DataType::Text
+                    && let Some(ty) = crate::conversions::type_name_to_data_type(&written)
+                {
+                    col.ty = ty;
+                    return self.require_columns_type_usage(core::slice::from_ref(col));
+                }
                 return self.undeclarable_type(col, &written);
             };
             self.acl_require_usage(&key)?;
@@ -87,17 +94,8 @@ impl Engine {
             if !dom.nullable {
                 col.nullable = false;
             }
-            // v7.39 (round 259) — two DEFAULT problems on a domain
-            // column, both because the column was typed Text (the
-            // parser's placeholder for an unknown type name) while its
-            // DEFAULT was being resolved, and only re-typed here:
-            //   * a COLUMN-level default failed to coerce and the
-            //     whole CREATE TABLE errored ("type mismatch") — a
-            //     hard failure on valid SQL;
-            //   * the DOMAIN's own default was never adopted, so an
-            //     omitted column landed NULL where PG gives the
-            //     domain default (probed: 42, and a column default
-            //     of 7 overrides it).
+            // the column was text while its DEFAULT was read: a column
+            // default is coerced now, else the domain's own default applies
             if let Some(d) = col.default.take() {
                 col.default = Some(crate::conversions::coerce_value(
                     d, base_type, &col.name, 0,
