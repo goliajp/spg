@@ -73,6 +73,30 @@ fn a_type_910_made_gets_an_array_type_that_stays() {
     assert_eq!(db.query(ARRAY).unwrap()[0][0], first);
 }
 
+/// 9.1.0 gave a table's row type the table's own oid; opened now, the
+/// table gets a row type of its own, and keeps it.
+#[test]
+fn a_table_910_made_gets_a_row_type_that_stays() {
+    const ROW: &str = "SELECT reltype::text || ',' || (reltype <> oid)::text || ',' || \
+                       format_type(reltype, NULL) FROM pg_class WHERE relname = 't'";
+    let path = log_910_left("910-row");
+    let first = {
+        let mut db = Database::open_path(&path).unwrap();
+        let first = db.query(ROW).unwrap()[0][0].clone();
+        assert_eq!(oids(&mut db), "16384,50001,400001");
+        first
+    };
+    let Value::Text(seen) = &first else {
+        panic!("{first:?}")
+    };
+    assert!(
+        seen.ends_with(",true,t") && !seen.starts_with("0,"),
+        "{seen}"
+    );
+    let mut db = Database::open_path(&path).unwrap();
+    assert_eq!(db.query(ROW).unwrap()[0][0], first);
+}
+
 #[test]
 fn a_new_database_keeps_its_numbers_through_a_crash() {
     let dir = scratch("new");

@@ -169,7 +169,7 @@ impl Engine {
             || cat
                 .user_type_key(&spg_sql::namespace::written_key_from_text(t))
                 .is_some()
-            || [t, bare].iter().any(|n| cat.get(n).is_some());
+            || crate::system_catalog::row_types::row_type_key(cat, t).is_some();
         (!known).then(|| String::from(written))
     }
 

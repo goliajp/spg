@@ -44,6 +44,7 @@ pub(crate) fn declared_arg_oids(cat: &Catalog, args_repr: &str) -> alloc::vec::V
                     let (key, array) = crate::user_type_arrays::resolve_stored_type(cat, t)?;
                     Some(crate::user_type_arrays::type_identity(cat, &key, array)?.0)
                 })
+                .or_else(|| super::row_types::row_type_oid(cat, t))
                 .and_then(|o| u32::try_from(o).ok())
                 .unwrap_or(0)
         })
@@ -90,7 +91,8 @@ impl crate::Engine {
     /// numbers from the counter; one an older release wrote is numbered by
     /// its rule.
     /// User types from before array types were numbered get theirs too,
-    /// and an installed extension's types from before they were numbered.
+    /// relations from before row types were their row types', and an
+    /// installed extension's types from before they were numbered.
     pub fn renumber_legacy_oids_if(&mut self, numbered: bool) -> bool {
         let renumbered = self.renumber_legacy_numbers(numbered);
         let cat = self.active_catalog_mut();
@@ -99,10 +101,11 @@ impl crate::Engine {
             .collect();
         let ext_numbered = cat.number_types(&ext_types);
         let arrays = cat.number_missing_array_types();
+        let row_types = cat.number_missing_row_types();
         let before = self.active_catalog().oid_numbers();
         self.sync_member_oids();
         let triggers = self.active_catalog().oid_numbers() != before;
-        arrays || renumbered || ext_numbered || triggers
+        arrays || row_types || renumbered || ext_numbered || triggers
     }
 
     fn renumber_legacy_numbers(&mut self, numbered: bool) -> bool {

@@ -107,6 +107,12 @@ pub(super) fn all_types_and_modes(
     (Value::BigIntArray(all), modes)
 }
 
+/// The oid of every parameter's type, whatever its mode.
+pub(super) fn every_type_oid(cat: &Catalog, args_repr: &str) -> Vec<u32> {
+    let ps = params(args_repr);
+    super::function_oids::declared_arg_oids(cat, &listed(&ps.iter().collect::<Vec<_>>()))
+}
+
 /// `proargnames`: each parameter's name, `""` for one without; NULL when
 /// none has a name.
 pub(super) fn names(args_repr: &str) -> Value<'static> {

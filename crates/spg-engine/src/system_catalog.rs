@@ -46,6 +46,7 @@ pub(crate) mod srf_procs;
 pub(crate) mod triggerdef;
 use triggerdef::transition_name;
 mod type_procs;
+mod type_uses;
 mod user_array_types;
 mod user_collations;
 mod view_rules;
@@ -1927,11 +1928,8 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
     ];
     // a view's dependencies are its _RETURN rule's, which pg_dump orders by
     let mut rows: Vec<Row<'static>> = view_rules::view_rule_depend_rows(cat);
-    // 8.0.3 — a sequence OWNED BY a column depends on that column:
-    // automatically ('a') for a SERIAL column, internally ('i') for an
-    // identity one. Measured on PG 18.6. `pg_dump` reads exactly these
-    // edges to write `ALTER SEQUENCE … OWNED BY` or the identity clause;
-    // with none, a serial column's sequence restored unattached.
+    // a sequence OWNED BY a column depends on it; `pg_dump` writes
+    // `ALTER SEQUENCE … OWNED BY` or the identity clause from this edge
     for (stored, def) in relation_oids::sequences_here(cat) {
         let Some((table, column)) = &def.owned_by else {
             continue;
@@ -1942,7 +1940,6 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
         let Some(pos) = t.schema().columns.iter().position(|c| c.name == *column) else {
             continue;
         };
-        // By key, as for views above.
         let (Some(seq_oid), Some(table_oid)) =
             (relation_oid(cat, &stored), relation_oid(cat, table))
         else {
@@ -2002,6 +1999,7 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
     for (obj, referenced, deptype) in user_types::type_dependencies(cat)
         .into_iter()
         .chain(pg_statistic_ext::statistics_dependencies(cat))
+        .chain(type_uses::type_use_dependencies(cat))
     {
         rows.push(dep_row(obj, referenced, deptype));
     }
@@ -4027,8 +4025,8 @@ pub(crate) fn synth_pg_class(
             Value::text(tname.clone()),
             // v7.38.14 — `pg_temp_N` for a session's temporary relation.
             Value::BigInt(namespace_oid_for_relname(cat, &stored)),
-            Value::BigInt(this_oid), // reltype: the row type has the relation's oid
-            Value::BigInt(0),        // reloftype
+            Value::BigInt(cat.row_type_oid(&stored).map_or(0, i64::from)), // reltype
+            Value::BigInt(0),                                              // reloftype
             Value::BigInt(roles.owner_oid(schema_ref.owner.as_deref())),
             // 8.0.3 — heap (2) for a table and a materialized view, as PG
             // reports; a partitioned parent stores nothing and has none.
@@ -4116,8 +4114,8 @@ pub(crate) fn synth_pg_class(
             Value::BigInt(view_oid),
             Value::text(vname.to_string()),
             Value::BigInt(namespace_oid_for_relname(cat, stored)),
-            Value::BigInt(view_oid), // reltype
-            Value::BigInt(0),        // reloftype
+            Value::BigInt(cat.row_type_oid(stored).map_or(0, i64::from)), // reltype
+            Value::BigInt(0),                                             // reloftype
             Value::BigInt(
                 roles.owner_oid(cat.object_owner(spg_storage::NonTableKind::View, stored))
             ),
@@ -5070,8 +5068,7 @@ pub(crate) fn attr_type_oid(cat: &Catalog, col: &ColumnSchema) -> i64 {
     let user = match crate::user_type_arrays::column_user_type(cat, col) {
         Some((key, false)) => cat
             .oid_of(spg_storage::OidClass::Type, key)
-            .or_else(|| cat.oid_of(spg_storage::OidClass::Table, key))
-            .or_else(|| cat.oid_of(spg_storage::OidClass::View, key)),
+            .or_else(|| cat.row_type_oid(key)),
         Some((key, true)) => cat.array_type_oid(key),
         None => None,
     };

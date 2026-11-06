@@ -1,64 +1,64 @@
 //! A table's or view's row type. PostgreSQL gives every table, view and
-//! materialized view a composite type of the same name (`pg_class.reltype`).
-//!
-//! The type's oid here is the relation's own. An oid only has to be unique
-//! within one catalog; user types and relations take theirs from one
-//! counter and built-in types sit below 16384, so no other type has it.
-//! Renames, schema moves and drops follow the relation with nothing stored.
+//! materialized view a composite type of the same name, with an oid of its
+//! own (`pg_class.reltype`; `pg_type.typrelid` points back): the relation's
+//! oid names no type, so `format_type` of it is `???`.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_storage::{Catalog, OidClass};
 
-/// Whether `oid` is a relation that has a row type.
-fn has_row_type(cat: &Catalog, oid: i64) -> bool {
-    u32::try_from(oid).is_ok_and(|o| {
-        [OidClass::Table, OidClass::View]
-            .into_iter()
-            .any(|class| cat.object_for_oid(class, o).is_some())
-    })
+/// The key of the relation whose row type has this oid.
+fn relation_of_row_type(cat: &Catalog, oid: i64) -> Option<&str> {
+    cat.object_for_oid(OidClass::RowType, u32::try_from(oid).ok()?)
+}
+
+/// The oid of the relation keyed `key`.
+fn relation_oid(cat: &Catalog, key: &str) -> Option<i64> {
+    let oid = cat
+        .oid_of(OidClass::Table, key)
+        .or_else(|| cat.oid_of(OidClass::View, key));
+    oid.map(i64::from)
 }
 
 /// The name `regtype` shows for the row type with this oid: the
 /// relation's, qualified when the search path would not reach it.
 pub(crate) fn row_type_name(cat: &Catalog, oid: i64) -> Option<String> {
-    if !has_row_type(cat, oid) {
-        return None;
-    }
-    super::relation_display_for_oid(cat, oid)
+    let rel = relation_oid(cat, relation_of_row_type(cat, oid)?)?;
+    super::relation_display_for_oid(cat, rel)
 }
 
 /// The row type a written type name names: a table or view the name
 /// reaches, as `::regclass` would find it.
 pub(crate) fn row_type_oid(cat: &Catalog, written: &str) -> Option<i64> {
-    let key = spg_sql::namespace::key_from_text(written);
-    let oid = crate::eval::regclass_oid_for(cat, &key, written.contains('.'))?;
-    has_row_type(cat, oid).then_some(oid)
+    cat.row_type_oid(&row_type_key(cat, written)?)
+        .map(i64::from)
 }
 
 /// The catalog key of the relation whose row type `written` names.
 pub(crate) fn row_type_key(cat: &Catalog, written: &str) -> Option<String> {
-    let oid = u32::try_from(row_type_oid(cat, written)?).ok()?;
+    let key = spg_sql::namespace::key_from_text(written);
+    let oid = crate::eval::regclass_oid_for(cat, &key, written.contains('.'))?;
+    let oid = u32::try_from(oid).ok()?;
     [OidClass::Table, OidClass::View]
         .into_iter()
         .find_map(|class| cat.object_for_oid(class, oid))
+        .filter(|key| cat.row_type_oid(key).is_some())
         .map(String::from)
 }
 
-/// Every row type this database lists: the relation's key and oid.
-pub(crate) fn row_types(cat: &Catalog) -> Vec<(String, i64)> {
-    let tables = cat.table_names().into_iter().filter_map(|key| {
-        let oid = cat.oid_of(OidClass::Table, &key)?;
-        Some((key, i64::from(oid)))
-    });
-    let views = cat.views_all().keys().filter_map(|key| {
-        let oid = cat.oid_of(OidClass::View, key)?;
-        Some((key.clone(), i64::from(oid)))
-    });
-    tables
-        .chain(views)
-        .filter(|(key, _)| cat.in_current_database(key) && cat.listed_name(key).is_some())
+/// Every row type this database lists: the relation's key and oid, and
+/// the row type's oid.
+pub(crate) fn row_types(cat: &Catalog) -> Vec<(String, i64, i64)> {
+    let keys = cat
+        .table_names()
+        .into_iter()
+        .chain(cat.views_all().keys().cloned());
+    keys.filter(|key| cat.in_current_database(key) && cat.listed_name(key).is_some())
+        .filter_map(|key| {
+            let (rel, ty) = (relation_oid(cat, &key)?, cat.row_type_oid(&key)?);
+            Some((key, rel, i64::from(ty)))
+        })
         .collect()
 }
 
@@ -90,7 +90,7 @@ pub(crate) fn pg_type_rows(
     use spg_storage::Value;
     row_types(cat)
         .into_iter()
-        .filter_map(|(key, oid)| {
+        .filter_map(|(key, rel, oid)| {
             let mut r = build(oid, cat.listed_name(&key)?);
             let owner = match cat.get_by_key(&key) {
                 Some(t) => t.schema().owner.as_deref(),
@@ -99,7 +99,7 @@ pub(crate) fn pg_type_rows(
             r.values[2] = Value::BigInt(super::namespace_oid_for_relname(cat, &key));
             r.values[3] = Value::BigInt(roles.owner_oid(owner));
             // typrelid
-            r.values[11] = Value::BigInt(oid);
+            r.values[11] = Value::BigInt(rel);
             Some(r)
         })
         .collect()

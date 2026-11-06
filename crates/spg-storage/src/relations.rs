@@ -49,10 +49,7 @@ impl Catalog {
         if !self.dirty_tables.contains(&name) {
             self.dirty_tables.make_mut().insert(name.clone());
         }
-        // v7.37.15 (Phase C.1) — stamp the new relation with a stable,
-        // monotonic, never-reused RelId. Pre-increment so ids start at
-        // 1 (0 = UNASSIGNED); a later DROP TABLE frees the slot but not
-        // the id.
+        // a RelId never reused, from 1 (0 is unassigned)
         self.next_rel_id += 1;
         let rid = row_header::RelId(self.next_rel_id);
         Arc::make_mut(&mut self.tables[idx]).set_rel_id(rid);
@@ -61,6 +58,7 @@ impl Catalog {
         } else {
             self.assign_relation_oid(OidClass::Table, &name);
         }
+        self.number_row_type(&name, transient);
         let serials: alloc::vec::Vec<String> = self.tables[idx]
             .schema
             .columns
@@ -118,6 +116,7 @@ impl Catalog {
             self.forget_table_children(table_oid);
         }
         self.forget_oid(OidClass::Table, &key);
+        self.forget_oid(OidClass::RowType, &key);
         self.drop_statistics_on(&key, None);
         self.forget_published_table(&key);
         // its triggers and rules go with it, or a table made later under the
@@ -139,18 +138,12 @@ impl Catalog {
         true
     }
 
-    /// v7.16.2 — rename a table (mailrs round-10 A.5). Updates
-    /// the schema name, the catalog name → index map, and
-    /// rewrites every reference dangling at the table name:
-    ///   * every FK on every OTHER table whose `parent_table`
-    ///     pointed at the old name now points at the new
-    ///     name, so FK enforcement keeps working
-    ///   * every trigger watching the table updates its `table`
-    ///     field
-    /// Returns `Ok` on success; `Err(StorageError::TableNotFound)`
-    /// when the old name isn't in the catalog and
-    /// `Err(StorageError::DuplicateTable)` when the new name is
-    /// already taken.
+    /// Rename a table, with every reference to it: its OIDs, the foreign
+    /// keys of other tables that point at it, the triggers that watch it.
+    ///
+    /// # Errors
+    /// `TableNotFound` for an old name not there, `DuplicateTable` for a
+    /// new name taken.
     pub fn rename_table(&mut self, old: &str, new: &str) -> Result<(), StorageError> {
         if old == new {
             return Ok(());
@@ -169,6 +162,7 @@ impl Catalog {
         Arc::make_mut(&mut self.tables[idx]).schema_mut().name = new.to_string();
         self.by_name.make_mut().insert(new.to_string(), idx);
         self.move_oid(OidClass::Table, old, new);
+        self.move_oid(OidClass::RowType, old, new);
         for t in self.tables.iter_mut().map(Arc::make_mut) {
             for fk in &mut t.schema_mut().foreign_keys {
                 if fk.parent_table == old {
@@ -220,6 +214,7 @@ impl Catalog {
         }
         self.relation_name_free(&def.name, true)?;
         self.assign_relation_oid(OidClass::View, &def.name);
+        self.number_row_type(&def.name, false);
         self.views.make_mut().insert(def.name.clone(), def);
         Ok(())
     }
@@ -247,6 +242,7 @@ impl Catalog {
         }
         self.move_object_owner(NonTableKind::View, old, new);
         self.move_oid(OidClass::View, old, new);
+        self.move_oid(OidClass::RowType, old, new);
         self.retarget_type_uses(old, new);
         Ok(())
     }
@@ -263,6 +259,7 @@ impl Catalog {
                 self.forget_view_defaults(oid);
             }
             self.forget_oid(OidClass::View, name);
+            self.forget_oid(OidClass::RowType, name);
         }
         gone
     }

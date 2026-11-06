@@ -77,6 +77,8 @@ pub enum OidClass {
     Trigger,
     /// A constraint (`pg_constraint`), by `table-oid/name`, a domain's by `dtype-oid/name`.
     Constraint,
+    /// A table's or view's row type (`pg_type`), by the relation's key.
+    RowType,
 }
 
 /// The classes whose key begins with a table's OID.
@@ -89,8 +91,7 @@ const PER_TABLE: [OidClass; 6] = [
 /// The first number the counter hands out.
 pub const NEW_OID_FLOOR: u32 = 1_000_000;
 
-/// Relations that do not outlive the server number from here, on the process's
-/// own counter: recovery does not replay their creation.
+/// Where relations that do not outlive the server number from, on the process's counter.
 pub const TRANSIENT_OID_FLOOR: u32 = 3_000_000_000;
 
 static NEXT_TRANSIENT: AtomicU32 = AtomicU32::new(TRANSIENT_OID_FLOOR);
@@ -101,7 +102,7 @@ const fn tag(class: OidClass) -> u8 {
 
 /// Every class, in tag order from 1.
 #[rustfmt::skip]
-const CLASSES: [OidClass; 30] = [
+const CLASSES: [OidClass; 31] = [
     OidClass::Type, OidClass::CompositeRelation, OidClass::Function, OidClass::EnumLabel,
     OidClass::Schema, OidClass::Extension, OidClass::Table, OidClass::View, OidClass::Sequence,
     OidClass::SerialSequence, OidClass::Index, OidClass::ConstraintIndex, OidClass::IndexDecl,
@@ -109,7 +110,7 @@ const CLASSES: [OidClass; 30] = [
     OidClass::StatisticsExt, OidClass::ArrayType, OidClass::Database, OidClass::Cast,
     OidClass::Operator, OidClass::EventTrigger, OidClass::TsDict, OidClass::ParameterAcl,
     OidClass::Publication, OidClass::PublicationRel, OidClass::PublicationNamespace,
-    OidClass::Trigger, OidClass::Constraint,
+    OidClass::Trigger, OidClass::Constraint, OidClass::RowType,
 ];
 
 pub(crate) fn class_of(tag: u8) -> Result<OidClass, StorageError> {
@@ -237,9 +238,8 @@ impl Catalog {
         );
     }
 
-    /// Take the table keyed `key` as `from` holds it now, with its OID and every OID filed under
-    /// it. For a transaction's copy of the database, when a statement is about to change a table
-    /// the transaction has not written: the copy was taken before others committed changes to it.
+    /// Take the table keyed `key` as `from` holds it now, with its OIDs: for a transaction's copy,
+    /// taken before others committed changes to a table a statement is about to change.
     pub fn adopt_table_from(&mut self, from: &Catalog, key: &str) {
         let Some(table) = from.table_arc_by_key(key) else {
             return;
@@ -255,7 +255,7 @@ impl Catalog {
             .oids
             .iter()
             .filter(|((c, k), _)| {
-                (*c == OidClass::Table && k == key)
+                (matches!(c, OidClass::Table | OidClass::RowType) && k == key)
                     || (PER_TABLE.contains(c) && k.starts_with(&prefix))
             })
             .map(|(k, o)| (k.clone(), *o))

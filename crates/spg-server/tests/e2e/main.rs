@@ -1042,6 +1042,7 @@ mod e2e_reg_array_columns_920;
 mod e2e_relation_names_in_errors_920;
 mod e2e_reserved_role_names_920;
 mod e2e_rls_owner_920;
+mod e2e_row_type_oids_920;
 mod e2e_schema_dump_920;
 mod e2e_schema_rename_objects_920;
 mod e2e_schema_usage_920;
@@ -1068,8 +1069,6 @@ mod e2e_vector_text_920;
 mod e2e_view_nested_set_ops_920;
 mod e2e_volatile_inputs_survive_restart_904;
 mod e2e_wal_functions_wire_920;
-
-/// Scratch directories named by `common::unique_nanos` differ within a tick.
 #[test]
 fn scratch_names_never_repeat_within_a_clock_tick() {
     let names: Vec<u128> = (0..10_000).map(|_| common::unique_nanos()).collect();

@@ -57,6 +57,7 @@ mod role_names;
 mod role_revoke;
 pub mod row_header;
 pub mod row_locator;
+mod row_type_oids;
 mod schema_acls;
 mod schemas;
 pub mod segment;
@@ -177,15 +178,13 @@ impl fmt::Display for VecEncoding {
 /// the column schema and the on-wire serialised representation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataType {
-    /// 16-bit signed. Backed by `Value::SmallInt(i16)`; arithmetic that
-    /// would overflow surfaces as a type error at INSERT time.
+    /// 16-bit signed (`Value::SmallInt`); an overflow is a type error at INSERT.
     SmallInt,
     Int,    // 32-bit signed
     BigInt, // 64-bit signed
     Float,  // f64 (PG double precision)
-    /// v7.38 (read01, T-float4) — `real` / `float4`: 32-bit IEEE float (PG
-    /// `real`). Backed by `Value::Real(f32)`; behaves like `Float` for most
-    /// dispatch but renders / stores at f32 precision.
+    /// `real` / `float4`, backed by `Value::Real(f32)`: like `Float` for
+    /// most dispatch, but renders and stores at f32 precision.
     Real,
     Text,
     /// `VARCHAR(n)` — same byte representation as `Text`, but INSERT
