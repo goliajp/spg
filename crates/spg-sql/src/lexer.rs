@@ -329,24 +329,18 @@ pub enum Token {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LexErrorKind {
-    /// An E-string's byte escapes decoded to an invalid UTF-8 sequence. PG decodes `\NNN` / `\xHH`
-    /// as BYTES and validates the whole literal (`E'\303\251'` is `é`; `E'\777'` is byte 0xFF and
-    /// refuses); the old decoder mapped each byte to its Latin-1 codepoint, silently mangling every
-    /// multi-byte sequence.
+    /// An E-string's byte escapes (`\NNN`, `\xHH`, decoded as bytes) are not valid UTF-8.
     InvalidByteSequence(u8),
     UnknownChar(char),
     UnterminatedString,
     UnterminatedQuotedIdent,
+    /// `""`: PostgreSQL has no empty name
+    ZeroLengthDelimitedIdent,
     UnterminatedBlockComment,
     BadNumber(String),
-    /// v7.39 (round 184) — a numeric literal followed directly by an
-    /// identifier character (`12__34`, `123_`, `1.5_`, `123abc`). PG
-    /// rejects at scan time; pre-r184 SPG silently lexed the number
-    /// and let the tail become a column alias (`SELECT 12__34` → 12).
+    /// A numeric literal followed directly by a name character (`12__34`, `123abc`).
     TrailingJunkAfterNumber(String),
-    /// v7.39 (round 184) — a radix prefix with no digits (`0x`, `0o`,
-    /// `0b`); pre-r184 the `0` lexed alone and the letter aliased.
-    /// Payload: (radix-name, literal-text).
+    /// A radix prefix with no digits (`0x`, `0o`, `0b`): (radix name, literal).
     InvalidRadixLiteral(&'static str, String),
     InvalidUnicodeEscape,
 }
@@ -369,6 +363,9 @@ impl fmt::Display for LexError {
             }
             LexErrorKind::UnterminatedQuotedIdent => {
                 write!(f, "unterminated quoted identifier at byte {}", self.pos)
+            }
+            LexErrorKind::ZeroLengthDelimitedIdent => {
+                f.write_str("zero-length delimited identifier at or near \"\"\"\"")
             }
             LexErrorKind::UnterminatedBlockComment => {
                 write!(f, "unterminated /* */ comment at byte {}", self.pos)
@@ -736,7 +733,7 @@ pub fn tokenize_with_merges(
                 // plain-string arm above see it as the head.
                 last_string_end = Some(i);
             }
-            // v7.38 (read01, T18) — PG `U&'...'` Unicode string literal.
+            // a `U&'...'` Unicode string literal
             b'U' | b'u' if peek_eq(bytes, i + 1, b'&') && peek_eq(bytes, i + 2, b'\'') => {
                 let (tok, consumed) = lex_unicode_string(input, i + 2)?;
                 out.push(tok);
@@ -744,12 +741,14 @@ pub fn tokenize_with_merges(
             }
             b'"' => {
                 let (tok, consumed) = lex_quoted(input, i, b'"', true)?;
+                if tok == Token::QuotedIdent(String::new()) {
+                    let kind = LexErrorKind::ZeroLengthDelimitedIdent;
+                    return Err(LexError { kind, pos: i });
+                }
                 out.push(tok);
                 i += consumed;
             }
-            // MySQL-flavoured backtick-quoted identifier. Same semantics
-            // as the standard `"..."` form, including embedded "``" as
-            // a literal backtick.
+            // MySQL's backtick-quoted identifier, "``" a backtick in it
             b'`' => {
                 let (tok, consumed) = lex_quoted(input, i, b'`', true)?;
                 out.push(tok);

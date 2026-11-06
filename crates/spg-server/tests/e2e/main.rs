@@ -1023,6 +1023,7 @@ mod e2e_control_functions_920;
 mod e2e_copy_903;
 mod e2e_database_rename_920;
 mod e2e_database_table_stats_920;
+mod e2e_empty_name_temp_tablespace_920;
 mod e2e_extension_schema_920;
 mod e2e_extension_type_rows_920;
 mod e2e_function_moves_920;

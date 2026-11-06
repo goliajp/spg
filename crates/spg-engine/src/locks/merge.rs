@@ -119,9 +119,15 @@ impl Engine {
                 spg_sql::namespace::written_sql(key, spg_sql::namespace::is_qualified(key));
             alloc::format!("{written}{alias}")
         };
+        // a subquery source has no name; it is put in place below
+        let source = if m.source_select.is_some() {
+            "subquery"
+        } else {
+            &m.source
+        };
         let mut sel = parse_select(&alloc::format!(
             "SELECT 1 FROM {} CROSS JOIN {}",
-            name(&m.source, m.source_alias.as_deref()),
+            name(source, m.source_alias.as_deref()),
             name(&m.target, m.target_alias.as_deref())
         ))?;
         sel.ctes = m.ctes.clone();

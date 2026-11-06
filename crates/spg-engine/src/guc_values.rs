@@ -74,9 +74,31 @@ pub(crate) fn validate(name: &str, value: &str) -> Result<(), EngineError> {
             }
             Err(_) => return Err(bad()),
         },
+        // each name a tablespace, of which SPG has PostgreSQL's two; an empty
+        // one stands for the database's default
+        "temp_tablespaces" => {
+            let names = crate::acl::schema_gate::path::entries(value);
+            let named = |n: &String| !matches!(n.as_str(), "" | "pg_default" | "pg_global");
+            if let Some(n) = names.iter().find(|n| named(n)) {
+                return Err(EngineError::Raised {
+                    sqlstate: "42704".into(),
+                    message: alloc::format!("tablespace \"{n}\" does not exist"),
+                });
+            }
+        }
         _ => {}
     }
     Ok(())
+}
+
+/// [`validate`] for a value kept for later sessions (`ALTER ROLE | DATABASE
+/// … SET`): a name it looks up and does not find is not refused but
+/// answered with the notice returned, as PostgreSQL does there.
+pub(crate) fn validate_stored(name: &str, value: &str) -> Result<Option<String>, EngineError> {
+    match validate(name, value) {
+        Err(EngineError::Raised { sqlstate, message }) if sqlstate == "42704" => Ok(Some(message)),
+        other => other.map(|()| None),
+    }
 }
 
 /// The value `value` stands for in parameter `name`, as SHOW reads it, or

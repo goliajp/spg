@@ -724,22 +724,21 @@ pub fn string_literal_position_where(
     Some(input[..byte_off].chars().count() + 1)
 }
 
-/// v7.39 (read01 round 95) — recover PG's 1-based CHARACTER error position for
-/// a [`ParseError::token_pos`]. Kept off the `ParseError` struct (and so off
-/// every recursive `Result` slot) to protect the nesting-budget frame cliff:
-/// this re-tokenizes `input` on the cold error path to map the failing token
-/// index to its start byte, then to a character offset. The dialect
-/// must match the parse that produced `token_pos` (it barely shifts offsets,
-/// but stay consistent). Returns `None` when the index has no offset or the
-/// byte isn't a char boundary. The wire attaches it as the ErrorResponse `P`.
+/// PG's 1-based character error position for a [`ParseError::token_pos`],
+/// found by tokenizing `input` again (in the parse's dialect) on the error
+/// path, so `ParseError` stays small; `None` when the token has no offset.
+/// The wire sends it as the ErrorResponse `P`.
 #[must_use]
 pub fn syntax_error_position(
     input: &str,
     dialect: lexer::Dialect,
     token_pos: usize,
 ) -> Option<usize> {
-    let (_, offsets) = lexer::tokenize_with_offsets(input, dialect).ok()?;
-    let byte_off = *offsets.get(token_pos)?;
+    // a lexer failure is where the lexer stopped
+    let byte_off = match lexer::tokenize_with_offsets(input, dialect) {
+        Ok((_, offsets)) => *offsets.get(token_pos)?,
+        Err(e) => e.pos,
+    };
     if byte_off > input.len() || !input.is_char_boundary(byte_off) {
         return None;
     }

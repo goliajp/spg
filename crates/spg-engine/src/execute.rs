@@ -2259,8 +2259,10 @@ impl Engine {
                 self.check_alter_role_setting(st.role.as_deref(), st.database.as_deref())?;
                 if let Some(p) = &st.param {
                     self.check_parameter_change(p, crate::parameter_acls::Via::Set)?;
-                    if let Some(v) = &st.value {
-                        crate::guc_values::validate(p, v)?;
+                    if let Some(v) = &st.value
+                        && let Some(n) = crate::guc_values::validate_stored(p, v)?
+                    {
+                        self.notice(n);
                     }
                 }
                 let db = st.database.clone().unwrap_or_default();
@@ -3173,10 +3175,7 @@ impl Engine {
                         modified_catalog: false,
                     });
                 }
-                // v7.38 (read01 P3.17) — reject a clearly-invalid value for
-                // a handful of well-known typed GUCs (`SET work_mem =
-                // 'bogus'` errors like PG). Unknown GUCs stay accept-and-
-                // record for pg_dump compat.
+                // a value PostgreSQL refuses; an unknown parameter is kept
                 if let spg_sql::ast::SetValue::String(s)
                 | spg_sql::ast::SetValue::Ident(s)
                 | spg_sql::ast::SetValue::Number(s) = &value
