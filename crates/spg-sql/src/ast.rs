@@ -38,7 +38,7 @@ pub use event_trigger::{
     EventTriggerChange,
 };
 pub use grant_scope::AllInSchemaKind;
-pub use maintain::MaintainKind;
+pub use maintain::{MaintainKind, MaintainedRelation};
 pub use objects::TsMapping;
 pub use operator::{
     AlterOperatorAction, AlterOperatorStatement, CreateOperatorStatement, DropOperatorStatement,
@@ -831,13 +831,10 @@ pub enum Statement {
     Delete(DeleteStatement),
     /// `MERGE INTO target USING source ON cond WHEN [NOT] MATCHED … THEN …`.
     Merge(MergeStatement),
-    /// v7.39 (round 169) — `VACUUM [(opts)] [FULL|FREEZE|VERBOSE|ANALYZE]
-    /// [<table>]`. Was a parse-time no-op from the pre-MVCC era; with the
-    /// in-place MVCC gate ON, tombstoned versions are REAL bloat and a
-    /// customer's manual VACUUM must actually reclaim. `analyze` mirrors
-    /// the `VACUUM ANALYZE` spelling.
+    /// `VACUUM [(opts)] [FULL|FREEZE|VERBOSE|ANALYZE] [table [(cols)], …]`;
+    /// `analyze` is the ANALYZE option or keyword.
     Vacuum {
-        table: Option<String>,
+        tables: Vec<MaintainedRelation>,
         full: bool,
         analyze: bool,
     },
@@ -981,11 +978,9 @@ pub enum Statement {
         /// milliseconds even if the target isn't reached.
         timeout_ms: Option<u64>,
     },
-    /// v6.2.0 — `ANALYZE [<table>]`. Bare form walks every user
-    /// table; `ANALYZE <name>` re-stats just one. Populates
-    /// `spg_statistic` with per-column null_frac + n_distinct +
-    /// 100-bucket equi-depth histogram.
-    Analyze(Option<String>),
+    /// `ANALYZE [table [(cols)], …]`; none names every table the role may
+    /// maintain.
+    Analyze(Vec<MaintainedRelation>),
     /// v7.39.9 — MySQL's top-level `RENAME TABLE a TO b [, c TO d]`.
     /// PostgreSQL has only `ALTER TABLE … RENAME TO`, so this spelling
     /// had nowhere to go; it is what a MySQL migration writes.
@@ -6695,7 +6690,7 @@ impl fmt::Display for Statement {
             Self::Delete(s) => s.fmt(f),
             Self::Merge(s) => s.fmt(f),
             Self::Vacuum {
-                table,
+                tables,
                 full,
                 analyze,
             } => {
@@ -6703,10 +6698,7 @@ impl fmt::Display for Statement {
                 if *analyze {
                     f.write_str(" ANALYZE")?;
                 }
-                if let Some(t) = table {
-                    write!(f, " {}", quote_ident(t))?;
-                }
-                Ok(())
+                maintain::write_relations(f, tables)
             }
             Self::Begin(modes) => {
                 f.write_str("BEGIN")?;
@@ -6873,8 +6865,10 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
-            Self::Analyze(None) => f.write_str("ANALYZE"),
-            Self::Analyze(Some(t)) => write!(f, "ANALYZE {}", quote_ident(t)),
+            Self::Analyze(tables) => {
+                f.write_str("ANALYZE")?;
+                maintain::write_relations(f, tables)
+            }
             Self::CompactColdSegments => f.write_str("COMPACT COLD SEGMENTS"),
             Self::Explain(e) => {
                 if e.suggest {

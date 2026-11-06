@@ -91,60 +91,60 @@ impl Engine {
     /// actual bloat.
     pub(crate) fn exec_vacuum(
         &mut self,
-        table: Option<&str>,
+        tables: &[spg_sql::ast::MaintainedRelation],
         full: bool,
         analyze: bool,
     ) -> Result<QueryResult, EngineError> {
+        if !analyze && tables.iter().any(|t| !t.columns.is_empty()) {
+            return Err(EngineError::Raised {
+                sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
+                message: "ANALYZE option must be specified when a column list is provided".into(),
+            });
+        }
         // PG 18.4, measured: every VACUUM form — bare, with a table, and
         // VACUUM ANALYZE — is refused inside a transaction block with
         // 25001, while a plain ANALYZE is allowed. Reclaiming storage
         // cannot be rolled back, so it must not be able to join a
         // transaction that can.
         self.require_no_transaction_block("VACUUM")?;
-        let keys: Vec<String> = match table {
-            Some(t) => {
-                // PG refuses a VACUUM whose relation does not exist
-                let Some(key) = self
-                    .active_catalog()
-                    .get(t)
-                    .map(|t| t.schema().name.clone())
-                else {
-                    return Err(EngineError::Storage(StorageError::TableNotFound {
-                        name: t.into(),
-                    }));
-                };
-                // a partitioned table is vacuumed through its partitions
-                let keys = crate::rel_estimates::partitions_first(self.active_catalog(), key);
-                let keys = self.maintainable(keys, "vacuum");
-                for key in &keys {
-                    self.vacuum_one_table(key);
-                }
-                keys
+        let named = self.maintained_tables(tables, "vacuum")?;
+        let keys: Vec<String> = if !tables.is_empty() {
+            let keys: Vec<String> = named.iter().map(|(k, _)| k.clone()).collect();
+            for key in &keys {
+                self.vacuum_one_table(key);
             }
-            None if self.is_superuser() => {
-                let _ = self.vacuum_pass(false);
-                self.active_catalog().table_names()
+            keys
+        } else if self.is_superuser() {
+            let _ = self.vacuum_pass(false);
+            self.active_catalog().table_names()
+        } else {
+            let keys = self.maintainable(self.user_relations(), "vacuum");
+            for key in &keys {
+                self.vacuum_one_table(key);
             }
-            None => {
-                let keys = self.maintainable(self.user_relations(), "vacuum");
-                for key in &keys {
-                    self.vacuum_one_table(key);
-                }
-                keys
-            }
+            keys
         };
         if full {
             for key in &keys {
                 self.measure_rebuilt(key, None, true);
             }
         }
-        // one warning for a table skipped: analyze only what was vacuumed
-        if analyze && table.is_none() && self.is_superuser() {
-            self.exec_analyze(None)?;
-        } else if analyze {
-            for key in &keys {
-                self.exec_analyze(Some(key))?;
-            }
+        // only what was vacuumed is analysed, so a skipped table warns once
+        if analyze {
+            let analysed: Vec<(String, Vec<String>)> = if tables.is_empty() {
+                let users = self.user_relations();
+                users
+                    .into_iter()
+                    .filter(|k| keys.contains(k))
+                    .map(|k| (k, Vec::new()))
+                    .collect()
+            } else {
+                named
+                    .into_iter()
+                    .filter(|(k, _)| keys.contains(k))
+                    .collect()
+            };
+            self.analyze_tables(&analysed, tables.is_empty())?;
         }
         Ok(QueryResult::CommandOk {
             affected: 0,

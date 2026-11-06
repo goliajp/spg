@@ -13,3 +13,29 @@ pub enum MaintainKind {
     Whole,
     ClusterRelation,
 }
+
+/// A relation a VACUUM or ANALYZE names, with the columns its list names
+/// (none for the whole table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintainedRelation {
+    pub name: alloc::string::String,
+    pub columns: alloc::vec::Vec<alloc::string::String>,
+}
+
+/// A statement's relation list as it is written, ` a, b (x, y)`; nothing
+/// for none.
+pub(super) fn write_relations(
+    f: &mut core::fmt::Formatter<'_>,
+    relations: &[MaintainedRelation],
+) -> core::fmt::Result {
+    for (i, r) in relations.iter().enumerate() {
+        let sep = if i == 0 { " " } else { ", " };
+        write!(f, "{sep}{}", super::quote_ident(&r.name))?;
+        if !r.columns.is_empty() {
+            let cols: alloc::vec::Vec<_> =
+                r.columns.iter().map(|c| super::quote_ident(c)).collect();
+            write!(f, " ({})", cols.join(", "))?;
+        }
+    }
+    Ok(())
+}

@@ -58,11 +58,10 @@ pub(crate) fn utility_targets(stmt: &Statement) -> Vec<&str> {
             table: name,
             if_exists: false,
             ..
+        } => one(name),
+        Statement::Vacuum { tables, .. } | Statement::Analyze(tables) => {
+            tables.iter().map(|r| r.name.as_str()).collect()
         }
-        | Statement::Vacuum {
-            table: Some(name), ..
-        }
-        | Statement::Analyze(Some(name)) => one(name),
         Statement::DropPolicy(p) if !p.if_exists => one(&p.table),
         Statement::CreatePolicy(p) => one(&p.table),
         Statement::CreateTrigger(c) => one(&c.table),

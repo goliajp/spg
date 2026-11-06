@@ -4,9 +4,10 @@
 //! visibility is reuniting the `exec_compact_cold_segments` doc,
 //! whose first half had drifted above `set_session_param`.
 
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
+use spg_sql::ast::MaintainedRelation;
 use spg_storage::{ColumnSchema, CompactReport, DataType, IndexKind, Row, StorageError, Value};
 
 use crate::{
@@ -78,84 +79,26 @@ impl Engine {
 
     pub(crate) fn exec_analyze(
         &mut self,
-        target: Option<&str>,
+        targets: &[MaintainedRelation],
     ) -> Result<QueryResult, EngineError> {
-        // v7.38 元机制 D acceptor — `SPG_TEST_STATS_FROZEN=1` turns
-        // ANALYZE into a no-op so a test's statistic-version snapshot
-        // is stable across sessions. Pairs with the plan-cache
-        // version-aware invalidation: freezing stats also freezes
-        // plan reuse, which is what regression tests want when
-        // proving "same SQL, same plan".
+        // `SPG_TEST_STATS_FROZEN=1` keeps a test's statistics, and so its
+        // plans, fixed across sessions
         if self.env_cfg().stats_frozen {
             return Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: false,
             });
         }
-        let names: Vec<String> = if let Some(name) = target {
-            // Verify the table exists; surface a clear error if not.
-            // v7.38.18 (S10) — the ACTIVE catalog, which includes the
-            // open transaction's shadow. A multi-statement simple query
-            // is an implicit transaction, so
-            //
-            //   CREATE TABLE t (k INT); INSERT INTO t VALUES (1); ANALYZE t;
-            //
-            // sent as ONE string answered `relation "t" does not exist`
-            // — while the INSERT in the same string had just succeeded.
-            // Seven other statement kinds in that position were already
-            // right; `ANALYZE` read the committed catalog alone.
-            // The name is resolved here, once; everything after works on
-            // the table's key, which the bare form walks too.
-            let Some(key) = self
-                .active_catalog()
-                .get(name)
-                .map(|t| t.schema().name.clone())
-            else {
-                return Err(EngineError::Storage(StorageError::TableNotFound {
-                    name: name.to_string(),
-                }));
-            };
-            crate::rel_estimates::partitions_first(self.active_catalog(), key)
+        // the active catalog: the tables this transaction created count
+        let tables = if targets.is_empty() {
+            let keys = self.user_relations();
+            let keys = self.maintainable(keys, "analyze");
+            keys.into_iter().map(|k| (k, Vec::new())).collect()
         } else {
-            // a bare ANALYZE covers the tables this transaction created too
-            self.user_relations()
+            self.maintained_tables(targets, "analyze")?
         };
-        let names = self.maintainable(names, "analyze");
-        let mut analysed = 0usize;
-        let now_us = self.clock.map(|f| f());
-        for table_name in &names {
-            self.analyze_one_table(table_name)?;
-            // v7.39 (pg_stat knife C) — stamp last_analyze.
-            if let Some(us) = now_us
-                && let Some(t) = self.active_catalog_mut().get_by_key_mut(table_name)
-            {
-                t.stamp_analyze(us);
-            }
-            // 9.0.5 — the count PostgreSQL 18 reports beside the stamp,
-            // and the reset of `n_mod_since_analyze` that gives it
-            // meaning.
-            self.note_analyze(table_name, 0, false);
-            analysed += 1;
-        }
-        // v6.3.1 — plan cache invalidation. Bump stats version so
-        // future lookups see the new generation, and selectively
-        // evict every plan whose `source_tables` overlap with the
-        // ANALYZE target set. Bare ANALYZE (all tables) clears the
-        // whole cache.
-        if analysed > 0 {
-            self.world.statistics.bump_version();
-            if target.is_some() {
-                for t in &names {
-                    self.evict_plans_referencing(t);
-                }
-            } else {
-                let epoch = self.bump_plan_epoch();
-                for bag in self.all_sessions_mut() {
-                    bag.plan_cache.clear();
-                    bag.saw_plan_epoch(epoch);
-                }
-            }
-        }
+        let names: Vec<String> = tables.iter().map(|(k, _)| k.clone()).collect();
+        let analysed = self.analyze_tables(&tables, targets.is_empty())?;
         // v7.39.9 — MySQL answers `ANALYZE TABLE` with a RESULT SET, not
         // a command tag: measured on 9.7.2, one row per table carrying
         // `bench.m1  analyze  status  OK`. A client reading those rows

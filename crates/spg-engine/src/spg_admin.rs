@@ -1323,13 +1323,12 @@ impl Engine {
             return Ok(Vec::new());
         }
         for name in &candidates {
-            // `exec_analyze` for a single table also bumps
-            // version + evicts that table's plans. Doing it
-            // per-table here matches `ANALYZE a; ANALYZE b;`
-            // semantics — a host that wants the bundled
-            // optimisation can call `exec_analyze(None)` for the
-            // bare ANALYZE-all path instead.
-            self.exec_analyze(Some(name))?;
+            // one at a time, as `ANALYZE a; ANALYZE b;`
+            let name = name.clone();
+            self.exec_analyze(&[spg_sql::ast::MaintainedRelation {
+                name,
+                columns: Vec::new(),
+            }])?;
         }
         Ok(candidates)
     }

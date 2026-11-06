@@ -1060,6 +1060,7 @@ mod e2e_text_jsonb_concat_920;
 mod e2e_text_key_writes_903;
 mod e2e_type_attributes_920;
 mod e2e_user_type_arrays_920;
+mod e2e_vacuum_lists_920;
 mod e2e_values_describe_920;
 mod e2e_vector_arith_920;
 mod e2e_vector_text_920;

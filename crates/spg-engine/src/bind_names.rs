@@ -137,11 +137,10 @@ fn written_names<'a>(
         | Statement::DropRule { table: name, .. }
         | Statement::RenameTrigger { table: name, .. }
         | Statement::RenameRule { table: name, .. }
-        | Statement::Vacuum {
-            table: Some(name), ..
-        }
-        | Statement::Analyze(Some(name))
         | Statement::ShowColumns(name) => rel.push(name),
+        Statement::Vacuum { tables, .. } | Statement::Analyze(tables) => {
+            rel.extend(tables.iter_mut().map(|r| &mut r.name));
+        }
         Statement::DropIndex { name, table, .. } => {
             idx.push(name);
             rel.extend(table.as_mut());

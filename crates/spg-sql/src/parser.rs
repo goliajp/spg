@@ -3640,53 +3640,16 @@ impl Parser {
                 self.advance();
                 self.parse_merge_after_keyword()
             }
-            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("analyze") => {
+            Token::Ident(s) | Token::QuotedIdent(s)
+                if s.eq_ignore_ascii_case("analyze") || s.eq_ignore_ascii_case("analyse") =>
+            {
                 self.advance();
-                // v7.39.9 — MySQL spells it `ANALYZE TABLE t`. The
-                // keyword is noise to the parse; what differs is the
-                // ANSWER, which MySQL returns as a result set — see the
-                // executor.
-                let mysql_table_kw = matches!(self.peek(), Token::Table);
-                if mysql_table_kw {
+                // MySQL spells it `ANALYZE TABLE t`; the executor answers it
+                // MySQL's way
+                if matches!(self.peek(), Token::Table) {
                     self.advance();
                 }
-                let target = match self.peek() {
-                    Token::Eof | Token::Semicolon => None,
-                    Token::Ident(_) | Token::QuotedIdent(_) => {
-                        Some(self.expect_relation_name()?)
-                    }
-                    other => {
-                        return Err(self.err(format!(
-                            "expected table name or end of statement after ANALYZE, got {other:?}"
-                        )));
-                    }
-                };
-                // v7.39 (round 776, F31 J7) — the per-column form
-                // (`ANALYZE t (x, y)`, PG-accepted) was a syntax error
-                // here while the VACUUM arm already consumed it; SPG
-                // analyzes whole tables, so the list parses and is
-                // accepted like the VACUUM path's.
-                if target.is_some() && matches!(self.peek(), Token::LParen) {
-                    self.advance();
-                    loop {
-                        let _ = self.expect_ident_like()?;
-                        match self.peek() {
-                            Token::Comma => {
-                                self.advance();
-                            }
-                            Token::RParen => {
-                                self.advance();
-                                break;
-                            }
-                            other => {
-                                return Err(self.err(format!(
-                                    "expected ',' or ')' in ANALYZE column list, got {other:?}"
-                                )));
-                            }
-                        }
-                    }
-                }
-                Ok(Statement::Analyze(target))
+                self.parse_analyze()
             }
             // v7.12.1 — `SET <name> [TO|=] <value>`. The
             // `default_text_search_config` parameter is consumed
@@ -28262,25 +28225,23 @@ mod tests {
     #[test]
     fn parser_recognises_bare_analyze() {
         let s = parse("ANALYZE");
-        assert!(matches!(s, Statement::Analyze(None)));
+        assert!(matches!(s, Statement::Analyze(t) if t.is_empty()));
     }
 
     #[test]
     fn parser_recognises_analyze_with_table() {
         let s = parse("ANALYZE users");
-        let Statement::Analyze(Some(name)) = s else {
+        let Statement::Analyze(t) = s else {
             panic!("expected Analyze, got {s:?}")
         };
-        assert_eq!(name, "users");
+        assert_eq!(t[0].name, "users");
     }
 
     #[test]
     fn parser_recognises_analyze_with_quoted_table() {
         let s = parse("ANALYZE \"Mixed Case\"");
-        let Statement::Analyze(Some(name)) = s else {
-            panic!()
-        };
-        assert_eq!(name, "Mixed Case");
+        let Statement::Analyze(t) = s else { panic!() };
+        assert_eq!(t[0].name, "Mixed Case");
     }
 
     #[test]

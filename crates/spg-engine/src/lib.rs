@@ -190,6 +190,7 @@ mod lock_waits;
 pub mod locks;
 mod lru_map;
 mod maintain;
+mod maintained;
 mod maintenance;
 mod maintenance_path;
 pub mod memoize;
@@ -851,10 +852,8 @@ pub const COMPACTION_TARGET_DEFAULT_BYTES: u64 = 4 * 1024 * 1024;
 /// rolls back (slot removed, catalog discarded).
 #[derive(Debug, Default, Clone)]
 struct TxState {
-    /// The TX's shadow copy of the catalog. Started as a clone of
-    /// `Engine.catalog` at BEGIN time; writes flow into it; COMMIT
-    /// installs it over `Engine.catalog`. `Catalog::clone()` is O(1)
-    /// since v4.40 (`PersistentVec` rows + `PersistentBTreeMap` indices).
+    /// The TX's shadow copy of the catalog: cloned from `Engine.catalog` at
+    /// BEGIN, written by the TX, installed over it at COMMIT.
     catalog: Catalog,
     /// 9.2.0 — the committed catalog `catalog` was last aligned with (at
     /// BEGIN, then at each rebase). COMMIT merges the registries outside
@@ -974,9 +973,8 @@ struct TxState {
     /// so the tx degrades to its frozen BEGIN-time view (SI) for the
     /// rest of its life — the pre-E2 behaviour, honestly kept.
     rebase_poisoned: bool,
-    /// v7.37.17 — statements successfully run inside this tx. The
-    /// first statement sees the BEGIN-time clone unchanged (it IS the
-    /// latest base at that point); rebasing starts from the second.
+    /// Statements run inside this tx; the first sees the BEGIN-time clone
+    /// unchanged, so rebasing starts from the second.
     stmts_run: u32,
     /// The `commit_epoch` this tx last rebased against: while it has not
     /// moved, nothing committed to the base and the per-statement RC

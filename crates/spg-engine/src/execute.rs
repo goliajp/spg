@@ -3062,8 +3062,7 @@ impl Engine {
             Statement::WaitForWalPosition { .. } => Err(EngineError::Unsupported(
                 "WAIT FOR WAL POSITION must be handled by the server layer".into(),
             )),
-            // v6.2.0 — ANALYZE recomputes per-column histograms.
-            Statement::Analyze(target) => self.exec_analyze(target.as_deref()),
+            Statement::Analyze(tables) => self.exec_analyze(&tables),
             // v7.39.9 — MySQL's `RENAME TABLE a TO b [, c TO d]`: each pair
             // goes through `ALTER TABLE … RENAME TO`, so the two agree.
             Statement::RenameTables(pairs) => {
@@ -3085,10 +3084,10 @@ impl Engine {
                 target,
             } => self.exec_maintain(kind, concurrently, target.as_deref()),
             Statement::Vacuum {
-                table,
+                tables,
                 full,
                 analyze,
-            } => self.exec_vacuum(table.as_deref(), full, analyze),
+            } => self.exec_vacuum(&tables, full, analyze),
             // v7.37.17 (17.6 sibling) — TRUNCATE [TABLE] <t>[, ...]
             // [RESTART IDENTITY] [CASCADE]. Clears every row from
             // each named table. CASCADE currently accepts the syntax

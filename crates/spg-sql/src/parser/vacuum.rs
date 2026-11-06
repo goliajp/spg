@@ -1,10 +1,12 @@
 //! `VACUUM [(option [value], …)] [FULL] [FREEZE] [VERBOSE] [ANALYZE]
-//! [table [(columns)]]`.
+//! [table [(columns)], …]` and `ANALYZE [(option, …)] [VERBOSE]
+//! [table [(columns)], …]`.
 
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use super::{ParseError, Parser};
-use crate::ast::Statement;
+use crate::ast::{MaintainedRelation, Statement};
 use crate::lexer::Token;
 
 /// PostgreSQL 18's VACUUM options. Only FULL and ANALYZE change what SPG
@@ -69,7 +71,6 @@ impl Parser {
                 }
             }
         }
-        let mut table = None;
         loop {
             match self.peek() {
                 // `FULL` lexes as a keyword, not an identifier
@@ -89,20 +90,68 @@ impl Parser {
                         analyze = true;
                         self.advance();
                     }
-                    _ => {
-                        table = Some(self.expect_relation_name()?);
-                        break;
-                    }
+                    _ => break,
                 },
                 _ => break,
             }
         }
-        // a column list, which ANALYZE takes per column
-        self.consume_until_statement_boundary();
         Ok(Statement::Vacuum {
-            table,
+            tables: self.parse_maintained_relations()?,
             full,
             analyze,
         })
+    }
+
+    /// After the `ANALYZE` keyword (and MySQL's `TABLE`).
+    pub(super) fn parse_analyze(&mut self) -> Result<Statement, ParseError> {
+        if matches!(self.peek(), Token::LParen) {
+            self.advance();
+            loop {
+                let option = match self.advance() {
+                    Token::Ident(w) | Token::QuotedIdent(w) => w.to_ascii_lowercase(),
+                    _ => return Err(self.err_at(self.pos - 1, String::from("unexpected token"))),
+                };
+                if !["verbose", "skip_locked", "buffer_usage_limit"].contains(&option.as_str()) {
+                    let message = alloc::format!("unrecognized ANALYZE option \"{option}\"");
+                    return Err(self.err_at(self.pos - 1, message));
+                }
+                while !matches!(self.peek(), Token::Comma | Token::RParen | Token::Eof) {
+                    self.advance();
+                }
+                if matches!(self.advance(), Token::RParen) {
+                    break;
+                }
+            }
+        } else if matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("verbose")) {
+            self.advance();
+        }
+        Ok(Statement::Analyze(self.parse_maintained_relations()?))
+    }
+
+    /// The relations a VACUUM or ANALYZE names, each with its column list.
+    fn parse_maintained_relations(&mut self) -> Result<Vec<MaintainedRelation>, ParseError> {
+        let mut relations = Vec::new();
+        while !matches!(self.peek(), Token::Eof | Token::Semicolon) {
+            if !relations.is_empty() && !matches!(self.advance(), Token::Comma) {
+                return Err(self.err_at(self.pos - 1, String::from("unexpected token")));
+            }
+            let name = self.expect_relation_name()?;
+            let mut columns = Vec::new();
+            if matches!(self.peek(), Token::LParen) {
+                self.advance();
+                loop {
+                    columns.push(self.expect_ident_like()?);
+                    match self.advance() {
+                        Token::Comma => {}
+                        Token::RParen => break,
+                        _ => {
+                            return Err(self.err_at(self.pos - 1, String::from("unexpected token")));
+                        }
+                    }
+                }
+            }
+            relations.push(MaintainedRelation { name, columns });
+        }
+        Ok(relations)
     }
 }

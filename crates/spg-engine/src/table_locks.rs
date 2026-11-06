@@ -71,8 +71,8 @@ fn statement_table_locks(stmt: &Statement, read_tables: &[String]) -> Vec<(Targe
                 M::AccessExclusive,
             );
         }
-        Statement::Vacuum { table: Some(t), .. } | Statement::Analyze(Some(t)) => {
-            tables(&mut out, [t], M::ShareUpdateExclusive)
+        Statement::Vacuum { tables: t, .. } | Statement::Analyze(t) => {
+            tables(&mut out, t.iter().map(|r| &r.name), M::ShareUpdateExclusive)
         }
         Statement::DropIndex { name, .. } => {
             out.push((Target::TableOfIndex(name.clone()), M::AccessExclusive));

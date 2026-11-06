@@ -81,8 +81,7 @@ impl Engine {
         );
         match stmt {
             Statement::DropTable { names, .. } | Statement::DropView { names, .. } => {
-                // each name in turn; a superuser's system view passes every
-                // check, so the next name is still looked at
+                // each name in turn: a superuser's system view passes them all
                 let mut passed = None;
                 for r in names.iter().filter_map(|n| self.system_relation(n)) {
                     return Err(match (r.view, view) {
@@ -175,19 +174,6 @@ impl Engine {
             } => {
                 return self.comment_answer(kind, name, comment.as_deref());
             }
-            Statement::Vacuum { table: Some(t), .. } => {
-                self.require_no_transaction_block("VACUUM")?;
-                if let Some(r) = self.system_relation(t) {
-                    self.maintain_answer(&r, "vacuum");
-                    return Ok(ControlFlow::Break(ACCEPTED));
-                }
-            }
-            Statement::Analyze(Some(t)) => {
-                if let Some(r) = self.system_relation(t) {
-                    self.maintain_answer(&r, "analyze");
-                    return Ok(ControlFlow::Break(ACCEPTED));
-                }
-            }
             Statement::LockTable { names, mode, .. } if self.in_transaction_block() => {
                 let mode = *mode;
                 return self.keep_user_relations(names, |_, r| {
@@ -230,16 +216,16 @@ impl Engine {
         }
     }
 
-    fn maintain_answer(&mut self, r: &SysRel, verb: &str) {
+    /// The warning a system relation in a VACUUM's or ANALYZE's list draws.
+    pub(crate) fn maintain_answer(&mut self, r: &SysRel, verb: &str) {
+        let shown = r.shown;
         if !self.is_superuser() {
             self.warning(format!(
-                "permission denied to {verb} \"{}\", skipping it",
-                r.shown
+                "permission denied to {verb} \"{shown}\", skipping it"
             ));
         } else if r.view {
             self.warning(format!(
-                "skipping \"{}\" --- cannot {verb} non-tables or special system tables",
-                r.shown
+                "skipping \"{shown}\" --- cannot {verb} non-tables or special system tables"
             ));
         }
     }
