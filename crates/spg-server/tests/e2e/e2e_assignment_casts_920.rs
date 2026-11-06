@@ -287,3 +287,37 @@ fn a_column_is_typed_by_the_relation_it_names() {
     );
     let _ = child.kill();
 }
+
+/// A function or a join in FROM leaves a column's type to the rows: an
+/// aggregate over one is not refused for the type it would have had over
+/// text, while a type that holds whatever the columns are still is.
+#[test]
+fn a_type_read_from_a_function_or_a_join_is_left_to_the_rows() {
+    let dir = unique_dir();
+    let (mut child, mut s) = start(&dir);
+    for sql in [
+        "CREATE TABLE ag (i int[], n int)",
+        "CREATE TABLE aj1 (k int, x int)",
+        "CREATE TABLE aj2 (k int)",
+        "INSERT INTO aj1 VALUES (1, 10), (2, 20)",
+        "INSERT INTO aj2 VALUES (1), (2)",
+        "INSERT INTO ag (i) SELECT array_agg(g) FROM generate_series(1, 3) g",
+        "INSERT INTO ag (i) SELECT array_agg(aj1.x) FROM aj1 JOIN aj2 ON aj1.k = aj2.k",
+    ] {
+        ok(&mut s, sql);
+    }
+    for sql in [
+        "INSERT INTO ag (n) SELECT g::text FROM generate_series(1, 2) g",
+        "INSERT INTO ag (n) SELECT upper(g::text) FROM generate_series(1, 2) g",
+    ] {
+        assert_eq!(err(&mut s, sql), refused("n", "integer", "text"), "{sql}");
+    }
+    assert_eq!(
+        one(
+            &mut s,
+            "SELECT string_agg(i::text, ' ' ORDER BY cardinality(i)) FROM ag"
+        ),
+        "{10,20} {1,2,3}"
+    );
+    let _ = child.kill();
+}

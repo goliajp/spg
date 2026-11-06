@@ -1,10 +1,11 @@
 //! The type an expression has before any row is read, where it is
 //! settled without looking at the values.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{BinOp as B, CastTarget, Expr, Literal, UnOp};
-use spg_storage::{Catalog, DataType};
+use spg_storage::{Catalog, ColumnSchema, DataType};
 
 use super::{Scope, Src, resolved, untyped};
 
@@ -41,13 +42,7 @@ pub(super) fn settled(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<Src>
                 .collect::<Option<Vec<_>>>()?;
             builtin(crate::user_type_arrays::array_of(resolved(&types)?))
         }
-        Expr::FunctionCall { .. } => {
-            let cols = match scope.tables.as_slice() {
-                [(_, cols)] => cols,
-                _ => &[][..],
-            };
-            builtin(crate::describe::describe_expr_in(e, cols, Some(cat)).map(|s| s.ty))
-        }
+        Expr::FunctionCall { .. } => builtin(described(e, scope, cat)),
         Expr::Cast { target, .. } => {
             if let CastTarget::Named(n) = target
                 && let Some((k, array)) = crate::user_type_arrays::resolve_type_name(cat, n)
@@ -64,19 +59,48 @@ pub(super) fn settled(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<Src>
             B::JsonGetText | B::JsonGetPathText => builtin(Some(DataType::Text)),
             // a concatenation with a string on one side is text, with an
             // array an array
-            B::Concat => {
-                let cols = match scope.tables.as_slice() {
-                    [(_, cols)] => cols,
-                    _ => &[][..],
-                };
-                let ty = crate::describe::describe_expr_in(e, cols, Some(cat)).map(|s| s.ty);
-                builtin(ty.filter(|t| {
-                    *t == DataType::Text || crate::describe::array_element_type(*t).is_some()
-                }))
-            }
+            B::Concat => builtin(described(e, scope, cat).filter(|t| {
+                *t == DataType::Text || crate::describe::array_element_type(*t).is_some()
+            })),
             _ => None,
         },
         Expr::Unary { op: UnOp::Not, .. } => builtin(Some(DataType::Bool)),
         _ => None,
     }
+}
+
+/// The type `describe` gives `e`: against the one table in scope, else
+/// with each column `e` reads taken first as an integer and then as text,
+/// a type only when both agree, since then it does not depend on columns
+/// this scope does not know (a function or a join in FROM).
+fn described(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<DataType> {
+    let describe = |cols: &[ColumnSchema]| crate::describe::describe_expr_in(e, cols, Some(cat));
+    if let [(_, cols)] = scope.tables.as_slice() {
+        return describe(cols).map(|s| s.ty);
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut subquery = false;
+    let _ = e.clone().for_each_node_mut::<()>(
+        &mut |n| {
+            if let Expr::Column(c) = n {
+                names.push(c.name.clone());
+            }
+            Ok(())
+        },
+        &mut |_| {
+            subquery = true;
+            Ok(())
+        },
+    );
+    if subquery {
+        return None;
+    }
+    let as_type = |ty| -> Vec<ColumnSchema> {
+        names
+            .iter()
+            .map(|n| ColumnSchema::new(n.as_str(), ty, true))
+            .collect()
+    };
+    let int = describe(&as_type(DataType::Int))?.ty;
+    (describe(&as_type(DataType::Text))?.ty == int).then_some(int)
 }
