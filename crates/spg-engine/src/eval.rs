@@ -3650,8 +3650,6 @@ fn eval_function_call_inner(
     {
         return Ok(Value::Int(mysql_coercibility(arg)));
     }
-    // v7.39 (round 258) — `pg_typeof` over an ENUM: its value is the label
-    // text, so the type is read from the expression, statically.
     if name.eq_ignore_ascii_case("pg_typeof")
         && let [arg] = args
     {
@@ -3969,16 +3967,14 @@ fn eval_function_call_positional(
             }
         }
     }
-    // `bit` and `bit varying` share one value, which cannot say which it
-    // is; a literal's or a cast's spelling can (the rest, after evaluating)
+    // `bit` and `bit varying` share one value; a literal's or cast's spelling tells
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
         && expr_is_fixed_width_bit(&args[0])
     {
         return Ok(Value::text::<alloc::string::String>("bit".into()));
     }
-    // a timestamptz value is a tz-less Timestamp, so only the static type
-    // can say "with time zone"; every other type reads better off the value
+    // a timestamptz value is a tz-less Timestamp; only the static type knows
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
         && crate::describe::describe_expr(&args[0], ctx.columns)
@@ -3988,18 +3984,20 @@ fn eval_function_call_positional(
             "timestamp with time zone".into(),
         ));
     }
-    // an `oid[]` value is a BigIntArray; its type is the expression's
+    // an `oid[]` value is a BigIntArray and a jsonpath (or another text-typed
+    // kind) is text; the type is the expression's
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
-        && crate::describe::describe_expr(&args[0], ctx.columns)
-            .is_some_and(|s| matches!(s.ty, spg_storage::DataType::OidArray))
+        && let Some(shown) =
+            crate::describe::describe_expr(&args[0], ctx.columns).and_then(|s| match s.ty {
+                spg_storage::DataType::OidArray => Some("oid[]"),
+                spg_storage::DataType::TextTyped(kind) => Some(kind.type_name()),
+                _ => None,
+            })
     {
-        return Ok(Value::text::<alloc::string::String>("oid[]".into()));
+        return Ok(Value::text::<alloc::string::String>(shown.into()));
     }
-    // v7.39 (read01 round 56) — a COMPOSITE column reports its type NAME, not
-    // the generic `record` the runtime value would give. Composite-ness lives
-    // outside the DataType lattice (the stored form is JSON), so the witness is
-    // the column's `user_composite_type` — the same shape as the enum witness.
+    // a composite column reports its type's name, kept on the column
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
         && let Expr::Column(c) = &args[0]

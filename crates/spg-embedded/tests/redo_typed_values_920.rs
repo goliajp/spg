@@ -10,7 +10,7 @@ mod common;
 use spg_embedded::Database;
 use spg_storage::Value;
 
-const CASES: [(&str, &str, &str); 13] = [
+const CASES: [(&str, &str, &str); 15] = [
     ("inet", "'1.2.3.4'", "1.2.3.4/32"),
     ("bool[]", "'{t,f}'", "{t,f}"),
     ("int4multirange", "'{[2,3)}'", "{[2,3)}"),
@@ -24,6 +24,8 @@ const CASES: [(&str, &str, &str); 13] = [
     ("cid", "'7'", "7"),
     ("oidvector", "'23 25'", "23 25"),
     ("int2vector", "'1 2'", "1 2"),
+    ("jsonpath", "'$.a'", "$.\"a\""),
+    ("pg_snapshot", "'010:20:12,12,'", "10:20:12"),
 ];
 
 fn text(db: &mut Database, sql: &str) -> String {

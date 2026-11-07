@@ -33,10 +33,15 @@ impl Engine {
                 {
                     return self.require_columns_type_usage(core::slice::from_ref(col));
                 }
-                // a built-in the parser has no column spelling for (`pg_lsn`)
+                // a built-in the parser has no column spelling for (`pg_lsn`),
+                // whose default was deparsed while the column was text
                 if col.ty == DataType::Text
                     && let Some(ty) = crate::conversions::type_name_to_data_type(&written)
                 {
+                    col.default_text = col
+                        .default_text
+                        .take()
+                        .map(|t| crate::default_text::retyped(t, ty));
                     col.ty = ty;
                     return self.require_columns_type_usage(core::slice::from_ref(col));
                 }
@@ -128,13 +133,7 @@ impl Engine {
             }
             return Ok(());
         }
-        // v7.37.42-T2 ζ-B — composite type bound to a column.
-        // Stored as JSONB at the storage tier (positional + named
-        // field access via JSONB path operators is the canonical
-        // PG-compatible surface until Value::Composite lands).
-        // The composite identity stays in `catalog.composite_types`
-        // for introspection / DROP TYPE / column-type-DDL
-        // round-trip.
+        // a composite column is stored as JSONB; the type stays in the catalog
         if cat.composite_types().contains_key(&name) {
             // v7.39 (read01 round 56) — the on-disk form stays JSONB, but
             // the column now RECORDS which composite type it holds. The

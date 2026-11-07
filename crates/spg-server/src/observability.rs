@@ -588,11 +588,7 @@ fn approx_row_bytes(schema: &TableSchema) -> u64 {
         .iter()
         .map(|c| -> u64 {
             match c.ty {
-                // v8.0 — `void` is never a column, so no column of it
-                // contributes bytes to a row.
                 DataType::Void => 0,
-                // 9.0.0 — `tid` / `cid` name virtual system columns,
-                // which a stored row never holds.
                 DataType::Tid
                 | DataType::Cid
                 | DataType::RegClass
@@ -620,10 +616,12 @@ fn approx_row_bytes(schema: &TableSchema) -> u64 {
                 // Average a half-full VARCHAR; the exact value is
                 // operator-knowable but not in the catalog.
                 DataType::Varchar(n) => u64::from(n).max(1) / 2,
-                DataType::Text | DataType::Name | DataType::Json | DataType::Jsonb => 64,
-                // v7.10.4 — same rough sizing as Text. Exact value
-                // is operator-knowable; this is a snapshot heuristic.
-                DataType::Bytes => 64,
+                DataType::Text
+                | DataType::Name
+                | DataType::TextTyped(_)
+                | DataType::Json
+                | DataType::Jsonb
+                | DataType::Bytes => 64,
                 // v7.10.9 — TEXT[] sized like a small array of TEXT
                 // cells; rough heuristic (~4 elements × 16 chars).
                 DataType::TextArray => 64,

@@ -2362,8 +2362,6 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
             precision: 0,
             scale: 0,
         },
-        // Network/MAC/bit/XML/"char" — all first-class since
-        // v7.37.5 ζ-A.
         "inet" => DataType::Inet,
         "cidr" => DataType::Cidr,
         "macaddr" => DataType::Macaddr,
@@ -2373,13 +2371,13 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "cid" => DataType::Cid,
         "oidvector" => DataType::OidVector,
         "int2vector" => DataType::Int2Vector,
+        "jsonpath" => DataType::TextTyped(spg_storage::TextKind::JsonPath),
+        "refcursor" => DataType::TextTyped(spg_storage::TextKind::RefCursor),
+        "pg_snapshot" => DataType::TextTyped(spg_storage::TextKind::PgSnapshot),
+        "txid_snapshot" => DataType::TextTyped(spg_storage::TextKind::TxidSnapshot),
         // `B'101'` is the fixed-width `bit`, as PostgreSQL types it; its value
         // carries the width
         "__bit_literal" => DataType::Bit(0),
-        // v7.39 (round 640) — a transaction id has its own identity now.
-        // The name used to resolve to `bigint`, which is why
-        // `pg_typeof(NULL::xid)` said so, `pg_type` could not list oid
-        // 28, and `CREATE TABLE t (a xid)` was an unknown type.
         "xid" => DataType::Xid,
         "xid8" => DataType::Xid8,
         "bit" => DataType::Bit(0),
@@ -2749,18 +2747,8 @@ pub(crate) fn literal_expr_to_value_in(
                 &[],
             ))
         }
-        // Any other Expr shape — fall back to a general evaluation
-        // against an empty row + empty schema. This unblocks the
-        // app-common patterns where INSERT VALUES carries a
-        // non-correlated function call:
-        //   INSERT INTO t VALUES (concat('U-', 42))
-        //   INSERT INTO t VALUES (now())
-        //   INSERT INTO t VALUES (format('%s-%s', 'a', 'b'))
-        // Any expression that references a column or `$N`
-        // placeholder fails cleanly inside `eval_expr` with a
-        // descriptive error; literals + casts + ARRAY[…] continue
-        // to take the fast paths above so the hot INSERT path is
-        // unchanged on the common case.
+        // any other shape (a call such as now() or concat(...)) evaluates
+        // against an empty row; a column or `$N` reference errors there
         other => eval_expr_with_catalog(other, catalog),
     }
 }
@@ -5521,7 +5509,11 @@ pub(crate) fn coerce_value(
         }
         (
             Value::Text(s),
-            DataType::Tid | DataType::Cid | DataType::OidVector | DataType::Int2Vector,
+            DataType::Tid
+            | DataType::Cid
+            | DataType::OidVector
+            | DataType::Int2Vector
+            | DataType::TextTyped(_),
         ) => Some(
             crate::eval::cast::catalog_columns::from_text(&s, expected)
                 .map_err(EngineError::Eval)?,

@@ -1312,13 +1312,13 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
         // unreachable until round 269 made REAL a column type.
         DataType::Real => out.push(68),
         DataType::Text => out.push(4),
-        // v7.39 (round 291) — tag 72. `name` is stored exactly like
-        // TEXT; only the type identity is new, so no existing byte
-        // moves and no old image needs migrating.
+        // `name` and the TextTyped kinds store TEXT's body; the tag is the identity
         DataType::Name => out.push(72),
-        // v7.39 (round 640) — tags 73 / 74. Both store the i64 a BIGINT
-        // stores; the tag is what tells a reader which identity the
-        // column was declared with.
+        DataType::TextTyped(kind) => {
+            out.push(97);
+            out.push(kind.tag());
+        }
+        // xid and xid8 store a BIGINT's i64; the tag names the identity
         DataType::Xid => out.push(73),
         // 9.0.0 — new tags; no catalog written before this could hold one.
         DataType::Tid => out.push(84),
@@ -1545,6 +1545,12 @@ impl Cursor<'_> {
             3 => Ok(DataType::Float),
             4 => Ok(DataType::Text),
             72 => Ok(DataType::Name),
+            97 => {
+                let tag = self.read_u8()?;
+                crate::TextKind::from_tag(tag)
+                    .map(DataType::TextTyped)
+                    .ok_or_else(|| StorageError::Corrupt(format!("unknown text kind {tag}")))
+            }
             73 => Ok(DataType::Xid),
             84 => Ok(DataType::Tid),
             85 => Ok(DataType::Cid),
@@ -1767,12 +1773,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         }
         // [u32 dim][f32 * dim]
         Value::Vector(vec) => 4 + 4 * vec.len(),
-        // v6.0.1: SQ8 cell on-disk shape — [u32 dim][f32 min]
-        // [f32 max][u8 * dim] = 12 + dim bytes. `hot_bytes`
-        // tracking on `Table::insert` calls this every row, so
-        // returning the real size now (even though the actual
-        // `write_value_body` writer lands in step 6) keeps the
-        // sizing arithmetic honest for in-memory benches.
+        // [u32 dim][f32 min][f32 max][u8 * dim]
         Value::Sq8Vector(q) => 4 + 4 + 4 + q.bytes.len(),
         // v6.0.3: halfvec on-disk shape — [u32 dim][u16 LE * dim]
         // = 4 + 2 * dim bytes.
@@ -2100,7 +2101,11 @@ pub fn decode_row_body_dense_pruned(
         let wanted = needed.get(col_idx).copied().unwrap_or(true);
         let skippable = matches!(
             col.ty,
-            DataType::Text | DataType::Varchar(_) | DataType::Name | DataType::Char(_)
+            DataType::Text
+                | DataType::Varchar(_)
+                | DataType::Name
+                | DataType::Char(_)
+                | DataType::TextTyped(_)
         );
         if wanted || !skippable {
             values.push(cur.read_value_body(col.ty)?);
@@ -2169,10 +2174,11 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         (Value::Bool(b), DataType::Bool) => out.push(u8::from(*b)),
         (
             Value::Text(s) | Value::BpChar(s),
-            // v7.39 (round 291) — a NAME column holds a Value::Text; the
-            // body is byte-identical to TEXT and only the schema's type
-            // tag differs.
-            DataType::Text | DataType::Varchar(_) | DataType::Char(_) | DataType::Name,
+            DataType::Text
+            | DataType::Varchar(_)
+            | DataType::Char(_)
+            | DataType::Name
+            | DataType::TextTyped(_),
         ) => {
             write_str(out, s);
         }
@@ -2229,12 +2235,8 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
         (Value::Timestamp(t), DataType::Timestamp | DataType::Timestamptz) => {
             out.extend_from_slice(&t.to_le_bytes())
         }
-        // v7.37.5 β-P2 — INTERVAL fixed 16-byte body: i64 micros +
-        // i32 days + i32 months. Field order mirrors PG's binary
-        // format (sqlx-postgres receives the same byte sequence).
-        // Stored little-endian per SPG's codec convention; the
-        // pgwire layer byte-swaps when emitting / consuming the
-        // big-endian wire form.
+        // 16 bytes, PG's binary field order (i64 micros, i32 days, i32
+        // months) but little-endian; the wire layer swaps
         (
             Value::Interval {
                 months,
@@ -2304,12 +2306,7 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
                 }
             }
         }
-        // v7.37.5 β-P4: INTERVAL[] schema-aware dense body —
-        // [u16 count][per elem: u8 null + (when non-null) i64 LE
-        // micros + i32 LE days + i32 LE months]. Field order
-        // mirrors the scalar `Value::Interval` codec arm above
-        // so a future binary array BIND path can splat both with
-        // the same byte layout.
+        // [u16 count][per elem: u8 null, then the scalar interval body]
         (Value::IntervalArray(items), DataType::IntervalArray) => {
             write_elem_count(out, items.len());
             for item in items {
@@ -2593,12 +2590,8 @@ fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
                 }
             }
         }
-        // v7.37.5 δ — Multirange dense body: [u16 count][per range:
-        // u8 flags + (if lower present) bound body + (if upper
-        // present) bound body]. Bound bodies recurse via
-        // write_value (schema-agnostic — bounds carry their own
-        // scalar tags). RangeKind is on the DataType slot, not
-        // repeated per range.
+        // [u16 count][per range: u8 flags, then each present bound through
+        // write_value]; the RangeKind lives on the column type
         (Value::Multirange { kind: _, ranges }, DataType::Multirange(_)) => {
             // flags use the low five bits, so the marker is no range's
             write_elem_count(out, ranges.len());
@@ -3896,11 +3889,11 @@ impl<'a> Cursor<'a> {
             DataType::Float => Ok(Value::Float(self.read_f64()?)),
             DataType::Real => Ok(Value::Real(self.read_f32()?)),
             DataType::Bool => Ok(Value::Bool(self.read_u8()? != 0)),
-            // 9.0.0 — four result types whose cell IS the text rendering
-            // PostgreSQL prints; they read back the way text does.
+            // a cell that is the text PostgreSQL prints reads back as text
             DataType::Text
             | DataType::Varchar(_)
             | DataType::Name
+            | DataType::TextTyped(_)
             | DataType::PgNodeTree
             | DataType::AnyArray
             | DataType::AclItemArray

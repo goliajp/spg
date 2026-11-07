@@ -340,6 +340,7 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
         DataType::RegType => "regtype",
         DataType::RegProc => "regproc",
         DataType::Reg(kind) => kind.type_name(),
+        DataType::TextTyped(kind) => kind.type_name(),
         DataType::PgNodeTree => "pg_node_tree",
         DataType::AnyArray => "anyarray",
         DataType::AclItemArray => "aclitem[]",
@@ -5086,6 +5087,7 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::RegType => 2206,
         DataType::RegProc => 24,
         DataType::Reg(kind) => i64::from(kind.type_oid()),
+        DataType::TextTyped(kind) => i64::from(kind.type_oid()),
         DataType::PgNodeTree => 194,
         DataType::AnyArray => 2277,
         DataType::AclItemArray => 1034,
@@ -14351,18 +14353,11 @@ pub(crate) fn synth_pg_operator(
         ColumnSchema::new("oprrest", DataType::RegProc, false),
         ColumnSchema::new("oprjoin", DataType::RegProc, false),
     ];
-    // 9.0.0 (N22) — PostgreSQL 18.6's own rows, for every operator SPG
-    // EVALUATES.
-    // This was GENERATED: same-type comparisons over one type list,
-    // same-type arithmetic over another, oids counting up from 70,000
-    // and `oprcode` the literal `-`. It listed 330 rows where PG has
-    // 799, and none of its oids, commutators or negators were the ones
-    // a client resolves — so `oprcom` / `oprnegate` joined to nothing.
-    // Which rows to carry was MEASURED, not guessed: each of PG's 799
-    // was probed over the wire as `null::L <op> null::R`, and the 689
-    // SPG answers are in `PG_OPERATORS`. A shape the probe cannot spell
-    // leaves its row out, which under-reports — the safe direction, and
-    // the opposite of listing an operator the engine cannot apply.
+    // PostgreSQL 18.6's own rows for the operators SPG evaluates: each of
+    // PG's 799 was probed as `null::L <op> null::R`, and the ones SPG
+    // answers are in `PG_OPERATORS`. A shape the probe cannot spell is
+    // left out, which under-reports rather than lists an operator the
+    // engine cannot apply.
     let mut rows: Vec<Row<'static>> = PG_OPERATORS
         .iter()
         .map(

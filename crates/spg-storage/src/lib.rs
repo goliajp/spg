@@ -66,6 +66,7 @@ mod sequences;
 mod shadowing;
 pub mod signature;
 mod statistics_ext;
+mod text_kind;
 mod trigger_states;
 mod ts_configs;
 mod ts_dicts;
@@ -97,6 +98,7 @@ pub use reg_seen::{note_reg_columns, note_reg_type, reg_columns_seen};
 pub use schema_acls::DefaultAclKey;
 pub use sequence::SequenceDef;
 pub use statistics_ext::StatisticsExtDef;
+pub use text_kind::TextKind;
 pub use ts_configs::TsConfigDef;
 pub use type_refs::TypeUse;
 pub use user_casts::{CastDef, cast_key};
@@ -300,6 +302,8 @@ pub enum DataType {
     Char1Array,
     /// 9.2.0 — `regclass[]`, `regtype[]` and the other reg* arrays.
     RegArray(RegElem),
+    /// 9.2.0 — `jsonpath`, `refcursor`, `pg_snapshot`, `txid_snapshot`.
+    TextTyped(TextKind),
     /// `INTERVAL` — calendar-aware span (months + microseconds). v2.11
     /// supports INTERVAL only as a runtime intermediate (literals,
     /// arithmetic results); on-disk encoding is rejected so this branch
@@ -608,6 +612,7 @@ impl fmt::Display for DataType {
             Self::RegType => f.write_str("REGTYPE"),
             Self::RegProc => f.write_str("REGPROC"),
             Self::Reg(kind) => f.write_str(kind.type_name()),
+            Self::TextTyped(kind) => f.write_str(kind.type_name()),
             Self::PgNodeTree => f.write_str("PG_NODE_TREE"),
             Self::AnyArray => f.write_str("ANYARRAY"),
             Self::AclItemArray => f.write_str("ACLITEM[]"),
@@ -1764,19 +1769,9 @@ pub struct ColumnSchema {
     /// MySQL `ON UPDATE CURRENT_TIMESTAMP`: an UPDATE that does not set the
     /// column sets it to this expression (its source text).
     pub on_update_runtime: Option<String>,
-    /// v7.17.0 Phase 2.5 — text collation. Pre-2.5 SPG accepted
-    /// `COLLATE <name>` clauses but discarded the name, so a
-    /// column declared `COLLATE "case_insensitive"` (or any
-    /// MySQL `_ci` collation) still compared byte-wise — a
-    /// Tier-S silent failure where `WHERE name = 'foo'` never
-    /// matched stored `'Foo'`. This carries the parser-derived
-    /// classification so the engine's WHERE evaluator can route
-    /// text equality through a case-aware compare. `Binary` (the
-    /// default) preserves the prior byte-wise behaviour. Only
-    /// CaseInsensitive lands in the catalog appendix — Binary
-    /// columns stay implicit, keeping snapshots compact.
-    /// Persisted in catalog FILE_VERSION 34+; older catalogs
-    /// deserialise every column as `Binary`.
+    /// The column's text collation class, which text comparison follows.
+    /// Only non-`Binary` collations are written to the catalog; a catalog
+    /// older than FILE_VERSION 34 reads every column as `Binary`.
     pub collation: Collation,
     /// MySQL's `UNSIGNED`: an INSERT or UPDATE of a negative value is
     /// refused. Persisted sparsely (FILE_VERSION 35+).
@@ -3601,18 +3596,9 @@ pub enum IndexKind {
     /// per candidate row to filter the over-approximation.
     /// Persisted via tag-4 index payload in `FILE_VERSION` 24+.
     GinTrgm(PersistentBTreeMap<alloc::string::String, crate::posting::PostingList>),
-    /// v7.17.0 Phase 2.2 — MySQL `FULLTEXT KEY (col)` over a
-    /// `TEXT` / `VARCHAR` column. Posting lists map
-    /// `tsvector('simple') lexeme` to row locators. At insert /
-    /// build time the engine derives the lexemes from the cell
-    /// via the same lower-case tokenisation rule as
-    /// `to_tsvector('simple', ...)` — the column itself stays a
-    /// plain text type on disk (mysqldump round-trips would be
-    /// broken otherwise). The planner uses this index to
-    /// accelerate MySQL-shape `MATCH(col) AGAINST('term')`
-    /// queries by mapping them onto the existing tsquery `@@`
-    /// walker. Persisted via tag-5 index payload in
-    /// `FILE_VERSION` 33+.
+    /// MySQL `FULLTEXT KEY (col)`: posting lists from each cell's
+    /// `to_tsvector('simple', ...)` lexemes to row locators, serving
+    /// `MATCH(col) AGAINST(...)`. The column stays plain text on disk.
     GinFulltext(PersistentBTreeMap<alloc::string::String, crate::posting::PostingList>),
     /// v7.37.8(sentori Epic 5 P2)— `USING gin (col)` over a
     /// `JSON` / `JSONB` column. Posting lists map a canonical
@@ -3795,7 +3781,8 @@ pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
         | DataType::AnyArray
         | DataType::AclItemArray
         | DataType::Char1Array
-        | DataType::RegArray(_) => false,
+        | DataType::RegArray(_)
+        | DataType::TextTyped(_) => false,
         // Integers, and everything whose storage IS an i64 with the
         // same order: dates, both timestamps, times, money, year.
         DataType::SmallInt

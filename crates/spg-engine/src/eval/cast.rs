@@ -1583,18 +1583,10 @@ fn cast_catalog_scalar_lower(
         }
         // A cursor name is just a name.
         "refcursor" => Value::text(t.to_string()),
-        // `xmin:xmax:xip_list` — two numbers and a comma-separated tail.
-        "pg_snapshot" | "txid_snapshot" => {
-            let parts: alloc::vec::Vec<&str> = t.splitn(3, ':').collect();
-            let shaped = parts.len() == 3
-                && parts[0].parse::<u64>().is_ok()
-                && parts[1].parse::<u64>().is_ok()
-                && (parts[2].is_empty() || parts[2].split(',').all(|x| x.parse::<u64>().is_ok()));
-            if !shaped {
-                return Err(bad(lower, t));
-            }
-            Value::text(t.to_string())
-        }
+        // both read through pg_snapshot's input function, whose name the error carries
+        "pg_snapshot" | "txid_snapshot" => Value::text(
+            catalog_columns::snapshot_canonical(t).ok_or_else(|| bad("pg_snapshot", t))?,
+        ),
         // PG normalises a path on input: `$.a` reads back `$."a"`. The
         // engine already has the parser its operators use.
         "jsonpath" => Value::text(crate::json::jsonpath_canonical(t)?),

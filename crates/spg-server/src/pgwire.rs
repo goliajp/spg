@@ -8343,9 +8343,6 @@ const fn pg_type_oid(ty: DataType) -> u32 {
         // `unknown` where PG 18.6 answers `void`.
         DataType::Void => 2278,
         DataType::Bool => 16,
-        // v7.39 (round 291) — PG's identifier type carries its own OID;
-        // reporting text (25) here would make every catalog column
-        // introspect as text, which is what ORMs key off.
         DataType::Name => 19,
         // v7.39 (round 640) — a transaction id introspects as one.
         DataType::Xid => 28,
@@ -8359,6 +8356,7 @@ const fn pg_type_oid(ty: DataType) -> u32 {
         DataType::RegType => 2206,
         DataType::RegProc => 24,
         DataType::Reg(kind) => kind.type_oid(),
+        DataType::TextTyped(kind) => kind.type_oid(),
         // 9.0.0 — the four the catalogs announce; see `DataType`.
         DataType::PgNodeTree => 194,
         DataType::AnyArray => 2277,

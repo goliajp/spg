@@ -67,6 +67,20 @@ pub(super) fn constant(s: &str, ty: DataType) -> String {
     }
 }
 
+/// A default deparsed while its column was the text placeholder, as the
+/// column's resolved type `ty` prints it: `'$.x'::text` becomes
+/// `'$."x"'::jsonpath`. Anything but a string constant stays as it is.
+pub(crate) fn retyped(text: String, ty: DataType) -> String {
+    let literal = text
+        .strip_suffix("::text")
+        .and_then(|t| t.strip_prefix('\''))
+        .and_then(|t| t.strip_suffix('\''));
+    match literal {
+        Some(l) if !l.replace("''", "").contains('\'') => constant(&l.replace("''", "'"), ty),
+        _ => text,
+    }
+}
+
 /// The text of the value `s` converts to as a `ty`, or `s` itself.
 pub(super) fn shown(s: &str, ty: DataType) -> String {
     let text = Value::text(String::from(s));

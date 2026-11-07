@@ -7,21 +7,10 @@ use spg_storage::DataType;
 use crate::describe::array_element_type;
 use crate::system_catalog::pg_type_oid;
 
-// v7.39 (round 635, F18) — the casts SPG performs, with PG's context
-// and method for each.
-// The table was not written from PG's source: it is PG's registered
-// casts restricted to the 33 base types SPG has, and rounds 633 and 634
-// then PROBED every one of them against the engine, closing the 23 it
-// could not do. So each row here is a conversion the engine was
-// measured to perform, which is why the catalog can be published at all
-// — an earlier cut was held back rather than claim conversions the
-// engine refuses.
-// `castsource` / `casttarget` are PG's own type oids, which is what
-// SPG's pg_type already reports, so a join against it resolves.
-// `castfunc` is 0 throughout: PG names an implementation function per
-// row and SPG has no pg_proc entry for one, and a client reads the
-// context and the method rather than the function. Recorded as a
-// divergence rather than invented.
+// PG's registered casts among the base types SPG has, with PG's context
+// and method; each row was probed against the engine. Type oids are PG's
+// own, as SPG's pg_type reports them. `castfunc` is 0 throughout: SPG has
+// no pg_proc entry for the function PG names.
 pub(crate) const CASTS: &[(i64, i64, &str, &str)] = &[
     (16, 23, "e", "f"),     // bool -> int4
     (16, 25, "a", "f"),     // bool -> text
@@ -194,11 +183,12 @@ fn registered(f: i64, t: i64) -> Option<&'static str> {
     Some(CASTS[i].2)
 }
 
-/// The types the table holds every cast of, in order; uuid has none.
-const KNOWN: [i64; 42] = [
+/// The types the table holds every cast of, in order; uuid, jsonpath,
+/// refcursor, pg_snapshot and txid_snapshot have none.
+const KNOWN: [i64; 46] = [
     16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 114, 142, 650, 700, 701, 790, 869, 1042, 1043, 1082,
-    1083, 1114, 1184, 1186, 1266, 1560, 1562, 1700, 2950, 3802, 3904, 3906, 3908, 3910, 3912, 3926,
-    4451, 4532, 4533, 4534, 4535, 4536,
+    1083, 1114, 1184, 1186, 1266, 1560, 1562, 1700, 1790, 2950, 2970, 3802, 3904, 3906, 3908, 3910,
+    3912, 3926, 4072, 4451, 4532, 4533, 4534, 4535, 4536, 5038,
 ];
 
 fn known(oid: i64) -> bool {
@@ -297,7 +287,7 @@ mod tests {
                 .all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1))
         );
         let mut types: alloc::vec::Vec<i64> = CASTS.iter().flat_map(|&(s, d, ..)| [s, d]).collect();
-        types.push(2950);
+        types.extend([1790, 2950, 2970, 4072, 5038]);
         types.sort_unstable();
         types.dedup();
         assert_eq!(types, KNOWN);

@@ -119,6 +119,7 @@ const fn data_type_to_wire(t: DataType) -> WireType {
         // are plain UTF-8 in their canonical text forms.
         DataType::Text
         | DataType::Name
+        | DataType::TextTyped(_)
         | DataType::Varchar(_)
         | DataType::Char(_)
         | DataType::Numeric { .. }
@@ -153,10 +154,7 @@ const fn data_type_to_wire(t: DataType) -> WireType {
         // as PG external array form: `{"1 day","24:00:00",NULL}`.
         // RowDescription advertises OID 1187 via `pg_type_oid`.
         | DataType::IntervalArray
-        // v7.37.5 γ — array-of-scalar family on the wire as PG
-        // external array text. RowDescription advertises the
-        // family OIDs (1000/1005/1022/1231/1182/1115/1185/2951/
-        // 199/3807/1001/1015/1014) via `pg_type_oid`.
+        // the scalar arrays travel as PG's external array text
         | DataType::BoolArray
         | DataType::SmallIntArray
         | DataType::FloatArray

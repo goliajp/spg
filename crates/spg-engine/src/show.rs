@@ -74,16 +74,9 @@ impl Engine {
                 // MySQL prints the declared default, and `DEFAULT NULL`
                 // for a nullable column that has none; a NOT NULL column
                 // without one gets nothing.
-                // v7.39.2 — and a TEXT or BLOB column gets nothing
-                // either, whether or not it is nullable: those types
-                // cannot carry a literal default, so MySQL 9.7.2 writes
-                // a bare `text` where SPG wrote `text DEFAULT NULL`
-                // (measured). Replaying SPG's line into MySQL is a
-                // syntax MySQL accepts but does not itself emit, so a
-                // round-tripped schema stopped comparing equal.
-                // JSON is NOT one of them: measured, MySQL writes
-                // `json DEFAULT NULL`. The first draft grouped it with
-                // the other two and the differential said so.
+                // A TEXT or BLOB column gets nothing either, nullable or
+                // not (MySQL 9.7.2 writes a bare `text`); JSON does get
+                // `json DEFAULT NULL`.
                 let cannot_default = matches!(c.ty, DataType::Text | DataType::Bytes);
                 let default = match (&c.default_text, c.nullable, c.auto_increment) {
                     (Some(d), _, _) => alloc::format!(" DEFAULT {}", mysql_default_text(d)),
@@ -1018,6 +1011,7 @@ fn render_data_type(ty: DataType) -> String {
         DataType::Xid => "XID".into(),
         DataType::Tid => "TID".into(),
         DataType::Cid => "CID".into(),
+        DataType::TextTyped(kind) => kind.type_name().to_ascii_uppercase(),
         DataType::RegClass => "REGCLASS".into(),
         DataType::RegType => "REGTYPE".into(),
         DataType::RegProc => "REGPROC".into(),

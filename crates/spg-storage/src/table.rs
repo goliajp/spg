@@ -4727,9 +4727,8 @@ fn column_accepts(actual: DataType, declared: DataType) -> bool {
         )
             // a `bpchar` column without a length takes any blank-padded value
             | (DataType::Char(_), DataType::Char(0))
-            // four types the catalogs announce whose cell is the text
-            // PostgreSQL prints (`pg_node_tree`, `anyarray`, `"char"[]`), or
-            // for `aclitem[]` an array of that text
+            // types whose cell is the text PostgreSQL prints, in both
+            // directions: a projection of one builds a temp of the type
             | (DataType::TextArray, DataType::AclItemArray)
             | (DataType::AclItemArray, DataType::TextArray)
             | (
@@ -4738,15 +4737,14 @@ fn column_accepts(actual: DataType, declared: DataType) -> bool {
                     | DataType::AnyArray
                     | DataType::AclItemArray
                     | DataType::Char1Array
+                    | DataType::TextTyped(_)
             )
-            // Both directions: a projection of one of these columns
-            // builds a temp whose schema carries the declared type while
-            // the cells are the text they always were.
             | (
                 DataType::PgNodeTree
                     | DataType::AnyArray
                     | DataType::AclItemArray
-                    | DataType::Char1Array,
+                    | DataType::Char1Array
+                    | DataType::TextTyped(_),
                 DataType::Text
             )
             // 9.0.0 — a `regtype` cell is the type's NAME.
