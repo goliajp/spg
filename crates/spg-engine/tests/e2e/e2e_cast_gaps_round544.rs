@@ -134,7 +134,7 @@ fn round544_pg_cast_is_an_empty_registry() {
     let mut e = Engine::new();
     // not empty any more: the casts PG registers between SPG's base types.
     // The column list below is what this test was really guarding.
-    assert_eq!(one(&mut e, "SELECT count(*) FROM pg_cast"), "135");
+    assert_eq!(one(&mut e, "SELECT count(*) FROM pg_cast"), "142");
     assert_eq!(
         match e.execute("SELECT * FROM pg_catalog.pg_cast").unwrap() {
             QueryResult::Rows { columns, .. } =>

@@ -110,3 +110,84 @@ fn a_default_names_the_type_of_its_column() {
          o='23 25'::oidvector, c='5'::cid, r='it''s'::refcursor"
     );
 }
+
+/// The statistics and index internals are column types too, as on
+/// PostgreSQL 18.6, but take no value; aclitem takes one. Expected values
+/// are PostgreSQL 18.6's.
+#[test]
+fn an_internal_type_is_a_column_that_holds_only_null() {
+    let dir = std::env::temp_dir()
+        .join("spg-tests")
+        .join(format!("spg-internal-columns-{}", common::unique_nanos()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("d.spgdb");
+    {
+        let mut db = Database::open_path(&path).unwrap();
+        for sql in [
+            "CREATE TABLE it (k int, a aclitem, g gtsvector, n pg_node_tree, d pg_ndistinct, \
+             p pg_dependencies, m pg_mcv_list, b pg_brin_bloom_summary, \
+             mm pg_brin_minmax_multi_summary)",
+            "INSERT INTO it (k) VALUES (1)",
+            "INSERT INTO it (k, a) VALUES (2, 'bench=r/bench')",
+            "CHECKPOINT",
+        ] {
+            db.execute(sql).unwrap();
+        }
+    }
+    let mut db = Database::open_path(&path).unwrap();
+    for (sql, want) in [
+        (
+            "SELECT (a = a)::text || ' ' || a::text FROM it WHERE k = 2",
+            "true bench=r/bench",
+        ),
+        (
+            "SELECT concat_ws(' ', pg_typeof(a), pg_typeof(g), pg_typeof(n), pg_typeof(d), \
+             pg_typeof(mm)) FROM it WHERE k = 1",
+            "aclitem gtsvector pg_node_tree pg_ndistinct pg_brin_minmax_multi_summary",
+        ),
+        (
+            "SELECT string_agg(attname || ' ' || atttypid || ' ' || format_type(atttypid, atttypmod), \
+             ', ' ORDER BY attnum) FROM pg_attribute WHERE attrelid = 'it'::regclass AND attnum > 1",
+            "a 1033 aclitem, g 3642 gtsvector, n 194 pg_node_tree, d 3361 pg_ndistinct, \
+             p 3402 pg_dependencies, m 5017 pg_mcv_list, b 4600 pg_brin_bloom_summary, \
+             mm 4601 pg_brin_minmax_multi_summary",
+        ),
+        (
+            "SELECT string_agg(udt_name, ', ' ORDER BY ordinal_position) \
+             FROM information_schema.columns WHERE table_name = 'it' AND ordinal_position > 1",
+            "aclitem, gtsvector, pg_node_tree, pg_ndistinct, pg_dependencies, pg_mcv_list, \
+             pg_brin_bloom_summary, pg_brin_minmax_multi_summary",
+        ),
+    ] {
+        assert_eq!(text(&mut db, sql), want, "{sql}");
+    }
+    for (col, shown) in [
+        ("g", "gtsvector"),
+        ("n", "pg_node_tree"),
+        ("d", "pg_ndistinct"),
+        ("p", "pg_dependencies"),
+        ("m", "pg_mcv_list"),
+        ("b", "pg_brin_bloom_summary"),
+        ("mm", "brin_minmax_multi_summary"),
+    ] {
+        let sql = format!("INSERT INTO it (k, {col}) VALUES (3, 'x')");
+        let err = db.execute(&sql).unwrap_err().to_string();
+        let want = format!("cannot accept a value of type {shown}");
+        assert!(err.contains(&want), "{sql}: {err}");
+    }
+    let err = db
+        .execute("INSERT INTO it (k, a) VALUES (3, 'x'::text)")
+        .unwrap_err()
+        .to_string();
+    let want = "column \"a\" is of type aclitem but expression is of type text";
+    assert!(err.contains(want), "{err}");
+    assert_eq!(
+        text(
+            &mut db,
+            "SELECT string_agg(castsource::text || '>' || casttarget::text || ':' \
+             || castcontext::text || castmethod::text, ' ' ORDER BY castsource, casttarget) \
+             FROM pg_cast WHERE castsource IN (194, 1033, 3361, 3402, 3642, 4600, 4601, 5017)"
+        ),
+        "194>25:ib 3361>17:ib 3361>25:ii 3402>17:ib 3402>25:ii 5017>17:ib 5017>25:ii"
+    );
+}

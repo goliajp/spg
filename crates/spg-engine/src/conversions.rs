@@ -2301,8 +2301,10 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         owned.push_str("_array");
         return type_name_to_data_type_lower(&owned);
     }
-    // v7.37.5 ship triage — `numeric(p,s)` precision/scale params:
-    // peel them off and route to a precision-bearing DataType.
+    if let Some(kind) = spg_storage::TextKind::from_type_name(n) {
+        return Some(DataType::TextTyped(kind));
+    }
+    // `numeric(p,s)` and the other typmod spellings
     if let Some((head, paren)) = n.split_once('(')
         && let Some(args) = paren.strip_suffix(')')
     {
@@ -2371,12 +2373,8 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "cid" => DataType::Cid,
         "oidvector" => DataType::OidVector,
         "int2vector" => DataType::Int2Vector,
-        "jsonpath" => DataType::TextTyped(spg_storage::TextKind::JsonPath),
-        "refcursor" => DataType::TextTyped(spg_storage::TextKind::RefCursor),
-        "pg_snapshot" => DataType::TextTyped(spg_storage::TextKind::PgSnapshot),
-        "txid_snapshot" => DataType::TextTyped(spg_storage::TextKind::TxidSnapshot),
-        // `B'101'` is the fixed-width `bit`, as PostgreSQL types it; its value
-        // carries the width
+        "pg_node_tree" => DataType::PgNodeTree,
+        // `B'101'` is the fixed-width `bit`; its value carries the width
         "__bit_literal" => DataType::Bit(0),
         "xid" => DataType::Xid,
         "xid8" => DataType::Xid8,

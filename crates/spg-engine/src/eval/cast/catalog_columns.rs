@@ -16,7 +16,11 @@ pub(crate) fn from_text(text: &str, ty: DataType) -> Result<Value<'static>, Eval
         }
         DataType::Cid => "cid",
         DataType::OidVector => "oidvector",
-        DataType::TextTyped(kind) => kind.type_name(),
+        // through the cast, which refuses any value of an internal type
+        DataType::TextTyped(kind) => {
+            let target = spg_sql::ast::CastTarget::Named(kind.type_name().into());
+            return super::cast_value(Value::text(alloc::string::String::from(text)), target);
+        }
         _ => "int2vector",
     };
     let v = super::cast_catalog_scalar(name, &Value::text(alloc::string::String::from(text)));

@@ -990,18 +990,17 @@ pub fn cast_value_ref_in(
                 .copied()
                 .find(|k| name.eq_ignore_ascii_case(k))
             {
-                // v7.39 (round 509) — a pseudotype is a REAL type name,
-                // so `NULL::anyarray` is NULL on PG, not an error. Only a
-                // VALUE hits the dummy input function. Before this the
-                // NULL case fell through to the type table below, which
-                // does not carry the pseudotypes, and once NULL stopped
-                // short-circuiting the whole cast it started reporting
-                // them as unknown types.
+                // only a value reaches the dummy input function: NULL is
+                // NULL; PostgreSQL names the BRIN summary without `pg_`
+                let shown = match lower {
+                    "pg_brin_minmax_multi_summary" => "brin_minmax_multi_summary",
+                    other => other,
+                };
                 return if matches!(v, Value::Null) {
                     Ok(Value::Null)
                 } else {
                     Err(EvalError::TypeMismatch {
-                        detail: alloc::format!("cannot accept a value of type {lower}"),
+                        detail: alloc::format!("cannot accept a value of type {shown}"),
                     })
                 };
             }

@@ -1381,12 +1381,8 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
             out.extend_from_slice(&size.to_le_bytes());
         }
         DataType::Numeric { precision, scale } => {
-            // v7.39 (round 271) — tag 10 keeps its one-byte scale so
-            // every catalog already on disk reads back unchanged; tag 69
-            // carries the u16 scale a value can now have.
-            // v7.39 (round 272) — precision joined scale in widening, so
-            // tag 10 (the shape every catalog on disk already uses) now
-            // needs BOTH to fit a byte; tag 69 carries the wide pair.
+            // tag 10, which older catalogs use, holds a precision and scale
+            // that each fit a byte; tag 69 holds the wider pair
             if let (Ok(np), Ok(ns)) = (u8::try_from(precision), u8::try_from(scale)) {
                 out.push(10);
                 out.push(np);

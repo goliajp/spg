@@ -1,6 +1,7 @@
 //! Types whose cells are the text PostgreSQL prints for them, each with its
 //! own type identity: what a column declares, `pg_typeof` and the catalogs
 //! report, and what an assignment from another type is checked against.
+//! The statistics and index internals accept no value at all, only NULL.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextKind {
@@ -8,14 +9,28 @@ pub enum TextKind {
     RefCursor,
     PgSnapshot,
     TxidSnapshot,
+    AclItem,
+    GtsVector,
+    PgNdistinct,
+    PgDependencies,
+    PgMcvList,
+    PgBrinBloomSummary,
+    PgBrinMinmaxMultiSummary,
 }
 
 impl TextKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 11] = [
         Self::JsonPath,
         Self::RefCursor,
         Self::PgSnapshot,
         Self::TxidSnapshot,
+        Self::AclItem,
+        Self::GtsVector,
+        Self::PgNdistinct,
+        Self::PgDependencies,
+        Self::PgMcvList,
+        Self::PgBrinBloomSummary,
+        Self::PgBrinMinmaxMultiSummary,
     ];
 
     pub const fn type_name(self) -> &'static str {
@@ -24,6 +39,13 @@ impl TextKind {
             Self::RefCursor => "refcursor",
             Self::PgSnapshot => "pg_snapshot",
             Self::TxidSnapshot => "txid_snapshot",
+            Self::AclItem => "aclitem",
+            Self::GtsVector => "gtsvector",
+            Self::PgNdistinct => "pg_ndistinct",
+            Self::PgDependencies => "pg_dependencies",
+            Self::PgMcvList => "pg_mcv_list",
+            Self::PgBrinBloomSummary => "pg_brin_bloom_summary",
+            Self::PgBrinMinmaxMultiSummary => "pg_brin_minmax_multi_summary",
         }
     }
 
@@ -34,6 +56,13 @@ impl TextKind {
             Self::RefCursor => 1790,
             Self::PgSnapshot => 5038,
             Self::TxidSnapshot => 2970,
+            Self::AclItem => 1033,
+            Self::GtsVector => 3642,
+            Self::PgNdistinct => 3361,
+            Self::PgDependencies => 3402,
+            Self::PgMcvList => 5017,
+            Self::PgBrinBloomSummary => 4600,
+            Self::PgBrinMinmaxMultiSummary => 4601,
         }
     }
 

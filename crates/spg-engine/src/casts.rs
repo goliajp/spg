@@ -71,6 +71,7 @@ pub(crate) const CASTS: &[(i64, i64, &str, &str)] = &[
     (142, 25, "a", "b"),    // xml -> text
     (142, 1042, "a", "b"),  // xml -> bpchar
     (142, 1043, "a", "b"),  // xml -> varchar
+    (194, 25, "i", "b"),    // pg_node_tree -> text
     (650, 25, "a", "f"),    // cidr -> text
     (650, 869, "i", "b"),   // cidr -> inet
     (650, 1042, "a", "f"),  // cidr -> bpchar
@@ -133,6 +134,10 @@ pub(crate) const CASTS: &[(i64, i64, &str, &str)] = &[
     (1700, 701, "i", "f"),  // numeric -> float8
     (1700, 790, "a", "f"),  // numeric -> money
     (1700, 1700, "i", "f"), // numeric -> numeric
+    (3361, 17, "i", "b"),   // pg_ndistinct -> bytea
+    (3361, 25, "i", "i"),   // pg_ndistinct -> text
+    (3402, 17, "i", "b"),   // pg_dependencies -> bytea
+    (3402, 25, "i", "i"),   // pg_dependencies -> text
     (3802, 16, "e", "f"),   // jsonb -> bool
     (3802, 20, "e", "f"),   // jsonb -> int8
     (3802, 21, "e", "f"),   // jsonb -> int2
@@ -147,13 +152,14 @@ pub(crate) const CASTS: &[(i64, i64, &str, &str)] = &[
     (3910, 4534, "e", "f"), // tstzrange -> tstzmultirange
     (3912, 4535, "e", "f"), // daterange -> datemultirange
     (3926, 4536, "e", "f"), // int8range -> int8multirange
+    (5017, 17, "i", "b"),   // pg_mcv_list -> bytea
+    (5017, 25, "i", "i"),   // pg_mcv_list -> text
 ];
 
-/// Whether a value of type `from` may be written to a column of type
-/// `to`, as PostgreSQL decides it for INSERT, UPDATE and a column
-/// default: the same type, a cast registered as implicit or assignment,
-/// any type into a string type, or arrays whose elements qualify. A type
-/// outside the table is not judged, so the answer there is yes.
+/// Whether a value of type `from` may be written to a column of type `to`
+/// (INSERT, UPDATE, a default): the same type, an implicit or assignment
+/// cast, anything into a string type, or arrays whose elements qualify. A
+/// type outside the table is not judged: yes.
 pub(crate) fn assignable(from: DataType, to: DataType) -> bool {
     let (f, t) = (pg_type_oid(from), pg_type_oid(to));
     if f == t || matches!(t, 19 | 25 | 1042 | 1043) {
@@ -183,12 +189,12 @@ fn registered(f: i64, t: i64) -> Option<&'static str> {
     Some(CASTS[i].2)
 }
 
-/// The types the table holds every cast of, in order; uuid, jsonpath,
-/// refcursor, pg_snapshot and txid_snapshot have none.
-const KNOWN: [i64; 46] = [
-    16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 114, 142, 650, 700, 701, 790, 869, 1042, 1043, 1082,
-    1083, 1114, 1184, 1186, 1266, 1560, 1562, 1700, 1790, 2950, 2970, 3802, 3904, 3906, 3908, 3910,
-    3912, 3926, 4072, 4451, 4532, 4533, 4534, 4535, 4536, 5038,
+/// The types the table holds every cast of, in order; some have none.
+const KNOWN: [i64; 54] = [
+    16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 114, 142, 194, 650, 700, 701, 790, 869, 1033, 1042,
+    1043, 1082, 1083, 1114, 1184, 1186, 1266, 1560, 1562, 1700, 1790, 2950, 2970, 3361, 3402, 3642,
+    3802, 3904, 3906, 3908, 3910, 3912, 3926, 4072, 4451, 4532, 4533, 4534, 4535, 4536, 4600, 4601,
+    5017, 5038,
 ];
 
 fn known(oid: i64) -> bool {
@@ -236,10 +242,9 @@ fn known_explicitly(oid: i64) -> bool {
     known(oid) || OTHER_CASTS.iter().any(|&(s, d)| s == oid || d == oid)
 }
 
-/// Whether `from` converts to `to` by an explicit cast, as PostgreSQL
-/// decides it: the same type, any registered cast, through the text form
-/// of a string type in either direction, or arrays whose elements do. A
-/// type outside the tables is not judged, so the answer there is yes.
+/// Whether `from` converts to `to` by an explicit cast: the same type, any
+/// registered cast, through a string type's text either way, or arrays
+/// whose elements do. A type outside the tables is not judged: yes.
 pub(crate) fn castable(from: DataType, to: DataType) -> bool {
     let (f, t) = (pg_type_oid(from), pg_type_oid(to));
     let string = |o: i64| matches!(o, 19 | 25 | 1042 | 1043);
@@ -287,7 +292,7 @@ mod tests {
                 .all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1))
         );
         let mut types: alloc::vec::Vec<i64> = CASTS.iter().flat_map(|&(s, d, ..)| [s, d]).collect();
-        types.extend([1790, 2950, 2970, 4072, 5038]);
+        types.extend([1033, 1790, 2950, 2970, 3642, 4072, 4600, 4601, 5038]);
         types.sort_unstable();
         types.dedup();
         assert_eq!(types, KNOWN);

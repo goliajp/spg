@@ -3984,14 +3984,16 @@ fn eval_function_call_positional(
             "timestamp with time zone".into(),
         ));
     }
-    // an `oid[]` value is a BigIntArray and a jsonpath (or another text-typed
-    // kind) is text; the type is the expression's
+    // an `oid[]` value is a BigIntArray, and a `name`, a jsonpath or another
+    // text-typed kind is text; the type is the expression's
     if args.len() == 1
         && name.eq_ignore_ascii_case("pg_typeof")
         && let Some(shown) =
             crate::describe::describe_expr(&args[0], ctx.columns).and_then(|s| match s.ty {
                 spg_storage::DataType::OidArray => Some("oid[]"),
                 spg_storage::DataType::TextTyped(kind) => Some(kind.type_name()),
+                spg_storage::DataType::PgNodeTree => Some("pg_node_tree"),
+                spg_storage::DataType::Name if matches!(args[0], Expr::Column(_)) => Some("name"),
                 _ => None,
             })
     {
@@ -4008,17 +4010,6 @@ fn eval_function_call_positional(
             .and_then(|sc| sc.user_composite_type.as_deref())
     {
         return Ok(Value::text::<alloc::string::String>(cname.into()));
-    }
-    // a `name` column is text in the value; its type is the schema's
-    if args.len() == 1
-        && name.eq_ignore_ascii_case("pg_typeof")
-        && let Expr::Column(c) = &args[0]
-        && ctx
-            .columns
-            .iter()
-            .any(|sc| sc.name.eq_ignore_ascii_case(&c.name) && sc.ty == spg_storage::DataType::Name)
-    {
-        return Ok(Value::text::<alloc::string::String>("name".into()));
     }
     // a varchar is text in the value; its type is the expression's
     if args.len() == 1
