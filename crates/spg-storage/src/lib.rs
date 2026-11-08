@@ -5784,11 +5784,20 @@ fn is_mode_word(w: &str) -> bool {
         .any(|m| w.eq_ignore_ascii_case(m))
 }
 
-/// The declared argument TYPES of a function, out of its `args_repr`
-/// (`"(x INT, y DOUBLE PRECISION)"` → `["int", "float"]`). An entry may be a
-/// bare type with no name (`"(INT)"`).
+/// The declared argument TYPES of a function, out of its `args_repr`, each
+/// in the folded spelling of [`normalize_type_name`] (`varchar` is `text`).
 #[must_use]
 pub fn function_arg_types(args_repr: &str) -> Vec<String> {
+    function_arg_types_written(args_repr)
+        .iter()
+        .map(|t| normalize_type_name(t))
+        .collect()
+}
+
+/// The declared argument types as written (`"(x INT, y varchar(5))"` →
+/// `["INT", "varchar(5)"]`); an entry may be a bare type with no name.
+#[must_use]
+pub fn function_arg_types_written(args_repr: &str) -> Vec<String> {
     let inner = args_repr
         .trim()
         .trim_start_matches('(')
@@ -5807,12 +5816,11 @@ pub fn function_arg_types(args_repr: &str) -> Vec<String> {
             // Two or more words is usually `name TYPE`, unless the whole
             // phrase names a type (`double precision`): ask that first.
             let whole = words.join(" ");
-            let ty = if words.len() >= 2 && !is_multiword_type_phrase(&whole) {
+            if words.len() >= 2 && !is_multiword_type_phrase(&whole) {
                 words[1..].join(" ")
             } else {
                 whole
-            };
-            normalize_type_name(&ty)
+            }
         })
         .collect()
 }
@@ -6101,21 +6109,10 @@ pub struct EnumDef {
     pub labels: Vec<String>,
 }
 
-/// v7.37.42-T2 ζ-B — catalogued user-defined COMPOSITE type
-/// (`CREATE TYPE name AS (field_name field_type, ...)`). Order
-/// matters: PG composite literals are positional, and SPG mirrors
-/// that. Stored as ordered `(name, DataType)` pairs to keep the
-/// codec straightforward and to allow eventual `Value::Composite`
-/// bodies to encode positionally. Persisted in catalog FILE_VERSION
-/// 52+; older catalogs deserialise with an empty composite_types
-/// map. Composite types can be used as a column type by spelling
-/// the composite's name; the resolution from
-/// `ColumnSchema.user_composite_type = Some(name)` happens at the
-/// engine boundary (parallel to `user_enum_type` /
-/// `user_domain_type`). The dense storage shape — JSON-text body
-/// keyed by the composite's field list — keeps the codec free of
-/// recursive `Value` bodies until the full Value::Composite arena
-/// migration in a later phase.
+/// A user-defined composite type (`CREATE TYPE name AS (field type, ...)`):
+/// its fields in order, as a composite literal is positional. A column of
+/// one names it in `ColumnSchema.user_composite_type` and stores JSON text.
+/// Catalog FILE_VERSION 52+; an older catalog reads none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompositeDef {
     pub name: String,

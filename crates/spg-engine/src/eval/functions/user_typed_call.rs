@@ -60,6 +60,85 @@ fn declared_overload<'c>(
     }
 }
 
+/// The one overload of `name` whose parameters are exactly the built-in
+/// types the arguments are declared as, where the values cannot tell
+/// them apart: `fy(v)` over a varchar column, `fy('x'::varchar)` with both
+/// `fy(text)` and `fy(varchar)` declared. `None` when an argument's type is
+/// not known (an untyped literal), or no single overload matches.
+fn builtin_declared_overload<'c>(
+    cat: &'c Catalog,
+    name: &str,
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+) -> Option<&'c FunctionDef> {
+    use spg_storage::DataType as D;
+    let bare = spg_sql::namespace::bare_of(name);
+    // a built-in's name is settled against pg_catalog elsewhere, and an
+    // overload taking the call by its defaults leaves it undecided there
+    if args.is_empty()
+        || crate::system_catalog::has_builtin_named(bare)
+        || (crate::eval::arity::KNOWN_FUNCTION_NAMES)
+            .binary_search(&bare.to_ascii_lowercase().as_str())
+            .is_ok()
+        || crate::writing_calls::large_objects::returns(bare, args.len()).is_some()
+        || spg_sql::namespace::schema_of(name).eq_ignore_ascii_case("pg_catalog")
+        || !(cat.path_has_function(bare) || spg_sql::namespace::is_qualified(name))
+        || (cat.functions_on_path(name).into_iter())
+            .filter(|f| crate::routine_defaults::takes(f, args.len()))
+            .any(|f| {
+                spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr))
+                    .len()
+                    != args.len()
+            })
+    {
+        return None;
+    }
+    // a length or precision does not tell overloads apart
+    let plain = |t: D| match t {
+        D::Varchar(_) => D::Varchar(0),
+        D::Char(_) => D::Char(0),
+        D::Numeric { .. } => D::Numeric {
+            precision: 0,
+            scale: 0,
+        },
+        other => other,
+    };
+    let declared: Vec<D> = args
+        .iter()
+        .map(|a| crate::describe::describe_expr_type(a, ctx.columns).map(plain))
+        .collect::<Option<_>>()?;
+    let matching = |declared: &[D]| -> Vec<&'c FunctionDef> {
+        (cat.functions_on_path(name).into_iter())
+            .filter(|f| crate::routine_defaults::takes(f, args.len()))
+            .filter(|f| {
+                let params = spg_storage::function_arg_types_written(
+                    &spg_storage::signature::input_args(&f.args_repr),
+                );
+                params.len() == declared.len()
+                    && params.iter().zip(declared).all(|(p, d)| {
+                        crate::conversions::type_name_to_data_type(p).map(plain) == Some(*d)
+                    })
+            })
+            .collect()
+    };
+    // with no exact match, a `char` or `name` argument goes to text, the
+    // preferred type of its category (as PostgreSQL resolves `fy(c)`)
+    let preferred: Vec<D> = (declared.iter())
+        .map(|d| match d {
+            D::Char(_) | D::Name => D::Text,
+            other => *other,
+        })
+        .collect();
+    match matching(&declared).as_slice() {
+        [one] => Some(one),
+        [] => match matching(&preferred).as_slice() {
+            [one] => Some(one),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether every argument is an untyped string and several user overloads
 /// of `name` take that many, none of them only strings: PostgreSQL 18.6
 /// prefers a string parameter for an untyped one, and with none to prefer
@@ -112,10 +191,10 @@ pub(super) fn call(
             ),
         });
     }
-    let Some(def) = ctx
-        .catalog
-        .and_then(|cat| declared_overload(cat, name, args, ctx))
-    else {
+    let Some(def) = ctx.catalog.and_then(|cat| {
+        declared_overload(cat, name, args, ctx)
+            .or_else(|| builtin_declared_overload(cat, name, args, ctx))
+    }) else {
         return Ok(None);
     };
     let mut vals = Vec::with_capacity(args.len());
