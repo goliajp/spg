@@ -60,6 +60,40 @@ pub(crate) fn key_as_column(
     }
 }
 
+/// A RANGE child's bound under `parent`: a timestamptz key's literal is a
+/// wall clock in the session's zone, as PostgreSQL reads it.
+pub(crate) fn range_bound(
+    eng: &crate::Engine,
+    parent: &str,
+    bound: Expr,
+) -> Result<spg_storage::PartitionBound, EngineError> {
+    let cat = eng.active_catalog();
+    let schema = cat.get(parent).map(|t| t.schema());
+    let key_ty = schema.and_then(|s| match s.partitioned_as() {
+        Some(PartitionRole::Parent {
+            key_column_positions,
+            ..
+        }) => key_column_positions.first().map(|p| s.columns[*p].ty),
+        _ => None,
+    });
+    if key_ty == Some(spg_storage::DataType::Timestamptz)
+        && crate::eval::is_unknown_string_literal(&bound)
+    {
+        let cast = Expr::Cast {
+            expr: alloc::boxed::Box::new(bound),
+            target: spg_sql::ast::CastTarget::Timestamptz,
+        };
+        let (row, sess) = (spg_storage::Row::new(Vec::new()), eng.dml_session());
+        let ctx = crate::eval::EvalContext::new(&[], None).with_session(&sess);
+        let micros = match crate::eval::eval_expr(&cast, &row, &ctx).map_err(EngineError::Eval)? {
+            Value::Timestamp(m) => m,
+            other => unreachable!("a cast to timestamptz gave {other:?}"),
+        };
+        return Ok(spg_storage::PartitionBound::TimestampTz(micros));
+    }
+    super::evaluate_partition_bound(bound, crate::partition_prune::textual_key(cat, parent))
+}
+
 /// A new HASH child of `parent`, placed as its siblings are.
 pub(crate) fn hash_role(
     cat: &Catalog,

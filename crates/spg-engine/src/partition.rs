@@ -19,11 +19,10 @@ use crate::conversions::literal_expr_to_value;
 mod keys;
 mod pg_hash;
 
-pub(crate) use keys::{hash_child_holds, hash_role, key_as_column, key_value_of};
+pub(crate) use keys::{hash_child_holds, hash_role, key_as_column, key_value_of, range_bound};
 pub(crate) use pg_hash::pg_compatible_hash;
 
-/// Is this relation the parent of anything, by either mechanism? An
-/// inheritance parent is an ordinary table; only its children record it.
+/// Whether a relation is a partition or an inheritance parent (only children record the latter).
 pub(crate) fn has_children(catalog: &Catalog, table_name: &str) -> bool {
     is_partition_parent(catalog, table_name) || !children_of_parent(catalog, table_name).is_empty()
 }

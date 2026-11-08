@@ -915,10 +915,8 @@ impl Engine {
                          parent (parent {parent_name:?} is {parent_kind:?})"
                     )));
                 }
-                let textual =
-                    crate::partition_prune::textual_key(self.active_catalog(), parent_name);
-                let lower_b = crate::partition::evaluate_partition_bound(*lower, textual)?;
-                let upper_b = crate::partition::evaluate_partition_bound(*upper, textual)?;
+                let lower_b = crate::partition::range_bound(self, parent_name, *lower)?;
+                let upper_b = crate::partition::range_bound(self, parent_name, *upper)?;
                 if !crate::partition::ranges_overlap(&lower_b, &upper_b, &lower_b, &upper_b) {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "ATTACH PARTITION: FROM ({}) TO ({}) is empty (lower must be < upper)",
@@ -3885,10 +3883,8 @@ impl Engine {
                 parent_name: spec.parent_name.clone(),
             },
             PartitionOfBoundsAst::Range { lower, upper } => {
-                let textual =
-                    crate::partition_prune::textual_key(self.active_catalog(), &spec.parent_name);
-                let lower_b = crate::partition::evaluate_partition_bound(*lower, textual)?;
-                let upper_b = crate::partition::evaluate_partition_bound(*upper, textual)?;
+                let lower_b = crate::partition::range_bound(self, &spec.parent_name, *lower)?;
+                let upper_b = crate::partition::range_bound(self, &spec.parent_name, *upper)?;
                 // Half-open: lower must be < upper. Same-bound or
                 // inverted ranges accept no rows in PG; SPG raises
                 // because every sentori migration shapes intentional

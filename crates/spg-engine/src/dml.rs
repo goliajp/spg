@@ -6202,12 +6202,8 @@ impl Engine {
         }
         // every child's role, read once before the routing loop
         let children = crate::partition::children_of_parent(self.active_catalog(), &parent_name);
-        let mut range_children: Vec<(
-            String,
-            spg_storage::PartitionBound,
-            spg_storage::PartitionBound,
-        )> = Vec::new();
-        // v7.37.16 (16.1) — LIST children: (name, accepted values).
+        type Bound = spg_storage::PartitionBound;
+        let mut range_children: Vec<(String, Bound, Bound)> = Vec::new();
         let mut list_children: Vec<(String, Vec<spg_storage::PartitionBound>)> = Vec::new();
         // HASH children: (name, modulus, remainder, placed by PostgreSQL's hash)
         let mut hash_children: Vec<(String, u32, u32, bool)> = Vec::new();
@@ -6237,12 +6233,12 @@ impl Engine {
                 _ => {}
             }
         }
-        // tuples by destination child, in their written order
+        // tuples by destination child; the per-row path keeps the written order
         let mut buckets: alloc::collections::BTreeMap<String, Vec<Vec<Expr>>> =
             alloc::collections::BTreeMap::new();
-        // The per-row path keeps the statement's own tuple order.
         let mut ordered: Vec<(String, Vec<Vec<Expr>>)> = Vec::new();
-        let hash_sess = self.dml_session();
+        let key_sess = self.dml_session();
+        let key_ctx = crate::eval::EvalContext::new(&[], None).with_session(&key_sess);
         for tuple in stmt.rows {
             if tuple.len() <= tuple_key_index {
                 return Err(EngineError::Unsupported(alloc::format!(
@@ -6253,9 +6249,12 @@ impl Engine {
                 )));
             }
             let key_expr = tuple[tuple_key_index].clone();
-            // COPY quotes every value: a quoted integer key reads as its column's
+            // a quoted (COPY) integer key reads as its column's, a timestamptz in the session's zone
             let key_col = &parent_columns[key_position];
             let key_value = match literal_expr_to_value(key_expr)? {
+                v if key_col.ty == DataType::Timestamptz => {
+                    crate::partition::key_as_column(v, key_col, Some(&key_ctx))?
+                }
                 v @ Value::Text(_)
                     if matches!(
                         key_col.ty,
@@ -6308,7 +6307,6 @@ impl Engine {
                     .ok_or_else(|| no_partition())?,
                 // HASH: every key column, read as its column's type in the session's zone
                 spg_storage::PartitionKind::Hash => {
-                    let ctx = crate::eval::EvalContext::new(&[], None).with_session(&hash_sess);
                     let mut keys = Vec::with_capacity(key_positions.len());
                     for (p, ix) in key_positions.iter().zip(&key_tuple_indexes) {
                         let col = &parent_columns[*p];
@@ -6316,7 +6314,7 @@ impl Engine {
                             None => Value::Null,
                             Some(e) => {
                                 let v = literal_expr_to_value(e)?;
-                                crate::partition::key_as_column(v, col, Some(&ctx))?
+                                crate::partition::key_as_column(v, col, Some(&key_ctx))?
                             }
                         });
                     }

@@ -1,8 +1,7 @@
-//! A timestamptz meeting a timestamp or a date in a comparison, a
-//! difference, an IN list or greatest/least: PostgreSQL 18.6 casts the
-//! zone-free side to timestamptz, reading it as a wall clock in the session
-//! zone. SPG holds all three as one kind of value, so the cast is written
-//! into the statement where the types meet.
+//! A timestamptz meeting a timestamp, a date or an untyped literal in a
+//! comparison, a difference, an IN list or greatest/least: PostgreSQL 18.6
+//! reads the other side as a timestamptz, a wall clock in the session zone.
+//! SPG holds them as one kind of value, so the cast is written where they meet.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -26,7 +25,7 @@ fn cast(e: &mut Expr) {
     };
 }
 
-/// Cast each zone-free operand of `ops` when one of them is a timestamptz.
+/// Cast each zone-free or untyped operand of `ops` when one is a timestamptz.
 fn widen(ops: Vec<&mut Expr>, cols: &[ColumnSchema]) {
     let types: Vec<_> = ops
         .iter()
@@ -36,18 +35,16 @@ fn widen(ops: Vec<&mut Expr>, cols: &[ColumnSchema]) {
         return;
     }
     for (e, t) in ops.into_iter().zip(types) {
-        if zone_free(t) {
+        if zone_free(t) || crate::eval::is_unknown_string_literal(e) {
             cast(e);
         }
     }
 }
 
-/// What a subquery needs to see its own FROM: the catalog and the CTEs
-/// in scope. Without it subqueries are left alone.
+/// The catalog and CTEs a subquery sees its FROM by; without, it is left alone.
 type Scope<'a> = Option<(&'a Catalog, &'a [Cte])>;
 
-/// The casts for one expression, outside any statement (a PL/pgSQL
-/// condition), with `cols` in scope.
+/// The casts for one expression outside a statement (a PL/pgSQL condition).
 pub(crate) fn widen_expr(e: &mut Expr, cols: &[ColumnSchema]) {
     rewrite(e, cols, None);
 }
