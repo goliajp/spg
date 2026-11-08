@@ -61,3 +61,44 @@ fn a_catalog_type_is_a_column_type() {
         assert_eq!(text(&mut db, sql), want, "{sql}");
     }
 }
+
+/// int2vector compares and orders as an array, oidvector by length first;
+/// SPG refused every comparison and ordered oidvector as an array.
+/// Expected values are PostgreSQL 18.6's.
+#[test]
+fn a_catalog_vector_compares_and_orders_as_postgresql_does() {
+    let mut db = Database::open_in_memory();
+    db.execute("CREATE TABLE iv (k int, i int2vector, o oidvector)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO iv VALUES (1, '2 1', '3'), (2, '1 2', '1 2'), (3, '1', '9'), \
+         (4, '1 2 0', '1 1 1'), (5, '', ''), (6, '3', '2 9')",
+    )
+    .unwrap();
+    for (sql, want) in [
+        (
+            "SELECT 'i: ' || string_agg(i::text, ',' ORDER BY i, k) FROM iv",
+            "i: ,1,1 2,1 2 0,2 1,3",
+        ),
+        (
+            "SELECT 'o: ' || string_agg(o::text, ',' ORDER BY o, k) FROM iv",
+            "o: ,3,9,1 2,2 9,1 1 1",
+        ),
+        (
+            "SELECT concat_ws('|', '1 2'::int2vector < '1 2 0'::int2vector, \
+             '3'::int2vector > '1 2'::int2vector, '3'::oidvector < '1 2'::oidvector, \
+             '1 2'::oidvector = '1 2'::oidvector)",
+            "t|t|t|t",
+        ),
+        (
+            "SELECT string_agg(k::text, ',' ORDER BY k) FROM iv WHERE i = '1 2'",
+            "2",
+        ),
+        (
+            "SELECT string_agg(k::text, ',' ORDER BY k) FROM iv WHERE o >= '1 2'",
+            "2,4,6",
+        ),
+    ] {
+        assert_eq!(text(&mut db, sql), want, "{sql}");
+    }
+}

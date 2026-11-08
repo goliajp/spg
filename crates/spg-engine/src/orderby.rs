@@ -275,8 +275,7 @@ mod str_cmp_prefix_first_tests {
 
 pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
     use core::cmp::Ordering;
-    // A same-variant scalar answers ahead of the gates below, none of which
-    // can fire on these pairs.
+    // a same-variant pair answers ahead of the gates below
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => return x.cmp(y),
         (Value::BigInt(x), Value::BigInt(y)) => return x.cmp(y),
@@ -284,6 +283,10 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         (Value::Text(x), Value::Text(y)) => return x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => return x.cmp(y),
         (Value::Hstore(x), Value::Hstore(y)) => return crate::hstore::cmp(x, y),
+        // oidvector orders by length first (int2vector, as an array, below)
+        (Value::OidVector(x), Value::OidVector(y)) => {
+            return x.len().cmp(&y.len()).then_with(|| x.cmp(y));
+        }
         (Value::Vector(_) | Value::HalfVector(_), Value::Vector(_) | Value::HalfVector(_)) => {
             return crate::eval::binop::vectors::value_order(a, b);
         }
@@ -313,10 +316,7 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
                 } else {
                     NK::Finite
                 }),
-                // v7.37.16 — REAL (f32) joins the same rank: it had NO
-                // value_cmp arm at all and fell to the debug-string
-                // fallback, which ordered "Infinity" above "NaN" (wrong
-                // vs PG) and only equated bit-identical payloads.
+                // REAL ranks as FLOAT does
                 Value::Real(x) => Some(if x.is_nan() {
                     NK::NaN
                 } else if *x == f32::INFINITY {
@@ -348,10 +348,7 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
         (Value::BigInt(x), Value::BigInt(y)) => x.cmp(y),
         (Value::SmallInt(x), Value::SmallInt(y)) => x.cmp(y),
-        // Cross integer widths — an ORDER BY key can mix variants
-        // (literal-seeded rows, integer casts). Widen and compare by
-        // value, not by the debug string (which would sort "1000"
-        // before "9").
+        // mixed integer widths widen and compare by value
         (Value::SmallInt(x), Value::Int(y)) => i32::from(*x).cmp(y),
         (Value::Int(x), Value::SmallInt(y)) => x.cmp(&i32::from(*y)),
         (Value::SmallInt(x), Value::BigInt(y)) => i64::from(*x).cmp(y),

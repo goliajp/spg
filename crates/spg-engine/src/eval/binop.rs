@@ -6510,10 +6510,11 @@ pub(super) fn compare(
                 _ => cmp_result(op, tsquery_total_cmp(a, b)),
             };
         }
-        // v7.38 (read01, T21) — geometric comparison is by AREA: PG's box and
-        // circle operators (=, <>, <, <=, >, >=) all compare areas, so
-        // `<(0,0),5> = <(100,100),5>` is true (same radius → same area) and
-        // `(0,0),(1,1) = (5,5),(6,6)` is true (same area, different position).
+        (Value::Int2Vector(_), Value::Int2Vector(_))
+        | (Value::OidVector(_), Value::OidVector(_)) => {
+            return cmp_result(op, crate::orderby::value_cmp(l, r));
+        }
+        // boxes and circles compare by area, position aside
         (Value::Circle { radius: r1, .. }, Value::Circle { radius: r2, .. }) => {
             let area = |r: f64| core::f64::consts::PI * r * r;
             return cmp_result(op, float_pg_cmp(area(*r1), area(*r2)));
@@ -6524,9 +6525,7 @@ pub(super) fn compare(
             };
             return cmp_result(op, float_pg_cmp(area(aur, all), area(bur, bll)));
         }
-        // v7.39 (read01 rowtypes.c) — runtime composite comparison
-        // (PG record_cmp: pairwise field order). The ROW-literal syntax
-        // desugars earlier; this arm serves cast-produced composites.
+        // a composite compares field by field (a ROW literal desugars earlier)
         (Value::Composite(x), Value::Composite(y)) => {
             if x.len() != y.len() {
                 return Err(EvalError::TypeMismatch {
