@@ -2513,9 +2513,18 @@ fn eval_cast_arm(
     if let CastTarget::Named(written) = target
         && let Some(cat) = ctx.catalog
     {
-        // The type the written name reaches, by its stored key.
-        let key = cat.user_type_key(written);
-        let name = key.as_ref().unwrap_or(written);
+        // the type (a table's row type too) the written name reaches along
+        // the path; a bare name it misses must not fall back to public's
+        let key = (cat.user_type_key(written))
+            .or_else(|| {
+                if spg_sql::namespace::is_qualified(written) {
+                    Some(written.clone())
+                } else {
+                    cat.path_key(written)
+                }
+            })
+            .unwrap_or_else(|| spg_sql::namespace::unreached_key(written));
+        let name = &key;
         if let Some(dom) = cat.domain_types().get(name.as_str()) {
             return user_types::cast_to_domain(v, dom, name, cat);
         }
@@ -2553,18 +2562,18 @@ fn eval_cast_arm(
                 }),
             };
         }
-        let schema = spg_sql::namespace::schema_of(name);
-        if spg_sql::namespace::is_qualified(name) && !cat.schema_exists(schema) {
+        let schema = spg_sql::namespace::schema_of(written);
+        if spg_sql::namespace::is_qualified(written) && !cat.schema_exists(schema) {
             let detail = alloc::format!("schema \"{schema}\" does not exist");
             return Err(EvalError::TypeMismatch { detail });
         }
         // a NULL's target is checked too (`NULL::nosuchtype` is an error);
         // everything a catalog names is tried by now, the builtins are left
         if matches!(v, Value::Null)
-            && !crate::eval::cast::builtin_target_resolves(name, ctx.mysql_dialect)
+            && !crate::eval::cast::builtin_target_resolves(written, ctx.mysql_dialect)
         {
             return Err(EvalError::TypeMismatch {
-                detail: cast::unknown_type_error_text(name),
+                detail: cast::unknown_type_error_text(written),
             });
         }
     }
@@ -4756,12 +4765,8 @@ pub(crate) fn extract_from_value(
             kind: spg_storage::NumericKind::Finite,
         });
     }
-    // and every OTHER field of a timestamptz reads the local clock in the session zone, which is
-    // the whole reason PG has the type. `extract(hour from …)` answered the UTC hour under `SET
-    // TimeZone = 'Asia/Tokyo'` — 0 where PG says 9 — and `extract(dow …)` therefore named the wrong
-    // DAY, so a report grouped by weekday put nine hours of every Sunday under Saturday. Only
-    // fields of the local clock shift; epoch and julian are absolute, and the timezone fields
-    // answered above.
+    // every other field of a timestamptz reads the local clock in the session zone
+    // (`extract(hour …)` under Asia/Tokyo is 9, not the UTC 0); epoch and julian do not
     let v = match &v {
         Value::Timestamp(t)
             if !matches!(
@@ -5161,11 +5166,8 @@ pub fn eval_expr(
                     bound: u16::try_from(ctx.params.len()).unwrap_or(u16::MAX),
                 })
         }
-        // an unadorned string literal carries PG's `unknown` type, and a boolean connective is a
-        // context that resolves it TO boolean. `'true' AND true`, `'f' OR false` and `NOT 'a'` are
-        // answered by PG (`t`, `f`, and the input-syntax error respectively) and were all refused
-        // here with `argument of … must be type boolean, not type text` — the message PG reserves
-        // for an operand that really IS text (`''::TEXT AND true`), which stays refused.
+        // a bare string literal is `unknown`, which a boolean connective reads as boolean
+        // (`'true' AND true`); an operand that really is text stays refused
         // out of line, behind a literal-shaped guard: the recursive frame the stack budget is set by
         Expr::Unary {
             op: spg_sql::ast::UnOp::Not,
@@ -6487,12 +6489,8 @@ pub(crate) fn unify_branch_types_static<'e>(
         if !known {
             continue;
         }
-        // 7.38.1 S5.1 — a reg* cast is an OID wearing a name: describe
-        // says Text (the wire render), but it compares and unions with
-        // numeric catalog columns (pg_dump: `SELECT classid … UNION
-        // ALL SELECT 'pg_opfamily'::regclass …`). Its static claim is
-        // not genuinely known here, so it sits the check out — the
-        // dual RegClass value reconciles at runtime.
+        // a reg* cast describes as text but compares with oid columns, so
+        // it sits the static check out and the runtime value reconciles
         if matches!(
             e,
             Expr::Cast {
