@@ -84,7 +84,7 @@ fn a_function_the_dispatch_knows_is_not_refused() {
         "SELECT lower('A') FROM rr9",
         "SELECT abs(id) FROM rr9",
         "SELECT col_description(1, 1) FROM rr9",
-        "SELECT area(id) FROM rr9",
+        "SELECT area(box '((0,0),(1,1))') FROM rr9",
         "SELECT count(*) FROM rr9",
         "SELECT r FROM rr9 WHERE upper('x') = 'X'",
         // A set-returning call never reaches the scalar dispatch, so

@@ -161,7 +161,25 @@ fn visit<'e>(
             visit(expr, cols, pg, doubtful)
         }
         Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => visit(expr, cols, pg, doubtful),
-        Expr::FunctionCall { args, .. } => {
+        Expr::FunctionCall { name, args, .. } => {
+            // a built-in over a column no user function shadows refuses what a row
+            // would (`abs(text)`); constants alone are not sampled, that runs them
+            let mut over_a_column = false;
+            for a in args.iter() {
+                crate::describe::walk_expr(a, &mut |n| {
+                    over_a_column |= matches!(n, Expr::Column(_));
+                });
+            }
+            if let Some(cat) = pg
+                && over_a_column
+                && !spg_sql::namespace::is_qualified(name)
+                && crate::eval::arity::KNOWN_FUNCTION_NAMES
+                    .binary_search(&name.to_ascii_lowercase().as_str())
+                    .is_ok()
+                && cat.functions_on_path(name).is_empty()
+            {
+                doubtful.push(e);
+            }
             args.iter().try_for_each(|a| visit(a, cols, pg, doubtful))
         }
         _ => Ok(()),

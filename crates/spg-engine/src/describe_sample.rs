@@ -198,15 +198,22 @@ pub(crate) fn operator_refusal(
     ctx.typing_only = true;
     let row = Row::new(values);
     // an operand that cannot be evaluated here (an extension's operator, a
-    // type the catalog knows) leaves the comparison to the rows
-    if let Expr::Binary { lhs, rhs, .. } = e.as_ref()
-        && (eval::eval_expr(lhs, &row, &ctx).is_err() || eval::eval_expr(rhs, &row, &ctx).is_err())
+    // type the catalog knows) leaves the comparison or the call to the rows
+    let operands: Vec<&Expr> = match e.as_ref() {
+        Expr::Binary { lhs, rhs, .. } => alloc::vec![&**lhs, &**rhs],
+        Expr::FunctionCall { args, .. } => args.iter().collect(),
+        _ => Vec::new(),
+    };
+    if operands
+        .iter()
+        .any(|o| eval::eval_expr(o, &row, &ctx).is_err())
     {
         return None;
     }
     match eval::eval_expr(&e, &row, &ctx) {
         Err(eval::EvalError::TypeMismatch { detail })
-            if detail.starts_with("operator does not exist") =>
+            if detail.starts_with("operator does not exist")
+                || (detail.starts_with("function ") && detail.contains(") does not exist")) =>
         {
             Some(eval::EvalError::TypeMismatch { detail })
         }
