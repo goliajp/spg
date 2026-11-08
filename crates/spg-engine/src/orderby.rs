@@ -873,16 +873,8 @@ pub(crate) fn canonical_value_repr(v: &Value) -> alloc::string::String {
     }
 }
 
-/// `ORDER BY <integer>` references the N-th SELECT item (1-based).
-/// Swap the integer literal for the matching item's expression so the
-/// executor doesn't need a special-case branch. Recurses into UNION
-/// peers because each peer keeps its own SELECT list.
-/// v6.4.1 — expand `GROUP BY ALL` to every non-aggregate SELECT-list
-/// item. Mirrors DuckDB / PG 19 semantics. Wildcards (`SELECT * …`)
-/// are NOT expanded by GROUP BY ALL (PG 19 leaves the wildcard intact
-/// and groups by whatever explicit non-aggregates remain — none in
-/// the wildcard-only case, which still works for non-aggregate
-/// queries).
+/// `GROUP BY ALL` as every non-aggregate SELECT item; a wildcard is left
+/// intact, as PG 19 leaves it.
 pub(crate) fn expand_group_by_all(s: &mut SelectStatement) {
     if !s.group_by_all {
         for (_, peer) in &mut s.unions {
@@ -1109,15 +1101,8 @@ pub(crate) enum CompactText {
     /// [`crate::collate::Collated::ascii_byte_order`] names is byte
     /// order. A comparison between two of these is a `memcmp`.
     ///
-    /// The promise is carried rather than assumed. The first version of
-    /// this read it off the VARIANT — a plain `Text` key under such a
-    /// collation had to be alnum, because the key builder gave
-    /// everything else ICU's key — and that held only where the builder
-    /// and the comparator were handed the same collations. The join path
-    /// is not such a place, and `round688` came back
-    /// `Banana,Zebra,_under,apple,cherry,Ápple` where PostgreSQL gives
-    /// `apple,Ápple,Banana,cherry,_under,Zebra`. An invariant that two
-    /// call sites have to agree on is not an invariant.
+    /// The promise is carried in the variant, not inferred from the
+    /// collation: the join path builds keys under other collations.
     Alnum(u8, [u8; 15]),
     AlnumHeap(alloc::boxed::Box<str>),
 }
@@ -1139,16 +1124,8 @@ impl CompactText {
 
     /// v7.38.19 — the same text, marked as being in `[0-9a-z]`.
     ///
-    /// Asked once, here, where the value is seen once. A sort of n rows
-    /// makes n·log₂n comparisons, and this test walks the string: on
-    /// 400,000 values of 192 characters, asking it per comparison
-    /// scanned 2.8 GB and was itself the cost the shortcut was meant to
-    /// remove.
-    /// The caller has already established that every byte is in
-    /// `[0-9a-z]`. Taking its word rather than asking again is worth
-    /// saying out loud: the test walks the string, and on 400,000 values
-    /// of 192 characters asking it twice cost a second 77 MB of
-    /// scanning — 45.7 ms became 74.4 while nothing else changed.
+    /// The caller has established that every byte is in `[0-9a-z]`; asking
+    /// again walks the string once more per value, a measured 60% cost.
     pub(crate) fn new_known_alnum(s: &str) -> Self {
         let b = s.as_bytes();
         if b.len() <= 15 {
@@ -1954,10 +1931,24 @@ pub(crate) fn order_by_collations(
             // v7.39 (round 692) — DERIVED, not just "is it a bare column".
             // `ORDER BY upper(loc)` sorts by `loc`'s collation in PG, and
             // that is a property of the expression, not of the key's shape.
-            let derived = crate::collate_derive::derive(&o.expr, &|c| {
-                let pos = eval::find_column_pos(c, ctx)?;
-                crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
-            });
+            // a position left standing (under `*` or a UNION) names the
+            // output column at that place, a `name` column's `C` included
+            let derived = match &o.expr {
+                spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::Integer(n)) => {
+                    let col = usize::try_from(*n)
+                        .ok()
+                        .and_then(|n| ctx.columns.get(n.checked_sub(1)?));
+                    col.and_then(crate::collate::column_implicit_collation)
+                        .map_or(
+                            crate::collate_derive::Derived::None,
+                            crate::collate_derive::Derived::Implicit,
+                        )
+                }
+                e => crate::collate_derive::derive(e, &|c| {
+                    let pos = eval::find_column_pos(c, ctx)?;
+                    crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
+                }),
+            };
             // Two different implicit collations do not silently pick a
             // winner. PG: `collation mismatch between implicit collations`.
             if let Some((a, b)) = derived.conflict() {

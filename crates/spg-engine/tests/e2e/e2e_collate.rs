@@ -156,3 +156,39 @@ fn a_symbol_collates_the_way_glibc_does() {
          Etc/GMT-10 Etc/GMT+12 Etc/GMT-14 Etc/GMT+2 Etc/Greenwich"
     );
 }
+
+/// A position left standing under `*` sorts by the output column there, so
+/// a `name` column keeps its `C` order: `SELECT * … ORDER BY 1` sorted by
+/// the database's locale and put pgcrypto before pg_trgm. Expected values
+/// are PostgreSQL 18.6's.
+#[test]
+fn a_position_under_a_wildcard_sorts_a_name_column_as_c() {
+    let mut e = Engine::new();
+    e.set_database_collation("en_US.UTF-8").unwrap();
+    for t in ["\"pg_b\"", "\"pgc\"", "\"Pgd\"", "\"pg_a\""] {
+        e.execute(&format!("CREATE TABLE {t} (a int)")).unwrap();
+    }
+    let first = |e: &mut Engine, sql: &str| -> String {
+        rows(e.execute(sql).unwrap())
+            .iter()
+            .map(|r| spg_engine::eval::value_to_text(&r[0]))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(
+        first(
+            &mut e,
+            "SELECT * FROM pg_available_extensions() WHERE name IN ('pg_trgm', 'pgcrypto') \
+             ORDER BY 1"
+        ),
+        "pg_trgm pgcrypto"
+    );
+    assert_eq!(
+        first(
+            &mut e,
+            "SELECT * FROM (SELECT relname FROM pg_class \
+             WHERE relname IN ('pg_b', 'pgc', 'Pgd', 'pg_a')) s ORDER BY 1"
+        ),
+        "Pgd pg_a pg_b pgc"
+    );
+}
