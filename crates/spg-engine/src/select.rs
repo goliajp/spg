@@ -13418,10 +13418,8 @@ impl crate::Engine {
         Ok(())
     }
 
-    /// Every semantic check a SELECT owes before a row is read, in one
-    /// list that every route calls, the read-only streaming entry points
-    /// included: copies of it drifted, and a check added to one did not
-    /// reach the others.
+    /// Every semantic check a SELECT owes before a row is read, in the one
+    /// list every route calls, the read-only streaming entry points too.
     pub(crate) fn validate_before_scan(&self, stmt: &SelectStatement) -> Result<(), EngineError> {
         self.validate_clause_columns(stmt)?;
         self.validate_function_names(stmt)?;
@@ -13439,7 +13437,8 @@ impl crate::Engine {
             cat,
             self.sess().speaks_mysql,
         )?;
-        self.validate_subquery_qualified_columns(stmt)
+        self.validate_subquery_qualified_columns(stmt)?;
+        self.refuse_unknown_subquery_names(stmt)
     }
 
     /// `oid` compares with the integer widths and the reg types only

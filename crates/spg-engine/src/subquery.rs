@@ -181,6 +181,7 @@ fn build_row_comparison(row: &[Expr], op: spg_sql::ast::BinOp, rhs: &[Expr]) -> 
 mod array_literal;
 mod no_outer_row;
 mod scope_names;
+mod unknown_names;
 use array_literal::scalar_literal;
 pub(crate) use scope_names::inner_scope_column_names;
 
@@ -876,15 +877,6 @@ impl Engine {
         Ok(())
     }
 
-    /// v4.10: pre-walk the WHERE / projection / etc. of a SELECT and
-    /// replace every subquery node with a materialised literal. SPG
-    /// only supports uncorrelated subqueries — the inner SELECT does
-    /// not see outer-row columns, so the result is the same for every
-    /// outer row and can be evaluated once.
-    ///
-    /// Returns the rewritten statement; the caller passes this to the
-    /// regular row-loop executor which no longer sees Subquery nodes
-    /// in its tree.
     /// The `Expr::RowCmpSubquery` arm of `subquery_replacement`, lifted out.
     ///
     /// `#[inline(never)]`: `subquery_replacement` recurses, and a debug
