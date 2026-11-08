@@ -54,3 +54,29 @@ fn a_constant_conjunct_decides_without_the_other_side() {
         assert!(err.contains(want), "{sql}: {err}");
     }
 }
+
+/// The same in a select list, named as before; a view keeps the written
+/// expression, which PostgreSQL folds only when it plans.
+#[test]
+fn a_constant_select_item_decides_and_a_view_keeps_its_text() {
+    let mut db = Database::open_in_memory();
+    db.execute("CREATE TABLE r5 (a int, b int)").unwrap();
+    db.execute("INSERT INTO r5 VALUES (1, 0), (2, 1)").unwrap();
+    let rows = db
+        .query("SELECT a / b > 0 AND false, a / b > 0 OR true AS t FROM r5 ORDER BY a")
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    for r in &rows {
+        assert_eq!(r[..], [Value::Bool(false), Value::Bool(true)]);
+    }
+    db.execute("CREATE VIEW vv AS SELECT a / b > 0 AND false FROM r5")
+        .unwrap();
+    let def = db.query("SELECT pg_get_viewdef('vv')").unwrap()[0][0].clone();
+    let Value::Text(def) = def else {
+        panic!("{def:?}")
+    };
+    assert!(
+        def.contains("(((a / b) > 0) AND false) AS \"?column?\""),
+        "{def}"
+    );
+}

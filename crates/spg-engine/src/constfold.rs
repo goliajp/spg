@@ -29,6 +29,8 @@ use spg_storage::Row;
 
 use crate::eval::{self, EvalContext};
 
+mod connective;
+
 /// Fold the constant parts of every predicate in `stmt`.
 ///
 /// WHERE and JOIN ON only: that is where a folded constant changes what
@@ -60,6 +62,26 @@ fn fold_select(s: &mut SelectStatement) {
     if let Some(w) = s.where_.as_mut() {
         fold_where(w);
     }
+    // a select item a constant decides, under the name it had (an unnamed
+    // AND or OR is `?column?`)
+    for item in &mut s.items {
+        if let spg_sql::ast::SelectItem::Expr { expr, alias } = item
+            && matches!(
+                expr,
+                Expr::Binary {
+                    op: BinOp::And | BinOp::Or,
+                    ..
+                }
+            )
+        {
+            let mut folded = expr.clone();
+            fold_expr(&mut folded);
+            if let Expr::Literal(Literal::Bool(_)) = folded {
+                *expr = folded;
+                alias.get_or_insert_with(|| alloc::string::String::from("?column?"));
+            }
+        }
+    }
     if let Some(from) = s.from.as_mut() {
         for j in &mut from.joins {
             if let Some(on) = j.on.as_mut() {
@@ -84,7 +106,7 @@ fn fold_where(w: &mut Expr) {
                 rhs,
             } => conjuncts.extend([&**lhs, &**rhs]),
             Expr::Literal(Literal::Bool(false) | Literal::Null) => never = true,
-            other => others_absorbable &= absorbable(other),
+            other => others_absorbable &= connective::absorbable(other),
         }
     }
     if never && others_absorbable {
@@ -106,89 +128,16 @@ fn fold_expr(e: &mut Expr) {
     for child in children_mut(e) {
         fold_expr(child);
     }
-    if let Some(simpler) = connective(e) {
+    if let Some(simpler) = connective::simplify(e) {
         *e = simpler;
     }
-}
-
-/// `x AND false` is false and `x OR true` true without reading `x`, as
-/// PostgreSQL simplifies them before planning, when `x` is a predicate (a
-/// non-boolean `x` is PostgreSQL's type error, which must still be raised).
-/// A comparison of two literals that are not strings, which reads no
-/// collation, folds to its answer first.
-fn connective(e: &Expr) -> Option<Expr> {
-    let truth = |x: &Expr| match x {
-        Expr::Literal(Literal::Bool(b)) => Some(*b),
-        _ => None,
-    };
-    let constant = |b: bool| Some(Expr::Literal(Literal::Bool(b)));
-    match e {
-        Expr::Unary {
-            op: UnOp::Not,
-            expr,
-        } => truth(expr).and_then(|b| constant(!b)),
-        Expr::Binary { lhs, op, rhs } => match (op, truth(lhs), truth(rhs)) {
-            (BinOp::And | BinOp::Or, Some(b), _) if absorbable(rhs) && b == (*op == BinOp::Or) => {
-                constant(b)
-            }
-            (BinOp::And | BinOp::Or, _, Some(b)) if absorbable(lhs) && b == (*op == BinOp::Or) => {
-                constant(b)
-            }
-            _ if is_comparison(*op) && plain_literal(lhs) && plain_literal(rhs) => evaluate(e),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// A predicate a constant beside it may absorb: boolean by its shape, and
-/// not a constant left unfolded (that one raises, as PostgreSQL's planner
-/// raises folding it).
-fn absorbable(e: &Expr) -> bool {
-    matches!(e, Expr::Literal(Literal::Bool(_)))
-        || (predicate(e) && !crate::eval::compiled::constant_expr(e))
-}
-
-/// An expression that is a boolean by its shape.
-fn predicate(e: &Expr) -> bool {
-    match e {
-        Expr::Literal(Literal::Bool(_)) => true,
-        Expr::Binary { op, .. } => is_comparison(*op) || matches!(op, BinOp::And | BinOp::Or),
-        Expr::Unary { op: UnOp::Not, .. } => true,
-        Expr::IsNull { .. } | Expr::InList { .. } | Expr::Like { .. } | Expr::Exists { .. } => true,
-        _ => false,
-    }
-}
-
-fn is_comparison(op: BinOp) -> bool {
-    matches!(
-        op,
-        BinOp::Eq
-            | BinOp::NotEq
-            | BinOp::Lt
-            | BinOp::LtEq
-            | BinOp::Gt
-            | BinOp::GtEq
-            | BinOp::IsDistinctFrom
-            | BinOp::IsNotDistinctFrom
-    )
-}
-
-/// A literal whose comparison reads no collation and no session.
-fn plain_literal(e: &Expr) -> bool {
-    matches!(
-        e,
-        Expr::Literal(
-            Literal::Integer(_) | Literal::Float(_) | Literal::Numeric { .. } | Literal::Bool(_)
-        )
-    )
 }
 
 /// Evaluate a constant expression, or `None` if it raises.
 ///
 /// `None` leaves the node alone, so an expression that errors keeps
 /// erroring from wherever it did before this pass existed.
-fn evaluate(e: &Expr) -> Option<Expr> {
+pub(super) fn evaluate(e: &Expr) -> Option<Expr> {
     let cols = [];
     let ctx = EvalContext::new(&cols, None);
     let row = Row::new(alloc::vec::Vec::new());
