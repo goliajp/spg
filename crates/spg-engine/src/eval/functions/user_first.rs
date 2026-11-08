@@ -7,6 +7,8 @@
 //! the path lists it later. Only exact fits are judged here (a built-in's
 //! `VARIADIC "any"` is never one); anything else is left to the built-in.
 
+mod typed_null_fill;
+
 use super::*;
 use spg_storage::FunctionDef;
 
@@ -27,6 +29,9 @@ pub(crate) fn eval(
         crate::eval::collation_use::check(what, args, ctx)?;
     }
     if let Some(v) = super::user_typed_call::call(name, args, row, ctx)? {
+        return Ok(v);
+    }
+    if let Some(v) = typed_null_fill::call(name, args, row, ctx)? {
         return Ok(v);
     }
     if let Some(v) = crate::eval::at_time_zone::call(name, syntax, args, row, ctx)? {
