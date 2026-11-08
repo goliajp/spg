@@ -1,59 +1,30 @@
 //! r1042 — evaluate the constant parts of a predicate once, at prepare
 //! time, instead of once per row.
 //!
-//! The cost this removes is not subtle. On a 400,000-row table, measured
-//! through the release sweep's own harness:
-//!
-//! ```text
-//! WHERE id = 7                        Index Scan     0.08 ms
-//! WHERE id = 7::int                   Seq Scan       1.86 ms   <- 23x
-//! WHERE b = '\x…'                     Index Scan     0.08 ms
-//! WHERE b = '\x…'::bytea              Seq Scan       2.24 ms   <- 28x
-//! WHERE n = 1.23::numeric             Seq Scan
-//! ```
-//!
-//! A cast to the column's OWN type — a no-op as far as the value goes —
-//! turned every one of those seeks into a full scan, because the seek
-//! resolver reads an `Expr::Literal` and a `Cast` node is not one. That
-//! is the shape an ORM writes (`$1::int`), the shape `pg_dump` writes,
-//! and the shape anyone writes when they are being explicit. It had been
-//! true for every type since long before the types that made it visible.
+//! A cast on a literal turned an index seek into a full scan (`WHERE id =
+//! 7::int`, 23x slower at 400k rows): the seek resolver reads a literal,
+//! and a `Cast` node is not one.
 //!
 //! PostgreSQL does this in `eval_const_expressions` before planning, and
 //! prints the folded form in `EXPLAIN`, which is why its plans show
 //! `Index Cond: (id = 7)` for both spellings.
 //!
-//! ## What is folded, and why it is an allowlist
+//! ## What is folded
 //!
-//! The SHAPE test is round 597's `constant_expr`, shared with round 605
-//! rather than written again: two answers to "is this expression
-//! constant" is how they come to disagree. On top of it this pass adds a
-//! CONTEXT test of its own, described below.
+//! An allowlist on top of the shared shape test (`constant_expr`):
+//! literals, casts to a type whose input reads no catalog or session,
+//! unary operators, arithmetic and `||`. A function is folded only when
+//! the shape test has cleared it as immutable (`random()` must not
+//! collapse to one draw), and a cast to a catalog-named type is not
+//! folded at all: against this pass's empty context `'u'::regclass` came
+//! back as the text `u`.
 //!
-//! Literals, casts to a CONTEXT-FREE type, unary operators, and
-//! arithmetic between them. No function calls — not because they could
-//! not be folded, but because folding one requires knowing its
-//! VOLATILITY, and a function whose volatility this engine cannot look
-//! up would be folded silently and wrongly (`random()` collapsing to one
-//! draw). Rounds 590 and 596 drew the same line for the same reason, in
-//! the correlated-subquery key and the computed JOIN key. When there is
-//! a volatility table to consult, the allowlist is where the immutable
-//! ones get added.
-//!
-//! "Context-free" is the second half of that rule, and the first version
-//! of this pass did not have it. `'u'::regclass` means whatever the
-//! CATALOG says it means; folded against the empty context this pass
-//! evaluates in, it came back as the text `u`, and twenty-six catalog
-//! tests went red comparing an oid column to the string `u`. The failure
-//! was not that the fold refused — it is that it SUCCEEDED and was
-//! wrong. So the cast targets are listed one by one, and a target this
-//! pass has not been shown to be catalog-independent is not folded.
-//!
-//! An expression that RAISES while being folded is left exactly as it
-//! was. `WHERE x = 1/0` keeps raising from where it raised before, so
-//! this pass cannot move an error to a new place.
+//! An expression that raises while being folded is left as it was, so
+//! `WHERE x = 1/0` raises from where it always did. AND and OR then
+//! absorb a constant false or true beside a predicate, as PostgreSQL's
+//! planner does, so the other side is never evaluated.
 
-use spg_sql::ast::{BinOp, CastTarget, Expr, SelectStatement, Statement, UnOp};
+use spg_sql::ast::{BinOp, CastTarget, Expr, Literal, SelectStatement, Statement, UnOp};
 use spg_storage::Row;
 
 use crate::eval::{self, EvalContext};
@@ -68,12 +39,12 @@ pub(crate) fn fold_statement(stmt: &mut Statement) {
         Statement::Select(s) => fold_select(s),
         Statement::Update(u) => {
             if let Some(w) = u.where_.as_mut() {
-                fold_expr(w);
+                fold_where(w);
             }
         }
         Statement::Delete(d) => {
             if let Some(w) = d.where_.as_mut() {
-                fold_expr(w);
+                fold_where(w);
             }
         }
         // EXPLAIN wraps the statement it explains. Folding through it
@@ -87,7 +58,7 @@ pub(crate) fn fold_statement(stmt: &mut Statement) {
 
 fn fold_select(s: &mut SelectStatement) {
     if let Some(w) = s.where_.as_mut() {
-        fold_expr(w);
+        fold_where(w);
     }
     if let Some(from) = s.from.as_mut() {
         for j in &mut from.joins {
@@ -95,6 +66,29 @@ fn fold_select(s: &mut SelectStatement) {
                 fold_expr(on);
             }
         }
+    }
+}
+
+/// A WHERE clause folded, and false whole when a conjunct is a constant
+/// false or NULL: PostgreSQL then reads no row and evaluates nothing else,
+/// so `WHERE a / b > 0 AND false` does not divide by zero.
+fn fold_where(w: &mut Expr) {
+    fold_expr(w);
+    let mut conjuncts = alloc::vec![&*w];
+    let (mut never, mut others_absorbable) = (false, true);
+    while let Some(c) = conjuncts.pop() {
+        match c {
+            Expr::Binary {
+                lhs,
+                op: BinOp::And,
+                rhs,
+            } => conjuncts.extend([&**lhs, &**rhs]),
+            Expr::Literal(Literal::Bool(false) | Literal::Null) => never = true,
+            other => others_absorbable &= absorbable(other),
+        }
+    }
+    if never && others_absorbable {
+        *w = Expr::Literal(Literal::Bool(false));
     }
 }
 
@@ -112,6 +106,82 @@ fn fold_expr(e: &mut Expr) {
     for child in children_mut(e) {
         fold_expr(child);
     }
+    if let Some(simpler) = connective(e) {
+        *e = simpler;
+    }
+}
+
+/// `x AND false` is false and `x OR true` true without reading `x`, as
+/// PostgreSQL simplifies them before planning, when `x` is a predicate (a
+/// non-boolean `x` is PostgreSQL's type error, which must still be raised).
+/// A comparison of two literals that are not strings, which reads no
+/// collation, folds to its answer first.
+fn connective(e: &Expr) -> Option<Expr> {
+    let truth = |x: &Expr| match x {
+        Expr::Literal(Literal::Bool(b)) => Some(*b),
+        _ => None,
+    };
+    let constant = |b: bool| Some(Expr::Literal(Literal::Bool(b)));
+    match e {
+        Expr::Unary {
+            op: UnOp::Not,
+            expr,
+        } => truth(expr).and_then(|b| constant(!b)),
+        Expr::Binary { lhs, op, rhs } => match (op, truth(lhs), truth(rhs)) {
+            (BinOp::And | BinOp::Or, Some(b), _) if absorbable(rhs) && b == (*op == BinOp::Or) => {
+                constant(b)
+            }
+            (BinOp::And | BinOp::Or, _, Some(b)) if absorbable(lhs) && b == (*op == BinOp::Or) => {
+                constant(b)
+            }
+            _ if is_comparison(*op) && plain_literal(lhs) && plain_literal(rhs) => evaluate(e),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A predicate a constant beside it may absorb: boolean by its shape, and
+/// not a constant left unfolded (that one raises, as PostgreSQL's planner
+/// raises folding it).
+fn absorbable(e: &Expr) -> bool {
+    matches!(e, Expr::Literal(Literal::Bool(_)))
+        || (predicate(e) && !crate::eval::compiled::constant_expr(e))
+}
+
+/// An expression that is a boolean by its shape.
+fn predicate(e: &Expr) -> bool {
+    match e {
+        Expr::Literal(Literal::Bool(_)) => true,
+        Expr::Binary { op, .. } => is_comparison(*op) || matches!(op, BinOp::And | BinOp::Or),
+        Expr::Unary { op: UnOp::Not, .. } => true,
+        Expr::IsNull { .. } | Expr::InList { .. } | Expr::Like { .. } | Expr::Exists { .. } => true,
+        _ => false,
+    }
+}
+
+fn is_comparison(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Eq
+            | BinOp::NotEq
+            | BinOp::Lt
+            | BinOp::LtEq
+            | BinOp::Gt
+            | BinOp::GtEq
+            | BinOp::IsDistinctFrom
+            | BinOp::IsNotDistinctFrom
+    )
+}
+
+/// A literal whose comparison reads no collation and no session.
+fn plain_literal(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Literal(
+            Literal::Integer(_) | Literal::Float(_) | Literal::Numeric { .. } | Literal::Bool(_)
+        )
+    )
 }
 
 /// Evaluate a constant expression, or `None` if it raises.
@@ -157,18 +227,8 @@ fn is_context_free(e: &Expr) -> bool {
         Expr::Cast { expr, target } => target_is_context_free(target) && is_context_free(expr),
         Expr::Unary { op, expr } => matches!(op, UnOp::Neg | UnOp::Plus) && is_context_free(expr),
         Expr::Binary { lhs, op, rhs } => {
-            // Arithmetic, and `||`. Concatenation joins bytes and reads
-            // no collation; the comparison family is deliberately absent
-            // because `'a' < 'b'` over text does read one.
-            //
-            // r1043 — `||` was missing from the first version and the
-            // omission was invisible: this test is ANDed with the shape
-            // test, so the narrower of the two silently wins. It cost a
-            // fold on `decode(…, chr(104)||chr(101)||chr(120))`, which
-            // then measured 373 ms against 0.143 for the same value
-            // spelled `'hex'`. Failing closed is the right direction —
-            // the cast-target list failed OPEN once and that was wrong
-            // answers — but a silent miss is still a miss.
+            // arithmetic and `||`, which reads no collation; a text
+            // comparison reads one, so the comparison family is absent
             matches!(
                 op,
                 BinOp::Add
