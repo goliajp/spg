@@ -15,7 +15,9 @@ mod builtin_relations;
 pub(crate) mod builtin_types;
 mod databases;
 pub(crate) mod object_address;
+mod partitioned;
 pub(crate) use databases::{current_database_oid, database_oid, databases, subscription_oid};
+pub(crate) use partitioned::{pg_partitioned_table_schema, synth_pg_partitioned_table};
 mod catalog_acls;
 pub(crate) use builtin_types::{
     name as builtin_type_name, oid_of as builtin_type_oid, typname as builtin_typname,
@@ -1801,8 +1803,10 @@ fn pg_opclass_oid(am: &str, name: &str) -> Option<i64> {
 }
 
 /// The oid of the operator class PostgreSQL picks for a key part of this
-/// type under this access method, when the index names none.
+/// type under this access method, when the index names none; varchar,
+/// binary-coercible to text, takes text's.
 fn pg_default_opclass_oid(am: &str, type_oid: i64) -> Option<i64> {
+    let type_oid = if type_oid == 1043 { 25 } else { type_oid };
     PG_DEFAULT_OPCLASS_FOR_TYPE
         .iter()
         .find(|(a, t, _)| *a == am && *t == type_oid)
@@ -4362,6 +4366,17 @@ const PG_CLASS_RELISPARTITION: usize = 26;
 /// An explicit `COLLATE` answers with the collation it names, by the oid
 /// `pg_collation` publishes for it; a name with no row there falls back to
 /// the type's collation rather than an invented oid.
+/// A column's `attcollation`: the one it declares, else its TYPE's (an enum
+/// column is not collatable; text's 100 on it made pg_dump write a COLLATE
+/// PostgreSQL refuses).
+fn attr_collation(cat: &Catalog, col: &ColumnSchema) -> i64 {
+    match (col.collation_oid, col.collation_name.as_deref()) {
+        (Some(oid), _) => i64::from(oid),
+        (None, Some(declared)) => pg_attr_collation_named(col.ty, Some(declared)),
+        (None, None) => type_collation_of_oid(cat, attr_type_oid(cat, col)),
+    }
+}
+
 fn pg_attr_collation_named(ty: DataType, declared: Option<&str>) -> i64 {
     if let Some(name) = declared {
         let n = name.trim();
@@ -4665,16 +4680,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                     i16::try_from(inherited_columns::inherit_count(cat, t, &col.name, None))
                         .expect("≤ 32k parents"),
                 ),
-                // 8.0.3 — the TYPE's collation unless one was declared: an
-                // enum column is not collatable, and reporting text's 100
-                // made `pg_dump` write `COLLATE pg_catalog."default"` on it,
-                // which PostgreSQL refuses (`collations are not supported
-                // by type`).
-                Value::BigInt(match (col.collation_oid, col.collation_name.as_deref()) {
-                    (Some(oid), _) => i64::from(oid),
-                    (None, Some(declared)) => pg_attr_collation_named(col.ty, Some(declared)),
-                    (None, None) => type_collation_of_oid(cat, atttypid),
-                }), // attcollation
+                Value::BigInt(attr_collation(cat, col)),
                 crate::acl::render_acl_list(&col.acl)
                     .map_or(Value::Null, crate::acl::list::acl_value),
                 // v7.39 (round 543) — PG18's tail, measured on a plain
@@ -18332,79 +18338,6 @@ pub(crate) fn synth_pg_range() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
             ])
         })
         .collect();
-    (schema, rows)
-}
-
-/// v7.39 (round 546) — `pg_catalog.pg_partitioned_table`: one row per
-/// partition PARENT.
-///
-/// SPG has declarative partitioning, so this is real. partstrat is
-/// PG's single char — 'r' range, 'l' list, 'h' hash — and partattrs is
-/// the int2vector of key positions, 1-based as PG's attnums are.
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows.
-pub(crate) fn pg_partitioned_table_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("partrelid", DataType::Oid, false),
-        ColumnSchema::new("partstrat", DataType::Char1, false),
-        ColumnSchema::new("partnatts", DataType::SmallInt, false),
-        ColumnSchema::new("partdefid", DataType::Oid, false),
-        ColumnSchema::new("partattrs", DataType::Int2Vector, false),
-        ColumnSchema::new("partclass", DataType::OidVector, false),
-        ColumnSchema::new("partcollation", DataType::OidVector, false),
-        ColumnSchema::new("partexprs", DataType::PgNodeTree, true),
-    ]
-}
-
-pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    use spg_storage::{PartitionKind, PartitionRole};
-    let schema = pg_partitioned_table_schema();
-    let mut rows: Vec<Row<'static>> = Vec::new();
-    for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
-        let key = tname;
-        let nsp = alloc::string::String::from(cat.listed_schema(&key));
-        let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
-            continue;
-        };
-        let Some(t) = cat.get_by_key(&key) else {
-            continue;
-        };
-        let Some(PartitionRole::Parent {
-            kind,
-            key_column_positions,
-            ..
-        }) = t.schema().partitioned_as()
-        else {
-            continue;
-        };
-        let Some(oid) = relation_oid(cat, &tname) else {
-            continue;
-        };
-        let strat = match kind {
-            PartitionKind::Range => "r",
-            PartitionKind::List => "l",
-            PartitionKind::Hash => "h",
-        };
-        let attrs = key_column_positions
-            .iter()
-            .map(|p| t.schema().attnum_of(*p))
-            .collect();
-        // pg_dump probes `<opclass oid> = ANY(partclass)`
-        let zeros = || Value::OidVector(alloc::vec![0; key_column_positions.len()]);
-        rows.push(Row::new(alloc::vec![
-            Value::BigInt(oid),
-            char1(strat),
-            Value::SmallInt(i16::try_from(key_column_positions.len()).unwrap_or(1)),
-            Value::BigInt(0), // partdefid — no DEFAULT partition recorded
-            Value::Int2Vector(attrs),
-            zeros(),
-            zeros(),
-            Value::Null, // partexprs — SPG partitions on columns, not expressions
-        ]));
-    }
     (schema, rows)
 }
 
