@@ -60,7 +60,10 @@ pub(crate) fn check(
         for o in &stmt.order_by {
             no_operators::order_key(&o.expr, cols)?;
         }
-        let distinct = stmt.items.iter().filter(|_| stmt.distinct);
+        // every set operation but UNION ALL compares whole rows
+        let deduped = stmt.distinct
+            || (stmt.unions.iter()).any(|(k, _)| !matches!(k, spg_sql::ast::UnionKind::All));
+        let distinct = stmt.items.iter().filter(|_| deduped);
         let distinct = distinct.filter_map(|i| match i {
             SelectItem::Expr { expr, .. } => Some(expr),
             _ => None,
@@ -140,6 +143,20 @@ fn visit<'e>(
         Expr::Unary { op, expr } => {
             if let Some(cat) = pg {
                 arithmetic::check_unary(*op, expr, cols, cat)?;
+            }
+            visit(expr, cols, pg, doubtful)
+        }
+        Expr::InList {
+            expr,
+            list,
+            negated,
+        } => {
+            let op = if *negated { BinOp::NotEq } else { BinOp::Eq };
+            for item in list {
+                if pg.is_some() {
+                    no_operators::comparison(expr, op, item, cols)?;
+                }
+                visit(item, cols, pg, doubtful)?;
             }
             visit(expr, cols, pg, doubtful)
         }

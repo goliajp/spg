@@ -238,6 +238,30 @@ fn a_text_typed_kind_has_only_the_operators_postgresql_gives_it() {
             "SELECT DISTINCT s FROM ot",
             "could not identify an equality operator for type pg_snapshot",
         ),
+        (
+            "SELECT 1 FROM ot WHERE j IN ('$.a')",
+            "operator does not exist: jsonpath = unknown",
+        ),
+        (
+            "SELECT 1 FROM ot WHERE a NOT IN (a)",
+            "operator does not exist: aclitem <> aclitem",
+        ),
+        (
+            "SELECT j FROM ot UNION SELECT j FROM ot",
+            "could not identify an equality operator for type jsonpath",
+        ),
+        (
+            "SELECT j FROM ot INTERSECT ALL SELECT j FROM ot",
+            "could not identify an equality operator for type jsonpath",
+        ),
+        (
+            "SELECT j FROM ot ORDER BY 1",
+            "could not identify an ordering operator for type jsonpath",
+        ),
+        (
+            "SELECT j AS z FROM ot ORDER BY z",
+            "could not identify an ordering operator for type jsonpath",
+        ),
     ] {
         let err = db.execute(sql).unwrap_err().to_string();
         assert!(err.contains(want), "{sql}: {err}");
@@ -247,6 +271,8 @@ fn a_text_typed_kind_has_only_the_operators_postgresql_gives_it() {
         "SELECT 1 FROM ot WHERE a = 'bench=r/bench'",
         "SELECT 1 FROM ot GROUP BY a",
         "SELECT DISTINCT a FROM ot",
+        "SELECT 1 FROM ot WHERE a IN (a)",
+        "SELECT j FROM ot UNION ALL SELECT j FROM ot",
     ] {
         db.execute(sql).unwrap();
     }
