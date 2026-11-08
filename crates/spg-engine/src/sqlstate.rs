@@ -555,12 +555,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else if msg.contains("referencing and referenced columns for foreign key disagree") {
         "42830"
     } else if msg.contains("violates check option") {
-        // v7.39 (round 132) — WITH CHECK OPTION violation.
         "44000"
     } else if msg.contains("violates check constraint")
             || msg.contains("CHECK constraint violation")
-            // the ALTER-time wording of a CHECK over rows that fail it is
-            // the INSERT-time 23514 too
+            || msg.contains("violates partition constraint")
+            // the ALTER-time wording, over rows a CHECK or bound refuses
             || msg.contains("is violated by some row")
     {
         "23514"

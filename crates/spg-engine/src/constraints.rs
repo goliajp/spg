@@ -3453,8 +3453,7 @@ pub(crate) fn enforce_check_constraints(
             domain_checks_per_col.push((idx, dname.clone(), parsed_for_col));
         }
     }
-    // a domain over an enum takes only the enum's labels (an array of the
-    // domain had each element checked as it was assigned)
+    // a domain over an enum takes only its labels (array elements were checked as assigned)
     let domain_enums: alloc::vec::Vec<(usize, &str, &spg_storage::EnumDef)> = schema
         .columns
         .iter()
@@ -3470,7 +3469,7 @@ pub(crate) fn enforce_check_constraints(
         })
         .collect();
     if schema.checks.is_empty() && domain_checks_per_col.is_empty() && domain_enums.is_empty() {
-        return Ok(());
+        return crate::partition::refuse_misplaced_rows(catalog, table_name, rows);
     }
     let ctx = eval::EvalContext::new(&schema.columns, None).with_catalog(catalog);
     let mut ctx = ctx.with_engine_session(engine);
@@ -3546,7 +3545,7 @@ pub(crate) fn enforce_check_constraints(
             }
         }
     }
-    Ok(())
+    crate::partition::refuse_misplaced_rows(catalog, table_name, rows) // after CHECKs, as PG does
 }
 
 /// v7.36 — enumerate cold-tier rows of `parent` for FK / UNIQUE

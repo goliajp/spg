@@ -1049,30 +1049,8 @@ impl Engine {
                 let keys: Vec<Value<'static>> = (key_positions.iter())
                     .map(|p| row.values.get(*p).cloned().unwrap_or(Value::Null))
                     .collect();
-                let key = keys[0].clone();
-                let fits = match &role {
-                    PartitionRole::Range { lower, upper, .. } => {
-                        crate::partition_prune::key_in_range(&key, lower, upper)
-                    }
-                    PartitionRole::List { values, .. } => {
-                        values.iter().any(|b| b.equals_value(&key))
-                    }
-                    PartitionRole::Hash {
-                        modulus,
-                        remainder,
-                        pg_placed,
-                        ..
-                    } => {
-                        crate::partition::hash_child_holds(*pg_placed, *modulus, *remainder, &keys)
-                    }
-                    // A DEFAULT partition takes whatever no sibling claims, so
-                    // any existing row satisfies it.
-                    // v7.39 (round 645) — an inheritance child has no key
-                    // constraint at all: nothing it holds can fail to fit.
-                    PartitionRole::Default { .. }
-                    | PartitionRole::Parent { .. }
-                    | PartitionRole::Inherits { .. } => true,
-                };
+                // a DEFAULT partition, attached, takes what no sibling claims
+                let fits = crate::partition::role_holds(&role, &keys);
                 if !fits {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "partition constraint of relation {child_name:?} is violated by some row"

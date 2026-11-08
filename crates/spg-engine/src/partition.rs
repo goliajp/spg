@@ -19,7 +19,8 @@ use crate::conversions::literal_expr_to_value;
 mod keys;
 mod pg_hash;
 
-pub(crate) use keys::{hash_child_holds, hash_role, key_as_column, key_value_of, range_bound};
+pub(crate) use keys::{hash_child_holds, hash_role, key_as_column, key_value_of};
+pub(crate) use keys::{range_bound, refuse_misplaced_rows, role_holds};
 pub(crate) use pg_hash::pg_compatible_hash;
 
 /// Whether a relation is a partition or an inheritance parent (only children record the latter).
@@ -77,9 +78,7 @@ pub(crate) fn is_partition_parent(catalog: &Catalog, table_name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Names of every child(`Range` + `Default`)whose `parent_name`
-/// matches `parent`. Returned in catalog insertion order so the
-/// caller's child-loop order is deterministic.
+/// Every child of `parent`, in catalog insertion order.
 pub(crate) fn children_of_parent(catalog: &Catalog, parent: &str) -> Vec<String> {
     // 9.2.0 — each table as it is stored, not its name cloned and
     // resolved back: every INSERT/UPDATE asks this about its target, and
@@ -167,8 +166,7 @@ fn bound_i64(b: &PartitionBound) -> Option<i64> {
     }
 }
 
-/// v7.37 D.45 — build a range bound from a routed row's partition-key
-/// value. Mirrors `evaluate_partition_bound`'s literal→bound mapping.
+/// A routed row's key as a range bound, as `evaluate_partition_bound` maps literals.
 pub(crate) fn value_to_bound(v: &spg_storage::Value) -> Option<PartitionBound> {
     use spg_storage::Value;
     match v {

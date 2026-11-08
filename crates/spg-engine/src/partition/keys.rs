@@ -94,6 +94,78 @@ pub(crate) fn range_bound(
     super::evaluate_partition_bound(bound, crate::partition_prune::textual_key(cat, parent))
 }
 
+/// Whether a partition of `role` holds a row whose key columns, in key order,
+/// are `keys`; a DEFAULT one is asked of its siblings by the caller.
+pub(crate) fn role_holds(role: &PartitionRole, keys: &[Value<'_>]) -> bool {
+    match role {
+        PartitionRole::Range { lower, upper, .. } => {
+            crate::partition_prune::key_in_range(&keys[0], lower, upper)
+        }
+        PartitionRole::List { values, .. } => values.iter().any(|b| b.equals_value(&keys[0])),
+        PartitionRole::Hash {
+            modulus,
+            remainder,
+            pg_placed,
+            ..
+        } => hash_child_holds(*pg_placed, *modulus, *remainder, keys),
+        _ => true,
+    }
+}
+
+/// PostgreSQL's 23514 for the first row written straight into the partition
+/// `table` that its bound does not hold; a DEFAULT partition holds what no
+/// sibling does. A row routed through the parent always fits.
+pub(crate) fn refuse_misplaced_rows(
+    cat: &Catalog,
+    table: &str,
+    rows: &[Vec<Value<'static>>],
+) -> Result<(), EngineError> {
+    let Some(role) = cat
+        .get(table)
+        .and_then(|t| t.schema().partition_role.clone())
+    else {
+        return Ok(());
+    };
+    let parent = match &role {
+        PartitionRole::Range { parent_name, .. }
+        | PartitionRole::List { parent_name, .. }
+        | PartitionRole::Hash { parent_name, .. }
+        | PartitionRole::Default { parent_name } => parent_name,
+        _ => return Ok(()),
+    };
+    let positions = match cat.get(parent).and_then(|p| p.schema().partitioned_as()) {
+        Some(PartitionRole::Parent {
+            key_column_positions,
+            ..
+        }) => key_column_positions.clone(),
+        _ => return Ok(()),
+    };
+    let siblings: Vec<PartitionRole> = (children_of_parent(cat, parent).iter())
+        .filter(|c| c.as_str() != table)
+        .filter_map(|c| cat.get(c).and_then(|t| t.schema().partition_role.clone()))
+        .collect();
+    for row in rows {
+        let keys: Vec<Value<'static>> = (positions.iter())
+            .map(|p| row.get(*p).cloned().unwrap_or(Value::Null))
+            .collect();
+        let fits = match &role {
+            PartitionRole::Default { .. } => !siblings
+                .iter()
+                .any(|s| !matches!(s, PartitionRole::Default { .. }) && role_holds(s, &keys)),
+            role => role_holds(role, &keys),
+        };
+        if !fits {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "new row for relation \"{}\" violates partition constraint DETAIL: Failing row \
+                 contains ({}).",
+                spg_sql::namespace::relname(table),
+                crate::constraints::format_failing_row(row)
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// A new HASH child of `parent`, placed as its siblings are.
 pub(crate) fn hash_role(
     cat: &Catalog,
