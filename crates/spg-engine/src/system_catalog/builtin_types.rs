@@ -10,6 +10,9 @@ use alloc::vec::Vec;
 
 use spg_storage::{Row, Value};
 
+mod lookup;
+pub(crate) use lookup::{layout, name, oid_of, typname};
+
 const TYPES: &str = r#"16|bool|1|t|b|B|t|,|0|0|-|0|1000|1242|boolin|1243|boolout|2436|boolrecv|2437|boolsend|0|-|0|-|0|-|c|p|-1|0|0
 17|bytea|-1|f|b|U|f|,|0|0|-|0|1001|1244|byteain|31|byteaout|2412|bytearecv|2413|byteasend|0|-|0|-|0|-|i|x|-1|0|0
 18|char|1|t|b|Z|f|,|0|0|-|0|1002|1245|charin|33|charout|2434|charrecv|2435|charsend|0|-|0|-|0|-|c|p|-1|0|0
@@ -486,10 +489,9 @@ const TYPES: &str = r#"16|bool|1|t|b|B|t|,|0|0|-|0|1000|1242|boolin|1243|boolout
 
 /// The rows, in `pg_type`'s columns.
 pub(super) fn rows() -> Vec<Row<'static>> {
-    let lines: Vec<Vec<&str>> = TYPES.lines().map(|l| l.split('|').collect()).collect();
     let num = |f: &str| f.parse::<i64>().unwrap_or(0);
     let mut out = Vec::new();
-    for f in &lines {
+    for f in &lookup::parsed().rows {
         let elem = num(f[11]);
         let proc = |i: usize| Value::RegProc(num(f[i]), String::from(f[i + 1]).into_boxed_str());
         let flag = |s: &str| Value::Bool(s == "t");
@@ -529,51 +531,4 @@ pub(super) fn rows() -> Vec<Row<'static>> {
         ]));
     }
     out
-}
-
-/// The name `format_type` gives a built-in type: its own, and an array
-/// (`_x`, unlike `int2vector`, which also has an element) as its
-/// element's with `[]`.
-pub(crate) fn name(oid: i64) -> Option<String> {
-    let f = fields(oid)?;
-    match f[11].parse::<i64>().unwrap_or(0) {
-        elem if elem != 0 && f[1].starts_with('_') => Some(alloc::format!("{}[]", name(elem)?)),
-        _ => Some(String::from(f[1])),
-    }
-}
-
-fn fields(oid: i64) -> Option<Vec<&'static str>> {
-    TYPES
-        .lines()
-        .map(|l| l.split('|').collect::<Vec<_>>())
-        .find(|f| f[0].parse::<i64>().ok() == Some(oid))
-}
-
-/// A built-in type's own `typname`, `_int4` for `integer[]`.
-pub(crate) fn typname(oid: i64) -> Option<&'static str> {
-    fields(oid).map(|f| f[1])
-}
-
-/// The built-in type a name spells, an array as `x[]` or `_x`.
-pub(crate) fn oid_of(written: &str) -> Option<i64> {
-    let lower = written.trim().to_ascii_lowercase();
-    let typname = match lower.strip_suffix("[]") {
-        Some(elem) => alloc::format!("_{elem}"),
-        None => lower,
-    };
-    TYPES.lines().find_map(|l| {
-        let mut f = l.split('|');
-        let oid = f.next()?;
-        (f.next()? == typname).then(|| oid.parse().ok()).flatten()
-    })
-}
-
-/// How a built-in type is laid out: `typlen`, `typbyval`, `typalign` and
-/// `typstorage`.
-pub(crate) fn layout(oid: i64) -> Option<(i16, bool, &'static str, &'static str)> {
-    TYPES.lines().find_map(|l| {
-        let f: Vec<&'static str> = l.split('|').collect();
-        (f[0].parse::<i64>().ok()? == oid)
-            .then(|| (f[2].parse().unwrap_or(-1), f[3] == "t", f[27], f[28]))
-    })
 }

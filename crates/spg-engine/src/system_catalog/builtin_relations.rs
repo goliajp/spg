@@ -2,19 +2,35 @@
 //! `pg_attribute` list them: the catalogs, in `pg_catalog`, and
 //! `information_schema`'s, in their own namespace.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use spg_sql::catalog_registry::{INFORMATION_SCHEMA_OID, INFORMATION_SCHEMA_RELATIONS};
 use spg_storage::{Catalog, ColumnSchema};
 
-use super::{CATALOG_RELATIONS, catalog_relation_columns};
+use super::{CATALOG_RELATIONS, catalog_relation_columns_built};
+
+static SHAPES: spin::Once<BTreeMap<&'static str, Vec<ColumnSchema>>> = spin::Once::new();
+
+/// The columns of the catalog relation `name`, worked out once: a catalog's
+/// shape does not follow what the database holds, and reading it off the
+/// catalog synthesized every row only to drop them (pg_attribute and
+/// pg_class did that for every catalog on every query).
+pub(crate) fn shape(name: &str, cat: &Catalog) -> Option<&'static [ColumnSchema]> {
+    let shapes = SHAPES.call_once(|| {
+        (CATALOG_RELATIONS.iter())
+            .filter_map(|(n, ..)| Some((*n, catalog_relation_columns_built(n, cat)?)))
+            .collect()
+    });
+    shapes.get(name).map(Vec::as_slice)
+}
 
 pub(super) struct BuiltinRelation {
     pub(super) name: &'static str,
     pub(super) oid: i64,
     pub(super) relkind: &'static str,
     pub(super) namespace: i64,
-    pub(super) columns: Option<Vec<ColumnSchema>>,
+    pub(super) columns: Option<alloc::borrow::Cow<'static, [ColumnSchema]>>,
 }
 
 pub(super) fn all(cat: &Catalog) -> impl Iterator<Item = BuiltinRelation> + '_ {
@@ -25,7 +41,7 @@ pub(super) fn all(cat: &Catalog) -> impl Iterator<Item = BuiltinRelation> + '_ {
             oid: *oid,
             relkind,
             namespace: 11,
-            columns: catalog_relation_columns(name, cat),
+            columns: shape(name, cat).map(alloc::borrow::Cow::Borrowed),
         });
     let info = INFORMATION_SCHEMA_RELATIONS
         .iter()
@@ -34,7 +50,49 @@ pub(super) fn all(cat: &Catalog) -> impl Iterator<Item = BuiltinRelation> + '_ {
             oid: *oid,
             relkind,
             namespace: INFORMATION_SCHEMA_OID,
-            columns: crate::info_schema::info_schema_columns(name),
+            columns: crate::info_schema::info_schema_columns(name).map(alloc::borrow::Cow::Owned),
         });
     catalogs.chain(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CATALOG_RELATIONS, catalog_relation_columns_built};
+
+    /// The cache in `shape` is sound only while no catalog's columns depend
+    /// on what the database holds.
+    #[test]
+    fn a_catalog_shape_does_not_follow_what_the_database_holds() {
+        let mut e = crate::Engine::new();
+        for sql in [
+            "CREATE TABLE t (a int PRIMARY KEY, b text)",
+            "CREATE VIEW v AS SELECT a FROM t",
+            "CREATE TYPE c AS (x int)",
+            "CREATE TYPE m AS ENUM ('a')",
+            "CREATE DOMAIN d AS int",
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'select 1'",
+            "CREATE INDEX i ON t (b)",
+            "CREATE SEQUENCE s",
+            "CREATE SCHEMA sc",
+            "CREATE ROLE r",
+            "CREATE EXTENSION hstore",
+            "CREATE STATISTICS st ON a, b FROM t",
+            "CREATE PUBLICATION p FOR TABLE t",
+        ] {
+            e.execute(sql).unwrap();
+        }
+        let empty = spg_storage::Catalog::default();
+        let held = e.active_catalog();
+        let shaped = (CATALOG_RELATIONS.iter())
+            .filter(|(name, ..)| catalog_relation_columns_built(name, &empty).is_some())
+            .count();
+        assert!(shaped > 100, "{shaped} catalogs have a shape");
+        for (name, ..) in CATALOG_RELATIONS {
+            assert_eq!(
+                catalog_relation_columns_built(name, held),
+                catalog_relation_columns_built(name, &empty),
+                "{name}"
+            );
+        }
+    }
 }

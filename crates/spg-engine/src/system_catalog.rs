@@ -4727,11 +4727,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         }
         push_system_attributes(&mut rows, attrelid);
     }
-    // v7.39 (round 338, V64) — a view's columns. pg_attribute was
-    // table-only, so `pg_attribute WHERE attrelid = '<view>'::regclass`
-    // — the join psql \d and every reflection tool run to learn a view's
-    // shape — came back empty even though information_schema.columns
-    // (round 268) already knew the answer. Same resolver, so the two agree.
+    // a view's columns, from the resolver information_schema.columns uses
     for stored in cat.views_here() {
         let Some(vname) = cat.listed_name(stored) else {
             continue;
@@ -20747,16 +20743,19 @@ pub(crate) use spg_sql::catalog_registry::CATALOG_RELATIONS;
 /// v7.39 (round 663) — is this one of the catalogs SPG synthesises?
 ///
 /// `has_column_privilege('pg_class'::regclass, 'oid', 'SELECT')` answered
-/// `relation "pg_class" does not exist`, because the privilege check looks
-/// the name up in the user catalog and a synthesised view is not there. PG
-/// answers `t` — the system catalogs are readable by PUBLIC. The predicate
-/// is the same dispatch the column reader uses, so a catalog cannot be
-/// visible to one and invisible to the other.
+/// `relation "pg_class" does not exist`: the catalogs are readable by PUBLIC.
+/// The same dispatch the column reader uses, so the two cannot disagree.
 pub(crate) fn is_synthesised_catalog(name: &str, cat: &Catalog) -> bool {
     catalog_relation_columns(name, cat).is_some()
 }
 
 pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<ColumnSchema>> {
+    builtin_relations::shape(name, cat)
+        .map(<[ColumnSchema]>::to_vec)
+        .or_else(|| catalog_relation_columns_built(name, cat))
+}
+
+fn catalog_relation_columns_built(name: &str, cat: &Catalog) -> Option<Vec<ColumnSchema>> {
     Some(match name {
         "pg_am" => synth_pg_am(cat).0,
         "pg_amop" => synth_pg_amop(cat).0,
