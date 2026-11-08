@@ -8,6 +8,7 @@
 //! tsquery casts defer to the FTS codecs re-exported from
 //! `eval::textsearch`.
 
+mod aclitem;
 pub(crate) mod catalog_columns;
 pub(crate) mod vector;
 
@@ -1563,23 +1564,7 @@ fn cast_catalog_scalar_lower(
                 )
             }
         }
-        // `grantee=privileges/grantor`, and PG checks the key word first:
-        // anything before the `=` that is not a role name, `group` or
-        // `user` is "unrecognized key word".
-        "aclitem" => {
-            let Some((who, rest)) = t.split_once('=') else {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("unrecognized key word: \"{t}\""),
-                });
-            };
-            if !rest.contains('/') {
-                return Err(EvalError::TypeMismatch {
-                    detail: alloc::format!("a name must follow the \"/\" sign"),
-                });
-            }
-            let _ = who;
-            Value::text(t.to_string())
-        }
+        "aclitem" => Value::text(aclitem::canonical(t)?),
         // A cursor name is just a name.
         "refcursor" => Value::text(t.to_string()),
         // both read through pg_snapshot's input function, whose name the error carries

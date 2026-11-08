@@ -128,7 +128,7 @@ fn an_internal_type_is_a_column_that_holds_only_null() {
              p pg_dependencies, m pg_mcv_list, b pg_brin_bloom_summary, \
              mm pg_brin_minmax_multi_summary)",
             "INSERT INTO it (k) VALUES (1)",
-            "INSERT INTO it (k, a) VALUES (2, 'bench=r/bench')",
+            "INSERT INTO it (k, a) VALUES (2, 'bench=wr*/bench')",
             "CHECKPOINT",
         ] {
             db.execute(sql).unwrap();
@@ -138,7 +138,7 @@ fn an_internal_type_is_a_column_that_holds_only_null() {
     for (sql, want) in [
         (
             "SELECT (a = a)::text || ' ' || a::text FROM it WHERE k = 2",
-            "true bench=r/bench",
+            "true bench=r*w/bench",
         ),
         (
             "SELECT concat_ws(' ', pg_typeof(a), pg_typeof(g), pg_typeof(n), pg_typeof(d), \
