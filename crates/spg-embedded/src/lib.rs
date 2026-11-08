@@ -136,10 +136,12 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
+mod checkpoint_worker;
 mod control;
+use checkpoint_worker::CheckpointWorker;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// v7.11.3 — wall-clock provider injected into every embedded
@@ -819,121 +821,6 @@ impl CheckpointStats {
             sorted[idx.min(sorted.len() - 1)]
         };
         (pick(0.50), pick(0.95), pick(0.99))
-    }
-}
-
-#[derive(Debug, Default)]
-struct CheckpointState {
-    /// Set by the front when it has a job ready; cleared when the worker
-    /// picks it up.
-    pending: Option<CheckpointJob>,
-    /// True while the worker is mid-execute. `pending.is_some() || inflight`
-    /// defines "busy" for the trigger / wait predicate.
-    inflight: bool,
-    /// Sticky error from the worker's last failure. Cleared when surfaced
-    /// to a `wait()` caller.
-    last_error: Option<EngineError>,
-    /// Drop signal — worker exits after the current job (or immediately if
-    /// idle and no pending).
-    shutdown: bool,
-}
-
-#[derive(Debug)]
-struct CheckpointWorker {
-    state: Arc<(Mutex<CheckpointState>, Condvar)>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl CheckpointWorker {
-    fn spawn() -> Self {
-        let state: Arc<(Mutex<CheckpointState>, Condvar)> =
-            Arc::new((Mutex::new(CheckpointState::default()), Condvar::new()));
-        let state_for_thread = Arc::clone(&state);
-        let handle = thread::Builder::new()
-            .name("spg-checkpoint".into())
-            .spawn(move || checkpoint_worker_loop(&state_for_thread))
-            .expect("spawn checkpoint worker");
-        Self {
-            state,
-            handle: Some(handle),
-        }
-    }
-
-    /// Try to enqueue a job. Returns `Ok(true)` if the worker accepted it,
-    /// `Ok(false)` if a job was already pending or in flight (skip — the
-    /// next trigger will pick up newer state). Surfaces any sticky error
-    /// from a previous run before considering the new job, so async paths
-    /// can't lose a failure indefinitely.
-    fn try_enqueue(&self, job: CheckpointJob) -> Result<bool, EngineError> {
-        let (lock, cond) = &*self.state;
-        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(e) = g.last_error.take() {
-            return Err(e);
-        }
-        if g.pending.is_some() || g.inflight {
-            return Ok(false);
-        }
-        g.pending = Some(job);
-        cond.notify_one();
-        Ok(true)
-    }
-
-    /// Block until the worker is idle (no pending, not in flight). Returns
-    /// any sticky error from the last run; clears it on the way out.
-    fn wait(&self) -> Result<(), EngineError> {
-        let (lock, cond) = &*self.state;
-        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-        while g.pending.is_some() || g.inflight {
-            g = cond.wait(g).unwrap_or_else(|e| e.into_inner());
-        }
-        match g.last_error.take() {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
-    }
-}
-
-impl Drop for CheckpointWorker {
-    fn drop(&mut self) {
-        {
-            let (lock, cond) = &*self.state;
-            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            g.shutdown = true;
-            cond.notify_one();
-        }
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
-}
-
-fn checkpoint_worker_loop(state: &Arc<(Mutex<CheckpointState>, Condvar)>) {
-    let (lock, cond) = &**state;
-    loop {
-        let job = {
-            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            while g.pending.is_none() && !g.shutdown {
-                g = cond.wait(g).unwrap_or_else(|e| e.into_inner());
-            }
-            if g.pending.is_none() {
-                // shutdown with no pending → exit cleanly.
-                return;
-            }
-            // Even on shutdown, drain the pending job first so the Drop-time
-            // final checkpoint is durable before exit.
-            let job = g.pending.take().expect("loop invariant");
-            g.inflight = true;
-            job
-        };
-        let result = execute_checkpoint_job(job);
-        {
-            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            g.inflight = false;
-            if let Err(e) = result {
-                g.last_error = Some(e);
-            }
-            cond.notify_all();
-        }
     }
 }
 
@@ -2842,7 +2729,7 @@ struct PersistenceCtx {
     /// `current_chunk_path`, so it can rotate the active chunk and
     /// reflect the new path back here even after the front-end has
     /// returned to the caller.
-    checkpoint_worker: Option<CheckpointWorker>,
+    checkpoint_worker: Option<CheckpointWorker<CheckpointJob>>,
 }
 
 impl Database {
@@ -3248,7 +3135,7 @@ impl Database {
                 retention_thread,
                 flusher_shutdown,
                 flusher_thread,
-                checkpoint_worker: Some(CheckpointWorker::spawn()),
+                checkpoint_worker: Some(CheckpointWorker::spawn(execute_checkpoint_job)),
             }),
         };
         // v7.37.2 (mailrs prod 7.35 pool-exhaustion incident — surface
