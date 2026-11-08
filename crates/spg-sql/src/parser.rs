@@ -21212,12 +21212,9 @@ impl Parser {
         Ok(Expr::Array(items))
     }
 
-    /// v7.39 (read01 round 105) — parse `ARRAY(<subquery>)`. The `array` ident
-    /// is already consumed; the current token is `(`. Desugars to a scalar
-    /// subquery `SELECT array_agg(c) FROM (<subquery>) AS t(c)`, which collects
-    /// the subquery's single-column rows in order — reusing the existing
-    /// ScalarSubquery machinery rather than adding an AST node. `#[inline(never)]`
-    /// keeps the large `Statement` local off parse_atom's recursive frame.
+    /// `ARRAY(<subquery>)` after `array`, as the scalar subquery `SELECT
+    /// array_agg(c) FROM (<subquery>) AS t(c)`; out of line to keep the large
+    /// `Statement` off parse_atom's recursive frame.
     #[inline(never)]
     fn parse_array_subquery(&mut self) -> Result<Expr, ParseError> {
         self.advance(); // consume `(`
@@ -21236,16 +21233,18 @@ impl Parser {
             )));
         }
         self.advance(); // consume `)`
-        // Reuse the parser to build the array_agg wrapper from the subquery's
-        // canonical text — avoids hand-constructing the derived-table AST.
-        let wrapper = alloc::format!(
-            "SELECT array_agg(\"__spg_arr_c\") FROM ({sub}) AS \"__spg_arr_t\"(\"__spg_arr_c\")"
-        );
-        let stmt = parse_statement(&wrapper)
-            .map_err(|e| self.err(alloc::format!("ARRAY(subquery): {}", e.message)))?;
-        let Statement::Select(sel) = stmt else {
-            return Err(self.err("ARRAY(subquery) did not desugar to a SELECT".into()));
+        // the subquery goes into the wrapper as parsed, so its tokens keep
+        // their places in the statement as written
+        let Statement::Select(inner) = sub else {
+            return Err(self.err("ARRAY(subquery) body must be a SELECT".into()));
         };
+        let wrapper =
+            "SELECT array_agg(\"__spg_arr_c\") FROM (SELECT 1) AS \"__spg_arr_t\"(\"__spg_arr_c\")";
+        let Ok(Statement::Select(mut sel)) = parse_statement(wrapper) else {
+            unreachable!("the ARRAY(subquery) wrapper parses");
+        };
+        let from = sel.from.as_mut().expect("the wrapper has a FROM");
+        from.primary.lateral_subquery = Some(alloc::boxed::Box::new(inner));
         Ok(Expr::ScalarSubquery(alloc::boxed::Box::new(sel)))
     }
 

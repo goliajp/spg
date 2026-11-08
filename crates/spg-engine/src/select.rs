@@ -2153,8 +2153,7 @@ impl Engine {
         if let Some(w) = &mut stmt.where_ {
             self.resolve_expr_subqueries(w, cancel)?;
         }
-        // JOIN ON conditions and FROM-position function arguments carry
-        // subqueries too (unwalked, they reached the row evaluator)
+        // JOIN ON and FROM-position function arguments carry subqueries too
         for a in crate::from_call_args::all_mut(stmt) {
             self.resolve_expr_subqueries(a, cancel)?;
         }
@@ -3435,10 +3434,7 @@ impl Engine {
             // sublink pull-up to semi/anti-join, before the resolver gets
             // a chance to walk per-row.
             self.pull_up_exists_sublinks(&mut stmt_owned);
-            // v7.37.4 — if the LIMIT 1 pullup added CTEs, route through
-            // exec_with_ctes so they materialise once before the body
-            // SELECT runs. exec_with_ctes strips ctes from the body
-            // clone, then re-enters select.
+            // CTEs the LIMIT 1 pull-up added materialise once, before the body
             if !stmt_owned.ctes.is_empty() {
                 return self.exec_with_ctes(&stmt_owned, cancel, as_role);
             }
@@ -3453,6 +3449,7 @@ impl Engine {
                 return Ok(out);
             }
             self.resolve_select_subqueries(&mut stmt_owned, cancel)?;
+            self.refuse_unresolved_subqueries(&mut stmt_owned, cancel)?;
             self.forward_row_marks(stmt, &stmt_owned);
             &stmt_owned
         } else {

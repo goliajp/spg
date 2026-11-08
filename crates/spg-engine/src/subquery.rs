@@ -179,6 +179,7 @@ fn build_row_comparison(row: &[Expr], op: spg_sql::ast::BinOp, rhs: &[Expr]) -> 
 }
 
 mod array_literal;
+mod no_outer_row;
 mod scope_names;
 use array_literal::scalar_literal;
 pub(crate) use scope_names::inner_scope_column_names;
@@ -3657,10 +3658,8 @@ fn rename_qualifier(e: &mut Expr, from: &str, to: &str) {
     }
 }
 
-/// v4.23: recognise the engine errors that indicate the inner
-/// SELECT couldn't be evaluated in isolation because it references
-/// an outer column — used by `subquery_replacement` to skip
-/// materialisation and let row-eval handle it instead.
+/// An inner SELECT that fails alone this way reads an outer column, and
+/// is left for row evaluation instead of materialised.
 fn is_correlation_error(e: &EngineError) -> bool {
     matches!(
         e.unhinted(),
