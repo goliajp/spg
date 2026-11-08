@@ -2374,13 +2374,13 @@ pub enum PartitionRole {
     Inherits {
         parent_names: Vec<String>,
     },
-    /// v7.37.16 (16.2) — HASH child:行属于本 child iff
-    /// `pg_compatible_hash(key) mod modulus == remainder`。
-    /// PG 强制 `0 ≤ remainder < modulus`;parser/DDL 层先 gate。
+    /// A HASH child: a row whose key hashes to `remainder` modulo `modulus`.
     Hash {
         parent_name: String,
         modulus: u32,
         remainder: u32,
+        /// placed by PostgreSQL's partition hash; `false`, by FNV-1a over the first key column
+        pg_placed: bool,
     },
     Default {
         parent_name: String,
@@ -2388,7 +2388,6 @@ pub enum PartitionRole {
 }
 
 /// v7.37.6-B — 分区策略。
-///
 /// - `Range`:半开区间 `[lower, upper)`(v7.37.6-B 初始)
 /// - `List` (v7.37.16):枚举集合 — 行属于 partition iff key ∈ children list
 /// - `Hash` (v7.37.16):`hash(key) mod modulus == remainder`

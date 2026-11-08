@@ -1031,33 +1031,27 @@ impl Engine {
                         }
                     }
                 }
-                PartitionRole::Hash {
-                    parent_name: parent_name.into(),
-                    modulus,
-                    remainder,
-                }
+                crate::partition::hash_role(self.active_catalog(), parent_name, modulus, remainder)
             }
         };
-        // Every existing row of the child must satisfy the partition bound.
-        // Only visible rows count: a DELETE under in-place MVCC leaves a
-        // tombstoned physical row behind.
-        //
-        // PG scans the rows of a table attached as a partition: one outside the
-        // new bound raises PG's wording before anything changes
-        let key_pos = {
-            let parent = self.active_catalog().get(parent_name);
-            match parent.and_then(|p| p.schema().partitioned_as()) {
-                Some(spg_storage::PartitionRole::Parent {
-                    key_column_positions,
-                    ..
-                }) => key_column_positions.first().copied().unwrap_or(0),
-                _ => 0,
-            }
+        // every visible row of the child must fit the bound, refused in PG's
+        // wording before anything changes
+        let key_positions = match (self.active_catalog().get(parent_name))
+            .and_then(|p| p.schema().partitioned_as())
+        {
+            Some(PartitionRole::Parent {
+                key_column_positions,
+                ..
+            }) => key_column_positions.clone(),
+            _ => alloc::vec![0],
         };
         let snap = self.current_snapshot();
         if let Some(t) = self.active_catalog().get(&child_name) {
             for (_, row) in t.scan_visible(&snap) {
-                let key = row.values.get(key_pos).cloned().unwrap_or(Value::Null);
+                let keys: Vec<Value<'static>> = (key_positions.iter())
+                    .map(|p| row.values.get(*p).cloned().unwrap_or(Value::Null))
+                    .collect();
+                let key = keys[0].clone();
                 let fits = match &role {
                     PartitionRole::Range { lower, upper, .. } => {
                         crate::partition_prune::key_in_range(&key, lower, upper)
@@ -1066,10 +1060,12 @@ impl Engine {
                         values.iter().any(|b| b.equals_value(&key))
                     }
                     PartitionRole::Hash {
-                        modulus, remainder, ..
+                        modulus,
+                        remainder,
+                        pg_placed,
+                        ..
                     } => {
-                        crate::partition::pg_compatible_hash(&key).rem_euclid(u64::from(*modulus))
-                            == u64::from(*remainder)
+                        crate::partition::hash_child_holds(*pg_placed, *modulus, *remainder, &keys)
                     }
                     // A DEFAULT partition takes whatever no sibling claims, so
                     // any existing row satisfies it.
@@ -4073,11 +4069,8 @@ impl Engine {
                         }
                     }
                 }
-                PartitionRole::Hash {
-                    parent_name: spec.parent_name.clone(),
-                    modulus,
-                    remainder,
-                }
+                let cat = self.active_catalog();
+                crate::partition::hash_role(cat, &spec.parent_name, modulus, remainder)
             }
         };
         // For DEFAULT children, reject when the parent already has

@@ -11,6 +11,8 @@
 use super::*;
 
 mod counts;
+#[cfg(test)]
+mod partition_role_tests;
 mod reg;
 
 use counts::{
@@ -45,8 +47,7 @@ pub(crate) fn deserialize_table(
             }
         };
         let auto_increment = cur.read_u8()? != 0;
-        // runtime_default is None for ≤ v14; v15+ reads it from the
-        // per-column appendix below.
+        // runtime_default: None up to v14, read from the column appendix after
         cols.push(ColumnSchema {
             name: c_name,
             ty,
@@ -3391,10 +3392,7 @@ pub(crate) fn write_partition_role(out: &mut Vec<u8>, role: Option<&crate::Parti
             out.push(3);
             write_str(out, parent_name.as_str());
         }
-        // v7.37.16 (16.1) — LIST child role on disk: tag=4,
-        // parent_name + values count + each value via
-        // write_partition_bound (reuses BigInt/Int/SmallInt/Date/Text
-        // codec added in 16.6).
+        // LIST child: tag 4, parent, value count, each value as a bound
         Some(PartitionRole::List {
             parent_name,
             values,
@@ -3409,14 +3407,14 @@ pub(crate) fn write_partition_role(out: &mut Vec<u8>, role: Option<&crate::Parti
                 write_partition_bound(out, v);
             }
         }
-        // v7.37.16 (16.2) — HASH child role on disk: tag=5,
-        // parent_name + u32 modulus + u32 remainder.
+        // HASH child: tag 5 (FNV-placed) or 7 (PostgreSQL's hash), parent, modulus, remainder
         Some(PartitionRole::Hash {
             parent_name,
             modulus,
             remainder,
+            pg_placed,
         }) => {
-            out.push(5);
+            out.push(if *pg_placed { 7 } else { 5 });
             write_str(out, parent_name.as_str());
             out.extend_from_slice(&modulus.to_le_bytes());
             out.extend_from_slice(&remainder.to_le_bytes());
@@ -3534,7 +3532,7 @@ pub(crate) fn read_partition_role(
             }))
         }
         // v7.37.16 (16.2) — HASH child role from disk.
-        5 => {
+        tag @ (5 | 7) => {
             let parent_name = cur.read_str()?;
             let modulus = cur.read_u32()?;
             let remainder = cur.read_u32()?;
@@ -3542,6 +3540,7 @@ pub(crate) fn read_partition_role(
                 parent_name,
                 modulus,
                 remainder,
+                pg_placed: tag == 7,
             }))
         }
         // v7.39 (round 645) — tag 6: inheritance child.

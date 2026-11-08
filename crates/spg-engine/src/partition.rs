@@ -16,6 +16,12 @@ use spg_storage::{Catalog, PartitionBound, PartitionRole, Value};
 use crate::EngineError;
 use crate::conversions::literal_expr_to_value;
 
+mod keys;
+mod pg_hash;
+
+pub(crate) use keys::{hash_child_holds, hash_role, key_as_column, key_value_of};
+pub(crate) use pg_hash::pg_compatible_hash;
+
 /// Is this relation the parent of anything, by either mechanism? An
 /// inheritance parent is an ordinary table; only its children record it.
 pub(crate) fn has_children(catalog: &Catalog, table_name: &str) -> bool {
@@ -224,72 +230,6 @@ pub(crate) fn value_in_range(
     use core::cmp::Ordering;
     // key >= lower (inclusive) AND key < upper (exclusive).
     bound_cmp(key, lower) != Ordering::Less && bound_cmp(key, upper) == Ordering::Less
-}
-
-/// v7.37.16 (16.2) — a hash for HASH routing: fnv1a-64 over a
-/// type-tagged canonical encoding of the value, so a value lands in the
-/// same bucket every time and dump/restore keeps it there. Not PG's
-/// per-type `hashfn`.
-#[allow(dead_code)] // wired by routing path; tests call via the public route.
-pub(crate) fn pg_compatible_hash(value: &Value<'_>) -> u64 {
-    // FNV-1a 64-bit (RFC reference constants — deterministic
-    // across hosts + endianness).
-    const FNV_OFFSET: u64 = 0xcbf29ce484222325;
-    const FNV_PRIME: u64 = 0x100000001b3;
-    let mut h: u64 = FNV_OFFSET;
-    let mut feed = |bytes: &[u8]| {
-        for &b in bytes {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(FNV_PRIME);
-        }
-    };
-    // Type-tag first so two values of different types never alias
-    // even when their byte layout happens to coincide.
-    match value {
-        Value::Null => feed(&[0u8]),
-        Value::Bool(b) => {
-            feed(&[1u8]);
-            feed(&[u8::from(*b)]);
-        }
-        Value::SmallInt(n) => {
-            feed(&[2u8]);
-            feed(&n.to_le_bytes());
-        }
-        Value::Int(n) => {
-            feed(&[3u8]);
-            feed(&n.to_le_bytes());
-        }
-        Value::BigInt(n) => {
-            feed(&[4u8]);
-            feed(&n.to_le_bytes());
-        }
-        Value::Float(f) => {
-            feed(&[6u8]);
-            feed(&f.to_bits().to_le_bytes());
-        }
-        Value::Text(s) => {
-            feed(&[7u8]);
-            feed(s.as_bytes());
-        }
-        Value::Date(d) => {
-            feed(&[8u8]);
-            feed(&d.to_le_bytes());
-        }
-        Value::Timestamp(m) => {
-            feed(&[9u8]);
-            feed(&m.to_le_bytes());
-        }
-        // Anything else (Bytea, Numeric, UUID, JSON, Vector,
-        // Interval, Time, Array, …) folds through its Debug form
-        // for now — same determinism guarantee, lower binary
-        // compatibility with PG. v7.37.16.13 will replace per
-        // type.
-        other => {
-            feed(&[255u8]);
-            feed(format!("{other:?}").as_bytes());
-        }
-    }
-    h
 }
 
 /// Render a [`PartitionBound`] for diagnostic / error messages.

@@ -689,6 +689,7 @@ impl Engine {
                     parent_name,
                     modulus,
                     remainder,
+                    ..
                 } => (
                     parent_name.clone(),
                     alloc::string::String::from("Hash"),
@@ -711,12 +712,8 @@ impl Engine {
         QueryResult::Rows { columns, rows }
     }
 
-    /// v7.37.22 (22.1) — materialise `pg_stat_statements` rows with
-    /// PG's exact column shape. The data source is the same
-    /// `query_stats` registry that backs `spg_stat_query`, but the
-    /// surface is PG-compatible so dashboards/queries written
-    /// against `SELECT … FROM pg_stat_statements ORDER BY
-    /// total_exec_time DESC LIMIT 10` keep working.
+    /// `pg_stat_statements` in PostgreSQL's shape, from the `query_stats`
+    /// registry behind `spg_stat_query`, so dashboards written for it work.
     ///
     /// SPG ↔ PG mapping:
     ///   query            ← stats.sql

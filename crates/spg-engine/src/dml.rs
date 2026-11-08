@@ -6103,11 +6103,10 @@ impl Engine {
         // Everything else keeps the bucketed path, which is one
         // statement per child rather than one per row.
         let per_row = stmt.returning.is_some() || stmt.on_conflict.is_some();
-        // parent state, read before any mutating call
         let parent_name = stmt.table.clone();
-        let (parent_columns, key_position, parent_kind): (
+        let (parent_columns, key_positions, parent_kind): (
             Vec<spg_storage::ColumnSchema>,
-            usize,
+            Vec<usize>,
             spg_storage::PartitionKind,
         ) = {
             let parent = self.active_catalog().get(&parent_name).ok_or_else(|| {
@@ -6121,14 +6120,7 @@ impl Engine {
                     key_column_positions,
                     kind,
                     ..
-                }) => (
-                    *key_column_positions.first().ok_or_else(|| {
-                        EngineError::Unsupported(alloc::format!(
-                            "partition parent {parent_name:?} has empty key column list"
-                        ))
-                    })?,
-                    *kind,
-                ),
+                }) => (key_column_positions.clone(), *kind),
                 _ => {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "INSERT routing: {parent_name:?} is not a partition parent"
@@ -6137,12 +6129,19 @@ impl Engine {
             };
             (cols, key_position, kind)
         };
+        let key_position = key_positions[0];
+        let is_hash = matches!(parent_kind, spg_storage::PartitionKind::Hash);
+        // where each key column stands in a tuple; one the list leaves out is NULL
+        let key_tuple_indexes: Vec<Option<usize>> = (key_positions.iter())
+            .map(|p| match &stmt.columns {
+                None => Some(*p),
+                Some(list) => {
+                    (list.iter()).position(|c| c.eq_ignore_ascii_case(&parent_columns[*p].name))
+                }
+            })
+            .collect();
         self.number_before_routing(&mut stmt, &parent_name, &parent_columns)?;
-        // Map the user's INSERT column list back to a parent-schema
-        // position. Missing list means "every column in schema
-        // order" — common shape; sentori's
-        // INSERT INTO events_partitioned (project_id, received_at,
-        //   payload) VALUES (…) takes the explicit branch.
+        // the first key column's place in a tuple; no column list is schema order
         let tuple_key_index: usize = match &stmt.columns {
             None => key_position,
             Some(col_list) => {
@@ -6159,20 +6158,9 @@ impl Engine {
                     })?
             }
         };
-        // 9.0.0 — `ON CONFLICT DO UPDATE` refuses two tuples that would
-        // affect the same row, and the per-row routing above would
-        // otherwise turn the second into a legitimate update: each row
-        // becomes its own statement, so the batch-local check the
-        // single-table path runs never sees the pair.
-        //
-        // Measured on PostgreSQL 18.6, and SPG's own single-table path
-        // already answers it: `ON CONFLICT DO UPDATE command cannot
-        // affect row a second time`.
-        //
-        // Comparing the TARGET's key is enough: a partitioned table's
-        // unique constraint must include every partition-key column
-        // (PG refuses one that does not, and so does SPG since 9.0.0),
-        // so two tuples sharing a key always route to one partition.
+        // `ON CONFLICT DO UPDATE` refuses two tuples affecting one row, which
+        // per-row routing would make two statements; comparing the target's
+        // key is enough, as a partitioned table's unique key covers its keys
         if let Some(clause) = &stmt.on_conflict
             && matches!(clause.action, spg_sql::ast::OnConflictAction::Update { .. })
             && !clause.target.is_empty()
@@ -6212,8 +6200,7 @@ impl Engine {
                 }
             }
         }
-        // Snapshot every child(name, role)so the per-row routing
-        // loop only touches an immutable view of the catalog.
+        // every child's role, read once before the routing loop
         let children = crate::partition::children_of_parent(self.active_catalog(), &parent_name);
         let mut range_children: Vec<(
             String,
@@ -6222,8 +6209,8 @@ impl Engine {
         )> = Vec::new();
         // v7.37.16 (16.1) — LIST children: (name, accepted values).
         let mut list_children: Vec<(String, Vec<spg_storage::PartitionBound>)> = Vec::new();
-        // v7.37.16 (16.2) — HASH children: (name, modulus, remainder).
-        let mut hash_children: Vec<(String, u32, u32)> = Vec::new();
+        // HASH children: (name, modulus, remainder, placed by PostgreSQL's hash)
+        let mut hash_children: Vec<(String, u32, u32, bool)> = Vec::new();
         let mut default_child: Option<String> = None;
         for child_name in &children {
             let Some(child) = self.active_catalog().get(child_name) else {
@@ -6237,9 +6224,12 @@ impl Engine {
                     list_children.push((child_name.clone(), values.clone()));
                 }
                 Some(PartitionRole::Hash {
-                    modulus, remainder, ..
+                    modulus,
+                    remainder,
+                    pg_placed,
+                    ..
                 }) => {
-                    hash_children.push((child_name.clone(), *modulus, *remainder));
+                    hash_children.push((child_name.clone(), *modulus, *remainder, *pg_placed));
                 }
                 Some(PartitionRole::Default { .. }) => {
                     default_child = Some(child_name.clone());
@@ -6247,13 +6237,12 @@ impl Engine {
                 _ => {}
             }
         }
-        // Bucket tuples by destination child; preserve original row
-        // order within each bucket so error messages reference the
-        // tuple the user actually wrote.
+        // tuples by destination child, in their written order
         let mut buckets: alloc::collections::BTreeMap<String, Vec<Vec<Expr>>> =
             alloc::collections::BTreeMap::new();
         // The per-row path keeps the statement's own tuple order.
         let mut ordered: Vec<(String, Vec<Vec<Expr>>)> = Vec::new();
+        let hash_sess = self.dml_session();
         for tuple in stmt.rows {
             if tuple.len() <= tuple_key_index {
                 return Err(EngineError::Unsupported(alloc::format!(
@@ -6264,8 +6253,7 @@ impl Engine {
                 )));
             }
             let key_expr = tuple[tuple_key_index].clone();
-            // COPY writes every value quoted: a quoted integer key is read as
-            // the integer column's
+            // COPY quotes every value: a quoted integer key reads as its column's
             let key_col = &parent_columns[key_position];
             let key_value = match literal_expr_to_value(key_expr)? {
                 v @ Value::Text(_)
@@ -6278,7 +6266,7 @@ impl Engine {
                 }
                 v => v,
             };
-            if matches!(key_value, Value::Null) {
+            if matches!(key_value, Value::Null) && !is_hash {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "INSERT INTO {parent_name:?}: partition key value is \
                      NULL, but the partition key is NOT NULL"
@@ -6311,23 +6299,34 @@ impl Engine {
                         .or_else(|| default_child.clone())
                         .ok_or_else(|| no_partition())?
                 }
-                // v7.37.16 (16.1) — LIST routing: pick the first
-                // child whose values contains the key.
+                // LIST: the first child whose values hold the key
                 spg_storage::PartitionKind::List => list_children
                     .iter()
                     .find(|(_, values)| values.iter().any(|b| b.equals_value(&key_value)))
                     .map(|(name, _)| name.clone())
                     .or_else(|| default_child.clone())
                     .ok_or_else(|| no_partition())?,
-                // v7.37.16 (16.2) — HASH routing: hash(key) mod
-                // modulus picks the child. All HASH siblings under
-                // a parent share a single modulus (DDL gate).
+                // HASH: every key column, read as its column's type in the session's zone
                 spg_storage::PartitionKind::Hash => {
-                    let h = crate::partition::pg_compatible_hash(&key_value);
+                    let ctx = crate::eval::EvalContext::new(&[], None).with_session(&hash_sess);
+                    let mut keys = Vec::with_capacity(key_positions.len());
+                    for (p, ix) in key_positions.iter().zip(&key_tuple_indexes) {
+                        let col = &parent_columns[*p];
+                        keys.push(match ix.and_then(|i| tuple.get(i)).cloned() {
+                            None => Value::Null,
+                            Some(e) => {
+                                let v = literal_expr_to_value(e)?;
+                                crate::partition::key_as_column(v, col, Some(&ctx))?
+                            }
+                        });
+                    }
+                    let holds = |(_, m, r, pg): &&(String, u32, u32, bool)| {
+                        crate::partition::hash_child_holds(*pg, *m, *r, &keys)
+                    };
                     hash_children
                         .iter()
-                        .find(|(_, m, r)| h.rem_euclid(u64::from(*m)) == u64::from(*r))
-                        .map(|(name, _, _)| name.clone())
+                        .find(holds)
+                        .map(|(name, ..)| name.clone())
                         .or_else(|| default_child.clone())
                         .ok_or_else(|| no_partition())?
                 }

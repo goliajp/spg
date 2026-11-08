@@ -12,16 +12,14 @@ use spg_storage::{Catalog, PartitionBound, PartitionRole};
 
 use crate::partition::bound_cmp;
 
-/// One side of the key range a WHERE allows: the bound, and whether it
-/// is reached (`>=`, `<=`, `=`) or not (`>`, `<`).
+/// One side of the key range a WHERE allows, reached (`>=`, `<=`, `=`) or not.
 #[derive(Debug, Clone)]
 struct Limit {
     bound: PartitionBound,
     inclusive: bool,
 }
 
-/// The leaf partitions under `parent` that rows matching `where_` can be
-/// in; `None` when `parent` is not partitioned.
+/// The leaf partitions under `parent` rows matching `where_` can be in, if partitioned.
 pub(crate) fn kept_leaves(
     cat: &Catalog,
     parent: &str,
@@ -53,6 +51,12 @@ fn kept_children(cat: &Catalog, parent: &str, where_: Option<&Expr>) -> Option<V
     let textual = textual_key(cat, parent);
     let (lo, hi) = where_.map_or((None, None), |e| key_range(e, key, textual));
     let eq = where_.and_then(|e| crate::select::extract_key_eq_value(e, key));
+    // a HASH child placed by PostgreSQL's hash is decided by every key column
+    let all_eq: Option<Vec<spg_storage::Value<'static>>> = where_.and_then(|e| {
+        (key_column_positions.iter())
+            .map(|p| crate::partition::key_value_of(&schema.columns[*p], e))
+            .collect()
+    });
     let mut kept = Vec::new();
     let mut default_child = None;
     for name in crate::partition::children_of_parent(cat, parent) {
@@ -67,10 +71,21 @@ fn kept_children(cat: &Catalog, parent: &str, where_: Option<&Expr>) -> Option<V
                 .as_ref()
                 .is_none_or(|v| values.iter().any(|b| b.equals_value(v))),
             Some(PartitionRole::Hash {
+                modulus,
+                remainder,
+                pg_placed: true,
+                ..
+            }) => (all_eq.as_ref())
+                .is_none_or(|k| crate::partition::hash_child_holds(true, *modulus, *remainder, k)),
+            Some(PartitionRole::Hash {
                 modulus, remainder, ..
             }) => eq.as_ref().is_none_or(|v| {
-                crate::partition::pg_compatible_hash(v).rem_euclid(u64::from(*modulus))
-                    == u64::from(*remainder)
+                crate::partition::hash_child_holds(
+                    false,
+                    *modulus,
+                    *remainder,
+                    core::slice::from_ref(v),
+                )
             }),
             Some(PartitionRole::Default { .. }) => {
                 default_child = Some(name);
@@ -159,8 +174,7 @@ fn key_range(expr: &Expr, key: &str, textual: bool) -> (Option<Limit>, Option<Li
     (lo, hi)
 }
 
-/// Keep the narrower of `slot` and `new`: the one further in the
-/// `narrower` direction, or the exclusive one of two equal bounds.
+/// Keep the narrower of `slot` and `new`, or the exclusive one of two equal bounds.
 fn tighten(slot: &mut Option<Limit>, new: Limit, narrower: Ordering) {
     let replace = match slot {
         None => true,
@@ -183,8 +197,7 @@ fn comparable(a: &PartitionBound, b: &PartitionBound) -> bool {
     infinite(a) || infinite(b) || matches!(a, Text(_)) == matches!(b, Text(_))
 }
 
-/// Whether the partition `[lower, upper)` can hold a key within `lo` and
-/// `hi`. Bounds of kinds that do not compare keep it.
+/// Whether `[lower, upper)` can hold a key within `lo` and `hi`; incomparable ones can.
 fn range_can_hold(
     lower: &PartitionBound,
     upper: &PartitionBound,
