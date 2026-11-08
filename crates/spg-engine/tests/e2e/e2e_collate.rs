@@ -124,3 +124,35 @@ fn collation_field_on_column_schema() {
         .expect("column");
     assert_eq!(col.collation, spg_storage::Collation::CaseInsensitive);
 }
+
+/// glibc's `en_US.utf8` ignores symbols (`+ < = > ^ | ~`) at the first
+/// three levels as it does punctuation, and orders both at a fourth by
+/// position and code point; SPG gave `+` a primary weight, so 'a+10'
+/// sorted before 'a-1' and the Etc/GMT zones out of PostgreSQL's order.
+/// Currency signs keep a primary weight. Expected values are PostgreSQL
+/// 18.6's.
+#[test]
+fn a_symbol_collates_the_way_glibc_does() {
+    let mut e = Engine::new();
+    e.set_database_collation("en_US.UTF-8").unwrap();
+    let text = |e: &mut Engine, sql: &str| -> String {
+        rows(e.execute(sql).unwrap())
+            .iter()
+            .map(|r| spg_engine::eval::value_to_text(&r[0]))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(text(&mut e, "SELECT ('a+10' < 'a-1')::text"), "false");
+    e.execute("CREATE TABLE z (n text)").unwrap();
+    e.execute(
+        "INSERT INTO z VALUES ('Etc/GMT'), ('Etc/GMT+1'), ('Etc/GMT+10'), ('Etc/GMT+2'), \
+         ('Etc/GMT-1'), ('Etc/GMT-10'), ('Etc/GMT-14'), ('Etc/GMT0'), ('Etc/Greenwich'), \
+         ('Etc/GMT+12'), ('a+b'), ('ab'), ('a$b'), ('$5'), ('5'), ('+ab'), ('a b'), ('a-b')",
+    )
+    .unwrap();
+    assert_eq!(
+        text(&mut e, "SELECT n FROM z ORDER BY n"),
+        "$5 5 a$b +ab a b a+b a-b ab Etc/GMT Etc/GMT0 Etc/GMT+1 Etc/GMT-1 Etc/GMT+10 \
+         Etc/GMT-10 Etc/GMT+12 Etc/GMT-14 Etc/GMT+2 Etc/Greenwich"
+    );
+}

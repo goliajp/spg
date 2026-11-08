@@ -310,36 +310,16 @@ fn is_combining_mark(ch: char) -> bool {
     )
 }
 
-/// A character ICU treats as variable under `MaxVariable::Punctuation`:
-/// white space and punctuation, not symbols (`$ + < = > ^ ` | ~` carry a
-/// primary weight of their own).
+/// A character ICU treats as variable under `MaxVariable::Symbol`, and
+/// glibc ignores at the first three levels: white space, punctuation and
+/// symbols (`+ < = > ^ | ~` among them), not letters, digits or currency
+/// signs (measured on PostgreSQL 18.6: `$ £ ¥ €` carry a primary weight).
 fn is_variable_weight(ch: char) -> bool {
     ch.is_whitespace()
-        || matches!(
-            ch,
-            '!' | '"'
-                | '#'
-                | '%'
-                | '&'
-                | '\''
-                | '('
-                | ')'
-                | '*'
-                | ','
-                | '-'
-                | '.'
-                | '/'
-                | ':'
-                | ';'
-                | '?'
-                | '@'
-                | '['
-                | '\\'
-                | ']'
-                | '_'
-                | '{'
-                | '}'
-        )
+        || !(ch.is_alphanumeric()
+            || ch.is_control()
+            || is_combining_mark(ch)
+            || matches!(ch, '$' | '\u{a2}'..='\u{a5}' | '\u{20a0}'..='\u{20cf}'))
 }
 
 /// The options PG's collations behave under.
@@ -356,28 +336,16 @@ fn is_variable_weight(ch: char) -> bool {
 /// tiebreak IS the answer, and " < _ < 1 < a" got recorded as the rule when
 /// it is only the degenerate case.
 fn pg_options() -> icu_collator::options::CollatorOptions {
-    // v7.39 (round 684) — `Shifted`, max_variable `Punctuation`. Chosen by
-    // sweeping all five settings against PG, not by preference.
-    //
-    // Punctuation is variable-weighted in PG: ignorable at the primary
-    // level, a tiebreak below it. `_id` sorts as `id`, `O'Brien` next to
-    // `Obrien`, `de-luca` next to `deluca` — measured, all three.
-    //
-    // One case used to stay wrong and no setting fixed it: ordering values
-    // that are ENTIRELY punctuation, PG gave ` , -, ., _` and shifted ICU
-    // gave `_,  , ...`. Rounds 683/684 recorded that as F36's residual and
-    // took the trade — NonIgnorable got that one shape right and every
-    // shape with a letter in it wrong.
-    //
-    // v7.39 (round 690) — it closed as a side effect of the deterministic
-    // tiebreak in `compare`, and the reason is worth keeping: with no
-    // letters, ICU finds these EQUAL at every level, so what used to decide
-    // was nothing at all. The bytes decide now, and PG's answer for this
-    // shape IS byte order (` ` 0x20 < `-` 0x2D < `.` 0x2E < `_` 0x5F).
-    // Re-measured against PG18, not assumed.
+    // `Shifted` with max_variable `Symbol`: glibc ignores punctuation and
+    // symbols alike at the first three levels (`_id` sorts as `id`,
+    // 'a+10' after 'a-1'), and only currency signs keep a primary weight.
+    // `variable_tiebreak` supplies glibc's fourth level, which ICU lacks.
+    // Measured against PostgreSQL 18.6 over 1,443 mixed strings: 4 lines
+    // apart (a currency sign beside symbols and a case difference), where
+    // max_variable `Punctuation` left 1,016.
     let mut o = icu_collator::options::CollatorOptions::default();
     o.alternate_handling = Some(icu_collator::options::AlternateHandling::Shifted);
-    o.max_variable = Some(icu_collator::options::MaxVariable::Punctuation);
+    o.max_variable = Some(icu_collator::options::MaxVariable::Symbol);
     o
 }
 
