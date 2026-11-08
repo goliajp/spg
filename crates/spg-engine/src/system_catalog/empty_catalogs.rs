@@ -4,12 +4,12 @@ use alloc::vec::Vec;
 
 use spg_storage::{ColumnSchema, DataType, Row};
 
-/// The pg_catalog relations PG 18 has that are empty in SPG because the
-/// feature behind them is absent by design (foreign-data wrappers, security
-/// labels, prepared transactions, shared-memory segments, configuration
-/// files): a catalog that exists and lists nothing lets a tool conclude
-/// there are none, where a missing one stops it. Column names and types are
-/// PG 18's.
+const NDISTINCT: DataType = DataType::TextTyped(spg_storage::TextKind::PgNdistinct);
+const DEPENDENCIES: DataType = DataType::TextTyped(spg_storage::TextKind::PgDependencies);
+const MCV_LIST: DataType = DataType::TextTyped(spg_storage::TextKind::PgMcvList);
+/// PG 18's catalogs for features SPG lacks by design (FDWs, security labels,
+/// prepared transactions, shared memory, config files), listed empty: a tool
+/// reads that there are none, where a missing catalog stops it. PG's types.
 const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
     (
         "pg_event_trigger",
@@ -232,9 +232,9 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
         &[
             ("stxoid", DataType::Oid),
             ("stxdinherit", DataType::Bool),
-            ("stxdndistinct", DataType::Text),
-            ("stxddependencies", DataType::Text),
-            ("stxdmcv", DataType::Text),
+            ("stxdndistinct", NDISTINCT),
+            ("stxddependencies", DEPENDENCIES),
+            ("stxdmcv", MCV_LIST),
             ("stxdexpr", DataType::TextArray),
         ],
     ),
@@ -250,8 +250,8 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
             ("exprs", DataType::TextArray),
             ("kinds", DataType::Char1Array),
             ("inherited", DataType::Bool),
-            ("n_distinct", DataType::Text),
-            ("dependencies", DataType::Text),
+            ("n_distinct", NDISTINCT),
+            ("dependencies", DEPENDENCIES),
             ("most_common_vals", DataType::TextArray),
             ("most_common_val_nulls", DataType::BoolArray),
             ("most_common_freqs", DataType::FloatArray),
