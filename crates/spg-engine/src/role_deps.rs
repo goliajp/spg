@@ -62,6 +62,14 @@ impl Engine {
                 out.push(((0, oid, 0), alloc::format!("owner of database {db}")));
             }
         }
+        // a subscription is every database's, numbered as pg_subscription lists it
+        let kind = spg_storage::NonTableKind::Subscription;
+        for (i, (name, _)) in self.subscriptions().iter().enumerate() {
+            if is(cat.object_owner(kind, name), role) {
+                let oid = 80_001 + i as i64;
+                out.push(((0, oid, 0), alloc::format!("owner of subscription {name}")));
+            }
+        }
         local::dependencies(cat, role, &mut out);
         out.extend(self.dependencies_elsewhere(role));
         for (oid, name, acl) in cat.parameter_acls() {

@@ -47,3 +47,15 @@ pub(crate) fn current_database_oid(engine: &Engine) -> i64 {
     let connected = engine.session_param("spg.database").unwrap_or("spg");
     database_oid(engine, connected).unwrap_or(super::CONNECTED_DATABASE_OID)
 }
+
+/// The number of the database a subscription was made in; `None` is the
+/// datadir's own, which a session in a made database sees as `postgres`.
+pub(crate) fn subscription_oid(eng: &Engine, database: Option<&str>) -> i64 {
+    match database {
+        _ if database == eng.active_catalog().effective_database().as_deref() => {
+            current_database_oid(eng)
+        }
+        Some(name) => database_oid(eng, name).unwrap_or(0),
+        None => database_oid(eng, "postgres").unwrap_or(5),
+    }
+}

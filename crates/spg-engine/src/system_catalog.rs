@@ -15,7 +15,7 @@ mod builtin_relations;
 pub(crate) mod builtin_types;
 mod databases;
 pub(crate) mod object_address;
-pub(crate) use databases::{current_database_oid, database_oid, databases};
+pub(crate) use databases::{current_database_oid, database_oid, databases, subscription_oid};
 mod catalog_acls;
 pub(crate) use builtin_types::{
     name as builtin_type_name, oid_of as builtin_type_oid, typname as builtin_typname,
@@ -293,7 +293,7 @@ pub(crate) fn mysql_data_type_text(
 /// columns saw the wrong OID. An empty string is PG's own value for the
 /// columns that carry one (`attidentity` on a plain column), and it is
 /// byte 0 there, which prints as nothing.
-fn char1(s: &str) -> Value<'static> {
+pub(crate) fn char1(s: &str) -> Value<'static> {
     Value::Char1(s.as_bytes().first().copied().unwrap_or(0))
 }
 
@@ -3377,41 +3377,6 @@ pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("subsynccommit", DataType::Text, false),
         ColumnSchema::new("suborigin", DataType::Text, false),
     ]
-}
-
-pub(crate) fn synth_pg_subscription(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = pg_subscription_schema();
-    let mut rows: Vec<Row<'static>> = Vec::new();
-    // Subscription OID band starts at 80_000 (publications live
-    // at 70_000+, so the two stay disjoint for sub-publication
-    // join shapes).
-    let mut oid: i64 = 80_000;
-    for (name, sub) in eng.subscriptions().iter() {
-        oid = oid.saturating_add(1);
-        let pubs = sub.publications.iter().cloned().map(Some).collect();
-        rows.push(Row::new(alloc::vec![
-            Value::BigInt(oid),
-            Value::BigInt(16384), // subdbid (SPG single-db OID)
-            Value::text(name.clone()),
-            Value::BigInt(10), // subowner
-            Value::Bool(sub.enabled),
-            Value::text("[redacted]"), // subconninfo
-            Value::Null,               // subslotname
-            Value::TextArray(pubs),
-            Value::Bool(false), // subbinary
-            char1("p"),         // substream
-            // PostgreSQL's defaults for a subscription just created.
-            Value::PgLsn(0),    // subskiplsn
-            char1("d"),         // subtwophasestate — disabled
-            Value::Bool(false), // subdisableonerr
-            Value::Bool(true),  // subpasswordrequired
-            Value::Bool(false), // subrunasowner
-            Value::Bool(false), // subfailover
-            Value::text("off"), // subsynccommit
-            Value::text("any"), // suborigin
-        ]));
-    }
-    (schema, rows)
 }
 
 /// `pg_catalog.pg_replication_slots`: PostgreSQL's columns and no rows (slot

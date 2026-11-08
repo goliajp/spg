@@ -81,7 +81,10 @@ fn write_list<T>(
     Ok(())
 }
 
-fn write_options(f: &mut fmt::Formatter<'_>, options: &[PublicationOption]) -> fmt::Result {
+pub(super) fn write_options(
+    f: &mut fmt::Formatter<'_>,
+    options: &[PublicationOption],
+) -> fmt::Result {
     f.write_str("(")?;
     write_list(f, options, |f, o| {
         f.write_str(&quote_ident(&o.name))?;

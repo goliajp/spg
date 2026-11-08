@@ -3,32 +3,12 @@
 // keeps the spec readable.
 #![allow(clippy::doc_markdown)]
 
-//! v6.1.4 — logical-replication subscription catalog.
-//!
-//! In-memory table of subscriptions, owned by the engine. The
-//! catalog persists across restarts via the snapshot envelope's
-//! v4 trailer block (see `crate::lib::build_envelope`) — same
-//! mechanism v6.1.2 added for publications, just an extra section.
-//!
-//! Subscriptions are the receive side of logical replication. A
-//! `CreateSubscription` row holds:
-//!   - `name`              the local identifier
-//!   - `conn_str`          PG keyword=value string the worker
-//!                         parses for `host=…` and `port=…`
-//!   - `publications`      list of remote publication names
-//!   - `enabled`           v6.1.4 hard-codes to `true`; ALTER
-//!                         SUBSCRIPTION ENABLE / DISABLE lands
-//!                         in a future sub-version
-//!   - `last_received_pos` master-WAL byte offset the worker has
-//!                         applied through (updated live by the
-//!                         worker, persisted at the next snapshot)
-//!
-//! The worker itself lives in `spg-server::replication::
-//! run_subscription_worker` — the engine layer only owns the
-//! catalog state, snapshots, and answers `SHOW SUBSCRIPTIONS`.
+//! The subscriptions, the receive side of logical replication, kept in the
+//! snapshot envelope's trailer. The engine holds their state; the server
+//! runs a worker for each enabled one.
 
 use alloc::collections::BTreeMap;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::CreateSubscriptionStatement;
@@ -36,12 +16,23 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 use crate::{Engine, EngineError, QueryResult};
 
+mod catalog;
+mod codec;
+mod options;
+
+pub(crate) use catalog::synth_pg_subscription;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subscription {
     pub conn_str: String,
     pub publications: Vec<String>,
     pub enabled: bool,
+    /// The publisher's master-WAL offset applied through.
     pub last_received_pos: u64,
+    /// `None` for `slot_name = NONE`; the subscription's name by default.
+    pub slot_name: Option<String>,
+    /// The database it was made in, `None` for the datadir's own.
+    pub database: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -111,162 +102,6 @@ impl Subscriptions {
             false
         }
     }
-
-    // ── serialisation (envelope v4 trailer) ─────────────────────
-
-    /// Format:
-    ///   [u16 num_subscriptions]
-    ///   for each:
-    ///     [u16 name_len][name bytes]
-    ///     [u32 conn_str_len][conn_str bytes]
-    ///     [u16 num_pubs]
-    ///     for each: [u16 p_len][p bytes]
-    ///     [u8 enabled]
-    ///     [u64 last_received_pos]
-    pub fn serialize(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(2 + self.inner.len() * 64);
-        let n = u16::try_from(self.inner.len()).expect("≤ 65,535 subscriptions per cluster");
-        out.extend_from_slice(&n.to_le_bytes());
-        for (name, sub) in &self.inner {
-            write_short_str(&mut out, name);
-            write_long_str(&mut out, &sub.conn_str);
-            let np = u16::try_from(sub.publications.len())
-                .expect("≤ 65,535 publications per subscription");
-            out.extend_from_slice(&np.to_le_bytes());
-            for p in &sub.publications {
-                write_short_str(&mut out, p);
-            }
-            out.push(u8::from(sub.enabled));
-            out.extend_from_slice(&sub.last_received_pos.to_le_bytes());
-        }
-        out
-    }
-
-    pub fn deserialize(buf: &[u8]) -> Result<Self, SubscriptionError> {
-        let mut p = 0usize;
-        let n = read_u16(buf, &mut p)? as usize;
-        let mut inner = BTreeMap::new();
-        for _ in 0..n {
-            let name = read_short_str(buf, &mut p)?;
-            let conn_str = read_long_str(buf, &mut p)?;
-            let np = read_u16(buf, &mut p)? as usize;
-            let mut publications = Vec::with_capacity(np);
-            for _ in 0..np {
-                publications.push(read_short_str(buf, &mut p)?);
-            }
-            let enabled_byte = read_u8(buf, &mut p)?;
-            let enabled = match enabled_byte {
-                0 => false,
-                1 => true,
-                other => {
-                    return Err(SubscriptionError::Corrupt(alloc::format!(
-                        "invalid `enabled` byte {other}, expected 0 or 1"
-                    )));
-                }
-            };
-            let last_received_pos = read_u64(buf, &mut p)?;
-            if inner
-                .insert(
-                    name.clone(),
-                    Subscription {
-                        conn_str,
-                        publications,
-                        enabled,
-                        last_received_pos,
-                    },
-                )
-                .is_some()
-            {
-                return Err(SubscriptionError::Corrupt(alloc::format!(
-                    "duplicate subscription name {name:?} in serialised payload"
-                )));
-            }
-        }
-        if p != buf.len() {
-            return Err(SubscriptionError::Corrupt(alloc::format!(
-                "trailing bytes in subscriptions payload: read {p}, len {}",
-                buf.len()
-            )));
-        }
-        Ok(Self { inner })
-    }
-}
-
-fn write_short_str(out: &mut Vec<u8>, s: &str) {
-    let n = u16::try_from(s.len()).expect("subscription / publication name fits in u16");
-    out.extend_from_slice(&n.to_le_bytes());
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn write_long_str(out: &mut Vec<u8>, s: &str) {
-    // conn_str may be up to a few hundred bytes; u32 keeps headroom.
-    let n = u32::try_from(s.len()).expect("conn_str fits in u32");
-    out.extend_from_slice(&n.to_le_bytes());
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn read_u8(buf: &[u8], p: &mut usize) -> Result<u8, SubscriptionError> {
-    let v = buf
-        .get(*p)
-        .copied()
-        .ok_or_else(|| SubscriptionError::Corrupt("short read (u8)".to_string()))?;
-    *p += 1;
-    Ok(v)
-}
-
-fn read_u16(buf: &[u8], p: &mut usize) -> Result<u16, SubscriptionError> {
-    let slice = buf
-        .get(*p..*p + 2)
-        .ok_or_else(|| SubscriptionError::Corrupt("short read (u16)".to_string()))?;
-    let arr: [u8; 2] = slice
-        .try_into()
-        .map_err(|_| SubscriptionError::Corrupt("u16 slice".to_string()))?;
-    *p += 2;
-    Ok(u16::from_le_bytes(arr))
-}
-
-fn read_u32_as_usize(buf: &[u8], p: &mut usize) -> Result<usize, SubscriptionError> {
-    let slice = buf
-        .get(*p..*p + 4)
-        .ok_or_else(|| SubscriptionError::Corrupt("short read (u32)".to_string()))?;
-    let arr: [u8; 4] = slice
-        .try_into()
-        .map_err(|_| SubscriptionError::Corrupt("u32 slice".to_string()))?;
-    *p += 4;
-    Ok(u32::from_le_bytes(arr) as usize)
-}
-
-fn read_u64(buf: &[u8], p: &mut usize) -> Result<u64, SubscriptionError> {
-    let slice = buf
-        .get(*p..*p + 8)
-        .ok_or_else(|| SubscriptionError::Corrupt("short read (u64)".to_string()))?;
-    let arr: [u8; 8] = slice
-        .try_into()
-        .map_err(|_| SubscriptionError::Corrupt("u64 slice".to_string()))?;
-    *p += 8;
-    Ok(u64::from_le_bytes(arr))
-}
-
-fn read_short_str(buf: &[u8], p: &mut usize) -> Result<String, SubscriptionError> {
-    let n = read_u16(buf, p)? as usize;
-    let slice = buf.get(*p..*p + n).ok_or_else(|| {
-        SubscriptionError::Corrupt(alloc::format!("short read (short str, {n} bytes)"))
-    })?;
-    *p += n;
-    core::str::from_utf8(slice)
-        .map(ToString::to_string)
-        .map_err(|e| SubscriptionError::Corrupt(alloc::format!("non-UTF-8 str: {e}")))
-}
-
-fn read_long_str(buf: &[u8], p: &mut usize) -> Result<String, SubscriptionError> {
-    let n = read_u32_as_usize(buf, p)?;
-    let slice = buf.get(*p..*p + n).ok_or_else(|| {
-        SubscriptionError::Corrupt(alloc::format!("short read (long str, {n} bytes)"))
-    })?;
-    *p += n;
-    core::str::from_utf8(slice)
-        .map(ToString::to_string)
-        .map_err(|e| SubscriptionError::Corrupt(alloc::format!("non-UTF-8 conn_str: {e}")))
 }
 
 impl Engine {
@@ -300,27 +135,31 @@ impl Engine {
         QueryResult::Rows { columns, rows }
     }
 
-    /// v6.1.4 — `CREATE SUBSCRIPTION` runtime path. Defaults
-    /// `enabled = true` and `last_received_pos = 0` for a freshly-
-    /// created subscription. The actual worker thread is spawned
-    /// by spg-server once the engine returns success.
+    /// `CREATE SUBSCRIPTION`; the server starts the worker of an enabled one.
     pub(crate) fn exec_create_subscription(
         &mut self,
         s: CreateSubscriptionStatement,
     ) -> Result<QueryResult, EngineError> {
-        // See exec_create_publication — the in_transaction gate
-        // was over-cautious; the auto-commit wrap path holds an
-        // internal TX that this check was incorrectly blocking.
+        let options = options::Options::read(&s.name, &s.options)?;
         let sub = Subscription {
             conn_str: s.conn_str,
             publications: s.publications,
-            enabled: true,
+            enabled: options.enabled,
             last_received_pos: 0,
+            slot_name: options.slot_name,
+            database: self.active_catalog().effective_database(),
         };
         self.world
             .subscriptions
             .create(s.name, sub)
             .map_err(|e| EngineError::Unsupported(alloc::format!("CREATE SUBSCRIPTION: {e:?}")))?;
+        if !options.connect {
+            self.warning(String::from(
+                "subscription was created, but is not connected\n\
+                 HINT:  To initiate replication, you must manually create the replication slot, \
+                 enable the subscription, and refresh the subscription.",
+            ));
+        }
         Ok(QueryResult::CommandOk {
             affected: 1,
             modified_catalog: true,
@@ -340,6 +179,10 @@ impl Engine {
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
         let removed = self.world.subscriptions.drop(name);
+        if removed {
+            let kind = spg_storage::NonTableKind::Subscription;
+            self.active_catalog_mut().clear_object_owner(kind, name);
+        }
         if !removed && !if_exists {
             return Err(EngineError::Unsupported(alloc::format!(
                 "subscription \"{name}\" does not exist"
@@ -349,6 +192,29 @@ impl Engine {
             affected: usize::from(removed),
             modified_catalog: removed,
         })
+    }
+
+    /// `ALTER SUBSCRIPTION name OWNER TO role`, by its owner.
+    pub(crate) fn set_subscription_owner(
+        &mut self,
+        name: &str,
+        role: &str,
+    ) -> Result<(), EngineError> {
+        if !self.world.subscriptions.contains(name) {
+            return Err(EngineError::Raised {
+                sqlstate: "42704".into(),
+                message: alloc::format!("subscription \"{name}\" does not exist"),
+            });
+        }
+        let kind = spg_storage::NonTableKind::Subscription;
+        let owner = self
+            .active_catalog()
+            .object_owner(kind, name)
+            .map(String::from);
+        self.require_owner(owner.as_deref(), || alloc::format!("subscription {name}"))?;
+        self.require_can_set_role(role)?;
+        self.active_catalog_mut().set_object_owner(kind, name, role);
+        Ok(())
     }
 
     /// v6.1.4 — read access to the subscription catalog. Used by
@@ -372,6 +238,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::ToString;
 
     fn mk(
         name: &str,
@@ -387,8 +254,32 @@ mod tests {
                 publications: pubs.iter().map(|s| (*s).to_string()).collect(),
                 enabled,
                 last_received_pos: pos,
+                slot_name: Some(name.to_string()),
+                database: None,
             },
         )
+    }
+
+    #[test]
+    fn slot_names_roundtrip_and_the_default_writes_no_section() {
+        let mut s = Subscriptions::new();
+        let (n, sub) = mk("a", "1", &["p"], true, 0);
+        s.create(n, sub).unwrap();
+        let plain = s.serialize();
+        assert_eq!(Subscriptions::deserialize(&plain).unwrap(), s);
+        let mut custom = s.clone();
+        custom.inner.get_mut("a").unwrap().slot_name = Some("zz".to_string());
+        let bytes = custom.serialize();
+        assert_eq!(bytes.len(), plain.len() + 7);
+        assert_eq!(Subscriptions::deserialize(&bytes).unwrap(), custom);
+        custom.inner.get_mut("a").unwrap().slot_name = None;
+        assert_eq!(
+            Subscriptions::deserialize(&custom.serialize()).unwrap(),
+            custom
+        );
+        let mut made = s.clone();
+        made.inner.get_mut("a").unwrap().database = Some("app".to_string());
+        assert_eq!(Subscriptions::deserialize(&made.serialize()).unwrap(), made);
     }
 
     #[test]

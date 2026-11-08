@@ -63,7 +63,7 @@ impl Catalog {
     /// of one every database shares.
     pub(crate) fn owner_row_here(&self, kind: NonTableKind, name: &str) -> bool {
         match kind {
-            NonTableKind::Database => true,
+            NonTableKind::Database | NonTableKind::Subscription => true,
             NonTableKind::Schema
             | NonTableKind::Extension
             | NonTableKind::Publication

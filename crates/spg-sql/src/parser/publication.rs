@@ -7,7 +7,8 @@ use alloc::vec::Vec;
 use super::{ParseError, Parser};
 use crate::ast::{
     AlterObjectKind, AlterPublicationAction, AlterPublicationStatement, CreatePublicationStatement,
-    PublicationObject, PublicationOption, PublicationScope, PublicationTable, SrcToken, Statement,
+    CreateSubscriptionStatement, PublicationObject, PublicationOption, PublicationScope,
+    PublicationTable, SrcToken, Statement,
 };
 use crate::lexer::Token;
 
@@ -63,6 +64,62 @@ impl Parser {
             scope,
             options,
         }))
+    }
+
+    /// After `CREATE SUBSCRIPTION`: `name CONNECTION 'conn' PUBLICATION p
+    /// [, …] [WITH (option [= value], …)]`.
+    pub(super) fn parse_create_subscription_after_keyword(
+        &mut self,
+    ) -> Result<Statement, ParseError> {
+        let name = self.expect_ident_or_string()?;
+        if !matches!(self.peek(), Token::Connection) {
+            return Err(self.err(format!(
+                "expected CONNECTION after CREATE SUBSCRIPTION <name>, got {:?}",
+                self.peek()
+            )));
+        }
+        self.advance();
+        let conn_str = self.expect_string_literal()?;
+        if !matches!(self.peek(), Token::Publication) {
+            return Err(self.err(format!(
+                "expected PUBLICATION after CONNECTION '<conn>', got {:?}",
+                self.peek()
+            )));
+        }
+        self.advance();
+        let mut publications = alloc::vec![self.expect_ident_like()?];
+        while matches!(self.peek(), Token::Comma) {
+            self.advance();
+            publications.push(self.expect_ident_like()?);
+        }
+        let options = if self.peek_keyword_ident("with") {
+            self.advance();
+            self.parse_publication_options()?
+        } else {
+            Vec::new()
+        };
+        Ok(Statement::CreateSubscription(CreateSubscriptionStatement {
+            name,
+            conn_str,
+            publications,
+            options,
+        }))
+    }
+
+    /// After `ALTER SUBSCRIPTION`: `name OWNER TO role`, the form a dump writes.
+    pub(super) fn parse_alter_subscription(&mut self) -> Result<Statement, ParseError> {
+        let name = self.expect_ident_like()?;
+        if !self.peek_keyword_ident("owner") {
+            return Err(self.err(format!("syntax error at or near {:?}", self.peek())));
+        }
+        let role = self.parse_owner_to_role()?;
+        Ok(Statement::AlterObjectOwner {
+            if_exists: false,
+            kind: AlterObjectKind::Subscription,
+            name,
+            args: None,
+            role,
+        })
     }
 
     /// After `ALTER PUBLICATION`.

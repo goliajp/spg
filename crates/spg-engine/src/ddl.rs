@@ -5767,7 +5767,7 @@ impl Engine {
             K::Conversion => return self.rename_conversion(name, new_name),
             K::Statistics => return self.rename_statistics(name, new_name),
             K::Publication => return self.rename_publication(name, new_name),
-            K::LargeObject => unreachable!("a large object has no name to change"),
+            K::LargeObject | K::Subscription => unreachable!("no RENAME is parsed for it"),
             K::Collation => return self.rename_collation(name, new_name),
             K::TsConfig => return self.rename_ts_config(name, new_name),
             K::TsDict => return self.rename_ts_dict(name, new_name),
@@ -5802,8 +5802,7 @@ impl Engine {
         Ok(())
     }
 
-    /// `ALTER {SEQUENCE|VIEW|…|FUNCTION} <name> … OWNER TO <role>`: the role
-    /// must exist, then the object, as on PostgreSQL 18.6.
+    /// `ALTER <kind> <name> … OWNER TO <role>`: the role must exist, then the object.
     pub(crate) fn exec_alter_object_owner(
         &mut self,
         kind: spg_sql::ast::AlterObjectKind,
@@ -5833,6 +5832,7 @@ impl Engine {
             K::Conversion => return self.set_conversion_owner(name, role),
             K::Statistics => return self.set_statistics_owner(name, role),
             K::Publication => return self.set_publication_owner(name, role),
+            K::Subscription => return self.set_subscription_owner(name, role),
             K::LargeObject => return self.set_large_object_owner(name, role),
             K::Collation => return self.set_collation_owner(name, role),
             K::TsConfig => return self.set_ts_config_owner(name, role),
@@ -5856,8 +5856,7 @@ impl Engine {
                     .set_object_owner(N::View, name, role);
             }
             K::MaterializedView => {
-                // its backing table's owner is what `pg_class.relowner`
-                // and `pg_matviews.matviewowner` both read
+                // pg_class.relowner and pg_matviews.matviewowner read the backing table's
                 if !self
                     .active_catalog()
                     .materialized_views()

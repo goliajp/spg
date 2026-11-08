@@ -975,7 +975,7 @@ impl Engine {
                 }
                 // pg_subscription, its subconninfo redacted
                 "__spg_pg_subscription" => {
-                    let (schema, rows) = crate::system_catalog::synth_pg_subscription(self);
+                    let (schema, rows) = crate::subscriptions::synth_pg_subscription(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.37.22 (22.x-stat-db) — pg_catalog.pg_stat_database

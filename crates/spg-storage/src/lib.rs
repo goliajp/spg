@@ -5389,8 +5389,7 @@ impl Clone for ColdReadStats {
     }
 }
 
-/// The non-table catalog families with a per-transaction dirty window
-/// (`Catalog::dirty_nontable`), one per side-map a merge reconciles.
+/// The non-table catalog families, each with a dirty window a merge reconciles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum NonTableKind {
@@ -5409,6 +5408,7 @@ pub enum NonTableKind {
     Publication,
     /// a large object's owner, by its oid's decimal text
     LargeObject,
+    Subscription,
 }
 
 /// A catalog collection that a clone shares, so a clone on every write
@@ -6213,15 +6213,13 @@ impl Catalog {
         }
     }
 
-    /// 9.0.0 — the operator class each key part of an index was declared
-    /// with, leading part first; empty when none was named anywhere.
+    /// The operator class each key part of an index was declared with.
     #[must_use]
     pub fn index_opclasses(&self, index: &str) -> &[Option<String>] {
         self.index_opclasses.get(index).map_or(&[], Vec::as_slice)
     }
 
-    /// 9.0.0 — record an index's per-part operator classes; a list with no
-    /// class in it forgets the entry.
+    /// Record an index's per-part operator classes; none at all forgets it.
     pub fn set_index_opclasses(&mut self, index: &str, opclasses: Vec<Option<String>>) {
         self.mark_nontable_dirty(NonTableKind::IndexOpclass, index);
         if opclasses.iter().any(Option::is_some) {
@@ -6233,8 +6231,7 @@ impl Catalog {
         }
     }
 
-    /// 8.0.3 — the role that created a view or a user-defined type, when
-    /// one was recorded. `None` for an object created before 8.0.3.
+    /// The role recorded as owning an object; `None` when none was.
     #[must_use]
     pub fn object_owner(&self, kind: NonTableKind, name: &str) -> Option<&str> {
         self.object_owners
@@ -6255,8 +6252,7 @@ impl Catalog {
             .insert((kind, String::from(name)), String::from(owner));
     }
 
-    /// 8.0.3 — forget the owner of an object that no longer exists, so a
-    /// later object of the same name does not inherit it.
+    /// Forget the owner of an object gone, so a namesake does not inherit it.
     pub fn clear_object_owner(&mut self, kind: NonTableKind, name: &str) {
         self.mark_nontable_dirty(kind, name);
         self.object_owners
@@ -9538,6 +9534,7 @@ const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
         NonTableKind::Database => 9,
         NonTableKind::Publication => 10,
         NonTableKind::LargeObject => 11,
+        NonTableKind::Subscription => 12,
     }
 }
 
@@ -9555,6 +9552,7 @@ fn non_table_kind_from_tag(tag: u8) -> Result<NonTableKind, StorageError> {
         9 => NonTableKind::Database,
         10 => NonTableKind::Publication,
         11 => NonTableKind::LargeObject,
+        12 => NonTableKind::Subscription,
         other => {
             return Err(StorageError::Corrupt(format!(
                 "object owner kind: unknown byte {other}"

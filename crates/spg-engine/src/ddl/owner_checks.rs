@@ -36,8 +36,7 @@ pub(crate) fn type_owner<'a>(cat: &'a spg_storage::Catalog, key: &str) -> Option
 }
 
 impl Engine {
-    /// `ALTER <kind> … RENAME TO` / `OWNER TO` / `SET SCHEMA` by the owner;
-    /// `Ok(Some(schema))` is its schema, a missing one left to the statement.
+    /// `ALTER <kind> … RENAME TO | OWNER TO | SET SCHEMA` by the owner: `Ok(Some(schema))`.
     pub(crate) fn require_alter_owner(
         &self,
         kind: AlterObjectKind,
@@ -167,7 +166,7 @@ impl Engine {
             K::Schema => return Ok(None),
             K::Statistics => return self.require_statistics_alter(name),
             K::Publication => return self.require_publication_owner(name).map(|()| None),
-            K::LargeObject => return Ok(None),
+            K::LargeObject | K::Subscription => return Ok(None),
         };
         self.require_owner(owner, || what).map(|()| Some(schema))
     }

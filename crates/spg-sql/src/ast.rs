@@ -325,6 +325,7 @@ pub enum AlterObjectKind {
     Statistics,
     Publication,
     LargeObject,
+    Subscription,
 }
 
 /// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
@@ -1357,16 +1358,12 @@ impl core::fmt::Display for IsolationLevel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateSubscriptionStatement {
     pub name: String,
-    /// Connection string in PG keyword=value form (e.g.
-    /// `host=127.0.0.1 port=20002`). v6.1.4 only consumes the
-    /// `host` and `port` fields; the rest is reserved for
-    /// future v6.1.x options.
+    /// `keyword=value` pairs; the worker reads `host` and `port`.
     pub conn_str: String,
-    /// One or more publications on the remote side. Order is
-    /// preserved verbatim from the DDL; the worker requests them
-    /// in this order. v6.1.4 records the list; v6.1.5
-    /// publisher-side filtering enforces it.
+    /// The publisher's publications, in the order written.
     pub publications: Vec<String>,
+    /// `WITH (…)`.
+    pub options: Vec<PublicationOption>,
 }
 
 /// v7.17.0 — `CREATE SEQUENCE` AST node. See [`Statement::CreateSequence`].
@@ -6830,17 +6827,17 @@ impl fmt::Display for Statement {
             Self::ShowPublications => f.write_str("SHOW PUBLICATIONS"),
             Self::ShowSubscriptions => f.write_str("SHOW SUBSCRIPTIONS"),
             Self::CreateSubscription(s) => {
+                let pubs: Vec<String> = s.publications.iter().map(|p| quote_ident(p)).collect();
                 write!(
                     f,
-                    "CREATE SUBSCRIPTION {} CONNECTION '{}' PUBLICATION ",
+                    "CREATE SUBSCRIPTION {} CONNECTION '{}' PUBLICATION {}",
                     quote_ident(&s.name),
-                    s.conn_str.replace('\'', "''")
+                    s.conn_str.replace('\'', "''"),
+                    pubs.join(", ")
                 )?;
-                for (i, p) in s.publications.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{}", quote_ident(p))?;
+                if !s.options.is_empty() {
+                    f.write_str(" WITH ")?;
+                    publication::write_options(f, &s.options)?;
                 }
                 Ok(())
             }

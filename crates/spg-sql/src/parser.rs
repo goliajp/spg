@@ -19,15 +19,14 @@ use core::mem;
 
 use crate::ast::{
     AssignTarget, BinOp, CallSyntax, CastTarget, Collation, ColumnName, ColumnTypeName,
-    CreateFunctionStatement, CreateIndexStatement, CreateSubscriptionStatement,
-    CreateTableStatement, CreateTriggerStatement, DiscardTarget, Expr, ExtractField, FkAction,
-    ForeignKeyConstraint, FrameBound, FrameExclusion, FrameKind, FromClause, FromJoin, FunctionArg,
-    FunctionArgType, FunctionAttrs, FunctionBody, FunctionParallel, FunctionReturn,
-    FunctionVolatility, GrantObject, GrantStatement, IndexMethod, InsertStatement, IsolationLevel,
-    JoinKind, Literal, MysqlIntWidth, NullTreatment, OrderBy, Overriding, PlPgSqlBlock,
-    PlPgSqlStmt, PlPgSqlStmtKind, RaiseLevel, RangeKindAst, ReturnTarget, SelectItem,
-    SelectStatement, SrcToken, Statement, TableRef, TriggerEvent, TriggerForEach, TriggerTiming,
-    UnOp, UnionKind, VecEncoding, WindowFrame,
+    CreateFunctionStatement, CreateIndexStatement, CreateTableStatement, CreateTriggerStatement,
+    DiscardTarget, Expr, ExtractField, FkAction, ForeignKeyConstraint, FrameBound, FrameExclusion,
+    FrameKind, FromClause, FromJoin, FunctionArg, FunctionArgType, FunctionAttrs, FunctionBody,
+    FunctionParallel, FunctionReturn, FunctionVolatility, GrantObject, GrantStatement, IndexMethod,
+    InsertStatement, IsolationLevel, JoinKind, Literal, MysqlIntWidth, NullTreatment, OrderBy,
+    Overriding, PlPgSqlBlock, PlPgSqlStmt, PlPgSqlStmtKind, RaiseLevel, RangeKindAst, ReturnTarget,
+    SelectItem, SelectStatement, SrcToken, Statement, TableRef, TriggerEvent, TriggerForEach,
+    TriggerTiming, UnOp, UnionKind, VecEncoding, WindowFrame,
 };
 use crate::lexer::{self, LexError, Token};
 
@@ -7490,45 +7489,6 @@ impl Parser {
         }
     }
 
-    /// v6.1.4 — `CREATE SUBSCRIPTION <name>
-    ///                 CONNECTION '<conn>'
-    ///                 PUBLICATION <pub> [, <pub> ...]`.
-    ///
-    /// The clause order is fixed (CONNECTION first, then
-    /// PUBLICATION) to match PG. No WITH-options accepted in
-    /// v6.1.4 — `enabled` defaults to true, no other knobs ship.
-    fn parse_create_subscription_after_keyword(&mut self) -> Result<Statement, ParseError> {
-        let name = self.expect_ident_or_string()?;
-        if !matches!(self.peek(), Token::Connection) {
-            return Err(self.err(format!(
-                "expected CONNECTION after CREATE SUBSCRIPTION <name>, got {:?}",
-                self.peek()
-            )));
-        }
-        self.advance();
-        let conn_str = self.expect_string_literal()?;
-        if !matches!(self.peek(), Token::Publication) {
-            return Err(self.err(format!(
-                "expected PUBLICATION after CONNECTION '<conn>', got {:?}",
-                self.peek()
-            )));
-        }
-        self.advance();
-        // Reuse the publication FOR-list parser shape: at least one
-        // identifier, comma-separated.
-        let first = self.expect_ident_like()?;
-        let mut publications = alloc::vec![first];
-        while matches!(self.peek(), Token::Comma) {
-            self.advance();
-            publications.push(self.expect_ident_like()?);
-        }
-        Ok(Statement::CreateSubscription(CreateSubscriptionStatement {
-            name,
-            conn_str,
-            publications,
-        }))
-    }
-
     /// v6.1.7 — `WAIT FOR WAL POSITION <pos> [WITH TIMEOUT <ms>]`.
     /// All keywords after `WAIT` are bare idents in v6.1.x; no
     /// lexer churn. Both `<pos>` and `<ms>` are positive integers
@@ -9539,6 +9499,7 @@ impl Parser {
             // v7.14.0 — ALTER TABLE ONLY t … strip the `ONLY`.
             Token::Table => return self.parse_alter_table_after_keyword(),
             Token::Publication => return self.parse_alter_publication(),
+            Token::Subscription => return self.parse_alter_subscription(),
             Token::Default => return self.parse_alter_default_privileges(),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("policy") => {
                 return self.parse_alter_policy_after_keyword();
