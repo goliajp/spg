@@ -1,8 +1,7 @@
 //! Refusals PostgreSQL makes from the declared types of an expression's
-//! operands, before any row is read: a `COLLATE` on a type that takes no
-//! collation, and `||` between `"char"` and another string type. Both
-//! were raised per row or not at all, so over an empty table SPG answered
-//! where PostgreSQL 18.6 refuses, and a `name` operand was named `text`.
+//! operands, before any row is read (a `COLLATE` on a type that takes none,
+//! `"char" || text`, a call no form takes), which SPG raised per row or not
+//! at all, so over an empty table it answered where PostgreSQL 18.6 refuses.
 
 use alloc::vec::Vec;
 
@@ -13,6 +12,7 @@ use crate::EngineError;
 use crate::eval::EvalError;
 
 mod arithmetic;
+mod at_time_zone;
 mod enums;
 mod no_operators;
 
@@ -162,8 +162,8 @@ fn visit<'e>(
         }
         Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => visit(expr, cols, pg, doubtful),
         Expr::FunctionCall { name, args, .. } => {
-            // a built-in over a column no user function shadows refuses what a row
-            // would (`abs(text)`); constants alone are not sampled, that runs them
+            at_time_zone::check(e, cols)?;
+            // a built-in over a column refuses what a row would; constants are not run
             let mut over_a_column = false;
             for a in args.iter() {
                 crate::describe::walk_expr(a, &mut |n| {
