@@ -191,3 +191,63 @@ fn an_internal_type_is_a_column_that_holds_only_null() {
         "194>25:ib 3361>17:ib 3361>25:ii 3402>17:ib 3402>25:ii 5017>17:ib 5017>25:ii"
     );
 }
+
+/// PostgreSQL 18.6 has no comparison, ordering or grouping for these kinds,
+/// but `=` (and so grouping) for aclitem; SPG compared their text.
+#[test]
+fn a_text_typed_kind_has_only_the_operators_postgresql_gives_it() {
+    let mut db = Database::open_in_memory();
+    db.execute(
+        "CREATE TABLE ot (j jsonpath, r refcursor, s pg_snapshot, x txid_snapshot, a aclitem)",
+    )
+    .unwrap();
+    for (sql, want) in [
+        (
+            "SELECT 1 FROM ot WHERE j = j",
+            "operator does not exist: jsonpath = jsonpath",
+        ),
+        (
+            "SELECT 1 FROM ot WHERE r = 'x'",
+            "operator does not exist: refcursor = unknown",
+        ),
+        (
+            "SELECT 1 FROM ot WHERE a <> a",
+            "operator does not exist: aclitem <> aclitem",
+        ),
+        (
+            "SELECT 1 FROM ot WHERE x < x",
+            "operator does not exist: txid_snapshot < txid_snapshot",
+        ),
+        (
+            "SELECT 1 FROM ot WHERE r IS DISTINCT FROM r",
+            "operator does not exist: refcursor = refcursor",
+        ),
+        (
+            "SELECT 1 FROM ot ORDER BY j",
+            "could not identify an ordering operator for type jsonpath",
+        ),
+        (
+            "SELECT 1 FROM ot ORDER BY a",
+            "could not identify an ordering operator for type aclitem",
+        ),
+        (
+            "SELECT 1 FROM ot GROUP BY j",
+            "could not identify an equality operator for type jsonpath",
+        ),
+        (
+            "SELECT DISTINCT s FROM ot",
+            "could not identify an equality operator for type pg_snapshot",
+        ),
+    ] {
+        let err = db.execute(sql).unwrap_err().to_string();
+        assert!(err.contains(want), "{sql}: {err}");
+    }
+    for sql in [
+        "SELECT 1 FROM ot WHERE a = a",
+        "SELECT 1 FROM ot WHERE a = 'bench=r/bench'",
+        "SELECT 1 FROM ot GROUP BY a",
+        "SELECT DISTINCT a FROM ot",
+    ] {
+        db.execute(sql).unwrap();
+    }
+}

@@ -368,11 +368,12 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.ends_with("cannot be set after connection start"))
     {
         "55P02"
-    // a column named twice in an INSERT target list: 42701 DUPLICATE_COLUMN
+    // a column named twice in an INSERT target list
     } else if msg.contains("\" specified more than once") {
         "42701"
     } else if (msg.contains("function \"") && msg.contains("\" does not exist"))
             || msg.contains("operator does not exist:")
+            || msg.contains("could not identify an ")
             // a named argument no parameter takes: no candidate matches
             || msg.contains("does not support named arguments")
             || msg.contains("has no argument named")
@@ -569,9 +570,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("contains null values")
     {
         "23502"
-    // file-access failures map as PG's errcode_for_file_access(), on the
-    // OS message: ENOSPC 53100, ENOMEM 53200, EACCES 42501, ENOENT 58P01,
-    // anything else on the durability path 58030
+    // file access, by the OS message: ENOSPC 53100, ENOMEM 53200, EACCES
+    // 42501, ENOENT 58P01, anything else 58030
     } else if msg.contains("durability append failed") || msg.contains("could not write") {
         let lower = msg.to_ascii_lowercase();
         if lower.contains("no space left")
@@ -656,9 +656,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else {
         "42000"
     };
-    // PG sends a bare message; EngineError's Display prefixes its class
-    // ("eval: …", "unsupported: …"). Strip it at the wire boundary; the
-    // SQLSTATE above was classified on the full string.
+    // PG sends a bare message: the class prefix ("eval: …") goes here, after
+    // the SQLSTATE was read from the full string
     let msg = strip_error_class(&msg);
     (alloc::borrow::Cow::Borrowed(code), msg)
 }

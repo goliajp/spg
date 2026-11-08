@@ -14,6 +14,7 @@ use crate::eval::EvalError;
 
 mod arithmetic;
 mod enums;
+mod no_operators;
 
 /// Check every expression of `stmt` at its own level against `cols`. A
 /// subquery is not entered: its names resolve in its own scope, and
@@ -54,6 +55,19 @@ pub(crate) fn check(
     // an ORDER BY key carries its COLLATE beside the expression
     for o in stmt.order_by.iter().filter(|o| o.collation.is_some()) {
         collatable(&o.expr, cols)?;
+    }
+    if !mysql {
+        for o in &stmt.order_by {
+            no_operators::order_key(&o.expr, cols)?;
+        }
+        let distinct = stmt.items.iter().filter(|_| stmt.distinct);
+        let distinct = distinct.filter_map(|i| match i {
+            SelectItem::Expr { expr, .. } => Some(expr),
+            _ => None,
+        });
+        for e in stmt.group_by.iter().flatten().chain(distinct) {
+            no_operators::equality_key(e, cols)?;
+        }
     }
     Ok(())
 }
@@ -97,6 +111,9 @@ fn visit<'e>(
                 op,
                 BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
             );
+            if pg.is_some() {
+                no_operators::comparison(lhs, *op, rhs, cols)?;
+            }
             if comparison
                 && pg.is_some()
                 && let (Some(l), Some(r)) = (typed(lhs, cols), typed(rhs, cols))
