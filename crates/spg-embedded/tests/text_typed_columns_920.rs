@@ -277,3 +277,29 @@ fn a_text_typed_kind_has_only_the_operators_postgresql_gives_it() {
         db.execute(sql).unwrap();
     }
 }
+
+/// A text-typed kind's name resolves to its oid as a regtype: pg_typeof of
+/// a jsonpath cast to oid failed, "invalid input syntax for type oid".
+/// A composite's pg_typeof is its row type. Expected values are
+/// PostgreSQL 18.6's.
+#[test]
+fn a_text_typed_kind_is_a_regtype() {
+    let mut db = Database::open_in_memory();
+    db.execute("CREATE TYPE t33 AS (a int)").unwrap();
+    assert_eq!(
+        text(
+            &mut db,
+            "SELECT concat_ws(' ', pg_typeof('$.a'::jsonpath)::oid, 'jsonpath'::regtype::oid, \
+             'pg_snapshot'::regtype::oid, 'aclitem'::regtype::oid, 'refcursor'::regtype, \
+             format_type(4072, -1))"
+        ),
+        "4072 4072 5038 1033 refcursor jsonpath"
+    );
+    assert_eq!(
+        text(
+            &mut db,
+            "SELECT (pg_typeof(row(1)::t33)::oid = 't33'::regtype::oid)::text"
+        ),
+        "true"
+    );
+}
