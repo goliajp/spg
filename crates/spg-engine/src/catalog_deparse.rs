@@ -1,9 +1,7 @@
-//! A CHECK constraint's, an index predicate's and a view column's text as
-//! PostgreSQL's catalog deparse prints the analyzed expression, which
-//! `pg_dump` copies: a string literal carries its resolved type
-//! (`status = 'pending'::text`), an IN list is its array comparison, LIKE
-//! is `~~`. Only what can be typed without evaluating is rewritten; a node
-//! this file does not know keeps SPG's own rendering.
+//! A CHECK's, an index predicate's and a view column's text as PostgreSQL's
+//! deparse prints the analyzed expression, which `pg_dump` copies:
+//! `status = 'pending'::text`, an IN list as its array comparison, LIKE as
+//! `~~`. A node this file does not know keeps SPG's own rendering.
 
 extern crate alloc;
 
@@ -18,6 +16,7 @@ mod case;
 mod casts;
 mod literals;
 mod promote;
+mod subscript;
 
 use literals::{negative, typed_literal};
 
@@ -105,12 +104,9 @@ struct Ctx<'a> {
     case_depth: core::cell::Cell<usize>,
 }
 
-/// The SQL type a literal compared with `e` is printed as, for every type
-/// whose deparse needs nothing but the literal itself (18.6): `d > '2020-1-1'`
-/// is `(d > '2020-01-01'::date)`; numbers are `promote`'s.
-///
-/// Not `timestamptz`: PostgreSQL prints the constant folded at CREATE in
-/// that session's zone, which SPG's stored source does not record.
+/// The type a literal compared with `e` is printed as (`(d > '2020-01-01'::date)`,
+/// numbers are `promote`'s); not timestamptz, which PG folds in the CREATE
+/// session's zone that the stored source does not record.
 fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
     let ty = match e {
         // an untyped literal has no type of its own to give
@@ -142,6 +138,7 @@ fn pg_literal_type_name(ty: DataType) -> Option<String> {
         DataType::Interval => "interval",
         DataType::Uuid => "uuid",
         DataType::Jsonb => "jsonb",
+        ty if spg_storage::shapeable(ty) => crate::eval::pg_typeof_name_for_datatype(ty)?,
         _ => return None,
     };
     Some(String::from(name))
@@ -316,12 +313,13 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 parent,
             )
         }
-        // any other operator beside a cast or a negative constant: each side
-        // laid out on its own, so the constant takes the form it prints in
+        // any other operator beside a cast, a negative constant or a subscript:
+        // each side laid out on its own, in the form it prints in
         Expr::Binary { lhs, op, rhs }
             if !matches!(op, BinOp::And | BinOp::Or)
                 && [lhs, rhs].iter().any(|s| {
                     negative(s)
+                        || matches!(&***s, Expr::ArraySubscript { .. } | Expr::ArraySlice { .. })
                         || matches!(&***s, Expr::Cast { expr, .. }
                         if matches!(**expr, Expr::Literal(Literal::String(_))))
                 }) =>
@@ -509,6 +507,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             format!("'{n}'::bigint")
         }
         Expr::Literal(Literal::Integer(n)) if *n < 0 => format!("'{n}'::integer"),
+        Expr::ArraySubscript { .. } | Expr::ArraySlice { .. } => subscript::render(e, cx),
         // an interval constant is its normal form, cast
         Expr::Literal(lit @ Literal::Interval { .. }) => format!(
             "'{}'::interval",
