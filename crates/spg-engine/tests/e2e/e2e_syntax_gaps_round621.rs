@@ -111,7 +111,8 @@ fn round621_overlaps_as_a_function() {
             &mut e,
             "SELECT overlaps(NULL::DATE, DATE '2020-06-01', DATE '2020-03-01', DATE '2020-09-01')"
         ),
-        vec!["NULL"]
+        vec!["true"],
+        "a NULL start leaves the point 2020-06-01, inside the other period (PostgreSQL 18.6)"
     );
     assert_eq!(
         vals(&mut e, "SELECT overlaps(1, 5, 4, 9), overlaps(1, 5, 6, 9)"),

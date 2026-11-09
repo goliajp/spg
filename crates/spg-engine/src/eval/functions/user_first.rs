@@ -1,12 +1,11 @@
 //! A call whose name is both a built-in's and a user function's: whether
-//! the user function runs first.
-//!
-//! Candidates taking the call's argument count compete on how well their
-//! declared types fit, and between two of the same types the schema
-//! earlier on the search path wins, `pg_catalog` counting as first unless
-//! the path lists it later. Only exact fits are judged here (a built-in's
-//! `VARIADIC "any"` is never one); anything else is left to the built-in.
+//! the user function runs first. Candidates taking the call's argument count
+//! compete on how well their declared types fit, and between two of the same
+//! types the schema earlier on the search path wins, `pg_catalog` counting as
+//! first unless the path lists it later. Only exact fits are judged here (a
+//! built-in's `VARIADIC "any"` is never one); the rest is the built-in's.
 
+pub(crate) mod overlaps;
 mod typed_null_fill;
 
 use super::*;
@@ -32,6 +31,9 @@ pub(crate) fn eval(
         return Ok(v);
     }
     if let Some(v) = typed_null_fill::call(name, args, row, ctx)? {
+        return Ok(v);
+    }
+    if let Some(v) = overlaps::call(name, args, row, ctx)? {
         return Ok(v);
     }
     if let Some(v) = crate::eval::at_time_zone::call(name, syntax, args, row, ctx)? {
@@ -230,8 +232,7 @@ fn user_first(
     !builtin_fits || before_catalog(spg_sql::namespace::schema_of(&f.name), ctx)
 }
 
-/// A user function's parameter types as type OIDs; none for a type that
-/// is not a built-in one.
+/// A user function's parameter types as type OIDs; none for a non-built-in type.
 fn param_oids(f: &FunctionDef) -> Vec<Option<i64>> {
     spg_storage::signature::identity_types(&f.args_repr)
         .iter()
@@ -256,8 +257,7 @@ fn arg_oids(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Vec<i64>> {
         .collect()
 }
 
-/// Whether `schema` comes before a `pg_catalog` the session's search path
-/// lists; a path that does not list it searches it first.
+/// Whether `schema` comes before the search path's `pg_catalog` (first when unlisted).
 fn before_catalog(schema: &str, ctx: &EvalContext<'_>) -> bool {
     let raw = ctx.engine.and_then(|e| e.session_param("search_path"));
     ahead_of_catalog(raw)

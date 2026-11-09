@@ -918,11 +918,7 @@ fn eval_stack_ptr() -> usize {
 
 /// Is this a mixed string/number pair, which MySQL compares numerically?
 fn mysql_mixed_pair(l: &Value<'_>, r: &Value<'_>) -> bool {
-    // a BINARY string beside a number is a mixed pair too: the coercion above reads `0x10` as 16.
-    // Until now the pair reached the owned path only because a MySQL session folded EVERY
-    // comparison, so `compare_is_case_insensitive` said yes for an unrelated reason; the moment a
-    // binary operand stopped folding, `0x10 = 16` fell through to "operator does not exist: bytea =
-    // integer". The two questions are separate and are now asked separately.
+    // a BINARY string beside a number is a mixed pair too: the coercion above reads `0x10` as 16
     matches!((l, r), (Value::Text(_) | Value::Bytes(_), o) | (o, Value::Text(_) | Value::Bytes(_))
         if o.data_type().is_some_and(is_numeric_type))
 }
@@ -2845,19 +2841,30 @@ fn eval_cast_arm(
     }
     // and the other direction: a timestamptz cast DOWN to a zone-free type (timestamp, date,
     // time) reads the local clock in the session zone, as PG does
-    let to_time = matches!(target, CastTarget::Named(n) if crate::conversions::type_name_to_data_type(n) == Some(spg_storage::DataType::Time));
-    if (to_time || matches!(target, CastTarget::Timestamp | CastTarget::Date))
+    // (a precision, `::timestamp(0)`, then rounds the local clock)
+    let named = match target {
+        CastTarget::Named(n) => crate::conversions::type_name_to_data_type(n),
+        _ => None,
+    };
+    let to_time = named == Some(spg_storage::DataType::Time);
+    let to_ts = named == Some(spg_storage::DataType::Timestamp);
+    if (to_time || to_ts || matches!(target, CastTarget::Timestamp | CastTarget::Date))
         && let Value::Timestamp(t) = &v
         && crate::describe::describe_expr(expr, ctx.columns)
             .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
     {
         let local = t.saturating_add(ctx.session_tz_offset_at(*t));
-        return Ok(match target {
+        let local = match target {
             CastTarget::Date => i32::try_from(local.div_euclid(86_400_000_000))
                 .map_or(Value::Timestamp(local), Value::Date),
             _ if to_time => Value::Time(local.rem_euclid(86_400_000_000)),
             _ => Value::Timestamp(local),
-        });
+        };
+        return if named.is_some() {
+            cast::cast_value_ref_in(local, target, false)
+        } else {
+            Ok(local)
+        };
     }
     // the out-function casts honour the session render style (DateStyle and the rest)
     if matches!(target, CastTarget::Text) {
@@ -3625,12 +3632,8 @@ fn eval_function_call_inner(
         let expanded = expand_variadic_args(args, row, ctx)?;
         return eval_function_call_arm(name, &expanded, row, ctx);
     }
-    // `date_part('timezone'|…, <timestamp>)` must be REJECTED the way EXTRACT already rejects it,
-    // and the judgement needs the argument's STATIC declared type: SPG stores timestamptz in the
-    // same `Value::Timestamp`, so a timestamptz legitimately answers 0 while a plain timestamp must
-    // error. The dispatch below receives values, not expressions, so the check belongs here — the
-    // same place, and the same r237 trust rule (only a cast or a column is believed), that the
-    // EXTRACT arm uses.
+    // `date_part('timezone'|…, <timestamp>)` is refused as EXTRACT refuses it, which needs the
+    // argument's static type (a cast or a column), as the dispatch below sees values only
     if name.eq_ignore_ascii_case("date_part")
         && args.len() == 2
         && let Expr::Literal(spg_sql::ast::Literal::String(unit)) = &args[0]
@@ -3905,10 +3908,7 @@ fn eval_function_call_positional(
     }
     // `timezone(zone, ts)` with a named zone: a naive stamp becomes that
     // zone's instant, an instant that zone's wall clock
-    // v7.39 (round 523) — `to_char(tstz, fmt)` renders the LOCAL clock
-    // in the session zone, and its zone tokens name that zone. It was
-    // rendering the UTC reading and spelling it `UTC`, so a formatted
-    // stamp disagreed with the same value's own `::text`.
+    // `to_char(tstz, fmt)` renders the session zone's clock, its zone tokens naming that zone
     if args.len() == 2
         && name.eq_ignore_ascii_case("to_char")
         && let Some(zone) = ctx.session_gucs.and_then(|g| g.get("timezone"))
@@ -4102,12 +4102,8 @@ fn eval_function_call_positional(
                     Err(_) => continue,
                 }
             };
-            // a NULL branch still has a TYPE, and PG resolves COALESCE's result from the branches'
-            // declared types, not from the values that survive. `Value::Null` has no `data_type()`,
-            // so `coalesce(1::int, NULL::float8)` collected only `integer` and answered integer
-            // where PG answers double precision. Ask the expression when the value cannot say —
-            // inside the arm that already runs, and only on the NULL that would otherwise
-            // contribute nothing.
+            // a NULL branch still has a type, which COALESCE's result is resolved from
+            // (`coalesce(1::int, NULL::float8)` is double precision): ask the expression
             let branch_ty = match v.data_type() {
                 Some(t) => Some(t),
                 None => crate::describe::describe_expr(a, ctx.columns).map(|sh| sh.ty),

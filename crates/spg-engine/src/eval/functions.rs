@@ -17269,24 +17269,8 @@ pub(super) fn apply_builtin(
         // when `s1 < e2 AND s2 < e1` — half-open, so touching endpoints do not
         // overlap. A NULL anywhere makes it NULL.
         ids::overlaps if args.len() == 4 => {
-            if args.iter().any(Value::is_null) {
-                return Ok(Value::Null);
-            }
-            let ord = |a: &Value<'_>, b: &Value<'_>| crate::orderby::value_cmp(a, b);
-            let (s1, e1) = if ord(&args[0], &args[1]) == core::cmp::Ordering::Greater {
-                (&args[1], &args[0])
-            } else {
-                (&args[0], &args[1])
-            };
-            let (s2, e2) = if ord(&args[2], &args[3]) == core::cmp::Ordering::Greater {
-                (&args[3], &args[2])
-            } else {
-                (&args[2], &args[3])
-            };
-            Ok(Value::Bool(
-                ord(s1, e2) == core::cmp::Ordering::Less
-                    && ord(s2, e1) == core::cmp::Ordering::Less,
-            ))
+            let [s1, e1, s2, e2] = [0, 1, 2, 3].map(|i| args[i].clone().into_owned());
+            Ok(user_first::overlaps::answer(s1, e1, s2, e2))
         }
         ids::num_nonnulls => {
             let n = args.iter().filter(|v| !matches!(v, Value::Null)).count();

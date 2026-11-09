@@ -22290,11 +22290,7 @@ impl Parser {
             });
             return Ok(maybe_not(combined, negated_in));
         }
-        // SQL-standard `(S1, E1) OVERLAPS (S2, E2)` — true when the
-        // two periods share at least one time point. Each pair is
-        // normalised with least/greatest (PG accepts the endpoints
-        // in either order), then lowered to the standard
-        // `start1 < end2 AND start2 < end1` form.
+        // `(S1, E1) OVERLAPS (S2, E2)`: true when the two periods share a time point
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("overlaps")) {
             if row.len() != 2 {
                 return Err(self.err(alloc::format!(
@@ -22331,27 +22327,10 @@ impl Parser {
                 )));
             }
             self.advance();
-            let pair_fn = |name: &str, a: &Expr, b: &Expr| Expr::FunctionCall {
-                syntax: CallSyntax::Written,
-                name: String::from(name),
-                args: alloc::vec![a.clone(), b.clone()],
-            };
-            let lt = |lhs: Expr, rhs: Expr| Expr::Binary {
-                lhs: Box::new(lhs),
-                op: BinOp::Lt,
-                rhs: Box::new(rhs),
-            };
-            return Ok(Expr::Binary {
-                lhs: Box::new(lt(
-                    pair_fn("least", &row[0], &row[1]),
-                    pair_fn("greatest", &r0, &r1),
-                )),
-                op: BinOp::And,
-                rhs: Box::new(lt(
-                    pair_fn("least", &r0, &r1),
-                    pair_fn("greatest", &row[0], &row[1]),
-                )),
-            });
+            // the function form, whose evaluation reads an interval end
+            let args = alloc::vec![row[0].clone(), row[1].clone(), r0, r1];
+            let (name, syntax) = (String::from("overlaps"), CallSyntax::Written);
+            return Ok(Expr::FunctionCall { name, args, syntax });
         }
         // `(a, b, …) IS [NOT] NULL` — the SQL row null predicate. Per
         // PG, `IS NULL` is true only when EVERY field is NULL, and
