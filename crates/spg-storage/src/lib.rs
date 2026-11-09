@@ -7871,18 +7871,27 @@ impl Catalog {
         if old == new {
             return Ok(());
         }
-        // Reject the new name if it already exists anywhere.
-        for t in &self.tables {
+        // among this database's tables: another database's names are its own
+        let here: Vec<bool> = self
+            .tables
+            .iter()
+            .map(|t| self.in_current_database(&t.schema.name))
+            .collect();
+        for t in self
+            .tables
+            .iter()
+            .zip(&here)
+            .filter(|(_, h)| **h)
+            .map(|(t, _)| t)
+        {
             if t.indices.iter().any(|i| i.name == new) {
                 return Err(StorageError::Corrupt(format!(
                     "rename_index: target name \"{new}\" already exists"
                 )));
             }
         }
-        let Some(at) = self
-            .tables
-            .iter()
-            .position(|t| t.indices.iter().any(|i| i.name == old))
+        let Some(at) = (self.tables.iter().enumerate())
+            .position(|(n, t)| here[n] && t.indices.iter().any(|i| i.name == old))
         else {
             return Err(StorageError::IndexNotFound { name: old.into() });
         };

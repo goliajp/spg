@@ -1,8 +1,5 @@
-//! The names a deparse writes (`pg_get_viewdef`, `format_type`,
-//! `pg_get_constraintdef`, `pg_get_expr`, …): bare when the session's
-//! search_path finds the object by that name, qualified when it does not.
-//! `pg_dump` reads every definition under `search_path = ''` and restores
-//! it under the same, so there every user object is qualified.
+//! The names a deparse writes: bare when the session's search_path finds the
+//! object by that name, qualified when not (always, under pg_dump's empty path).
 
 extern crate alloc;
 
@@ -124,12 +121,15 @@ pub(crate) fn stored_relation_key(cat: &Catalog, name: &str, qualified: bool) ->
         .collect();
     let exact = qualified || spg_sql::namespace::is_qualified(name);
     if exact {
-        if cat.views_all().contains_key(name)
-            || cat.materialized_views().contains_key(name)
-            || cat.sequences_all().contains_key(name)
-            || implicit.iter().any(|k| k == name)
+        // keyed with the database a created one carries
+        let key = cat.in_this_database(name);
+        let key = key.as_ref();
+        if cat.views_all().contains_key(key)
+            || cat.materialized_views().contains_key(key)
+            || cat.sequences_all().contains_key(key)
+            || implicit.iter().any(|k| k == key)
         {
-            return Some(String::from(name));
+            return Some(String::from(key));
         }
         return None;
     }
@@ -266,10 +266,8 @@ pub(crate) fn bind_relations(s: &mut SelectStatement, cat: &Catalog) {
     });
 }
 
-/// 9.0.2 (C9) — write each relation of a bound body the way the session's
-/// path needs it (see [`written_relation_name`]). The deparse half of
-/// [`bind_relations`]: a bound body names every relation exactly, and a
-/// reader under the default path should still see `FROM t`.
+/// Each relation of a bound body written as the session's path needs it, the
+/// deparse half of [`bind_relations`] (`FROM t` under the default path).
 pub(crate) fn write_relations_for_path(
     s: &mut SelectStatement,
     cat: &Catalog,

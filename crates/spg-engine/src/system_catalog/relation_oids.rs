@@ -133,15 +133,12 @@ fn sequence_key_on_path(cat: &Catalog, listed: &str) -> Option<String> {
         .find_map(|s| in_schema(s))
 }
 
-/// An index's key: it lives in its table's schema, as on PostgreSQL. Its
+/// An index's key: it lives in its table's database and schema, as on PostgreSQL. Its
 /// stored name carries no schema, so reading the schema off the name put
 /// every index in `public` — `'sx.i'::regclass` found nothing and an index
 /// of `sx` printed unqualified with `sx` off the search path.
 fn index_key(ci: &CatalogIndex) -> String {
-    spg_sql::namespace::qualified_key(
-        spg_sql::namespace::schema_of(&ci.table),
-        spg_sql::namespace::bare_of(&ci.name),
-    )
+    spg_sql::namespace::sibling_key(&ci.table, spg_sql::namespace::bare_of(&ci.name))
 }
 
 /// The composite type a bare name reaches, as a relation.

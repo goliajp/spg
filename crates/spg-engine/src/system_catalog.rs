@@ -19590,6 +19590,7 @@ pub(crate) fn index_for_key(cat: &Catalog, key: &str) -> Option<CatalogIndex> {
     catalog_indexes(cat).into_iter().find(|ci| {
         cat.listed_name(&ci.name) == Some(bare)
             && spg_sql::namespace::schema_of(&ci.table) == schema
+            && cat.in_current_database(&ci.table)
     })
 }
 
