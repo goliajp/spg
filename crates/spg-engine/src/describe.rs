@@ -226,13 +226,7 @@ pub(crate) fn relation_columns(
         return Some(table.schema().columns.clone());
     }
     if let Some(cte) = ctes.iter().find(|c| c.name == t.name) {
-        // r1050 — a data-modifying CTE is described by its RETURNING
-        // list, the same answer Describe gives the statement standing
-        // alone. sentori's report 3: the outer SELECT of
-        // `WITH up AS (INSERT … RETURNING id) SELECT up.id, …` came
-        // back undescribed, sqlx sized the row at zero columns, and
-        // their suite stopped on step 16 — the exact family of the
-        // r1049 defect, one level of nesting deeper.
+        // a data-modifying CTE is described by its RETURNING list, as the statement alone is
         let mut cols = match &cte.body {
             spg_sql::ast::CteBody::Select(body) => {
                 describe_select_columns(body, catalog, typing, &[], depth + 1)
@@ -1123,7 +1117,13 @@ pub(crate) fn describe_expr_in(
                         && !matches!(rhs.as_ref(), Expr::Placeholder(_))
                         && let Some(r) = describe_expr_in(rhs, schema_cols, cat)
                     {
-                        ty = set_types::wider(ty, r.ty);
+                        // `time + timestamp` is the timestamp's type
+                        let stamp = matches!(r.ty, DataType::Timestamp | DataType::Timestamptz);
+                        ty = if ty == DataType::Time && stamp {
+                            r.ty
+                        } else {
+                            set_types::wider(ty, r.ty)
+                        };
                     }
                     // an operator's vector answers no declared dimension
                     let ty = bits::binary(op, ty)
@@ -1141,11 +1141,7 @@ pub(crate) fn describe_expr_in(
             let inner = describe_expr_in(target, schema_cols, cat)?;
             let elem = array_element_type(inner.ty).unwrap_or(inner.ty);
             Some(ExprShape {
-                // v7.39.12 — PostgreSQL names a subscript after its
-                // operand, so `arr[1]` is `arr` and not `?column?`.
-                // This is the naming defect v7.38.20 closed, reached
-                // through a different expression; sentori found it
-                // beside the type.
+                // PostgreSQL names a subscript after its operand: `arr[1]` is `arr`
                 name: inner.name,
                 ty: elem,
                 nullable: true,

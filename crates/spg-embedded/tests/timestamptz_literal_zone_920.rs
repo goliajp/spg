@@ -164,6 +164,18 @@ fn times_fields_and_series_bounds_read_in_the_sessions_zone() {
             "SELECT make_timestamptz(2024, 7, 1, 12, 0, 0)::text",
             "2024-07-01 12:00:00-04",
         ),
+        // a time beside a timestamp is an interval of its length
+        (
+            "SELECT (timestamptz '2024-03-10 01:30' + time '01:00')::text || ' ' || \
+             (time '01:00' + timestamptz '2024-03-10 01:30')::text || ' ' || \
+             (timestamptz '2024-03-10 03:30' - time '01:00')::text",
+            "2024-03-10 03:30:00-04 2024-03-10 03:30:00-04 2024-03-10 01:30:00-05",
+        ),
+        (
+            "SELECT (timestamp '2024-03-10 01:30' + time '01:00')::text || ' ' || \
+             pg_typeof(timestamp '2024-01-01' + time '01:00')::text",
+            "2024-03-10 02:30:00 timestamp without time zone",
+        ),
         // with a precision too, either way
         (
             "SELECT (timestamptz '2024-03-09 12:00:00.7')::timestamp(0)::text || ' ' || \

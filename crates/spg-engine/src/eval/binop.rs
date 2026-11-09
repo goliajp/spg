@@ -454,26 +454,15 @@ pub(crate) fn apply_binary(
     l: Value<'static>,
     r: Value<'static>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.39 (read01 round 70) — `tags @> '{b}'`. PG reads a bare string literal
-    // beside an ARRAY operand as an array of that type (an "unknown" literal
-    // takes the other side's type). SPG saw a TEXT and routed the operator to
-    // its JSON reading — `@>` / `<@` errored, and `&&` went to the INET one. The
-    // element-typed forms (`tags @> ARRAY['b']`) worked all along, so this was a
-    // pure literal-coercion hole, not a missing operator.
+    // `tags @> '{b}'`: a bare string literal beside an array reads as one of its type
     let (l, r) = coerce_array_literal_operands(op, l, r);
     if (matches!(l, Value::Hstore(_)) || matches!(r, Value::Hstore(_)))
         && let Some(answer) = super::hstore_ops::binop(op, &l, &r)
     {
         return answer;
     }
-    // v7.39 (round 256) — PG treats a plain range as the one-element
-    // multirange containing it, so the range↔multirange forms of the
-    // CONTAINMENT / OVERLAP / POSITIONAL operators resolve. SPG had only
-    // the multirange↔multirange arms wired: a mixed `range && multirange`
-    // fell through to the INET reading and errored, and `range @>
-    // multirange` / `multirange <@ range` answered a silent FALSE.
-    // Promoting once here is the whole fix — the existing multirange arms
-    // then handle every combination.
+    // a range beside a multirange is the one-element multirange holding it, for the
+    // containment, overlap and positional operators
     //
     // The list is deliberately NOT every operator: PG declares no mixed
     // overload for the set algebra (`+` `-` `*`) or the comparisons, and
@@ -548,10 +537,7 @@ pub(crate) fn apply_binary(
     if let Some((l, r)) = unknown_numeric::literal_as_number(op, &l, &r) {
         return apply_binary(op, l, r);
     }
-    // NUMERIC arithmetic and comparisons run in fixed-point; promote
-    // integers to a common NUMERIC scale and stay in i128 throughout.
-    // A NUMERIC paired with an INTERVAL is interval scaling, not
-    // numeric math — let the calendar path below take it.
+    // NUMERIC arithmetic runs in fixed point (an INTERVAL beside one is scaling, below)
     // `inet - inet` -> bigint: the count of addresses between them. Same
     // family required, matching PG.
     if op == BinOp::Sub {
@@ -1885,10 +1871,23 @@ pub(crate) fn apply_binary_interval(
     l: &Value<'static>,
     r: &Value<'static>,
 ) -> Result<Option<Value<'static>>, EvalError> {
-    // interval * numeric (either order) and interval / numeric scale
-    // the interval per PG's interval_mul: months and days truncate
-    // toward zero and their fractional remainders spill downward
-    // (fractional month → 30 days, fractional day → microseconds).
+    // a time beside a timestamp is an interval of its length, as PG casts it
+    let span = |m: i64| Value::Interval {
+        months: 0,
+        days: 0,
+        micros: m,
+        kind: spg_storage::IntervalKind::Finite,
+    };
+    match (l, r, op) {
+        (Value::Timestamp(_), Value::Time(m), BinOp::Add | BinOp::Sub) => {
+            return apply_binary_interval(op, l, &span(*m));
+        }
+        (Value::Time(m), Value::Timestamp(_), BinOp::Add) => {
+            return apply_binary_interval(op, &span(*m), r);
+        }
+        _ => {}
+    }
+    // interval * or / a number scales it as PG's interval_mul (fractional months and days spill down)
     match (l, r, op) {
         (Value::Interval { .. }, other, BinOp::Mul)
         | (other, Value::Interval { .. }, BinOp::Mul)
