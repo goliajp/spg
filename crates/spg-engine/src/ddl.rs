@@ -2420,10 +2420,8 @@ impl Engine {
         old: String,
         new: String,
     ) -> Result<(), EngineError> {
-        // Rename the column and every stored text on this table that names
-        // it (CHECK and partial-index predicates, runtime defaults, triggers'
-        // `UPDATE OF` lists); function and trigger bodies are not rewritten,
-        // as on PostgreSQL.
+        // the column and every stored text naming it (CHECK and index predicates,
+        // defaults, `UPDATE OF`); function and trigger bodies stay, as on PG
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -2559,11 +2557,7 @@ impl Engine {
             name: idx_name,
             target,
         } = stmt;
-        // v7.16.2 — RENAME TO branch (mailrs round-10 migrate-042).
-        // IF EXISTS makes a missing index a no-op rather than an
-        // error, mirroring PG semantics.
-        // 9.0.2 (C9) — `ALTER INDEX sa.ix …`: the written schema picks the
-        // index's TABLE, and the index is addressed there by its bare name.
+        // `ALTER INDEX sa.ix …`: the written schema picks the index's table
         let (idx_name, on_table) = if spg_sql::namespace::is_qualified(&idx_name) {
             match crate::system_catalog::index_for_key(self.active_catalog(), &idx_name) {
                 Some(ci) => (
@@ -2583,6 +2577,14 @@ impl Engine {
                     modified_catalog: self.catalog_change_is_committed(),
                 });
             }
+            // a key's index is renamed with its constraint, as PostgreSQL does
+            if let Some(key) = self.table_keyed_by(&idx_name) {
+                self.alter_rename_constraint(&key, &idx_name, new)?;
+                return Ok(QueryResult::CommandOk {
+                    affected: 0,
+                    modified_catalog: self.catalog_change_is_committed(),
+                });
+            }
             let renamed = self.active_catalog_mut().rename_index(&idx_name, &new);
             return match renamed {
                 Ok(()) => Ok(QueryResult::CommandOk {
@@ -2592,10 +2594,7 @@ impl Engine {
                 Err(StorageError::IndexNotFound { .. }) if if_exists => {
                     Ok(self.alter_target_missing(&idx_name))
                 }
-                // v7.39 (round 700) — PG18 answers `relation "x" does not
-                // exist` here, not `index "x" …`. An index IS a relation
-                // there, and the wire classifier reads the relation wording
-                // for 42P01; SPG's own spelling missed both.
+                // an index is a relation: `relation "x" does not exist`, 42P01
                 Err(StorageError::IndexNotFound { .. }) => {
                     Err(EngineError::Unsupported(alloc::format!(
                         "relation \"{}\" does not exist",

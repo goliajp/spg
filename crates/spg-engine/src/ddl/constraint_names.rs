@@ -122,6 +122,19 @@ impl Engine {
             )));
         }
         let table_key = table.schema().name.clone();
+        // a key by the name it shows, generated or given; its index shows the same
+        let unique = (table.schema().uniqueness_constraints.iter())
+            .position(|u| crate::system_catalog::pg_unique_conname(table, u, &table_key) == old);
+        if let Some(at) = unique {
+            table.schema_mut().uniqueness_constraints[at].name = Some(new.clone());
+            self.active_catalog_mut().move_table_child_oid(
+                spg_storage::OidClass::ConstraintIndex,
+                &table_key,
+                old,
+                &new,
+            );
+            return Ok(());
+        }
         let sch = table.schema_mut();
         if let Some(f) = sch
             .foreign_keys
@@ -132,18 +145,6 @@ impl Engine {
             let cat = self.active_catalog_mut();
             crate::system_catalog::ri_triggers::move_key(cat, &table_key, old, &new);
             return Ok(());
-        }
-        for u in &mut sch.uniqueness_constraints {
-            if u.name.as_deref() == Some(old) {
-                u.name = Some(new.clone());
-                self.active_catalog_mut().move_table_child_oid(
-                    spg_storage::OidClass::ConstraintIndex,
-                    &table_key,
-                    old,
-                    &new,
-                );
-                return Ok(());
-            }
         }
         for c in &mut sch.checks {
             if c.name.as_deref() == Some(old) {
@@ -171,13 +172,27 @@ pub(super) fn constraint_name_taken(table: &spg_storage::Table, name: &str) -> b
     sch.foreign_keys
         .iter()
         .any(|f| f.name.as_deref() == Some(name))
-        || sch
-            .uniqueness_constraints
-            .iter()
-            .any(|u| u.name.as_deref() == Some(name))
+        || (sch.uniqueness_constraints.iter())
+            .any(|u| crate::system_catalog::pg_unique_conname(table, u, &sch.name) == name)
         || sch.checks.iter().any(|c| c.name.as_deref() == Some(name))
         || sch
             .columns
             .iter()
             .any(|c| !c.nullable && c.not_null_name.as_deref() == Some(name))
+}
+
+impl Engine {
+    /// The table in this database whose primary key or unique constraint is
+    /// backed by the index named `index`.
+    pub(super) fn table_keyed_by(&self, index: &str) -> Option<String> {
+        let cat = self.active_catalog();
+        cat.iter_tables()
+            .filter(|t| cat.in_current_database(&t.schema().name))
+            .find(|t| {
+                let key = &t.schema().name;
+                (t.schema().uniqueness_constraints.iter())
+                    .any(|u| crate::system_catalog::pg_unique_conname(t, u, key) == index)
+            })
+            .map(|t| t.schema().name.clone())
+    }
 }
