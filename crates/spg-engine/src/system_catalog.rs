@@ -14,9 +14,16 @@ pub(crate) use empty_catalogs::synth_empty_pg_catalog;
 mod builtin_relations;
 pub(crate) mod builtin_types;
 mod databases;
+mod monitoring_views;
 pub(crate) mod object_address;
 mod partitioned;
 pub(crate) use databases::{current_database_oid, database_oid, databases, subscription_oid};
+pub(crate) use monitoring_views::{
+    pg_replication_slots_schema, pg_stat_bgwriter_schema, pg_stat_io_schema,
+    pg_stat_progress_analyze_schema, pg_stat_progress_vacuum_schema, pg_stat_replication_schema,
+    synth_pg_replication_slots, synth_pg_stat_bgwriter, synth_pg_stat_io,
+    synth_pg_stat_progress_analyze, synth_pg_stat_progress_vacuum, synth_pg_stat_replication,
+};
 pub(crate) use partitioned::{pg_partitioned_table_schema, synth_pg_partitioned_table};
 mod catalog_acls;
 pub(crate) use builtin_types::{
@@ -1278,33 +1285,6 @@ pub(crate) fn synth_information_schema_views(
     (schema, rows)
 }
 
-/// `pg_stat_progress_vacuum`'s columns (the view is empty: no vacuum is
-/// ever in progress where a query can see it), from the one place its
-/// rows and `pg_attribute` both read.
-pub(crate) fn pg_stat_progress_vacuum_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("pid", DataType::Int, false),
-        ColumnSchema::new("datid", DataType::Oid, false),
-        ColumnSchema::new("datname", DataType::Name, false),
-        ColumnSchema::new("relid", DataType::Oid, false),
-        ColumnSchema::new("phase", DataType::Text, false),
-        ColumnSchema::new("heap_blks_total", DataType::BigInt, false),
-        ColumnSchema::new("heap_blks_scanned", DataType::BigInt, false),
-        ColumnSchema::new("heap_blks_vacuumed", DataType::BigInt, false),
-        ColumnSchema::new("index_vacuum_count", DataType::BigInt, false),
-        ColumnSchema::new("max_dead_tuples", DataType::BigInt, false),
-        ColumnSchema::new("num_dead_tuples", DataType::BigInt, false),
-    ]
-}
-
-pub(crate) fn synth_pg_stat_progress_vacuum(
-    _cat: &Catalog,
-) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = pg_stat_progress_vacuum_schema();
-    let rows: Vec<Row<'static>> = Vec::new();
-    (schema, rows)
-}
-
 /// v7.37.22 (22.21) — synthesise `pg_catalog.pg_stat_progress_create_index`.
 /// PG's per-CREATE-INDEX-in-progress view. SPG's CREATE INDEX
 /// is synchronous and finishes inside the wire path; the view
@@ -1339,38 +1319,6 @@ pub(crate) fn synth_pg_stat_progress_create_index(
     _cat: &Catalog,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_stat_progress_create_index_schema();
-    let rows: Vec<Row<'static>> = Vec::new();
-    (schema, rows)
-}
-
-/// v7.37.22 (22.22) — synthesise
-/// `pg_catalog.pg_stat_progress_analyze`. Empty until v7.37.22
-/// (22.3) autoanalyze_pass wires per-table progress reporting.
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
-pub(crate) fn pg_stat_progress_analyze_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("pid", DataType::Int, false),
-        ColumnSchema::new("datid", DataType::Oid, false),
-        ColumnSchema::new("datname", DataType::Name, false),
-        ColumnSchema::new("relid", DataType::Oid, false),
-        ColumnSchema::new("phase", DataType::Text, false),
-        ColumnSchema::new("sample_blks_total", DataType::BigInt, false),
-        ColumnSchema::new("sample_blks_scanned", DataType::BigInt, false),
-        ColumnSchema::new("ext_stats_total", DataType::BigInt, false),
-        ColumnSchema::new("ext_stats_computed", DataType::BigInt, false),
-        ColumnSchema::new("child_tables_total", DataType::BigInt, false),
-        ColumnSchema::new("child_tables_done", DataType::BigInt, false),
-        ColumnSchema::new("current_child_table_relid", DataType::Oid, false),
-    ]
-}
-
-pub(crate) fn synth_pg_stat_progress_analyze(
-    _cat: &Catalog,
-) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = pg_stat_progress_analyze_schema();
     let rows: Vec<Row<'static>> = Vec::new();
     (schema, rows)
 }
@@ -2369,77 +2317,6 @@ pub(crate) fn synth_pg_statistic(
     (schema, rows)
 }
 
-/// v7.37.22 (22.18) — synthesise `pg_catalog.pg_stat_io` (PG 16+).
-/// One row per (backend_type, object, context) combo. Modern
-/// pgwatch / pganalyze dashboards prefer this surface over the
-/// older pg_statio_* views. SPG ships the column shape with a
-/// single aggregate row so the view doesn't return empty; per-
-/// backend wiring lands when v7.37.15 MVCC + spg-server's
-/// per-connection accounting are both in place.
-///
-/// PG-canonical columns:
-///   * backend_type (Text) — 'client backend' / 'background writer' / etc.
-///   * object (Text) — 'relation' / 'temp relation'
-///   * context (Text) — 'normal' / 'vacuum' / 'bulkread' / 'bulkwrite'
-///   * reads / read_time / writes / write_time / writebacks /
-///     writeback_time / extends / extend_time / op_bytes /
-///     hits / evictions / reuses / fsyncs / fsync_time (BigInt/Float)
-///   * stats_reset (TIMESTAMPTZ)
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
-pub(crate) fn pg_stat_io_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("backend_type", DataType::Text, false),
-        ColumnSchema::new("object", DataType::Text, false),
-        ColumnSchema::new("context", DataType::Text, false),
-        ColumnSchema::new("reads", DataType::BigInt, false),
-        ColumnSchema::new("read_time", DataType::Float, false),
-        ColumnSchema::new("writes", DataType::BigInt, false),
-        ColumnSchema::new("write_time", DataType::Float, false),
-        ColumnSchema::new("writebacks", DataType::BigInt, false),
-        ColumnSchema::new("writeback_time", DataType::Float, false),
-        ColumnSchema::new("extends", DataType::BigInt, false),
-        ColumnSchema::new("extend_time", DataType::Float, false),
-        ColumnSchema::new("op_bytes", DataType::BigInt, false),
-        ColumnSchema::new("hits", DataType::BigInt, false),
-        ColumnSchema::new("evictions", DataType::BigInt, false),
-        ColumnSchema::new("reuses", DataType::BigInt, false),
-        ColumnSchema::new("fsyncs", DataType::BigInt, false),
-        ColumnSchema::new("fsync_time", DataType::Float, false),
-        ColumnSchema::new("stats_reset", DataType::Timestamptz, true),
-    ]
-}
-
-pub(crate) fn synth_pg_stat_io(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = pg_stat_io_schema();
-    // Single aggregate row to keep the SELECT non-empty;
-    // dashboards' SUM(reads) / AVG(read_time) queries return 0
-    // rather than NULL.
-    let rows = alloc::vec![Row::new(alloc::vec![
-        Value::text("client backend"),
-        Value::text("relation"),
-        Value::text("normal"),
-        Value::BigInt(0),
-        Value::Float(0.0),
-        Value::BigInt(0),
-        Value::Float(0.0),
-        Value::BigInt(0),
-        Value::Float(0.0),
-        Value::BigInt(0),
-        Value::Float(0.0),
-        Value::BigInt(8192), // PG-canonical default
-        Value::BigInt(0),
-        Value::BigInt(0),
-        Value::BigInt(0),
-        Value::BigInt(0),
-        Value::Float(0.0),
-        Value::Null,
-    ])];
-    (schema, rows)
-}
-
 /// v7.37.22 (22.19) — synthesise `pg_catalog.pg_stat_user_functions`.
 /// PG's per-function call-count + timing scrape view. SPG hasn't
 /// surfaced per-function call counters yet; the view ships
@@ -2715,47 +2592,6 @@ pub(crate) fn synth_pg_stat_archiver(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<
     (schema, rows)
 }
 
-/// v7.37.21 (21.13-d) — synthesise `pg_catalog.pg_stat_replication`.
-/// One row per active streaming subscriber. SPG's MAGIC_SUB uses
-/// in-process change-stream channels rather than a separate WAL
-/// sender process; the view shape-stable empties for now and the
-/// row set lights up when v7.37.21 wires sender-side state.
-///
-/// PG-canonical columns (subset that monitoring tools poll):
-///   * pid (Int)
-///   * usename (Text)
-///   * application_name (Text)
-///   * client_addr (Text) — PG renders as inet; SPG renders as text
-///   * state (Text) — 'startup' / 'catchup' / 'streaming' / 'backup'
-///   * sent_lsn / write_lsn / flush_lsn / replay_lsn (Text, PG LSN format)
-///   * sync_state (Text) — 'async' / 'potential' / 'sync' / 'quorum'
-///   * reply_time (TIMESTAMPTZ)
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
-pub(crate) fn pg_stat_replication_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("pid", DataType::Int, false),
-        ColumnSchema::new("usename", DataType::Name, true),
-        ColumnSchema::new("application_name", DataType::Text, true),
-        ColumnSchema::new("client_addr", DataType::Inet, true),
-        ColumnSchema::new("state", DataType::Text, false),
-        ColumnSchema::new("sent_lsn", DataType::PgLsn, true),
-        ColumnSchema::new("write_lsn", DataType::PgLsn, true),
-        ColumnSchema::new("flush_lsn", DataType::PgLsn, true),
-        ColumnSchema::new("replay_lsn", DataType::PgLsn, true),
-        ColumnSchema::new("sync_state", DataType::Text, false),
-        ColumnSchema::new("reply_time", DataType::Timestamptz, true),
-    ]
-}
-
-pub(crate) fn synth_pg_stat_replication(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = pg_stat_replication_schema();
-    let rows: Vec<Row<'static>> = Vec::new();
-    (schema, rows)
-}
-
 /// v7.38 (read01 P3.15) — `pg_catalog.pg_stat_slru`. SPG has no SLRU
 /// caches (its tiered storage is a different subsystem), so the view is
 /// empty; the PG columns are present so monitoring queries parse.
@@ -2889,44 +2725,6 @@ pub(crate) fn synth_pg_stat_wal(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             scale: 0,
             kind: spg_storage::NumericKind::Finite,
         },
-        Value::BigInt(0),
-        Value::Null,
-    ])];
-    (schema, rows)
-}
-
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
-pub(crate) fn pg_stat_bgwriter_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("checkpoints_timed", DataType::BigInt, false),
-        ColumnSchema::new("checkpoints_req", DataType::BigInt, false),
-        ColumnSchema::new("checkpoint_write_time", DataType::Float, false),
-        ColumnSchema::new("checkpoint_sync_time", DataType::Float, false),
-        ColumnSchema::new("buffers_checkpoint", DataType::BigInt, false),
-        ColumnSchema::new("buffers_clean", DataType::BigInt, false),
-        ColumnSchema::new("maxwritten_clean", DataType::BigInt, false),
-        ColumnSchema::new("buffers_backend", DataType::BigInt, false),
-        ColumnSchema::new("buffers_backend_fsync", DataType::BigInt, false),
-        ColumnSchema::new("buffers_alloc", DataType::BigInt, false),
-        ColumnSchema::new("stats_reset", DataType::Timestamptz, true),
-    ]
-}
-
-pub(crate) fn synth_pg_stat_bgwriter(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = pg_stat_bgwriter_schema();
-    let rows = alloc::vec![Row::new(alloc::vec![
-        Value::BigInt(0), // checkpoints_timed
-        Value::BigInt(0), // checkpoints_req
-        Value::Float(0.0),
-        Value::Float(0.0),
-        Value::BigInt(0),
-        Value::BigInt(0),
-        Value::BigInt(0),
-        Value::BigInt(0),
-        Value::BigInt(0),
         Value::BigInt(0),
         Value::Null,
     ])];
@@ -3381,68 +3179,6 @@ pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("subsynccommit", DataType::Text, false),
         ColumnSchema::new("suborigin", DataType::Text, false),
     ]
-}
-
-/// `pg_catalog.pg_replication_slots`: PostgreSQL's columns and no rows (slot
-/// state is not persisted), so monitoring queries keep working.
-/// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
-pub(crate) fn pg_replication_slots_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("slot_name", DataType::Name, false),
-        ColumnSchema::new("plugin", DataType::Name, true),
-        ColumnSchema::new("slot_type", DataType::Text, false),
-        ColumnSchema::new("datoid", DataType::Oid, true),
-        ColumnSchema::new("database", DataType::Name, true),
-        ColumnSchema::new("temporary", DataType::Bool, false),
-        ColumnSchema::new("active", DataType::Bool, false),
-        ColumnSchema::new("active_pid", DataType::Int, true),
-        ColumnSchema::new("xmin", DataType::Xid, true),
-        ColumnSchema::new("catalog_xmin", DataType::Xid, true),
-        ColumnSchema::new("restart_lsn", DataType::PgLsn, true),
-        ColumnSchema::new("confirmed_flush_lsn", DataType::PgLsn, true),
-        ColumnSchema::new("wal_status", DataType::Text, true),
-        ColumnSchema::new("safe_wal_size", DataType::BigInt, true),
-    ]
-}
-
-pub(crate) fn synth_pg_replication_slots(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = pg_replication_slots_schema();
-    // v7.39 (round 550) — the slots the catalog actually holds. This
-    // was pinned empty, and the create/drop functions answered NULL, so
-    // a replication setup script ran clean and made nothing.
-    // `wal_status` reads `unreserved` — PG's own word for a slot that
-    // no longer holds WAL back, which is the truth here: SPG keeps the
-    // record, not the reservation.
-    let rows: Vec<Row<'static>> = cat
-        .replication_slots()
-        .iter()
-        .map(|(name, (plugin, slot_type))| {
-            Row::new(alloc::vec![
-                Value::text(name.clone()),
-                if plugin.is_empty() {
-                    Value::Null
-                } else {
-                    Value::text(plugin.clone())
-                },
-                Value::text(slot_type.clone()),
-                Value::BigInt(16384),
-                Value::text("spg"),
-                Value::Bool(false),
-                Value::Bool(false),
-                Value::Null,
-                Value::Null,
-                Value::Null,
-                Value::Null,
-                Value::Null,
-                Value::text("unreserved"),
-                Value::Null,
-            ])
-        })
-        .collect();
-    (schema, rows)
 }
 
 /// v7.37.24 (24.3) — synthesise `information_schema.attributes`.

@@ -23,7 +23,10 @@ fn pg_stat_io_returns_single_aggregate_row_with_pg_columns() {
         "writeback_time",
         "extends",
         "extend_time",
-        "op_bytes",
+        // PostgreSQL 18 counts bytes per operation instead of op_bytes
+        "read_bytes",
+        "write_bytes",
+        "extend_bytes",
         "hits",
         "evictions",
         "reuses",

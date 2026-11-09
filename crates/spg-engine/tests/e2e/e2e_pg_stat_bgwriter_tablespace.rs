@@ -15,15 +15,9 @@ fn pg_stat_bgwriter_returns_single_row_with_pg_columns() {
     };
     let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
     for must in [
-        "checkpoints_timed",
-        "checkpoints_req",
-        "checkpoint_write_time",
-        "checkpoint_sync_time",
-        "buffers_checkpoint",
+        // PostgreSQL 17 moved the checkpoint counters to pg_stat_checkpointer
         "buffers_clean",
         "maxwritten_clean",
-        "buffers_backend",
-        "buffers_backend_fsync",
         "buffers_alloc",
         "stats_reset",
     ] {

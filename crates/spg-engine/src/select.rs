@@ -962,8 +962,7 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_replication_slots" => {
-                    let (schema, rows) =
-                        crate::system_catalog::synth_pg_replication_slots(self.active_catalog());
+                    let (schema, rows) = crate::system_catalog::synth_pg_replication_slots(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_publication"

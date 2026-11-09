@@ -23,8 +23,10 @@ fn pg_stat_progress_vacuum_returns_empty_with_pg_columns() {
         "heap_blks_scanned",
         "heap_blks_vacuumed",
         "index_vacuum_count",
-        "max_dead_tuples",
-        "num_dead_tuples",
+        // PostgreSQL 17 counts dead tuples in bytes and item ids
+        "max_dead_tuple_bytes",
+        "dead_tuple_bytes",
+        "num_dead_item_ids",
     ] {
         assert!(
             names.contains(&must),
