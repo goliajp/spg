@@ -3546,9 +3546,6 @@ fn coerce_text_array_to(
     Ok(Some(out))
 }
 
-/// Parse a PG integer literal in text: decimal, plus the PG 16+ forms —
-/// radix prefixes (`0x1F` hex / `0o17` octal / `0b101` binary) and `_` digit
-/// separators (`1_000`). An optional leading sign applies to the magnitude.
 /// Map a built-in type OID to its SQL-standard name, PG's `format_type`
 /// / `oid::regtype` spelling (without the typmod). `None` for OIDs SPG
 /// doesn't recognise (callers render the numeric OID, as PG does for an
@@ -3742,6 +3739,8 @@ pub(crate) fn regtype_oid_to_name(oid: i64) -> Option<&'static str> {
     })
 }
 
+/// A PG integer literal in text: decimal, radix prefixes (`0x1F`, `0o17`,
+/// `0b101`) and `_` separators (`1_000`), with an optional sign.
 pub(crate) fn parse_pg_int(s: &str) -> Option<i64> {
     let s = s.trim();
     let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
@@ -5608,38 +5607,26 @@ pub(crate) fn coerce_value(
                 _ => Value::TextArray(arr),
             })
         }
-        // v7.16.0 — Text → IntArray / BigIntArray for the
-        // spg-sqlx Bind path. Decode the PG external form
-        // `{1,2,3}` as a TEXT array first, then parse each
-        // element as int. Same shape as the TextArray decode
-        // above with an element-wise narrow.
-        (Value::Text(s), DataType::IntArray) => {
-            // v7.39 (round 325, V57) — PG's wording (and the same message
-            // the CAST path gives for the identical input; this one used to
-            // name TEXT[] whatever the column's element type was).
-            let arr = decode_text_array_literal(&s).map_err(|_| {
-                EngineError::Eval(EvalError::TypeMismatch {
-                    detail: malformed_array_literal(&s),
+        // the integer arrays read each element as the scalar does (quoted,
+        // padded, `0x10`), with its range error
+        (Value::Text(s), DataType::IntArray) => Some(Value::IntArray(
+            decode_array_elems(&s, DataType::Int, col_name, position)?
+                .into_iter()
+                .map(|o| match o {
+                    Some(Value::Int(n)) => Some(n),
+                    _ => None,
                 })
-            })?;
-            let mut out: Vec<Option<i32>> = Vec::with_capacity(arr.len());
-            for elem in arr {
-                match elem {
-                    None => out.push(None),
-                    Some(t) => {
-                        let n: i32 = t.parse().map_err(|_| {
-                            EngineError::Eval(EvalError::TypeMismatch {
-                                detail: alloc::format!(
-                                    "invalid input syntax for type integer: {t:?}"
-                                ),
-                            })
-                        })?;
-                        out.push(Some(n));
-                    }
-                }
-            }
-            Some(Value::IntArray(out))
-        }
+                .collect(),
+        )),
+        (Value::Text(s), DataType::BigIntArray) => Some(Value::BigIntArray(
+            decode_array_elems(&s, DataType::BigInt, col_name, position)?
+                .into_iter()
+                .map(|o| match o {
+                    Some(Value::BigInt(n)) => Some(n),
+                    _ => None,
+                })
+                .collect(),
+        )),
         // v7.38 (read01) — the remaining Text → typed-array casts
         // (`'{1.5}'::numeric[]`, `'{t}'::bool[]`, `'{2020-01-01}'::date[]`, …),
         // which previously errored while `::int[]` / `::text[]` worked.
@@ -5733,7 +5720,7 @@ pub(crate) fn coerce_value(
         // because mapping it upstream is what made `pg_typeof('{1,2}'::oid[])`
         // answer `bigint[]`, which is the defect round 667 closed for the
         // scalar.
-        (Value::Text(s), DataType::BigIntArray | DataType::OidArray) => {
+        (Value::Text(s), DataType::OidArray) => {
             // v7.39 (round 325, V57) — PG's wording (and the same message
             // the CAST path gives for the identical input; this one used to
             // name TEXT[] whatever the column's element type was).

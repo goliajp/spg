@@ -1818,60 +1818,35 @@ fn try_cast_2d_array(
 }
 
 fn decode_int_array_external(s: &str) -> Result<Vec<Option<i32>>, EvalError> {
-    let trimmed = s.trim();
-    let inner = trimmed
-        .strip_prefix('{')
-        .and_then(|x| x.strip_suffix('}'))
-        .ok_or_else(|| EvalError::TypeMismatch {
-            detail: crate::conversions::malformed_array_literal(s),
-        })?;
-    if inner.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    inner
-        .split(',')
-        .map(|part| {
-            let p = part.trim();
-            if p.eq_ignore_ascii_case("NULL") {
-                Ok(None)
-            } else {
-                p.parse::<i32>()
-                    .map(Some)
-                    .map_err(|_| EvalError::TypeMismatch {
-                        detail: alloc::format!("invalid input syntax for type integer: {p:?}"),
-                    })
-            }
-        })
-        .collect()
+    decode_integer_array(s, CastTarget::Int, |v| match v {
+        Value::Int(n) => Some(n),
+        _ => None,
+    })
 }
 
 fn decode_bigint_array_external(s: &str) -> Result<Vec<Option<i64>>, EvalError> {
-    let trimmed = s.trim();
-    let inner = trimmed
-        .strip_prefix('{')
-        .and_then(|x| x.strip_suffix('}'))
-        .ok_or_else(|| EvalError::TypeMismatch {
-            // v7.39 (round 325) — was "BIGmalformed array literal", a
-            // stray edit that shipped: the message a client saw for
-            // `'abc'::bigint[]` began with three letters of BIGINT.
+    decode_integer_array(s, CastTarget::BigInt, |v| match v {
+        Value::BigInt(n) => Some(n),
+        _ => None,
+    })
+}
+
+/// An integer array's text, each element read as the scalar cast to
+/// `target` reads it (quoted, padded, `0x10`), with that cast's errors.
+fn decode_integer_array<T>(
+    s: &str,
+    target: CastTarget,
+    take: fn(Value<'static>) -> Option<T>,
+) -> Result<Vec<Option<T>>, EvalError> {
+    let items =
+        crate::conversions::decode_text_array_literal(s).map_err(|_| EvalError::TypeMismatch {
             detail: crate::conversions::malformed_array_literal(s),
         })?;
-    if inner.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    inner
-        .split(',')
-        .map(|part| {
-            let p = part.trim();
-            if p.eq_ignore_ascii_case("NULL") {
-                Ok(None)
-            } else {
-                p.parse::<i64>()
-                    .map(Some)
-                    .map_err(|_| EvalError::TypeMismatch {
-                        detail: alloc::format!("invalid input syntax for type bigint: {p:?}"),
-                    })
-            }
+    items
+        .into_iter()
+        .map(|e| match e {
+            None => Ok(None),
+            Some(p) => cast_value_ref_in(Value::text(p), &target, false).map(take),
         })
         .collect()
 }
