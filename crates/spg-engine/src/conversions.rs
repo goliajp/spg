@@ -2995,15 +2995,8 @@ pub(crate) fn mysql_fit_warning(
             | DataType::Numeric { .. }
     );
     if numeric_col {
-        // v7.39 — the NOUN is the column's type, and MySQL is not
-        // consistent about its case. Measured on 9.7.2, one string into
-        // each:
-        //     BIGINT   Incorrect integer value: 'abc' …
-        //     DECIMAL  Incorrect decimal value: 'abc' …
-        //     FLOAT    Incorrect FLOAT value: 'abc' …
-        //     DOUBLE   Incorrect DOUBLE value: 'abc' …
-        // Two lower-case, two upper-case. A drop-in copies that rather
-        // than tidying it.
+        // MySQL 9.7.2 names the type as it does, case and all: `integer`,
+        // `decimal`, `FLOAT`, `DOUBLE`
         let noun = match schema.ty {
             DataType::Numeric { .. } => "decimal",
             DataType::Real => "FLOAT",
@@ -4426,6 +4419,12 @@ pub(crate) fn coerce_value(
 ) -> Result<Value<'static>, EngineError> {
     if v.is_null() {
         return Ok(Value::Null);
+    }
+    if let Value::Text(s) = &v
+        && spg_storage::shapeable(expected)
+        && let Some(r) = crate::array_shape::coerce_text(s, expected, col_name, position)
+    {
+        return r;
     }
     // v7.39 (read01 round 113) — a jsonb value cast to a scalar numeric/bool
     // target decodes its underlying JSON scalar first (PG's jsonb → int/bigint/

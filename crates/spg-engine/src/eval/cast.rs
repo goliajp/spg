@@ -363,18 +363,11 @@ pub fn cast_value_ref_in(
     if matches!(v, Value::Null) {
         return Ok(Value::Null);
     }
-    let v = super::array_cast::elementwise(v, target, mysql)?;
-    // `oidvector` and `int2vector` convert element-wise to an array target
-    // (`indkey::int[]`); their own targets never reach here as arrays
-    let v = match (&v, array_element_cast_target(target)) {
-        (Value::OidVector(items), true) => {
-            Value::BigIntArray(items.iter().map(|n| Some(i64::from(*n))).collect())
-        }
-        (Value::Int2Vector(items), true) => {
-            Value::IntArray(items.iter().map(|n| Some(i32::from(*n))).collect())
-        }
-        _ => v,
+    let v = match crate::array_shape::cast(v, target, mysql) {
+        Ok(shaped) => return shaped,
+        Err(v) => v,
     };
+    let v = super::array_cast::elementwise(v, target, mysql)?;
     // `vector(n)`, `halfvec`, `halfvec(n)`
     if let CastTarget::Named(n) = target
         && let Some(spg_storage::DataType::Vector { dim, encoding }) = vector::named_target(n)
@@ -1826,13 +1819,9 @@ fn try_cast_2d_array(
 
 fn decode_int_array_external(s: &str) -> Result<Vec<Option<i32>>, EvalError> {
     let trimmed = s.trim();
-    // v7.39 (read01 jsonfuncs.c) — the json_to_record/populate desugar
-    // routes JSON array text ("[1,2]") through this cast; accept the
-    // bracket form alongside PG's brace form.
     let inner = trimmed
         .strip_prefix('{')
         .and_then(|x| x.strip_suffix('}'))
-        .or_else(|| trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')))
         .ok_or_else(|| EvalError::TypeMismatch {
             detail: crate::conversions::malformed_array_literal(s),
         })?;
@@ -1861,7 +1850,6 @@ fn decode_bigint_array_external(s: &str) -> Result<Vec<Option<i64>>, EvalError> 
     let inner = trimmed
         .strip_prefix('{')
         .and_then(|x| x.strip_suffix('}'))
-        .or_else(|| trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')))
         .ok_or_else(|| EvalError::TypeMismatch {
             // v7.39 (round 325) — was "BIGmalformed array literal", a
             // stray edit that shipped: the message a client saw for
@@ -1897,7 +1885,6 @@ fn decode_text_array_external(s: &str) -> Result<Vec<Option<String>>, EvalError>
     let inner = trimmed
         .strip_prefix('{')
         .and_then(|x| x.strip_suffix('}'))
-        .or_else(|| trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')))
         .ok_or_else(|| EvalError::TypeMismatch {
             detail: crate::conversions::malformed_array_literal(s),
         })?;

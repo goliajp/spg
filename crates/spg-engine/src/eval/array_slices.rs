@@ -30,6 +30,12 @@ pub(crate) fn from_vector(
             Value::BigIntArray(items.into_iter().map(|o| Some(i64::from(o))).collect())
         }
         Value::Int2Vector(items) => Value::SmallIntArray(items.into_iter().map(Some).collect()),
+        // a shaped array's bounds count from its own lower bound
+        Value::Shaped(a) if a.dims.len() == 1 => {
+            let shift = 1 - i64::from(a.dims[0].0);
+            let up = |b: Option<i64>| b.map(|b| b.saturating_add(shift));
+            return (a.items, up(lo), up(hi));
+        }
         other => return (other, lo, hi),
     };
     let up = |b: Option<i64>| b.map(|b| b.saturating_add(1));

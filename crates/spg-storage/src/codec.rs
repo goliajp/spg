@@ -1,12 +1,5 @@
-//! On-disk codec: catalog-snapshot (de)serialization free
-//! functions, the dense row-body encoder/decoder, the low-level
-//! `write_*` primitives, and the `Cursor` reader. Split out of
-//! lib.rs (monster tier-3 cut 3). The `Catalog::serialize` /
-//! `deserialize` methods stay in lib.rs and drive these through
-//! crate-internal calls; the public dense-row surface
-//! (`encode_row_body_dense` / `decode_row_body_dense` /
-//! `row_body_encoded_len`) keeps its `spg_storage::*` paths via
-//! crate-root re-exports.
+//! On-disk codec: the catalog snapshot's free functions, the dense row
+//! body, the `write_*` primitives and the `Cursor` reader.
 
 use super::*;
 
@@ -14,6 +7,7 @@ mod counts;
 #[cfg(test)]
 mod partition_role_tests;
 mod reg;
+mod shaped;
 
 use counts::{
     LEXEME_COUNT_EXTENDED, elem_count_len, marked_count_len, write_elem_count, write_marked_count,
@@ -1362,11 +1356,7 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
                 out.push(15);
                 out.extend_from_slice(&dim.to_le_bytes());
             }
-            // v6.0.1: new tag 14 for `VECTOR(N) USING SQ8` column
-            // type. Pre-v6 readers fall through `read_data_type`'s
-            // catch-all and surface `Corrupt("unknown data type tag")`
-            // — the explicit forward-compat fence called out in
-            // V6_DESIGN deliberation #5.
+            // tag 14, `VECTOR(N) USING SQ8`; an older reader reports it corrupt
             VecEncoding::Sq8 => {
                 out.push(14);
                 out.extend_from_slice(&dim.to_le_bytes());
@@ -1466,11 +1456,7 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
         DataType::Xml => out.push(63),
         DataType::Char1 => out.push(64),
         DataType::MoneyArray => out.push(65),
-        // v7.40.0 — the five array spellings PostgreSQL 18.6 accepts
-        // and SPG's postfix-`[]` map refused. Additive tags; a reader
-        // older than v7.40 meeting one reports a corrupt catalog
-        // rather than mis-reading it, the same forward-compatibility
-        // story tags 4 and 5 had at v90.
+        // additive tags: an older reader reports a corrupt catalog
         DataType::RealArray => out.push(79),
         DataType::TimeArray => out.push(80),
         DataType::TimeTzArray => out.push(81),
@@ -1750,6 +1736,7 @@ pub fn row_body_encoded_len(row: &Row<'_>, schema: &TableSchema) -> usize {
 /// body shape regardless of the declared column type.
 fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
     match v {
+        Value::Shaped(a) => shaped::header_len(a.dims.len()) + value_body_encoded_len(&a.items, DataType::Void),
         Value::SmallInt(_) => 2,
         // 4-byte body: i32 / Date.
         Value::Int(_) | Value::Date(_) => 4,
@@ -1777,11 +1764,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         Value::HalfVector(h) => 4 + h.bytes.len(),
         // [i128 scaled][u8 scale]
         Value::Numeric { .. } | Value::NumericBig(_) => crate::numeric_cell::numeric_len(v),
-        // v7.10.4: BYTEA on-disk shape mirrors Text — [u16 len][bytes].
-        // The 16-bit length cap is the same TEXT/JSON limit (~65 KB);
-        // larger blobs need toast-style chunking which is a v7.11
-        // carve-out (kept aligned with TEXT for now so the catalog
-        // snapshot stays simple).
+        // BYTEA's body is Text's: [u16 len][bytes]
         Value::Bytes(b) => 2 + b.len(),
         // v7.10.9: TEXT[] on-disk shape — [u16 count][per element:
         // u8 null flag + (when non-null) u16 len + utf-8 bytes].
@@ -1826,11 +1809,8 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
                 .sum::<usize>()
         }
         Value::UuidArray(items) => fixed_array_len(items, 16),
-        // v7.37.5 γ — variable-width per-element bodies. The codec
-        // uses v47 escape lengths for string/bytes bodies; size
-        // includes the 1-byte null flag + escaped length header +
-        // payload bytes. write_bytes_escaped/write_str_escaped_v47
-        // emit [u16 0xFFFF][u32 real_len] when real_len >= u16::MAX.
+        // per element: a null flag, an escaped length ([u16 0xFFFF][u32]
+        // from u16::MAX up) and the bytes
         Value::JsonArray(items)
         | Value::JsonbArray(items)
         | Value::VarcharArray(items)
@@ -2144,6 +2124,10 @@ pub fn decode_row_body_dense(
 /// in the row bitmap); defaults keep the tagged `write_value`.
 fn write_value_body(out: &mut Vec<u8>, v: &Value<'_>, ty: DataType) {
     match (v, ty) {
+        (Value::Shaped(a), ty) => {
+            shaped::write_header(out, &a.dims);
+            write_value_body(out, &a.items, ty);
+        }
         (Value::SmallInt(n), DataType::SmallInt) => out.extend_from_slice(&n.to_le_bytes()),
         (Value::Int(n), DataType::Int) => out.extend_from_slice(&n.to_le_bytes()),
         // v7.39 (round 640) — xid / xid8 share the BIGINT body.
@@ -2806,6 +2790,7 @@ macro_rules! tagless_values {
             | Value::MoneyArray(_)
             | Value::Tid(..)
             | Value::Cid(_)
+            | Value::Shaped(_)
     };
 }
 
@@ -3851,6 +3836,13 @@ impl<'a> Cursor<'a> {
     /// hot loop; column defaults still go through `read_value` (which
     /// reads its own type tag) so DEFAULT round-trips without a schema.
     pub(crate) fn read_value_body(&mut self, ty: DataType) -> Result<Value<'static>, StorageError> {
+        if crate::shaped::shapeable(ty) && self.at_shape_header() {
+            let dims = self.read_shape_header()?;
+            return Ok(Value::Shaped(Box::new(crate::ShapedArray {
+                dims,
+                items: self.read_value_body(ty)?,
+            })));
+        }
         match ty {
             // v8.0 — `void` has no body; `write_value` never wrote one.
             DataType::Void => Ok(Value::Void),

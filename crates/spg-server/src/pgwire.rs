@@ -106,20 +106,10 @@ pub fn spawn_listener(
                 let Ok(mut stream) = stream else {
                     continue;
                 };
-                // 9.0.4 — `max_connections` and the idle timeout reach
-                // THIS listener too.
-                // Both were claimed and set on the native accept loop
-                // only, and every PostgreSQL client arrives here: a
-                // server told to cap connections at five took nine, and
-                // one told to close a session idle for three seconds
-                // answered it after six. An operator's cap on a
-                // connection pool is what keeps the process from running
-                // out of memory.
-                // The slot is claimed HERE — before a thread exists — and
-                // the refusal is delivered after the startup message, the
-                // point PostgreSQL delivers it; a client that has not
-                // finished negotiating reads an early ErrorResponse as a
-                // broken SSL exchange.
+                // `max_connections` and the idle timeout hold on this listener
+                // too: the slot is claimed before a thread exists, and refused
+                // after the startup message, where PostgreSQL refuses it (an
+                // earlier ErrorResponse reads to a client as a broken SSL exchange)
                 let claimed = crate::ConnectionGuard::try_claim(&state);
                 if let Some(secs) = state.limits.idle_timeout_sec {
                     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(secs)));
@@ -182,14 +172,9 @@ fn handle_pg_simple_query(
     let _stmt_clock = crate::handles::local(state)
         .ok()
         .map(|e| e.begin_statement());
-    // v7.39 (read01 round 85 follow-up) — abort-firewall at the wire level,
-    // placed ahead of EVERY short-circuit (the pure-int `SELECT <n>` fast path,
-    // the SHOW / SET / COPY / canned handlers, and the main execute path). In an
-    // aborted transaction ('E') PG rejects every statement except a
-    // transaction-control command with 25P02; without this guard a short-circuit
-    // answered as if nothing were wrong (`SELECT 1`, `SHOW …`, `SET …`). A
-    // transaction-control command is let through to the engine firewall, which
-    // ends the block (and downgrades a COMMIT to a ROLLBACK).
+    // in an aborted transaction every statement but transaction control is
+    // refused with 25P02, ahead of every short-circuit below; transaction
+    // control goes on to the engine, which ends the block
     if *tx_state == b'E' {
         // Strip a trailing `;` before reading the verb — `COMMIT;` must still be
         // recognised as transaction control, or the block would never end.
@@ -261,9 +246,7 @@ fn handle_pg_simple_query(
         e.set_current_session(conn_state.pid);
     }
     let now_us = wallclock_unix_micros();
-    // 9.0.4 — RAII, so the slot empties when the statement ends. It used
-    // to be set and never cleared, which left every open connection
-    // reading `active` for ever.
+    // the slot empties when the statement ends
     let scope = crate::StatementScope::begin(conn_state, &String::from_utf8_lossy(sql_bytes));
     let Ok(sql_str) = std::str::from_utf8(sql_bytes) else {
         send_error(wbuf, "22021", "invalid UTF-8 in query")?;
@@ -320,11 +303,7 @@ fn handle_pg_simple_query(
                 *g = value.clone();
             }
         }
-        // v7.39 (GUC) — dual-write: the wire cache serves the hot
-        // statement_timeout lookup, and the statement ALWAYS falls
-        // through to the engine so session_params (the store
-        // current_setting()/engine features read) stays in sync.
-        // SET is rare; the extra engine write-lock is noise.
+        // the statement still goes on to the engine, which keeps the setting
         let _ = &value;
     }
     // v7.39 (GUC) — RESET name / RESET ALL: drop the wire-cache
@@ -514,15 +493,7 @@ fn handle_pg_simple_query(
         let mut cols_storage: Vec<ColumnSchema> = Vec::new();
         let mut wrote_header = false;
         let mut first_row_size: Option<usize> = None;
-        // v7.37.42-arena Phase 3 — per-SELECT bumpalo arena hosts the
-        // wire-encode fallback-cell text payloads. The Phase 2 arena
-        // for SCALARSQ-shape engine-side row scratch lives inside the
-        // `take_scalarsq_streaming` branch (it's tied to the engine
-        // executor's lifetime — different scope than the wire arena).
-        // This outer arena drops at end of the streaming branch in
-        // O(1), releasing all per-cell text strings from the
-        // value-to-text fallback path (Float / Numeric / Vector /
-        // Uuid / range / hstore / array etc.) in a single bulk reset.
+        // one arena per SELECT holds the cells' text payloads, freed at once
         let wire_arena = bumpalo::Bump::new();
         // v7.37.x (docker-fair SCALARSQ wire-overhead attack) — try
         // the per-connection parse cache. On hit we skip the SQL-
@@ -625,10 +596,7 @@ fn handle_pg_simple_query(
             let s = prepared_stmt
                 .as_ref()
                 .expect("guarded by is_some_and above");
-            // Per-query bumpalo arena — drops in O(1) at scope end,
-            // releasing the per-row projection scratch + (Phase 3)
-            // arena-allocated wire-cell payloads in one bulk reset.
-            // Models PG's per-query MessageContext + printtup.
+            // a per-query arena for the row scratch, freed at once
             let arena = bumpalo::Bump::new();
             (|| -> Result<usize, spg_engine::EngineError> {
                 // RowDescription is deferred until first row callback
@@ -967,9 +935,7 @@ fn handle_pg_simple_query_one_into_wbuf(
     // Mirror the activity registry update from the single-stmt path
     // so spg_stat_activity surfaces the current substatement.
     let now_us = wallclock_unix_micros();
-    // 9.0.4 — RAII, so the slot empties when the statement ends. It used
-    // to be set and never cleared, which left every open connection
-    // reading `active` for ever.
+    // the slot empties when the statement ends
     let _scope = crate::StatementScope::begin(conn_state, &String::from_utf8_lossy(sql_bytes));
     let Ok(sql_str) = std::str::from_utf8(sql_bytes) else {
         send_error(wbuf, "22021", "invalid UTF-8 in query")?;
@@ -4262,11 +4228,14 @@ fn decode_binary_array(elem_oid: u32, bytes: &[u8]) -> Result<spg_storage::Value
         return Err("Bind binary ARRAY: dimension header truncated".into());
     }
     let count = i32::from_be_bytes(bytes[12..16].try_into().unwrap());
-    // bytes[16..20] is the lower bound; PG keeps custom subscripts, SPG's
-    // value space does not, and the elements are what the value means.
+    let lower = i32::from_be_bytes(bytes[16..20].try_into().unwrap());
     let count = usize::try_from(count).map_err(|_| "Bind binary ARRAY: negative element count")?;
     let mut cur = 20usize;
-    let mut lit = String::from("{");
+    // a lower bound other than 1 is written as the text form writes it
+    let mut lit = match lower {
+        1 => String::from("{"),
+        _ => format!("[{lower}:{}]={{", i64::from(lower) + count as i64 - 1),
+    };
     for i in 0..count {
         if i > 0 {
             lit.push(',');
@@ -7635,6 +7604,16 @@ const PG_EPOCH_MICROS: i64 = 946_684_800_000_000;
 /// binary encoder yet return an error (an honest protocol failure
 /// beats bytes the client will mis-decode).
 fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), String> {
+    // a shaped array is its elements' array with its own lower bound, which
+    // follows the cell length, ndim, null flag, element oid and length
+    if let Value::Shaped(a) = v
+        && let [(lower, _)] = a.dims.as_slice()
+    {
+        let at = out.len() + 20;
+        encode_binary_cell(out, &a.items, ty)?;
+        out[at..at + 4].copy_from_slice(&lower.to_be_bytes());
+        return Ok(());
+    }
     let mut put = |payload: &[u8]| {
         out.extend_from_slice(&(payload.len() as i32).to_be_bytes());
         out.extend_from_slice(payload);
@@ -9396,6 +9375,23 @@ mod tests {
             }
         }
         b
+    }
+
+    #[test]
+    fn a_shaped_array_keeps_its_lower_bound_in_binary() {
+        let v = spg_storage::Value::shaped(
+            vec![(0, 2)],
+            spg_storage::Value::IntArray(vec![Some(1), Some(2)]),
+        );
+        let mut out = Vec::new();
+        encode_binary_cell(&mut out, &v, DataType::IntArray).unwrap();
+        let payload = &out[4..];
+        assert_eq!(&payload[16..20], &0i32.to_be_bytes());
+        let back = decode_binary_param(1007, payload).unwrap();
+        assert_eq!(back, spg_storage::Value::text("[0:1]={1,2}"));
+        let plain =
+            decode_binary_param(1007, &wire_array(23, &[Some(7i32.to_be_bytes().to_vec())]));
+        assert_eq!(plain.unwrap(), spg_storage::Value::text("{7}"));
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub(crate) fn of(name: &str) -> u16 {
 }
 
 ids! {
-    __array_assign __array_assign_slice __currval_draw __lastval_draw __nextval_draw
+    __array_assign __array_assign_slice __currval_draw __json_array_text __lastval_draw __nextval_draw
     __setval_draw __similar_to __spg_session_var __spg_user_var __substring_similar __tsm_fract
     __xmlparse _pg_char_max_length _pg_char_octet_length _pg_datetime_precision _pg_expandarray
     _pg_index_position _pg_interval_type _pg_numeric_precision _pg_numeric_scale _pg_truetypid

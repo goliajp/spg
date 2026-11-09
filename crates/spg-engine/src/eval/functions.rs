@@ -179,10 +179,7 @@ fn numeric_gcd_lcm(x: &Value<'_>, y: &Value<'_>, want_lcm: bool) -> Option<Value
 /// A view body in pg_get_viewdef's layout (` SELECT a,\n    b\n   FROM t\n
 /// WHERE (p);`), the top WHERE's parentheses dropped when `pretty`; a shape
 /// beyond a plain single-table SELECT keeps the stored line.
-/// An array's lowest subscript: 1, or 0 for PG's catalog vectors (`indkey`).
-fn array_lower_bound(v: &Value) -> i32 {
-    i32::from(!matches!(v, Value::Int2Vector(_) | Value::OidVector(_)))
-}
+use crate::array_shape::lower_bound as array_lower_bound;
 
 /// v7.39 (round 510) — `random(min, max)`: a uniform draw from the CLOSED
 /// range, answering in the operands' own type.
@@ -394,6 +391,9 @@ pub(crate) fn apply_function(
     } else {
         alloc::borrow::Cow::Borrowed(name)
     };
+    if let Some(out) = crate::array_shape::call(&name, args, ctx) {
+        return out;
+    }
     agg_support::call(&name, args, ctx).unwrap_or_else(|| apply_function_lower(&name, args, ctx))
 }
 
@@ -4745,8 +4745,8 @@ pub(super) fn apply_builtin(
             let n = i32::try_from(len).unwrap_or(i32::MAX);
             Ok(Value::Int(n))
         }
-        // `array_fill(value, dims [, lower_bounds])`: 1-D and 2-D; the lower
-        // bounds are ignored, SPG's arrays starting at 1
+        // `array_fill(value, dims)`: 1-D and 2-D (a 1-D fill's lower bound is
+        // set by `array_shape::call`)
         ids::array_fill => {
             if args.len() != 2 && args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_fill"), types: arg_type_list(args) });
@@ -4852,9 +4852,8 @@ pub(super) fn apply_builtin(
                     ),
                 });
             };
-            // PG: an empty array has *no* dimensions, so
-            // `array_length('{}'::int[], 1)` is NULL — not 0.
-            if dim != 1 || len == 0 {
+            // `'{}'` has no dimensions, so its length is NULL, not 0
+            if dim != 1 || (len == 0 && !matches!(args[0], Value::Shaped(_))) {
                 return Ok(Value::Null);
             }
             let n = i32::try_from(len).unwrap_or(i32::MAX);
@@ -4924,9 +4923,8 @@ pub(super) fn apply_builtin(
             match &args[0] {
                 Value::Null => Ok(Value::Null),
                 other => match array_len(other) {
-                    // PG: an empty array has no dimensions → NULL; a 1-D
-                    // array → 1.
-                    Some(0) => Ok(Value::Null),
+                    // `'{}'` has no dimensions
+                    Some(0) if !matches!(other, Value::Shaped(_)) => Ok(Value::Null),
                     Some(_) => Ok(Value::Int(1)),
                     None => Err(EvalError::TypeMismatch {
                         detail: format!(
@@ -5398,6 +5396,7 @@ pub(super) fn apply_builtin(
         // `SET arr[lo:hi] = src` (a NULL `hi` is `arr[lo:]`): the slice is
         // replaced in place, a shorter source is an error, a longer one is
         // cut to the slice, a slice past the end pads with NULLs
+        ids::__json_array_text => crate::json_populate::call(args),
         ids::__array_assign_slice => {
             if args.len() != 4 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("__array_assign_slice"), types: arg_type_list(args) });
@@ -5958,19 +5957,15 @@ pub(super) fn apply_builtin(
             if matches!(args[0], Value::Null) || matches!(args[1], Value::Null) {
                 return Ok(Value::Null);
             }
-            let len = match &args[0] {
-                Value::TextArray(items) => items.len(),
-                Value::IntArray(items) => items.len(),
-                Value::BigIntArray(items) => items.len(),
-                other => {
-                    return Err(EvalError::TypeMismatch {
-                        detail: format!(
-                            "generate_subscripts() first arg must be an array, got {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    });
-                }
+            let Some(len) = array_len(&args[0]) else {
+                return Err(EvalError::TypeMismatch {
+                    detail: format!(
+                        "generate_subscripts() first arg must be an array, got {}",
+                        crate::conversions::pg_type_name_for_error_opt(args[0].data_type())
+                    ),
+                });
             };
+            let lower = array_lower_bound(&args[0]);
             let dim = match &args[1] {
                 Value::Int(n) => i64::from(*n),
                 Value::SmallInt(n) => i64::from(*n),
@@ -5997,7 +5992,7 @@ pub(super) fn apply_builtin(
                 }
             };
             let mut subs: alloc::vec::Vec<Option<i32>> = if dim == 1 {
-                (1..=len as i32).map(Some).collect()
+                (lower..lower + len as i32).map(Some).collect()
             } else {
                 alloc::vec::Vec::new()
             };

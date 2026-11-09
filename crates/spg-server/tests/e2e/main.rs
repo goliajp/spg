@@ -38,6 +38,7 @@ mod e2e_analysis_time_errors_900;
 )]
 mod e2e_application_name;
 mod e2e_array_agg_of_arrays_920;
+mod e2e_array_bounds_920;
 mod e2e_array_columns_920;
 mod e2e_array_concat_920;
 mod e2e_array_fill_920;

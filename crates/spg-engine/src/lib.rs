@@ -39,6 +39,7 @@ mod ambiguity;
 pub(crate) mod amcheck;
 mod arbiter_deferrable;
 mod array_order;
+mod array_shape;
 mod array_stack;
 mod assignment;
 mod attribute_calls;
@@ -182,6 +183,7 @@ mod joinfold;
 pub mod json;
 mod json_args;
 pub mod json_errors;
+mod json_populate;
 mod languages;
 mod large_object_acl;
 pub mod largeobject;
@@ -523,11 +525,8 @@ pub enum EngineError {
     /// A SELECT's materialised rows would pass `max_query_bytes` (the cap):
     /// bytes, since one row can be a multi-MB body.
     QueryBytesExceeded(usize),
-    /// v4.5: cooperative cancellation — the host (server's
-    /// per-query watchdog) set the cancel flag while a long-running
-    /// SELECT / UPDATE / DELETE was scanning rows. The partial work
-    /// is discarded; the caller should surface this as a timeout
-    /// to the client.
+    /// The host set the cancel flag while a statement was scanning rows;
+    /// its partial work is discarded, and the client sees a timeout.
     Cancelled,
     /// v7.39 (round 318, V51) — MySQL `KILL <id>` naming an id no live
     /// connection carries. MariaDB 11: `ERROR 1094 (HY000) Unknown thread

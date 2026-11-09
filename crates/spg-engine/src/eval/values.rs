@@ -286,9 +286,7 @@ pub fn value_to_text_typed_styled(
 /// `value_to_text` is the default-style shorthand.
 pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> String {
     match v {
-        // v7.5.0 — Value is #[non_exhaustive]; any future variant
-        // without explicit text rendering hits the Debug fallback
-        // at the end.
+        Value::Shaped(a) => crate::array_shape::text(a, style),
         Value::SmallInt(n) => format!("{n}"),
         Value::Int(n) => format!("{n}"),
         Value::BigInt(n) => format!("{n}"),
@@ -450,7 +448,6 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
         Value::BytesArray(items) => crate::eval::format_bytea_array(items),
         Value::IntervalArray(items) => crate::eval::format_interval_array_styled(items, style),
         Value::MoneyArray(items) => crate::conversions::format_money_array(items),
-        // v7.37.5 ε — geometry canonical PG text.
         Value::Point(p) => crate::conversions::format_point(*p),
         Value::Lseg(a, b) => crate::conversions::format_lseg(*a, *b),
         Value::Path { points, closed } => crate::conversions::format_path(points, *closed),
@@ -500,6 +497,7 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
 /// array_ndims / array_dims / cardinality) stay uniform.
 pub(crate) fn array_len(v: &Value) -> Option<usize> {
     match v {
+        Value::Shaped(a) if a.dims.len() == 1 => array_len(&a.items),
         Value::TextArray(items)
         | Value::VarcharArray(items)
         | Value::CharArray(items)
@@ -585,6 +583,7 @@ pub(crate) fn array_element_at(v: &Value, pos: usize) -> Option<Value<'static>> 
         };
     }
     match v {
+        Value::Shaped(a) if a.dims.len() == 1 => array_element_at(&a.items, pos),
         Value::TextArray(items) | Value::VarcharArray(items) => {
             nth!(items, |s| Value::Text(Cow::Owned(s.clone())))
         }

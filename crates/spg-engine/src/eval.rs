@@ -1126,12 +1126,8 @@ fn mysql_bit_u64(v: &Value<'_>) -> Option<u64> {
     }
 }
 
-/// A MySQL bitwise result — a `BIGINT UNSIGNED`. It stays a signed
-/// `BigInt` while it fits (so an integer-context consumer — MAKE_SET
-/// bits, ELT / SUBSTRING / REPEAT counts — still takes it); a value past
-/// `i64::MAX` (a set bit 63, e.g. `~5`) has no signed integer type, so it
-/// becomes a scale-0 NUMERIC, which holds the whole `0..=2^64-1` range and
-/// renders as the plain integer MySQL prints.
+/// A MySQL bitwise result, a `BIGINT UNSIGNED`: a `BigInt` while it fits,
+/// past `i64::MAX` (`~5`) a scale-0 NUMERIC, printed as the plain integer.
 fn u64_as_value(n: u64) -> Value<'static> {
     match i64::try_from(n) {
         Ok(v) => Value::BigInt(v),
@@ -1347,12 +1343,9 @@ fn non_boolean_literal_type(e: &Expr) -> Option<&'static str> {
     }
 }
 
-/// `AND` / `OR` as PG evaluates them: left first, and the right side only
-/// when it can still decide, so `WHERE x <> 0 AND 1/x > 0` works and
-/// `false AND (1/0 = 0)` is `f`. The right side's type is still checked
-/// up front (PG checks types before running): `false AND 1` is refused,
-/// while a type the describer cannot name is left alone. Out of line so it
-/// costs `eval_expr` no stack frame.
+/// `AND` / `OR` as PG evaluates them: the right side only when it can still
+/// decide (`false AND (1/0 = 0)` is `f`), its type checked up front all the
+/// same (`false AND 1` is refused). Out of line, to keep `eval_expr` small.
 #[inline(never)]
 fn eval_connective(
     lhs: &Expr,
@@ -2297,11 +2290,7 @@ fn apply_one_subscript(
             });
         }
     };
-    // PG's catalog vectors (`indkey[0]`) subscript from 0, arrays from 1
-    let lower = i64::from(!matches!(
-        target_v,
-        Value::Int2Vector(_) | Value::OidVector(_)
-    ));
+    let lower = i64::from(crate::array_shape::lower_bound(&target_v));
     if i < lower {
         return Ok(Value::Null);
     }
@@ -2408,9 +2397,21 @@ fn eval_cast_arm(
     if !ctx.mysql_dialect && !matches!(v, Value::Null) {
         cast_exists::refuse_missing(expr, target, &v, ctx.columns)?;
     }
-    if let Some(r) = reg_arrays::cast_arm(&v, target, |l, to| {
-        eval_cast_arm(&Expr::Literal(l), to, row, ctx)
-    }) {
+    let reg_cast = |v: &Value<'static>| {
+        reg_arrays::cast_arm(v, target, |l, to| {
+            eval_cast_arm(&Expr::Literal(l), to, row, ctx)
+        })
+    };
+    let v = match reg_arrays::cast_target(target) {
+        Some(_) => match crate::array_shape::reshape(v, |items| {
+            reg_cast(&items).expect("a reg array target")
+        }) {
+            Ok(shaped) => return shaped,
+            Err(v) => v,
+        },
+        None => v,
+    };
+    if let Some(r) = reg_cast(&v) {
         return r;
     }
     // a name written with its schema is looked up through it
@@ -4715,12 +4716,8 @@ fn eval_extract_arm(
     extract_from_value(field, v, source, ctx)
 }
 
-/// v7.39 (round 595) — the field extraction, with the source value already
-/// in hand. Split out so the compiled-predicate program can pop the source
-/// off its stack instead of handing the whole node back to the interpreter:
-/// one non-compilable node used to disqualify the entire WHERE, and
-/// `WHERE extract(year FROM t) = 2020` was interpreting the column read and
-/// the comparison too. The body below is unchanged; it never touched `row`.
+/// The field extraction with the source value in hand, so a compiled
+/// predicate can hand it over from its stack.
 pub(crate) fn extract_from_value(
     field: &spg_sql::ast::ExtractField,
     v: Value<'static>,

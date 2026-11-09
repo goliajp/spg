@@ -64,6 +64,7 @@ pub mod segment;
 mod sequence;
 mod sequences;
 mod shadowing;
+mod shaped;
 pub mod signature;
 mod statistics_ext;
 mod text_kind;
@@ -97,6 +98,7 @@ pub use reg_kind::RegKind;
 pub use reg_seen::{note_reg_columns, note_reg_type, reg_columns_seen};
 pub use schema_acls::DefaultAclKey;
 pub use sequence::SequenceDef;
+pub use shaped::{ArrayDim, ShapedArray, shapeable};
 pub use statistics_ext::StatisticsExtDef;
 pub use text_kind::TextKind;
 pub use ts_configs::TsConfigDef;
@@ -328,14 +330,7 @@ pub enum DataType {
     /// the target column is BYTEA — TEXT columns leave the
     /// backslash sequence verbatim).
     Bytes,
-    /// v7.10.9: `TEXT[]` — single-dimension TEXT array. Elements
-    /// may be NULL (PG semantics). PG wire OID 1009. Literal
-    /// forms: `ARRAY['a', 'b', NULL]` and the PG external form
-    /// `'{a,b,NULL}'::TEXT[]`. Engine implements `= ANY(arr)`,
-    /// `<> ALL(arr)`, and 1-based indexing `arr[i]`. Catalog
-    /// FILE_VERSION 18+; older snapshots reject this DataType
-    /// (forward-only by design — TEXT[] columns aren't readable
-    /// on a pre-v7.10 binary).
+    /// `TEXT[]`, OID 1009; elements may be NULL.
     TextArray,
     /// v7.11.12: `INT[]` — single-dimension i32 array. PG wire
     /// OID 1007 (_int4). Same `ARRAY[...]` / `'{1,2,3}'::INT[]`
@@ -344,10 +339,7 @@ pub enum DataType {
     /// v7.11.12: `BIGINT[]` — single-dimension i64 array. PG
     /// wire OID 1016 (_int8). Catalog FILE_VERSION 19+.
     BigIntArray,
-    /// v7.39 (round 694) — `oid[]`. It exists for the reason
-    /// [`DataType::Oid`] does: mapping it onto `BigIntArray` answers
-    /// `pg_typeof('{1,2}'::oid[])` with `bigint[]`, which is the defect
-    /// round 667 closed for the scalar.
+    /// `oid[]`, its own type so `pg_typeof` names it (as [`DataType::Oid`]).
     OidArray,
     /// PG's `int2vector` (`pg_index.indkey`): an array of smallint for
     /// `= ANY`, printed space-separated without braces, subscripted from 0.
@@ -1094,6 +1086,8 @@ pub enum Value<'arena> {
     Reg(RegKind, i64, alloc::boxed::Box<str>),
     /// 9.2.0 — an array of reg* values, each with its oid and name.
     RegArray(RegElem, Vec<RegItem>),
+    /// An array whose shape is not one dimension from 1; see [`ShapedArray`].
+    Shaped(alloc::boxed::Box<ShapedArray>),
     /// v7.39 (round 512) — PG `xid` and `cid`, the transaction and command
     /// ids the `xmin` / `xmax` / `cmin` / `cmax` system columns carry.
     ///
@@ -1397,6 +1391,7 @@ impl<'arena> Value<'arena> {
             Self::RegProc(..) => Some(DataType::RegProc),
             Self::Reg(kind, ..) => Some(DataType::Reg(*kind)),
             Self::RegArray(e, _) => Some(DataType::RegArray(*e)),
+            Self::Shaped(a) => a.items.data_type(),
             Self::Null => None,
         }
     }
@@ -1487,6 +1482,7 @@ impl<'arena> Value<'arena> {
             Value::Reg(kind, oid, name) => Value::Reg(kind, oid, name),
             Value::RegType(oid, name) => Value::RegType(oid, name),
             Value::RegArray(e, items) => Value::RegArray(e, items),
+            Value::Shaped(a) => Value::Shaped(a),
             Value::Point(p) => Value::Point(p),
             Value::Lseg(a, b) => Value::Lseg(a, b),
             Value::Path { points, closed } => Value::Path { points, closed },
@@ -3248,6 +3244,7 @@ impl IndexKey {
             | Value::Json(_)
             | Value::TextArray(_)
             | Value::IntArray(_)
+            | Value::Shaped(_)
             | Value::BigIntArray(_)
             | Value::TsVector(_)
             | Value::TsQuery(_)

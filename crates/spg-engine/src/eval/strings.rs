@@ -541,6 +541,7 @@ pub(super) fn format_string(
 /// what real PostgreSQL emits (NOT SPG's UPPERCASE Display shape).
 pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
     match v {
+        Value::Shaped(a) => pg_typeof_name(&a.items),
         Value::Void => "void",
         Value::SmallInt(_) => "smallint",
         Value::Int(_) => "integer",
@@ -561,15 +562,8 @@ pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
         Value::Timestamp(_) => "timestamp without time zone",
         Value::Interval { .. } => "interval",
         Value::Json(_) => {
-            // SPG carries JSON and JSONB in the same Value::Json
-            // variant; without a column ty hint we cannot tell
-            // them apart at value level. Return "json" as the
-            // conservative answer (PG's pg_typeof on a literal
-            // `'{}'::json` returns "json"; the jsonb case is
-            // covered when an explicit ::jsonb cast lands as
-            // Value::Json too — see below override at call site).
-            // The eval-arm above for pg_typeof handles the
-            // disambiguation via Expr-shape probing.
+            // json and jsonb share Value::Json; the caller tells them
+            // apart from the expression
             "json"
         }
         Value::Bytes(_) => "bytea",

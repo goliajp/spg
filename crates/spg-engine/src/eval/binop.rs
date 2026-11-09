@@ -511,10 +511,7 @@ pub(crate) fn apply_binary(
         require_comparable(BinOp::Eq, &l, &r)?;
         return Ok(Value::Bool(!values_not_distinct(&l, &r)));
     }
-    // v7.38 (read01) — PG's array `||` treats a NULL array operand as an empty
-    // array (array_cat semantics), so `arr || NULL` and `NULL || arr` yield the
-    // array itself, not NULL. (A scalar `text || NULL` still propagates NULL;
-    // this only fires when the non-NULL side is an array.)
+    // an array `||` NULL is the array (array_cat's rule); text || NULL is NULL
     if let BinOp::Concat = op {
         if l.is_null() && super::values::array_len(&r).is_some() {
             return Ok(r);
@@ -526,6 +523,9 @@ pub(crate) fn apply_binary(
     // Everything else: any NULL operand → NULL.
     if l.is_null() || r.is_null() {
         return Ok(Value::Null);
+    }
+    if let Some(out) = crate::array_shape::binary(op, &l, &r) {
+        return out;
     }
     if let Some(out) = vectors::apply(op, &l, &r) {
         return out;
@@ -863,13 +863,7 @@ pub(crate) fn apply_binary(
     {
         return apply_binary_numeric(op, l, r);
     }
-    // Date / Timestamp arithmetic. PG semantics:
-    //   * date + int      → date  (int is days)
-    //   * int + date      → date
-    //   * date - int      → date
-    //   * date - date     → int   (days, signed)
-    //   * timestamp - timestamp → bigint (microseconds, signed)
-    // Other date/time math (`timestamp + int`, INTERVAL) lands later.
+    // date ± int days, date - date as days, timestamp - timestamp
     if let Some(result) = apply_binary_calendar(op, &l, &r)? {
         return Ok(result);
     }
@@ -2697,14 +2691,9 @@ fn apply_binary_numeric(
             if b == 0 {
                 return Err(EvalError::DivisionByZero);
             }
-            // `numeric / numeric` picks the result scale from
-            // `division_display_scale`, which keeps ~16 significant digits
-            // (matching PG's observable division scale), so `10::numeric / 3`
-            // yields 16 fractional digits (3.3333333333333333) rather than
-            // truncating to the operands' scale-0 (which silently gave `3`).
-            // v7.38 (read01, T3.C3) — when the scaled division overflows i128
-            // (large dividend × 10^rscale), promote to the arbitrary-precision
-            // path rather than erroring.
+            // the result scale keeps about 16 significant digits, as PG's
+            // division does (`10::numeric / 3` is 3.3333333333333333); a
+            // scaled division past i128 takes the arbitrary-precision path
             match crate::numeric::numeric_div(a, sa, b, sb) {
                 Some((scaled, scale)) => Ok(Value::Numeric {
                     scaled,
@@ -5906,6 +5895,12 @@ pub(super) fn compare(
     l: &Value<'_>,
     r: &Value<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    // an array with its own bounds orders by elements, then by bounds
+    if (matches!(l, Value::Shaped(_)) || matches!(r, Value::Shaped(_)))
+        && let Some(ord) = crate::array_order::array_order(l, r, crate::orderby::value_cmp)
+    {
+        return cmp_result(op, ord);
+    }
     // same-variant scalars first: none of the text, bignum or bpchar
     // pre-checks below can fire for them, and they dominate `compare`
     match (l, r) {
@@ -6128,11 +6123,7 @@ pub(super) fn compare(
         }
         // v7.17.0 — UUID byte-wise comparison; both sides UUID.
         (Value::Uuid(a), Value::Uuid(b)) => a.cmp(b),
-        // v7.17.0 — PG promotes a `text` literal compared against a
-        // `uuid` column into uuid (unknown-type literal inference).
-        // Without this, `WHERE id = '550e...'` falls through to the
-        // generic TypeMismatch — the application's literal becomes
-        // an error rather than a comparison.
+        // a text literal against a uuid is read as a uuid
         (Value::Uuid(a), Value::Text(b)) => {
             let bu = spg_storage::parse_uuid_str(b).ok_or_else(|| EvalError::TypeMismatch {
                 detail: format!("invalid input syntax for type uuid: {b:?}"),

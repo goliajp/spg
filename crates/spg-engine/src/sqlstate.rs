@@ -263,9 +263,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             // the subtransaction refusals, each in PG's words, all 25001
             || msg.contains("subtransaction")
             || msg.contains("cannot set transaction read-write mode")
-            // PG's PreventInTransactionBlock family — VACUUM, ALTER
-            // SYSTEM, CREATE DATABASE, the CONCURRENTLY index forms,
-            // DISCARD ALL. All 25001, all phrased this way.
+            // PreventInTransactionBlock: VACUUM, ALTER SYSTEM, CREATE DATABASE …
             || msg.contains("cannot run inside a transaction block") || msg.contains("cannot be executed from a function")
     {
         "25001"
@@ -308,9 +306,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("is not between 0 and 1")
             // r193 — numeric(p,s) precision overflow (PG's exact text).
             || msg.contains("numeric field overflow")
-            // v7.39 (round 467) — MySQL's unsigned arithmetic range check.
-            // MariaDB spells it 1690 / 22003; the mysqlwire errno map reads
-            // the SQLSTATE this assigns.
+            // MySQL's unsigned range check (MariaDB 1690 / 22003)
             || msg.contains("BIGINT UNSIGNED value is out of range")
     {
         "22003"
@@ -405,9 +401,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // exist`); matched past the error's class prefix
     } else if strip_error_class(&msg).starts_with("column ") && msg.ends_with(" does not exist") {
         "42703"
-    // constraint errors come before the table patterns, which their
-    // `for table "t"` would match; the duplicate-key 23505 message names a
-    // constraint too, so a duplicate one is keyed on "for relation/table"
+    // constraint errors before the table patterns their `for table "t"` would
+    // match; a duplicate key names a constraint too, so it is keyed on the table
     } else if ["constraint \"", "trigger \"", "rule \"", "policy \""]
         .iter()
         .any(|w| msg.contains(w))
@@ -482,8 +477,12 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else if msg.contains("null character not permitted")
         || msg.contains("requested character too large for encoding")
         || msg.contains("word is too long (")
+        || msg.contains("array bound is out of integer range")
+        || msg.contains("array upper bound is too large")
     {
         "54000"
+    } else if msg.contains("upper bound cannot be less than lower bound") {
+        "2202E"
     // bad setting values and function options: 22023
     } else if msg.contains("invalid value for parameter")
             || msg.contains("is outside the valid range for parameter")

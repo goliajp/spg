@@ -27,5 +27,6 @@ pub(crate) fn array_order(
             return Some(o);
         }
     }
-    Some(x.len().cmp(&y.len()))
+    let lower = crate::array_shape::lower_bound;
+    Some(x.len().cmp(&y.len()).then_with(|| lower(a).cmp(&lower(b))))
 }

@@ -1826,15 +1826,8 @@ impl Parser {
         if matches!(self.peek(), Token::Eof | Token::Semicolon) {
             return Ok(Statement::Empty);
         }
-        // v7.14.0 — pg_dump / mysqldump "noise" statements:
-        // catalog / metadata DDL that has no behavioural effect
-        // on SPG's single-schema, single-database, single-user
-        // model. Consume the whole statement up to the next
-        // semicolon / EOF and return Empty. This is broader than
-        // the per-keyword DROP / SET / COMMENT arms but lets the
-        // long tail of `LOCK TABLES`, `UNLOCK TABLES`, `GRANT`,
-        // `REVOKE`, `ALTER OWNER TO`, `\restrict`, `\unrestrict`,
-        // `BEGIN; COMMIT;` wrappers, etc. all pass through.
+        // dump "noise" with no effect here (`LOCK TABLES`, `\restrict` …):
+        // the statement up to the next semicolon is consumed as Empty
         if let Token::Ident(s) | Token::QuotedIdent(s) = self.peek() {
             let lc = s.to_ascii_lowercase();
             // v7.39 (read01 round 50) — COMMENT ON is a real statement now.
@@ -2738,16 +2731,7 @@ impl Parser {
                             "transaction_isolation".to_string(),
                         ))
                     }
-                    // v7.40.12 — PG's two-word spelling of the
-                    // `timezone` GUC, and the one psql's own `\timing`
-                    // era documentation and every ORM's dialect probe
-                    // send. Until now only the pgwire host recognised
-                    // it, in a shortcut that answered SHOW from a copy;
-                    // removing that shortcut moved the spelling here,
-                    // where the embedded API gets it too. Same shape as
-                    // the isolation-level arm above: `time` is a bare
-                    // ident, so without this the statement ended there
-                    // and `ZONE` was a syntax error.
+                    // `SHOW time zone`, PG's two-word spelling of `timezone`
                     "time"
                         if matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("zone")) =>
                     {
@@ -13108,21 +13092,20 @@ impl Parser {
                         "generate_series" if (2..=3).contains(&args.len()) => {
                             (None, Some(args.clone()))
                         }
-                        // v7.38 (read01) — generate_subscripts(arr, dim) in a
-                        // no-FROM projection yields the 1-based subscripts, i.e.
-                        // generate_series(1, array_length(arr, dim)); an invalid
-                        // dimension makes array_length NULL → 0 rows, as in PG.
-                        "generate_subscripts" if args.len() == 2 => (
-                            None,
-                            Some(alloc::vec![
-                                Expr::Literal(Literal::Integer(1)),
-                                Expr::FunctionCall {
-                                    syntax: CallSyntax::Written,
-                                    name: "array_length".to_string(),
-                                    args: args.clone(),
-                                },
-                            ]),
-                        ),
+                        // generate_subscripts(arr, dim) in a no-FROM projection is
+                        // generate_series(array_lower(..), array_upper(..)): no rows
+                        // for an empty array or a dimension it lacks
+                        "generate_subscripts" if args.len() == 2 => {
+                            let bound = |name: &str| Expr::FunctionCall {
+                                syntax: CallSyntax::Written,
+                                name: name.to_string(),
+                                args: args.clone(),
+                            };
+                            (
+                                None,
+                                Some(alloc::vec![bound("array_lower"), bound("array_upper")]),
+                            )
+                        }
                         // v7.38 (read01, T-srf) — string_to_table / regexp_split_to_table
                         // in a no-FROM projection unnest their *_to_array form.
                         "string_to_table" | "regexp_split_to_table" => {
@@ -19395,15 +19378,21 @@ impl Parser {
                 } else {
                     arg.clone()
                 };
+                let key = Box::new(Expr::Literal(Literal::String(col.clone())));
+                // an array column takes the JSON array element by element
+                let value = if matches!(&ty, CastTarget::TextArray | CastTarget::IntArray | CastTarget::BigIntArray)
+                    || matches!(&ty, CastTarget::Named(n) if n.ends_with("_array") || n.ends_with("[]"))
+                {
+                    Expr::FunctionCall {
+                        syntax: CallSyntax::Written,
+                        name: String::from("__json_array_text"),
+                        args: alloc::vec![Expr::Binary { lhs: Box::new(base), op: BinOp::JsonGet, rhs: key }],
+                    }
+                } else {
+                    Expr::Binary { lhs: Box::new(base), op: BinOp::JsonGetText, rhs: key }
+                };
                 SelectItem::Expr {
-                    expr: Expr::Cast {
-                        expr: Box::new(Expr::Binary {
-                            lhs: Box::new(base),
-                            op: BinOp::JsonGetText,
-                            rhs: Box::new(Expr::Literal(Literal::String(col.clone()))),
-                        }),
-                        target: ty,
-                    },
+                    expr: Expr::Cast { expr: Box::new(value), target: ty },
                     alias: Some(col),
                 }
             })

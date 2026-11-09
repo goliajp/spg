@@ -12486,9 +12486,7 @@ pub(crate) fn top_level_srf_kind(expr: &spg_sql::ast::Expr) -> Option<SrfKind> {
         return None;
     };
     let n = args.len();
-    // v7.38 (read01) — generate_subscripts(arr, dim) is set-returning in the
-    // SELECT list (it returned an array there before) and shares the unnest
-    // expansion machinery.
+    // generate_subscripts(arr, dim) expands like unnest
     if n == 1 && name.eq_ignore_ascii_case("unnest") {
         return Some(SrfKind::Unnest);
     }
@@ -12593,8 +12591,9 @@ pub(crate) fn top_level_srf_output(
             if !matches!(dim, Value::Int(1) | Value::BigInt(1) | Value::SmallInt(1)) {
                 return Ok(Vec::new());
             }
-            let len = array_value_to_elements(&arr)?.len();
-            Ok((1..=len).map(|i| Value::Int(i as i32)).collect())
+            let len = array_value_to_elements(&arr)?.len() as i64;
+            let lower = i64::from(crate::array_shape::lower_bound(&arr));
+            Ok((lower..lower + len).map(|i| Value::Int(i as i32)).collect())
         }
         // One Value per array element (`_text` → text / SQL NULL, plain → the
         // element's compact JSON text) — the element list the FROM-clause form
