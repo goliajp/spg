@@ -8736,15 +8736,16 @@ impl Parser {
                 limit_with_ties: false,
                 window_check_exprs: Vec::new(),
             };
-            // Each FROM-qualified column leaf of an assignment becomes a
-            // correlated scalar subquery; the target's own columns stay in
-            // the outer UPDATE (`SET v = v + u.bonus`). A whole-expression
-            // fallback covers the shapes the leaf walk does not split.
+            // Each FROM-qualified column leaf of an assignment becomes a correlated
+            // scalar subquery (the target's own columns stay outside); a target row
+            // several source rows match takes the first, as PG takes one of them
             let make_subq = |inner: Expr| {
-                Expr::ScalarSubquery(Box::new(sub_select(alloc::vec![SelectItem::Expr {
+                let mut sub = sub_select(alloc::vec![SelectItem::Expr {
                     expr: inner,
-                    alias: None,
-                }])))
+                    alias: None
+                }]);
+                sub.limit = Some(crate::ast::LimitExpr::Literal(1));
+                Expr::ScalarSubquery(Box::new(sub))
             };
             let assignments = assignments
                 .into_iter()
@@ -8760,12 +8761,7 @@ impl Parser {
                 }])),
                 negated: false,
             };
-            // v7.39 (round 241) — RETURNING may reference the FROM-list
-            // tables too (`RETURNING emp.id, dept.name`); the same
-            // leaf-to-correlated-subquery lowering the assignments get.
-            // Without it the qualifier died at eval with "unknown table
-            // qualifier". (RETURNING was parsed before this block — the
-            // lowering is a pure AST transformation.)
+            // RETURNING may read the FROM-list tables too, lowered as the assignments are
             if let Some(items) = returning.as_mut() {
                 for item in items.iter_mut() {
                     if let SelectItem::Expr { expr, .. } = item {
@@ -9035,7 +9031,8 @@ impl Parser {
                     having: None,
                     unions: Vec::new(),
                     order_by: Vec::new(),
-                    limit: None,
+                    // a row several source rows match reads the first
+                    limit: Some(crate::ast::LimitExpr::Literal(1)),
                     offset: None,
                     limit_with_ties: false,
                     window_check_exprs: Vec::new(),
