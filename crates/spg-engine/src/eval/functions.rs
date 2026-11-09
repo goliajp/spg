@@ -7690,9 +7690,7 @@ pub(super) fn apply_builtin(
             Ok(Value::Time(us))
         }
         ids::make_timestamp | ids::make_timestamptz => {
-            // v7.39 (round 221) — make_timestamptz takes an optional 7th
-            // arg: the zone the wall-clock fields are IN (result = that
-            // local time converted to UTC).
+            // make_timestamptz's optional 7th arg is the zone its fields are a wall clock in
             let tz_arg = if name == "make_timestamptz" && args.len() == 7 {
                 Some(args[6].clone())
             } else {
@@ -7737,20 +7735,12 @@ pub(super) fn apply_builtin(
                     });
                 }
             };
-            // v7.38 (read01) — validate the day against the month's real length
-            // (leap-aware), matching PG's out-of-range error instead of rolling
-            // an invalid date over (`make_timestamp(2024,2,30,...)` must fail).
+            // the day must exist in its month (`make_timestamp(2024,2,30,...)` fails)
             let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
             let max_day = match mo {
                 1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
                 4 | 6 | 9 | 11 => 30,
-                2 => {
-                    if leap {
-                        29
-                    } else {
-                        28
-                    }
-                }
+                2 => 28 + i64::from(leap),
                 _ => 0,
             };
             if !(1..=12).contains(&mo) || d < 1 || d > max_day {
@@ -7768,9 +7758,7 @@ pub(super) fn apply_builtin(
                 + h * 3_600_000_000
                 + mi * 60_000_000
                 + (s * 1_000_000.0) as i64;
-            // v7.39 (round 221) — the 7-arg form: `us` is local wall-clock
-            // in `tz`; convert to the UTC instant (DST-correct reverse
-            // lookup; fixed offsets resolve statically).
+            // the 7-arg form: `us` is a wall clock in `tz`
             if let Some(tzv) = tz_arg {
                 let Value::Text(z) = &tzv else {
                     return Err(EvalError::TypeMismatch {
@@ -7787,7 +7775,13 @@ pub(super) fn apply_builtin(
                 })?;
                 return Ok(Value::Timestamp(utc));
             }
-            Ok(Value::Timestamp(us))
+            // the 6-arg timestamptz form's fields are a wall clock in the session's zone
+            match ctx.session_zone().filter(|_| name == "make_timestamptz") {
+                Some(z) => ctx.zone_local_to_utc(z, us).map(Value::Timestamp).ok_or_else(|| {
+                    EvalError::TypeMismatch { detail: alloc::format!("time zone {z:?} not recognized") }
+                }),
+                None => Ok(Value::Timestamp(us)),
+            }
         }
         ids::make_interval => {
             // make_interval(years, months, weeks, days, hours,

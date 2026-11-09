@@ -2382,6 +2382,13 @@ fn eval_cast_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    // `timestamptz` by name, without a precision, is the type, read in the session's zone
+    if let CastTarget::Named(n) = target
+        && !n.contains('(')
+        && crate::conversions::type_name_to_data_type(n) == Some(spg_storage::DataType::Timestamptz)
+    {
+        return eval_cast_arm(expr, &CastTarget::Timestamptz, row, ctx);
+    }
     // a character type takes the text form `::text` gives, then its length
     if !ctx.mysql_dialect && cast_exists::is_character(target) {
         let text = eval_cast_arm(expr, &CastTarget::Text, row, ctx)?;
@@ -2592,10 +2599,7 @@ fn eval_cast_arm(
             }),
         };
     }
-    // v7.38 (read01, T22) — a numeric OID cast to regclass reverse-looks
-    // up the user relation name (PG's 16384+ band, assigned in
-    // table_names() order). System OIDs / non-matches fall through to
-    // the integer-rendering path in cast_value.
+    // a numeric OID cast to regclass names the relation; others render the number
     if matches!(target, CastTarget::RegClass) {
         // v7.39 (read01 ruleutils.c) — regclass is DUAL-shape: oid for
         // catalog joins (conrelid = 't'::regclass), name for display.
@@ -2705,10 +2709,8 @@ fn eval_cast_arm(
             _ => Ok(resolved),
         };
     }
-    // v7.39 (GUC knife 5) — text INPUT to date/timestamp under a
-    // non-MDY DateOrder disambiguates by the session order
-    // (`'01/02/2024'::date` is Feb 1 under DMY). The default MDY
-    // order flows through cast_value's parse_date_literal.
+    // text input to date/timestamp under a non-MDY DateOrder reads by it
+    // (`'01/02/2024'::date` is Feb 1 under DMY)
     if ctx.render_style.date_order != format::DateOrder::Mdy {
         match (&target, &v) {
             (CastTarget::Date, Value::Text(s)) => {
@@ -2842,12 +2844,10 @@ fn eval_cast_arm(
     {
         return Ok(Value::Timestamp(utc));
     }
-    // and the other direction: a timestamptz cast DOWN to a zone-free type reads the local clock in
-    // the session zone. `(TIMESTAMPTZ '2020-01-01 15:00:00Z')::date` answered 2020-01-01 in Tokyo
-    // where PG answers 2020-01-02 — a whole day out for every instant in the last nine hours of a
-    // UTC day, which is exactly the shape a daily report groups on. `now()::timestamp` likewise
-    // disagreed with `now() AT TIME ZONE <session zone>`, which PG defines to be the same value.
-    if matches!(target, CastTarget::Timestamp | CastTarget::Date)
+    // and the other direction: a timestamptz cast DOWN to a zone-free type (timestamp, date,
+    // time) reads the local clock in the session zone, as PG does
+    let to_time = matches!(target, CastTarget::Named(n) if crate::conversions::type_name_to_data_type(n) == Some(spg_storage::DataType::Time));
+    if (to_time || matches!(target, CastTarget::Timestamp | CastTarget::Date))
         && let Value::Timestamp(t) = &v
         && crate::describe::describe_expr(expr, ctx.columns)
             .is_some_and(|s| matches!(s.ty, spg_storage::DataType::Timestamptz))
@@ -2856,12 +2856,11 @@ fn eval_cast_arm(
         return Ok(match target {
             CastTarget::Date => i32::try_from(local.div_euclid(86_400_000_000))
                 .map_or(Value::Timestamp(local), Value::Date),
+            _ if to_time => Value::Time(local.rem_euclid(86_400_000_000)),
             _ => Value::Timestamp(local),
         });
     }
-    // v7.39 (GUC knife 3) — the out-function casts honour the
-    // session render style, like PG's date_out/interval_out/
-    // float8out under DateStyle/IntervalStyle/extra_float_digits.
+    // the out-function casts honour the session render style (DateStyle and the rest)
     if matches!(target, CastTarget::Text) {
         match &v {
             // v7.39 (round 524) — `bytea_out` is a render GUC too.

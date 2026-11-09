@@ -134,3 +134,46 @@ fn a_timestamptz_range_partition_reads_literals_in_the_sessions_zone() {
         .join("\n");
     assert!(plan.contains("ev1") && !plan.contains("ev2"), "{plan}");
 }
+
+/// A timestamptz read down to a time, built from fields, or a series bound
+/// given as text is a wall clock in the session's zone; SPG read each in
+/// UTC (`t::time` gave 06:30 for 01:30 in New York).
+#[test]
+fn times_fields_and_series_bounds_read_in_the_sessions_zone() {
+    let mut db = Database::open_in_memory();
+    db.execute("SET timezone = 'America/New_York'").unwrap();
+    db.execute("CREATE TABLE tz (id int, t timestamptz)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO tz VALUES (1, '2024-03-10 01:30'), (2, '2024-03-10 03:30'), \
+         (4, '2024-07-01 23:30'), (5, '2024-01-01 00:00+00')",
+    )
+    .unwrap();
+    let mut wrong = Vec::new();
+    for (sql, want) in [
+        (
+            "SELECT string_agg(t::time::text, ',' ORDER BY id) FROM tz",
+            "01:30:00,03:30:00,23:30:00,19:00:00",
+        ),
+        // 02:30 falls in the hour the clocks skip, read as PostgreSQL does
+        (
+            "SELECT make_timestamptz(2024, 3, 10, 2, 30, 0)::text",
+            "2024-03-10 03:30:00-04",
+        ),
+        (
+            "SELECT make_timestamptz(2024, 7, 1, 12, 0, 0)::text",
+            "2024-07-01 12:00:00-04",
+        ),
+        (
+            "SELECT string_agg(g::text, ',') FROM generate_series(timestamptz '2024-03-09', \
+             '2024-03-11', interval '1 day') g",
+            "2024-03-09 00:00:00-05,2024-03-10 00:00:00-05,2024-03-11 00:00:00-04",
+        ),
+    ] {
+        let got = db.query(sql).map(|r| r[0][0].clone());
+        if got.as_ref().ok() != Some(&Value::text(want)) {
+            wrong.push(format!("{sql}: {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
