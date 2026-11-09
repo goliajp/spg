@@ -144,9 +144,12 @@ pub(super) fn viewdef_columns(
 ) -> Vec<spg_storage::ColumnSchema> {
     let Some(cat) = cat else { return Vec::new() };
     let mut out: Vec<spg_storage::ColumnSchema> = Vec::new();
-    for name in core::iter::once(&from.primary.name).chain(from.joins.iter().map(|j| &j.table.name))
-    {
-        if let Some(t) = cat.get(name) {
+    // by the name as the body was bound (a written `public\0t` is stored as `t`),
+    // so the empty search path pg_dump sets still finds it
+    for r in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
+        use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of};
+        let key = qualified_key(schema_of(&r.name), bare_of(&r.name));
+        if let Some(t) = cat.get_written(&key, r.qualified || is_qualified(&r.name)) {
             out.extend(t.schema().columns.iter().cloned());
         }
     }

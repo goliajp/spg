@@ -216,9 +216,8 @@ fn needs_parens(e: &Expr, parent: Parent) -> bool {
                 } | Expr::Unary { op: UnOp::Not, .. }
             ) || is_any_all(e)
         }
-        // A cast is compound exactly when what it casts is —
-        // `a::text = t` against `((a + b)::text) = t`, both measured on
-        // PG 18.6 (the round-311 fixture reads the same off 18.4).
+        // a cast is compound exactly when what it casts is:
+        // `a::text = t` against `((a + b)::text) = t`
         Parent::Compare => match e {
             Expr::Cast { expr, .. } => {
                 matches!(expr.as_ref(), Expr::Binary { .. } | Expr::Unary { .. })
@@ -465,9 +464,8 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 .unwrap_or_default();
             format!("{q}.{}", c.name)
         }
-        // What a dump of either engine hands back: the forms above,
-        // already analyzed. Printed the same way, so a restored dump dumps
-        // to itself.
+        // what a dump of either engine hands back, printed the same way so
+        // a restored dump dumps to itself
         Expr::AnyAll {
             expr,
             op,
@@ -506,10 +504,11 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         }
         // PG spells a boolean constant in lower case, SPG's Display `TRUE`
         Expr::Literal(Literal::Bool(b)) => String::from(if *b { "true" } else { "false" }),
-        // an integer wider than int4 is a bigint constant
+        // an integer wider than int4 is a bigint constant, a negative one quoted
         Expr::Literal(Literal::Integer(n)) if i32::try_from(*n).is_err() => {
             format!("'{n}'::bigint")
         }
+        Expr::Literal(Literal::Integer(n)) if *n < 0 => format!("'{n}'::integer"),
         // an interval constant is its normal form, cast
         Expr::Literal(lit @ Literal::Interval { .. }) => format!(
             "'{}'::interval",

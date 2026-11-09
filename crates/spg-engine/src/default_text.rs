@@ -239,10 +239,11 @@ pub(super) fn nested(e: &Expr) -> String {
         Expr::Literal(Literal::Float(_) | Literal::NumericBig(_) | Literal::Numeric { .. }) => {
             number(e)
         }
-        // an integer wider than int4 is a bigint constant
+        // an integer wider than int4 is a bigint constant, and a negative one quoted
         Expr::Literal(Literal::Integer(n)) if i32::try_from(*n).is_err() => {
             alloc::format!("'{n}'::bigint")
         }
+        Expr::Literal(Literal::Integer(n)) if *n < 0 => alloc::format!("'{n}'::integer"),
         Expr::Literal(Literal::Bool(b)) => String::from(if *b { "true" } else { "false" }),
         Expr::Unary {
             op: UnOp::Neg,

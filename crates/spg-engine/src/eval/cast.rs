@@ -364,12 +364,8 @@ pub fn cast_value_ref_in(
         return Ok(Value::Null);
     }
     let v = super::array_cast::elementwise(v, target, mysql)?;
-    // 9.0.0 — `oidvector` and `int2vector` are arrays to every cast that
-    // takes one; PostgreSQL converts them element-wise. `indkey::int[]`
-    // and `indclass::oid[]` — the shape a schema-diff query uses to read
-    // an index — answered "::INT[] does not accept int2vector". The
-    // vector's own targets (`::text`, `::oidvector`) are unaffected: they
-    // do not reach here as an array target.
+    // `oidvector` and `int2vector` convert element-wise to an array target
+    // (`indkey::int[]`); their own targets never reach here as arrays
     let v = match (&v, array_element_cast_target(target)) {
         (Value::OidVector(items), true) => {
             Value::BigIntArray(items.iter().map(|n| Some(i64::from(*n))).collect())
@@ -603,13 +599,9 @@ pub fn cast_value_ref_in(
                 {
                     Ok(Value::RegType(n, name.into_boxed_str()))
                 } else if matches!(target, CastTarget::RegClass) {
-                    // 9.0.0 — an oid that names nothing is still a
-                    // regclass. PostgreSQL 18.6 renders `999999::regclass`
-                    // as `999999`, types it `regclass`, and casts it back
-                    // to 999999; this answered `text`, and a sort over it
-                    // ordered by the DECIMAL SPELLING. The catalog-aware
-                    // path one layer up resolves the ones that do name
-                    // something.
+                    // an oid that names nothing is still a regclass shown
+                    // as its number; the catalog-aware path one layer up
+                    // resolves the ones that name something
                     Ok(Value::RegClass(n, alloc::format!("{n}").into_boxed_str()))
                 } else {
                     Ok(Value::text(alloc::format!("{n}")))
@@ -2061,13 +2053,14 @@ fn cast_to_date(v: Value) -> Result<Value, EvalError> {
             if ranged.starts_with("date out of range") {
                 return Err(EvalError::TypeMismatch { detail: ranged });
             }
+            // the hint only for a month or day out of its universal range
             if super::format::date_text_is_field_shaped(&s) {
-                return Err(EvalError::TypeMismatch {
-                    detail: format!(
-                        "date/time field value out of range: {s:?}\n\
-                         HINT:  Perhaps you need a different \"DateStyle\" setting."
-                    ),
-                });
+                let detail = if ranged.starts_with("date/time field value out of range") {
+                    ranged
+                } else {
+                    format!("date/time field value out of range: {s:?}")
+                };
+                return Err(EvalError::TypeMismatch { detail });
             }
             Err(EvalError::TypeMismatch {
                 detail: format!("invalid input syntax for type date: {s:?}"),

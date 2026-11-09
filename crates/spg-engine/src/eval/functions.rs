@@ -3149,16 +3149,7 @@ pub(super) fn apply_builtin(
         }
         // v7.37.17 (17.6 siblings) — PG math functions.
         //
-        // ln(x)     — natural log
-        // log(x)    — log base 10 (PG default)
-        // log10(x)  — explicit log base 10
-        // log(b, x) — log base b (two-arg form)
-        // exp(x)    — e^x
-        // cbrt(x)   — cube root
-        // pi()      — π
-        // gcd(a, b) — greatest common divisor (BIGINT)
-        // lcm(a, b) — least common multiple (BIGINT)
-        // radians(x) / degrees(x)
+        // log(x) is base 10 as in PG; log(b, x) takes the base first
         ids::ln => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("ln"), types: arg_type_list(args) });
@@ -3296,7 +3287,15 @@ pub(super) fn apply_builtin(
                     let x = value_to_f64(v).ok_or_else(|| EvalError::TypeMismatch {
                         detail: alloc::format!("exp() needs numeric, got {}", crate::conversions::pg_type_name_for_error_opt(v.data_type())),
                     })?;
-                    Ok(Value::Float(f64_exp(x)))
+                    match f64_exp(x) {
+                        r if r.is_infinite() && x.is_finite() => Err(EvalError::TypeMismatch {
+                            detail: "value out of range: overflow".into(),
+                        }),
+                        r if r == 0.0 && x.is_finite() => Err(EvalError::TypeMismatch {
+                            detail: "value out of range: underflow".into(),
+                        }),
+                        r => Ok(Value::Float(r)),
+                    }
                 }
             }
         }
@@ -7140,17 +7139,10 @@ pub(super) fn apply_builtin(
                 _ => unreachable!(),
             }
         }
-        // MySQL time-of-day arithmetic — time_to_sec / sec_to_time /
-        // maketime / addtime / subtime / timediff / microsecond.
-        // SPG carries TIME as text; these parse '[-]H:MM:SS[.ffffff]'
-        // into signed microseconds and format back (hours may exceed
-        // 24, like MySQL's TIME type).
-        // v7.39 (round 418) — MySQL's TWO-argument `TIMESTAMP(date, time)`
-        // composes a DATETIME by adding the time to the date (the time may be
-        // negative or exceed 24h, rolling the date: `TIMESTAMP('2020-01-05',
-        // '25:00:00')` is 2020-01-06 01:00:00). The ONE-arg spelling is a
-        // cast and is handled before function dispatch, so only the 2-arg
-        // form lands here. MySQL only — PG has no `timestamp(a, b)` function.
+        // MySQL time-of-day arithmetic parses '[-]H:MM:SS[.ffffff]' into signed
+        // micros (hours may exceed 24). MySQL's two-argument `TIMESTAMP(date,
+        // time)` adds the time to the date, rolling it; the one-argument
+        // spelling is a cast handled before dispatch.
         ids::timestamp if ctx.mysql_dialect && args.len() == 2 => {
             if args.iter().any(|a| matches!(a, Value::Null)) {
                 return Ok(Value::Null);
@@ -7830,16 +7822,10 @@ pub(super) fn apply_builtin(
             if args.iter().any(|v| matches!(v, Value::Null)) {
                 return Ok(Value::Null);
             }
-            // v7.39 (round 350, M7) — a MONTH is a calendar month, not 30
-            // days. This arm multiplied months by 30 × 86_400_000_000, so
-            // `DATE_ADD('2024-01-31', INTERVAL 1 MONTH)` answered 2024-03-01
-            // where MariaDB 11 and PG 18.4 both answer 2024-02-29 (measured;
-            // the month is clamped to the target's last day). Silently, on
-            // every month-granular date shift there is. The `+ INTERVAL`
-            // OPERATOR was always right — this is the same helper it uses.
-            // v7.39 (round 373) — a DATE input plus a day-granular interval
-            // (no HH:MM:SS part) stays a DATE on MySQL, like DATE_SUB /
-            // ADDDATE already do; a time component lifts it to DATETIME.
+            // a month is a calendar month clamped to the target's last day
+            // (`'2024-01-31' + 1 month` is 2024-02-29), via the `+ INTERVAL`
+            // helper; a DATE plus a day-granular interval stays a DATE on
+            // MySQL, a time component lifts it to DATETIME
             let base_is_date = matches!(&args[0], Value::Date(_))
                 || matches!(&args[0], Value::Text(s) if !s.contains(':'));
             let base = match &args[0] {
@@ -9294,11 +9280,8 @@ pub(super) fn apply_builtin(
                     });
                 }
             };
-            let (y, m, d, ..) = parse_by_format(input, fmt).map_err(|e| {
-                EvalError::TypeMismatch {
-                    detail: alloc::format!("to_date(): {e}"),
-                }
-            })?;
+            let (y, m, d, ..) = parse_by_format(input, fmt)
+                .map_err(|e| EvalError::TypeMismatch { detail: alloc::format!("{e}") })?;
             Ok(Value::Date(super::days_from_civil(y, m, d)))
         }
         ids::to_timestamp => {
@@ -9320,9 +9303,7 @@ pub(super) fn apply_builtin(
                     }
                 };
                 let (y, m, d, h, mi, s, us) = parse_by_format(input, fmt)
-                    .map_err(|e| EvalError::TypeMismatch {
-                        detail: alloc::format!("to_timestamp(): {e}"),
-                    })?;
+                    .map_err(|e| EvalError::TypeMismatch { detail: alloc::format!("{e}") })?;
                 let days = i64::from(super::days_from_civil(y, m, d));
                 let micros = days * 86_400_000_000
                     + i64::from(h) * 3_600_000_000
@@ -11010,9 +10991,10 @@ pub(super) fn apply_builtin(
             }
             // Integer-exponent fast path.
             let y_int = y as i32;
+            // a finite base and exponent overflow or underflow as PG's float8 guard says
+            let checked = |r| crate::eval::binop::check_float8_range(r, x, y, "*").map(Value::Float);
             if (y_int as f64) == y && y.abs() < 1024.0 {
-                let result = f64_powi(x, y_int);
-                return Ok(Value::Float(result));
+                return checked(f64_powi(x, y_int));
             }
             // Fractional exponent — only defined for x >= 0 in real
             // arithmetic. Negative x raised to fractional power is
@@ -11028,7 +11010,7 @@ pub(super) fn apply_builtin(
             }
             // v7.39 (read01 round 79) — one correctly-rounded pow(), not
             // exp(y * ln(x)), which compounds two transcendentals' error.
-            Ok(Value::Float(super::math::f64_pow(x, y)))
+            checked(super::math::f64_pow(x, y))
         }
         // v7.37.17 (17.6 siblings) — div(y, x) — integer quotient
         // (truncated division). PG's div works on numeric; SPG
@@ -19123,6 +19105,15 @@ fn parse_by_format(input: &str, fmt: &str) -> Result<(i32, u32, u32, u32, u32, u
             .enumerate()
             .all(|(k, c)| hay.get(pos + k).is_some_and(|h| h.eq_ignore_ascii_case(&c)))
     }
+    // PG's words for a numeric field with no digits: the next `width` input
+    // characters, and the format token as written
+    fn not_an_integer(input: &[char], at: usize, width: usize, token: &[char]) -> String {
+        let chunk: String = input.iter().skip(at).take(width).collect();
+        let token: String = token.iter().collect();
+        alloc::format!(
+            "invalid value \"{chunk}\" for \"{token}\" DETAIL: Value must be an integer."
+        )
+    }
     fn take_digits(input: &[char], pos: &mut usize, max: usize) -> Option<u64> {
         // v7.39 (round 246) — PG's non-FX parsing is whitespace-elastic:
         // a numeric field skips any leading blanks in the input
@@ -19148,17 +19139,17 @@ fn parse_by_format(input: &str, fmt: &str) -> Result<(i32, u32, u32, u32, u32, u
         // Longest-token-first matching.
         if starts_with_ci(&fmt_bytes, fi, "IYYY") {
             let v = take_digits(&in_bytes, &mut ii, 4)
-                .ok_or_else(|| alloc::format!("expected ISO year digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 4, &fmt_bytes[fi..fi + 4]))?;
             year_token = Some((v as i32, 4));
             fi += 4;
         } else if starts_with_ci(&fmt_bytes, fi, "IW") {
             let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| alloc::format!("expected ISO week digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
             iso_week = Some(v as u32);
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "ID") {
             let v = take_digits(&in_bytes, &mut ii, 1)
-                .ok_or_else(|| alloc::format!("expected ISO day digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 1, &fmt_bytes[fi..fi + 2]))?;
             iso_day = Some(v as u32);
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "RM") {
@@ -19176,22 +19167,22 @@ fn parse_by_format(input: &str, fmt: &str) -> Result<(i32, u32, u32, u32, u32, u
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "J") {
             let v = take_digits(&in_bytes, &mut ii, 7)
-                .ok_or_else(|| alloc::format!("expected Julian day digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 7, &fmt_bytes[fi..fi + 1]))?;
             julian = Some(v as i64);
             fi += 1;
         } else if starts_with_ci(&fmt_bytes, fi, "YYYY") {
             let v = take_digits(&in_bytes, &mut ii, 4)
-                .ok_or_else(|| alloc::format!("expected year digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 4, &fmt_bytes[fi..fi + 4]))?;
             year_token = Some((v as i32, 4));
             fi += 4;
         } else if starts_with_ci(&fmt_bytes, fi, "YYY") {
             let v = take_digits(&in_bytes, &mut ii, 3)
-                .ok_or_else(|| alloc::format!("expected year digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 3, &fmt_bytes[fi..fi + 3]))?;
             year_token = Some((v as i32, 3));
             fi += 3;
         } else if starts_with_ci(&fmt_bytes, fi, "YY") {
             let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| alloc::format!("expected year digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
             year_token = Some((v as i32, 2));
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "CC") {
@@ -19199,7 +19190,7 @@ fn parse_by_format(input: &str, fmt: &str) -> Result<(i32, u32, u32, u32, u32, u
             // first year of that century ((cc-1)*100+1); combined with a
             // 1-2 digit year it supplies the high digits.
             let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| alloc::format!("expected century digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
             century = Some(v as i32);
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "MONTH") {
@@ -19225,14 +19216,14 @@ fn parse_by_format(input: &str, fmt: &str) -> Result<(i32, u32, u32, u32, u32, u
             fi += 3;
         } else if starts_with_ci(&fmt_bytes, fi, "MM") {
             let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| alloc::format!("expected month digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
             month = v as u32;
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "DDD") {
             // Day of year (1-366); resolved to month/day post-loop. Must
             // precede the `DD` arm which shares the prefix.
             let v = take_digits(&in_bytes, &mut ii, 3)
-                .ok_or_else(|| alloc::format!("expected day-of-year digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 3, &fmt_bytes[fi..fi + 3]))?;
             doy = Some(v as u32);
             fi += 3;
         } else if starts_with_ci(&fmt_bytes, fi, "WW") {
@@ -19241,17 +19232,17 @@ fn parse_by_format(input: &str, fmt: &str) -> Result<(i32, u32, u32, u32, u32, u
             // day is day-of-year (W-1)*7 + 1. Resolved to month/day post-loop
             // via the same `doy` path as DDD.
             let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| alloc::format!("expected week digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
             doy = Some((v as u32).saturating_sub(1) * 7 + 1);
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "DD") {
             let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| alloc::format!("expected day digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
             day = v as u32;
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "HH24") {
             let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| alloc::format!("expected hour digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 4]))?;
             hour = v as u32;
             fi += 4;
         } else if starts_with_ci(&fmt_bytes, fi, "HH12") || starts_with_ci(&fmt_bytes, fi, "HH") {
@@ -19261,13 +19252,13 @@ fn parse_by_format(input: &str, fmt: &str) -> Result<(i32, u32, u32, u32, u32, u
                 2
             };
             let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| alloc::format!("expected hour digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + width]))?;
             hour = v as u32;
             is_hh12 = true;
             fi += width;
         } else if starts_with_ci(&fmt_bytes, fi, "MI") {
             let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| alloc::format!("expected minute digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
             minute = v as u32;
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "SSSSS") || starts_with_ci(&fmt_bytes, fi, "SSSS")
@@ -19279,7 +19270,7 @@ fn parse_by_format(input: &str, fmt: &str) -> Result<(i32, u32, u32, u32, u32, u
                 4
             };
             let v = take_digits(&in_bytes, &mut ii, 5)
-                .ok_or_else(|| alloc::format!("expected seconds digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 5, &fmt_bytes[fi..fi + width]))?;
             let v = v as u32;
             hour = v / 3600;
             minute = (v / 60) % 60;
@@ -19287,17 +19278,17 @@ fn parse_by_format(input: &str, fmt: &str) -> Result<(i32, u32, u32, u32, u32, u
             fi += width;
         } else if starts_with_ci(&fmt_bytes, fi, "SS") {
             let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| alloc::format!("expected second digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
             second = v as u32;
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "US") {
             let v = take_digits(&in_bytes, &mut ii, 6)
-                .ok_or_else(|| alloc::format!("expected microsecond digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 6, &fmt_bytes[fi..fi + 2]))?;
             micros = v as u32;
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "MS") {
             let v = take_digits(&in_bytes, &mut ii, 3)
-                .ok_or_else(|| alloc::format!("expected millisecond digits at position {ii}"))?;
+                .ok_or_else(|| not_an_integer(&in_bytes, ii, 3, &fmt_bytes[fi..fi + 2]))?;
             micros = v as u32 * 1000;
             fi += 2;
         } else if starts_with_ci(&fmt_bytes, fi, "A.M.") || starts_with_ci(&fmt_bytes, fi, "P.M.") {

@@ -1691,17 +1691,9 @@ impl Parser {
     fn expect_ident_like(&mut self) -> Result<String, ParseError> {
         let first = match self.advance() {
             Token::Ident(s) | Token::QuotedIdent(s) => s,
-            // v7.37.43-T4 — PG-unreserved keywords are legal identifiers
-            // per PG's `pg_get_keywords()` classification. SPG tokenizes
-            // these as named variants for parsing leverage in the
-            // contexts that own them (`RELEASE SAVEPOINT`, `SHOW name`,
-            // `BEGIN`, etc.), but they MUST still be usable as table /
-            // column / alias names in DDL+DML. Sentori migrations like
-            // 0001_init.sql ship `release TEXT NOT NULL` in the events
-            // table — the `events.release` column carries the release
-            // identifier string. Pre-T4 this triggered "expected
-            // identifier, got Release" and blocked every drop-in user
-            // whose schema had a column / alias with one of these names.
+            // unreserved keywords (per `pg_get_keywords()`) are tokenized as
+            // their own variants for the statements that own them, but stay
+            // legal table / column / alias names (`release TEXT`)
             other if unreserved_keyword_text(&other).is_some() => {
                 unreserved_keyword_text(&other).unwrap()
             }
@@ -1973,15 +1965,8 @@ impl Parser {
                 self.parse_select_tail_into(&mut head)?;
                 Ok(Statement::Select(head))
             }
-            // `DO $$ … $$ [LANGUAGE plpgsql]`. The body is a dollar-quoted plpgsql block (lexer
-            // already collapsed `$$…$$` into a single Token::String). v7.16.2 — mailrs round-10
-            // A.2: parse the body as a real PlPgSqlBlock so the engine can EXECUTE it at top level
-            // instead of silently swallowing. Before v7.16.2 the parser threw the body away and the
-            // engine returned CommandOk for the entire DO; that turned `DO BEGIN … IF EXISTS ...
-            // THEN ALTER …; END $$` into a SEV-1 silent no-op (the IF + the rename were both
-            // invisible — mailrs's migrate-042 didn't actually run). Now the body parses +
-            // executes; EmbeddedSql inside the block runs immediately against the engine (not
-            // deferred — we're at top level, not inside a trigger row-write loop).
+            // `DO $$ … $$ [LANGUAGE plpgsql]`: the body parses as a real plpgsql block
+            // and executes at top level, its embedded SQL running immediately
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("do") => {
                 self.advance();
                 let body_token = self.pos;
@@ -21030,9 +21015,21 @@ impl Parser {
             self.advance();
             return Ok(Expr::Literal(Literal::Integer(folded)));
         }
-        // Unary minus binds tighter than `*`/`/` (now at prec 7 after
-        // `<->` slotted into 5 and arithmetic shifted up).
-        let e = self.parse_expr(9)?;
+        // and `-2147483648`, the one integer whose type the sign changes; a cast
+        // or subscript binds tighter (`-2147483648::int` is out of range)
+        if let Token::Integer(n) = self.peek()
+            && *n == 1 << 31
+            && !matches!(
+                self.tokens.get(self.pos + 1),
+                Some(Token::DoubleColon | Token::LBracket)
+            )
+        {
+            let folded = Literal::Integer(-*n);
+            self.advance();
+            return Ok(Expr::Literal(folded));
+        }
+        // unary minus binds tighter than `^` (rung 9): `-2 ^ 2` is 4
+        let e = self.parse_expr(10)?;
         Ok(Expr::Unary {
             op: UnOp::Neg,
             expr: Box::new(e),
@@ -21081,8 +21078,8 @@ impl Parser {
             // worked only because the lexer reads it as one signed literal;
             // `+ 1`, `+a`, `+(1)` and `1 + +1` were syntax errors, and both
             // PG18 and MariaDB take all of them. Binds like unary minus.
-            Token::Plus => self.parse_unary_op(UnOp::Plus, 9),
-            // Bitwise NOT binds like unary minus.
+            Token::Plus => self.parse_unary_op(UnOp::Plus, 10),
+            // bitwise NOT stays looser than `^`: `~2 ^ 2` is `~(2 ^ 2)`
             Token::Tilde => self.parse_unary_op(UnOp::BitNot, 9),
             // v7.39 (read01 geo_ops.c) — prefix `@@` is PG's geometric
             // "center of" operator; desugars to center(x). The whole arm

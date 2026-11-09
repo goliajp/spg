@@ -51,7 +51,7 @@ fn number_needs_cast(lit: &Literal, target: &str) -> bool {
     let is_number = is_exact_decimal || matches!(lit, Literal::Integer(_) | Literal::Float(_));
     // a minus is a node of its own, cast by the caller
     let non_negative = match lit {
-        Literal::Integer(n) => *n >= 0,
+        Literal::Integer(_) => true,
         Literal::Float(x) => *x >= 0.0,
         Literal::Numeric { unscaled, .. } => *unscaled >= 0,
         Literal::NumericBig(s) => !s.starts_with('-'),
@@ -110,8 +110,10 @@ pub(super) fn parameter_type(name: &str, n: usize, i: usize, arg: &Expr) -> Opti
     crate::default_text::argument_type(name, n, i)
 }
 
-/// A minus over a number literal, which PostgreSQL folds into a constant.
+/// A minus over a number literal, which PostgreSQL folds into a constant,
+/// or the one integer the parser folds itself (`-2147483648`).
 pub(super) fn negative(e: &Expr) -> bool {
-    matches!(e, Expr::Unary { op: UnOp::Neg, expr }
-        if crate::default_text::negative_constant(expr).is_some())
+    matches!(e, Expr::Literal(Literal::Integer(n)) if *n < 0)
+        || matches!(e, Expr::Unary { op: UnOp::Neg, expr }
+            if crate::default_text::negative_constant(expr).is_some())
 }

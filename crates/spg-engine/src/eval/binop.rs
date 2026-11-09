@@ -140,7 +140,7 @@ pub(super) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>,
             n.checked_neg()
                 .map(Value::Int)
                 .ok_or_else(|| EvalError::TypeMismatch {
-                    detail: "integer overflow on unary -".into(),
+                    detail: "integer out of range".into(),
                 })
         }
         (UnOp::Neg, Value::BigInt(n)) => {
@@ -158,7 +158,7 @@ pub(super) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>,
             n.checked_neg()
                 .map(Value::SmallInt)
                 .ok_or_else(|| EvalError::TypeMismatch {
-                    detail: "smallint overflow on unary -".into(),
+                    detail: "smallint out of range".into(),
                 })
         }
         (
@@ -856,20 +856,9 @@ pub(crate) fn apply_binary(
         // range arms below handle it.
         && !matches!(l, Value::Range { .. })
         && !matches!(r, Value::Range { .. })
-        // v7.37.15 — `||` is not arithmetic, whatever the operands are.
-        //
-        // This fast path keys on the OPERAND type and ignores the operator,
-        // so once `Value::Real` joined it (T-float4, 7c36d30d) a REAL on
-        // either side captured concatenation too: `'x' || score` reached
-        // `apply_binary_numeric`, which tried to read the TEXT side as a
-        // float and answered `cannot convert text to FLOAT`. The Concat arm
-        // below, which formats the number and joins, was unreachable for
-        // exactly the types that needed formatting.
-        //
-        // The asymmetry it left is what the drop-in panel saw: `|| MAX(d)`
-        // (BIGINT) worked, `|| 1.5` (a Float literal) worked, and only
-        // `|| score` (REAL) failed. Interval and Range already opt out of
-        // this path the same way.
+        // `||` is not arithmetic whatever the operands are: this path keys on
+        // the operand type, and without this `'x' || real_col` read the text
+        // side as a float. Interval and Range opt out the same way.
         && !matches!(op, BinOp::Concat)
     {
         return apply_binary_numeric(op, l, r);
@@ -2014,13 +2003,9 @@ pub(crate) fn apply_binary_interval(
                     .ok_or_else(|| EvalError::TypeMismatch {
                         detail: "INTERVAL ± INTERVAL micros overflows i64".into(),
                     })?;
-            // v7.38 (read01) — PG interval arithmetic is PURELY component-wise:
-            // it does NOT justify days ↔ micros, so `1 day - 2 hours` stays
-            // `1 day -02:00:00` (mixed sign) and `1 day - 26 hours` stays
-            // `1 day -26:00:00` (micros beyond a day). Months, days and micros
-            // each subtract independently; only explicit justify_* reshuffles
-            // them. (An earlier fix normalised at the day boundary, mistaking
-            // PG's `1 day -12:00:00` for an artefact — it is PG's real output.)
+            // interval arithmetic is component-wise and never justifies days
+            // against micros: `1 day - 26 hours` stays `1 day -26:00:00`, as
+            // in PG; only explicit justify_* reshuffles them
             let new_days = i32::try_from(raw_days).map_err(|_| EvalError::TypeMismatch {
                 detail: "INTERVAL ± INTERVAL day count exceeds i32".into(),
             })?;
@@ -3328,7 +3313,12 @@ fn array_contains_all(l: &Value<'_>, r: &Value<'_>) -> bool {
 /// legitimate) and additive cancellation to 0 pass through. Learned from
 /// read01 float.c study — a silent Inf is exactly the kind of quiet
 /// wrong answer SPG refuses to emit.
-fn check_float8_range(result: f64, a: f64, b: f64, op_name: &str) -> Result<f64, EvalError> {
+pub(crate) fn check_float8_range(
+    result: f64,
+    a: f64,
+    b: f64,
+    op_name: &str,
+) -> Result<f64, EvalError> {
     if result.is_infinite() && !a.is_infinite() && !b.is_infinite() {
         return Err(EvalError::TypeMismatch {
             detail: "value out of range: overflow".into(),
