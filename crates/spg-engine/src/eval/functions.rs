@@ -22,6 +22,7 @@ mod type_privilege_fns;
 mod user_call;
 mod user_typed_call;
 pub(crate) use user_call::user_variadic;
+mod text_case;
 pub(crate) mod user_first;
 mod viewdef;
 mod visibility;
@@ -3126,14 +3127,10 @@ pub(super) fn apply_builtin(
                     for ch in s.chars() {
                         if ch.is_alphanumeric() {
                             if at_word_start {
-                                for c in ch.to_uppercase() {
-                                    out.push(c);
-                                }
+                                out.push(text_case::upper_char(ch));
                                 at_word_start = false;
                             } else {
-                                for c in ch.to_lowercase() {
-                                    out.push(c);
-                                }
+                                out.push(text_case::lower_char(ch));
                             }
                         } else {
                             out.push(ch);
@@ -6558,6 +6555,7 @@ pub(super) fn apply_builtin(
             }
             match &args[0] {
                 Value::Null => Ok(Value::Null),
+                Value::Text(s) if !ctx.mysql_dialect => Ok(Value::text(text_case::upper(s))),
                 Value::Text(s) => Ok(Value::text(s.to_uppercase())),
                 // PG `upper(anyrange)` returns the upper bound (NULL for an
                 // empty or upper-unbounded range).
@@ -6600,16 +6598,7 @@ pub(super) fn apply_builtin(
             }
             match &args[0] {
                 Value::Null => Ok(Value::Null),
-                // v7.39 (round 521) — per CHARACTER, because
-                // `str::to_lowercase` applies Greek's final-sigma rule and
-                // PG's `lower` does not: measured, `lower('ΣΟΦΟΣ')` is
-                // `σοφοσ` there and this answered `σοφος`. Same reason
-                // `casefold` stopped using it.
-                Value::Text(s) => Ok(Value::text(
-                    s.chars()
-                        .flat_map(char::to_lowercase)
-                        .collect::<alloc::string::String>(),
-                )),
+                Value::Text(s) => Ok(Value::text(text_case::lower(s))),
                 // PG `lower(anyrange)` returns the lower bound (NULL for an
                 // empty or lower-unbounded range).
                 Value::Range { lower, empty, .. } => Ok(if *empty {

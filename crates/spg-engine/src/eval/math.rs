@@ -1,16 +1,7 @@
-//! no_std floating-point helpers (trunc / sqrt / exp / ln / powi /
-//! round / ceil / floor — bit-twiddling or Newton-iteration
-//! reimplementations of the `std`/libm methods unavailable under
-//! `no_std`) plus the process-static xorshift64* PRNG behind
-//! `random()` / `gen_random_uuid()`. The `f64_sqrt` / `f64_ceil` /
-//! `f64_floor` trio stays `pub(crate)` (re-exported from eval) for
-//! the aggregate stddev / percentile paths in `aggregate.rs`.
-//! Split out of `eval.rs` (cut 27).
+//! no_std floating-point helpers (trunc, sqrt, exp, ln, powi, round, ceil,
+//! floor) and the xorshift64* PRNG behind `random()` / `gen_random_uuid()`.
 
-/// no_std-compatible `trunc(x)` for f64 — truncate toward zero.
-/// `as i64 as f64` already truncates toward zero for the in-range
-/// case; the |x| > 2^53 branch returns x verbatim because the f64
-/// is already integer-precision.
+/// `trunc(x)` toward zero; past 2^53 an f64 is already integral.
 pub(super) fn f64_trunc(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() {
         return x;
@@ -24,16 +15,9 @@ pub(super) fn f64_trunc(x: f64) -> f64 {
 /// xorshift64* PRNG behind `random()` / `gen_random_uuid()`. Not
 /// cryptographically secure.
 ///
-/// r1051 — the state is THREAD-LOCAL under `std`, matching PG's
-/// per-backend `random()` semantics: `setseed()` and the test-mode
-/// seed affect the calling session's stream and no one else's. The
-/// first process-static version made `SPG_TEST_RANDOM_SEED` a
-/// cross-test hazard the moment the merged e2e binary ran in
-/// parallel (a seeded engine reset the stream under a concurrently
-/// running uuid-uniqueness test), which is the same defect PG's
-/// per-backend design exists to prevent. Streams on distinct threads
-/// start from distinct golden-ratio-salted states, so
-/// `gen_random_uuid` keeps its cross-thread collision freedom.
+/// The state is thread-local under `std`, as PG's is per backend: `setseed()`
+/// moves the calling session's stream alone, and streams on distinct threads
+/// start from distinct states, so `gen_random_uuid` does not collide.
 ///
 /// Under `no_std` there are no threads to separate; the process
 /// static remains.
@@ -370,6 +354,12 @@ pub(crate) fn f64_round_half_even(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() {
         return x;
     }
+    // a zero keeps the input's sign, as rint does: round(-0.4) is -0
+    let r = round_half_even_magnitude(x);
+    if r == 0.0 { r.copysign(x) } else { r }
+}
+
+fn round_half_even_magnitude(x: f64) -> f64 {
     let fl = f64_floor(x);
     let diff = x - fl;
     if diff < 0.5 {
