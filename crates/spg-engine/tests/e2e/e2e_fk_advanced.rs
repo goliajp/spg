@@ -36,19 +36,17 @@ fn self_ref_batch_insert_chain_within_one_statement() {
 }
 
 #[test]
-fn self_ref_forward_reference_in_same_batch_is_rejected() {
-    // Row referencing a LATER row in the same batch is not allowed
-    // — only backward references work (parent must appear first).
+fn self_ref_forward_reference_in_same_batch_is_accepted() {
+    // a row may name a LATER row of its own statement: PostgreSQL 18.6
+    // checks the key when the statement ends
     let mut eng = engine_with(&[
         "CREATE TABLE org (id INT NOT NULL, parent_id INT, \
          FOREIGN KEY (parent_id) REFERENCES org(id))",
         "CREATE INDEX org_pk ON org (id)",
     ]);
-    // (2, 3) references row 3 which hasn't appeared yet.
-    let r = eng.execute("INSERT INTO org VALUES (2, 3), (3, NULL)");
-    assert!(
-        matches!(r.as_ref().map_err(EngineError::innermost), Err(EngineError::Unsupported(s)) if s.to_lowercase().contains("foreign key"))
-    );
+    eng.execute("INSERT INTO org VALUES (2, 3), (3, NULL)")
+        .unwrap();
+    assert_eq!(count(&mut eng, "SELECT id FROM org"), 2);
 }
 
 #[test]

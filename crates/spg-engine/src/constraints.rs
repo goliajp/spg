@@ -3706,7 +3706,7 @@ pub(crate) fn enforce_fk_inserts(
     let mut pending = InFlight::default();
     let mut relies_on = Vec::new();
     for fk in fks {
-        let parent_is_self = fk.parent_table == child_table;
+        let parent_is_self = fk.parent_table == stored_key(catalog, child_table);
         let parent = if parent_is_self {
             // Self-ref: read the current state of the same table.
             // The mut borrow on child has been dropped by the caller.
@@ -3722,30 +3722,10 @@ pub(crate) fn enforce_fk_inserts(
                 })
             })?
         };
-        // v7.36 (cold-tier coverage) — composite FK check walks
-        // `parent.rows().iter()` looking for a tuple match. That
-        // skipped cold-tier parent rows, so a child INSERT whose
-        // matching parent had been frozen to cold raised
-        // `FOREIGN KEY violation: no parent row` falsely. Materialise
-        // the cold parent rows ONCE per FK (the composite path only
-        // — single-column FKs already ride `idx.lookup_eq` which
-        // surfaces both tiers).
-        // v7.40.11 — which index, if any, can answer the single-column
-        // fast path, and in what space its entries live. Decided once
-        // per FK rather than once per row.
-        //
-        // The probe was built straight from the value, so on a database
-        // with a locale collation — every shipped image — the parent's
-        // B-tree held ICU sort keys and this looked for raw text in it.
-        // A text FOREIGN KEY was therefore unusable: an INSERT naming a
-        // parent that exists was refused with
-        // `Key (pk)=(a) is not present in table "fk_p"`. Measured on
-        // 7.40.10 under `en_US.utf8`; correct under `C`, which is what
-        // every fixture in this tree runs.
-        //
-        // When no index can be probed correctly the FK is checked by the
-        // same row comparison the composite form uses — slower, and it
-        // compares VALUES, which is the answer.
+        // the composite check scans the parent's rows, cold ones included;
+        // the single-column one probes an index in the space its entries
+        // live in (ICU sort keys under a locale collation), once per FK, and
+        // without such an index compares values as the composite form does
         let single_probe: Option<(&spg_storage::Index, crate::index_access::ProbeSpace<'_>)> =
             if fk.local_columns.len() == 1 {
                 let parent_col = fk.parent_columns[0];
@@ -3823,13 +3803,10 @@ pub(crate) fn enforce_fk_inserts(
                     .iter()
                     .filter_map(spg_storage::RowLocator::as_hot)
                     .collect();
-                // v7.6.7 self-ref widening: also accept a match
-                // against earlier rows in this same batch when the
-                // FK points at the table being inserted into.
-                let present_in_batch = parent_is_self
-                    && rows[..batch_idx]
-                        .iter()
-                        .any(|earlier| earlier.get(parent_col) == Some(v));
+                // a self-reference may name any row of this statement, a later
+                // one or itself, as PG checks at the statement's end
+                let present_in_batch =
+                    parent_is_self && rows.iter().any(|r| r.get(parent_col) == Some(v));
                 let there = if present_in_batch || locators.iter().any(|loc| loc.as_hot().is_none())
                 {
                     KeyThere::Yes(None)
@@ -3913,7 +3890,7 @@ pub(crate) fn enforce_fk_inserts(
                     .collect();
 
                 let parent_match_in_batch = parent_is_self
-                    && rows[..batch_idx].iter().any(|earlier| {
+                    && rows.iter().any(|earlier| {
                         fk.parent_columns
                             .iter()
                             .enumerate()
@@ -4006,6 +3983,8 @@ pub(crate) enum FkChildAction {
 /// DELETE path skip snapshotting old-row values when no FK enforcement
 /// (and no trigger / RETURNING) will ever read them.
 pub(crate) fn any_fk_child_references(catalog: &Catalog, table_name: &str) -> bool {
+    let table_name = stored_key(catalog, table_name);
+    let table_name = table_name.as_str();
     catalog.table_names().into_iter().any(|child_name| {
         catalog.get(&child_name).is_some_and(|c| {
             c.schema()
@@ -4041,6 +4020,15 @@ impl ChildPlan {
     }
 }
 
+/// The catalog key of the table a statement names, which is what a foreign
+/// key records as its parent: in a database of its own the two differ
+/// (`p` against `x1\0public\0p`).
+fn stored_key(catalog: &Catalog, name: &str) -> String {
+    catalog
+        .get(name)
+        .map_or_else(|| String::from(name), |t| t.schema().name.clone())
+}
+
 pub(crate) fn plan_fk_parent_deletions(
     catalog: &Catalog,
     parent_table_name: &str,
@@ -4053,6 +4041,8 @@ pub(crate) fn plan_fk_parent_deletions(
     if to_delete_rows.is_empty() {
         return Ok(ChildPlan::Steps(Vec::new(), Vec::new()));
     }
+    let parent_table_name = stored_key(catalog, parent_table_name);
+    let parent_table_name = parent_table_name.as_str();
     let mut waits = InFlight::default();
     let mut removes = Vec::new();
     let mut delete_plan: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
@@ -4289,6 +4279,8 @@ pub(crate) fn plan_fk_parent_updates(
     if plan_with_old.is_empty() {
         return Ok(ChildPlan::Steps(Vec::new(), Vec::new()));
     }
+    let parent_table_name = stored_key(catalog, parent_table_name);
+    let parent_table_name = parent_table_name.as_str();
     let mut waits = InFlight::default();
     let mut removes = Vec::new();
     // per-child steps; UPDATE never deletes a child, so `delete_plan` stays empty
