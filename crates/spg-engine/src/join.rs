@@ -2990,7 +2990,7 @@ impl Engine {
                 {
                     let t = &from.primary;
                     let elem_dtype = t.generate_series_args.as_ref().map_or(DataType::Text, |a| {
-                        crate::describe::series::series_type(a, outer, self.active_catalog())
+                        crate::describe::series::series_type(a, outer, Some(self.active_catalog()))
                     });
                     let first = t
                         .unnest_column_aliases

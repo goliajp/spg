@@ -319,7 +319,7 @@ pub(crate) fn relation_columns(
             .cloned()
             .or_else(|| t.alias.clone())
             .unwrap_or_else(|| t.name.clone());
-        let ty = series::series_type(args, &[], catalog);
+        let ty = series::series_type(args, &[], Some(catalog));
         let mut cols = alloc::vec![ColumnSchema::new(first, ty, true)];
         if t.with_ordinality {
             let name = t
@@ -535,11 +535,8 @@ fn describe_select_items(
 /// A view's output columns, resolved from its stored body, by the name
 /// a statement writes.
 ///
-/// The namespace a view body resolves against is wider than the
-/// prepared-statement describe path builds: the primary may itself be a
-/// view (recurse), and joined tables contribute their columns too. An
-/// item that cannot be resolved collapses the whole list to empty,
-/// which the caller reports as "no columns known" rather than guessing.
+/// A view's columns, its FROM resolved through views and joins; empty when
+/// an item cannot be resolved, which the caller reports as unknown.
 pub(crate) fn describe_view_columns(catalog: &Catalog, view_name: &str) -> Vec<ColumnSchema> {
     describe_view_columns_depth(catalog, view_name, 0)
 }
@@ -1243,6 +1240,13 @@ fn function_return_shape(
         });
     }
     let (ty, nullable) = match lc.as_str() {
+        // a series of instants has its bounds' type
+        "generate_series"
+            if let ty @ (DataType::Timestamp | DataType::Timestamptz) =
+                series::series_type(args, schema_cols, None) =>
+        {
+            (ty, true)
+        }
         // a varchar array keeps its type; it is held as text
         "array_append" | "array_remove" | "array_cat"
             if first.as_ref().is_some_and(|f| f.ty == DataType::VarcharArray) =>
@@ -1532,13 +1536,7 @@ fn function_return_shape(
                 nullable: true,
             });
         }
-        // v7.39 (round 268) — sum / avg PROMOTE; they were lumped in
-        // with the pass-through math below and reported the argument's
-        // own type. The runtime has always promoted correctly
-        // (sum(int) really does return bigint), so this was a static
-        // description that disagreed with the value the engine sends —
-        // a driver that trusts the RowDescription decodes an int4 and
-        // gets eight bytes. All types measured on PG 18.4.
+        // sum / avg promote (sum(int) is bigint), as the values they send
         "sum" => {
             let inner = describe_expr(args.first()?, schema_cols)?;
             let ty = match inner.ty {

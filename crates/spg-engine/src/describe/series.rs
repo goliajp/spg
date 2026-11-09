@@ -6,11 +6,11 @@ use spg_storage::{Catalog, ColumnSchema, DataType};
 /// timestamptz for a timestamptz or date bound, timestamp for a timestamp,
 /// numeric, bigint, and integer for integers; bigint when a bound cannot be
 /// typed here.
-pub(crate) fn series_type(args: &[Expr], cols: &[ColumnSchema], cat: &Catalog) -> DataType {
+pub(crate) fn series_type(args: &[Expr], cols: &[ColumnSchema], cat: Option<&Catalog>) -> DataType {
     let bounds: Option<alloc::vec::Vec<DataType>> = args
         .iter()
         .take(2)
-        .map(|a| super::describe_expr_in(a, cols, Some(cat)).map(|s| s.ty))
+        .map(|a| super::describe_expr_in(a, cols, cat).map(|s| s.ty))
         .collect();
     let Some(bounds) = bounds else {
         return DataType::BigInt;
@@ -34,5 +34,24 @@ pub(crate) fn series_type(args: &[Expr], cols: &[ColumnSchema], cat: &Catalog) -
         DataType::Int
     } else {
         DataType::BigInt
+    }
+}
+
+/// The type of the values a set-returning call yields, where its arguments
+/// decide it: a series takes its bounds' type, unnest its array's element type.
+pub(crate) fn srf_call_type(
+    e: &Expr,
+    cols: &[ColumnSchema],
+    cat: Option<&Catalog>,
+) -> Option<DataType> {
+    let Expr::FunctionCall { name, args, .. } = e else {
+        return None;
+    };
+    match (name.to_ascii_lowercase().as_str(), args.as_slice()) {
+        ("generate_series", _) => Some(series_type(args, cols, cat)),
+        ("unnest", [a]) => {
+            super::describe_expr(a, cols).and_then(|c| super::array_element_type(c.ty))
+        }
+        _ => None,
     }
 }

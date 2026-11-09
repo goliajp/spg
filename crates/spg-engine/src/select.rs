@@ -198,13 +198,8 @@ impl Engine {
         stmt: &SelectStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        // 9.0.0 (S1) — a window function with no FROM runs over the one
-        // virtual row every FROM-less SELECT has: PostgreSQL 18.6
-        // answers `SELECT count(*) OVER ()` with 1, and SPG refused the
-        // statement. The row comes from a one-element `generate_series`,
-        // which this pipeline already knows how to read, so the whole
-        // window machinery works unchanged rather than growing a second
-        // path for the no-row case.
+        // with no FROM a window runs over the one virtual row, a
+        // one-element `generate_series` (`SELECT count(*) OVER ()` is 1)
         let synthetic_from;
         let from = match stmt.from.as_ref() {
             Some(f) => f,
@@ -433,13 +428,8 @@ impl Engine {
             else {
                 unreachable!("collect_window_nodes pushes only WindowFunction");
             };
-            // Compute (partition_key, order_key, original_index) for each row.
-            // v7.39 (round 593) — a key that is a plain column sits at the same
-            // position in every row, but was resolved BY NAME for each one. A
-            // per-library profile of `lag(id) OVER (ORDER BY id)` put
-            // `resolve_column` at 5.8% of the query on its own, with
-            // `rehydrate_cell` and the `eval_expr` dispatch behind it. Resolve
-            // once; anything that is not a plain column keeps the resolver.
+            // (partition_key, order_key, original_index) per row; a plain
+            // column key is resolved to its position once, not per row
             let p_bound: Vec<Option<usize>> = partition_by
                 .iter()
                 .map(|e| crate::orderby::bound_column_position(e, schema_cols, alias_opt))
@@ -629,15 +619,9 @@ impl Engine {
                     indexed.push((pkey, okey, i));
                 }
             }
-            // Sort by (partition_key, order_key). Partition key uses
-            // a stable encoded form; order key respects ASC/DESC.
-            // v7.39 (round 731) — with NO window ORDER BY the sort's only
-            // job was putting same-partition rows next to each other, and a
-            // 500k-row comparison sort is a spectacular way to hash-group:
-            // the panel's `sum(id) OVER (PARTITION BY g)` spent ~100 ms
-            // here. Group by encoded key instead, preserving row order
-            // inside each group — exactly what the stable sort preserved,
-            // so every function (row_number included) answers the same.
+            // sort by (partition_key, order_key); with no window ORDER BY the
+            // rows are grouped by encoded key instead, keeping their order in
+            // each group as the stable sort did
             if int_okey_fast && !int_okey_bailed {
                 // Already ordered by the i64 key above.
             } else if int_pkey_fast {
@@ -837,16 +821,8 @@ impl Engine {
         })
     }
 
-    /// Materialise the
-    /// `information_schema.*` / `pg_catalog.*` virtual views
-    /// the SELECT references, then re-execute the SELECT
-    /// against an enriched catalog where those views are real
-    /// tables. Same pattern as `exec_with_ctes`. The temp
-    /// engine carries `meta_views_materialised = true` so its
-    /// own meta-dispatch short-circuits — without that we'd
-    /// infinite-recurse since the temp catalog's view name
-    /// still starts with `__spg_info_` and re-triggers the
-    /// check.
+    /// Materialise the catalog views the SELECT reads and run it again over
+    /// them as real tables; `meta_views_materialised` stops the recursion.
     pub(crate) fn exec_select_with_meta_views(
         &self,
         stmt: &SelectStatement,
@@ -14454,12 +14430,16 @@ fn build_srf_plan(
     }
     let base_cols = ctx.columns.len();
     let mut ext_cols: Vec<ColumnSchema> = ctx.columns.to_vec();
-    for slot in 0..nodes.len() {
-        ext_cols.push(ColumnSchema::new(
-            alloc::format!("__srf_{slot}"),
-            DataType::Text,
-            true,
-        ));
+    for (slot, node) in nodes.iter().enumerate() {
+        // a timestamptz slot is typed before compiling: its values are timestamps
+        let tz = crate::describe::series::srf_call_type(node, ctx.columns, ctx.catalog)
+            == Some(DataType::Timestamptz);
+        let ty = if tz {
+            DataType::Timestamptz
+        } else {
+            DataType::Text
+        };
+        ext_cols.push(ColumnSchema::new(alloc::format!("__srf_{slot}"), ty, true));
     }
     // v7.39 (round 743) — compile the rewritten items against the
     // EXTENDED schema. The slot columns' declared type is a per-row
@@ -14622,10 +14602,24 @@ fn expand_srf_row_with(
     // Only the slots' element types depend on the row; the names and the
     // input schema around them do not.
     for (slot, list) in lists.iter().enumerate() {
-        plan.ext_cols[plan.base_cols + slot].ty = list
+        let seen = list
             .iter()
             .find_map(|v| v.data_type())
             .unwrap_or(DataType::Text);
+        // a timestamptz value is a timestamp's; the call says which it is
+        let declared = || {
+            crate::describe::series::srf_call_type(
+                &plan.nodes[slot],
+                &plan.ext_cols[..plan.base_cols],
+                ctx.catalog,
+            )
+        };
+        plan.ext_cols[plan.base_cols + slot].ty = match seen {
+            DataType::Timestamp if declared() == Some(DataType::Timestamptz) => {
+                DataType::Timestamptz
+            }
+            seen => seen,
+        };
     }
     let mut ext_ctx = ctx.clone();
     ext_ctx.columns = &plan.ext_cols;
