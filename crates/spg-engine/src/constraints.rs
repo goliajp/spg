@@ -153,10 +153,12 @@ pub(crate) fn resolve_foreign_key(
     Ok(spg_storage::ForeignKeyConstraint {
         name: fk.name,
         local_columns,
+        // the parent's catalog key, which every action matches the parent by
         parent_table: if is_self_ref {
             local_table_name.into()
         } else {
-            fk.parent_table
+            (catalog.get_written(&fk.parent_table, true))
+                .map_or_else(|| fk.parent_table.clone(), |t| t.schema().name.clone())
         },
         parent_columns,
         on_delete,
@@ -564,17 +566,9 @@ pub(crate) fn index_arbiter_hit(
     Ok(ArbiterHit::None)
 }
 
-/// v7.37.15 (Phase C.3) — does this BTree index locator point at a
-/// gate-on tombstone? A `RowLocator::Hot(i)` indexes into
-/// `table.headers()`; if that header is `is_deleted()` (`xmax !=
-/// XMAX_ALIVE`) the row was DELETE-tombstoned under the in-place
-/// write path (kept physically present, index entry left behind), so
-/// index-based existence checks (FK parent lookup, ON CONFLICT
-/// single-column) must treat it as ABSENT. Cold locators cannot be
-/// tombstoned in place, so they always count as present. Under the
-/// default gate (physical delete) no header is ever tombstoned, so
-/// this returns `false` for every hot locator and the gate-off path
-/// is byte-for-byte unchanged.
+/// Whether a hot index locator points at a row deleted in place, which an
+/// index-based existence check (an FK parent, ON CONFLICT) treats as absent;
+/// a cold locator is never tombstoned.
 fn locator_is_tombstoned(
     table: &spg_storage::Table,
     loc: &spg_storage::RowLocator,

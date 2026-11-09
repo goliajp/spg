@@ -1,11 +1,6 @@
-//! 9.0.0 (C9) — a relation's schema, and the key it is stored under.
+//! A relation's schema, and the key it is stored under.
 //!
-//! `CREATE SCHEMA` recorded a NAME and nothing else: the qualifier on
-//! `sa.t` was dropped at parse time, so `sa.t` and `sb.t` were ONE
-//! relation and a two-schema application read the other schema's rows.
-//! Measured 2026-09-21 against PostgreSQL 18.6.
-//!
-//! A relation now belongs to a schema, and the two travel together as
+//! A relation belongs to a schema, and the two travel together as
 //! one string — the KEY — so every map that is keyed by a relation name
 //! (the catalog itself, the dirty set, the sequence / view / index /
 //! comment / owner / ACL registries, a foreign key's target, the WAL and
@@ -72,6 +67,15 @@ pub fn database_key(database: &str, schema: &str, name: &str) -> String {
     out.push(SEP);
     out.push_str(name);
     out
+}
+
+/// The key of `name` beside the object keyed `key`: its database and schema.
+#[must_use]
+pub fn sibling_key(key: &str, name: &str) -> String {
+    match database_of(key) {
+        Some(db) => database_key(db, schema_of(key), name),
+        None => qualified_key(schema_of(key), name),
+    }
 }
 
 /// The database a key belongs to, or `None` for the datadir's own.
@@ -208,15 +212,8 @@ pub fn written_sql(key: &str, written_qualified: bool) -> String {
     crate::ast::quote_ident(key)
 }
 
-/// The key a relation name WRITTEN IN A STRING resolves to: the inverse
-/// of [`display_key`], for the places a client hands over a spelling
-/// rather than an identifier — `nextval('sa.s')`, `'sa.t'::regclass`,
-/// `pg_get_viewdef('sa.v')`.
-///
-/// 9.0.1 (C9) — one implementation, because there were two: `::regclass`
-/// built the key while `nextval` merely stripped a leading `public.`,
-/// which is what left `nextval('sa.s')` answering `relation "sa.s" does
-/// not exist` for a sequence that exists.
+/// The key a relation name written in a string resolves to, the inverse
+/// of [`display_key`]: `nextval('sa.s')`, `'sa.t'::regclass`.
 #[must_use]
 pub fn key_from_text(text: &str) -> String {
     let trimmed = text.trim();

@@ -78,7 +78,7 @@ impl Catalog {
             return self.in_this_database(written).into_owned();
         }
         self.path_key(written)
-            .unwrap_or_else(|| String::from(written))
+            .unwrap_or_else(|| self.in_this_database(written).into_owned())
     }
 
     /// The schema a [`Self::schema_key`] names, without its database.

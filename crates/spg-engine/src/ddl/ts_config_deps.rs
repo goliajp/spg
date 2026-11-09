@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Statement;
-use spg_sql::namespace::{display_key, qualified_key, schema_of, split_key};
+use spg_sql::namespace::{display_key, sibling_key, split_key};
 
 use super::ts_config_binding::{each_in_expr, each_in_select, key_in, qualified, written};
 use super::ts_configs::Found;
@@ -32,7 +32,7 @@ impl Reader {
 
     fn shown(&self) -> String {
         match self {
-            Self::Index { table, name } => display_key(&qualified_key(schema_of(table), name)),
+            Self::Index { table, name } => display_key(&sibling_key(table, name)),
             Self::View { key, .. } => display_key(key),
         }
     }
@@ -70,7 +70,7 @@ impl Engine {
         for reader in readers {
             match reader {
                 Reader::Index { table, name } => {
-                    let name = qualified_key(schema_of(&table), &name);
+                    let name = sibling_key(&table, &name);
                     self.exec_drop_index(name, true, None)?;
                 }
                 Reader::View {
@@ -129,7 +129,7 @@ impl Engine {
         // made first, listed first, as PostgreSQL lists dependents
         out.sort_by_key(|r| {
             let key = match r {
-                Reader::Index { table, name } => qualified_key(schema_of(table), name),
+                Reader::Index { table, name } => sibling_key(table, name),
                 Reader::View { key, .. } => key.clone(),
             };
             crate::system_catalog::relation_oid(cat, &key)

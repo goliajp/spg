@@ -199,7 +199,9 @@ impl Engine {
                     let (base, array) = element_of(cat, ty);
                     let array = if array.is_empty() { "" } else { "_array" };
                     let written = spg_sql::namespace::qualified_key(schema_of(base), bare_of(base));
-                    if is_qualified(base) && written == key {
+                    // a type named in this database's body, its key carrying the database
+                    let names = written == key || cat.user_type_key(base).as_deref() == Some(key);
+                    if is_qualified(base) && names {
                         hit = true;
                         if let Some(to) = &to {
                             *ty = alloc::format!("{to}{array}");

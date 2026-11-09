@@ -153,7 +153,9 @@ impl Engine {
                     && col.identity.is_none()
                     && col.default_text.is_none()
                     && format!("{table}_{}_seq", col.name) == key;
-                let named = col.default_text.as_deref().and_then(nextval_target);
+                // the default names the sequence as written; its key carries the database
+                let named = (col.default_text.as_deref().and_then(nextval_target))
+                    .map(|n| cat.stored_relation_key(&n));
                 if !serial && named.as_deref() != Some(key) {
                     continue;
                 }
@@ -179,7 +181,11 @@ impl Engine {
             let defaults = cat.view_defaults_of(oid);
             let cols = crate::describe::describe_view_key_columns(cat, view);
             for (at, text) in defaults {
-                if nextval_target(text).as_deref() != Some(key) {
+                if nextval_target(text)
+                    .map(|n| cat.stored_relation_key(&n))
+                    .as_deref()
+                    != Some(key)
+                {
                     continue;
                 }
                 let column = cols.get(usize::from(*at)).map_or("", |c| c.name.as_str());

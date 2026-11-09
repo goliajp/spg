@@ -101,7 +101,7 @@ fn qualify_table_ref(t: &mut TableRef, cat: &Catalog, ctes: &[String]) {
     }
 }
 
-fn is_plain_relation_ref(t: &TableRef) -> bool {
+pub(crate) fn is_plain_relation_ref(t: &TableRef) -> bool {
     t.lateral_subquery.is_none()
         && t.unnest_expr.is_none()
         && t.generate_series_args.is_none()
@@ -157,11 +157,9 @@ fn path_order(cat: &Catalog) -> Vec<String> {
     cat.effective_search_path()
 }
 
-/// 9.0.2 (C9) — how a deparse WRITES a relation: bare when the
-/// session's search path reaches that very relation by its bare name,
-/// qualified by its own schema otherwise. `public_hidden` is the
-/// `search_path = ''` case `pg_dump` runs under, where even `public`
-/// is off the path. A key that keeps `public`; `None` for no relation.
+/// How a deparse writes a relation: bare when the session's path reaches it
+/// by that name, else by its schema (`public` too when `public_hidden`, the
+/// empty path pg_dump runs under); `None` for no relation.
 pub(crate) fn written_relation_name(
     cat: &Catalog,
     name: &str,
@@ -179,7 +177,10 @@ pub(crate) fn written_relation_name(
         || (cat.path_key(&bare).is_none()
             && path_order(cat)
                 .into_iter()
-                .map(|s| spg_sql::namespace::qualified_key(&s, &bare))
+                .map(|s| {
+                    cat.in_this_database(&spg_sql::namespace::qualified_key(&s, &bare))
+                        .into_owned()
+                })
                 .find(|k| {
                     crate::sequence::implicit_sequences(cat)
                         .iter()
@@ -199,7 +200,7 @@ pub(crate) fn written_relation_name(
 
 /// Every relation reference a SELECT makes, subqueries and CTE bodies
 /// included, with the CTE names in scope at that reference.
-fn for_each_relation_ref(
+pub(crate) fn for_each_relation_ref(
     s: &mut SelectStatement,
     outer_ctes: &[String],
     f: &mut dyn FnMut(&mut TableRef, &[String]),
@@ -349,11 +350,9 @@ fn written_regclass_literal(cat: &Catalog, rel: &str, public_hidden: bool) -> Op
     Some(spg_sql::keywords::quote_key(&written))
 }
 
-/// 9.0.2 (C9) — `pg_get_expr` under a path that DOES reach `public`: a
-/// relation named in a `::regclass` literal is still written by its own
-/// schema's visibility. PostgreSQL 18.6 writes a serial default in `zz`
-/// as `nextval('zz.s_id_seq'::regclass)` until `zz` joins the path, and
-/// `nextval('s_id_seq'::regclass)` after. `true` when anything changed.
+/// A `::regclass` literal's relation written by its own schema's visibility
+/// (`nextval('zz.s_id_seq'::regclass)` until `zz` is on the path); `true`
+/// when anything changed.
 pub(crate) fn write_regclass_for_path(e: &mut Expr, cat: &Catalog) -> bool {
     let changed = core::cell::Cell::new(false);
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(

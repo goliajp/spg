@@ -114,8 +114,7 @@ impl Engine {
         let key = cat
             .user_type_key(name)
             .unwrap_or_else(|| spg_sql::namespace::unreached_key(name));
-        let renamed =
-            spg_sql::namespace::qualified_key(spg_sql::namespace::schema_of(&key), new_name);
+        let renamed = spg_sql::namespace::sibling_key(&key, new_name);
         if type_name_taken(cat, &renamed) {
             return Err(type_exists(&renamed));
         }

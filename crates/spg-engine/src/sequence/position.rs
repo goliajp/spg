@@ -154,9 +154,11 @@ impl Engine {
         if self.active_catalog().has_sequence(seq_name) {
             return;
         }
+        // an implicit sequence is named from its table's key, the database's included
+        let want = self.active_catalog().stored_relation_key(seq_name);
         let Some(def) = implicit_sequences(self.active_catalog())
             .into_iter()
-            .find(|d| d.name == seq_name)
+            .find(|d| d.name == seq_name || d.name == want)
         else {
             return;
         };

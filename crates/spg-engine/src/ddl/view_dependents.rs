@@ -18,6 +18,8 @@ impl Engine {
             let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
                 return false;
             };
+            // the body's names as catalog keys, which carry a created database's name
+            key_relations(&mut sel, self.active_catalog());
             crate::substitute::select_reads_relation(&mut sel, target)
         };
         let mut found: Vec<(alloc::string::String, alloc::string::String)> = Vec::new();
@@ -161,7 +163,33 @@ impl Engine {
         fks.sort_by_key(|(oid, _)| *oid);
         let mut fks = fks.into_iter().peekable();
         let mut out = Vec::new();
-        for (dep, on) in deps {
+        // depth first, each level by when it was made: a view, then the views over it
+        let oid = |k: &str| crate::system_catalog::relation_oid(cat, k);
+        let mut ordered: Vec<&(String, String)> = Vec::new();
+        let mut stack: Vec<&str> = alloc::vec![key];
+        while let Some(at) = stack.pop() {
+            let mut level: Vec<&(String, String)> = deps
+                .iter()
+                .filter(|(_, on)| on.eq_ignore_ascii_case(at))
+                .collect();
+            level.sort_by_key(|(d, _)| oid(d));
+            let pos = ordered
+                .iter()
+                .position(|(d, _)| d == at)
+                .map_or(0, |p| p + 1);
+            for (i, d) in level.iter().enumerate() {
+                ordered.insert(pos + i, d);
+            }
+            stack.extend(level.iter().rev().map(|(d, _)| d.as_str()));
+        }
+        let kind_of = |k: &str| {
+            if cat.materialized_views().contains_key(k) {
+                "materialized view"
+            } else {
+                "view"
+            }
+        };
+        for (dep, on) in ordered {
             let direct = on.eq_ignore_ascii_case(key);
             if direct {
                 let oid = crate::system_catalog::relation_oid(cat, dep);
@@ -169,10 +197,15 @@ impl Engine {
                     out.push(constraint(f));
                 }
             }
-            let on_kind = if direct { kind } else { "view" };
+            let on_kind = if direct { kind } else { kind_of(on) };
+            let dep_kind = kind_of(dep);
             out.push((
-                alloc::format!("view {} depends on {on_kind} {}", shown(dep), shown(on)),
-                alloc::format!("drop cascades to view {}", shown(dep)),
+                alloc::format!(
+                    "{dep_kind} {} depends on {on_kind} {}",
+                    shown(dep),
+                    shown(on)
+                ),
+                alloc::format!("drop cascades to {dep_kind} {}", shown(dep)),
             ));
         }
         out.extend(fks.map(|(_, f)| constraint(f)));
@@ -222,4 +255,18 @@ impl Engine {
             detail.join("\n")
         ))
     }
+}
+
+/// Each relation of a body as its catalog key, for matching a dependency:
+/// a name no longer reached by the path (an empty one) is the database's
+/// `public` one, which is what a bare name was bound to when stored.
+pub(crate) fn key_relations(s: &mut spg_sql::ast::SelectStatement, cat: &spg_storage::Catalog) {
+    crate::qualify::for_each_relation_ref(s, &[], &mut |t, ctes| {
+        if ctes.contains(&t.name) || !crate::qualify::is_plain_relation_ref(t) {
+            return;
+        }
+        t.name = crate::qualify::stored_relation_key(cat, &t.name, t.qualified)
+            .unwrap_or_else(|| cat.in_this_database(&t.name).into_owned());
+        t.qualified = true;
+    });
 }

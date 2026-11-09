@@ -144,14 +144,9 @@ fn tsvector_source_column(e: &spg_sql::ast::Expr) -> Option<String> {
 
 /// The first name that appears twice, or `None`. Whether case matters is the dialect's answer:
 ///
-/// * PostgreSQL 18.6 accepts `CREATE TABLE t ("a" int, "A" int)` —
-///   quoting preserves case there, so those are two columns. Unquoted
-///   `(a int, A int)` is still one name twice, because the LEXER folded
-///   it long before this sees it. So the comparison here is exact, and
-///   folding it a second time refuses a table PostgreSQL creates.
-/// * MySQL 9.7.2 refuses ``(`a` int, `A` int)`` with
-///   `Duplicate column name 'A'`: its column names never distinguish
-///   case, quoted or not.
+/// * PostgreSQL compares exactly (`("a" int, "A" int)` is two columns; the
+///   lexer already folded unquoted names)
+/// * MySQL 9.7.2 never distinguishes case, quoted or not
 fn first_duplicate<'a>(
     names: impl Iterator<Item = &'a str>,
     fold_case: bool,
@@ -2120,6 +2115,7 @@ impl Engine {
             let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(&body) else {
                 continue;
             };
+            view_dependents::key_relations(&mut sel, cat);
             if !crate::substitute::select_reads_relation(&mut sel, tbl) {
                 continue;
             }
@@ -6066,15 +6062,18 @@ impl Engine {
         if types::type_name_taken(cat, &s.name) {
             return Err(types::type_exists(&s.name));
         }
-        // `AS parent`: the parent's scalar type, and its name so the parent's
-        // constraints, later ALTERs included, are walked at check time
+        // `AS parent`: its scalar type, and its key, its checks walked at check time
         let mut base_domain: Option<alloc::string::String> = None;
         let mut base_type = column_type_to_data_type(s.base_type);
         if s.base_domain.is_none() {
             self.require_data_type_usage(base_type)?;
         }
-        if let Some(parent) = &s.base_domain {
-            self.require_written_type_usage(parent)?;
+        if let Some(written) = &s.base_domain {
+            self.require_written_type_usage(written)?;
+            // kept as the parent's key, which is how every use is matched
+            let parent = &cat
+                .user_type_key(written)
+                .unwrap_or_else(|| written.clone());
             if let Some(pd) = cat.domain_types().get(parent) {
                 base_type = pd.base_type;
                 base_domain = Some(parent.clone());
