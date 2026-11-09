@@ -2808,15 +2808,8 @@ pub enum TableConstraint {
         /// `columns`; `None` for a column without one (every PostgreSQL key).
         prefix_lengths: Vec<Option<u32>>,
     },
-    /// v7.17.0 Phase 2.2 — MySQL `FULLTEXT KEY/INDEX [name]
-    /// (cols)` inline declaration. Pre-v7.17 the parser
-    /// silently dropped these so MyISAM-imported FULLTEXT
-    /// indexes vanished; v7.17 routes them through the
-    /// existing tsvector-GIN engine path so MATCH AGAINST
-    /// queries get a real inverted index instead of falling
-    /// back to a full scan. Multi-column FULLTEXT KEYs build
-    /// one GIN per column at v7.17 (per-column posting lists);
-    /// the leading column drives query planning.
+    /// MySQL's inline `FULLTEXT KEY [name] (cols)`: one GIN index per
+    /// column, the leading one planning MATCH AGAINST.
     FulltextIndex {
         name: Option<String>,
         columns: Vec<String>,
@@ -3675,15 +3668,9 @@ pub struct InsertStatement {
     /// into a GENERATED ALWAYS identity column; USER ignores one given to a
     /// BY DEFAULT identity column and draws from the sequence.
     pub overriding: Overriding,
-    /// v7.39 (round 434) — the statement was spelled `INSERT IGNORE`.
-    /// Round 406 lowered that to `ON CONFLICT DO NOTHING`, which covers the
-    /// key-conflict half of MySQL's IGNORE. The other half is that IGNORE
-    /// also downgrades per-VALUE errors to coercions (out-of-range clamps,
-    /// over-long strings truncate, a non-numeric string becomes 0, a NULL
-    /// into a NOT NULL column becomes the type's default), and the engine
-    /// cannot recover that intent from the conflict clause alone. A plain
-    /// `bool` lands in this struct's existing padding, so the AST does not
-    /// grow — measured, per the round-305 / 413 nesting-stack lesson.
+    /// The statement was spelled `INSERT IGNORE`: beyond the conflict clause
+    /// it lowers to, each value's error becomes a coercion (clamp, truncate,
+    /// 0, the type's default).
     pub mysql_ignore: bool,
 }
 
@@ -4603,15 +4590,8 @@ pub struct TableRef {
     /// `FROM generate_series(start, stop [, step])`: integers by an integer
     /// step, timestamps by an interval; exclusive with `unnest_expr`.
     pub generate_series_args: Option<Vec<Expr>>,
-    /// v7.17.0 Phase 3.P0-41 — `LATERAL ( SELECT … )` derived
-    /// table. When `Some`, the TableRef is a parenthesised SELECT
-    /// that may reference columns from the preceding FROM items
-    /// (correlated derived table). The executor materialises the
-    /// subquery per left-row, substituting outer-column references
-    /// against the current join row's values before running the
-    /// inner SELECT, then cross-joins the result back.
-    /// Mutually exclusive with `name` / `unnest_expr` /
-    /// `generate_series_args`.
+    /// `LATERAL (SELECT …)`: run per row of the preceding FROM items with
+    /// their columns substituted; exclusive with `name` and the other sources.
     pub lateral_subquery: Option<Box<SelectStatement>>,
     /// The item may read the FROM items before it: it was written
     /// `LATERAL`, or it is a function call, which is so without the word.
@@ -5511,15 +5491,7 @@ pub enum CastTarget {
     /// reverse-acceptance gap — anywhere a PG schema writes
     /// `expr::bytea`, SPG now matches.
     Bytea,
-    /// v7.37.5 ship triage — generic cast target for the long tail
-    /// of PG type names the parser meets in `expr::TYPE` shapes that
-    /// don't deserve their own enum variant. The engine routes these
-    /// through `column_type_to_data_type` + the existing typed
-    /// `coerce_value` dispatch, so adding a new PG type to SPG
-    /// implicitly adds its cast-target form too — no parser change
-    /// per type. The string carries the lowercase PG type ident
-    /// (e.g. `"point"`, `"int4multirange"`); the engine errors with
-    /// a clear message when the type isn't known.
+    /// Any other type name, in lower case (`"point"`); the engine resolves it.
     Named(String),
 }
 
@@ -9849,6 +9821,14 @@ impl fmt::Display for Expr {
                 args,
                 ..
             } if args.len() == 2 => write!(f, "({} AT TIME ZONE {})", args[1], args[0]),
+            // an operator the parser lowered onto a call reads back as itself
+            Self::FunctionCall {
+                syntax: CallSyntax::Operator,
+                name,
+                args,
+            } if let Some(op) = lowered_operator(name, args) => {
+                write!(f, "({} {op} {})", args[0], args[1])
+            }
             Self::FunctionCall { name, args, .. } => {
                 write!(f, "{}(", routine::shown_call_name(name))?;
                 for (i, a) in args.iter().enumerate() {
@@ -10092,6 +10072,18 @@ fn write_quoted(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
         }
     }
     f.write_str("'")
+}
+
+/// The operator a lowered call was written as: `^` for `power`, `~` / `~*`
+/// for `regexp_like`, `^@` for `starts_with`.
+fn lowered_operator(name: &str, args: &[Expr]) -> Option<&'static str> {
+    Some(match (name, args) {
+        ("power", [_, _]) => "^",
+        ("regexp_like", [_, _]) => "~",
+        ("regexp_like", [_, _, Expr::Literal(Literal::String(flag))]) if flag == "i" => "~*",
+        ("starts_with", [_, _]) => "^@",
+        _ => return None,
+    })
 }
 
 impl fmt::Display for Literal {

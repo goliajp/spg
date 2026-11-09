@@ -15,13 +15,14 @@ use spg_storage::{ColumnSchema, DataType};
 mod case;
 mod casts;
 mod literals;
+mod operators;
+pub(crate) use operators::is_operator_call;
 mod promote;
 mod subscript;
 
 use literals::{negative, typed_literal};
 
-/// The catalog form of a stored predicate, or `None` when it does not
-/// parse (the stored text then stands).
+/// The catalog form of a stored predicate; `None` when it does not parse.
 ///
 /// `qualify_in` is the catalog when the search path leaves `public` out,
 /// and user functions and enum types are then qualified, as PG does.
@@ -54,8 +55,7 @@ pub(crate) fn predicate_text_in(
     Some(render(&e, &ctx))
 }
 
-/// [`predicate_text`] for a domain's CHECK, where the one column is the
-/// keyword `VALUE`, which PG prints in capitals.
+/// [`predicate_text`] for a domain's CHECK, its column the keyword `VALUE`.
 pub(crate) fn domain_check_text(
     src: &str,
     base: DataType,
@@ -97,8 +97,7 @@ struct Ctx<'a> {
     /// PG's pretty form (`pg_get_constraintdef(…, true)`): the parentheses
     /// the grammar can put back left out, literals still typed.
     pretty: bool,
-    /// Rendering a domain's CHECK, whose `VALUE` is a keyword and not a
-    /// column name to quote.
+    /// A domain's CHECK, whose `VALUE` is a keyword, not a column to quote.
     domain: bool,
     /// How many `CASE`s enclose the node, which sets its indentation.
     case_depth: core::cell::Cell<usize>,
@@ -119,15 +118,13 @@ fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
             col.ty
         }
         Expr::Collate { expr, .. } => return literal_type(expr, cx),
-        // A call or a cast typed by its own signature (`lower(s)`,
-        // `(i)::numeric`).
+        // a call or a cast typed by its own signature (`lower(s)`, `(i)::numeric`)
         other => crate::describe::describe_expr(other, cx.cols)?.ty,
     };
     pg_literal_type_name(ty)
 }
 
-/// The name PostgreSQL's deparse gives a constant of this type, or `None`
-/// where a constant of it is printed bare.
+/// The type PostgreSQL's deparse names a constant of this type with, if any.
 fn pg_literal_type_name(ty: DataType) -> Option<String> {
     let name = match ty {
         DataType::Text | DataType::Varchar(_) => "text",
@@ -197,8 +194,7 @@ enum Parent {
     Concat,
 }
 
-/// Whether `e` needs a pair of parentheses inside `parent`, in the pretty
-/// form.
+/// Whether `e` needs a pair of parentheses inside `parent`, in the pretty form.
 fn needs_parens(e: &Expr, parent: Parent) -> bool {
     match parent {
         Parent::Top => false,
@@ -219,14 +215,16 @@ fn needs_parens(e: &Expr, parent: Parent) -> bool {
             Expr::Cast { expr, .. } => {
                 matches!(expr.as_ref(), Expr::Binary { .. } | Expr::Unary { .. })
             }
-            other => matches!(other, Expr::Binary { .. } | Expr::Unary { .. }),
+            other => {
+                matches!(other, Expr::Binary { .. } | Expr::Unary { .. })
+                    || operators::is_operator_call(other)
+            }
         },
         Parent::Concat => false,
     }
 }
 
-/// An `= ANY (ARRAY[…])`, however it was written — PG parenthesises one
-/// under a connective and leaves a plain comparison bare.
+/// An `= ANY (ARRAY[…])` however written, parenthesised under a connective.
 fn is_any_all(e: &Expr) -> bool {
     match e {
         Expr::AnyAll { .. } => true,
@@ -249,6 +247,9 @@ fn render(e: &Expr, cx: &Ctx<'_>) -> String {
 }
 
 fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
+    if let Some((body, node)) = operators::render_node(e, cx) {
+        return wrap(body, cx, node, parent);
+    }
     match e {
         Expr::Binary { lhs, op, rhs } if matches!(op, BinOp::And | BinOp::Or) => {
             let inner = if *op == BinOp::And {
@@ -462,8 +463,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 .unwrap_or_default();
             format!("{q}.{}", c.name)
         }
-        // what a dump of either engine hands back, printed the same way so
-        // a restored dump dumps to itself
+        // what a dump hands back, printed the same so a restored dump dumps to itself
         Expr::AnyAll {
             expr,
             op,
@@ -508,7 +508,6 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         }
         Expr::Literal(Literal::Integer(n)) if *n < 0 => format!("'{n}'::integer"),
         Expr::ArraySubscript { .. } | Expr::ArraySlice { .. } => subscript::render(e, cx),
-        // an interval constant is its normal form, cast
         Expr::Literal(lit @ Literal::Interval { .. }) => format!(
             "'{}'::interval",
             crate::eval::value_to_text(&crate::eval::literal_to_value(lit))

@@ -34,9 +34,12 @@ pub(crate) fn expression_key_text(
 ) -> String {
     let text = crate::catalog_deparse::predicate_text_in(src, cols, qualify_in, pretty)
         .unwrap_or_else(|| String::from(src));
+    // a call keeps one pair of parentheses; an operator lowered onto a call is
+    // an expression, which takes two
     let is_call = matches!(
         spg_sql::parser::parse_expression(src),
-        Ok(Expr::FunctionCall { .. } | Expr::Extract { .. })
+        Ok(e @ (Expr::FunctionCall { .. } | Expr::Extract { .. }))
+            if !crate::catalog_deparse::is_operator_call(&e)
     );
     if is_call {
         text
