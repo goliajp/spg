@@ -164,6 +164,15 @@ fn times_fields_and_series_bounds_read_in_the_sessions_zone() {
             "SELECT make_timestamptz(2024, 7, 1, 12, 0, 0)::text",
             "2024-07-01 12:00:00-04",
         ),
+        // with a precision too
+        (
+            "SELECT '2024-03-10 01:30:12.6'::timestamptz(0)::text",
+            "2024-03-10 01:30:13-05",
+        ),
+        (
+            "SELECT cast('2024-07-01 12:00' AS timestamp(3) with time zone)::text",
+            "2024-07-01 12:00:00-04",
+        ),
         (
             "SELECT string_agg(g::text, ',') FROM generate_series(timestamptz '2024-03-09', \
              '2024-03-11', interval '1 day') g",

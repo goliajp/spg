@@ -2382,12 +2382,16 @@ fn eval_cast_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // `timestamptz` by name, without a precision, is the type, read in the session's zone
+    // `timestamptz` by name is the type, read in the session's zone, then held to its precision
     if let CastTarget::Named(n) = target
-        && !n.contains('(')
         && crate::conversions::type_name_to_data_type(n) == Some(spg_storage::DataType::Timestamptz)
     {
-        return eval_cast_arm(expr, &CastTarget::Timestamptz, row, ctx);
+        let v = eval_cast_arm(expr, &CastTarget::Timestamptz, row, ctx)?;
+        return if n.contains('(') {
+            cast::cast_value_ref_in(v, target, false)
+        } else {
+            Ok(v)
+        };
     }
     // a character type takes the text form `::text` gives, then its length
     if !ctx.mysql_dialect && cast_exists::is_character(target) {
@@ -2729,9 +2733,7 @@ fn eval_cast_arm(
             _ => {}
         }
     }
-    // A literal naming a zone casts to a zone-less type by dropping the
-    // zone (`'… America/New_York'::timestamp` keeps 10:00), after checking
-    // the name with the host's zone functions, which only the context has.
+    // a literal naming a zone casts to a zone-less type dropping the (checked) zone
     let zoneless_target = match &target {
         CastTarget::Timestamp => Some("timestamp"),
         CastTarget::Date => Some("date"),
@@ -2771,9 +2773,8 @@ fn eval_cast_arm(
             });
         }
     }
-    // timestamptz INPUT: an offset-less literal is a wall-clock reading in the session zone (PG); a
-    // trailing IANA zone name localises there. Both fall through to cast_value when nothing matches
-    // (its parse treats naive input as UTC — correct for a UTC session).
+    // timestamptz input: an offset-less literal is a wall clock in the session zone, a trailing
+    // zone name localises there
     if matches!(target, CastTarget::Timestamptz)
         && let Value::Text(txt) = &v
     {
@@ -2823,9 +2824,7 @@ fn eval_cast_arm(
             return Ok(Value::Timestamp(wall));
         }
     }
-    // A naive timestamp or a date cast to timestamptz is a wall-clock
-    // reading in the session zone; an expression already timestamptz is not
-    // shifted again.
+    // a timestamp or date cast to timestamptz is a wall clock in the session zone
     let wall = match &v {
         Value::Date(d) if *d != i32::MAX && *d != i32::MIN => Some(i64::from(*d) * 86_400_000_000),
         Value::Timestamp(t) => Some(*t),
