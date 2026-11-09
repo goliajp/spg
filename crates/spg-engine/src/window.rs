@@ -111,10 +111,7 @@ fn expr_has_window(e: &Expr) -> bool {
 
 pub(crate) fn collect_window_nodes(e: &Expr, out: &mut Vec<Expr>) {
     if let Expr::WindowFunction { .. } = e {
-        // Deduplicate by structural equality on the expression
-        // (cheap because window args + partition + order are
-        // small). Without dedup we'd recompute identical windows
-        // once per occurrence in the projection.
+        // identical window expressions are computed once
         if !out.iter().any(|x| x == e) {
             out.push(e.clone());
         }
@@ -209,10 +206,8 @@ pub(crate) fn order_key_cmp(
 /// declared collations, `colls[k]` for key `k` (a short slice means
 /// "none", which is what every caller but the sort passes).
 ///
-/// Only the SORT needs these. Peer detection asks whether two keys are
-/// EQUAL, and PG18's `en_US.utf8` is deterministic — a collation tie is
-/// broken by the bytes there too, so byte equality already gives the same
-/// verdict, and the peer-group scans keep the cheaper comparison.
+/// Only the sort needs these: a deterministic collation's ties break on the
+/// bytes, so peer detection compares bytes.
 pub(crate) fn order_key_cmp_in(
     a: &[(Value, bool, Option<bool>)],
     b: &[(Value, bool, Option<bool>)],
@@ -230,11 +225,7 @@ pub(crate) fn order_key_cmp_in(
     a.len().cmp(&b.len())
 }
 
-/// v7.17.0 Phase 3.10 — true when the Value is one of the
-/// integer-shaped variants `generate_series` accepts as a start
-/// / stop / step component. Float / NUMERIC are rejected — PG's
-/// `generate_series(numeric, numeric)` overload is out of v7.17
-/// scope.
+/// Whether a value is integer-shaped (a `generate_series` bound or step).
 pub(crate) const fn value_is_integer(v: &Value) -> bool {
     matches!(v, Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_))
 }
@@ -517,12 +508,7 @@ pub(crate) fn compute_window_partition(
                                 kind: spg_storage::NumericKind::Finite,
                             }
                         } else if all_int && i64::try_from(int_sum).is_ok() {
-                            // Integer inputs → BIGINT, matching PG and
-                            // the GROUP BY sum() path. (v7.39 round 774
-                            // briefly recorded a divergence here; round
-                            // 782 traced it to a tampered oracle whose
-                            // sum(integer) had been renamed. Stock PG18
-                            // answers bigint.)
+                            // integer inputs sum to BIGINT, as in PG
                             Value::BigInt(int_sum as i64)
                         } else {
                             Value::Float(sum)
@@ -855,21 +841,15 @@ pub(crate) fn compute_window_partition(
     }
 }
 
-/// v4.20: resolve the user-provided frame down to a normalised
-/// `(kind, start, end)`. `None` means default — derive from
-/// `ordered`: ordered ⇒ RANGE UNBOUNDED PRECEDING AND CURRENT ROW,
-/// unordered ⇒ ROWS UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING.
-/// Single-bound shorthand (e.g. `ROWS 5 PRECEDING`) normalises
-/// end → CURRENT ROW per the PG spec.
+/// The frame as `(kind, start, end)`: by default RANGE to the current row when
+/// ordered, the whole partition when not; a single bound ends at CURRENT ROW.
 /// The frame's EXCLUDE mode.
 fn frame_exclusion(frame: Option<&WindowFrame>) -> Result<FrameExclusion, EngineError> {
     Ok(frame.map_or(FrameExclusion::NoOthers, |f| f.exclude))
 }
 
-/// v7.39 (read01 round 109) — is frame row `j` excluded, given the current row
-/// `i` and its peer group `[peer_start, peer_end]` (rows with the same ORDER BY
-/// key)? CURRENT ROW drops `i`; GROUP drops `i` and all its peers; TIES drops
-/// the peers but keeps `i`.
+/// Whether EXCLUDE drops frame row `j` for row `i` and its peers `[peer_start,
+/// peer_end]`: CURRENT ROW drops `i`, GROUP all peers, TIES the peers but `i`.
 fn frame_row_excluded(
     exclude: FrameExclusion,
     j: usize,
@@ -1000,15 +980,8 @@ fn frame_bounds_for_row(
     }
     let (mut lo, mut hi) = match kind {
         FrameKind::Rows => {
-            // Compute the raw (signed) row indices first so a frame
-            // that lies ENTIRELY before the partition start (e.g.
-            // `ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING` on row 0) or
-            // entirely past the end (`1 FOLLOWING AND 2 FOLLOWING` on
-            // the last row) is recognised as EMPTY. The old
-            // saturating_sub / .min(last) collapsed such bounds onto
-            // index 0 / `last`, wrongly pulling the boundary row into
-            // the frame — PG returns NULL for a fully out-of-range
-            // ROWS frame, not the boundary value.
+            // signed row indices first, so a frame wholly before the partition or
+            // past its end is empty (PG answers NULL there, not the boundary row)
             let i_s = i as i64;
             let last_s = last as i64;
             let bound = |b: &FrameBound| -> i64 {
@@ -1085,6 +1058,29 @@ fn range_order_key_f64(key: &[(Value, bool, Option<bool>)]) -> Option<(f64, bool
     Some((f, !*desc))
 }
 
+type FrameRow<'v> = (
+    Vec<Value<'static>>,
+    Vec<(Value<'v>, bool, Option<bool>)>,
+    usize,
+);
+
+fn key_is_null(row: &FrameRow<'_>) -> bool {
+    matches!(row.1.as_slice(), [(Value::Null, ..)])
+}
+
+/// NULL keys are peers of each other alone: a NULL row's RANGE-offset frame
+/// is the NULLs, and no other row's frame holds one.
+fn null_peer_frame(i: usize, slice: &[FrameRow<'_>]) -> Option<(usize, usize)> {
+    if !key_is_null(&slice[i]) {
+        return None;
+    }
+    let mut nulls = (slice.iter().enumerate())
+        .filter(|(_, r)| key_is_null(r))
+        .map(|(j, _)| j);
+    let first = nulls.next().unwrap_or(i);
+    Some((first, nulls.next_back().unwrap_or(first)))
+}
+
 /// `RANGE BETWEEN <offset> PRECEDING/FOLLOWING` — value-based frame bounds. Row
 /// `j` is in the frame iff its ORDER BY value lies within the offset window
 /// around row `i`'s value. Requires a single numeric ORDER BY column (PG's own
@@ -1124,6 +1120,9 @@ fn range_offset_bounds(
             "RANGE with offset PRECEDING/FOLLOWING is not supported for column type {ty}"
         ))
     };
+    if let Some(frame) = null_peer_frame(i, slice) {
+        return Ok(frame);
+    }
     let (v, asc) = range_order_key_f64(&slice[i].1).ok_or_else(unsupported)?;
     // The value a bound resolves to, given the ordering direction. PRECEDING is
     // "earlier in the order": smaller values under ASC, larger under DESC.
@@ -1150,7 +1149,7 @@ fn range_offset_bounds(
     let mut lo = usize::MAX;
     let mut hi = 0usize;
     let mut found = false;
-    for (j, row) in slice.iter().enumerate() {
+    for (j, row) in slice.iter().enumerate().filter(|(_, r)| !key_is_null(r)) {
         let (x, _) = range_order_key_f64(&row.1).ok_or_else(unsupported)?;
         let ge_lo = lo_val.is_none_or(|lv| x >= lv - 1e-9);
         let le_hi = hi_val.is_none_or(|hv| x <= hv + 1e-9);
@@ -1184,12 +1183,9 @@ fn range_order_key_micros(key: &[(Value, bool, Option<bool>)]) -> Option<(i64, b
     Some((micros, !*desc))
 }
 
-/// `RANGE BETWEEN <interval> PRECEDING/FOLLOWING` over a DATE / TIMESTAMP
-/// ORDER BY column — PG time-series windows. Row `j` is in the frame iff
-/// its temporal key lies within the calendar-aware interval window around
-/// row `i`'s key. The boundary is computed by applying the interval to
-/// row `i`'s own instant (so month offsets get PG's clamp-to-last-day),
-/// then compared against every other row's instant.
+/// `RANGE BETWEEN <interval> PRECEDING/FOLLOWING` over a DATE / TIMESTAMP key:
+/// the interval applied to row `i`'s instant (months clamp to the last day)
+/// bounds the rows whose instants fall inside.
 #[allow(clippy::type_complexity)]
 fn range_offset_bounds_interval(
     start: &FrameBound,
@@ -1202,6 +1198,9 @@ fn range_offset_bounds_interval(
             "RANGE INTERVAL offset frame requires a single DATE/TIMESTAMP ORDER BY column".into(),
         )
     };
+    if let Some(frame) = null_peer_frame(i, slice) {
+        return Ok(frame);
+    }
     let (v, asc) = range_order_key_micros(&slice[i].1).ok_or_else(unsupported)?;
     // The instant a bound resolves to. PRECEDING is "earlier in the
     // order" — subtract the interval under ASC, add it under DESC;
@@ -1239,7 +1238,7 @@ fn range_offset_bounds_interval(
     let mut lo = usize::MAX;
     let mut hi = 0usize;
     let mut found = false;
-    for (j, row) in slice.iter().enumerate() {
+    for (j, row) in slice.iter().enumerate().filter(|(_, r)| !key_is_null(r)) {
         let (x, _) = range_order_key_micros(&row.1).ok_or_else(unsupported)?;
         let ge_lo = lo_val.is_none_or(|lv| x >= lv);
         let le_hi = hi_val.is_none_or(|hv| x <= hv);
@@ -1257,11 +1256,8 @@ fn range_offset_bounds_interval(
     Ok((lo, hi))
 }
 
-/// `GROUPS BETWEEN <n> PRECEDING AND <n> FOLLOWING` — peer-group-counted frame
-/// bounds. The slice is already sorted per the ORDER BY (direction baked in), so
-/// "preceding" is simply earlier peer groups by row index. A start bound landing
-/// past the partition end, or an end bound before its start, yields an empty
-/// frame.
+/// `GROUPS BETWEEN <n> PRECEDING AND <n> FOLLOWING`, counted in peer groups of the
+/// sorted slice; a start past the end or an end before the start is empty.
 #[allow(clippy::type_complexity)]
 fn groups_offset_bounds(
     start: &FrameBound,
