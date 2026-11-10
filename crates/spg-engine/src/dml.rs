@@ -2484,7 +2484,8 @@ impl Engine {
         }
         if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.target) {
             let mut s = stmt.clone();
-            let alias = s.target_alias.clone().unwrap_or_else(|| s.target.clone());
+            let alias = (s.target_alias.clone())
+                .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&s.target)));
             // Keep resolving `<view>.col` references: the view name stays the
             // target's alias while the storage target becomes the base table.
             s.target_alias = Some(alias.clone());
@@ -2766,12 +2767,10 @@ impl Engine {
         view_check: Option<ViewCheck>,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        // v7.39 (round 525) — MERGE's clauses read the session too.
         let merge_sess = self.dml_session();
-        let target_alias = stmt
-            .target_alias
-            .clone()
-            .unwrap_or_else(|| stmt.target.clone());
+        // with no alias the target is named by its table's own name, not its key
+        let target_alias = (stmt.target_alias.clone())
+            .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&stmt.target)));
         let source_alias = stmt
             .source_alias
             .clone()
