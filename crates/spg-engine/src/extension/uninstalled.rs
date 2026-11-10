@@ -31,7 +31,7 @@ pub(crate) fn uninstalled_call(
             Expr::Cast {
                 target: CastTarget::Named(n),
                 ..
-            } => Ok(n.clone()),
+            } => Ok(crate::qualify::user_object_name(n, false)),
             Expr::Cast { expr, .. } if untyped(expr) => run(a),
             a => crate::describe::describe_expr_type(a, ctx.columns).map_or_else(
                 || run(a),

@@ -102,3 +102,38 @@ fn a_user_type_is_named_and_assigned_alike_in_both_databases() {
         );
     }
 }
+
+#[test]
+fn a_call_with_no_function_names_its_composite_argument_as_written() {
+    let mut db = Database::open_in_memory();
+    db.execute("CREATE DATABASE x1").unwrap();
+    for database in ["postgres", "x1"] {
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE TYPE pair AS (a int, b text)",
+            "CREATE SCHEMA sa",
+            "CREATE TYPE sa.p2 AS (a int)",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        for (sql, want) in [
+            (
+                "SELECT hstore(ROW(1, 'x')::pair)",
+                "function hstore(pair) does not exist",
+            ),
+            (
+                "SELECT populate_record(NULL::pair, NULL)",
+                "function populate_record(pair, unknown) does not exist",
+            ),
+            (
+                "SELECT hstore(ROW(1)::sa.p2)",
+                "function hstore(sa.p2) does not exist",
+            ),
+        ] {
+            let err = db.query(sql).unwrap_err().to_string();
+            assert!(err.contains(want), "{database}: {sql}: {err}");
+        }
+    }
+}
