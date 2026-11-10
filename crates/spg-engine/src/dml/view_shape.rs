@@ -92,3 +92,12 @@ fn any_node(e: &Expr, f: &dyn Fn(&Expr) -> bool) -> bool {
     });
     found
 }
+
+/// The view stored under `key`, a key as a statement names it, in the
+/// session's database.
+pub(super) fn keyed<'c>(
+    cat: &'c spg_storage::Catalog,
+    key: &str,
+) -> Option<&'c spg_storage::ViewDef> {
+    cat.views_all().get(cat.in_this_database(key).as_ref())
+}

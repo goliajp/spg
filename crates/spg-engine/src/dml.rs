@@ -213,10 +213,7 @@ fn view_redirect_checked(
     catalog: &spg_storage::Catalog,
     view_name: &str,
 ) -> Result<ViewRedirect, ViewNotUpdatable> {
-    let view = catalog
-        .views_all()
-        .get(view_name)
-        .ok_or(ViewNotUpdatable::Unsupported)?;
+    let view = view_shape::keyed(catalog, view_name).ok_or(ViewNotUpdatable::Unsupported)?;
     let this_check = view.check_option;
     // v7.39 (round 133) — a column-rename list maps the view's column names back
     // to the primary's columns.
@@ -758,8 +755,9 @@ impl Engine {
                     if !matches!(v, Value::Bool(true)) {
                         let failing = crate::constraints::format_failing_row(vals);
                         return Err(EngineError::Unsupported(alloc::format!(
-                            "new row violates check option for view \"{view_name}\" \
-                             DETAIL: Failing row contains ({failing})."
+                            "new row violates check option for view \"{}\" \
+                             DETAIL: Failing row contains ({failing}).",
+                            spg_sql::namespace::bare_of(view_name)
                         )));
                     }
                 }

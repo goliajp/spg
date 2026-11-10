@@ -107,10 +107,7 @@ impl Engine {
         )>,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        let view_def = self
-            .active_catalog()
-            .views_all()
-            .get(&stmt.table)
+        let view_def = super::view_shape::keyed(self.active_catalog(), &stmt.table)
             .cloned()
             .ok_or_else(|| {
                 EngineError::Storage(StorageError::TableNotFound {
