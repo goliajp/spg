@@ -141,7 +141,12 @@ fn assign(
     // stands for its base type as a source too.
     let to = match crate::user_type_arrays::column_user_type(cat, col) {
         None => col.ty,
-        Some((k, false)) if matches!(&from, Src::Made { key, .. } if key == k) => return Ok(()),
+        Some((k, false))
+            if matches!(&from, Src::Made { key, .. }
+                if *key == cat.user_type_key(k).unwrap_or_else(|| String::from(k))) =>
+        {
+            return Ok(());
+        }
         Some((k, false)) => match cat.domain_types().get(k) {
             Some(d)
                 if from

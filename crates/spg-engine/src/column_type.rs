@@ -287,7 +287,8 @@ pub(crate) fn default_for_path<'t>(
     let q = crate::eval::strings::pg_quote_ident;
     let bare = bare_of(&key);
     let reached = crate::conversions::regtype_name_to_oid(bare).is_none()
-        && cat.user_type_key(bare).as_deref() == Some(key.as_str());
+        // the stored key is the type, in this database's own key form
+        && cat.user_type_key(bare).as_deref() == Some(cat.in_this_database(&key).as_ref());
     alloc::borrow::Cow::Owned(if reached {
         alloc::format!("{literal}::{}", q(bare))
     } else {

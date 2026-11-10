@@ -14,9 +14,7 @@ mod public_names;
 
 use crate::ddl::collations::written_collation;
 
-/// Whether a bare name of a user object would NOT resolve under
-/// `search_path`: no entry names `public`, directly or as the session
-/// user's `$user`.
+/// Whether no `search_path` entry names `public`, directly or as `$user`.
 pub(crate) fn public_hidden(search_path: Option<&str>, session_user: &str) -> bool {
     let path = search_path.unwrap_or("\"$user\", public");
     !crate::acl::schema_gate::path::entries(path)
@@ -27,6 +25,11 @@ pub(crate) fn public_hidden(search_path: Option<&str>, session_user: &str) -> bo
 /// A key as SQL names it: another schema's object always with its schema,
 /// `public`'s with `public.` when `hidden`.
 pub(crate) fn user_object_name(name: &str, hidden: bool) -> String {
+    // a created database's key holds the database, which no name is written with
+    let name = &match spg_sql::namespace::database_of(name) {
+        Some(_) => spg_sql::namespace::qualified_key(schema_of(name), bare_of(name)),
+        None => String::from(name),
+    };
     if hidden || spg_sql::namespace::is_qualified(name) {
         alloc::format!("{}.{}", schema_of(name), bare_of(name))
     } else {
@@ -34,9 +37,8 @@ pub(crate) fn user_object_name(name: &str, hidden: bool) -> String {
     }
 }
 
-/// Qualify every user object a SELECT names: relations, user functions,
-/// user types in casts, and relation names in `'…'::regclass` literals.
-/// A CTE name is not a relation and stays bare.
+/// Qualify every user object a SELECT names (relations, functions, cast
+/// types, `'…'::regclass` literals); a CTE name stays bare.
 pub(crate) fn qualify_select(s: &mut SelectStatement, cat: &Catalog, outer_ctes: &[String]) {
     let mut ctes: Vec<String> = s.ctes.iter().map(|c| c.name.clone()).collect();
     ctes.extend(outer_ctes.iter().cloned());
@@ -106,9 +108,8 @@ pub(crate) fn is_plain_relation_ref(t: &TableRef) -> bool {
         && t.json_table.is_none()
 }
 
-/// 9.0.2 (C9) — the stored KEY a relation reference names: exactly the
-/// written key when the client wrote a schema, else what the session's
-/// search path reaches.
+/// The stored key a relation reference names: exactly the written one when a
+/// schema was written, else what the session's path reaches.
 pub(crate) fn stored_relation_key(cat: &Catalog, name: &str, qualified: bool) -> Option<String> {
     if let Some(t) = cat.get_written(name, qualified) {
         return Some(t.schema().name.clone());
@@ -281,9 +282,7 @@ pub(crate) fn write_relations_for_path(
     });
 }
 
-/// Qualify the user objects an expression names. `true` when anything
-/// changed, so a caller holding the expression's source text re-renders
-/// only when it has to.
+/// Qualify the user objects an expression names; `true` when anything changed.
 pub(crate) fn qualify_expr(e: &mut Expr, cat: &Catalog, ctes: &[String]) -> bool {
     let changed = core::cell::Cell::new(false);
     let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(

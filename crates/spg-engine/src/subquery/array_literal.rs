@@ -46,6 +46,34 @@ pub(super) fn scalar_literal(
     )
 }
 
+/// [`scalar_literal`] for an answer read before the statement runs, cast to
+/// the enum its one column is of, so an assignment sees the enum, not text.
+pub(super) fn uncorrelated_literal(
+    value: Value<'static>,
+    column: Option<&spg_storage::ColumnSchema>,
+    s: &SelectStatement,
+    catalog: &spg_storage::Catalog,
+) -> Result<Expr, EngineError> {
+    let lit = scalar_literal(value, column.map(|c| c.ty), s, catalog)?;
+    let Some(col) = column else { return Ok(lit) };
+    let Some(key) = &col.user_enum_type else {
+        return Ok(lit);
+    };
+    let inner = match lit {
+        Expr::Cast { expr, .. } => *expr,
+        other => other,
+    };
+    // with its schema, as the path may reach another type of the name first
+    let mut target = spg_sql::namespace::written_key(key);
+    if col.ty == spg_storage::DataType::TextArray {
+        target.push_str("[]");
+    }
+    Ok(Expr::Cast {
+        expr: alloc::boxed::Box::new(inner),
+        target: spg_sql::ast::CastTarget::Named(target),
+    })
+}
+
 /// The type of the arrays `ARRAY(subquery)` stacks, from the subquery's
 /// one column.
 fn stacked_array_type(

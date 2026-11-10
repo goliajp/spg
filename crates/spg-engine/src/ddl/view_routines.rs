@@ -123,7 +123,8 @@ pub(crate) fn write_routines_for_path(s: &mut SelectStatement, cat: &Catalog) {
         } if is_qualified(ty) => {
             let (base, array) = element_of(cat, ty);
             let key = spg_sql::namespace::qualified_key(schema_of(base), bare_of(base));
-            if user_type(cat, bare_of(base)).is_some_and(|k| k == key) {
+            let key = cat.in_this_database(&key);
+            if user_type(cat, bare_of(base)).is_some_and(|k| k == key.as_ref()) {
                 let array = if array.is_empty() { "" } else { "_array" };
                 *ty = alloc::format!("{}{array}", bare_of(base));
             }

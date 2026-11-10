@@ -1181,12 +1181,9 @@ impl Engine {
         };
         // v7.39.12 — hand the conversion what the subquery DECLARED,
         // because some types are not recoverable from the value.
-        Ok(Some(scalar_literal(
-            value,
-            columns.first().map(|c| c.ty),
-            &s,
-            self.active_catalog(),
-        )?))
+        let cat = self.active_catalog();
+        let lit = array_literal::uncorrelated_literal(value, columns.first(), &s, cat)?;
+        Ok(Some(lit))
     }
 }
 
