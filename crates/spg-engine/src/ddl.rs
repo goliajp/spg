@@ -5341,19 +5341,17 @@ impl Engine {
     /// `alter_sequence` merge helper.
     pub(crate) fn exec_alter_sequence(
         &mut self,
-        s: spg_sql::ast::AlterSequenceStatement,
+        mut s: spg_sql::ast::AlterSequenceStatement,
     ) -> Result<QueryResult, EngineError> {
         use spg_sql::ast::SeqBound;
-        let mut s = s;
         // a sequence is looked up by its key from here on
         if s.name.starts_with(spg_sql::namespace::SEP) {
             s.name = self.active_catalog().sequence_key(&s.name);
         }
-        // v7.29 (round-23a) - implicit serial sequences materialise
-        // on first address, ALTER SEQUENCE included.
-        self.ensure_implicit_sequence(&s.name);
-        // v7.39 (read01 round 49) — RENAME TO is its own form, not an option.
+        // a serial's sequence is made at its first address, this one included
+        s.name = self.addressed_sequence_key(&s.name);
         if let Some(new) = s.rename_to {
+            let new = spg_sql::namespace::sibling_key(&s.name, &new);
             self.active_catalog_mut()
                 .rename_sequence(&s.name, &new)
                 .map_err(EngineError::Storage)?;

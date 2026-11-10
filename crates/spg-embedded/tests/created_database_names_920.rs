@@ -96,3 +96,54 @@ fn names_in_a_created_database_resolve_there() {
         ["ti", "ti2"]
     );
 }
+
+#[test]
+fn a_serial_sequence_is_altered_in_its_own_database() {
+    let mut db = Database::open_in_memory();
+    db.execute("CREATE DATABASE x1").unwrap();
+    // the default database's serial of the same name comes first
+    for database in ["postgres", "x1"] {
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE TABLE ts (a serial, b int)",
+            "ALTER SEQUENCE IF EXISTS ts_a_seq RESTART 5",
+            "INSERT INTO ts (b) VALUES (1)",
+            "ALTER SEQUENCE ts_a_seq INCREMENT 2",
+            "INSERT INTO ts (b) VALUES (2)",
+            "CREATE TABLE tr (a serial)",
+            "ALTER SEQUENCE tr_a_seq RENAME TO tr_s2",
+            "CREATE SEQUENCE q",
+            "ALTER SEQUENCE q RENAME TO q2",
+            "CREATE SCHEMA sq",
+            "CREATE SEQUENCE sq.q",
+            "ALTER SEQUENCE sq.q RENAME TO q3",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        assert_eq!(
+            rows(&mut db, "SELECT nextval('tr_s2')"),
+            ["1"],
+            "{database}"
+        );
+        assert_eq!(rows(&mut db, "SELECT nextval('q2')"), ["1"], "{database}");
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relname = 'q3'"
+            ),
+            ["sq"],
+            "{database}"
+        );
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT string_agg(a::text, ',' ORDER BY a) FROM ts"
+            ),
+            ["5,7"],
+            "{database}"
+        );
+    }
+}

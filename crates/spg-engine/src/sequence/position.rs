@@ -156,13 +156,27 @@ impl Engine {
         }
         // an implicit sequence is named from its table's key, the database's included
         let want = self.active_catalog().stored_relation_key(seq_name);
-        let Some(def) = implicit_sequences(self.active_catalog())
-            .into_iter()
-            .find(|d| d.name == seq_name || d.name == want)
+        // another database's serial of the same name is listed too
+        let implicit = implicit_sequences(self.active_catalog());
+        let Some(def) = (implicit.iter().find(|d| d.name == want))
+            .or_else(|| implicit.iter().find(|d| d.name == seq_name))
+            .cloned()
         else {
             return;
         };
         let _ = self.active_catalog_mut().create_sequence(def, true);
+    }
+
+    /// The key a statement addresses the sequence `name` by, a serial's made
+    /// first; `name` itself when no sequence answers to it.
+    pub(crate) fn addressed_sequence_key(&mut self, name: &str) -> alloc::string::String {
+        self.ensure_implicit_sequence(name);
+        let key = self.active_catalog().sequence_key(name);
+        if self.active_catalog().has_sequence(&key) {
+            key
+        } else {
+            alloc::string::String::from(name)
+        }
     }
 }
 
