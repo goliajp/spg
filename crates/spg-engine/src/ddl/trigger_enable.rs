@@ -58,7 +58,8 @@ impl Engine {
         // ALL on a table without triggers changes nothing; a missing name raises
         if !touched && let TriggerSelector::Named(name) = &which {
             return Err(EngineError::Unsupported(alloc::format!(
-                "trigger \"{name}\" for table \"{tbl}\" does not exist"
+                "trigger \"{name}\" for table \"{}\" does not exist",
+                spg_sql::namespace::relname(tbl)
             )));
         }
         Ok(())

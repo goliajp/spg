@@ -67,15 +67,20 @@ impl Engine {
         let views = cat.views_all().iter().map(|(k, d)| (k, &d.body, false));
         let matviews = cat.materialized_views().iter().map(|(k, b)| (k, b, true));
         let mut out = Vec::new();
+        // a body names the operator without its database: only this one's views
+        let local = key_of(key);
         for (view, body, materialized) in views.chain(matviews) {
             let Ok(Statement::Select(mut sel)) = spg_sql::parser::parse_statement(body) else {
                 continue;
             };
+            if !cat.in_current_database(view) {
+                continue;
+            }
             let mut hit = false;
             each_node(&mut sel, &mut |n| {
                 if let Expr::UserOperator { name, .. } = n
                     && is_qualified(name)
-                    && key_of(name) == key
+                    && key_of(name) == local
                 {
                     hit = true;
                     if let Some(to) = to {

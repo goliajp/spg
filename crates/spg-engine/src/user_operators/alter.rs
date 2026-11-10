@@ -68,6 +68,8 @@ impl Engine {
                     return Err(crate::schema_acl::schema_missing(&schema));
                 }
                 let name = spg_sql::namespace::qualified_key(&schema, symbol(&key.0));
+                // in this database, as a created one's keys carry it
+                let name = self.active_catalog().in_this_database(&name).into_owned();
                 // views name the operator by its symbol: they follow it when
                 // it is the symbol's only operator in its schema
                 let alone = self

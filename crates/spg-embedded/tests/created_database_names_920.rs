@@ -258,3 +258,102 @@ fn a_dependent_of_a_text_search_configuration_is_named_bare() {
         }
     }
 }
+
+#[test]
+fn a_user_operator_moves_and_is_depended_on_in_either_database() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA s",
+            "CREATE TABLE tt (a int)",
+            "INSERT INTO tt VALUES (1)",
+            "CREATE FUNCTION s.op(int, int) RETURNS int LANGUAGE sql AS $$ SELECT $1 - $2 $$",
+            "CREATE OPERATOR s.### (LEFTARG = int, RIGHTARG = int, FUNCTION = s.op)",
+            "CREATE VIEW v3 AS SELECT a OPERATOR(s.###) 5 AS o FROM tt",
+            "CREATE SCHEMA s2",
+            "ALTER OPERATOR s.### (int, int) SET SCHEMA s2",
+            "CREATE FUNCTION pop(int, int) RETURNS int LANGUAGE sql AS $$ SELECT $1 * $2 $$",
+            "CREATE OPERATOR %% (LEFTARG = int, RIGHTARG = int, FUNCTION = pop)",
+            "CREATE MATERIALIZED VIEW mv4 AS SELECT a %% 3 AS p FROM tt",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        assert_eq!(rows(&mut db, "SELECT o FROM v3"), ["-4"], "{database}");
+        for (sql, want) in [
+            (
+                "DROP OPERATOR s2.### (int, int)",
+                "view v3 depends on operator s2.###(integer,integer)",
+            ),
+            (
+                "DROP OPERATOR %% (int, int)",
+                "materialized view mv4 depends on operator %%(integer,integer)",
+            ),
+        ] {
+            let err = db
+                .execute(sql)
+                .err()
+                .unwrap_or_else(|| panic!("{database}: {sql}: accepted"))
+                .to_string();
+            assert!(err.contains(want), "{database}: {sql}: {err}");
+        }
+    }
+}
+
+#[test]
+fn another_databases_view_does_not_hold_an_operator() {
+    let mut db = Database::open_in_memory();
+    db.execute("CREATE DATABASE x1").unwrap();
+    for database in ["postgres", "x1"] {
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA s",
+            "CREATE FUNCTION s.op(int, int) RETURNS int LANGUAGE sql AS $$ SELECT $1 - $2 $$",
+            "CREATE OPERATOR s.### (LEFTARG = int, RIGHTARG = int, FUNCTION = s.op)",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+    }
+    db.execute("SET spg.database = 'postgres'").unwrap();
+    db.execute("CREATE VIEW v3 AS SELECT 1 OPERATOR(s.###) 5 AS o")
+        .unwrap();
+    db.execute("SET spg.database = 'x1'").unwrap();
+    db.execute("DROP OPERATOR s.### (int, int)")
+        .unwrap_or_else(|e| panic!("x1: {e}"));
+}
+
+#[test]
+fn a_missing_trigger_is_refused_naming_the_table() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA sa",
+            "CREATE TABLE sa.t (id int)",
+            "CREATE TABLE t (id int)",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        for (sql, want) in [
+            (
+                "ALTER TABLE sa.t ENABLE TRIGGER nosuch",
+                "trigger \"nosuch\" for table \"t\" does not exist",
+            ),
+            (
+                "ALTER TABLE t DISABLE TRIGGER always",
+                "trigger \"always\" for table \"t\" does not exist",
+            ),
+        ] {
+            let err = db.execute(sql).unwrap_err().to_string();
+            assert!(err.contains(want), "{database}: {sql}: {err}");
+        }
+    }
+}
