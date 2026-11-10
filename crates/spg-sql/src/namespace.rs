@@ -164,15 +164,13 @@ pub fn relname(name: &str) -> &str {
 #[must_use]
 pub fn display_key(key: &str) -> String {
     let (schema, name) = split_key(key);
-    // `\0t` is a bare name the search path does not reach
-    if schema.is_empty() || (schema == PUBLIC && !key.contains(SEP)) {
+    // `\0t` is a bare name the search path does not reach; a created database's
+    // key always spells `public`
+    let created = database_of(key).is_some_and(|d| !d.is_empty());
+    if schema.is_empty() || (schema == PUBLIC && (created || !key.contains(SEP))) {
         return name.to_string();
     }
-    let mut out = String::with_capacity(schema.len() + 1 + name.len());
-    out.push_str(schema);
-    out.push('.');
-    out.push_str(name);
-    out
+    alloc::format!("{schema}.{name}")
 }
 
 /// A message with relation keys in it, each shown with the dot it was
@@ -280,7 +278,8 @@ mod tests {
         let k = database_key("c8a", "public", "t");
         assert_eq!(database_of(&k), Some("c8a"));
         assert_eq!(split_key(&k), ("public", "t"));
-        assert_eq!(display_key(&k), "public.t");
+        // public's objects are written bare, as in the datadir's own database
+        assert_eq!(display_key(&k), "t");
         let s = database_key("c8a", "sa", "t");
         assert_eq!(database_of(&s), Some("c8a"));
         assert_eq!(split_key(&s), ("sa", "t"));

@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use spg_storage::{Catalog, PartitionRole};
 
-/// Return the top-most partition ancestor of `name`. For a
+/// Return the top-most partition ancestor of `name`, as its regclass prints it. For a
 /// non-partition table, returns `Some(name.to_string())` — callers
 /// that need PG's `pg_partition_root` NULL-for-plain-tables rule
 /// (round 770: PG answers NULL there, the old note here claimed
@@ -35,7 +35,7 @@ pub fn root_of(catalog: &Catalog, name: &str) -> Option<String> {
             }
             // Parent of a partition tree, or a plain non-partition
             // table — either way, this is the root.
-            _ => return Some(cur),
+            _ => return Some(shown(catalog, &cur)),
         }
         seen_depth += 1;
     }
@@ -54,7 +54,7 @@ pub fn ancestors_of(catalog: &Catalog, name: &str) -> Vec<String> {
         let Some(t) = catalog.get(&cur) else {
             return Vec::new();
         };
-        out.push(cur.clone());
+        out.push(shown(catalog, &cur));
         match &t.schema().partition_role {
             Some(PartitionRole::Range { parent_name, .. })
             | Some(PartitionRole::List { parent_name, .. })
@@ -116,7 +116,18 @@ pub fn tree_of(catalog: &Catalog, name: &str) -> Vec<(String, Option<String>, bo
         }
         frontier = next;
     }
-    out
+    let shown = |k: &str| shown(catalog, k);
+    out.into_iter()
+        .map(|(relid, parent, leaf, level)| (shown(&relid), parent.map(|p| shown(&p)), leaf, level))
+        .collect()
+}
+
+/// A relation `key` names as its regclass prints it, which is how the
+/// partition functions answer.
+pub(crate) fn shown(catalog: &Catalog, key: &str) -> String {
+    crate::system_catalog::relation_oid(catalog, key)
+        .and_then(|oid| crate::system_catalog::relation_display_for_oid(catalog, oid))
+        .unwrap_or_else(|| key.to_string())
 }
 
 /// `partition::has_children` and `has_inheritance_children` of the relation

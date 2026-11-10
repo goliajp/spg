@@ -11012,7 +11012,7 @@ impl Parser {
                     )));
                 }
                 self.advance();
-                let child = self.expect_ident_like()?;
+                let (child, _) = self.expect_relation_ref()?;
                 let bounds = self.parse_partition_bounds_tail()?;
                 Ok(alloc::vec![
                     crate::ast::AlterTableTarget::AttachPartition { child, bounds }
@@ -11031,7 +11031,7 @@ impl Parser {
                     )));
                 }
                 self.advance();
-                let child = self.expect_ident_like()?;
+                let (child, _) = self.expect_relation_ref()?;
                 let mut concurrently = false;
                 let mut finalize = false;
                 loop {

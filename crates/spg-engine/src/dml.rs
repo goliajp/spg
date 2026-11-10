@@ -6227,8 +6227,7 @@ impl Engine {
             }
         }
         // tuples by destination child; the per-row path keeps the written order
-        let mut buckets: alloc::collections::BTreeMap<String, Vec<Vec<Expr>>> =
-            alloc::collections::BTreeMap::new();
+        let mut buckets = alloc::collections::BTreeMap::<String, Vec<Vec<Expr>>>::new();
         let mut ordered: Vec<(String, Vec<Vec<Expr>>)> = Vec::new();
         let key_sess = self.dml_session();
         let key_ctx = crate::eval::EvalContext::new(&[], None).with_session(&key_sess);
@@ -6264,11 +6263,11 @@ impl Engine {
                      NULL, but the partition key is NOT NULL"
                 )));
             }
-            // PG's wording, which the row-movement differential reads
             let no_partition = || {
                 EngineError::Unsupported(alloc::format!(
-                    "no partition of relation {parent_name:?} found for row DETAIL: Partition \
+                    "no partition of relation \"{}\" found for row DETAIL: Partition \
                      key of the failing row contains ({}) = ({}).",
+                    spg_sql::namespace::relname(&parent_name),
                     parent_columns[key_position].name,
                     crate::eval::value_to_text(&key_value)
                 ))

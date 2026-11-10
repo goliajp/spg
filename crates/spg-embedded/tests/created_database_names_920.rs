@@ -199,3 +199,62 @@ fn a_table_in_information_schema_stays_there_in_either_database() {
         }
     }
 }
+
+#[test]
+fn a_second_primary_key_is_refused_naming_the_table() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA sa",
+            "CREATE TABLE sa.p1 (a int PRIMARY KEY)",
+            "CREATE TABLE p1 (a int PRIMARY KEY)",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        for sql in [
+            "ALTER TABLE sa.p1 ADD PRIMARY KEY (a)",
+            "ALTER TABLE p1 ADD CONSTRAINT p1x PRIMARY KEY (a)",
+        ] {
+            let err = db.execute(sql).unwrap_err().to_string();
+            assert!(
+                err.contains("multiple primary keys for table \"p1\" are not allowed"),
+                "{database}: {sql}: {err}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dependent_of_a_text_search_configuration_is_named_bare() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE TEXT SEARCH CONFIGURATION mys (COPY = simple)",
+            "CREATE TABLE d (t text)",
+            "CREATE VIEW v AS SELECT to_tsvector('mys'::regconfig, t) AS tv FROM d",
+            "CREATE INDEX di ON d (to_tsvector('mys'::regconfig, t))",
+            "CREATE SCHEMA s2",
+            "ALTER TEXT SEARCH CONFIGURATION mys SET SCHEMA s2",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        let err = db
+            .execute("DROP TEXT SEARCH CONFIGURATION s2.mys")
+            .unwrap_err()
+            .to_string();
+        for want in [
+            "view v depends on text search configuration s2.mys",
+            "index di depends on text search configuration s2.mys",
+        ] {
+            assert!(err.contains(want), "{database}: {err}");
+        }
+    }
+}

@@ -18037,19 +18037,15 @@ pub(super) fn apply_builtin(
             ))
         }
         // v7.37.16 (16.12) — PG partition catalog scalar functions.
-        // PG `pg_partition_root(regclass)` returns the top-most
-        // ancestor of a partition (a partition PARENT is its own
-        // root). SPG's catalog only knows table names (not OIDs), so
-        // we take TEXT. v7.39 (round 770, F31 tranche 6 #174) — a
-        // PLAIN table answers NULL, PG18-measured; the walk helper
-        // used to return the table itself under a comment claiming
-        // that matched PG.
+        // `pg_partition_root(regclass)`: the top-most ancestor of a partition (a
+        // parent is its own root), NULL for a plain table (PG 18); taken as text,
+        // written as a client writes a relation (`sa.q1`)
         ids::pg_partition_root => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_partition_root"), types: arg_type_list(args) });
             }
             let name = match &args[0] {
-                Value::Text(s) => s.to_string(),
+                Value::Text(s) => spg_sql::namespace::key_from_text(s),
                 Value::Null => return Ok(Value::Null),
                 other => {
                     return Err(EvalError::TypeMismatch {

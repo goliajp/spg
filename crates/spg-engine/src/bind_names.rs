@@ -119,6 +119,11 @@ fn bind(cat: &Catalog, name: &mut String, exact: bool) {
         return;
     }
     if is_qualified(name) {
+        // a recorded name is the relation's key, a created database's included
+        let key = cat.in_this_database(name);
+        if !exact && holds(cat, &key) {
+            *name = key.into_owned();
+        }
         return;
     }
     match cat.path_key(name) {

@@ -476,7 +476,11 @@ impl Engine {
             T::RenameTable { new } => self.alter_rename_table(tbl, new),
             T::RenameColumn { old, new } => self.rename_column_and_its_stats(tbl, old, new),
             T::RenameConstraint { old, new } => self.alter_rename_constraint(tbl, &old, new),
-            T::AttachPartition { child, bounds } => self.alter_attach_partition(tbl, child, bounds),
+            T::AttachPartition { child, bounds } => {
+                // a partition records its parent's key, a created database's included
+                let key = (self.active_catalog().get(tbl)).map(|t| t.schema().name.clone());
+                self.alter_attach_partition(key.as_deref().unwrap_or(tbl), child, bounds)
+            }
             T::DetachPartition {
                 child,
                 concurrently,
@@ -1120,8 +1124,8 @@ impl Engine {
         _finalize: bool,
     ) -> Result<(), EngineError> {
         use spg_storage::PartitionRole;
-        // Parent gate.
-        {
+        // the parent, by the key its partitions record
+        let parent_key = {
             let parent = self.active_catalog().get(parent_name).ok_or_else(|| {
                 EngineError::Storage(StorageError::TableNotFound {
                     name: parent_name.into(),
@@ -1132,7 +1136,8 @@ impl Engine {
                     "ALTER TABLE … DETACH PARTITION: {parent_name:?} is not a partition parent"
                 )));
             }
-        }
+            parent.schema().name.clone()
+        };
         // Child gate: must be a partition of THIS parent.
         {
             let child = self.active_catalog().get(&child_name).ok_or_else(|| {
@@ -1151,7 +1156,7 @@ impl Engine {
                     )));
                 }
             };
-            if parent_of_child != parent_name {
+            if parent_of_child != parent_key {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "DETACH PARTITION: {child_name:?} is a partition of {parent_of_child:?}, \
                      not {parent_name:?}"
@@ -1707,7 +1712,8 @@ impl Engine {
                 .any(|u| u.is_primary_key)
         {
             return Err(EngineError::Unsupported(alloc::format!(
-                "multiple primary keys for table {tbl:?} are not allowed"
+                "multiple primary keys for table \"{rel}\" are not allowed",
+                rel = spg_sql::namespace::relname(tbl)
             )));
         }
         // NULLS NOT DISTINCT, as the CREATE TABLE path carries it
@@ -2604,10 +2610,8 @@ impl Engine {
                 Err(e) => Err(EngineError::Storage(e)),
             };
         }
-        // v7.39 (round 710) — SET/RESET storage params: validate the
-        // index, no-op the parameters (PG resolves the relation first —
-        // `relation "x" does not exist` — and SPG engine-manages storage
-        // parameters, as the ALTER TABLE arms already record).
+        // SET/RESET storage params: the index is resolved (as PG does first), the
+        // parameters ignored, since the engine manages storage itself
         if matches!(target, spg_sql::ast::AlterIndexTarget::StorageParams) {
             let cat = self.active_catalog();
             let exists = cat.table_names().iter().any(|tn| {
@@ -3749,10 +3753,7 @@ impl Engine {
             stmt.foreign_keys,
             &inline_pk_columns,
         )?;
-        // v7.39 (round 531) — expand each `LIKE <table>` in the column
-        // list. The source's shape lives in the catalog, so the parser
-        // recorded the clause and it is copied here, at the position it
-        // was written.
+        // each `LIKE <table>` is copied in here, at its place, from the catalog
         let mut like_indexes: Vec<CreateIndexStatement> = Vec::new();
         self.apply_like_specs(&mut schema, &like_specs, &mut like_indexes)?;
         if !stmt.inherits.is_empty() {
@@ -4378,9 +4379,7 @@ impl Engine {
         // v7.39 (read01 round 48) — the AST has carried `name` all along;
         // the schema now keeps it instead of dropping it on the floor.
         let mut check_exprs: Vec<spg_storage::CheckConstraint> = Vec::new();
-        // v7.39 (round 210) — EXCLUDE constraints translate column names to
-        // positions and synthesise PG's `<table>_<leading-col>_excl` name
-        // when the user left it unnamed.
+        // EXCLUDE: column names become positions, an unnamed one `<table>_<col>_excl`
         let mut excl_storage: Vec<spg_storage::ExclusionConstraint> = Vec::new();
         for tc in table_constraints {
             let (is_pk, names, nnd, con_name, timing) = match tc {

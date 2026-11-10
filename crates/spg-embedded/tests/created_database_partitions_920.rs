@@ -91,3 +91,93 @@ fn partitions_route_and_name_themselves_in_both_databases() {
         );
     }
 }
+
+#[test]
+fn the_partition_functions_name_relations_as_regclass_prints_them() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE TABLE pt (a int) PARTITION BY RANGE (a)",
+            "CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (10)",
+            "CREATE SCHEMA sa",
+            "CREATE TABLE sa.q (a int) PARTITION BY RANGE (a)",
+            "CREATE TABLE sa.q1 PARTITION OF sa.q FOR VALUES FROM (0) TO (10)",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        for (sql, want) in [
+            (
+                "SELECT string_agg(relid::text, ',') FROM pg_partition_ancestors('pt1')",
+                "pt1,pt",
+            ),
+            (
+                "SELECT string_agg(relid::text || '<' || coalesce(parentrelid::text, '-'), ',') \
+                 FROM pg_partition_tree('pt')",
+                "pt<-,pt1<pt",
+            ),
+            (
+                "SELECT string_agg(relid::text, ',') FROM pg_partition_ancestors('sa.q1')",
+                "sa.q1,sa.q",
+            ),
+            (
+                "SELECT string_agg(relid::text || '<' || coalesce(parentrelid::text, '-'), ',') \
+                 FROM pg_partition_tree('sa.q')",
+                "sa.q<-,sa.q1<sa.q",
+            ),
+            (
+                "SELECT pg_partition_root('pt1')::text || '|' || pg_partition_root('sa.q1')::text",
+                "pt|sa.q",
+            ),
+        ] {
+            assert_eq!(rows(&mut db, sql), [want], "{database}: {sql}");
+        }
+    }
+}
+
+#[test]
+fn a_partition_in_another_schema_routes_in_either_database() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA sa",
+            "CREATE TABLE sa.q (a int) PARTITION BY RANGE (a)",
+            "CREATE TABLE sa.q1 PARTITION OF sa.q FOR VALUES FROM (0) TO (10)",
+            "CREATE TABLE sa.q2 (a int)",
+            "ALTER TABLE sa.q ATTACH PARTITION sa.q2 FOR VALUES FROM (10) TO (20)",
+            "INSERT INTO sa.q VALUES (1), (15)",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        let err = db
+            .execute("INSERT INTO sa.q VALUES (50)")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("no partition of relation \"q\" found for row"),
+            "{database}: {err}"
+        );
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT (SELECT count(*) FROM sa.q1) || '|' || (SELECT count(*) FROM sa.q2)"
+            ),
+            ["1|1"],
+            "{database}"
+        );
+        db.execute("ALTER TABLE sa.q DETACH PARTITION sa.q2")
+            .unwrap_or_else(|e| panic!("{database}: detach: {e}"));
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) FROM sa.q"),
+            ["1"],
+            "{database}"
+        );
+    }
+}
