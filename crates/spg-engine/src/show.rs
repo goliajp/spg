@@ -120,14 +120,8 @@ impl Engine {
                     || alloc::format!("col{}", idx.column_position),
                     |c| alloc::format!("`{}`", c.name),
                 );
-                // An index that merely backs a declared UNIQUE constraint
-                // was already printed by the loop above.
-                // v7.40.0 — by the index's WHOLE column list, and against
-                // a constraint's whole list. This compared a
-                // single-element slice, so the two single-column indexes
-                // SPG builds to back a COMPOSITE key matched nothing and
-                // were printed as two extra `KEY` lines — internal names
-                // and all — beside the `PRIMARY KEY (a,b)` they belong to.
+                // an index backing a declared key, by its whole column list, was
+                // printed by the loop above
                 let positions: Vec<usize> = core::iter::once(idx.column_position)
                     .chain(idx.extra_column_positions.iter().copied())
                     .collect();
@@ -153,7 +147,8 @@ impl Engine {
                     None => col,
                 };
                 body.push_str(",\n  ");
-                body.push_str(&alloc::format!("{kw} `{}` ({col})", idx.name));
+                let name = spg_sql::namespace::bare_of(&idx.name);
+                body.push_str(&alloc::format!("{kw} `{name}` ({col})"));
             }
         }
         // Foreign keys.

@@ -508,10 +508,12 @@ fn show_index_lists_a_tables_keys_in_a_created_database_as_in_the_datadirs() {
         db.execute("CREATE TABLE t2 (a int)").unwrap();
         let mut out = rows(&mut db, "SHOW INDEX FROM t");
         out.extend(rows(&mut db, "SHOW TABLES"));
+        out.extend(rows(&mut db, "SHOW CREATE TABLE t"));
         out
     };
     let datadir = listing("postgres");
-    assert_eq!(datadir.len(), 7, "{datadir:?}");
+    assert_eq!(datadir.len(), 8, "{datadir:?}");
+    assert!(datadir[7].contains("KEY `t_m_idx` (`m`)"), "{datadir:?}");
     assert_eq!(listing("x1"), datadir);
 }
 
