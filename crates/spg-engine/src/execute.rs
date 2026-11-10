@@ -528,13 +528,12 @@ impl Engine {
     pub(crate) fn preprocess_rest(&self, stmt: &mut Statement) {
         self.resolve_attribute_calls(stmt);
         self.cast_zone_free_operands(stmt);
-        // r1042 — evaluate the constant parts of every predicate once,
-        // here, instead of once per row. A cast on a literal is the
-        // common case and it was costing an index seek: `WHERE id = 7`
-        // sought and `WHERE id = 7::int` scanned, 23x apart at 400k rows.
+        // the constant parts of every predicate are evaluated once, here: a cast on
+        // a literal cost an index seek (`WHERE id = 7::int` scanned, 23x slower)
         crate::constfold::fold_statement(stmt);
         crate::implicit_alias::bind_implicit_aliases(stmt);
         if let Statement::Select(s) = stmt {
+            crate::bind_names::user_information_schema_relations(self.active_catalog(), s);
             self.expand_row_fields(s);
             // `GROUP BY ALL` and `*` widened before positions resolve
             expand_group_by_all(s);

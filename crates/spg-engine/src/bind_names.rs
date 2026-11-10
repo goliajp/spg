@@ -77,6 +77,25 @@ fn written_public(name: &str) -> Option<&str> {
         .filter(|bare| !bare.contains(SEP))
 }
 
+/// A relation a user made in `information_schema`, which the parser names
+/// as the system view of that name (`__spg_info_ct`), bound to the user's.
+pub(crate) fn user_information_schema_relations(
+    cat: &Catalog,
+    s: &mut spg_sql::ast::SelectStatement,
+) {
+    crate::qualify::for_each_relation_ref(s, &[], &mut |t, _| {
+        let Some(bare) = t.name.strip_prefix("__spg_info_") else {
+            return;
+        };
+        let key = spg_sql::namespace::written_relation_key("information_schema", bare);
+        let key = cat.in_this_database(&key).into_owned();
+        if holds(cat, &key) {
+            t.name = key;
+            t.qualified = true;
+        }
+    });
+}
+
 fn holds(cat: &Catalog, key: &str) -> bool {
     cat.get_by_key(key).is_some()
         || cat.views_all().contains_key(key)

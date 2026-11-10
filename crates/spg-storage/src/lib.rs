@@ -6635,11 +6635,10 @@ impl Catalog {
         {
             return mangled;
         }
-        // a spelling for an exact lookup names the view stored under its key
-        match self
-            .view(name)
-            .filter(|_| name.starts_with(spg_sql::namespace::SEP))
-        {
+        // an exact spelling or a written schema names the view stored under its key
+        let exact =
+            name.starts_with(spg_sql::namespace::SEP) || spg_sql::namespace::is_qualified(name);
+        match self.view(name).filter(|_| exact) {
             Some(v) => v.name.clone(),
             None => name.into(),
         }

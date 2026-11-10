@@ -147,3 +147,55 @@ fn a_serial_sequence_is_altered_in_its_own_database() {
         );
     }
 }
+
+#[test]
+fn a_table_in_information_schema_stays_there_in_either_database() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE TABLE information_schema.ct (a int)",
+            "INSERT INTO information_schema.ct VALUES (1)",
+            "CREATE VIEW information_schema.cv AS SELECT 1 AS x",
+            "CREATE SCHEMA sv",
+            "CREATE VIEW sv.v AS SELECT 2 AS y",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        assert_eq!(
+            rows(&mut db, "SELECT a FROM information_schema.ct"),
+            ["1"],
+            "{database}"
+        );
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relname = 'ct'"
+            ),
+            ["information_schema"],
+            "{database}"
+        );
+        let err = db.query("SELECT count(*) FROM ct").unwrap_err().to_string();
+        assert!(
+            err.contains("relation \"ct\" does not exist"),
+            "{database}: {err}"
+        );
+        assert_eq!(
+            rows(&mut db, "SELECT x FROM information_schema.cv"),
+            ["1"],
+            "{database}"
+        );
+        for sql in [
+            "DROP TABLE information_schema.ct",
+            "DROP VIEW information_schema.cv",
+            "DROP VIEW sv.v",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+    }
+}

@@ -55,11 +55,9 @@ pub fn qualified_key(schema: &str, name: &str) -> String {
 /// nothing that exists today is re-keyed.
 #[must_use]
 pub fn database_key(database: &str, schema: &str, name: &str) -> String {
-    let schema = if qualifier_is_implicit(schema) {
-        PUBLIC
-    } else {
-        schema
-    };
+    // a user relation in information_schema stays there, as in the datadir's own
+    let implicit = schema.eq_ignore_ascii_case(PUBLIC) || schema.eq_ignore_ascii_case("pg_catalog");
+    let schema = if implicit { PUBLIC } else { schema };
     let mut out = String::with_capacity(database.len() + schema.len() + name.len() + 2);
     out.push_str(database);
     out.push(SEP);
