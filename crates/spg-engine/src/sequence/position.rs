@@ -186,7 +186,8 @@ impl Engine {
 pub(crate) fn sequence_written_in(cat: &spg_storage::Catalog, text: &str) -> alloc::string::String {
     let key = spg_sql::namespace::key_from_text(text);
     if text.contains('.') {
-        return key;
+        // in this database, a created one's keys carrying it
+        return cat.in_this_database(&key).into_owned();
     }
     let found = cat.sequence_key_on_path(&key);
     if cat.has_sequence(&found) {

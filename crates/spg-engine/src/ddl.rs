@@ -6118,31 +6118,6 @@ impl Engine {
         })
     }
 
-    /// 9.0.0 (C9) — `ALTER TABLE t SET SCHEMA s`: the relation moves.
-    /// PostgreSQL 18.6 refuses a schema that does not exist and a move
-    /// onto a name the target schema already holds.
-    fn alter_set_schema(&mut self, tbl: &str, target: &str) -> Result<(), EngineError> {
-        if !self.active_catalog().schema_exists(target) {
-            return Err(crate::schema_acl::schema_missing(target));
-        }
-        let bare = spg_sql::namespace::bare_of(tbl);
-        let moved = spg_sql::namespace::qualified_key(target, bare);
-        let cat = self.active_catalog();
-        if moved != tbl
-            && (cat.get(&moved).is_some()
-                || cat.view(&moved).is_some()
-                || cat.sequences_all().contains_key(&moved))
-        {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "relation \"{bare}\" already exists in schema \"{target}\""
-            )));
-        }
-        self.active_catalog_mut()
-            .rename_table(tbl, &moved)
-            .map_err(EngineError::Storage)?;
-        self.follow_table_move(tbl, &moved, target)
-    }
-
     /// PostgreSQL's CASCADE notice: one object on one line, more than one
     /// behind a count with the list in DETAIL.
     pub(crate) fn notice_cascade(&mut self, objects: &[(&'static str, String)]) {

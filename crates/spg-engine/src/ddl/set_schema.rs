@@ -1,4 +1,4 @@
-//! `ALTER {VIEW | MATERIALIZED VIEW | SEQUENCE | TYPE | FUNCTION} … SET
+//! `ALTER {TABLE | VIEW | MATERIALIZED VIEW | SEQUENCE | TYPE | FUNCTION} … SET
 //! SCHEMA`: the object moves and keeps its OID, and what refers to it keeps
 //! working, as on PostgreSQL 18.6 (measured). A move to the schema it is
 //! already in does nothing.
@@ -24,6 +24,37 @@ fn owned_sequence(bare: &str, table: &str) -> EngineError {
 }
 
 impl Engine {
+    /// 9.0.0 (C9) — `ALTER TABLE t SET SCHEMA s`: the relation moves.
+    /// PostgreSQL 18.6 refuses a schema that does not exist and a move
+    /// onto a name the target schema already holds.
+    pub(super) fn alter_set_schema(&mut self, tbl: &str, target: &str) -> Result<(), EngineError> {
+        if !self.active_catalog().schema_exists(target) {
+            return Err(crate::schema_acl::schema_missing(target));
+        }
+        // the table's key and the one it moves to, a created database's included
+        let cat = self.active_catalog();
+        let tbl: String = cat
+            .get(tbl)
+            .map_or_else(|| tbl.into(), |t| t.schema().name.clone());
+        let bare = bare_of(&tbl);
+        let moved = cat
+            .in_this_database(&qualified_key(target, bare))
+            .into_owned();
+        if moved != tbl
+            && (cat.get(&moved).is_some()
+                || cat.view(&moved).is_some()
+                || cat.sequences_all().contains_key(&moved))
+        {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "relation \"{bare}\" already exists in schema \"{target}\""
+            )));
+        }
+        self.active_catalog_mut()
+            .rename_table(&tbl, &moved)
+            .map_err(EngineError::Storage)?;
+        self.follow_table_move(&tbl, &moved, target)
+    }
+
     pub(crate) fn exec_move_object(
         &mut self,
         kind: AlterObjectKind,

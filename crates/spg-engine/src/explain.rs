@@ -793,6 +793,7 @@ fn scan_node(
         } else {
             "Index Scan using"
         };
+        let idx_name = spg_sql::namespace::bare_of(&idx_name);
         let mut n = PlanNode::new(alloc::format!("{verb} {idx_name} on {shown}{alias_sfx}"));
         // r1038 — the conjunct this plan SEEKS, taken before `split` is
         // consumed below. `None` from the split means the seek took the
@@ -1581,16 +1582,13 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
     if let Some((idx_name, _)) = &walk
         && let Some(from) = stmt.from.as_ref()
     {
-        // r1047 — under DISTINCT the node built above is the
-        // HashAggregate wrapper, which the walk does not run: the
-        // executor emits one row per key group. Unwrap to the scan it
-        // wraps, and put a `Unique` on top instead — PG's plan shape for
-        // distinct over sorted input, and the thing that actually runs.
+        // under DISTINCT the walk runs the scan inside the HashAggregate built above,
+        // one row per key group: a `Unique` over the scan, PG's shape for sorted input
         let mut base = node;
         if stmt.distinct && !base.children.is_empty() {
             base = base.children.remove(0);
         }
-        let name = from.primary.name.as_str();
+        let name = spg_sql::namespace::bare_of(&from.primary.name);
         let alias_sfx = from
             .primary
             .alias
@@ -1598,7 +1596,8 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
             .map(|a| alloc::format!(" {a}"))
             .unwrap_or_default();
         let mut n = PlanNode::new(alloc::format!(
-            "Index Scan using {idx_name} on {name}{alias_sfx}"
+            "Index Scan using {} on {name}{alias_sfx}",
+            spg_sql::namespace::bare_of(idx_name)
         ));
         // v7.39.11 — every key the walk follows, not only the first.
         // The gate takes a multi-column ordering now, and a plan that

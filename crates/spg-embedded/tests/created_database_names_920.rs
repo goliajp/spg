@@ -357,3 +357,106 @@ fn a_missing_trigger_is_refused_naming_the_table() {
         }
     }
 }
+
+#[test]
+fn a_written_sequence_is_drawn_under_an_empty_path_in_either_database() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA sa",
+            "CREATE SEQUENCE public.sq",
+            "CREATE SEQUENCE sa.sq",
+            "SELECT pg_catalog.set_config('search_path', '', false)",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        for (sql, want) in [
+            ("SELECT pg_catalog.setval('public.sq', 3, true)", "3"),
+            ("SELECT pg_catalog.setval('sa.sq', 7, true)", "7"),
+            (
+                "SELECT nextval('public.sq') || '|' || nextval('sa.sq')",
+                "4|8",
+            ),
+        ] {
+            assert_eq!(rows(&mut db, sql), [want], "{database}: {sql}");
+        }
+    }
+}
+
+#[test]
+fn explain_names_the_index_and_table_bare_in_either_database() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA sa",
+            "CREATE TABLE p1 (id int PRIMARY KEY, s text)",
+            "CREATE TABLE sa.p2 (id int PRIMARY KEY, s text)",
+            "INSERT INTO p1 VALUES (1, 'a'), (5, 'x5')",
+            "INSERT INTO sa.p2 VALUES (1, 'a'), (5, 'x5')",
+            "SET enable_seqscan = off",
+            "SET enable_sort = off",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        for (sql, want) in [
+            (
+                "EXPLAIN (COSTS OFF) SELECT * FROM p1 WHERE id = 5 AND s = 'x5'",
+                "Index Scan using p1_pkey on p1",
+            ),
+            (
+                "EXPLAIN (COSTS OFF) SELECT * FROM sa.p2 WHERE id = 5",
+                "Index Scan using p2_pkey on p2",
+            ),
+            (
+                "EXPLAIN (COSTS OFF) SELECT * FROM sa.p2 ORDER BY id",
+                "Index Scan using p2_pkey on p2",
+            ),
+        ] {
+            assert_eq!(rows(&mut db, sql)[0], want, "{database}: {sql}");
+        }
+    }
+}
+
+#[test]
+fn a_table_moves_schema_and_keeps_its_publication_in_either_database() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA ps",
+            "CREATE TABLE ps.t3 (a int)",
+            "CREATE TABLE u (a int)",
+            "INSERT INTO u VALUES (1)",
+            "CREATE PUBLICATION p FOR TABLE u",
+            "ALTER TABLE ps.t3 SET SCHEMA public",
+            "ALTER TABLE u SET SCHEMA ps",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        for (sql, want) in [
+            (
+                "SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relname = 't3'",
+                "public",
+            ),
+            (
+                "SELECT schemaname || '.' || tablename FROM pg_publication_tables WHERE pubname = 'p'",
+                "ps.u",
+            ),
+            ("SELECT count(*) FROM ps.u", "1"),
+        ] {
+            assert_eq!(rows(&mut db, sql), [want], "{database}: {sql}");
+        }
+    }
+}
