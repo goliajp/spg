@@ -16992,13 +16992,12 @@ pub(crate) fn synth_info_statistics(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Ro
     (schema, rows)
 }
 
-/// MySQL names every primary key `PRIMARY`, whatever the constraint was
-/// called. Anything else keeps the name it was declared with.
+/// MySQL names every primary key `PRIMARY`; any other index its declared name.
 pub(crate) fn mysql_index_name(idx: &CatalogIndex) -> alloc::string::String {
     if idx.is_primary {
         alloc::string::String::from("PRIMARY")
     } else {
-        idx.name.clone()
+        alloc::string::String::from(spg_sql::namespace::bare_of(&idx.name))
     }
 }
 
@@ -18429,6 +18428,14 @@ fn render_rule_action(cmd: &str, cat: Option<&Catalog>) -> alloc::string::String
     let Ok(stmt) = spg_sql::parser::parse_statement(cmd) else {
         return alloc::string::String::from(cmd);
     };
+    // a target as its regclass prints, so under pg_dump's empty path qualified
+    let shown = |t: &str| {
+        cat.map_or_else(
+            || t.into(),
+            |c| crate::partition_walks::shown(c, &c.stored_relation_key(t)),
+        )
+    };
+    let bare = spg_sql::namespace::bare_of;
     match stmt {
         Statement::Insert(ins) if ins.ctes.is_empty() => {
             let cols = ins.columns.clone().or_else(|| {
@@ -18438,11 +18445,9 @@ fn render_rule_action(cmd: &str, cat: Option<&Catalog>) -> alloc::string::String
             let Some(cols) = cols else {
                 return alloc::string::String::from(cmd);
             };
-            let head = alloc::format!("INSERT INTO {} ({})", ins.table, cols.join(", "));
+            let head = alloc::format!("INSERT INTO {} ({})", shown(&ins.table), cols.join(", "));
             if let Some(sel) = &ins.select_source {
-                // PG renders the SELECT with its multi-line pretty-printer;
-                // SPG keeps it on one line (recorded in the ledger). The
-                // column list above is PG's either way.
+                // PG's pretty-printer takes the SELECT over lines; SPG keeps one
                 return alloc::format!("{head}  {sel}");
             }
             let rendered = alloc::format!("{ins}");
@@ -18457,22 +18462,18 @@ fn render_rule_action(cmd: &str, cat: Option<&Catalog>) -> alloc::string::String
                 .iter()
                 .map(|(c, e)| alloc::format!("{c} = {e}"))
                 .collect();
-            let mut out = alloc::format!("UPDATE {} SET {}", upd.table, sets.join(", "));
+            let mut out = alloc::format!("UPDATE {} SET {}", shown(&upd.table), sets.join(", "));
             if let Some(w) = &upd.where_ {
-                out.push_str(&alloc::format!(
-                    "\n  WHERE {}",
-                    qualify_bare_columns(w, &upd.table)
-                ));
+                let w = qualify_bare_columns(w, bare(&upd.table));
+                out.push_str(&alloc::format!("\n  WHERE {w}"));
             }
             out
         }
         Statement::Delete(del) if del.ctes.is_empty() => {
-            let mut out = alloc::format!("DELETE FROM {}", del.table);
+            let mut out = alloc::format!("DELETE FROM {}", shown(&del.table));
             if let Some(w) = &del.where_ {
-                out.push_str(&alloc::format!(
-                    "\n  WHERE {}",
-                    qualify_bare_columns(w, &del.table)
-                ));
+                let w = qualify_bare_columns(w, bare(&del.table));
+                out.push_str(&alloc::format!("\n  WHERE {w}"));
             }
             out
         }
@@ -18519,11 +18520,7 @@ pub(crate) fn render_rule_def(
     qualify: bool,
     cat: Option<&Catalog>,
 ) -> alloc::string::String {
-    let table = if qualify {
-        alloc::format!("public.{}", r.table)
-    } else {
-        r.table.clone()
-    };
+    let table = crate::qualify::user_object_name(&r.table, qualify);
     let mut def = alloc::format!("CREATE RULE {} AS\n    ON {} TO {table}", r.name, r.event);
     if !r.when_condition.is_empty() {
         // PG gives the qualification its own line, indented by three.
@@ -18629,14 +18626,12 @@ pub(crate) fn synth_pg_rules(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'stat
         ColumnSchema::new("definition", DataType::Text, false),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
-    for r in cat.rules() {
-        // v7.39 (round 312) — `pg_rules.definition` IS `pg_get_ruledef`'s
-        // default form, schema qualification and all (measured: PG shows
-        // `public.r33` here, and drops it only for the pretty spelling).
+    let here = |r: &&spg_storage::RuleDef| cat.in_current_database(&r.table);
+    for r in cat.rules().iter().filter(here) {
         let def = render_rule_def(r, true, Some(cat));
         rows.push(Row::new(alloc::vec![
-            Value::text("public"),
-            Value::text(r.table.clone()),
+            Value::text(spg_sql::namespace::schema_of(&r.table)),
+            Value::text(spg_sql::namespace::bare_of(&r.table)),
             Value::text(r.name.clone()),
             Value::text(def),
         ]));

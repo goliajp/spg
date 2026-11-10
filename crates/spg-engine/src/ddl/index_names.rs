@@ -51,7 +51,8 @@ impl Engine {
             ));
         }
         labels.extend(stmt.included_columns.iter().cloned());
-        let mut base = alloc::format!("{}_{}_idx", stmt.table, labels.join("_"));
+        let table = spg_sql::namespace::bare_of(&stmt.table);
+        let mut base = alloc::format!("{table}_{}_idx", labels.join("_"));
         // PG truncates the generated name to NAMEDATALEN-1 (63) bytes.
         truncate_ident(&mut base);
         // a repeat collides in the relation's own index list, as PG's names show

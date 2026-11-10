@@ -5217,22 +5217,17 @@ impl Engine {
         s: spg_sql::ast::CreateRuleStatement,
     ) -> Result<QueryResult, EngineError> {
         if s.event.eq_ignore_ascii_case("SELECT") {
-            // 9.0.0 (S1) — PostgreSQL 18.6's own sentence, measured:
-            // `relation "s1t" cannot have ON SELECT rules` with the
-            // DETAIL beneath it. SPG named no relation and gave advice
-            // PG does not give.
+            // PostgreSQL 18.6's sentence, the DETAIL beneath it
             return Err(EngineError::Unsupported(alloc::format!(
                 "relation \"{}\" cannot have ON SELECT rules DETAIL: This operation is not supported for tables.",
                 spg_sql::namespace::display_key(&s.table)
             )));
         }
-        // a conditional `DO INSTEAD <command>`: the rows its WHERE holds for
-        // take the command, the rest the original operation (PG 18.4: `ON
-        // UPDATE TO r WHERE old.id > 1 DO INSTEAD INSERT INTO log …` makes
-        // `UPDATE r SET v = 999` answer `UPDATE 1` and log the others)
-        // a rule on a name that reaches nothing would never fire
-        let known = self.active_catalog().table_names().contains(&s.table)
-            || self.active_catalog().has_view(&s.table);
+        // a rule on a name that reaches nothing would never fire; it records the
+        // relation's key, a created database's included
+        let cat = self.active_catalog();
+        let table = cat.stored_relation_key(&s.table);
+        let known = cat.get_by_key(&table).is_some() || cat.views_all().contains_key(&table);
         if !known {
             return Err(EngineError::Unsupported(alloc::format!(
                 "relation \"{}\" does not exist",
@@ -5242,7 +5237,7 @@ impl Engine {
         self.check_rule_body(&s)?;
         let def = spg_storage::RuleDef {
             name: s.name.clone(),
-            table: s.table.clone(),
+            table,
             event: s.event.to_ascii_uppercase(),
             instead: s.instead,
             when_condition: s
@@ -5268,13 +5263,13 @@ impl Engine {
         table: &str,
         if_exists: bool,
     ) -> Result<QueryResult, EngineError> {
-        let removed = self.active_catalog_mut().drop_rule(name, table);
-        if !removed {
+        let key = self.active_catalog().stored_relation_key(table);
+        if !self.active_catalog_mut().drop_rule(name, &key) {
             return self.dependent_missing("rule", name, table, if_exists);
         }
         Ok(QueryResult::CommandOk {
-            affected: usize::from(removed),
-            modified_catalog: removed,
+            affected: 1,
+            modified_catalog: true,
         })
     }
 

@@ -16,7 +16,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let kind = if rule { "rule" } else { "trigger" };
         let key = if rule {
-            table.into()
+            self.active_catalog().stored_relation_key(table)
         } else {
             self.trigger_target(table).unwrap_or_else(|_| table.into())
         };

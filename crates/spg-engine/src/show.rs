@@ -24,7 +24,7 @@ impl Engine {
             .active_catalog()
             .visible_relation_keys()
             .into_iter()
-            .map(|n| Row::new(alloc::vec![Value::text(n)]))
+            .map(|n| Row::new(alloc::vec![Value::text(spg_sql::namespace::bare_of(&n))]))
             .collect();
         QueryResult::Rows { columns, rows }
     }
@@ -37,15 +37,8 @@ impl Engine {
         let t = self.active_catalog().get(name).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: name.into() })
         })?;
-        // v7.39 (round 358, M16) — MySQL's own rendering. Measured on
-        // MariaDB 11 against the same schema; the shape was missing more
-        // than formatting:
-        //   * every column DEFAULT was dropped — `b BIGINT DEFAULT 7`
-        //     came back with no default at all;
-        //   * every secondary index was dropped;
-        //   * AUTO_INCREMENT was dropped from the identity column.
-        // mysqldump round-trips a schema through exactly this statement,
-        // so a client lost its defaults and its indexes without a word.
+        // MySQL's own rendering, defaults, secondary indexes and AUTO_INCREMENT
+        // included: mysqldump round-trips a schema through this statement
         let cols: Vec<String> = t
             .schema()
             .columns

@@ -135,13 +135,13 @@ pub(crate) fn rule_returning_error(op: &str, table: &str) -> EngineError {
 }
 
 impl Engine {
-    /// Rules catalogued for `(table, event)`, cloned so the borrow on the
-    /// catalog is released before any mutation.
+    /// This database's rules for `(table, event)`, cloned to free the catalog.
     pub(crate) fn snapshot_rules(&self, table: &str, event: &str) -> Vec<RuleDef> {
         let cat = self.active_catalog();
         let key = cat.stored_relation_key(table);
         (cat.rules().iter())
             .filter(|r| r.event.eq_ignore_ascii_case(event) && self.fires_now(r.enabled))
+            .filter(|r| cat.in_current_database(&r.table))
             .filter(|r| cat.stored_relation_key(&r.table) == key)
             .cloned()
             .collect()

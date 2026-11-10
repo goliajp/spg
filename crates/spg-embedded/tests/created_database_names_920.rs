@@ -499,12 +499,157 @@ fn show_index_lists_a_tables_keys_in_a_created_database_as_in_the_datadirs() {
         db.execute("CREATE DATABASE x1").unwrap();
         db.execute(&format!("SET spg.database = '{database}'"))
             .unwrap();
-        db.execute("CREATE TABLE t (id int PRIMARY KEY, s varchar(20), n int, UNIQUE (s))")
-            .unwrap();
+        db.execute(
+            "CREATE TABLE t (id int PRIMARY KEY, s varchar(20), n int, m int, UNIQUE (s), KEY (m))",
+        )
+        .unwrap();
         db.execute("CREATE INDEX t_n ON t (n)").unwrap();
-        rows(&mut db, "SHOW INDEX FROM t")
+        db.execute("ALTER TABLE t ADD INDEX (s)").unwrap();
+        db.execute("CREATE TABLE t2 (a int)").unwrap();
+        let mut out = rows(&mut db, "SHOW INDEX FROM t");
+        out.extend(rows(&mut db, "SHOW TABLES"));
+        out
     };
     let datadir = listing("postgres");
-    assert_eq!(datadir.len(), 3, "{datadir:?}");
+    assert_eq!(datadir.len(), 7, "{datadir:?}");
     assert_eq!(listing("x1"), datadir);
+}
+
+#[test]
+fn pg_rules_lists_this_databases_rules_by_schema_and_table() {
+    let mut db = Database::open_in_memory();
+    db.execute("CREATE DATABASE x1").unwrap();
+    for database in ["postgres", "x1"] {
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA sa",
+            "CREATE TABLE sa.t (a int)",
+            "CREATE TABLE t (a int)",
+            "CREATE TABLE lg (x int)",
+            "CREATE RULE rk AS ON INSERT TO sa.t DO ALSO INSERT INTO lg VALUES (1)",
+            "CREATE RULE rl AS ON INSERT TO t DO ALSO INSERT INTO lg VALUES (2)",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        // the other database has rules of these names too
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT schemaname || '.' || tablename || ':' || rulename FROM pg_rules \
+                 WHERE tablename = 't' ORDER BY 1"
+            ),
+            ["public.t:rl", "sa.t:rk"],
+            "{database}"
+        );
+        // a rule fires in its own database alone, the other's of the same name
+        // and table aside, and is renamed and dropped from here
+        db.execute("INSERT INTO sa.t VALUES (0)").unwrap();
+        db.execute("INSERT INTO t VALUES (0)").unwrap();
+        assert_eq!(
+            rows(&mut db, "SELECT count(*) FROM lg"),
+            ["2"],
+            "{database}"
+        );
+        for sql in [
+            "ALTER RULE rk ON sa.t RENAME TO rk2",
+            "DROP RULE rk2 ON sa.t",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT rulename FROM pg_rules WHERE tablename = 't'"
+            ),
+            ["rl"],
+            "{database}"
+        );
+    }
+}
+
+#[test]
+fn a_rule_and_an_index_in_another_schema_are_named_as_pg_dump_reads_them() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA sa",
+            "CREATE TABLE sa.rt (a int)",
+            "CREATE TABLE rlog (x int)",
+            "CREATE RULE rk AS ON INSERT TO sa.rt DO ALSO INSERT INTO rlog VALUES (1)",
+            "CREATE TABLE sa.u (id int)",
+            "CREATE INDEX ON sa.u (id)",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        let def = rows(
+            &mut db,
+            "SELECT definition FROM pg_rules WHERE rulename = 'rk'",
+        );
+        assert!(
+            def[0].contains("ON INSERT TO sa.rt DO"),
+            "{database}: {def:?}"
+        );
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = 'sa' AND c.relkind = 'i'"
+            ),
+            ["u_id_idx"],
+            "{database}"
+        );
+    }
+}
+
+#[test]
+fn a_rules_actions_name_their_tables_as_the_path_reaches_them() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        for sql in [
+            "CREATE SCHEMA sa",
+            "CREATE TABLE t (a int, id int)",
+            "CREATE TABLE lg (x int)",
+            "CREATE TABLE sa.lg2 (x int)",
+            "CREATE RULE ri AS ON UPDATE TO t DO ALSO UPDATE lg SET x = new.a WHERE x = old.id",
+            "CREATE RULE rd AS ON DELETE TO t DO ALSO DELETE FROM sa.lg2 WHERE x = old.a",
+            "CREATE RULE rn AS ON INSERT TO t DO ALSO INSERT INTO sa.lg2 VALUES (new.a)",
+            "CREATE RULE ru AS ON UPDATE TO t DO ALSO UPDATE sa.lg2 SET x = new.a WHERE x = old.id",
+        ] {
+            db.execute(sql)
+                .unwrap_or_else(|e| panic!("{database}: {sql}: {e}"));
+        }
+        let defs = |db: &mut Database| {
+            rows(
+                db,
+                "SELECT definition FROM pg_catalog.pg_rules WHERE tablename = 't' ORDER BY rulename",
+            )
+        };
+        let reached = defs(&mut db);
+        assert_eq!(
+            reached,
+            [
+                "CREATE RULE rd AS\n    ON DELETE TO public.t DO  DELETE FROM sa.lg2\n  WHERE (lg2.x = old.a);",
+                "CREATE RULE ri AS\n    ON UPDATE TO public.t DO  UPDATE lg SET x = new.a\n  WHERE (lg.x = old.id);",
+                "CREATE RULE rn AS\n    ON INSERT TO public.t DO  INSERT INTO sa.lg2 (x)\n  VALUES (new.a);",
+                "CREATE RULE ru AS\n    ON UPDATE TO public.t DO  UPDATE sa.lg2 SET x = new.a\n  WHERE (lg2.x = old.id);",
+            ],
+            "{database}"
+        );
+        // pg_dump reads them under an empty path
+        db.execute("SET search_path = ''").unwrap();
+        assert!(
+            defs(&mut db)[1].contains("DO  UPDATE public.lg SET x = new.a"),
+            "{database}"
+        );
+    }
 }
