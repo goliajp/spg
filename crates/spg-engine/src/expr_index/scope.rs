@@ -51,5 +51,8 @@ pub(crate) fn function_scope_all(cat: &spg_storage::Catalog) -> spg_storage::Cat
         let _ = scope.create_function(def.clone(), true);
     }
     let _ = scope.set_db_collation(cat.db_collation());
+    // a call is resolved by name, in this database and on this path
+    scope.set_database(cat.effective_database());
+    scope.set_search_path(cat.effective_search_path());
     scope
 }
