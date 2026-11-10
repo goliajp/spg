@@ -194,9 +194,10 @@ fn reached_by_bare_name(cat: &Catalog, key: &str, listed: &str) -> bool {
     reached.as_deref() == Some(key)
 }
 
-/// The oid of the relation stored under `key`.
+/// The oid of the relation stored under `key`, which a created database's
+/// keys hold.
 pub(crate) fn relation_oid(cat: &Catalog, key: &str) -> Option<i64> {
-    relation_oid_by_key(cat, key)
+    relation_oid_by_key(cat, &cat.in_this_database(key))
 }
 
 /// The oid of the relation a bare name a client wrote reaches: the
