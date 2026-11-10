@@ -2469,12 +2469,12 @@ pub(crate) fn enforce_unique_index_inserts(
         })
     })?;
     let schema = table.schema();
-    let ctx = eval::EvalContext::new(&schema.columns, None);
+    let ctx = eval::EvalContext::new(&schema.columns, None).with_catalog(catalog);
     for idx in table.indices() {
         if !idx.is_unique {
             continue;
         }
-        let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?;
+        let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?.calling(Some(catalog));
         let expr_key = keyer.expr_key.as_ref();
         let key_col_names = keyer.key_col_names();
         let key_of = |values: &[spg_storage::Value<'static>]| keyer.key_of(values);
@@ -3195,7 +3195,6 @@ pub(crate) fn enforce_unique_updates(
     }
 
     // ── CREATE UNIQUE INDEX (incl. expression / partial) ──
-    let ctx = eval::EvalContext::new(&schema.columns, None);
     for idx in table.indices() {
         if !idx.is_unique {
             continue;
@@ -3210,7 +3209,7 @@ pub(crate) fn enforce_unique_updates(
         // 8.0.3 — the shared keyer, not a third copy of it. The copy that
         // stood here also dropped a NULL-bearing key under NULLS NOT
         // DISTINCT, which the insert path does not.
-        let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?;
+        let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?.calling(Some(catalog));
         let key_str = |values: &[Value<'static>]| keyer.claimed_key(values);
         // 8.0.3 — PostgreSQL's 23505 for a unique INDEX, as the insert path
         // and the constraint section above already give. This read

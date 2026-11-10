@@ -5867,12 +5867,7 @@ impl Engine {
         let mysql = self.in_mysql_dialect();
         // 9.0.0 — an expression-index arbiter reads its key through the
         // uniqueness check's own keyer, parsed once per statement.
-        let mut keyers: Vec<
-            Option<(
-                &spg_storage::Index,
-                crate::constraints::UniqueIndexKeyer<'_>,
-            )>,
-        > = Vec::with_capacity(arbiters.len());
+        let mut keyers = Vec::with_capacity(arbiters.len());
         for a in &arbiters {
             keyers.push(match &a.key {
                 crate::constraints::ArbiterKey::Index(name) => {
@@ -5887,7 +5882,8 @@ impl Engine {
                         })?;
                     Some((
                         idx,
-                        crate::constraints::UniqueIndexKeyer::new(idx, table.schema(), mysql)?,
+                        crate::constraints::UniqueIndexKeyer::new(idx, table.schema(), mysql)?
+                            .calling(Some(catalog)),
                     ))
                 }
                 crate::constraints::ArbiterKey::Columns(_) => None,

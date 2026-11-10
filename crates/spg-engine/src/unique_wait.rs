@@ -215,7 +215,10 @@ impl crate::Engine {
             .indices()
             .iter()
             .filter(|i| i.is_unique)
-            .map(|i| crate::constraints::UniqueIndexKeyer::new(i, schema, mysql))
+            .map(|i| {
+                crate::constraints::UniqueIndexKeyer::new(i, schema, mysql)
+                    .map(|k| k.calling(Some(self.active_catalog())))
+            })
             .filter(|k| {
                 !k.as_ref()
                     .is_ok_and(|k| changed.is_some_and(|c| !k.could_change(c)))

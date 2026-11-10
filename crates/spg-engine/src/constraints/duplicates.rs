@@ -99,8 +99,9 @@ pub(crate) fn check_existing_unique_violation(
     schema: &spg_storage::TableSchema,
     rows: &[spg_storage::Row<'static>],
     mysql: bool,
+    functions: Option<&Catalog>,
 ) -> Result<(), EngineError> {
-    let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?;
+    let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?.calling(functions);
     let mut keys = Vec::new();
     for (at, row) in rows.iter().enumerate() {
         if !keyer.participates(&row.values)? {
@@ -211,5 +212,16 @@ pub(super) fn shown_key(
             .collect()
     } else {
         key.to_vec()
+    }
+}
+
+impl<'a> UniqueIndexKeyer<'a> {
+    /// The keyer, evaluating its key and predicate against `functions`, so
+    /// a part that calls a user function finds it.
+    pub(crate) fn calling(mut self, functions: Option<&'a Catalog>) -> Self {
+        if let Some(cat) = functions {
+            self.ctx = self.ctx.with_catalog(cat);
+        }
+        self
     }
 }

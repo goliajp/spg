@@ -2750,7 +2750,10 @@ impl Engine {
         // expression is the one that may call a user function.
         let functions = crate::expr_index::function_scope(self.active_catalog(), Some(&stmt.table))
             .or_else(|| {
-                let names_user_function = stmt.expression.as_ref().is_some_and(|e| {
+                let mut written = (stmt.expression.iter())
+                    .chain(stmt.extra_expressions.iter().flatten())
+                    .chain(stmt.partial_predicate.iter());
+                let names_user_function = written.any(|e| {
                     let src = alloc::format!("{e}");
                     self.active_catalog().functions().values().any(|f| {
                         src.contains(&alloc::format!("{}(", spg_sql::namespace::bare_of(&f.name)))
@@ -3158,14 +3161,8 @@ impl Engine {
                 .filter(|(i, _)| table.is_row_visible(*i, &seen))
                 .map(|(_, r)| r.clone())
                 .collect();
-            // v7.36 (cold-tier coverage) — CREATE UNIQUE INDEX must
-            // detect a duplicate that would violate the new
-            // uniqueness contract even when the duplicate is in the
-            // cold tier; otherwise the constraint declaration
-            // succeeds but the on-disk segments carry stale
-            // duplicates and later INSERTs see phantom-conflict
-            // behaviour. Use the catalog-borrowing variant from
-            // `constraints` so we don't double-borrow `self` mut.
+            // cold-tier rows count too, or the index is declared over segments
+            // that already hold duplicates
             snapshot_rows.extend(cold_rows_for_unique_scan);
             let snapshot_schema = table.schema().clone();
             let idx_ref = snapshot_indices
@@ -3179,6 +3176,7 @@ impl Engine {
                 &snapshot_schema,
                 &snapshot_rows,
                 self.sess().speaks_mysql,
+                functions.as_ref(),
             ) {
                 let name = stmt.name.clone();
                 self.active_catalog_mut().drop_named_index(&name);
