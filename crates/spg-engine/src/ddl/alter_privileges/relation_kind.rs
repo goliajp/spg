@@ -51,6 +51,7 @@ impl Engine {
         if let ControlFlow::Break(done) = self.system_relation_gate(&mut stmt)? {
             return Ok(ControlFlow::Break(done));
         }
+        self.drop_kind_gate(&stmt)?;
         self.with_view_defaults(&mut stmt)?;
         let (kind, name, if_exists) = match &stmt {
             Statement::AlterObjectRename {
@@ -135,7 +136,7 @@ impl Engine {
     }
 
     /// What kind of relation `name` reaches, if any.
-    fn kind_reached(&self, name: &str) -> Option<&'static str> {
+    pub(super) fn kind_reached(&self, name: &str) -> Option<&'static str> {
         let cat = self.active_catalog();
         if cat.has_view(name) {
             Some("view")

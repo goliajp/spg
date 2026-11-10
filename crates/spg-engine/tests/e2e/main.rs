@@ -312,6 +312,7 @@ mod e2e_drop_index_on_v7397;
 mod e2e_drop_role_920;
 mod e2e_drop_view_dependents_900;
 mod e2e_drop_wider_pg_dump_compat;
+mod e2e_drop_wrong_kind_920;
 mod e2e_dump_restores_into_postgres;
 mod e2e_dump_roundtrip_r1054;
 mod e2e_dump_schemas_types_920;

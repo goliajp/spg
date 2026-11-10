@@ -1195,8 +1195,7 @@ impl Engine {
     /// GRANT / REVOKE on a function.
     pub(crate) fn acl_apply_function(
         &mut self,
-        // v7.39 (read01 round 62) — the SIGNATURE key: two overloads, two ACLs.
-        name: &str,
+        name: &str, // the signature key: each overload has its own ACL
         change: &crate::acl::list::Change<'_>,
     ) -> Result<(), EngineError> {
         let (owner, bare) = {
@@ -1207,7 +1206,7 @@ impl Engine {
                 .owner
                 .clone()
                 .unwrap_or_else(|| String::from(crate::session::LOGIN_ROLE));
-            (owner, f.name.clone())
+            (owner, String::from(spg_sql::namespace::bare_of(&f.name)))
         };
         let target = crate::acl::list::Target {
             kind: "function",

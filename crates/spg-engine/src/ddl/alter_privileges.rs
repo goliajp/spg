@@ -11,6 +11,7 @@ use spg_sql::namespace::schema_of;
 
 use crate::{Engine, EngineError};
 
+pub(crate) mod drop_kind;
 pub(crate) mod relation_kind;
 pub(crate) mod system_relations;
 

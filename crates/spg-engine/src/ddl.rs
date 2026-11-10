@@ -5141,10 +5141,9 @@ impl Engine {
             if !target_is_view {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "\"{}\" is a table DETAIL: Tables cannot have INSTEAD OF triggers.",
-                    s.table
+                    spg_sql::namespace::bare_of(&s.table)
                 )));
             }
-            // v7.39 (round 137) — PG: INSTEAD OF triggers must be row-level.
             if matches!(s.for_each, spg_sql::ast::TriggerForEach::Statement) {
                 return Err(EngineError::Unsupported(
                     "INSTEAD OF triggers must be FOR EACH ROW".into(),
@@ -5159,7 +5158,7 @@ impl Engine {
         } else if target_is_view {
             return Err(EngineError::Unsupported(alloc::format!(
                 "\"{}\" is a view DETAIL: Views cannot have row-level BEFORE or AFTER triggers.",
-                s.table
+                spg_sql::namespace::bare_of(&s.table)
             )));
         }
         self.acl_require(&s.table, spg_storage::priv_bits::TRIGGER)?;
