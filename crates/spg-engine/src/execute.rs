@@ -2241,19 +2241,13 @@ impl Engine {
                         "role \"{role}\" does not exist"
                     )));
                 }
-                if let Some(db) = &st.database {
-                    let current = self
-                        .sess()
-                        .session_params
-                        .get("spg.database")
-                        .cloned()
-                        .unwrap_or_else(|| alloc::string::String::from("spg"));
-                    let created = self.active_catalog().created_databases().contains(db);
-                    if !db.eq_ignore_ascii_case(&current) && !created {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "database \"{db}\" does not exist"
-                        )));
-                    }
+                // any database pg_database lists, the datadir's own seen from a made one too
+                if let Some(db) = &st.database
+                    && crate::system_catalog::database_oid(self, db).is_none()
+                {
+                    return Err(EngineError::Unsupported(alloc::format!(
+                        "database \"{db}\" does not exist"
+                    )));
                 }
                 self.check_alter_role_setting(st.role.as_deref(), st.database.as_deref())?;
                 if let Some(p) = &st.param {

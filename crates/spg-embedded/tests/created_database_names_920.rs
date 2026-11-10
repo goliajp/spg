@@ -460,3 +460,51 @@ fn a_table_moves_schema_and_keeps_its_publication_in_either_database() {
         }
     }
 }
+
+#[test]
+fn a_role_setting_names_the_datadirs_database_from_a_created_one() {
+    for database in ["postgres", "x1"] {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute("SET spg.database = 'postgres'").unwrap();
+        db.execute("CREATE ROLE bob").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        db.execute("ALTER ROLE bob IN DATABASE postgres SET work_mem = '1MB'")
+            .unwrap_or_else(|e| panic!("{database}: {e}"));
+        assert_eq!(
+            rows(
+                &mut db,
+                "SELECT (setdatabase <> 0)::text || '|' || setconfig::text FROM pg_db_role_setting \
+                 WHERE setrole = 'bob'::regrole"
+            ),
+            ["true|{work_mem=1MB}"],
+            "{database}"
+        );
+        let err = db
+            .execute("ALTER ROLE bob IN DATABASE nosuch SET work_mem = '1MB'")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("database \"nosuch\" does not exist"),
+            "{database}: {err}"
+        );
+    }
+}
+
+#[test]
+fn show_index_lists_a_tables_keys_in_a_created_database_as_in_the_datadirs() {
+    let listing = |database: &str| {
+        let mut db = Database::open_in_memory();
+        db.execute("CREATE DATABASE x1").unwrap();
+        db.execute(&format!("SET spg.database = '{database}'"))
+            .unwrap();
+        db.execute("CREATE TABLE t (id int PRIMARY KEY, s varchar(20), n int, UNIQUE (s))")
+            .unwrap();
+        db.execute("CREATE INDEX t_n ON t (n)").unwrap();
+        rows(&mut db, "SHOW INDEX FROM t")
+    };
+    let datadir = listing("postgres");
+    assert_eq!(datadir.len(), 3, "{datadir:?}");
+    assert_eq!(listing("x1"), datadir);
+}

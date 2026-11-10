@@ -279,10 +279,8 @@ impl Engine {
             ColumnSchema::new("Visible", DataType::Text, false),
             ColumnSchema::new("Expression", DataType::Text, true),
         ];
-        // from `catalog_indexes`, which tells a constraint's index from a
-        // declared one and gives a row to a key no single index covers: a
-        // walk of `t.indices()` showed `PRIMARY KEY (a, b)` as two
-        // non-unique single-column indexes
+        // from `catalog_indexes`, which tells a constraint's index from a declared one
+        // and lists a key no single index covers (`PRIMARY KEY (a, b)`) once
         let all = crate::system_catalog::catalog_indexes(self.active_catalog());
         let mut push_index = |idx: &crate::system_catalog::CatalogIndex,
                               rows: &mut Vec<Row<'static>>| {
@@ -303,9 +301,7 @@ impl Engine {
                     Value::text(col),
                     Value::text("A"),
                     Value::BigInt(cardinality.get(seq).copied().unwrap_or(0)),
-                    // v7.40.0 — Sub_part: the declared prefix, `KEY kb
-                    // (b(4))`. It was always NULL because the parser
-                    // dropped the length.
+                    // Sub_part: the declared prefix, `KEY kb (b(4))`
                     prefix_of(&idx.name, self.active_catalog(), name)
                         .filter(|_| seq == 0)
                         .map_or(Value::Null, |p| {
@@ -332,7 +328,9 @@ impl Engine {
             (false, true) => (1, i.backs_constraint.unwrap_or(usize::MAX)),
             (false, false) => (2, 0),
         };
-        let mut listed: Vec<_> = all.iter().filter(|i| i.table == name).collect();
+        // an index records its table's key, a created database's included
+        let key = &t.schema().name;
+        let mut listed: Vec<_> = all.iter().filter(|i| &i.table == key).collect();
         listed.sort_by_key(|i| rank(i));
         for idx in listed {
             push_index(idx, &mut rows);
