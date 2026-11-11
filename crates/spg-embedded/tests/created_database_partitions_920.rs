@@ -181,3 +181,30 @@ fn a_partition_in_another_schema_routes_in_either_database() {
         );
     }
 }
+
+#[test]
+fn a_one_column_function_is_read_by_its_alias() {
+    let mut db = Database::open_in_memory();
+    for sql in [
+        "CREATE TABLE pt (a int) PARTITION BY RANGE (a)",
+        "CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (10)",
+    ] {
+        db.execute(sql).unwrap();
+    }
+    for sql in [
+        "SELECT string_agg(r::text, ',') FROM pg_partition_ancestors('pt1') r",
+        "SELECT string_agg(r::text, ',') FROM pg_partition_ancestors('pt1') AS r(x)",
+        "SELECT string_agg(x::text, ',') FROM pg_partition_ancestors('pt1') AS r(x)",
+        "SELECT string_agg(r.relid::text, ',') FROM pg_partition_ancestors('pt1') r",
+    ] {
+        assert_eq!(rows(&mut db, sql), ["pt1,pt"], "{sql}");
+    }
+    // the tree's four columns stay a row: the root's NULL parent makes it not NOT NULL
+    assert_eq!(
+        rows(
+            &mut db,
+            "SELECT count(*) FROM pg_partition_tree('pt') r WHERE r IS NOT NULL"
+        ),
+        ["1"]
+    );
+}

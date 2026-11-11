@@ -1,6 +1,5 @@
-//! A FROM item written `schema.table` without an alias is named by its table's
-//! bare name, as on PostgreSQL (`SELECT p.id FROM s.p`). The engine names it by
-//! its key, so before a statement runs such a qualifier is written as the key.
+//! A FROM item `schema.table` without an alias is named by its bare name, as on
+//! PostgreSQL (`SELECT p.id FROM s.p`); such a qualifier is written as the key.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,6 +11,7 @@ use spg_sql::ast::{
 use spg_sql::namespace::{bare_of, is_qualified};
 
 mod refused;
+mod scalar_item;
 mod whole_row;
 use refused::{ALIASED_REFERENCE, AMBIGUOUS_REFERENCE, INVALID_REFERENCE};
 pub(crate) use refused::{first_refused, refused_reference};
@@ -27,13 +27,14 @@ struct Entry {
     relation: Option<String>,
     /// The relation an alias stands for.
     aliased: Option<String>,
+    /// The one column of a function item, which its name alone also reads.
+    scalar_column: Option<String>,
     ambiguous: bool,
 }
 
 type Scope = Vec<Entry>;
 
-/// The name an item is reached by. A name given twice is left alone unless
-/// one of the two is a table's implicit name, which makes it ambiguous.
+/// The name an item is reached by; given twice, ambiguous if either is implicit.
 fn add(scope: &mut Scope, name: String, key: Option<String>, relation: Option<String>) {
     match scope.iter_mut().find(|e| e.name == name) {
         Some(seen) => {
@@ -45,6 +46,7 @@ fn add(scope: &mut Scope, name: String, key: Option<String>, relation: Option<St
             key,
             relation,
             aliased: None,
+            scalar_column: None,
             ambiguous: false,
         }),
     }
@@ -61,7 +63,10 @@ fn add_alias(scope: &mut Scope, alias: &str, relation: &str) {
 fn add_item(scope: &mut Scope, t: &TableRef) {
     match &t.alias {
         Some(a) if t.names_a_relation() => add_alias(scope, a, &t.name),
-        Some(a) => add(scope, a.clone(), None, None),
+        Some(a) => {
+            add(scope, a.clone(), None, None);
+            scalar_item::note(scope, a, t);
+        }
         None if t.names_a_relation() => add_target(scope, &t.name, None),
         None => add(scope, t.name.clone(), None, None),
     }
@@ -122,8 +127,7 @@ fn rewrite(q: &mut String, scopes: &[Scope]) {
         *q = alloc::format!("{AMBIGUOUS_REFERENCE}{name}");
         return;
     }
-    // a key without a schema is an implicit schema's, so `s.lj` cannot name
-    // it; a catalog relation's written name is the alias it was given
+    // `s.lj` cannot name an implicit schema's key; a catalog relation's is its alias
     let implicit = spg_sql::namespace::qualifier_is_implicit(spg_sql::namespace::schema_of(q));
     let catalog = e
         .aliased
@@ -144,10 +148,11 @@ fn rewrite(q: &mut String, scopes: &[Scope]) {
 fn expr(e: &mut Expr, scopes: &[Scope]) {
     let _: Result<(), ()> = e.for_each_node_mut(
         &mut |n| {
-            if let Expr::Column(c) = n
-                && let Some(q) = &mut c.qualifier
-            {
-                rewrite(q, scopes);
+            if let Expr::Column(c) = n {
+                match &mut c.qualifier {
+                    Some(q) => rewrite(q, scopes),
+                    None => scalar_item::read(c, scopes),
+                }
             }
             Ok(())
         },
@@ -280,8 +285,7 @@ fn delete(d: &mut spg_sql::ast::DeleteStatement, scopes: &mut Vec<Scope>) {
     scopes.pop();
 }
 
-/// Write each bare-name qualifier of an unaliased `schema.table` item as
-/// the item's key.
+/// Write each bare-name qualifier of an unaliased `schema.table` item as its key.
 pub(crate) fn bind_implicit_aliases(stmt: &mut Statement) {
     let scopes = &mut Vec::new();
     match stmt {
