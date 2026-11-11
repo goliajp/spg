@@ -1,20 +1,19 @@
-//! Refusals PostgreSQL makes from the declared types of an expression's
-//! operands, before any row is read (a `COLLATE` on a type that takes none,
-//! `"char" || text`, a call no form takes), which SPG raised per row or not
-//! at all, so over an empty table it answered where PostgreSQL 18.6 refuses.
+//! Refusals PostgreSQL 18.6 makes from the declared types of an expression's
+//! operands before any row is read (a `COLLATE` on a type that takes none,
+//! `"char" || text`, a call no form takes), where SPG answered over no rows.
 
 use alloc::vec::Vec;
 
 use spg_sql::ast::{BinOp, Expr, Literal, SelectItem, SelectStatement};
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
-use crate::EngineError;
-use crate::eval::EvalError;
+use crate::{EngineError, eval::EvalError};
 
 mod arithmetic;
 mod at_time_zone;
 mod enums;
 mod no_operators;
+mod regex_operands;
 
 /// Check every expression of `stmt` at its own level against `cols`. A
 /// subquery is not entered: its names resolve in its own scope, and
@@ -163,6 +162,7 @@ fn visit<'e>(
         Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => visit(expr, cols, pg, doubtful),
         Expr::FunctionCall { name, args, .. } => {
             at_time_zone::check(e, cols)?;
+            regex_operands::check(e, cols, pg)?;
             // a built-in over a column refuses what a row would; constants are not run
             let mut over_a_column = false;
             for a in args.iter() {

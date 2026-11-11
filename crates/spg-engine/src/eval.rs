@@ -5803,11 +5803,11 @@ fn error_on_null(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     Ok(args[0].clone().into_owned())
 }
 
-/// Helper: coerce a Value to an Option<String> for regex args. NULL
-/// propagates as None (caller short-circuits to Value::Null).
+/// A regex argument as text; NULL is None, which the caller answers as NULL.
 fn text_arg(v: &Value) -> Result<Option<String>, EvalError> {
     match v {
         Value::Text(s) => Ok(Some(s.to_string())),
+        Value::Char1(c) => Ok(Some(crate::conversions::format_char1(*c))),
         Value::Null => Ok(None),
         other => Err(EvalError::TypeMismatch {
             detail: alloc::format!(
@@ -5818,10 +5818,8 @@ fn text_arg(v: &Value) -> Result<Option<String>, EvalError> {
     }
 }
 
-// Month-name tables shared by the date formatters in `eval::strings`
-// (`date_format_mysql`) and `eval::datetime` via `use super::`. Kept in
-// `eval.rs` alongside `civil_from_days` so the calendar primitives live
-// in one place.
+// month names for the date formatters in `eval::strings` (`date_format_mysql`)
+// and `eval::datetime`, kept beside `civil_from_days` with the calendar
 const MONTH_FULL: [&str; 12] = [
     "January",
     "February",
