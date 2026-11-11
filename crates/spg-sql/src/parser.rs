@@ -21409,16 +21409,13 @@ impl Parser {
             {
                 self.parse_match_against_atom()
             }
-            Token::Ident(s) | Token::QuotedIdent(s) => self.finish_ident_atom(s, tok_pos),
-            // v7.37.43-T4 — PG-unreserved keywords are legal column /
-            // alias names in expression context too. `release` appears
-            // in sentori `0003_partition_events.sql` as both a column
-            // reference (SELECT … release …) and an INSERT column list
-            // entry. Mirrors `expect_ident_like`'s expansion of the
-            // identifier set.
+            Token::Ident(s) => self.finish_ident_atom(s, tok_pos, false),
+            Token::QuotedIdent(s) => self.finish_ident_atom(s, tok_pos, true),
+            // an unreserved keyword is a column name here too (`release`), as
+            // `expect_ident_like` allows
             other if unreserved_keyword_text(&other).is_some() => {
                 let s = unreserved_keyword_text(&other).unwrap();
-                self.finish_ident_atom(s, tok_pos)
+                self.finish_ident_atom(s, tok_pos, false)
             }
             // v7.39 (round 331, V50) — `@@var` in an EXPRESSION. It parsed
             // only inside `SET` before, so `SELECT @@autocommit` — which
@@ -24240,7 +24237,12 @@ impl Parser {
         Ok(None)
     }
 
-    fn finish_ident_atom(&mut self, first: String, token: usize) -> Result<Expr, ParseError> {
+    fn finish_ident_atom(
+        &mut self,
+        first: String,
+        token: usize,
+        quoted: bool,
+    ) -> Result<Expr, ParseError> {
         // MySQL's charset introducer (`_utf8mb4'x'`, `N'y'`, `_binary'z'`,
         // a space allowed): it sets the literal's collation (`_binary`
         // compares byte-wise). An unknown charset is a column reference.
@@ -24284,7 +24286,7 @@ impl Parser {
                 } else {
                     alloc::format!("{first}{}{name}", crate::namespace::SEP)
                 };
-                let mut call = self.finish_ident_atom(called, token)?;
+                let mut call = self.finish_ident_atom(called, token, false)?;
                 if let (true, Expr::FunctionCall { syntax, .. }) = (catalog, &mut call) {
                     *syntax = CallSyntax::Catalog;
                 }
@@ -25127,47 +25129,44 @@ impl Parser {
             if !self.mysql_dialect {
                 lift_date_add_arg_to_timestamptz(&first, &mut args);
             }
-            return Ok(Expr::FunctionCall {
-                syntax: CallSyntax::Written,
-                name: first,
-                args,
-            });
+            // `CURRENT_TIME(2)` is the keyword with a precision, shown back so
+            let syntax = match first.to_ascii_lowercase().as_str() {
+                "current_time" | "current_timestamp" | "localtime" | "localtimestamp"
+                    if !self.mysql_dialect && args.len() == 1 =>
+                {
+                    CallSyntax::Sql
+                }
+                _ => CallSyntax::Written,
+            };
+            let name = first;
+            return Ok(Expr::FunctionCall { syntax, name, args });
         }
-        // v7.9.20 — SQL-standard parenless keyword expressions
-        // (PG treats these as functions called without parens).
-        // Resolve to a synthetic FunctionCall so the engine's
-        // eval path reuses the existing function-call routing.
-        // mailrs G3.
+        // the SQL value functions, keywords PG calls without parentheses and
+        // shows back as keywords, unless quoted (`"user"` is a column);
+        // `current_database` is a function PG needs called, accepted bare
         let lc = first.to_ascii_lowercase();
-        if matches!(
+        let keyword = matches!(
             lc.as_str(),
             "current_date"
                 | "current_time"
                 | "current_timestamp"
                 | "localtimestamp"
                 | "localtime"
-                // v7.37.17 (17.6 siblings) — session-identity SQL-
-                // standard parenless keywords. current_user /
-                // session_user / user were already caught by the
-                // pgwire canned-response shortcut but bare-select
-                // in the embedded engine went through Expr::Column
-                // and errored. Adding them here so the parser
-                // resolves to a synthetic FunctionCall that reuses
-                // the existing eval/functions.rs dispatch.
                 | "current_user"
                 | "session_user"
                 | "current_role"
                 | "current_catalog"
                 | "current_schema"
-                | "current_database"
-                // v7.39 (read01 round 51) — PG 16's system_user is parenless too.
                 | "system_user"
-        ) {
-            return Ok(Expr::FunctionCall {
-                syntax: CallSyntax::Written,
-                name: lc,
-                args: Vec::new(),
-            });
+        ) || (lc == "user" && !self.mysql_dialect);
+        if !quoted && (keyword || lc == "current_database") {
+            let syntax = if keyword && !self.mysql_dialect {
+                CallSyntax::Sql
+            } else {
+                CallSyntax::Written
+            };
+            let (name, args) = (lc, Vec::new());
+            return Ok(Expr::FunctionCall { syntax, name, args });
         }
         Ok(Expr::Column(ColumnName {
             qualifier: None,

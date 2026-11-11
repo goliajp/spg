@@ -2514,15 +2514,9 @@ pub struct CreateIndexStatement {
     /// routes on `gin_trgm_ops` specifically to build a trigram-shingle GIN over a TEXT column, and
     /// otherwise keeps the current "accepted and discarded" behaviour for pg_dump compatibility.
     pub opclass: Option<String>,
-    /// r1038 — the access method as WRITTEN, lower-cased; `None` when
-    /// there was no `USING` clause.
-    ///
-    /// `method` cannot answer this: `gist` / `spgist` / `hash` all become
-    /// `IndexMethod::BTree` so PG schemas naming an AM SPG has no
-    /// implementation for still load. That degradation is deliberate, but
-    /// it loses the name — and the operator-class check needs it, both to
-    /// look the class up under the AM the user actually named and to say
-    /// which AM it was missing from, the way PG's message does.
+    /// The access method as written, lower-cased; `None` without `USING`.
+    /// `method` maps an AM SPG lacks onto BTree, so the operator-class check
+    /// reads the name from here to look the class up and name it as PG does.
     pub method_name: Option<String>,
     /// MySQL's column prefix length per key part, `s(5)`; empty when no
     /// part has one.
@@ -4455,15 +4449,9 @@ pub struct OrderBy {
     /// NULLS FIRST for DESC); the engine resolves the effective
     /// value via `nulls_first.unwrap_or(desc)`.
     pub nulls_first: Option<bool>,
-    /// v7.39 (round 691) — an explicit `COLLATE` written on this key.
-    /// It lives here rather than in the expression for the same reason
-    /// `desc` does: at an ORDER BY key a collation is ordering
-    /// information, and nothing downstream of the sort needs it. A new
-    /// `Expr` variant would instead put a new arm on `eval_expr`, which
-    /// this repo has measured to overflow the debug stack.
-    ///
-    /// `None` means none was written, and the key falls back to whatever
-    /// its COLUMN declares — which is every key that existed before this.
+    /// A `COLLATE` written on this key, kept beside `desc` as ordering
+    /// information rather than in the expression (an `Expr` variant would
+    /// widen `eval_expr`'s frame); `None` falls back to the column's.
     pub collation: Option<String>,
 }
 
@@ -4518,14 +4506,9 @@ pub struct TableRef {
     /// 9.0.0 — where this relation is named; see [`SrcToken`].
     pub token: SrcToken,
     pub name: String,
-    /// 9.0.1 (C9) — the client WROTE a schema in front of this name.
-    ///
-    /// A relation in `public` is keyed by its bare name, so the key
-    /// alone cannot say whether `t` or `public.t` was written — and the
-    /// two resolve differently the moment another schema on the
-    /// `search_path` holds a `t` of its own. PostgreSQL 18.6, measured
-    /// with a `t` in `public` and one in `sa` and `search_path =
-    /// sa, public`: `SELECT a FROM public.t` reads `public`'s.
+    /// The client wrote a schema in front of this name: a relation in
+    /// `public` is keyed by its bare name, yet `public.t` and `t` resolve
+    /// apart once another schema on the `search_path` has a `t`.
     pub qualified: bool,
     pub alias: Option<String>,
     /// `FROM ONLY t`: do not descend into `t`'s children
@@ -9802,6 +9785,15 @@ impl fmt::Display for Expr {
                 args,
                 ..
             } if args.len() == 2 => write!(f, "({} AT TIME ZONE {})", args[1], args[0]),
+            // a SQL value function is a keyword, `CURRENT_TIME(2)` with a precision
+            Self::FunctionCall {
+                syntax: CallSyntax::Sql,
+                name,
+                args,
+            } => match args.first() {
+                Some(p) => write!(f, "{}({p})", name.to_ascii_uppercase()),
+                None => f.write_str(&name.to_ascii_uppercase()),
+            },
             // an operator the parser lowered onto a call reads back as itself
             Self::FunctionCall {
                 syntax: CallSyntax::Operator,

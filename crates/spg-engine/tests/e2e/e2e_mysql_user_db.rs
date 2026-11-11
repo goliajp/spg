@@ -12,7 +12,10 @@ fn rows(r: QueryResult) -> Vec<Vec<Value<'static>>> {
 
 #[test]
 fn mysql_user_lists_root() {
+    // a MySQL client reads mysql.user; under PostgreSQL a bare `user` is the
+    // USER keyword, the session's role
     let mut e = Engine::new();
+    e.set_mysql_dialect(true);
     let r = rows(
         e.execute("SELECT user, host FROM mysql.user WHERE user = 'root'")
             .unwrap(),

@@ -16,7 +16,9 @@ mod case;
 mod casts;
 mod literals;
 mod operators;
+mod parens;
 pub(crate) use operators::is_operator_call;
+use parens::{Parent, wrap};
 mod promote;
 mod subscript;
 
@@ -168,78 +170,6 @@ fn operand_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         };
     }
     render_at(e, cx, parent)
-}
-
-/// What encloses the node, which decides the pretty form's parentheses
-/// (measured on 18.6; the plain form parenthesises everything):
-/// ```text
-///   (c OR b > 1) AND a <> 'q'::text     OR under AND keeps them
-///   c AND e OR b > 1                    AND under OR does not
-///   (b + d * 2) > 3                     an operator under a comparison does
-///   (b + 1) * 2                         and under a tighter operator
-///   NOT b > 0                           a comparison under NOT does not
-///   (a = ANY (ARRAY['x'])) OR b IS NULL  an ANY under a connective does
-/// ```
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Parent {
-    /// The whole predicate — PG's pretty form wraps nothing here.
-    Top,
-    And,
-    Or,
-    Not,
-    /// `=`, `<>`, `<`, `~~` — a comparison, whose operator operands PG
-    /// parenthesises whatever the precedence says.
-    Compare,
-    /// `||`, whose operands PostgreSQL leaves bare.
-    Concat,
-}
-
-/// Whether `e` needs a pair of parentheses inside `parent`, in the pretty form.
-fn needs_parens(e: &Expr, parent: Parent) -> bool {
-    match parent {
-        Parent::Top => false,
-        Parent::And => matches!(e, Expr::Binary { op: BinOp::Or, .. }) || is_any_all(e),
-        Parent::Or => is_any_all(e),
-        Parent::Not => {
-            matches!(
-                e,
-                Expr::Binary {
-                    op: BinOp::And | BinOp::Or,
-                    ..
-                } | Expr::Unary { op: UnOp::Not, .. }
-            ) || is_any_all(e)
-        }
-        // a cast is compound exactly when what it casts is:
-        // `a::text = t` against `((a + b)::text) = t`
-        Parent::Compare => match e {
-            Expr::Cast { expr, .. } => {
-                matches!(expr.as_ref(), Expr::Binary { .. } | Expr::Unary { .. })
-            }
-            other => {
-                matches!(other, Expr::Binary { .. } | Expr::Unary { .. })
-                    || operators::is_operator_call(other)
-            }
-        },
-        Parent::Concat => false,
-    }
-}
-
-/// An `= ANY (ARRAY[…])` however written, parenthesised under a connective.
-fn is_any_all(e: &Expr) -> bool {
-    match e {
-        Expr::AnyAll { .. } => true,
-        Expr::InList { list, .. } => list.len() > 1,
-        _ => false,
-    }
-}
-
-/// `body` wrapped only where the form asks for it.
-fn wrap(body: String, cx: &Ctx<'_>, e: &Expr, parent: Parent) -> String {
-    if cx.pretty && !needs_parens(e, parent) {
-        body
-    } else {
-        format!("({body})")
-    }
 }
 
 fn render(e: &Expr, cx: &Ctx<'_>) -> String {
@@ -408,6 +338,15 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             side(&args[1], None, cx, Parent::Compare),
             side(&args[0], Some("text"), cx, Parent::Top)
         ),
+        // a SQL value function is a keyword, `CURRENT_TIME(2)` with a precision
+        Expr::FunctionCall {
+            syntax: spg_sql::ast::CallSyntax::Sql,
+            name,
+            args,
+        } => match args.first() {
+            Some(p) => format!("{}({})", name.to_ascii_uppercase(), render(p, cx)),
+            None => name.to_ascii_uppercase(),
+        },
         Expr::FunctionCall { name, args, .. } => {
             // only those four take a sibling's type
             let sibling_typed =

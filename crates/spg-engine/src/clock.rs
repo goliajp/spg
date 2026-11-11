@@ -9,7 +9,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, Literal, SelectStatement, Statement};
+use spg_sql::ast::{CallSyntax, Expr, Literal, SelectStatement, Statement};
 use spg_storage::Value;
 
 use crate::eval;
@@ -550,16 +550,17 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
         }
         _ => None,
     };
-    let (kind, name) = match e {
+    // a quoted `"current_date"` is a column, not the keyword
+    let name = match e {
         Expr::FunctionCall { name, syntax, .. }
-            if *syntax != spg_sql::ast::CallSyntax::Catalog
+            if *syntax != CallSyntax::Catalog
                 && cx.taken.iter().any(|t| t.eq_ignore_ascii_case(name)) =>
         {
             return None;
         }
-        Expr::FunctionCall { name, args, .. } if args.is_empty() => (ClockSite::Fn, name.as_str()),
-        Expr::FunctionCall { name, .. } if precision.is_some() => (ClockSite::Fn, name.as_str()),
-        Expr::Column(c) if c.qualifier.is_none() => (ClockSite::BareIdent, c.name.as_str()),
+        Expr::FunctionCall { name, args, .. } if args.is_empty() || precision.is_some() => {
+            name.as_str()
+        }
         _ => return None,
     };
     // each name decides the literal the call folds to
@@ -579,17 +580,14 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
         TimeOfDayTz,
     }
     let shape = match name.len() {
-        3 if kind == ClockSite::Fn && name.eq_ignore_ascii_case("now") => {
-            Some(ClockShape::TimestampTz)
-        }
+        3 if name.eq_ignore_ascii_case("now") => Some(ClockShape::TimestampTz),
         12 if name.eq_ignore_ascii_case("current_date") => Some(ClockShape::Date),
         // v7.37.17 (17.6 siblings) — MySQL clock spellings. SPG's
         // unified clock has no session timezone, so the utc_*
         // family and the local family read the same instant.
-        7 if kind == ClockSite::Fn
-            && (name.eq_ignore_ascii_case("curdate")
-                || name.eq_ignore_ascii_case("sysdate")
-                || name.eq_ignore_ascii_case("curtime")) =>
+        7 if (name.eq_ignore_ascii_case("curdate")
+            || name.eq_ignore_ascii_case("sysdate")
+            || name.eq_ignore_ascii_case("curtime")) =>
         {
             Some(if name.eq_ignore_ascii_case("curdate") {
                 ClockShape::Date
@@ -599,39 +597,25 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
                 ClockShape::TimeText
             })
         }
-        8 if kind == ClockSite::Fn
-            && (name.eq_ignore_ascii_case("utc_date") || name.eq_ignore_ascii_case("utc_time")) =>
-        {
+        8 if (name.eq_ignore_ascii_case("utc_date") || name.eq_ignore_ascii_case("utc_time")) => {
             Some(if name.eq_ignore_ascii_case("utc_date") {
                 ClockShape::Date
             } else {
                 ClockShape::TimeText
             })
         }
-        13 if kind == ClockSite::Fn && name.eq_ignore_ascii_case("utc_timestamp") => {
-            Some(ClockShape::Timestamp)
-        }
+        13 if name.eq_ignore_ascii_case("utc_timestamp") => Some(ClockShape::Timestamp),
         12 if name.eq_ignore_ascii_case("current_time") => Some(ClockShape::TimeOfDayTz),
         // PG's clock family. localtime / localtimestamp (parenless) fold into current_timestamp for
         // the drop-in model. transaction_timestamp / statement_timestamp / clock_timestamp all
         // return current_timestamp — SPG runs everything in a single unified clock.
-        9 if kind == ClockSite::Fn && name.eq_ignore_ascii_case("localtime") => {
-            Some(ClockShape::TimeOfDay)
-        }
-        14 if kind == ClockSite::Fn && name.eq_ignore_ascii_case("unix_timestamp") => {
-            Some(ClockShape::UnixSeconds)
-        }
-        15 if kind == ClockSite::Fn && name.eq_ignore_ascii_case("clock_timestamp") => {
-            Some(ClockShape::TimestampTz)
-        }
+        9 if name.eq_ignore_ascii_case("localtime") => Some(ClockShape::TimeOfDay),
+        14 if name.eq_ignore_ascii_case("unix_timestamp") => Some(ClockShape::UnixSeconds),
+        15 if name.eq_ignore_ascii_case("clock_timestamp") => Some(ClockShape::TimestampTz),
         17 if name.eq_ignore_ascii_case("current_timestamp") => Some(ClockShape::TimestampTz),
         14 if name.eq_ignore_ascii_case("localtimestamp") => Some(ClockShape::Timestamp),
-        19 if kind == ClockSite::Fn && name.eq_ignore_ascii_case("statement_timestamp") => {
-            Some(ClockShape::TimestampTz)
-        }
-        21 if kind == ClockSite::Fn && name.eq_ignore_ascii_case("transaction_timestamp") => {
-            Some(ClockShape::TimestampTz)
-        }
+        19 if name.eq_ignore_ascii_case("statement_timestamp") => Some(ClockShape::TimestampTz),
+        21 if name.eq_ignore_ascii_case("transaction_timestamp") => Some(ClockShape::TimestampTz),
         _ => None,
     };
     let shape = shape?;
@@ -669,9 +653,9 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
     } else {
         precision
     };
-    let now = if kind == ClockSite::Fn && name.eq_ignore_ascii_case("statement_timestamp") {
+    let now = if name.eq_ignore_ascii_case("statement_timestamp") {
         cx.at.stmt
-    } else if kind == ClockSite::Fn && name.eq_ignore_ascii_case("clock_timestamp") {
+    } else if name.eq_ignore_ascii_case("clock_timestamp") {
         cx.at.wall.read()
     } else {
         cx.at.xact
@@ -773,12 +757,6 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
             unreachable!("handled above")
         }
     }))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ClockSite {
-    Fn,
-    BareIdent,
 }
 
 // ---------------------------------------------------------------
