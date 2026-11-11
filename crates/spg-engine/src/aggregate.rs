@@ -394,16 +394,10 @@ pub fn is_within_group_name(name: &str) -> bool {
     is_ordered_set_name(name) || is_hypothetical_set_name(name)
 }
 
-/// v7.37.4 (R34) — pre-computed aggregate kind. Replaces per-row
-/// string matches in `update_state` with a single `match` on a
-/// `Copy` enum (compiles to a jump table). For the mailrs prod
-/// `/api/conversations` shape (14 aggregates × 100 k rows = 1.4 M
-/// inner-loop iterations) this is the dominant per-row cost.
-///
-/// Lowered from `AggSpec::name` at spec build time via
-/// [`classify_agg_name`]; populated by the three `AggSpec`
-/// construction sites (window+ORDER, plain, `first_ordered`
-/// `array_agg`).
+/// An aggregate's kind, classified once from `AggSpec::name` by
+/// [`classify_agg_name`] so `update_state` matches a `Copy` enum per row
+/// instead of comparing strings, the dominant per-row cost with many
+/// aggregates over many rows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AggKind {
     CountStar,
@@ -4162,9 +4156,12 @@ fn build_synth_schema(
     let ctx = with_catalog(EvalContext::new(schema_cols, table_alias), catalog, engine);
     // Build synthetic schema: __grp_0..K then __agg_0..N.
     let group_types: Vec<DataType> = if rows.is_empty() {
-        // Use Text as a safe stand-in — empty result means schema isn't
-        // observable. Avoids needing to evaluate group exprs on no row.
-        group_exprs.iter().map(|_| DataType::Text).collect()
+        // no row to read a key from, so its declared type: a UNION checks it
+        let declared = |g| crate::describe::describe_expr_in(g, schema_cols, catalog);
+        group_exprs
+            .iter()
+            .map(|g| declared(g).map_or(DataType::Text, |s| s.ty))
+            .collect()
     } else {
         let probe = rows.get(0).expect("non-empty checked above");
         let probe_row = probe.as_row();

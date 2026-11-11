@@ -1559,6 +1559,7 @@ mod e2e_tstz_assignment_v73913;
 )]
 mod e2e_two_tier;
 mod e2e_udf_result_type;
+mod e2e_union_empty_group_920;
 mod e2e_unique_collation;
 mod e2e_unique_index;
 mod e2e_unique_nulls_not_distinct;
