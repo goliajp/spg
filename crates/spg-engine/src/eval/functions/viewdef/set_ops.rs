@@ -15,8 +15,10 @@ pub(super) fn set_operation_text(
     pretty: bool,
 ) -> Option<String> {
     let mut first = stmt.clone();
+    // ORDER BY, OFFSET and LIMIT on the head belong to the whole operation
     first.unions.clear();
     first.order_by.clear();
+    (first.limit, first.offset) = (None, None);
     // an unaliased expression takes its implicit name, `count`, `?column?`
     let implicit = |i: &spg_sql::ast::SelectItem| match i {
         spg_sql::ast::SelectItem::Expr { expr, .. } => {

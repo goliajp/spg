@@ -87,11 +87,28 @@ pub(crate) fn pg_viewdef_render_in(
         set_operation_text(&stmt, cat, qualify_in, pretty)
     };
     match text {
-        Some(t) if stmt.limit.is_none() && stmt.offset.is_none() && stmt.ctes.is_empty() => {
-            alloc::format!("{t}{};", order_by_text(&stmt))
+        Some(t) if stmt.ctes.is_empty() => {
+            alloc::format!("{t}{}{};", order_by_text(&stmt), row_count_text(&stmt))
         }
         _ => viewdef_fallback(body),
     }
+}
+
+/// `OFFSET` then `LIMIT` (or `FETCH FIRST … WITH TIES`), each on a line of
+/// its own one space in, as PostgreSQL 18.6 lays them out after ORDER BY.
+fn row_count_text(stmt: &spg_sql::ast::SelectStatement) -> String {
+    let mut out = String::new();
+    if let Some(o) = &stmt.offset {
+        out.push_str(&alloc::format!("\n OFFSET {o}"));
+    }
+    match &stmt.limit {
+        Some(n) if stmt.limit_with_ties => {
+            out.push_str(&alloc::format!("\n FETCH FIRST ({n}) ROWS WITH TIES"));
+        }
+        Some(n) => out.push_str(&alloc::format!("\n LIMIT {n}")),
+        None => {}
+    }
+    out
 }
 
 /// One SELECT's clauses through HAVING as PostgreSQL lays them out, its
@@ -108,7 +125,7 @@ fn select_text(
     // own line at PG's own indent (measured on 18.4: two spaces for GROUP
     // BY / WHERE, one for HAVING). CTEs, joins of functions and LIMIT
     // still fall back to the stored body.
-    if !stmt.ctes.is_empty() || stmt.limit.is_some() || stmt.offset.is_some() || stmt.distinct {
+    if !stmt.ctes.is_empty() {
         return None;
     }
     // a body with no FROM is laid out the same way, without it
@@ -132,6 +149,16 @@ fn select_text(
         return None;
     }
     let mut out = String::from(" SELECT ");
+    if !stmt.distinct_on.is_empty() {
+        let keys: Vec<String> = stmt
+            .distinct_on
+            .iter()
+            .map(|e| alloc::format!("{e}"))
+            .collect();
+        out.push_str(&alloc::format!("DISTINCT ON ({}) ", keys.join(", ")));
+    } else if stmt.distinct {
+        out.push_str("DISTINCT ");
+    }
     // The columns every relation in the FROM brings, which is what types a
     // constant in the predicate. A name two relations share resolves to
     // the first, which is enough: what is read off it is the TYPE.

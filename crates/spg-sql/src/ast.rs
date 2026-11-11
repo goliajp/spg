@@ -2744,14 +2744,9 @@ pub enum TableConstraint {
         /// `PrimaryKey::using_index`.
         using_index: Option<String>,
     },
-    /// `CHECK (<expr>)` table-level constraint (mailrs round-5 G3). Column-level inline CHECKs fold
-    /// into this same variant at parse time. Engine evaluates the predicate against each
-    /// INSERT/UPDATE candidate row; a false / NULL result rejects the mutation. v7.39 (round 652) —
-    /// `not_valid` carries the `NOT VALID` suffix. PG adds such a constraint without scanning the
-    /// existing rows: new rows are checked, the ones already there are grandfathered in, and
-    /// `pg_constraint.convalidated` reads `f` until `VALIDATE CONSTRAINT` scans and flips it.
-    /// pg_dump emits the suffix for exactly those, so validating them on restore would refuse a
-    /// dump PG itself produced.
+    /// `CHECK (<expr>)`, a column's inline CHECK folded in. `not_valid` is the
+    /// `NOT VALID` suffix: the rows already there are not checked, as PG does
+    /// and as a restore of pg_dump's output needs.
     Check {
         name: Option<String>,
         expr: Expr,
@@ -4629,14 +4624,8 @@ impl TableRef {
         self.kind() == FromItemKind::Relation
     }
 
-    /// What this FROM item is.
-    ///
-    /// **A total destructure, no `..`.** A field added to `TableRef` is
-    /// a compile error here — which is the point, because every
-    /// consumer matches exhaustively on the result.
-    ///
-    /// The slots are mutually exclusive by construction: the parser
-    /// fills exactly one of them, or none for a plain relation.
+    /// What this FROM item is. A total destructure, so a field added to
+    /// `TableRef` fails to compile here; the parser fills at most one slot.
     #[must_use]
     pub fn kind(&self) -> FromItemKind {
         let Self {
@@ -8989,7 +8978,12 @@ impl fmt::Display for SelectStatement {
 
 fn write_bare_select(s: &SelectStatement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str("SELECT ")?;
-    if s.distinct {
+    // DISTINCT ON keeps its keys: a view is stored as this text
+    if let [first, rest @ ..] = s.distinct_on.as_slice() {
+        write!(f, "DISTINCT ON ({first}")?;
+        rest.iter().try_for_each(|e| write!(f, ", {e}"))?;
+        f.write_str(") ")?;
+    } else if s.distinct {
         f.write_str("DISTINCT ")?;
     }
     write_bare_select_body(s, f)
