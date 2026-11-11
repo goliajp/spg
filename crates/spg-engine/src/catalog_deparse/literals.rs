@@ -117,3 +117,21 @@ pub(super) fn negative(e: &Expr) -> bool {
         || matches!(e, Expr::Unary { op: UnOp::Neg, expr }
             if crate::default_text::negative_constant(expr).is_some())
 }
+
+/// A constant PostgreSQL spells apart from SPG's Display: a boolean in
+/// lower case, an integer wider than int4 as a bigint and a negative one
+/// quoted, an interval in its output form, a whole numeric quoted so it
+/// does not read as an integer; `None` for the rest.
+pub(super) fn constant(e: &Expr, lit: &Literal) -> Option<String> {
+    Some(match lit {
+        Literal::Bool(b) => String::from(if *b { "true" } else { "false" }),
+        Literal::Integer(n) if i32::try_from(*n).is_err() => format!("'{n}'::bigint"),
+        Literal::Integer(n) if *n < 0 => format!("'{n}'::integer"),
+        Literal::Interval { .. } => format!(
+            "'{}'::interval",
+            crate::eval::value_to_text(&crate::eval::literal_to_value(lit))
+        ),
+        Literal::Numeric { .. } | Literal::NumericBig(_) => crate::default_text::number(e),
+        _ => return None,
+    })
+}

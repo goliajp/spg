@@ -19,6 +19,8 @@ mod event_trigger;
 mod trigger_transition;
 pub use trigger_transition::TriggerTransition;
 mod grant_scope;
+mod literal_display;
+use literal_display::interval_text;
 mod maintain;
 mod objects;
 mod operator;
@@ -5288,8 +5290,24 @@ impl fmt::Display for FrameBound {
             Self::CurrentRow => f.write_str("CURRENT ROW"),
             Self::OffsetFollowing(n) => write!(f, "{n} FOLLOWING"),
             Self::UnboundedFollowing => f.write_str("UNBOUNDED FOLLOWING"),
-            Self::IntervalPreceding { .. } => f.write_str("INTERVAL PRECEDING"),
-            Self::IntervalFollowing { .. } => f.write_str("INTERVAL FOLLOWING"),
+            Self::IntervalPreceding {
+                months,
+                days,
+                micros,
+            } => write!(
+                f,
+                "'{}'::interval PRECEDING",
+                interval_text(*months, *days, *micros)
+            ),
+            Self::IntervalFollowing {
+                months,
+                days,
+                micros,
+            } => write!(
+                f,
+                "'{}'::interval FOLLOWING",
+                interval_text(*months, *days, *micros)
+            ),
         }
     }
 }
@@ -8972,6 +8990,24 @@ impl fmt::Display for SelectStatement {
                 write!(f, " OFFSET {o}")?;
             }
         }
+        // the row locks, which a view stored as this text keeps
+        if let Some(l) = &self.locking {
+            f.write_str(match l.strength {
+                LockStrength::Update => " FOR UPDATE",
+                LockStrength::NoKeyUpdate => " FOR NO KEY UPDATE",
+                LockStrength::Share => " FOR SHARE",
+                LockStrength::KeyShare => " FOR KEY SHARE",
+            })?;
+            if !l.of_tables.is_empty() {
+                let of: Vec<String> = l.of_tables.iter().map(|t| quote_ident(t)).collect();
+                write!(f, " OF {}", of.join(", "))?;
+            }
+            f.write_str(match l.policy {
+                LockWait::Wait => "",
+                LockWait::NoWait => " NOWAIT",
+                LockWait::SkipLocked => " SKIP LOCKED",
+            })?;
+        }
         Ok(())
     }
 }
@@ -9175,7 +9211,15 @@ impl fmt::Display for TableRef {
             return Ok(());
         }
         if let Some(expr) = &self.unnest_expr {
-            write!(f, "UNNEST({expr})")?;
+            // a several-array UNNEST lowers onto one zipped argument
+            match expr.as_ref() {
+                Expr::FunctionCall { name, args, .. } if name == "__unnest_zip" => {
+                    let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
+                    write!(f, "UNNEST({})", args.join(", "))?;
+                }
+                expr => write!(f, "UNNEST({expr})")?,
+            }
+            write_ordinality(f, self.with_ordinality)?;
             if let Some(a) = &self.alias {
                 write!(f, " AS {}", quote_ident(a))?;
                 if !self.unnest_column_aliases.is_empty() {
@@ -9206,6 +9250,7 @@ impl fmt::Display for TableRef {
                 write!(f, "{a}")?;
             }
             f.write_str(")")?;
+            write_ordinality(f, self.with_ordinality)?;
             if let Some(a) = &self.alias {
                 write!(f, " AS {}", quote_ident(a))?;
                 if !self.unnest_column_aliases.is_empty() {
@@ -9222,18 +9267,24 @@ impl fmt::Display for TableRef {
             return Ok(());
         }
         if let Some(args) = &self.generate_series_args {
-            f.write_str("generate_series(")?;
-            for (i, a) in args.iter().enumerate() {
-                if i > 0 {
-                    f.write_str(", ")?;
-                }
-                write!(f, "{a}")?;
-            }
-            f.write_str(")")?;
+            let args: Vec<String> = args.iter().map(|a| format!("{a}")).collect();
+            write!(f, "generate_series({})", args.join(", "))?;
+            write_ordinality(f, self.with_ordinality)?;
             if let Some(a) = &self.alias {
                 write!(f, " AS {}", quote_ident(a))?;
+                let cols: Vec<String> = self
+                    .unnest_column_aliases
+                    .iter()
+                    .map(|c| quote_ident(c))
+                    .collect();
+                if !cols.is_empty() {
+                    write!(f, " ({})", cols.join(", "))?;
+                }
             }
             return Ok(());
+        }
+        if self.only {
+            f.write_str("ONLY ")?;
         }
         // 8.0.3 — a schema-qualified name. The parser strips the schema
         // from every relation it reads, so a name carrying one was put
@@ -9265,6 +9316,11 @@ impl fmt::Display for TableRef {
         }
         Ok(())
     }
+}
+
+/// ` WITH ORDINALITY` after a table function that carries it.
+fn write_ordinality(f: &mut fmt::Formatter<'_>, on: bool) -> fmt::Result {
+    f.write_str(if on { " WITH ORDINALITY" } else { "" })
 }
 
 impl fmt::Display for ColumnName {
@@ -9897,6 +9953,12 @@ impl fmt::Display for Expr {
                     } else {
                         write!(f, "{k} {}", fr.start)?;
                     }
+                    f.write_str(match fr.exclude {
+                        FrameExclusion::NoOthers => "",
+                        FrameExclusion::CurrentRow => " EXCLUDE CURRENT ROW",
+                        FrameExclusion::Group => " EXCLUDE GROUP",
+                        FrameExclusion::Ties => " EXCLUDE TIES",
+                    })?;
                 }
                 f.write_str(")")
             }
@@ -10064,123 +10126,6 @@ fn lowered_operator(name: &str, args: &[Expr]) -> Option<&'static str> {
         ("starts_with", [_, _]) => "^@",
         _ => return None,
     })
-}
-
-impl fmt::Display for Literal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Integer(n) => write!(f, "{n}"),
-            Self::Float(x) => {
-                let s = format!("{x}");
-                // Default Display for an integral f64 (e.g. 1.0) emits "1",
-                // which would round-trip back to Integer. Force a dot.
-                if s.contains('.') || s.contains('e') || s.contains('E') {
-                    f.write_str(&s)
-                } else {
-                    write!(f, "{s}.0")
-                }
-            }
-            Self::Numeric { unscaled, scale } => {
-                // Render the exact decimal `unscaled / 10^scale`, preserving
-                // scale (trailing zeros) — round-trips to the same literal.
-                f.write_str(&render_exact_decimal(*unscaled, *scale))
-            }
-            Self::NumericBig(s) => f.write_str(s),
-            // Printed exactly as the text form was, so a reader cannot
-            // tell whether the constant was decoded or not.
-            Self::Timestamp { text, .. } | Self::Date { text, .. } => write_quoted(f, text),
-            Self::TimestampTz { text, .. } => {
-                write_quoted(f, text)?;
-                f.write_str("::timestamptz")
-            }
-            Self::String(s) => write_quoted(f, s),
-            Self::Bool(b) => f.write_str(if *b { "TRUE" } else { "FALSE" }),
-            Self::Null => f.write_str("NULL"),
-            // PG external array form. Display round-trip re-enters
-            // through the column-typed text coerce, same as pgwire.
-            Self::TextArray(items) => {
-                f.write_str("'{")?;
-                for (i, it) in items.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(",")?;
-                    }
-                    match it {
-                        None => f.write_str("NULL")?,
-                        Some(s) => {
-                            f.write_str("\"")?;
-                            for c in s.chars() {
-                                match c {
-                                    // array-element escapes
-                                    '"' | '\\' => write!(f, "\\{c}")?,
-                                    // the OUTER wrapper is a SQL string
-                                    // literal — embedded quotes must
-                                    // double, or the rendered form
-                                    // (WAL replay parses it back) is
-                                    // invalid SQL
-                                    '\'' => f.write_str("''")?,
-                                    _ => write!(f, "{c}")?,
-                                }
-                            }
-                            f.write_str("\"")?;
-                        }
-                    }
-                }
-                f.write_str("}'")
-            }
-            Self::IntArray(items) => {
-                f.write_str("'{")?;
-                for (i, it) in items.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(",")?;
-                    }
-                    match it {
-                        None => f.write_str("NULL")?,
-                        Some(n) => write!(f, "{n}")?,
-                    }
-                }
-                f.write_str("}'")
-            }
-            Self::BigIntArray(items) => {
-                f.write_str("'{")?;
-                for (i, it) in items.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(",")?;
-                    }
-                    match it {
-                        None => f.write_str("NULL")?,
-                        Some(n) => write!(f, "{n}")?,
-                    }
-                }
-                f.write_str("}'")
-            }
-            Self::Vector(v) => {
-                f.write_str("[")?;
-                for (i, x) in v.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    // a dot or an exponent keeps the re-parse numeric, as Float's
-                    let s = format!("{x}");
-                    f.write_str(&s)?;
-                    if !s.contains(['.', 'e', 'E']) {
-                        f.write_str(".0")?;
-                    }
-                }
-                f.write_str("]")
-            }
-            Self::Interval { text, .. } => {
-                f.write_str("INTERVAL '")?;
-                for c in text.chars() {
-                    if c == '\'' {
-                        f.write_str("''")?;
-                    } else {
-                        write!(f, "{c}")?;
-                    }
-                }
-                f.write_str("'")
-            }
-        }
-    }
 }
 
 impl fmt::Display for BinOp {

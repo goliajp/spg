@@ -5,8 +5,10 @@ use super::*;
 
 mod from;
 mod set_ops;
+mod tail;
 use from::{viewdef_columns, viewdef_from_text};
 use set_ops::{output_name, set_operation_text};
+use tail::{locking_text, row_count_text};
 
 /// A body this renderer does not lay out, in PG's frame: a leading space
 /// and a closing `;`, which pg_dump cuts off as the definition's last
@@ -88,27 +90,15 @@ pub(crate) fn pg_viewdef_render_in(
     };
     match text {
         Some(t) if stmt.ctes.is_empty() => {
-            alloc::format!("{t}{}{};", order_by_text(&stmt), row_count_text(&stmt))
+            alloc::format!(
+                "{t}{}{}{};",
+                order_by_text(&stmt),
+                row_count_text(&stmt),
+                locking_text(&stmt)
+            )
         }
         _ => viewdef_fallback(body),
     }
-}
-
-/// `OFFSET` then `LIMIT` (or `FETCH FIRST … WITH TIES`), each on a line of
-/// its own one space in, as PostgreSQL 18.6 lays them out after ORDER BY.
-fn row_count_text(stmt: &spg_sql::ast::SelectStatement) -> String {
-    let mut out = String::new();
-    if let Some(o) = &stmt.offset {
-        out.push_str(&alloc::format!("\n OFFSET {o}"));
-    }
-    match &stmt.limit {
-        Some(n) if stmt.limit_with_ties => {
-            out.push_str(&alloc::format!("\n FETCH FIRST ({n}) ROWS WITH TIES"));
-        }
-        Some(n) => out.push_str(&alloc::format!("\n LIMIT {n}")),
-        None => {}
-    }
-    out
 }
 
 /// One SELECT's clauses through HAVING as PostgreSQL lays them out, its

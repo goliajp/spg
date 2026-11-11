@@ -439,18 +439,8 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 parent,
             )
         }
-        // PG spells a boolean constant in lower case, SPG's Display `TRUE`
-        Expr::Literal(Literal::Bool(b)) => String::from(if *b { "true" } else { "false" }),
-        // an integer wider than int4 is a bigint constant, a negative one quoted
-        Expr::Literal(Literal::Integer(n)) if i32::try_from(*n).is_err() => {
-            format!("'{n}'::bigint")
-        }
-        Expr::Literal(Literal::Integer(n)) if *n < 0 => format!("'{n}'::integer"),
+        Expr::Literal(lit) if let Some(text) = literals::constant(e, lit) => text,
         Expr::ArraySubscript { .. } | Expr::ArraySlice { .. } => subscript::render(e, cx),
-        Expr::Literal(lit @ Literal::Interval { .. }) => format!(
-            "'{}'::interval",
-            crate::eval::value_to_text(&crate::eval::literal_to_value(lit))
-        ),
         Expr::Cast { expr, target } => casts::render(e, expr, target, cx, parent),
         Expr::Case {
             operand,

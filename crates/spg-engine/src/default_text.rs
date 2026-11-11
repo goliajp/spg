@@ -164,14 +164,13 @@ fn cast(e: &Expr, inner: &Expr, target: &CastTarget) -> String {
     }
 }
 
-/// A number constant: bare with a decimal point, typed numeric without
-/// one, since a bare `1000` would read back as an integer.
-fn number(e: &Expr) -> String {
+/// A number constant: bare with digits after its point, typed numeric
+/// otherwise, since a bare `1000` would read back as an integer.
+pub(crate) fn number(e: &Expr) -> String {
     let shown = alloc::format!("{e}");
-    if shown.contains('.') {
-        shown
-    } else {
-        alloc::format!("'{shown}'::numeric")
+    match shown.strip_suffix('.') {
+        None if shown.contains('.') => shown,
+        whole => alloc::format!("'{}'::numeric", whole.unwrap_or(&shown)),
     }
 }
 
