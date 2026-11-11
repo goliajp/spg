@@ -1309,6 +1309,7 @@ impl Engine {
             }
         }
         // Stage 2b: each changed key some other table references acts per its `on_update`
+        self.note_fk_update_children(table_name, &plan_with_old);
         let child_plan = match plan_fk_parent_updates(
             self.active_catalog(),
             table_name,
@@ -1335,19 +1336,9 @@ impl Engine {
     /// where a delete removes the row physically and no dead versions
     /// exist.
     ///
-    /// Round 493 taught the versioned insert to drop a key's dead index
-    /// entries while it already holds that key's posting list — and only
-    /// INSERT ever published a floor for it to use. UPDATE and MERGE, which
-    /// append a version on every row they touch, left it at 0, so a row
-    /// updated over and over grew one index entry per version under the
-    /// same key until autovacuum rebuilt the index. Measured on a
-    /// one-row `UPDATE … WHERE id = $1` with autovacuum off: 4,868 tps in
-    /// the first five seconds, 1,223 by the eighth, with 82,347 dead
-    /// versions behind the key — every lookup walked them all.
-    ///
-    /// The floor is vacuum's own (`vacuum_oldest_active`), and it only
-    /// rises over time, so a table that keeps an older value is merely
-    /// more conservative.
+    /// UPDATE and MERGE publish it as INSERT does, or a row updated over and
+    /// over keeps one dead index entry per version under its key. It is
+    /// vacuum's own floor, which only rises.
     pub(crate) fn version_prune_horizon(&self) -> u64 {
         if self.mvcc_inplace() {
             self.vacuum_oldest_active()

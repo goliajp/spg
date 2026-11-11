@@ -878,13 +878,9 @@ struct TxState {
     /// 9.2.0 (S1) — row-redo mode was settled when the transaction opened;
     /// a later `BEGIN` in it must not settle it again.
     row_redo_settled: bool,
-    /// v7.40.12 — this transaction's OWN isolation level, read/write
-    /// mode and DEFERRABLE property. The engine also keeps a session
-    /// copy of each, which is what one connection reads about itself;
-    /// these are what OTHER connections' transactions have to be judged
-    /// by, and a `SERIALIZABLE READ ONLY DEFERRABLE` reader has to judge
-    /// them: it waits until no concurrent SERIALIZABLE read-write
-    /// transaction is in flight.
+    /// This transaction's own isolation, read/write mode and DEFERRABLE: what
+    /// other connections judge it by (a `SERIALIZABLE READ ONLY DEFERRABLE`
+    /// reader waits until no SERIALIZABLE read-write one is in flight).
     isolation: spg_sql::ast::IsolationLevel,
     read_only: bool,
     deferrable: bool,
@@ -1197,6 +1193,8 @@ pub(crate) struct SessionBag {
     pub(crate) listen_channels: BTreeSet<String>,
     /// The table a COPY is filling: its INSERTs wait on statement triggers.
     pub(crate) copy_hold: Option<String>,
+    /// The tables an UPDATE's foreign-key actions wrote, a changed key's.
+    pub(crate) fk_update_children: Vec<String>,
     /// The next INSERT leaves its AFTER row triggers to its MERGE.
     pub(crate) defer_after_insert: bool,
     /// What each statement under way changed, for transition tables.
@@ -1288,6 +1286,7 @@ impl Default for SessionBag {
             plan_notices: BTreeMap::new(),
             listen_channels: BTreeSet::new(),
             copy_hold: None,
+            fk_update_children: Vec::new(),
             defer_after_insert: false,
             transitions: Vec::new(),
             plan_epoch_seen: 0,

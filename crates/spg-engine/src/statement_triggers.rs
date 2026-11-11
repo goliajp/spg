@@ -162,7 +162,9 @@ impl Engine {
         };
         self.fire_statement_triggers(&table, &events, "BEFORE", cancel)?;
         let collecting = self.begin_transitions(&table);
-        let r = run(self).inspect_err(|_| {
+        let r = run(self);
+        let moved = core::mem::take(&mut self.sess_mut().fk_update_children);
+        let r = r.inspect_err(|_| {
             if collecting {
                 self.end_transitions();
             }
@@ -173,11 +175,12 @@ impl Engine {
         };
         // the children a foreign key's action writes, once each when any
         // row went: their BEFORE now, their AFTER behind the statement's
-        let children = if wrote {
+        let mut children = if wrote {
             self.written_children(&table, &events)
         } else {
             Vec::new()
         };
+        children.extend(moved.into_iter().map(|child| (child, "UPDATE")));
         for (child, event) in &children {
             self.fire_statement_triggers(child, &[event], "BEFORE", cancel)?;
         }
@@ -189,9 +192,53 @@ impl Engine {
         Ok(r)
     }
 
+    /// Note the tables an UPDATE of `table` writes through its referencing keys'
+    /// ON UPDATE actions: those whose referenced key `plan` moved, rows of the
+    /// old key or none, as PostgreSQL 18.6 fires their statement triggers.
+    pub(crate) fn note_fk_update_children(
+        &mut self,
+        table: &str,
+        plan: &[(
+            usize,
+            Vec<spg_storage::Value<'static>>,
+            Vec<spg_storage::Value<'static>>,
+        )],
+    ) {
+        use spg_storage::{FkAction, Value};
+        let cat = self.active_catalog();
+        let Some(key) = cat.get(table).map(|t| t.schema().name.clone()) else {
+            return;
+        };
+        let mut found: Vec<String> = Vec::new();
+        for t in cat.iter_tables() {
+            for fk in t.schema().foreign_keys.iter().filter(|fk| {
+                fk.parent_table == key
+                    && self.fires_now(fk.ri_enabled[3])
+                    && matches!(
+                        fk.on_update,
+                        FkAction::Cascade | FkAction::SetNull | FkAction::SetDefault
+                    )
+            }) {
+                let moved = plan.iter().any(|(_, old, new)| {
+                    let cols = || fk.parent_columns.iter();
+                    cols().any(|&p| old.get(p) != new.get(p))
+                        && cols().all(|&p| !matches!(old.get(p), Some(Value::Null) | None))
+                });
+                if moved && !found.contains(&t.schema().name) {
+                    found.push(t.schema().name.clone());
+                }
+            }
+        }
+        let noted = &mut self.sess_mut().fk_update_children;
+        for child in found {
+            if !noted.contains(&child) {
+                noted.push(child);
+            }
+        }
+    }
+
     /// The tables a DELETE of `table` writes through its referencing keys'
-    /// ON DELETE actions, with what each does. (An UPDATE writes them only
-    /// when a referenced key changes, which is not known here.)
+    /// ON DELETE actions, with what each does.
     fn written_children(&self, table: &str, events: &[&str]) -> Vec<(String, &'static str)> {
         use spg_storage::FkAction;
         let cat = self.active_catalog();
