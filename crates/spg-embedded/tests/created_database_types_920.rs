@@ -137,3 +137,25 @@ fn a_call_with_no_function_names_its_composite_argument_as_written() {
         }
     }
 }
+
+#[test]
+fn an_array_of_an_enum_from_a_subquery_keeps_its_type() {
+    let mut db = Database::open_in_memory();
+    for sql in [
+        "CREATE TYPE mood AS ENUM ('ok', 'sad')",
+        "CREATE TABLE tt (m mood)",
+        "INSERT INTO tt VALUES ('sad')",
+    ] {
+        db.execute(sql).unwrap();
+    }
+    for (sql, want) in [
+        (
+            "SELECT pg_typeof((SELECT ARRAY[m] FROM tt LIMIT 1))::text",
+            "mood[]",
+        ),
+        ("SELECT pg_typeof((SELECT m FROM tt LIMIT 1))::text", "mood"),
+        ("SELECT (SELECT ARRAY[m] FROM tt LIMIT 1)::text", "{sad}"),
+    ] {
+        assert_eq!(one(&mut db, sql), want, "{sql}");
+    }
+}
