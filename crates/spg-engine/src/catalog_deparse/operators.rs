@@ -17,21 +17,31 @@ pub(crate) fn is_operator_call(e: &Expr) -> bool {
         if matches!(name.as_str(), "power" | "regexp_like" | "starts_with"))
 }
 
-/// The operator text of `e` and the call it prints, a `NOT` over a regular
-/// expression folded into `!~`; `None` for anything else.
+/// The operator text of `e` and the call it prints, a `!~` folded back from
+/// the `NOT` it lowers onto; a written `NOT (a ~ b)` stays a `NOT`, and
+/// anything else is `None`.
 pub(super) fn render_node<'e>(e: &'e Expr, cx: &Ctx<'_>) -> Option<(String, &'e Expr)> {
     match e {
         Expr::Unary {
             op: spg_sql::ast::UnOp::Not,
             expr,
-        } => Some((render(expr, true, cx)?, expr)),
+        } if matches!(
+            **expr,
+            Expr::FunctionCall {
+                syntax: CallSyntax::NegatedOperator,
+                ..
+            }
+        ) =>
+        {
+            Some((render(expr, true, cx)?, expr))
+        }
         e => Some((render(e, false, cx)?, e)),
     }
 }
 
 fn render(e: &Expr, negated: bool, cx: &Ctx<'_>) -> Option<String> {
     let Expr::FunctionCall {
-        syntax: CallSyntax::Operator,
+        syntax: CallSyntax::Operator | CallSyntax::NegatedOperator,
         name,
         args,
     } = e

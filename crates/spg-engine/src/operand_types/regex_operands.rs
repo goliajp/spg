@@ -26,15 +26,13 @@ fn reads_as_text(t: &DataType) -> bool {
 }
 
 /// A regex match operator over `e`, under the PostgreSQL dialect (`pg`).
-/// The negated spellings lower onto `NOT` over the same call, which a
-/// written `NOT (a ~ b)` also does, so the operator is named unnegated.
 pub(super) fn check(
     e: &Expr,
     cols: &[ColumnSchema],
     pg: Option<&Catalog>,
 ) -> Result<(), EngineError> {
     let Expr::FunctionCall {
-        syntax: CallSyntax::Operator,
+        syntax: syntax @ (CallSyntax::Operator | CallSyntax::NegatedOperator),
         name,
         args,
     } = e
@@ -52,10 +50,15 @@ pub(super) fn check(
         t.and_then(crate::eval::pg_typeof_name_for_datatype)
             .unwrap_or("unknown")
     };
+    let not = if *syntax == CallSyntax::NegatedOperator {
+        "!"
+    } else {
+        ""
+    };
     let op = if args.len() > 2 { "~*" } else { "~" };
     Err(EngineError::Eval(EvalError::TypeMismatch {
         detail: alloc::format!(
-            "operator does not exist: {} {op} {}\nHINT:  No operator matches the given name \
+            "operator does not exist: {} {not}{op} {}\nHINT:  No operator matches the given name \
              and argument types. You might need to add explicit type casts.",
             name(l),
             name(r)

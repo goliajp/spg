@@ -20303,14 +20303,13 @@ impl Parser {
                 if ci {
                     args.push(Expr::Literal(Literal::String(String::from("i"))));
                 }
-                maybe_not(
-                    Expr::FunctionCall {
-                        syntax: CallSyntax::Operator,
-                        name: String::from("regexp_like"),
-                        args,
-                    },
-                    negated,
-                )
+                let syntax = if negated {
+                    CallSyntax::NegatedOperator
+                } else {
+                    CallSyntax::Operator
+                };
+                let name = String::from("regexp_like");
+                maybe_not(Expr::FunctionCall { syntax, name, args }, negated)
             }
             Sym::Like { ci, negated } => Expr::Like {
                 expr: alloc::boxed::Box::new(lhs.clone()),

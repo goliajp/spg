@@ -16,7 +16,7 @@ use super::{EvalContext, EvalError};
 pub(super) fn keeps_padding(name: &str, syntax: CallSyntax, ctx: &EvalContext<'_>) -> bool {
     !ctx.mysql_dialect
         && match syntax {
-            CallSyntax::Operator => name == "regexp_like",
+            CallSyntax::Operator | CallSyntax::NegatedOperator => name == "regexp_like",
             _ => name == "__similar_to",
         }
 }

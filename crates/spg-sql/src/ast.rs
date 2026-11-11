@@ -986,14 +986,10 @@ pub enum Statement {
     /// PostgreSQL has only `ALTER TABLE … RENAME TO`, so this spelling
     /// had nowhere to go; it is what a MySQL migration writes.
     RenameTables(Vec<(String, String)>),
-    /// v7.39 (round 535) — `REINDEX { INDEX | TABLE | SCHEMA | DATABASE
-    /// | SYSTEM } [CONCURRENTLY] <name>` and `CLUSTER [VERBOSE]
-    /// [<table> [USING <index>]]`.
-    ///
-    /// SPG has neither index bloat nor a clustering order to rebuild, so
-    /// the work is a no-op — but PG VALIDATES the target, and both were
-    /// swallowed at parse time, so `REINDEX TABLE typo` reported success.
-    /// The name is carried now so the engine can say what PG says.
+    /// `REINDEX { INDEX | TABLE | SCHEMA | DATABASE | SYSTEM } [CONCURRENTLY]
+    /// <name>` and `CLUSTER [VERBOSE] [<table> [USING <index>]]`: SPG has
+    /// nothing to rebuild, but the name is carried so the engine validates
+    /// the target as PG does.
     Maintain {
         kind: MaintainKind,
         /// `REINDEX … CONCURRENTLY`. Carried for the same reason as
@@ -1033,14 +1029,9 @@ pub enum Statement {
     /// settings. The second list is a mysqldump preamble's trailing
     /// settings (`SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='…'`).
     SetUserVars(Vec<(String, Expr)>, Vec<(String, Expr)>),
-    /// v7.38 轴 4 — `SET [SESSION] TRANSACTION ISOLATION LEVEL …`
-    /// (plus optional READ ONLY / READ WRITE / DEFERRABLE clauses
-    /// silently accepted). PG-standard surface for picking an
-    /// isolation level. Engine tracks the value on
-    /// `Engine::current_isolation_level()`; actual MVCC / SSI
-    /// semantics implementation lands separately. PG itself maps
-    /// READ UNCOMMITTED to READ COMMITTED; SPG mirrors that —
-    /// effectively every level reads as READ COMMITTED in v7.37.8.
+    /// `SET [SESSION] TRANSACTION ISOLATION LEVEL …`, with READ ONLY / READ
+    /// WRITE / DEFERRABLE accepted; the engine tracks the level on
+    /// `Engine::current_isolation_level()`.
     SetTransaction {
         modes: TransactionModes,
     },
@@ -1116,14 +1107,9 @@ pub enum Statement {
         if_exists: bool,
         cascade: bool,
     },
-    /// v7.17.0 Phase 1.2 — `CREATE [OR REPLACE] [TEMPORARY] VIEW
-    /// [IF NOT EXISTS] name [(col, …)] AS <SELECT …>`. Closes the
-    /// silent-no-op VIEW story from the v7.17 customer-readiness
-    /// audit: pre-v7.17 SPG parsed CREATE VIEW as Statement::Empty
-    /// so any downstream `SELECT FROM v` errored with table-not-
-    /// found. The view body is stored verbatim; SELECT FROM <v>
-    /// rewrites at exec-time by prepending the view body as a
-    /// synthetic CTE.
+    /// `CREATE [OR REPLACE] [TEMPORARY] VIEW [IF NOT EXISTS] name [(col, …)]
+    /// AS <SELECT …>`; the body is stored verbatim and a SELECT from the view
+    /// runs it as a CTE.
     CreateView(CreateViewStatement),
     /// v7.17.0 Phase 1.2 — `DROP VIEW [IF EXISTS] name [, name…]
     /// [CASCADE | RESTRICT]`. Removes the matching view from the
@@ -4530,6 +4516,9 @@ pub enum CallSyntax {
     Written,
     /// `a ~ b` — reports `?column?`, as every operator does.
     Operator,
+    /// `a !~ b`: the call under the NOT the parser wraps it in, kept apart
+    /// from a written `NOT (a ~ b)`.
+    NegatedOperator,
     /// `pg_catalog.lower(a)` — the built-in, whatever the search path holds.
     Catalog,
     /// `a AT TIME ZONE z` — a built-in written in SQL's own syntax, and
@@ -9719,12 +9708,22 @@ impl fmt::Display for Expr {
                     None => write!(f, "({op} {right})"),
                 }
             }
-            Self::Unary { op, expr } => match op {
-                UnOp::Not => write!(f, "(NOT {expr})"),
+            Self::Unary { op, expr } => match (op, &**expr) {
+                (
+                    UnOp::Not,
+                    Self::FunctionCall {
+                        syntax: CallSyntax::NegatedOperator,
+                        name,
+                        args,
+                    },
+                ) if let Some(op) = lowered_operator(name, args) => {
+                    write!(f, "({} !{op} {})", args[0], args[1])
+                }
+                (UnOp::Not, _) => write!(f, "(NOT {expr})"),
                 // A space after the sign, as PG's deparse writes it.
-                UnOp::Neg => write!(f, "(- {expr})"),
-                UnOp::Plus => write!(f, "(+ {expr})"),
-                UnOp::BitNot => write!(f, "(~{expr})"),
+                (UnOp::Neg, _) => write!(f, "(- {expr})"),
+                (UnOp::Plus, _) => write!(f, "(+ {expr})"),
+                (UnOp::BitNot, _) => write!(f, "(~{expr})"),
             },
             // The OPERAND carries the parentheses, not the cast:
             // `(a)::text`, `((a + b))::text`. PG words it this way, and
