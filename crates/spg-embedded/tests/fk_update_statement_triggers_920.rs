@@ -74,3 +74,84 @@ fn a_null_old_key_moves_nothing_and_fires_nothing() {
     db.execute("UPDATE p2 SET u = 6").unwrap();
     assert_eq!(one(&mut db, "SELECT count(*) FROM lg"), "1");
 }
+
+#[test]
+fn a_cascade_two_levels_deep_fires_the_grandchilds_statement_triggers() {
+    let mut db = Database::open_in_memory();
+    for sql in [
+        "CREATE TABLE p (id int PRIMARY KEY)",
+        "CREATE TABLE c (id int PRIMARY KEY, pid int REFERENCES p ON UPDATE CASCADE ON DELETE CASCADE)",
+        "CREATE TABLE g (cid int REFERENCES c ON UPDATE CASCADE ON DELETE CASCADE)",
+        "CREATE TABLE lg (s text)",
+        "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         INSERT INTO lg VALUES (TG_TABLE_NAME || ':' || TG_WHEN || ':' || TG_OP); RETURN NULL; END $$",
+        "CREATE TRIGGER tg BEFORE UPDATE OR DELETE ON g FOR EACH STATEMENT EXECUTE FUNCTION f()",
+        "CREATE TRIGGER tga AFTER UPDATE OR DELETE ON g FOR EACH STATEMENT EXECUTE FUNCTION f()",
+        "INSERT INTO p VALUES (1), (2)",
+        "INSERT INTO c VALUES (10, 1), (20, 2)",
+        "INSERT INTO g VALUES (10), (20)",
+        // c's own key does not move, so nothing reaches g
+        "UPDATE p SET id = id + 100",
+    ] {
+        db.execute(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    assert_eq!(one(&mut db, "SELECT count(*) FROM lg"), "0");
+    db.execute("DELETE FROM p WHERE id = 101").unwrap();
+    assert_eq!(
+        one(&mut db, "SELECT string_agg(s, ',' ORDER BY s) FROM lg"),
+        "g:AFTER:DELETE,g:BEFORE:DELETE"
+    );
+    assert_eq!(one(&mut db, "SELECT count(*) FROM g"), "1");
+}
+
+#[test]
+fn a_cascaded_key_cascades_on_to_the_grandchild() {
+    let mut db = Database::open_in_memory();
+    for sql in [
+        "CREATE TABLE p (id int PRIMARY KEY)",
+        "CREATE TABLE c (id int PRIMARY KEY REFERENCES p ON UPDATE CASCADE)",
+        "CREATE TABLE g (cid int REFERENCES c ON UPDATE CASCADE)",
+        "CREATE TABLE lg (s text)",
+        "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         INSERT INTO lg VALUES (TG_TABLE_NAME || ':' || TG_WHEN); RETURN NULL; END $$",
+        "CREATE TRIGGER tg BEFORE UPDATE ON g FOR EACH STATEMENT EXECUTE FUNCTION f()",
+        "CREATE TRIGGER tga AFTER UPDATE ON g FOR EACH STATEMENT EXECUTE FUNCTION f()",
+        "INSERT INTO p VALUES (1), (2)",
+        "INSERT INTO c VALUES (1), (2)",
+        "INSERT INTO g VALUES (1), (2)",
+        "UPDATE p SET id = id + 100",
+    ] {
+        db.execute(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    assert_eq!(
+        one(
+            &mut db,
+            "SELECT string_agg(cid::text, ',' ORDER BY cid) FROM g"
+        ),
+        "101,102"
+    );
+    assert_eq!(
+        one(&mut db, "SELECT string_agg(s, ',' ORDER BY s) FROM lg"),
+        "g:AFTER,g:BEFORE"
+    );
+}
+
+#[test]
+fn a_self_referencing_key_cascades_and_stops() {
+    let mut db = Database::open_in_memory();
+    for sql in [
+        "CREATE TABLE s (id int PRIMARY KEY, parent int REFERENCES s ON UPDATE CASCADE)",
+        "INSERT INTO s VALUES (1, NULL), (2, 1), (3, 2)",
+        "UPDATE s SET id = 10 WHERE id = 1",
+        "UPDATE s SET id = 20 WHERE id = 2",
+    ] {
+        db.execute(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+    assert_eq!(
+        one(
+            &mut db,
+            "SELECT string_agg(id || ':' || coalesce(parent::text, '-'), ',' ORDER BY id) FROM s"
+        ),
+        "3:20,10:-,20:10"
+    );
+}

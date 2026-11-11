@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
+mod fk_cascade;
 mod instant_source;
 pub(crate) mod merge_returning;
 pub(crate) mod returning;
@@ -707,8 +708,8 @@ use crate::{
     enforce_check_constraints, enforce_enum_label, enforce_fk_inserts, enforce_not_null,
     enforce_unique_index_inserts, enforce_unique_updates, enforce_uniqueness_inserts, eval,
     eval_runtime_default_free, expr_has_subquery, literal_expr_to_value,
-    lookup_row_position_by_keys, plan_fk_parent_deletions, plan_fk_parent_updates,
-    resolve_column_default_free, triggers, try_index_seek_positions, try_pk_predicate,
+    lookup_row_position_by_keys, plan_fk_parent_deletions, resolve_column_default_free, triggers,
+    try_index_seek_positions, try_pk_predicate,
 };
 
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
@@ -1309,24 +1310,7 @@ impl Engine {
             }
         }
         // Stage 2b: each changed key some other table references acts per its `on_update`
-        self.note_fk_update_children(table_name, &plan_with_old);
-        let child_plan = match plan_fk_parent_updates(
-            self.active_catalog(),
-            table_name,
-            &plan_with_old,
-            &self.check_snapshot(),
-            &|state| self.fires_now(state),
-        )? {
-            crate::constraints::ChildPlan::Steps(steps, removes) => {
-                self.remove_fk_keys(removes)?;
-                steps
-            }
-            crate::constraints::ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
-        };
-        // Stage 3a — apply each child-side action.
-        for step in &child_plan {
-            apply_fk_child_step(self.active_catalog_mut(), step)?;
-        }
+        self.cascade_fk_updates(table_name, &plan_with_old)?;
         Ok(plan_with_old)
     }
 
@@ -4284,15 +4268,11 @@ impl Engine {
             }
             crate::constraints::ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
         };
-        // Stage 3a — apply each FK child step (SET NULL / SET
-        // DEFAULT / CASCADE delete) before deleting the parent.
-        // The plan is already ordered: nulls/defaults first, then
-        // cascade deletes (so a row mutated and later deleted
-        // surfaces as deleted — though v7.6.5 doesn't produce
-        // that overlap today).
+        // Stage 3a — the FK child steps before the parent goes, nulls and defaults first
         for step in &cascade_plan {
             apply_fk_child_step(self.active_catalog_mut(), step)?;
         }
+        self.note_fk_cascaded(&cascade_plan);
         // Stage 3b — actually delete the original target rows.
         // v7.37.15 Phase C — stamp xmax on each row's header with
         // the enclosing tx's version BEFORE the physical removal.

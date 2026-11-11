@@ -3926,29 +3926,36 @@ pub(crate) fn enforce_fk_inserts(
     })
 }
 
-/// v7.6.4 / v7.6.5 — one step of the FK action plan computed for a
-/// DELETE on a parent. The plan is a list of these steps, stacked
-/// across the FK graph by `plan_fk_parent_deletions`.
+/// One step of the FK action plan for a DELETE on a parent, stacked across the
+/// FK graph by `plan_fk_parent_deletions`.
 #[derive(Debug, Clone)]
 pub(crate) struct FkChildStep {
     child_table: String,
     action: FkChildAction,
 }
 
+impl FkChildStep {
+    pub(crate) fn child_table(&self) -> &str {
+        &self.child_table
+    }
+
+    /// The table this step deletes rows from, when it deletes any.
+    pub(crate) fn deletes_from(&self) -> Option<&str> {
+        matches!(&self.action, FkChildAction::Delete { positions } if !positions.is_empty())
+            .then_some(self.child_table.as_str())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum FkChildAction {
     /// CASCADE — remove these rows. Sorted, deduplicated positions.
     Delete { positions: Vec<usize> },
-    /// SET NULL — for each (row, column) in the flat list, write
-    /// NULL into that child cell. Multiple FKs on the same row may
-    /// produce overlapping entries (deduped at plan time).
+    /// SET NULL — NULL into each (row, column) cell, deduplicated at plan time.
     SetNull {
         positions: Vec<usize>,
         columns: Vec<usize>,
     },
-    /// SET DEFAULT — same shape as SetNull but writes the column's
-    /// declared DEFAULT value (resolved at plan time). Columns
-    /// without a DEFAULT raise an error during planning.
+    /// SET DEFAULT (and CASCADE's new key) — the value resolved at plan time.
     SetDefault {
         positions: Vec<usize>,
         columns: Vec<usize>,
@@ -3956,21 +3963,6 @@ pub(crate) enum FkChildAction {
     },
 }
 
-/// v7.6.3 → v7.6.5 — plan FK fallout for a DELETE on a parent table.
-///
-/// Walks every table in the catalog looking for FKs whose
-/// `parent_table` is `parent_table_name`. For each such FK + each
-/// to-be-deleted parent row:
-///
-///   - RESTRICT / NoAction → error, no plan returned
-///   - CASCADE → child rows get scheduled for deletion; recursive
-///   - SetNull → child FK column(s) scheduled to be NULL-ed.
-///     Verified NULL-able at plan time.
-///   - SetDefault → child FK column(s) scheduled to be reset to
-///     their declared DEFAULT. Columns without a DEFAULT raise.
-///
-/// SET NULL / SET DEFAULT do NOT cascade further — the child row
-/// stays; only one of its columns mutates.
 /// v7.37.16 — does ANY table in the catalog declare a foreign key whose
 /// parent is `table_name`? Cheap per-statement pre-check that lets the
 /// DELETE path skip snapshotting old-row values when no FK enforcement
@@ -4022,6 +4014,8 @@ fn stored_key(catalog: &Catalog, name: &str) -> String {
         .map_or_else(|| String::from(name), |t| t.schema().name.clone())
 }
 
+/// The FK fallout of a DELETE on a parent: RESTRICT / NO ACTION refuse, CASCADE
+/// deletes the children (recursively), SET NULL / SET DEFAULT rewrite them.
 pub(crate) fn plan_fk_parent_deletions(
     catalog: &Catalog,
     parent_table_name: &str,
@@ -4491,10 +4485,12 @@ pub(crate) fn plan_fk_parent_updates(
 /// v7.6.5 — apply one FK child step to the catalog. Encapsulates
 /// the three action variants so the DELETE executor stays a
 /// simple loop over the planned steps.
+/// Apply one step, answering the rows it rewrote as `(old, new)`: a cascaded
+/// key may be referenced in turn.
 pub(crate) fn apply_fk_child_step(
     catalog: &mut Catalog,
     step: &FkChildStep,
-) -> Result<(), EngineError> {
+) -> Result<RowImages, EngineError> {
     let child = catalog.get_mut(&step.child_table).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: step.child_table.clone(),
@@ -4503,32 +4499,29 @@ pub(crate) fn apply_fk_child_step(
     match &step.action {
         FkChildAction::Delete { positions } => {
             let _ = child.delete_rows(positions);
+            Ok(Vec::new())
         }
         FkChildAction::SetNull { positions, columns } => {
-            apply_per_cell_writes(child, positions, columns, |_| Value::Null)?;
+            apply_per_cell_writes(child, positions, columns, |_| Value::Null)
         }
         FkChildAction::SetDefault {
             positions,
             columns,
             defaults,
-        } => {
-            apply_per_cell_writes(child, positions, columns, |i| defaults[i].clone())?;
-        }
+        } => apply_per_cell_writes(child, positions, columns, |i| defaults[i].clone()),
     }
-    Ok(())
 }
 
-/// v7.6.5 — write new values into selected child cells via
-/// `Table::update_row` (the catalog's existing UPDATE entry).
-/// Groups writes by row position so multi-column updates on the
-/// same row only call `update_row` once. `value_for(i)` produces
-/// the new value for the i-th (position, column) entry.
+/// The rows a step rewrote, each as its position, old and new values.
+pub(crate) type RowImages = Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>;
+
+/// Write `value_for(i)` into the i-th (position, column) cell, one `update_row` a row.
 fn apply_per_cell_writes(
     child: &mut spg_storage::Table,
     positions: &[usize],
     columns: &[usize],
     mut value_for: impl FnMut(usize) -> Value<'static>,
-) -> Result<(), EngineError> {
+) -> Result<RowImages, EngineError> {
     use alloc::collections::BTreeMap;
     let mut by_row: BTreeMap<usize, Vec<(usize, Value<'static>)>> = BTreeMap::new();
     for i in 0..positions.len() {
@@ -4537,18 +4530,21 @@ fn apply_per_cell_writes(
             .or_default()
             .push((columns[i], value_for(i)));
     }
+    let mut images = Vec::with_capacity(by_row.len());
     for (pos, mutations) in by_row {
-        let mut new_values = child.rows()[pos].values.clone();
+        let old = child.rows()[pos].values.clone();
+        let mut new_values = old.clone();
         for (col, v) in mutations {
             if let Some(slot) = new_values.get_mut(col) {
                 *slot = v;
             }
         }
         child
-            .update_row(pos, new_values)
+            .update_row(pos, new_values.clone())
             .map_err(EngineError::Storage)?;
+        images.push((pos, old, new_values));
     }
-    Ok(())
+    Ok(images)
 }
 
 fn fk_action_sql_to_storage(a: spg_sql::ast::FkAction) -> spg_storage::FkAction {

@@ -1193,8 +1193,8 @@ pub(crate) struct SessionBag {
     pub(crate) listen_channels: BTreeSet<String>,
     /// The table a COPY is filling: its INSERTs wait on statement triggers.
     pub(crate) copy_hold: Option<String>,
-    /// The tables an UPDATE's foreign-key actions wrote, a changed key's.
-    pub(crate) fk_update_children: Vec<String>,
+    /// The tables foreign-key actions wrote below the statement's, with how.
+    pub(crate) fk_written: Vec<(String, &'static str)>,
     /// The next INSERT leaves its AFTER row triggers to its MERGE.
     pub(crate) defer_after_insert: bool,
     /// What each statement under way changed, for transition tables.
@@ -1286,7 +1286,7 @@ impl Default for SessionBag {
             plan_notices: BTreeMap::new(),
             listen_channels: BTreeSet::new(),
             copy_hold: None,
-            fk_update_children: Vec::new(),
+            fk_written: Vec::new(),
             defer_after_insert: false,
             transitions: Vec::new(),
             plan_epoch_seen: 0,
