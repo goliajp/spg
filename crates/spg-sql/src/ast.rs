@@ -1476,14 +1476,9 @@ pub enum AlterIndexTarget {
     /// (`relation "x" does not exist`), so the index is validated and the storage parameters no-op
     /// (SPG engine-manages them, as ALTER TABLE's SET/RESET arms already record).
     StorageParams,
-    /// 9.0.0 — `ATTACH PARTITION <child index>`, which `pg_dump` writes
-    /// after a partitioned table's index declaration. It was a syntax
-    /// error, so a dump carrying a partitioned index did not restore.
-    ///
-    /// SPG derives a partition's index from the parent's TEMPLATE, so
-    /// the attachment already holds by construction and there is
-    /// nothing for this to do beyond checking that both indexes are
-    /// there — which is what PostgreSQL refuses on.
+    /// `ATTACH PARTITION <child index>`, which `pg_dump` writes after a
+    /// partitioned index. A partition's index already derives from the
+    /// parent's, so only both indexes' existence is checked, as PG does.
     AttachPartition { child_index: String },
 }
 
@@ -9806,6 +9801,10 @@ impl fmt::Display for Expr {
                 args,
             } if let Some(op) = lowered_operator(name, args) => {
                 write!(f, "({} {op} {})", args[0], args[1])
+            }
+            // `count(*)` lowers onto a call of its own name
+            Self::FunctionCall { name, args, .. } if name == "count_star" && args.is_empty() => {
+                f.write_str("count(*)")
             }
             Self::FunctionCall { name, args, .. } => {
                 write!(f, "{}(", routine::shown_call_name(name))?;

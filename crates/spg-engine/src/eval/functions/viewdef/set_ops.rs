@@ -17,7 +17,16 @@ pub(super) fn set_operation_text(
     let mut first = stmt.clone();
     first.unions.clear();
     first.order_by.clear();
-    let names: Vec<String> = first.items.iter().map(output_name).collect::<Option<_>>()?;
+    // an unaliased expression takes its implicit name, `count`, `?column?`
+    let implicit = |i: &spg_sql::ast::SelectItem| match i {
+        spg_sql::ast::SelectItem::Expr { expr, .. } => {
+            Some(crate::select::default_output_name(expr, false))
+        }
+        _ => None,
+    };
+    let names: Vec<String> = (first.items.iter())
+        .map(|i| output_name(i).or_else(|| implicit(i)))
+        .collect::<Option<_>>()?;
     let tree = fold(Node::Leaf(Box::new(first)), &stmt.unions);
     let mut arm = Arm {
         names: &names,
@@ -147,7 +156,8 @@ fn qualify_columns(arm: &mut spg_sql::ast::SelectStatement) {
             _ => None,
         })
         .collect();
-    exprs.extend(arm.where_.iter_mut());
+    exprs.extend(arm.where_.iter_mut().chain(arm.having.iter_mut()));
+    exprs.extend(arm.group_by.iter_mut().flatten());
     for e in exprs {
         let _: Result<(), ()> = e.for_each_node_mut(
             &mut |n| {

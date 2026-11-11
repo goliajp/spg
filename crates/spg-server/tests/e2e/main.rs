@@ -950,6 +950,7 @@ mod e2e_viewdef_literal_casts_920;
 mod e2e_viewdef_output_names_920;
 mod e2e_viewdef_quoting_920;
 mod e2e_viewdef_set_operations_920;
+mod e2e_viewdef_set_ops_920;
 mod e2e_viewdef_single_relation_920;
 mod e2e_viewdef_without_from_920;
 mod e2e_violation_fields_920;

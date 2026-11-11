@@ -150,8 +150,11 @@ fn select_text(
                 }
                 _ => None,
             };
+            // a later arm of a set operation names a column only where its
+            // own name, implicit or not, differs from the first arm's
+            let own = output_name(i).or(implicit.clone().filter(|_| names.is_some()));
             match names.and_then(|ns| ns.get(n)).cloned().or(implicit) {
-                Some(name) if output_name(i).as_deref() != Some(name.as_str()) => {
+                Some(name) if own.as_deref() != Some(name.as_str()) => {
                     let bare = match i {
                         spg_sql::ast::SelectItem::Expr { expr, .. } => {
                             viewdef_predicate_text(expr, &cols, qualify_in, pretty)
