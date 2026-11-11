@@ -20197,8 +20197,8 @@ impl Parser {
 
     /// PG operator symbols that lower onto function calls in
     /// binary position: `~` / `~*` / `!~` / `!~*` (regex match
-    /// family → regexp_like, comparison rung), `^@` (starts_with,
-    /// comparison rung), `^` (power, tighter than `*`), `#`
+    /// family → regexp_like), `^@` (starts_with), both on the generic
+    /// rung 6, `^` (power, tighter than `*`), `#`
     /// (integer XOR via `(a|b) - (a&b)` — the AND bits are a
     /// subset of the OR bits so the subtraction never borrows).
     fn try_symbol_operator(
@@ -20227,28 +20227,28 @@ impl Parser {
                     ci: false,
                     negated: false,
                 },
-                5,
+                6,
             ),
             Token::TildeStar => (
                 Sym::Regex {
                     ci: true,
                     negated: false,
                 },
-                5,
+                6,
             ),
             Token::NotTilde => (
                 Sym::Regex {
                     ci: false,
                     negated: true,
                 },
-                5,
+                6,
             ),
             Token::NotTildeStar => (
                 Sym::Regex {
                     ci: true,
                     negated: true,
                 },
-                5,
+                6,
             ),
             // v7.37 D.25 — PG operator spellings of LIKE/ILIKE.
             Token::DoubleTilde => (
@@ -20256,30 +20256,30 @@ impl Parser {
                     ci: false,
                     negated: false,
                 },
-                5,
+                6,
             ),
             Token::DoubleTildeStar => (
                 Sym::Like {
                     ci: true,
                     negated: false,
                 },
-                5,
+                6,
             ),
             Token::NotDoubleTilde => (
                 Sym::Like {
                     ci: false,
                     negated: true,
                 },
-                5,
+                6,
             ),
             Token::NotDoubleTildeStar => (
                 Sym::Like {
                     ci: true,
                     negated: true,
                 },
-                5,
+                6,
             ),
-            Token::CaretAt => (Sym::StartsWith, 5),
+            Token::CaretAt => (Sym::StartsWith, 6),
             // PG `^` is exponentiation; MySQL `^` is bitwise XOR (and binds
             // tighter than `* / & |`, which the prec-9 rung preserves —
             // v7.39 round 407: +1 from the pre-XOR ladder's rung 8).
@@ -20288,7 +20288,7 @@ impl Parser {
             // v7.39 (round 760, F31-B1) — `#` is a generic operator too:
             // PG answers `5 # 3 + 1` as `5 # 4` = 1 (additive first).
             Token::Hash => (Sym::Xor, 6),
-            Token::Adjacent => (Sym::RangeAdjacent, 5),
+            Token::Adjacent => (Sym::RangeAdjacent, 6),
             _ => return Ok(None),
         };
         let prec = if explicit { user_ops::OP_RUNG } else { prec };
@@ -25319,6 +25319,10 @@ impl Parser {
                 Token::InetOverlap => return Some((BinOp::And, 3)),
                 // MySQL's `<=>` is NULL-safe equal, at the comparison rung (5).
                 Token::CosineDistance => return Some((BinOp::IsNotDistinctFrom, 5)),
+                // `c->'$.a' + 1` reads the path first: MySQL's `->` follows
+                // a column and binds as tightly as `*`
+                Token::JsonGet => return Some((BinOp::JsonGet, 8)),
+                Token::JsonGetText => return Some((BinOp::JsonGetText, 8)),
                 _ => {}
             }
         }
@@ -25342,6 +25346,10 @@ fn binop_from(tok: &Token) -> Option<(BinOp, u8)> {
         Token::LtEq => (BinOp::LtEq, 5),
         Token::Gt => (BinOp::Gt, 5),
         Token::GtEq => (BinOp::GtEq, 5),
+        // the comparison rung holds these six alone: PG 18.6 binds every
+        // other symbol operator (`@@`, `&&`, `<<`, `->`, `@>`, `~<~`, ...)
+        // at the generic-operator rung 6, so `'[1,2,3]'::jsonb -> 1 + 1` is
+        // `-> 2` and `r && s || 'x'` is `(r && s) || 'x'`
         // pgvector distance ops all sit on the same rung — tighter than
         // comparisons (5) so `col <-> v < threshold` parses correctly.
         Token::L2Distance => (BinOp::L2Distance, 6),
@@ -25355,17 +25363,13 @@ fn binop_from(tok: &Token) -> Option<(BinOp, u8)> {
         Token::TrgmWordDistanceCommutator => (BinOp::TrgmWordDistanceCommutator, 6),
         Token::TrgmStrictWordDistance => (BinOp::TrgmStrictWordDistance, 6),
         Token::TrgmStrictWordDistanceCommutator => (BinOp::TrgmStrictWordDistanceCommutator, 6),
-        // v7.39 (read01 geo_ops.c) — geometric predicates ride the
-        // comparison rung.
-        Token::GeomParallel => (BinOp::GeomParallel, 5),
-        // v7.39 (read01 rangetypes.c) — range `&<` / `&>` on the
-        // comparison rung.
-        Token::OverLeft => (BinOp::OverLeft, 5),
-        Token::OverRight => (BinOp::OverRight, 5),
-        Token::GeomPerp => (BinOp::GeomPerp, 5),
-        Token::GeomSameAs => (BinOp::GeomSameAs, 5),
+        Token::GeomParallel => (BinOp::GeomParallel, 6),
+        Token::OverLeft => (BinOp::OverLeft, 6),
+        Token::OverRight => (BinOp::OverRight, 6),
+        Token::GeomPerp => (BinOp::GeomPerp, 6),
+        Token::GeomSameAs => (BinOp::GeomSameAs, 6),
         Token::ClosestPoint => (BinOp::ClosestPoint, 6),
-        Token::GeomHoriz => (BinOp::GeomHoriz, 5),
+        Token::GeomHoriz => (BinOp::GeomHoriz, 6),
         Token::InnerProduct => (BinOp::InnerProduct, 6),
         Token::CosineDistance => (BinOp::CosineDistance, 6),
         Token::Plus => (BinOp::Add, 7),
@@ -25385,43 +25389,32 @@ fn binop_from(tok: &Token) -> Option<(BinOp, u8)> {
         Token::Star => (BinOp::Mul, 8),
         Token::Slash => (BinOp::Div, 8),
         Token::Percent => (BinOp::Mod, 8),
-        // v4.14: JSON path ops bind tighter than comparisons (5)
-        // and additive (7) so `doc->'k' = 'v'` parses correctly.
-        // Same rung as the multiplicative ops.
-        Token::JsonGet => (BinOp::JsonGet, 8),
-        Token::JsonGetText => (BinOp::JsonGetText, 8),
-        Token::JsonGetPath => (BinOp::JsonGetPath, 8),
-        Token::JsonGetPathText => (BinOp::JsonGetPathText, 8),
-        Token::JsonContains => (BinOp::JsonContains, 8),
-        Token::JsonPathExists => (BinOp::JsonPathExists, 8),
-        Token::JsonContainedBy => (BinOp::JsonContainedBy, 8),
-        Token::JsonKeyExists => (BinOp::JsonKeyExists, 8),
-        Token::JsonKeysAny => (BinOp::JsonKeysAny, 8),
-        Token::JsonKeysAll => (BinOp::JsonKeysAll, 8),
-        Token::JsonDeletePath => (BinOp::JsonDeletePath, 8),
-        // v7.12.2 — `@@` binds at the comparison rung (looser than
-        // arithmetic, tighter than AND / OR). PG places `@@` at
-        // the same precedence as `=` / `<`, so we follow.
-        Token::TsMatch => (BinOp::TsMatch, 5),
-        // v7.17.0 Phase 3.P0-47 — PG INET / CIDR containment + overlap.
-        // PG places these at the comparison rung (same level as `=`),
-        // so we follow.
-        Token::InetContainedBy => (BinOp::InetContainedBy, 5),
-        Token::InetContainedByEq => (BinOp::InetContainedByEq, 5),
-        Token::InetContains => (BinOp::InetContains, 5),
-        Token::InetContainsEq => (BinOp::InetContainsEq, 5),
-        Token::InetOverlap => (BinOp::InetOverlap, 5),
-        // v7.39 (round 508) — the geometric and pattern-order predicates
-        // ride the comparison rung, as every other predicate does.
-        Token::Intersects => (BinOp::Intersects, 5),
-        Token::IsBelow => (BinOp::IsBelow, 5),
-        Token::IsAbove => (BinOp::IsAbove, 5),
-        Token::PatternLt => (BinOp::PatternLt, 5),
-        Token::PatternLtEq => (BinOp::PatternLtEq, 5),
-        Token::PatternGt => (BinOp::PatternGt, 5),
-        Token::PatternGtEq => (BinOp::PatternGtEq, 5),
+        Token::JsonGet => (BinOp::JsonGet, 6),
+        Token::JsonGetText => (BinOp::JsonGetText, 6),
+        Token::JsonGetPath => (BinOp::JsonGetPath, 6),
+        Token::JsonGetPathText => (BinOp::JsonGetPathText, 6),
+        Token::JsonContains => (BinOp::JsonContains, 6),
+        Token::JsonPathExists => (BinOp::JsonPathExists, 6),
+        Token::JsonContainedBy => (BinOp::JsonContainedBy, 6),
+        Token::JsonKeyExists => (BinOp::JsonKeyExists, 6),
+        Token::JsonKeysAny => (BinOp::JsonKeysAny, 6),
+        Token::JsonKeysAll => (BinOp::JsonKeysAll, 6),
+        Token::JsonDeletePath => (BinOp::JsonDeletePath, 6),
+        Token::TsMatch => (BinOp::TsMatch, 6),
+        Token::InetContainedBy => (BinOp::InetContainedBy, 6),
+        Token::InetContainedByEq => (BinOp::InetContainedByEq, 6),
+        Token::InetContains => (BinOp::InetContains, 6),
+        Token::InetContainsEq => (BinOp::InetContainsEq, 6),
+        Token::InetOverlap => (BinOp::InetOverlap, 6),
+        Token::Intersects => (BinOp::Intersects, 6),
+        Token::IsBelow => (BinOp::IsBelow, 6),
+        Token::IsAbove => (BinOp::IsAbove, 6),
+        Token::PatternLt => (BinOp::PatternLt, 6),
+        Token::PatternLtEq => (BinOp::PatternLtEq, 6),
+        Token::PatternGt => (BinOp::PatternGt, 6),
+        Token::PatternGtEq => (BinOp::PatternGtEq, 6),
         // `@@@` is the old spelling of `@@` and means exactly it.
-        Token::TsMatchOld => (BinOp::TsMatch, 5),
+        Token::TsMatchOld => (BinOp::TsMatch, 6),
         _ => return None,
     };
     Some(pair)

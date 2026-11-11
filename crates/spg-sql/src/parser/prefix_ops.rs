@@ -20,23 +20,26 @@ enum Prefix {
 
 /// A built-in prefix operator: the rung its bare spelling parses its operand
 /// at, and what it lowers onto. Bare `-` is not here: it folds its literal.
-fn prefix_operator(tok: &Token) -> Option<(u8, Prefix)> {
+///
+/// Outside `-` and `+`, PostgreSQL binds every prefix operator at the generic
+/// operator rung, so the operand takes `+` and `*` with it: `~ 1 + 1` is
+/// `~ 2`, `@ -3 + 1` is 2. MySQL's `~` binds tighter than anything.
+fn prefix_operator(tok: &Token, mysql: bool) -> Option<(u8, Prefix)> {
+    let rung = OP_RUNG + 1;
     Some(match tok {
         Token::Minus => (10, Prefix::Unary(UnOp::Neg)),
         Token::Plus => (10, Prefix::Unary(UnOp::Plus)),
-        // bitwise NOT stays looser than `^`: `~2 ^ 2` is `~(2 ^ 2)`
-        Token::Tilde => (9, Prefix::Unary(UnOp::BitNot)),
-        Token::TsMatch => (9, Prefix::Call("center")),
-        Token::At => (9, Prefix::Call("abs")),
-        Token::Hash => (9, Prefix::Call("npoints")),
-        Token::AtMinusAt => (9, Prefix::Call("length")),
-        // below `+` and `*`, as PG binds every prefix operator outside the
-        // arithmetic ones
-        Token::SquareRoot => (7, Prefix::FloatCall("sqrt")),
-        Token::CubeRoot => (7, Prefix::FloatCall("cbrt")),
-        Token::JsonKeysAny => (9, Prefix::Call("isvertical")),
-        Token::GeomHoriz => (9, Prefix::Call("ishorizontal")),
-        Token::DoubleBang => (9, Prefix::Call("tsquery_not")),
+        Token::Tilde if mysql => (9, Prefix::Unary(UnOp::BitNot)),
+        Token::Tilde => (rung, Prefix::Unary(UnOp::BitNot)),
+        Token::TsMatch => (rung, Prefix::Call("center")),
+        Token::At => (rung, Prefix::Call("abs")),
+        Token::Hash => (rung, Prefix::Call("npoints")),
+        Token::AtMinusAt => (rung, Prefix::Call("length")),
+        Token::SquareRoot => (rung, Prefix::FloatCall("sqrt")),
+        Token::CubeRoot => (rung, Prefix::FloatCall("cbrt")),
+        Token::JsonKeysAny => (rung, Prefix::Call("isvertical")),
+        Token::GeomHoriz => (rung, Prefix::Call("ishorizontal")),
+        Token::DoubleBang => (rung, Prefix::Call("tsquery_not")),
         _ => return None,
     })
 }
@@ -74,7 +77,7 @@ impl Parser {
     /// frame, whichever arm runs.
     #[inline(never)]
     pub(super) fn parse_prefix_builtin(&mut self) -> Result<Expr, ParseError> {
-        let Some((rung, shape)) = prefix_operator(self.peek()) else {
+        let Some((rung, shape)) = prefix_operator(self.peek(), self.mysql_dialect) else {
             return self.parse_atom();
         };
         self.advance();
@@ -93,7 +96,7 @@ impl Parser {
             return self.parse_atom();
         };
         let shape = if builtin {
-            prefix_operator(&self.tokens[end - 2])
+            prefix_operator(&self.tokens[end - 2], self.mysql_dialect)
         } else {
             None
         };
