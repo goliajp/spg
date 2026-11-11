@@ -148,6 +148,8 @@ pub(crate) enum Step {
         /// owns whatever coercion or error that is, and this step must not
         /// invent one. Same escape `Step::InSet` takes, evaluated cold.
         fallback: Expr,
+        /// a char(n) operand is matched padded (the operators), else stripped
+        padded: bool,
     },
     LikeSubstring {
         needle: alloc::string::String,
@@ -934,13 +936,10 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
         {
             steps.push(Step::Subtree(e.clone()));
         }
-        // v7.39 (round 594) — a literal-pattern regex compiles here instead
-        // of once per row. `s ~ 'p'` and `s ~* 'p'` both lower to
-        // `regexp_like`, so this one shape covers the operators too. A
-        // pattern that is not a literal (or flags that are not) stays on the
-        // interpreter, which still has to compile per row: the pattern can
-        // differ row to row.
-        Expr::FunctionCall { name, args, .. }
+        // a literal-pattern regex compiles here instead of once per row, for
+        // `regexp_like` and the `~` / `~*` operators that lower onto it; any
+        // other pattern can differ row to row and stays on the interpreter
+        Expr::FunctionCall { name, args, syntax }
             if name.eq_ignore_ascii_case("regexp_like")
                 && matches!(args.len(), 2 | 3)
                 && regex_literal_parts(args.as_slice()).is_some()
@@ -953,6 +952,7 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
                     steps.push(Step::Regex {
                         re,
                         fallback: e.clone(),
+                        padded: super::regex_operator::keeps_padding(name, *syntax, ctx),
                     });
                 }
                 // An invalid pattern is an error the interpreter words; let
@@ -1948,27 +1948,21 @@ fn regex_literal_parts(args: &[Expr]) -> Option<(&str, bool)> {
 fn regex_verdict(
     cell: &Value<'_>,
     re: &crate::eval::CompiledRe,
+    padded: bool,
 ) -> Option<Result<Value<'static>, EvalError>> {
     let text = match cell {
         Value::Null => return Some(Ok(Value::Null)),
+        Value::BpChar(t) if !padded => t.trim_end_matches(' '),
         Value::Text(t) | Value::BpChar(t) => t.as_ref(),
         _ => return None,
     };
     Some(crate::eval::compiled_is_match(re, text).map(Value::Bool))
 }
 
-/// v7.39 (round 488) — the verdict `Step::Like` / `Step::LikeSubstring`
-/// produce, restated for the fast predicate. `None` means the operand is
-/// not text, which is the caller's cue to fall through to the VM and let
-/// it raise the type error in its own wording.
-///
-/// v7.39 (round 489) — the VM arm calls this too, so there is one body
-/// rather than two that can drift. Round 488 kept them separate on round
-/// 486's belief that editing that loop costs unrelated shapes; round 489
-/// re-measured that belief with the shapes isolated and force-inlined the
-/// helper, and the cost is gone (see `in_set_verdict`).
-/// `e2e_like_fast_path_round488` runs both entry points over the same
-/// matrix.
+/// The verdict `Step::Like` / `Step::LikeSubstring` produce, for the VM and
+/// the fast predicate alike; `None` means the operand is not text, and the
+/// caller falls through to the VM to raise the type error in its wording.
+/// `e2e_like_fast_path_round488` runs both entry points over one matrix.
 #[allow(clippy::inline_always)] // measured: see `in_set_verdict`
 #[inline(always)]
 fn like_verdict(cell: &Value<'_>, step: &Step) -> Option<Result<Value<'static>, EvalError>> {
@@ -2353,9 +2347,13 @@ where
                     ctx,
                 )?);
             }
-            Step::Regex { re, fallback } => {
+            Step::Regex {
+                re,
+                fallback,
+                padded,
+            } => {
                 let v = stack.pop().unwrap_or(Value::Null);
-                match regex_verdict(&v, re) {
+                match regex_verdict(&v, re, *padded) {
                     Some(r) => stack.push(r?),
                     // Not text: the interpreter's coercion and wording, on
                     // the whole node, exactly as `Step::InSet` does.

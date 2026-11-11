@@ -55,6 +55,7 @@ pub(crate) mod math;
 pub(crate) mod pgvector;
 pub(crate) mod reg_arrays;
 pub(crate) mod reg_types;
+mod regex_operator;
 mod regexp;
 mod regproc_text;
 mod regtype_input;
@@ -192,11 +193,9 @@ pub struct EvalContext<'a> {
     /// `to_tsvector(text)` / `plainto_tsquery(text)` etc are called without an explicit config arg.
     /// `None` falls through to `simple`.
     pub default_text_search_config: Option<&'a str>,
-    /// v7.17.0 Phase 1.1 — `nextval` / `currval` / `setval`
-    /// resolver. The engine builds this around a `&mut Catalog`
-    /// so apply_function can mutate sequence state without
-    /// eval owning a catalog reference. When `None`, sequence
-    /// functions return an error (read-only contexts).
+    /// `nextval` / `currval` / `setval` over a `&mut Catalog` the engine owns,
+    /// so a call can move a sequence without eval holding the catalog; `None`
+    /// in read-only contexts, where those functions raise an error.
     pub sequence_resolver: Option<&'a SequenceResolver<'a>>,
     /// the catalog, for builtins that walk it (`pg_partition_root`); `None`
     /// where evaluation needs none, and such a builtin answers NULL
@@ -208,11 +207,9 @@ pub struct EvalContext<'a> {
     /// anything that is not boolean. Set from the engine by [`EvalContext::with_engine`]; a context
     /// built without one keeps PG's stricter reading.
     pub mysql_dialect: bool,
-    /// Session GUCs set via `SET name = value` / `set_config`, keyed by
-    /// lowercased name. `current_setting('app.foo')` reads custom
-    /// (namespaced) settings from here — the mechanism apps use for
-    /// request context / RLS. `None` in read-only contexts that have no
-    /// session; unknown names then fall through to PG defaults.
+    /// Session GUCs from `SET` / `set_config`, keyed by lowercased name, where
+    /// `current_setting('app.foo')` reads custom settings; `None` with no
+    /// session, unknown names then falling through to PG's defaults.
     pub session_gucs: Option<&'a alloc::collections::BTreeMap<String, String>>,
     /// v7.39 (read01 round 58) — the engine's role store, so
     /// `has_table_privilege('bob', …)` can expand bob's role MEMBERSHIPS (a
@@ -246,11 +243,9 @@ pub struct EvalContext<'a> {
     pub tz_offset_fn: Option<crate::TzOffsetFn>,
     pub tz_localize_fn: Option<crate::TzLocalizeFn>,
     pub tz_abbrev_fn: Option<crate::TzAbbrevFn>,
-    /// v7.38 (read01 P5.24) — host-provided CSPRNG (the server injects
-    /// `/dev/urandom`). Cryptographic builtins (`gen_random_bytes`,
-    /// `gen_salt`) draw from this instead of the process-static xorshift
-    /// PRNG, so their output isn't predictable. `None` (no host CSPRNG)
-    /// falls back to the PRNG — fine for the non-cryptographic `random()`.
+    /// The host's CSPRNG (`/dev/urandom` on the server), which `gen_random_bytes`
+    /// and `gen_salt` draw from so their output is unpredictable; `None` falls
+    /// back to the process PRNG that `random()` uses.
     pub salt_fn: Option<crate::SaltFn>,
     /// v7.38 (read01 P6.08) — host wall clock (µs since Unix epoch). `uuidv7`
     /// uses it for the real time-ordered 48-bit millisecond prefix; `None`
@@ -5328,12 +5323,15 @@ pub fn eval_expr(
             value,
             negated,
         } => eval_bool_test_arm(expr, *value, *negated, row, ctx),
+        Expr::FunctionCall { name, args, syntax }
+            if regex_operator::keeps_padding(name, *syntax, ctx) =>
+        {
+            regex_operator::call(name, args, row, ctx)
+        }
         Expr::FunctionCall { name, args, syntax } => {
             functions::user_first::eval(name, *syntax, args, row, ctx)
         }
-        // v7.39 (read01 round 100) — VARIADIC is spliced into its enclosing
-        // call before the args are evaluated (see eval_function_call_arm); a
-        // bare one reaching here was written outside a function call.
+        // a VARIADIC outside a call; inside one it is spliced in before evaluation
         Expr::Variadic(_) => Err(EvalError::TypeMismatch {
             detail: "VARIADIC is only valid as a function-call argument".into(),
         }),
