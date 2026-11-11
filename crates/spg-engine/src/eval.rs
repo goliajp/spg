@@ -1967,7 +1967,10 @@ fn mysql_int_operand(v: &Value<'_>) -> Option<i128> {
         Value::SmallInt(n) => Some(i128::from(*n)),
         Value::Int(n) => Some(i128::from(*n)),
         Value::BigInt(n) => Some(i128::from(*n)),
-        // a BIGINT UNSIGNED cell is stored as Numeric of scale 0: the integer it is
+        // v7.39 (round 471) — a BIGINT UNSIGNED cell is stored as Numeric
+        // with scale 0, so the range check has to see it as the integer it
+        // is. Without this arm the column's own type moved it out of reach
+        // of round 467's guard and `c - 5` went back to answering -4.
         Value::Numeric { scaled, scale, .. } if *scale == 0 => Some(*scaled),
         _ => None,
     }
@@ -1975,10 +1978,8 @@ fn mysql_int_operand(v: &Value<'_>) -> Option<i128> {
 
 fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e str> {
     match e {
-        // an element of an array of the enum is the enum; `ARRAY[m]` holds m's, as a
-        // column of the array type names its element's
+        // an element of an array of the enum is the enum
         Expr::ArraySubscript { target, .. } => expr_enum_type_name(target, columns),
-        Expr::Array(items) => items.iter().find_map(|i| expr_enum_type_name(i, columns)),
         // a CASE or COALESCE with an enum branch resolves to that enum
         Expr::Case {
             branches,
@@ -2014,7 +2015,8 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
                 });
                 joined.next().filter(|_| joined.next().is_none())
             })
-            // a domain column carries its name in a field of its own
+            // a domain column carries its name in a field of its own; either
+            // is the user type the column is declared as
             .and_then(|col| {
                 col.user_enum_type
                     .as_deref()

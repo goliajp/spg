@@ -64,10 +64,8 @@ impl Engine {
         self.require_type_usage(&name)?;
         let array = col.ty == DataType::TextArray;
         if cat.enum_types().contains_key(&name) {
-            // 8.0.3 — a string default on an enum column is a constant
-            // of the ENUM (PG 18.6: `'ok'::mood`). It was deparsed
-            // before the column's type was known, as the text
-            // placeholder's `'ok'::text`, and a dump restored that.
+            // a string default on an enum column is the enum's (PG 18.6: `'ok'::mood`),
+            // not the text placeholder's it was deparsed as
             if let Some(text) = &col.default_text
                 && text.starts_with('\'')
                 && let Some(literal) = text.strip_suffix("::text")
@@ -135,13 +133,8 @@ impl Engine {
         }
         // a composite column is stored as JSONB; the type stays in the catalog
         if cat.composite_types().contains_key(&name) {
-            // v7.39 (read01 round 56) — the on-disk form stays JSONB, but
-            // the column now RECORDS which composite type it holds. The
-            // engine rehydrates the stored JSON into a Value::Composite on
-            // read, so field access / ROW comparison / ordering / the
-            // canonical `(2,b)` text form all work — every one of those was
-            // already implemented on Value::Composite; the column simply
-            // never remembered its type.
+            // stored as JSONB, the column records its type, so a read rebuilds
+            // the Value::Composite field access, comparison and `(2,b)` text need
             col.ty = if array {
                 DataType::TextArray
             } else {
@@ -219,7 +212,15 @@ pub(crate) fn projected_user_type(
         out.composite_type = Some(key);
         return out;
     }
-    let (Some(cat), Some(name)) = (cat, crate::eval::expr_enum_type_name_pub(expr, columns)) else {
+    // `ARRAY[m]` of an enum's values is an array of the enum
+    let element = match expr {
+        spg_sql::ast::Expr::Array(items) => {
+            (items.iter()).find_map(|i| crate::eval::expr_enum_type_name_pub(i, columns))
+        }
+        _ => None,
+    };
+    let named = element.or_else(|| crate::eval::expr_enum_type_name_pub(expr, columns));
+    let (Some(cat), Some(name)) = (cat, named) else {
         return out;
     };
     let holds = |k: &str| {
