@@ -152,17 +152,29 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 if bare.starts_with("collations are not supported by type ") {
                     return spg_sql::element_position::word_position(sql, PG, "collate");
                 }
+                // `OPERATOR(s.===)` is named `s.===`
                 if let Some(op) = bare
                     .strip_prefix("operator does not exist: ")
                     .or_else(|| bare.strip_prefix("operator is not unique: "))
                     .and_then(|r| r.lines().next())
                     .and_then(|r| {
-                        r.split(' ').find(|w| {
-                            !w.is_empty() && w.chars().all(|c| "+-*/<>=~!@#%^&|`?".contains(c))
-                        })
+                        r.split(' ')
+                            .map(|w| w.rsplit('.').next().unwrap_or(w))
+                            .find(|w| {
+                                !w.is_empty() && w.chars().all(|c| "+-*/<>=~!@#%^&|`?".contains(c))
+                            })
                     })
                 {
                     return spg_sql::element_position::operator_position(sql, PG, op);
+                }
+                // a missing schema an operator is written with: at its OPERATOR
+                if let Some(schema) = bare
+                    .strip_prefix("schema \"")
+                    .and_then(|r| r.strip_suffix("\" does not exist"))
+                    && let Some(p) =
+                        spg_sql::element_position::operator_schema_position(sql, PG, schema)
+                {
+                    return Some(p);
                 }
                 if bare == "cannot use subquery in DEFAULT expression" {
                     return spg_sql::element_position::subquery_position(sql);

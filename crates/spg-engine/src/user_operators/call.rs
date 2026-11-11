@@ -71,6 +71,12 @@ pub(crate) fn eval(
         .zip(lv.as_ref())
         .and_then(|(e, v)| operand_type(e, v, ctx));
     let rt = operand_type(right, &rv, ctx);
+    // `OPERATOR(s.===)` is named with the schema it was written with
+    let written = if spg_sql::namespace::is_qualified(name) {
+        alloc::format!("{}.{}", spg_sql::namespace::schema_of(name), symbol(name))
+    } else {
+        String::from(symbol(name))
+    };
     let missing = |cat: Option<&spg_storage::Catalog>| {
         let show = |t: &Option<String>| {
             t.as_deref().map_or_else(
@@ -80,11 +86,11 @@ pub(crate) fn eval(
         };
         let (detail, hint) = match left {
             Some(_) => (
-                alloc::format!("{} {} {}", show(&lt), symbol(name), show(&rt)),
+                alloc::format!("{} {written} {}", show(&lt), show(&rt)),
                 "No operator matches the given name and argument types. You might need to add explicit type casts.",
             ),
             None => (
-                alloc::format!("{} {}", symbol(name), show(&rt)),
+                alloc::format!("{written} {}", show(&rt)),
                 "No operator matches the given name and argument type. You might need to add an explicit type cast.",
             ),
         };
@@ -95,6 +101,12 @@ pub(crate) fn eval(
     let Some(cat) = ctx.catalog else {
         return Err(missing(None));
     };
+    let schema = spg_sql::namespace::schema_of(name);
+    if spg_sql::namespace::is_qualified(name) && !cat.schema_exists(schema) {
+        return Err(EvalError::TypeMismatch {
+            detail: alloc::format!("schema \"{schema}\" does not exist"),
+        });
+    }
     let fits = |want: &str, got: &Option<String>| got.as_deref().is_none_or(|g| g == want);
     let found = cat
         .operators_named(name)

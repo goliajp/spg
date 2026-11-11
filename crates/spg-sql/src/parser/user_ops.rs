@@ -22,7 +22,7 @@ const OP_RUNG: u8 = 6;
 impl Parser {
     /// A user operator ahead: its key and the position past it, for a
     /// bare `===`, or for `OPERATOR(schema.===)` and `OPERATOR(schema.+)`.
-    fn peek_user_operator(&self) -> Option<(String, usize)> {
+    pub(super) fn peek_user_operator(&self) -> Option<(String, usize)> {
         if let Token::Op(s) = self.peek() {
             return Some((s.clone(), self.pos + 1));
         }

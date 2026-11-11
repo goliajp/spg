@@ -11,9 +11,11 @@ use alloc::vec::Vec;
 use crate::lexer::{self, Token};
 
 mod enclosing;
+mod explicit_operator;
 mod ungrouped;
 mod with_query;
 pub use enclosing::enclosing_call_position;
+pub use explicit_operator::operator_schema_position;
 pub use ungrouped::ungrouped_column_position;
 pub use with_query::modifying_with_position;
 
@@ -182,8 +184,7 @@ pub fn element_position(input: &str, dialect: lexer::Dialect, el: &Element) -> O
     text.position(text.element(el)?)
 }
 
-/// The 1-based character position of the first string literal that names
-/// an object in `schema` (`'s.q'`), as `nextval('s.q')` does.
+/// The 1-based position of the first literal naming an object in `schema` (`'s.q'`).
 #[must_use]
 pub fn literal_naming(input: &str, dialect: lexer::Dialect, schema: &str) -> Option<usize> {
     let text = Text::of(input, dialect)?;
@@ -250,7 +251,8 @@ pub fn subquery_position(input: &str) -> Option<usize> {
     text.position(i - 1)
 }
 
-/// The 1-based position of the first operator token spelled `op`.
+/// The 1-based position of the first operator token spelled `op`, at its
+/// `OPERATOR` keyword when it is written `OPERATOR(op)`.
 #[must_use]
 pub fn operator_position(input: &str, dialect: lexer::Dialect, op: &str) -> Option<usize> {
     let text = Text::of(input, dialect)?;
@@ -264,11 +266,10 @@ pub fn operator_position(input: &str, dialect: lexer::Dialect, op: &str) -> Opti
             .and_then(|&o| input.get(o..o + op.len()))
             == Some(op)
     })?;
-    text.position(i)
+    text.position(explicit_operator::keyword_of(&text, i).unwrap_or(i))
 }
 
-/// The 1-based position of the first call `name(` whose name `is_name`
-/// accepts, looked for after the first `GROUP` and else from the start.
+/// The 1-based position of the first call `name(` `is_name` takes, after `GROUP` first.
 #[must_use]
 pub fn call_position_preferring_group_by(
     input: &str,

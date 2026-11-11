@@ -21057,16 +21057,13 @@ impl Parser {
             Token::Ident(w) if self.mysql_dialect && w.eq_ignore_ascii_case("binary") => {
                 self.parse_binary_prefix()
             }
-            // v7.39 (round 353, M10) — MySQL's `!`. It binds TIGHTER than
-            // arithmetic, unlike NOT: MariaDB answers 1 for `!1 + 1`
-            // (`(!1)+1`) and 0 for `NOT 1 + 1` (`NOT (1+1)`), measured.
+            // MySQL's `!` binds tighter than arithmetic, unlike NOT: `!1 + 1` is
+            // `(!1)+1`, 1, and `NOT 1 + 1` is `NOT (1+1)`, 0 (MariaDB, measured)
             Token::Bang => self.parse_unary_op(UnOp::Not, 9),
             Token::Op(_) => self.parse_user_prefix(),
+            Token::Ident(_) if self.peek_user_operator().is_some() => self.parse_user_prefix(),
             Token::Minus => self.parse_prefix_minus(),
-            // v7.39 (round 507) — unary `+`, which SPG did not have. `+1`
-            // worked only because the lexer reads it as one signed literal;
-            // `+ 1`, `+a`, `+(1)` and `1 + +1` were syntax errors, and both
-            // PG18 and MariaDB take all of them. Binds like unary minus.
+            // unary `+` (`+ 1`, `+a`, `1 + +1`, as PG and MariaDB), bound like minus
             Token::Plus => self.parse_unary_op(UnOp::Plus, 10),
             // bitwise NOT stays looser than `^`: `~2 ^ 2` is `~(2 ^ 2)`
             Token::Tilde => self.parse_unary_op(UnOp::BitNot, 9),
