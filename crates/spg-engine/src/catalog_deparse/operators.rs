@@ -1,7 +1,8 @@
 //! The operators the parser keeps as calls (`x ^ 2` is `power`, `s ~ 'a'`
-//! is `regexp_like`, `s ^@ 'a'` is `starts_with`), printed back as the
-//! operators PostgreSQL 18.6's deparse shows: `(x ^ (2)::double precision)`,
-//! `(s ~ 'a'::text)`, `(s !~* 'a'::text)`.
+//! is `regexp_like`, `s ^@ 'a'` is `starts_with`, `s SIMILAR TO 'a'` is
+//! `__similar_to`), printed back as PostgreSQL 18.6's deparse shows them:
+//! `(x ^ (2)::double precision)`, `(s !~* 'a'::text)`,
+//! `(s ~ similar_to_escape('a'::text))`.
 
 use alloc::format;
 use alloc::string::String;
@@ -13,8 +14,9 @@ use super::{Ctx, Parent, render_at, typed_literal};
 
 /// A call written as one of these operators.
 pub(crate) fn is_operator_call(e: &Expr) -> bool {
-    matches!(e, Expr::FunctionCall { syntax: CallSyntax::Operator, name, .. }
-        if matches!(name.as_str(), "power" | "regexp_like" | "starts_with"))
+    matches!(e, Expr::FunctionCall { syntax, name, .. } if name == "__similar_to"
+        || (*syntax == CallSyntax::Operator
+            && matches!(name.as_str(), "power" | "regexp_like" | "starts_with")))
 }
 
 /// The operator text of `e` and the call it prints, a `!~` folded back from
@@ -40,14 +42,14 @@ pub(super) fn render_node<'e>(e: &'e Expr, cx: &Ctx<'_>) -> Option<(String, &'e 
 }
 
 fn render(e: &Expr, negated: bool, cx: &Ctx<'_>) -> Option<String> {
-    let Expr::FunctionCall {
-        syntax: CallSyntax::Operator | CallSyntax::NegatedOperator,
-        name,
-        args,
-    } = e
-    else {
+    let Expr::FunctionCall { syntax, name, args } = e else {
         return None;
     };
+    // a view stored before SIMILAR TO lowered as an operator spells it as a call
+    let operator = matches!(syntax, CallSyntax::Operator | CallSyntax::NegatedOperator);
+    if !operator && name != "__similar_to" {
+        return None;
+    }
     Some(match (name.as_str(), args.as_slice(), negated) {
         ("power", [l, r], false) => {
             let ty = |e: &Expr| crate::describe::describe_expr(e, cx.cols).map(|c| c.ty);
@@ -85,6 +87,12 @@ fn render(e: &Expr, negated: bool, cx: &Ctx<'_>) -> Option<String> {
             format!("{} {op} {}", text_side(l, cx), text_side(r, cx))
         }
         ("starts_with", [l, r], false) => format!("{} ^@ {}", text_side(l, cx), text_side(r, cx)),
+        ("__similar_to", [l, rest @ ..], _) if matches!(rest.len(), 1 | 2) => {
+            let not = if negated { "!" } else { "" };
+            let escape: alloc::vec::Vec<String> = rest.iter().map(|e| text_side(e, cx)).collect();
+            let escape = escape.join(", ");
+            format!("{} {not}~ similar_to_escape({escape})", text_side(l, cx))
+        }
         _ => return None,
     })
 }

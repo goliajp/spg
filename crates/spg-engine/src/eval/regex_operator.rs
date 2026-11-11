@@ -11,14 +11,12 @@ use spg_storage::{Row, Value};
 
 use super::{EvalContext, EvalError};
 
-/// Whether a call is one of those operators under the PostgreSQL dialect;
-/// MySQL strips a CHAR's padding when it reads the value.
+/// Whether a call is one of those operators under the PostgreSQL dialect,
+/// SIMILAR TO however a stored view spells it; MySQL strips a CHAR's
+/// padding when it reads the value.
 pub(super) fn keeps_padding(name: &str, syntax: CallSyntax, ctx: &EvalContext<'_>) -> bool {
-    !ctx.mysql_dialect
-        && match syntax {
-            CallSyntax::Operator | CallSyntax::NegatedOperator => name == "regexp_like",
-            _ => name == "__similar_to",
-        }
+    let operator = matches!(syntax, CallSyntax::Operator | CallSyntax::NegatedOperator);
+    !ctx.mysql_dialect && (name == "__similar_to" || (operator && name == "regexp_like"))
 }
 
 /// `name` over `args` with a char(n) first operand kept padded.

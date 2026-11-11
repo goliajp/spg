@@ -20621,15 +20621,16 @@ impl Parser {
                     self.advance();
                     args.push(self.parse_expr(6)?);
                 }
-                let call = Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: "__similar_to".to_string(),
-                    args,
+                let syntax = if negated {
+                    CallSyntax::NegatedOperator
+                } else {
+                    CallSyntax::Operator
                 };
-                expr = maybe_not(call, negated);
-                {
-                    return Ok(Some(expr));
-                }
+                let name = "__similar_to".to_string();
+                return Ok(Some(maybe_not(
+                    Expr::FunctionCall { syntax, name, args },
+                    negated,
+                )));
             }
             if matches!(self.peek(), Token::Like) {
                 self.advance();

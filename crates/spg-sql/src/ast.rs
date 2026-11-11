@@ -3464,14 +3464,9 @@ pub struct DmlOrderLimit {
     pub limit: Option<u32>,
 }
 
-/// v7.39 (round 533) — what `UPDATE … FROM src WHERE cond` was lowered
-/// FROM, kept so the engine can finish the job.
-///
-/// The parser rewrites the statement onto correlated subqueries, and it
-/// can only classify a QUALIFIED leaf: deciding whether an unqualified
-/// name belongs to the target or to a source needs their column lists,
-/// which parse time does not have. Carrying the clause lets the engine
-/// — which has the catalog — resolve the rest.
+/// What `UPDATE … FROM src WHERE cond` was lowered from: the parser can
+/// only place a qualified name, so the engine, which has the column lists,
+/// resolves the unqualified ones.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateFromSources {
     pub from: FromClause,
@@ -3678,13 +3673,8 @@ pub enum Overriding {
 pub struct OnConflictClause {
     /// The inference elements that identify the conflict, as written: a
     /// column or an expression, each with an optional `COLLATE` and
-    /// operator class (PG's `index_elem`). Empty means the user wrote
-    /// `ON CONFLICT DO …` without a target — the engine arbitrates on
-    /// every unique constraint and unique index (round 240).
-    ///
-    /// 9.0.0 — was a list of column names, so `ON CONFLICT (lower(email))`
-    /// could not be written and an expression unique index could not be
-    /// an arbiter.
+    /// operator class (PG's `index_elem`). Empty for `ON CONFLICT DO …`
+    /// without a target, which arbitrates on every unique index.
     pub target: Vec<ConflictTargetElem>,
     /// v7.39 (round 240) — the index predicate after the target list
     /// (`ON CONFLICT (col) WHERE pred DO …`). PG uses it to infer a
@@ -4012,14 +4002,9 @@ pub struct SelectStatement {
     pub items: Vec<SelectItem>,
     pub from: Option<FromClause>,
     pub where_: Option<Expr>,
-    /// 9.0.0 — where the `WHERE` predicate starts, so a predicate that
-    /// is not boolean can carry the character position PostgreSQL
-    /// reports.
-    ///
-    /// The expression alone cannot answer it: a column reference carries
-    /// its own [`SrcToken`], but `WHERE 1` has no name in it to point at,
-    /// and PostgreSQL's caret sits on the `1`. `NONE` on a statement the
-    /// engine built rather than parsed.
+    /// Where the `WHERE` predicate starts, for the caret PostgreSQL puts on a
+    /// predicate that is not boolean (`WHERE 1` has no name to point at);
+    /// `NONE` on a statement the engine built rather than parsed.
     pub where_token: SrcToken,
     pub group_by: Option<Vec<Expr>>,
     /// v6.4.1 — `GROUP BY ALL` shortcut: when true, the planner
@@ -4051,14 +4036,9 @@ pub struct SelectStatement {
     /// `OFFSET <n>` — drop the first `n` rows after ORDER BY but
     /// before LIMIT (so `LIMIT 10 OFFSET 5` keeps rows 6..=15).
     pub offset: Option<LimitExpr>,
-    /// v7.17.0 Phase 3.P0-49 — `FETCH FIRST <n> ROWS WITH TIES`
-    /// (SQL:2008). When true and an ORDER BY is present, the
-    /// executor extends past the LIMIT-truncated tail to include
-    /// every row whose ORDER BY key equals the last-kept row's
-    /// key. Requires an ORDER BY; the executor errors otherwise
-    /// (matching PG's `WITH TIES` rule). The parser was already
-    /// accepting `WITH TIES` since Phase 5.1; this field captures
-    /// the choice so the executor can act on it.
+    /// `FETCH FIRST <n> ROWS WITH TIES`: the executor keeps every row whose
+    /// ORDER BY key equals the last kept row's, and refuses it without an
+    /// ORDER BY, as PG does.
     pub limit_with_ties: bool,
     /// The key expressions of WINDOW definitions nothing references, which
     /// PG still analyses (`WINDOW w AS (ORDER BY nosuch)` fails); checked
@@ -4297,15 +4277,9 @@ impl Expr {
     }
 }
 
-/// v7.9.24 — LIMIT / OFFSET value. Integer literal at parse
-/// time or a placeholder `$N` resolved during extended-query
-/// Bind. mailrs migration follow-up H2.
-///
-/// v7.39 (round 305) — no longer `Copy`/`Eq`: the `Expr` variant boxes
-/// an arbitrary row-count expression. Losing `Copy` is deliberate — it
-/// made the compiler point at every site that used to duplicate a
-/// row-count out of the AST, which is exactly the set that must not
-/// bypass the resolution pre-pass.
+/// A LIMIT / OFFSET value: an integer literal, a `$N` resolved at Bind, or
+/// an expression. Not `Copy`, so a row count is never duplicated out of the
+/// AST around the resolution pre-pass.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LimitExpr {
     /// `LIMIT 10` — value known at parse time.
@@ -9719,6 +9693,14 @@ impl fmt::Display for Expr {
                 ) if let Some(op) = lowered_operator(name, args) => {
                     write!(f, "({} !{op} {})", args[0], args[1])
                 }
+                (
+                    UnOp::Not,
+                    Self::FunctionCall {
+                        syntax: CallSyntax::NegatedOperator,
+                        name,
+                        args,
+                    },
+                ) if name == "__similar_to" => write_similar(f, args, "NOT "),
                 (UnOp::Not, _) => write!(f, "(NOT {expr})"),
                 // A space after the sign, as PG's deparse writes it.
                 (UnOp::Neg, _) => write!(f, "(- {expr})"),
@@ -9821,6 +9803,11 @@ impl fmt::Display for Expr {
                 ..
             } if args.len() == 2 => write!(f, "({} AT TIME ZONE {})", args[1], args[0]),
             // an operator the parser lowered onto a call reads back as itself
+            Self::FunctionCall {
+                syntax: CallSyntax::Operator,
+                name,
+                args,
+            } if name == "__similar_to" => write_similar(f, args, ""),
             Self::FunctionCall {
                 syntax: CallSyntax::Operator,
                 name,
@@ -10075,6 +10062,15 @@ fn write_quoted(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
 
 /// The operator a lowered call was written as: `^` for `power`, `~` / `~*`
 /// for `regexp_like`, `^@` for `starts_with`.
+/// `SIMILAR TO`, which lowers onto `__similar_to(x, pattern[, escape])`.
+fn write_similar(f: &mut fmt::Formatter<'_>, args: &[Expr], not: &str) -> fmt::Result {
+    write!(f, "({} {not}SIMILAR TO {}", args[0], args[1])?;
+    if let Some(escape) = args.get(2) {
+        write!(f, " ESCAPE {escape}")?;
+    }
+    f.write_str(")")
+}
+
 fn lowered_operator(name: &str, args: &[Expr]) -> Option<&'static str> {
     Some(match (name, args) {
         ("power", [_, _]) => "^",

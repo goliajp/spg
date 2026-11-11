@@ -817,6 +817,7 @@ mod e2e_shutdown_tells_904;
 )]
 mod e2e_signature_builtin_types_920;
 mod e2e_signature_user_types_920;
+mod e2e_similar_to_deparse_920;
 mod e2e_slow_query_log;
 mod e2e_sort_parallel_wire_v7404;
 mod e2e_spawn_control_v7398;
