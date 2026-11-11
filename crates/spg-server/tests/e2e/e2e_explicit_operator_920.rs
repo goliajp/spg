@@ -54,3 +54,54 @@ fn an_explicit_operator_is_read_and_refused_as_postgresql_does() {
         );
     }
 }
+
+/// The first column of the first `DataRow`, as text.
+fn value(s: &mut std::net::TcpStream, sql: &str) -> String {
+    let msgs = crate::e2e_error_position_900::query(s, sql);
+    assert!(!msgs.iter().any(|m| m.ty == b'E'), "{sql}: refused");
+    let d = msgs.iter().find(|m| m.ty == b'D').expect("a DataRow");
+    let len = i32::from_be_bytes([d.body[2], d.body[3], d.body[4], d.body[5]]) as usize;
+    String::from_utf8_lossy(&d.body[6..6 + len]).into_owned()
+}
+
+/// PostgreSQL binds every `OPERATOR(...)`, built-in or not, at the generic
+/// operator rung: below `+` and `*`, above the comparisons. SPG bound a
+/// built-in at its bare spelling's rung, so `2 OPERATOR(pg_catalog.*) 3 + 4`
+/// answered 10, and refused the prefix form of every built-in.
+#[test]
+fn an_explicit_builtin_operator_binds_as_postgresql_binds_it() {
+    let dir = common::tmp_base().join(format!("spg-e2e-explicit-rung-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("spg.db"))
+        .with_pgwire()
+        .spawn();
+    let _child = common::ChildGuard(raw);
+    let mut s = open(addrs.pgwire.as_ref().unwrap());
+    for (sql, want) in [
+        ("SELECT 2 OPERATOR(pg_catalog.*) 3 + 4", "14"),
+        ("SELECT 10 OPERATOR(pg_catalog.-) 3 - 2", "9"),
+        ("SELECT 2 + 3 OPERATOR(pg_catalog.*) 4", "20"),
+        ("SELECT 2 OPERATOR(pg_catalog.^) 3 * 2", "64"),
+        ("SELECT 'ab' OPERATOR(pg_catalog.~) 'a' || 'b'", "trueb"),
+        ("SELECT OPERATOR(pg_catalog.-) 2 + 3", "-5"),
+        ("SELECT OPERATOR(pg_catalog.@) -3 + 1", "2"),
+        ("SELECT OPERATOR(pg_catalog.|/) 9 + 7", "4"),
+        (
+            "SELECT 1 OPERATOR(pg_catalog.+) OPERATOR(pg_catalog.-) 2 * 3",
+            "-5",
+        ),
+    ] {
+        assert_eq!(value(&mut s, sql), want, "{sql}");
+    }
+    let sql = "SELECT OPERATOR(pg_catalog.*) 2";
+    let (code, msg, pos) = refused(&mut s, sql);
+    assert_eq!(
+        (code.as_str(), msg.as_str(), pos),
+        (
+            "42883",
+            "operator does not exist: pg_catalog.* integer",
+            Some(at(sql, "OPERATOR"))
+        ),
+    );
+}

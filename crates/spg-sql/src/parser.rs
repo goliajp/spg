@@ -771,6 +771,7 @@ mod plpgsql_declare;
 mod plpgsql_diagnostics;
 mod plpgsql_foreach;
 mod plpgsql_into;
+mod prefix_ops;
 mod publication;
 mod recursive_cte;
 mod reg_type_names;
@@ -918,17 +919,6 @@ mod frame_meter {
     pub(super) fn reset() {
         AT_LO.with(|c| c.set(0));
         AT_HI.with(|c| c.set(0));
-    }
-}
-
-/// v7.39 (read01 geo_ops.c) — prefix `@@` desugar target, out-of-line so
-/// the constructor's temporaries stay off `parse_unary`'s recursion frame.
-#[inline(never)]
-fn build_center_call(e: Expr) -> Expr {
-    Expr::FunctionCall {
-        syntax: CallSyntax::Written,
-        name: alloc::string::String::from("center"),
-        args: alloc::vec![e],
     }
 }
 
@@ -20215,6 +20205,7 @@ impl Parser {
         &mut self,
         lhs: &Expr,
         min_prec: u8,
+        explicit: bool,
     ) -> Result<Option<Expr>, ParseError> {
         enum Sym {
             Regex { ci: bool, negated: bool },
@@ -20300,6 +20291,7 @@ impl Parser {
             Token::Adjacent => (Sym::RangeAdjacent, 5),
             _ => return Ok(None),
         };
+        let prec = if explicit { user_ops::OP_RUNG } else { prec };
         if prec < min_prec {
             return Ok(None);
         }
@@ -20735,22 +20727,14 @@ impl Parser {
                 None => self.binop_here(self.peek()),
             };
             let Some((op, prec)) = dispatch else {
-                // v7.39 (round 539) — `OPERATOR(pg_catalog.~)` and the rest
-                // of the symbol family. `binop_here` answers None for them
-                // because they lower onto function calls rather than a
-                // BinOp, and the fallback below reads `self.peek()` — the
-                // word OPERATOR, not the operator. `pg_dump` writes every
-                // catalog predicate this way, so its first query failed
-                // and no dump ran:
-                //
-                //   AND c.relname OPERATOR(pg_catalog.~) '^(t)$'
-                //
-                // Collapsing the wrapper to the operator it names puts the
-                // token where the fallback already looks.
+                // `OPERATOR(pg_catalog.~)` and the rest of the symbol family,
+                // which lower onto calls rather than a BinOp: collapse the
+                // wrapper to the token the fallback reads
+                let is_explicit = explicit.is_some();
                 if let Some((next, op_tok)) = explicit {
                     self.tokens.splice(self.pos..next, [op_tok]);
                 }
-                if let Some(e) = self.try_symbol_operator(&lhs, min_prec)? {
+                if let Some(e) = self.try_symbol_operator(&lhs, min_prec, is_explicit)? {
                     lhs = e;
                     chain_len += 1;
                     if chain_len > MAX_BINARY_CHAIN {
@@ -20761,6 +20745,13 @@ impl Parser {
                     continue;
                 }
                 break;
+            };
+            // PG binds every `OPERATOR(...)` at the generic-operator rung:
+            // `2 OPERATOR(pg_catalog.*) 3 + 4` is 14
+            let prec = if explicit.is_some() {
+                user_ops::OP_RUNG
+            } else {
+                prec
             };
             if prec < min_prec {
                 break;
@@ -20890,66 +20881,6 @@ impl Parser {
         })
     }
 
-    /// v7.39 (read01 geo_ops.c) — prefix `@@` (center-of). Out-of-line
-    /// from `parse_unary` (see the frame-budget note at MAX_NEST_DEPTH).
-    #[inline(never)]
-    fn parse_prefix_center(&mut self) -> Result<Expr, ParseError> {
-        self.advance();
-        let e = self.parse_expr(9)?;
-        Ok(build_center_call(e))
-    }
-
-    /// `|/ x` and `||/ x`: float8 only, and binding below `+` and `*` as
-    /// every prefix operator outside the arithmetic ones does on PG.
-    #[inline(never)]
-    fn parse_prefix_root(&mut self, name: &str) -> Result<Expr, ParseError> {
-        self.advance();
-        let e = self.parse_expr(7)?;
-        Ok(Expr::FunctionCall {
-            syntax: CallSyntax::Written,
-            name: alloc::string::String::from(name),
-            args: alloc::vec![Expr::Cast {
-                expr: alloc::boxed::Box::new(e),
-                target: CastTarget::Float,
-            }],
-        })
-    }
-
-    /// v7.39 (round 508) — a prefix operator that IS a function: `@ x` is
-    /// `abs(x)`, `# p` is `npoints(p)`, `@-@ p` is `length(p)`. Binds like
-    /// unary minus.
-    ///
-    /// `#[inline(never)]` for the same reason as its neighbours: parse_unary
-    /// sits on the recursive frame chain MAX_NEST_DEPTH is tuned against, so
-    /// the Expr-sized local stays out of that frame.
-    #[inline(never)]
-    fn parse_prefix_call(&mut self, name: &str) -> Result<Expr, ParseError> {
-        self.advance();
-        let e = self.parse_expr(9)?;
-        Ok(Expr::FunctionCall {
-            syntax: CallSyntax::Written,
-            name: alloc::string::String::from(name),
-            args: alloc::vec![e],
-        })
-    }
-
-    /// v7.39 (read01 geo_ops.c) — prefix `?|` (vertical) / `?-`
-    /// (horizontal). Out-of-line from `parse_unary` (frame budget).
-    #[inline(never)]
-    fn parse_prefix_geom_axis(&mut self, vertical: bool) -> Result<Expr, ParseError> {
-        self.advance();
-        let e = self.parse_expr(9)?;
-        Ok(Expr::FunctionCall {
-            syntax: CallSyntax::Written,
-            name: alloc::string::String::from(if vertical {
-                "isvertical"
-            } else {
-                "ishorizontal"
-            }),
-            args: alloc::vec![e],
-        })
-    }
-
     /// v7.39 (round 355, M13) — `BINARY <expr>`, lowered onto the same
     /// cast the `CAST(x AS BINARY)` spelling produces. It binds tightly:
     /// MariaDB reads `BINARY 1 + 1` as `(BINARY 1) + 1` = 2.
@@ -20963,15 +20894,9 @@ impl Parser {
         })
     }
 
-    /// The prefix operators that share one shape: take the token, parse
-    /// an operand at `prec`, wrap it.
-    ///
-    /// `#[inline(never)]`, and one function instead of five arms, for the
-    /// reason the neighbouring `parse_prefix_*` helpers give: `parse_unary`
-    /// sits on the frame chain `MAX_NEST_DEPTH` is tuned against, and a
-    /// debug build gives EVERY arm's locals a slot in the frame, whichever
-    /// arm runs. `((((1))))` reaches none of these arms and was carrying
-    /// five `Expr`-sized locals per level for them anyway.
+    /// `NOT` and MySQL's `!`: take the token, parse an operand at `prec`,
+    /// wrap it. `#[inline(never)]` for the frame reason on
+    /// `parse_prefix_builtin`.
     #[inline(never)]
     fn parse_unary_op(&mut self, op: UnOp, prec: u8) -> Result<Expr, ParseError> {
         self.advance();
@@ -21025,20 +20950,6 @@ impl Parser {
         })
     }
 
-    /// tsquery `!!` prefix negation, lowered to the catalog function.
-    /// Binds like unary minus. Out-of-line for the frame reason on
-    /// `parse_unary_op`.
-    #[inline(never)]
-    fn parse_prefix_tsquery_not(&mut self) -> Result<Expr, ParseError> {
-        self.advance();
-        let e = self.parse_expr(9)?;
-        Ok(Expr::FunctionCall {
-            syntax: CallSyntax::Written,
-            name: String::from("tsquery_not"),
-            args: alloc::vec![e],
-        })
-    }
-
     fn parse_unary(&mut self) -> Result<Expr, ParseError> {
         match self.peek() {
             // NOT binds tighter than AND / XOR / OR but looser than
@@ -21061,36 +20972,21 @@ impl Parser {
             // `(!1)+1`, 1, and `NOT 1 + 1` is `NOT (1+1)`, 0 (MariaDB, measured)
             Token::Bang => self.parse_unary_op(UnOp::Not, 9),
             Token::Op(_) => self.parse_user_prefix(),
-            Token::Ident(_) if self.peek_user_operator().is_some() => self.parse_user_prefix(),
+            Token::Ident(_) if self.peek_explicit_operator().is_some() => {
+                self.parse_explicit_prefix()
+            }
             Token::Minus => self.parse_prefix_minus(),
-            // unary `+` (`+ 1`, `+a`, `1 + +1`, as PG and MariaDB), bound like minus
-            Token::Plus => self.parse_unary_op(UnOp::Plus, 10),
-            // bitwise NOT stays looser than `^`: `~2 ^ 2` is `~(2 ^ 2)`
-            Token::Tilde => self.parse_unary_op(UnOp::BitNot, 9),
-            // v7.39 (read01 geo_ops.c) — prefix `@@` is PG's geometric
-            // "center of" operator; desugars to center(x). The whole arm
-            // is out-of-line: parse_unary sits on the per-nesting-level
-            // frame chain that MAX_NEST_DEPTH is tuned against, so no
-            // Expr-sized local may live in this frame.
-            Token::TsMatch => self.parse_prefix_center(),
-            // v7.39 (round 508) — the prefix operators that are named
-            // functions in disguise: `@ x` is abs, `# p` is npoints, `@-@ p`
-            // is length. Out-of-line for the same nesting-frame reason as
-            // parse_prefix_center — parse_unary sits on the recursive cycle
-            // MAX_NEST_DEPTH is tuned against, so no Expr-sized local may
-            // live in this frame.
-            Token::At => self.parse_prefix_call("abs"),
-            Token::Hash => self.parse_prefix_call("npoints"),
-            Token::AtMinusAt => self.parse_prefix_call("length"),
-            Token::SquareRoot => self.parse_prefix_root("sqrt"),
-            Token::CubeRoot => self.parse_prefix_root("cbrt"),
-            // v7.39 (read01 geo_ops.c) — prefix `?|` / `?-`: "is vertical" /
-            // "is horizontal" (lseg / line); desugars to the existing
-            // isvertical()/ishorizontal() functions. Out-of-line for the
-            // same nesting-frame reason as parse_prefix_center.
-            Token::JsonKeysAny => self.parse_prefix_geom_axis(true),
-            Token::GeomHoriz => self.parse_prefix_geom_axis(false),
-            Token::DoubleBang => self.parse_prefix_tsquery_not(),
+            Token::Plus
+            | Token::Tilde
+            | Token::TsMatch
+            | Token::At
+            | Token::Hash
+            | Token::AtMinusAt
+            | Token::SquareRoot
+            | Token::CubeRoot
+            | Token::JsonKeysAny
+            | Token::GeomHoriz
+            | Token::DoubleBang => self.parse_prefix_builtin(),
             _ => self.parse_atom(),
         }
     }
