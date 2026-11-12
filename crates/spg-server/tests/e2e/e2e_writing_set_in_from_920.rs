@@ -74,3 +74,32 @@ fn and_in_a_list() {
         assert_eq!(ok(&mut s, sql), want, "{sql}");
     }
 }
+
+/// A `TABLE (…)` function that writes, in a list: its rows as records, and
+/// a field of them, as on PostgreSQL 18.6.
+#[test]
+fn and_as_records_in_a_list() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "create table u (v int)",
+        "create table t (k int)",
+        "insert into t values (1), (2)",
+        "create function st(n int) returns table (a int, b text) language sql as \
+         $$insert into u values (n) returning v, 'x' || v$$",
+        "create function sz(n int) returns table (a int, b text) language sql as \
+         $$insert into u select v from u where false returning v, 'x'$$",
+    ] {
+        ok(&mut s, sql);
+    }
+    for (sql, want) in [
+        ("select st(5)", &["(5,x5)"][..]),
+        ("select (st(6)).b", &["x6"]),
+        ("select sz(1)", &[]),
+        ("select st(k) from t", &["(1,x1)", "(2,x2)"]),
+        ("select count(*), sum(v) from u", &["4|14"]),
+    ] {
+        assert_eq!(ok(&mut s, sql), want, "{sql}");
+    }
+}

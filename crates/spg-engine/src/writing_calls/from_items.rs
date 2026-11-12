@@ -64,16 +64,21 @@ impl Engine {
         Ok(())
     }
 
-    /// A call in a list of a set-returning function that writes, returning a
-    /// base type: run now, and made `unnest` of the values it returned, the
-    /// rows PostgreSQL 18.6 expands it to. `None` for any other call.
+    /// A call in a list of a set-returning function that writes: run now,
+    /// and made `unnest` of the values it returned, the rows PostgreSQL 18.6
+    /// expands it to (a `TABLE (…)` function's rows as records). `None` for
+    /// any other call.
     pub(super) fn writing_set_call(&mut self, call: &Expr) -> Result<Option<Expr>, EngineError> {
         let Expr::FunctionCall { name, args, .. } = call else {
             return Ok(None);
         };
         let cat = self.active_catalog();
-        let base = |f: &&FunctionDef| {
+        // `Some(None)` for a TABLE function, `Some(Some(t))` for SETOF of base type t
+        let shape = |f: &&FunctionDef| {
             let declared = f.returns.trim();
+            if crate::select::returns_table_columns(declared).is_some() {
+                return Some(None);
+            }
             let elem = declared
                 .get(..6)
                 .filter(|h| h.eq_ignore_ascii_case("setof "));
@@ -81,19 +86,81 @@ impl Engine {
                 .filter(|t| {
                     crate::plpgsql::row_type(cat, t).is_none() && !t.eq_ignore_ascii_case("record")
                 })
+                .map(Some)
         };
-        let Some(elem) = cat.functions_on_path(name).iter().find_map(|f| base(f)) else {
+        let Some(elem) = cat.functions_on_path(name).iter().find_map(|f| shape(f)) else {
             return Ok(None);
         };
         let Some((_, rows)) = self.writing_set(name, args)? else {
             return Ok(None);
         };
-        let first = |row: Vec<Value<'static>>| row.into_iter().next().unwrap_or(Value::Null);
-        let cells =
-            (rows.into_iter().map(|r| super::value_expr(first(r)))).collect::<Result<_, _>>()?;
+        let mut cells = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut fields = row
+                .into_iter()
+                .map(super::value_expr)
+                .collect::<Result<Vec<_>, _>>()?;
+            cells.push(match elem {
+                Some(_) => fields.swap_remove(0),
+                None => Expr::FunctionCall {
+                    syntax: CallSyntax::Written,
+                    name: String::from("row"),
+                    args: fields,
+                },
+            });
+        }
+        let array = match elem {
+            Some(elem) => Expr::Cast {
+                expr: Box::new(Expr::Array(cells)),
+                target: spg_sql::ast::CastTarget::Named(alloc::format!("{elem}[]")),
+            },
+            None => Expr::Array(cells),
+        };
+        Ok(Some(Expr::FunctionCall {
+            syntax: CallSyntax::Catalog,
+            name: String::from("unnest"),
+            args: alloc::vec![array],
+        }))
+    }
+
+    /// `(f(…)).field` of a `TABLE (…)` function that writes: run now, and
+    /// made `unnest` of that column of the rows it returned, as PostgreSQL
+    /// 18.6 expands it. `None` for any other expression.
+    pub(super) fn writing_set_field(&mut self, e: &Expr) -> Result<Option<Expr>, EngineError> {
+        let Expr::FieldAccess { base, field } = e else {
+            return Ok(None);
+        };
+        let Expr::FunctionCall { name, args, .. } = &**base else {
+            return Ok(None);
+        };
+        let cat = self.active_catalog();
+        let defs = cat.functions_on_path(name);
+        let writes = defs
+            .iter()
+            .any(|f| super::writes_in(cat, f) || as_plpgsql_setof(f).is_some());
+        let columns = defs
+            .iter()
+            .find_map(|f| crate::select::returns_table_columns(&f.returns));
+        let Some(columns) = columns.filter(|_| writes) else {
+            return Ok(None);
+        };
+        let Some(at) = columns
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(field))
+        else {
+            return Ok(None);
+        };
+        let ty = crate::conversions::pg_type_name_for_error(columns[at].ty);
+        let Some((_, rows)) = self.writing_set(name, args)? else {
+            return Ok(None);
+        };
+        let cell = |row: Vec<Value<'static>>| {
+            super::value_expr(row.into_iter().nth(at).unwrap_or(Value::Null))
+        };
+        let cells = rows.into_iter().map(cell).collect::<Result<_, _>>()?;
         let array = Expr::Cast {
             expr: Box::new(Expr::Array(cells)),
-            target: spg_sql::ast::CastTarget::Named(alloc::format!("{elem}[]")),
+            target: spg_sql::ast::CastTarget::Named(alloc::format!("{ty}[]")),
         };
         Ok(Some(Expr::FunctionCall {
             syntax: CallSyntax::Catalog,

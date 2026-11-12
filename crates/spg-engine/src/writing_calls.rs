@@ -133,6 +133,14 @@ impl Engine {
                 }
                 return true;
             }
+            if failed.is_none() && matches!(n, Expr::FieldAccess { .. }) {
+                match self.writing_set_field(n) {
+                    Ok(Some(e)) => (*n, replaced) = (e, true),
+                    Ok(None) => return false,
+                    Err(e) => failed = Some(e),
+                }
+                return true;
+            }
             let Expr::FunctionCall { name, .. } = n else {
                 return false;
             };
