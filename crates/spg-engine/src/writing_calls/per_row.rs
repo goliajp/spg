@@ -66,7 +66,9 @@ impl Engine {
         };
         let cat = self.active_catalog();
         self.is_large_object_call(n)
-            || (cat.functions_on_path(name).iter()).any(|f| super::writes_in(cat, f))
+            || (cat.functions_on_path(name).iter()).any(|f| {
+                super::writes_in(cat, f) || super::sql_bodies::as_plpgsql_setof(f).is_some()
+            })
     }
 
     /// `s`, a SELECT over one FROM item, with each call in its output to a

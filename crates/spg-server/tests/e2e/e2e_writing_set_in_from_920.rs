@@ -44,3 +44,33 @@ fn a_set_returning_function_that_writes_runs_in_from() {
     let all = "select string_agg(v::text, ',' order by v) from u";
     assert_eq!(ok(&mut s, all), ["1,1,2,3,5,7,8"], "after a crash");
 }
+
+/// Called in a SELECT's list, it is the rows it returned, as on PostgreSQL
+/// 18.6; SPG refused it ("function sf writes …").
+#[test]
+fn and_in_a_list() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "create table u (v int)",
+        "create table t (k int)",
+        "insert into t values (1), (2)",
+        "create function sf(n int) returns setof int language sql as \
+         'insert into u select generate_series(1, n) returning v * 10'",
+        "create function ps(n int) returns setof int language plpgsql as \
+         $$ begin insert into u values (n); return next n; return next n + 1; end $$",
+    ] {
+        ok(&mut s, sql);
+    }
+    for (sql, want) in [
+        ("select sf(2)", &["10", "20"][..]),
+        ("select ps(3)", &["3", "4"]),
+        ("select sf(0)", &[]),
+        ("select sf(k) from t", &["10", "10", "20"]),
+        ("select ps(k) from t", &["1", "2", "2", "3"]),
+        ("select count(*), sum(v) from u", &["8|13"]),
+    ] {
+        assert_eq!(ok(&mut s, sql), want, "{sql}");
+    }
+}

@@ -28,11 +28,12 @@ fn what_a_called_function_wrote_survives_a_crash() {
         "select w(100)",
         "select * from w(200) x",
         "select * from sf(2)",
+        "select sf(1)",
     ] {
         ok(&mut s, sql);
     }
     let all = "select string_agg(v::text, ',' order by v) from u";
-    let want = ["1,2,100,200,300,400"];
+    let want = ["1,1,2,100,200,300,400"];
     assert_eq!(ok(&mut s, all), want);
     drop(s);
     drop(guard);

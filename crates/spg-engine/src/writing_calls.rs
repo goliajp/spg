@@ -142,13 +142,16 @@ impl Engine {
             let writing = cat
                 .functions_on_path(name)
                 .iter()
-                .any(|f| writes_in(cat, f));
+                .any(|f| writes_in(cat, f) || sql_bodies::as_plpgsql_setof(f).is_some());
+            let set = self.returns_a_set(name);
             let large_object = self.is_large_object_call(n);
             if failed.is_some() || !large_object && !writing {
                 return false;
             }
             let value = if large_object {
                 self.large_object_call_value(n)
+            } else if set {
+                self.writing_set_call(n)
             } else {
                 self.writing_call_value(n, ctes)
             };

@@ -64,6 +64,44 @@ impl Engine {
         Ok(())
     }
 
+    /// A call in a list of a set-returning function that writes, returning a
+    /// base type: run now, and made `unnest` of the values it returned, the
+    /// rows PostgreSQL 18.6 expands it to. `None` for any other call.
+    pub(super) fn writing_set_call(&mut self, call: &Expr) -> Result<Option<Expr>, EngineError> {
+        let Expr::FunctionCall { name, args, .. } = call else {
+            return Ok(None);
+        };
+        let cat = self.active_catalog();
+        let base = |f: &&FunctionDef| {
+            let declared = f.returns.trim();
+            let elem = declared
+                .get(..6)
+                .filter(|h| h.eq_ignore_ascii_case("setof "));
+            elem.map(|_| String::from(declared[6..].trim()))
+                .filter(|t| {
+                    crate::plpgsql::row_type(cat, t).is_none() && !t.eq_ignore_ascii_case("record")
+                })
+        };
+        let Some(elem) = cat.functions_on_path(name).iter().find_map(|f| base(f)) else {
+            return Ok(None);
+        };
+        let Some((_, rows)) = self.writing_set(name, args)? else {
+            return Ok(None);
+        };
+        let first = |row: Vec<Value<'static>>| row.into_iter().next().unwrap_or(Value::Null);
+        let cells =
+            (rows.into_iter().map(|r| super::value_expr(first(r)))).collect::<Result<_, _>>()?;
+        let array = Expr::Cast {
+            expr: Box::new(Expr::Array(cells)),
+            target: spg_sql::ast::CastTarget::Named(alloc::format!("{elem}[]")),
+        };
+        Ok(Some(Expr::FunctionCall {
+            syntax: CallSyntax::Catalog,
+            name: String::from("unnest"),
+            args: alloc::vec![array],
+        }))
+    }
+
     /// The rows the set-returning function `name` that writes returns for
     /// `args`, run now with the engine writable; `None` when an argument
     /// reads a column.
