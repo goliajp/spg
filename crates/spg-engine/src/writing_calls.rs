@@ -12,6 +12,7 @@ use crate::{CancelToken, Engine, EngineError, triggers};
 mod body_scan;
 mod correlated;
 mod filters;
+mod from_items;
 pub(crate) mod large_objects;
 mod nested;
 mod per_row;
@@ -90,6 +91,7 @@ impl Engine {
         }
         // `lo_get` alone the evaluation answers; next to a call that
         // writes it runs in its turn with the rest of the row's calls
+        self.resolve_writing_from_items(s)?;
         if !self.writes_anywhere(s) {
             return Ok(());
         }
