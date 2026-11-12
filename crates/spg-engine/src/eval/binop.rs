@@ -340,19 +340,9 @@ fn values_not_distinct(l: &Value<'_>, r: &Value<'_>) -> bool {
     }
 }
 
-/// v7.37.9 T3 S4 — by-reference comparison/3VL fast path.
-///
-/// Lifts the operand contract from owned `Value<'static>` to borrowed
-/// `&Value<'_>` for the **read-only** binary ops where the result is a
-/// fresh `Value::Bool` / `Value::Null` and the operand bytes are never
-/// stored in the result. Eliminates the per-pop `.into_owned()` that
-/// the owning `apply_binary` requires (which String::clones every
-/// Text/Bytes/Json/Vector value off the Step VM stack).
-///
-/// Returns `None` for ops that build a new owned result (Add / Sub /
-/// Concat / Json* / arithmetic etc.) — the caller falls through to the
-/// owning `apply_binary` path. This keeps the by-ref change a pure
-/// optimization with no behaviour change for non-comparison ops.
+/// The binary ops answered from borrowed operands, the result a fresh value
+/// (comparisons, 3VL, integer arithmetic), so the Step VM's stack is not
+/// cloned; `None` sends the caller to the owning `apply_binary`.
 pub(crate) fn apply_binary_by_ref(
     op: BinOp,
     l: &Value<'_>,
@@ -3449,6 +3439,7 @@ pub(crate) fn apply_binary_in(
     let div_text_operand =
         matches!(op, BinOp::Div) && (matches!(l, Value::Text(_)) || matches!(r, Value::Text(_)));
     let (l, r) = super::mysql_operand_reading_pair(op, l, r);
+    let (l, r) = super::mysql_operands::mysql_wide_integers(op, l, r);
     if let Some(v) = super::mysql_true_division(op, &l, &r, div_text_operand) {
         return Ok(v);
     }

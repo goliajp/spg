@@ -41,14 +41,15 @@ fn mod_zero_is_null() {
     assert_eq!(one(&mut e, "SELECT 10 MOD 0"), Value::Null);
 }
 
-/// `MOD` binds at the multiplicative rung (tighter than `+`).
+/// `MOD` binds at the multiplicative rung (tighter than `+`); MySQL adds
+/// integers in BIGINT.
 #[test]
 fn precedence() {
     let mut e = mysql();
     // 2 + (3 MOD 2) = 2 + 1 = 3
-    assert_eq!(one(&mut e, "SELECT 2 + 3 MOD 2"), Value::Int(3));
+    assert_eq!(one(&mut e, "SELECT 2 + 3 MOD 2"), Value::BigInt(3));
     // (10 MOD 3) + 1 = 1 + 1 = 2
-    assert_eq!(one(&mut e, "SELECT 10 MOD 3 + 1"), Value::Int(2));
+    assert_eq!(one(&mut e, "SELECT 10 MOD 3 + 1"), Value::BigInt(2));
 }
 
 /// The `MOD(x, y)` function form still works.

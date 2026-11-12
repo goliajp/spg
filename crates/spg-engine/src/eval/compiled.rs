@@ -31,21 +31,10 @@ pub(crate) enum Step {
     /// evaluation — same as the interpreter for every op EXCEPT the two
     /// boolean connectives, which take `Connective` below.
     Binary(BinOp),
-    /// v7.39 (round 621) — COALESCE and NULLIF as steps on the borrowed
-    /// stack, because they are control flow wearing a function's name.
-    ///
-    /// Through `Step::Function` each had to return `Value<'static>`, which
-    /// forces a clone of a borrowed text argument; and the coalesce arm also
-    /// built a `Vec<DataType>` EVERY row for the numeric widening that
-    /// `COALESCE(1, 2.5)` needs. Measured: `count(coalesce(s,'z'))` at 3.00
-    /// allocations a row, `count(nullif(s,'row1'))` at 2.00, their chain at
-    /// 5.00 — all of it for values that end up borrowed from the row anyway.
-    ///
-    /// On the stack, the chosen argument is handed back AS IS. The widening
-    /// survives by inspection: only when the non-null arguments carry MIXED
-    /// numeric-family types does the step fall to the owned function arm,
-    /// which still does what it always did — same answers, paid only by the
-    /// mixed shapes that need it.
+    /// COALESCE and NULLIF as steps on the borrowed stack (control flow wearing
+    /// a function's name): the chosen argument comes back as is, without the
+    /// clone and the per-row type list `Step::Function` paid; arguments of
+    /// mixed numeric types still take the owned function arm for the widening.
     Coalesce {
         n_args: usize,
     },
@@ -2209,7 +2198,10 @@ where
                     stack.push(super::functions::apply_function(fname, &[l, r], ctx)?);
                     continue;
                 }
-                if n >= 2 {
+                // MySQL's integer `+ - *` widen to BIGINT (`apply_binary_in`)
+                let mysql_wide =
+                    ctx.mysql_dialect && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul);
+                if n >= 2 && !mysql_wide {
                     if let Some(result) =
                         super::apply_binary_by_ref(*op, &stack[n - 2], &stack[n - 1])?
                     {
@@ -2220,7 +2212,7 @@ where
                 }
                 let r = stack.pop().unwrap_or(Value::Null).into_owned();
                 let l = stack.pop().unwrap_or(Value::Null).into_owned();
-                stack.push(apply_binary(*op, l, r)?);
+                stack.push(super::binop::apply_binary_in(*op, l, r, ctx.mysql_dialect)?);
             }
             Step::Connective { op, rhs } => {
                 crate::bump_counter!(STEP_VM_BINARY_FIRE);

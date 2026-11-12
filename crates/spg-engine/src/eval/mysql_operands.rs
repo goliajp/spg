@@ -82,3 +82,26 @@ const fn mysql_coerces(op: BinOp) -> bool {
             | BinOp::GtEq
     )
 }
+
+/// MySQL computes `+ - *` over integers in BIGINT, so `2147483647 + 1` is
+/// 2147483648 where PostgreSQL's int4 overflows (measured on MySQL 9).
+pub(super) fn mysql_wide_integers(
+    op: BinOp,
+    l: Value<'static>,
+    r: Value<'static>,
+) -> (Value<'static>, Value<'static>) {
+    let wide = |v: &Value<'_>| match v {
+        Value::SmallInt(n) => Some(i64::from(*n)),
+        Value::Int(n) => Some(i64::from(*n)),
+        _ => None,
+    };
+    if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+        return (l, r);
+    }
+    match (wide(&l), wide(&r)) {
+        (Some(a), Some(b)) => (Value::BigInt(a), Value::BigInt(b)),
+        (Some(a), None) if matches!(r, Value::BigInt(_)) => (Value::BigInt(a), r),
+        (None, Some(b)) if matches!(l, Value::BigInt(_)) => (l, Value::BigInt(b)),
+        _ => (l, r),
+    }
+}
