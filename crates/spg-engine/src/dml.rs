@@ -708,8 +708,8 @@ use crate::{
     enforce_check_constraints, enforce_enum_label, enforce_fk_inserts, enforce_not_null,
     enforce_unique_index_inserts, enforce_unique_updates, enforce_uniqueness_inserts, eval,
     eval_runtime_default_free, expr_has_subquery, literal_expr_to_value,
-    lookup_row_position_by_keys, plan_fk_parent_deletions, resolve_column_default_free, triggers,
-    try_index_seek_positions, try_pk_predicate,
+    lookup_row_position_by_keys, resolve_column_default_free, triggers, try_index_seek_positions,
+    try_pk_predicate,
 };
 
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
@@ -3382,6 +3382,13 @@ impl Engine {
                 self.stamped_answer(),
             )?;
         }
+        // the deleted rows' keys, for the actions of the keys referencing them
+        let gone: Vec<Vec<Value<'static>>> = match self.active_catalog().get(&stmt.target) {
+            Some(t) => (delete_indices.iter())
+                .map(|&p| t.rows()[p].values.clone())
+                .collect(),
+            None => Vec::new(),
+        };
         // Apply the plan to the target table.
         let table = self
             .active_catalog_mut()
@@ -3458,6 +3465,10 @@ impl Engine {
             }
         }
         let _ = table; // drop the mut borrow before the INSERTs and RETURNING.
+        // the referencing keys take their actions on what the UPDATE and
+        // DELETE actions left, as PostgreSQL's run after the target's writes;
+        // the deleted rows are gone or dead by now, so none is told apart
+        self.cascade_fk_deletes(&stmt.target, &[], &gone)?;
         // what was written, for the AFTER triggers once the INSERTs are in too
         let mut written = crate::merge_after::MergeWritten {
             updates: (updates.iter().zip(update_old_rows))
@@ -4254,45 +4265,17 @@ impl Engine {
         // three UPDATEs did this on the UPDATE path, 1.8% of the transaction).
         drop(cat_for_ctx);
         self.note_deleted(&stmt.table, to_delete_rows.iter().cloned());
-        let cascade_plan = match plan_fk_parent_deletions(
-            self.active_catalog(),
-            &stmt.table,
-            &positions,
-            &to_delete_rows,
-            &self.check_snapshot(),
-            &|state| self.fires_now(state),
-        )? {
-            crate::constraints::ChildPlan::Steps(steps, removes) => {
-                self.remove_fk_keys(removes)?;
-                steps
-            }
-            crate::constraints::ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
-        };
-        // Stage 3a — the FK child steps before the parent goes, nulls and defaults first
-        for step in &cascade_plan {
-            self.apply_fk_step(step)?;
-        }
-        self.note_fk_cascaded(&cascade_plan);
+        // Stage 3a — the FK child steps before the parent goes
+        let removed = self.cascade_fk_deletes(&stmt.table, &positions, &to_delete_rows)?;
+        (positions.iter_mut()).for_each(|p| *p = fk_cascade::moved_past(*p, &removed));
         // Stage 3b — actually delete the original target rows.
         // xmax for every row's header, one version for the whole statement,
         // fetched before the table is borrowed mutably
         let xmax = self.writer_version_for_current_stmt();
         let _ = xmax; // pre-fetched; consumed below
-        // v7.37.15 (Phase C.3, step 4a) — read the in-place kill switch
-        // before the table mut borrow. When on, DELETE tombstones the
-        // rows (xmax stamped, kept physically present) instead of
-        // physically removing them: the now-uniformly-gated readers
-        // skip them and vacuum reclaims later, giving concurrent
-        // snapshots a consistent view. Default OFF → legacy physical
-        // delete, byte-for-byte unchanged.
-        //
-        // KNOWN follow-ups before this gate can flip in production
-        // (see plan appendix B): (6) WAL redo capture for the tombstone
-        // — `mark_row_deleted` does not record a RowChange, so gate-on
-        // is in-memory-only until Epic W wires tombstone redo; (1)
-        // unique/FK constraint checks must adopt MVCC/dirty-snapshot
-        // semantics so a re-insert of a tombstoned key succeeds; (8)
-        // cold-tier tombstoning via the cold overlay (step 6).
+        // in place, the rows are tombstoned (xmax stamped, kept present) for
+        // the snapshots that still see them, and vacuum reclaims them later;
+        // otherwise they are removed outright
         let inplace = self.mvcc_inplace();
         // 7.38.1 S2.1 (MATRIX #20) — tuple locks on the DELETE targets
         // before anything mutates; same seam and same skip-gate as the

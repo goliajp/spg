@@ -29,6 +29,7 @@ pub fn error_fields(sqlstate: &str, main: &str, table: Option<&str>) -> ErrorFie
     let q = |m: &str| quoted_after(main, m).map(String::from);
     f.constraint = q("violates unique constraint ")
         .or_else(|| q("violates foreign key constraint "))
+        .or_else(|| q("violates RESTRICT setting of foreign key constraint "))
         .or_else(|| q("violates check constraint "))
         .or_else(|| q("violates exclusion constraint "))
         // the DDL-time wordings, tried last so the forms above keep their

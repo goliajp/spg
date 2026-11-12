@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use spg_storage::Value;
 
-use crate::constraints::{ChildPlan, plan_fk_parent_updates};
+use crate::constraints::{ChildPlan, plan_fk_parent_deletions, plan_fk_parent_updates};
 use crate::{Engine, EngineError};
 
 type Plan = [(usize, Vec<Value<'static>>, Vec<Value<'static>>)];
@@ -41,4 +41,49 @@ impl Engine {
         }
         Ok(())
     }
+
+    /// Take the ON DELETE action of every key referencing the rows of `table`
+    /// at `positions`, valued `rows`, before they go: a RESTRICT refuses, a
+    /// CASCADE removes the children and theirs in turn. Answers the positions
+    /// it removed from `table` itself, which move the rows after them.
+    pub(super) fn cascade_fk_deletes(
+        &mut self,
+        table: &str,
+        positions: &[usize],
+        rows: &[Vec<Value<'static>>],
+    ) -> Result<Vec<usize>, EngineError> {
+        let steps = match plan_fk_parent_deletions(
+            self.active_catalog(),
+            table,
+            positions,
+            rows,
+            &self.check_snapshot(),
+            &|state| self.fires_now(state),
+        )? {
+            ChildPlan::Steps(steps, removes) => {
+                self.remove_fk_keys(removes)?;
+                steps
+            }
+            ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
+        };
+        // nulls and defaults come before the deletes in the plan
+        for step in &steps {
+            self.apply_fk_step(step)?;
+        }
+        self.note_fk_cascaded(&steps);
+        let key = self.table_key(table);
+        let mut removed: Vec<usize> = (steps.iter())
+            .filter_map(|s| s.deletes())
+            .filter(|(t, _)| key.as_deref() == Some(*t))
+            .flat_map(|(_, p)| p.iter().copied())
+            .collect();
+        removed.sort_unstable();
+        removed.dedup();
+        Ok(removed)
+    }
+}
+
+/// Where the row at `pos` is once the rows at `removed` (sorted) are gone.
+pub(super) fn moved_past(pos: usize, removed: &[usize]) -> usize {
+    pos - removed.partition_point(|&r| r < pos)
 }

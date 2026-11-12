@@ -326,16 +326,13 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else if msg.contains("malformed range literal") || msg.contains("is not a valid binary digit")
     {
         "22P02"
-    // v7.39 (read01 varbit.c) — bit-string length mismatch family.
     } else if msg.contains("bit strings of different sizes") {
         "22026"
-    // v7.39 (read01 varlena.c) — 22011 SUBSTRING_ERROR.
     } else if msg.contains("negative substring length not allowed") {
         "22011"
     // v7.39 (read01 varlena.c) — byte/bit index out of range.
     } else if msg.contains("out of valid range, 0..") {
         "22003"
-    // v7.39 (read01 regexp.c) — 2201B INVALID_REGULAR_EXPRESSION.
     } else if msg.contains("invalid regular expression") {
         "2201B"
     // v7.39 (read01 regproc.c) — name-resolution errors.
@@ -547,6 +544,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // a CYCLE-less sequence past its bound
     } else if msg.contains("nextval: reached") {
         "2200H"
+    } else if msg.contains("violates RESTRICT setting of foreign key constraint") {
+        "23001"
     } else if msg.contains("violates foreign key constraint")
         || msg.contains("FOREIGN KEY violation")
     {
