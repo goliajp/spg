@@ -234,10 +234,7 @@ impl Engine {
             };
             return Ok((rows, cols));
         }
-        // generate_series in a FROM list next to other tables —
-        // same row builder as the primary-position executor;
-        // ordinality/alias handling mirrors the unnest arm above.
-        // v7.39 (read01 partitionfuncs.c) — FROM-position table functions.
+        // a table function next to other items, its one column its alias's value
         if tref.table_fn_call.is_some() {
             let (rows, mut cols) = self.table_fn_rows(tref)?;
             for (i, new_name) in tref.unnest_column_aliases.iter().enumerate() {
@@ -245,8 +242,12 @@ impl Engine {
                     col.name = new_name.clone();
                 }
             }
+            if let [col] = cols.as_mut_slice() {
+                col.scalar_row_source = tref.scalar_fn_item;
+            }
             return Ok((rows, cols));
         }
+        // generate_series next to other items, as the primary position builds it
         if let Some(args) = tref.generate_series_args.as_ref() {
             let (elem_dtype, rows) = crate::select::generate_series_rows(
                 args,
@@ -279,11 +280,8 @@ impl Engine {
             };
             return Ok((rows, cols));
         }
-        // v7.37.17 (17.6 siblings) — derived table (`FROM ( SELECT …
-        // ) alias`) joined with other tables: materialise the inner
-        // SELECT once through the union-aware executor. Correlated
-        // (true LATERAL) refs never reach here — join.rs routes them
-        // through the per-outer-row machinery before materialising.
+        // a derived table next to other items, run once (a LATERAL one that
+        // reads them is run per row in join.rs and never reaches here)
         if let Some(inner) = tref.lateral_subquery.as_deref() {
             // through `materialise_derived_rows`, which reads `work_mem`, as
             // the FROM-primary road does

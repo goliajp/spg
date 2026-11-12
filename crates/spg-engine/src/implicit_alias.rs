@@ -60,8 +60,8 @@ fn add_alias(scope: &mut Scope, alias: &str, relation: &str) {
     }
 }
 
-fn add_item(scope: &mut Scope, t: &TableRef) {
-    match &t.alias {
+fn add_item(scope: &mut Scope, t: &mut TableRef) {
+    match &t.alias.clone() {
         Some(a) if t.names_a_relation() => add_alias(scope, a, &t.name),
         Some(a) => {
             add(scope, a.clone(), None, None);
@@ -88,10 +88,10 @@ fn add_target(scope: &mut Scope, table: &str, alias: Option<&String>) {
     }
 }
 
-fn add_from(scope: &mut Scope, from: &FromClause) {
-    add_item(scope, &from.primary);
-    for j in &from.joins {
-        add_item(scope, &j.table);
+fn add_from(scope: &mut Scope, from: &mut FromClause) {
+    add_item(scope, &mut from.primary);
+    for j in &mut from.joins {
+        add_item(scope, &mut j.table);
     }
 }
 
@@ -207,7 +207,7 @@ fn ctes(list: &mut [spg_sql::ast::Cte], scopes: &mut Vec<Scope>) {
 fn select(s: &mut SelectStatement, scopes: &mut Vec<Scope>) {
     ctes(&mut s.ctes, scopes);
     let mut level = Scope::new();
-    if let Some(from) = &s.from {
+    if let Some(from) = &mut s.from {
         add_from(&mut level, from);
     }
     scopes.push(level);
@@ -249,8 +249,8 @@ fn update(u: &mut spg_sql::ast::UpdateStatement, scopes: &mut Vec<Scope>) {
     ctes(&mut u.ctes, scopes);
     let mut level = Scope::new();
     add_target(&mut level, &u.table, u.alias.as_ref());
-    if let Some(f) = &u.from_sources {
-        add_from(&mut level, &f.from);
+    if let Some(f) = &mut u.from_sources {
+        add_from(&mut level, &mut f.from);
     }
     scopes.push(level);
     if let Some(f) = &mut u.from_sources {

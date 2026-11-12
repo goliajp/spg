@@ -199,6 +199,28 @@ fn a_one_column_function_is_read_by_its_alias() {
     ] {
         assert_eq!(rows(&mut db, sql), ["pt1,pt"], "{sql}");
     }
+    // next to other items too, where another item's columns could bear the name
+    db.execute("CREATE TABLE t (n int)").unwrap();
+    db.execute("INSERT INTO t VALUES (1), (2)").unwrap();
+    for (sql, want) in [
+        (
+            "SELECT string_agg(r::text || '|' || n, ',' ORDER BY r::text, n) \
+             FROM pg_partition_ancestors('pt1') r, t",
+            "pt|1,pt|2,pt1|1,pt1|2",
+        ),
+        (
+            "SELECT string_agg(r::text || '|' || n, ',' ORDER BY r::text, n) \
+             FROM t JOIN pg_partition_ancestors('pt1') r ON true",
+            "pt|1,pt|2,pt1|1,pt1|2",
+        ),
+        (
+            "SELECT string_agg(n::text, ',' ORDER BY n) \
+             FROM t CROSS JOIN pg_partition_ancestors('pt1') AS r WHERE r::text = 'pt'",
+            "1,2",
+        ),
+    ] {
+        assert_eq!(rows(&mut db, sql), [want], "{sql}");
+    }
     // the tree's four columns stay a row: the root's NULL parent makes it not NOT NULL
     assert_eq!(
         rows(

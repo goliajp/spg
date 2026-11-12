@@ -8,8 +8,9 @@ use spg_sql::ast::{ColumnName, TableRef};
 
 use super::Scope;
 
-/// Mark the item `alias` names as a one-column function's, with its column.
-pub(super) fn note(scope: &mut Scope, alias: &str, t: &TableRef) {
+/// Mark the item `alias` names as a one-column function's, with its column;
+/// the item too, so its name alone reads the column at any level.
+pub(super) fn note(scope: &mut Scope, alias: &str, t: &mut TableRef) {
     let Some(call) = &t.table_fn_call else {
         return;
     };
@@ -27,8 +28,10 @@ pub(super) fn note(scope: &mut Scope, alias: &str, t: &TableRef) {
     if column == alias {
         return;
     }
+    let column = column.clone();
+    t.scalar_fn_item = true;
     if let Some(e) = scope.iter_mut().find(|e| e.name == alias) {
-        e.scalar_column = Some(column.clone());
+        e.scalar_column = Some(column);
     }
 }
 
