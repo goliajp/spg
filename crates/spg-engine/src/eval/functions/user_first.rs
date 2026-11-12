@@ -5,11 +5,14 @@
 //! first unless the path lists it later. Only exact fits are judged here (a
 //! built-in's `VARIADIC "any"` is never one); the rest is the built-in's.
 
+mod clock_names;
 pub(crate) mod overlaps;
 mod typed_null_fill;
 
 use super::*;
 use spg_storage::FunctionDef;
+
+pub(crate) use clock_names::clock_names_taken;
 
 const UNKNOWN: i64 = 705;
 const TEXT: i64 = 25;
@@ -278,22 +281,4 @@ pub(crate) fn ahead_of_catalog(raw: Option<&str>) -> Vec<String> {
         }
         None => Vec::new(),
     }
-}
-
-/// The names of the argument-less user functions a search path puts ahead
-/// of `pg_catalog`: a `now()` among them is the user's, not the clock's.
-pub(crate) fn clock_names_taken(cat: &spg_storage::Catalog, raw: Option<&str>) -> Vec<String> {
-    let ahead = ahead_of_catalog(raw);
-    if ahead.is_empty() {
-        return Vec::new();
-    }
-    cat.functions()
-        .values()
-        .filter(|f| {
-            let schema = spg_sql::namespace::schema_of(&f.name);
-            ahead.iter().any(|s| s.eq_ignore_ascii_case(schema))
-                && spg_storage::signature::identity_types(&f.args_repr).is_empty()
-        })
-        .map(|f| String::from(spg_sql::namespace::bare_of(&f.name)))
-        .collect()
 }

@@ -527,12 +527,8 @@ fn rewrite_expr_clock(e: &mut Expr, cx: &ClockFold) {
     }
 }
 
-/// Returns `Some(Expr)` when `e` is one of the clock-call shapes that
-/// must be rewritten; otherwise `None` so the caller falls through to
-/// the recursive walk. Identifies both function-call forms (`NOW()` /
-/// `CURRENT_TIMESTAMP()` / `CURRENT_DATE()`) and bare-identifier forms
-/// (`CURRENT_TIMESTAMP` / `CURRENT_DATE` as unqualified column refs,
-/// which is how PG accepts them without parens).
+/// The literal a clock call (`now()`, the keyword `CURRENT_DATE`, …) folds
+/// to; `None` leaves `e` to the recursive walk.
 fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
     // the fractional-seconds precision argument, `current_timestamp(3)`;
     // PG has no `now(integer)`, MySQL's `NOW(3)` does
@@ -550,10 +546,11 @@ fn clock_replacement_for(e: &Expr, cx: &ClockFold) -> Option<Expr> {
         }
         _ => None,
     };
-    // a quoted `"current_date"` is a column, not the keyword
+    // a quoted `"current_date"` is a column, not the keyword; the keyword
+    // itself is the clock whatever functions the path holds
     let name = match e {
         Expr::FunctionCall { name, syntax, .. }
-            if *syntax != CallSyntax::Catalog
+            if !matches!(syntax, CallSyntax::Catalog | CallSyntax::Sql)
                 && cx.taken.iter().any(|t| t.eq_ignore_ascii_case(name)) =>
         {
             return None;

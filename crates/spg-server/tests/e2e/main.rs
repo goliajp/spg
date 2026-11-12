@@ -163,6 +163,7 @@ mod e2e_checkpoint_defaults_920;
 mod e2e_checkpoint_streams_920;
 mod e2e_checkpoint_wire_v7411;
 mod e2e_clause_refusals_920;
+mod e2e_clock_keyword_function_920;
 mod e2e_clock_replay_920;
 mod e2e_collate_operand_types_920;
 mod e2e_collation_positions_920;
