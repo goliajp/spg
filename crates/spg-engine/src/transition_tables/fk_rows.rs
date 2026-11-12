@@ -5,36 +5,58 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use spg_storage::Value;
+
 use super::{Frame, has_transitions};
 use crate::constraints::{FkChildStep, RowImages, apply_fk_child_step};
-use crate::{Engine, EngineError};
+use crate::dml::fk_row_triggers::event_of;
+use crate::triggers::DeferredEmbeddedStmt;
+use crate::{CancelToken, Engine, EngineError, NoticeSeverity};
 
 /// What one statement's foreign-key actions wrote below it.
 #[derive(Debug, Default)]
 pub(crate) struct FkWritten {
     /// Each child table written, with the event its statement triggers see.
     pub(crate) children: Vec<(String, &'static str)>,
+    /// The children whose BEFORE statement triggers have fired.
+    pub(crate) before_fired: Vec<(String, &'static str)>,
+    /// What the children's BEFORE row triggers ran and raised, and their
+    /// AFTER ones.
+    pub(crate) row_before: Vec<DeferredEmbeddedStmt>,
+    pub(crate) row_after: Vec<DeferredEmbeddedStmt>,
+    pub(crate) notices: Vec<(NoticeSeverity, String)>,
+    pub(crate) after_notices: Vec<(NoticeSeverity, String)>,
     /// The rows written in children with a trigger reading transition tables.
     frames: Vec<Frame>,
 }
 
 impl Engine {
-    /// Apply `step`, keeping the rows it removes or rewrites when a trigger
-    /// on its table reads transition tables.
-    pub(crate) fn apply_fk_step(&mut self, step: &FkChildStep) -> Result<RowImages, EngineError> {
-        let table = step.child_table();
+    /// Apply `step` through the child's row triggers: the rows it removed and
+    /// the rows it rewrote, kept too when a trigger there reads transition
+    /// tables.
+    pub(crate) fn apply_fk_step(
+        &mut self,
+        step: &FkChildStep,
+    ) -> Result<(Vec<Vec<Value<'static>>>, RowImages), EngineError> {
+        let (table, event) = (step.child_table(), event_of(step));
         let keeps = (self.active_catalog().triggers().iter())
             .any(|t| t.table == table && has_transitions(t));
-        let gone: Vec<_> = match (keeps, step.deletes()) {
-            (true, Some((_, positions))) => match self.active_catalog().get(table) {
-                Some(t) => (positions.iter())
-                    .map(|&p| t.rows()[p].values.clone())
-                    .collect(),
-                None => Vec::new(),
-            },
-            _ => Vec::new(),
+        let before = self.fk_row_triggers(table, event, "BEFORE");
+        let after = self.fk_row_triggers(table, event, "AFTER");
+        let (gone, images) = if before.is_empty() && after.is_empty() {
+            let gone: Vec<_> = match step.deletes() {
+                Some((_, positions)) => match self.active_catalog().get(table) {
+                    Some(t) => (positions.iter())
+                        .map(|&p| t.rows()[p].values.clone())
+                        .collect(),
+                    None => Vec::new(),
+                },
+                _ => Vec::new(),
+            };
+            (gone, apply_fk_child_step(self.active_catalog_mut(), step)?)
+        } else {
+            self.write_fk_rows(step, before, after)?
         };
-        let images = apply_fk_child_step(self.active_catalog_mut(), step)?;
         if keeps {
             let frames = &mut self.sess_mut().fk_written.frames;
             let i = match frames.iter().position(|f| f.table == table) {
@@ -48,37 +70,40 @@ impl Engine {
                 }
             };
             let frame = &mut frames[i];
-            frame.deleted.extend(gone);
+            frame.deleted.extend(gone.iter().cloned());
             (frame.updated).extend(images.iter().map(|(_, o, n)| (o.clone(), n.clone())));
         }
-        Ok(images)
+        Ok((gone, images))
     }
 
-    /// Run `f` with the rows `written` holds for `table` as the frame its
-    /// transition tables read, an empty one when it holds none.
-    pub(crate) fn with_fk_frame<R>(
+    /// The AFTER triggers on `child` for `event` once the statement is done:
+    /// its row triggers reading transition tables, then its statement
+    /// triggers, over the rows `written` holds for it (none, when it holds
+    /// none).
+    pub(crate) fn fire_fk_after(
         &mut self,
-        table: &str,
+        child: &str,
+        event: &str,
         written: &FkWritten,
-        f: impl FnOnce(&mut Self) -> Result<R, EngineError>,
-    ) -> Result<R, EngineError> {
-        let Some(key) = self.table_key(table) else {
-            return f(self);
+        cancel: CancelToken<'_>,
+    ) -> Result<(), EngineError> {
+        let Some(key) = self.table_key(child) else {
+            return self.fire_statement_triggers(child, &[event], "AFTER", cancel);
         };
-        let frame = match written.frames.iter().find(|fr| fr.table == key) {
-            Some(fr) => Frame {
-                table: key,
-                inserted: Vec::new(),
-                updated: fr.updated.clone(),
-                deleted: fr.deleted.clone(),
-            },
-            None => Frame {
-                table: key,
-                ..Frame::default()
-            },
+        let held = written.frames.iter().find(|fr| fr.table == key);
+        let frame = Frame {
+            table: key,
+            inserted: Vec::new(),
+            updated: (held.filter(|_| event == "UPDATE"))
+                .map_or_else(Vec::new, |f| f.updated.clone()),
+            deleted: (held.filter(|_| event == "DELETE"))
+                .map_or_else(Vec::new, |f| f.deleted.clone()),
         };
         self.sess_mut().transitions.push(frame);
-        let r = f(self);
+        let r = (|| {
+            self.fire_transition_rows(child, cancel)?;
+            self.fire_statement_triggers(child, &[event], "AFTER", cancel)
+        })();
         self.end_transitions();
         r
     }

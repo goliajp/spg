@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
 mod fk_cascade;
+pub(crate) mod fk_row_triggers;
 mod instant_source;
 pub(crate) mod merge_returning;
 pub(crate) mod returning;
@@ -1132,6 +1133,8 @@ impl Engine {
             deferred.extend(embedded);
             match outcome {
                 triggers::TriggerOutcome::Row(r) => row = Some(r),
+                // an AFTER trigger's NULL skips nothing: the rest still fire
+                triggers::TriggerOutcome::Skip if is_after => {}
                 triggers::TriggerOutcome::Skip => return Ok(None),
             }
         }
@@ -2365,10 +2368,9 @@ impl Engine {
             }
         }
         let _ = table;
-        // v7.37.17 (Phase E4 fix) — persist the UPDATE pairs on the
-        // open tx (no-op in autocommit).
         self.record_update_pairs(&stmt.table, update_rid_pairs);
         self.note_updated(&stmt.table, transition);
+        self.fire_fk_before(&stmt.table, &[], cancel)?;
         self.queue_raised(raised_notices);
         self.execute_deferred_trigger_stmts(deferred_embedded, cancel)?;
         // v6.2.1 — auto-analyze modified-row tracking for UPDATE.
@@ -3468,7 +3470,7 @@ impl Engine {
         // the referencing keys take their actions on what the UPDATE and
         // DELETE actions left, as PostgreSQL's run after the target's writes;
         // the deleted rows are gone or dead by now, so none is told apart
-        self.cascade_fk_deletes(&stmt.target, &[], &gone)?;
+        self.cascade_fk_deletes(&stmt.target, &gone)?;
         // what was written, for the AFTER triggers once the INSERTs are in too
         let mut written = crate::merge_after::MergeWritten {
             updates: (updates.iter().zip(update_old_rows))
@@ -3484,6 +3486,8 @@ impl Engine {
             .is_empty();
         self.queue_raised(merge_notices);
         self.execute_deferred_trigger_stmts(merge_deferred, cancel)?;
+        let deleted: &[&str] = if gone.is_empty() { &[] } else { &["DELETE"] };
+        self.fire_fk_before(&stmt.target, deleted, cancel)?;
         // 9.0.3 — the INSERT actions, through the INSERT executor: their
         // omitted columns take defaults (including a `serial`'s next id
         // and a STORED generated column), and every constraint and
@@ -4266,8 +4270,6 @@ impl Engine {
         drop(cat_for_ctx);
         self.note_deleted(&stmt.table, to_delete_rows.iter().cloned());
         // Stage 3a — the FK child steps before the parent goes
-        let removed = self.cascade_fk_deletes(&stmt.table, &positions, &to_delete_rows)?;
-        (positions.iter_mut()).for_each(|p| *p = fk_cascade::moved_past(*p, &removed));
         // Stage 3b — actually delete the original target rows.
         // xmax for every row's header, one version for the whole statement,
         // fetched before the table is borrowed mutably
@@ -4277,9 +4279,7 @@ impl Engine {
         // the snapshots that still see them, and vacuum reclaims them later;
         // otherwise they are removed outright
         let inplace = self.mvcc_inplace();
-        // 7.38.1 S2.1 (MATRIX #20) — tuple locks on the DELETE targets
-        // before anything mutates; same seam and same skip-gate as the
-        // UPDATE side (see exec_update_cancel_inner).
+        // tuple locks on the targets before anything mutates, as UPDATE takes
         let dml_in_tx = self
             .current_tx
             .is_some_and(|tx| self.tx_catalogs.contains_key(&tx));
@@ -4355,10 +4355,8 @@ impl Engine {
             table.delete_rows(&positions) + cold_shadow_count
         };
         let _ = table;
-        // v7.12.5 — AFTER DELETE row-level triggers fire post-write
-        // with NEW=None / OLD=pre-delete row (each from the
-        // already-snapshotted to_delete_rows). Return value is
-        // ignored (matches PG AFTER semantics).
+        // the referencing keys act once the rows are gone, as PostgreSQL's do
+        self.cascade_fk_deletes(&stmt.table, &to_delete_rows)?;
         if !after_delete_triggers.is_empty() {
             for old_vals in &to_delete_rows {
                 let old_row = Row::new(old_vals.clone());
@@ -4390,16 +4388,16 @@ impl Engine {
                 }
             }
         }
-        // v7.12.7 — drain trigger-emitted embedded SQL for this DELETE.
+        let events: &[&str] = if positions.is_empty() {
+            &[]
+        } else {
+            &["DELETE"]
+        };
+        self.fire_fk_before(&stmt.table, events, cancel)?;
         self.queue_raised(raised_notices);
         self.execute_deferred_trigger_stmts(deferred_embedded, cancel)?;
-        // v6.2.1 — auto-analyze modified-row tracking for DELETE.
-        // This connection's slot, not the engine-wide predicate: with a
-        // shared engine the global one is true while ANY connection has a
-        // transaction open, and an autocommit write then went uncounted.
-        // The table never crosses the analyze threshold, its statistics
-        // stay stale, and the planner keeps choosing from them — measured
-        // in round 796, 200 autocommit inserts counted as none.
+        // counted for auto-analyze by this connection's transaction state, as
+        // the UPDATE path explains
         if self.catalog_change_is_committed() && affected > 0 {
             self.count_modified_rows(&stmt.table, affected as u64);
         }
@@ -5656,6 +5654,7 @@ impl Engine {
         )?;
         let _ = (skipped_count, table);
         let cfg = trigger_session_cfg.as_deref();
+        self.fire_fk_before(&stmt.table, &[], CancelToken::none())?;
         self.after_upsert_updates(&stmt.table, column_meta, cfg, upsert_written)?;
         self.finish_insert(
             InsertTarget {

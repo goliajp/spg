@@ -167,7 +167,7 @@ impl Engine {
         // a statement a trigger runs inside `run` notes its own children
         let outer = core::mem::take(&mut self.sess_mut().fk_written);
         let r = run(self);
-        let written = core::mem::replace(&mut self.sess_mut().fk_written, outer);
+        let mut written = core::mem::replace(&mut self.sess_mut().fk_written, outer);
         let r = r.inspect_err(|_| {
             if collecting {
                 self.end_transitions();
@@ -189,15 +189,20 @@ impl Engine {
                 children.push(entry);
             }
         }
-        for (child, event) in &children {
-            self.fire_statement_triggers(child, &[event], "BEFORE", cancel)?;
+        for entry in children
+            .iter()
+            .filter(|e| !written.before_fired.contains(e))
+        {
+            self.fire_statement_triggers(&entry.0, &[entry.1], "BEFORE", cancel)?;
         }
         events.reverse();
         self.finish_transitions(&table, &events, collecting, cancel)?;
+        // the children's AFTER row triggers, then their AFTER statement ones
+        self.queue_raised(core::mem::take(&mut written.after_notices));
+        let ran = core::mem::take(&mut written.row_after);
+        self.execute_deferred_trigger_stmts(ran, cancel)?;
         for (child, event) in &children {
-            self.with_fk_frame(child, &written, |e| {
-                e.fire_statement_triggers(child, &[event], "AFTER", cancel)
-            })?;
+            self.fire_fk_after(child, event, &written, cancel)?;
         }
         Ok(r)
     }

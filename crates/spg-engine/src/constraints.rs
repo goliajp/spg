@@ -3939,6 +3939,10 @@ impl FkChildStep {
         &self.child_table
     }
 
+    pub(crate) fn action(&self) -> &FkChildAction {
+        &self.action
+    }
+
     /// The table this step deletes rows from, and which, when it deletes any.
     pub(crate) fn deletes(&self) -> Option<(&str, &[usize])> {
         let FkChildAction::Delete { positions } = &self.action else {
@@ -4079,16 +4083,8 @@ pub(crate) fn plan_fk_parent_deletions(
                         &parent_row,
                     ));
                 }
-                // v7.36 (cold-tier coverage) — DELETE-cascade FK
-                // planner walked `child.rows()` only. Any cold-tier
-                // child referencing the doomed parent was silently
-                // skipped: with RESTRICT/NoAction the violation went
-                // undetected (lost integrity); with Cascade/SetNull/
-                // SetDefault the child row was orphaned (cold rows
-                // can't be mutated in-place by this planner). Raise
-                // explicitly when a cold child reference exists so
-                // the operator sees the architectural gap rather than
-                // silent corruption.
+                // this planner cannot write cold rows: a cold child referencing
+                // the parent is refused rather than left orphaned or unchecked
                 if iter_cold_rows_of_parent(catalog, child).iter().any(|crow| {
                     fk.local_columns
                         .iter()
@@ -4143,13 +4139,13 @@ pub(crate) fn plan_fk_parent_deletions(
                             ))
                             .on_table(&child_name));
                         }
+                        // one level: the caller follows the rows that did go
                         spg_storage::FkAction::Cascade => {
                             if visited.insert((child_name.clone(), child_row_idx)) {
                                 delete_plan
                                     .entry(child_name.clone())
                                     .or_default()
                                     .insert(child_row_idx);
-                                work.push((child_name.clone(), child_row.values.clone()));
                             }
                         }
                         spg_storage::FkAction::SetNull => {

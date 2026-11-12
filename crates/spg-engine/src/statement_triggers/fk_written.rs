@@ -57,6 +57,38 @@ impl Engine {
         self.note_fk_written(below);
     }
 
+    /// What the children a statement on `table` wrote run before the
+    /// statement's own AFTER row triggers, as PostgreSQL 18.6 runs it: their
+    /// BEFORE statement triggers, then what their BEFORE row triggers ran.
+    /// `events` are the statement's, when it removed any row.
+    pub(crate) fn fire_fk_before(
+        &mut self,
+        table: &str,
+        events: &[&str],
+        cancel: crate::CancelToken<'_>,
+    ) -> Result<(), crate::EngineError> {
+        let mut children = self.written_children(table, events);
+        for entry in self.sess().fk_written.children.clone() {
+            if !children.contains(&entry) {
+                children.push(entry);
+            }
+        }
+        for entry in children {
+            if self.sess().fk_written.before_fired.contains(&entry) {
+                continue;
+            }
+            self.fire_statement_triggers(&entry.0, &[entry.1], "BEFORE", cancel)?;
+            self.sess_mut().fk_written.before_fired.push(entry);
+        }
+        let w = &mut self.sess_mut().fk_written;
+        let (ran, notices) = (
+            core::mem::take(&mut w.row_before),
+            core::mem::take(&mut w.notices),
+        );
+        self.queue_raised(notices);
+        self.execute_deferred_trigger_stmts(ran, cancel)
+    }
+
     pub(super) fn note_fk_written(
         &mut self,
         entries: impl IntoIterator<Item = (String, &'static str)>,

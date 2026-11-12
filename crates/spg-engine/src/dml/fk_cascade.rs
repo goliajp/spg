@@ -2,6 +2,7 @@
 //! cascade moves in a child is referenced in turn, as PostgreSQL 18.6 follows
 //! it down to the grandchildren.
 
+use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use spg_storage::Value;
@@ -34,7 +35,7 @@ impl Engine {
             ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
         };
         for step in &steps {
-            let rewritten = self.apply_fk_step(step)?;
+            let (_, rewritten) = self.apply_fk_step(step)?;
             if !rewritten.is_empty() {
                 self.cascade_fk_updates(step.child_table(), &rewritten)?;
             }
@@ -42,20 +43,19 @@ impl Engine {
         Ok(())
     }
 
-    /// Take the ON DELETE action of every key referencing the rows of `table`
-    /// at `positions`, valued `rows`, before they go: a RESTRICT refuses, a
-    /// CASCADE removes the children and theirs in turn. Answers the positions
-    /// it removed from `table` itself, which move the rows after them.
+    /// Take the ON DELETE action of every key referencing `rows`, rows of
+    /// `table` the statement removed: a RESTRICT refuses, a CASCADE removes
+    /// the children, and then the keys referencing what it removed act, so a
+    /// child row a BEFORE trigger kept keeps its own children.
     pub(super) fn cascade_fk_deletes(
         &mut self,
         table: &str,
-        positions: &[usize],
         rows: &[Vec<Value<'static>>],
-    ) -> Result<Vec<usize>, EngineError> {
+    ) -> Result<(), EngineError> {
         let steps = match plan_fk_parent_deletions(
             self.active_catalog(),
             table,
-            positions,
+            &[],
             rows,
             &self.check_snapshot(),
             &|state| self.fires_now(state),
@@ -67,23 +67,17 @@ impl Engine {
             ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
         };
         // nulls and defaults come before the deletes in the plan
+        let mut gone = Vec::new();
         for step in &steps {
-            self.apply_fk_step(step)?;
+            let (removed, _) = self.apply_fk_step(step)?;
+            if !removed.is_empty() {
+                gone.push((step.child_table().to_string(), removed));
+            }
         }
         self.note_fk_cascaded(&steps);
-        let key = self.table_key(table);
-        let mut removed: Vec<usize> = (steps.iter())
-            .filter_map(|s| s.deletes())
-            .filter(|(t, _)| key.as_deref() == Some(*t))
-            .flat_map(|(_, p)| p.iter().copied())
-            .collect();
-        removed.sort_unstable();
-        removed.dedup();
-        Ok(removed)
+        for (child, removed) in gone {
+            self.cascade_fk_deletes(&child, &removed)?;
+        }
+        Ok(())
     }
-}
-
-/// Where the row at `pos` is once the rows at `removed` (sorted) are gone.
-pub(super) fn moved_past(pos: usize, removed: &[usize]) -> usize {
-    pos - removed.partition_point(|&r| r < pos)
 }

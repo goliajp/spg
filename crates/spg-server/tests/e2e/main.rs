@@ -304,6 +304,7 @@ mod e2e_fastpath_920;
 mod e2e_file_access_sqlstate_round191;
 mod e2e_fk_cascade_transitions_920;
 mod e2e_fk_checked_last_920;
+mod e2e_fk_child_row_triggers_920;
 #[allow(
     clippy::doc_markdown,
     clippy::cast_possible_truncation,
