@@ -186,40 +186,10 @@ use array_literal::scalar_literal;
 pub(crate) use scope_names::inner_scope_column_names;
 
 impl Engine {
-    /// v4.23: per-row eval that handles correlated subqueries.
-    /// Equivalent to `eval::eval_expr` when the expression has no
-    /// subqueries; otherwise clones the expression, substitutes
-    /// outer-row columns into each surviving subquery node, runs
-    /// the inner SELECT, and replaces the node with the literal
-    /// result. Only the WHERE-filter call sites use this path so
-    /// the uncorrelated fast path is preserved everywhere else.
-    /// v7.39.12 — an `ORDER BY` whose key is a correlated scalar
-    /// subquery, resolved for one row.
-    ///
-    /// Reported by sentori against 7.39.11, and it predates it:
-    ///
-    /// ```text
-    ///   SELECT i.id FROM issues i
-    ///    ORDER BY (SELECT max(e.occurred_at) FROM events e
-    ///               WHERE e.issue_id = i.id) DESC NULLS LAST
-    ///   ERROR:  subquery reached row eval — engine resolver bug
-    /// ```
-    ///
-    /// The message names itself. Uncorrelated subqueries in `ORDER BY`
-    /// are replaced by a literal before execution, and correlated ones
-    /// cannot be — they have a different value per row — so they
-    /// reached the per-row evaluator, which is the one place that
-    /// cannot run a subquery. Everything adjacent answers: the same
-    /// correlated subquery in the SELECT list, in `WHERE`, an
-    /// uncorrelated one in `ORDER BY`, and both rewrites (`LATERAL`,
-    /// and the `GROUP BY` join) — so it is the correlation AND the
-    /// `ORDER BY` position together.
-    ///
-    /// It is what `backfill_split` does, a shipped subcommand of
-    /// theirs, and the statement raised rather than mis-sorting.
-    ///
-    /// Returns the order list unchanged when no key holds a subquery,
-    /// which is every ordinary statement and costs one tree walk.
+    /// An `ORDER BY` key that is a correlated scalar subquery, resolved for
+    /// one row: it has a value per row, so it cannot be made a literal before
+    /// the statement runs, and the per-row evaluator cannot run a subquery.
+    /// The order list comes back unchanged when no key holds a subquery.
     pub(crate) fn order_by_resolved_for_row(
         &self,
         order_by: &[spg_sql::ast::OrderBy],
@@ -247,6 +217,8 @@ impl Engine {
         Ok(Some(out))
     }
 
+    /// Per-row evaluation of an expression with correlated subqueries: each
+    /// is run with the outer row's columns and replaced by its result.
     pub(crate) fn eval_expr_with_correlated(
         &self,
         expr: &Expr,
@@ -1145,11 +1117,13 @@ impl Engine {
             return Ok(None);
         };
 
-        // v7.32 (R30) — a correlated subquery is resolved by
-        // the per-row / post-LIMIT correlated path; executing
-        // it here only to catch the correlation error first
-        // materialises (and discards) its whole inner FROM.
-        if select_is_correlated(inner) {
+        // a correlated subquery is resolved per row; run here, it would
+        // materialise its whole FROM only to fail. MySQL's column check
+        // refuses a bare outer name outright, where PostgreSQL's failure
+        // falls back, so there a name it cannot place keeps it per row.
+        let mysql_unsure = self.sess().speaks_mysql
+            && !crate::uncorrelated::provably_uncorrelated_as(inner, self.active_catalog(), true);
+        if select_is_correlated(inner) || mysql_unsure {
             return Ok(None);
         }
         let mut s = (**inner).clone();

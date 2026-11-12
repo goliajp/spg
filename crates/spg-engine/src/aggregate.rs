@@ -132,23 +132,11 @@ pub fn uses_aggregate(stmt: &SelectStatement) -> bool {
     uses_aggregate_in(stmt, false)
 }
 
-/// v7.40.0 — the same question, asked in a dialect.
-///
-/// MySQL's `ANY_VALUE()` is documented as NOT an aggregate: it returns
-/// its argument and suppresses the `ONLY_FULL_GROUP_BY` rejection of
-/// whatever is inside it. PostgreSQL 16+ has an `any_value` that IS a
-/// true aggregate. Measured, over a two-row table:
-///
-/// ```text
-///   SELECT any_value(x) FROM t     PostgreSQL 18.6   1 row
-///                                  MySQL 9.7.2       2 rows
-/// ```
-///
-/// So a MySQL statement whose only aggregate call is `ANY_VALUE` and
-/// which has no GROUP BY or HAVING does not aggregate at all. It stays
-/// in `is_aggregate_name` either way — that is what exempts its
-/// argument from the grouping rule, which is the whole point of the
-/// function on both engines.
+/// The same question, asked in a dialect: MySQL's `ANY_VALUE()` is not an
+/// aggregate (`SELECT any_value(x) FROM t` answers every row on MySQL 9.7.2,
+/// one on PostgreSQL 18.6), so a MySQL statement whose only aggregate call it
+/// is, with no GROUP BY or HAVING, does not aggregate. It stays in
+/// `is_aggregate_name` either way, which exempts its argument from grouping.
 pub fn uses_aggregate_in(stmt: &SelectStatement, mysql: bool) -> bool {
     if stmt.group_by.is_some() || stmt.having.is_some() {
         return true;
@@ -1011,10 +999,8 @@ pub(crate) fn run(
         _ => group_exprs,
     };
     // MySQL's loose GROUP BY wraps each ungrouped, unaggregated column in
-    // `any_value(col)`, the first value of its group. A grouped primary key gets
-    // the same rewrite for the columns it determines: past the check, such a
-    // column still has nowhere to be read from on the grouped row, and with
-    // one input row per group any value is the value.
+    // `any_value(col)`, as a grouped primary key does the columns it determines
+    // (one input row per group, so any value is the value).
     let loose_stmt;
     let stmt = if (mysql_loose || fd_on_primary_key) && !group_exprs.is_empty() {
         // The dialect claims every ungrouped column; the functional dependency
@@ -1022,10 +1008,18 @@ pub(crate) fn run(
         let claim: Option<&[alloc::string::String]> =
             if mysql_loose { None } else { Some(&licensed) };
         let mut s = stmt.clone();
+        let mysql = engine.is_some_and(|e| e.sess().speaks_mysql);
         for item in &mut s.items {
-            if let SelectItem::Expr { expr, .. } = item {
+            if let SelectItem::Expr { expr, alias } = item {
                 let taken = core::mem::replace(expr, Expr::Literal(spg_sql::ast::Literal::Null));
-                *expr = wrap_loose_group_columns(taken, &group_exprs, schema_cols, claim);
+                let named = crate::select::default_output_name(&taken, mysql);
+                let wrapped =
+                    wrap_loose_group_columns(taken.clone(), &group_exprs, schema_cols, claim);
+                // the column keeps the name it had before the wrap
+                if alias.is_none() && wrapped != taken {
+                    *alias = Some(named);
+                }
+                *expr = wrapped;
             }
         }
         for o in &mut s.order_by {
@@ -6892,14 +6886,10 @@ fn column_is_key_determined(
     licensed.iter().any(|l| l.eq_ignore_ascii_case(q))
 }
 
-/// v7.39 (round 405) — MySQL's loose GROUP BY: a non-aggregated column
-/// that is not in GROUP BY is allowed and reads any (the first-seen) row's
-/// value in the group. PG (and SPG until now) rejects it. Wrapping such a
-/// bare column in `any_value(col)` reuses the existing aggregate machinery.
-/// A whole grouping expression stays as-is; an aggregate call is not
-/// descended into (its inner columns are already fine); a non-aggregate
-/// function's argument columns are wrapped individually
-/// (`UPPER(name)` → `UPPER(any_value(name))`).
+/// MySQL's loose GROUP BY: an ungrouped, unaggregated column reads the
+/// first-seen row's value of its group, as `any_value(col)`. A grouping
+/// expression stays; an aggregate is not descended into; a function's
+/// argument columns are wrapped one by one (`UPPER(any_value(name))`).
 fn wrap_loose_group_columns(
     e: Expr,
     group_exprs: &[Expr],
