@@ -1990,9 +1990,8 @@ impl Engine {
         {
             return Err(EngineError::DeferrableWouldBlock);
         }
-        // A statement is all-or-nothing in autocommit too, as on PG 18.6:
-        // the catalog from before it is put back when it fails (a clone
-        // shares structure, as BEGIN relies on).
+        // A statement is all-or-nothing in autocommit too, as on PG 18.6: the
+        // catalog from before it (a clone sharing structure) is put back.
         // 9.2.0 (N1) — a write that only stamps rows is taken back by its
         // version (`undo_version_in_world`), not by a copy of the whole
         // database from before it: the copy shared every table with the
@@ -2013,7 +2012,7 @@ impl Engine {
         let undo = (!stamp_undo
             && !self.world.is_shared()
             && !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
-            && !stmt.is_readonly()
+            && (!stmt.is_readonly() || self.select_may_write(&stmt))
             && !matches!(
                 stmt,
                 Statement::Begin { .. }

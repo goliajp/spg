@@ -23,6 +23,7 @@ pub(crate) mod sql_bodies;
 pub(crate) use body_scan::{block_any, body_writes};
 pub(crate) use nested::{as_callers, is_writing_call_error, writes_in};
 mod subqueries;
+mod undo;
 mod values;
 
 /// A function that moves a sequence, or a PL/pgSQL one that writes: only a statement
@@ -47,8 +48,13 @@ impl Engine {
     /// Whether `s` calls a function [`changes_state`] says may change it: a
     /// read streams its rows before it evaluates them, too late to write.
     pub(crate) fn read_calls_changing_function(&self, s: &spg_sql::ast::SelectStatement) -> bool {
+        !crate::stmt_sequences::open() && self.calls_changing_function(s)
+    }
+
+    /// Whether `s` calls a function [`changes_state`] says may change it.
+    pub(crate) fn calls_changing_function(&self, s: &spg_sql::ast::SelectStatement) -> bool {
         let cat = self.active_catalog();
-        if cat.functions().is_empty() || crate::stmt_sequences::open() {
+        if cat.functions().is_empty() {
             return false;
         }
         let Ok(tokens) = spg_sql::lexer::tokenize(&alloc::string::ToString::to_string(s)) else {
