@@ -2047,6 +2047,13 @@ impl Engine {
         {
             self.epq_retain(t, &mut planned, |(p, _)| *p);
         }
+        let own = (self.stmt_read_view.is_some()).then(|| self.writer_version_for_current_stmt());
+        if let Some(t) = self
+            .active_catalog()
+            .get_written(&stmt.table, stmt.table_qualified)
+        {
+            planned.retain(|(p, _)| !crate::read_view::changed_here(t, *p, own));
+        }
         let (cfg, mysql) = (trigger_session_cfg.as_deref(), self.sess().speaks_mysql);
         let target = (stmt.table.as_str(), stmt.table_qualified);
         planned = self.before_update_rows(target, schema_cols, cfg, planned, mysql)?;
@@ -4112,12 +4119,9 @@ impl Engine {
                 }
             }
         }
-        // v7.39 (round 432) — MySQL `DELETE … ORDER BY … LIMIT n`: order the
-        // MATCHED rows by the ORDER BY keys (evaluated on the pre-delete row),
-        // keep the first `limit`, then restore position order — every pass
-        // below (FK pairing, trigger walks, the apply loop) reads `positions`
-        // assuming ascending row order. `to_delete_rows` is parallel to
-        // `positions` when it is populated at all, so it moves in lockstep.
+        // MySQL `DELETE … ORDER BY … LIMIT n`: the first `limit` matched rows by
+        // the keys, back in position order (every pass below assumes it), with
+        // `to_delete_rows` in lockstep
         if let Some(ol) = mysql_order_limit {
             if !ol.order_by.is_empty() {
                 let mut keyed: Vec<(Vec<Value<'static>>, usize)> = positions
@@ -4171,12 +4175,8 @@ impl Engine {
                 to_delete_rows = kept;
             }
         }
-        // v7.6.3 / v7.6.4 — Stage 2: FK enforcement on the immutable
-        // catalog. Release the borrow and run reverse-scan
-        // against every child table whose FK targets this table.
-        // RESTRICT / NoAction raise an error; CASCADE returns a
-        // cascade plan that stage 3 applies after the primary delete.
-        // SET NULL / SET DEFAULT remain Unsupported until v7.6.5.
+        // the foreign keys that target this table, checked on the immutable
+        // catalog: RESTRICT / NO ACTION refuse, CASCADE plans the child writes
         let _ = table;
         self.put_epq_rows(epq);
         // BEFORE DELETE row triggers, ahead of the foreign keys' plan: a row
@@ -6342,16 +6342,9 @@ impl Engine {
         })
     }
 
-    /// v7.37.43-T4.4 — execute an INSERT carrying leading `WITH cte
-    /// AS (…)` clauses (PG writable CTE outer). Materialises every
-    /// CTE (running any modifying CTE
-    /// bodies against the active engine so their mutations land in
-    /// the current transaction), then runs the outer INSERT
-    /// against an enriched catalog where each CTE alias resolves
-    /// to its materialised rows. We add CTE temp tables to the
-    /// active catalog for the duration of the outer execution and
-    /// drop them when done — keeping the writes from the outer
-    /// INSERT on the original tables intact.
+    /// An INSERT with leading `WITH cte AS (…)` clauses: each CTE a temp
+    /// table on the active catalog (a modifying body run in the current
+    /// transaction) while the INSERT runs, dropped after.
     pub(crate) fn exec_insert_with_ctes(
         &mut self,
         mut stmt: InsertStatement,
@@ -6618,10 +6611,21 @@ impl Engine {
         })
     }
 
+    /// [`Self::install_cte_temps_then`]; every part reads as of the
+    /// statement's start when a WITH query writes.
+    fn run_with_cte_temps(
+        &mut self,
+        ctes: &[spg_sql::ast::Cte],
+        body: impl FnOnce(&mut Engine) -> Result<QueryResult, EngineError>,
+    ) -> Result<QueryResult, EngineError> {
+        let modifying = ctes.iter().any(|c| c.body.is_modifying());
+        self.reading_as_of_now(modifying, |e| e.install_cte_temps_then(ctes, body))
+    }
+
     /// Each CTE as a temp table on the active catalog (a modifying body run
     /// through `self`), then `body`, then the temp tables dropped whatever
     /// `body` returned.
-    fn run_with_cte_temps<F>(
+    fn install_cte_temps_then<F>(
         &mut self,
         ctes: &[spg_sql::ast::Cte],
         body: F,
@@ -6629,10 +6633,8 @@ impl Engine {
     where
         F: FnOnce(&mut Engine) -> Result<QueryResult, EngineError>,
     {
-        // v7.39 (round 149) — a modifying CTE body's target must be a
-        // real relation too, never a sibling CTE (PG: relation does
-        // not exist). Checked before any temp installs so the catalog
-        // probe still distinguishes a real same-named table.
+        // a modifying body's target is a real relation, never a sibling CTE
+        // (PG: does not exist); checked before any temp table is installed
         for cte in ctes {
             let body_target = match &cte.body {
                 spg_sql::ast::CteBody::Select(_) => None,
@@ -6645,9 +6647,7 @@ impl Engine {
                 self.guard_dml_target_not_cte(t, ctes)?;
             }
         }
-        // Phase 1 — execute / materialise each CTE in declaration
-        // order, mutating self (real-table writes go through) and
-        // capturing the rows that will populate the CTE alias.
+        // each CTE in declaration order, its rows the temp table's
         let mut installed: alloc::vec::Vec<String> = alloc::vec::Vec::with_capacity(ctes.len());
         for cte in ctes {
             if self.active_catalog().get(&cte.name).is_some() {
@@ -6699,8 +6699,6 @@ impl Engine {
                 }
             }
         }
-        // Phase 2 — execute the outer statement against the
-        // enriched catalog.
         let outcome = body(self);
         // Phase 3 — drop CTE temp tables regardless of outcome.
         self.drop_cte_temps(&installed);

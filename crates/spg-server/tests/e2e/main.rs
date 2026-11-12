@@ -211,6 +211,7 @@ mod e2e_correlated;
 mod e2e_correlated_system_columns_920;
 mod e2e_cte;
 mod e2e_cte_session_920;
+mod e2e_cte_write_visibility_920;
 mod e2e_cursor_isolation_round321;
 mod e2e_cursor_lazy_round792;
 mod e2e_cursor_wire_round219;

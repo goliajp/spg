@@ -2386,9 +2386,8 @@ impl Engine {
             .collect()
     }
 
-    /// Run the SQL triggers queued during a write, after its row loop, in
-    /// its cancel scope; nesting beyond [`MAX_TRIGGER_RECURSION`] is an
-    /// error, so a trigger cycle fails the query.
+    /// Run the SQL triggers queued during a write, after its row loop; past
+    /// [`MAX_TRIGGER_RECURSION`] deep a trigger cycle fails the query.
     pub(crate) fn execute_deferred_trigger_stmts(
         &mut self,
         deferred: Vec<DeferredEmbeddedStmt>,
@@ -2405,7 +2404,7 @@ impl Engine {
                 ))));
             }
             self.trigger_recursion_depth += 1;
-            let res = self.execute_stmt_with_cancel(d.stmt, cancel);
+            let res = self.reading_latest(|e| e.execute_stmt_with_cancel(d.stmt, cancel));
             self.trigger_recursion_depth -= 1;
             res?;
         }

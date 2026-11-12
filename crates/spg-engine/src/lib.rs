@@ -228,6 +228,7 @@ pub mod publications;
 mod qualify;
 mod qualorder;
 pub mod query_stats;
+mod read_view;
 mod readonly;
 mod reg_columns;
 mod reg_names;
@@ -1497,20 +1498,18 @@ pub struct Engine {
     /// state it was made from, which its lock observers read
     /// ([`crate::lock_waits`]).
     pub(crate) observed: Option<alloc::sync::Arc<crate::shared::Shared>>,
-    /// 9.2.0 — the statement just run was a COMMIT that an aborted
-    /// transaction turned into a ROLLBACK; see
-    /// [`Engine::statement_ran_as_rollback`].
+    /// 9.2.0 — the statement just run was a COMMIT an aborted transaction
+    /// turned into a ROLLBACK ([`Engine::statement_ran_as_rollback`]).
     ran_as_rollback: bool,
     tx_writer_versions: BTreeMap<TxId, u64>,
-    /// The autocommit statement's writer version, minted once so the redo
-    /// drain stamps the version the rows were written with; `None` outside
-    /// a statement, reset per `execute_in_with_cancel`. Explicit
-    /// transactions use their `tx_writer_versions` entry instead.
+    /// The autocommit statement's writer version (explicit transactions use
+    /// `tx_writer_versions`), reset per `execute_in_with_cancel`.
     stmt_writer_version: Option<u64>,
+    /// What a statement with a data-modifying WITH query reads by (`read_view`).
+    pub(crate) stmt_read_view: Option<spg_storage::snapshot::Snapshot>,
 
-    /// 9.2.0 — the default session (id 0): an embedded host's only one,
-    /// and the one a thread uses when it acts for no session this engine
-    /// knows.
+    /// 9.2.0 — the default session (id 0): an embedded host's only one, and
+    /// a thread's when it acts for no session this engine knows.
     session0: SessionBag,
     /// 9.2.0 — every other session's state. A thread acting for a session
     /// reads and writes its entry through `sess()` / `sess_mut()`; which
@@ -1523,8 +1522,7 @@ pub struct Engine {
     /// Capacity a session's plan cache is created with; changed for all of
     /// them by `set_plan_cache_max`.
     plan_cache_max: usize,
-    /// Optional wall clock used to satisfy `NOW()` / `CURRENT_TIMESTAMP`
-    /// / `CURRENT_DATE`. Set by the host environment.
+    /// The host's wall clock for `NOW()` / `CURRENT_TIMESTAMP` / `CURRENT_DATE`.
     clock: Option<ClockFn>,
     /// v7.40.12 — microseconds this statement's `pg_sleep` calls asked
     /// for. The engine does NOT sleep: it holds the shared engine lock,
@@ -1858,6 +1856,7 @@ impl Engine {
             ran_as_rollback: false,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
+            stmt_read_view: None,
             clock: None,
             booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
             salt_fn: None,
@@ -1969,8 +1968,10 @@ impl Engine {
     }
 
     fn current_snapshot_inner(&self) -> spg_storage::snapshot::Snapshot {
-        // Phase E — if we're inside a RR/SER tx, return its
-        // cached snapshot so the whole tx sees one frozen view.
+        if let Some(view) = &self.stmt_read_view {
+            return view.clone();
+        }
+        // a REPEATABLE READ / SERIALIZABLE transaction's one frozen view
         if let Some(tx_id) = self.current_tx
             && let Some(state) = self.tx_catalogs.get(&tx_id)
             && let Some(s) = state.cached_snapshot.as_ref()
@@ -1979,8 +1980,7 @@ impl Engine {
             s.own_also = self.own_savepoint_versions();
             return s;
         }
-        // the transaction's writer version, so it sees its own uncommitted
-        // rows; an autocommit read keeps 0
+        // the transaction's writer version, to see its own rows (autocommit: 0)
         let reader_tx_id = self
             .current_tx
             .and_then(|t| self.tx_writer_versions.get(&t).copied())
@@ -1988,10 +1988,7 @@ impl Engine {
         let version = spg_storage::row_header::current_version();
         let versions = self.shared.tx_versions.lock();
         if versions.active.is_empty() {
-            // Hot path: no writer in flight. Snapshot::unbounded()
-            // would also work, but pinning to the live cursor
-            // means the snapshot's oldest_active is accurate
-            // (= version) so subsequent vacuum can advance.
+            // no writer in flight: pinned to the live cursor, so vacuum can advance
             return spg_storage::snapshot::Snapshot::new(
                 version,
                 spg_storage::snapshot::InProgressSet::empty(),
@@ -2352,6 +2349,7 @@ impl Engine {
             autovacuum_inline: true,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
+            stmt_read_view: None,
             clock: None,
             booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
             salt_fn: None,
@@ -2538,6 +2536,7 @@ impl Engine {
                     autovacuum_inline: true,
                     tx_writer_versions: BTreeMap::new(),
                     stmt_writer_version: None,
+                    stmt_read_view: None,
                     clock: None,
                     booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
                     salt_fn: None,
