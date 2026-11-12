@@ -1376,6 +1376,7 @@ mod e2e_mysql_tinyint1_coerce;
 mod e2e_mysql_upsert;
 mod e2e_mysql_user_db;
 mod e2e_mysql_view_algorithm;
+mod e2e_mysql_view_labels_920;
 mod e2e_mysql_year;
 mod e2e_named_window;
 mod e2e_network_bit_xml;

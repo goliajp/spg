@@ -1564,6 +1564,16 @@ impl Engine {
                 }
             }
         }
+        // MySQL's information_schema names its columns in upper case
+        let info = needed.iter().filter(|v| v.starts_with("__spg_info_"));
+        for view in info.filter(|_| self.sess().speaks_mysql) {
+            if let Some(t) = catalog.get_mut(view) {
+                for i in 0..t.schema().columns.len() {
+                    let upper = t.schema().columns[i].name.to_ascii_uppercase();
+                    t.rename_column(i, &upper);
+                }
+            }
+        }
         Ok(catalog)
     }
 
@@ -2496,22 +2506,10 @@ impl Engine {
         }))
     }
 
-    /// v7.39 (round 560) — `SELECT <indexed col> FROM t WHERE <range on
-    /// that col>` served from the index, never reading a row.
-    ///
-    /// Measured over pgwire on a 500k table, a 100k-row range: PG18's
-    /// Index Only Scan 3.6 ms against SPG's 30 ms, widening with the row
-    /// count (2x at 1k). PG needs its visibility map for this — a heap
-    /// tuple carries its own visibility, so an index entry alone cannot
-    /// say whether the row is live, and PG reads the heap for any page
-    /// the map does not mark all-visible. SPG keeps a header array
-    /// beside the rows, so the locator answers it directly and there is
-    /// no map to be stale.
-    /// v7.39 (round 564) — the shape test, once, for both the
-    /// materialising scan and the streaming one.
-    ///
-    /// Two callers asking the same question in two places is how a fact
-    /// starts drifting; the answer here is the single copy. Returns the
+    /// `SELECT <indexed col> FROM t WHERE <range on that col>`, served from
+    /// the index without reading a row (the header array beside the rows
+    /// answers visibility, where PG needs its visibility map); the one shape
+    /// test for the materialising and the streaming scan. Returns the
     /// table, the alias the predicate is written against, the projected
     /// column's position, and the name the single output column takes.
     pub(crate) fn index_only_shape<'s>(
@@ -2874,22 +2872,9 @@ impl Engine {
         } else {
             stmt
         };
-        // v7.39 (round 529) — DISTINCT ON needs two things it did not have.
-        //
-        // Its keys were evaluated against the PROJECTED row, so a key that
-        // is not in the select list — `SELECT DISTINCT ON (g) v FROM t
-        // ORDER BY g, v DESC`, the canonical "latest row per group" — could
-        // not be read at all and the query failed. PG evaluates them on the
-        // input. They are projected as hidden columns here and stripped
-        // again below, the same way the grouping-set ordering columns
-        // already travel.
-        //
-        // And the dedup ran AFTER the inner statement's LIMIT, so
-        // `… DISTINCT ON (g) … LIMIT 2` on four rows answered ONE row where
-        // PG answers two: the limit had already taken two rows of the same
-        // group before anything deduplicated them. A paginated DISTINCT ON
-        // returned short pages, with no error. The limit is deferred to
-        // after the dedup, which is PG's order.
+        // DISTINCT ON keys are read on the input (projected as hidden columns,
+        // stripped below), and the inner LIMIT waits until after the dedup,
+        // as on PG: `SELECT DISTINCT ON (g) v … ORDER BY g, v DESC LIMIT 2`.
         let don_stmt;
         // v7.39 (round 729) — the top-1 consumer needs the ORIGINAL
         // order spec (the rewritten stmt's is emptied).
@@ -11953,7 +11938,12 @@ pub(crate) fn build_projection_hiding_tail(
                 // for shapes the describe path can't resolve.
                 if let Expr::Column(c) = expr {
                     let sch = resolve_projection_column(c, schema_cols, table_alias, mysql)?;
-                    let output_name = alias.clone().unwrap_or_else(|| c.name.clone());
+                    // MySQL: as its source spells it (a table's is then relabelled
+                    // as the statement does, `mysql_labels::relabel`)
+                    let spelled = (sch.name.rsplit('.').next())
+                        .filter(|n| mysql && n.eq_ignore_ascii_case(&c.name));
+                    let named = spelled.map_or_else(|| c.name.clone(), String::from);
+                    let output_name = alias.clone().unwrap_or(named);
                     out.push(ProjectedItem {
                         expr: expr.clone(),
                         output_name,
@@ -15437,7 +15427,7 @@ fn try_flatten_derived(stmt: &SelectStatement, primary: &TableRef) -> Option<Sel
     }
     // The output map: q's visible name -> the underlying column.
     let inner_alias = it.alias.clone().unwrap_or_else(|| it.name.clone());
-    let mut map: alloc::collections::BTreeMap<String, spg_sql::ast::ColumnName> =
+    let mut map: alloc::collections::BTreeMap<String, (spg_sql::ast::ColumnName, String)> =
         alloc::collections::BTreeMap::new();
     for item in &inner.items {
         let SelectItem::Expr { expr, alias } = item else {
@@ -15454,7 +15444,7 @@ fn try_flatten_derived(stmt: &SelectStatement, primary: &TableRef) -> Option<Sel
         let out_name = alias.clone().unwrap_or_else(|| c.name.clone());
         // A duplicated output name would make substitution ambiguous.
         if map
-            .insert(out_name.to_ascii_lowercase(), c.clone())
+            .insert(out_name.to_ascii_lowercase(), (c.clone(), out_name))
             .is_some()
         {
             return None;
@@ -15483,7 +15473,7 @@ fn try_flatten_derived(stmt: &SelectStatement, primary: &TableRef) -> Option<Sel
                     }
                 }
                 match map.get(&c.name.to_ascii_lowercase()) {
-                    Some(target) => *c = target.clone(),
+                    Some((target, _)) => *c = target.clone(),
                     None => ok.set(false),
                 }
                 true
@@ -15504,9 +15494,11 @@ fn try_flatten_derived(stmt: &SelectStatement, primary: &TableRef) -> Option<Sel
     for item in &mut out.items {
         match item {
             SelectItem::Expr { expr, alias } => {
-                // `q.uid` keeps its label once it reads the column behind it
+                // `q.uid` keeps its label once it reads the column behind it,
+                // spelled as q defines it
                 if let (None, Expr::Column(c)) = (&alias, &expr) {
-                    *alias = Some(c.name.clone());
+                    let defined = map.get(&c.name.to_ascii_lowercase()).map(|(_, n)| n);
+                    *alias = Some(defined.unwrap_or(&c.name).clone());
                 }
                 crate::expr_analysis::rewrite_nodes_mut(expr, &mut subst);
             }

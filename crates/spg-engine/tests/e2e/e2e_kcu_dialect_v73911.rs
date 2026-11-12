@@ -84,13 +84,15 @@ fn scoping_by_table_schema_is_how_every_tool_reads_this_view() {
 fn a_mysql_session_still_gets_mysqls_three_extra_columns() {
     let mut e = seeded(true);
     let got = cols(&mut e, "SELECT * FROM information_schema.key_column_usage");
-    assert_eq!(&got[..9], PG_NINE);
+    // MySQL names information_schema's columns in upper case
+    let upper: Vec<String> = PG_NINE.iter().map(|c| c.to_ascii_uppercase()).collect();
+    assert_eq!(&got[..9], upper);
     assert_eq!(
         &got[9..],
         [
-            "referenced_table_schema",
-            "referenced_table_name",
-            "referenced_column_name"
+            "REFERENCED_TABLE_SCHEMA",
+            "REFERENCED_TABLE_NAME",
+            "REFERENCED_COLUMN_NAME"
         ]
     );
 }

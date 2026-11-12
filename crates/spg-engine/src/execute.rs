@@ -241,7 +241,7 @@ impl Engine {
         if self.sess().speaks_mysql
             && let Ok(QueryResult::Rows { columns, .. }) = &mut result
         {
-            crate::mysql_labels::relabel(columns, sql, self.sql_dialect());
+            crate::mysql_labels::relabel(columns, sql, self.sql_dialect(), self.active_catalog());
         }
         let result = result.map_err(|e| self.as_written(e, sql));
         // ROW_COUNT() reads the last successful statement: rows a DML
@@ -676,20 +676,10 @@ impl Engine {
         &self.sess().plan_cache
     }
 
-    /// v7.38 (mailrs prod 7.35 pool-exhaustion incident) — boot-time
-    /// plan-IR cache warm-up. Walks `sqls`, calls `prepare_cached`
-    /// on each one. Each successful prepare leaves the parsed +
-    /// reordered + clock-rewritten `Statement` in the engine-wide
-    /// plan cache; subsequent `Engine::execute` / `execute_prepared`
-    /// for the same SQL skips parse + JOIN reorder. Returns the
-    /// count of successfully cached statements.
-    ///
-    /// The mailrs `Database::new` boot path is the expected caller:
-    /// pre-warm the top-N query shapes (inbox listing, contacts
-    /// search, stats) so the first user-facing request doesn't
-    /// pay the 2-3 s first-fire cost on the readonly-blocking
-    /// sqlx pool — which (under prod concurrency) exhausts the
-    /// pool and stalls the whole UI.
+    /// Boot-time plan cache warm-up: each of `sqls` prepared once, so the
+    /// first request for that shape skips parse and JOIN reorder (a host's
+    /// busiest shapes, which otherwise paid seconds on a cold pool). Returns
+    /// how many were cached.
     pub fn warm_up_plan_cache(&mut self, sqls: &[&str]) -> usize {
         let mut warmed = 0;
         for sql in sqls {

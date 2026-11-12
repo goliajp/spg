@@ -799,11 +799,15 @@ pub use truncate::may_name_long_identifier;
 mod ts_config;
 mod vacuum;
 mod views;
+mod written_names;
 pub use script::parse_statements;
 
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// Reading a view's body, a derived table or a WITH query: its aliases
+    /// keep their written case.
+    written_aliases: bool,
     /// 9.0.0 (A4b) — the line each token sits on, when this parser is
     /// reading a PL/pgSQL body. Empty otherwise, which is what makes
     /// [`Parser::line_of_token`] answer 0 for every other parse.
@@ -835,18 +839,10 @@ struct Parser {
     /// nowhere to put it) to the caller that lowers the pair to the CTAS
     /// node, with `TEMP` and `UNLOGGED`.
     pending_select_into: Option<(String, bool, bool)>,
-    /// v7.39 (round 691) — collation lowering channel, the same shape as
-    /// `pending_sample_preds` above. `expr COLLATE "name"` is ORDERING
-    /// information, and `ast::OrderBy` is where this parser keeps ordering
-    /// information (`desc`, `nulls_first`); the alternative — a new `Expr`
-    /// variant — puts a new arm on `eval_expr`, which this repo has
-    /// measured to overflow the debug stack. So while an ORDER BY KEY is
-    /// being parsed the postfix loop drops the name here instead of
-    /// refusing it, and the key's parser takes it.
-    ///
-    /// Only inside an ORDER BY key: everywhere else an unperformable
-    /// collation still errors, because accepting one at a COMPARISON and
-    /// ignoring it is the defect F36 exists to close.
+    /// `expr COLLATE "name"` on an ORDER BY key, carried to the key's parser
+    /// (ordering, where `ast::OrderBy` keeps `desc` and `nulls_first`, not a
+    /// new `Expr` arm on the stack-bound `eval_expr`); anywhere else an
+    /// unperformable collation is still refused.
     in_order_by_key: bool,
     order_key_collation: Option<String>,
     /// POSITION(sub IN str) — while parsing the needle, the IN
@@ -958,6 +954,7 @@ impl Parser {
             in_order_by_key: false,
             order_key_collation: None,
             pos: 0,
+            written_aliases: false,
             nest_depth: 0,
             pending_sample_preds: Vec::new(),
             pending_select_into: None,
@@ -1762,18 +1759,9 @@ impl Parser {
         Ok((schema, name))
     }
 
-    /// 9.0.0 (N16) — one identifier in a PL/pgSQL body, where ANY
-    /// keyword is a legal name.
-    ///
-    /// PL/pgSQL's scanner is its own: PostgreSQL 18.6 accepts
-    /// `DO $$ <<inner>> DECLARE x int := 1; BEGIN … END $$` and a
-    /// `DECLARE inner int`, where SPG answered `expected identifier, got
-    /// Inner` and refused the whole block. The spelling comes from
-    /// [`crate::lexer::keyword_text`], so no list is repeated here.
-    ///
-    /// Referring to such a variable unquoted in an expression is a
-    /// syntax error on PostgreSQL too — the SQL scanner reads that half
-    /// — so this accepts the declaration without promising more.
+    /// One identifier in a PL/pgSQL body, where any keyword is a legal name
+    /// (`DO $$ <<inner>> DECLARE inner int …`), spelled by
+    /// [`crate::lexer::keyword_text`]; the declaration only, as on PG 18.6.
     fn expect_plpgsql_ident(&mut self) -> Result<String, ParseError> {
         match self.advance() {
             Token::Ident(s) | Token::QuotedIdent(s) => Ok(s),
@@ -5464,8 +5452,9 @@ impl Parser {
         if matches!(self.peek(), Token::LParen) {
             self.advance();
             loop {
+                let at = self.pos;
                 let c = self.expect_ident_like()?;
-                columns.push(c);
+                columns.push(self.as_written(at, c));
                 if matches!(self.peek(), Token::Comma) {
                     self.advance();
                     continue;
@@ -5490,10 +5479,8 @@ impl Parser {
         }
         self.advance();
         // Body: a regular SELECT statement. v7.39 (round 151) — a
-        // WITH-headed body is legal too (read-only CTEs only; the
-        // engine rejects data-modifying ones with PG's message).
-        // Disambiguation vs `WITH CHECK OPTION`: a body can't START
-        // with the check-option clause, so WITH here heads the query.
+        // a WITH here heads the body (a body cannot start with CHECK OPTION)
+        self.written_aliases = true;
         let body = if self.peek_is_with_kw() {
             self.advance();
             self.parse_nested_with_select()?
@@ -5506,6 +5493,7 @@ impl Parser {
             };
             body
         };
+        self.written_aliases = false;
         // v7.39 (round 132) — optional `WITH [ LOCAL | CASCADED ] CHECK OPTION`.
         // The SELECT parser stops before a trailing WITH, so it lands here.
         let check_option = if matches!(self.peek(),
@@ -17769,6 +17757,7 @@ impl Parser {
             }
         }
         let alias = match self.parse_optional_alias()? {
+            Some(a) if self.written_aliases => Some(self.as_written(self.pos - 1, a)),
             Some(a) => Some(a),
             None => self.mysql_item_label(&expr, start_tok, end_tok),
         };
@@ -18048,7 +18037,10 @@ impl Parser {
                     Some(Token::Ident(s) | Token::QuotedIdent(s)) if s.eq_ignore_ascii_case("with")))
         {
             self.advance(); // (
-            let inner = match self.parse_one_statement()? {
+            let outer = core::mem::replace(&mut self.written_aliases, true);
+            let inner = self.parse_one_statement();
+            self.written_aliases = outer;
+            let inner = match inner? {
                 Statement::Select(s) => s,
                 other => {
                     return Err(self.err(alloc::format!(
@@ -22907,8 +22899,10 @@ impl Parser {
             let is_merge_kw = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("merge"));
             let body = match self.peek() {
                 Token::Select => {
-                    let inner = self.parse_select_stmt()?;
-                    let Statement::Select(s) = inner else {
+                    let outer = core::mem::replace(&mut self.written_aliases, true);
+                    let inner = self.parse_select_stmt();
+                    self.written_aliases = outer;
+                    let Statement::Select(s) = inner? else {
                         unreachable!("parse_select_stmt returns Select");
                     };
                     crate::ast::CteBody::Select(s)
