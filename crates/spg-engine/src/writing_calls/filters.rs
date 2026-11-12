@@ -58,11 +58,12 @@ impl Engine {
     pub(super) fn resolve_from_less(
         &mut self,
         s: &mut spg_sql::ast::SelectStatement,
+        ctes: &[spg_sql::ast::Cte],
     ) -> Result<(), crate::EngineError> {
         let mut holds = true;
         if let Some(w) = &mut s.where_ {
-            self.resolve_writing_calls_in(w)?;
-            holds = matches!(self.value_of(w.clone())?, Value::Bool(true));
+            self.resolve_writing_calls_in(w, ctes)?;
+            holds = matches!(self.value_of(w.clone(), ctes)?, Value::Bool(true));
         }
         for item in &mut s.items {
             let SelectItem::Expr { expr, alias } = item else {
@@ -71,7 +72,7 @@ impl Engine {
             let named = spg_sql::ast::figure_column_name(expr);
             let mut replaced = false;
             if holds {
-                replaced = self.resolve_writing_calls_in(expr)?;
+                replaced = self.resolve_writing_calls_in(expr, ctes)?;
             } else {
                 crate::expr_analysis::rewrite_nodes_mut(expr, &mut |n| {
                     let unrun = self

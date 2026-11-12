@@ -103,7 +103,7 @@ impl Engine {
         let ty = crate::describe::describe_expr_in(&n, &[], Some(self.active_catalog()))
             .and_then(|s| crate::eval::pg_typeof_name_for_datatype(s.ty))
             .filter(|t| *t != "void");
-        let value = super::value_expr(self.value_of(n)?)?;
+        let value = super::value_expr(self.value_of(n, &[])?)?;
         Ok(match ty {
             Some(t) => Expr::Cast {
                 expr: alloc::boxed::Box::new(value),

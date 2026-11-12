@@ -30,7 +30,7 @@ impl Engine {
             if !calls {
                 continue;
             }
-            self.resolve_writing_calls_in(cell)?;
+            self.resolve_writing_calls_in(cell, &[])?;
             let probe = spg_sql::ast::SelectStatement {
                 items: alloc::vec![SelectItem::Expr {
                     expr: cell.clone(),

@@ -115,7 +115,8 @@ impl Engine {
         if s.from.is_some() {
             return self.resolve_writing_calls_per_row(s);
         }
-        // a call run on its own sees no WITH query a subquery of the list may read
+        // a call run on its own sees the WITH queries a subquery of the list
+        // may read
         let reads_ctes = !s.ctes.is_empty()
             && (s.items.iter())
                 .filter_map(|i| match i {
@@ -124,15 +125,21 @@ impl Engine {
                 })
                 .chain(s.where_.as_ref())
                 .any(crate::subquery::expr_has_subquery);
-        if reads_ctes {
-            return Ok(());
-        }
-        self.resolve_from_less(s)
+        let ctes = if reads_ctes {
+            s.ctes.clone()
+        } else {
+            Vec::new()
+        };
+        self.resolve_from_less(s, &ctes)
     }
 
-    /// Each call in `e` to a function whose body writes, run now and read
-    /// as its value; whether there was one.
-    fn resolve_writing_calls_in(&mut self, e: &mut Expr) -> Result<bool, EngineError> {
+    /// Each call in `e` to a function whose body writes, run now (seeing
+    /// `ctes`) and read as its value; whether there was one.
+    fn resolve_writing_calls_in(
+        &mut self,
+        e: &mut Expr,
+        ctes: &[spg_sql::ast::Cte],
+    ) -> Result<bool, EngineError> {
         let mut failed: Option<EngineError> = None;
         let mut replaced = false;
         crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| {
@@ -160,7 +167,7 @@ impl Engine {
             let value = if large_object {
                 self.large_object_call_value(n)
             } else {
-                self.writing_call_value(n)
+                self.writing_call_value(n, ctes)
             };
             match value {
                 Ok(Some(e)) => {
@@ -180,12 +187,17 @@ impl Engine {
 
     /// The call `e` as its value, when evaluating it reaches a body that
     /// writes; `None` for any other call, which evaluation answers itself.
-    fn writing_call_value(&mut self, e: &Expr) -> Result<Option<Expr>, EngineError> {
+    fn writing_call_value(
+        &mut self,
+        e: &Expr,
+        ctes: &[spg_sql::ast::Cte],
+    ) -> Result<Option<Expr>, EngineError> {
         let probe = spg_sql::ast::SelectStatement {
             items: alloc::vec![SelectItem::Expr {
                 expr: e.clone(),
                 alias: None
             }],
+            ctes: ctes.to_vec(),
             ..spg_sql::ast::SelectStatement::default()
         };
         let (def, args) = match self.exec_select_cancel(&probe, CancelToken::none()) {

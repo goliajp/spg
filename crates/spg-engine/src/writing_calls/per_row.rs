@@ -7,7 +7,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement};
+use spg_sql::ast::{ColumnName, Cte, Expr, SelectItem, SelectStatement};
 use spg_storage::Value;
 
 use crate::{CancelToken, Engine, EngineError, QueryResult};
@@ -240,8 +240,8 @@ impl Engine {
             if let Some(w) = run.filter {
                 let mut e = w.clone();
                 self.bind_whole_row(&mut e, run, &row.values)?;
-                self.resolve_writing_calls_in(&mut e)?;
-                if !matches!(self.value_of(e)?, Value::Bool(true)) {
+                self.resolve_writing_calls_in(&mut e, &[])?;
+                if !matches!(self.value_of(e, &[])?, Value::Bool(true)) {
                     continue;
                 }
             }
@@ -252,7 +252,7 @@ impl Engine {
             for call in run.calls {
                 let mut e = call.clone();
                 self.bind_whole_row(&mut e, run, &row.values)?;
-                self.resolve_writing_calls_in(&mut e)?;
+                self.resolve_writing_calls_in(&mut e, &[])?;
                 cells.push(alloc::format!("{e}"));
             }
             table.push(alloc::format!("({})", cells.join(", ")));
@@ -260,13 +260,14 @@ impl Engine {
         Ok(table)
     }
 
-    /// The value of `e`, which reads no column.
-    pub(super) fn value_of(&self, e: Expr) -> Result<Value<'static>, EngineError> {
+    /// The value of `e`, which reads no column (but may read `ctes`).
+    pub(super) fn value_of(&self, e: Expr, ctes: &[Cte]) -> Result<Value<'static>, EngineError> {
         let probe = SelectStatement {
             items: alloc::vec![SelectItem::Expr {
                 expr: e,
                 alias: None
             }],
+            ctes: ctes.to_vec(),
             ..SelectStatement::default()
         };
         match self.exec_select_cancel(&probe, CancelToken::none())? {
