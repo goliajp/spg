@@ -87,6 +87,7 @@ mod e2e_binary_timestamps_920;
 mod e2e_bind_param_input_920;
 mod e2e_bit_types_920;
 mod e2e_boot_and_startup_settings_v7411;
+mod e2e_bound_write_text_920;
 mod e2e_bpchar_regex_920;
 mod e2e_builtin_descriptions_920;
 mod e2e_builtin_function_takeover_920;

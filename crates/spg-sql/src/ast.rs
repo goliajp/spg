@@ -18,6 +18,7 @@ mod default_privileges;
 mod event_trigger;
 mod trigger_transition;
 pub use trigger_transition::TriggerTransition;
+mod dml_display;
 mod grant_scope;
 mod literal_display;
 mod table_ref_display;
@@ -3458,6 +3459,17 @@ pub struct DmlOrderLimit {
 pub struct UpdateFromSources {
     pub from: FromClause,
     pub sub_where: Option<Expr>,
+    /// an UPDATE's SET and RETURNING as written, before the lowering, which
+    /// the text a bound statement runs as is printed from; `None` for a
+    /// DELETE, whose lowered form reads the same, and for MySQL's forms
+    pub written: Option<Box<WrittenDml>>,
+}
+
+/// An UPDATE's assignments and a RETURNING list as the statement wrote them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrittenDml {
+    pub assignments: Vec<(String, Expr)>,
+    pub returning: Option<Vec<SelectItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -8621,52 +8633,6 @@ fn write_variant_list(f: &mut fmt::Formatter<'_>, kw: &str, variants: &[String])
     f.write_str(")")
 }
 
-impl fmt::Display for InsertStatement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "INSERT INTO {}", quote_ident(&self.table))?;
-        if let Some(cols) = &self.columns {
-            f.write_str(" (")?;
-            for (i, c) in cols.iter().enumerate() {
-                if i > 0 {
-                    f.write_str(", ")?;
-                }
-                f.write_str(&quote_ident(c))?;
-            }
-            f.write_str(")")?;
-        }
-        // v7.13.0 — INSERT…SELECT renders as `... SELECT …`,
-        // skipping the VALUES list (mailrs round-5 G4).
-        if let Some(sel) = &self.select_source {
-            write!(f, " {sel}")?;
-        } else {
-            f.write_str(" VALUES ")?;
-            for (ri, row) in self.rows.iter().enumerate() {
-                if ri > 0 {
-                    f.write_str(", ")?;
-                }
-                f.write_str("(")?;
-                for (i, v) in row.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{v}")?;
-                }
-                f.write_str(")")?;
-            }
-        }
-        // v7.30.1 (mailrs round-24) — ON CONFLICT must survive the
-        // Display round trip: WAL persistence renders the bind-final
-        // AST through this impl, and a replayed bare INSERT turns a
-        // legal upsert no-op into a UNIQUE violation that refuses to
-        // open the catalog.
-        if let Some(oc) = &self.on_conflict {
-            write!(f, " {oc}")?;
-        }
-        write_returning(self.returning.as_deref(), f)?;
-        Ok(())
-    }
-}
-
 /// v7.30.1 (mailrs round-24) — render the ON CONFLICT clause the
 /// parser produced, so the AST→SQL round trip preserves upsert
 /// semantics (WAL replay depends on it).
@@ -8736,57 +8702,6 @@ fn write_returning(ret: Option<&[SelectItem]>, f: &mut fmt::Formatter<'_>) -> fm
         write!(f, "{item}")?;
     }
     Ok(())
-}
-
-impl fmt::Display for UpdateStatement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "UPDATE {} SET ", quote_ident(&self.table))?;
-        for (i, (col, expr)) in self.assignments.iter().enumerate() {
-            if i > 0 {
-                f.write_str(", ")?;
-            }
-            write!(f, "{} = {expr}", quote_ident(col))?;
-        }
-        if let Some(w) = &self.where_ {
-            write!(f, " WHERE {w}")?;
-        }
-        // v7.39 (round 413) — MySQL `UPDATE … ORDER BY … LIMIT n`.
-        if let Some(ol) = self.order_limit.as_deref() {
-            if !ol.order_by.is_empty() {
-                f.write_str(" ORDER BY ")?;
-                for (i, o) in ol.order_by.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{}", o.expr)?;
-                    if o.desc {
-                        f.write_str(" DESC")?;
-                    }
-                    match o.nulls_first {
-                        Some(true) => f.write_str(" NULLS FIRST")?,
-                        Some(false) => f.write_str(" NULLS LAST")?,
-                        None => {}
-                    }
-                }
-            }
-            if let Some(n) = ol.limit {
-                write!(f, " LIMIT {n}")?;
-            }
-        }
-        write_returning(self.returning.as_deref(), f)?;
-        Ok(())
-    }
-}
-
-impl fmt::Display for DeleteStatement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DELETE FROM {}", quote_ident(&self.table))?;
-        if let Some(w) = &self.where_ {
-            write!(f, " WHERE {w}")?;
-        }
-        write_returning(self.returning.as_deref(), f)?;
-        Ok(())
-    }
 }
 
 impl fmt::Display for CteBody {

@@ -2172,18 +2172,15 @@ pub(crate) fn substitute_new_old(
                 substitute_new_old(e, new_row, old_row, columns)?;
             }
         }
-        // Leaves + variants we don't recurse into (sub-queries
-        // inside a trigger body would require correlated-query
-        // wiring; carved out of v7.12.4).
-        Expr::Literal(_)
-        | Expr::Placeholder(_)
-        | Expr::Column(_)
-        | Expr::WindowFunction { .. }
-        | Expr::ScalarSubquery(_)
+        Expr::ScalarSubquery(_)
         | Expr::Exists { .. }
         | Expr::InSubquery { .. }
         | Expr::RowInSubquery { .. }
-        | Expr::RowCmpSubquery { .. } => {}
+        | Expr::RowCmpSubquery { .. } => {
+            subquery_nodes::substitute(expr, (new_row, old_row), &BTreeMap::new(), columns)?
+        }
+        Expr::Literal(_) | Expr::Placeholder(_) | Expr::Column(_) | Expr::WindowFunction { .. } => {
+        }
     }
     Ok(())
 }
@@ -2221,18 +2218,17 @@ pub(crate) fn substitute_trigger_context_in_statement(
                 substitute_trigger_context_in_select(source, new_row, old_row, locals, columns)?;
             }
         }
+        // an UPDATE … FROM / DELETE … USING keeps its sources, which name OLD too
         Statement::Update(s) => {
-            for (_col, e) in &mut s.assignments {
-                walk(e)?;
-            }
-            if let Some(w) = &mut s.where_ {
-                walk(w)?;
-            }
+            let sources = crate::substitute::source_exprs(s.from_sources.as_deref_mut());
+            let set = s.assignments.iter_mut().map(|(_, e)| e);
+            set.chain(s.where_.as_mut())
+                .chain(sources)
+                .try_for_each(&mut walk)?;
         }
         Statement::Delete(s) => {
-            if let Some(w) = &mut s.where_ {
-                walk(w)?;
-            }
+            let sources = crate::substitute::source_exprs(s.using.as_deref_mut());
+            s.where_.iter_mut().chain(sources).try_for_each(&mut walk)?;
         }
         Statement::Select(s) => {
             substitute_trigger_context_in_select(s, new_row, old_row, locals, columns)?

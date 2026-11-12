@@ -23,19 +23,17 @@ pub(super) fn resolve(
     columns: &[ColumnSchema],
     resolver: &SelectIntoResolver<'_>,
 ) -> Result<(), EvalError> {
-    let (sub, outer): (&mut SelectStatement, Vec<&mut Expr>) = match node {
-        Expr::ScalarSubquery(s) | Expr::Exists { subquery: s, .. } => (s, Vec::new()),
-        Expr::InSubquery { expr, subquery, .. } => (subquery, alloc::vec![&mut **expr]),
-        Expr::RowInSubquery { row, subquery, .. } | Expr::RowCmpSubquery { row, subquery, .. } => {
-            (subquery, row.iter_mut().collect())
-        }
-        _ => return Ok(()),
-    };
-    substitute_trigger_context_in_select(sub, new_row, old_row, locals, columns)?;
-    for e in outer {
-        substitute_locals(e, locals);
-        substitute_new_old(e, new_row, old_row, columns)?;
+    if !matches!(
+        node,
+        Expr::ScalarSubquery(_)
+            | Expr::Exists { .. }
+            | Expr::InSubquery { .. }
+            | Expr::RowInSubquery { .. }
+            | Expr::RowCmpSubquery { .. }
+    ) {
+        return Ok(());
     }
+    substitute(node, (new_row, old_row), locals, columns)?;
     let select = match &*node {
         Expr::ScalarSubquery(s) => (**s).clone(),
         test => SelectStatement {
@@ -49,6 +47,31 @@ pub(super) fn resolve(
     let v =
         resolver(&Statement::Select(select)).map_err(crate::plpgsql::errors::into_eval_error)?;
     *node = value_to_literal_expr(&[], 0, v);
+    Ok(())
+}
+
+/// NEW, OLD and the variables inside a subquery or a test against one, and
+/// beside it (`new.a IN (SELECT …)`): the row is a constant to the subquery
+/// as to the rest of the statement (`EXISTS (… WHERE k = old.a)`).
+pub(super) fn substitute(
+    node: &mut Expr,
+    (new_row, old_row): (Option<&Row<'static>>, Option<&Row<'static>>),
+    locals: &BTreeMap<String, Value>,
+    columns: &[ColumnSchema],
+) -> Result<(), EvalError> {
+    let (sub, outer): (&mut SelectStatement, Vec<&mut Expr>) = match node {
+        Expr::ScalarSubquery(s) | Expr::Exists { subquery: s, .. } => (s, Vec::new()),
+        Expr::InSubquery { expr, subquery, .. } => (subquery, alloc::vec![&mut **expr]),
+        Expr::RowInSubquery { row, subquery, .. } | Expr::RowCmpSubquery { row, subquery, .. } => {
+            (subquery, row.iter_mut().collect())
+        }
+        _ => return Ok(()),
+    };
+    substitute_trigger_context_in_select(sub, new_row, old_row, locals, columns)?;
+    for e in outer {
+        substitute_locals(e, locals);
+        substitute_new_old(e, new_row, old_row, columns)?;
+    }
     Ok(())
 }
 

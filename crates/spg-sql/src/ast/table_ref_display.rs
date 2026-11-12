@@ -148,28 +148,7 @@ impl fmt::Display for TableRef {
         if self.only {
             f.write_str("ONLY ")?;
         }
-        // 8.0.3 — a schema-qualified name. The parser strips the schema
-        // from every relation it reads, so a name carrying one was put
-        // there by a deparse that has to spell it out (a view body under
-        // an empty search_path, as pg_dump reads it); quoting the whole
-        // string would name a relation called "public.t".
-        match self.name.split_once('.') {
-            Some((schema @ ("public" | "pg_catalog" | "information_schema"), rest)) => {
-                write!(f, "{schema}.{}", quote_ident(rest))?;
-            }
-            // 9.0.2 (C9) — a relation in `public` is keyed by its bare
-            // name, so a reference the client QUALIFIED (or a view body
-            // bound at CREATE) must write the qualifier back out, or the
-            // re-parsed text is an unqualified name the search path
-            // reinterprets. An internal relation has no schema to write.
-            _ if self.qualified
-                && !crate::namespace::is_qualified(&self.name)
-                && !self.name.starts_with("__spg_") =>
-            {
-                write!(f, "public.{}", quote_ident(&self.name))?;
-            }
-            _ => write!(f, "{}", quote_ident(&self.name))?,
-        }
+        write_relation(f, &self.name, self.qualified)?;
         if let Some(seg) = self.as_of_segment {
             write!(f, " AS OF SEGMENT {seg}")?;
         }
@@ -210,5 +189,41 @@ fn rows_from_item(name: &str, args: &[Expr]) -> String {
         },
         ("__array", args) => format!("unnest({})", list(args)),
         (name, args) => format!("{name}({})", list(args)),
+    }
+}
+
+/// A relation's name as the text must spell it to name the same relation:
+/// a schema the deparse put in front written out, and `public.` written
+/// back for a reference the client qualified, which the search path would
+/// otherwise reinterpret; an internal relation has no schema to write.
+pub(super) fn write_relation(
+    f: &mut fmt::Formatter<'_>,
+    name: &str,
+    qualified: bool,
+) -> fmt::Result {
+    match name.split_once('.') {
+        Some((schema @ ("public" | "pg_catalog" | "information_schema"), rest)) => {
+            write!(f, "{schema}.{}", quote_ident(rest))
+        }
+        _ if qualified && !crate::namespace::is_qualified(name) && !name.starts_with("__spg_") => {
+            write!(f, "public.{}", quote_ident(name))
+        }
+        _ => write!(f, "{}", quote_ident(name)),
+    }
+}
+
+/// A DML statement's target: `[ONLY ]name[ AS alias]`.
+pub(super) fn write_target(
+    f: &mut fmt::Formatter<'_>,
+    name: &str,
+    qualified: bool,
+    only: bool,
+    alias: Option<&str>,
+) -> fmt::Result {
+    f.write_str(if only { "ONLY " } else { "" })?;
+    write_relation(f, name, qualified)?;
+    match alias {
+        Some(a) => write!(f, " AS {}", quote_ident(a)),
+        None => Ok(()),
     }
 }

@@ -8575,11 +8575,9 @@ impl Parser {
             }
             break;
         }
-        // `UPDATE t SET … FROM src [, …] WHERE cond`: the WHERE becomes
-        // EXISTS(SELECT 1 FROM src WHERE cond) and an assignment reading a
-        // FROM table a correlated scalar subquery, so a multi-match raises a
-        // cardinality error rather than PG's arbitrary pick. MySQL's
-        // `UPDATE a, b SET …` feeds the same lowering.
+        // `UPDATE t SET … FROM src WHERE cond` lowers to EXISTS over the
+        // sources and correlated subqueries, as MySQL's `UPDATE a, b SET …` does
+        let pg_form = !self.mysql_dialect && mysql_from.is_none();
         let from_clause = if let Some(fc) = mysql_from {
             if matches!(self.peek(), Token::From) {
                 return Err(self.err(alloc::string::String::from(
@@ -8599,19 +8597,10 @@ impl Parser {
         } else {
             None
         };
-        // v7.39 (round 421, fixing round 420) — the SOURCE subquery's filter
-        // and the TARGET-row filter are NOT the same predicate once a LEFT
-        // join is involved:
-        //   * inner / comma / PG's `FROM`: the ON predicate and the WHERE are
-        //     one conjunction, and the whole thing filters target rows via
-        //     EXISTS.
-        //   * LEFT join: only the ON predicate belongs inside the source
-        //     subquery. The WHERE still filters TARGET rows (with source
-        //     columns read through the correlated subquery, which yields NULL
-        //     for an unmatched row — exactly LEFT-join semantics).
-        // Round 420 folded ON into WHERE unconditionally and then dropped the
-        // outer filter for the LEFT case, so `UPDATE a LEFT JOIN b ON … SET …
-        // WHERE a.id > 1` updated EVERY row.
+        // the source subquery's filter: the ON and the WHERE as one
+        // conjunction for an inner join or PG's FROM; for MySQL's LEFT join
+        // only the ON, the WHERE still filtering target rows (an unmatched
+        // row reads NULL through the correlated subquery)
         let sub_where = match (mysql_on.clone(), where_.clone()) {
             _ if mysql_outer => mysql_on.clone(),
             (Some(on), Some(w)) => Some(Expr::Binary {
@@ -8622,17 +8611,20 @@ impl Parser {
             (Some(on), None) => Some(on),
             (None, w) => w,
         };
-        // v7.39 (round 413) — MySQL `UPDATE … [ORDER BY …] [LIMIT n]`. PG
-        // has no such clause on UPDATE, so this is accepted only under the
-        // MySQL dialect; a PG session's `UPDATE … ORDER BY …` still errors.
+        // MySQL's `UPDATE … [ORDER BY …] [LIMIT n]`, which PG refuses
         let update_order_limit = self.parse_mysql_dml_order_limit("UPDATE")?;
         let mut returning = self.parse_optional_returning()?;
-        // v7.39 (round 533) — kept for the engine, which can resolve the
-        // UNQUALIFIED leaves this lowering has to leave alone.
+        // kept for the engine, which resolves the unqualified leaves left here
         let from_sources = from_clause.as_ref().map(|fc| {
             alloc::boxed::Box::new(crate::ast::UpdateFromSources {
                 from: fc.clone(),
                 sub_where: sub_where.clone(),
+                written: pg_form.then(|| {
+                    Box::new(crate::ast::WrittenDml {
+                        assignments: assignments.clone(),
+                        returning: returning.clone(),
+                    })
+                }),
             })
         });
         let (assignments, where_) = if let Some(fc) = from_clause {
@@ -8936,14 +8928,14 @@ impl Parser {
         } else {
             None
         };
-        // v7.39 (round 432) — MySQL's `DELETE … [ORDER BY …] [LIMIT n]`,
-        // read before RETURNING (MariaDB's own extension trails the LIMIT).
+        // MySQL's `DELETE … [ORDER BY …] [LIMIT n]`, read before RETURNING
         let delete_order_limit = self.parse_mysql_dml_order_limit("DELETE")?;
         let mut returning = self.parse_optional_returning()?;
         let using = using_clause.as_ref().map(|fc| {
             alloc::boxed::Box::new(crate::ast::UpdateFromSources {
                 from: fc.clone(),
                 sub_where: where_.clone(),
+                written: None,
             })
         });
         let where_ = if let Some(fc) = using_clause {

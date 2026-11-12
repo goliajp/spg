@@ -798,50 +798,17 @@ pub(crate) fn substitute_arguments(
 fn substitute_params(stmt: &mut Statement, params: Params<'_>) -> Result<(), EngineError> {
     match stmt {
         Statement::Select(s) => substitute_select(s, params)?,
-        Statement::Insert(ins) => {
-            for row in &mut ins.rows {
-                for e in row {
-                    substitute_expr(e, params)?;
-                }
-            }
-            // ON CONFLICT DO UPDATE assignments / WHERE can carry
-            // placeholders too (`… DO UPDATE SET reason = $2` —
-            // mailrs embed round-12).
-            if let Some(clause) = &mut ins.on_conflict
-                && let spg_sql::ast::OnConflictAction::Update {
-                    assignments,
-                    where_,
-                } = &mut clause.action
-            {
-                for (_, e) in assignments.iter_mut() {
-                    substitute_expr(e, params)?;
-                }
-                if let Some(w) = where_ {
-                    substitute_expr(w, params)?;
-                }
-            }
-            // v7.33 (A1) — `INSERT INTO t SELECT … WHERE x = $1`: the
-            // inner SELECT carries placeholders too. Without this a
-            // prepared INSERT…SELECT hit the inner SELECT with an
-            // unbound `$N` (reachable now the server WALs prepared
-            // writes — bind-final render walks the same statement).
-            if let Some(sel) = &mut ins.select_source {
+        // every slot of a write: its WITH, RETURNING and the sources an
+        // UPDATE … FROM / DELETE … USING carries as written
+        Statement::Insert(i) => {
+            walk_insert_exprs_mut(i, &mut |e| substitute_expr(e, params))?;
+            // and the LIMIT / OFFSET of an INSERT … SELECT
+            if let Some(sel) = &mut i.select_source {
                 substitute_select(sel, params)?;
             }
         }
-        Statement::Update(u) => {
-            for (_, e) in &mut u.assignments {
-                substitute_expr(e, params)?;
-            }
-            if let Some(w) = &mut u.where_ {
-                substitute_expr(w, params)?;
-            }
-        }
-        Statement::Delete(d) => {
-            if let Some(w) = &mut d.where_ {
-                substitute_expr(w, params)?;
-            }
-        }
+        Statement::Update(u) => walk_update_exprs_mut(u, &mut |e| substitute_expr(e, params))?,
+        Statement::Delete(d) => walk_delete_exprs_mut(d, &mut |e| substitute_expr(e, params))?,
         // v7.39 (round 225) — the EXPLAIN body is a whole Statement now
         // (SELECT or DML); recurse through the generic walker.
         Statement::Explain(e) => substitute_params(&mut e.inner, params)?,
@@ -989,6 +956,7 @@ pub(crate) fn walk_update_exprs_mut(
     if let Some(w) = &mut upd.where_ {
         f(w)?;
     }
+    walk_sources_mut(upd.from_sources.as_deref_mut(), f)?;
     if let Some(items) = &mut upd.returning {
         for it in items.iter_mut() {
             if let SelectItem::Expr { expr, .. } = it {
@@ -1016,6 +984,7 @@ pub(crate) fn walk_delete_exprs_mut(
     if let Some(w) = &mut del.where_ {
         f(w)?;
     }
+    walk_sources_mut(del.using.as_deref_mut(), f)?;
     if let Some(items) = &mut del.returning {
         for it in items.iter_mut() {
             if let SelectItem::Expr { expr, .. } = it {
@@ -1024,6 +993,32 @@ pub(crate) fn walk_delete_exprs_mut(
         }
     }
     Ok(())
+}
+
+/// The sources an UPDATE … FROM / DELETE … USING keeps: its WHERE and its
+/// SET and RETURNING as written, which the statement's text is printed from.
+pub(crate) fn source_exprs(
+    src: Option<&mut spg_sql::ast::UpdateFromSources>,
+) -> alloc::vec::Vec<&mut Expr> {
+    let Some(src) = src else {
+        return alloc::vec::Vec::new();
+    };
+    let mut out: alloc::vec::Vec<&mut Expr> = src.sub_where.iter_mut().collect();
+    if let Some(w) = src.written.as_deref_mut() {
+        out.extend(w.assignments.iter_mut().map(|(_, e)| e));
+        out.extend(w.returning.iter_mut().flatten().filter_map(|it| match it {
+            SelectItem::Expr { expr, .. } => Some(expr),
+            _ => None,
+        }));
+    }
+    out
+}
+
+fn walk_sources_mut(
+    src: Option<&mut spg_sql::ast::UpdateFromSources>,
+    f: &mut impl FnMut(&mut Expr) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    source_exprs(src).into_iter().try_for_each(f)
 }
 
 /// v7.39 (round 149) — walk every Expr slot in a MERGE body: the ON
