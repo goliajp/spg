@@ -45,39 +45,14 @@ pub(crate) fn block_writes(f: &FunctionDef, block: &spg_sql::ast::PlPgSqlBlock) 
 }
 
 impl Engine {
-    /// Whether `s` calls a function [`changes_state`] says may change it: a
-    /// read streams its rows before it evaluates them, too late to write.
-    pub(crate) fn read_calls_changing_function(&self, s: &spg_sql::ast::SelectStatement) -> bool {
-        !crate::stmt_sequences::open() && self.calls_changing_function(s)
-    }
-
-    /// Whether `s` calls a function [`changes_state`] says may change it.
-    pub(crate) fn calls_changing_function(&self, s: &spg_sql::ast::SelectStatement) -> bool {
-        let cat = self.active_catalog();
-        if cat.functions().is_empty() {
-            return false;
-        }
-        let Ok(tokens) = spg_sql::lexer::tokenize(&alloc::string::ToString::to_string(s)) else {
-            return false;
-        };
-        tokens.windows(2).any(|w| match w {
-            [
-                spg_sql::lexer::Token::Ident(f),
-                spg_sql::lexer::Token::LParen,
-            ] => cat
-                .functions_on_path(f)
-                .iter()
-                .any(|d| changes_state(cat, d)),
-            _ => false,
-        })
-    }
-
     /// Each call in a SELECT's list to a function whose body writes, run now.
     pub(crate) fn pre_resolve_writing_calls(
         &mut self,
         stmt: &mut Statement,
     ) -> Result<(), EngineError> {
         let s = match stmt {
+            // a data-modifying WITH query runs first, the calls after it
+            Statement::Select(s) if s.ctes.iter().any(|c| c.body.is_modifying()) => return Ok(()),
             Statement::Select(s) => s,
             // an INSERT's source, run before its rows are written
             Statement::Insert(i) => match i.select_source.as_deref_mut() {
@@ -90,7 +65,7 @@ impl Engine {
     }
 
     /// Each call in `s`, a subquery's first, to a function that writes, run.
-    fn resolve_select_writing_calls(
+    pub(crate) fn resolve_select_writing_calls(
         &mut self,
         s: &mut spg_sql::ast::SelectStatement,
     ) -> Result<(), EngineError> {

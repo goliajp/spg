@@ -1005,6 +1005,7 @@ mod e2e_window_ext;
 mod e2e_window_frames;
 mod e2e_window_grouping_920;
 mod e2e_window_sqlstate_wire_round230;
+mod e2e_writing_call_after_cte_920;
 mod e2e_writing_call_ctes_920;
 mod e2e_writing_call_union_920;
 mod e2e_writing_calls_dml_920;

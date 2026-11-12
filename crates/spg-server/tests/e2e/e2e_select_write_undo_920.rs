@@ -24,7 +24,7 @@ fn a_select_that_wrote_and_failed_leaves_nothing() {
     }
     for sql in [
         "with c as (insert into src values (9) returning k) select k, w(2), 1/(k-9) from c",
-        "with c as (insert into src values (9) returning k) select w((select k from c))",
+        "with c as (insert into src values (9) returning k) select w(k), 1/(k-9) from c",
         "select w(k), 1/(k-1) from src",
         "select w(1) / (select count(*)::int - 1 from src)",
         "select lo_from_bytea(9100, 'x'), 1/(select count(*)::int - 1 from src)",

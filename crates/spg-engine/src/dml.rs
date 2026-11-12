@@ -6535,10 +6535,8 @@ impl Engine {
         })
     }
 
-    /// SELECT with a data-modifying CTE body (`WITH d AS (DELETE …
-    /// RETURNING …) SELECT … FROM d`) — the writes must land
-    /// transactionally, so the outer SELECT routes through the
-    /// same &mut temp-table machinery the DML outers use.
+    /// SELECT with a data-modifying CTE body (`WITH d AS (DELETE … RETURNING …)
+    /// SELECT … FROM d`), through the temp tables the DML outers use.
     pub(crate) fn exec_select_with_modifying_ctes(
         &mut self,
         mut stmt: spg_sql::ast::SelectStatement,
@@ -6558,7 +6556,11 @@ impl Engine {
             crate::acl::collect_read_tables(&stmt, &mut reads);
             shadow_rename_leak_check(&shadow_renames, &reads)?;
         }
-        self.run_with_cte_temps(&cte_defs, |engine| engine.exec_select_cancel(&stmt, cancel))
+        // its calls that write run once the WITH queries have
+        self.run_with_cte_temps(&cte_defs, |engine| {
+            engine.resolve_select_writing_calls(&mut stmt)?;
+            engine.exec_select_cancel(&stmt, cancel)
+        })
     }
 
     /// v7.39 (round 149) — MERGE counterpart of `exec_insert_with_ctes`.
@@ -6616,13 +6618,9 @@ impl Engine {
         })
     }
 
-    /// v7.37.43-T4.4 — install each CTE alias as a temp table on
-    /// the active catalog (running modifying CTE bodies through
-    /// `self` so writes land transactionally), execute the
-    /// caller-supplied closure, then drop every CTE temp table
-    /// regardless of success or failure (RAII-style cleanup
-    /// keeps the catalog in a consistent shape after the outer
-    /// statement returns).
+    /// Each CTE as a temp table on the active catalog (a modifying body run
+    /// through `self`), then `body`, then the temp tables dropped whatever
+    /// `body` returned.
     fn run_with_cte_temps<F>(
         &mut self,
         ctes: &[spg_sql::ast::Cte],
