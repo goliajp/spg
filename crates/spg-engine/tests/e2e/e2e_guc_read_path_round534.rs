@@ -103,8 +103,8 @@ fn round534_unit_bearing_defaults_render_as_pg_renders_them() {
     );
     assert_eq!(
         text(&mut e, "SELECT current_setting('wal_buffers')"),
-        // -1 means "derive it", and a non-positive value prints bare.
-        "-1"
+        // derived at startup from the default shared_buffers, as on PG 18.6
+        "4MB"
     );
 }
 

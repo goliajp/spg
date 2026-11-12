@@ -19140,6 +19140,7 @@ fn pg_guc_row(
     };
     let reset = host.as_ref().map_or(boot, |(v, _)| v.as_str());
     let setting = overridden.unwrap_or_else(|| reset.into());
+    let compiled = crate::guc_catalog::boot::compiled_in_unit(name).unwrap_or(boot);
     let unit = if unit.is_empty() {
         Value::Null
     } else {
@@ -19158,7 +19159,7 @@ fn pg_guc_row(
         Value::Null, // min_val
         Value::Null, // max_val
         crate::guc_values::enumvals(name),
-        Value::text::<String>(boot.into()),
+        Value::text::<String>(compiled.into()),
         Value::text::<String>(reset.into()),
         Value::Null,        // sourcefile
         Value::Null,        // sourceline
@@ -19269,10 +19270,7 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
         if defaults.iter().any(|(n, ..)| (*n).eq_ignore_ascii_case(k)) {
             continue;
         }
-        // v7.38.18 (C5) — and not a second row for one PG18 knows about
-        // either. This loop used to see every name outside SPG's own
-        // thirty-one as unknown; now that the PG18 table is reported
-        // too, `SET random_page_cost = 3` produced the parameter twice.
+        // nor a second row for one PG18 knows about (`SET random_page_cost`)
         if crate::guc_catalog::guc_context(k).is_some() {
             continue;
         }
@@ -19282,13 +19280,7 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
         if k.contains('.') {
             continue;
         }
-        // v7.40.12 — nor the reserved `__spg_` keys. Their own doc
-        // comment says the prefix "keeps it out of the user-visible GUC
-        // namespace", and this loop was the place that did not honour
-        // it: every wire connection sets `__spg_session_user`, so every
-        // wire connection had a `pg_settings` row PG has no name for.
-        // It hid a real gap, too — the row count matched PG's 399 while
-        // the inventory was one PG name short.
+        // nor the reserved `__spg_` keys, kept out of the visible namespace
         if k.starts_with("__spg_") {
             continue;
         }

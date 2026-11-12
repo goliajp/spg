@@ -9,13 +9,8 @@
 //!   SET archive_command = 'x'                  -> cannot be changed now
 //!   pg_settings WHERE name='archive_command'   -> 0 rows (it does not)
 //!
-//! Round 474's argument was that reporting a knob tells a tuning tool
-//! that turning it does something. But `SHOW` was already reporting it
-//! and `SET` was already answering for it, so the row's absence made
-//! `pg_settings` the odd one out rather than the careful one — and a
-//! tool that enumerates settings saw 31 where PG18 has 398. The comment
-//! in `execute.rs` even claimed the two could "never disagree on which
-//! params exist", which was false for 367 names.
+//! `SHOW` and `SET` already answered for every name, so `pg_settings`
+//! lists them all too (398, as PG18 does, not SPG's own 31).
 //!
 //! So this table now carries what a report needs — context, boot value,
 //! vartype, category, unit — read from a live PG 18.4, and both surfaces
@@ -31,6 +26,8 @@
 //!
 //! Extracted from a live PG 18 (`select name, vartype, context from
 //! pg_settings`), 398 rows: user 151, sighup 104, postmaster 69, superuser 48, internal 20, superuser-backend 4, backend 2.
+
+pub(crate) mod boot;
 
 /// `(name, context)` for every PG18 configuration parameter.
 ///
@@ -533,11 +530,11 @@ pub(crate) const PG_GUC_CONTEXTS: &[(&str, &str, &str, &str, &str, &str, &str, &
     (
         "commit_timestamp_buffers",
         "postmaster",
-        "0",
+        "256kB",
         "integer",
         "Resource Usage / Memory",
         "8kB",
-        "0",
+        "32",
         "Sets the size of the dedicated buffer pool used for the commit timestamp cache.",
     ),
     (
@@ -1413,11 +1410,11 @@ pub(crate) const PG_GUC_CONTEXTS: &[(&str, &str, &str, &str, &str, &str, &str, &
     (
         "huge_pages_status",
         "internal",
-        "unknown",
+        "off",
         "enum",
         "Preset Options",
         "",
-        "unknown",
+        "off",
         "Indicates the status of huge pages.",
     ),
     (
@@ -1553,11 +1550,11 @@ pub(crate) const PG_GUC_CONTEXTS: &[(&str, &str, &str, &str, &str, &str, &str, &
     (
         "io_max_concurrency",
         "postmaster",
-        "-1",
+        "64",
         "integer",
         "Resource Usage / I/O",
         "",
-        "-1",
+        "64",
         "Max number of IOs that one process can execute simultaneously.",
     ),
     (
@@ -3229,11 +3226,11 @@ pub(crate) const PG_GUC_CONTEXTS: &[(&str, &str, &str, &str, &str, &str, &str, &
     (
         "subtransaction_buffers",
         "postmaster",
-        "0",
+        "256kB",
         "integer",
         "Resource Usage / Memory",
         "8kB",
-        "0",
+        "32",
         "Sets the size of the dedicated buffer pool used for the subtransaction cache.",
     ),
     (
@@ -3549,11 +3546,11 @@ pub(crate) const PG_GUC_CONTEXTS: &[(&str, &str, &str, &str, &str, &str, &str, &
     (
         "transaction_buffers",
         "postmaster",
-        "0",
+        "256kB",
         "integer",
         "Resource Usage / Memory",
         "8kB",
-        "0",
+        "32",
         "Sets the size of the dedicated buffer pool used for the transaction status cache.",
     ),
     (
@@ -3799,11 +3796,11 @@ pub(crate) const PG_GUC_CONTEXTS: &[(&str, &str, &str, &str, &str, &str, &str, &
     (
         "wal_buffers",
         "postmaster",
-        "-1",
+        "4MB",
         "integer",
         "Write-Ahead Log / Settings",
         "8kB",
-        "-1",
+        "512",
         "Sets the number of disk-page buffers in shared memory for WAL.",
     ),
     (
