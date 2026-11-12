@@ -132,6 +132,7 @@ fn select_text(
                 && j.table.jsonb_each_text_arg.is_none()
                 && j.table.table_fn_call.is_none()
         }) && from.primary.lateral_subquery.is_none()
+            && from.primary.rows_from.is_none()
             && from.primary.unnest_expr.is_none()
             && from.primary.generate_series_args.is_none()
     });
