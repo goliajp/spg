@@ -114,6 +114,7 @@ impl fmt::Display for DeleteStatement {
         let alias = self.alias.as_deref();
         write_target(f, &self.table, self.table_qualified, self.only, alias)?;
         write_where(f, self.where_.as_ref())?;
+        write_order_limit(f, self.order_limit.as_deref())?;
         write_returning(self.returning.as_deref(), f)
     }
 }
