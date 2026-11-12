@@ -24,6 +24,8 @@ pub(crate) struct MergeWritten {
     pub updates: BTreeMap<usize, (Vec<Value<'static>>, Row<'static>)>,
     pub deletes: BTreeMap<usize, Row<'static>>,
     pub inserts: BTreeMap<usize, Vec<Value<'static>>>,
+    /// The columns the UPDATE actions set.
+    pub set: Vec<String>,
 }
 
 type RowTriggers = Vec<(spg_storage::FunctionDef, Vec<String>, String, String)>;
@@ -45,7 +47,7 @@ impl Engine {
         written: &MergeWritten,
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
-        let updated = self.snapshot_update_row_triggers(table, "AFTER");
+        let updated = self.update_triggers(table, "AFTER", &written.set);
         let deleted = self.after_row_triggers(table, "DELETE");
         let inserted = self.after_row_triggers(table, "INSERT");
         if updated.is_empty() && deleted.is_empty() && inserted.is_empty() {

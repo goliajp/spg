@@ -138,6 +138,7 @@ mod session_scope;
 mod transition_tables;
 mod trigger_when;
 mod type_acl;
+mod update_of;
 mod user_casts;
 mod user_operators;
 mod user_type_arrays;
@@ -1156,14 +1157,9 @@ pub(crate) struct SessionBag {
     pub(crate) foreign_key_checks: bool,
     pub(crate) pending_foreign_keys:
         Vec<(alloc::string::String, spg_sql::ast::ForeignKeyConstraint)>,
-    /// v7.39 (read01 round 46) — NOTICEs raised by the statement now
-    /// executing. PG emits a NoticeResponse whenever an `IF EXISTS` /
-    /// `IF NOT EXISTS` clause makes it skip work ("table \"t\" does not
-    /// exist, skipping"). The engine appends the PG-worded text here;
-    /// the caller drains it with [`Engine::take_notices`] after each
-    /// statement (pgwire turns each into an 'N' message, embedded
-    /// callers can ignore or surface them). Cleared at the start of
-    /// every statement so a notice never leaks into the next one.
+    /// The NOTICEs the statement now executing raised (an `IF EXISTS` that
+    /// skipped work, say), drained by [`Engine::take_notices`] after it and
+    /// cleared before the next, so none leaks into another statement.
     pub(crate) pending_notices: Vec<Notice>,
     /// 9.0.0 (A4b) — the `CONTEXT:` line the last statement's error
     /// carries, when it was raised inside a PL/pgSQL body.

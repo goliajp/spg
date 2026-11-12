@@ -41,8 +41,8 @@ impl Engine {
         let (table, event) = (step.child_table(), event_of(step));
         let keeps = (self.active_catalog().triggers().iter())
             .any(|t| t.table == table && has_transitions(t));
-        let before = self.fk_row_triggers(table, event, "BEFORE");
-        let after = self.fk_row_triggers(table, event, "AFTER");
+        let before = self.fk_row_triggers(step, "BEFORE");
+        let after = self.fk_row_triggers(step, "AFTER");
         let (gone, images) = if before.is_empty() && after.is_empty() {
             let gone: Vec<_> = match step.deletes() {
                 Some((_, positions)) => match self.active_catalog().get(table) {

@@ -62,16 +62,12 @@ impl Engine {
     pub(crate) fn before_update_rows(
         &mut self,
         (table, qualified): (&str, bool),
-        columns: &[ColumnSchema],
+        (columns, set): (&[ColumnSchema], &[String]),
         session_cfg: Option<&str>,
         planned: Vec<(usize, Vec<Value<'static>>)>,
         mysql: bool,
     ) -> Result<Vec<(usize, Vec<Value<'static>>)>, EngineError> {
-        if planned.is_empty()
-            || self
-                .snapshot_update_row_triggers(table, "BEFORE")
-                .is_empty()
-        {
+        if planned.is_empty() || self.update_triggers(table, "BEFORE", set).is_empty() {
             return Ok(planned);
         }
         let olds: Vec<Vec<Value<'static>>> =
@@ -87,7 +83,8 @@ impl Engine {
             .zip(olds)
             .map(|((p, n), o)| (p, n, o))
             .collect();
-        let kept = self.before_upsert_updates(table, columns, session_cfg, pending, mysql)?;
+        let kept =
+            self.before_upsert_updates(table, (columns, set), session_cfg, pending, mysql)?;
         Ok(kept.into_iter().map(|(pos, new, _)| (pos, new)).collect())
     }
 
@@ -95,12 +92,12 @@ impl Engine {
     pub(crate) fn before_upsert_updates(
         &mut self,
         table: &str,
-        columns: &[ColumnSchema],
+        (columns, set): (&[ColumnSchema], &[String]),
         session_cfg: Option<&str>,
         pending: Vec<Upsert>,
         mysql: bool,
     ) -> Result<Vec<Upsert>, EngineError> {
-        let list = self.snapshot_update_row_triggers(table, "BEFORE");
+        let list = self.update_triggers(table, "BEFORE", set);
         if list.is_empty() || pending.is_empty() {
             return Ok(pending);
         }
@@ -137,11 +134,11 @@ impl Engine {
     pub(crate) fn after_upsert_updates(
         &mut self,
         table: &str,
-        columns: &[ColumnSchema],
+        (columns, set): (&[ColumnSchema], &[String]),
         session_cfg: Option<&str>,
         pairs: Vec<(Vec<Value<'static>>, Vec<Value<'static>>)>,
     ) -> Result<(), EngineError> {
-        let list = self.snapshot_update_row_triggers(table, "AFTER");
+        let list = self.update_triggers(table, "AFTER", set);
         if list.is_empty() {
             return Ok(());
         }

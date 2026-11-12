@@ -3270,35 +3270,6 @@ pub(crate) fn enforce_unique_updates(
     Ok(())
 }
 
-/// v7.13.0 — `UPDATE OF cols` filter helper (mailrs round-5 G7).
-/// Returns `true` when at least one of `filter_cols` has a
-/// different value in `new_row` vs `old_row`. Column lookup is
-/// case-insensitive against `schema_cols`; unknown filter columns
-/// are treated as "not changed" (the trigger therefore won't
-/// fire on them — surfacing a parse-time error would be too
-/// strict for catalog reloads where the schema may have drifted).
-pub(crate) fn any_column_changed(
-    filter_cols: &[String],
-    schema_cols: &[ColumnSchema],
-    old_row: &Row<'static>,
-    new_row: &Row<'static>,
-) -> bool {
-    for col_name in filter_cols {
-        let Some(pos) = schema_cols
-            .iter()
-            .position(|c| c.name.eq_ignore_ascii_case(col_name))
-        else {
-            continue;
-        };
-        let old_v = old_row.values.get(pos);
-        let new_v = new_row.values.get(pos);
-        if old_v != new_v {
-            return true;
-        }
-    }
-    false
-}
-
 /// v7.39 (read01 round 117) — PG's "Failing row contains (...)" tuple text,
 /// shared by the 23514 (CHECK) and 23502 (NOT NULL) DETAIL lines. Each cell is
 /// rendered as PG prints it in a row constructor: a JSON `null` → `null`, text

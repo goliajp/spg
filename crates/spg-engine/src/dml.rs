@@ -704,13 +704,12 @@ use spg_storage::{ColumnSchema, DataType, Row, StorageError, Value};
 use crate::auto_counter::{SeqCounter, auto_cursor_seed, column_counter_sequence, pg_next_auto};
 use crate::eval::{EvalContext, EvalError};
 use crate::{
-    CancelToken, Engine, EngineError, QueryResult, any_column_changed,
-    apply_on_conflict_assignments, canonicalize_set_value, check_unsigned_range, coerce_value,
-    enforce_check_constraints, enforce_enum_label, enforce_fk_inserts, enforce_not_null,
-    enforce_unique_index_inserts, enforce_unique_updates, enforce_uniqueness_inserts, eval,
-    eval_runtime_default_free, expr_has_subquery, literal_expr_to_value,
-    lookup_row_position_by_keys, resolve_column_default_free, triggers, try_index_seek_positions,
-    try_pk_predicate,
+    CancelToken, Engine, EngineError, QueryResult, apply_on_conflict_assignments,
+    canonicalize_set_value, check_unsigned_range, coerce_value, enforce_check_constraints,
+    enforce_enum_label, enforce_fk_inserts, enforce_not_null, enforce_unique_index_inserts,
+    enforce_unique_updates, enforce_uniqueness_inserts, eval, eval_runtime_default_free,
+    expr_has_subquery, literal_expr_to_value, lookup_row_position_by_keys,
+    resolve_column_default_free, triggers, try_index_seek_positions, try_pk_predicate,
 };
 
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
@@ -1101,13 +1100,8 @@ impl Engine {
     ) -> Result<Option<Row<'static>>, EngineError> {
         let mut row = new_row;
         let trigger_reader = self.reader_for(table_name, list.iter().map(|(fd, ..)| fd));
-        for (fd, filter, when, tgname) in list {
-            if !filter.is_empty()
-                && let (Some(new), Some(old)) = (row.as_ref(), old_row)
-                && !any_column_changed(filter, schema_cols, old, new)
-            {
-                continue;
-            }
+        // an `UPDATE OF` list was answered when `list` was taken
+        for (fd, _, when, tgname) in list {
             if !triggers::trigger_when_holds(when, row.as_ref(), old_row, schema_cols)? {
                 continue;
             }
@@ -1600,16 +1594,11 @@ impl Engine {
             });
         }
         self.check_published_leaves(&stmt.table, crate::publications::Change::Update)?;
-        // v7.12.5 — snapshot BEFORE/AFTER UPDATE row triggers + the
-        // session FTS config before the table mut-borrow opens (the
-        // INSERT path uses the same pattern). Empty vecs are the
-        // common "no triggers on this table" fast path.
-        // v7.13.0 — UPDATE triggers carry an optional `UPDATE OF
-        // cols` filter. The filter is paired with each function so
-        // the per-row fire loop can skip when no listed column
-        // actually differs between OLD and NEW.
-        let before_update_triggers = self.snapshot_update_row_triggers(&stmt.table, "BEFORE");
-        let after_update_triggers = self.snapshot_update_row_triggers(&stmt.table, "AFTER");
+        // the row triggers and the session's text search config, taken
+        // before the table is borrowed mutably
+        let set: Vec<String> = stmt.assignments.iter().map(|(c, _)| c.clone()).collect();
+        let before_update_triggers = self.update_triggers(&stmt.table, "BEFORE", &set);
+        let after_update_triggers = self.update_triggers(&stmt.table, "AFTER", &set);
         let trigger_session_cfg: Option<String> = self
             .sess()
             .session_params
@@ -2059,7 +2048,7 @@ impl Engine {
         }
         let (cfg, mysql) = (trigger_session_cfg.as_deref(), self.sess().speaks_mysql);
         let target = (stmt.table.as_str(), stmt.table_qualified);
-        planned = self.before_update_rows(target, schema_cols, cfg, planned, mysql)?;
+        planned = self.before_update_rows(target, (schema_cols, &set), cfg, planned, mysql)?;
         let plan_with_old = self.check_update_plan(
             &stmt.table,
             stmt.table_qualified,
@@ -2333,12 +2322,7 @@ impl Engine {
                 versions.push(returning::Version::at(table, at));
                 old_versions.push(was);
             }
-            for (fd, filter, when, tgname) in &after_update_triggers {
-                if !filter.is_empty()
-                    && !any_column_changed(filter, schema_cols, &old_row, &new_row)
-                {
-                    continue;
-                }
+            for (fd, _, when, tgname) in &after_update_triggers {
                 // v7.39 (round 138) — WHEN filter over OLD / NEW.
                 if !triggers::trigger_when_holds(when, Some(&new_row), Some(&old_row), schema_cols)?
                 {
@@ -3272,9 +3256,17 @@ impl Engine {
             .session_params
             .get("default_text_search_config")
             .cloned();
+        // every UPDATE action's columns count for every updated row
+        let merge_set: Vec<String> = (stmt.clauses.iter())
+            .filter_map(|c| match &c.action {
+                spg_sql::ast::MergeAction::Update { assignments } => Some(assignments),
+                _ => None,
+            })
+            .flat_map(|a| a.iter().map(|(col, _)| col.clone()))
+            .collect();
         let (before_update_trg, after_update_trg) = (
-            self.snapshot_update_row_triggers(&stmt.target, "BEFORE"),
-            self.snapshot_update_row_triggers(&stmt.target, "AFTER"),
+            self.update_triggers(&stmt.target, "BEFORE", &merge_set),
+            self.update_triggers(&stmt.target, "AFTER", &merge_set),
         );
         // A DELETE trigger has no `UPDATE OF` column filter; the shared
         // firing loop takes one list shape.
@@ -3480,6 +3472,7 @@ impl Engine {
                 .filter(|(pos, _)| delete_indices.contains(pos))
                 .collect(),
             inserts: alloc::collections::BTreeMap::new(),
+            set: merge_set,
         };
         let after_inserts = !self
             .snapshot_row_triggers(&stmt.target, "INSERT", "AFTER")
@@ -5440,9 +5433,15 @@ impl Engine {
             }
             None => (Vec::new(), 0usize),
         };
+        let upsert_set: Vec<String> = match stmt.on_conflict.as_ref().map(|c| &c.action) {
+            Some(spg_sql::ast::OnConflictAction::Update { assignments, .. }) => {
+                assignments.iter().map(|(c, _)| c.clone()).collect()
+            }
+            _ => Vec::new(),
+        };
         let mut pending_updates = self.before_upsert_updates(
             &stmt.table,
-            column_meta,
+            (column_meta, &upsert_set),
             trigger_session_cfg.as_deref(),
             pending_updates,
             insert_mysql_dialect,
@@ -5655,7 +5654,7 @@ impl Engine {
         let _ = (skipped_count, table);
         let cfg = trigger_session_cfg.as_deref();
         self.fire_fk_before(&stmt.table, &[], CancelToken::none())?;
-        self.after_upsert_updates(&stmt.table, column_meta, cfg, upsert_written)?;
+        self.after_upsert_updates(&stmt.table, (column_meta, &upsert_set), cfg, upsert_written)?;
         self.finish_insert(
             InsertTarget {
                 table: &stmt.table,

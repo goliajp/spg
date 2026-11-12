@@ -57,14 +57,26 @@ fn planned(
 }
 
 impl Engine {
-    /// The row triggers on `table` for `event` at `timing`.
-    pub(crate) fn fk_row_triggers(&self, table: &str, event: &str, timing: &str) -> TriggerList {
-        if event == "UPDATE" {
-            return self.snapshot_update_row_triggers(table, timing);
+    /// The child's row triggers at `timing` that `step` fires: an action's
+    /// UPDATE sets the key columns, which `UPDATE OF` asks after.
+    pub(crate) fn fk_row_triggers(&self, step: &FkChildStep, timing: &str) -> TriggerList {
+        let table = step.child_table();
+        if let FkChildAction::SetNull { columns, .. } | FkChildAction::SetDefault { columns, .. } =
+            step.action()
+        {
+            let set: Vec<String> = match self.active_catalog().get(table) {
+                Some(t) => (columns.iter())
+                    .map(|&c| t.schema().columns[c].name.clone())
+                    .collect(),
+                None => Vec::new(),
+            };
+            return self.update_triggers(table, timing, &set);
         }
-        (self.snapshot_row_triggers(table, event, timing).into_iter())
-            .map(|(fd, when, name)| (fd, Vec::new(), when, name))
-            .collect()
+        (self
+            .snapshot_row_triggers(table, "DELETE", timing)
+            .into_iter())
+        .map(|(fd, when, name)| (fd, Vec::new(), when, name))
+        .collect()
     }
 
     /// Write `step` through the child's row triggers `before` and `after`;
@@ -72,8 +84,8 @@ impl Engine {
     pub(crate) fn write_fk_rows(
         &mut self,
         step: &FkChildStep,
-        mut before: TriggerList,
-        mut after: TriggerList,
+        before: TriggerList,
+        after: TriggerList,
     ) -> Result<(Vec<Vec<Value<'static>>>, RowImages), EngineError> {
         let (table, event) = (step.child_table(), event_of(step));
         let missing = || {
@@ -83,18 +95,6 @@ impl Engine {
         };
         let (columns, rows) = {
             let t = self.active_catalog().get(table).ok_or_else(missing)?;
-            // an action's UPDATE sets its key columns: `UPDATE OF` asks
-            // after those, not after what a BEFORE trigger changed
-            if let FkChildAction::SetNull { columns, .. }
-            | FkChildAction::SetDefault { columns, .. } = step.action()
-            {
-                let set = |f: &String| {
-                    (columns.iter()).any(|&c| t.schema().columns[c].name.eq_ignore_ascii_case(f))
-                };
-                for list in [&mut before, &mut after] {
-                    list.retain(|(_, of, ..)| of.is_empty() || of.iter().any(set));
-                }
-            }
             let rows: Vec<_> = (planned(t, step.action()).into_iter())
                 .map(|(p, new)| (p, t.rows()[p].clone(), new.map(Row::new)))
                 .collect();
