@@ -771,6 +771,7 @@ mod plpgsql_declare;
 mod plpgsql_diagnostics;
 mod plpgsql_foreach;
 mod plpgsql_into;
+mod plpgsql_return_query;
 mod prefix_ops;
 mod publication;
 mod recursive_cte;
@@ -7395,11 +7396,10 @@ impl Parser {
                 let sql = self.parse_expr(0)?;
                 return Ok(PlPgSqlStmtKind::ReturnQueryExecute { sql });
             }
-            // Bare RETURN QUERY <select>. If the current token is
-            // not already SELECT (e.g., the user wrote `RETURN QUERY
-            // <projection> FROM ...` in a shorthand — rare but PG
-            // accepts a bare projection here), splice one in. Same
-            // trick as PERFORM.
+            if let Some(s) = self.parse_return_query_write()? {
+                return Ok(PlPgSqlStmtKind::ReturnQuery(Box::new(s)));
+            }
+            // a bare projection gets its SELECT spliced in, as PERFORM's does
             if !matches!(self.peek(), Token::Select) {
                 self.tokens.insert(self.pos, Token::Select);
             }
@@ -7410,9 +7410,6 @@ impl Parser {
                     self.peek()
                 )));
             };
-            // v7.39 (read01 round 66) — a REAL statement now. It used to desugar
-            // to an embedded side-effect SELECT whose rows were DISCARDED, which
-            // in a SETOF function is the entire answer thrown away.
             return Ok(PlPgSqlStmtKind::ReturnQuery(Box::new(s)));
         }
         // Fall through: parse a full expression.

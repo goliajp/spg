@@ -65,3 +65,34 @@ pub(crate) fn as_plpgsql(def: &FunctionDef) -> Option<FunctionDef> {
     out.body = alloc::format!("{declare}BEGIN {} END", lines.join(" "));
     Some(out)
 }
+
+/// `def` as a PL/pgSQL function, when it is a set-returning SQL function
+/// whose body writes: each statement in turn, the last one's rows its set.
+pub(crate) fn as_plpgsql_setof(def: &FunctionDef) -> Option<FunctionDef> {
+    let lower = def.returns.trim().to_ascii_lowercase();
+    if !def.language.eq_ignore_ascii_case("sql")
+        || !(lower.starts_with("setof") || lower.starts_with("table"))
+    {
+        return None;
+    }
+    let stmts = spg_sql::parser::parse_statements(&def.body).ok()?;
+    let dml = |s: &Statement| {
+        matches!(
+            s,
+            Statement::Insert(_)
+                | Statement::Update(_)
+                | Statement::Delete(_)
+                | Statement::Merge(_)
+        )
+    };
+    if !stmts.iter().any(dml) {
+        return None;
+    }
+    let (last, rest) = stmts.split_last()?;
+    let mut lines: Vec<String> = rest.iter().map(|s| alloc::format!("{s};")).collect();
+    lines.push(alloc::format!("RETURN QUERY {last};"));
+    let mut out = def.clone();
+    out.language = String::from("plpgsql");
+    out.body = alloc::format!("BEGIN {} END", lines.join(" "));
+    Some(out)
+}

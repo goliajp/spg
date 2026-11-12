@@ -37,6 +37,18 @@ impl Engine {
             )));
         }
 
+        // one that writes runs where the engine is writable: the host runs
+        // the statement there, the call first (`writing_calls::from_items`)
+        if crate::writing_calls::writes_in(cat, def)
+            || crate::writing_calls::sql_bodies::as_plpgsql_setof(def).is_some()
+        {
+            let def = alloc::boxed::Box::new((*def).clone());
+            let args = arg_values.to_vec();
+            return Err(EngineError::Eval(eval::EvalError::WritingCall {
+                def,
+                args,
+            }));
+        }
         // `SETOF t` of a row type: the set's columns are t's fields
         let row_type = upper.starts_with("SETOF ").then(|| declared[6..].trim());
         let row_type = row_type.and_then(|ty| Some((ty, crate::plpgsql::row_type(cat, ty)?)));

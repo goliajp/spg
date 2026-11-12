@@ -1472,19 +1472,15 @@ pub struct Engine {
     /// held by another transaction: set by the locking pre-pass (under `&mut self`), read by the
     /// `&self` scan.
     pub(crate) lock_skip_rows: alloc::vec::Vec<(String, alloc::collections::BTreeSet<usize>)>,
-    /// 9.2.0 — catalogs a write section replaced (a transaction's old
-    /// shadow at its commit-time rebase, the committed catalog its COMMIT
-    /// installs over), dropped once the section has let the database go.
-    /// Dropping them was 14.7% of a COMMIT's time inside the section.
+    /// 9.2.0 — catalogs a write section replaced, dropped once it has let the
+    /// database go (dropping them inside was 14.7% of a COMMIT's time).
     pub(crate) section_garbage: Vec<Catalog>,
     /// 9.2.0 — the writer versions under which statements outside a
     /// transaction claimed referenced keys ([`crate::fk_claims`]), held
     /// until their rows are published.
     pub(crate) statement_fk_claims: Vec<u64>,
-    /// 9.2.0 — the `spg_stat_query` key of each statement text this
-    /// handle ran lately. A prepared statement's text was normalised again
-    /// on every execution, inside the lock every connection records
-    /// under: 3% of sentori's ingest transaction.
+    /// 9.2.0 — the `spg_stat_query` key of each statement text this handle
+    /// ran lately, not normalised again per execution under the shared lock.
     pub(crate) stat_keys: crate::lru_map::LruMap<alloc::sync::Arc<str>>,
     /// 9.2.0 — waiting for a table lock, keeping its place for its next try.
     pub(crate) rel_lock_waiting: core::sync::atomic::AtomicBool,
@@ -1494,13 +1490,14 @@ pub struct Engine {
     /// 9.2.0 — the rows this statement's first run matched, kept while it
     /// waits and runs again ([`crate::epq`]).
     pub(crate) epq: hashbrown::HashMap<crate::epq::EpqOwner, crate::epq::EpqRows>,
-    /// 9.2.0 — for the engine a catalog query runs in: the server's shared
-    /// state it was made from, which its lock observers read
-    /// ([`crate::lock_waits`]).
+    /// 9.2.0 — a catalog query's engine: the shared state it was made from,
+    /// which its lock observers read ([`crate::lock_waits`]).
     pub(crate) observed: Option<alloc::sync::Arc<crate::shared::Shared>>,
     /// 9.2.0 — the statement just run was a COMMIT an aborted transaction
     /// turned into a ROLLBACK ([`Engine::statement_ran_as_rollback`]).
     ran_as_rollback: bool,
+    /// The statement just run called a function that writes ([`Engine::statement_ran_writing_call`]).
+    pub(crate) ran_writing_call: bool,
     tx_writer_versions: BTreeMap<TxId, u64>,
     /// The autocommit statement's writer version (explicit transactions use
     /// `tx_writer_versions`), reset per `execute_in_with_cancel`.
@@ -1511,11 +1508,9 @@ pub struct Engine {
     /// 9.2.0 — the default session (id 0): an embedded host's only one, and
     /// a thread's when it acts for no session this engine knows.
     session0: SessionBag,
-    /// 9.2.0 — every other session's state. A thread acting for a session
-    /// reads and writes its entry through `sess()` / `sess_mut()`; which
-    /// entry is recorded per THREAD (see `session_scope`), not here, so
-    /// two connections never share one. A slot is emptied when its
-    /// session ends and reused by the next.
+    /// 9.2.0 — every other session's state, through `sess()` / `sess_mut()`;
+    /// which entry a thread acts for is recorded per thread (`session_scope`),
+    /// and a slot is reused once its session ends.
     sessions: Vec<Option<SessionEntry>>,
     /// Session id → its slot in `sessions`.
     session_slots: BTreeMap<u32, usize>,
@@ -1854,6 +1849,7 @@ impl Engine {
             epq: hashbrown::HashMap::new(),
             observed: None,
             ran_as_rollback: false,
+            ran_writing_call: false,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             stmt_read_view: None,
@@ -2323,6 +2319,7 @@ impl Engine {
             epq: hashbrown::HashMap::new(),
             observed: None,
             ran_as_rollback: false,
+            ran_writing_call: false,
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
                 users: alloc::sync::Arc::new(UserStore::new()),
@@ -2510,6 +2507,7 @@ impl Engine {
                     epq: hashbrown::HashMap::new(),
                     observed: None,
                     ran_as_rollback: false,
+                    ran_writing_call: false,
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),
                         users: alloc::sync::Arc::new(users),

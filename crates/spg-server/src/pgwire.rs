@@ -3018,20 +3018,19 @@ pub(crate) fn log_wire_statement(
             flush_deferred_begin(state, engine, conn_state)?;
         }
     }
-    // v7.39 (round 178) — a DML with RETURNING answers `Rows`, not
-    // `CommandOk`. Pre-r178 this let-else dropped it ("SELECT —
-    // nothing to persist"), so `INSERT … RETURNING` over pgwire /
-    // mysql-wire NEVER reached the WAL: acked writes vanished on
-    // crash (caught by the r178 restart pin). Rows from a DML-shaped
-    // text persist like any write; Rows from a real read still skip.
+    // rows answered by a DML-shaped text (`INSERT … RETURNING`), or by a
+    // statement that called a function that writes, persist as any write
     let modified_catalog = match result {
         Ok(QueryResult::CommandOk {
             modified_catalog, ..
         }) => *modified_catalog,
-        // 9.2.0 — and so does a call whose effect has to survive a crash
-        // (`nextval`, `set_config`, the large objects); see
-        // `spg_engine::LOGGED_CALL_NEEDLES`.
-        Ok(QueryResult::Rows { .. }) if crate::rows_are_logged(sql) => true,
+        // and a call whose effect has to survive a crash (`nextval`,
+        // `set_config`, the large objects; `spg_engine::LOGGED_CALL_NEEDLES`)
+        Ok(QueryResult::Rows { .. })
+            if crate::rows_are_logged(sql) || engine.statement_ran_writing_call() =>
+        {
+            true
+        }
         _ => return Ok(Logged::default()), // read / error — nothing to persist
     };
     // 9.2.0 — CREATE / ALTER / DROP SUBSCRIPTION start and stop a worker,

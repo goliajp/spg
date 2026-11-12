@@ -2205,47 +2205,24 @@ pub(crate) fn substitute_trigger_context_in_statement(
     locals: &BTreeMap<String, Value>,
     columns: &[ColumnSchema],
 ) -> Result<(), EvalError> {
+    use crate::substitute as sub;
     use spg_sql::ast::Statement;
-    let mut walk = |e: &mut Expr| whole_row::statement_expr(e, (new_row, old_row), locals, columns);
-    match stmt {
-        Statement::Insert(s) => {
-            for tuple in &mut s.rows {
-                for e in tuple {
-                    walk(e)?;
-                }
-            }
-            if let Some(source) = &mut s.select_source {
-                substitute_trigger_context_in_select(source, new_row, old_row, locals, columns)?;
-            }
-        }
-        // an UPDATE … FROM / DELETE … USING keeps its sources, which name OLD too
-        Statement::Update(s) => {
-            let sources = crate::substitute::source_exprs(s.from_sources.as_deref_mut());
-            let set = s.assignments.iter_mut().map(|(_, e)| e);
-            set.chain(s.where_.as_mut())
-                .chain(sources)
-                .try_for_each(&mut walk)?;
-        }
-        Statement::Delete(s) => {
-            let sources = crate::substitute::source_exprs(s.using.as_deref_mut());
-            s.where_.iter_mut().chain(sources).try_for_each(&mut walk)?;
-        }
-        Statement::Select(s) => {
-            substitute_trigger_context_in_select(s, new_row, old_row, locals, columns)?
-        }
-        Statement::Call { args, .. } => {
-            for e in args {
-                walk(e)?;
-            }
-        }
+    let mut walk = |e: &mut Expr| {
+        whole_row::statement_expr(e, (new_row, old_row), locals, columns).map_err(EngineError::Eval)
+    };
+    // every part of the statement: its WITH queries, FROM items' calls, the
+    // sources of an UPDATE … FROM, what a write returns
+    let walked = match stmt {
+        Statement::Insert(s) => sub::walk_insert_exprs_mut(s, &mut walk),
+        Statement::Update(s) => sub::walk_update_exprs_mut(s, &mut walk),
+        Statement::Delete(s) => sub::walk_delete_exprs_mut(s, &mut walk),
+        Statement::Merge(s) => sub::walk_merge_exprs_mut(s, &mut walk),
+        Statement::Select(s) => sub::walk_select_exprs_mut(s, &mut walk),
+        Statement::Call { args, .. } => args.iter_mut().try_for_each(&mut walk),
         // other statements take no NEW, OLD or variables here
-        _ => {}
-    }
-    // and what a write returns, `returning x into r` with x a parameter
-    for e in into::returning_exprs(stmt) {
-        walk(e)?;
-    }
-    Ok(())
+        _ => Ok(()),
+    };
+    walked.map_err(as_eval)
 }
 
 fn substitute_trigger_context_in_select(
@@ -2255,33 +2232,20 @@ fn substitute_trigger_context_in_select(
     locals: &BTreeMap<String, Value>,
     columns: &[ColumnSchema],
 ) -> Result<(), EvalError> {
-    use spg_sql::ast::SelectItem;
-    let mut walk = |e: &mut Expr| whole_row::statement_expr(e, (new_row, old_row), locals, columns);
-    for item in &mut s.items {
-        if let SelectItem::Expr { expr, .. } = item {
-            walk(expr)?;
-        }
+    let mut walk = |e: &mut Expr| {
+        whole_row::statement_expr(e, (new_row, old_row), locals, columns).map_err(EngineError::Eval)
+    };
+    crate::substitute::walk_select_exprs_mut(s, &mut walk).map_err(as_eval)
+}
+
+/// The evaluation error a walk carried out; a walk raises no other.
+fn as_eval(e: EngineError) -> EvalError {
+    match e {
+        EngineError::Eval(e) => e,
+        other => EvalError::TypeMismatch {
+            detail: alloc::string::ToString::to_string(&other),
+        },
     }
-    if let Some(w) = &mut s.where_ {
-        walk(w)?;
-    }
-    if let Some(group_by) = &mut s.group_by {
-        for g in group_by {
-            walk(g)?;
-        }
-    }
-    if let Some(h) = &mut s.having {
-        walk(h)?;
-    }
-    for ob in &mut s.order_by {
-        walk(&mut ob.expr)?;
-    }
-    // LIMIT / OFFSET use `LimitExpr` (integer literal or
-    // placeholder); they don't carry an `Expr` to substitute
-    // into. Leave them alone.
-    let _ = &s.limit;
-    let _ = &s.offset;
-    Ok(())
 }
 
 /// The triggers that fire for `(table, event, timing)`, by name, so the

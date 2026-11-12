@@ -189,16 +189,13 @@ impl Engine {
         self.install_thread_names();
         // v7.40.12 — an undrained `pg_sleep` request must not leak into the next statement
         *self.booked_sleep_us.get_mut() = 0;
-        // the memoized autocommit writer version is one statement's: saved
-        // and reset so a re-entrant execute and the next statement keep apart
+        // one statement's: saved for a re-entrant execute, reset for this one
         let saved_stmt_wv = self.stmt_writer_version;
-        self.stmt_writer_version = None;
+        (self.stmt_writer_version, self.ran_writing_call) = (None, false);
         self.rel_lock_waiting
             .store(false, core::sync::atomic::Ordering::Relaxed);
-        // 9.0.0 — and the statement's own clock reading, taken before
-        // anything it contains is folded. A re-entrant execute (a
-        // trigger's SQL) inherits the reading of the statement that
-        // provoked it.
+        // the statement's own clock reading, before anything it contains is
+        // folded; a re-entrant execute (a trigger's SQL) inherits it
         let _stmt_clock = self.begin_statement();
         // v7.34 (crash-recovery P0 #2) — row-level redo capture. Arm the
         // active catalog before dispatch; on success drain the physical
@@ -255,12 +252,8 @@ impl Engine {
                 QueryResult::Rows { .. } => -1,
             };
         }
-        // v7.39 (pg_stat knife A) — PG counts every statement outside a
-        // transaction block as one implicit xact (commit on success,
-        // rollback on error). Statements INSIDE a block are counted
-        // once, by exec_commit / exec_rollback; BEGIN itself (state
-        // flips outside -> inside) and the block-closers (inside ->
-        // outside, counted in their exec fns) are skipped here.
+        // PG counts a statement outside a transaction block as one implicit
+        // xact; a block is counted by its COMMIT / ROLLBACK, BEGIN not at all
         if !pre_in_tx && !self.tx_catalogs.contains_key(&tx_id) {
             let ctr = if result.is_ok() {
                 &self.shared.xact_commit
@@ -277,11 +270,9 @@ impl Engine {
             if !self.world.is_shared() {
                 self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
             }
-            // large-object descriptors live only as long as the transaction that opened them, so
-            // this is exactly where they die: an autocommit statement (the implicit transaction
-            // just ended) or the COMMIT / ROLLBACK that closed the slot. Numbering restarts from 0,
-            // as PG's does. Same per-slot witness as the epoch bump above — another connection's
-            // open transaction must not keep this one's descriptors alive.
+            // large-object descriptors die with the transaction that opened
+            // them (this one's slot, not another connection's); numbering
+            // restarts from 0, as PG's does
             self.sess_mut().lo_descriptors.clear();
             self.sess_mut().lo_next_fd = 0;
         }
@@ -348,6 +339,14 @@ impl Engine {
     #[must_use]
     pub const fn statement_ran_as_rollback(&self) -> bool {
         self.ran_as_rollback
+    }
+
+    /// The statement just run called a function that writes: its text, which
+    /// answered rows, is what a host that logs statements must log, as it
+    /// logs a write's.
+    #[must_use]
+    pub const fn statement_ran_writing_call(&self) -> bool {
+        self.ran_writing_call
     }
 
     /// 9.0.0 — begin a statement: read the clock once, here, and hand

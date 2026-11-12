@@ -3,10 +3,13 @@
 use spg_sql::ast::{PlPgSqlStmt, PlPgSqlStmtKind, Statement};
 
 /// Whether a body writes: an INSERT, UPDATE, DELETE, MERGE or TRUNCATE it
-/// runs (with RETURNING … INTO too), or a CALL or an EXECUTE, which may.
+/// runs (with RETURNING … INTO, or as `RETURN QUERY` of what it returns,
+/// too), or a CALL or an EXECUTE, which may.
 pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
     block_any(block, &|k| {
-        let into = matches!(k, PlPgSqlStmtKind::DmlInto { .. });
+        let returned = matches!(k, PlPgSqlStmtKind::ReturnQuery(q)
+            if q.ctes.iter().any(|c| c.body.is_modifying()));
+        let into = returned || matches!(k, PlPgSqlStmtKind::DmlInto { .. });
         into || matches!(k, PlPgSqlStmtKind::ExecuteDynamic { .. })
             || matches!(k, PlPgSqlStmtKind::EmbeddedSql(st) if matches!(
                 **st,

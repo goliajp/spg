@@ -206,6 +206,7 @@ impl Engine {
     ) -> Result<Value<'static>, EngineError> {
         let mut block = crate::plpgsql::with_arguments(def, values.clone())?;
         self.with_session_facts(Some(def), &mut block);
+        self.ran_writing_call = true;
         let routine = crate::plpgsql::routine_label(def);
         let out = self.run_plpgsql_live(&routine, |h| {
             triggers::call_plpgsql_scalar_live(
