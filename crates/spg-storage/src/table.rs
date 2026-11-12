@@ -300,6 +300,38 @@ impl Table {
             .expect("the track for v is last")
     }
 
+    /// Every row `from` inserted or deleted here, stamped `to` instead, and
+    /// recorded as `to`'s: what one statement of a transaction wrote under a
+    /// version of its own becomes the transaction's.
+    pub fn restamp(&mut self, from: u64, to: u64) {
+        let track = self.complete_track(from).map(|t| {
+            let slots = t.inserted.iter().chain(&t.tombstoned).map(|&(pos, _)| pos);
+            slots.collect::<alloc::vec::Vec<_>>()
+        });
+        let slots = track.unwrap_or_else(|| (0..self.headers.len()).collect());
+        for pos in slots {
+            let Some(mut h) = self.headers.get(pos).copied() else {
+                continue;
+            };
+            if h.xmin != from && h.xmax != from {
+                continue;
+            }
+            h.xmin = if h.xmin == from { to } else { h.xmin };
+            h.xmax = if h.xmax == from { to } else { h.xmax };
+            if let Some(new_headers) = self.headers.set(pos, h) {
+                self.headers = new_headers;
+            }
+        }
+        let Some(at) = self.tx_write_tracks.iter().position(|t| t.version == from) else {
+            return;
+        };
+        let moved = self.tx_write_tracks.remove(at);
+        let into = self.write_track_for(to);
+        into.complete &= moved.complete;
+        into.inserted.extend(moved.inserted);
+        into.tombstoned.extend(moved.tombstoned);
+    }
+
     /// The track that records every row `v` stamped here, if there is one.
     fn complete_track(&self, v: u64) -> Option<&TxWriteTrack> {
         self.tx_write_tracks
@@ -422,19 +454,8 @@ impl Table {
                 .unwrap_or(crate::row_header::RowId::UNASSIGNED);
             self.write_track_for(xmax).tombstoned.push((position, rid));
         }
-        // v7.37.15 (Epic W durable-tombstone slice) — capture the
-        // in-place tombstone as row-level redo so a gate-on
-        // (`SPG_MVCC_INPLACE`) DELETE / UPDATE-old-version /
-        // ON-CONFLICT survives crash recovery. Unlike `delete_rows`
-        // (which records `RowChange::Delete` with physical positions),
-        // the tombstone keeps the slot, so it is named by the row's
-        // stable `RowId` — read from `self.rowids()[position]` here,
-        // before any later compaction shifts the slot. `xmax` is the
-        // deleting statement's writer version (the engine passes
-        // `writer_version_for_current_stmt`), so no post-drain stamp is
-        // needed. Only paid for when redo capture is on; a no-op
-        // (already-tombstoned / out-of-bounds) returned above and
-        // records nothing.
+        // the tombstone as row-level redo, named by the row's stable RowId
+        // (it keeps its slot); only when redo capture is on
         if self.redo_log.is_some() {
             let rowid = self
                 .rowids()
@@ -578,37 +599,6 @@ impl Table {
         }
     }
 
-    /// v7.38.2 (R2 round 4) — the slot a RowId lives in, in O(log n).
-    ///
-    /// RowIds are allocated monotonically and pushed in lock-step with
-    /// rows, so `rowids` is ascending everywhere except the handful of
-    /// slots the rebase replay rewrote with a restored original id.
-    /// Binary search answers the ascending majority and only ever
-    /// returns a slot it has just VERIFIED names `rid`; anything it
-    /// cannot answer falls through to the linear scan, so the fast path
-    /// can only be slow, never wrong. The slot naming `rid` is THE slot:
-    /// `next_rowid` is a lineage-shared `Arc<AtomicU64>`, so a shadow
-    /// and the live table it rebases onto mint from ONE sequence and
-    /// cannot collide.
-    ///
-    /// What it replaces: both rebase-path lookups walked every row per
-    /// tombstone. At pgbench scale 5 (500k accounts) that alone cost
-    /// 2.4x throughput at c=4 while PG18 got FASTER on the same widening
-    /// — the O(rows) signature that named this attack.
-    /// 9.0.4 — the slot a RowId lives in, given the slot it lived in
-    /// when the write-set was taken.
-    ///
-    /// Rows are append-only and a tombstone keeps its slot, so the hint
-    /// is right unless the relation has been compacted since. Checking
-    /// it is one array read; being wrong only costs the exact search
-    /// below.
-    ///
-    /// This is what the replay path uses, because it is the path the
-    /// search below is WORST at: the replay restores original RowIds
-    /// into freshly appended slots, which is exactly what breaks the
-    /// ascending order the binary search needs — so the rows a replay
-    /// has to find are the rows the binary search is guaranteed to miss,
-    /// and every miss walked the whole relation.
     /// Every row `v` stamped here, found by reading the headers: what a
     /// track that lost some of them answers instead.
     fn scanned_track(&self, v: u64) -> TxWriteTrack {
@@ -706,6 +696,9 @@ impl Table {
         self.rowid_at(rid, hint).and_then(|pos| self.rows.get(pos))
     }
 
+    /// The slot a RowId lives in, given the one it lived in when a write-set
+    /// was taken: right unless the relation was compacted since, and a wrong
+    /// hint costs only the exact search.
     fn rowid_at(&self, rid: crate::row_header::RowId, hint: u32) -> Option<usize> {
         let hint = hint as usize;
         if self.rowids.get(hint) == Some(&rid) {

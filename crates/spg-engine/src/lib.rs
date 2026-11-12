@@ -2142,18 +2142,16 @@ impl Engine {
         self.shared.locks.lock().locked_row_count()
     }
 
-    /// v7.37.15 (Phase C.3) — is the in-place MVCC write path enabled?
-    /// `false` (default) keeps legacy physical DELETE/UPDATE. The C.3
-    /// writers consult this to choose tombstone-vs-physical.
+    /// Whether a DELETE / UPDATE tombstones rows rather than removes them:
+    /// with the in-place path on, and in a statement reading as of its start,
+    /// whose WITH query's deletes the rest of it must still see.
     #[must_use]
     pub fn mvcc_inplace(&self) -> bool {
-        self.mvcc_inplace
+        self.mvcc_inplace || self.stmt_read_view.is_some()
     }
 
-    /// v7.37.15 (Phase C.3) — enable/disable the in-place MVCC write
-    /// path. Called by the host after reading `SPG_MVCC_INPLACE` (the
-    /// `no_std` engine can't read the environment itself). Off until
-    /// the write path is proven against PG18 differential tests.
+    /// Enable or disable the in-place MVCC write path; the host calls it
+    /// after reading `SPG_MVCC_INPLACE` (the engine cannot read the env).
     pub fn set_mvcc_inplace(&mut self, on: bool) {
         self.mvcc_inplace = on;
     }

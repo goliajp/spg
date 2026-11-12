@@ -3,33 +3,57 @@
 //! functions it calls too, by the snapshot taken when the statement began,
 //! so what the WITH query writes shows only through its RETURNING.
 
-use crate::Engine;
+use crate::{Engine, TxId};
 
 impl Engine {
     /// `f`, its reads by the snapshot of now when `pin`.
     pub(crate) fn reading_as_of_now<T>(&mut self, pin: bool, f: impl FnOnce(&mut Self) -> T) -> T {
         let outer = self.stmt_read_view.clone();
+        let mut apart = None;
         if pin {
             self.stmt_read_view = Some(self.current_snapshot());
-            self.write_apart_from_view();
+            apart = self.write_apart_from_view();
         }
         let out = f(self);
         self.stmt_read_view = outer;
+        if let Some(apart) = apart {
+            self.hand_back(apart);
+        }
         out
     }
 
-    /// In a transaction writing in place, the statement's writes from here
-    /// carry a version of their own, which the view taken before does not
-    /// count as the transaction's; it commits, or is taken back, with the
-    /// savepoint it is nested in.
-    fn write_apart_from_view(&mut self) {
-        let Some(tx) = self.own_open_tx().filter(|_| self.own_tx_in_place()) else {
-            return;
-        };
+    /// In a transaction, the statement's writes from here carry a version of
+    /// their own, which the view taken before does not count as the
+    /// transaction's. Writing in place, it commits, or is taken back, with
+    /// the savepoint it is nested in; on the transaction's own copy, which
+    /// is rebased by the transaction's one version, it is handed back when
+    /// the statement ends: `Some`.
+    fn write_apart_from_view(&mut self) -> Option<(TxId, u64)> {
+        let tx = self.own_open_tx()?;
         let v = self.begin_writer_version();
-        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
-            st.place_savepoints.push((alloc::string::String::new(), v));
+        let st = self.tx_catalogs.get_mut(&tx)?;
+        st.place_savepoints.push((alloc::string::String::new(), v));
+        (!st.in_place).then_some((tx, v))
+    }
+
+    /// The rows the statement's version `v` stamped, the transaction's from
+    /// here; `v` ends.
+    fn hand_back(&mut self, (tx, v): (TxId, u64)) {
+        let own = self.tx_writer_versions.get(&tx).copied();
+        if let (Some(own), Some(st)) = (own, self.tx_catalogs.get_mut(&tx)) {
+            if let Some(at) = st.place_savepoints.iter().rposition(|(_, s)| *s == v) {
+                st.place_savepoints.remove(at);
+            }
+            // the tables it wrote (a statement's own are on record only after it)
+            let written = st.catalog.dirty_tables().iter().chain(&st.touched_tables);
+            let written: alloc::collections::BTreeSet<_> = written.cloned().collect();
+            for name in &written {
+                if let Some(t) = st.catalog.get_mut(name) {
+                    t.restamp(v, own);
+                }
+            }
         }
+        self.abort_writer_version(v);
     }
 
     /// `f`, its reads seeing the statement's writes, as an AFTER trigger in
