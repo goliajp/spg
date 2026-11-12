@@ -51,8 +51,8 @@ impl Engine {
     /// that table's own children, as the statement's are.
     pub(crate) fn note_fk_cascaded(&mut self, steps: &[crate::constraints::FkChildStep]) {
         let below: Vec<(String, &'static str)> = (steps.iter())
-            .filter_map(|s| s.deletes_from())
-            .flat_map(|t| self.written_children(t, &["DELETE"]))
+            .filter_map(|s| s.deletes())
+            .flat_map(|(t, _)| self.written_children(t, &["DELETE"]))
             .collect();
         self.note_fk_written(below);
     }
@@ -61,7 +61,7 @@ impl Engine {
         &mut self,
         entries: impl IntoIterator<Item = (String, &'static str)>,
     ) {
-        let noted = &mut self.sess_mut().fk_written;
+        let noted = &mut self.sess_mut().fk_written.children;
         for entry in entries {
             if !noted.contains(&entry) {
                 noted.push(entry);

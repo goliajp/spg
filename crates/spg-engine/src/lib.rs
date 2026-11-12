@@ -1175,8 +1175,7 @@ pub(crate) struct SessionBag {
     /// rather than on `EngineError` for the same reason the NOTICEs do:
     /// one channel per statement, read by the wire on its way out.
     pub(crate) pending_error_context: Option<String>,
-    /// How many PL/pgSQL bodies are running: their statements are inside
-    /// a transaction, and not at the top level.
+    /// How many PL/pgSQL bodies are running: their statements are not top-level.
     pub(crate) routine_depth: u32,
     /// The prepared statements by text, in memory only.
     pub(crate) plan_cache: plan_cache::PlanCache,
@@ -1194,14 +1193,14 @@ pub(crate) struct SessionBag {
     pub(crate) listen_channels: BTreeSet<String>,
     /// The table a COPY is filling: its INSERTs wait on statement triggers.
     pub(crate) copy_hold: Option<String>,
-    /// The tables foreign-key actions wrote below the statement's, with how.
-    pub(crate) fk_written: Vec<(String, &'static str)>,
+    /// The tables foreign-key actions wrote below the statement's, with how
+    /// and, for transition tables, which rows.
+    pub(crate) fk_written: crate::transition_tables::FkWritten,
     /// The next INSERT leaves its AFTER row triggers to its MERGE.
     pub(crate) defer_after_insert: bool,
     /// What each statement under way changed, for transition tables.
     pub(crate) transitions: Vec<crate::transition_tables::Frame>,
-    /// 9.2.0 — the shared plan epoch this session's plan cache is
-    /// current with; see `Shared::plan_epoch`.
+    /// The shared plan epoch this session's plan cache is current with.
     pub(crate) plan_epoch_seen: u64,
     /// 9.2.0 — bumped by every change to what `session_image` reads
     /// (`Engine::sess_settings_mut`), and the value last published to
@@ -1287,7 +1286,7 @@ impl Default for SessionBag {
             plan_notices: BTreeMap::new(),
             listen_channels: BTreeSet::new(),
             copy_hold: None,
-            fk_written: Vec::new(),
+            fk_written: Default::default(),
             defer_after_insert: false,
             transitions: Vec::new(),
             plan_epoch_seen: 0,

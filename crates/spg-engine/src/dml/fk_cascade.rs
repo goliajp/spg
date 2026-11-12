@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use spg_storage::Value;
 
-use crate::constraints::{ChildPlan, apply_fk_child_step, plan_fk_parent_updates};
+use crate::constraints::{ChildPlan, plan_fk_parent_updates};
 use crate::{Engine, EngineError};
 
 type Plan = [(usize, Vec<Value<'static>>, Vec<Value<'static>>)];
@@ -34,7 +34,7 @@ impl Engine {
             ChildPlan::Wait(w) => return Err(self.waiting_for(&w.0)),
         };
         for step in &steps {
-            let rewritten = apply_fk_child_step(self.active_catalog_mut(), step)?;
+            let rewritten = self.apply_fk_step(step)?;
             if !rewritten.is_empty() {
                 self.cascade_fk_updates(step.child_table(), &rewritten)?;
             }

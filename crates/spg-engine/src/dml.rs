@@ -703,7 +703,7 @@ use spg_storage::{ColumnSchema, DataType, Row, StorageError, Value};
 use crate::auto_counter::{SeqCounter, auto_cursor_seed, column_counter_sequence, pg_next_auto};
 use crate::eval::{EvalContext, EvalError};
 use crate::{
-    CancelToken, Engine, EngineError, QueryResult, any_column_changed, apply_fk_child_step,
+    CancelToken, Engine, EngineError, QueryResult, any_column_changed,
     apply_on_conflict_assignments, canonicalize_set_value, check_unsigned_range, coerce_value,
     enforce_check_constraints, enforce_enum_label, enforce_fk_inserts, enforce_not_null,
     enforce_unique_index_inserts, enforce_unique_updates, enforce_uniqueness_inserts, eval,
@@ -4270,15 +4270,12 @@ impl Engine {
         };
         // Stage 3a — the FK child steps before the parent goes, nulls and defaults first
         for step in &cascade_plan {
-            apply_fk_child_step(self.active_catalog_mut(), step)?;
+            self.apply_fk_step(step)?;
         }
         self.note_fk_cascaded(&cascade_plan);
         // Stage 3b — actually delete the original target rows.
-        // v7.37.15 Phase C — stamp xmax on each row's header with
-        // the enclosing tx's version BEFORE the physical removal.
-        // Fetch the version BEFORE the table mut borrow so we
-        // don't double-mut self. Shared across the whole DELETE
-        // statement so all tombstones commit atomically.
+        // xmax for every row's header, one version for the whole statement,
+        // fetched before the table is borrowed mutably
         let xmax = self.writer_version_for_current_stmt();
         let _ = xmax; // pre-fetched; consumed below
         // v7.37.15 (Phase C.3, step 4a) — read the in-place kill switch

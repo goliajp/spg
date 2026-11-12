@@ -4,13 +4,15 @@
 
 use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
-
 use alloc::vec::Vec;
 
 use spg_sql::ast::{CreateTriggerStatement, Cte, Statement, TriggerEvent, TriggerTiming};
 use spg_storage::{ColumnSchema, Row, TriggerDef, Value};
 
 use crate::{CancelToken, Engine, EngineError, triggers};
+
+mod fk_rows;
+pub(crate) use fk_rows::FkWritten;
 
 fn refused(sqlstate: &'static str, message: &str) -> EngineError {
     EngineError::Raised {
@@ -103,8 +105,7 @@ fn has_transitions(t: &TriggerDef) -> bool {
     !t.old_table.is_empty() || !t.new_table.is_empty()
 }
 
-/// A row trigger the row-write paths leave alone: one with transition
-/// tables fires once the statement is done, when they are complete.
+/// A row trigger with transition tables fires once its statement is done.
 pub(crate) fn fires_at_statement_end(t: &TriggerDef) -> bool {
     has_transitions(t)
 }
@@ -290,8 +291,7 @@ impl Engine {
         }
     }
 
-    /// The transition tables trigger `name` on `table` reads for `event`,
-    /// from the innermost frame collecting `table`.
+    /// The tables trigger `name` on `table` reads for `event`, from its innermost frame.
     pub(crate) fn transition_ctes(
         &self,
         table: &str,

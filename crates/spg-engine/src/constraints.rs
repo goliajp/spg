@@ -3939,10 +3939,12 @@ impl FkChildStep {
         &self.child_table
     }
 
-    /// The table this step deletes rows from, when it deletes any.
-    pub(crate) fn deletes_from(&self) -> Option<&str> {
-        matches!(&self.action, FkChildAction::Delete { positions } if !positions.is_empty())
-            .then_some(self.child_table.as_str())
+    /// The table this step deletes rows from, and which, when it deletes any.
+    pub(crate) fn deletes(&self) -> Option<(&str, &[usize])> {
+        let FkChildAction::Delete { positions } = &self.action else {
+            return None;
+        };
+        (!positions.is_empty()).then_some((self.child_table.as_str(), positions.as_slice()))
     }
 }
 
@@ -4482,9 +4484,6 @@ pub(crate) fn plan_fk_parent_updates(
     Ok(ChildPlan::of(steps, removes, waits))
 }
 
-/// v7.6.5 — apply one FK child step to the catalog. Encapsulates
-/// the three action variants so the DELETE executor stays a
-/// simple loop over the planned steps.
 /// Apply one step, answering the rows it rewrote as `(old, new)`: a cascaded
 /// key may be referenced in turn.
 pub(crate) fn apply_fk_child_step(

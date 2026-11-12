@@ -164,8 +164,10 @@ impl Engine {
         };
         self.fire_statement_triggers(&table, &events, "BEFORE", cancel)?;
         let collecting = self.begin_transitions(&table);
+        // a statement a trigger runs inside `run` notes its own children
+        let outer = core::mem::take(&mut self.sess_mut().fk_written);
         let r = run(self);
-        let moved = core::mem::take(&mut self.sess_mut().fk_written);
+        let written = core::mem::replace(&mut self.sess_mut().fk_written, outer);
         let r = r.inspect_err(|_| {
             if collecting {
                 self.end_transitions();
@@ -182,7 +184,7 @@ impl Engine {
         } else {
             Vec::new()
         };
-        for entry in moved {
+        for entry in written.children.iter().cloned() {
             if !children.contains(&entry) {
                 children.push(entry);
             }
@@ -193,7 +195,9 @@ impl Engine {
         events.reverse();
         self.finish_transitions(&table, &events, collecting, cancel)?;
         for (child, event) in &children {
-            self.fire_statement_triggers(child, &[event], "AFTER", cancel)?;
+            self.with_fk_frame(child, &written, |e| {
+                e.fire_statement_triggers(child, &[event], "AFTER", cancel)
+            })?;
         }
         Ok(r)
     }
