@@ -162,6 +162,29 @@ fn a_statement_reads_as_of_its_start() {
     assert_eq!(ok(&mut s, fired), ["2"]);
     let log = "select n, seen from tlog order by n";
     assert_eq!(ok(&mut s, log), ["1|3", "2|3", "100|1"]);
+    // in a transaction: its earlier statements' writes show, this one's
+    // WITH query's do not, and a savepoint takes them back
+    for (sql, want) in [
+        ("create table x (k int)", &["CREATE TABLE"][..]),
+        ("insert into x values (1), (2)", &["INSERT 0 2"]),
+        ("begin", &["BEGIN"]),
+        ("insert into x values (3)", &["INSERT 0 1"]),
+        (
+            "with c as (insert into x values (7) returning k) select count(*) from x",
+            &["3"],
+        ),
+        ("savepoint a", &["SAVEPOINT"]),
+        (
+            "with c as (delete from x where k = 1 returning k) select count(*) from x",
+            &["4"],
+        ),
+        ("select count(*) from x", &["3"]),
+        ("rollback to a", &["ROLLBACK"]),
+        ("select count(*) from x", &["4"]),
+        ("commit", &["COMMIT"]),
+    ] {
+        assert_eq!(answer(&mut s, sql), want, "{sql}");
+    }
     // a crash: what was logged replays to the same tables
     drop(s);
     drop(guard);
@@ -176,4 +199,6 @@ fn a_statement_reads_as_of_its_start() {
         ["12,17"],
         "after a crash"
     );
+    let x = "select string_agg(k::text, ',' order by k) from x";
+    assert_eq!(ok(&mut s, x), ["1,2,3,7"], "after a crash");
 }

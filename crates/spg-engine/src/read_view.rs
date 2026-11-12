@@ -11,10 +11,25 @@ impl Engine {
         let outer = self.stmt_read_view.clone();
         if pin {
             self.stmt_read_view = Some(self.current_snapshot());
+            self.write_apart_from_view();
         }
         let out = f(self);
         self.stmt_read_view = outer;
         out
+    }
+
+    /// In a transaction writing in place, the statement's writes from here
+    /// carry a version of their own, which the view taken before does not
+    /// count as the transaction's; it commits, or is taken back, with the
+    /// savepoint it is nested in.
+    fn write_apart_from_view(&mut self) {
+        let Some(tx) = self.own_open_tx().filter(|_| self.own_tx_in_place()) else {
+            return;
+        };
+        let v = self.begin_writer_version();
+        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            st.place_savepoints.push((alloc::string::String::new(), v));
+        }
     }
 
     /// `f`, its reads seeing the statement's writes, as an AFTER trigger in
