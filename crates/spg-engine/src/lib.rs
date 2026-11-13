@@ -85,6 +85,7 @@ pub mod describe;
 mod describe_sample;
 mod distinct;
 mod dml;
+mod domain_defaults;
 mod drop_routine;
 mod dump;
 mod each_table;
@@ -1115,11 +1116,8 @@ pub(crate) struct SessionBag {
     /// FIRST one generated; a statement that generates none — an explicit
     /// id, an UPDATE, a DELETE, a plain table — leaves it alone.
     pub(crate) last_insert_id: core::sync::atomic::AtomicI64,
-    /// v7.39 (round 426) — MySQL's `ROW_COUNT()`. Per SESSION like
-    /// `last_insert_id`. MariaDB, measured: a DML statement leaves the
-    /// number of rows it CHANGED (an UPDATE that matched but changed
-    /// nothing leaves 0); a SELECT leaves -1; DDL leaves 0. A FRESH
-    /// session reads 0 (measured), not -1.
+    /// MySQL's `ROW_COUNT()`, per session: the rows a DML statement changed,
+    /// -1 after a SELECT, 0 after DDL and in a fresh session.
     pub(crate) row_count: i64,
     /// v7.39 (round 430) — MySQL USER variables (`SET @x = 5`). Per
     /// SESSION like `last_insert_id` / `row_count`; its own namespace,

@@ -1230,11 +1230,7 @@ impl Engine {
             let before = names.len();
             names.retain(|p| !p.eq_ignore_ascii_case(parent));
             if names.len() == before {
-                // v7.39 (round 652) — PG names the PARENT first:
-                // `relation "parent" is not a parent of relation "child"`.
-                // SPG had the two the other way round, so a client
-                // matching on the message read the wrong relation as the
-                // one at fault.
+                // PG names the parent first: `relation "parent" is not a parent of …`
                 return Err(EngineError::Unsupported(alloc::format!(
                     "relation {parent:?} is not a parent of relation {child:?}"
                 )));
@@ -1361,12 +1357,8 @@ impl Engine {
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
-        // v7.39 (read01 round 48) — 0) the stored name wins. A constraint
-        // created with `ADD CONSTRAINT <name> …` (or the inline `CONSTRAINT
-        // <name>` form) now carries that name, so DROP finds it directly.
-        // Catalogs written before FILE_VERSION 60 have no stored names and
-        // fall through to the synthesised-name lookups below, which stay
-        // exactly as they were.
+        // a constraint's stored name wins; an older catalog's constraints
+        // have none and take the synthesised-name lookups below
         {
             let ucs = &mut table.schema_mut().uniqueness_constraints;
             let before = ucs.len();
@@ -5923,8 +5915,9 @@ impl Engine {
                     .get(name)
                     .ok_or_else(not_found)?
                     .clone();
-                def.default = Some(alloc::format!("{e}"));
+                def.default = crate::default_text::deparse_default(&e, def.base_type);
                 self.replace_domain(name, def)?;
+                self.domain_default_changed(name)?;
             }
             A::DropDefault => {
                 let mut def = self
@@ -5935,6 +5928,7 @@ impl Engine {
                     .clone();
                 def.default = None;
                 self.replace_domain(name, def)?;
+                self.domain_default_changed(name)?;
             }
             A::SetNotNull | A::DropNotNull => {
                 // v7.39 (round 260) — SET NOT NULL must reject when an
@@ -6057,7 +6051,9 @@ impl Engine {
                 )));
             }
         }
-        let default = s.default.as_ref().map(|e| alloc::format!("{e}"));
+        // kept as a column's default is, which is how PG shows it
+        let default =
+            (s.default.as_ref()).and_then(|e| crate::default_text::deparse_default(e, base_type));
         // a CHECK keeps the name it was given; an unnamed one is
         // `<domain>_check`, then `_check1`, `_check2`, … among the unnamed
         let mut unnamed = 0;
@@ -6785,7 +6781,7 @@ fn is_nextval_call(e: &Expr) -> bool {
         if name.eq_ignore_ascii_case("nextval") && args.len() == 1)
 }
 
-fn is_runtime_default_expr(expr: &Expr) -> bool {
+pub(crate) fn is_runtime_default_expr(expr: &Expr) -> bool {
     match expr {
         Expr::FunctionCall { .. } => true,
         Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => is_runtime_default_expr(expr),
