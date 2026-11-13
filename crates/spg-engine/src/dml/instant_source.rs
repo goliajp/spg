@@ -80,6 +80,11 @@ pub(super) fn values_cell_to_value(
         return v;
     }
     if let Some(sess) = sess
+        && crate::eval::dml_session::reads_setting(&e)
+    {
+        return in_session(&e, catalog, sess);
+    }
+    if let Some(sess) = sess
         && let Expr::Cast { expr, target } = &e
         && ((matches!(
             target,
@@ -91,15 +96,24 @@ pub(super) fn values_cell_to_value(
             || matches!(expr.as_ref(), Expr::Literal(spg_sql::ast::Literal::String(w))
                 if crate::eval::relative_dates::relative_word_target(w, spg_storage::DataType::Date).is_some()))
     {
-        let no_columns: Vec<ColumnSchema> = Vec::new();
-        let mut ctx = EvalContext::new(&no_columns, None).with_session(sess);
-        if let Some(cat) = catalog {
-            ctx = ctx.with_catalog(cat);
-        }
-        let no_row = spg_storage::Row::new(Vec::new());
-        return crate::eval::eval_expr(&e, &no_row, &ctx).map_err(EngineError::Eval);
+        return in_session(&e, catalog, sess);
     }
     literal_expr_to_value_in(e, catalog)
+}
+
+/// `e` evaluated with the session's settings and the catalog.
+fn in_session(
+    e: &Expr,
+    catalog: Option<&spg_storage::Catalog>,
+    sess: &crate::eval::DmlSession,
+) -> Result<Value<'static>, EngineError> {
+    let no_columns: Vec<ColumnSchema> = Vec::new();
+    let mut ctx = EvalContext::new(&no_columns, None).with_session(sess);
+    if let Some(cat) = catalog {
+        ctx = ctx.with_catalog(cat);
+    }
+    let no_row = spg_storage::Row::new(Vec::new());
+    crate::eval::eval_expr(e, &no_row, &ctx).map_err(EngineError::Eval)
 }
 
 pub(super) fn expr_names_an_instant(e: &Expr, order: crate::eval::DateOrder) -> bool {

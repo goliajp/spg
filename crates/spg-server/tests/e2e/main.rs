@@ -822,6 +822,7 @@ mod e2e_set_list_values_920;
 mod e2e_set_schema_920;
 mod e2e_setof_row_type_920;
 mod e2e_setop_orderby_wire_round233;
+mod e2e_settings_read_920;
 mod e2e_shared_comments_920;
 mod e2e_show_isolation_round118;
 mod e2e_shutdown_tells_904;

@@ -76,8 +76,8 @@ pub(super) fn substitute(
 }
 
 /// Whether `e` casts to a type only the catalog knows (a composite, enum
-/// or domain) or to a name it looks up (`'f'::regproc`), which the row
-/// evaluator cannot.
+/// or domain) or to a name it looks up (`'f'::regproc`), or reads a
+/// session parameter, none of which the row evaluator can.
 pub(super) fn needs_catalog(e: &Expr) -> bool {
     use spg_sql::ast::CastTarget;
     let mut found = false;
@@ -97,7 +97,7 @@ pub(super) fn needs_catalog(e: &Expr) -> bool {
             _ => false,
         };
     });
-    found
+    found || crate::eval::dml_session::reads_setting(e)
 }
 
 /// `e`, whose variables are already values, evaluated by the engine.

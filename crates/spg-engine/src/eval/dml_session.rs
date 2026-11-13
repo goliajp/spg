@@ -109,3 +109,14 @@ impl Engine {
         sess
     }
 }
+
+/// Whether `e` reads a session parameter (`current_setting`), which an
+/// evaluator without the session answers with the default.
+pub(crate) fn reads_setting(e: &spg_sql::ast::Expr) -> bool {
+    let mut found = false;
+    crate::describe::walk_expr(e, &mut |n| {
+        found |= matches!(n, spg_sql::ast::Expr::FunctionCall { name, .. }
+            if spg_sql::namespace::bare_of(name).eq_ignore_ascii_case("current_setting"));
+    });
+    found
+}
