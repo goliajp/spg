@@ -1,11 +1,7 @@
 //! 9.2.0 (S1) — a transaction's writes, logged as the rows it committed.
 //!
-//! The server's log held statements, and recovery ran them again. A
-//! statement run again is a different statement: `now()`, `random()` and
-//! a sequence answer whatever they answer at replay, and a READ COMMITTED
-//! statement reads whatever the log has applied by its record — which is
-//! why a COMMIT had to wait for every running statement (the record of a
-//! statement had to sit where its snapshot was).
+//! A statement run again at recovery is a different statement (`now()`,
+//! `random()` and a sequence answer anew), so rows are logged instead.
 //!
 //! A transaction in row-redo mode logs nothing until it commits; its
 //! COMMIT logs the rows it left behind, addressed by key
@@ -17,7 +13,7 @@
 //! so far ([`crate::Engine::row_changes_so_far`]), leaves row-redo mode
 //! ([`crate::Engine::end_row_redo`]) and goes on logging statements.
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -129,6 +125,13 @@ fn net_changes<'a>(
             })?;
             deleted.push(project(&row.values));
         }
+        // the deleted keys by their printed form, so each new row finds its
+        // key in one look rather than a scan of them all
+        let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, d) in deleted.iter().enumerate() {
+            by_key.entry(alloc::format!("{d:?}")).or_default().push(i);
+        }
+        let mut replaced = alloc::vec![false; deleted.len()];
         let mut changes = Vec::new();
         let mut inserts = Vec::new();
         for (rid, row) in ws.inserted {
@@ -136,8 +139,12 @@ fn net_changes<'a>(
                 continue;
             }
             let k = project(&row.values);
-            if let Some(i) = deleted.iter().position(|d| *d == k) {
-                deleted.swap_remove(i);
+            let found = by_key.get_mut(&alloc::format!("{k:?}")).and_then(|at| {
+                let j = at.iter().position(|&i| deleted[i] == k)?;
+                Some(at.swap_remove(j))
+            });
+            if let Some(i) = found {
+                replaced[i] = true;
                 changes.push(KeyedChange::Update {
                     key: k,
                     row: row.values,
@@ -148,9 +155,9 @@ fn net_changes<'a>(
         }
         // Deletes first, so an insert that reuses a deleted row's key finds
         // it free; updates keep their key and cannot collide.
-        let mut ordered: Vec<KeyedChange> = deleted
-            .into_iter()
-            .map(|key| KeyedChange::Delete { key })
+        let mut ordered: Vec<KeyedChange> = (deleted.into_iter().zip(replaced))
+            .filter(|(_, r)| !r)
+            .map(|(key, _)| KeyedChange::Delete { key })
             .collect();
         ordered.extend(changes);
         ordered.extend(inserts);
@@ -195,13 +202,9 @@ impl crate::Engine {
             .is_some_and(|s| s.in_place)
     }
 
-    /// 9.2.0 (N4) — an in-place transaction is about to run a statement
-    /// that writes more than stamped rows (DDL, a cascade, MERGE, a
-    /// cold-tier row …): from here it works on a copy of the database, as
-    /// transactions did before, so what it does stays its own until it
-    /// commits. The copy holds what it stamped so far (those rows are in
-    /// the tables it copies); it is not rebased, since a rebase would
-    /// replay rows the committed tables already hold.
+    /// An in-place transaction about to write more than stamped rows (DDL,
+    /// a cascade, MERGE …) goes on in a copy of the database holding what it
+    /// stamped so far, never rebased: the committed tables hold those rows.
     pub(crate) fn leave_in_place(&mut self) {
         let Some(tx) = self.own_open_tx() else {
             return;
@@ -277,13 +280,9 @@ impl crate::Engine {
         }
     }
 
-    /// 9.2.0 (N2) — the view a constraint check reads rows under: the
-    /// latest state, not a statement's or a frozen transaction's snapshot
-    /// (a unique key is taken or not now), with this transaction's (or
-    /// this autocommit statement's) own writes as its own, and every other
-    /// transaction still in flight left out — its inserts do not exist yet,
-    /// its deletes have not happened. Rows rolled back are dead by their
-    /// stamps.
+    /// The view a constraint check reads rows under: the latest state, with
+    /// this transaction's own writes as its own and every other one still
+    /// in flight left out (its inserts are not there, its deletes not done).
     pub(crate) fn check_snapshot(&self) -> spg_storage::snapshot::Snapshot {
         let own = self
             .current_tx

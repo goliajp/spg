@@ -95,6 +95,7 @@ mod plan_cache;
 mod proj_borrow;
 mod resident;
 mod round26_mem;
+mod row_redo_scaling;
 mod select_where;
 mod sentori_epic7_throughput;
 mod stages_knn;
