@@ -99,3 +99,4 @@ mod row_redo_scaling;
 mod select_where;
 mod sentori_epic7_throughput;
 mod stages_knn;
+mod transition_tables_cost;

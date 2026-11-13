@@ -3,15 +3,16 @@
 //! changed (OLD) and wrote (NEW), which the trigger's body reads by name.
 
 use alloc::borrow::Cow;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{CreateTriggerStatement, Cte, Statement, TriggerEvent, TriggerTiming};
-use spg_storage::{ColumnSchema, Row, TriggerDef, Value};
+use spg_storage::{Row, TriggerDef, Value};
 
 use crate::{CancelToken, Engine, EngineError, triggers};
 
 mod fk_rows;
+mod held;
 pub(crate) use fk_rows::FkWritten;
 
 fn refused(sqlstate: &'static str, message: &str) -> EngineError {
@@ -99,6 +100,8 @@ pub(crate) struct Frame {
     /// (old, new)
     updated: Vec<(Vec<Value<'static>>, Vec<Value<'static>>)>,
     deleted: Vec<Vec<Value<'static>>>,
+    /// The internal tables its rows are held in while triggers read them.
+    held: Vec<String>,
 }
 
 fn has_transitions(t: &TriggerDef) -> bool {
@@ -110,48 +113,14 @@ pub(crate) fn fires_at_statement_end(t: &TriggerDef) -> bool {
     has_transitions(t)
 }
 
-/// `name` as a CTE over `rows`, typed as `columns` are.
-fn cte(
-    name: &str,
-    columns: &[ColumnSchema],
-    rows: &[&[Value<'static>]],
-) -> Result<Cte, EngineError> {
+/// `name` as a CTE reading the internal table `held`.
+fn cte(name: &str, held: &str) -> Result<Cte, EngineError> {
     let quote = crate::eval::strings::pg_quote_ident;
-    let ty = |c: &ColumnSchema| crate::system_catalog::pg_data_type_text(c.ty);
-    let cell = |c: &ColumnSchema, v: &Value<'static>| {
-        let lit = match v {
-            Value::Null => String::from("NULL"),
-            v => crate::substitute::value_to_literal_expr_typed(v.clone(), Some(c.ty)).map_or_else(
-                |_| alloc::format!("'{}'", crate::eval::value_to_text(v).replace('\'', "''")),
-                |e| e.to_string(),
-            ),
-        };
-        alloc::format!("CAST({lit} AS {})", ty(c))
-    };
-    let body = if rows.is_empty() {
-        let cols: Vec<String> = (columns.iter())
-            .map(|c| alloc::format!("CAST(NULL AS {}) AS {}", ty(c), quote(&c.name)))
-            .collect();
-        alloc::format!("SELECT {} WHERE false", cols.join(", "))
-    } else {
-        let tuples: Vec<String> = (rows.iter())
-            .map(|r| {
-                let cells: Vec<String> = columns
-                    .iter()
-                    .zip(r.iter())
-                    .map(|(c, v)| cell(c, v))
-                    .collect();
-                alloc::format!("({})", cells.join(", "))
-            })
-            .collect();
-        let names: Vec<String> = columns.iter().map(|c| quote(&c.name)).collect();
-        alloc::format!(
-            "SELECT * FROM (VALUES {}) AS t({})",
-            tuples.join(", "),
-            names.join(", ")
-        )
-    };
-    let sql = alloc::format!("WITH {} AS ({body}) SELECT 1", quote(name));
+    let sql = alloc::format!(
+        "WITH {} AS (SELECT * FROM {}) SELECT 1",
+        quote(name),
+        quote(held)
+    );
     match spg_sql::parser::parse_statement(&sql) {
         Ok(Statement::Select(mut s)) if !s.ctes.is_empty() => Ok(s.ctes.remove(0)),
         _ => Err(EngineError::Internal(alloc::format!(
@@ -196,7 +165,11 @@ impl Engine {
     }
 
     pub(crate) fn end_transitions(&mut self) -> Option<Frame> {
-        self.sess_mut().transitions.pop()
+        let frame = self.sess_mut().transitions.pop()?;
+        for held in &frame.held {
+            let _ = self.active_catalog_mut().drop_table(held);
+        }
+        Some(frame)
     }
 
     /// The frame the rows `table` is changing go to, if it is collecting.
@@ -293,7 +266,7 @@ impl Engine {
 
     /// The tables trigger `name` on `table` reads for `event`, from its innermost frame.
     pub(crate) fn transition_ctes(
-        &self,
+        &mut self,
         table: &str,
         name: &str,
         event: &str,
@@ -302,43 +275,21 @@ impl Engine {
         let Some(t) = cat.get(table) else {
             return Ok(Vec::new());
         };
-        let key = t.schema().name.as_str();
+        let key = t.schema().name.clone();
         let Some(def) = (cat.triggers().iter())
             .find(|d| d.table == key && d.name == name && has_transitions(d))
+            .cloned()
         else {
             return Ok(Vec::new());
         };
-        let Some(frame) = self
-            .sess()
-            .transitions
-            .iter()
-            .rev()
-            .find(|f| f.table == key)
-        else {
+        let Some(at) = (self.sess().transitions.iter()).rposition(|f| f.table == key) else {
             return Ok(Vec::new());
-        };
-        let columns = &t.schema().columns;
-        let (old, new): (Vec<&[Value<'static>]>, Vec<&[Value<'static>]>) = match event {
-            "INSERT" => (
-                Vec::new(),
-                frame.inserted.iter().map(Vec::as_slice).collect(),
-            ),
-            "DELETE" => (
-                frame.deleted.iter().map(Vec::as_slice).collect(),
-                Vec::new(),
-            ),
-            _ => frame
-                .updated
-                .iter()
-                .map(|(o, n)| (o.as_slice(), n.as_slice()))
-                .unzip(),
         };
         let mut out = Vec::new();
-        if !def.old_table.is_empty() {
-            out.push(cte(&def.old_table, columns, &old)?);
-        }
-        if !def.new_table.is_empty() {
-            out.push(cte(&def.new_table, columns, &new)?);
+        for (named, old) in [(&def.old_table, true), (&def.new_table, false)] {
+            if !named.is_empty() {
+                out.push(cte(named, &self.hold(&key, at, event, old)?)?);
+            }
         }
         Ok(out)
     }

@@ -98,6 +98,7 @@ impl Engine {
                 .map_or_else(Vec::new, |f| f.updated.clone()),
             deleted: (held.filter(|_| event == "DELETE"))
                 .map_or_else(Vec::new, |f| f.deleted.clone()),
+            held: Vec::new(),
         };
         self.sess_mut().transitions.push(frame);
         let r = (|| {
