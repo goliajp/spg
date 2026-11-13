@@ -895,6 +895,7 @@ mod e2e_transition_tables_920;
 mod e2e_trigger_errors_920;
 mod e2e_trigger_queries_920;
 mod e2e_trigger_when_920;
+mod e2e_trigger_when_functions_920;
 mod e2e_ts_blank_tokens_920;
 mod e2e_ts_config_binding_920;
 mod e2e_ts_configs_920;

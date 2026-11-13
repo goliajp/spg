@@ -112,7 +112,7 @@ impl Engine {
             let list = self.statement_triggers(table, event, timing);
             let reader = self.reader_for(table, list.iter().map(|(f, ..)| f));
             for (function, when, name) in &list {
-                if !triggers::trigger_when_holds(when, None, None, &columns)? {
+                if !self.when_holds(when, None, None, &columns)? {
                     continue;
                 }
                 let after = timing.eq_ignore_ascii_case("AFTER");

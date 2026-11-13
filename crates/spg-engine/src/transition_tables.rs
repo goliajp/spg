@@ -368,12 +368,7 @@ impl Engine {
                 else {
                     continue;
                 };
-                if !triggers::trigger_when_holds(
-                    &def.when_condition,
-                    new.as_ref(),
-                    old.as_ref(),
-                    &columns,
-                )? {
+                if !self.when_holds(&def.when_condition, new.as_ref(), old.as_ref(), &columns)? {
                     continue;
                 }
                 let ctes = self.transition_ctes(table, &def.name, event)?;

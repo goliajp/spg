@@ -131,10 +131,7 @@ impl fmt::Display for TriggerError {
     }
 }
 
-/// 9.0.3 — what a trigger's failure looks like to a client.
-///
-/// A `RAISE EXCEPTION 'boom'` in a trigger reaches the client as PG sends
-/// it, `P0001 boom`, as a DO block's does
+/// A trigger's failure as a client sees it: `RAISE EXCEPTION 'boom'` is `P0001 boom`.
 #[must_use]
 pub fn trigger_error_to_engine(e: TriggerError) -> crate::EngineError {
     match e {
@@ -206,10 +203,8 @@ struct BodyCtx<'a> {
     /// reaches it. Present only for a DO block; a trigger fires inside a
     /// row-write borrow of the catalog and still defers.
     write_resolver: Option<&'a WriteResolver<'a>>,
-    /// 9.0.0 — the savepoint hook a protected block uses, so a NESTED
-    /// block that carries an EXCEPTION clause rolls its writes back the
-    /// way the outermost one already did. `None` on the trigger and
-    /// scalar-function paths, which have no savepoint of their own.
+    /// The savepoint hook a nested block with an EXCEPTION clause rolls its
+    /// writes back by; `None` where there is no savepoint (triggers, scalars).
     savepoint: Option<&'a dyn Fn(BlockSavepoint)>,
     /// where a live body is, for CONTEXT lines and GET DIAGNOSTICS
     trace: Option<&'a Trace<'a>>,
@@ -2043,6 +2038,7 @@ pub(crate) fn trigger_when_holds(
     new_row: Option<&Row<'static>>,
     old_row: Option<&Row<'static>>,
     columns: &[ColumnSchema],
+    engine: Option<&crate::Engine>,
 ) -> Result<bool, EngineError> {
     if when_text.is_empty() {
         return Ok(true);
@@ -2050,7 +2046,10 @@ pub(crate) fn trigger_when_holds(
     let mut expr = spg_sql::parser::parse_expression(when_text)
         .map_err(|e| EngineError::Unsupported(alloc::format!("trigger WHEN: {e}")))?;
     substitute_new_old(&mut expr, new_row, old_row, columns).map_err(EngineError::Eval)?;
-    let ctx = crate::eval::EvalContext::new(&[], None);
+    let mut ctx = crate::eval::EvalContext::new(&[], None);
+    if let Some(e) = engine {
+        ctx = ctx.with_catalog(e.active_catalog()).with_engine_session(e);
+    }
     let empty = Row::new(alloc::vec::Vec::new());
     let v = crate::eval::eval_expr(&expr, &empty, &ctx).map_err(EngineError::Eval)?;
     Ok(matches!(v, Value::Bool(true)))

@@ -226,13 +226,8 @@ fn view_redirect_checked(
         spg_sql::ast::Statement::Select(s) => s,
         _ => return Err(ViewNotUpdatable::Unsupported),
     };
-    // Simple-query shape. A WHERE is allowed, and so is ORDER BY — PG
-    // auto-updates `SELECT a FROM t ORDER BY a` (measured on 18.4), and
-    // ordering is meaningless to a write anyway. SPG rejected it until
-    // round 267, which made an INSERT PG accepts fail here.
-    //
-    // The order of these checks is PG's reporting precedence, measured
-    // by building views that break two rules at once.
+    // a WHERE and an ORDER BY are allowed, as PG auto-updates them; the
+    // checks run in PG's reporting order (views breaking two rules at once)
     if !select.unions.is_empty() {
         return Err(ViewNotUpdatable::SetOp);
     }
@@ -266,12 +261,9 @@ fn view_redirect_checked(
     }
     let primary_name = from.primary.name.clone();
     let is_leaf = catalog.get(&primary_name).is_some();
-    // Build the view's output columns in order: each is either a simple
-    // primary column (writable) or — leaf level only, v7.39 round 154 —
-    // a computed expression (readable, not a write target; PG keeps the
-    // view auto-updatable). The view-side name is the rename-list entry
-    // when present, else the item alias, else the column's own name.
-    // `*` projects the primary's columns in declaration order.
+    // each output column is a primary column (writable) or, at the leaf, a
+    // computed one (readable only); named by the rename list, else the
+    // alias, else the column's own name; `*` projects declaration order
     let mut out_cols: Vec<(String, Option<String>, Option<spg_sql::ast::Expr>)> = Vec::new(); // (view-side name, base col, computed expr)
     for item in &select.items {
         match item {
@@ -403,12 +395,8 @@ fn view_redirect_checked(
                 check_chain: chain,
             });
         }
-        // v7.39 (round 155) — compose over a computed inner view: each of
-        // this level's (all-simple — expressions bailed above for a
-        // non-leaf) columns resolves through the inner's columns. A
-        // re-exported computed column keeps the inner's origin for error
-        // attribution. A wildcard pass-through (empty out_cols) adopts
-        // the inner's columns unchanged.
+        // over a computed inner view each column resolves through the inner's
+        // (a computed one keeps its origin; a wildcard adopts them unchanged)
         let inner_by_name: alloc::collections::BTreeMap<&str, &Option<String>> = inner
             .view_cols
             .iter()
@@ -783,12 +771,8 @@ impl Engine {
         let r = self
             .exec_update_cancel_inner(stmt, None, cancel)
             .map_err(|e| enrich_not_null(e, &key));
-        // v7.38.16 — an UPDATE rewrites `rows`, which moves the positions
-        // an expression index stores; storage retires it and only an
-        // evaluator can refill it. Do that here, while the statement
-        // still holds the relation, so the index does not quietly stop
-        // being used after the table's first UPDATE.
-        // (Next to readers the write refilled its own copy of the table.)
+        // rewriting `rows` retires an expression index, which only an
+        // evaluator refills: here, while the statement holds the relation
         if r.is_ok() && !self.world.is_shared() {
             crate::expr_index::refresh_named(self.active_catalog_mut(), &table)?;
         }
@@ -1102,7 +1086,7 @@ impl Engine {
         let trigger_reader = self.reader_for(table_name, list.iter().map(|(fd, ..)| fd));
         // an `UPDATE OF` list was answered when `list` was taken
         for (fd, _, when, tgname) in list {
-            if !triggers::trigger_when_holds(when, row.as_ref(), old_row, schema_cols)? {
+            if !self.when_holds(when, row.as_ref(), old_row, schema_cols)? {
                 continue;
             }
             let raise_sink = triggers::NoticeSink::default();
@@ -1224,12 +1208,8 @@ impl Engine {
                 self.enforce_view_check(check, &new_rows, cols, table_name)?;
             }
         }
-        // 8.0.3 — an UPDATE that moves a row onto a key another
-        // transaction holds uncommitted waits for it, as an INSERT does.
-        // Measured with two sessions, A inserting (2, 20) and holding,
-        // B running `UPDATE uw SET k = 20 WHERE id = 1`:
-        //   PG 18.6   B waits 1.1 s, then 23505; both rows survive
-        //   SPG       B updates at once, A's COMMIT fails with 40001
+        // moving a row onto a key another transaction holds uncommitted
+        // waits for it, as an INSERT does (PG18: waits, then 23505)
         let mut changed_cols: hashbrown::HashSet<usize> = hashbrown::HashSet::new();
         for (_pos, old_vals, new_vals) in &plan_with_old {
             for (i, (o, n)) in old_vals.iter().zip(new_vals.iter()).enumerate() {
@@ -1503,10 +1483,8 @@ impl Engine {
             rewritten.where_ = and_optional_predicates(where_at_base, rewritten.where_);
             return self.exec_update_cancel_inner(&rewritten, check, cancel);
         }
-        // An UPDATE on a partition parent fans out to every child, since the
-        // parent holds no rows of its own.
-        // An inheritance parent fans out to its children and itself (`only`
-        // keeps the parent from recursing); no row moves between them.
+        // a partition parent fans out to its children; an inheritance parent
+        // to them and itself (`only` stops it), no row moving between them
         // the extra test stays inside the branch: hoisted to the top of the
         // function it slowed unrelated queries through code layout
         if !stmt.only
@@ -2211,7 +2189,15 @@ impl Engine {
         // Stage 3b — apply the original UPDATE.
         let collect = self.collects(&stmt.table);
         let fired = before_update_triggers.iter().chain(&after_update_triggers);
-        let trigger_reader = self.reader_for(&stmt.table, fired.map(|(fd, ..)| fd));
+        // a WHEN calls functions through the reader too
+        let trigger_reader = self
+            .reader_for(&stmt.table, fired.map(|(fd, ..)| fd))
+            .or_else(|| {
+                (after_update_triggers
+                    .iter()
+                    .any(|(_, _, when, _)| !when.is_empty()))
+                .then(|| self.reader_always(&stmt.table))
+            });
         let table = self
             .active_catalog_mut()
             .get_written_mut(&stmt.table, stmt.table_qualified)
@@ -2324,8 +2310,13 @@ impl Engine {
             }
             for (fd, _, when, tgname) in &after_update_triggers {
                 // v7.39 (round 138) — WHEN filter over OLD / NEW.
-                if !triggers::trigger_when_holds(when, Some(&new_row), Some(&old_row), schema_cols)?
-                {
+                if !triggers::trigger_when_holds(
+                    when,
+                    Some(&new_row),
+                    Some(&old_row),
+                    schema_cols,
+                    trigger_reader.as_ref().map(|r| r.engine()),
+                )? {
                     continue;
                 }
                 let raise_sink = triggers::NoticeSink::default();
@@ -4201,7 +4192,7 @@ impl Engine {
                 let old_row = Row::new(old_vals.clone());
                 let mut cancel_this = false;
                 for (fd, when, tgname) in &before_delete_triggers {
-                    if !triggers::trigger_when_holds(when, None, Some(&old_row), &schema_cols)? {
+                    if !self.when_holds(when, None, Some(&old_row), &schema_cols)? {
                         continue;
                     }
                     let raise_sink = triggers::NoticeSink::default();
@@ -4354,7 +4345,7 @@ impl Engine {
             for old_vals in &to_delete_rows {
                 let old_row = Row::new(old_vals.clone());
                 for (fd, when, tgname) in &after_delete_triggers {
-                    if !triggers::trigger_when_holds(when, None, Some(&old_row), &schema_cols)? {
+                    if !self.when_holds(when, None, Some(&old_row), &schema_cols)? {
                         continue;
                     }
                     let raise_sink = triggers::NoticeSink::default();
@@ -5341,12 +5332,7 @@ impl Engine {
                 let new_row = Row::new(row.clone());
                 let mut blocked = false;
                 for r in &cond_ins {
-                    if triggers::trigger_when_holds(
-                        &r.when_condition,
-                        Some(&new_row),
-                        None,
-                        column_meta,
-                    )? {
+                    if self.when_holds(&r.when_condition, Some(&new_row), None, column_meta)? {
                         blocked = true;
                         break;
                     }
@@ -5616,7 +5602,15 @@ impl Engine {
             );
         }
         let fired = before_insert_triggers.iter().chain(&after_insert_triggers);
-        let reader = self.reader_for(&stmt.table, fired.map(|(fd, _, _)| fd));
+        // a WHEN calls functions through the reader too
+        let reader = self
+            .reader_for(&stmt.table, fired.map(|(fd, _, _)| fd))
+            .or_else(|| {
+                (after_insert_triggers
+                    .iter()
+                    .any(|(_, when, _)| !when.is_empty()))
+                .then(|| self.reader_always(&stmt.table))
+            });
         let collect = self.collects(&stmt.table);
         let table = self
             .active_catalog_mut()
@@ -7787,7 +7781,8 @@ fn insert_parsed_rows(
         // surface any error from the body up to the caller.
         for (fd, when, tgname) in after_insert_triggers {
             // v7.39 (round 138) — WHEN filter over the inserted NEW row.
-            if !triggers::trigger_when_holds(when, Some(&inserted), None, column_meta)? {
+            let engine = reader.map(crate::trigger_reads::TriggerReader::engine);
+            if !triggers::trigger_when_holds(when, Some(&inserted), None, column_meta, engine)? {
                 continue;
             }
             let raise_sink = triggers::NoticeSink::default();

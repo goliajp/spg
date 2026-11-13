@@ -156,13 +156,10 @@ impl Engine {
             .any(|r| r.instead && r.commands.is_empty() && r.when_condition.is_empty())
     }
 
-    /// v7.39 (round 141) — the combined WHERE predicate that keeps a row in a
-    /// DELETE / UPDATE when conditional `DO INSTEAD NOTHING` rules apply. Each
-    /// such rule blocks the rows its condition holds for; the row survives the
-    /// statement iff every rule's condition is NOT TRUE. Returns `None` when no
-    /// conditional-blocking rule exists (the caller leaves WHERE untouched).
-    /// `assignments` is the UPDATE's SET list (empty for DELETE), used to rewrite
-    /// `NEW.col` references into the post-image expression.
+    /// The WHERE predicate keeping a row in a DELETE / UPDATE under conditional
+    /// `DO INSTEAD NOTHING` rules: every rule's condition NOT TRUE; `None`
+    /// when no such rule exists. `assignments` (the UPDATE's SET list) turns
+    /// `NEW.col` into the post-image expression.
     pub(crate) fn conditional_block_predicate(
         &self,
         table: &str,
@@ -252,6 +249,7 @@ impl Engine {
     /// command per affected row; for VALUES/point DML that is byte-identical to
     /// its set-based query rewrite).
     pub(crate) fn build_also_rule_stmts(
+        engine: &Engine,
         rules: &[RuleDef],
         columns: &[ColumnSchema],
         rows: &[(Option<Row<'static>>, Option<Row<'static>>)],
@@ -265,6 +263,7 @@ impl Engine {
                     new_row.as_ref(),
                     old_row.as_ref(),
                     columns,
+                    Some(engine),
                 )? {
                     continue;
                 }
@@ -299,7 +298,7 @@ impl Engine {
         rows: &[(Option<Row<'static>>, Option<Row<'static>>)],
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
-        let stmts = Self::build_also_rule_stmts(rules, columns, rows)?;
+        let stmts = Self::build_also_rule_stmts(self, rules, columns, rows)?;
         self.execute_deferred_trigger_stmts(stmts, cancel)
     }
 }

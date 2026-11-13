@@ -108,9 +108,7 @@ impl Engine {
         'rows: for (pos, old, mut new) in rows {
             for trigger in &before {
                 // a DELETE trigger whose WHEN fails passes the row on
-                if new.is_none()
-                    && !crate::triggers::trigger_when_holds(&trigger.2, None, Some(&old), &columns)?
-                {
+                if new.is_none() && !self.when_holds(&trigger.2, None, Some(&old), &columns)? {
                     continue;
                 }
                 let fired = self.fire_row_trigger_list(

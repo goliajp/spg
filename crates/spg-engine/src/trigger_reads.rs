@@ -24,6 +24,27 @@ pub(crate) struct TriggerReader {
     ctes: Vec<spg_sql::ast::Cte>,
 }
 
+impl TriggerReader {
+    /// The engine it reads through.
+    pub(crate) fn engine(&self) -> &Engine {
+        &self.engine
+    }
+}
+
+impl Engine {
+    /// Whether a trigger's WHEN condition holds, its functions called
+    /// through this engine.
+    pub(crate) fn when_holds(
+        &self,
+        when: &str,
+        new: Option<&spg_storage::Row<'static>>,
+        old: Option<&spg_storage::Row<'static>>,
+        columns: &[spg_storage::ColumnSchema],
+    ) -> Result<bool, crate::EngineError> {
+        crate::triggers::trigger_when_holds(when, new, old, columns, Some(self))
+    }
+}
+
 impl Engine {
     /// A reader for triggers whose bodies query or call a user function;
     /// `None` when none does, so a trigger that only sets NEW costs nothing.
@@ -54,6 +75,12 @@ impl Engine {
         })
     }
 
+    /// A reader for `table`'s triggers whatever their bodies do: a WHEN
+    /// condition calls functions too.
+    pub(crate) fn reader_always(&self, table: &str) -> TriggerReader {
+        self.reader_with(table, Vec::new())
+    }
+
     /// A reader whose queries see the transition tables `ctes`.
     pub(crate) fn reader_with(&self, table: &str, ctes: Vec<spg_sql::ast::Cte>) -> TriggerReader {
         let target = self.table_key(table).unwrap_or_else(|| String::from(table));
@@ -65,7 +92,7 @@ impl Engine {
     }
 
     /// An engine over this one's catalog and session, for reading.
-    fn trigger_reader(&self) -> Engine {
+    pub(crate) fn trigger_reader(&self) -> Engine {
         let mut engine = Engine {
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: self.active_catalog().clone(),
