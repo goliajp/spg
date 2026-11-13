@@ -97,7 +97,8 @@ fn apply_domain_checks_of(
             dom.base_type,
             dom.nullable,
         )];
-        let synth_ctx = EvalContext::new(&synth_cols, None);
+        // the catalog, for the functions the constraint calls
+        let synth_ctx = EvalContext::new(&synth_cols, None).with_catalog(cat);
         // Owned copy so the temporary row doesn't borrow `v`'s lifetime.
         let synth_row = spg_storage::Row {
             values: alloc::vec![v.clone().into_owned()],

@@ -110,7 +110,7 @@ impl Engine {
                     )))
                 })?;
                 let empty: alloc::vec::Vec<spg_storage::ColumnSchema> = alloc::vec::Vec::new();
-                let ctx = crate::eval::EvalContext::new(&empty, None);
+                let ctx = crate::eval::EvalContext::new(&empty, None).with_catalog(cat);
                 let row = spg_storage::Row {
                     values: alloc::vec::Vec::new(),
                 };

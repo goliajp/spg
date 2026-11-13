@@ -250,6 +250,7 @@ mod e2e_derived_text_case_920;
 mod e2e_disk_watermark;
 mod e2e_dml_function_calls_920;
 mod e2e_dml_kill_restart_matrix_round179;
+mod e2e_domain_check_functions_920;
 mod e2e_domain_enum_extremes_920;
 mod e2e_domain_over_composite_920;
 mod e2e_domain_over_enum_920;

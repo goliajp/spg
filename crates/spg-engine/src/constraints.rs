@@ -3488,11 +3488,9 @@ pub(crate) fn enforce_check_constraints(
             );
             value.user_composite_type = schema.columns[*col_idx].user_composite_type.clone();
             let synth_cols = alloc::vec![value];
-            let mut synth_ctx = eval::EvalContext::new(&synth_cols, None);
-            // a row type's cell is read back from its stored form
-            if synth_cols[0].user_composite_type.is_some() {
-                synth_ctx = synth_ctx.with_catalog(catalog);
-            }
+            // the catalog reads a row type's cell back from its stored form,
+            // and has the functions the constraint calls
+            let mut synth_ctx = eval::EvalContext::new(&synth_cols, None).with_catalog(catalog);
             if let Some(s) = sess {
                 synth_ctx = synth_ctx.with_session(s);
             }
