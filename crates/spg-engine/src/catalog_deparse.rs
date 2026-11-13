@@ -14,6 +14,7 @@ use spg_storage::{ColumnSchema, DataType};
 
 mod case;
 mod casts;
+mod domains;
 mod literals;
 mod operators;
 mod parens;
@@ -25,9 +26,7 @@ mod subscript;
 use literals::{negative, typed_literal};
 
 /// The catalog form of a stored predicate; `None` when it does not parse.
-///
-/// `qualify_in` is the catalog when the search path leaves `public` out,
-/// and user functions and enum types are then qualified, as PG does.
+/// `qualify_in`: the path leaves `public` out, so user objects are qualified.
 pub(crate) fn predicate_text(
     src: &str,
     cols: &[ColumnSchema],
@@ -46,6 +45,9 @@ pub(crate) fn predicate_text_in(
     let mut e = spg_sql::parser::parse_expression(src.trim()).ok()?;
     if let Some(cat) = qualify_in {
         crate::qualify::qualify_expr(&mut e, cat, &[]);
+    }
+    if matches!(e, Expr::Column(_)) {
+        return Some(format!("{e}"));
     }
     let ctx = Ctx {
         cols,
@@ -158,9 +160,7 @@ fn operand(e: &Expr, cx: &Ctx<'_>) -> String {
 /// pair of parentheses (`((a + b)::text) = t`).
 fn operand_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
     if let Expr::Column(c) = e
-        && cx.cols.iter().any(|k| {
-            k.name == c.name && matches!(k.ty, DataType::Varchar(_)) && k.user_enum_type.is_none()
-        })
+        && is_varchar_column(e, cx)
     {
         // `(v)::text` plain, `v::text` pretty
         return if cx.pretty {
@@ -250,6 +250,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             if !matches!(op, BinOp::And | BinOp::Or)
                 && [lhs, rhs].iter().any(|s| {
                     negative(s)
+                        || domains::reaches_one(s, cx)
                         || matches!(&***s, Expr::ArraySubscript { .. } | Expr::ArraySlice { .. })
                         || matches!(&***s, Expr::Cast { expr, .. }
                         if matches!(**expr, Expr::Literal(Literal::String(_))))
@@ -338,7 +339,6 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             side(&args[1], None, cx, Parent::Compare),
             side(&args[0], Some("text"), cx, Parent::Top)
         ),
-        // a SQL value function is a keyword, `CURRENT_TIME(2)` with a precision
         Expr::FunctionCall {
             syntax: spg_sql::ast::CallSyntax::Sql,
             name,
@@ -348,7 +348,6 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             None => name.to_ascii_uppercase(),
         },
         Expr::FunctionCall { name, args, .. } => {
-            // only those four take a sibling's type
             let sibling_typed =
                 matches!(name.as_str(), "coalesce" | "nullif" | "greatest" | "least");
             let ty = sibling_typed
@@ -382,6 +381,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         Expr::Column(c) if cx.domain && c.qualifier.is_none() && c.name == VALUE => {
             String::from(VALUE)
         }
+        Expr::Column(_) if let Some(s) = domains::coerced(e, cx) => s,
         Expr::FieldAccess { base, field } => {
             format!(
                 "({}).{}",
@@ -455,8 +455,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
 
 fn side(e: &Expr, ty: Option<&str>, cx: &Ctx<'_>, parent: Parent) -> String {
     match e {
-        // any constant: a number meeting a numeric or float column carries the
-        // coercion PostgreSQL inserts; `typed_literal` leaves the bare ones
+        // a constant carries the coercion PostgreSQL inserts, if any
         Expr::Literal(_) => typed_literal(e, ty, cx),
         _ if negative(e) => typed_literal(e, ty, cx),
         _ if ty.is_some() => operand_at(e, cx, parent),

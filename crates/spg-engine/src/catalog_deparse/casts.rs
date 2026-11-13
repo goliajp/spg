@@ -119,10 +119,16 @@ pub(super) fn render(
     if let Expr::Literal(spg_sql::ast::Literal::String(lit)) = inner {
         return constant(lit, &ty);
     }
+    if super::domains::is_own_domain(inner, &ty, cx) {
+        return format!("{inner}");
+    }
     if changes_nothing(inner, &ty, cx) {
         return render_at(inner, cx, parent);
     }
-    if cx.pretty {
+    if cx.pretty && matches!(inner, Expr::Column(_)) {
+        // a domain column is cast from itself, not from its base type
+        format!("{inner}::{ty}")
+    } else if cx.pretty {
         // the pretty form leaves the operand bare, as PG does (`b::text`
         // against the plain `(b)::text`)
         wrap(

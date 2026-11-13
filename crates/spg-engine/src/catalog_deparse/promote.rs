@@ -56,6 +56,9 @@ pub(super) fn render(lhs: &Expr, op: BinOp, rhs: &Expr, cx: &Ctx<'_>) -> Option<
         _ if !cast => render_at(e, cx, Parent::Compare),
         Expr::Literal(_) => typed_literal(e, Some(target), cx),
         _ if negative(e) => typed_literal(e, Some(target), cx),
+        // a domain column goes straight to the target, past its base type
+        Expr::Column(_) if cx.pretty => format!("{e}::{target}"),
+        Expr::Column(_) => format!("({e})::{target}"),
         _ if cx.pretty => format!("{}::{target}", render_at(e, cx, Parent::Compare)),
         _ => format!("({})::{target}", render_at(e, cx, Parent::Compare)),
     };
