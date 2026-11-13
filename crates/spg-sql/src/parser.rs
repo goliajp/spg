@@ -808,6 +808,9 @@ struct Parser {
     /// Reading a view's body, a derived table or a WITH query: its aliases
     /// keep their written case.
     written_aliases: bool,
+    /// The WITH queries the statement being read can name here: a bare
+    /// catalog name (`pg_am`) is the catalog's only when none of them is it.
+    ctes_in_scope: Vec<String>,
     /// 9.0.0 (A4b) — the line each token sits on, when this parser is
     /// reading a PL/pgSQL body. Empty otherwise, which is what makes
     /// [`Parser::line_of_token`] answer 0 for every other parse.
@@ -955,6 +958,7 @@ impl Parser {
             order_key_collation: None,
             pos: 0,
             written_aliases: false,
+            ctes_in_scope: Vec::new(),
             nest_depth: 0,
             pending_sample_preds: Vec::new(),
             pending_select_into: None,
@@ -11714,9 +11718,7 @@ impl Parser {
         if !matches!(self.tokens.get(self.pos + 1), Some(Token::Dot)) {
             return None;
         }
-        // The table-side ident may lex as a reserved keyword
-        // (e.g. `Token::Tables`). Tolerate the common ones via a
-        // helper that reads the trailing token's underlying name.
+        // the table-side ident may lex as a reserved keyword (`Token::Tables`)
         let tbl = match self.tokens.get(self.pos + 2)? {
             Token::Ident(t) | Token::QuotedIdent(t) => t.clone(),
             Token::Tables => "tables".to_string(),
@@ -11724,19 +11726,12 @@ impl Parser {
             // reserved keywords land here as needed.
             _ => return None,
         };
-        // Strip the `pg_` prefix from `pg_catalog.pg_class`-style
-        // names so the synthetic name doesn't double-prefix
-        // (`__spg_pg_class`, not `__spg_pg_pg_class`).
+        // `pg_catalog.pg_class` is `__spg_pg_class`, not `__spg_pg_pg_class`
         let (prefix, normalised) = if schema.eq_ignore_ascii_case("information_schema") {
             ("__spg_info_", tbl.to_ascii_lowercase())
         } else if schema.eq_ignore_ascii_case("pg_catalog") {
-            // v7.39 (round 541) — only the catalogs SPG actually
-            // synthesises are rewritten, which is what the BARE path
-            // has always checked. Anything else keeps its own name and
-            // takes the ordinary route: `pg_stat_activity` and friends
-            // resolve through meta_view_result, and a name that is no
-            // catalog at all gets PG's "relation does not exist"
-            // instead of a message about a view SPG cannot materialise.
+            // only the catalogs SPG synthesises are rewritten; any other
+            // name takes the ordinary route (and PG's "does not exist")
             let lowered = tbl.to_ascii_lowercase();
             if !is_rewritten_catalog(&lowered) {
                 self.advance(); // schema
@@ -11766,21 +11761,12 @@ impl Parser {
         ))
     }
 
-    /// Unqualified PG meta-table names (`FROM pg_extension`, `FROM
-    /// pg_class`) resolve the same way: PG puts `pg_catalog` at the
-    /// implicit front of every search_path, so a bare reference to a
-    /// known catalog table always means the catalog table. Only the
-    /// names the engine actually synthesises are recognised — any
-    /// other `pg_*` ident stays a user table (mailrs embed round-12).
+    /// A bare catalog name (`FROM pg_class`) means the catalog relation SPG
+    /// synthesises, as `pg_catalog` leads every search_path, unless a WITH
+    /// query in scope has it; any other `pg_*` name stays a user table.
+    /// (pg_stat_activity, pg_locks and the like resolve bare through the
+    /// meta view path, and are not in `catalog_registry`'s list.)
     fn try_peek_meta_bare(&mut self) -> Option<(String, String)> {
-        // v7.38 (read01 P3.21) — every catalog view SPG synthesises
-        // (`__spg_pg_*`) is bare-resolvable, matching PG's implicit
-        // `pg_catalog` at the front of every search_path. (pg_stat_activity
-        // / pg_stat_statements / pg_locks / pg_statio_user_tables route
-        // through the meta_view_result path instead, and already resolve
-        // bare — they must NOT be listed here or the __spg_ rewrite would
-        // mis-target them.)
-        // 9.0.0 — the same one list; see `catalog_registry`.
         let name = match self.tokens.get(self.pos) {
             Some(Token::Ident(s)) => s.to_ascii_lowercase(),
             _ => return None,
@@ -11790,7 +11776,7 @@ impl Parser {
         if matches!(self.tokens.get(self.pos + 1), Some(Token::Dot)) {
             return None;
         }
-        if !is_rewritten_catalog(&name) {
+        if !is_rewritten_catalog(&name) || self.ctes_in_scope.contains(&name) {
             return None;
         }
         self.advance();
@@ -22806,10 +22792,16 @@ impl Parser {
     }
 
     fn parse_with_cte_then_select(&mut self) -> Result<Statement, ParseError> {
-        // v4.22: WITH RECURSIVE — optional keyword right after WITH.
-        // Comes through as an identifier; consume it if present and
-        // mark every CTE in the clause as recursive (PG semantics —
-        // the flag is per-WITH, not per-CTE).
+        let outer = self.ctes_in_scope.len();
+        let parsed = self.parse_with_ctes_in_scope();
+        self.ctes_in_scope.truncate(outer);
+        parsed
+    }
+
+    /// A WITH clause and its statement, each query's name in scope from the
+    /// next one on, or from its own body on when the clause is RECURSIVE.
+    fn parse_with_ctes_in_scope(&mut self) -> Result<Statement, ParseError> {
+        // RECURSIVE marks every query of the clause, as PG's flag is per WITH
         let mut recursive = false;
         if let Token::Ident(s) | Token::QuotedIdent(s) = self.peek()
             && s.eq_ignore_ascii_case("recursive")
@@ -22820,6 +22812,9 @@ impl Parser {
         let mut ctes = Vec::new();
         loop {
             let name = self.expect_ident_like()?;
+            if recursive {
+                self.ctes_in_scope.push(name.to_ascii_lowercase());
+            }
             // v4.22: optional column-name list — `WITH t(a,b,c) AS ...`.
             // PG uses these to rename the body's output columns; we
             // do the same below by overriding `columns[i].name`.
@@ -23026,6 +23021,9 @@ impl Parser {
             };
             self.validate_recursive_cte(&cte, body_start, &body_tokens)?;
             self.desugar_cte_search_cycle(&mut cte)?;
+            if !recursive {
+                self.ctes_in_scope.push(cte.name.to_ascii_lowercase());
+            }
             ctes.push(cte);
             if matches!(self.peek(), Token::Comma) {
                 self.advance();

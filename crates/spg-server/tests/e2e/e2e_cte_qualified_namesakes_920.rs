@@ -136,3 +136,42 @@ fn a_transition_table_leaves_the_relation_its_schema_names() {
         "public:5,reader:2,stmt:2"
     );
 }
+
+/// A WITH query takes a catalog's bare name (`pg_am`) where it is in scope:
+/// from the next query on, from its own body on when RECURSIVE, and not past
+/// its statement.
+#[test]
+fn a_cte_takes_a_catalog_name_in_its_scope() {
+    let (_guard, mut s) = session();
+    for (sql, want) in [
+        (
+            "with pg_am as (select 1 as x) select count(*) from pg_am",
+            "1",
+        ),
+        (
+            "with recursive pg_am(n) as (select 1 union all select n + 1 from pg_am where n < 4) \
+             select count(*) from pg_am",
+            "4",
+        ),
+        (
+            "with pg_am as (select count(*) as n from pg_am) select n > 1 from pg_am",
+            "t",
+        ),
+        (
+            "with a as (select 1), pg_am as (select 2 as x) select sum(x) from pg_am, a",
+            "2",
+        ),
+        (
+            "select (with pg_am as (select 5 as x) select sum(x) from pg_am), \
+             (select count(*) > 1 from pg_am)",
+            "5|t",
+        ),
+        (
+            "with pg_am as (select 1 as x) select (select count(*) from pg_am), \
+             (select count(*) > 1 from pg_catalog.pg_am)",
+            "1|t",
+        ),
+    ] {
+        assert_eq!(one(&mut s, sql), want, "{sql}");
+    }
+}
