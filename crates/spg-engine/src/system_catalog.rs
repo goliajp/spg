@@ -6,6 +6,7 @@ pub(crate) mod available_extensions;
 use attrdef::attrdef_rows;
 pub(crate) use attrdef::{nextval_target, synth_pg_attrdef};
 mod builtin_descriptions;
+mod call_dependencies;
 pub(crate) mod constraint_oids;
 mod descriptions;
 mod empty_catalogs;
@@ -1950,6 +1951,7 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
     }
     for (obj, referenced, deptype) in user_types::type_dependencies(cat)
         .into_iter()
+        .chain(call_dependencies::call_dependencies(cat))
         .chain(pg_statistic_ext::statistics_dependencies(cat))
         .chain(type_uses::type_use_dependencies(cat))
     {
@@ -17075,12 +17077,7 @@ pub(crate) fn synth_pg_sequence(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
 }
 
 pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    // v7.37.24 (24.8b-3) — widened from 6 to 17 PG-canonical
-    // columns. Key change: conrelid + confrelid are now BigInt
-    // OIDs (joinable with pg_class.oid). Tools depending on
-    // `SELECT … FROM pg_constraint c JOIN pg_class p ON
-    // c.conrelid = p.oid` (ORM relationship-graph builders) now
-    // resolve rows correctly.
+    // conrelid and confrelid are oids, joining pg_class.oid
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("conname", DataType::Name, false),
