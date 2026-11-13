@@ -151,7 +151,7 @@ impl Engine {
         // locale-collated index of the relation drops out of service
         // on the first replayed row, and the next statement rebuilds
         // it from every row. See `Table::replay_tx_writeset_keyed`.
-        let key_functions = crate::expr_index::function_scope(fresh, Some(tname));
+        let key_functions = crate::expr_index::function_scope(fresh, tname);
         let Some(new_t) = fresh.get_mut(tname) else {
             return Ok(false);
         };

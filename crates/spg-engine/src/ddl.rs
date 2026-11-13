@@ -2731,20 +2731,11 @@ impl Engine {
         };
         // The index being created is not on the table yet; its own
         // expression is the one that may call a user function.
-        let functions = crate::expr_index::function_scope(self.active_catalog(), Some(&stmt.table))
-            .or_else(|| {
-                let mut written = (stmt.expression.iter())
-                    .chain(stmt.extra_expressions.iter().flatten())
-                    .chain(stmt.partial_predicate.iter());
-                let names_user_function = written.any(|e| {
-                    let src = alloc::format!("{e}");
-                    self.active_catalog().functions().values().any(|f| {
-                        src.contains(&alloc::format!("{}(", spg_sql::namespace::bare_of(&f.name)))
-                    })
-                });
-                names_user_function
-                    .then(|| crate::expr_index::function_scope_all(self.active_catalog()))
-            });
+        let written = (stmt.expression.iter())
+            .chain(stmt.extra_expressions.iter().flatten())
+            .chain(stmt.partial_predicate.iter());
+        let functions =
+            crate::expr_index::new_index_scope(self.active_catalog(), &stmt.table, written);
         let (horizon, seen) = (self.version_prune_horizon(), self.current_snapshot());
         let table = self
             .active_catalog_mut()

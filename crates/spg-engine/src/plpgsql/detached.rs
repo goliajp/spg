@@ -1,7 +1,7 @@
 //! A plpgsql function run where there is a catalog but no engine: an
 //! index key is computed while the table is borrowed for writing. A body
 //! of assignments, branches and loops over its arguments needs nothing
-//! else; one that runs a query fails as it reaches it.
+//! else; its queries read a copy of the catalog.
 
 use alloc::format;
 
@@ -27,13 +27,16 @@ pub(crate) fn call(
             detail: format!("function {:?} body does not parse: {e}", def.name),
         })?;
     super::with_catalog_facts(cat, Some(def), None, &mut block);
+    let reader = crate::trigger_reads::TriggerReader::over(cat);
+    let one = |s: &spg_sql::ast::Statement| reader.select_into(&def.name, s);
+    let all = |s: &spg_sql::ast::Statement| reader.for_query(&def.name, s);
     let out = crate::triggers::call_plpgsql_scalar_live(
         &def.name,
         &block,
         (&[], args),
         None,
-        None,
-        None,
+        Some(&one),
+        Some(&all),
         None,
         None,
         (None, None),

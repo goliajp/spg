@@ -23,7 +23,7 @@ use spg_storage::{Table, Value};
 mod hot;
 mod scope;
 pub(crate) use hot::{heap_only, indexed_columns};
-pub(crate) use scope::{function_scope, function_scope_all};
+pub(crate) use scope::{function_scope, new_index_scope};
 
 /// What a new row version must carry for each entry of `table.indices()`,
 /// slot by slot. `None` from [`ExprKeyPlan::for_table`] when no slot needs
@@ -357,7 +357,7 @@ pub(crate) fn refresh_named(
     engine_catalog: &mut spg_storage::Catalog,
     name: &str,
 ) -> Result<(), EngineError> {
-    let functions = function_scope(engine_catalog, Some(name));
+    let functions = function_scope(engine_catalog, name);
     let Some(table) = engine_catalog.get_mut(name) else {
         return Ok(());
     };
@@ -395,8 +395,8 @@ pub(crate) fn rebuild_all(cat: &mut spg_storage::Catalog) {
             })
         })
         .collect();
-    let functions = function_scope(cat, None);
     for name in names {
+        let functions = function_scope(cat, &name);
         if let Some(table) = cat.get_mut(&name) {
             let _ = refresh(table, functions.as_ref());
         }

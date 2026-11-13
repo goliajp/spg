@@ -848,8 +848,7 @@ impl Engine {
                         conflict = Some(alloc::format!("{e}"));
                         break 'merge;
                     }
-                    // v7.39 (round 210) — EXCLUDE constraints re-validate at
-                    // commit against the fresh snapshot, same as uniqueness.
+                    // EXCLUDE constraints re-validate like uniqueness does
                     let excls = t_ro.schema().exclusion_constraints.clone();
                     if let Err(e) = crate::constraints::enforce_exclusion_inserts(
                         &fresh,
@@ -863,7 +862,7 @@ impl Engine {
                     }
                 }
                 // 9.0.4 — keys, for the same reason as the RC rebase.
-                let key_functions = crate::expr_index::function_scope(&fresh, Some(tname.as_str()));
+                let key_functions = crate::expr_index::function_scope(&fresh, tname.as_str());
                 let Some(new_t) = fresh.get_mut(tname) else {
                     conflict = Some(alloc::format!("table {tname:?} was dropped concurrently"));
                     break 'merge;

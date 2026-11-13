@@ -7,6 +7,7 @@ use super::*;
 use crate::eval::NO_FUNCTION_HINT;
 
 mod agg_support;
+mod body_engine;
 mod function_privilege_fns;
 mod function_text;
 pub(super) mod ids;
@@ -18546,23 +18547,16 @@ pub(crate) fn call_user_function<'v>(
     let as_plpgsql = crate::writing_calls::sql_bodies::as_plpgsql(def);
     let def = as_plpgsql.as_ref().unwrap_or(def);
     if def.language.eq_ignore_ascii_case("plpgsql") && !plpgsql_is_single_return(def) {
-        return match ctx.engine {
+        return crate::maintenance_path::body(|| match ctx.engine {
             Some(engine) => engine
                 .call_plpgsql_scalar_fn(def, &row)
                 .map_err(|e| crate::writing_calls::as_callers(e, def, &row.values)),
             None => crate::plpgsql::detached::call(def, &row.values, ctx),
-        };
+        });
     }
+    let engines = body_engine::BodyEngine::new(ctx);
     if let Some(stmt) = user_fn_body_query(def)? {
-        let Some(engine) = ctx.engine else {
-            return Err(EvalError::TypeMismatch {
-                detail: format!(
-                    "function {:?}: a body with its own FROM needs the engine \
-                     (this context has none)",
-                    def.name
-                ),
-            });
-        };
+        let engine = engines.get(def)?;
         return crate::maintenance_path::body(|| {
             engine.run_user_fn_query(def, &stmt, &names, &row, ctx.fn_depth + 1)
         });
@@ -18605,15 +18599,7 @@ pub(crate) fn call_user_function<'v>(
     // a body expression with a subquery goes through the engine's evaluator
     let out = crate::maintenance_path::body(|| -> Result<Value<'static>, EvalError> {
         Ok(if crate::subquery::expr_has_subquery(&body_expr) {
-            let Some(engine) = ctx.engine else {
-                return Err(EvalError::TypeMismatch {
-                    detail: format!(
-                        "function {:?}: a body with a subquery needs the engine \
-                     (this context has none)",
-                        def.name
-                    ),
-                });
-            };
+            let engine = engines.get(def)?;
             let mut body_expr = body_expr;
             if let Some(cat) = ctx.catalog {
                 crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;

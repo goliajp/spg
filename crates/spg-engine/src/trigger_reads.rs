@@ -29,6 +29,24 @@ impl TriggerReader {
     pub(crate) fn engine(&self) -> &Engine {
         &self.engine
     }
+
+    /// A reader over `cat` alone, for a function an index key calls while
+    /// the table is borrowed for writing: no relation is refused, and the
+    /// session is a fresh one.
+    pub(crate) fn over(cat: &spg_storage::Catalog) -> TriggerReader {
+        let world = crate::world::World {
+            catalog: cat.clone(),
+            ..crate::world::World::default()
+        };
+        TriggerReader {
+            engine: Engine {
+                world: crate::world::WorldRef::Owned(world),
+                ..Engine::default()
+            },
+            target: String::new(),
+            ctes: Vec::new(),
+        }
+    }
 }
 
 impl Engine {

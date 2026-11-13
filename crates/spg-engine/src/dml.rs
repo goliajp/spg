@@ -2121,8 +2121,7 @@ impl Engine {
         // 9.0.3 — the function scope an expression index may call, read
         // before the table is borrowed for the apply; see
         // `ExprKeyPlan::row_keys`.
-        let key_functions =
-            crate::expr_index::function_scope(self.active_catalog(), Some(&stmt.table));
+        let key_functions = crate::expr_index::function_scope(self.active_catalog(), &stmt.table);
         // 9.1.1 — see `version_prune_horizon`. Read before the mutable
         // borrow below, which it cannot share.
         let prune_horizon = self.version_prune_horizon();
@@ -3351,8 +3350,7 @@ impl Engine {
         self.note_merge_rows(&stmt.target, &updates, &delete_indices);
         // 9.0.3 — see `ExprKeyPlan::row_keys`: every row MERGE writes
         // carries the keys of the indexes storage cannot key itself.
-        let key_functions =
-            crate::expr_index::function_scope(self.active_catalog(), Some(&stmt.target));
+        let key_functions = crate::expr_index::function_scope(self.active_catalog(), &stmt.target);
         // 9.1.1 — see `version_prune_horizon`.
         let prune_horizon = self.version_prune_horizon();
         // 9.2.0 — see `targets_not_updated_concurrently`.
@@ -5546,7 +5544,7 @@ impl Engine {
         // Only under in-place MVCC: with the gate off a delete removes the
         // row physically and no dead versions exist to prune.
         let prune_horizon = self.version_prune_horizon();
-        let functions = crate::expr_index::function_scope(self.active_catalog(), Some(&stmt.table));
+        let functions = crate::expr_index::function_scope(self.active_catalog(), &stmt.table);
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         // 9.2.0 (L1c) — worked out next to readers: the rows go in under a
         // short latch on the table. See `latched_update`.
