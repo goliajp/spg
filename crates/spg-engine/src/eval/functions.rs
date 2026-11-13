@@ -835,6 +835,7 @@ const TEXT_FIRST_ARG_FNS: &[&str] = &[
     "left",
     "lpad",
     "ltrim",
+    "position",
     "quote_ident",
     "repeat",
     "replace",
@@ -890,21 +891,13 @@ fn reject_non_text_first_arg(name: &str, args: &[Value<'_>]) -> Result<(), EvalE
         return Ok(());
     }
     // PG has a two-argument bytea form of btrim, ltrim, rtrim and trim only;
-    // the rest refuse bytea. `strpos` is not refused: SPG reads PG's
-    // `position(bytea IN bytea)` as strpos, so a direct `strpos(bytea,
-    // bytea)`, which PG refuses, is accepted rather than break `position`.
+    // the rest refuse bytea.
     const BYTEA_TWO_ARG: &[&str] = &["btrim", "ltrim", "rtrim", "trim"];
     if matches!(first, Value::Bytes(_)) && args.len() == 2 && BYTEA_TWO_ARG.contains(&name) {
         return Ok(());
     }
-    // `position(x IN y)` is PG's entry point for the non-text haystacks —
-    // bytea, bit and bit varying all answer — and SPG desugars it to strpos,
-    // so the type reaching this guard is the haystack's. Refusing them here
-    // would break `position(B'11' IN B'0110')`, which works and which the
-    // cast differential pins. The cost is that a DIRECT `strpos(bytea,
-    // bytea)` is accepted where PG refuses it; the desugaring has already
-    // lost which spelling was written.
-    if name == "strpos"
+    // `position` takes bytea, bit and bit varying as well; `strpos` does not
+    if name == "position"
         && args.len() == 2
         && matches!(first, Value::Bytes(_) | Value::BitString { .. })
     {
@@ -6244,63 +6237,6 @@ pub(super) fn apply_builtin(
                 _ => Err(substring_no_overload(args)),
             }
         }
-        // v7.11.15 — `position(needle, haystack)`. PG semantics:
-        // 1-based byte/char index of first occurrence, or 0 if
-        // absent. NULL on either operand → NULL. Empty needle
-        // returns 1 (PG convention). Works on TEXT (char positions)
-        // and BYTEA (byte positions). (The PG-spec syntax `position(
-        // needle IN haystack)` is not parsed in v7.11; clients must
-        // call the function-call form.)
-        ids::position => {
-            if args.len() != 2 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from("position"), types: arg_type_list(args) });
-            }
-            if matches!(args[0], Value::Null) || matches!(args[1], Value::Null) {
-                return Ok(Value::Null);
-            }
-            match (&args[0], &args[1]) {
-                (Value::Text(needle), Value::Text(haystack)) => {
-                    if needle.is_empty() {
-                        return Ok(Value::Int(1));
-                    }
-                    // Char-based position (PG uses character count).
-                    let h_chars: Vec<char> = haystack.chars().collect();
-                    let n_chars: Vec<char> = needle.chars().collect();
-                    if n_chars.len() > h_chars.len() {
-                        return Ok(Value::Int(0));
-                    }
-                    for i in 0..=h_chars.len() - n_chars.len() {
-                        if h_chars[i..i + n_chars.len()] == n_chars[..] {
-                            return Ok(Value::Int(i32::try_from(i + 1).unwrap_or(i32::MAX)));
-                        }
-                    }
-                    Ok(Value::Int(0))
-                }
-                (Value::Bytes(needle), Value::Bytes(haystack)) => {
-                    if needle.is_empty() {
-                        return Ok(Value::Int(1));
-                    }
-                    if needle.len() > haystack.len() {
-                        return Ok(Value::Int(0));
-                    }
-                    for i in 0..=haystack.len() - needle.len() {
-                        if &haystack[i..i + needle.len()] == needle.as_ref() {
-                            return Ok(Value::Int(i32::try_from(i + 1).unwrap_or(i32::MAX)));
-                        }
-                    }
-                    Ok(Value::Int(0))
-                }
-                (a, b) => Err(EvalError::TypeMismatch {
-                    detail: format!(
-                        "position() operands must both be text or both bytea, got {:?} and {:?}",
-                        a.data_type(),
-                        b.data_type()
-                    ),
-                }),
-            }
-        }
-        // MySQL hex(int|text) — uppercase hex of an integer's value
-        // or of a string's bytes.
         ids::hex => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("hex"), types: arg_type_list(args) });
@@ -12201,9 +12137,10 @@ pub(super) fn apply_builtin(
         }
         ids::left => string_left_right(args, true, "left", ctx.mysql_dialect),
         ids::right => string_left_right(args, false, "right", ctx.mysql_dialect),
-        ids::strpos => {
+        // `position(string, substring)` is what `POSITION(s IN t)` calls
+        ids::strpos | ids::position => {
             if args.len() != 2 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from("strpos"), types: arg_type_list(args) });
+                return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
             }
             if args.iter().any(|v| matches!(v, Value::Null)) {
                 return Ok(Value::Null);

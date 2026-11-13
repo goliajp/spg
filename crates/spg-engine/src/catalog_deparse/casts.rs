@@ -45,6 +45,8 @@ pub(super) fn canonical(target: &CastTarget) -> String {
         "timestamp" => zoned("timestamp", false),
         "timetz" => zoned("time", true),
         "time" => zoned("time", false),
+        // a `B'1'` literal keeps its length, which only the quoted name says
+        "__bit_literal" => String::from("\"bit\""),
         // a user type's array, which the parser spells `mood_array`
         _ if arrays.is_empty() && written.ends_with("_array") => {
             return format!("{}[]", &written[..written.len() - "_array".len()]);

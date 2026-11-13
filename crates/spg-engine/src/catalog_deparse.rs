@@ -21,6 +21,7 @@ mod parens;
 pub(crate) use operators::is_operator_call;
 use parens::{Parent, wrap};
 mod promote;
+mod sql_syntax;
 mod subscript;
 
 use literals::{negative, typed_literal};
@@ -219,6 +220,8 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                     | BinOp::Gt
                     | BinOp::GtEq
                     | BinOp::Concat
+                    | BinOp::IsDistinctFrom
+                    | BinOp::IsNotDistinctFrom
             ) =>
         {
             // two untyped literals are text
@@ -233,16 +236,17 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             } else {
                 Parent::Compare
             };
-            wrap(
-                format!(
-                    "{} {op} {}",
-                    side(lhs, ty.as_deref(), cx, inner),
-                    side(rhs, ty.as_deref(), cx, inner)
-                ),
-                cx,
-                e,
-                parent,
-            )
+            let (l, r) = (
+                side(lhs, ty.as_deref(), cx, inner),
+                side(rhs, ty.as_deref(), cx, inner),
+            );
+            // IS NOT DISTINCT FROM is the negation PG analyses it into
+            let body = match op {
+                BinOp::IsNotDistinctFrom if cx.pretty => format!("NOT {l} IS DISTINCT FROM {r}"),
+                BinOp::IsNotDistinctFrom => format!("NOT ({l} IS DISTINCT FROM {r})"),
+                _ => format!("{l} {op} {r}"),
+            };
+            wrap(body, cx, e, parent)
         }
         // any other operator beside a cast, a negative constant or a subscript:
         // each side laid out on its own, in the form it prints in
@@ -328,25 +332,13 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 parent,
             )
         }
-        // AT TIME ZONE in its own syntax; an argument is analysed like any
+        // a call in SQL's own syntax; an argument is analysed like any
         // operand (`COALESCE(a, 'z'::text)`); four calls PG writes in capitals
-        Expr::FunctionCall {
-            syntax: spg_sql::ast::CallSyntax::Sql,
-            args,
-            ..
-        } if args.len() == 2 => format!(
-            "({} AT TIME ZONE {})",
-            side(&args[1], None, cx, Parent::Compare),
-            side(&args[0], Some("text"), cx, Parent::Top)
-        ),
-        Expr::FunctionCall {
-            syntax: spg_sql::ast::CallSyntax::Sql,
-            name,
-            args,
-        } => match args.first() {
-            Some(p) => format!("{}({})", name.to_ascii_uppercase(), render(p, cx)),
-            None => name.to_ascii_uppercase(),
-        },
+        Expr::FunctionCall { syntax, name, args }
+            if let Some(s) = sql_syntax::render_sql(*syntax, name, args, cx) =>
+        {
+            s
+        }
         Expr::FunctionCall { name, args, .. } => {
             let sibling_typed =
                 matches!(name.as_str(), "coalesce" | "nullif" | "greatest" | "least");
@@ -374,7 +366,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                     crate::eval::strings::pg_quote_ident(spg_sql::namespace::schema_of(other)),
                     crate::eval::strings::pg_quote_ident(spg_sql::namespace::bare_of(other))
                 ),
-                other => other,
+                other => &crate::eval::strings::pg_quote_ident(other),
             };
             format!("{spelled}({})", rendered.join(", "))
         }

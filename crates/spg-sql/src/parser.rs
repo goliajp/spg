@@ -788,6 +788,7 @@ mod sequence_options;
 mod set_list;
 pub use set_list::LISTS as LIST_PARAMETERS;
 mod signature;
+mod sql_syntax_calls;
 mod statistics;
 mod time_zone_value;
 mod trigger_referencing;
@@ -20342,7 +20343,7 @@ impl Parser {
                             args.push(Expr::Literal(Literal::String(f)));
                         }
                         let call = Expr::FunctionCall {
-                            syntax: CallSyntax::Written,
+                            syntax: CallSyntax::Sql,
                             name: "is_normalized".to_string(),
                             args,
                         };
@@ -24495,89 +24496,8 @@ impl Parser {
                     args,
                 });
             }
-            // SQL-standard `POSITION(sub IN str)` — lowers onto
-            // strpos(str, sub). IN is the argument separator here,
-            // so the needle parses with the IN-tail suppressed.
-            if first.eq_ignore_ascii_case("position") && !matches!(self.peek(), Token::RParen) {
-                let saved = self.suppress_in_tail;
-                self.suppress_in_tail = true;
-                let needle = self.parse_expr(0);
-                self.suppress_in_tail = saved;
-                let needle = needle?;
-                if matches!(self.peek(), Token::In) {
-                    self.advance();
-                    let haystack = self.parse_expr(0)?;
-                    if !matches!(self.peek(), Token::RParen) {
-                        return Err(self.err(format!(
-                            "expected ')' to close POSITION, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    return Ok(Expr::FunctionCall {
-                        syntax: CallSyntax::Written,
-                        name: String::from("strpos"),
-                        args: alloc::vec![haystack, needle],
-                    });
-                }
-                // position(sub, str) comma form (incl. bytea) —
-                // hand the parsed first arg to the generic list.
-                args.push(needle);
-                if matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                }
-            }
-            // SQL-standard `TRIM([BOTH|LEADING|TRAILING] [chars]
-            // FROM str)` — lowers onto btrim / ltrim / rtrim. The
-            // plain comma forms TRIM(str) / TRIM(str, chars) keep
-            // riding the generic argument list below.
-            if first.eq_ignore_ascii_case("trim") {
-                let mode = match self.peek() {
-                    Token::Ident(k) if k.eq_ignore_ascii_case("both") => {
-                        self.advance();
-                        Some("btrim")
-                    }
-                    Token::Ident(k) if k.eq_ignore_ascii_case("leading") => {
-                        self.advance();
-                        Some("ltrim")
-                    }
-                    Token::Ident(k) if k.eq_ignore_ascii_case("trailing") => {
-                        self.advance();
-                        Some("rtrim")
-                    }
-                    _ => None,
-                };
-                if mode.is_some() || matches!(self.peek(), Token::From) {
-                    // TRIM([mode] FROM str) — no strip-chars.
-                    let chars = if matches!(self.peek(), Token::From) {
-                        None
-                    } else {
-                        Some(self.parse_expr(0)?)
-                    };
-                    if !matches!(self.peek(), Token::From) {
-                        return Err(self.err(format!(
-                            "expected FROM in TRIM([BOTH|LEADING|TRAILING] [chars] FROM str), got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    let target = self.parse_expr(0)?;
-                    if !matches!(self.peek(), Token::RParen) {
-                        return Err(
-                            self.err(format!("expected ')' to close TRIM, got {:?}", self.peek()))
-                        );
-                    }
-                    self.advance();
-                    let mut trim_args = alloc::vec![target];
-                    if let Some(c) = chars {
-                        trim_args.push(c);
-                    }
-                    return Ok(Expr::FunctionCall {
-                        syntax: CallSyntax::Written,
-                        name: String::from(mode.unwrap_or("btrim")),
-                        args: trim_args,
-                    });
-                }
+            if let Some(call) = self.parse_sql_syntax_head(&first, &mut args)? {
+                return Ok(call);
             }
             if !matches!(self.peek(), Token::RParen) {
                 loop {
@@ -24663,135 +24583,8 @@ impl Parser {
                             args.push(Expr::Literal(Literal::String(up)));
                         }
                     }
-                    // v7.37.7 C.1.8 — PG `substring(str FROM pos FOR len)` syntactic
-                    // form. Desugars to the comma-list shape evaluator already
-                    // handles. Triggered after the first arg when the function
-                    // name is substring / substr and the next token is FROM
-                    // (a reserved keyword in PG; SPG also reserves it).
-                    // v7.39 (read01 regexp.c) — `substring(str SIMILAR pat
-                    // ESCAPE esc)` (SQL:1999 three-part form) desugars to the
-                    // internal __substring_similar(str, pat, esc) call.
-                    if (first.eq_ignore_ascii_case("substring")
-                        || first.eq_ignore_ascii_case("substr"))
-                        && args.len() == 1
-                        && matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("similar"))
-                    {
-                        self.advance(); // SIMILAR
-                        let pattern = self.parse_expr(0)?;
-                        if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("escape"))
-                        {
-                            return Err(self.err(format!(
-                                "expected ESCAPE in substring(... SIMILAR ...), got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance(); // ESCAPE
-                        let esc = self.parse_expr(0)?;
-                        if !matches!(self.peek(), Token::RParen) {
-                            return Err(self.err(format!(
-                                "expected ')' to close substring(... SIMILAR ...), got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance();
-                        args.push(pattern);
-                        args.push(esc);
-                        return Ok(Expr::FunctionCall {
-                            syntax: CallSyntax::Written,
-                            name: "__substring_similar".to_string(),
-                            args,
-                        });
-                    }
-                    if (first.eq_ignore_ascii_case("substring")
-                        || first.eq_ignore_ascii_case("substr"))
-                        && args.len() == 1
-                        && matches!(self.peek(), Token::From | Token::For)
-                    {
-                        // `substring(str FROM pos [FOR len])`, or the FOR-only
-                        // `substring(str FOR len)` which PG treats as FROM 1.
-                        if matches!(self.peek(), Token::From) {
-                            self.advance();
-                            let start = self.parse_expr(0)?;
-                            args.push(start);
-                        } else {
-                            args.push(Expr::Literal(Literal::Integer(1)));
-                        }
-                        if matches!(self.peek(), Token::For) {
-                            self.advance();
-                            let length = self.parse_expr(0)?;
-                            args.push(length);
-                        }
-                        if !matches!(self.peek(), Token::RParen) {
-                            return Err(self.err(format!(
-                                "expected ')' to close substring(... FROM ... [FOR ...]), got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance();
-                        return Ok(Expr::FunctionCall {
-                            syntax: CallSyntax::Written,
-                            name: first.to_ascii_lowercase(),
-                            args,
-                        });
-                    }
-                    // PG `overlay(str PLACING repl FROM n [FOR len])`
-                    // syntactic form. Desugars to the `overlay(str,
-                    // repl, n[, len])` comma-list shape the evaluator
-                    // already implements. `PLACING` is not a reserved
-                    // token in SPG, so it arrives as a bare Ident.
-                    if first.eq_ignore_ascii_case("overlay")
-                        && args.len() == 1
-                        && matches!(self.peek(), Token::Ident(kw) if kw == "placing")
-                    {
-                        self.advance(); // consume PLACING
-                        args.push(self.parse_expr(0)?); // replacement
-                        if !matches!(self.peek(), Token::From) {
-                            return Err(self.err(format!(
-                                "expected FROM in overlay(... PLACING ... FROM ...), got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance();
-                        args.push(self.parse_expr(0)?); // start position
-                        if matches!(self.peek(), Token::For) {
-                            self.advance();
-                            args.push(self.parse_expr(0)?); // length
-                        }
-                        if !matches!(self.peek(), Token::RParen) {
-                            return Err(self.err(format!(
-                                "expected ')' to close overlay(... PLACING ... FROM ... [FOR ...]), got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance();
-                        return Ok(Expr::FunctionCall {
-                            syntax: CallSyntax::Written,
-                            name: String::from("overlay"),
-                            args,
-                        });
-                    }
-                    // `TRIM(chars FROM str)` — the keyword-less
-                    // spelling lands here after the chars parse
-                    // (the keyword forms return earlier).
-                    if first.eq_ignore_ascii_case("trim")
-                        && args.len() == 1
-                        && matches!(self.peek(), Token::From)
-                    {
-                        self.advance();
-                        let target = self.parse_expr(0)?;
-                        if !matches!(self.peek(), Token::RParen) {
-                            return Err(self.err(format!(
-                                "expected ')' to close TRIM(chars FROM str), got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance();
-                        let chars = args.pop().expect("one arg");
-                        return Ok(Expr::FunctionCall {
-                            syntax: CallSyntax::Written,
-                            name: String::from("btrim"),
-                            args: alloc::vec![target, chars],
-                        });
+                    if let Some(call) = self.parse_sql_syntax_tail(&first, &mut args)? {
+                        return Ok(call);
                     }
                     // v7.24 (round-16 A) — aggregate-internal
                     // ordering: `array_agg(x ORDER BY y DESC NULLS
@@ -24980,15 +24773,18 @@ impl Parser {
                 lift_date_add_arg_to_timestamptz(&first, &mut args);
             }
             // `CURRENT_TIME(2)` is the keyword with a precision, shown back so
-            let syntax = match first.to_ascii_lowercase().as_str() {
+            let (syntax, name) = match first.to_ascii_lowercase().as_str() {
                 "current_time" | "current_timestamp" | "localtime" | "localtimestamp"
                     if !self.mysql_dialect && args.len() == 1 =>
                 {
-                    CallSyntax::Sql
+                    (CallSyntax::Sql, first)
                 }
-                _ => CallSyntax::Written,
+                // `trim(t[, c])` is TRIM's own syntax, which calls btrim
+                "trim" if !self.mysql_dialect && matches!(args.len(), 1 | 2) => {
+                    (CallSyntax::Sql, String::from("btrim"))
+                }
+                _ => (CallSyntax::Written, first),
             };
-            let name = first;
             return Ok(Expr::FunctionCall { syntax, name, args });
         }
         // the SQL value functions, keywords PG calls without parentheses and

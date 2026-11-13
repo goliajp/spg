@@ -72,7 +72,11 @@ pub(crate) fn eval(
                 ),
             }),
             None => crate::eval::eval_function_call_arm(name, args, row, ctx).map_err(|e| {
-                if syntax == spg_sql::ast::CallSyntax::Catalog {
+                // PG names the built-in a call in SQL's own syntax reaches too
+                if matches!(
+                    syntax,
+                    spg_sql::ast::CallSyntax::Catalog | spg_sql::ast::CallSyntax::Sql
+                ) {
                     crate::catalog_named::named_as_written(e)
                 } else {
                     e

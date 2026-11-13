@@ -21,6 +21,7 @@ pub use trigger_transition::TriggerTransition;
 mod dml_display;
 mod grant_scope;
 mod literal_display;
+mod sql_syntax_display;
 mod table_ref_display;
 use literal_display::interval_text;
 mod maintain;
@@ -9132,6 +9133,7 @@ pub fn figure_column_name(expr: &Expr) -> Option<String> {
 pub fn canonical_function_name(name: &str) -> String {
     match name {
         "count_star" => "count".to_string(),
+        "__substring_similar" => "substring".to_string(),
         other => crate::namespace::bare_of(other).to_ascii_lowercase(),
     }
 }
@@ -9543,18 +9545,9 @@ impl fmt::Display for Expr {
             }
             Self::FunctionCall {
                 syntax: CallSyntax::Sql,
-                args,
-                ..
-            } if args.len() == 2 => write!(f, "({} AT TIME ZONE {})", args[1], args[0]),
-            // a SQL value function is a keyword, `CURRENT_TIME(2)` with a precision
-            Self::FunctionCall {
-                syntax: CallSyntax::Sql,
                 name,
                 args,
-            } => match args.first() {
-                Some(p) => write!(f, "{}({p})", name.to_ascii_uppercase()),
-                None => f.write_str(&name.to_ascii_uppercase()),
-            },
+            } => sql_syntax_display::write(f, name, args),
             // an operator the parser lowered onto a call reads back as itself
             Self::FunctionCall {
                 syntax: CallSyntax::Operator,

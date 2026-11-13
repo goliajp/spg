@@ -38,7 +38,9 @@ pub(crate) fn interpreted(
 pub(crate) fn named_as_written(e: EvalError) -> EvalError {
     match e {
         EvalError::TypeMismatch { detail }
-            if detail.starts_with("function ") && detail.contains(") does not exist") =>
+            if detail.starts_with("function ")
+                && !detail.starts_with("function pg_catalog.")
+                && detail.contains(") does not exist") =>
         {
             let detail = detail.replacen("function ", "function pg_catalog.", 1);
             EvalError::TypeMismatch { detail }

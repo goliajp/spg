@@ -180,14 +180,13 @@ fn strpos_three_args_errors() {
 
 #[test]
 fn strpos_arg_order_differs_from_position() {
-    // PG: position('needle' IN 'haystack') uses opposite order
-    // to strpos('haystack', 'needle'). They should agree on
-    // result but disagree on arg position.
+    // PG: position('needle' IN 'haystack') reads the needle first, while
+    // the function behind it takes the haystack first, as strpos does.
     let mut e = Engine::new();
     // strpos('hello', 'll') → 3
     assert_eq!(int(&mut e, "SELECT strpos('hello', 'll')"), 3);
-    // PG position() function-form: position(needle, haystack)
-    assert_eq!(int(&mut e, "SELECT position('ll', 'hello')"), 3);
+    assert_eq!(int(&mut e, "SELECT position('ll' IN 'hello')"), 3);
+    assert_eq!(int(&mut e, "SELECT pg_catalog.position('hello', 'll')"), 3);
 }
 
 // ── TYPE COERCION ────────────────────────────────────────────────

@@ -75,7 +75,7 @@ fn bytea_substring_start_past_end() {
 fn bytea_position_found() {
     let mut eng = Engine::new();
     setup(&mut eng, "\\x0203", "\\x01020304");
-    let v = select_value(&mut eng, "SELECT position(a, b) FROM t");
+    let v = select_value(&mut eng, "SELECT pg_catalog.position(b, a) FROM t");
     assert!(matches!(v, Value::Int(2)));
 }
 
@@ -83,7 +83,7 @@ fn bytea_position_found() {
 fn bytea_position_absent_returns_zero() {
     let mut eng = Engine::new();
     setup(&mut eng, "\\xff", "\\x01020304");
-    let v = select_value(&mut eng, "SELECT position(a, b) FROM t");
+    let v = select_value(&mut eng, "SELECT pg_catalog.position(b, a) FROM t");
     assert!(matches!(v, Value::Int(0)));
 }
 
@@ -97,13 +97,13 @@ fn text_substring_works_too() {
 #[test]
 fn text_position_works_too() {
     let mut eng = Engine::new();
-    let v = select_value(&mut eng, "SELECT position('lo', 'hello world')");
+    let v = select_value(&mut eng, "SELECT pg_catalog.position('hello world', 'lo')");
     assert!(matches!(v, Value::Int(4)));
 }
 
 #[test]
 fn position_empty_needle_returns_one() {
     let mut eng = Engine::new();
-    let v = select_value(&mut eng, "SELECT position('', 'abc')");
+    let v = select_value(&mut eng, "SELECT pg_catalog.position('abc', '')");
     assert!(matches!(v, Value::Int(1)));
 }
