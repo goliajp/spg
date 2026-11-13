@@ -1,11 +1,7 @@
-//! SQL scalar-function dispatch (`apply_function`) split out of `eval.rs`
-//! (cut 34): the big lowercased-name → builtin match that `eval_expr`
-//! routes `Expr::Function` through. The per-builtin implementations live
-//! in the sibling `eval` submodules (strings / math / regexp / encoding /
-//! textsearch / datetime / cast / inet / ...) and in `eval.rs`; this
-//! module reaches all of them — plus the shared value helpers and types —
-//! through a single `use super::*` (the glob keeps the dispatch table's
-//! wide call surface from needing dozens of explicit imports).
+//! SQL scalar-function dispatch (`apply_function`): the lowercased-name →
+//! builtin match `eval_expr` routes `Expr::Function` through. The builtins
+//! live in the sibling `eval` submodules and `eval.rs`, all reached through
+//! one `use super::*`.
 
 use super::*;
 use crate::eval::NO_FUNCTION_HINT;
@@ -17,6 +13,7 @@ pub(super) mod ids;
 mod literal_args;
 mod object_privilege_fns;
 mod operator_call;
+mod positional_args;
 mod privilege_roles;
 mod type_privilege_fns;
 mod user_call;
@@ -18621,6 +18618,7 @@ pub(crate) fn call_user_function<'v>(
             if let Some(cat) = ctx.catalog {
                 crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;
             }
+            let body_expr = positional_args::bound(body_expr, &row.values)?;
             engine
                 .eval_expr_with_correlated(
                     &body_expr,
