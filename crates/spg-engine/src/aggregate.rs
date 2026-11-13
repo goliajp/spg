@@ -901,8 +901,12 @@ pub(crate) fn run(
         // away the moment it found a column.
         let outside =
             |e: &Expr| first_ungrouped_column(e, &group_exprs, schema_cols, &licensed).cloned();
-        // the column itself, or one a subquery reads from the grouped row
+        // the column itself, or one a subquery reads from the grouped row;
+        // nothing when the whole expression is a key (`GROUP BY 1` over it)
         let check = |e: &Expr| {
+            if group_exprs.contains(e) {
+                return None;
+            }
             outside(e).map(|c| (c, false)).or_else(|| {
                 let refused = |c: &ColumnName| outside(&Expr::Column(c.clone())).is_some();
                 ungrouped::subquery_ungrouped_column(e, &refused, catalog?).map(|c| (c, true))
@@ -1333,27 +1337,9 @@ pub(crate) fn run(
         }
     }
 
-    // v7.37 (round 999) — SELECT DISTINCT over a GROUP BY query.
-    //
-    // Every other path deduplicates: the scan paths, the window path and
-    // the set operations all call `dedup_rows`. This one never did, so
-    // `SELECT DISTINCT count(*) FROM t GROUP BY g` returned one row per
-    // GROUP — 200 where PG18.4 returns 1, all of them the same value.
-    // Not an error, not a missing column: 199 extra rows, silently.
-    //
-    // The gate on the top-K sink above says it in as many words — "no
-    // DISTINCT (would need post-dedup, can't truncate during sort)" — so
-    // the sink correctly declines to truncate, and the post-dedup it
-    // names was never written. This is it.
-    //
-    // After the ORDER BY, like the window path: duplicate rows carry
-    // identical sort keys, so removing them cannot disturb the order.
-    // Before the LIMIT, which the caller applies, because PG deduplicates
-    // and then counts.
-    //
-    // Only `out_rows` needs it: `deferred` is empty whenever DISTINCT is
-    // set (`defer_enabled` requires `!stmt.distinct`), so nothing indexes
-    // into `kept_synth` alongside these rows.
+    // SELECT DISTINCT over a GROUP BY: after the ORDER BY (duplicates share
+    // sort keys) and before the caller's LIMIT, as PG dedups then counts;
+    // `deferred` is empty whenever DISTINCT is set
     if stmt.distinct {
         // v7.38.14 — masked, not dialect-only. `SELECT DISTINCT` over a
         // GROUP BY result folded every text position regardless of what
@@ -2601,19 +2587,9 @@ fn accumulate_groups(
     let mut eval_stack: Vec<Value<'_>> = Vec::new();
     let mut dkeybuf = String::new();
     let mut refs: Vec<&Value> = Vec::with_capacity(group_pos.len());
-    // v7.32 (round-31) — an aggregate's argument / FILTER / second arg /
-    // ORDER key may itself be a *correlated* subquery, e.g.
-    // `MAX((SELECT i.v FROM inner i WHERE i.fk = o.id))`. A non-correlated
-    // subquery is pre-resolved to a literal before this loop, but a
-    // correlated one survives as a subquery node and must be evaluated per
-    // outer row through the correlated evaluator — the same hook the
-    // select-list / HAVING / ORDER finalisers already use below. Plain
-    // `eval_expr` would hit "subquery reached row eval".
-    //
-    // The `any_agg_subquery` gate is computed once here so the common case
-    // (no subquery anywhere in the aggregate args — including every hot
-    // scan/group aggregate) short-circuits before the per-row
-    // `expr_has_subquery` walk: `eval_arg` is then exactly `eval_expr`.
+    // an aggregate's argument, FILTER or ORDER key may be a correlated
+    // subquery, evaluated per row through the correlated evaluator; the gate
+    // keeps every aggregate without one on plain `eval_expr`
     let any_agg_subquery = correlated_eval.is_some()
         && agg_specs.iter().any(|s| {
             s.filter
@@ -3992,9 +3968,14 @@ fn accumulate_groups(
         // path above), then the original eval loop runs unchanged.
         let row_materialised = row.as_row();
         let row: &Row<'static> = &row_materialised;
+        // a key holding a correlated subquery is evaluated per row, as an
+        // aggregate's argument is
         let group_vals: Vec<Value<'static>> = group_exprs
             .iter()
-            .map(|g| eval::eval_expr(g, row, &ctx))
+            .map(|g| match correlated_eval {
+                Some(f) if crate::expr_has_subquery(g) => f(g, row, &ctx),
+                _ => eval::eval_expr(g, row, &ctx),
+            })
             .collect::<Result<_, _>>()?;
         // v7.17.0 Phase 2.5b — case-insensitive group keying: fold
         // only the ci columns, and only when any exist. Display
@@ -4163,7 +4144,13 @@ fn build_synth_schema(
         group_exprs
             .iter()
             .map(|g| {
-                eval::eval_expr(g, probe, &ctx).map(|v| v.data_type().unwrap_or(DataType::Text))
+                let v = match engine {
+                    Some(e) if crate::expr_has_subquery(g) => e
+                        .eval_expr_with_correlated(g, probe, &ctx, crate::CancelToken::none(), None)
+                        .map_err(crate::plpgsql::errors::engine_to_eval),
+                    _ => eval::eval_expr(g, probe, &ctx),
+                };
+                v.map(|v| v.data_type().unwrap_or(DataType::Text))
             })
             .collect::<Result<_, _>>()?
     };

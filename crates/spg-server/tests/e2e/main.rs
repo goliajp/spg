@@ -363,6 +363,7 @@ mod e2e_grant_sequence_as_table_920;
     unused_mut,
     unused_variables
 )]
+mod e2e_group_by_subquery_920;
 mod e2e_group_commit;
 mod e2e_group_commit_920;
 mod e2e_grouped_join_spellings_920;
