@@ -6333,18 +6333,14 @@ impl Engine {
         collect_insert_reads(&stmt, &mut outer_reads);
         Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
         let mut cte_defs = cte_defs;
-        // v7.39 (round 157) — CTE-shadows-table on the write path: rename
-        // the shadow temps and rewrite this statement's read references,
-        // then re-verify nothing still reads the old name.
-        let shadow_renames = self.resolve_cte_table_shadows(&mut cte_defs)?;
-        if !shadow_renames.is_empty() {
-            for (old, new) in &shadow_renames {
-                rename_rel_in_insert(&mut stmt, old, new);
-            }
-            let mut reads = alloc::collections::BTreeSet::new();
-            collect_insert_reads(&stmt, &mut reads);
-            shadow_rename_leak_check(&shadow_renames, &reads)?;
-        }
+        // a CTE sharing a relation's name is renamed, and the statement's
+        // references to it with it
+        self.shadow_ctes(
+            &mut cte_defs,
+            &mut stmt,
+            rename_rel_in_insert,
+            collect_insert_reads,
+        )?;
         self.run_with_cte_temps(&cte_defs, |engine| {
             engine.resolve_insert_subqueries(&mut stmt, CancelToken::none())?;
             engine.exec_insert(stmt)
@@ -6403,7 +6399,7 @@ impl Engine {
     /// re-verify with `shadow_rename_leak_check`. Later bodies are
     /// verified here: a surviving old-name read means the rewriter
     /// missed a spot — fail honestly rather than read the table.
-    fn resolve_cte_table_shadows(
+    pub(crate) fn resolve_cte_table_shadows(
         &self,
         ctes: &mut [spg_sql::ast::Cte],
     ) -> Result<alloc::vec::Vec<(String, String)>, EngineError> {
@@ -6483,15 +6479,14 @@ impl Engine {
         collect_update_reads(&stmt, &mut outer_reads);
         Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
         let mut cte_defs = cte_defs;
-        let shadow_renames = self.resolve_cte_table_shadows(&mut cte_defs)?;
-        if !shadow_renames.is_empty() {
-            for (old, new) in &shadow_renames {
-                rename_rel_in_update(&mut stmt, old, new);
-            }
-            let mut reads = alloc::collections::BTreeSet::new();
-            collect_update_reads(&stmt, &mut reads);
-            shadow_rename_leak_check(&shadow_renames, &reads)?;
-        }
+        // a CTE sharing a relation's name is renamed, and the statement's
+        // references to it with it
+        self.shadow_ctes(
+            &mut cte_defs,
+            &mut stmt,
+            rename_rel_in_update,
+            collect_update_reads,
+        )?;
         self.run_with_cte_temps(&cte_defs, |engine| {
             // v7.39 (round 157) — uncorrelated-subquery materialisation
             // for SET / WHERE runs HERE, after the CTE temps installed
@@ -6518,15 +6513,14 @@ impl Engine {
         crate::acl::collect_read_tables(&stmt, &mut outer_reads);
         Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
         let mut cte_defs = cte_defs;
-        let shadow_renames = self.resolve_cte_table_shadows(&mut cte_defs)?;
-        if !shadow_renames.is_empty() {
-            for (old, new) in &shadow_renames {
-                rename_rel_in_select(&mut stmt, old, new);
-            }
-            let mut reads = alloc::collections::BTreeSet::new();
-            crate::acl::collect_read_tables(&stmt, &mut reads);
-            shadow_rename_leak_check(&shadow_renames, &reads)?;
-        }
+        // a CTE sharing a relation's name is renamed, and the statement's
+        // references to it with it
+        self.shadow_ctes(
+            &mut cte_defs,
+            &mut stmt,
+            rename_rel_in_select,
+            crate::acl::collect_read_tables,
+        )?;
         // its calls that write run once the WITH queries have
         self.run_with_cte_temps(&cte_defs, |engine| {
             engine.resolve_select_writing_calls(&mut stmt)?;
@@ -6546,15 +6540,14 @@ impl Engine {
         collect_merge_reads(&stmt, &mut outer_reads);
         Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
         let mut cte_defs = cte_defs;
-        let shadow_renames = self.resolve_cte_table_shadows(&mut cte_defs)?;
-        if !shadow_renames.is_empty() {
-            for (old, new) in &shadow_renames {
-                rename_rel_in_merge(&mut stmt, old, new);
-            }
-            let mut reads = alloc::collections::BTreeSet::new();
-            collect_merge_reads(&stmt, &mut reads);
-            shadow_rename_leak_check(&shadow_renames, &reads)?;
-        }
+        // a CTE sharing a relation's name is renamed, and the statement's
+        // references to it with it
+        self.shadow_ctes(
+            &mut cte_defs,
+            &mut stmt,
+            rename_rel_in_merge,
+            collect_merge_reads,
+        )?;
         self.run_with_cte_temps(&cte_defs, |engine| engine.exec_merge_cancel(&stmt, cancel))
     }
 
@@ -6570,15 +6563,14 @@ impl Engine {
         collect_delete_reads(&stmt, &mut outer_reads);
         Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
         let mut cte_defs = cte_defs;
-        let shadow_renames = self.resolve_cte_table_shadows(&mut cte_defs)?;
-        if !shadow_renames.is_empty() {
-            for (old, new) in &shadow_renames {
-                rename_rel_in_delete(&mut stmt, old, new);
-            }
-            let mut reads = alloc::collections::BTreeSet::new();
-            collect_delete_reads(&stmt, &mut reads);
-            shadow_rename_leak_check(&shadow_renames, &reads)?;
-        }
+        // a CTE sharing a relation's name is renamed, and the statement's
+        // references to it with it
+        self.shadow_ctes(
+            &mut cte_defs,
+            &mut stmt,
+            rename_rel_in_delete,
+            collect_delete_reads,
+        )?;
         self.run_with_cte_temps(&cte_defs, |engine| {
             // v7.39 (round 157) — see exec_update_with_ctes: the
             // uncorrelated-subquery pass runs after the temps install.
@@ -8055,7 +8047,7 @@ fn cte_shadow_err(name: &str) -> EngineError {
 /// v7.39 (round 157) — post-rewrite verification: any surviving read of a
 /// renamed (shadowed) name means the rewriter missed a reference — fail
 /// honestly instead of silently reading the real table.
-fn shadow_rename_leak_check(
+pub(crate) fn shadow_rename_leak_check(
     renames: &[(String, String)],
     reads: &alloc::collections::BTreeSet<String>,
 ) -> Result<(), EngineError> {
@@ -8095,6 +8087,11 @@ fn rename_rel_in_table_ref(t: &mut spg_sql::ast::TableRef, old: &str, new: &str)
                 rename_rel_in_expr(a, old, new);
             }
         }
+        return;
+    }
+    // a name written with its schema means the relation, never a CTE
+    if t.qualified {
+        crate::cte_namesakes::mark_or_unmark(t, old);
         return;
     }
     if t.name.eq_ignore_ascii_case(old) {

@@ -73,6 +73,7 @@ mod copy_freeze;
 pub mod copy_from;
 mod copy_triggers;
 pub mod cost_counters;
+mod cte_namesakes;
 mod cursor;
 mod database_size;
 mod ddl;
@@ -1161,8 +1162,7 @@ pub(crate) struct SessionBag {
     /// skipped work, say), drained by [`Engine::take_notices`] after it and
     /// cleared before the next, so none leaks into another statement.
     pub(crate) pending_notices: Vec<Notice>,
-    /// 9.0.0 (A4b) — the `CONTEXT:` line the last statement's error
-    /// carries, when it was raised inside a PL/pgSQL body.
+    /// The `CONTEXT:` line of the last statement's error raised in a PL/pgSQL body.
     ///
     /// PostgreSQL ends such an error with
     /// `CONTEXT:  PL/pgSQL function inline_code_block line 3 at RAISE`
@@ -1175,8 +1175,7 @@ pub(crate) struct SessionBag {
     pub(crate) routine_depth: u32,
     /// The prepared statements by text, in memory only.
     pub(crate) plan_cache: plan_cache::PlanCache,
-    /// The NOTICEs a cached statement's parse raised, by its text, for a
-    /// hit to raise again (a name cut to 63 bytes).
+    /// The NOTICEs a cached statement's parse raised (a name cut to 63 bytes), by its text.
     pub(crate) plan_notices: BTreeMap<String, Vec<String>>,
     /// 9.2.0 — what this session's unqualified names resolve against,
     /// kept in lockstep with the settings it is derived from and installed

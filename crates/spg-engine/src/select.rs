@@ -1584,13 +1584,8 @@ impl Engine {
         as_role: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
-        // v7.37.43-T4.4 — `&self` SELECT path: only read-only CTE
-        // bodies are supported here. Writable CTEs on a SELECT
-        // outer require `&mut self` and route through the
-        // top-level `exec_select_cancel_mut` entry; sentori
-        // 0065's WITH-INSERT-INSERT shape comes in as a top-level
-        // INSERT, not a SELECT, so this restriction is harmless
-        // in practice.
+        // only read-only CTE bodies here: a writable one is taken at the
+        // top of a statement, through the `&mut self` entry
         if stmt.ctes.iter().any(|c| c.body.is_modifying()) {
             // v7.39 (read01 round 81) — PG's wording. A data-modifying CTE
             // (`WITH d AS (DELETE … RETURNING …) …`) is only legal at the top
@@ -1602,10 +1597,11 @@ impl Engine {
                 "WITH clause containing a data-modifying statement must be at the top level".into(),
             ));
         }
-        let catalog = self.materialise_ctes_readonly(&stmt.ctes, cancel, as_role)?;
+        let mut body = stmt.clone();
+        let kept = self.mark_select_namesakes(&mut body);
+        let catalog = self.materialise_ctes_readonly(&body.ctes, &kept, cancel, as_role)?;
         // Strip CTEs from the body before running on the temp engine
         // so we don't recurse forever.
-        let mut body = stmt.clone();
         body.ctes = Vec::new();
         self.cte_engine(catalog, as_role)
             .exec_select_cancel(&body, cancel)
@@ -1670,11 +1666,13 @@ impl Engine {
     pub(crate) fn materialise_ctes_readonly(
         &self,
         ctes: &[spg_sql::ast::Cte],
+        kept: &[(String, crate::cte_namesakes::Kept)],
         cancel: CancelToken<'_>,
         as_role: Option<&str>,
     ) -> Result<crate::Catalog, EngineError> {
         cancel.check()?;
         let mut catalog = self.active_catalog().clone();
+        crate::cte_namesakes::keep(&mut catalog, kept)?;
         for cte in ctes {
             let body_select = cte.body.as_select().ok_or_else(|| {
                 EngineError::Unsupported(alloc::format!(
