@@ -10,8 +10,10 @@ use alloc::string::String;
 use spg_sql::ast::{BinOp, CastTarget, Expr, Literal, UnOp};
 use spg_storage::{DataType, Value};
 
+mod call_casts;
 mod calls;
 mod resolve;
+pub(crate) use call_casts::widen_call;
 use calls::call;
 pub(crate) use calls::{argument_type, overload_types, typed_unknown_args, typed_unknown_args_by};
 pub(crate) use resolve::{Arg, polymorphic, resolve, resolve_operator, untyped_operand};

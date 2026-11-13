@@ -2277,15 +2277,13 @@ fn cast_numeric_to_bigint(v: Value) -> Result<Value, EvalError> {
 
 fn cast_numeric_to_float(v: Value) -> Result<Value, EvalError> {
     match v {
+        Value::SmallInt(n) => Ok(Value::Float(f64::from(n))),
         Value::Int(n) => Ok(Value::Float(f64::from(n))),
         #[allow(clippy::cast_precision_loss)]
         Value::BigInt(n) => Ok(Value::Float(n as f64)),
+        Value::Real(x) => Ok(Value::Float(f64::from(x))),
         Value::Float(x) => Ok(Value::Float(x)),
-        // PG's numeric→double precision is an implicit cast; a
-        // `Value::Numeric` (from `::numeric`, a numeric column, or
-        // numeric arithmetic) must convert to f64, not error.
-        #[allow(clippy::cast_precision_loss)]
-        // v7.39 (round 254) — a special crosses to its IEEE twin.
+        // a numeric's special crosses to its IEEE twin
         Value::Numeric { kind, .. } if kind != spg_storage::NumericKind::Finite => {
             Ok(Value::Float(match kind {
                 spg_storage::NumericKind::NaN => f64::NAN,

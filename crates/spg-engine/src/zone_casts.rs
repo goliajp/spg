@@ -76,13 +76,13 @@ fn rewrite(e: &mut Expr, cols: &[ColumnSchema], scope: Scope<'_>) {
                     cols,
                 );
             }
-            Expr::FunctionCall { name, args, .. }
-                if ["greatest", "least", "coalesce", "nullif"]
-                    .iter()
-                    .any(|f| name.eq_ignore_ascii_case(f)) =>
-            {
-                widen(args.iter_mut().collect(), cols);
-            }
+            Expr::FunctionCall { name, args, syntax } => match name.to_ascii_lowercase().as_str() {
+                "greatest" | "least" | "coalesce" | "nullif" => {
+                    widen(args.iter_mut().collect(), cols)
+                }
+                // any other call's arguments as the overload it reaches takes them
+                _ => crate::default_text::widen_call(name, *syntax, args, cols, scope.map(|s| s.0)),
+            },
             Expr::AnyAll { expr, array, .. } => {
                 if let Expr::Array(items) = &mut **array {
                     widen(
@@ -229,9 +229,8 @@ impl Engine {
         alloc::borrow::Cow::Owned(copy)
     }
 
-    /// Fold the casts of constants to timestamptz in the session zone. A
-    /// cached plan keeps the casts, as the zone can change between runs;
-    /// this runs on each execution's copy.
+    /// Fold the casts of constants to timestamptz in the session zone, on each
+    /// execution's copy: a cached plan keeps them, as the zone can change.
     pub(crate) fn fold_zone_casts(&self, stmt: &mut Statement) {
         let ctx = self.ev_ctx(&[], None);
         match stmt {

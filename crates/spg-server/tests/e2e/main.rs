@@ -92,6 +92,7 @@ mod e2e_bpchar_regex_920;
 mod e2e_builtin_descriptions_920;
 mod e2e_builtin_function_takeover_920;
 mod e2e_builtin_functions_pinned_920;
+mod e2e_builtin_implicit_args_920;
 mod e2e_builtin_named_operators_920;
 mod e2e_builtin_objects_920;
 mod e2e_builtin_type_usage_920;
