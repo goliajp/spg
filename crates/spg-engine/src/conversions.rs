@@ -6429,15 +6429,14 @@ pub(crate) fn types_unify(a: DataType, b: DataType) -> bool {
             | DataType::Float
             // MySQL's YEAR compares and orders as an integer
             | DataType::Year => 1,
-            DataType::Text | DataType::Varchar(_) | DataType::Char(_) => 2,
+            DataType::Text | DataType::Varchar(_) | DataType::Char(_) | DataType::Name => 2,
             DataType::Date | DataType::Timestamp | DataType::Timestamptz => 3,
             DataType::Bit(_) | DataType::BitVarying(_) => 4,
             _ => return None,
         })
     }
-    // `oid` pairs with the integer widths and the reg types and nothing
-    // else (`1::oid = 1::numeric` is refused, so it is not a category);
-    // xid / xid8 / tid / cid pair with no integer at all
+    // `oid` pairs with the integer widths and the reg types only (`1::oid =
+    // 1::numeric` is refused); xid / xid8 / tid / cid with no integer
     fn oidish(t: DataType) -> bool {
         matches!(
             t,

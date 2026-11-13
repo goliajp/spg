@@ -100,6 +100,7 @@ mod e2e_call_checks_920;
 mod e2e_call_refusals_920;
 mod e2e_canned_audit_round320;
 mod e2e_cascade;
+mod e2e_case_name_text_920;
 mod e2e_case_null_branch_920;
 mod e2e_case_user_types_920;
 mod e2e_cast_exists_920;

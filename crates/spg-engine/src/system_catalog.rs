@@ -428,11 +428,9 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
         // nothing about what they had.
         DataType::Int2Vector => "int2vector",
         DataType::OidVector => "oidvector",
-        // 9.0.0 — `oid` reached the catch-all below, so an `oid` column
-        // read `USER-DEFINED` in `information_schema.columns` and the
-        // error for `atttypid IN (194)` was `operator does not exist:
-        // USER-DEFINED = integer`.
+        // not USER-DEFINED: information_schema and error messages name them
         DataType::Oid => "oid",
+        DataType::Name => "name",
         // v7.39.13 — measured on PostgreSQL 18.6, `information_schema
         // .columns.data_type` for a `timetz` column is `time with time
         // zone`; this table answered `USER-DEFINED` while `pg_typeof`
