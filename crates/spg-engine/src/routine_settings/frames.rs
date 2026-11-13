@@ -1,0 +1,108 @@
+//! What a routine running writable changes in the session while it runs:
+//! its own settings, and the SET and SET LOCAL its body makes.
+
+#[cfg(feature = "std")]
+extern crate std;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_storage::FunctionDef;
+
+use super::{entries, on_path};
+use crate::{Engine, EngineError};
+
+/// What a routine running writable changed while it ran: the parameters
+/// a plain SET set, and those a SET LOCAL outside a transaction block set,
+/// with the value each had before.
+#[derive(Default)]
+struct Frame {
+    plain: alloc::collections::BTreeSet<String>,
+    locals: Vec<(String, Option<String>)>,
+}
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static FRAMES: core::cell::RefCell<Vec<Frame>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether a routine is running writable on this thread.
+pub(crate) fn in_frame() -> bool {
+    #[cfg(feature = "std")]
+    return FRAMES.with(|f| !f.borrow().is_empty());
+    #[cfg(not(feature = "std"))]
+    false
+}
+
+/// A plain SET of `name`: kept when the routine making it returns.
+pub(crate) fn note_plain(name: &str) {
+    #[cfg(feature = "std")]
+    FRAMES.with(|f| {
+        if let Some(top) = f.borrow_mut().last_mut() {
+            top.plain.insert(name.to_ascii_lowercase());
+        }
+    });
+    #[cfg(not(feature = "std"))]
+    let _ = name;
+}
+
+/// A SET LOCAL of `name` outside a transaction block, which held `before`:
+/// whether a routine is running to take it back when it returns.
+pub(crate) fn scoped_local(name: &str, before: Option<String>) -> bool {
+    #[cfg(feature = "std")]
+    return FRAMES.with(|f| match f.borrow_mut().last_mut() {
+        Some(top) => {
+            top.locals.push((name.to_ascii_lowercase(), before));
+            true
+        }
+        None => false,
+    });
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = (name, before);
+        false
+    }
+}
+
+impl Engine {
+    /// Run `f`, a writable call of `def`, with `def`'s settings in this
+    /// session. Afterwards each setting, and each SET LOCAL the body made
+    /// outside a transaction block, is put back, unless the body changed
+    /// it with a plain SET, which stays.
+    pub(crate) fn in_routine<R>(
+        &mut self,
+        def: &FunctionDef,
+        f: impl FnOnce(&mut Self) -> Result<R, EngineError>,
+    ) -> Result<R, EngineError> {
+        let set = entries(def);
+        for (name, _) in &set {
+            self.check_parameter_change(name, crate::parameter_acls::Via::Set)?;
+        }
+        let params = &mut self.sess_settings_mut().session_params;
+        let mut before: Vec<(String, Option<String>)> = (set.iter())
+            .map(|(n, v)| (n.clone(), params.insert(n.clone(), v.clone())))
+            .collect();
+        self.refresh_render_style();
+        #[cfg(feature = "std")]
+        FRAMES.with(|f| f.borrow_mut().push(Frame::default()));
+        let role = String::from(self.current_role());
+        let out = on_path(&def.config, &role, || f(self));
+        #[cfg(feature = "std")]
+        let frame = FRAMES.with(|f| f.borrow_mut().pop()).unwrap_or_default();
+        #[cfg(not(feature = "std"))]
+        let frame = Frame::default();
+        before.extend(frame.locals);
+        let params = &mut self.sess_settings_mut().session_params;
+        for (name, old) in before.into_iter().rev() {
+            if frame.plain.contains(&name) {
+                continue;
+            }
+            match old {
+                Some(v) => params.insert(name, v),
+                None => params.remove(&name),
+            };
+        }
+        self.refresh_render_style();
+        out
+    }
+}

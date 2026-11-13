@@ -124,9 +124,10 @@ impl Engine {
         } else {
             pval
         };
-        // outside a transaction a local change answers its value and lasts
-        // no longer than the call
-        let passing = is_local && self.own_open_tx().is_none();
+        // outside a transaction a local change lasts no longer than the
+        // routine making it, and the call when none is
+        let passing =
+            is_local && self.own_open_tx().is_none() && !crate::routine_settings::in_frame();
         let before = self.session_param(&pname).map(String::from);
         if is_local && !passing {
             self.set_local_param(pname.clone(), spg_sql::ast::SetValue::String(pval));
@@ -2317,10 +2318,7 @@ impl Engine {
             } => self.exec_prepare(name, param_types, *body, source),
             Statement::Execute { name, args } => self.exec_execute(&name, &args, cancel),
             Statement::Deallocate(name) => self.exec_deallocate(name.as_deref()),
-            // v7.39 (round 278) — both were accepted and dropped. They
-            // are reported as MISSING OBJECTS rather than as syntax
-            // errors, because the SQL parses fine; what is absent is a
-            // procedure catalog and a prepared-transaction registry.
+            // reported as missing objects, not syntax errors: the SQL parses
             ref s @ (Statement::CreateStatistics { .. }
             | Statement::AlterStatisticsTarget { .. }
             | Statement::DropObjects {

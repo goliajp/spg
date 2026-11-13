@@ -19,8 +19,22 @@ pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
                     | Statement::Merge(_)
                     | Statement::Truncate { .. }
                     | Statement::Call { .. }
+                    | Statement::SetParameter { .. }
+                    | Statement::SetParameterList(_)
+                    | Statement::ResetParameter(_)
             ))
     })
+}
+
+/// Whether `text` calls `set_config`, which changes the session.
+pub(crate) fn names_set_config(text: &str) -> bool {
+    use spg_sql::lexer::Token;
+    let Ok(tokens) = spg_sql::lexer::tokenize(text) else {
+        return false;
+    };
+    tokens.windows(2).any(
+        |w| matches!(w, [Token::Ident(f), Token::LParen] if f.eq_ignore_ascii_case("set_config")),
+    )
 }
 
 /// Whether any statement of `block`, at any depth, is one `f` names.

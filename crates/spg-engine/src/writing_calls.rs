@@ -21,7 +21,7 @@ mod per_row_join;
 mod returning;
 pub(crate) mod sql_bodies;
 
-pub(crate) use body_scan::{block_any, body_writes};
+pub(crate) use body_scan::{block_any, body_writes, names_set_config};
 pub(crate) use nested::{as_callers, is_writing_call_error, writes_in};
 mod subqueries;
 mod undo;
@@ -42,7 +42,7 @@ fn writes(f: &FunctionDef) -> bool {
 
 /// Whether `f`'s body `block` writes, a large object too.
 pub(crate) fn block_writes(f: &FunctionDef, block: &spg_sql::ast::PlPgSqlBlock) -> bool {
-    body_writes(block) || large_objects::names_writing(&f.body)
+    body_writes(block) || large_objects::names_writing(&f.body) || names_set_config(&f.body)
 }
 
 impl Engine {
@@ -215,11 +215,16 @@ impl Engine {
         def: &FunctionDef,
         values: Vec<Value<'static>>,
     ) -> Result<Value<'static>, EngineError> {
-        if !def.config.is_empty() {
-            let mut bare = def.clone();
-            bare.config.clear();
-            return self.with_routine_settings(def, |e| e.call_writing_function(&bare, values));
-        }
+        let mut bare = def.clone();
+        bare.config.clear();
+        self.in_routine(def, |e| e.call_writing_body(&bare, values))
+    }
+
+    fn call_writing_body(
+        &mut self,
+        def: &FunctionDef,
+        values: Vec<Value<'static>>,
+    ) -> Result<Value<'static>, EngineError> {
         let mut block = crate::plpgsql::with_arguments(def, values.clone())?;
         self.with_session_facts(Some(def), &mut block);
         self.ran_writing_call = true;

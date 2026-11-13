@@ -35,7 +35,8 @@ pub(crate) fn as_plpgsql(def: &FunctionDef) -> Option<FunctionDef> {
                 | Statement::Merge(_)
         )
     };
-    if !stmts.iter().any(dml) && !super::large_objects::names_writing(&def.body) {
+    let changes = |b: &str| super::large_objects::names_writing(b) || super::names_set_config(b);
+    if !stmts.iter().any(dml) && !changes(&def.body) {
         return None;
     }
     let (last, rest) = stmts.split_last()?;

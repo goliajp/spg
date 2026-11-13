@@ -243,19 +243,9 @@ impl TxGucs {
 }
 
 impl Engine {
-    /// The transaction slot THIS statement runs in, open or not.
-    ///
-    /// v7.39 — the three `SET LOCAL` writers asked `in_transaction()`,
-    /// which is true when ANY connection has a transaction open. On a
-    /// server sharing one Engine that made a connection's `SET LOCAL`
-    /// depend on what an unrelated connection was doing: measured, the
-    /// same two statements on the same connection answered `<NULL>`
-    /// alone and `B` while another connection held a transaction, and
-    /// the "local" value then outlived the statement that set it. In
-    /// the RLS shape — `set_config('app.tenant_id', …, true)` per
-    /// request — that is one request's tenant id surviving into the
-    /// next. Eighth occurrence of this witness confusion; the check
-    /// lives in one place now so a fourth writer cannot repeat it.
+    /// This connection's own open transaction: not whether ANY connection
+    /// has one, which made a `SET LOCAL` (an RLS tenant id set per request)
+    /// outlive its statement while another connection held a transaction.
     pub(crate) fn own_open_tx(&self) -> Option<TxId> {
         self.current_tx.filter(|t| self.is_tx_open(*t))
     }
@@ -276,13 +266,17 @@ impl Engine {
         }))
     }
 
-    /// Apply a `SET LOCAL`: it lasts until the transaction ends.
-    ///
-    /// Outside a transaction block PG scopes the change to the implicit
-    /// single-statement transaction, so it leaves nothing behind — which
-    /// is what returning early does.
+    /// Apply a `SET LOCAL`: it lasts until the transaction ends. Outside a
+    /// transaction block it lasts no longer than the routine making it, and
+    /// is nothing at the top of a statement.
     pub(crate) fn set_local_param(&mut self, name: String, value: spg_sql::ast::SetValue) {
         if self.own_open_tx().is_none() {
+            let before = self
+                .session_param(&name.to_ascii_lowercase())
+                .map(String::from);
+            if crate::routine_settings::scoped_local(&name, before) {
+                self.set_session_param(name, value);
+            }
             return;
         }
         let _ = self.tx_gucs(); // record the settings before the first change
@@ -292,6 +286,7 @@ impl Engine {
     /// Apply a plain `SET` (or `set_config(…, false)`): in a transaction
     /// block it is kept at COMMIT and undone at ROLLBACK.
     pub(crate) fn set_param_in_session(&mut self, name: String, value: spg_sql::ast::SetValue) {
+        crate::routine_settings::note_plain(&name);
         let _ = self.tx_gucs();
         self.set_session_param(name.clone(), value);
         self.keep_setting(&name);
@@ -299,6 +294,7 @@ impl Engine {
 
     /// `RESET name` — a plain `SET` to the default.
     pub(crate) fn clear_param_in_session(&mut self, name: &str) {
+        crate::routine_settings::note_plain(name);
         let _ = self.tx_gucs();
         self.clear_session_param(name);
         self.keep_setting(name);

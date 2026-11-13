@@ -7,6 +7,10 @@ use alloc::vec::Vec;
 use spg_sql::ast::{FunctionParallel, FunctionVolatility, RoutineAction};
 use spg_storage::{FunctionDef, Value};
 
+mod frames;
+
+pub(crate) use frames::{in_frame, note_plain, scoped_local};
+
 use crate::eval::{EvalContext, EvalError};
 use crate::{Engine, EngineError, QueryResult};
 
@@ -167,7 +171,7 @@ impl Engine {
 }
 
 /// The settings of `def` as session entries: lower-case name, value.
-fn entries(def: &FunctionDef) -> Vec<(String, String)> {
+pub(crate) fn entries(def: &FunctionDef) -> Vec<(String, String)> {
     config_entries(&def.config)
 }
 
@@ -246,35 +250,4 @@ pub(crate) fn call_with_settings(
         }
         e => e,
     })
-}
-
-impl Engine {
-    /// Run `f` with `def`'s settings in this session, then put back what
-    /// was there: a call that writes runs on the session itself.
-    pub(crate) fn with_routine_settings<R>(
-        &mut self,
-        def: &FunctionDef,
-        f: impl FnOnce(&mut Self) -> Result<R, EngineError>,
-    ) -> Result<R, EngineError> {
-        let set = entries(def);
-        for (name, _) in &set {
-            self.check_parameter_change(name, crate::parameter_acls::Via::Set)?;
-        }
-        let params = &mut self.sess_settings_mut().session_params;
-        let before: Vec<(String, Option<String>)> = (set.iter())
-            .map(|(n, v)| (n.clone(), params.insert(n.clone(), v.clone())))
-            .collect();
-        self.refresh_render_style();
-        let role = String::from(self.current_role());
-        let out = on_path(&def.config, &role, || f(self));
-        let params = &mut self.sess_settings_mut().session_params;
-        for (name, old) in before.into_iter().rev() {
-            match old {
-                Some(v) => params.insert(name, v),
-                None => params.remove(&name),
-            };
-        }
-        self.refresh_render_style();
-        out
-    }
 }
