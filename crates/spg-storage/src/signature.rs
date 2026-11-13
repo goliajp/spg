@@ -299,6 +299,7 @@ mod tests {
             cost: None,
             rows: None,
             arg_defaults: alloc::vec::Vec::new(),
+            config: alloc::vec::Vec::new(),
         };
         c.create_function(def, false).unwrap();
         let now = crate::function_signature_key("f", "(a varchar, OUT b int)");

@@ -1106,6 +1106,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_view_defaults(&mut buf);
         c.write_builtin_acls(&mut buf);
         c.write_database_large_objects(&mut buf);
+        c.write_routine_config(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX
@@ -1205,6 +1206,7 @@ fn v68_overloads_are_separate_functions_with_separate_acls() {
         cost: None,
         rows: None,
         arg_defaults: Vec::new(),
+        config: Vec::new(),
         acl: Some(alloc::vec![AclItem {
             grantee: grantee.into(),
             privs: priv_bits::EXECUTE,
@@ -1260,6 +1262,7 @@ fn v67_roundtrip_preserves_function_owner_and_acl() {
             cost: None,
             rows: None,
             arg_defaults: Vec::new(),
+            config: Vec::new(),
             acl: Some(alloc::vec![AclItem {
                 grantee: "fred".into(),
                 privs: priv_bits::EXECUTE,

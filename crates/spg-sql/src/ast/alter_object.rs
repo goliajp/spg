@@ -27,6 +27,7 @@ pub(crate) fn fmt(stmt: &Statement, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             name,
             args,
             if_exists,
+            ..
         }
         | Statement::AlterObjectSetSchema {
             kind,

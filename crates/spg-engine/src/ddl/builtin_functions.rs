@@ -54,6 +54,7 @@ impl Engine {
             cost: None,
             rows: None,
             arg_defaults: alloc::vec::Vec::new(),
+            config: alloc::vec::Vec::new(),
         };
         let key = spg_storage::function_signature_key(&def.name, &def.args_repr);
         let cat = self.active_catalog_mut();

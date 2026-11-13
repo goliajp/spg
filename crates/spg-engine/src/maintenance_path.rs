@@ -42,3 +42,21 @@ pub(crate) fn body<R>(f: impl FnOnce() -> R) -> R {
     }
     f()
 }
+
+/// Run `f` off the maintenance path: a routine's own `SET search_path`
+/// takes the place of the operation's.
+pub(crate) fn lifted<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "std")]
+    {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                MAINTAINING.with(|m| m.set(self.0));
+            }
+        }
+        let _restore = Restore(MAINTAINING.with(|m| m.replace(false)));
+        f()
+    }
+    #[cfg(not(feature = "std"))]
+    f()
+}

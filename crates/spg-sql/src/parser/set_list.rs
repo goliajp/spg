@@ -12,7 +12,7 @@ use crate::ast::SetValue;
 use crate::lexer::Token;
 
 /// The parameters whose value is a list of names.
-const LISTS: [&str; 5] = [
+pub const LISTS: [&str; 5] = [
     "local_preload_libraries",
     "search_path",
     "session_preload_libraries",

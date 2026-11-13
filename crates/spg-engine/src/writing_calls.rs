@@ -215,6 +215,11 @@ impl Engine {
         def: &FunctionDef,
         values: Vec<Value<'static>>,
     ) -> Result<Value<'static>, EngineError> {
+        if !def.config.is_empty() {
+            let mut bare = def.clone();
+            bare.config.clear();
+            return self.with_routine_settings(def, |e| e.call_writing_function(&bare, values));
+        }
         let mut block = crate::plpgsql::with_arguments(def, values.clone())?;
         self.with_session_facts(Some(def), &mut block);
         self.ran_writing_call = true;

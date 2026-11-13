@@ -111,20 +111,7 @@ impl Engine {
         let raw = self
             .session_param("search_path")
             .unwrap_or("\"$user\", public");
-        let mut path: alloc::vec::Vec<String> = alloc::vec::Vec::new();
-        for e in path::entries(raw) {
-            if e.is_empty()
-                || e.eq_ignore_ascii_case("pg_temp")
-                || e.eq_ignore_ascii_case("pg_catalog")
-            {
-                continue;
-            }
-            let name = if e == "$user" { String::from(role) } else { e };
-            if !path.contains(&name) {
-                path.push(name);
-            }
-        }
-        path
+        path_of(raw, role)
     }
 
     /// USAGE on the schema a relation key is in; a bare name nothing
@@ -198,4 +185,20 @@ impl Engine {
             "permission denied for database {database}"
         )))
     }
+}
+
+/// The schemas a `search_path` value `raw` searches, `$user` as `role`.
+pub(crate) fn path_of(raw: &str, role: &str) -> alloc::vec::Vec<String> {
+    let mut path: alloc::vec::Vec<String> = alloc::vec::Vec::new();
+    for e in path::entries(raw) {
+        if e.is_empty() || e.eq_ignore_ascii_case("pg_temp") || e.eq_ignore_ascii_case("pg_catalog")
+        {
+            continue;
+        }
+        let name = if e == "$user" { String::from(role) } else { e };
+        if !path.contains(&name) {
+            path.push(name);
+        }
+    }
+    path
 }

@@ -2083,11 +2083,9 @@ impl Engine {
             // Rolling back to a savepoint recovers the transaction.
             self.set_current_tx_aborted(false);
         } else if matches!(result, Err(EngineError::LockWouldBlock)) {
-            // v7.39 (round 300) — NOT a failure: the server drops the
-            // engine lock and retries. Marking the block aborted here
-            // made the FIRST block poison the transaction, so the
-            // retry hit the abort firewall and the waiter lost a
-            // deadlock it should have won.
+            // not a failure: the server drops the engine lock and retries;
+            // marking the block aborted would make the retry hit the abort
+            // firewall, and the waiter lose a deadlock it should win
         } else if matches!(
             result,
             Err(EngineError::NeedsRowSection(_) | EngineError::NeedsWriteSection)
@@ -2423,8 +2421,7 @@ impl Engine {
                     modified_catalog: self.catalog_change_is_committed(),
                 })
             }
-            // v7.39 (round 750) — `ALTER ROLE … PASSWORD` rotates the
-            // credential (it answered ALTER ROLE and kept the old one).
+            // `ALTER ROLE … PASSWORD` rotates the credential
             Statement::AlterRolePassword { name, password } => {
                 if !self.role_exists(name.as_str()) {
                     return Err(EngineError::Unsupported(alloc::format!(
@@ -2455,7 +2452,8 @@ impl Engine {
                 name,
                 args,
                 if_exists,
-            } => self.exec_alter_object_other(kind, &name, args.as_deref(), if_exists),
+                actions,
+            } => self.exec_alter_object_other(kind, (&name, args.as_deref()), if_exists, &actions),
             Statement::LockTable {
                 names,
                 mode,

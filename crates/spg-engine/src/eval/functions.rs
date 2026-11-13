@@ -18505,14 +18505,8 @@ pub(crate) fn call_user_function<'v>(
         spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
     if names.len() != args.len() {
         // PG names the types it was called with: no function of this signature
-        let sig: Vec<&str> = args
-            .iter()
-            .map(|v| {
-                v.data_type()
-                    .and_then(crate::eval::pg_typeof_name_for_datatype)
-                    .unwrap_or("unknown")
-            })
-            .collect();
+        let shown = |v: &Value<'v>| v.data_type().and_then(super::pg_typeof_name_for_datatype);
+        let sig: Vec<&str> = args.iter().map(|v| shown(v).unwrap_or("unknown")).collect();
         return Err(EvalError::TypeMismatch {
             detail: format!(
                 "function {}({}) does not exist{NO_FUNCTION_HINT}",
@@ -18524,6 +18518,9 @@ pub(crate) fn call_user_function<'v>(
     // `STRICT`: a call with any NULL argument is NULL, the body never run
     if def.strict && args.iter().any(|v| matches!(v, Value::Null)) {
         return Ok(Value::Null);
+    }
+    if !def.config.is_empty() {
+        return crate::routine_settings::call_with_settings(def, args, ctx);
     }
     // the arguments as a one-row table the body reads, and by position as `$1`
     let owned = user_typed_call::as_declared(def, args, ctx.catalog)?;

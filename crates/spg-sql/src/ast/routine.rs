@@ -85,6 +85,42 @@ pub enum FunctionBody {
     Raw(String),
 }
 
+/// One clause of `CREATE FUNCTION` or `ALTER FUNCTION` that sets an
+/// attribute or a parameter the body runs with.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RoutineAction {
+    Volatility(super::FunctionVolatility),
+    /// `STRICT` / `RETURNS NULL ON NULL INPUT`, or `CALLED ON NULL INPUT`
+    Strict(bool),
+    SecurityDefiner(bool),
+    Leakproof(bool),
+    Parallel(super::FunctionParallel),
+    Cost(f64),
+    Rows(f64),
+    /// `SET p = v`; `None` for `SET p TO DEFAULT` and `RESET p`
+    Set(String, Option<String>),
+    /// `SET p FROM CURRENT`: the session's value when the statement runs
+    SetFromCurrent(String),
+    ResetAll,
+}
+
+impl RoutineAction {
+    /// Apply an attribute to `attrs`; a parameter setting is kept in
+    /// `settings`, in the order written.
+    pub fn apply(self, attrs: &mut super::FunctionAttrs, settings: &mut Vec<RoutineAction>) {
+        match self {
+            Self::Volatility(v) => attrs.volatility = v,
+            Self::Strict(b) => attrs.strict = b,
+            Self::SecurityDefiner(b) => attrs.security_definer = b,
+            Self::Leakproof(b) => attrs.leakproof = b,
+            Self::Parallel(p) => attrs.parallel = p,
+            Self::Cost(n) => attrs.cost = Some(n),
+            Self::Rows(n) => attrs.rows = Some(n),
+            s @ (Self::Set(..) | Self::SetFromCurrent(_) | Self::ResetAll) => settings.push(s),
+        }
+    }
+}
+
 /// 9.2.0 — which word a `DROP` of a routine used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoutineKind {

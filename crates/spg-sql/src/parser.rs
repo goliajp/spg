@@ -22,11 +22,11 @@ use crate::ast::{
     CreateFunctionStatement, CreateIndexStatement, CreateTableStatement, CreateTriggerStatement,
     DiscardTarget, Expr, ExtractField, FkAction, ForeignKeyConstraint, FrameBound, FrameExclusion,
     FrameKind, FromClause, FromJoin, FunctionArg, FunctionArgType, FunctionAttrs, FunctionBody,
-    FunctionParallel, FunctionReturn, FunctionVolatility, GrantObject, GrantStatement, IndexMethod,
-    InsertStatement, IsolationLevel, JoinKind, Literal, MysqlIntWidth, NullTreatment, OrderBy,
-    Overriding, PlPgSqlBlock, PlPgSqlStmt, PlPgSqlStmtKind, RaiseLevel, RangeKindAst, ReturnTarget,
-    SelectItem, SelectStatement, SrcToken, Statement, TableRef, TriggerEvent, TriggerForEach,
-    TriggerTiming, UnOp, UnionKind, VecEncoding, WindowFrame,
+    FunctionReturn, GrantObject, GrantStatement, IndexMethod, InsertStatement, IsolationLevel,
+    JoinKind, Literal, MysqlIntWidth, NullTreatment, OrderBy, Overriding, PlPgSqlBlock,
+    PlPgSqlStmt, PlPgSqlStmtKind, RaiseLevel, RangeKindAst, ReturnTarget, SelectItem,
+    SelectStatement, SrcToken, Statement, TableRef, TriggerEvent, TriggerForEach, TriggerTiming,
+    UnOp, UnionKind, VecEncoding, WindowFrame,
 };
 use crate::lexer::{self, LexError, Token};
 
@@ -780,11 +780,13 @@ mod returning;
 mod role;
 mod role_grant;
 mod routine;
+mod routine_actions;
 mod routine_body;
 mod schema;
 mod script;
 mod sequence_options;
 mod set_list;
+pub use set_list::LISTS as LIST_PARAMETERS;
 mod signature;
 mod statistics;
 mod time_zone_value;
@@ -4744,10 +4746,12 @@ impl Parser {
         let mut language: Option<String> = self.parse_optional_language()?;
         // attribute clauses, which PG allows on either side of the body, in
         // any order and interleaved with LANGUAGE
-        let mut attrs = FunctionAttrs::default();
+        let (mut attrs, mut settings) = (FunctionAttrs::default(), Vec::new());
         loop {
             let before = self.pos;
-            self.parse_function_attrs_into(&mut attrs)?;
+            for a in self.parse_routine_actions()? {
+                a.apply(&mut attrs, &mut settings);
+            }
             if language.is_none() {
                 language = self.parse_optional_language()?;
             }
@@ -4760,7 +4764,9 @@ impl Parser {
         // LANGUAGE and the attributes.
         loop {
             let before = self.pos;
-            self.parse_function_attrs_into(&mut attrs)?;
+            for a in self.parse_routine_actions()? {
+                a.apply(&mut attrs, &mut settings);
+            }
             if language.is_none() {
                 language = self.parse_optional_language()?;
             }
@@ -4797,143 +4803,8 @@ impl Parser {
             language,
             body,
             attrs,
+            settings,
         }))
-    }
-
-    /// v7.39 (round 322, V46) — consume any run of `CREATE FUNCTION`
-    /// attribute clauses into `attrs`, stopping at the first token that
-    /// is not one. Measured against PG 18.4, which accepts them in any
-    /// order and on either side of the body.
-    fn parse_function_attrs_into(&mut self, attrs: &mut FunctionAttrs) -> Result<(), ParseError> {
-        loop {
-            let word = match self.peek() {
-                Token::Ident(w) | Token::QuotedIdent(w) => w.to_ascii_lowercase(),
-                // NOT LEAKPROOF — NOT is a reserved keyword token.
-                Token::Not
-                    if matches!(
-                        self.tokens.get(self.pos + 1),
-                        Some(Token::Ident(w)) if w.eq_ignore_ascii_case("leakproof")
-                    ) =>
-                {
-                    self.advance();
-                    self.advance();
-                    attrs.leakproof = false;
-                    continue;
-                }
-                _ => return Ok(()),
-            };
-            match word.as_str() {
-                "immutable" => {
-                    self.advance();
-                    attrs.volatility = FunctionVolatility::Immutable;
-                }
-                "stable" => {
-                    self.advance();
-                    attrs.volatility = FunctionVolatility::Stable;
-                }
-                "volatile" => {
-                    self.advance();
-                    attrs.volatility = FunctionVolatility::Volatile;
-                }
-                "strict" => {
-                    self.advance();
-                    attrs.strict = true;
-                }
-                "leakproof" => {
-                    self.advance();
-                    attrs.leakproof = true;
-                }
-                // RETURNS NULL ON NULL INPUT / CALLED ON NULL INPUT — the
-                // spelled-out forms of STRICT and its opposite.
-                "returns" | "called" => {
-                    let strict = word == "returns";
-                    let mut probe = self.pos + 1;
-                    if strict {
-                        // RETURNS *NULL* ON NULL INPUT; a bare RETURNS here
-                        // is not ours.
-                        match self.tokens.get(probe) {
-                            Some(Token::Null) => probe += 1,
-                            Some(Token::Ident(w)) if w.eq_ignore_ascii_case("null") => probe += 1,
-                            _ => return Ok(()),
-                        }
-                    }
-                    let ok = matches!(self.tokens.get(probe), Some(Token::On))
-                        || matches!(self.tokens.get(probe), Some(Token::Ident(w)) if w.eq_ignore_ascii_case("on"));
-                    if !ok {
-                        return Ok(());
-                    }
-                    probe += 1;
-                    match self.tokens.get(probe) {
-                        Some(Token::Null) => probe += 1,
-                        Some(Token::Ident(w)) if w.eq_ignore_ascii_case("null") => probe += 1,
-                        _ => return Ok(()),
-                    }
-                    match self.tokens.get(probe) {
-                        Some(Token::Ident(w)) if w.eq_ignore_ascii_case("input") => probe += 1,
-                        _ => return Ok(()),
-                    }
-                    self.pos = probe;
-                    attrs.strict = strict;
-                }
-                "security" | "external" => {
-                    // [EXTERNAL] SECURITY { INVOKER | DEFINER }
-                    let mut probe = self.pos + 1;
-                    if word == "external" {
-                        match self.tokens.get(probe) {
-                            Some(Token::Ident(w)) if w.eq_ignore_ascii_case("security") => {
-                                probe += 1;
-                            }
-                            _ => return Ok(()),
-                        }
-                    }
-                    let definer = match self.tokens.get(probe) {
-                        Some(Token::Ident(w)) if w.eq_ignore_ascii_case("definer") => true,
-                        Some(Token::Ident(w)) if w.eq_ignore_ascii_case("invoker") => false,
-                        _ => return Ok(()),
-                    };
-                    self.pos = probe + 1;
-                    attrs.security_definer = definer;
-                }
-                "parallel" => {
-                    let level = match self.tokens.get(self.pos + 1) {
-                        Some(Token::Ident(w)) if w.eq_ignore_ascii_case("safe") => {
-                            FunctionParallel::Safe
-                        }
-                        Some(Token::Ident(w)) if w.eq_ignore_ascii_case("restricted") => {
-                            FunctionParallel::Restricted
-                        }
-                        Some(Token::Ident(w)) if w.eq_ignore_ascii_case("unsafe") => {
-                            FunctionParallel::Unsafe
-                        }
-                        _ => return Ok(()),
-                    };
-                    self.pos += 2;
-                    attrs.parallel = level;
-                }
-                "cost" | "rows" => {
-                    let Some(n) = self.peek_number_at(self.pos + 1) else {
-                        return Ok(());
-                    };
-                    self.pos += 2;
-                    if word == "cost" {
-                        attrs.cost = Some(n);
-                    } else {
-                        attrs.rows = Some(n);
-                    }
-                }
-                _ => return Ok(()),
-            }
-        }
-    }
-
-    /// The numeric literal at `idx`, if there is one.
-    fn peek_number_at(&self, idx: usize) -> Option<f64> {
-        match self.tokens.get(idx)? {
-            Token::Integer(n) => Some(*n as f64),
-            Token::Float(f) => Some(*f),
-            Token::Numeric(t) => t.parse::<f64>().ok(),
-            _ => None,
-        }
     }
 
     /// Consume a `( n [, m] )` type modifier and throw it away, which is

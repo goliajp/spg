@@ -281,6 +281,7 @@ pub use ext_binary::{
 pub use hstore::hstore_input_error;
 pub use system_catalog::{column_atttypmod, pg_atttypmod};
 pub use wire_types::{WireNode, WireType, wire_node};
+mod routine_settings;
 mod table_access;
 mod table_fn_shape;
 mod table_locks;
@@ -2810,12 +2811,8 @@ impl Engine {
         self.update_session_names(|n| n.search_path = path);
     }
 
-    /// 9.2.0 — change what this session's names resolve against, and make the change live on
-    /// the calling thread.
-    ///
-    /// Until 9.2.0 each answer was installed INTO the catalog and every open transaction's
-    /// shadow, all shared by every connection; see `spg_storage::name_context`. A `no_std`
-    /// host has one session and no threads, so there the catalogs still carry it.
+    /// Change what this session's names resolve against, live on the calling thread; a
+    /// `no_std` host has one session and no threads, so there the catalogs carry it.
     fn update_session_names(
         &mut self,
         f: impl FnOnce(&mut spg_storage::name_context::NameContext),

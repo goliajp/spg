@@ -55,7 +55,8 @@ pub use replica_identity::ReplicaIdentity;
 pub use role_grant::RoleGrantOpts;
 pub use roles::RoleAttrs;
 pub use routine::{
-    FunctionArg, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn, RoutineKind,
+    FunctionArg, FunctionArgMode, FunctionArgType, FunctionBody, FunctionReturn, RoutineAction,
+    RoutineKind,
 };
 pub use schema::CreateSchemaStatement;
 pub use sequence::{SeqBound, SequenceDataType, SequenceOptions, SequenceOwnedBy};
@@ -551,6 +552,8 @@ pub enum Statement {
         name: String,
         args: Option<Vec<String>>,
         if_exists: bool,
+        /// a function's attribute and parameter changes, in order
+        actions: Vec<RoutineAction>,
     },
     /// `DROP {…} [IF EXISTS] <name>[, …] [CASCADE | RESTRICT]`.
     DropObjects {
@@ -1966,50 +1969,6 @@ pub struct FunctionAttrs {
     pub rows: Option<f64>,
 }
 
-impl FunctionAttrs {
-    /// The attribute words `pg_get_functiondef` puts on their own line,
-    /// in PG's order (measured on 18.4: volatility, PARALLEL, STRICT,
-    /// SECURITY DEFINER, LEAKPROOF, COST, ROWS). Empty when everything is
-    /// at its default — PG then emits no such line at all.
-    #[must_use]
-    pub fn render_words(&self) -> alloc::vec::Vec<alloc::string::String> {
-        let mut out = alloc::vec::Vec::new();
-        if self.volatility != FunctionVolatility::Volatile {
-            out.push(alloc::string::String::from(self.volatility.as_sql()));
-        }
-        if self.parallel != FunctionParallel::Unsafe {
-            out.push(alloc::string::String::from(self.parallel.as_sql()));
-        }
-        if self.strict {
-            out.push(alloc::string::String::from("STRICT"));
-        }
-        if self.security_definer {
-            out.push(alloc::string::String::from("SECURITY DEFINER"));
-        }
-        if self.leakproof {
-            out.push(alloc::string::String::from("LEAKPROOF"));
-        }
-        if let Some(c) = self.cost {
-            out.push(alloc::format!("COST {}", render_attr_number(c)));
-        }
-        if let Some(r) = self.rows {
-            out.push(alloc::format!("ROWS {}", render_attr_number(r)));
-        }
-        out
-    }
-}
-
-/// PG prints a whole-numbered cost / rows without a decimal point.
-fn render_attr_number(v: f64) -> alloc::string::String {
-    // no_std: `f64::fract` lives in std, so compare against the truncation.
-    let whole = v as i64;
-    if v.abs() < 1e15 && (whole as f64) == v {
-        alloc::format!("{whole}")
-    } else {
-        alloc::format!("{v}")
-    }
-}
-
 /// v7.12.4 — `CREATE [OR REPLACE] FUNCTION`. v7.12.4 ships
 /// `RETURNS TRIGGER LANGUAGE plpgsql` as the primary use case
 /// (the row-level trigger body the CREATE TRIGGER below references).
@@ -2030,6 +1989,8 @@ pub struct CreateFunctionStatement {
     /// `IMMUTABLE` / `STRICT` / `PARALLEL SAFE` / `SECURITY DEFINER` /
     /// `LEAKPROOF` / `COST` / `ROWS`, on either side of the body.
     pub attrs: FunctionAttrs,
+    /// the `SET` / `RESET` clauses, in the order written
+    pub settings: Vec<RoutineAction>,
 }
 
 /// A PL/pgSQL block: `[<<label>>] [DECLARE …] BEGIN … [EXCEPTION …] END`.

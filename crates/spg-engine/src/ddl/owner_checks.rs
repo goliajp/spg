@@ -305,9 +305,9 @@ impl Engine {
     pub(crate) fn exec_alter_object_other(
         &mut self,
         kind: AlterObjectKind,
-        name: &str,
-        args: Option<&[String]>,
+        (name, args): (&str, Option<&[String]>),
         if_exists: bool,
+        actions: &[spg_sql::ast::RoutineAction],
     ) -> Result<crate::QueryResult, EngineError> {
         let done = crate::QueryResult::CommandOk {
             affected: 0,
@@ -318,7 +318,7 @@ impl Engine {
                 .routine_key(name, args)?
                 .ok_or_else(|| crate::drop_routine::function_missing(name, args))?;
             self.require_function_owner(&key, || format!("function {}", written(name)))?;
-            return Ok(done);
+            return self.alter_routine(&key, actions);
         }
         let cat = self.active_catalog();
         let exists = match kind {

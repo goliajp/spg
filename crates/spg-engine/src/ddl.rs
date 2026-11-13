@@ -5007,7 +5007,9 @@ impl Engine {
         let name = self.object_create_key(&s.name)?;
         let acl = self.initial_acl_for(b'f', &name);
         self.check_function_types(&s)?;
-        self.check_function_body(&s)?;
+        let config = self.routine_config(Vec::new(), &s.settings)?;
+        let role = alloc::string::String::from(self.current_role());
+        crate::routine_settings::on_path(&config, &role, || self.check_function_body(&s))?;
         // a type made here is held by the key it reaches now, so the
         // signature names it wherever the search path later points
         let mut s = s;
@@ -5041,22 +5043,15 @@ impl Engine {
             body: body_text,
             owner: Some(alloc::string::String::from(self.current_role())),
             acl,
-            volatility: match s.attrs.volatility {
-                spg_sql::ast::FunctionVolatility::Immutable => spg_storage::FN_IMMUTABLE,
-                spg_sql::ast::FunctionVolatility::Stable => spg_storage::FN_STABLE,
-                spg_sql::ast::FunctionVolatility::Volatile => spg_storage::FN_VOLATILE,
-            },
+            volatility: crate::routine_settings::volatility_code(s.attrs.volatility),
             strict: s.attrs.strict,
             security_definer: s.attrs.security_definer,
             leakproof: s.attrs.leakproof,
-            parallel: match s.attrs.parallel {
-                spg_sql::ast::FunctionParallel::Safe => spg_storage::FN_PARALLEL_SAFE,
-                spg_sql::ast::FunctionParallel::Restricted => spg_storage::FN_PARALLEL_RESTRICTED,
-                spg_sql::ast::FunctionParallel::Unsafe => spg_storage::FN_PARALLEL_UNSAFE,
-            },
+            parallel: crate::routine_settings::parallel_code(s.attrs.parallel),
             cost: s.attrs.cost,
             rows: s.attrs.rows,
             arg_defaults: crate::routine_defaults::declared(&s.args)?,
+            config,
         };
         crate::procedure::refuse_replacing(self.active_catalog(), &def, s.or_replace)?;
         self.active_catalog_mut()

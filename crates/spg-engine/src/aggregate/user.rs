@@ -234,8 +234,7 @@ pub(crate) fn support(cat: &Catalog, key: &str) -> Option<FunctionDef> {
     (schema == "pg_catalog").then(|| builtin_support(bare, &types))?
 }
 
-/// [`builtin_support`] for a name as `CREATE AGGREGATE` wrote it: bare, or
-/// in `pg_catalog`.
+/// [`builtin_support`] for a name `CREATE AGGREGATE` wrote, maybe in `pg_catalog`.
 pub(crate) fn written_builtin_support(name: &str, types: &[String]) -> Option<FunctionDef> {
     let types: Vec<&str> = types.iter().map(String::as_str).collect();
     match name.rsplit_once([spg_sql::namespace::SEP, '.']) {
@@ -308,5 +307,6 @@ pub(crate) fn builtin_support(bare: &str, types: &[&str]) -> Option<FunctionDef>
         cost: None,
         rows: None,
         arg_defaults: alloc::vec::Vec::new(),
+        config: alloc::vec::Vec::new(),
     })
 }

@@ -55,6 +55,7 @@ mod relations;
 mod replica_identity;
 mod role_names;
 mod role_revoke;
+mod routine_config;
 pub mod row_header;
 pub mod row_locator;
 mod row_type_oids;
@@ -5699,30 +5700,18 @@ pub struct Catalog {
     index_opclasses: CowMeta<BTreeMap<String, Vec<Option<String>>>>,
 }
 
-/// v7.12.4 — catalogued user-defined function. `body` is the raw
-/// source text between `$$ ... $$`; the engine re-parses it on
-/// invocation. This keeps the storage codec stable when the
-/// PL/pgSQL surface grows (no breaking-change risk on the disk
-/// format).
-// v7.39 (round 322, V46) — no longer `Eq`: COST / ROWS are f64, as in PG.
+/// A user-defined routine. `body` is the source text between the quotes,
+/// parsed again at each call.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionDef {
     pub name: String,
-    /// Display form of the argument list, e.g.
-    /// `"(name TEXT, ts TIMESTAMP)"`. Empty `"()"` for the trigger
-    /// function shape. Parser-side canonicalised before storage.
+    /// The argument list as displayed, `"(name TEXT, ts TIMESTAMP)"`.
     pub args_repr: String,
-    /// Display form of the return type, e.g. `"TRIGGER"` /
-    /// `"INT"` / `"SETOF text"`. The engine special-cases
-    /// `"TRIGGER"` (case-insensitive) to gate trigger-only
-    /// semantics (NEW/OLD).
+    /// The return type as displayed: `"TRIGGER"`, `"INT"`, `"SETOF text"`.
     pub returns: String,
     /// `LANGUAGE` clause, lowercased. `"plpgsql"` / `"sql"`.
     pub language: String,
-    /// Source body of the function. PL/pgSQL: includes the
-    /// surrounding `BEGIN ... END;`. SQL: includes the
-    /// statement(s). The engine re-parses on invocation; bad
-    /// bodies surface as a parse error at CALL time, not CREATE.
+    /// The source body: a PL/pgSQL one with its `BEGIN … END`.
     pub body: String,
     /// v7.39 (read01 round 61) — the role that ran CREATE FUNCTION.
     pub owner: Option<String>,
@@ -5731,11 +5720,8 @@ pub struct FunctionDef {
     /// leaves proacl NULL to say so. The list materialises on the first
     /// GRANT / REVOKE; `Some([])` is everything revoked.
     pub acl: Option<Vec<AclItem>>,
-    /// v7.39 (round 322, V46) — `IMMUTABLE` / `STRICT` / `PARALLEL SAFE` /
-    /// `SECURITY DEFINER` / `LEAKPROOF` / `COST` / `ROWS`. `strict` is the
-    /// only one with execution semantics today (a NULL argument yields a
-    /// NULL result without running the body); the rest are recorded so
-    /// `pg_get_functiondef` and `pg_proc` report what was declared.
+    /// `IMMUTABLE` / `STRICT` / `PARALLEL SAFE` / `SECURITY DEFINER` /
+    /// `LEAKPROOF` / `COST` / `ROWS`, as declared.
     pub volatility: u8,
     pub strict: bool,
     pub security_definer: bool,
@@ -5746,6 +5732,8 @@ pub struct FunctionDef {
     /// The defaults of the trailing input arguments, as `pg_get_expr`
     /// prints them (`10`, `'z'::text`); empty when none has one.
     pub arg_defaults: Vec<String>,
+    /// The `SET` clauses as `pg_proc.proconfig` lists them (`name=value`).
+    pub config: Vec<String>,
 }
 
 /// v7.39 (round 322, V46) — `FunctionDef.volatility` codes: PG's
@@ -9520,8 +9508,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// estimators and flags; v125 publications; v126 the UNLOGGED tables and sequences; v127
 /// replica identities; v128 a trigger's REPLICA / ALWAYS firing; v129 a foreign key's;
 /// v130 a rule's; v131 a trigger's transition tables; v132 a view's column defaults; v133
-/// each database's ACLs of built-in types and functions; v134 its large objects.
-const FILE_VERSION: u8 = 134;
+/// each database's ACLs of built-in types and functions; v134 its large objects; v135
+/// the parameters a routine runs with.
+const FILE_VERSION: u8 = 135;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11157,6 +11146,9 @@ impl Catalog {
         if version >= 134 {
             self.write_database_large_objects(&mut out);
         }
+        if version >= 135 {
+            self.write_routine_config(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11249,6 +11241,7 @@ impl Catalog {
                         cost: None,
                         rows: None,
                         arg_defaults: alloc::vec::Vec::new(),
+                        config: alloc::vec::Vec::new(),
                     },
                 );
             }
@@ -11820,6 +11813,9 @@ impl Catalog {
             cat.read_database_large_objects(&mut cur)?;
         } else {
             cat.file_shared_large_object_comments();
+        }
+        if version >= 135 {
+            cat.read_routine_config(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

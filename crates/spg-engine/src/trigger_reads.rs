@@ -34,17 +34,24 @@ impl TriggerReader {
     /// the table is borrowed for writing: no relation is refused, and the
     /// session is a fresh one.
     pub(crate) fn over(cat: &spg_storage::Catalog) -> TriggerReader {
+        TriggerReader {
+            engine: Engine::over(cat),
+            target: String::new(),
+            ctes: Vec::new(),
+        }
+    }
+}
+
+impl Engine {
+    /// An engine over a copy of `cat`, in a fresh session.
+    pub(crate) fn over(cat: &spg_storage::Catalog) -> Engine {
         let world = crate::world::World {
             catalog: cat.clone(),
             ..crate::world::World::default()
         };
-        TriggerReader {
-            engine: Engine {
-                world: crate::world::WorldRef::Owned(world),
-                ..Engine::default()
-            },
-            target: String::new(),
-            ctes: Vec::new(),
+        Engine {
+            world: crate::world::WorldRef::Owned(world),
+            ..Engine::default()
         }
     }
 }

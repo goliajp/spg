@@ -65,12 +65,18 @@ impl Parser {
                 },
             )));
         }
+        let actions = if function {
+            self.parse_routine_actions()?
+        } else {
+            alloc::vec::Vec::new()
+        };
         self.consume_until_statement_boundary();
         Ok(Some(Statement::AlterObjectOther {
             kind,
             name,
             args,
             if_exists,
+            actions,
         }))
     }
 

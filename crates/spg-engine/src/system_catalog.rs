@@ -15045,7 +15045,7 @@ pub(crate) fn synth_pg_proc(
             Value::text(def.body.clone()), // prosrc — the real body
             Value::Null,                   // probin
             Value::Null,                   // prosqlbody
-            Value::Null,                   // proconfig
+            crate::routine_settings::proconfig(def),
             crate::acl::list::render(def.acl.as_deref())
                 .map_or(Value::Null, crate::acl::list::acl_value),
         ]));
@@ -18270,11 +18270,10 @@ pub(crate) fn render_function_def(
     // ROWS, on its own line between LANGUAGE and AS; an all-default
     // function has no such line at all.
     let attrs = function_attr_words(f);
-    let attr_line = if attrs.is_empty() {
-        alloc::string::String::new()
-    } else {
-        alloc::format!(" {}\n", attrs.join(" "))
-    };
+    let mut attr_line = crate::routine_settings::set_lines(f);
+    if !attrs.is_empty() {
+        attr_line.insert_str(0, &alloc::format!(" {}\n", attrs.join(" ")));
+    }
     if crate::procedure::is_procedure(f) {
         return crate::procedure::render_procedure_def(f, &list, &attr_line);
     }
