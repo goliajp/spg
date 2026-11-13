@@ -931,6 +931,7 @@ mod e2e_unknown_column_empty_v7392;
 mod e2e_unknown_literal_calls_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_unnamed_keys_920;
+mod e2e_untyped_operand_920;
 mod e2e_update_delete;
 mod e2e_update_of_920;
 mod e2e_update_set_columns_920;

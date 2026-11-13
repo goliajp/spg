@@ -177,6 +177,18 @@ pub(crate) fn resolve_operator(name: &str, l: Arg, r: Arg) -> Option<[u32; 2]> {
     choose(&rows, &[l, r]).map(|p| [p[0], p[1]])
 }
 
+/// The type an untyped operand beside one of type `t` takes under the
+/// binary operator `op`, on the left or the right.
+pub(crate) fn untyped_operand(op: &str, t: i64, left: bool) -> Option<i64> {
+    let (l, r) = if left {
+        (Arg::Unknown, Arg::Known(t))
+    } else {
+        (Arg::Known(t), Arg::Unknown)
+    };
+    let p = i64::from(resolve_operator(op, l, r)?[usize::from(!left)]);
+    (!polymorphic(p)).then_some(p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Arg, choose};

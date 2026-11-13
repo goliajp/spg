@@ -14,7 +14,7 @@ mod calls;
 mod resolve;
 use calls::call;
 pub(crate) use calls::{argument_type, overload_types, typed_unknown_args, typed_unknown_args_by};
-pub(crate) use resolve::{Arg, polymorphic, resolve, resolve_operator};
+pub(crate) use resolve::{Arg, polymorphic, resolve, resolve_operator, untyped_operand};
 
 /// The name PostgreSQL prints for `ty`, `character varying` or `name`.
 pub(crate) fn type_name(ty: DataType) -> String {

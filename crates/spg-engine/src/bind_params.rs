@@ -41,7 +41,7 @@ pub fn param_from_text(
 
 /// The cast `'x'::name` makes, as the parser spells it: the common types
 /// directly, Bind reading one for every parameter of every execution.
-fn target_of(name: &str) -> Option<CastTarget> {
+pub(crate) fn target_of(name: &str) -> Option<CastTarget> {
     use CastTarget as C;
     Some(match name {
         "integer" => C::Int,

@@ -642,15 +642,12 @@ pub(crate) fn common_type(types: &[DataType]) -> Option<DataType> {
     None
 }
 
-/// v7.39 (round 609) — a literal's type and nullability, split out so the
-/// type-only entry point below reads it without building a shape name.
+/// A literal's type and nullability, which the type-only entry point reads too.
 fn literal_type(lit: &spg_sql::ast::Literal) -> Option<(DataType, bool)> {
     use spg_sql::ast::Literal as L;
     let (ty, nullable) = match lit {
         L::Null => (DataType::Text, true),
-        // Array literals only enter the AST via the
-        // prepared-bind path; surface as TEXT (no array
-        // DataType in the describe surface yet).
+        // an array literal comes only from a bind, and describes as text
         L::TextArray(_) | L::IntArray(_) | L::BigIntArray(_) => (DataType::Text, false),
         // v7.38.8 — carried decoded, so it can say what it is. As text
         // it described as TEXT, which is what a folded `now()::date`
@@ -1104,14 +1101,15 @@ pub(crate) fn describe_expr_in(
                 }
                 _ => {
                     let arithmetic = matches!(op, B::Add | B::Sub | B::Mul | B::Div | B::Mod);
-                    // a parameter takes the other operand's type
-                    let first = match lhs.as_ref() {
-                        Expr::Placeholder(_) if arithmetic => rhs,
-                        _ => lhs,
+                    // a parameter or an untyped literal takes the other operand's type
+                    let open = |e: &Expr| {
+                        matches!(e, Expr::Placeholder(_))
+                            || crate::eval::is_unknown_string_literal(e)
                     };
+                    let first = if arithmetic && open(lhs) { rhs } else { lhs };
                     let mut ty = describe_expr_in(first, schema_cols, cat)?.ty;
                     if arithmetic
-                        && !matches!(rhs.as_ref(), Expr::Placeholder(_))
+                        && !open(rhs)
                         && let Some(r) = describe_expr_in(rhs, schema_cols, cat)
                     {
                         // `time + timestamp` is the timestamp's type

@@ -5298,20 +5298,10 @@ pub fn eval_expr(
             if ctx.mysql_dialect {
                 apply_binary_mysql_unsigned(*op, lhs, rhs, l, r, ctx)
             } else {
-                // an unknown literal beside a typed operand: that type's input error
-                let unknown_here = is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs);
-                if unknown_here
-                    && let Some(v) = binop::vectors::literal_beside_typed(*op, (lhs, &l), (rhs, &r))
-                {
-                    return v;
+                if is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs) {
+                    return unknown_operand::apply(*op, lhs, rhs, l, r, ctx);
                 }
-                binop::apply_binary(*op, l, r).map_err(|e| {
-                    if unknown_here {
-                        unknown_operand::unknown_literal_operand_error(e, lhs, rhs, ctx)
-                    } else {
-                        e
-                    }
-                })
+                binop::apply_binary(*op, l, r)
             }
         }
         Expr::Cast { expr, target } => eval_cast_arm(expr, target, row, ctx),

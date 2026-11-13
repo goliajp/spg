@@ -37,8 +37,8 @@
 //! All 17 shapes here were checked against live PG18. Fifteen matched; the
 //! two that did not are older than this round (verified against the previous
 //! binary) and are in the ledger: PG raises a constant's error even when the
-//! query matches NO rows, where SPG stays silent, and SPG's parser rejects
-//! `RESET TIME ZONE`.
+//! query matches NO rows, where SPG stays silent but for a cast string, and
+//! SPG's parser rejects `RESET TIME ZONE`.
 
 use spg_engine::{Engine, QueryResult};
 
@@ -176,9 +176,10 @@ fn round605_failing_constants_keep_their_error() {
         Vec::<String>::new(),
         "no rows, no evaluation, no error — unchanged by the fold"
     );
-    assert_eq!(
-        vals(&mut e, "SELECT id, ('abc')::INT FROM cf WHERE false"),
-        Vec::<String>::new()
+    // a cast string is checked before any row is read, as PG does
+    assert!(
+        e.execute("SELECT id, ('abc')::INT FROM cf WHERE false")
+            .is_err()
     );
 }
 

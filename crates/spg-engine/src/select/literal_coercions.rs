@@ -1,5 +1,5 @@
 //! The string literals a SELECT compares with, or computes against, a type
-//! known without reading a row.
+//! known without reading a row, and the string constants it casts.
 
 use alloc::vec::Vec;
 
@@ -45,6 +45,14 @@ pub(super) fn collect_literal_coercions(
     let mut walked = e.clone();
     let Ok(()) = walked.for_each_node_mut::<core::convert::Infallible>(
         &mut |node| {
+            // a cast string is a constant, evaluated before any row is read
+            if let Expr::Cast { expr, target } = node
+                && let Expr::Literal(Literal::String(s)) = &**expr
+                && let Some(ty) = crate::orderby::cast_target_type(target)
+                && !text_like(ty)
+            {
+                out.push((ty, s.clone()));
+            }
             if let Expr::Binary { lhs, op, rhs } = node
                 && matches!(
                     op,
@@ -60,11 +68,19 @@ pub(super) fn collect_literal_coercions(
                         | BinOp::Div
                 )
             {
-                for (a, b) in [(lhs.as_ref(), rhs.as_ref()), (rhs.as_ref(), lhs.as_ref())] {
+                for (a, b, left) in [(&**lhs, &**rhs, false), (&**rhs, &**lhs, true)] {
                     if let (Some(ty), Expr::Literal(Literal::String(s))) = (certain(a), b)
                         && !text_like(ty)
                     {
-                        out.push((crate::eval::binop::vectors::any_dimension(ty), s.clone()));
+                        // the literal is read as the operator it reaches takes
+                        // it: `tz + '1 hour'` an interval
+                        let oid = crate::system_catalog::pg_type_oid(ty);
+                        let sym = alloc::format!("{op}");
+                        let ty = crate::default_text::untyped_operand(&sym, oid, left)
+                            .and_then(crate::conversions::regtype_oid_to_name)
+                            .and_then(crate::conversions::type_name_to_data_type)
+                            .unwrap_or_else(|| crate::eval::binop::vectors::any_dimension(ty));
+                        out.push((ty, s.clone()));
                     }
                 }
             }
