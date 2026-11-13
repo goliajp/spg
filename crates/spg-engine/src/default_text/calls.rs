@@ -45,7 +45,7 @@ fn folded_cmp(a: &str, b: &str) -> core::cmp::Ordering {
 }
 
 /// The `pg_proc` rows named `name`, ignoring ASCII case, in table order.
-fn procs_named(name: &str) -> impl Iterator<Item = &'static ProcRow> {
+pub(super) fn procs_named(name: &str) -> impl Iterator<Item = &'static ProcRow> {
     static BY_NAME: spin::Once<Vec<usize>> = spin::Once::new();
     let funcs = crate::system_catalog::PG_PROC_FUNCS;
     let at = BY_NAME.call_once(|| {

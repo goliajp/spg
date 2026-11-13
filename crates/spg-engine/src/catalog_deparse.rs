@@ -20,6 +20,7 @@ mod operators;
 mod parens;
 pub(crate) use operators::is_operator_call;
 use parens::{Parent, wrap};
+mod call_args;
 mod promote;
 mod sql_syntax;
 mod subscript;
@@ -340,22 +341,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             s
         }
         Expr::FunctionCall { name, args, .. } => {
-            let sibling_typed =
-                matches!(name.as_str(), "coalesce" | "nullif" | "greatest" | "least");
-            let ty = sibling_typed
-                .then(|| args.iter().find_map(|a| literal_type(a, cx)))
-                .flatten();
-            // any other call types a literal argument as its parameter
-            let rendered: Vec<String> = args
-                .iter()
-                .enumerate()
-                .map(|(i, a)| {
-                    let param = (!sibling_typed)
-                        .then(|| literals::parameter_type(name, args.len(), i, a))
-                        .flatten();
-                    side(a, param.or(ty.as_deref()), cx, Parent::Top)
-                })
-                .collect();
+            let rendered = call_args::render(name, args, cx);
             let spelled = match name.as_str() {
                 "coalesce" => "COALESCE",
                 "nullif" => "NULLIF",

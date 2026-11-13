@@ -72,3 +72,10 @@ pub(crate) fn layout(oid: i64) -> Option<(i16, bool, &'static str, &'static str)
     let f = fields(oid)?;
     Some((f[2].parse().unwrap_or(-1), f[3] == "t", f[27], f[28]))
 }
+
+/// A built-in type's `typcategory` and whether it is the preferred type of
+/// that category, and its `typelem`.
+pub(crate) fn category(oid: i64) -> Option<(u8, bool, i64)> {
+    let f = fields(oid)?;
+    Some((f[5].as_bytes()[0], f[6] == "t", f[11].parse().unwrap_or(0)))
+}

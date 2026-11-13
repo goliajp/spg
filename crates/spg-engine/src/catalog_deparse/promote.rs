@@ -41,8 +41,12 @@ pub(super) fn render(lhs: &Expr, op: BinOp, rhs: &Expr, cx: &Ctx<'_>) -> Option<
     ) {
         return None;
     }
-    let category_of =
-        |e: &Expr| crate::describe::describe_expr(e, cx.cols).and_then(|s| category(s.ty));
+    let category_of = |e: &Expr| match super::call_args::return_type(e, cx) {
+        Some(oid) => crate::conversions::regtype_oid_to_name(oid)
+            .and_then(crate::conversions::type_name_to_data_type)
+            .and_then(category),
+        None => crate::describe::describe_expr(e, cx.cols).and_then(|s| category(s.ty)),
+    };
     let (l, r) = (category_of(lhs)?, category_of(rhs)?);
     if l == r {
         return None;
@@ -54,6 +58,14 @@ pub(super) fn render(lhs: &Expr, op: BinOp, rhs: &Expr, cx: &Ctx<'_>) -> Option<
     };
     let side = |e: &Expr, cast: bool| match e {
         _ if !cast => render_at(e, cx, Parent::Compare),
+        _ => cast_to(e, target, cx),
+    };
+    Some(format!("{} {op} {}", side(lhs, l < r), side(rhs, r < l)))
+}
+
+/// `e` with the implicit conversion to `target` written out.
+pub(super) fn cast_to(e: &Expr, target: &str, cx: &Ctx<'_>) -> String {
+    match e {
         Expr::Literal(_) => typed_literal(e, Some(target), cx),
         _ if negative(e) => typed_literal(e, Some(target), cx),
         // a domain column goes straight to the target, past its base type
@@ -61,6 +73,5 @@ pub(super) fn render(lhs: &Expr, op: BinOp, rhs: &Expr, cx: &Ctx<'_>) -> Option<
         Expr::Column(_) => format!("({e})::{target}"),
         _ if cx.pretty => format!("{}::{target}", render_at(e, cx, Parent::Compare)),
         _ => format!("({})::{target}", render_at(e, cx, Parent::Compare)),
-    };
-    Some(format!("{} {op} {}", side(lhs, l < r), side(rhs, r < l)))
+    }
 }

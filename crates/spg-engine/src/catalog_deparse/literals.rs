@@ -15,6 +15,7 @@ pub(super) fn typed_literal(e: &Expr, ty: Option<&str>, cx: &Ctx<'_>) -> String 
         (Expr::Literal(Literal::String(s)), Some(t)) => {
             format!("'{}'::{t}", normalise_constant(s, t).replace('\'', "''"))
         }
+        (Expr::Literal(Literal::Null), Some(t)) => format!("NULL::{t}"),
         // a number meeting another type prints PG's coercion,
         // `(n > (0)::numeric)`; a decimal is already numeric
         // a negative one around its own quoted form, `('-1'::integer)::numeric`
