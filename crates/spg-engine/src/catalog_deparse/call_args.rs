@@ -6,10 +6,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, Literal};
+use spg_sql::ast::{BinOp, Expr, Literal};
 
 use super::{Ctx, Parent, literal_type, literals, promote, side};
-use crate::default_text::{Arg, polymorphic, resolve};
+use crate::default_text::{Arg, polymorphic, resolve, resolve_operator};
 
 pub(super) fn render(name: &str, args: &[Expr], cx: &Ctx<'_>) -> Vec<String> {
     if matches!(name, "coalesce" | "nullif" | "greatest" | "least") {
@@ -34,6 +34,12 @@ pub(super) fn render(name: &str, args: &[Expr], cx: &Ctx<'_>) -> Vec<String> {
 fn arg_type(e: &Expr, cx: &Ctx<'_>) -> Option<Arg> {
     Some(match e {
         Expr::Literal(Literal::String(_) | Literal::Null) => Arg::Unknown,
+        // an enum's operators and functions are its own, which SPG does not list
+        Expr::Column(c)
+            if (cx.cols.iter()).any(|k| k.name == c.name && k.user_enum_type.is_some()) =>
+        {
+            return None;
+        }
         _ => Arg::Known(crate::system_catalog::pg_type_oid(
             crate::describe::describe_expr_type(e, cx.cols)?,
         )),
@@ -60,20 +66,52 @@ pub(super) fn return_type(e: &Expr, cx: &Ctx<'_>) -> Option<i64> {
 /// The arguments of a built-in call whose overload resolves.
 fn resolved(name: &str, args: &[Expr], cx: &Ctx<'_>) -> Option<Vec<String>> {
     let (kinds, params, _) = overload(name, args, cx)?;
-    let rendered = (args.iter().zip(kinds).zip(params))
-        .map(|((a, k), p)| {
-            let p = i64::from(*p);
-            let Some(target) = (!polymorphic(p))
-                .then(|| crate::conversions::regtype_oid_to_name_owned(p))
-                .flatten()
-            else {
-                return side(a, None, cx, Parent::Top);
-            };
-            match k {
-                Arg::Known(t) if t != p => promote::cast_to(a, &target, cx),
-                _ => side(a, Some(&target), cx, Parent::Top),
-            }
-        })
+    let rendered = (args.iter().enumerate())
+        .map(|(i, a)| written(a, i, &kinds, params, cx, Parent::Top))
         .collect();
     Some(rendered)
+}
+
+/// `lhs op rhs` with each side written as the operator it reaches takes it
+/// (`j ->> 'k'::text`, `now() - (ts)::timestamp with time zone`), or `None`
+/// where no operator answers.
+pub(super) fn operator(lhs: &Expr, op: BinOp, rhs: &Expr, cx: &Ctx<'_>) -> Option<String> {
+    let (l, r) = (arg_type(lhs, cx)?, arg_type(rhs, cx)?);
+    let params = resolve_operator(&alloc::format!("{op}"), l, r)?;
+    let kinds = [l, r];
+    let at = |right| super::parens::operand_of(op, right);
+    Some(alloc::format!(
+        "{} {op} {}",
+        written(lhs, 0, &kinds, &params, cx, at(false)),
+        written(rhs, 1, &kinds, &params, cx, at(true))
+    ))
+}
+
+/// The type name a parameter is written with: `bpchar` with no length.
+fn type_name(oid: i64) -> Option<String> {
+    match oid {
+        1042 => Some(String::from("bpchar")),
+        _ => crate::conversions::regtype_oid_to_name_owned(oid),
+    }
+}
+
+/// Argument `i` converted to its parameter type; an untyped one at a
+/// polymorphic parameter takes the type another argument binds it to.
+fn written(e: &Expr, i: usize, kinds: &[Arg], params: &[u32], cx: &Ctx<'_>, at: Parent) -> String {
+    let p = i64::from(params[i]);
+    let target = if polymorphic(p) {
+        (kinds.iter().zip(params))
+            .find_map(|(k, q)| match k {
+                Arg::Known(t) if *q == params[i] && kinds[i] == Arg::Unknown => Some(*t),
+                _ => None,
+            })
+            .and_then(type_name)
+    } else {
+        type_name(p)
+    };
+    match (kinds[i], target) {
+        (Arg::Known(t), Some(target)) if t != p => promote::cast_to(e, &target, cx),
+        (Arg::Unknown, Some(target)) => side(e, Some(&target), cx, at),
+        _ => side(e, None, cx, at),
+    }
 }

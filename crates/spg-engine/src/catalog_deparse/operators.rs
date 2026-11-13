@@ -97,9 +97,10 @@ fn render(e: &Expr, negated: bool, cx: &Ctx<'_>) -> Option<String> {
     })
 }
 
+/// A side of a text operator: a varchar reaches it as text (`(v)::text ~ 'x'::text`).
 fn text_side(e: &Expr, cx: &Ctx<'_>) -> String {
     match e {
         Expr::Literal(_) => typed_literal(e, Some("text"), cx),
-        _ => render_at(e, cx, Parent::Compare),
+        _ => super::operand_at(e, cx, Parent::Compare),
     }
 }

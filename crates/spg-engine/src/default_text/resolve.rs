@@ -57,7 +57,7 @@ fn cat_of(p: i64) -> Option<(u8, bool)> {
 }
 
 /// Keeps the candidates scoring highest, all of them when none scores.
-fn keep_best(cands: &mut Vec<&'static [u32]>, score: impl Fn(&[u32]) -> usize) {
+fn keep_best(cands: &mut Vec<&[u32]>, score: impl Fn(&[u32]) -> usize) {
     let best = cands.iter().map(|c| score(c)).max().unwrap_or(0);
     cands.retain(|c| score(c) == best);
 }
@@ -79,8 +79,8 @@ pub(crate) fn resolve(name: &str, args: &[Arg]) -> Option<(&'static [u32], i64)>
     rows.into_iter().find(|r| r.0 == ps)
 }
 
-fn choose(rows: &[&'static [u32]], args: &[Arg]) -> Option<&'static [u32]> {
-    let mut cands: Vec<&'static [u32]> = (rows.iter().copied())
+fn choose<'a>(rows: &[&'a [u32]], args: &[Arg]) -> Option<&'a [u32]> {
+    let mut cands: Vec<&'a [u32]> = (rows.iter().copied())
         .filter(|ps| ps.len() == args.len())
         .filter(|ps| (args.iter().zip(ps.iter())).all(|(a, p)| reaches(*a, i64::from(*p))))
         .collect();
@@ -160,6 +160,23 @@ fn choose(rows: &[&'static [u32]], args: &[Arg]) -> Option<&'static [u32]> {
     }
 }
 
+/// The operand types of the binary operator `name` that `l` and `r` reach;
+/// an untyped side is tried first as the other side's type.
+pub(crate) fn resolve_operator(name: &str, l: Arg, r: Arg) -> Option<[u32; 2]> {
+    let pairs: Vec<[u32; 2]> = crate::system_catalog::builtin_operators()
+        .filter(|&(_, n, lt, rt)| n == name && lt != 0 && rt != 0)
+        .filter_map(|(.., lt, rt)| Some([u32::try_from(lt).ok()?, u32::try_from(rt).ok()?]))
+        .collect();
+    if let (Arg::Known(t), Arg::Unknown) | (Arg::Unknown, Arg::Known(t)) = (l, r)
+        && let Ok(t) = u32::try_from(t)
+        && pairs.contains(&[t, t])
+    {
+        return Some([t, t]);
+    }
+    let rows: Vec<&[u32]> = pairs.iter().map(|p| &p[..]).collect();
+    choose(&rows, &[l, r]).map(|p| [p[0], p[1]])
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Arg, choose};
@@ -227,6 +244,16 @@ mod tests {
         assert_eq!(
             choose(&[&[20, 20], &[20, 21]], &[Known(20), Unknown]),
             Some(&[20, 20][..])
+        );
+    }
+
+    #[test]
+    fn an_untyped_operand_meets_only_binary_operators() {
+        // `~` is a prefix operator on integers and a binary one on strings
+        assert_eq!(super::resolve_operator("~", Unknown, Known(23)), None);
+        assert_eq!(
+            super::resolve_operator("-", Known(1082), Unknown),
+            Some([1082, 1082])
         );
     }
 

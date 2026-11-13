@@ -28,8 +28,39 @@ pub(super) enum Parent {
     /// `=`, `<>`, `<`, `~~` — a comparison, whose operator operands PG
     /// parenthesises whatever the precedence says.
     Compare,
-    /// `||`, whose operands PostgreSQL leaves bare.
+    /// `||`, whose operands PostgreSQL leaves bare unless they are operators.
     Concat,
+    /// An operand of another operator, by that operator's precedence and
+    /// whether it stands on the right: `b + d * 2`, `(b + 1) * 2`, `a - (b - c)`.
+    Operand(u8, bool),
+}
+
+/// What an operand of `op` sits in, on the left or the right.
+pub(super) fn operand_of(op: BinOp, right: bool) -> Parent {
+    match precedence(op) {
+        0 => Parent::Compare,
+        prec => Parent::Operand(prec, right),
+    }
+}
+
+/// How tightly an operator binds, PostgreSQL's order: `* / %`, then `+ -`,
+/// then every other operator, then the comparisons.
+pub(super) fn precedence(op: BinOp) -> u8 {
+    match op {
+        BinOp::Mul | BinOp::Div | BinOp::Mod => 3,
+        BinOp::Add | BinOp::Sub => 2,
+        BinOp::Eq
+        | BinOp::NotEq
+        | BinOp::Lt
+        | BinOp::LtEq
+        | BinOp::Gt
+        | BinOp::GtEq
+        | BinOp::And
+        | BinOp::Or
+        | BinOp::IsDistinctFrom
+        | BinOp::IsNotDistinctFrom => 0,
+        _ => 1,
+    }
 }
 
 /// Whether `e` needs a pair of parentheses inside `parent`, in the pretty form.
@@ -58,7 +89,16 @@ fn needs_parens(e: &Expr, parent: Parent) -> bool {
                     || operators::is_operator_call(other)
             }
         },
-        Parent::Concat => false,
+        Parent::Concat => matches!(e, Expr::Binary { .. } | Expr::Unary { .. }),
+        // arithmetic inside arithmetic by precedence, any other operator
+        // and a unary minus always
+        Parent::Operand(prec, right) => match e {
+            Expr::Binary { op, .. } if prec >= 2 && precedence(*op) >= 2 => {
+                precedence(*op) < prec || (right && precedence(*op) == prec)
+            }
+            Expr::Binary { .. } | Expr::Unary { .. } => true,
+            other => operators::is_operator_call(other),
+        },
     }
 }
 

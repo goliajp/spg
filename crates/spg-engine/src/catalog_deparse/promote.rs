@@ -39,7 +39,7 @@ pub(super) fn render(lhs: &Expr, op: BinOp, rhs: &Expr, cx: &Ctx<'_>) -> Option<
             | B::Gt
             | B::GtEq
     ) {
-        return None;
+        return super::call_args::operator(lhs, op, rhs, cx);
     }
     let category_of = |e: &Expr| match super::call_args::return_type(e, cx) {
         Some(oid) => crate::conversions::regtype_oid_to_name(oid)
@@ -47,7 +47,9 @@ pub(super) fn render(lhs: &Expr, op: BinOp, rhs: &Expr, cx: &Ctx<'_>) -> Option<
             .and_then(category),
         None => crate::describe::describe_expr(e, cx.cols).and_then(|s| category(s.ty)),
     };
-    let (l, r) = (category_of(lhs)?, category_of(rhs)?);
+    let (Some(l), Some(r)) = (category_of(lhs), category_of(rhs)) else {
+        return super::call_args::operator(lhs, op, rhs, cx);
+    };
     if l == r {
         return None;
     }
@@ -56,11 +58,15 @@ pub(super) fn render(lhs: &Expr, op: BinOp, rhs: &Expr, cx: &Ctx<'_>) -> Option<
     } else {
         "numeric"
     };
-    let side = |e: &Expr, cast: bool| match e {
-        _ if !cast => render_at(e, cx, Parent::Compare),
+    let side = |e: &Expr, cast: bool, right: bool| match e {
+        _ if !cast => render_at(e, cx, super::parens::operand_of(op, right)),
         _ => cast_to(e, target, cx),
     };
-    Some(format!("{} {op} {}", side(lhs, l < r), side(rhs, r < l)))
+    Some(format!(
+        "{} {op} {}",
+        side(lhs, l < r, false),
+        side(rhs, r < l, true)
+    ))
 }
 
 /// `e` with the implicit conversion to `target` written out.

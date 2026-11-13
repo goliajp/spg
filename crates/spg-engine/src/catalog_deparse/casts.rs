@@ -67,11 +67,12 @@ fn changes_nothing(inner: &Expr, ty: &str, cx: &Ctx<'_>) -> bool {
 }
 
 /// A string constant cast to `ty`, as PostgreSQL's analysis leaves it: an
-/// integer, a numeric or a boolean bare, a time in its own spelling. A
+/// integer or a numeric bare unless negative, a boolean bare, a time in its
+/// own spelling. A
 /// `timestamptz` keeps the text written: PostgreSQL prints it in the zone
 /// of the session that made the view, which the stored source does not
 /// record.
-fn constant(lit: &str, ty: &str) -> String {
+pub(super) fn constant(lit: &str, ty: &str) -> String {
     let read = |t: DataType| {
         crate::conversions::coerce_value(Value::text(String::from(lit)), t, "", 0).ok()
     };
@@ -88,7 +89,7 @@ fn constant(lit: &str, ty: &str) -> String {
         },
         _ => None,
     };
-    if let Some(v) = bare {
+    if let Some(v) = bare.filter(|v| !v.starts_with('-')) {
         return v;
     }
     let shown = match ty {
