@@ -100,7 +100,7 @@ fn build_handshake_response_with_db(username: &str, db: &str) -> Vec<u8> {
     payload
 }
 
-fn auth_open_mode_with_db(addr: &str, db: &str) -> TcpStream {
+pub(crate) fn auth_open_mode_with_db(addr: &str, db: &str) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     let (_seqno, _greeting) = read_packet(&mut s);

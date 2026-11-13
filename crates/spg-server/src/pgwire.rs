@@ -1372,18 +1372,13 @@ fn run_pg_session(
         )?;
         return Ok(());
     }
-    // v7.17 Phase 2.4 — surface `application_name` from the startup
-    // params on the per-connection ConnState (read back via
-    // `spg_stat_activity.application_name`). Other params
-    // (database / options / etc.) we still ignore.
+    // read back by `pg_stat_activity.application_name`
     let startup_app_name = params
         .iter()
         .find_map(|(k, v)| (k == "application_name").then(|| v.clone()))
         .unwrap_or_default();
-    // v7.39 (read01 misc.c) — the startup `database` param, so
-    // `current_database()` and `pg_stat_activity.datname` name the database
-    // this connection asked for. Applied below, once this connection's
-    // session exists.
+    // the database `current_database()` and `pg_stat_activity.datname`
+    // name: the one asked for, else the datadir's own
     let startup_db = params
         .iter()
         .find_map(|(k, v)| (k == "database").then(|| v.clone()))
@@ -1393,6 +1388,7 @@ fn run_pg_session(
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         })
+        .or_else(|| crate::handles::read(state).ok()?.home_database())
         .unwrap_or_default();
 
     // v7.40.11 — the settings this connection asked for at connect
@@ -1461,13 +1457,8 @@ fn run_pg_session(
         tx_wrote: std::sync::atomic::AtomicBool::new(false),
     });
 
-    // v7.39 (round 319) — install this connection's session BEFORE seeding
-    // its login identity and database. Both are session state, and the
-    // engine is shared: seeding them ahead of `set_current_session` wrote
-    // them into whichever connection's bag happened to be installed, so
-    // `current_user` / `current_database()` answered another connection's
-    // values — and this connection's own bag, created empty on first use,
-    // never got them at all.
+    // this connection's session first: the identity and database seeded
+    // below are its state, not whichever connection's was installed
     if let Ok(mut e) = crate::handles::write(state) {
         e.set_current_session(conn_state.pid);
         if !user.is_empty() {
@@ -1658,6 +1649,10 @@ fn run_pg_session(
     }
     // AuthenticationOk
     send_msg(stream, b'R', &0u32.to_be_bytes())?;
+    if let Some((code, msg)) = crate::login_limits::database_refusal(state, &params) {
+        send_fatal(stream, code, &msg)?;
+        return Ok(());
+    }
     // the sixteen ParameterStatus pairs PostgreSQL 18.6 sends, the session's
     // own value where it has one: a driver learns the zone only here
     send_parameter_status(stream, "server_version", spg_engine::PG_SERVER_VERSION)?;

@@ -1116,3 +1116,4 @@ fn scratch_names_never_repeat_within_a_clock_tick() {
     let names: Vec<u128> = (0..10_000).map(|_| common::unique_nanos()).collect();
     assert!(names.windows(2).all(|w| w[0] < w[1]));
 }
+mod e2e_database_names_920;

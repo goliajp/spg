@@ -159,6 +159,7 @@ impl Catalog {
             &base.default_acls,
             &start.default_acls,
         );
+        self.merge_home_database(base, start);
         merge_set(
             &mut self.created_databases,
             &base.created_databases,

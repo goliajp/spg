@@ -2348,6 +2348,14 @@ fn run(
         write_collation_sidecar(wal_path.as_deref(), db_path.as_deref(), &effective);
     }
 
+    // POSTGRES_DB names the datadir's own database once, as the PostgreSQL
+    // image's does only at initdb
+    let pg_db = env::var("POSTGRES_DB").unwrap_or_default();
+    if !pg_db.is_empty() && engine.name_home_database(&pg_db) {
+        if let Some(p) = db_path.as_deref() {
+            persist_recovered(&engine, p, folded_to, &cold_segment_paths);
+        }
+    }
     bootstrap_admin_from_env(
         &mut engine,
         db_path.as_deref(),
@@ -4516,20 +4524,10 @@ fn bootstrap_admin_from_env(
     if !engine.users().is_empty() {
         return Ok(());
     }
-    // v7.13.0 (C2/C3/C4, mailrs round-5): the official PG image
-    // bootstraps via POSTGRES_USER / POSTGRES_PASSWORD /
-    // POSTGRES_DB env vars. SPG is single-database (POSTGRES_DB
-    // has no on-disk effect — every connection sees the same
-    // single catalog) but we accept and log it so docker-compose
-    // files port over verbatim.
+    // the PostgreSQL image's POSTGRES_USER / POSTGRES_PASSWORD, so a
+    // docker-compose file ports over verbatim
     let pg_user = env::var("POSTGRES_USER").ok().filter(|s| !s.is_empty());
     let pg_pass = env::var("POSTGRES_PASSWORD").ok().filter(|s| !s.is_empty());
-    if let Some(db) = env::var("POSTGRES_DB").ok().filter(|s| !s.is_empty()) {
-        eprintln!(
-            "spg-server: POSTGRES_DB={db:?} accepted — SPG is single-database, \
-             every connection sees the same catalog"
-        );
-    }
     let (pw, user) = match (
         env::var("SPG_ADMIN_PASSWORD")
             .ok()

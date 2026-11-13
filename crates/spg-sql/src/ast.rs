@@ -470,10 +470,11 @@ pub enum Statement {
     AlterSystem {
         parameter: Option<String>,
     },
-    /// `DROP DATABASE [IF EXISTS] <name>`.
+    /// `DROP DATABASE [IF EXISTS] <name> [[WITH] (FORCE)]`.
     DropDatabase {
         name: String,
         if_exists: bool,
+        force: bool,
     },
     /// `CREATE DATABASE` / `DROP DATABASE`, which PG refuses inside a
     /// transaction block.
@@ -5853,17 +5854,11 @@ impl Statement {
             Statement::CreateEventTrigger(_)
             | Statement::AlterEventTrigger(_)
             | Statement::DropEventTrigger(_) => false,
-            // v7.39 (round 695) — it writes nothing (SPG has no
-            // postgresql.auto.conf), but PG classes ALTER SYSTEM as a
-            // writer and a read-only session refuses it there too.
+            // writers to PG, which a read-only session refuses, though
+            // some of them write nothing here
             Statement::AlterSystem { .. } => false,
-            // Same shape: a no-op here, a writer to PG, so a read-only
-            // session refuses it as PG's would.
             Statement::NoOpPreventedInTransaction { .. } => false,
             Statement::DropDatabase { .. } => false,
-            // v7.39 (round 696) — they perform nothing, so nothing is
-            // written; PG classes LOCK and the OWNED BY pair as writers and
-            // a read-only session refuses them there.
             Statement::ValidateOnly { .. } | Statement::OwnedBy { .. } => false,
             Statement::LockTable { .. } => true,
             Statement::AlterObjectOwner { .. }
@@ -6327,12 +6322,14 @@ impl fmt::Display for Statement {
                 }
                 Ok(())
             }
-            Self::DropDatabase { name, if_exists } => {
-                f.write_str("DROP DATABASE ")?;
-                if *if_exists {
-                    f.write_str("IF EXISTS ")?;
-                }
-                f.write_str(name)
+            Self::DropDatabase {
+                name,
+                if_exists,
+                force,
+            } => {
+                let exists = if *if_exists { "IF EXISTS " } else { "" };
+                let force = if *force { " WITH (FORCE)" } else { "" };
+                write!(f, "DROP DATABASE {exists}{name}{force}")
             }
             Self::NoOpPreventedInTransaction { what, .. } => f.write_str(what),
             Self::CreateCast(s) => s.fmt(f),

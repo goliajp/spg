@@ -1,5 +1,6 @@
 //! `CREATE DATABASE name [WITH] [option [=] value …]`: SPG keeps the name,
 //! the collation and the owner; the other options have nothing to act on.
+//! And `DROP DATABASE`'s options.
 
 use alloc::string::String;
 
@@ -112,5 +113,37 @@ impl Parser {
             _ => {}
         }
         self.parse_existing_role_name().map(Some)
+    }
+
+    /// After `DROP DATABASE name`: `[WITH] (FORCE [, …])`, FORCE being
+    /// PostgreSQL's one option; whether it was given.
+    pub(super) fn parse_drop_database_force(&mut self) -> Result<bool, ParseError> {
+        let word = |t: &Token, w: &str| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case(w));
+        if word(self.peek(), "with") {
+            self.advance();
+            if !matches!(self.peek(), Token::LParen) {
+                return Err(self.err(alloc::format!("unexpected token {:?}", self.peek())));
+            }
+        }
+        if !matches!(self.peek(), Token::LParen) {
+            return Ok(false);
+        }
+        self.advance();
+        loop {
+            if !word(self.peek(), "force") {
+                return Err(self.err(alloc::format!("unexpected token {:?}", self.peek())));
+            }
+            self.advance();
+            match self.peek() {
+                Token::Comma => {
+                    self.advance();
+                }
+                Token::RParen => {
+                    self.advance();
+                    return Ok(true);
+                }
+                t => return Err(self.err(alloc::format!("unexpected token {t:?}"))),
+            }
+        }
     }
 }

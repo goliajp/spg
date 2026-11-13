@@ -1,7 +1,8 @@
 //! The databases `pg_database` lists, by number: the three every
 //! PostgreSQL cluster is made with (template1 1, template0 4, postgres 5),
 //! each one `CREATE DATABASE` made, numbered when it was made, and the
-//! name the session connected under when it is none of these, as 16384.
+//! datadir's own database as 16384: its name, or while it has none the
+//! name the session connected under.
 //! A number stays with its database however others come and go.
 
 use alloc::string::String;
@@ -27,8 +28,9 @@ pub(crate) fn databases(engine: &Engine) -> Vec<(i64, String)> {
         out.push((oid, name.clone()));
     }
     let connected = engine.session_param("spg.database").unwrap_or("spg");
-    if !out.iter().any(|(_, n)| n == connected) {
-        out.push((super::CONNECTED_DATABASE_OID, String::from(connected)));
+    let own = cat.home_database().unwrap_or(connected);
+    if !out.iter().any(|(_, n)| n == own) {
+        out.push((super::CONNECTED_DATABASE_OID, String::from(own)));
     }
     out.sort();
     out

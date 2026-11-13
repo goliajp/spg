@@ -18,8 +18,15 @@ impl Catalog {
         self.created_databases.make_mut().insert(String::from(new));
         self.move_database_schemas(old, new);
         self.move_database_routines(old, new);
-        self.move_object_owner(NonTableKind::Database, old, new);
         self.move_oid(OidClass::Database, old, new);
+        self.move_database_attachments(old, new);
+        true
+    }
+
+    /// What is recorded under a database's name: its owner, its comment
+    /// and its per-role settings.
+    pub(crate) fn move_database_attachments(&mut self, old: &str, new: &str) {
+        self.move_object_owner(NonTableKind::Database, old, new);
         let comment = crate::CommentTarget::Database {
             name: String::from(old),
         };
@@ -45,7 +52,6 @@ impl Catalog {
                 .make_mut()
                 .insert((String::from(new), key.1), settings);
         }
-        true
     }
 
     /// A dropped database, with its number and its schemas.

@@ -29,6 +29,7 @@ pub mod fts_simple;
 mod function_names;
 mod function_types;
 pub mod halfvec;
+mod home_database;
 pub mod jsonb_gin;
 pub mod keyed_redo;
 mod merge;
@@ -5624,33 +5625,15 @@ pub struct Catalog {
     ///
     /// Value: (plugin, slot_type). `plugin` is empty for a physical slot.
     replication_slots: CowMeta<BTreeMap<String, (String, String)>>,
-    /// v7.38.18 (S1) — the collation this database was CREATED with, and
-    /// the one every text column that declares none is compared under.
-    ///
-    /// `None` means `C`, which is what every database written by every
-    /// earlier version was built with — so an upgrade changes no answer
-    /// and rebuilds no index. That is the whole migration story, and it
-    /// is why this is an `Option` rather than a `String` defaulting to
-    /// `"C"`.
-    ///
-    /// Set once, at creation, and never after. PostgreSQL refuses
-    /// `ALTER DATABASE … LC_COLLATE` and the reason is the one that
-    /// matters here too: every index key in this database was built
-    /// under this collation, so it cannot move out from under them.
-    /// See `docs/DESIGN-2026-08-23-collation.md`.
+    /// The collation this database was created with, the one every text
+    /// column that declares none compares under. `None` is `C`, what every
+    /// older image was built with, so an upgrade rebuilds no index. Set
+    /// once: every index key was built under it.
     db_collation: Option<String>,
-    /// v7.38.19 — every name a `CREATE DATABASE` has asked for.
-    ///
-    /// SPG serves one database and answers to any name, so the statement
-    /// has always been a no-op for naming. `pg_database` then listed one
-    /// row -- whatever name the current session connected with -- so a
-    /// database that had just been created, and could be connected to,
-    /// was absent from the catalogue. `psql \l`, a migration tool asking
-    /// "does this database exist", and a backup script that enumerates
-    /// all read that table. Runtime only, like
-    /// `db_collation`: the statement is audited whenever it records a
-    /// name, so replay rebuilds the set.
+    /// Every database `CREATE DATABASE` made, each owning its relations.
     created_databases: CowMeta<alloc::collections::BTreeSet<String>>,
+    /// The datadir's own database's name; see `home_database`.
+    home_database: Option<String>,
     /// Composite types (`CREATE TYPE name AS (…)`), which columns name
     /// through `ColumnSchema.user_composite_type`.
     composite_types: CowMeta<BTreeMap<String, CompositeDef>>,
@@ -6175,6 +6158,7 @@ impl Catalog {
             replication_slots: CowMeta::inline(BTreeMap::new()),
             db_collation: None,
             created_databases: CowMeta::inline(alloc::collections::BTreeSet::new()),
+            home_database: None,
             composite_types: CowMeta::inline(BTreeMap::new()),
             schemas: CowMeta::inline(alloc::collections::BTreeSet::new()),
             schema_acls: CowMeta::inline(BTreeMap::new()),
@@ -9509,8 +9493,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// replica identities; v128 a trigger's REPLICA / ALWAYS firing; v129 a foreign key's;
 /// v130 a rule's; v131 a trigger's transition tables; v132 a view's column defaults; v133
 /// each database's ACLs of built-in types and functions; v134 its large objects; v135
-/// the parameters a routine runs with.
-const FILE_VERSION: u8 = 135;
+/// the parameters a routine runs with; v136 the datadir's own database's name.
+const FILE_VERSION: u8 = 136;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11149,6 +11133,9 @@ impl Catalog {
         if version >= 135 {
             self.write_routine_config(&mut out);
         }
+        if version >= 136 {
+            self.write_home_database(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11816,6 +11803,9 @@ impl Catalog {
         }
         if version >= 135 {
             cat.read_routine_config(&mut cur)?;
+        }
+        if version >= 136 {
+            cat.read_home_database(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

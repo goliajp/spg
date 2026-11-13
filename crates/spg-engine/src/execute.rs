@@ -2144,10 +2144,14 @@ impl Engine {
         }
         let fires = self.statement_fires(&stmt);
         let ddl = matches!(classify_stmt_for_tx(&stmt), TxStmtClass::Other);
+        let fills = crate::database_owner::fills_database(&stmt);
         let result =
             self.with_statement_triggers(fires, cancel, |e| e.dispatch_stmt_body(stmt, cancel));
         if ddl && result.is_ok() {
             self.sync_member_oids();
+        }
+        if fills && result.is_ok() {
+            self.name_home_by_write();
         }
         if publishes_warnings {
             self.sess_mut().mysql_warnings =
@@ -2605,49 +2609,11 @@ impl Engine {
                     modified_catalog: false,
                 })
             }
-            Statement::DropDatabase { name, if_exists } => {
-                self.require_no_transaction_block("DROP DATABASE")?;
-                let created = self.active_catalog().created_databases().contains(&name);
-                if created || self.session_param("spg.database").unwrap_or("spg") == name {
-                    self.check_drop_database(&name)?;
-                }
-                let is_current = self
-                    .session_param("spg.database")
-                    .unwrap_or("spg")
-                    .eq_ignore_ascii_case(&name);
-                if is_current {
-                    return Err(EngineError::Unsupported(alloc::string::String::from(
-                        "cannot drop the currently open database",
-                    )));
-                }
-                // a database `CREATE DATABASE` made owns its relations
-                if created {
-                    let owned = self.relations_in_database(&name);
-                    for key in owned {
-                        self.drop_relation_key(&key);
-                    }
-                    self.made_database_acl_follows(&name, None);
-                    let cat = self.active_catalog_mut();
-                    cat.forget_created_database(&name);
-                    cat.clear_object_owner(spg_storage::NonTableKind::Database, &name);
-                    return Ok(QueryResult::CommandOk {
-                        affected: 0,
-                        modified_catalog: self.catalog_change_is_committed(),
-                    });
-                }
-                if if_exists {
-                    self.notice(alloc::format!(
-                        "database \"{name}\" does not exist, skipping"
-                    ));
-                    return Ok(QueryResult::CommandOk {
-                        affected: 0,
-                        modified_catalog: false,
-                    });
-                }
-                Err(EngineError::Unsupported(alloc::format!(
-                    "database \"{name}\" does not exist"
-                )))
-            }
+            Statement::DropDatabase {
+                name,
+                if_exists,
+                force,
+            } => self.exec_drop_database(&name, if_exists, force),
             Statement::NoOpPreventedInTransaction {
                 what,
                 collation,

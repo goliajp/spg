@@ -1,5 +1,10 @@
 //! Who may create and drop a database, and who owns one.
 
+mod drop;
+mod home;
+
+pub(crate) use home::fills_database;
+
 use alloc::format;
 use alloc::string::String;
 

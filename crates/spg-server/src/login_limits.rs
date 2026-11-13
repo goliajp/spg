@@ -100,3 +100,17 @@ pub(crate) fn native(state: &ServerState, user: &str) -> Option<String> {
         Refusal::TooMany(_) => format!("too many connections for role \"{user}\""),
     })
 }
+
+/// Why the database a startup packet names may not be opened, as
+/// PostgreSQL says it once the login is accepted. A packet that names
+/// none is in the datadir's own database.
+pub(crate) fn database_refusal(
+    state: &ServerState,
+    params: &[(String, String)],
+) -> Option<(&'static str, String)> {
+    let (_, name) = params.iter().find(|(k, _)| k == "database")?;
+    if name.is_empty() {
+        return None;
+    }
+    crate::handles::read(state).ok()?.database_refusal(name)
+}

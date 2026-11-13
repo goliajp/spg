@@ -25,6 +25,15 @@ coverage. This page is the **public-facing commitment** —
 docker run -d -p 5432:5432 -e SPG_ADMIN_PASSWORD=pw goliakk/spg:7.17.0
 ```
 
+The server's own database takes its name from `POSTGRES_DB` when set,
+otherwise from the database name the first connection that creates an
+object or writes a row used (`myapp` above). From then on a connection
+to a database that does not exist is refused with `3D000`, as on
+PostgreSQL; `postgres` and `template1` stay open for maintenance tools,
+and further databases are made with `CREATE DATABASE`. A name given by
+mistake is corrected with `ALTER DATABASE old RENAME TO new` from a
+session on `postgres`.
+
 ### In-process mode (Rust + sqlx — `spg-sqlx`)
 
 ```rust

@@ -1,7 +1,9 @@
 //! `ALTER DATABASE d RENAME TO d2`, as on PostgreSQL: not the database the
 //! session is on, nor one another session is on; by its owner holding
-//! CREATEDB. The database's relations carry its name in their keys and
+//! CREATEDB. A made database's relations carry its name in their keys and
 //! move with it; a view's body names relations without their database.
+//! The datadir's own database renames too, which is how a name its first
+//! write gave it is corrected.
 
 use alloc::format;
 use alloc::string::String;
@@ -29,7 +31,8 @@ impl Engine {
         if current == name {
             return Err(refused(String::from("current database cannot be renamed")));
         }
-        if !self.active_catalog().created_databases().contains(name) {
+        let home = self.active_catalog().home_database() == Some(name);
+        if !home && !self.active_catalog().created_databases().contains(name) {
             return Err(refused(format!("database \"{name}\" does not exist")));
         }
         self.check_drop_database(name)?;
@@ -38,25 +41,19 @@ impl Engine {
                 "permission denied to rename database",
             )));
         }
-        if self.listed_database_names().contains(to) {
+        let taken = crate::system_catalog::databases(self)
+            .into_iter()
+            .any(|(_, n)| n == to);
+        if taken || self.listed_database_names().contains(to) {
             return Err(refused(format!("database \"{to}\" already exists")));
         }
-        let others = self.activity_provider.map_or(0, |rows| {
-            let me = crate::host::backend_pid();
-            rows()
-                .iter()
-                .filter(|r| r.database == name && r.pid != me)
-                .count()
-        });
+        let others = self.others_using_database(name);
         if others > 0 {
-            let sessions = if others == 1 {
-                String::from("There is 1 other session using the database.")
-            } else {
-                format!("There are {others} other sessions using the database.")
-            };
-            return Err(refused(format!(
-                "database \"{name}\" is being accessed by other users\nDETAIL:  {sessions}"
-            )));
+            return Err(Self::database_in_use(name, others));
+        }
+        if home {
+            self.active_catalog_mut().rename_home_database(to);
+            return Ok(());
         }
         let relations: Vec<(String, String)> = self
             .relations_in_database(name)
