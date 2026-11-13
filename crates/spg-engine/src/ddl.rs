@@ -31,12 +31,14 @@ mod not_null_inherit;
 pub(crate) mod owner_checks;
 mod partition_key;
 mod persistence;
+pub(crate) mod policy_names;
 mod published_columns;
 mod rename_on_table;
 mod replica_identity;
 mod row_type_values;
 mod schema_dependents;
 mod schema_rename;
+mod schema_rename_exprs;
 pub(crate) mod sequence_checks;
 mod sequence_drop;
 mod text_keys;
@@ -1957,13 +1959,8 @@ impl Engine {
                 ..
             } => {
                 let src = alloc::format!("{expr}");
-                // v7.39 (round 652) — PG scans the rows already in the
-                // table unless the user wrote NOT VALID, and refuses the
-                // whole ALTER if any of them violates the predicate. SPG
-                // used to skip that scan unconditionally, so it accepted
-                // constraints PG rejects and left the table holding rows
-                // that contradict its own declared CHECK — with every
-                // reader, pg_dump included, believing otherwise.
+                // the rows already there are scanned unless NOT VALID, and
+                // one breaking the predicate refuses the whole ALTER
                 if !not_valid {
                     // The name PG puts in the message is the one the
                     // constraint would end up with, dedup suffix included,
@@ -2001,12 +1998,7 @@ impl Engine {
                 columns,
                 prefix_lengths,
             } => {
-                // v7.15.0 — ALTER TABLE ADD KEY (cols).
-                // mysqldump occasionally emits this
-                // post-CREATE-TABLE shape; build a BTree
-                // on the leading column using the
-                // user-supplied or synthesised name.
-                //
+                // mysqldump's `ADD KEY (cols)`: a B-tree on the leading column
                 // as MariaDB: a second index on an indexed column is built, a name
                 // collision is 42710 and an unknown column 42703
                 let leading = &columns[0];
@@ -2027,13 +2019,8 @@ impl Engine {
                 }
             }
             spg_sql::ast::TableConstraint::FulltextIndex { name, columns } => {
-                // v7.17.0 Phase 2.2 — ALTER TABLE ADD
-                // FULLTEXT KEY (cols). Builds one
-                // fulltext-GIN per named column so MATCH
-                // AGAINST gets a real inverted index.
-                // Multi-column declarations expand to
-                // per-column GINs (the leading column
-                // drives MATCH AGAINST planning).
+                // `ADD FULLTEXT KEY (cols)`: one fulltext GIN per column, the
+                // leading one planning MATCH AGAINST
                 for (k, col) in columns.iter().enumerate() {
                     let already_idx = table.indices().iter().any(|idx| {
                         matches!(idx.kind, spg_storage::IndexKind::GinFulltext(_))
@@ -4844,8 +4831,8 @@ impl Engine {
             self.check_table_expr(&s.table, e, crate::expr_names::Place::Row)?;
         }
         let cmd = policy_cmd_to_storage(s.cmd);
-        let using_expr = s.using.as_ref().map(deparse_policy_qual);
-        let with_check_expr = s.with_check.as_ref().map(deparse_policy_qual);
+        let using_expr = s.using.as_ref().map(stored_qual);
+        let with_check_expr = s.with_check.as_ref().map(stored_qual);
         let table = self.active_catalog_mut().get_mut(&s.table).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound {
                 name: s.table.clone(),
@@ -4878,8 +4865,8 @@ impl Engine {
         &mut self,
         s: spg_sql::ast::AlterPolicyStatement,
     ) -> Result<QueryResult, EngineError> {
-        let new_using = s.using.as_ref().map(deparse_policy_qual);
-        let new_check = s.with_check.as_ref().map(deparse_policy_qual);
+        let new_using = s.using.as_ref().map(stored_qual);
+        let new_check = s.with_check.as_ref().map(stored_qual);
         let table = self.active_catalog_mut().get_mut(&s.table).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound {
                 name: s.table.clone(),
@@ -6839,6 +6826,11 @@ pub(crate) fn pg_parenless_keyword(name: &str) -> Option<&'static str> {
 /// `current_user()`. The stored form re-parses identically, so enforcement is
 /// unaffected. (String-literal `::text` typing is the shared default_text
 /// Phase-2 residual and is left to Display.)
+/// A policy's expression as it is stored, its names as written.
+fn stored_qual(e: &Expr) -> alloc::string::String {
+    deparse_policy_qual(&policy_names::written_names(e))
+}
+
 pub(crate) fn deparse_policy_qual(e: &Expr) -> alloc::string::String {
     match e {
         Expr::FunctionCall { name, args, .. } if args.is_empty() => pg_parenless_keyword(name)

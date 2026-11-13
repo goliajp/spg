@@ -40,7 +40,7 @@ pub(crate) fn deparse_default(expr: &Expr, col_ty: DataType) -> Option<String> {
         (_, Expr::Literal(Literal::Null)) => return None,
         // a bare string constant is converted to the column's type
         (Expr::Literal(Literal::String(s)), _) => constant(s, col_ty),
-        _ => nested(expr),
+        _ => nested(&crate::ddl::policy_names::written_names(expr)),
     })
 }
 

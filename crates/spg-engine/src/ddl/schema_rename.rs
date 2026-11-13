@@ -81,6 +81,7 @@ impl Engine {
             self.rewrite_view_bodies_for_rename(old, new);
         }
         self.retarget_sequence_defaults(schema, to);
+        self.rename_schema_in_expressions(schema, to);
         Ok(())
     }
 

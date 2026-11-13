@@ -1077,6 +1077,7 @@ mod e2e_reserved_role_names_920;
 mod e2e_rls_owner_920;
 mod e2e_row_type_oids_920;
 mod e2e_schema_dump_920;
+mod e2e_schema_rename_expressions_920;
 mod e2e_schema_rename_objects_920;
 mod e2e_schema_usage_920;
 mod e2e_scram_client;
