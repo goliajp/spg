@@ -3421,7 +3421,6 @@ impl Engine {
         self.exec_union_chain(stmt_ref, stmt, cancel)
     }
 
-    #[allow(clippy::too_many_lines)]
     #[allow(clippy::too_many_lines)] // huge match — splitting fragments the planner
     /// v7.11.7 — execute `SELECT … FROM unnest(expr) [AS] alias …`.
     /// Synthesises a single-column virtual table whose column type

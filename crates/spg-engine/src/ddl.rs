@@ -4124,12 +4124,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Build the `TableSchema` for a CREATE TABLE: column schemas with
-    /// ENUM / DOMAIN bindings resolved, table-level + inline PRIMARY KEY
-    /// NOT NULL marking, FK resolution (deferring to `pending_foreign_keys`
-    /// when checks are off and the parent is absent), and uniqueness /
-    /// CHECK constraint translation.
-    #[allow(clippy::too_many_lines)]
     /// v7.39 (round 531) — copy a source table's shape into the new one.
     ///
     /// Measured on PG18: a bare `LIKE` copies names, types and NOT NULL
