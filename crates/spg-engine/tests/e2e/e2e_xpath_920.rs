@@ -268,3 +268,29 @@ fn errors_wait_for_evaluation_to_reach_them() {
         ["0"]
     );
 }
+
+/// XMLEXISTS takes primary expressions: a cast or an operator outside
+/// parentheses is a syntax error at its token, as in PG.
+#[test]
+fn xmlexists_takes_primary_expressions() {
+    let mut e = Engine::new();
+    for (sql, near) in [
+        ("SELECT xmlexists('/r' PASSING NULL::xml)", "::"),
+        ("SELECT xmlexists('/r' PASSING '<r/>'::xml)", "::"),
+        ("SELECT xmlexists('/r' || '' PASSING '<r/>')", "||"),
+        ("SELECT xmlexists('/r' PASSING 1 + 1)", "+"),
+    ] {
+        let err = format!("{:?}", e.execute(sql).expect_err(sql));
+        assert!(
+            err.contains(&format!("syntax error at or near \\\"{near}\\\"")),
+            "{sql}: {err}"
+        );
+    }
+    for sql in [
+        "SELECT xmlexists('/r' PASSING ('<r/>'::xml))",
+        "SELECT xmlexists('/r' PASSING BY VALUE '<r/>' BY REF)",
+        "SELECT xmlexists('/r' PASSING xmlparse(document '<r/>'))",
+    ] {
+        assert_eq!(first(&mut e, sql), Value::Bool(true), "{sql}");
+    }
+}

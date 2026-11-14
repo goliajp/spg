@@ -218,10 +218,10 @@ impl Parser {
                 sql_call("xmlconcat", args)
             }
             "xmlexists" => {
-                let path = self.parse_expr(0)?;
+                let path = self.xml_primary()?;
                 self.expect_word("passing", "XMLEXISTS")?;
                 self.xml_passing_mechanism();
-                let src = self.parse_expr(0)?;
+                let src = self.xml_primary()?;
                 self.xml_passing_mechanism();
                 sql_call("xmlexists", alloc::vec![path, src])
             }
@@ -229,6 +229,29 @@ impl Parser {
         };
         self.close_xml_call(first)?;
         Ok(Some(call))
+    }
+
+    /// A primary expression, as XMLEXISTS takes its two arguments: a cast
+    /// or an operator outside parentheses is refused at its token.
+    fn xml_primary(&mut self) -> Result<Expr, ParseError> {
+        // read ahead: consumed tokens are not kept
+        let mut depth = 0i32;
+        for at in self.pos..self.tokens.len() {
+            match &self.tokens[at] {
+                Token::LParen | Token::LBracket => depth += 1,
+                Token::RParen | Token::RBracket if depth == 0 => break,
+                Token::RParen | Token::RBracket => depth -= 1,
+                Token::DoubleColon if depth == 0 => {
+                    return Err(
+                        self.err_at(at, "expected a parenthesized cast in XMLEXISTS".into())
+                    );
+                }
+                Token::Comma | Token::By | Token::Eof if depth == 0 => break,
+                Token::Ident(w) if depth == 0 && w.eq_ignore_ascii_case("passing") => break,
+                _ => {}
+            }
+        }
+        self.parse_atom()
     }
 
     /// `BY REF` or `BY VALUE`, which PostgreSQL accepts and ignores.
@@ -242,9 +265,10 @@ impl Parser {
     }
 
     fn close_xml_call(&mut self, what: &str) -> Result<(), ParseError> {
-        if !matches!(self.advance(), Token::RParen) {
+        if !matches!(self.peek(), Token::RParen) {
             return Err(self.err(format!("expected ')' to close {what}")));
         }
+        self.advance();
         Ok(())
     }
 }
