@@ -89,17 +89,21 @@ fn binding(p: i64, t: i64) -> Option<(bool, i64)> {
     }
 }
 
-/// Whether every polymorphic parameter of `ps`, handed type `t` at every
-/// position, binds one element type per family: `anyrange @> anyelement`
-/// cannot take two int4ranges.
-fn consistent(ps: &[u32], t: i64) -> bool {
-    let bound: Vec<(bool, i64)> = ps
-        .iter()
-        .filter_map(|p| binding(i64::from(*p), t))
+/// Whether the polymorphic parameters of `ps` bind one element type per
+/// family from the typed arguments, an `anycompatible` one a type each
+/// reaches: `anyrange @> anyelement` cannot take two int4ranges, nor
+/// `anycompatiblearray || anycompatible` two int4[].
+fn bindings_agree(ps: &[u32], args: &[Arg]) -> bool {
+    let bound: Vec<(bool, i64)> = (ps.iter().zip(args))
+        .filter_map(|(p, a)| match a {
+            Arg::Known(t) => binding(i64::from(*p), *t),
+            Arg::Unknown => None,
+        })
         .collect();
-    bound
-        .iter()
-        .all(|(f, e)| bound.iter().all(|(g, d)| f != g || e == d))
+    let agree = |&(f, e): &(bool, i64), &(g, d): &(bool, i64)| {
+        f != g || e == d || f && (reaches(Arg::Known(e), d) || reaches(Arg::Known(d), e))
+    };
+    bound.iter().all(|a| bound.iter().all(|b| agree(a, b)))
 }
 
 fn cat_of(p: i64) -> Option<(u8, bool)> {
@@ -133,6 +137,7 @@ fn choose<'a>(rows: &[&'a [u32]], args: &[Arg]) -> Option<&'a [u32]> {
     let mut cands: Vec<&'a [u32]> = (rows.iter().copied())
         .filter(|ps| ps.len() == args.len())
         .filter(|ps| (args.iter().zip(ps.iter())).all(|(a, p)| reaches(*a, i64::from(*p))))
+        .filter(|ps| bindings_agree(ps, args))
         .collect();
     cands.sort_unstable();
     cands.dedup();
@@ -203,7 +208,8 @@ fn choose<'a>(rows: &[&'a [u32]], args: &[Arg]) -> Option<&'a [u32]> {
             let fit: Vec<_> = cands
                 .iter()
                 .filter(|ps| {
-                    ps.iter().all(|p| reaches(Arg::Known(t), i64::from(*p))) && consistent(ps, t)
+                    ps.iter().all(|p| reaches(Arg::Known(t), i64::from(*p)))
+                        && bindings_agree(ps, &alloc::vec![Arg::Known(t); ps.len()])
                 })
                 .copied()
                 .collect();
@@ -231,6 +237,16 @@ pub(crate) fn resolve_operator(name: &str, l: Arg, r: Arg) -> Option<[u32; 2]> {
     pick_operator(name, l, r).ok()
 }
 
+/// The result type of the built-in binary operator `name` over `left`, `right`.
+pub(crate) fn operator_result(name: &str, left: i64, right: i64) -> Option<i64> {
+    crate::system_catalog::operator_result(name, left, right).or_else(|| {
+        let unlisted = super::unlisted_operators::UNLISTED.iter();
+        let mut hit = unlisted
+            .filter(|&&(n, l, r, _)| n == name && [l, r] == [left, right].map(|t| t as u32));
+        hit.next().map(|o| o.3)
+    })
+}
+
 /// [`resolve_operator`], saying why where it reaches none.
 pub(crate) fn pick_operator(name: &str, l: Arg, r: Arg) -> Result<[u32; 2], Unresolved> {
     let listed = crate::system_catalog::builtin_operators()
@@ -238,7 +254,7 @@ pub(crate) fn pick_operator(name: &str, l: Arg, r: Arg) -> Result<[u32; 2], Unre
         .filter_map(|(.., lt, rt)| Some([u32::try_from(lt).ok()?, u32::try_from(rt).ok()?]));
     let unlisted = (super::unlisted_operators::UNLISTED.iter())
         .filter(|(n, ..)| *n == name)
-        .map(|&(_, lt, rt)| [lt, rt]);
+        .map(|&(_, lt, rt, _)| [lt, rt]);
     let pairs: Vec<[u32; 2]> = listed.chain(unlisted).collect();
     if let (Arg::Known(t), Arg::Unknown) | (Arg::Unknown, Arg::Known(t)) = (l, r)
         && let Ok(t) = u32::try_from(t)
@@ -250,7 +266,9 @@ pub(crate) fn pick_operator(name: &str, l: Arg, r: Arg) -> Result<[u32; 2], Unre
     if let Some(p) = choose(&rows, &[l, r]) {
         return Ok([p[0], p[1]]);
     }
-    let fits = |p: &[u32; 2]| reaches(l, i64::from(p[0])) && reaches(r, i64::from(p[1]));
+    let fits = |p: &[u32; 2]| {
+        reaches(l, i64::from(p[0])) && reaches(r, i64::from(p[1])) && bindings_agree(p, &[l, r])
+    };
     Err(if pairs.iter().any(fits) {
         Unresolved::Ambiguous
     } else {

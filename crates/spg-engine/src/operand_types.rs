@@ -13,8 +13,8 @@ mod arithmetic;
 mod at_time_zone;
 mod enums;
 mod no_operators;
+mod operators;
 mod regex_operands;
-mod untyped;
 
 /// Check every expression of `stmt` at its own level against `cols`. A
 /// subquery is not entered: its names resolve in its own scope, and
@@ -42,16 +42,25 @@ pub(crate) fn check(
         visit(e, cols, pg, &mut doubtful)?;
         enums::check(e, cols, cat)?;
     }
-    // a comparison whose operand types do not plainly unify is asked of the
-    // evaluator, which refuses what a row would
-    if !doubtful.is_empty() {
+    // a call no form takes, then the operators over their operand types, then
+    // a comparison whose operand types do not plainly unify, asked of the
+    // evaluator, which refuses what a row would: inner refusals first, as PG
+    // analyses it
+    let sampled = |call: bool| {
+        let doubtful = doubtful.iter().filter(move |(resolved, e)| {
+            !resolved && matches!(e, Expr::FunctionCall { .. }) == call
+        });
         let params = crate::describe::params::select_data_types(stmt, cat);
-        for e in doubtful {
+        for (_, e) in doubtful {
             if let Some(err) = crate::describe_sample::operator_refusal(e, cols, &params) {
                 return Err(EngineError::Eval(err));
             }
         }
-    }
+        Ok(())
+    };
+    sampled(true)?;
+    resolve_operators(&doubtful, cols, cat)?;
+    sampled(false)?;
     // an ORDER BY key carries its COLLATE beside the expression
     for o in stmt.order_by.iter().filter(|o| o.collation.is_some()) {
         collatable(&o.expr, cols)?;
@@ -83,7 +92,24 @@ pub(crate) fn check_stored(
     cat: &Catalog,
     mysql: bool,
 ) -> Result<(), EngineError> {
-    visit(e, cols, (!mysql).then_some(cat), &mut Vec::new())
+    let mut pending = Vec::new();
+    visit(e, cols, (!mysql).then_some(cat), &mut pending)?;
+    resolve_operators(&pending, cols, cat)
+}
+
+/// Each binary operator the walk set aside, resolved over its operand types.
+fn resolve_operators(
+    pending: &[(bool, &Expr)],
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+) -> Result<(), EngineError> {
+    for (_, e) in pending.iter().filter(|(resolved, _)| *resolved) {
+        if let Expr::Binary { lhs, op, rhs } = e {
+            operators::check(lhs, *op, rhs, cols, cat)?;
+            arithmetic::check(lhs, *op, rhs, cols, cat)?;
+        }
+    }
+    Ok(())
 }
 
 fn collatable(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
@@ -102,7 +128,7 @@ fn visit<'e>(
     e: &'e Expr,
     cols: &[ColumnSchema],
     pg: Option<&Catalog>,
-    doubtful: &mut Vec<&'e Expr>,
+    doubtful: &mut Vec<(bool, &'e Expr)>,
 ) -> Result<(), EngineError> {
     match e {
         Expr::Collate { expr, .. } => {
@@ -122,18 +148,19 @@ fn visit<'e>(
                 && let (Some(l), Some(r)) = (typed(lhs, cols), typed(rhs, cols))
                 && !crate::conversions::types_unify(l, r)
             {
-                doubtful.push(e);
+                doubtful.push((false, e));
             }
             if matches!(op, BinOp::Concat) {
                 char_concat(lhs, rhs, cols)?;
                 text_array_concat(lhs, rhs, cols)?;
             }
-            if let Some(cat) = pg {
-                untyped::check(lhs, *op, rhs, cols, cat)?;
-                arithmetic::check(lhs, *op, rhs, cols, cat)?;
-            }
             visit(lhs, cols, pg, doubtful)?;
-            visit(rhs, cols, pg, doubtful)
+            visit(rhs, cols, pg, doubtful)?;
+            // after its operands, so an operand's own operator resolves first
+            if pg.is_some() {
+                doubtful.push((true, e));
+            }
+            Ok(())
         }
         Expr::Unary { op, expr } => {
             if let Some(cat) = pg {
@@ -174,7 +201,7 @@ fn visit<'e>(
                     .is_ok()
                 && cat.functions_on_path(name).is_empty()
             {
-                doubtful.push(e);
+                doubtful.push((false, e));
             }
             args.iter().try_for_each(|a| visit(a, cols, pg, doubtful))
         }

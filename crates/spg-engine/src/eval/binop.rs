@@ -16,6 +16,7 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 pub(super) mod array_concat;
+mod implicit;
 mod unknown_numeric;
 pub(crate) mod vectors;
 
@@ -440,6 +441,18 @@ fn or_3vl_by_ref(l: &Value<'_>, r: &Value<'_>) -> Value<'static> {
 }
 
 pub(crate) fn apply_binary(
+    op: BinOp,
+    l: Value<'static>,
+    r: Value<'static>,
+) -> Result<Value<'static>, EvalError> {
+    if !implicit::may_convert(&l, &r) {
+        return apply_native(op, l, r);
+    }
+    let (lc, rc) = (l.clone(), r.clone());
+    apply_native(op, l, r).or_else(|e| implicit::converted(op, lc, rc, e))
+}
+
+fn apply_native(
     op: BinOp,
     l: Value<'static>,
     r: Value<'static>,
@@ -1787,6 +1800,16 @@ fn apply_binary_calendar(
                 })?;
             return Ok(Some(Value::Timestamp(micros)));
         }
+        // a date at a time of day in a zone is the instant, a timestamptz
+        (Value::Date(d), Value::TimeTz { us, offset_secs })
+        | (Value::TimeTz { us, offset_secs }, Value::Date(d))
+            if op == BinOp::Add =>
+        {
+            let local = i64::from(*d).saturating_mul(86_400_000_000) + us;
+            return Ok(Some(Value::Timestamp(
+                local - i64::from(*offset_secs) * 1_000_000,
+            )));
+        }
         (Value::Date(d), other) if op == BinOp::Add => {
             if let Some(n) = int_value(other) {
                 // 9.0.0 — infinity plus a number is infinity, measured on
@@ -1844,22 +1867,6 @@ pub(crate) fn apply_binary_interval(
     l: &Value<'static>,
     r: &Value<'static>,
 ) -> Result<Option<Value<'static>>, EvalError> {
-    // a time beside a timestamp is an interval of its length, as PG casts it
-    let span = |m: i64| Value::Interval {
-        months: 0,
-        days: 0,
-        micros: m,
-        kind: spg_storage::IntervalKind::Finite,
-    };
-    match (l, r, op) {
-        (Value::Timestamp(_), Value::Time(m), BinOp::Add | BinOp::Sub) => {
-            return apply_binary_interval(op, l, &span(*m));
-        }
-        (Value::Time(m), Value::Timestamp(_), BinOp::Add) => {
-            return apply_binary_interval(op, &span(*m), r);
-        }
-        _ => {}
-    }
     // interval * or / a number scales it as PG's interval_mul (fractional months and days spill down)
     match (l, r, op) {
         (Value::Interval { .. }, other, BinOp::Mul)
@@ -1919,17 +1926,22 @@ pub(crate) fn apply_binary_interval(
             detail: "INTERVAL micros overflows on negation".into(),
         })?;
     match lhs {
-        // TIME ± INTERVAL wraps within the day (PG semantics): only
-        // the sub-day microseconds apply, and the result is taken
-        // modulo 24 hours so it stays a valid time of day.
-        Value::Time(t) => {
-            const DAY_US: i64 = 86_400_000_000;
+        // a time ± an interval wraps within the day: only the sub-day
+        // microseconds apply, and a timetz keeps its zone
+        Value::Time(t) | Value::TimeTz { us: t, .. } => {
             let shifted = t
                 .checked_add(signed_micros)
                 .ok_or_else(|| EvalError::TypeMismatch {
                     detail: "TIME ± INTERVAL overflows i64 microseconds".into(),
                 })?;
-            Ok(Some(Value::Time(shifted.rem_euclid(DAY_US))))
+            let us = shifted.rem_euclid(86_400_000_000);
+            Ok(Some(match lhs {
+                Value::TimeTz { offset_secs, .. } => Value::TimeTz {
+                    us,
+                    offset_secs: *offset_secs,
+                },
+                _ => Value::Time(us),
+            }))
         }
         Value::Timestamp(t) => Ok(Some(Value::Timestamp(add_interval_to_micros(
             *t,
@@ -4993,6 +5005,7 @@ fn money_arith(
             Value::Int(n) => Some(f64::from(*n)),
             Value::BigInt(n) => Some(*n as f64),
             Value::Float(x) => Some(*x),
+            Value::Real(x) => Some(f64::from(*x)),
             Value::Numeric { scaled, scale, .. } => {
                 Some(*scaled as f64 / 10i128.pow(u32::from(*scale)) as f64)
             }
@@ -5881,11 +5894,21 @@ fn tid_text_compare(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'st
     compare(op, &as_tid(l)?, &as_tid(r)?)
 }
 
+#[inline]
 pub(super) fn compare(
     op: BinOp,
     l: &Value<'_>,
     r: &Value<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    compare_native(op, l, r).or_else(|e| {
+        if !implicit::may_convert(l, r) {
+            return Err(e);
+        }
+        implicit::converted(op, l.clone().into_owned(), r.clone().into_owned(), e)
+    })
+}
+
+fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'static>, EvalError> {
     // an array with its own bounds orders by elements, then by bounds
     if (matches!(l, Value::Shaped(_)) || matches!(r, Value::Shaped(_)))
         && let Some(ord) = crate::array_order::array_order(l, r, crate::orderby::value_cmp)
@@ -5996,14 +6019,8 @@ pub(super) fn compare(
         (a, b)
             if (matches!(a, Value::Numeric { .. } | Value::NumericBig(_))
                 || matches!(b, Value::Numeric { .. } | Value::NumericBig(_)))
-                // 9.0.0 — `Real` belongs beside `Float` here. It was
-                // missing, so `(Real, Numeric)` entered this arm, `widen`
-                // declined it, and the answer was `operator does not
-                // exist: real < numeric` — for `WHERE abs(r) < 0.5`,
-                // `WHERE (r + 0.0::real) < 0.5`, `WHERE 0.5 > abs(r)`, all
-                // of which PostgreSQL 18.6 answers. The float arm just
-                // below already pairs the two types; only this guard did
-                // not, so the pair never reached it.
+                // a real beside a numeric belongs to the float arm below, or
+                // `abs(r) < 0.5` was refused as `real < numeric`
                 && !matches!(a.data_type(), Some(DataType::Float | DataType::Real))
                 && !matches!(b.data_type(), Some(DataType::Float | DataType::Real)) =>
         {
@@ -6210,13 +6227,9 @@ pub(super) fn compare(
         // (microseconds since midnight / integer cents). PG defines a
         // full btree ordering for both.
         (Value::Time(a), Value::Time(b)) => a.cmp(b),
-        // v7.39.13 — MySQL's `YEAR` against itself and against an
-        // integer. `WHERE k = 2007` selects on MySQL 9.7.2 and raised
-        // here; a year IS a number there, and `>`, `ORDER BY` and
-        // `MAX` all answer on it.
-        // Written as explicit pairs rather than a guard: a guarded arm
-        // here would call `data_type()` for every OTHER pair that
-        // reaches this far down the match, and none of them is a year.
+        // MySQL's YEAR is a number beside an integer (`WHERE k = 2007`);
+        // explicit pairs, as a guard would call `data_type()` for every
+        // other pair that reaches this far
         (Value::Year(a), Value::Year(b)) => a.cmp(b),
         (Value::Year(y), Value::SmallInt(n)) => i64::from(*y).cmp(&i64::from(*n)),
         (Value::Year(y), Value::Int(n)) => i64::from(*y).cmp(&i64::from(*n)),
@@ -6257,14 +6270,9 @@ pub(super) fn compare(
         // its oid half: `pg_proc.oid = 'f'::regproc` is the point of
         // carrying it, and regclass and regtype join the same way.
         //
-        // Written as ONE arm per shape rather than one per type. Round
-        // 648 first added seven arms of its own for regtype and measured
-        // `stddev(id)` and `count(DISTINCT g)` 17-30 % slower — nothing
-        // in either goes near a reg value. Collapsing all three types
-        // into each shape leaves FEWER arms here than before regtype
-        // existed. Rounds 641/643/644/646 met the same wall; this is the
-        // fifth face of it, and the first where the cost came from arm
-        // COUNT rather than from a statement or a branch.
+        // one arm per shape, not per type: seven arms of their own for
+        // regtype made `stddev(id)` and `count(DISTINCT g)` 17-30 % slower,
+        // though neither meets a reg value; the arm count is the cost
         (
             Value::RegClass(a, _)
             | Value::RegProc(a, _)
@@ -6320,15 +6328,9 @@ pub(super) fn compare(
         (Value::UuidArray(a), Value::UuidArray(b)) => cmp_array(a, b),
         (Value::BytesArray(a), Value::BytesArray(b)) => cmp_array(a, b),
         (Value::MoneyArray(a), Value::MoneyArray(b)) => cmp_array(a, b),
-        // v7.37.18 — NUMERIC[] / FLOAT8[] / INTERVAL[] `=` / `<>` via
-        // *value-based* element equality (PG `array_eq`), because the
-        // stored repr's derived `Ord` is wrong for these element types:
-        //   * NUMERIC: `1.10` and `1.1` are equal in value, NaN = NaN.
-        //   * FLOAT8: `NaN = NaN` is `t` and `+0.0 = -0.0` is `t` in PG.
-        //   * INTERVAL: `1 day` = `24:00:00`, `1 mon` = `30 days` — equal
-        //     by canonical microsecond span, not by (months, days, micros).
-        // Each element compares as its scalar does; ordering (`<` etc.) is
-        // DEFERRED (`eq_only_result`).
+        // numeric, float8 and interval arrays are equal element by element by
+        // value, not by the stored form: `1.10 = 1.1`, `NaN = NaN`, `+0 = -0`,
+        // `1 day = 24:00:00`; ordering is deferred (`eq_only_result`)
         (Value::NumericArray(a), Value::NumericArray(b)) => {
             return cmp_result(op, array_value_cmp(a, b, |x, y| x.key().cmp(&y.key())));
         }
@@ -6380,13 +6382,9 @@ pub(super) fn compare(
                 }),
             };
         }
-        // v7.37.17 — BIT / BIT VARYING comparison (=/<> and ordering).
-        // Bytes are MSB-packed with the trailing sub-byte zero-padded at
-        // construction, so a bytewise compare over the common byte prefix
-        // reproduces PG `varbit_cmp`'s bit-lexicographic order; when the
-        // common bytes tie, the string with MORE bits is greater (a shorter
-        // bit string is a strict prefix of the longer, hence less). Verified
-        // vs PG18: B'10'<B'11', B'1'<B'10', B'10'<B'100', B'101'<B'1010'.
+        // bit strings are MSB-packed and zero-padded, so bytes compare in
+        // bit order; on a tie the longer is greater: B'10' < B'11',
+        // B'1' < B'10', B'10' < B'100', B'101' < B'1010', as PG orders them
         (
             Value::BitString {
                 nbits: an,
@@ -6456,14 +6454,9 @@ pub(super) fn compare(
         ) => {
             return cmp_result(op, multirange_cmp(*ak, ar, *bk, br));
         }
-        // v7.37 — TSVECTOR equality (=/<>). SPG stores lexemes sorted by
-        // word + deduped with their (ascending) positions and weight, so a
-        // structural compare matches PG (`'bar foo' = 'foo bar'`, position-
-        // sensitive, deduped). Ordering (< etc.) is deferred.
-        // v7.38 (read01, T12.4) — TSVECTOR total order. Equality stays
-        // structural (position/weight sensitive); ordering follows PG: lexeme
-        // count first, then per-lexeme by word (length, then bytes), then
-        // positions, then weight.
+        // tsvector equality is structural over the sorted, deduplicated
+        // lexemes; ordering is by lexeme count, then each lexeme's word
+        // (length, then bytes), positions and weight, as PG orders it
         (Value::TsVector(a), Value::TsVector(b)) => {
             return match op {
                 BinOp::Eq => Ok(Value::Bool(a == b)),

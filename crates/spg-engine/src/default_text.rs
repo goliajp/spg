@@ -19,8 +19,8 @@ pub(crate) use call_casts::widen_call;
 use calls::call;
 pub(crate) use calls::{argument_type, overload_types, typed_unknown_args, typed_unknown_args_by};
 pub(crate) use resolve::{
-    Arg, Unresolved, pick_operator, polymorphic, resolve, resolve_operator, untyped_operand,
-    untyped_type,
+    Arg, Unresolved, operator_result, pick_operator, polymorphic, resolve, resolve_operator,
+    untyped_operand, untyped_type,
 };
 
 /// The name PostgreSQL prints for `ty`, `character varying` or `name`.

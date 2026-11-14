@@ -300,20 +300,22 @@ fn the_array_forms_match_postgresql() {
 /// deliberately broken scanner, and found not to bite; the ORDER is
 /// what makes it bite — the duplicate has to come before the key that
 /// is still outstanding.
+/// The document is an untyped string, read as jsonb (`json` has no `?&`),
+/// which reaches the scanner as the text it was written as.
 #[test]
 fn a_repeated_document_key_does_not_end_the_walk_early() {
     let mut e = Engine::new();
     assert_eq!(
         one(
             &mut e,
-            r#"SELECT '{"zz":1,"zz":3,"q":2}'::json ?& ARRAY['zz','q']"#
+            r#"SELECT '{"zz":1,"zz":3,"q":2}' ?& ARRAY['zz','q']"#
         ),
         "true"
     );
     assert_eq!(
         one(
             &mut e,
-            r#"SELECT '{"zz":1,"zz":3,"q":2}'::json ?& ARRAY['zz','nope']"#
+            r#"SELECT '{"zz":1,"zz":3,"q":2}' ?& ARRAY['zz','nope']"#
         ),
         "false"
     );
