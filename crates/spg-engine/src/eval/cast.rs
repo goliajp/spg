@@ -50,6 +50,15 @@ pub(crate) const CATALOG_SCALAR_TYPES: &[&str] = &[
     "jsonpath",
 ];
 
+/// The placeholders a cast leaves a value unchanged under.
+const PASSING: [&str; 5] = [
+    "anyelement",
+    "anynonarray",
+    "anycompatible",
+    "anycompatiblenonarray",
+    "unknown",
+];
+
 /// The pseudotypes and the statistics / GiST internals: a NULL is NULL, a
 /// value is "cannot accept a value of type X".
 pub(crate) const OPAQUE_TYPES: &[&str] = &[
@@ -356,10 +365,17 @@ pub fn cast_value_ref_in(
         if n.eq_ignore_ascii_case("regtype") {
             return cast_value_ref_in(v, &CastTarget::RegType, mysql);
         }
+        // `'x'::void` is void's one value; a single-value placeholder passes the
+        // value through unchanged, as PG does
+        if n.eq_ignore_ascii_case("void") {
+            return Ok(Value::Void);
+        }
+        if PASSING.iter().any(|p| n.eq_ignore_ascii_case(p)) {
+            return Ok(v);
+        }
     }
-    // PG validates the cast target whatever the operand is (`NULL::nosuch`
-    // is an error): a Named target, the only kind that can fail to
-    // resolve, takes the real path, which knows every name that resolves.
+    // PG validates the cast target whatever the operand is (`NULL::nosuch` is
+    // an error); a Named target, the only kind that can fail, takes the real path
     if matches!(v, Value::Null) {
         return Ok(Value::Null);
     }
@@ -651,12 +667,8 @@ pub fn cast_value_ref_in(
         // IntArray as appropriate.
         CastTarget::IntArray => cast_to_int_array(v),
         CastTarget::BigIntArray => cast_to_bigint_array(v),
-        // v7.12.0 — `::tsvector` / `::tsquery`. Decodes PG external
-        // form when input is Text; passes through unchanged when the
-        // input is already the target type. Other inputs are a type
-        // mismatch. Lexer / Porter stemmer arrive in v7.12.1; the
-        // external-form cast at v7.12.0 is the path pg_dump and
-        // direct-literal callers use.
+        // `::tsvector` / `::tsquery` read PG's external form from text and
+        // pass the type itself through; anything else is a mismatch
         CastTarget::TsVector => match v {
             Value::TsVector(items) => Ok(Value::TsVector(items)),
             Value::Text(s) => decode_tsvector_external(&s).map(Value::TsVector),
@@ -788,9 +800,8 @@ pub fn cast_value_ref_in(
             // sub-second field to that many digits, like PG. Resolve against the
             // base type (`type_name_to_data_type` does not know the `(N)` form)
             // and round the coerced result below.
-            // v7.38 (read01, T20) — an integer casts to `bit(n)` as the low n
-            // bits of its two's-complement representation (PG; int→varbit is
-            // rejected there, so only fixed-length `bit` is handled here).
+            // an integer casts to `bit(n)` as the low n bits of its two's
+            // complement; PG refuses int to varbit
             if matches!(v, Value::Int(_) | Value::BigInt(_) | Value::SmallInt(_)) {
                 if let Some(width) = bit_cast_width(name) {
                     return int_to_bit_string(v, width.0);
@@ -885,13 +896,9 @@ pub fn cast_value_ref_in(
                     });
                 }
             }
-            // v7.39 (read01 regproc.c) — the remaining reg* input types.
-            // SPG carries them as their canonical text rendering; name
-            // resolution runs against the static pg_proc table / the FTS
-            // configuration list.
-            // v7.39 (round 607) — matched against the static list rather than
-            // through an owned lowercase copy. The copy was built for every
-            // row and thrown away on every row that is not one of these.
+            // the remaining reg* types, carried as their canonical text and
+            // resolved against the static tables; matched against the list,
+            // not an owned lowercase copy built for every row
             if let Some(kind) = spg_storage::RegKind::from_type_name(name) {
                 if let Some(r) = super::reg_types::cast(Default::default(), kind, &v) {
                     return r;
@@ -1084,27 +1091,18 @@ pub fn cast_value_ref_in(
                     }),
                 };
             }
-            // v7.39 (round 355, M13) — MySQL's `BINARY` / `BINARY(n)`.
-            // It is a COLLATION coercion, not a type change: MariaDB
-            // renders `BINARY 'abc'` as `abc` (and `HEX()` of it as
-            // 616263), so the value passes through unchanged; `(n)`
-            // truncates to n bytes (`CAST('abc' AS BINARY(2))` is `ab`,
-            // measured). What it really buys is byte-wise comparison,
-            // which `compare_is_case_insensitive` now refuses to fold.
+            // MySQL's `BINARY` / `BINARY(n)` coerces the collation, not the
+            // type: the value passes through, `(n)` truncates to n bytes, and
+            // comparison becomes byte-wise (`compare_is_case_insensitive`)
             if mysql
                 && (name.eq_ignore_ascii_case("binary")
                     || name.to_ascii_lowercase().starts_with("binary("))
             {
                 return cast_mysql_binary(v, name);
             }
-            // v7.39 (round 352, M8) — MySQL's SIGNED / UNSIGNED targets.
-            // Measured on MariaDB 11: a string gives its LEADING number
-            // (`'12abc'` → 12, `'abc'` → 0); a fractional value ROUNDS
-            // half-away-from-zero (1.5 → 2, 2.5 → 3, -2.5 → -3) rather
-            // than truncating; and UNSIGNED wraps a negative through u64
-            // (`-1` → 18446744073709551615).
-            // PG has no such type — `type "signed" does not exist` — so the
-            // reading is gated on the dialect, not just on the spelling.
+            // MySQL's SIGNED / UNSIGNED: a string's leading number (`'12abc'`
+            // → 12), a fraction rounded half away from zero, a negative
+            // UNSIGNED wrapped through u64; PG has no such type
             if mysql
                 && (name.eq_ignore_ascii_case("signed") || name.eq_ignore_ascii_case("unsigned"))
             {

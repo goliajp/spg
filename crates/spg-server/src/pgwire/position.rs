@@ -106,7 +106,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .or_else(|| bare_msg.strip_prefix("timestamp out of range: "))
                     .or_else(|| {
                         let out_of_range = |r: &&str| r.contains("\" is out of range for type ");
-                        bare_msg.strip_prefix("value ").filter(out_of_range)
+                        // `value "1e9" is out of …`, and a float's `"1e400" is out of …`
+                        (bare_msg.strip_prefix("value ").or(Some(bare_msg))).filter(out_of_range)
                     })
                     .and_then(|rest| rest.split('"').nth(1))
                 {

@@ -6,14 +6,15 @@ use alloc::vec::Vec;
 use spg_sql::ast::Expr;
 use spg_storage::ColumnSchema;
 
-/// 9.0.0 — every `(type, string literal)` pair a statement asks
-/// PostgreSQL to coerce: an unknown literal meeting an operand whose
-/// type is known without a row. See
+/// Every `(type, string literal)` pair a statement asks PostgreSQL to
+/// coerce, an unknown literal meeting an operand whose type is known without
+/// a row, into `out`, and every string constant it casts into `casts`. See
 /// [`crate::Engine::validate_literal_coercions`].
 pub(super) fn collect_literal_coercions(
     e: &Expr,
     cols: &[ColumnSchema],
     out: &mut Vec<(spg_storage::DataType, alloc::string::String)>,
+    casts: &mut Vec<Expr>,
 ) {
     use spg_sql::ast::{BinOp, Literal};
     // The type an operand has without reading a row. A column or a cast
@@ -46,12 +47,10 @@ pub(super) fn collect_literal_coercions(
     let Ok(()) = walked.for_each_node_mut::<core::convert::Infallible>(
         &mut |node| {
             // a cast string is a constant, evaluated before any row is read
-            if let Expr::Cast { expr, target } = node
-                && let Expr::Literal(Literal::String(s)) = &**expr
-                && let Some(ty) = crate::orderby::cast_target_type(target)
-                && !text_like(ty)
+            if let Expr::Cast { expr, .. } = node
+                && let Expr::Literal(Literal::String(_)) = &**expr
             {
-                out.push((ty, s.clone()));
+                casts.push(node.clone());
             }
             if let Expr::Binary { lhs, op, rhs } = node
                 && matches!(

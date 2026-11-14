@@ -40,6 +40,7 @@ mod encoding;
 mod encodings;
 mod field_assign;
 mod fixed_zones;
+mod pseudo_typeof;
 mod replica_identity;
 pub(crate) use fixed_zones::session_fixed_zone;
 
@@ -3677,21 +3678,8 @@ fn eval_function_call_inner(
                 || cat.composite_types().contains_key(&key))
             .then_some(key)
         };
-        // a cast to a pseudo-type reports what PG 18.4 reports (measured):
-        // `cstring`/`void` themselves, polymorphic placeholders `unknown`;
-        // the list is shorter than `pseudo_type`'s on purpose, since
-        // `ROW(1,'x')::r285::record` must still answer `r285`
-        if let Some(named) = expr_enum_type_name(arg, ctx.columns)
-            && let Some(pseudo) = crate::conversions::pseudo_type(named)
-            && matches!(
-                pseudo,
-                "cstring" | "void" | "anyelement" | "anynonarray" | "unknown"
-            )
-        {
-            return Ok(Value::text(match pseudo {
-                "cstring" | "void" => pseudo,
-                _ => "unknown",
-            }));
+        if let Some(answer) = pseudo_typeof::answer(name, arg, row, ctx) {
+            return answer;
         }
         // bare when the name finds this type, as `format_type` shows it
         let is_enum = |e: &Expr| {

@@ -79,10 +79,11 @@ fn round609_branches_after_the_pick_do_not_run() {
         vec!["1|2|1"],
         "PG answers 1, 2 and 1; this used to raise division by zero for all three"
     );
-    assert_eq!(
-        vals(&mut e, "SELECT coalesce(1, ('abc')::INT)"),
-        vec!["1"],
-        "and the same for a branch that fails to cast"
+    // a string constant is read as its type when the statement is analysed,
+    // before any branch is chosen: PG 18.6 refuses this one
+    assert!(
+        e.execute("SELECT coalesce(1, ('abc')::INT)").is_err(),
+        "a cast string constant is read before the pick"
     );
     assert!(
         e.execute("SELECT coalesce(1/0, 1)").is_err(),

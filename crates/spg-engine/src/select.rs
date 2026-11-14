@@ -13649,21 +13649,12 @@ impl crate::Engine {
         Ok(())
     }
 
-    /// 9.0.0 — a string literal that cannot be read as the type it is
-    /// compared with, refused before the scan.
-    ///
-    /// PostgreSQL resolves `r = 'abc'` on a `real` column at ANALYSIS
-    /// time and answers `invalid input syntax for type real: "abc"`
-    /// whether or not the table holds a row. SPG coerced per row, so an
-    /// empty table answered `0` and no error — and the same statement
-    /// raised the moment a row arrived, which is the shape this release
-    /// has closed in four other places.
-    ///
-    /// Only an unknown STRING literal against a statically known type is
-    /// judged: that is the case PostgreSQL resolves with the type's own
-    /// input function, and the error is that function's. A literal of
-    /// any other kind, or an operand whose type needs a row, is left to
-    /// the row-time path.
+    /// A string literal that cannot be read as the type it is compared with,
+    /// or a string constant as the type it is cast to, refused before the
+    /// scan: PostgreSQL reads both when it analyses the statement, so
+    /// `r = 'abc'` on a `real` column fails on an empty table too. A literal
+    /// of another kind, or an operand whose type needs a row, is left to the
+    /// row-time path.
     ///
     /// # Errors
     /// The input function's, in PostgreSQL 18.6's words.
@@ -13672,27 +13663,28 @@ impl crate::Engine {
         stmt: &SelectStatement,
     ) -> Result<(), EngineError> {
         let cols = from_columns(self.active_catalog(), stmt);
+        let (mut pairs, mut casts) = (Vec::new(), Vec::new());
+        let items = stmt.items.iter().filter_map(|it| match it {
+            spg_sql::ast::SelectItem::Expr { expr, .. } => Some(expr),
+            _ => None,
+        });
+        let clauses = stmt.where_.iter().chain(&stmt.having);
+        for e in items
+            .chain(clauses)
+            .chain(stmt.order_by.iter().map(|o| &o.expr))
+        {
+            literal_coercions::collect_literal_coercions(e, &cols, &mut pairs, &mut casts);
+        }
+        // a cast constant is evaluated as a row would evaluate it; the notices
+        // it raises are the run's to raise
+        let ctx = self.ev_ctx(&[], None);
+        let raised = self.eval_notices.lock().len();
+        for c in &casts {
+            crate::eval::eval_expr(c, &spg_storage::Row::new(Vec::new()), &ctx)?;
+        }
+        self.eval_notices.lock().truncate(raised);
         if cols.is_empty() {
             return Ok(());
-        }
-        let mut pairs: Vec<(spg_storage::DataType, alloc::string::String)> = Vec::new();
-        let mut collect =
-            |e: &Expr, out: &mut Vec<(spg_storage::DataType, alloc::string::String)>| {
-                literal_coercions::collect_literal_coercions(e, &cols, out);
-            };
-        for it in &stmt.items {
-            if let spg_sql::ast::SelectItem::Expr { expr, .. } = it {
-                collect(expr, &mut pairs);
-            }
-        }
-        if let Some(w) = &stmt.where_ {
-            collect(w, &mut pairs);
-        }
-        if let Some(h) = &stmt.having {
-            collect(h, &mut pairs);
-        }
-        for o in &stmt.order_by {
-            collect(&o.expr, &mut pairs);
         }
         for (ty, lit) in pairs {
             // a relative word is read when the statement runs

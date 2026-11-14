@@ -59,9 +59,6 @@ fn cstring_identity_and_pseudotype_rejection() {
         format!("{err}").contains("cannot accept a value of type anyarray"),
         "{err}"
     );
-    let err = e.execute("SELECT 1::anyelement").unwrap_err();
-    assert!(
-        format!("{err}").contains("cannot accept a value of type anyelement"),
-        "{err}"
-    );
+    // a single-value placeholder passes the value through (PostgreSQL 18.6)
+    assert_eq!(row_of(&mut e, "SELECT 1::anyelement"), vec!["1"]);
 }
