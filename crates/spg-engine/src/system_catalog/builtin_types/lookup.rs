@@ -79,3 +79,9 @@ pub(crate) fn category(oid: i64) -> Option<(u8, bool, i64)> {
     let f = fields(oid)?;
     Some((f[5].as_bytes()[0], f[6] == "t", f[11].parse().unwrap_or(0)))
 }
+
+/// A built-in type's `typtype`: `b` base, `r` range, `m` multirange, `p`
+/// pseudo and so on.
+pub(crate) fn typtype(oid: i64) -> Option<u8> {
+    fields(oid).map(|f| f[4].as_bytes()[0])
+}

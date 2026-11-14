@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use spg_storage::{Row, Value};
 
 mod lookup;
-pub(crate) use lookup::{category, layout, name, oid_of, typname};
+pub(crate) use lookup::{category, layout, name, oid_of, typname, typtype};
 
 const TYPES: &str = r#"16|bool|1|t|b|B|t|,|0|0|-|0|1000|1242|boolin|1243|boolout|2436|boolrecv|2437|boolsend|0|-|0|-|0|-|c|p|-1|0|0
 17|bytea|-1|f|b|U|f|,|0|0|-|0|1001|1244|byteain|31|byteaout|2412|bytearecv|2413|byteasend|0|-|0|-|0|-|i|x|-1|0|0

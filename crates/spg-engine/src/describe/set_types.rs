@@ -73,3 +73,17 @@ pub(super) fn wider(a: DataType, b: DataType) -> DataType {
         _ => a,
     }
 }
+
+/// The result type of the built-in operator `op` that operands of types `l`
+/// and `r` reach, where it is a type of its own.
+pub(super) fn by_operator(op: spg_sql::ast::BinOp, l: DataType, r: DataType) -> Option<DataType> {
+    use crate::default_text::Arg::Known;
+    use crate::system_catalog::pg_type_oid;
+    let sym = crate::user_operators::builtin_named::binary_symbol(op)?;
+    let [pl, pr] =
+        crate::default_text::resolve_operator(&sym, Known(pg_type_oid(l)), Known(pg_type_oid(r)))?;
+    let res = crate::system_catalog::operator_result(&sym, pl.into(), pr.into())?;
+    (!crate::default_text::polymorphic(res))
+        .then(|| crate::conversions::regtype_oid_to_name(res))?
+        .and_then(crate::conversions::type_name_to_data_type)
+}

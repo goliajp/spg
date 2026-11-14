@@ -100,6 +100,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .filter(|_| !initcond)
                     .or_else(|| msg.strip_prefix("invalid input value for enum "))
                     .or_else(|| bare_msg.strip_prefix("malformed array literal: "))
+                    .or_else(|| bare_msg.strip_prefix("malformed range literal: "))
+                    .or_else(|| bare_msg.strip_prefix("malformed multirange literal: "))
                     .or_else(|| bare_msg.strip_prefix("date/time field value out of range: "))
                     .or_else(|| bare_msg.strip_prefix("timestamp out of range: "))
                     .or_else(|| {

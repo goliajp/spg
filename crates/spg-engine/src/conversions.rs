@@ -5521,11 +5521,10 @@ pub(crate) fn coerce_value(
             }),
             None => {
                 return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!("invalid input syntax for multirange type: {s:?}"),
+                    detail: alloc::format!("malformed multirange literal: \"{s}\""),
                 }));
             }
         },
-        // Multirange → Text canonical form (`{[a,b),[c,d)}`).
         (Value::Multirange { ranges, .. }, DataType::Text) => {
             Some(Value::text(format_multirange(&ranges)))
         }

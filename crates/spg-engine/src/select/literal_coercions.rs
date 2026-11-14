@@ -69,17 +69,23 @@ pub(super) fn collect_literal_coercions(
                 )
             {
                 for (a, b, left) in [(&**lhs, &**rhs, false), (&**rhs, &**lhs, true)] {
-                    if let (Some(ty), Expr::Literal(Literal::String(s))) = (certain(a), b)
-                        && !text_like(ty)
-                    {
-                        // the literal is read as the operator it reaches takes
-                        // it: `tz + '1 hour'` an interval
-                        let oid = crate::system_catalog::pg_type_oid(ty);
-                        let sym = alloc::format!("{op}");
-                        let ty = crate::default_text::untyped_operand(&sym, oid, left)
+                    let (Some(ty), Expr::Literal(Literal::String(s))) = (certain(a), b) else {
+                        continue;
+                    };
+                    let oid = crate::system_catalog::pg_type_oid(ty);
+                    // the literal is read as the operator it reaches takes it:
+                    // `tz + '1 hour'` an interval; a built-in type's operator it
+                    // reaches none of is refused by the operand types, and a
+                    // type of an extension's reads it as its own
+                    let read =
+                        crate::default_text::untyped_operand(&alloc::format!("{op}"), oid, left)
                             .and_then(crate::conversions::regtype_oid_to_name)
                             .and_then(crate::conversions::type_name_to_data_type)
-                            .unwrap_or_else(|| crate::eval::binop::vectors::any_dimension(ty));
+                            .or_else(|| {
+                                (crate::system_catalog::builtin_types::category(oid).is_none())
+                                    .then(|| crate::eval::binop::vectors::any_dimension(ty))
+                            });
+                    if let Some(ty) = read.filter(|_| !text_like(ty)) {
                         out.push((ty, s.clone()));
                     }
                 }

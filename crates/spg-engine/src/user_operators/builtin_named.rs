@@ -36,7 +36,7 @@ fn operand(e: &Expr, ctx: &EvalContext<'_>) -> Option<Operand> {
 
 /// The symbol a built-in binary operator is written with, for one a user
 /// operator may share.
-fn binary_symbol(op: BinOp) -> Option<String> {
+pub(crate) fn binary_symbol(op: BinOp) -> Option<String> {
     let s = alloc::format!("{op}");
     s.bytes()
         .all(|b| b"+-*/<>=~!@#%^&|?".contains(&b))

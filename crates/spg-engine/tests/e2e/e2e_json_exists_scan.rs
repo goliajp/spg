@@ -125,26 +125,22 @@ fn the_existence_operator_matches_postgresql() {
     }
 }
 
-/// PostgreSQL has no `?` for the `json` type at all -- it answers
-/// `operator does not exist`. We accept it, which is looser than PG and
-/// predates this change; these pin that the looser path still answers
-/// the way it did. A `json` document keeps its duplicates and its
-/// insertion order, and existence does not care about either.
+/// PostgreSQL has no `?` for the `json` type at all; beside an untyped key
+/// it answers `operator does not exist` before reading anything, and so
+/// does SPG now, where it used to answer.
 #[test]
-fn the_looser_json_spelling_still_answers() {
+fn the_json_spelling_is_refused_as_postgresql_refuses_it() {
     let mut e = Engine::new();
-    assert_eq!(
-        one(&mut e, r#"SELECT '{"zz":1,"a":2,"zz":3}'::json ? 'zz'"#),
-        "true"
-    );
-    assert_eq!(
-        one(&mut e, r#"SELECT '{"zz":1,"a":2}'::json ? 'a'"#),
-        "true"
-    );
-    assert_eq!(
-        one(&mut e, r#"SELECT '{"zz":1,"a":2}'::json ? 'b'"#),
-        "false"
-    );
+    for sql in [
+        r#"SELECT '{"zz":1,"a":2,"zz":3}'::json ? 'zz'"#,
+        r#"SELECT '{"zz":1,"a":2}'::json ? 'b'"#,
+    ] {
+        let err = format!("{:?}", e.execute(sql).unwrap_err());
+        assert!(
+            err.contains("operator does not exist: json ? unknown"),
+            "{sql}: {err}"
+        );
+    }
 }
 
 /// The document is walked, not parsed -- but a document that came from

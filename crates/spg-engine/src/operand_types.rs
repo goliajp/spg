@@ -14,6 +14,7 @@ mod at_time_zone;
 mod enums;
 mod no_operators;
 mod regex_operands;
+mod untyped;
 
 /// Check every expression of `stmt` at its own level against `cols`. A
 /// subquery is not entered: its names resolve in its own scope, and
@@ -127,13 +128,8 @@ fn visit<'e>(
                 char_concat(lhs, rhs, cols)?;
                 text_array_concat(lhs, rhs, cols)?;
             }
-            if matches!(op, BinOp::Sub) {
-                date_minus_unknown(lhs, rhs, cols)?;
-            }
-            if matches!(op, BinOp::Add) {
-                date_plus_unknown(lhs, rhs, cols)?;
-            }
             if let Some(cat) = pg {
+                untyped::check(lhs, *op, rhs, cols, cat)?;
                 arithmetic::check(lhs, *op, rhs, cols, cat)?;
             }
             visit(lhs, cols, pg, doubtful)?;
@@ -258,43 +254,4 @@ fn text_array_concat(lhs: &Expr, rhs: &Expr, cols: &[ColumnSchema]) -> Result<()
             name(r)
         ),
     }))
-}
-
-/// `date + 'x'`: an untyped literal could be an integer, an interval or a
-/// time, so PostgreSQL cannot choose.
-fn date_plus_unknown(lhs: &Expr, rhs: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
-    let unknown = |e: &Expr| matches!(e, Expr::Literal(Literal::String(_)));
-    let date = |e: &Expr| typed(e, cols) == Some(DataType::Date);
-    let (l, r) = if date(lhs) && unknown(rhs) {
-        ("date", "unknown")
-    } else if unknown(lhs) && date(rhs) {
-        ("unknown", "date")
-    } else {
-        return Ok(());
-    };
-    Err(EngineError::Eval(EvalError::TypeMismatch {
-        detail: alloc::format!(
-            "operator is not unique: {l} + {r}\nHINT:  Could not choose a best candidate \
-             operator. You might need to add explicit type casts."
-        ),
-    }))
-}
-
-/// `date - 'x'`: the untyped literal is read as a date (`date - date` is
-/// the only candidate of its own type), so text that is no date fails as
-/// date input.
-fn date_minus_unknown(lhs: &Expr, rhs: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
-    let date = |e: &Expr| typed(e, cols) == Some(DataType::Date);
-    let text = match (lhs, rhs) {
-        (l, Expr::Literal(Literal::String(s))) if date(l) => s,
-        (Expr::Literal(Literal::String(s)), r) if date(r) => s,
-        _ => return Ok(()),
-    };
-    crate::eval::cast::cast_value_ref_in(
-        spg_storage::Value::text(text.clone()),
-        &spg_sql::ast::CastTarget::Date,
-        false,
-    )
-    .map(|_| ())
-    .map_err(EngineError::Eval)
 }

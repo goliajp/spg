@@ -4961,17 +4961,34 @@ pub(crate) const ARRAY_TYPE_OIDS: &[(i64, &str, i64)] = &[
     (3645, "_tsquery", 3615),
 ];
 
-/// `pg_catalog.pg_operator`'s rows are PostgreSQL 18.6's own, for the 690 of
-/// its 799 operators SPG evaluates: each was probed over the wire with
-/// non-NULL operands of its declared types (a polymorphic one spelled with a
-/// concrete type — `int4[]`, `int4range`, a two-label enum), PostgreSQL itself
-/// as the control leg. Oids, commutators, negators and `oprcode` are PG's, so
-/// all three resolve.
-///
+/// `pg_catalog.pg_operator`'s rows: PostgreSQL 18.6's own oids, commutators, negators
+/// and `oprcode`, for the 690 of its 799 operators SPG evaluates, each probed over the
+/// wire with non-NULL operands of its declared types against PostgreSQL itself:
 /// `(oid, name, kind, canmerge, canhash, left, right, result, com, negate, code, rest, join)`
-/// The built-in operators, `(oid, name, left, right)`; 0 for a missing side.
 pub(crate) fn builtin_operators() -> impl Iterator<Item = (i64, &'static str, i64, i64)> {
     PG_OPERATORS.iter().map(|o| (o.0, o.1, o.5, o.6))
+}
+
+/// pg_trgm's operators over two texts and their result types
+pub(crate) const TRGM_OPERATORS: &[(&str, i64)] = &[
+    ("%", 16),
+    ("<%", 16),
+    ("%>", 16),
+    ("<<%", 16),
+    ("%>>", 16),
+    ("<->", 700),
+    ("<<->", 700),
+    ("<->>", 700),
+    ("<<<->", 700),
+    ("<->>>", 700),
+];
+
+/// The result type of the built-in binary operator `name` over `left`, `right`.
+pub(crate) fn operator_result(name: &str, left: i64, right: i64) -> Option<i64> {
+    PG_OPERATORS
+        .iter()
+        .find(|o| o.1 == name && o.5 == left && o.6 == right)
+        .map(|o| o.7)
 }
 
 /// The prefix operators behind function `code`: symbol and operand type.
@@ -14056,11 +14073,8 @@ pub(crate) fn synth_pg_operator(
         ColumnSchema::new("oprrest", DataType::RegProc, false),
         ColumnSchema::new("oprjoin", DataType::RegProc, false),
     ];
-    // PostgreSQL 18.6's own rows for the operators SPG evaluates: each of
-    // PG's 799 was probed as `null::L <op> null::R`, and the ones SPG
-    // answers are in `PG_OPERATORS`. A shape the probe cannot spell is
-    // left out, which under-reports rather than lists an operator the
-    // engine cannot apply.
+    // PostgreSQL 18.6's own rows for the operators SPG evaluates; one the probe
+    // could not spell is left out rather than listed and not applied
     let mut rows: Vec<Row<'static>> = PG_OPERATORS
         .iter()
         .map(
@@ -14099,29 +14113,16 @@ pub(crate) fn synth_pg_operator(
             },
         )
         .collect();
-    // The extension's own operators keep counting from a band of their
-    // own, above every oid PostgreSQL ships.
+    // the extension's own operators count from a band above every PG oid
     let mut oid: i64 = 70_000;
-    // 9.0.0 — pg_trgm's ten, over two texts, once the extension is
-    // installed. They live in the schema it was installed into, not in
-    // `pg_catalog`, so they are pushed here rather than through `push`.
+    // pg_trgm's ten over two texts, in the schema the extension was
+    // installed into rather than `pg_catalog`, so not through `push`
     if cat
         .extensions()
         .keys()
         .any(|k| k.eq_ignore_ascii_case("pg_trgm"))
     {
-        for (name, result) in [
-            ("%", 16i64),
-            ("<%", 16),
-            ("%>", 16),
-            ("<<%", 16),
-            ("%>>", 16),
-            ("<->", 700),
-            ("<<->", 700),
-            ("<->>", 700),
-            ("<<<->", 700),
-            ("<->>>", 700),
-        ] {
+        for &(name, result) in TRGM_OPERATORS {
             oid += 1;
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(oid),
@@ -15555,10 +15556,8 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (8068, "row", "f", 0, 2249),
     (8069, "row_count", "f", 0, 20),
     (1706, "sign", "f", 1, 23),
-    // 9.0.0 — pg_trgm returns `real` (700), measured on 18.6. It said
-    // float8.
-    // The pg_trgm family is numbered from 8500 (one oid per function, or
-    // pg_dump stops on `query returned 2 rows instead of one`).
+    // pg_trgm returns `real`, numbered from 8500, one oid a function (pg_dump
+    // stops on `query returned 2 rows instead of one` otherwise)
     (8515, "similarity", "f", 2, 700),
     (8500, "show_trgm", "f", 1, 1009),
     (8501, "word_similarity", "f", 2, 700),

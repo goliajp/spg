@@ -1112,13 +1112,9 @@ pub(crate) fn describe_expr_in(
                         && !open(rhs)
                         && let Some(r) = describe_expr_in(rhs, schema_cols, cat)
                     {
-                        // `time + timestamp` is the timestamp's type
-                        let stamp = matches!(r.ty, DataType::Timestamp | DataType::Timestamptz);
-                        ty = if ty == DataType::Time && stamp {
-                            r.ty
-                        } else {
-                            set_types::wider(ty, r.ty)
-                        };
+                        // the type the operator answers, else the wider operand's
+                        ty = set_types::by_operator(*op, ty, r.ty)
+                            .unwrap_or_else(|| set_types::wider(ty, r.ty));
                     }
                     // an operator's vector answers no declared dimension
                     let ty = bits::binary(op, ty)

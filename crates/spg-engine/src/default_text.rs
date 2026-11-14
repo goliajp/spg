@@ -13,10 +13,15 @@ use spg_storage::{DataType, Value};
 mod call_casts;
 mod calls;
 mod resolve;
+mod unlisted_casts;
+mod unlisted_operators;
 pub(crate) use call_casts::widen_call;
 use calls::call;
 pub(crate) use calls::{argument_type, overload_types, typed_unknown_args, typed_unknown_args_by};
-pub(crate) use resolve::{Arg, polymorphic, resolve, resolve_operator, untyped_operand};
+pub(crate) use resolve::{
+    Arg, Unresolved, pick_operator, polymorphic, resolve, resolve_operator, untyped_operand,
+    untyped_type,
+};
 
 /// The name PostgreSQL prints for `ty`, `character varying` or `name`.
 pub(crate) fn type_name(ty: DataType) -> String {

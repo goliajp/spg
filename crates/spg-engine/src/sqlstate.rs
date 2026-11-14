@@ -282,10 +282,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else if msg.contains("unsupported Unicode escape sequence") {
         "22P05"
     } else if msg.contains("invalid input syntax for type date")
-        || msg.contains("invalid input syntax for type timestamp")
+        || msg.contains("invalid input syntax for type time")
+        || msg.contains("invalid input syntax for type interval")
     {
         "22007"
-    // the generic bad-literal class (boolean, money, …)
     } else if msg.contains("invalid input syntax for type")
         || msg.contains("invalid input value for enum ")
         || msg.contains("invalid Roman numeral")
@@ -323,8 +323,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("result of range union would not be contiguous")
     {
         "22000"
-    } else if msg.contains("malformed range literal") || msg.contains("is not a valid binary digit")
-    {
+    } else if msg.contains("range literal: ") || msg.contains("is not a valid binary digit") {
         "22P02"
     } else if msg.contains("bit strings of different sizes") {
         "22026"
@@ -343,8 +342,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else if (msg.contains("type \"") && msg.contains("\" does not exist"))
             || msg.contains("text search configuration \"")
             || msg.contains("text search dictionary \"")
-            // v7.39 (read01 round 89) — a missing index is PG's 42704
-            // UNDEFINED_OBJECT (DROP INDEX / pg_get_indexdef on a bad name).
+            // a missing index (DROP INDEX, pg_get_indexdef on a bad name)
             || (msg.contains("index \"") && msg.contains("\" does not exist"))
             // so is an operator class CREATE INDEX names and pg_opclass lacks
             || msg.contains("operator class \"")
@@ -384,8 +382,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("cannot create temporary relation in non-temporary schema")
     {
         "42P16"
-    // A GENERATED ALWAYS identity/column explicit-value insert is PG's
-    // 428C9 GENERATED_ALWAYS.
+    // an explicit value for a GENERATED ALWAYS column
     } else if msg.contains("cannot insert a non-DEFAULT value into column") {
         "428C9"
     // A duplicate column on ALTER TABLE ADD COLUMN is 42701

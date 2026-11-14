@@ -713,9 +713,7 @@ impl Engine {
             )));
         }
         self.ensure_implicit_sequence(&seq_name);
-        // v7.39 (read01 round 60) — sequence privileges. PG: nextval needs USAGE
-        // or UPDATE, currval needs USAGE or SELECT, setval needs UPDATE alone.
-        // The message names the SEQUENCE, not a table.
+        // nextval needs USAGE or UPDATE, currval USAGE or SELECT, setval UPDATE
         {
             use spg_storage::priv_bits as pb;
             let wanted = match op {
@@ -789,10 +787,8 @@ impl Engine {
                         .map_err(EngineError::Storage)?;
                 }
                 let Some(&v) = self.sess().seq_currvals.get(&seq_name) else {
-                    // 9.0.1 (C9) — the BARE name, which is what PG 18.6
-                    // prints for a sequence in a schema (measured:
-                    // `currval('sq1.s')` says `sequence "s"`). Printing
-                    // the stored key put its NUL separator on the wire.
+                    // the bare name, as PG prints it (`currval('sq1.s')` says
+                    // `sequence "s"`); the stored key carries a NUL separator
                     return Err(EngineError::Unsupported(alloc::format!(
                         "currval of sequence {:?} is not yet defined in this session",
                         spg_sql::namespace::bare_of(&seq_name)
@@ -803,14 +799,17 @@ impl Engine {
             "setval" => {
                 if args.len() < 2 || args.len() > 3 {
                     return Err(EngineError::Unsupported(
-                        // v7.39.2 — the ONE arity site that keeps its own
-                        // sentence: this check runs before evaluation, on
-                        // unevaluated `Expr`s, so it cannot name the
-                        // argument types PostgreSQL's message carries.
+                        // the check runs on unevaluated arguments, so it
+                        // cannot name the types PostgreSQL's message carries
                         alloc::format!("setval() takes 2 or 3 arguments, got {}", args.len()),
                     ));
                 }
+                // `24304::bigint` too, as the overload's resolution writes it
                 let value = match &args[1] {
+                    Expr::Cast { expr, .. } => &**expr,
+                    other => other,
+                };
+                let value = match value {
                     Expr::Literal(spg_sql::ast::Literal::Integer(n)) => *n,
                     other => {
                         return Err(EngineError::Unsupported(alloc::format!(
