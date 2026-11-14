@@ -65,22 +65,20 @@ fn xml_is_well_formed_shape_heuristic() {
     // XML crate epic.
 }
 
+// PG 18.6: xpath('/a', '<a/>') is {<a/>}
 #[test]
-fn xpath_returns_null() {
+fn xpath_returns_the_matched_node() {
     let mut e = Engine::new();
-    assert!(matches!(
+    assert_eq!(
         first(&mut e, "SELECT xpath('/a', '<a/>')"),
-        spg_storage::Value::Null
-    ));
+        spg_storage::Value::XmlArray(vec![Some("<a/>".into())])
+    );
 }
 
 #[test]
-fn xpath_exists_returns_false() {
+fn xpath_exists_finds_the_root() {
     let mut e = Engine::new();
-    match first(&mut e, "SELECT xpath_exists('/a', '<a/>')") {
-        spg_storage::Value::Bool(false) => {}
-        other => panic!("got {other:?}"),
-    }
+    assert!(as_bool(&first(&mut e, "SELECT xpath_exists('/a', '<a/>')")));
 }
 
 #[test]

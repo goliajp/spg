@@ -1835,7 +1835,10 @@ pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("xml_is_well_formed_content", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("xml_is_well_formed_document", &[0, 2, 3, 4, 5, 6, 7, 8]),
     ("xmlcomment", &[0, 2, 3, 4, 5, 6, 7, 8]),
+    ("xmlexists", &[0]),
     ("xmltext", &[0, 2, 3, 4, 5, 6, 7, 8]),
+    ("xpath", &[0]),
+    ("xpath_exists", &[0]),
     ("year", &[0]),
     ("yearweek", &[0]),
 ];

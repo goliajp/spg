@@ -385,7 +385,7 @@ fn value_to_wire(v: &Value) -> WireValue {
         }
         // XML rides the wire as raw text — clients use OID 142 in
         // RowDescription to decode.
-        Value::Xml(s) => WireValue::Text(s.to_string()),
+        Value::Xml(s) => WireValue::Text(spg_engine::eval::xpath::xml_out(s).into_owned()),
         // `"char"` is a single byte; render as one-char string
         // (matches PG: `'A'::"char"` renders `A`).
         Value::Char1(b) => WireValue::Text((*b as char).to_string()),

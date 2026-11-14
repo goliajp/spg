@@ -8652,10 +8652,9 @@ fn value_to_pg_text<'a>(
         Value::IntervalArray(items) => into_arena(&spg_engine::eval::format_interval_array_styled(
             items, style,
         )),
-        // v7.39 — every remaining variant renders its canonical PG
-        // text via the engine's shared formatter (the old Debug
-        // fallback leaked `Inet { .. }` / `Point(..)` / `BitString
-        // { .. }` placeholders for sixteen types on the wire).
+        Value::Xml(s) => into_arena(&spg_engine::eval::xpath::xml_out(s)),
+        // every remaining variant renders its canonical PG text via the
+        // engine's shared formatter
         other => into_arena(&spg_engine::eval::value_to_text_styled(other, style)),
     })
 }

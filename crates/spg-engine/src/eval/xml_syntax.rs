@@ -195,7 +195,7 @@ pub(super) fn answer(
         "__xmlpi" => pi,
         "__xmlroot" => root,
         "__xml_is_document" => is_document_call,
-        _ => return None,
+        _ => return super::xpath::answer_call(name, args, row, ctx),
     };
     Some(call(args, row, ctx))
 }

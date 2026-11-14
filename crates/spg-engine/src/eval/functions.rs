@@ -8526,10 +8526,9 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // xpath / xpath_exists / xmlexists — SETOF or bool result.
-        // Return NULL / false until real parser lands.
-        ids::xpath | ids::xmlexists => Ok(Value::Null),
-        ids::xpath_exists => Ok(Value::Bool(false)),
+        ids::xpath => super::xpath::answer("xpath", args),
+        ids::xpath_exists => super::xpath::answer("xpath_exists", args),
+        ids::xmlexists => super::xpath::answer("xmlexists", args),
         // xmltext(text) — PG 16+: escape a string into an XML text
         // node (&, <, > get entity-escaped). Real implementation.
         ids::xmltext => {

@@ -437,9 +437,8 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
             crate::eval::format_timestamp_array_styled(items, true, style)
         }
         Value::UuidArray(items) => crate::eval::format_uuid_array(items),
-        Value::JsonArray(items) | Value::JsonbArray(items) | Value::XmlArray(items) => {
-            crate::eval::format_text_array(items)
-        }
+        Value::JsonArray(items) | Value::JsonbArray(items) => crate::eval::format_text_array(items),
+        Value::XmlArray(items) => super::xpath::xml_array_out(items),
         // v7.40.0 — bare element forms; see `format.rs`.
         Value::RealArray(items) => crate::eval::format_real_array(items, style),
         Value::TimeArray(items) => crate::eval::format_time_array(items),

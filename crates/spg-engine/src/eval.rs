@@ -43,6 +43,7 @@ mod fixed_zones;
 mod pseudo_typeof;
 mod replica_identity;
 mod xml_syntax;
+pub mod xpath;
 pub(crate) use fixed_zones::session_fixed_zone;
 pub(crate) use xml_syntax::is_syntax_call as xml_syntax_call;
 
@@ -5350,12 +5351,10 @@ pub fn eval_expr(
         Expr::WindowFunction { .. } => Err(EvalError::TypeMismatch {
             detail: "window function reached row eval — engine rewrite bug".into(),
         }),
-        // `ARRAY[expr, expr, …]` constructor. v7.11.13 — element-type detection: all integers →
-        // IntArray (or BigIntArray when widening), any Text → TextArray. Non-TEXT non-integer
-        // elements (Bool, Float) stringify into TextArray as the safe default.
+        // `ARRAY[expr, …]`: all integers → IntArray (BigIntArray when widening), any Text →
+        // TextArray; other element types (Bool, Float) stringify into TextArray.
         Expr::Array(items) => eval_array_arm(items, row, ctx),
-        // v7.10.12 — `arr[i]` PG-style 1-based indexing.
-        // Out-of-range indices (including i ≤ 0) return NULL.
+        // `arr[i]`, 1-based; an index out of range (i ≤ 0 too) is NULL
         Expr::ArraySubscript { .. } => eval_array_subscript_arm(expr, row, ctx),
         // Array slice `arr[lo:hi]` — PG 1-based, both ends
         // inclusive, out-of-range bounds clamp, missing bounds
