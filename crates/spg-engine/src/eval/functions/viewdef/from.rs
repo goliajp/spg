@@ -76,9 +76,19 @@ fn viewdef_relation_text(r: &spg_sql::ast::TableRef) -> String {
     // travel to a client: `pg_get_viewdef` on a view over `sa.t` came
     // back as `SELECT id\n   FROM sa`, truncated there, and `pg_dump`
     // reported `definition of view "v" appears to be empty`.
-    let name = spg_sql::keywords::quote_key(&r.name);
+    // a system view is held under an internal key; it is written as the
+    // statement named it, its implicit alias left out
+    let (name, written) = if let Some(b) = r.name.strip_prefix("__spg_info_") {
+        let q = spg_sql::keywords::quote(b);
+        (alloc::format!("information_schema.{q}"), String::from(b))
+    } else if let Some(b) = r.name.strip_prefix("__spg_pg_") {
+        let bare = alloc::format!("pg_{b}");
+        (spg_sql::keywords::quote(&bare), bare)
+    } else {
+        (spg_sql::keywords::quote_key(&r.name), r.name.clone())
+    };
     match &r.alias {
-        Some(a) if *a != r.name => alloc::format!("{name} {}", spg_sql::keywords::quote(a)),
+        Some(a) if *a != written => alloc::format!("{name} {}", spg_sql::keywords::quote(a)),
         _ => name,
     }
 }
