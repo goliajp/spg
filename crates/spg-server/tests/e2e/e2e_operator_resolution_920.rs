@@ -167,3 +167,22 @@ fn an_untyped_operand_takes_the_type_a_polymorphic_operator_binds() {
         assert_eq!(refusal(&mut s, sql), want, "{sql}");
     }
 }
+
+/// `~`, `~*` and `SIMILAR TO` are lowered onto calls; their type is still
+/// boolean over a NULL operand, as PostgreSQL 18.6 reports it, where SPG
+/// answered `unknown`.
+#[test]
+fn a_pattern_match_over_null_is_a_boolean() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    assert_eq!(
+        one(
+            &mut s,
+            "select concat_ws(',', pg_typeof(null::text ~ 'a'), pg_typeof('a' ~ null::text), \
+             pg_typeof(null::text ~* 'a'), pg_typeof(null::text similar to 'a'), \
+             pg_typeof(null::text ~ null::text))"
+        ),
+        "boolean,boolean,boolean,boolean,boolean"
+    );
+}

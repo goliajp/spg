@@ -1257,9 +1257,8 @@ fn function_return_shape(
         | "pg_postmaster_start_time"
         | "pg_conf_load_time" => (DataType::Timestamptz, false),
         "current_date" => (DataType::Date, false),
-        // v7.39 (tz epic) — AT TIME ZONE flips the flavour: a naive
-        // timestamp AT ZONE is a timestamptz, a timestamptz AT ZONE a
-        // naive timestamp (PG).
+        // AT TIME ZONE flips the flavour: a timestamp becomes a timestamptz,
+        // a timestamptz a timestamp
         "timezone" if args.len() == 2 => {
             // a date or an untyped literal is read as a timestamptz
             let src_is_tstz = args.get(1).is_some_and(|a| {
@@ -1363,8 +1362,8 @@ fn function_return_shape(
         "tsrange" => (DataType::Range(spg_storage::RangeKind::Ts), true),
         "tstzrange" => (DataType::Range(spg_storage::RangeKind::TsTz), true),
         "daterange" => (DataType::Range(spg_storage::RangeKind::Date), true),
-        // Boolean predicate-returning.
-        "starts_with" => (DataType::Bool, true),
+        // the predicates, `~` and `SIMILAR TO` lowered onto calls among them
+        "starts_with" | "regexp_like" | "__similar_to" => (DataType::Bool, true),
         "vector_send" | "halfvec_send" | "hstore_send" => (DataType::Bytes, true),
         "akeys" | "avals" | "hstore_to_array" => (DataType::TextArray, true),
         "hstore_to_matrix" => (DataType::TextArray2D, true),
