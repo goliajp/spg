@@ -16,6 +16,9 @@ fn normal_form(e: Option<&Expr>) -> Option<&str> {
 }
 
 pub(super) fn write(f: &mut fmt::Formatter<'_>, name: &str, args: &[Expr]) -> fmt::Result {
+    if let Some(done) = super::xml_display::write(f, name, args) {
+        return done;
+    }
     match (name, args) {
         ("timezone", [z, x]) => write!(f, "({x} AT TIME ZONE {z})"),
         ("position", [t, s]) => write!(f, "POSITION(({s}) IN ({t}))"),

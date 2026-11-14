@@ -803,6 +803,7 @@ mod ts_config;
 mod vacuum;
 mod views;
 mod written_names;
+mod xml_calls;
 pub use script::parse_statements;
 
 struct Parser {
@@ -20333,6 +20334,23 @@ impl Parser {
                         }
                     }
                 }
+                // `x IS [NOT] DOCUMENT`: an xml value of one root element
+                if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("document")) {
+                    self.advance();
+                    let call = Expr::FunctionCall {
+                        syntax: CallSyntax::Sql,
+                        name: "__xml_is_document".to_string(),
+                        args: alloc::vec![expr],
+                    };
+                    return Ok(Some(if negated {
+                        Expr::Unary {
+                            op: UnOp::Not,
+                            expr: Box::new(call),
+                        }
+                    } else {
+                        call
+                    }));
+                }
                 // `x IS [NOT] TRUE | FALSE | UNKNOWN` — the
                 // three-valued boolean tests. IS TRUE/FALSE never
                 // return NULL, so they lower to CASE forms whose
@@ -24310,73 +24328,9 @@ impl Parser {
                     args: row_items,
                 });
             }
-            // v7.39 (read01 xml.c) — `XMLPARSE(DOCUMENT|CONTENT expr)`:
-            // the parse-mode keyword introduces the source text. SPG
-            // carries XML as text, so both modes lower to __xmlparse(expr)
-            // which validates well-formedness and returns Value::Xml.
-            if first.eq_ignore_ascii_case("xmlparse")
-                && matches!(self.peek(), Token::Ident(kw)
-                    if kw.eq_ignore_ascii_case("document")
-                        || kw.eq_ignore_ascii_case("content"))
-            {
-                let mode = match self.advance() {
-                    Token::Ident(kw) => kw.to_ascii_lowercase(),
-                    _ => unreachable!("peeked an ident"),
-                };
-                let src = self.parse_expr(0)?;
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(format!(
-                        "expected ')' to close XMLPARSE, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                return Ok(Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: String::from("__xmlparse"),
-                    args: alloc::vec![src, Expr::Literal(Literal::String(mode))],
-                });
+            if let Some(call) = self.parse_xml_head(&first)? {
+                return Ok(call);
             }
-            // SQL/XML `XMLELEMENT(NAME ident [, content …])` — the NAME
-            // keyword introduces the element name (a bare or quoted
-            // identifier), then optional content expressions. Lower to a
-            // plain `xmlelement(name_text, content …)` call.
-            if first.eq_ignore_ascii_case("xmlelement")
-                && matches!(self.peek(), Token::Ident(kw) if kw.eq_ignore_ascii_case("name"))
-            {
-                self.advance(); // consume NAME
-                let elem_name = match self.peek().clone() {
-                    Token::Ident(n) | Token::QuotedIdent(n) => {
-                        self.advance();
-                        n
-                    }
-                    other => {
-                        return Err(self.err(format!(
-                            "expected element name after XMLELEMENT NAME, got {other:?}"
-                        )));
-                    }
-                };
-                let mut args = alloc::vec![Expr::Literal(Literal::String(elem_name))];
-                while matches!(self.peek(), Token::Comma) {
-                    self.advance();
-                    args.push(self.parse_expr(0)?);
-                }
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(format!(
-                        "expected ')' to close XMLELEMENT, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                return Ok(Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: String::from("xmlelement"),
-                    args,
-                });
-            }
-            // SQL/XML `XMLFOREST(value [AS name], …)` — each `value AS name`
-            // becomes a `<name>value</name>` element; a bare column infers its
-            // own name. Lower to `xmlforest(name1, val1, name2, val2, …)`.
             // v7.39.2 — MySQL's two CONVERT forms, neither of which parsed.
             // `CONVERT(expr USING cs)` was a syntax error at USING, and
             // `CONVERT(expr, CHAR)` was read as PostgreSQL's three-argument
@@ -24443,51 +24397,6 @@ impl Parser {
                     }
                 }
                 self.pos = save;
-            }
-            if first.eq_ignore_ascii_case("xmlforest") && !matches!(self.peek(), Token::RParen) {
-                let mut args: Vec<Expr> = Vec::new();
-                loop {
-                    let val = self.parse_expr(0)?;
-                    let name = if matches!(self.peek(), Token::As) {
-                        self.advance();
-                        match self.peek().clone() {
-                            Token::Ident(n) | Token::QuotedIdent(n) => {
-                                self.advance();
-                                n
-                            }
-                            other => {
-                                return Err(self.err(format!(
-                                    "expected name after AS in XMLFOREST, got {other:?}"
-                                )));
-                            }
-                        }
-                    } else if let Expr::Column(c) = &val {
-                        c.name.clone()
-                    } else {
-                        return Err(
-                            self.err("XMLFOREST element without a column name needs AS".into())
-                        );
-                    };
-                    args.push(Expr::Literal(Literal::String(name)));
-                    args.push(val);
-                    if matches!(self.peek(), Token::Comma) {
-                        self.advance();
-                    } else {
-                        break;
-                    }
-                }
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(format!(
-                        "expected ')' to close XMLFOREST, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                return Ok(Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: String::from("xmlforest"),
-                    args,
-                });
             }
             if let Some(call) = self.parse_sql_syntax_head(&first, &mut args)? {
                 return Ok(call);

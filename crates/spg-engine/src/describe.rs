@@ -1362,8 +1362,11 @@ fn function_return_shape(
         "tsrange" => (DataType::Range(spg_storage::RangeKind::Ts), true),
         "tstzrange" => (DataType::Range(spg_storage::RangeKind::TsTz), true),
         "daterange" => (DataType::Range(spg_storage::RangeKind::Date), true),
-        // the predicates, `~` and `SIMILAR TO` lowered onto calls among them
-        "starts_with" | "regexp_like" | "__similar_to" => (DataType::Bool, true),
+        // the predicates, `~`, `SIMILAR TO` and `IS DOCUMENT` among them
+        "starts_with" | "regexp_like" | "__similar_to" | "__xml_is_document" => (DataType::Bool, true),
+        "xmlelement" | "xmlforest" | "__xmlparse" | "__xmlpi" | "__xmlroot" => (DataType::Xml, true),
+        // XMLSERIALIZE's type travels as a cast of NULL
+        "__xmlserialize" => return args.get(2).and_then(|t| describe_expr(t, schema_cols)),
         "vector_send" | "halfvec_send" | "hstore_send" => (DataType::Bytes, true),
         "akeys" | "avals" | "hstore_to_array" => (DataType::TextArray, true),
         "hstore_to_matrix" => (DataType::TextArray2D, true),
@@ -1509,12 +1512,8 @@ fn function_return_shape(
             };
             (ty, true)
         }
-        // v7.39 (read01 round 77) — the conditional family resolves a COMMON
-        // type across its arguments, and an untyped NULL literal contributes
-        // nothing to it. Taking `args[0]` unconditionally meant
-        // `coalesce(NULL, <timestamptz>)` described as "no shape at all", so
-        // the timestamptz lost its `+00` — the type was decided by argument
-        // POSITION rather than by the arguments.
+        // the conditional family resolves one type across its arguments, an
+        // untyped NULL adding nothing: `coalesce(NULL, <timestamptz>)` keeps its zone
         "coalesce" | "greatest" | "least" | "ifnull" | "isnull" | "nullif" => {
             let shapes: Vec<ExprShape> = args
                 .iter()
@@ -2098,12 +2097,8 @@ mod tests {
     fn describe_counts_placeholders() {
         let stmt = parse("SELECT * FROM t WHERE id = $1 AND name = $2");
         let (params, _) = describe_prepared(&stmt, &Catalog::new());
-        // v7.37.43-T4 — placeholders report OID 25 (TEXT) instead of
-        // OID 0 ("unknown") because sqlx-postgres 0.8 routes OID 0
-        // through a recursive pg_catalog.pg_type fetch that
-        // stack-overflows the caller; 25 hits the synchronous
-        // PgTypeInfo::try_from_oid fast path. See `collect_parameter_oids`
-        // for the full rationale.
+        // a placeholder reports text, not unknown: sqlx-postgres 0.8 fetches
+        // oid 0 recursively and overflows (`collect_parameter_oids`)
         assert_eq!(params, alloc::vec![25u32, 25u32]);
     }
 

@@ -23,6 +23,7 @@ mod grant_scope;
 mod literal_display;
 mod sql_syntax_display;
 mod table_ref_display;
+mod xml_display;
 use literal_display::interval_text;
 mod maintain;
 mod objects;
@@ -8951,13 +8952,9 @@ impl fmt::Display for FromClause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.primary)?;
         for j in &self.joins {
-            // 9.0.0 — three spellings this used to flatten. A view's
-            // body is STORED as this rendering (`body_repr` in
-            // `exec_create_view`), so whatever it drops is gone from
-            // the definition the catalog reports: `FROM a, b` came back
-            // as `CROSS JOIN`, `JOIN … USING (id)` as an ON predicate,
-            // and a NATURAL join as a join with no condition at all —
-            // which is a different query.
+            // a view's body is stored as this rendering, so a comma join,
+            // `USING (id)` and NATURAL are written as such, not flattened
+            // into other joins that read differently
             if j.comma {
                 write!(f, ", {}", j.table)?;
                 continue;

@@ -42,7 +42,9 @@ mod field_assign;
 mod fixed_zones;
 mod pseudo_typeof;
 mod replica_identity;
+mod xml_syntax;
 pub(crate) use fixed_zones::session_fixed_zone;
+pub(crate) use xml_syntax::is_syntax_call as xml_syntax_call;
 
 /// A fixed zone string's abbreviation.
 pub(crate) fn session_tz_abbrev_of(z: &str) -> Option<alloc::string::String> {
@@ -3592,6 +3594,9 @@ fn eval_function_call_inner(
     if name == "__field_assign" {
         return field_assign::eval(args, row, ctx);
     }
+    if let Some(answer) = xml_syntax::answer(name, args, row, ctx) {
+        return answer;
+    }
     // the populate-record family as a scalar answers the composite, shaped
     // by its first argument's cast target, which only the AST carries
     if matches!(
@@ -5417,11 +5422,8 @@ fn coalesce_type_hint(e: &Expr) -> Option<CastTarget> {
 /// scale (`COALESCE(1.50, 2)` is `1.50`); only integers promote, to scale 0.
 pub(crate) fn widen_value_to(v: Value<'static>, common: spg_storage::DataType) -> Value<'static> {
     use spg_storage::DataType as DT;
-    // Only widen numeric- and temporal-category results: these are the ones
-    // whose type actually changes a downstream value (integer vs numeric
-    // division, date vs timestamp). Widening a string result (varchar ∪ text)
-    // would only relabel the type while risking a spurious length-limit error
-    // when coercing into a modelled-length varchar/char, so leave it as-is.
+    // only numeric and temporal results widen, where the type changes a later
+    // value; a string's would risk a spurious varchar length error
     if !matches!(
         common,
         DT::SmallInt
@@ -5561,11 +5563,8 @@ pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'
             spg_storage::RangeKind::Date => "datemultirange",
         },
         D::Varchar(_) => "character varying",
-        // PG names `char(n)` "character"; the one-byte internal type
-        // spelled `"char"` is a DIFFERENT type there, and SPG maps both
-        // onto `Char(u32)` — so this arm must answer for the declared
-        // one. Round 871's first attempt said `"char"` here and would
-        // have reported `char(5)` as the internal type.
+        // `char(n)` is "character"; PG's one-byte `"char"` is another type,
+        // which SPG also maps onto `Char(u32)`
         D::Char(_) => "character",
         D::Json => "json",
         D::Jsonb => "jsonb",
@@ -6492,11 +6491,8 @@ pub(crate) fn unify_branch_types_static<'e>(
     if matches!(target, DataType::Text) {
         return Ok(());
     }
-    // v7.39 (round 398) — MySQL aggregates a mixed int/string CASE /
-    // COALESCE to a string (`CASE WHEN 1 THEN 1 ELSE 'x' END` is '1', not an
-    // error); PG requires the untyped string literals to coerce to the
-    // resolved numeric type, so it refuses. Under the dialect, skip that
-    // coercion check — the value is returned as-is / widened by the caller.
+    // MySQL answers a mixed int/string CASE as a string (`… THEN 1 ELSE 'x'`
+    // is '1') where PG refuses, so the dialect skips the coercion check
     if ctx.mysql_dialect {
         return Ok(());
     }
@@ -6964,12 +6960,8 @@ mod tests {
 
     #[test]
     fn stack_depth_guard_trips_on_pathological_nesting() {
-        // Built directly as an AST — the parser's own budgets (256
-        // chained binary operators, 64 nesting levels) reject such SQL
-        // long before eval sees it, so this exercises the eval-side
-        // guard on its own. 30 000 frames overshoot the 768 KiB budget
-        // at any conceivable frame size; the guard errors at the byte
-        // budget, far below the worker stack, so deeper is safer.
+        // built as an AST, as the parser's budgets refuse such SQL first; 30 000
+        // frames overshoot the 768 KiB guard at any frame size
         let mut e = Expr::Literal(Literal::Bool(true));
         for _ in 0..30_000 {
             e = Expr::Binary {
