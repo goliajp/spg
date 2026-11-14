@@ -19,6 +19,7 @@ pub(super) fn write(f: &mut fmt::Formatter<'_>, name: &str, args: &[Expr]) -> fm
     match (name, args) {
         ("timezone", [z, x]) => write!(f, "({x} AT TIME ZONE {z})"),
         ("position", [t, s]) => write!(f, "POSITION(({s}) IN ({t}))"),
+        ("pg_collation_for", [x]) => write!(f, "COLLATION FOR ({x})"),
         ("substring" | "substr", [t, from]) => {
             write!(f, "{}({t} FROM {from})", name.to_ascii_uppercase())
         }

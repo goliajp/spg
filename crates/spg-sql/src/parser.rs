@@ -4388,19 +4388,9 @@ impl Parser {
                 self.advance();
                 self.parse_create_view_after_keyword(false, false, false)
             }
-            // v7.17.0 Phase 2.6 — MySQL view prefix clauses
-            // `ALGORITHM = {UNDEFINED|MERGE|TEMPTABLE}` /
-            // `DEFINER = <user>` / `SQL SECURITY {DEFINER|INVOKER}`
-            // appear (in any order) between `CREATE` and `VIEW` in
-            // every mysqldump-emitted view. Pre-2.6 the parser
-            // rejected the prefix and the customer's whole view
-            // backup failed on the first view. The hints are pure
-            // planner / permission metadata; SPG's view-rewrite
-            // path is semantically equivalent for all three
-            // algorithms in v7.17 (TEMPTABLE differs only in
-            // perf for huge views — out of v7.17 scope), and
-            // DEFINER / SQL SECURITY are pure single-user
-            // permissioning that SPG ignores by design.
+            // MySQL's view prefix clauses (`ALGORITHM = …`, `DEFINER = …`,
+            // `SQL SECURITY …`, any order), which every mysqldump view carries:
+            // planner and permission hints SPG's view rewrite does not need
             Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("algorithm")
                     || s.eq_ignore_ascii_case("definer")
@@ -13108,19 +13098,10 @@ impl Parser {
                     }
                     total = next;
                 }
-                // v7.39 (round 472) — MySQL spells a rollup as a SUFFIX:
-                // `GROUP BY a, b WITH ROLLUP` is PG's `GROUP BY ROLLUP(a, b)`.
-                // The keys and the aggregates come out identical; the ROW
-                // ORDER does not, and that is the part a report depends on.
-                // MySQL interleaves each group's subtotal right after its
-                // own rows (east/a, east/b, east/NULL, west/a, …, NULL/NULL)
-                // where the union-of-grouping-sets expansion emits every
-                // leaf first and then every subtotal. MariaDB REFUSES an
-                // ORDER BY next to ROLLUP (1221), so a client cannot fix the
-                // order itself — measured on MariaDB 11 and MySQL 9.7, which
-                // agree on the order and disagree only on whether ORDER BY
-                // is allowed (MySQL allows it; SPG allows it too, since
-                // refusing would break the clients that can write it).
+                // MySQL's `GROUP BY a, b WITH ROLLUP` is `ROLLUP(a, b)` with
+                // each subtotal right after its own group's rows, as MySQL 9.7
+                // and MariaDB 11 order it, not every leaf before every subtotal;
+                // an ORDER BY beside it is allowed, as MySQL allows it
                 if self.mysql_dialect
                     && matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("with"))
                     && matches!(
@@ -16470,18 +16451,10 @@ impl Parser {
                 };
                 if !raw.is_empty() {
                     collation_explicit = true;
-                    // v7.39 (round 676) — keep the name too. The enum below
-                    // folds C / POSIX / en_US / default into one value, and
-                    // `pg_attribute.attcollation` has to tell them apart.
-                    // The schema qualifier goes: PG's `pg_catalog.default`
-                    // and a bare `default` name the same collation.
-                    // v7.39 (round 679) — strip a SCHEMA qualifier, not an
-                    // encoding suffix. Round 676 used `rsplit('.')` for
-                    // both, and `COLLATE "en_US.utf8"` came out as `utf8`:
-                    // PG writes `pg_catalog.default` (qualifier) and
-                    // `en_US.utf8` (locale + encoding) with the same
-                    // separator. Only `pg_catalog.` is a qualifier, and it
-                    // is the only one PG's own dumps emit.
+                    // the name too, which `pg_attribute.attcollation` tells
+                    // apart where the enum folds C, POSIX and en_US together;
+                    // only a `pg_catalog.` qualifier goes (`"en_US.utf8"` keeps
+                    // its encoding suffix)
                     let bare = raw.trim_matches(|c: char| c == '"' || c == '\'');
                     let bare = bare.strip_prefix("pg_catalog.").unwrap_or(bare);
                     collation_name = Some(alloc::string::String::from(bare));
@@ -24123,6 +24096,26 @@ impl Parser {
                     token: SrcToken::at(token),
                 });
             }
+        }
+        // `COLLATION FOR (e)`, SQL's spelling of pg_collation_for
+        if !quoted
+            && !self.mysql_dialect
+            && first.eq_ignore_ascii_case("collation")
+            && matches!(self.peek(), Token::For)
+            && matches!(self.tokens.get(self.pos + 1), Some(Token::LParen))
+        {
+            self.advance();
+            self.advance();
+            let e = self.parse_expr(0)?;
+            if !matches!(self.advance(), Token::RParen) {
+                return Err(self.err("expected ) after COLLATION FOR (expr".into()));
+            }
+            let name = String::from("pg_collation_for");
+            return Ok(Expr::FunctionCall {
+                syntax: CallSyntax::Sql,
+                name,
+                args: alloc::vec![e],
+            });
         }
         if matches!(self.peek(), Token::Dot) {
             self.advance();

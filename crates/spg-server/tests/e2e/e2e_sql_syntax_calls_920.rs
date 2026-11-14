@@ -101,3 +101,34 @@ fn a_call_in_sql_syntax_keeps_its_name_and_its_arguments() {
         assert_eq!(err(&mut s, sql), want, "{sql}");
     }
 }
+
+/// `COLLATION FOR (e)` is SQL's spelling of `pg_collation_for(e)`, read and
+/// written back in it; SPG refused the syntax. Expectations are PostgreSQL
+/// 18.6's.
+#[test]
+fn collation_for_is_read_and_written_back() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(
+        &mut s,
+        "create table cf (a text, b text collate \"C\", n int)",
+    );
+    ok(&mut s, "insert into cf values ('x', 'y', 1)");
+    assert_eq!(
+        one(
+            &mut s,
+            "select concat_ws('|', collation for (a), collation for (b), collation for ('x'), \
+             collation for (a collate \"POSIX\")) from cf"
+        ),
+        "\"default\"|\"C\"|\"POSIX\""
+    );
+    ok(
+        &mut s,
+        "create view cfv as select collation for (a) as c from cf",
+    );
+    assert_eq!(
+        one(&mut s, "select pg_get_viewdef('cfv'::regclass)"),
+        " SELECT COLLATION FOR (a) AS c\n   FROM cf;"
+    );
+}

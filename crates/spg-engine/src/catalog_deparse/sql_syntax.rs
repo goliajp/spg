@@ -48,6 +48,7 @@ pub(super) fn render_sql(
             side(x, None, cx, Parent::Compare),
             arg(z, "text")
         ),
+        ("pg_collation_for", [x]) => format!("COLLATION FOR ({})", render(x, cx)),
         ("position", [t, s]) => {
             let ty = literal_type(t, cx).unwrap_or_else(|| of(s));
             format!("POSITION(({}) IN ({}))", arg(s, &ty), arg(t, &ty))
