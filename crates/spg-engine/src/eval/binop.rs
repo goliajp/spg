@@ -2453,17 +2453,14 @@ fn numeric_big_op(op: BinOp, l: &Value, r: &Value) -> Option<Result<Value<'stati
             bignum_to_value(q)
         }));
     }
-    // Modulo of two big integers (scale 0) via truncating integer div_rem;
-    // a scaled big remainder is rare enough to leave to the type error.
+    // the truncated remainder on the shared scale, the dividend's sign
     if matches!(op, BinOp::Mod) {
         if b.is_zero() {
             return Some(Err(EvalError::DivisionByZero));
         }
-        if a.scale() == 0 && b.scale() == 0 {
-            let (_, rem) = a.div_rem_int(&b);
-            return Some(Ok(bignum_to_value(rem)));
-        }
-        return None;
+        let s = i64::from(a.scale().max(b.scale()));
+        let (_, rem) = a.shift10(s).div_rem_int(&b.shift10(s));
+        return Some(Ok(bignum_to_value(rem.shift10(-s))));
     }
     let res = match op {
         BinOp::Add => a.add(&b),
@@ -2663,12 +2660,11 @@ fn apply_binary_numeric(
             // take the truncated remainder (sign of the dividend). Result keeps
             // that scale. 12.5 % 5 -> 125 % 50 = 25 @scale1 = 2.5.
             let target_scale = sa.max(sb);
-            let lhs = rescale(a, sa, target_scale).ok_or_else(|| EvalError::TypeMismatch {
-                detail: "NUMERIC overflow on rescale".into(),
-            })?;
-            let rhs = rescale(b, sb, target_scale).ok_or_else(|| EvalError::TypeMismatch {
-                detail: "NUMERIC overflow on rescale".into(),
-            })?;
+            let (Some(lhs), Some(rhs)) =
+                (rescale(a, sa, target_scale), rescale(b, sb, target_scale))
+            else {
+                return numeric_big_op(op, &l, &r).expect("numeric operands");
+            };
             if rhs == 0 {
                 return Err(EvalError::DivisionByZero);
             }
@@ -2707,12 +2703,11 @@ fn apply_binary_numeric(
         }
         BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => {
             let target_scale = sa.max(sb);
-            let lhs = rescale(a, sa, target_scale).ok_or_else(|| EvalError::TypeMismatch {
-                detail: "NUMERIC overflow on rescale".into(),
-            })?;
-            let rhs = rescale(b, sb, target_scale).ok_or_else(|| EvalError::TypeMismatch {
-                detail: "NUMERIC overflow on rescale".into(),
-            })?;
+            let (Some(lhs), Some(rhs)) =
+                (rescale(a, sa, target_scale), rescale(b, sb, target_scale))
+            else {
+                return numeric_big_op(op, &l, &r).expect("numeric operands");
+            };
             Ok(Value::Bool(cmp_to_bool(op, lhs.cmp(&rhs))))
         }
         BinOp::Concat => {
@@ -6047,13 +6042,11 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
             let (na, sa) = widen(a).ok_or_else(mismatch)?;
             let (nb, sb) = widen(b).ok_or_else(mismatch)?;
             let target = sa.max(sb);
-            let lhs = rescale(na, sa, target).ok_or_else(|| EvalError::TypeMismatch {
-                detail: "NUMERIC overflow on rescale".into(),
-            })?;
-            let rhs = rescale(nb, sb, target).ok_or_else(|| EvalError::TypeMismatch {
-                detail: "NUMERIC overflow on rescale".into(),
-            })?;
-            lhs.cmp(&rhs)
+            match (rescale(na, sa, target), rescale(nb, sb, target)) {
+                (Some(lhs), Some(rhs)) => lhs.cmp(&rhs),
+                _ => spg_storage::bignum::BigNumeric::from_i128(na, sa)
+                    .cmp(&spg_storage::bignum::BigNumeric::from_i128(nb, sb)),
+            }
         }
         (a, b)
             if matches!(a.data_type(), Some(DataType::Float | DataType::Real))

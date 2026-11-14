@@ -12,6 +12,7 @@ mod function_privilege_fns;
 mod function_text;
 pub(super) mod ids;
 mod literal_args;
+mod numeric_math;
 mod object_privilege_fns;
 mod operator_call;
 mod positional_args;
@@ -3155,11 +3156,7 @@ pub(super) fn apply_builtin(
                     let big = crate::eval::binop::value_to_bignum(v)
                         .ok_or_else(|| EvalError::TypeMismatch { detail: "ln(): numeric".into() })?;
                     check_log_domain(&big)?;
-                    big.ln()
-                        .map(crate::eval::binop::bignum_to_value)
-                        .ok_or_else(|| EvalError::TypeMismatch {
-                            detail: "ln(): numeric".into(),
-                        })
+                    Ok(crate::eval::binop::bignum_to_value(numeric_math::ln(&big)))
                 }
                 v => {
                     let x = value_to_f64(v).ok_or_else(|| EvalError::TypeMismatch {
@@ -3193,11 +3190,8 @@ pub(super) fn apply_builtin(
                             EvalError::TypeMismatch { detail: "log(): numeric".into() }
                         })?;
                         check_log_domain(&big)?;
-                        big.log10().map(crate::eval::binop::bignum_to_value).ok_or(
-                            EvalError::TypeMismatch {
-                                detail: "log(): cannot take logarithm".into(),
-                            },
-                        )
+                        let ten = spg_storage::bignum::BigNumeric::from_i128(10, 0);
+                        numeric_math::log(&ten, &big).map(crate::eval::binop::bignum_to_value)
                     }
                     v => {
                         let x = value_to_f64(v).ok_or_else(|| EvalError::TypeMismatch {
@@ -3237,11 +3231,8 @@ pub(super) fn apply_builtin(
                     ) {
                         check_log_domain(&base)?;
                         check_log_domain(&x)?;
-                        // A base of 1 makes ln(base) zero → PG "division by zero".
-                        return x
-                            .log_base(&base)
-                            .map(crate::eval::binop::bignum_to_value)
-                            .ok_or_else(|| EvalError::DivisionByZero);
+                        // a base of 1 divides by zero
+                        return numeric_math::log(&base, &x).map(crate::eval::binop::bignum_to_value);
                     }
                 }
                 let b = value_to_f64(&args[0]).ok_or_else(|| EvalError::TypeMismatch {
@@ -3272,7 +3263,7 @@ pub(super) fn apply_builtin(
                     let big = crate::eval::binop::value_to_bignum(v).ok_or_else(|| {
                         EvalError::TypeMismatch { detail: "exp(): numeric".into() }
                     })?;
-                    Ok(crate::eval::binop::bignum_to_value(big.exp()))
+                    numeric_math::exp(&big).map(crate::eval::binop::bignum_to_value)
                 }
                 v => {
                     let x = value_to_f64(v).ok_or_else(|| EvalError::TypeMismatch {
@@ -10679,85 +10670,13 @@ pub(super) fn apply_builtin(
                 }
             };
             let args: &[Value] = promoted.as_ref().map_or(args, <[Value; 2]>::as_slice);
-            // v7.38 (read01, T5) — a NUMERIC base raised to a non-negative
-            // integer exponent is exact and returns NUMERIC (PG types
-            // `numeric ^` / power(numeric, …) as numeric). The display scale
-            // follows PG: rscale = 17 − (integer digits) for |result| ≥ 1, else
-            // 16. Fractional / negative exponents need numeric ln/exp and stay
-            // on the float path below. (An integer base like `2 ^ 10` is double
-            // in PG, so this only fires for a Numeric base.)
-            if let Value::Numeric {
-                scaled: base_scaled,
-                scale: base_scale,
-             .. } = &args[0]
-            {
-                let exp_int: Option<u32> = match &args[1] {
-                    Value::SmallInt(n) if *n >= 0 => Some(u32::from(*n as u16)),
-                    Value::Int(n) if *n >= 0 => Some(*n as u32),
-                    Value::BigInt(n) if u32::try_from(*n).is_ok() => Some(*n as u32),
-                    Value::Numeric { scaled, scale: 0 , .. }
-                        if *scaled >= 0 && *scaled <= i128::from(u32::MAX) =>
-                    {
-                        Some(*scaled as u32)
-                    }
-                    _ => None,
-                };
-                if let Some(n) = exp_int {
-                    let result_scale = u32::from(*base_scale) * n;
-                    // Keep the exact scale in a range where 10^scale fits i128.
-                    if result_scale <= 38 {
-                        let mut acc: i128 = 1;
-                        let mut ok = true;
-                        for _ in 0..n {
-                            match acc.checked_mul(*base_scaled) {
-                                Some(v) => acc = v,
-                                None => {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                        }
-                        let exact_scale = result_scale as u16;
-                        let int_part = if exact_scale == 0 {
-                            acc.abs()
-                        } else {
-                            acc.abs() / 10i128.pow(result_scale)
-                        };
-                        let display_rscale: u16 = if int_part == 0 {
-                            16
-                        } else {
-                            let mut d = 0u32;
-                            let mut t = int_part;
-                            while t > 0 {
-                                d += 1;
-                                t /= 10;
-                            }
-                            17u32.saturating_sub(d).min(16) as u16
-                        };
-                        let final_scaled = if !ok {
-                            None
-                        } else if display_rscale >= exact_scale {
-                            10i128
-                                .checked_pow(u32::from(display_rscale - exact_scale))
-                                .and_then(|bump| acc.checked_mul(bump))
-                        } else {
-                            let drop = 10i128.pow(u32::from(exact_scale - display_rscale));
-                            let half = drop / 2;
-                            Some(if acc >= 0 {
-                                (acc + half) / drop
-                            } else {
-                                (acc - half) / drop
-                            })
-                        };
-                        if let Some(scaled) = final_scaled {
-                            return Ok(Value::Numeric {
-                                scaled,
-                                scale: display_rscale,
-                             kind: spg_storage::NumericKind::Finite });
-                        }
-                        // Overflow (result exceeds i128 / >38 digits) — fall to
-                        // the float path until bignum lands (S1.1b).
-                    }
+            // numeric when either operand is and neither is a double
+            if promoted.is_some() {
+                if let (Some(b), Some(e)) = (
+                    crate::eval::binop::value_to_bignum(&args[0]),
+                    crate::eval::binop::value_to_bignum(&args[1]),
+                ) {
+                    return numeric_math::power(&b, &e).map(crate::eval::binop::bignum_to_value);
                 }
             }
             let x = value_to_f64(&args[0]).ok_or_else(|| EvalError::TypeMismatch {
@@ -10766,40 +10685,6 @@ pub(super) fn apply_builtin(
             let y = value_to_f64(&args[1]).ok_or_else(|| EvalError::TypeMismatch {
                 detail: "power() needs numeric y".into(),
             })?;
-            // v7.38 (S1.1b) — a NUMERIC base with a fractional or negative
-            // exponent is exact NUMERIC in PG: x^y = exp(y · ln(x)). (The
-            // non-negative integer exponent is handled exactly above; an
-            // integer base like `2 ^ 0.5` is double in PG, so this only fires
-            // for a Numeric base.) x must be positive; x=0 with y<=0 is
-            // undefined; a negative base with a fractional exponent is complex.
-            if matches!(
-                args[0],
-                Value::Numeric { kind: spg_storage::NumericKind::Finite, .. } | Value::NumericBig(_)
-            ) {
-                let base = crate::eval::binop::value_to_bignum(&args[0]);
-                let exp_b = crate::eval::binop::value_to_bignum(&args[1]);
-                if let (Some(base), Some(exp_b)) = (base, exp_b) {
-                    if base.is_zero() {
-                        if !exp_b.parts().0 && !exp_b.is_zero() {
-                            // PG renders 0^y at the standard 16-digit rscale.
-                            return Ok(crate::eval::binop::bignum_to_value(
-                                spg_storage::bignum::BigNumeric::from_i128(0, 16),
-                            ));
-                        }
-                        return Err(EvalError::TypeMismatch {
-                            detail: "zero raised to a negative power is undefined".into(),
-                        });
-                    }
-                    if base.parts().0 {
-                        return Err(EvalError::TypeMismatch {
-                            detail: "a negative number raised to a non-integer power yields a complex result".into(),
-                        });
-                    }
-                    if let Some(ln_base) = base.pow_numeric(&exp_b) {
-                        return Ok(crate::eval::binop::bignum_to_value(ln_base));
-                    }
-                }
-            }
             // v7.39 (round 254) — PG refuses a zero base with a negative
             // exponent for EVERY type in the tower (probed: int, bigint,
             // smallint, float8 and the `^` operator all raise). This check

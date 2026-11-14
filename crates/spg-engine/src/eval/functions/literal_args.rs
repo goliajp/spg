@@ -28,7 +28,9 @@ pub(super) fn coerced<'a>(id: u16, args: &[Value<'a>]) -> Option<Vec<Value<'a>>>
         // argument still reaches sqrt's numeric path
         ids::sqrt | ids::cbrt => &[Some(Float)],
         ids::round => &[Some(Numeric), Some(Int)],
-        // likewise double: `power('2', '3')` is `8`, not numeric `8.0000…`
+        // likewise double: `power('2', '3')` is `8`, not numeric `8.0000…`;
+        // log of two has only the numeric overload
+        ids::log if args.len() == 2 => &[Some(Numeric), Some(Numeric)],
         ids::power | ids::pow | ids::log => &[Some(Float), Some(Float)],
         ids::left | ids::right | ids::repeat => &[None, Some(Int)],
         ids::lpad | ids::rpad => &[None, Some(Int), None],

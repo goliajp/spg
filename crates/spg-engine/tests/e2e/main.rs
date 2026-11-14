@@ -743,6 +743,7 @@ mod e2e_numeric_string_compare;
 mod e2e_numeric_template_round669;
 mod e2e_numeric_to_int_rounds;
 mod e2e_numeric_transcendental;
+mod e2e_numeric_transcendental_920;
 mod e2e_numeric_unconstrained_cast;
 mod e2e_numeric_underscore_input;
 mod e2e_numeric_underscore_sep;
