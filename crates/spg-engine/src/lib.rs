@@ -296,6 +296,7 @@ pub mod triggers;
 pub mod users;
 mod window;
 mod zone_casts;
+mod zoned_literals;
 
 /// The PostgreSQL version SPG reports: the startup packet, `pg_settings`,
 /// SHOW and `current_setting` agree on it.
@@ -710,14 +711,12 @@ pub(crate) fn fixed_clock_from_env() -> i64 {
     FIXED_CLOCK_MICROS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// v7.39 (pg_stat knife A) — host-provided live connection count for
-/// `pg_stat_database.numbackends`.
+/// The host's live connection count, for `pg_stat_database.numbackends`.
 pub type BackendCountFn = fn() -> u32;
 
-/// v7.39 (read01 pgstatfuncs.c) — host-provided identity of the CALLING
-/// connection for `pg_backend_pid()` / the pg_stat_activity self-join.
-/// The host reads a connection-thread-local set at session start; the
-/// no_std engine just calls through. `None` (embedded) → pid 1.
+/// The calling connection's identity, for `pg_backend_pid()` and the
+/// pg_stat_activity self-join; read from a connection-thread-local the host
+/// sets at session start.
 pub type BackendPidFn = fn() -> u32;
 
 /// The WAL's current byte position, as a PG LSN: the file's length, which is

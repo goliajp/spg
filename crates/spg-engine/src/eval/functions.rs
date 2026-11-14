@@ -1008,17 +1008,24 @@ pub(super) fn apply_builtin(
     args: &[Value<'_>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    let v = apply_builtin_arms(id, name, args, ctx)?;
+    Ok(super::zoned_constants::shown(id, v, ctx))
+}
+
+fn apply_builtin_arms(
+    id: u16,
+    name: &str,
+    args: &[Value<'_>],
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
     // a built-in the role may not execute is refused where it is called
     if let Some(eng) = ctx.engine
         && let Some(detail) = eng.builtin_call_denied(name, args.len(), Some(args))
     {
         return Err(EvalError::TypeMismatch { detail });
     }
-    // v7.39 (round 414) — MySQL reads a plain integer (YYYYMMDD / YYMMDD /
-    // YYYYMMDDHHMMSS / YYMMDDHHMMSS) as a DATE / TIMESTAMP when a date-family
-    // function sees one; an unrecognised shape (`DATE(202005)`, `YEAR(69)`)
-    // returns NULL. Only `date_int_coerce_positions` take part, and the call
-    // is re-dispatched only when an argument was actually replaced.
+    // MySQL reads a plain integer (YYYYMMDD …) as a date where a date
+    // function sees one, an unrecognised shape as NULL
     if ctx.mysql_dialect
         && let Some(date_positions) = date_int_coerce_positions(name)
     {
@@ -14725,16 +14732,9 @@ pub(super) fn apply_builtin(
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
-            // v7.39 (round 311, V32) — the optional second argument.
-            // Only the CHECK body differs between the two forms; PG
-            // renders NOT NULL / FK / PK / UNIQUE identically either way
-            // (measured), so nothing else consults this.
+            // the pretty form differs only in a CHECK body
             let pretty = matches!(args.get(1), Some(Value::Bool(true)));
-            // The name is either given directly (Text) or reached through
-            // a pg_constraint OID. SPG has no OID space, so resolve the
-            // OID against the pg_constraint synth view itself — its OID
-            // assignment is the single source of truth, so the reverse
-            // can never drift from the forward.
+            // a name, or an oid resolved against pg_constraint's own numbering
             let resolved: String;
             // 9.0.2 (C9) — an OID names one constraint of ONE table; the
             // search below is confined to that table. It searched every
@@ -15094,9 +15094,7 @@ pub(super) fn apply_builtin(
         // canonical `pg_get_expr(adbin, adrelid) FROM pg_attrdef` form just
         // returns the first argument. A NULL / non-text first arg → NULL.
         ids::pg_get_expr => match args.first() {
-            // 8.0.3 — with the names in it qualified as the session's search
-            // path needs (a serial default's `'t_id_seq'::regclass`, a user
-            // function); re-rendered only when one was.
+            // names qualified as the search path needs, re-rendered only then
             Some(Value::Text(s)) => {
                 if let Some(cat) = ctx.catalog
                     && let Ok(mut e) = spg_sql::parser::parse_expression(s)

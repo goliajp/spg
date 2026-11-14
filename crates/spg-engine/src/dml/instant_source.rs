@@ -195,3 +195,16 @@ pub(super) fn localize_assignment_to_tstz(
     };
     z.wall_to_utc(*wall).map_or(v, Value::Timestamp)
 }
+
+/// A default frozen from a constant that carries its offset names its
+/// instant already, so the session zone does not apply to it again.
+pub(super) fn default_names_an_instant(col: &ColumnSchema, order: crate::eval::DateOrder) -> bool {
+    is_zoned(col.ty)
+        && col.runtime_default.is_none()
+        && col.default.is_some()
+        && col
+            .default_text
+            .as_deref()
+            .and_then(|t| spg_sql::parser::parse_expression(t).ok())
+            .is_some_and(|e| expr_names_an_instant(&e, order))
+}

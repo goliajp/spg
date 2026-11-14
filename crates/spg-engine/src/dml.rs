@@ -21,8 +21,8 @@ mod view_shape;
 pub(crate) use view_shape::ViewNotUpdatable;
 
 use instant_source::{
-    expr_names_an_instant, is_zoned, localize_assignment_to_tstz, naive_assignment_from_tstz,
-    source_names_an_instant, values_cell_to_value,
+    default_names_an_instant, expr_names_an_instant, is_zoned, localize_assignment_to_tstz,
+    naive_assignment_from_tstz, source_names_an_instant, values_cell_to_value,
 };
 use merge_returning::MergeRetRecord;
 
@@ -7403,7 +7403,10 @@ fn parse_insert_rows(
                 let raw = crate::eval::session_read_temporal_text(raw, col.ty, session_zone);
                 let coerced = coerce_value(raw, col.ty, &col.name, i)
                     .map_err(|e| mysql_datetime_column_error(e, mysql, &col.name, row_no))?;
-                let src_instant = map[i].is_some_and(|j| slot_is_tstz[j]);
+                let src_instant = map[i].map_or_else(
+                    || default_names_an_instant(col, date_order),
+                    |j| slot_is_tstz[j],
+                );
                 let coerced = localize_assignment_to_tstz(coerced, col, src_instant, session_zone);
                 let coerced = naive_assignment_from_tstz(coerced, col, src_instant, session_zone);
                 enforce_enum_label(enum_label_lookup, i, col, &coerced)?;
@@ -7423,12 +7426,8 @@ fn parse_insert_rows(
             let tuple_len = tuple.len();
             let mut tuple_iter = tuple.into_iter();
             for (i, col) in column_meta.iter().enumerate() {
-                // v7.39 (round 523) — whether the VALUES expression already
-                // names an instant, which only the EXPRESSION can say: SPG
-                // keeps timestamptz in the same `Value::Timestamp` as a
-                // naive one, so by the time there is a value the two are
-                // indistinguishable.
-                let mut src_is_tstz = false;
+                // whether the source names an instant, which only its expression says
+                let mut src_is_tstz = default_names_an_instant(col, date_order);
                 let mut raw = if i < tuple_len {
                     let e = tuple_iter.next().expect("i < tuple_len has a value");
                     if is_column_default_marker(&e) {

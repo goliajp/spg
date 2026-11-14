@@ -74,13 +74,27 @@ pub(super) fn normalise_constant(src: &str, ty: &str) -> String {
     let target = match ty {
         "date" => DataType::Date,
         "timestamp without time zone" => DataType::Timestamp,
+        "timestamp with time zone" => DataType::Timestamptz,
+        "time without time zone" => DataType::Time,
+        "time with time zone" => DataType::TimeTz,
         "interval" => DataType::Interval,
         "uuid" => DataType::Uuid,
         "jsonb" => DataType::Jsonb,
         _ => return String::from(src),
     };
-    crate::conversions::coerce_value(spg_storage::Value::text(String::from(src)), target, "", 0)
-        .map_or_else(|_| String::from(src), |v| crate::eval::value_to_text(&v))
+    // an instant keeps its `+00`, which the reading session's zone replaces
+    match crate::conversions::coerce_value(
+        spg_storage::Value::text(String::from(src)),
+        target,
+        "",
+        0,
+    ) {
+        Ok(spg_storage::Value::Timestamp(t)) if target == DataType::Timestamptz => {
+            crate::eval::format_timestamptz_at(t, 0)
+        }
+        Ok(v) => crate::eval::value_to_text(&v),
+        Err(_) => String::from(src),
+    }
 }
 
 /// The type argument `i` of a call takes when PostgreSQL resolves it: a

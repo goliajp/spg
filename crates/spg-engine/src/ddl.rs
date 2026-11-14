@@ -293,8 +293,9 @@ impl Engine {
     /// `ALTER TABLE`, and a view's `RENAME COLUMN`.
     pub(crate) fn exec_alter_table(
         &mut self,
-        s: spg_sql::ast::AlterTableStatement,
+        mut s: spg_sql::ast::AlterTableStatement,
     ) -> Result<QueryResult, EngineError> {
+        self.fold_zoned_alter(&mut s)?;
         let table_name = s.name.clone();
         if let Some(done) = self.alter_view_columns(&s)? {
             return Ok(done);
@@ -3586,6 +3587,7 @@ impl Engine {
         self.ensure_schema_exists(&stmt.name)?;
         stmt.name = self.creation_key(&stmt.name, stmt.name_qualified || stmt.temporary)?;
         not_null_inherit::refuse_partitioned_no_inherit(&stmt)?;
+        self.fold_zoned_create(&mut stmt)?;
         // an ENGINE MySQL does not know is refused with MySQL's message and
         // errno 1286, before anything is created; SPG's one engine stands
         // in for every name MySQL knows
@@ -4401,8 +4403,7 @@ impl Engine {
                     no_inherit,
                     ..
                 } => {
-                    // A CREATE TABLE CHECK has no rows to grandfather; the
-                    // parser refuses NOT VALID there, as PG does.
+                    // no rows to grandfather; the parser refuses NOT VALID here
                     check_exprs.push(spg_storage::CheckConstraint {
                         name: name.clone(),
                         expr: alloc::format!("{expr}"),
@@ -5370,9 +5371,8 @@ impl Engine {
         })
     }
 
-    /// v7.17.0 Phase 1.2 — `CREATE VIEW` engine path. Stores the
-    /// Display-rendered body verbatim in the catalog; SELECT-from-
-    /// view at exec time re-parses + prepends as a synthetic CTE.
+    /// `CREATE VIEW`: the body is stored as Display renders it and read
+    /// back as a CTE wherever the view is named.
     pub(crate) fn exec_create_view(
         &mut self,
         s: spg_sql::ast::CreateViewStatement,
@@ -5406,6 +5406,7 @@ impl Engine {
             return Ok(result);
         }
         let (options, bad_check) = self.take_view_options(&mut s)?;
+        self.fold_zoned_select(&mut s.body)?;
         // a view body may not write: every reference would run it
         if s.body.ctes.iter().any(|c| c.body.is_modifying()) {
             return Err(EngineError::Unsupported(
@@ -7084,9 +7085,7 @@ pub(crate) fn column_def_to_schema_in(
     // unless the statement carries OVERRIDING SYSTEM VALUE.
     schema.identity = c.identity;
     if let Some(default_expr) = c.default {
-        // v7.38 (read01) — cache the PG-compatible source text of the DEFAULT
-        // expression for catalog introspection, independent of the
-        // literal/runtime split below (which loses the source spelling).
+        // the source text the catalog shows, which the split below loses
         schema.default_text = crate::default_text::deparse_default(&default_expr, ty);
         // a literal is evaluated once here, a call per INSERT; nextval numbers
         if is_nextval_call(&default_expr) {

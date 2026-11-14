@@ -110,8 +110,7 @@ struct Ctx<'a> {
 }
 
 /// The type a literal compared with `e` is printed as (`(d > '2020-01-01'::date)`,
-/// numbers are `promote`'s); not timestamptz, which PG folds in the CREATE
-/// session's zone that the stored source does not record.
+/// numbers are `promote`'s).
 fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
     let ty = match e {
         // an untyped literal has no type of its own to give
@@ -138,6 +137,7 @@ fn pg_literal_type_name(ty: DataType) -> Option<String> {
         DataType::Float | DataType::Real => "double precision",
         DataType::Date => "date",
         DataType::Timestamp => "timestamp without time zone",
+        DataType::Timestamptz => "timestamp with time zone",
         DataType::Interval => "interval",
         DataType::Uuid => "uuid",
         DataType::Jsonb => "jsonb",

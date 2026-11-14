@@ -74,6 +74,7 @@ mod unknown_operand;
 pub(crate) mod values;
 pub mod vector_text;
 mod wrong_arity;
+mod zoned_constants;
 
 pub use crate::conversions::format_money_array;
 pub(crate) use binop::{
@@ -669,18 +670,14 @@ pub(crate) struct SessionCoercion {
     /// where it was.
     pub zone: Option<alloc::string::String>,
     pub localize: Option<crate::TzLocalizeFn>,
-    /// v7.39.13 — the other direction. `wall_to_utc` alone could only
-    /// serve assignments INTO a timestamptz column; PG also converts
-    /// the other way, and SPG did not.
+    /// The zone's offset at an instant, for the other direction.
     pub offset: Option<crate::TzOffsetFn>,
-    /// The session's date order. A written date is ambiguous
-    /// (`01/02/2020`), and this is what resolves it.
+    /// The session's date order, which resolves an ambiguous date (`01/02/2020`).
     pub order: DateOrder,
 }
 
 impl SessionCoercion {
-    /// The UTC instant a naive wall-clock reading names in the session
-    /// zone, or `None` when the session is on UTC.
+    /// The UTC instant a session-zone wall clock names; `None` on UTC.
     #[must_use]
     pub(crate) fn wall_to_utc(&self, wall: i64) -> Option<i64> {
         let zone = self.zone.as_ref()?;
@@ -696,9 +693,8 @@ impl SessionCoercion {
         utc.checked_add(off)
     }
 
-    /// v7.39 (round 524) — the session facts an ASSIGNMENT is read
-    /// under, from an evaluation context. `None` when both are the
-    /// defaults and nothing needs re-reading.
+    /// The session facts an assignment is read under; `None` when both
+    /// are the defaults.
     #[must_use]
     pub(crate) fn from_ctx(ctx: &EvalContext<'_>) -> Option<Self> {
         let zone = ctx
@@ -719,9 +715,8 @@ impl SessionCoercion {
     }
 }
 
-/// v7.39 (round 524) — read a TEXT value bound for a temporal column
-/// under the session's date order: `01/02/2020` is February 1st in a DMY
-/// session, January 2nd in an MDY one.
+/// A TEXT value bound for a temporal column, read under the session's
+/// zone and date order (`01/02/2020` is February 1st in a DMY session).
 #[must_use]
 pub(crate) fn session_read_temporal_text(
     v: Value<'static>,
@@ -737,11 +732,15 @@ pub(crate) fn session_read_temporal_text(
     {
         return Value::Timestamp(utc);
     }
-    let Some(c) = coercion else { return v };
+    let (Some(c), Value::Text(s)) = (coercion, &v) else {
+        return v;
+    };
+    if target == D::TimeTz {
+        return time_of_day::assigned_timetz(s, c).unwrap_or(v);
+    }
     if c.order == DateOrder::Mdy {
         return v;
     }
-    let Value::Text(s) = &v else { return v };
     match target {
         D::Date => format::parse_date_literal_ordered(s, c.order).map_or(v, Value::Date),
         D::Timestamp | D::Timestamptz => format::parse_timestamp_literal_tz_ordered(s, c.order)
@@ -2699,6 +2698,9 @@ fn eval_cast_arm(
     {
         return Ok(text);
     }
+    if let Some(tz) = time_of_day::session_timetz(&v, target, ctx) {
+        return Ok(tz);
+    }
     // `today`, `tomorrow`, `yesterday` and `now`, in the session's zone
     if let Value::Text(word) = &v
         && let Some(resolved) = relative_dates::relative_date(word, target, ctx)
@@ -2768,8 +2770,7 @@ fn eval_cast_arm(
             });
         }
     }
-    // timestamptz input: an offset-less literal is a wall clock in the session zone, a trailing
-    // zone name localises there
+    // timestamptz input: an offset-less literal is a wall clock in the session zone
     if matches!(target, CastTarget::Timestamptz)
         && let Value::Text(txt) = &v
     {
@@ -2778,9 +2779,7 @@ fn eval_cast_arm(
             .session_gucs
             .and_then(|g| g.get("timezone"))
             .map(String::as_str);
-        // Trailing zone name: the last space-separated token,
-        // when it names a resolvable zone (contains a letter
-        // and isn't consumed by the plain parse).
+        // a trailing zone name, a last word with a letter the plain parse leaves, localises there
         if let Some(idx) = txt.trim_end().rfind(' ') {
             let (head, tail) = (txt[..idx].trim(), txt[idx + 1..].trim());
             let tail_is_zoneish = tail.len() > 1

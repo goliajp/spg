@@ -40,3 +40,35 @@ pub(super) fn timeofday(ctx: &EvalContext<'_>) -> Value<'static> {
         us % 1_000_000,
     ))
 }
+
+/// A timetz read from text without an offset takes the session zone's
+/// offset at the statement's time.
+pub(super) fn session_timetz(
+    v: &Value<'_>,
+    target: &spg_sql::ast::CastTarget,
+    ctx: &EvalContext<'_>,
+) -> Option<Value<'static>> {
+    let (spg_sql::ast::CastTarget::Named(n), Value::Text(s)) = (target, v) else {
+        return None;
+    };
+    if crate::conversions::type_name_to_data_type(n) != Some(spg_storage::DataType::TimeTz)
+        || crate::conversions::parse_timetz_str(s).is_some()
+    {
+        return None;
+    }
+    let us = crate::conversions::parse_time_str(s.trim())?;
+    let now = ctx.clock.map_or(0, |c| c());
+    let offset_secs = i32::try_from(ctx.session_tz_offset_at(now) / 1_000_000).ok()?;
+    Some(Value::TimeTz { us, offset_secs })
+}
+
+/// [`session_timetz`] for text assigned to a timetz column.
+pub(super) fn assigned_timetz(s: &str, c: &super::SessionCoercion) -> Option<Value<'static>> {
+    if crate::conversions::parse_timetz_str(s).is_some() {
+        return None;
+    }
+    let us = crate::conversions::parse_time_str(s.trim())?;
+    let now = crate::clock::stmt_start_micros().unwrap_or(0);
+    let offset_secs = i32::try_from((c.utc_to_wall(now)? - now) / 1_000_000).ok()?;
+    Some(Value::TimeTz { us, offset_secs })
+}

@@ -247,7 +247,7 @@ impl crate::Engine {
             _ => return Ok(()),
         };
         let Some(target) = crate::eval::relative_dates::relative_word_target(text, ty) else {
-            return Ok(());
+            return self.fold_zoned_default(e, ty);
         };
         let cast = Expr::Cast {
             expr: Box::new(Expr::Literal(Literal::String(text.clone()))),
@@ -257,6 +257,25 @@ impl crate::Engine {
         let v = crate::eval::eval_expr(&cast, &Row::new(alloc::vec::Vec::new()), &ctx)
             .map_err(crate::EngineError::Eval)?;
         *e = Expr::Literal(Literal::String(crate::eval::value_to_text_typed(&v, &ty)));
+        Ok(())
+    }
+
+    /// A zoned constant in a default is read once, in the session that
+    /// sets it (see [`crate::zoned_literals`]).
+    fn fold_zoned_default(&self, e: &mut Expr, ty: DataType) -> Result<(), crate::EngineError> {
+        let (lit, ty) = match e {
+            Expr::Cast { expr, target } => {
+                (&mut **expr, crate::zoned_literals::zoned_target(target))
+            }
+            other => (other, Some(ty)),
+        };
+        if let (
+            Expr::Literal(Literal::String(text)),
+            Some(ty @ (DataType::Timestamptz | DataType::TimeTz)),
+        ) = (lit, ty)
+        {
+            *text = self.read_zoned(text, ty)?;
+        }
         Ok(())
     }
 }
