@@ -608,12 +608,12 @@ pub fn cast_value_ref_in(
                 {
                     Ok(Value::RegType(n, name.into_boxed_str()))
                 } else if matches!(target, CastTarget::RegClass) {
-                    // an oid that names nothing is still a regclass shown
+                    // an oid that names nothing is still a reg value shown
                     // as its number; the catalog-aware path one layer up
                     // resolves the ones that name something
                     Ok(Value::RegClass(n, alloc::format!("{n}").into_boxed_str()))
                 } else {
-                    Ok(Value::text(alloc::format!("{n}")))
+                    Ok(Value::RegType(n, alloc::format!("{n}").into_boxed_str()))
                 }
             }
             // already of the type: `INSERT … SELECT 'x'::regclass` into a

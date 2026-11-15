@@ -177,6 +177,9 @@ fn convert_args(
     cat: &Catalog,
     bind: bool,
 ) {
+    if super::variadic_args::convert(name, args, cols, cat) {
+        return;
+    }
     let Some((kinds, Ok(Reached::User(def, params)))) = reach(cat, name, args, cols) else {
         return;
     };

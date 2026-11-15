@@ -12,6 +12,8 @@ use alloc::vec::Vec;
 use spg_sql::ast::{BinOp, Expr, Literal, UnOp};
 use spg_storage::{ColumnSchema, DataType};
 
+mod arrays;
+pub(crate) use arrays::element_type;
 mod case;
 mod casts;
 mod domains;
@@ -109,8 +111,7 @@ struct Ctx<'a> {
     case_depth: core::cell::Cell<usize>,
 }
 
-/// The type a literal compared with `e` is printed as (`(d > '2020-01-01'::date)`,
-/// numbers are `promote`'s).
+/// The type a literal compared with `e` is printed as (numbers are `promote`'s).
 fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
     let ty = match e {
         // an untyped literal has no type of its own to give
@@ -158,8 +159,7 @@ fn operand(e: &Expr, cx: &Ctx<'_>) -> String {
     operand_at(e, cx, Parent::Top)
 }
 
-/// [`operand`], told what encloses it so the pretty form can decide a
-/// pair of parentheses (`((a + b)::text) = t`).
+/// [`operand`], told what encloses it (`((a + b)::text) = t` in pretty form).
 fn operand_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
     if let Expr::Column(c) = e
         && is_varchar_column(e, cx)
@@ -418,6 +418,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             )
         }
         Expr::Literal(lit) if let Some(text) = literals::constant(e, lit) => text,
+        Expr::Array(items) => arrays::render_array(items, cx),
         Expr::ArraySubscript { .. } | Expr::ArraySlice { .. } => subscript::render(e, cx),
         Expr::Cast { expr, target } => casts::render(e, expr, target, cx, parent),
         Expr::Case {
@@ -425,7 +426,6 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             branches,
             else_branch,
         } => case::render(operand.as_deref(), branches, else_branch.as_deref(), cx),
-        // the rest: Display parenthesises every operand as PG's plain form does
         other if cx.pretty => wrap(spg_sql::ast::pretty_expr(other), cx, other, parent),
         other => format!("{other}"),
     }

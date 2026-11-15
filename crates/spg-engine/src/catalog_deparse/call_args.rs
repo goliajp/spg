@@ -26,13 +26,8 @@ pub(super) fn render(name: &str, args: &[Expr], cx: &Ctx<'_>) -> Vec<String> {
     (args.iter().enumerate())
         .map(|(i, a)| {
             // the array a VARIADIC parameter gathers, each element as an argument
-            if let Expr::Variadic(inner) = a
-                && let Expr::Array(items) = &**inner
-            {
-                let items: Vec<String> = (items.iter())
-                    .map(|i| side(i, None, cx, Parent::Top))
-                    .collect();
-                return alloc::format!("VARIADIC ARRAY[{}]", items.join(", "));
+            if let Expr::Variadic(inner) = a {
+                return alloc::format!("VARIADIC {}", super::render(inner, cx));
             }
             let param = literals::parameter_type(name, args.len(), i, a);
             side(a, param, cx, Parent::Top)
