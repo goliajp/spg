@@ -73,9 +73,12 @@ pub(super) fn render_xml(name: &str, args: &[Expr], cx: &Ctx<'_>) -> Option<Stri
             format!("XMLCONCAT({})", items.join(", "))
         }
         ("__xmlserialize", [src, mode, ty @ Expr::Cast { .. }, indent]) => {
-            // the type as a cast names it: `(NULL)::character varying(10)`
+            // the type as a cast names it: `NULL::character varying(10)`
             let cast = render(ty, cx);
-            let ty = cast.strip_prefix("(NULL)::").unwrap_or(&cast);
+            let ty = cast
+                .strip_prefix("NULL::")
+                .or_else(|| cast.strip_prefix("(NULL)::"))
+                .unwrap_or(&cast);
             let call = format!(
                 "XMLSERIALIZE({} {} AS {ty} {})",
                 word(mode),

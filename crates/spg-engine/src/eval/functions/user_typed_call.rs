@@ -139,59 +139,24 @@ fn builtin_declared_overload<'c>(
     }
 }
 
-/// Whether every argument is an untyped string and several user overloads
-/// of `name` take that many, none of them only strings: PostgreSQL 18.6
-/// prefers a string parameter for an untyped one, and with none to prefer
-/// cannot choose.
-fn unknown_fits_several(cat: &Catalog, name: &str, args: &[Expr]) -> bool {
-    let untyped = |a: &Expr| matches!(a, Expr::Literal(spg_sql::ast::Literal::String(_)));
-    let bare = spg_sql::namespace::bare_of(name);
-    if args.is_empty()
-        || !args.iter().all(untyped)
-        || !cat.path_has_function(bare)
-        || crate::system_catalog::has_builtin_named(bare)
-    {
-        return false;
-    }
-    let candidates: Vec<&FunctionDef> = cat
-        .functions_on_path(name)
-        .into_iter()
-        .filter(|f| crate::routine_defaults::takes(f, args.len()))
-        .collect();
-    let stringy = |f: &&FunctionDef| {
-        spg_storage::function_arg_types(&spg_storage::signature::input_args(&f.args_repr))
-            .iter()
-            .all(|p| {
-                matches!(
-                    crate::conversions::type_name_to_data_type(p),
-                    Some(spg_storage::DataType::Text | spg_storage::DataType::Varchar(_))
-                )
-            })
-    };
-    candidates.len() > 1 && !candidates.iter().any(stringy)
-}
-
 /// The value of a call the declared argument types settle, or `None` to
 /// leave the call to the usual dispatch.
 pub(super) fn call(
     name: &str,
+    syntax: spg_sql::ast::CallSyntax,
     args: &[Expr],
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Option<Value<'static>>, EvalError> {
-    if let Some(cat) = ctx.catalog
-        && unknown_fits_several(cat, name, args)
-    {
-        let unknown = alloc::vec!["unknown"; args.len()].join(", ");
-        return Err(EvalError::TypeMismatch {
-            detail: format!(
-                "function {}({unknown}) is not unique\nHINT:  Could not choose a best candidate \
-                 function. You might need to add explicit type casts.",
-                spg_sql::namespace::display_key(name)
-            ),
-        });
-    }
-    let Some(def) = ctx.catalog.and_then(|cat| {
+    // a call in SQL's own syntax is the catalog's, whatever the path holds
+    let resolved = match ctx.catalog {
+        Some(cat) if syntax == spg_sql::ast::CallSyntax::Written => {
+            crate::default_text::user_call_args::picked(cat, name, args, ctx.columns)?
+        }
+        _ => None,
+    };
+    let Some(def) = resolved.or_else(|| {
+        let cat = ctx.catalog?;
         declared_overload(cat, name, args, ctx)
             .or_else(|| builtin_declared_overload(cat, name, args, ctx))
     }) else {
@@ -201,7 +166,12 @@ pub(super) fn call(
     for a in args {
         vals.push(crate::eval::eval_expr(a, row, ctx)?);
     }
-    user_call::call_def(def, name, &vals, ctx, false).map(Some)
+    let result = user_call::call_def(def, name, &vals, ctx, false).map(Some);
+    // a procedure's refusal names an untyped literal as PG does
+    if crate::procedure::is_procedure(def) {
+        return result.map_err(|e| crate::eval::name_the_call_pg_s_way(e, name, args, ctx));
+    }
+    result
 }
 
 /// The arguments as the parameters declare them. A string is read as the

@@ -78,11 +78,13 @@ pub(super) fn constant(lit: &str, ty: &str) -> String {
     };
     let bare = match ty {
         "integer" => read(DataType::Int).map(|v| crate::eval::value_to_text(&v)),
+        // a numeric without a point would read back as an integer
         "numeric" => read(DataType::Numeric {
             precision: 0,
             scale: 0,
         })
-        .map(|v| crate::eval::value_to_text(&v)),
+        .map(|v| crate::eval::value_to_text(&v))
+        .filter(|v| v.contains('.')),
         "boolean" => match read(DataType::Bool) {
             Some(Value::Bool(b)) => Some(String::from(if b { "true" } else { "false" })),
             _ => None,
@@ -119,8 +121,10 @@ pub(super) fn render(
     parent: Parent,
 ) -> String {
     let ty = canonical(target);
-    if let Expr::Literal(spg_sql::ast::Literal::String(lit)) = inner {
-        return constant(lit, &ty);
+    match inner {
+        Expr::Literal(spg_sql::ast::Literal::String(lit)) => return constant(lit, &ty),
+        Expr::Literal(spg_sql::ast::Literal::Null) => return format!("NULL::{ty}"),
+        _ => {}
     }
     if super::domains::is_own_domain(inner, &ty, cx) {
         return format!("{inner}");

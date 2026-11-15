@@ -80,6 +80,7 @@ fn element_of<'t>(cat: &Catalog, ty: &'t str) -> (&'t str, &'static str) {
 /// Bind each bare call to a user function and each cast to a user type in
 /// a view body being stored.
 pub(crate) fn bind_routines(s: &mut SelectStatement, cat: &Catalog) {
+    crate::default_text::user_call_args::convert_select(s, &[], cat);
     each_node(s, &mut |n| match n {
         Expr::FunctionCall { name, args, .. } if !is_qualified(name) => {
             if let Some(f) = user_call(cat, name, args) {
@@ -107,10 +108,10 @@ pub(crate) fn write_routines_for_path(s: &mut SelectStatement, cat: &Catalog) {
     each_node(s, &mut |n| match n {
         Expr::FunctionCall { name, args, .. } if is_qualified(name) => {
             let (schema, bare) = (schema_of(name), bare_of(name));
-            let reached = cat
-                .functions_on_path(bare)
-                .into_iter()
-                .find(|f| arity(f) == args.len());
+            let reached = crate::default_text::user_call_args::reached_def(cat, bare, args)
+                .or_else(|| {
+                    (cat.functions_on_path(bare).into_iter()).find(|f| arity(f) == args.len())
+                });
             if !crate::system_catalog::has_builtin_named(bare)
                 && reached.is_some_and(|f| f.schema() == schema)
             {

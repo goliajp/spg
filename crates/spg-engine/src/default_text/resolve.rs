@@ -39,7 +39,7 @@ pub(crate) fn polymorphic(p: i64) -> bool {
 
 /// Whether an argument of type `a` reaches parameter `p` without an
 /// explicit cast.
-fn reaches(a: Arg, p: i64) -> bool {
+pub(super) fn reaches(a: Arg, p: i64) -> bool {
     // nothing a call hands over is of type internal, not even an untyped string
     if p == 2281 {
         return false;
@@ -92,7 +92,7 @@ fn binding(p: i64, t: i64) -> Option<(bool, i64)> {
 /// family from the typed arguments, an `anycompatible` one a type each
 /// reaches: `anyrange @> anyelement` cannot take two int4ranges, nor
 /// `anycompatiblearray || anycompatible` two int4[].
-fn bindings_agree(ps: &[u32], args: &[Arg]) -> bool {
+pub(super) fn bindings_agree(ps: &[u32], args: &[Arg]) -> bool {
     let bound: Vec<(bool, i64)> = (ps.iter().zip(args))
         .filter_map(|(p, a)| match a {
             Arg::Known(t) => binding(i64::from(*p), *t),
@@ -119,25 +119,24 @@ fn keep_best(cands: &mut Vec<&[u32]>, score: impl Fn(&[u32]) -> usize) {
 /// a call with `args` reaches, or `None` where no single one does.
 pub(crate) fn resolve(name: &str, args: &[Arg]) -> Option<(&'static [u32], i64)> {
     let n = i32::try_from(args.len()).ok()?;
+    let argtypes = crate::system_catalog::proc_argtypes::proc_argtypes;
     let rows: Vec<(&'static [u32], i64)> = super::calls::procs_named(name)
         .filter(|(.., nargs, _)| *nargs == n)
-        .filter_map(|(oid, .., ret)| {
-            Some((
-                crate::system_catalog::proc_argtypes::proc_argtypes(*oid)?,
-                *ret,
-            ))
-        })
+        .filter_map(|(oid, .., ret)| Some((argtypes(*oid)?, *ret)))
         .collect();
     let ps = choose(&rows.iter().map(|r| r.0).collect::<Vec<_>>(), args)?;
     rows.into_iter().find(|r| r.0 == ps)
 }
 
 fn choose<'a>(rows: &[&'a [u32]], args: &[Arg]) -> Option<&'a [u32]> {
-    let mut cands: Vec<&'a [u32]> = (rows.iter().copied())
+    let cands = (rows.iter().copied())
         .filter(|ps| ps.len() == args.len())
-        .filter(|ps| (args.iter().zip(ps.iter())).all(|(a, p)| reaches(*a, i64::from(*p))))
-        .filter(|ps| bindings_agree(ps, args))
-        .collect();
+        .filter(|ps| (args.iter().zip(ps.iter())).all(|(a, p)| reaches(*a, i64::from(*p))));
+    narrow(cands.filter(|ps| bindings_agree(ps, args)).collect(), args)
+}
+
+/// The one of `cands`, each taking `args`, that the narrowing steps leave.
+pub(super) fn narrow<'a>(mut cands: Vec<&'a [u32]>, args: &[Arg]) -> Option<&'a [u32]> {
     cands.sort_unstable();
     cands.dedup();
     if cands.len() > 1 {

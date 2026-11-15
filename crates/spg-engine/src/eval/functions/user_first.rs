@@ -30,7 +30,7 @@ pub(crate) fn eval(
     if let Some(what) = crate::eval::collation_use::needed_by(name) {
         crate::eval::collation_use::check(what, args, ctx)?;
     }
-    if let Some(v) = super::user_typed_call::call(name, args, row, ctx)? {
+    if let Some(v) = super::user_typed_call::call(name, syntax, args, row, ctx)? {
         return Ok(v);
     }
     if let Some(v) = typed_null_fill::call(name, args, row, ctx)? {

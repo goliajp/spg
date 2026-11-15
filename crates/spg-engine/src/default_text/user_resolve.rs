@@ -1,0 +1,260 @@
+//! Which function a call of a name some user function has reaches, chosen
+//! the way PostgreSQL 18.6 resolves a function call: every candidate the
+//! name reaches on the search path (the user functions, their defaults and
+//! VARIADIC spread to the call's argument count, and the built-ins of the
+//! name), an exact match first, else those the arguments reach by
+//! implicit conversion, narrowed as [`super::resolve`] narrows them.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_storage::{Catalog, FunctionDef, OidClass};
+
+use super::resolve::{bindings_agree, narrow, reaches};
+use super::{Arg, Unresolved};
+
+/// The function a call reaches.
+pub(crate) enum Reached<'c> {
+    /// a user function, and the parameter type each argument converts to
+    User(&'c FunctionDef, Vec<i64>),
+    Builtin,
+}
+
+struct Candidate<'c> {
+    def: Option<&'c FunctionDef>,
+    params: Vec<u32>,
+    /// the parameters a domain is reached through: its base type
+    reach: Vec<u32>,
+    /// the search path's order, the built-ins' place in it included
+    at: (u8, usize),
+    spread: bool,
+    /// another candidate of the same schema takes the same types
+    twin: bool,
+}
+
+const FIRST_USER_OID: i64 = 16384;
+
+/// A user type's oid and the base type a domain reaches; a built-in's twice.
+fn type_oids(cat: &Catalog, name: &str) -> Option<(u32, u32)> {
+    if let Some(o) = crate::conversions::regtype_name_to_oid(name) {
+        let o = u32::try_from(o).ok()?;
+        return Some((o, o));
+    }
+    let (key, array) = crate::user_type_arrays::resolve_stored_type(cat, name)?;
+    let (oid, _) = crate::user_type_arrays::type_identity(cat, &key, array)?;
+    let base = match cat.domain_types().get(&key) {
+        Some(d) if !array => crate::system_catalog::pg_type_oid(d.base_type),
+        _ => oid,
+    };
+    Some((u32::try_from(oid).ok()?, u32::try_from(base).ok()?))
+}
+
+/// The element type a VARIADIC parameter of type `name` spreads to.
+fn spread_type(name: &str) -> Option<&str> {
+    match name {
+        "anyarray" => Some("anyelement"),
+        "anycompatiblearray" => Some("anycompatible"),
+        _ => name.strip_suffix("[]"),
+    }
+}
+
+/// Parameter types, and the element type a VARIADIC one spreads to.
+type Params = (Vec<(u32, u32)>, Option<(u32, u32)>);
+
+/// `f`'s [`Params`]; `None` when one is not a type this names.
+fn param_types(cat: &Catalog, f: &FunctionDef) -> Option<Params> {
+    let names = spg_storage::signature::identity_types(&f.args_repr);
+    let types = (names.iter())
+        .map(|t| type_oids(cat, t))
+        .collect::<Option<Vec<_>>>()?;
+    if !crate::routine_defaults::variadic(f) {
+        return Some((types, None));
+    }
+    let elem = type_oids(cat, spread_type(names.last()?)?)?;
+    Some((types, Some(elem)))
+}
+
+/// `f` as a candidate for a call of `given` arguments, if it takes one.
+fn user_candidate(
+    f: &FunctionDef,
+    (mut types, spread): Params,
+    given: usize,
+    at: (u8, usize),
+) -> Option<Candidate<'_>> {
+    if let Some(elem) = spread {
+        if given < types.len() {
+            return None;
+        }
+        types.pop();
+        types.resize(given, elem);
+    } else if !(types.len().saturating_sub(f.arg_defaults.len())..=types.len()).contains(&given) {
+        return None;
+    }
+    types.truncate(given);
+    let (params, reach) = types.into_iter().unzip();
+    Some(Candidate {
+        def: Some(f),
+        params,
+        reach,
+        at,
+        spread: spread.is_some(),
+        twin: false,
+    })
+}
+
+/// Every candidate a call of `name` with `given` arguments has: a later one
+/// taking the same types as an earlier one is hidden by it, and two of the
+/// same schema leave the call ambiguous, but for a VARIADIC one, which the
+/// other hides. `None` when no user function has the name, or one of its
+/// types is not one this names.
+fn candidates<'c>(cat: &'c Catalog, name: &str, given: usize) -> Option<Vec<Candidate<'c>>> {
+    let users = cat.functions_on_path(name);
+    if users.is_empty() {
+        return None;
+    }
+    // the built-ins come first, unless the path lists pg_catalog after a schema
+    let path = cat.effective_search_path();
+    let catalog_at = path
+        .iter()
+        .position(|s| s.eq_ignore_ascii_case("pg_catalog"));
+    let ahead_of_catalog = &path[..catalog_at.unwrap_or(0)];
+    let mut schemas: Vec<&str> = Vec::new();
+    let mut found = Vec::new();
+    for f in users {
+        let schema = f.schema();
+        if !schemas.contains(&schema) {
+            schemas.push(schema);
+        }
+        let ahead = ahead_of_catalog
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(schema));
+        let at = (if ahead { 0 } else { 2 }, schemas.len());
+        found.extend(user_candidate(f, param_types(cat, f)?, given, at));
+    }
+    if !spg_sql::namespace::is_qualified(name) {
+        let builtins = super::calls::procs_named(name)
+            .filter(|p| !cat.builtin_hidden(OidClass::Function, u32::try_from(p.0).unwrap_or(0)))
+            .filter(|p| usize::try_from(p.3).is_ok_and(|n| n == given))
+            .filter_map(|p| crate::system_catalog::proc_argtypes::proc_argtypes(p.0));
+        found.extend(builtins.map(|ps| Candidate {
+            def: None,
+            params: ps.to_vec(),
+            reach: ps.to_vec(),
+            at: (1, 0),
+            spread: false,
+            twin: false,
+        }));
+    }
+    found.sort_by_key(|c| c.at);
+    let mut kept: Vec<Candidate<'c>> = Vec::with_capacity(found.len());
+    for c in found {
+        match kept.iter_mut().find(|k| k.params == c.params) {
+            None => kept.push(c),
+            Some(k) if k.at == c.at && k.spread && !c.spread => *k = c,
+            Some(k) if k.at == c.at && k.spread == c.spread => k.twin = true,
+            Some(_) => {}
+        }
+    }
+    Some(kept)
+}
+
+/// The base type of a domain argument, which resolution reads it as.
+fn base_arg(cat: &Catalog, a: Arg) -> Arg {
+    let Arg::Known(t) = a else { return a };
+    if t < FIRST_USER_OID {
+        return a;
+    }
+    let key = u32::try_from(t)
+        .ok()
+        .and_then(|o| cat.object_for_oid(OidClass::Type, o));
+    match key.and_then(|k| cat.domain_types().get(k)) {
+        Some(d) => Arg::Known(crate::system_catalog::pg_type_oid(d.base_type)),
+        None => a,
+    }
+}
+
+/// The function a call of `name` with arguments of types `args` reaches,
+/// or why none does. `None` when no user function has the name, so the
+/// call is the built-ins' alone, or a user function's type is one this
+/// does not name.
+pub(crate) fn reach_call<'c>(
+    cat: &'c Catalog,
+    name: &str,
+    args: &[Arg],
+) -> Option<Result<Reached<'c>, Unresolved>> {
+    let cands = candidates(cat, name, args.len())?;
+    let picked = |c: &Candidate<'c>| match (c.twin, c.def) {
+        (true, _) => Err(Unresolved::Ambiguous),
+        (false, Some(f)) => Ok(Reached::User(
+            f,
+            c.params.iter().map(|p| i64::from(*p)).collect(),
+        )),
+        (false, None) => Ok(Reached::Builtin),
+    };
+    let exact = |c: &&Candidate<'_>| {
+        (args.iter().zip(&c.params)).all(|(a, p)| *a == Arg::Known(i64::from(*p)))
+    };
+    if let Some(c) = cands.iter().find(exact) {
+        return Some(picked(c));
+    }
+    let based: Vec<Arg> = args.iter().map(|a| base_arg(cat, *a)).collect();
+    let taking: Vec<&Candidate<'c>> = (cands.iter())
+        .filter(|c| (based.iter().zip(&c.reach)).all(|(a, p)| reaches(*a, i64::from(*p))))
+        .filter(|c| bindings_agree(&c.reach, &based))
+        .collect();
+    if taking.is_empty() {
+        return Some(Err(Unresolved::Missing));
+    }
+    let chosen = narrow(taking.iter().map(|c| &c.params[..]).collect(), &based);
+    let mut matching = taking.into_iter().filter(|c| Some(&c.params[..]) == chosen);
+    Some(match (matching.next(), matching.next()) {
+        (Some(c), None) => picked(c),
+        _ => Err(Unresolved::Ambiguous),
+    })
+}
+
+/// The name an argument's type is shown by in a refusal.
+fn shown_type(cat: &Catalog, a: Arg) -> String {
+    let Arg::Known(t) = a else {
+        return String::from("unknown");
+    };
+    if let Some(n) = crate::conversions::regtype_oid_to_name(t) {
+        return String::from(n);
+    }
+    let key = u32::try_from(t)
+        .ok()
+        .and_then(|o| cat.object_for_oid(OidClass::Type, o));
+    key.map_or_else(
+        || String::from("unknown"),
+        |k| spg_sql::namespace::bare_of(&spg_sql::namespace::display_key(k)).into(),
+    )
+}
+
+/// PostgreSQL's refusal of a call of `name` that reaches no function, or
+/// more than one.
+pub(crate) fn refusal(
+    cat: &Catalog,
+    name: &str,
+    args: &[Arg],
+    why: Unresolved,
+) -> crate::eval::EvalError {
+    let types: Vec<String> = args.iter().map(|a| shown_type(cat, *a)).collect();
+    let call = alloc::format!(
+        "{}({})",
+        spg_sql::namespace::display_key(name),
+        types.join(", ")
+    );
+    let detail = match why {
+        Unresolved::Missing => {
+            alloc::format!(
+                "function {call} does not exist{}",
+                crate::eval::NO_FUNCTION_HINT
+            )
+        }
+        Unresolved::Ambiguous => alloc::format!(
+            "function {call} is not unique\nHINT:  Could not choose a best candidate function. \
+             You might need to add explicit type casts."
+        ),
+    };
+    crate::eval::EvalError::TypeMismatch { detail }
+}

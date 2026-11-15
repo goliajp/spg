@@ -1,7 +1,8 @@
 //! A timestamptz or timetz constant in a stored definition (a default, a
 //! CHECK, a view) is read once, in the session that writes it, as
 //! PostgreSQL reads it: its text is replaced by one that names the same
-//! instant or offset whatever session reads the definition later.
+//! instant or offset whatever session reads the definition later. A call
+//! of a user function in a CHECK or a default is resolved then too.
 
 use spg_sql::ast::{
     AlterTableStatement, AlterTableTarget, BinOp, CastTarget, CreateTableStatement, Expr, Literal,
@@ -9,6 +10,7 @@ use spg_sql::ast::{
 };
 use spg_storage::{ColumnSchema, DataType};
 
+use crate::default_text::user_call_args::convert_expr as convert_user_calls;
 use crate::{Engine, EngineError};
 
 /// The zoned type a cast names, if it names one.
@@ -137,6 +139,17 @@ impl Engine {
         for tc in &mut s.table_constraints {
             if let TableConstraint::Check { expr, .. } = tc {
                 self.fold_zoned(expr, &cols)?;
+                convert_user_calls(expr, &cols, self.active_catalog());
+            }
+        }
+        // each column's CHECKs and default call user functions as resolved now
+        for c in &mut s.columns {
+            let named = c.constraint_names.checks.iter_mut().map(|(_, e)| e);
+            for e in c.check.iter_mut().chain(named) {
+                convert_user_calls(e, &cols, self.active_catalog());
+            }
+            if let Some(d) = &mut c.default {
+                convert_user_calls(d, &[], self.active_catalog());
             }
         }
         Ok(())
@@ -156,6 +169,7 @@ impl Engine {
             } = target
             {
                 self.fold_zoned(expr, &cols)?;
+                convert_user_calls(expr, &cols, self.active_catalog());
             }
         }
         Ok(())

@@ -170,6 +170,21 @@ pub(super) fn resolve_overload<'c>(
     if by_arity.len() == 1 {
         return Ok(Some(by_arity[0]));
     }
+    // several: PostgreSQL's choice over the values' types, a string read as
+    // untyped, since a literal's value is one
+    use crate::default_text::{Arg, user_resolve::Reached};
+    let kinds: Vec<Arg> = (args.iter())
+        .map(|v| match (v, v.data_type()) {
+            (Value::Text(_), _) | (_, None) => Arg::Unknown,
+            (_, Some(t)) => Arg::Known(crate::system_catalog::pg_type_oid(t)),
+        })
+        .collect();
+    if !gathered
+        && let Some(Ok(Reached::User(def, _))) =
+            crate::default_text::user_resolve::reach_call(cat, name, &kinds)
+    {
+        return Ok(Some(def));
+    }
     // An exact type match decides between overloads; two that both take
     // the call (one by its defaults) leave it undecided.
     let exact: Vec<&spg_storage::FunctionDef> = by_arity

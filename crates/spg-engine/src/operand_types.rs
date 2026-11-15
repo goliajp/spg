@@ -183,7 +183,7 @@ fn visit<'e>(
             visit(expr, cols, pg, doubtful)
         }
         Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => visit(expr, cols, pg, doubtful),
-        Expr::FunctionCall { name, args, .. } => {
+        Expr::FunctionCall { name, args, syntax } => {
             at_time_zone::check(e, cols)?;
             regex_operands::check(e, cols, pg)?;
             // a built-in over a column refuses what a row would; constants are not run
@@ -203,7 +203,13 @@ fn visit<'e>(
             {
                 doubtful.push((false, e));
             }
-            args.iter().try_for_each(|a| visit(a, cols, pg, doubtful))
+            args.iter().try_for_each(|a| visit(a, cols, pg, doubtful))?;
+            // a user function's overloads, after the arguments' own calls;
+            // `pg_catalog.f` is the built-in
+            let written = *syntax == spg_sql::ast::CallSyntax::Written;
+            let refused = (pg.filter(|_| written))
+                .and_then(|c| crate::default_text::user_call_args::refused(c, name, args, cols));
+            refused.map_or(Ok(()), |err| Err(EngineError::Eval(err)))
         }
         _ => Ok(()),
     }

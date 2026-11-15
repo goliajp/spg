@@ -15,6 +15,8 @@ mod calls;
 mod resolve;
 mod unlisted_casts;
 mod unlisted_operators;
+pub(crate) mod user_call_args;
+pub(crate) mod user_resolve;
 pub(crate) use call_casts::widen_call;
 use calls::call;
 pub(crate) use calls::{argument_type, overload_types, typed_unknown_args, typed_unknown_args_by};

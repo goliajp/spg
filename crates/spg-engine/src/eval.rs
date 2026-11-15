@@ -4879,14 +4879,10 @@ fn eval_field_access_arm(
 /// the type it declares, which the value cannot always tell (`oid`,
 /// `varchar`, `timestamptz`, `name`).
 fn user_call_type(e: &Expr, ctx: &EvalContext<'_>) -> Option<alloc::string::String> {
-    let (Expr::FunctionCall { name, .. }, Some(cat)) = (e, ctx.catalog) else {
+    let (Expr::FunctionCall { name, args, .. }, Some(cat)) = (e, ctx.catalog) else {
         return None;
     };
-    let defs = cat.functions_on_path(name);
-    let declared = defs.first()?.returns.trim();
-    if defs.iter().any(|d| d.returns.trim() != declared) {
-        return None;
-    }
+    let declared = crate::default_text::user_call_args::returns(cat, name, args, ctx.columns)?;
     if let Some((key, false)) = crate::user_type_arrays::resolve_stored_type(cat, declared) {
         return Some(alloc::string::String::from(spg_sql::namespace::bare_of(
             &key,

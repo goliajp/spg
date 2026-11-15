@@ -2679,6 +2679,7 @@ impl Engine {
         self.apply_index_prefixes(&mut stmt)?;
         self.refuse_mutable_index(&stmt)?;
         self.anchor_constant_keys(&mut stmt);
+        crate::default_text::user_call_args::convert_index(&mut stmt, self.active_catalog())?;
         let parts = stmt
             .expression
             .iter_mut()
@@ -2686,13 +2687,11 @@ impl Engine {
         for e in parts.chain(stmt.partial_predicate.iter_mut()) {
             self.bind_ts_configs_in_expr(e);
         }
-        // an omitted name is chosen against the live catalog, before the
-        // partition-parent fan-out, so children inherit a named template
+        // an omitted name is chosen before the partition fan-out, which children inherit
         if stmt.name.is_empty() {
             stmt.name = self.choose_auto_index_name(&stmt);
         }
-        // an index on a partitioned parent fans out to every child and is
-        // recorded for future children; the parent holds no rows to build
+        // a partitioned parent's index fans out to every child, now and later
         if crate::partition::is_partition_parent(self.active_catalog(), &stmt.table) {
             // 9.0.0 — a UNIQUE index on a partitioned table is a unique
             // constraint and answers to the same rule, measured on PG
