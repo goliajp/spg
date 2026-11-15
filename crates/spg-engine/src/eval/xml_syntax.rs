@@ -1,7 +1,6 @@
-//! The SQL/XML calls, as PostgreSQL 18.6 answers them: XMLPARSE,
-//! XMLELEMENT with its attributes, XMLFOREST, XMLSERIALIZE (INDENT lays a
-//! document's elements out two spaces a level), XMLPI, XMLROOT and
-//! `x IS DOCUMENT`. SPG carries an xml value as its text.
+//! The SQL/XML calls as PostgreSQL 18.6 answers them: XMLPARSE, XMLELEMENT,
+//! XMLFOREST, XMLSERIALIZE (INDENT lays elements out two spaces a level),
+//! XMLPI, XMLROOT and `x IS DOCUMENT`. An xml value is carried as its text.
 
 use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
@@ -87,17 +86,19 @@ fn text_of(v: &Value<'_>) -> String {
     }
 }
 
-/// `XMLPARSE(DOCUMENT|CONTENT src …)`: a document holds one root element.
+/// `XMLPARSE(DOCUMENT|CONTENT src …)`.
 pub(super) fn parse(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     let (src, mode) = match args {
         [Value::Null, ..] => return Ok(Value::Null),
         [src, Value::Text(m), ..] => (text_of(src), m.as_ref()),
         _ => return Err(mismatch("__xmlparse(): text source expected".into())),
     };
-    if mode == "document" && !is_document(&src) {
-        return Err(mismatch(alloc::format!("invalid XML document: {src:?}")));
-    }
-    Ok(xml(src))
+    let refused = if mode == "document" {
+        super::xpath::document_refusal(&src)
+    } else {
+        super::xpath::content_refusal(&src)
+    };
+    refused.map_or_else(|| Ok(xml(src)), Err)
 }
 
 /// `XMLELEMENT(NAME n, XMLATTRIBUTES(…), content …)`, lowered to the name,
@@ -148,8 +149,7 @@ fn element_typed(args: &[Typed]) -> Result<Value<'static>, EvalError> {
     Ok(xml(out))
 }
 
-/// `XMLFOREST(v AS n, …)`, lowered to name/value pairs; a NULL value
-/// leaves its element out.
+/// `XMLFOREST(v AS n, …)` as name/value pairs; a NULL leaves its element out.
 pub(super) fn forest(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     let typed: Vec<_> = args
         .iter()

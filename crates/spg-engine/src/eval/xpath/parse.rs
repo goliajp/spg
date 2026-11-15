@@ -7,6 +7,8 @@ use alloc::vec::Vec;
 
 use super::dom::{Doc, Kind, Piece};
 
+mod markup;
+
 /// A refusal already recorded in the parser's messages.
 pub(super) struct Stop;
 pub(super) type R<T> = Result<T, Stop>;
@@ -25,6 +27,16 @@ pub(super) struct P<'a> {
 
 /// `src` as a document, or the DETAIL PostgreSQL shows for it.
 pub(super) fn parse(src: &str) -> Result<Doc, String> {
+    read(src, P::document)
+}
+
+/// The DETAIL PostgreSQL shows for `src` read as XML content (any run of
+/// text and markup), or `None` when it reads.
+pub(super) fn content_error(src: &str) -> Option<String> {
+    read(src, P::content).err()
+}
+
+fn read<'s>(src: &'s str, top: fn(&mut P<'s>) -> R<()>) -> Result<Doc, String> {
     let mut p = P {
         s: src,
         pos: 0,
@@ -38,7 +50,7 @@ pub(super) fn parse(src: &str) -> Result<Doc, String> {
         text: String::new(),
     };
     p.doc.push(Kind::Document(None), None);
-    let _ = p.document();
+    let _ = top(&mut p);
     if p.msgs.is_empty() {
         Ok(p.doc)
     } else {
@@ -154,7 +166,17 @@ impl P<'_> {
         if self.eof() || !self.at("<") {
             return self.fatal("Start tag expected, '<' not found");
         }
-        self.element()?;
+        // a root whose start tag never ends leaves the rest unread
+        if self.element().is_err() {
+            let broken = self
+                .msgs
+                .last()
+                .is_some_and(|m| m.contains(": Couldn't find end of Start Tag"));
+            if broken && self.doc.nodes[0].children.is_empty() {
+                self.note(self.pos, "Extra content at the end of the document");
+            }
+            return Err(super::parse::Stop);
+        }
         self.misc(0, false)?;
         if !self.eof() {
             return self.fatal("Extra content at the end of the document");
@@ -338,76 +360,10 @@ impl P<'_> {
         };
         Ok(Piece::Text(String::from(c)))
     }
-
-    fn comment(&mut self, parent: usize) -> R<()> {
-        self.pos += 4;
-        let Some(dash) = self.rest().find("--") else {
-            return self.fatal("Comment not terminated");
-        };
-        let body = String::from(&self.rest()[..dash]);
-        self.pos += dash;
-        if !self.at("-->") {
-            return self.fatal(&alloc::format!("Double hyphen within comment: <!--{body}"));
-        }
-        self.pos += 3;
-        let mut text = String::new();
-        push_normalized(&mut text, &body);
-        self.child(parent, Kind::Comment(text));
-        Ok(())
-    }
-
-    fn cdata(&mut self, parent: usize) -> R<()> {
-        self.pos += 9;
-        let Some(end) = self.rest().find("]]>") else {
-            self.pos = self.s.len();
-            return self.fatal("CData section not finished");
-        };
-        let mut text = String::new();
-        push_normalized(&mut text, &self.rest()[..end]);
-        self.pos += end + 3;
-        // consecutive sections read as one
-        let last = self.doc.nodes[parent].children.last().copied();
-        match last.map(|l| &mut self.doc.nodes[l].kind) {
-            Some(Kind::CData(prev)) if self.text.is_empty() => prev.push_str(&text),
-            _ => {
-                self.child(parent, Kind::CData(text));
-            }
-        }
-        Ok(())
-    }
-
-    pub fn pi(&mut self, parent: usize) -> R<()> {
-        self.pos += 2;
-        let Some(target) = self.name() else {
-            return self.fatal("xmlParsePI : no target name");
-        };
-        if target.eq_ignore_ascii_case("xml") {
-            return self.fatal("XML declaration allowed only at the start of the document");
-        }
-        let data = if self.at("?>") {
-            String::new()
-        } else {
-            if !self.skip_ws() {
-                return self.fatal(&alloc::format!("ParsePI: PI {target} space expected"));
-            }
-            let Some(end) = self.rest().find("?>") else {
-                return self.fatal(&alloc::format!("ParsePI: PI {target} never end ..."));
-            };
-            let mut d = String::new();
-            push_normalized(&mut d, &self.rest()[..end]);
-            self.pos += end;
-            d
-        };
-        self.pos += 2;
-        if parent != usize::MAX {
-            self.child(parent, Kind::Pi(target, data));
-        }
-        Ok(())
-    }
 }
 
 /// `s` with each CR LF or lone CR read as one LF.
-fn push_normalized(out: &mut String, s: &str) {
+pub(super) fn push_normalized(out: &mut String, s: &str) {
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\r' {

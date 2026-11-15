@@ -25,10 +25,17 @@ pub(in crate::pgwire) fn raised_position(e: &spg_engine::EngineError, sql: &str)
     let msg = crate::strip_internal_error_prefixes(&msg);
     // a jsonpath's refusal states its code and still sits under its literal
     let as_jsonpath = |s: &str| spg_engine::json::jsonpath_input_error(s).as_deref() == Some(msg);
-    match spg_sql::parser::string_literal_position_where(sql, super::PG, as_jsonpath) {
-        Some(at) => Some(last_copy(sql, at).unwrap_or(at)),
-        None => reg_input_position(sql, msg),
+    if let Some(at) = spg_sql::parser::string_literal_position_where(sql, super::PG, as_jsonpath) {
+        return Some(last_copy(sql, at).unwrap_or(at));
     }
+    // XML content an input refused, unless XMLPARSE read it, which PG
+    // points nowhere for
+    let as_xml = |s: &str| spg_engine::eval::xpath::content_message(s).as_deref() == Some(msg);
+    if let Some(at) = spg_sql::parser::string_literal_position_where(sql, super::PG, as_xml) {
+        let before = sql[..at.saturating_sub(1)].trim_end().to_ascii_lowercase();
+        return (!before.ends_with("content") && !before.ends_with("document")).then_some(at);
+    }
+    reg_input_position(sql, msg)
 }
 
 /// The last place the literal at `at` is written again: where a statement

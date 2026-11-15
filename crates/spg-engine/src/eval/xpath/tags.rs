@@ -38,7 +38,10 @@ impl P<'_> {
             }
             self.pos += 1;
             self.skip_ws();
-            let (value, pieces) = self.att_value()?;
+            let Ok((value, pieces)) = self.att_value() else {
+                self.note(self.pos, "attributes construct error");
+                return self.fatal(&end_msg);
+            };
             if attrs.iter().any(|(n, ..)| *n == an) {
                 return self.fatal(&alloc::format!("Attribute {an} redefined"));
             }

@@ -207,6 +207,32 @@ fn escape(s: &str) -> String {
     out
 }
 
+/// The refusal of `src` read as XML content (`'…'::xml`, `XMLPARSE(CONTENT …)`).
+pub(crate) fn content_refusal(src: &str) -> Option<EvalError> {
+    let detail = parse::content_error(src)?;
+    Some(raised(
+        "2200N",
+        alloc::format!("invalid XML content\nDETAIL:  {detail}"),
+    ))
+}
+
+/// The message `src` is refused with as XML content, if it is refused.
+pub fn content_message(src: &str) -> Option<String> {
+    match content_refusal(src)? {
+        EvalError::Raised { message, .. } => Some(message),
+        other => Some(alloc::format!("{other}")),
+    }
+}
+
+/// The refusal of `src` read as an XML document (`XMLPARSE(DOCUMENT …)`).
+pub(crate) fn document_refusal(src: &str) -> Option<EvalError> {
+    let detail = parse::parse(src).err()?;
+    Some(raised(
+        "2200M",
+        alloc::format!("invalid XML document\nDETAIL:  {detail}"),
+    ))
+}
+
 /// An xml value as PostgreSQL outputs it: an XML declaration is kept only
 /// where it says more than version 1.0 (and never its encoding), and when
 /// none is kept, one newline after where it stood is dropped.
