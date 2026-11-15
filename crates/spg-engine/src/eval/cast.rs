@@ -1082,7 +1082,7 @@ pub fn cast_value_ref_in(
             if name.eq_ignore_ascii_case("jsonpath") {
                 return match v {
                     Value::Null => Ok(Value::Null),
-                    Value::Text(s) => Ok(Value::text(crate::json::jsonpath_canonical(s.as_ref())?)),
+                    Value::Text(s) => crate::json::jsonpath::canonical(&s).map(Value::text),
                     other => Err(EvalError::TypeMismatch {
                         detail: alloc::format!(
                             "cannot cast {} to jsonpath",
@@ -1554,9 +1554,8 @@ fn cast_catalog_scalar_lower(
         "pg_snapshot" | "txid_snapshot" => Value::text(
             catalog_columns::snapshot_canonical(t).ok_or_else(|| bad("pg_snapshot", t))?,
         ),
-        // PG normalises a path on input: `$.a` reads back `$."a"`. The
-        // engine already has the parser its operators use.
-        "jsonpath" => Value::text(crate::json::jsonpath_canonical(t)?),
+        // PG normalises a path on input: `$.a` reads back `$."a"`
+        "jsonpath" => Value::text(crate::json::jsonpath::canonical(&text)?),
         _ => unreachable!("guarded above"),
     };
     Ok(Some(out))

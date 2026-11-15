@@ -96,8 +96,10 @@ ids! {
     jsonb_array_length jsonb_build_array jsonb_build_object jsonb_concat jsonb_contained
     jsonb_contains jsonb_delete jsonb_delete_path jsonb_exists jsonb_exists_all jsonb_exists_any
     jsonb_extract_path jsonb_extract_path_text jsonb_insert jsonb_object jsonb_object_field
-    jsonb_object_field_text jsonb_object_keys jsonb_path_exists jsonb_path_match
-    jsonb_path_query jsonb_path_query_array jsonb_path_query_first jsonb_pretty jsonb_set
+    jsonb_object_field_text jsonb_object_keys jsonb_path_exists jsonb_path_exists_tz
+    jsonb_path_match jsonb_path_match_tz jsonb_path_query jsonb_path_query_array
+    jsonb_path_query_array_tz jsonb_path_query_first jsonb_path_query_first_tz jsonb_path_query_tz
+    jsonb_pretty jsonb_set
     jsonb_set_lax jsonb_strip_nulls jsonb_to_tsvector jsonb_typeof justify_days justify_hours
     justify_interval last_day last_insert_id lastval lcase lcm least left length levenshtein
     levenshtein_less_equal like_escape line ln load_file locate log log10 log2 lower lower_inc

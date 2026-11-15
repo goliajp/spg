@@ -1,0 +1,1363 @@
+select jsonb_path_query('"2020-01-02 03:04:05+03"', '$.datetime().string()')
+= "2020-01-02T03:04:05+03:00"
+
+select jsonb_path_query('"2020-01-02 03:04:05+03"', '$.datetime()')
+= "2020-01-02T03:04:05+03:00"
+
+select jsonb_path_query('"2020-01-02 03:04:05.123+03:30"', '$.datetime()')
+= "2020-01-02T03:04:05.123+03:30"
+
+select jsonb_path_query('"2020-01-02T03:04:05"', '$.datetime()')
+= "2020-01-02T03:04:05"
+
+select jsonb_path_query('"2020-01-02T03:04:05"', '$.datetime().string()')
+= "2020-01-02T03:04:05"
+
+select jsonb_path_query('"03:04:05+03"', '$.datetime()')
+= "03:04:05+03:00"
+
+select jsonb_path_query('"03:04:05.5"', '$.datetime()')
+= "03:04:05.5"
+
+select jsonb_path_query('"03:04:05.5"', '$.datetime().string()')
+= "03:04:05.5"
+
+select jsonb_path_query('"2020-01-02"', '$.datetime().string()')
+= "2020-01-02"
+
+select jsonb_path_query('"2020-01-02"', '$.datetime().type()')
+= "date"
+
+select jsonb_path_query('"2020-01-02 03:04:05+03"', '$.datetime().type()')
+= "timestamp with time zone"
+
+select jsonb_path_query('"03:04:05+03"', '$.datetime().type()')
+= "time with time zone"
+
+select jsonb_path_query('[1,"a",2]', 'strict $[*].abs()', '{}', true)
+= 1
+
+select jsonb_path_query_array('[1,"a",2]', 'strict $[*].abs()', '{}', true)
+= [1]
+
+select jsonb_path_query_array('[1,"a",2]', 'lax $[*].abs()', '{}', true)
+= [1]
+
+select jsonb_path_query('{"a":{"b":1},"c":{"d":{"e":2}}}', '$.**.keyvalue()')
+= ERROR:  2203C: jsonpath item method .keyvalue() can only be applied to an object
+
+select jsonb_path_query('{"a":{"b":1},"c":{"d":{"e":2}}}', '$.c.keyvalue().value.keyvalue()')
+= {"id": 20000000052, "key": "e", "value": 2}
+
+select jsonb_path_query('[{"a":1},{"b":[1,2]}]', '$[*].keyvalue()')
+= {"id": 12, "key": "a", "value": 1}
+= {"id": 36, "key": "b", "value": [1, 2]}
+
+select jsonb_path_query('{"a":{"b":1}}', '$x.keyvalue()', '{"x":{"y":1}}')
+= {"id": 10000000016, "key": "y", "value": 1}
+
+select jsonb_path_query('{"a":{"b":1}}', '$x.keyvalue()', '{"q":1,"x":{"y":1}}')
+= {"id": 10000000032, "key": "y", "value": 1}
+
+select jsonb_path_query('[{"a":1.5,"bb":"xyz"},{"c":[1,2,{"d":null}]}]', '$[1].c[2].keyvalue()')
+= {"id": 100, "key": "d", "value": null}
+
+select jsonb_path_query('{"a":1.5, "b":{"x":1}}', '$.b.keyvalue()')
+= {"id": 36, "key": "x", "value": 1}
+
+select jsonb_path_query('{"a":123456789.123, "b":{"x":1}}', '$.b.keyvalue()')
+= {"id": 40, "key": "x", "value": 1}
+
+select jsonb_path_query('{"a":true, "b":{"x":1}}', '$.b.keyvalue()')
+= {"id": 24, "key": "x", "value": 1}
+
+select jsonb_path_query('{"aaa":"q", "b":{"x":1}}', '$.b.keyvalue()')
+= {"id": 24, "key": "x", "value": 1}
+
+select jsonb_path_query('[{"a":1}]', 'lax $.**.a')
+= 1
+= 1
+
+select jsonb_path_query('[{"a":1}]', 'strict $.**.a')
+= 1
+
+select jsonb_path_query('{"a":[{"a":1}]}', 'lax $.**.a')
+= [{"a": 1}]
+= 1
+= 1
+
+select jsonb_path_query('{"a":[1,[2,{"b":3}]]}', '$.**')
+= {"a": [1, [2, {"b": 3}]]}
+= [1, [2, {"b": 3}]]
+= 1
+= [2, {"b": 3}]
+= 2
+= {"b": 3}
+= 3
+
+select jsonb_path_query('{"a":[1,[2,{"b":3}]]}', '$.**{last}')
+= 1
+= 2
+= 3
+
+select jsonb_path_query('{"a":[1,[2,{"b":3}]]}', '$.**{2}')
+= 1
+= [2, {"b": 3}]
+
+select jsonb_path_query('{"a":[1,[2,{"b":3}]]}', '$.**{last to 2}')
+=
+
+select jsonb_path_query('{"a":[1,[2,{"b":3}]]}', '$.**{2 to last}')
+= 1
+= [2, {"b": 3}]
+= 2
+= {"b": 3}
+= 3
+
+select jsonb_path_query('{"a":1.50}', '$.a.double()')
+= 1.50
+
+select jsonb_path_query('{"a":"1.50"}', '$.a.double()')
+= 1.5
+
+select jsonb_path_query('{"a":"3.14159265358979323846"}', '$.a.double()')
+= 3.14159265358979
+
+select jsonb_path_query('{"a":"1e20"}', '$.a.double()')
+= 100000000000000000000
+
+select jsonb_path_query('{"a":"1e400"}', '$.a.double()')
+= ERROR:  22036: argument "1e400" of jsonpath item method .double() is invalid for type double precision
+
+select jsonb_path_query('{"a":"nan"}', '$.a.double()')
+= ERROR:  22036: NaN or Infinity is not allowed for jsonpath item method .double()
+
+select jsonb_path_query('"12:34:56.789"', '$.time(1)')
+= "12:34:56.8"
+
+select jsonb_path_query('"12:34:56.789"', '$.time(2147483648)')
+= ERROR:  22031: time precision of jsonpath item method .time() is out of range for type integer
+
+select jsonb_path_query('"12:34:56.789+05"', '$.time_tz(0)')
+= "12:34:57+05:00"
+
+select '$ ? (@ is(1))'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$ ? (@ starts "x")'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select '$ "x"'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select '$ $x'::jsonpath
+= ERROR:  42601: syntax error at or near "$x" of jsonpath input
+
+select '$ 1.5'::jsonpath
+= ERROR:  42601: syntax error at or near "1.5" of jsonpath input
+
+select '$ ?'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$ ? (@ == 1) &&'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select '$ ? (@ == abc)'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$ ? (@ == abc )'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$ ? (@ == abc.def)'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.a ? (@ == 1) is unknown'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$ abc'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$ ** '::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select '$ *'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select 'lax'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select 'strict'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select 'strict '::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select 'lax strict'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.a ? (@ like_regex 1)'::jsonpath
+= ERROR:  42601: syntax error at or near "1" of jsonpath input
+
+select '$.a ? (@ like_regex "x" flag 1)'::jsonpath
+= ERROR:  42601: syntax error at or near "1" of jsonpath input
+
+select 'exists ($) '::jsonpath
+= exists ($)
+
+select '(exists ($)) is unknown'::jsonpath
+= (exists ($)) is unknown
+
+select '$.**{1 to 2 to 3}'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$[1 to 2 to 3]'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$.a.decimal(1,)'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '$.a.decimal(,1)'::jsonpath
+= ERROR:  42601: syntax error at or near "," of jsonpath input
+
+select '$.a.datetime("x", "y")'::jsonpath
+= ERROR:  42601: syntax error at or near "," of jsonpath input
+
+select '+$.a'::jsonpath
+= (+$."a")
+
+select '+"a"'::jsonpath
+= (+"a")
+
+select '+(1+2)'::jsonpath
+= (+(1 + 2))
+
+select '-(1).a'::jsonpath
+= (-(1)."a")
+
+select '1 + -1'::jsonpath
+= (1 + -1)
+
+select '1 * -2'::jsonpath
+= (1 * -2)
+
+select '2 * (1 + -3)'::jsonpath
+= (2 * (1 + -3))
+
+select '$.a ? (@ == 1)[0]'::jsonpath
+= $."a"?(@ == 1)[0]
+
+select '$x y'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$"x"y'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.**{4294967295}'::jsonpath
+= ERROR:  22003: value "4294967295" is out of range for type integer
+
+select '$.**{4294967296}'::jsonpath
+= ERROR:  22003: value "4294967296" is out of range for type integer
+
+select '$.**{2147483648}'::jsonpath
+= ERROR:  22003: value "2147483648" is out of range for type integer
+
+select '$.**{0x10}'::jsonpath
+= $.**{16}
+
+select '$[1e2]'::jsonpath
+= $[100]
+
+select '1E3'::jsonpath
+= 1000
+
+select '0x'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "0x" of jsonpath input
+
+select '0b2'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '1__0'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '1_'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1_" of jsonpath input
+
+select '.e3'::jsonpath
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select '.5e3'::jsonpath
+= 500
+
+select '$.e3'::jsonpath
+= $."e3"
+
+select '$ ? (@ == .5)'::jsonpath
+= $?(@ == 0.5)
+
+select '"a" "b"'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select '$.a ? (@ == "x" starts with "y")'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$.a starts with "x" starts with "y"'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '!exists($)'::jsonpath
+= !(exists ($))
+
+select '!!($ > 1)'::jsonpath
+= ERROR:  42601: syntax error at or near "!" of jsonpath input
+
+select '! ($ > 1)'::jsonpath
+= !($ > 1)
+
+select '$ ? (!(@ > 1))'::jsonpath
+= $?(!(@ > 1))
+
+select '(($ > 1))'::jsonpath
+= ($ > 1)
+
+select '((($ > 1)) is unknown) is unknown'::jsonpath
+= (($ > 1) is unknown) is unknown
+
+select '$.datetime("yyyy").datetime()'::jsonpath
+= $.datetime("yyyy").datetime()
+
+select '$.time(1.0)'::jsonpath
+= ERROR:  42601: syntax error at or near "1.0" of jsonpath input
+
+select '$.timestamp(00)'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "00" of jsonpath input
+
+select '$.decimal(+1)'::jsonpath
+= $.decimal(1)
+
+select '$.decimal(1, +2)'::jsonpath
+= $.decimal(1,2)
+
+select '$.decimal(0x1)'::jsonpath
+= $.decimal(1)
+
+select '$.decimal(1_0)'::jsonpath
+= $.decimal(10)
+
+select '$.time(1_0)'::jsonpath
+= $.time(10)
+
+select '$.time(0x1)'::jsonpath
+= $.time(1)
+
+select '$.a'::jsonpath
+= $."a"
+
+select '$.ab'::jsonpath
+= $."ab"
+
+select '$.a\ b'::jsonpath
+= $."a b"
+
+select '$."a\u0000"'::jsonpath
+= ERROR:  22P05: unsupported Unicode escape sequence
+= DETAIL:  \u0000 cannot be converted to text.
+
+select '$.a\'::jsonpath
+= ERROR:  42601: unexpected end after backslash at or near "\" of jsonpath input
+
+select '"\'::jsonpath
+= ERROR:  42601: unexpected end after backslash at or near "\" of jsonpath input
+
+select '"\u'::jsonpath
+= ERROR:  42601: invalid Unicode escape sequence at or near "\u" of jsonpath input
+
+select '"\u{}"'::jsonpath
+= ERROR:  42601: invalid Unicode escape sequence at or near "\u{" of jsonpath input
+
+select '"\u{1234567}"'::jsonpath
+= ERROR:  42601: invalid Unicode escape sequence at or near "\u{123456" of jsonpath input
+
+select '"\u{110000}"'::jsonpath
+= ERROR:  42601: invalid Unicode code point
+
+select '"\uDE00"'::jsonpath
+= ERROR:  22P02: invalid input syntax for type jsonpath
+= DETAIL:  Unicode low surrogate must follow a high surrogate.
+
+select '"\uD83Dx"'::jsonpath
+= ERROR:  22P02: invalid input syntax for type jsonpath
+= DETAIL:  Unicode low surrogate must follow a high surrogate.
+
+select '"\uD83DA"'::jsonpath
+= ERROR:  22P02: invalid input syntax for type jsonpath
+= DETAIL:  Unicode low surrogate must follow a high surrogate.
+
+select '"\x00"'::jsonpath
+= ERROR:  22P05: unsupported Unicode escape sequence
+= DETAIL:  \u0000 cannot be converted to text.
+
+select '"\x0g"'::jsonpath
+= ERROR:  42601: invalid hexadecimal character sequence at or near "\x0" of jsonpath input
+
+select '"\xFF"'::jsonpath
+= "ÿ"
+
+select '$"xA"'::jsonpath
+= $"xA"
+
+select '$ ? (@ == $"")'::jsonpath
+= $?(@ == $"")
+
+select '$""'::jsonpath
+= $""
+
+select '$."".a'::jsonpath
+= $.""."a"
+
+select '$.a ? (@ == "\z")'::jsonpath
+= $."a"?(@ == "z")
+
+select jsonb_path_query('{"a":1}', 'strict $.b')
+= ERROR:  2203A: JSON object does not contain key "b"
+
+select jsonb_path_query('[1]', 'strict $.b')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query('1', 'strict $.*')
+= ERROR:  2203C: jsonpath wildcard member accessor can only be applied to an object
+
+select jsonb_path_query('1', 'strict $[*]')
+= ERROR:  22039: jsonpath wildcard array accessor can only be applied to an array
+
+select jsonb_path_query('1', 'strict $[0]')
+= ERROR:  22039: jsonpath array accessor can only be applied to an array
+
+select jsonb_path_query('[1]', 'strict $[1]')
+= ERROR:  22033: jsonpath array subscript is out of bounds
+
+select jsonb_path_query('[1]', 'strict $[1 to 0]')
+= ERROR:  22033: jsonpath array subscript is out of bounds
+
+select jsonb_path_query('[1]', 'lax $[1 to 0]')
+=
+
+select jsonb_path_query('[1,2,3]', 'lax $[-1 to 1]')
+= 1
+= 2
+
+select jsonb_path_query('[1,2,3]', 'lax $[2 to 5]')
+= 3
+
+select jsonb_path_query('[1,2,3]', '$["a"]')
+= ERROR:  22033: jsonpath array subscript is not a single numeric value
+
+select jsonb_path_query('[1,2,3]', '$[1.7]')
+= 2
+
+select jsonb_path_query('[1,2,3]', '$[-0.7]')
+= 1
+
+select jsonb_path_query('[1,2,3]', '$[3000000000]')
+= ERROR:  22033: jsonpath array subscript is out of integer range
+
+select jsonb_path_query('[1,2,3]', '$[$[*]]')
+= ERROR:  22033: jsonpath array subscript is not a single numeric value
+
+select jsonb_path_query('[1,2,3]', '$[last - 5]')
+=
+
+select jsonb_path_query('[1,2,3]', 'strict $[last - 5]')
+= ERROR:  22033: jsonpath array subscript is out of bounds
+
+select jsonb_path_query('[]', '$[last]')
+=
+
+select jsonb_path_query('[]', 'strict $[last]')
+= ERROR:  22033: jsonpath array subscript is out of bounds
+
+select jsonb_path_query('5', '$[last]')
+= 5
+
+select jsonb_path_query('5', '$[0,0,0]')
+= 5
+= 5
+= 5
+
+select jsonb_path_query('[1,2]', 'strict $.size()')
+= 2
+
+select jsonb_path_query('1', 'strict $.size()')
+= ERROR:  22039: jsonpath item method .size() can only be applied to an array
+
+select jsonb_path_query('1', 'lax $.size()')
+= 1
+
+select jsonb_path_query('{"a":1}', 'lax $.size()')
+= 1
+
+select jsonb_path_query('[[1,2],3]', 'lax $.size()')
+= 2
+
+select jsonb_path_query('[[1,2],3]', 'lax $[*].size()')
+= 2
+= 1
+
+select jsonb_path_query('[1, "a"]', '$[*] + 1')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query('[1]', '$ + 1')
+= 2
+
+select jsonb_path_query('[1]', 'strict $ + 1')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query('[1,2]', '$ + 1')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query('{"a":1}', '1 + $')
+= ERROR:  22038: right operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query('1', '$ / 0')
+= ERROR:  22012: division by zero
+
+select jsonb_path_query('1', '$ % 0')
+= ERROR:  22012: division by zero
+
+select jsonb_path_query('1', '$ / 0', '{}', true)
+=
+
+select jsonb_path_query('1', '$.a + 1', '{}', true)
+=
+
+select jsonb_path_query('{"a":"x"}', 'strict $.b', '{}', true)
+=
+
+select jsonb_path_query('{"a":"x"}', '$x')
+= ERROR:  42704: could not find jsonpath variable "x"
+
+select jsonb_path_query('{"a":"x"}', '$x', '{}', true)
+= ERROR:  42704: could not find jsonpath variable "x"
+
+select jsonb_path_query('{"a":"x"}', '$', '[1]')
+= ERROR:  22023: "vars" argument is not an object
+= DETAIL:  Jsonpath parameters should be encoded as key-value pairs of "vars" object.
+
+select jsonb_path_query('{"a":"x"}', '$', '1')
+= ERROR:  22023: "vars" argument is not an object
+= DETAIL:  Jsonpath parameters should be encoded as key-value pairs of "vars" object.
+
+select jsonb_path_query('{"a":"x"}', '$', 'null')
+= ERROR:  22023: "vars" argument is not an object
+= DETAIL:  Jsonpath parameters should be encoded as key-value pairs of "vars" object.
+
+select jsonb_path_query('{"a":"x"}', '$', null)
+=
+
+select jsonb_path_query('{"a":"x"}', '$', '{}', null)
+=
+
+select jsonb_path_exists('{"a":"x"}', 'strict $.b')
+= ERROR:  2203A: JSON object does not contain key "b"
+
+select jsonb_path_exists('{"a":"x"}', 'strict $.b', '{}', true)
+=
+
+select jsonb_path_exists('{"a":"x"}', 'lax $.b')
+= f
+
+select jsonb_path_exists('[1,"a"]', 'lax $[*].abs()')
+= t
+
+select jsonb_path_exists('["a",1]', 'lax $[*].abs()')
+= ERROR:  22036: jsonpath item method .abs() can only be applied to a numeric value
+
+select jsonb_path_exists('["a",1]', 'strict $[*].abs()')
+= ERROR:  22036: jsonpath item method .abs() can only be applied to a numeric value
+
+select jsonb_path_exists('{"a":"x"}', '-$.a')
+= f
+
+select jsonb_path_query('{"a":"x"}', '-$.a')
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_query('[1,"x"]', '-$[*]')
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_query('[1,2]', '-$[*]')
+= -1
+= -2
+
+select jsonb_path_query('[1,2]', '-$')
+= -1
+= -2
+
+select jsonb_path_query('[1,2]', 'strict -$')
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_match('{"a":1}', '$.a')
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_match('{"a":1}', '$.a', '{}', true)
+=
+
+select jsonb_path_match('{"a":true}', '$.a')
+= t
+
+select jsonb_path_match('{"a":null}', '$.a')
+=
+
+select jsonb_path_match('{"a":[true]}', '$.a')
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_match('{"a":[true]}', '$.a[*]')
+= t
+
+select jsonb_path_match('{"a":[true,false]}', '$.a[*]')
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_match('{"a":1}', '$.a > 0')
+= t
+
+select jsonb_path_match('{"a":"x"}', '$.a > 0')
+=
+
+select jsonb_path_match('{"a":"x"}', 'strict $.b > 0')
+=
+
+select jsonb_path_match('{"a":"x"}', 'strict $.b')
+= ERROR:  2203A: JSON object does not contain key "b"
+
+select jsonb_path_match('{"a":"x"}', 'strict $.b', '{}', true)
+=
+
+select jsonb_path_match('{"a":"x"}', '$x > 1')
+= ERROR:  42704: could not find jsonpath variable "x"
+
+select '{"a":1}'::jsonb @@ '$.a'
+=
+
+select '{"a":true}'::jsonb @@ '$.a'
+= t
+
+select '{"a":1}'::jsonb @@ 'strict $.b'
+=
+
+select '{"a":1}'::jsonb @? 'strict $.b'
+=
+
+select '{"a":1}'::jsonb @? '$.b'
+= f
+
+select '{"a":1}'::jsonb @? '$x'
+= ERROR:  42704: could not find jsonpath variable "x"
+
+select '{"a":1}'::jsonb @@ '$x > 1'
+= ERROR:  42704: could not find jsonpath variable "x"
+
+select '{"a":1}'::jsonb @? '$ ? (@.a == 1)'
+= t
+
+select '{"a":1}'::jsonb @@ '$.a == 1'
+= t
+
+select '{"a":1}'::jsonb @? '$.a == 1'
+= t
+
+select '{"a":1}'::jsonb @? '$.a == 2'
+= t
+
+select jsonb_path_query('{"a":1}', '$.a == 1')
+= true
+
+select jsonb_path_query('{"a":1}', '$.a == "x"')
+= null
+
+select jsonb_path_query('{"a":1}', '($.a == "x").type()')
+= "null"
+
+select jsonb_path_query('{"a":1}', '($.a == 1).type()')
+= "boolean"
+
+select jsonb_path_query('[1,2,3]', '$[*] ? (@ > 1)')
+= 2
+= 3
+
+select jsonb_path_query('[1,"2",3]', '$[*] ? (@ > 1)')
+= 3
+
+select jsonb_path_query('[1,"2",3]', 'strict $[*] ? (@ > 1)')
+= 3
+
+select jsonb_path_query('[{"a":[1,5]},{"a":3}]', '$[*] ? (@.a > 4)')
+= {"a": [1, 5]}
+
+select jsonb_path_query('[{"a":[1,5]},{"a":3}]', 'strict $[*] ? (@.a > 4)')
+=
+
+select jsonb_path_query('[{"a":[1,5]},{"a":3}]', 'strict $[*] ? (@.a[*] > 4)')
+= {"a": [1, 5]}
+
+select jsonb_path_query('[1,null,"a",true,[],{}]', '$[*] ? (@ == null)')
+= null
+
+select jsonb_path_query('[1,null,"a",true,[],{}]', '$[*] ? (@ != null)')
+= 1
+= "a"
+= true
+= {}
+
+select jsonb_path_query('[1,null,"a",true,[],{}]', 'strict $[*] ? (@ != null)')
+= 1
+= "a"
+= true
+= []
+= {}
+
+select jsonb_path_query('[1,null,"a",true,[],{}]', '$[*] ? ((@ == 1) is unknown)')
+= "a"
+= true
+= {}
+
+select jsonb_path_query('[1,null,"a",true,[],{}]', '$[*] ? (!(@ == 1))')
+= null
+
+select jsonb_path_query('[1,null,"a",true,[],{}]', '$[*] ? (@ == 1 || @ == "a")')
+= 1
+= "a"
+
+select jsonb_path_query('[1,null,"a",true,[],{}]', '$[*] ? (@ < true)')
+=
+
+select jsonb_path_query('[[],{}]', '$ ? (@[0] == @[1])')
+=
+
+select jsonb_path_query('["abc","abd","ab","b"]', '$[*] ? (@ starts with "ab")')
+= "abc"
+= "abd"
+= "ab"
+
+select jsonb_path_query('["abc","abd","ab","b",1]', '$[*] ? (@ starts with $x)', '{"x":"ab"}')
+= "abc"
+= "abd"
+= "ab"
+
+select jsonb_path_query('["abc","abd","ab","b",1]', '$[*] ? (@ starts with $x)', '{"x":1}')
+=
+
+select jsonb_path_query('["abc","abd","ab","b",1]', '$[*] ? ((@ starts with $x) is unknown)', '{"x":"a"}')
+= 1
+
+select jsonb_path_query('["abc","ABD","a\nb"]', '$[*] ? (@ like_regex "^ab" flag "i")')
+= "abc"
+= "ABD"
+
+select jsonb_path_query('["abc","ABD","a\nb"]', '$[*] ? (@ like_regex "a.b")')
+=
+
+select jsonb_path_query('["abc","ABD","a\nb"]', '$[*] ? (@ like_regex "a.b" flag "s")')
+= "a\nb"
+
+select jsonb_path_query('["abc","ABD","a\nb"]', '$[*] ? (@ like_regex "^b" flag "m")')
+= "a\nb"
+
+select jsonb_path_query('["a.c","abc"]', '$[*] ? (@ like_regex "a.c" flag "q")')
+= "a.c"
+
+select jsonb_path_query('["a.c","abc"]', '$[*] ? (@ like_regex "A.C" flag "qi")')
+= "a.c"
+
+select jsonb_path_query('{"a":1,"b":2}', '$.*')
+= 1
+= 2
+
+select jsonb_path_query('[{"a":1},{"b":2},3]', '$.*')
+= 1
+= 2
+
+select jsonb_path_query('[{"a":1},{"b":2},3]', 'strict $.*')
+= ERROR:  2203C: jsonpath wildcard member accessor can only be applied to an object
+
+select jsonb_path_query('[{"a":1},{"b":2},[{"c":3}]]', '$.a')
+= 1
+
+select jsonb_path_query('[{"a":1},{"b":2},[{"c":3}]]', '$[*].c')
+= 3
+
+select jsonb_path_query('[[{"a":1}]]', '$.a')
+=
+
+select jsonb_path_query('[[{"a":1}]]', '$[*].a')
+= 1
+
+select jsonb_path_query('[[{"a":1}]]', '$[*][*].a')
+= 1
+
+select jsonb_path_query('{"a":[1,2]}', '$.a.abs()')
+= 1
+= 2
+
+select jsonb_path_query('{"a":[1,[2]]}', '$.a.abs()')
+= ERROR:  22036: jsonpath item method .abs() can only be applied to a numeric value
+
+select jsonb_path_query('{"a":[-1.5,2.5]}', '$.a.floor()')
+= -2
+= 2
+
+select jsonb_path_query('{"a":[-1.5,2.5]}', '$.a.ceiling()')
+= -1
+= 3
+
+select jsonb_path_query('{"a":[-1.5,2.5]}', '$.a.abs()')
+= 1.5
+= 2.5
+
+select jsonb_path_query('[1, "a", true, null, [], {}]', '$[*].type()')
+= "number"
+= "string"
+= "boolean"
+= "null"
+= "array"
+= "object"
+
+select jsonb_path_query('[1, "a", true, null, [], {}]', '$.type()')
+= "array"
+
+select jsonb_path_query('[1, "a", true, null, [1], {"a":1}]', '$[*].size()')
+= 1
+= 1
+= 1
+= 1
+= 1
+= 1
+
+select jsonb_path_query('[1.5, "1.5", true, "true", 1, 0, "t", "off", "yes"]', '$[*].boolean()')
+= ERROR:  22036: argument "1.5" of jsonpath item method .boolean() is invalid for type boolean
+
+select jsonb_path_query('[true, "true", 1, 0, "t", "off", "yes", " on ", "o", "Y"]', '$[*].boolean()')
+= ERROR:  22036: argument " on " of jsonpath item method .boolean() is invalid for type boolean
+
+select jsonb_path_query('[1.5, "1.5", " 12 ", "0x1F", 2.5, -2.5, "1_000", 9223372036854775807, "9223372036854775808"]', '$[*].bigint()')
+= ERROR:  22036: argument "1.5" of jsonpath item method .bigint() is invalid for type bigint
+
+select jsonb_path_query('[" 12 ", "0x1F", 2.5, -2.5, "1_000", 9223372036854775807]', '$[*].bigint()')
+= 12
+= 31
+= 3
+= -3
+= 1000
+= 9223372036854775807
+
+select jsonb_path_query('["9223372036854775808"]', '$[*].bigint()')
+= ERROR:  22036: argument "9223372036854775808" of jsonpath item method .bigint() is invalid for type bigint
+
+select jsonb_path_query('[9223372036854775808]', '$[*].bigint()')
+= ERROR:  22036: argument "9223372036854775808" of jsonpath item method .bigint() is invalid for type bigint
+
+select jsonb_path_query('["1.5"]', '$[*].bigint()')
+= ERROR:  22036: argument "1.5" of jsonpath item method .bigint() is invalid for type bigint
+
+select jsonb_path_query('["1.5"]', '$[*].integer()')
+= ERROR:  22036: argument "1.5" of jsonpath item method .integer() is invalid for type integer
+
+select jsonb_path_query('[2147483647.4]', '$[*].integer()')
+= 2147483647
+
+select jsonb_path_query('[2147483647.5]', '$[*].integer()')
+= ERROR:  22036: argument "2147483647.5" of jsonpath item method .integer() is invalid for type integer
+
+select jsonb_path_query('["2147483648"]', '$[*].integer()')
+= ERROR:  22036: argument "2147483648" of jsonpath item method .integer() is invalid for type integer
+
+select jsonb_path_query('[" 1.50 ", "1e2", 1.50, "-0", "+5"]', '$[*].number()')
+= 1.50
+= 100
+= 1.50
+= 0
+= 5
+
+select jsonb_path_query('["nan"]', '$[*].number()')
+= ERROR:  22036: NaN or Infinity is not allowed for jsonpath item method .number()
+
+select jsonb_path_query('["inf"]', '$[*].decimal()')
+= ERROR:  22036: NaN or Infinity is not allowed for jsonpath item method .decimal()
+
+select jsonb_path_query('[" 1.50 ", "1e2", 1.50, 12.345]', '$[*].decimal(4,1)')
+= 1.5
+= 100.0
+= 1.5
+= 12.3
+
+select jsonb_path_query('[12.345]', '$[*].decimal(3,1)')
+= 12.3
+
+select jsonb_path_query('[12.345]', '$[*].decimal(3)')
+= 12
+
+select jsonb_path_query('[12.345]', '$[*].decimal(0)')
+= ERROR:  22023: NUMERIC precision 0 must be between 1 and 1000
+
+select jsonb_path_query('[12.345]', '$[*].decimal(1001)')
+= ERROR:  22023: NUMERIC precision 1001 must be between 1 and 1000
+
+select jsonb_path_query('[12.345]', '$[*].decimal(5, 1001)')
+= ERROR:  22023: NUMERIC scale 1001 must be between -1000 and 1000
+
+select jsonb_path_query('[12.345]', '$[*].decimal(5, -2)')
+= 0
+
+select jsonb_path_query('[1234.5]', '$[*].decimal(5, -2)')
+= 1200
+
+select jsonb_path_query('[12.345]', '$[*].decimal(2147483648)')
+= ERROR:  22036: precision of jsonpath item method .decimal() is out of range for type integer
+
+select jsonb_path_query('[12.345]', '$[*].decimal(5, 2147483648)')
+= ERROR:  22036: scale of jsonpath item method .decimal() is out of range for type integer
+
+select jsonb_path_query('[1.5, "a", true, null]', '$[*].string()')
+= ERROR:  22036: jsonpath item method .string() can only be applied to a boolean, string, numeric, or datetime value
+
+select jsonb_path_query('[1.5, "a", true]', '$[*].string()')
+= "1.5"
+= "a"
+= "true"
+
+select jsonb_path_query('[[1]]', '$[*].string()')
+= "1"
+
+select jsonb_path_query('[[1]]', 'strict $[*].string()')
+= ERROR:  22036: jsonpath item method .string() can only be applied to a boolean, string, numeric, or datetime value
+
+select jsonb_path_query('{"a":1}', '$.string()')
+= ERROR:  22036: jsonpath item method .string() can only be applied to a boolean, string, numeric, or datetime value
+
+select jsonb_path_query('[1,2]', '$.keyvalue()')
+= ERROR:  2203C: jsonpath item method .keyvalue() can only be applied to an object
+
+select jsonb_path_query('{}', '$.keyvalue()')
+=
+
+select jsonb_path_query('{"b":1,"a":[1]}', '$.keyvalue()')
+= {"id": 0, "key": "a", "value": [1]}
+= {"id": 0, "key": "b", "value": 1}
+
+select jsonb_path_query('{"b":1,"a":[1]}', '$.keyvalue().key')
+= "a"
+= "b"
+
+select jsonb_path_query('1', '$.datetime()')
+= ERROR:  22031: jsonpath item method .datetime() can only be applied to a string
+
+select jsonb_path_query('"x"', '$.datetime("yyyy")')
+= ERROR:  22007: invalid value "x" for "yyyy"
+= DETAIL:  Value must be an integer.
+
+select jsonb_path_query('"2020"', '$.datetime("yyyy")')
+= "2020-01-01"
+
+select jsonb_path_query('"2020"', '$.datetime("yyyy").type()')
+= "date"
+
+select jsonb_path_query('"12:30"', '$.datetime("HH24:MI").type()')
+= "time without time zone"
+
+select jsonb_path_query('"12:30 +05"', '$.datetime("HH24:MI TZH").type()')
+= "time with time zone"
+
+select jsonb_path_query('"12:30 +05"', '$.datetime("HH24:MI TZH")')
+= "12:30:00+05:00"
+
+select jsonb_path_query('"2020-01-01 12:30 +05:30"', '$.datetime("yyyy-mm-dd HH24:MI TZH:TZM")')
+= "2020-01-01T12:30:00+05:30"
+
+select jsonb_path_query('"2020-01-01 12:30"', '$.datetime("yyyy-mm-dd HH24:MI")')
+= "2020-01-01T12:30:00"
+
+select jsonb_path_query('"2020-01-01 12:30xx"', '$.datetime("yyyy-mm-dd HH24:MI")')
+= ERROR:  22007: trailing characters remain in input string after datetime format
+
+select jsonb_path_query('"2020-13-01"', '$.datetime("yyyy-mm-dd")')
+= ERROR:  22008: date/time field value out of range: "2020-13-01"
+
+select jsonb_path_query('"2020-13-01"', '$.datetime()')
+= ERROR:  22031: datetime format is not recognized: "2020-13-01"
+= HINT:  Use a datetime template argument to specify the input data format.
+
+select jsonb_path_query('"2020-02-30"', '$.datetime()')
+= ERROR:  22031: datetime format is not recognized: "2020-02-30"
+= HINT:  Use a datetime template argument to specify the input data format.
+
+select jsonb_path_query('"2020-01-01"', '$.datetime("yyyy-mm-dd", "x")')
+= ERROR:  42601: syntax error at or near "," of jsonpath input
+
+select * from jsonb_path_query('[1,2,3]', '$[*] ? (@ > 1)')
+= 2
+= 3
+
+select count(*) from jsonb_path_query('[1,2,3]', '$[*]')
+= 3
+
+select x from jsonb_path_query('{"a":[{"b":1},{"b":2}]}', '$.a[*].b') as x
+= 1
+= 2
+
+select jsonb_path_query('{"a":[{"b":1},{"b":2}]}', 'strict $.a[*].c', '{}', true)
+=
+
+select jsonb_path_query_tz('["2020-01-02 03:04:05+01", "2020-01-02"]', '$[*] ? (@.datetime() > "2020-01-01".datetime())')
+= "2020-01-02 03:04:05+01"
+= "2020-01-02"
+
+select jsonb_path_exists_tz('["2020-01-02 03:04:05+01"]', '$[*] ? (@.datetime() > "2020-01-01".datetime())')
+= t
+
+select jsonb_path_match_tz('["2020-01-02 03:04:05+01"]', 'exists($[*] ? (@.datetime() > "2020-01-01".datetime()))')
+= t
+
+select jsonb_path_query_first_tz('["2020-01-02 03:04:05+01"]', '$[0].timestamp()')
+= "2020-01-02T02:04:05"
+
+select jsonb_path_query_array_tz('["2020-01-02 03:04:05+01"]', '$[0].date()')
+= ["2020-01-02"]
+
+set timezone='America/New_York'; select jsonb_path_query_tz('"2020-07-02 03:04:05"', '$.timestamp_tz()')
+= "2020-07-02T03:04:05-04:00"
+
+set timezone='America/New_York'; select jsonb_path_query_tz('"2020-01-02 03:04:05"', '$.timestamp_tz()')
+= "2020-01-02T03:04:05-05:00"
+
+set timezone='America/New_York'; select jsonb_path_query_tz('"2020-07-02 03:04:05+00"', '$.timestamp()')
+= "2020-07-01T23:04:05"
+
+set timezone='+05'; select jsonb_path_query_tz('"2020-07-02"', '$.timestamp_tz()')
+= "2020-07-02T00:00:00+05:00"
+
+select jsonb_path_query('{"a":"x"}', '$.a.datetime("yyyy")', '{}', true)
+=
+
+select jsonb_path_query('{"a":"2020-13-01"}', '$.a.datetime("yyyy-mm-dd")', '{}', true)
+=
+
+select jsonb_path_query('{"a":"2020-01-01"}', '$.a.timestamp_tz()', '{}', true)
+= ERROR:  0A000: cannot convert value from date to timestamptz without time zone usage
+= HINT:  Use *_tz() function for time zone support.
+
+select jsonb_path_query('{"a":{"b":{"c":1}},"d":{"e":[{"f":2}]}}', '$.**.keyvalue()', '{}', true)
+= {"id": 0, "key": "a", "value": {"b": {"c": 1}}}
+= {"id": 0, "key": "d", "value": {"e": [{"f": 2}]}}
+= {"id": 24, "key": "b", "value": {"c": 1}}
+= {"id": 40, "key": "c", "value": 1}
+
+select jsonb_path_query('{"a":{"b":{"c":1}},"d":{"e":[{"f":2}]}}', 'lax $.**{1 to last} ? (@.type() == "object").keyvalue()')
+= {"id": 24, "key": "b", "value": {"c": 1}}
+= {"id": 40, "key": "c", "value": 1}
+= {"id": 64, "key": "e", "value": [{"f": 2}]}
+= {"id": 88, "key": "f", "value": 2}
+= {"id": 88, "key": "f", "value": 2}
+
+select jsonb_path_query('{"a":{"b":{"c":1}},"d":{"e":[{"f":2}]}}', '$.keyvalue().value.keyvalue().value.keyvalue()')
+= {"id": 30000000056, "key": "c", "value": 1}
+= {"id": 60000000064, "key": "f", "value": 2}
+
+select jsonb_path_query('{"a":{"b":{"c":1}},"d":{"e":[{"f":2}]}}', '$.d.e[0].keyvalue()')
+= {"id": 88, "key": "f", "value": 2}
+
+select jsonb_path_query('{"a":{"b":{"c":1}},"d":{"e":[{"f":2}]}}', '$x.keyvalue()', '{"x":{"p":{"q":1}}}')
+= {"id": 10000000016, "key": "p", "value": {"q": 1}}
+
+select jsonb_path_query('{"a":{"b":{"c":1}}}', '$x.p.keyvalue()', '{"x":{"p":{"q":1}},"aa":[1,2,3]}')
+= {"id": 10000000040, "key": "q", "value": 1}
+
+select jsonb_path_query('{"aaaa":123456789012345678901234567890, "b":{"x":1.0000000001}}', '$.b.keyvalue()')
+= {"id": 28, "key": "x", "value": 1.0000000001}
+
+select jsonb_path_query('{"a":1e-70, "b":{"x":1}}', '$.b.keyvalue()')
+= {"id": 36, "key": "x", "value": 1}
+
+select jsonb_path_query('{"a":1e70, "b":{"x":1}}', '$.b.keyvalue()')
+= {"id": 32, "key": "x", "value": 1}
+
+select jsonb_path_query('{"a":-0.0001, "b":{"x":1}}', '$.b.keyvalue()')
+= {"id": 32, "key": "x", "value": 1}
+
+select jsonb_path_query('{"a":"é", "b":{"x":1}}', '$.b.keyvalue()')
+= {"id": 24, "key": "x", "value": 1}
+
+select jsonb_path_query('{"b":1,"a":2,"b":3}', '$.*')
+= 2
+= 3
+
+select jsonb_path_query('{"bb":1,"a":2,"c":3}', '$.*')
+= 2
+= 3
+= 1
+
+select jsonb_path_query('1e1000', '$ / 3')
+= 3333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333
+
+select jsonb_path_query('1', '$ / 3e40')
+= 0.000000000000000000000000000000000000000033333333333333333333
+
+select jsonb_path_query('123456789012345678901234567890', '$ * $')
+= 15241578753238836750495351562536198787501905199875019052100
+
+select jsonb_path_query('-7.5', '$ % 2')
+= -1.5
+
+select jsonb_path_query('7.5', '$ % -2')
+= 1.5
+
+select jsonb_path_query('0.001', '$ % 0.0003')
+= 0.0001
+
+select jsonb_path_query('1.000', '$ + 1.00')
+= 2.000
+
+select jsonb_path_query('2', '$ / 3 * 3')
+= 2.00000000000000000001
+
+select jsonb_path_query('[1.5, -1.5, 2.5, -2.5, 0.5]', '$[*].bigint()')
+= 2
+= -2
+= 3
+= -3
+= 1
+
+select jsonb_path_query('[1.5, -1.5, 2.5, -2.5, 0.5]', '$[*].integer()')
+= 2
+= -2
+= 3
+= -3
+= 1
+
+select jsonb_path_query('[1.45, 1.55, -1.55]', '$[*].decimal(2,1)')
+= 1.5
+= 1.6
+= -1.6
+
+select jsonb_path_query('[99.95]', '$[*].decimal(3,1)')
+= ERROR:  22036: argument "99.95" of jsonpath item method .decimal() is invalid for type numeric
+
+select jsonb_path_query('[0.0123]', '$[*].decimal(2,3)')
+= 0.012
+
+select jsonb_path_query('[0.123]', '$[*].decimal(2,3)')
+= ERROR:  22036: argument "0.123" of jsonpath item method .decimal() is invalid for type numeric
+
+select jsonb_path_query('["1e-3", "  -0.5  ", "1_000.5", "0x1F", "+.5"]', '$[*].number()')
+= 0.001
+= -0.5
+= 1000.5
+= 31
+= 0.5
+
+select jsonb_path_query('["1e-3", "1_000", "0x1F", " 5"]', '$[*].double()')
+= ERROR:  22036: argument "1_000" of jsonpath item method .double() is invalid for type double precision
+
+select jsonb_path_query('["inf", "-Infinity", "NaN"]', '$[*].double()', '{}', true)
+=
+
+select jsonb_path_query('[1e300]', '$[*].double()')
+= 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+
+select jsonb_path_query('["0.1", "123456789.123456789", "1e-7", "-0"]', '$[*].double()')
+= 0.1
+= 123456789.123457
+= 0.0000001
+= 0
+
+select jsonb_path_query('["t","f","y","n","yes","no","on","off","of","1","0","TRUE","True"]', '$[*].boolean()')
+= true
+= false
+= true
+= false
+= true
+= false
+= true
+= false
+= false
+= true
+= false
+= true
+= true
+
+select jsonb_path_query('[0, 1, -1, 2147483648]', '$[*].boolean()')
+= ERROR:  22036: argument "2147483648" of jsonpath item method .boolean() is invalid for type boolean
+
+select jsonb_path_query('["a\nb", "x\nab"]', '$[*] ? (@ like_regex "^ab$" flag "m")')
+= "x\nab"
+
+select jsonb_path_query('["a\nb", "x\nab"]', '$[*] ? (@ like_regex "a.b" flag "s")')
+= "a\nb"
+
+select jsonb_path_query('["a\nb", "x\nab"]', '$[*] ? (@ like_regex "a[^x]b")')
+=
+
+select jsonb_path_query('["a.b", "a*b"]', '$[*] ? (@ like_regex "a*b" flag "q")')
+= "a*b"
+
+select jsonb_path_query('["b", "é", "e", "z"]', '$[*] ? (@ > "e")')
+= "é"
+= "z"
+
+select jsonb_path_query('["abc", "abd"]', '$[*] ? (@ starts with "")')
+= "abc"
+= "abd"
+
+select jsonb_path_query('[[1,2],[3]]', '$[*] ? (@.size() > 1)')
+=
+
+select jsonb_path_query('[[1,2],[3]]', 'strict $[*] ? (@[*] > 2)')
+= [3]
+
+select jsonb_path_query('[[1,2],[3]]', '$ ? (@[*][*] > 2)')
+= [3]
+
+select jsonb_path_query('{"a":[1,2,3]}', '$.a ? (@ > 1)')
+= 2
+= 3
+
+select jsonb_path_query('{"a":[1,2,3]}', 'strict $.a ? (@ > 1)')
+=
+
+select jsonb_path_query('{"a":[1,2,3]}', 'strict $.a[*] ? (@ > 1 && @ < 3)')
+= 2
+
+select jsonb_path_query('{"a":[1,2,3]}', '$.a[*] ? (@ == $min || @ == $max)', '{"min":1,"max":3}')
+= 1
+= 3
+
+select jsonb_path_query('{"a":[1,2,3]}', '$.a[$i to $j]', '{"i":0,"j":1}')
+= 1
+= 2
+
+select jsonb_path_query('{"a":[1,2,3]}', '$.a[$i]', '{"i":[1]}')
+= ERROR:  22033: jsonpath array subscript is not a single numeric value
+
+select jsonb_path_query('{"a":[1,2,3]}', '$.a[$i]', '{"i":"1"}')
+= ERROR:  22033: jsonpath array subscript is not a single numeric value
+
+select jsonb_path_query('{"a":[1,2,3]}', '$v', '{"v":{"k":[1,{"z":null}]}}')
+= {"k": [1, {"z": null}]}
+
+select jsonb_path_query('{"a":[1,2,3]}', '$v.k[1].z.type()', '{"v":{"k":[1,{"z":null}]}}')
+= "null"
+
+select jsonb_path_query('[1,2]', '$[*] ? (@ == $"")', '{"":2}')
+= 2
+
+select jsonb_path_exists('[1,2]', 'strict $[3]', '{}', false)
+= ERROR:  22033: jsonpath array subscript is out of bounds
+
+select jsonb_path_exists('[1,2]', 'lax $[3]')
+= f
+
+select jsonb_path_match('[true, false]', '$[0]')
+= t
+
+select jsonb_path_match('[true, false]', '$[*] ? (@ == true)')
+= t
+
+select jsonb_path_match('1', '$ > 0', '{}', true)
+= t
+
+select jsonb_path_match('1', '"x"', '{}', false)
+= ERROR:  22038: single boolean result is expected
+
+select '[1,2,3]'::jsonb @? '$[*] ? (@ > 2)'
+= t
+
+select '[1,2,3]'::jsonb @? 'strict $[5]'
+=
+
+select '[1,2,3]'::jsonb @@ '$[*] > 2'
+= t
+
+select '[1,2,3]'::jsonb @@ 'strict $[5] > 2'
+=
+
+select '[1,2,3]'::jsonb @@ '$[0]'
+=
+
+select null::jsonb @? '$'
+=
+
+select '[1]'::jsonb @? null
+=
+
+select jsonb_path_query(null, '$')
+=
+
+select jsonb_path_query_first('[1,2]', '$[5]')
+=
+
+select jsonb_path_query_first('[]', '$[*]')
+=
+
+select jsonb_path_query_array('[]', '$[*]')
+= []
+
+select jsonb_path_query_array('[{"a": [1, {"b": "x"}]}]', '$[*].a')
+= [[1, {"b": "x"}]]
+
+select pg_typeof(jsonb_path_query_array('[1]', '$'))
+= jsonb
+
+select pg_typeof(jsonb_path_query_first('[1]', '$'))
+= jsonb
+
+select pg_typeof(jsonb_path_exists('[1]', '$'))
+= boolean
+
+select pg_typeof('$'::jsonpath)
+= jsonpath
+
+select jsonb_path_query('[1]', '$[0]'::jsonpath)
+= 1
+
+select jsonb_path_query('{"a":1}', ('$.' || 'a')::jsonpath)
+= 1
+
+select '$.a'::jsonpath::text
+= $."a"
+
+select * from json_table('[{"a":1,"b":"x"},{"a":2,"b":"y"}]', '$[*]' columns (a int path '$.a', b text path '$.b'))
+= 1|x
+= 2|y
+
+select * from json_table('[{"a":1,"b":"x"},{"a":2,"b":"y"}]', '$[*] ? (@.a > 1)' columns (a int path '$.a', b text path '$.b'))
+= 2|y
+
+select * from json_table('{"items":[{"n":1},{"n":2}]}', '$.items[*]' passing 1 as lim columns (n int path '$.n', big bool exists path '$ ? (@.n > $lim)'))
+= 1|f
+= 2|t
+
+select * from json_table('[{"a":[1,2]},{"a":[3]}]', '$[*]' columns (nested path '$.a[*]' columns (v int path '$')))
+= 1
+= 2
+= 3
+
+select * from json_table('[1,2,3]', 'strict $[*]' columns (v numeric path '$ * 2'))
+= 2
+= 4
+= 6
+
+select * from json_table('[1,2,3]', '$[*]' columns (v text path '$.type()'))
+= number
+= number
+= number
+
+select * from json_table('{"a":"2020-01-02"}', '$' columns (d date path '$.a.datetime()'))
+= 2020-01-02
+
+select oid, oprname, oprkind, oprcanmerge, oprcanhash, oprleft, oprright, oprresult, oprcom, oprnegate, oprcode, oprrest, oprjoin from pg_operator where oprright = 4072 order by oid
+= 4012|@?|b|f|f|3802|4072|16|0|0|jsonb_path_exists_opr|matchingsel|matchingjoinsel
+= 4013|@@|b|f|f|3802|4072|16|0|0|jsonb_path_match_opr|matchingsel|matchingjoinsel
+
+select '[1]'::jsonb @@ '$[0] == 1'
+= t
+
+select count(*) from (select '{"a":1}'::jsonb j) s where j @? '$.a ? (@ > 0)'
+= 1
+
+select count(*) from (select '{"a":1}'::jsonb j) s where j @@ '$.a > 0'
+= 1

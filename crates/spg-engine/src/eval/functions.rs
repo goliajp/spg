@@ -8,6 +8,7 @@ use crate::eval::NO_FUNCTION_HINT;
 
 mod agg_support;
 mod body_engine;
+pub(crate) mod dt_template;
 mod function_privilege_fns;
 mod function_text;
 pub(super) mod ids;
@@ -9099,7 +9100,7 @@ fn apply_builtin_arms(
                     });
                 }
             };
-            let (y, m, d, ..) = parse_by_format(input, fmt)
+            let (y, m, d, ..) = dt_template::parse_by_format(input, fmt)
                 .map_err(|e| EvalError::TypeMismatch { detail: alloc::format!("{e}") })?;
             Ok(Value::Date(super::days_from_civil(y, m, d)))
         }
@@ -9121,7 +9122,7 @@ fn apply_builtin_arms(
                         });
                     }
                 };
-                let (y, m, d, h, mi, s, us) = parse_by_format(input, fmt)
+                let (y, m, d, h, mi, s, us) = dt_template::parse_by_format(input, fmt)
                     .map_err(|e| EvalError::TypeMismatch { detail: alloc::format!("{e}") })?;
                 let days = i64::from(super::days_from_civil(y, m, d));
                 let micros = days * 86_400_000_000
@@ -13390,7 +13391,6 @@ fn apply_builtin_arms(
         }
         ids::jsonb_insert => crate::json::insert(args).map(crate::json::canonicalize_value),
         ids::json_insert => crate::json::insert(args),
-        // v7.17.0 Phase 3.9 — PG `jsonb_path_query` family.
         // v7.37.17 (17.6 siblings) — jsonb_concat / jsonb_delete —
         // function forms of || and - operators.
         ids::jsonb_concat | ids::json_concat => {
@@ -13405,103 +13405,21 @@ fn apply_builtin_arms(
             }
             crate::json::delete_key(&args[0], &args[1])
         }
-        // v7.37.17 (17.6 siblings) — jsonb_path_exists(doc, path)
-        // returns whether the JSONPath matches at least one item.
-        // jsonb_path_match(doc, path) evaluates a boolean-predicate
-        // path (we approximate with exists — full predicate
-        // evaluation queues with the jsonpath engine widening).
-        ids::jsonb_path_exists | ids::json_path_exists => {
-            if args.len() < 2 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
-            }
-            if args[..2].iter().any(|v| matches!(v, Value::Null)) {
-                return Ok(Value::Null);
-            }
-            let vars = match args.get(2) {
-                Some(v) => crate::json::parse_path_vars(v)?,
-                None => None,
-            };
-            let q = crate::json::path_query_vars(&args[0], &args[1], vars.as_ref())?;
-            match q {
-                Value::TextArray(items) => Ok(Value::Bool(!items.is_empty())),
-                Value::Null => Ok(Value::Null),
-                _ => Ok(Value::Bool(true)),
-            }
-        }
-        ids::jsonb_path_match | ids::json_path_match => {
-            if args.len() < 2 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
-            }
-            if args[..2].iter().any(|v| matches!(v, Value::Null)) {
-                return Ok(Value::Null);
-            }
-            let vars = match args.get(2) {
-                Some(v) => crate::json::parse_path_vars(v)?,
-                None => None,
-            };
-            // v7.38 (read01, T8) — a top-level predicate (`$.a > 3`) evaluates
-            // to a real boolean; other paths fall back to any-match.
-            let pred = match crate::json::path_predicate_vars(&args[0], &args[1], vars.as_ref())
-            {
-                Err(_) => return Ok(Value::Null),
-                Ok(v) => v,
-            };
-            if let Some(b) = pred {
-                return Ok(Value::Bool(b));
-            }
-            // v7.39 (round 235) — jsonb_path_match SUPPRESSES a
-            // strict-mode refusal and answers NULL (PG18.4 probe), unlike
-            // jsonb_path_exists / _query, which raise it.
-            match crate::json::path_query_vars(&args[0], &args[1], vars.as_ref()) {
-                Err(_) => Ok(Value::Null),
-                Ok(Value::TextArray(items)) => {
-                    // If the first match is a boolean literal, use it;
-                    // otherwise treat any-match as true.
-                    match items.first() {
-                        Some(Some(s)) if s == "true" => Ok(Value::Bool(true)),
-                        Some(Some(s)) if s == "false" => Ok(Value::Bool(false)),
-                        Some(_) => Ok(Value::Bool(true)),
-                        None => Ok(Value::Bool(false)),
-                    }
-                }
-                Ok(Value::Null) => Ok(Value::Null),
-                Ok(_) => Ok(Value::Bool(true)),
-            }
-        }
-        // v7.39 (jsonpath depth) — the jsonb_path_* family takes
-        // (doc, path[, vars[, silent]]). vars is a jsonb object whose
-        // keys resolve `$name` references; silent only suppresses
-        // structural errors (our lax evaluator already does).
-        ids::jsonb_path_query | ids::json_path_query => {
-            if args.len() < 2 || args.len() > 4 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
-            }
-            let vars = match args.get(2) {
-                Some(v) => crate::json::parse_path_vars(v)?,
-                None => None,
-            };
-            crate::json::path_query_vars(&args[0], &args[1], vars.as_ref())
-        }
-        ids::jsonb_path_query_first | ids::json_path_query_first => {
-            if args.len() < 2 || args.len() > 4 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
-            }
-            let vars = match args.get(2) {
-                Some(v) => crate::json::parse_path_vars(v)?,
-                None => None,
-            };
-            crate::json::path_query_first_vars(&args[0], &args[1], vars.as_ref())
-        }
-        ids::jsonb_path_query_array | ids::json_path_query_array => {
-            if args.len() < 2 || args.len() > 4 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
-            }
-            let vars = match args.get(2) {
-                Some(v) => crate::json::parse_path_vars(v)?,
-                None => None,
-            };
-            crate::json::path_query_array_vars(&args[0], &args[1], vars.as_ref())
-        }
+        ids::jsonb_path_exists
+        | ids::json_path_exists
+        | ids::jsonb_path_match
+        | ids::json_path_match
+        | ids::jsonb_path_query
+        | ids::json_path_query
+        | ids::jsonb_path_query_first
+        | ids::json_path_query_first
+        | ids::jsonb_path_query_array
+        | ids::json_path_query_array
+        | ids::jsonb_path_exists_tz
+        | ids::jsonb_path_match_tz
+        | ids::jsonb_path_query_tz
+        | ids::jsonb_path_query_first_tz
+        | ids::jsonb_path_query_array_tz => crate::json::jsonpath::call(name, args, ctx),
         // v7.17.0 Phase 7 — INET / CIDR network helpers.
         ids::host => inet_host(args),
         ids::network => inet_network(args),
@@ -18630,24 +18548,6 @@ fn array_search_match(elem: &Value, needle: &Value) -> Result<bool, EvalError> {
     }
 }
 
-/// PG `adjust_partial_year_to_2020` (formatting.c): map a partial
-/// (< 4-digit) year field toward the 1970-2069 window. Two-digit years
-/// pivot at 70 ('70' → 1970, '69' → 2069); three-digit years fold via
-/// the same downstream ranges ('970' → 1970).
-fn adjust_partial_year_to_2020(year: i32) -> i32 {
-    if year < 70 {
-        year + 2000
-    } else if year < 100 {
-        year + 1900
-    } else if year < 520 {
-        year + 2000
-    } else if year < 1000 {
-        year + 1000
-    } else {
-        year
-    }
-}
-
 #[allow(clippy::type_complexity)]
 /// v7.39 (read01 formatting.c) — parse a standard-form Roman numeral
 /// (case-insensitive) into 1..=3999, or None when invalid. The validation
@@ -18733,372 +18633,6 @@ fn roman_numeral_to_int(input: &str) -> Option<i32> {
         i += 1;
     }
     Some(result)
-}
-
-fn parse_by_format(input: &str, fmt: &str) -> Result<(i32, u32, u32, u32, u32, u32, u32), String> {
-    const MONTHS: [&str; 12] = [
-        "JANUARY",
-        "FEBRUARY",
-        "MARCH",
-        "APRIL",
-        "MAY",
-        "JUNE",
-        "JULY",
-        "AUGUST",
-        "SEPTEMBER",
-        "OCTOBER",
-        "NOVEMBER",
-        "DECEMBER",
-    ];
-    // PG's ZERO_tm leaves the year at 0 (astronomical), which is 1 BC —
-    // a format with no year field yields 0001-01-01 ... BC.
-    let mut year: i32 = 0;
-    // Deferred year resolution: (raw value, format-token digit width). A
-    // partial (< 4-digit) field gets PG's adjust_partial_year_to_2020
-    // pivot; a `CC` century token, when present, overrides the high
-    // digits. Resolved after the parse loop so DDD sees the final year.
-    let mut year_token: Option<(i32, u8)> = None;
-    let mut century: Option<i32> = None;
-    let mut month: u32 = 1;
-    let mut day: u32 = 1;
-    let mut hour: u32 = 0;
-    let mut minute: u32 = 0;
-    let mut second: u32 = 0;
-    let mut micros: u32 = 0;
-    let mut pm_shift = false;
-    let mut is_hh12 = false;
-    // v7.37 — `DDD` day-of-year, resolved to month/day after the loop (the
-    // year may appear after DDD in the format).
-    let mut doy: Option<u32> = None;
-    // v7.39 (read01 formatting.c) — ISO week-date fields (IYYY/IW/ID):
-    // resolved post-loop; a missing ID leaves the date at the ISO week's
-    // Monday (PG). `julian` is the J token (Julian day number), which
-    // supplies the whole date.
-    let mut iso_week: Option<u32> = None;
-    let mut iso_day: Option<u32> = None;
-    let mut julian: Option<i64> = None;
-
-    let fmt_bytes: alloc::vec::Vec<char> = fmt.chars().collect();
-    let in_bytes: alloc::vec::Vec<char> = input.chars().collect();
-    let mut fi = 0usize;
-    let mut ii = 0usize;
-
-    fn starts_with_ci(hay: &[char], pos: usize, needle: &str) -> bool {
-        needle
-            .chars()
-            .enumerate()
-            .all(|(k, c)| hay.get(pos + k).is_some_and(|h| h.eq_ignore_ascii_case(&c)))
-    }
-    // PG's words for a numeric field with no digits: the next `width` input
-    // characters, and the format token as written
-    fn not_an_integer(input: &[char], at: usize, width: usize, token: &[char]) -> String {
-        let chunk: String = input.iter().skip(at).take(width).collect();
-        let token: String = token.iter().collect();
-        alloc::format!(
-            "invalid value \"{chunk}\" for \"{token}\" DETAIL: Value must be an integer."
-        )
-    }
-    fn take_digits(input: &[char], pos: &mut usize, max: usize) -> Option<u64> {
-        // v7.39 (round 246) — PG's non-FX parsing is whitespace-elastic:
-        // a numeric field skips any leading blanks in the input
-        // (`to_date('  05  03 2024','DD MM YYYY')` works).
-        while *pos < input.len() && input[*pos].is_whitespace() {
-            *pos += 1;
-        }
-        let start = *pos;
-        let mut val: u64 = 0;
-        while *pos < input.len() && *pos - start < max {
-            match input[*pos].to_digit(10) {
-                Some(d) => {
-                    val = val * 10 + u64::from(d);
-                    *pos += 1;
-                }
-                None => break,
-            }
-        }
-        if *pos == start { None } else { Some(val) }
-    }
-
-    while fi < fmt_bytes.len() {
-        // Longest-token-first matching.
-        if starts_with_ci(&fmt_bytes, fi, "IYYY") {
-            let v = take_digits(&in_bytes, &mut ii, 4)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 4, &fmt_bytes[fi..fi + 4]))?;
-            year_token = Some((v as i32, 4));
-            fi += 4;
-        } else if starts_with_ci(&fmt_bytes, fi, "IW") {
-            let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
-            iso_week = Some(v as u32);
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "ID") {
-            let v = take_digits(&in_bytes, &mut ii, 1)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 1, &fmt_bytes[fi..fi + 2]))?;
-            iso_day = Some(v as u32);
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "RM") {
-            // Roman-numeral month; the table is longest-first so VIII
-            // beats V (PG's reversed rm_months array).
-            const RM: [&str; 12] = [
-                "XII", "XI", "X", "IX", "VIII", "VII", "VI", "V", "IV", "III", "II", "I",
-            ];
-            let m = RM
-                .iter()
-                .position(|r| starts_with_ci(&in_bytes, ii, r))
-                .ok_or_else(|| alloc::format!("unrecognized roman month at position {ii}"))?;
-            month = 12 - m as u32;
-            ii += RM[m].len();
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "J") {
-            let v = take_digits(&in_bytes, &mut ii, 7)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 7, &fmt_bytes[fi..fi + 1]))?;
-            julian = Some(v as i64);
-            fi += 1;
-        } else if starts_with_ci(&fmt_bytes, fi, "YYYY") {
-            let v = take_digits(&in_bytes, &mut ii, 4)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 4, &fmt_bytes[fi..fi + 4]))?;
-            year_token = Some((v as i32, 4));
-            fi += 4;
-        } else if starts_with_ci(&fmt_bytes, fi, "YYY") {
-            let v = take_digits(&in_bytes, &mut ii, 3)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 3, &fmt_bytes[fi..fi + 3]))?;
-            year_token = Some((v as i32, 3));
-            fi += 3;
-        } else if starts_with_ci(&fmt_bytes, fi, "YY") {
-            let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
-            year_token = Some((v as i32, 2));
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "CC") {
-            // Century token. Resolved after the loop: `CC` alone gives the
-            // first year of that century ((cc-1)*100+1); combined with a
-            // 1-2 digit year it supplies the high digits.
-            let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
-            century = Some(v as i32);
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "MONTH") {
-            let rest: alloc::string::String =
-                in_bytes[ii..].iter().collect::<alloc::string::String>();
-            let upper = rest.to_ascii_uppercase();
-            let m = MONTHS
-                .iter()
-                .position(|name| upper.starts_with(name))
-                .ok_or_else(|| alloc::format!("unrecognized month name at position {ii}"))?;
-            month = m as u32 + 1;
-            ii += MONTHS[m].len();
-            fi += 5;
-        } else if starts_with_ci(&fmt_bytes, fi, "MON") {
-            let rest: alloc::string::String = in_bytes[ii..].iter().take(3).collect();
-            let upper = rest.to_ascii_uppercase();
-            let m = MONTHS
-                .iter()
-                .position(|name| name.starts_with(&upper))
-                .ok_or_else(|| alloc::format!("unrecognized month abbrev at position {ii}"))?;
-            month = m as u32 + 1;
-            ii += 3;
-            fi += 3;
-        } else if starts_with_ci(&fmt_bytes, fi, "MM") {
-            let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
-            month = v as u32;
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "DDD") {
-            // Day of year (1-366); resolved to month/day post-loop. Must
-            // precede the `DD` arm which shares the prefix.
-            let v = take_digits(&in_bytes, &mut ii, 3)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 3, &fmt_bytes[fi..fi + 3]))?;
-            doy = Some(v as u32);
-            fi += 3;
-        } else if starts_with_ci(&fmt_bytes, fi, "WW") {
-            // v7.38 (read01 sweep) — week of year (1-53). PG's WW: week 1
-            // starts on Jan 1 and every week is 7 days, so the week's first
-            // day is day-of-year (W-1)*7 + 1. Resolved to month/day post-loop
-            // via the same `doy` path as DDD.
-            let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
-            doy = Some((v as u32).saturating_sub(1) * 7 + 1);
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "DD") {
-            let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
-            day = v as u32;
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "HH24") {
-            let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 4]))?;
-            hour = v as u32;
-            fi += 4;
-        } else if starts_with_ci(&fmt_bytes, fi, "HH12") || starts_with_ci(&fmt_bytes, fi, "HH") {
-            let width = if starts_with_ci(&fmt_bytes, fi, "HH12") {
-                4
-            } else {
-                2
-            };
-            let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + width]))?;
-            hour = v as u32;
-            is_hh12 = true;
-            fi += width;
-        } else if starts_with_ci(&fmt_bytes, fi, "MI") {
-            let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
-            minute = v as u32;
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "SSSSS") || starts_with_ci(&fmt_bytes, fi, "SSSS")
-        {
-            // Seconds past midnight (0..86399).
-            let width = if starts_with_ci(&fmt_bytes, fi, "SSSSS") {
-                5
-            } else {
-                4
-            };
-            let v = take_digits(&in_bytes, &mut ii, 5)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 5, &fmt_bytes[fi..fi + width]))?;
-            let v = v as u32;
-            hour = v / 3600;
-            minute = (v / 60) % 60;
-            second = v % 60;
-            fi += width;
-        } else if starts_with_ci(&fmt_bytes, fi, "SS") {
-            let v = take_digits(&in_bytes, &mut ii, 2)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 2, &fmt_bytes[fi..fi + 2]))?;
-            second = v as u32;
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "US") {
-            let v = take_digits(&in_bytes, &mut ii, 6)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 6, &fmt_bytes[fi..fi + 2]))?;
-            micros = v as u32;
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "MS") {
-            let v = take_digits(&in_bytes, &mut ii, 3)
-                .ok_or_else(|| not_an_integer(&in_bytes, ii, 3, &fmt_bytes[fi..fi + 2]))?;
-            micros = v as u32 * 1000;
-            fi += 2;
-        } else if starts_with_ci(&fmt_bytes, fi, "A.M.") || starts_with_ci(&fmt_bytes, fi, "P.M.") {
-            if starts_with_ci(&in_bytes, ii, "P.M.") {
-                pm_shift = true;
-            }
-            ii += 4;
-            fi += 4;
-        } else if starts_with_ci(&fmt_bytes, fi, "AM") || starts_with_ci(&fmt_bytes, fi, "PM") {
-            if starts_with_ci(&in_bytes, ii, "PM") {
-                pm_shift = true;
-            }
-            ii += 2;
-            fi += 2;
-        } else {
-            // Literal separator — consume one input char. A template SPACE
-            // is elastic (round 246): it matches any run of input blanks,
-            // including none, so doubled spaces in either side don't shift
-            // the following fields.
-            if fmt_bytes[fi].is_whitespace() {
-                while ii < in_bytes.len() && in_bytes[ii].is_whitespace() {
-                    ii += 1;
-                }
-            } else if ii < in_bytes.len() {
-                ii += 1;
-            }
-            fi += 1;
-        }
-    }
-    if is_hh12 {
-        if pm_shift && hour < 12 {
-            hour += 12;
-        } else if !pm_shift && hour == 12 {
-            hour = 0;
-        }
-    }
-    // Resolve the year: a `CC` century token (alone, or supplying the high
-    // digits for a 1-2 digit year) takes priority; otherwise a partial
-    // (< 4-digit) year field is pivoted via PG's adjust_partial_year_to_2020
-    // ('70' → 1970, '69' → 2069), and a 4-digit field is taken literally.
-    match (century, year_token) {
-        (Some(cc), Some((yy, digits))) if digits <= 2 => {
-            year = (cc - 1) * 100 + yy;
-        }
-        (Some(cc), _) => {
-            year = (cc - 1) * 100 + 1;
-        }
-        (None, Some((v, digits))) => {
-            year = if digits >= 4 {
-                v
-            } else {
-                adjust_partial_year_to_2020(v)
-            };
-        }
-        (None, None) => {}
-    }
-    // v7.39 (read01 formatting.c) — a J (Julian day number) field supplies
-    // the whole date (PG's j2date); Julian day of 1970-01-01 is 2440588.
-    if let Some(j) = julian {
-        let abs = i32::try_from(j - 2_440_588)
-            .map_err(|_| alloc::string::String::from("Julian day out of range"))?;
-        let (jy, jm, jd) = super::civil_from_days(abs);
-        year = jy;
-        month = jm;
-        day = jd;
-    }
-    // v7.39 (read01 formatting.c) — resolve ISO week-date fields: the year
-    // parsed above is the ISO year; Jan 4 is always in ISO week 1, whose
-    // Monday anchors the week arithmetic. A missing ID stays at Monday.
-    if let Some(w) = iso_week
-        && julian.is_none()
-    {
-        if !(1..=53).contains(&w) {
-            return Err(alloc::format!("ISO week {w} out of range"));
-        }
-        let jan4 = super::days_from_civil(year, 1, 4);
-        let jan4_dow_mon0 = (i64::from(jan4) + 3).rem_euclid(7) as i32;
-        let week1_monday = jan4 - jan4_dow_mon0;
-        let d = iso_day.unwrap_or(1);
-        if !(1..=7).contains(&d) {
-            return Err(alloc::format!("ISO day {d} out of range"));
-        }
-        let abs = week1_monday + ((w - 1) * 7 + (d - 1)) as i32;
-        let (jy, jm, jd) = super::civil_from_days(abs);
-        year = jy;
-        month = jm;
-        day = jd;
-    }
-    // v7.37 — resolve DDD (day of year) to month/day now that the year is
-    // known (Jan 1 + doy - 1).
-    if let Some(d) = doy {
-        if !(1..=366).contains(&d) {
-            return Err(alloc::format!("day-of-year {d} out of range"));
-        }
-        let abs = super::days_from_civil(year, 1, 1) + (d as i32) - 1;
-        let (_y, m, dd) = super::civil_from_days(abs);
-        month = m;
-        day = dd;
-    }
-    // v7.39 (round 246) — PG's wording quotes the ORIGINAL input string
-    // (22008), and the day is checked against the resolved month's real
-    // length: `to_date('2024-02-30','YYYY-MM-DD')` used to roll over
-    // silently to 2024-03-01.
-    let out_of_range = || alloc::format!("date/time field value out of range: \"{input}\"");
-    if !(1..=12).contains(&month) {
-        return Err(out_of_range());
-    }
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let month_len: u32 = match month {
-        2 => {
-            if leap {
-                29
-            } else {
-                28
-            }
-        }
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    if !(1..=month_len).contains(&day) {
-        return Err(out_of_range());
-    }
-    if hour > 23 || minute > 59 || second > 60 {
-        return Err(out_of_range());
-    }
-    Ok((year, month, day, hour, minute, second, micros))
 }
 
 #[cfg(feature = "injection-points")]

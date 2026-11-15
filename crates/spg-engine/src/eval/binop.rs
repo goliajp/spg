@@ -1440,23 +1440,9 @@ fn apply_native(
             Ok(Value::Bool(a.iter().any(|x| b.iter().any(|y| x == y))))
         }
         BinOp::JsonContains => crate::json::contains(&l, &r),
-        // v7.37 — `jsonb @? jsonpath` = jsonb_path_exists: does the path
-        // return any item? Reuses the jsonpath query engine.
-        BinOp::JsonPathExists => {
-            if matches!(l, Value::Null) || matches!(r, Value::Null) {
-                Ok(Value::Null)
-            } else {
-                // v7.39 (round 235) — `@?` SUPPRESSES a strict-mode
-                // refusal and answers NULL, where jsonb_path_exists()
-                // raises it. Probed against PG18.4.
-                match crate::json::path_query(&l, &r) {
-                    Err(_) => Ok(Value::Null),
-                    Ok(Value::TextArray(items)) => Ok(Value::Bool(!items.is_empty())),
-                    Ok(Value::Null) => Ok(Value::Null),
-                    Ok(_) => Ok(Value::Bool(true)),
-                }
-            }
-        }
+        // `jsonb @? jsonpath` and `jsonb @@ jsonpath` answer NULL where
+        // the function forms would raise (they run silently)
+        BinOp::JsonPathExists => crate::json::jsonpath::exists_op(&l, &r),
         // v7.37.6-A `<@` reuses `@>` with swapped args.
         BinOp::JsonContainedBy => crate::json::contains(&r, &l),
         BinOp::JsonKeyExists => crate::json::key_exists(&l, &r),
@@ -1471,31 +1457,7 @@ fn apply_native(
         }
         BinOp::JsonKeysAny => crate::json::keys_any(&l, &r),
         BinOp::JsonKeysAll => crate::json::keys_all(&l, &r),
-        // v7.38 (read01, T8) — `jsonb @@ jsonpath` evaluates a boolean
-        // predicate (`'{"a":5}' @@ '$.a > 3'`), distinct from tsvector `@@`.
-        BinOp::TsMatch if matches!(l, Value::Json(_)) => {
-            if matches!(r, Value::Null) {
-                return Ok(Value::Null);
-            }
-            // v7.39 (round 235) — `@@` suppresses a strict-mode refusal
-            // too (same PG rule as `@?`).
-            match match crate::json::path_predicate(&l, &r) {
-                Err(_) => return Ok(Value::Null),
-                Ok(v) => v,
-            } {
-                Some(b) => Ok(Value::Bool(b)),
-                None => match crate::json::path_query(&l, &r) {
-                    Err(_) => Ok(Value::Null),
-                    Ok(Value::TextArray(items)) => Ok(Value::Bool(match items.first() {
-                        Some(Some(s)) if s == "false" => false,
-                        Some(_) => true,
-                        None => false,
-                    })),
-                    Ok(Value::Null) => Ok(Value::Null),
-                    Ok(_) => Ok(Value::Bool(true)),
-                },
-            }
-        }
+        BinOp::TsMatch if matches!(l, Value::Json(_)) => crate::json::jsonpath::match_op(&l, &r),
         // v7.12.2 — `@@` match. NULL on either side → NULL; PG
         // accepts both orderings so we normalise.
         BinOp::TsMatch => ts_match(l, r),

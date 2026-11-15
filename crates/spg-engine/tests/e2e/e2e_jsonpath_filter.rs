@@ -205,10 +205,19 @@ fn jsonpath_string_predicates() {
         ),
         "\"abc\""
     );
+    // in a jsonpath string `\d` is just `d` (PG 18.6: no match, NULL);
+    // the digit class needs `\\d`
     assert_eq!(
         text(
             &mut e,
             "SELECT jsonb_path_query_first('{\"s\":\"a1\"}', '$.s ? (@ like_regex \"[a-z]\\d\")')::text"
+        ),
+        "Null"
+    );
+    assert_eq!(
+        text(
+            &mut e,
+            "SELECT jsonb_path_query_first('{\"s\":\"a1\"}', '$.s ? (@ like_regex \"[a-z]\\\\d\")')::text"
         ),
         "\"a1\""
     );

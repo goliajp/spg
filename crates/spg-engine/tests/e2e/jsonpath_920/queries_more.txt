@@ -1,0 +1,3841 @@
+select jsonb_path_query_array('"plain"', 'strict $.b[last]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select '"plain"'::jsonb @? 'strict $.b[last]', '"plain"'::jsonb @@ 'strict $.b[last]'
+= |
+
+select jsonb_path_query_array('"plain"', 'lax $.b[0 to last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('"plain"', 'lax $.b[0 to last]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', '$.b[1, 0]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('"plain"', '$.b[1, 0]', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('"plain"', 'lax $.*', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('"plain"', 'lax $.*', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', 'strict $.**', '{"x": 1, "y z": "q"}')
+= ["plain"]
+
+select jsonb_path_match('"plain"', 'strict $.**', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('"plain"', 'lax $.**{1}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', 'lax $.**{1}', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('"plain"', '$.**{2 to last}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('"plain"', '$.**{2 to last}', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax $.**{last}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('"plain"', 'lax $.**{last}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', '$.a.b', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('"plain"', '$.a.b', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('"plain"', 'strict $.a[*].b', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_first('"plain"', 'strict $.a[*].b', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax $.a[*] ? (@.b > 0).c', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', 'strict $.a[*] ? (@.c starts with "a")', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array_tz('"plain"', 'strict $.a[*] ? (@.c starts with "a")', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('"plain"', 'lax $.a[*] ? (@.c like_regex "^a" flag "i")', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', 'lax $.a[*] ? (@.c like_regex "^a" flag "i")', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('"plain"', 'strict $[*] ? (@ == "3")', '{"x": 1, "y z": "q"}')
+= ERROR:  22039: jsonpath wildcard array accessor can only be applied to an array
+
+select jsonb_path_query_first('"plain"', 'strict $[*] ? (@ == "3")', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'strict $[*] ? (@.type() == "number")', '{"x": 1, "y z": "q"}')
+= ERROR:  22039: jsonpath wildcard array accessor can only be applied to an array
+
+select jsonb_path_match('"plain"', 'strict $[*] ? (@.type() == "number")', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22039: jsonpath wildcard array accessor can only be applied to an array
+
+select jsonb_path_query_array('"plain"', '$[*].type()', '{"x": 1, "y z": "q"}')
+= ["string"]
+
+select jsonb_path_exists('"plain"', '$[*].type()', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('"plain"', 'lax $[*].size()', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_query_first('"plain"', 'lax $[*].size()', '{"x": 1, "y z": "q"}', true)
+= 1
+
+select jsonb_path_query_array('"plain"', '$.size()', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_exists('"plain"', '$.size()', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('"plain"', 'strict $.type()', '{"x": 1, "y z": "q"}')
+= ["string"]
+
+select jsonb_path_exists('"plain"', 'strict $.type()', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('"plain"', 'lax $.n + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_exists('"plain"', 'lax $.n + 1', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query_array('"plain"', 'lax $.n * $.n', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator * is not a single numeric value
+
+select jsonb_path_exists('"plain"', 'lax $.n * $.n', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: left operand of jsonpath operator * is not a single numeric value
+
+select jsonb_path_query_array('"plain"', 'lax $.n / 7', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_query('"plain"', 'lax $.n / 7', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', '$.m / 3', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_exists('"plain"', '$.m / 3', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax $.n % 7', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator % is not a single numeric value
+
+select jsonb_path_exists('"plain"', 'lax $.n % 7', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', '$.z / $.z', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_query_first('"plain"', '$.z / $.z', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax $.s.number()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('"plain"', 'lax $.s.number()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', 'strict $.s.decimal(3,1)', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query('"plain"', 'strict $.s.decimal(3,1)', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', '$.s.decimal(4)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', '$.s.decimal(4)', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('"plain"', 'lax $.t.integer()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('"plain"', 'lax $.t.integer()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'strict $.h.bigint()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_first('"plain"', 'strict $.h.bigint()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax $.n.floor()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('"plain"', 'lax $.n.floor()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', '$.m.ceiling()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', '$.m.ceiling()', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('"plain"', '$.m.abs()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', '$.m.abs()', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('"plain"', 'strict $.n.double()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('"plain"', 'strict $.n.double()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', '$.s.double()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', '$.n.string()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', '$.n.string()', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('"plain"', '$.n.integer()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('"plain"', '$.n.integer()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('"plain"', 'lax $.n.bigint()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', 'lax $.n.bigint()', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('"plain"', '$.d[*].datetime()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('"plain"', '$.d[*].datetime()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax $.d[*].datetime().type()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('"plain"', 'lax $.d[*].datetime().type()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', 'lax $.d[*].date()', '{"x": 1, "y z": "q"}')
+= []
+
+select '"plain"'::jsonb @? 'lax $.d[*].date()', '"plain"'::jsonb @@ 'lax $.d[*].date()'
+= f|
+
+select jsonb_path_query_array('"plain"', 'strict $.d[*].timestamp()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query('"plain"', 'strict $.d[*].timestamp()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax $.d[*].time()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', '$.d[0].datetime("yyyy-mm-dd").string()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('"plain"', '$.d[0].datetime("yyyy-mm-dd").string()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', 'strict $.d[*] ? (@.datetime() > "2020-01-01".datetime())', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('"plain"', 'strict $.d[*] ? (@.datetime() > "2020-01-01".datetime())', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'strict $.keyvalue()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203C: jsonpath item method .keyvalue() can only be applied to an object
+
+select jsonb_path_exists('"plain"', 'strict $.keyvalue()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', '$.*.keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('"plain"', '$.*.keyvalue()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('"plain"', 'lax $.c.keyvalue().value', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', 'lax $.c.keyvalue().value', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('"plain"', 'lax $.a[*].keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('"plain"', 'lax $.a[*].keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', 'lax $.**.a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', 'strict exists($.a)', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_query_first('"plain"', 'strict exists($.a)', '{"x": 1, "y z": "q"}', true)
+= null
+
+select jsonb_path_query_array('"plain"', '$.a == 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_exists('"plain"', '$.a == 2', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('"plain"', '$.a > 1 && $.b[0] < 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_match('"plain"', '$.a > 1 && $.b[0] < 2', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('"plain"', 'lax !($.a == 2)', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_exists('"plain"', 'lax !($.a == 2)', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('"plain"', 'lax ($.a == "x") is unknown', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_array('"plain"', '$.b[*] > 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query('"plain"', '$.b[*] > 2', '{"x": 1, "y z": "q"}', true)
+= false
+
+select jsonb_path_query_array('"plain"', 'strict $.c.d starts with "x"', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_query_first('"plain"', 'strict $.c.d starts with "x"', '{"x": 1, "y z": "q"}', true)
+= null
+
+select jsonb_path_query_array('"plain"', 'strict $x', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_query_array('"plain"', 'lax $x + $.a', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: right operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query_array('"plain"', 'lax $.b[$x]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('"plain"', 'lax $.b[$x]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax $.b[$x to last]', '{"x": 1, "y z": "q"}')
+= []
+
+select '"plain"'::jsonb @? 'lax $.b[$x to last]', '"plain"'::jsonb @@ 'lax $.b[$x to last]'
+= f|
+
+select jsonb_path_query_array('"plain"', 'lax $ ? (@.a == $x)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('"plain"', 'lax $ ? (@.a == $x)', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', '$"y z"', '{"x": 1, "y z": "q"}')
+= ["q"]
+
+select jsonb_path_match('"plain"', '$"y z"', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax -$.b[*]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('"plain"', 'lax -$.b[*]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', '+$.a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('"plain"', '+$.a', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax -$', '{"x": 1, "y z": "q"}')
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_query_array('"plain"', '$.b.size() + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_exists('"plain"', '$.b.size() + 1', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', '$.a.**{0}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('"plain"', '$.a.**{0}', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'last', '{"x": 1, "y z": "q"}')
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select jsonb_path_match('"plain"', 'last', '{"x": 1, "y z": "q"}', true)
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select jsonb_path_query_array('"plain"', 'lax $.b[last - 1]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', 'lax $.b[last - 1]', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('"plain"', '$.b[100]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('"plain"', '$.b[100]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax $.b[-1]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', 'lax $.b[-1]', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('"plain"', 'lax $.b[1.9]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', 'lax $.b[1.9]', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('"plain"', '$.a ? (@ > 1)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('"plain"', '$.a ? (@ > 1)', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'lax $ ? (exists(@.a))', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('"plain"', 'lax $ ? (exists(@.a))', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', '$ ? (!exists(@.zz))', '{"x": 1, "y z": "q"}')
+= ["plain"]
+
+select jsonb_path_query('"plain"', '$ ? (!exists(@.zz))', '{"x": 1, "y z": "q"}', true)
+= "plain"
+
+select jsonb_path_query_array('"plain"', 'lax $.a ? (@.b ? (@ > 0) > 0)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('"plain"', '$[0].a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', '$[0].a', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('"plain"', '$.a.a.a[*].a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('"plain"', '$.a.a.a[*].a', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('"plain"', 'lax 1 + 2 * 3', '{"x": 1, "y z": "q"}')
+= [7]
+
+select jsonb_path_query_first('"plain"', 'lax 1 + 2 * 3', '{"x": 1, "y z": "q"}', true)
+= 7
+
+select jsonb_path_query_array('"plain"', 'strict (1 + 2) * 3', '{"x": 1, "y z": "q"}')
+= [9]
+
+select jsonb_path_exists('"plain"', 'strict (1 + 2) * 3', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('"plain"', 'lax 10 / 4', '{"x": 1, "y z": "q"}')
+= [2.5000000000000000]
+
+select jsonb_path_exists('"plain"', 'lax 10 / 4', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('"plain"', 'strict 10 % 4', '{"x": 1, "y z": "q"}')
+= [2]
+
+select jsonb_path_match('"plain"', 'strict 10 % 4', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'strict -10 % 3', '{"x": 1, "y z": "q"}')
+= [-1]
+
+select jsonb_path_match('"plain"', 'strict -10 % 3', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('"plain"', '1.5 * 2', '{"x": 1, "y z": "q"}')
+= [3.0]
+
+select jsonb_path_query_array_tz('"plain"', '1.5 * 2', '{"x": 1, "y z": "q"}')
+= [3.0]
+
+select jsonb_path_query_array('"plain"', 'strict 7 / 7', '{"x": 1, "y z": "q"}')
+= [1.00000000000000000000]
+
+select jsonb_path_query_array('"plain"', 'lax 1 / 3', '{"x": 1, "y z": "q"}')
+= [0.33333333333333333333]
+
+select '"plain"'::jsonb @? 'lax 1 / 3', '"plain"'::jsonb @@ 'lax 1 / 3'
+= t|
+
+select jsonb_path_query_array('"plain"', 'strict 2.0 / 3', '{"x": 1, "y z": "q"}')
+= [0.66666666666666666667]
+
+select jsonb_path_query_first('"plain"', 'strict 2.0 / 3', '{"x": 1, "y z": "q"}', true)
+= 0.66666666666666666667
+
+select jsonb_path_query_array('"plain"', '1000000 / 3', '{"x": 1, "y z": "q"}')
+= [333333.333333333333]
+
+select jsonb_path_query_array_tz('"plain"', '1000000 / 3', '{"x": 1, "y z": "q"}')
+= [333333.333333333333]
+
+select jsonb_path_query_array('"plain"', '0.0001 / 3', '{"x": 1, "y z": "q"}')
+= [0.000033333333333333333333]
+
+select jsonb_path_match('"plain"', '0.0001 / 3', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('"plain"', 'strict 1e30 / 7', '{"x": 1, "y z": "q"}')
+= [142857142857142857142857142857]
+
+select '"plain"'::jsonb @? 'strict 1e30 / 7', '"plain"'::jsonb @@ 'strict 1e30 / 7'
+= t|
+
+select jsonb_path_query_array('"plain"', '"abc" starts with "ab"', '{"x": 1, "y z": "q"}')
+= [true]
+
+select '"plain"'::jsonb @? '"abc" starts with "ab"', '"plain"'::jsonb @@ '"abc" starts with "ab"'
+= t|t
+
+select jsonb_path_query_array('"plain"', 'null == null', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query_array_tz('"plain"', 'null == null', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query_array('"plain"', 'true > false', '{"x": 1, "y z": "q"}')
+= [true]
+
+select '"plain"'::jsonb @? 'true > false', '"plain"'::jsonb @@ 'true > false'
+= t|t
+
+select jsonb_path_query_array('"plain"', 'strict $.b == $.b', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_exists('"plain"', 'strict $.b == $.b', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('42', 'lax $', '{"x": 1, "y z": "q"}')
+= [42]
+
+select jsonb_path_exists('42', 'lax $', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('42', '$.a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('42', '$.a', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'strict $.b[*]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_first('42', 'strict $.b[*]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', '$.b[last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', 'lax $.b[0 to last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('42', 'lax $.b[0 to last]', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('42', 'lax $.b[1, 0]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', 'strict $.*', '{"x": 1, "y z": "q"}')
+= ERROR:  2203C: jsonpath wildcard member accessor can only be applied to an object
+
+select jsonb_path_query('42', 'strict $.*', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'lax $.**', '{"x": 1, "y z": "q"}')
+= [42]
+
+select jsonb_path_exists('42', 'lax $.**', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('42', '$.**{1}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', '$.**{2 to last}', '{"x": 1, "y z": "q"}')
+= []
+
+select '42'::jsonb @? '$.**{2 to last}', '42'::jsonb @@ '$.**{2 to last}'
+= f|
+
+select jsonb_path_query_array('42', 'lax $.**{last}', '{"x": 1, "y z": "q"}')
+= []
+
+select '42'::jsonb @? 'lax $.**{last}', '42'::jsonb @@ 'lax $.**{last}'
+= f|
+
+select jsonb_path_query_array('42', '$.a.b', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('42', '$.a.b', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'strict $.a[*].b', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('42', 'strict $.a[*].b', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('42', 'lax $.a[*] ? (@.b > 0).c', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('42', 'lax $.a[*] ? (@.b > 0).c', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('42', 'strict $.a[*] ? (@.c starts with "a")', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('42', 'strict $.a[*] ? (@.c starts with "a")', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('42', 'strict $.a[*] ? (@.c like_regex "^a" flag "i")', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('42', 'lax $[*] ? (@ == "3")', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('42', 'lax $[*] ? (@ == "3")', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('42', 'strict $[*] ? (@.type() == "number")', '{"x": 1, "y z": "q"}')
+= ERROR:  22039: jsonpath wildcard array accessor can only be applied to an array
+
+select jsonb_path_exists('42', 'strict $[*] ? (@.type() == "number")', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'strict $[*].type()', '{"x": 1, "y z": "q"}')
+= ERROR:  22039: jsonpath wildcard array accessor can only be applied to an array
+
+select '42'::jsonb @? 'strict $[*].type()', '42'::jsonb @@ 'strict $[*].type()'
+= |
+
+select jsonb_path_query_array('42', 'lax $[*].size()', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_exists('42', 'lax $[*].size()', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('42', 'lax $.size()', '{"x": 1, "y z": "q"}')
+= [1]
+
+select '42'::jsonb @? 'lax $.size()', '42'::jsonb @@ 'lax $.size()'
+= t|
+
+select jsonb_path_query_array('42', 'strict $.type()', '{"x": 1, "y z": "q"}')
+= ["number"]
+
+select jsonb_path_exists('42', 'strict $.type()', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('42', 'lax $.n + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query_array_tz('42', 'lax $.n + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query_array('42', 'lax $.n * $.n', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator * is not a single numeric value
+
+select jsonb_path_exists('42', 'lax $.n * $.n', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: left operand of jsonpath operator * is not a single numeric value
+
+select jsonb_path_query_array('42', 'strict $.n / 7', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_first('42', 'strict $.n / 7', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'lax $.m / 3', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_exists('42', 'lax $.m / 3', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'strict $.n % 7', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_match('42', 'strict $.n % 7', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'lax $.z / $.z', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_exists('42', 'lax $.z / $.z', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'lax $.s.number()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('42', 'lax $.s.number()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('42', '$.s.decimal(3,1)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('42', '$.s.decimal(3,1)', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('42', 'strict $.s.decimal(4)', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('42', 'lax $.t.integer()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', '$.h.bigint()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', '$.n.floor()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('42', '$.n.floor()', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('42', '$.m.ceiling()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('42', '$.m.ceiling()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', 'lax $.m.abs()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('42', 'lax $.m.abs()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('42', '$.n.double()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('42', '$.n.double()', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('42', 'strict $.s.double()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('42', 'strict $.s.double()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('42', 'strict $.n.string()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('42', 'strict $.n.string()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('42', 'strict $.n.integer()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_first('42', 'strict $.n.integer()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'lax $.n.bigint()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', 'strict $.d[*].datetime()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select '42'::jsonb @? 'strict $.d[*].datetime()', '42'::jsonb @@ 'strict $.d[*].datetime()'
+= |
+
+select jsonb_path_query_array('42', '$.d[*].datetime().type()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('42', '$.d[*].datetime().type()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('42', '$.d[*].date()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('42', '$.d[*].date()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', 'strict $.d[*].timestamp()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array_tz('42', 'strict $.d[*].timestamp()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('42', 'lax $.d[*].time()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('42', 'lax $.d[*].time()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', 'strict $.d[0].datetime("yyyy-mm-dd").string()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query('42', 'strict $.d[0].datetime("yyyy-mm-dd").string()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'lax $.d[*] ? (@.datetime() > "2020-01-01".datetime())', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('42', 'lax $.d[*] ? (@.datetime() > "2020-01-01".datetime())', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', 'lax $.keyvalue()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203C: jsonpath item method .keyvalue() can only be applied to an object
+
+select jsonb_path_query_array_tz('42', 'lax $.keyvalue()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203C: jsonpath item method .keyvalue() can only be applied to an object
+
+select jsonb_path_query_array('42', '$.*.keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('42', '$.*.keyvalue()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'lax $.c.keyvalue().value', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('42', 'lax $.c.keyvalue().value', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('42', 'strict $.a[*].keyvalue()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_match('42', 'strict $.a[*].keyvalue()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'strict $.**.a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('42', 'strict $.**.a', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('42', 'lax exists($.a)', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_array_tz('42', 'lax exists($.a)', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_array('42', '$.a == 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_match('42', '$.a == 2', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('42', 'strict $.a > 1 && $.b[0] < 2', '{"x": 1, "y z": "q"}')
+= [null]
+
+select '42'::jsonb @? 'strict $.a > 1 && $.b[0] < 2', '42'::jsonb @@ 'strict $.a > 1 && $.b[0] < 2'
+= t|
+
+select jsonb_path_query_array('42', 'lax !($.a == 2)', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query('42', 'lax !($.a == 2)', '{"x": 1, "y z": "q"}', true)
+= true
+
+select jsonb_path_query_array('42', 'lax ($.a == "x") is unknown', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_first('42', 'lax ($.a == "x") is unknown', '{"x": 1, "y z": "q"}', true)
+= false
+
+select jsonb_path_query_array('42', '$.b[*] > 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query('42', '$.b[*] > 2', '{"x": 1, "y z": "q"}', true)
+= false
+
+select jsonb_path_query_array('42', 'strict $.c.d starts with "x"', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_query_array_tz('42', 'strict $.c.d starts with "x"', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_query_array('42', 'strict $x', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_query('42', 'strict $x', '{"x": 1, "y z": "q"}', true)
+= 1
+
+select jsonb_path_query_array('42', '$x + $.a', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: right operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_exists('42', '$x + $.a', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', '$.b[$x]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('42', '$.b[$x]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', '$.b[$x to last]', '{"x": 1, "y z": "q"}')
+= []
+
+select '42'::jsonb @? '$.b[$x to last]', '42'::jsonb @@ '$.b[$x to last]'
+= f|
+
+select jsonb_path_query_array('42', '$ ? (@.a == $x)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('42', '$ ? (@.a == $x)', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'strict $"y z"', '{"x": 1, "y z": "q"}')
+= ["q"]
+
+select '42'::jsonb @? 'strict $"y z"', '42'::jsonb @@ 'strict $"y z"'
+= ERROR:  42704: could not find jsonpath variable "y z"
+
+select jsonb_path_query_array('42', 'lax -$.b[*]', '{"x": 1, "y z": "q"}')
+= []
+
+select '42'::jsonb @? 'lax -$.b[*]', '42'::jsonb @@ 'lax -$.b[*]'
+= f|
+
+select jsonb_path_query_array('42', '+$.a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('42', '+$.a', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'strict -$', '{"x": 1, "y z": "q"}')
+= [-42]
+
+select '42'::jsonb @? 'strict -$', '42'::jsonb @@ 'strict -$'
+= t|
+
+select jsonb_path_query_array('42', 'strict $.b.size() + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array_tz('42', 'strict $.b.size() + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('42', 'strict $.a.**{0}', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('42', 'strict $.a.**{0}', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'strict last', '{"x": 1, "y z": "q"}')
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select '42'::jsonb @? 'strict last', '42'::jsonb @@ 'strict last'
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select jsonb_path_query_array('42', '$.b[last - 1]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('42', '$.b[last - 1]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', 'lax $.b[100]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('42', 'lax $.b[100]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'strict $.b[-1]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_match('42', 'strict $.b[-1]', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('42', '$.b[1.9]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('42', '$.b[1.9]', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('42', 'strict $.a ? (@ > 1)', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_first('42', 'strict $.a ? (@ > 1)', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'lax $ ? (exists(@.a))', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('42', 'lax $ ? (exists(@.a))', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('42', '$ ? (!exists(@.zz))', '{"x": 1, "y z": "q"}')
+= [42]
+
+select jsonb_path_exists('42', '$ ? (!exists(@.zz))', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('42', 'lax $.a ? (@.b ? (@ > 0) > 0)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('42', 'strict $[0].a', '{"x": 1, "y z": "q"}')
+= ERROR:  22039: jsonpath array accessor can only be applied to an array
+
+select '42'::jsonb @? 'strict $[0].a', '42'::jsonb @@ 'strict $[0].a'
+= |
+
+select jsonb_path_query_array('42', '$.a.a.a[*].a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('42', '$.a.a.a[*].a', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('42', 'lax 1 + 2 * 3', '{"x": 1, "y z": "q"}')
+= [7]
+
+select jsonb_path_exists('42', 'lax 1 + 2 * 3', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('42', '(1 + 2) * 3', '{"x": 1, "y z": "q"}')
+= [9]
+
+select jsonb_path_match('42', '(1 + 2) * 3', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('42', 'strict 10 / 4', '{"x": 1, "y z": "q"}')
+= [2.5000000000000000]
+
+select jsonb_path_query_array('42', 'lax 10 % 4', '{"x": 1, "y z": "q"}')
+= [2]
+
+select jsonb_path_query_first('42', 'lax 10 % 4', '{"x": 1, "y z": "q"}', true)
+= 2
+
+select jsonb_path_query_array('42', 'strict -10 % 3', '{"x": 1, "y z": "q"}')
+= [-1]
+
+select jsonb_path_match('42', 'strict -10 % 3', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('42', 'strict 1.5 * 2', '{"x": 1, "y z": "q"}')
+= [3.0]
+
+select jsonb_path_query_array_tz('42', 'strict 1.5 * 2', '{"x": 1, "y z": "q"}')
+= [3.0]
+
+select jsonb_path_query_array('42', 'lax 7 / 7', '{"x": 1, "y z": "q"}')
+= [1.00000000000000000000]
+
+select jsonb_path_match('42', 'lax 7 / 7', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('42', 'lax 1 / 3', '{"x": 1, "y z": "q"}')
+= [0.33333333333333333333]
+
+select jsonb_path_exists('42', 'lax 1 / 3', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('42', 'lax 2.0 / 3', '{"x": 1, "y z": "q"}')
+= [0.66666666666666666667]
+
+select jsonb_path_query_array_tz('42', 'lax 2.0 / 3', '{"x": 1, "y z": "q"}')
+= [0.66666666666666666667]
+
+select jsonb_path_query_array('42', 'strict 1000000 / 3', '{"x": 1, "y z": "q"}')
+= [333333.333333333333]
+
+select jsonb_path_exists('42', 'strict 1000000 / 3', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('42', 'strict 0.0001 / 3', '{"x": 1, "y z": "q"}')
+= [0.000033333333333333333333]
+
+select '42'::jsonb @? 'strict 0.0001 / 3', '42'::jsonb @@ 'strict 0.0001 / 3'
+= t|
+
+select jsonb_path_query_array('42', 'strict 1e30 / 7', '{"x": 1, "y z": "q"}')
+= [142857142857142857142857142857]
+
+select jsonb_path_query_first('42', 'strict 1e30 / 7', '{"x": 1, "y z": "q"}', true)
+= 142857142857142857142857142857
+
+select jsonb_path_query_array('42', '"abc" starts with "ab"', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query_first('42', '"abc" starts with "ab"', '{"x": 1, "y z": "q"}', true)
+= true
+
+select jsonb_path_query_array('42', 'strict null == null', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_exists('42', 'strict null == null', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('42', 'strict true > false', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_exists('42', 'strict true > false', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('42', '$.b == $.b', '{"x": 1, "y z": "q"}')
+= [false]
+
+select '42'::jsonb @? '$.b == $.b', '42'::jsonb @@ '$.b == $.b'
+= t|f
+
+select jsonb_path_query_array('{}', 'strict $', '{"x": 1, "y z": "q"}')
+= [{}]
+
+select jsonb_path_query_first('{}', 'strict $', '{"x": 1, "y z": "q"}', true)
+= {}
+
+select jsonb_path_query_array('{}', '$.a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('{}', '$.a', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', '$.b[*]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{}', 'lax $.b[last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{}', 'lax $.b[last]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'lax $.b[0 to last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', 'lax $.b[0 to last]', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('{}', '$.b[1, 0]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('{}', '$.b[1, 0]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{}', 'strict $.*', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('{}', 'strict $.*', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{}', '$.**', '{"x": 1, "y z": "q"}')
+= [{}]
+
+select jsonb_path_query_array('{}', 'lax $.**{1}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', 'lax $.**{1}', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('{}', 'lax $.**{2 to last}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{}', 'lax $.**{last}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('{}', 'lax $.**{last}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{}', 'strict $.a.b', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "a"
+
+select jsonb_path_exists('{}', 'strict $.a.b', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'lax $.a[*].b', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', 'lax $.a[*].b', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{}', 'lax $.a[*] ? (@.b > 0).c', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('{}', 'lax $.a[*] ? (@.b > 0).c', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'lax $.a[*] ? (@.c starts with "a")', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', 'lax $.a[*] ? (@.c starts with "a")', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{}', '$.a[*] ? (@.c like_regex "^a" flag "i")', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('{}', '$.a[*] ? (@.c like_regex "^a" flag "i")', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'strict $[*] ? (@ == "3")', '{"x": 1, "y z": "q"}')
+= ERROR:  22039: jsonpath wildcard array accessor can only be applied to an array
+
+select '{}'::jsonb @? 'strict $[*] ? (@ == "3")', '{}'::jsonb @@ 'strict $[*] ? (@ == "3")'
+= |
+
+select jsonb_path_query_array('{}', '$[*] ? (@.type() == "number")', '{"x": 1, "y z": "q"}')
+= []
+
+select '{}'::jsonb @? '$[*] ? (@.type() == "number")', '{}'::jsonb @@ '$[*] ? (@.type() == "number")'
+= f|
+
+select jsonb_path_query_array('{}', '$[*].type()', '{"x": 1, "y z": "q"}')
+= ["object"]
+
+select jsonb_path_query_array_tz('{}', '$[*].type()', '{"x": 1, "y z": "q"}')
+= ["object"]
+
+select jsonb_path_query_array('{}', '$[*].size()', '{"x": 1, "y z": "q"}')
+= [1]
+
+select '{}'::jsonb @? '$[*].size()', '{}'::jsonb @@ '$[*].size()'
+= t|
+
+select jsonb_path_query_array('{}', 'lax $.size()', '{"x": 1, "y z": "q"}')
+= [1]
+
+select '{}'::jsonb @? 'lax $.size()', '{}'::jsonb @@ 'lax $.size()'
+= t|
+
+select jsonb_path_query_array('{}', 'lax $.type()', '{"x": 1, "y z": "q"}')
+= ["object"]
+
+select jsonb_path_exists('{}', 'lax $.type()', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('{}', 'strict $.n + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "n"
+
+select jsonb_path_query_first('{}', 'strict $.n + 1', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'strict $.n * $.n', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "n"
+
+select jsonb_path_query_first('{}', 'strict $.n * $.n', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'strict $.n / 7', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "n"
+
+select jsonb_path_match('{}', 'strict $.n / 7', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: JSON object does not contain key "n"
+
+select jsonb_path_query_array('{}', 'lax $.m / 3', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_exists('{}', 'lax $.m / 3', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_query_array('{}', 'lax $.n % 7', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator % is not a single numeric value
+
+select jsonb_path_query_first('{}', 'lax $.n % 7', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', '$.z / $.z', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_query_first('{}', '$.z / $.z', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'lax $.s.number()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('{}', 'lax $.s.number()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{}', 'strict $.s.decimal(3,1)', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "s"
+
+select jsonb_path_query('{}', 'strict $.s.decimal(3,1)', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', '$.s.decimal(4)', '{"x": 1, "y z": "q"}')
+= []
+
+select '{}'::jsonb @? '$.s.decimal(4)', '{}'::jsonb @@ '$.s.decimal(4)'
+= f|
+
+select jsonb_path_query_array('{}', 'strict $.t.integer()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "t"
+
+select jsonb_path_query_array_tz('{}', 'strict $.t.integer()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "t"
+
+select jsonb_path_query_array('{}', '$.h.bigint()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', '$.h.bigint()', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{}', 'lax $.n.floor()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', 'lax $.n.floor()', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('{}', 'lax $.m.ceiling()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{}', 'lax $.m.ceiling()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{}', 'lax $.m.abs()', '{"x": 1, "y z": "q"}')
+= []
+
+select '{}'::jsonb @? 'lax $.m.abs()', '{}'::jsonb @@ 'lax $.m.abs()'
+= f|
+
+select jsonb_path_query_array('{}', '$.n.double()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{}', '$.n.double()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{}', 'strict $.s.double()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "s"
+
+select jsonb_path_match('{}', 'strict $.s.double()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'strict $.n.string()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "n"
+
+select jsonb_path_match('{}', 'strict $.n.string()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: JSON object does not contain key "n"
+
+select jsonb_path_query_array('{}', 'strict $.n.integer()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "n"
+
+select jsonb_path_match('{}', 'strict $.n.integer()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: JSON object does not contain key "n"
+
+select jsonb_path_query_array('{}', 'lax $.n.bigint()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{}', 'lax $.n.bigint()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'lax $.d[*].datetime()', '{"x": 1, "y z": "q"}')
+= []
+
+select '{}'::jsonb @? 'lax $.d[*].datetime()', '{}'::jsonb @@ 'lax $.d[*].datetime()'
+= f|
+
+select jsonb_path_query_array('{}', '$.d[*].datetime().type()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{}', '$.d[*].datetime().type()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{}', 'lax $.d[*].date()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{}', 'lax $.d[*].date()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', '$.d[*].timestamp()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{}', '$.d[*].timestamp()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{}', 'lax $.d[*].time()', '{"x": 1, "y z": "q"}')
+= []
+
+select '{}'::jsonb @? 'lax $.d[*].time()', '{}'::jsonb @@ 'lax $.d[*].time()'
+= f|
+
+select jsonb_path_query_array('{}', 'strict $.d[0].datetime("yyyy-mm-dd").string()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "d"
+
+select jsonb_path_match('{}', 'strict $.d[0].datetime("yyyy-mm-dd").string()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', '$.d[*] ? (@.datetime() > "2020-01-01".datetime())', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', '$.d[*] ? (@.datetime() > "2020-01-01".datetime())', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{}', 'lax $.keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('{}', 'lax $.keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{}', '$.*.keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('{}', '$.*.keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{}', 'lax $.c.keyvalue().value', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('{}', 'lax $.c.keyvalue().value', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'lax $.a[*].keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', 'lax $.a[*].keyvalue()', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('{}', '$.**.a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', '$.**.a', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{}', 'lax exists($.a)', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_array_tz('{}', 'lax exists($.a)', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_array('{}', '$.a == 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_first('{}', '$.a == 2', '{"x": 1, "y z": "q"}', true)
+= false
+
+select jsonb_path_query_array('{}', '$.a > 1 && $.b[0] < 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_match('{}', '$.a > 1 && $.b[0] < 2', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('{}', 'lax !($.a == 2)', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_exists('{}', 'lax !($.a == 2)', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('{}', 'strict ($.a == "x") is unknown', '{"x": 1, "y z": "q"}')
+= [true]
+
+select '{}'::jsonb @? 'strict ($.a == "x") is unknown', '{}'::jsonb @@ 'strict ($.a == "x") is unknown'
+= t|t
+
+select jsonb_path_query_array('{}', 'strict $.b[*] > 2', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_query('{}', 'strict $.b[*] > 2', '{"x": 1, "y z": "q"}', true)
+= null
+
+select jsonb_path_query_array('{}', '$.c.d starts with "x"', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_match('{}', '$.c.d starts with "x"', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{}', '$x', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_match('{}', '$x', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'strict $x + $.a', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "a"
+
+select '{}'::jsonb @? 'strict $x + $.a', '{}'::jsonb @@ 'strict $x + $.a'
+= ERROR:  42704: could not find jsonpath variable "x"
+
+select jsonb_path_query_array('{}', '$.b[$x]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('{}', '$.b[$x]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'strict $.b[$x to last]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "b"
+
+select '{}'::jsonb @? 'strict $.b[$x to last]', '{}'::jsonb @@ 'strict $.b[$x to last]'
+= |
+
+select jsonb_path_query_array('{}', 'strict $ ? (@.a == $x)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{}', 'strict $ ? (@.a == $x)', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'lax $"y z"', '{"x": 1, "y z": "q"}')
+= ["q"]
+
+select jsonb_path_match('{}', 'lax $"y z"', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'strict -$.b[*]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "b"
+
+select jsonb_path_query_array_tz('{}', 'strict -$.b[*]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "b"
+
+select jsonb_path_query_array('{}', 'lax +$.a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', 'lax +$.a', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{}', '-$', '{"x": 1, "y z": "q"}')
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_query('{}', '-$', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'lax $.b.size() + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_exists('{}', 'lax $.b.size() + 1', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', '$.a.**{0}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('{}', '$.a.**{0}', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'last', '{"x": 1, "y z": "q"}')
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select jsonb_path_query_array('{}', '$.b[last - 1]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', '$.b[last - 1]', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('{}', '$.b[100]', '{"x": 1, "y z": "q"}')
+= []
+
+select '{}'::jsonb @? '$.b[100]', '{}'::jsonb @@ '$.b[100]'
+= f|
+
+select jsonb_path_query_array('{}', 'strict $.b[-1]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "b"
+
+select jsonb_path_query_array_tz('{}', 'strict $.b[-1]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "b"
+
+select jsonb_path_query_array('{}', '$.b[1.9]', '{"x": 1, "y z": "q"}')
+= []
+
+select '{}'::jsonb @? '$.b[1.9]', '{}'::jsonb @@ '$.b[1.9]'
+= f|
+
+select jsonb_path_query_array('{}', 'lax $.a ? (@ > 1)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{}', 'lax $.a ? (@ > 1)', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('{}', 'strict $ ? (exists(@.a))', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('{}', 'strict $ ? (exists(@.a))', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{}', 'lax $ ? (!exists(@.zz))', '{"x": 1, "y z": "q"}')
+= [{}]
+
+select jsonb_path_query_first('{}', 'lax $ ? (!exists(@.zz))', '{"x": 1, "y z": "q"}', true)
+= {}
+
+select jsonb_path_query_array('{}', '$.a ? (@.b ? (@ > 0) > 0)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('{}', '$.a ? (@.b ? (@ > 0) > 0)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{}', '$[0].a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{}', '$[0].a', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{}', 'strict $.a.a.a[*].a', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "a"
+
+select jsonb_path_query_first('{}', 'strict $.a.a.a[*].a', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'strict 1 + 2 * 3', '{"x": 1, "y z": "q"}')
+= [7]
+
+select jsonb_path_query_array('{}', '(1 + 2) * 3', '{"x": 1, "y z": "q"}')
+= [9]
+
+select jsonb_path_query_array_tz('{}', '(1 + 2) * 3', '{"x": 1, "y z": "q"}')
+= [9]
+
+select jsonb_path_query_array('{}', '10 / 4', '{"x": 1, "y z": "q"}')
+= [2.5000000000000000]
+
+select jsonb_path_exists('{}', '10 / 4', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('{}', 'strict 10 % 4', '{"x": 1, "y z": "q"}')
+= [2]
+
+select jsonb_path_match('{}', 'strict 10 % 4', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'strict -10 % 3', '{"x": 1, "y z": "q"}')
+= [-1]
+
+select jsonb_path_query_first('{}', 'strict -10 % 3', '{"x": 1, "y z": "q"}', true)
+= -1
+
+select jsonb_path_query_array('{}', 'strict 1.5 * 2', '{"x": 1, "y z": "q"}')
+= [3.0]
+
+select jsonb_path_match('{}', 'strict 1.5 * 2', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{}', 'strict 7 / 7', '{"x": 1, "y z": "q"}')
+= [1.00000000000000000000]
+
+select jsonb_path_query_first('{}', 'strict 7 / 7', '{"x": 1, "y z": "q"}', true)
+= 1.00000000000000000000
+
+select jsonb_path_query_array('{}', '1 / 3', '{"x": 1, "y z": "q"}')
+= [0.33333333333333333333]
+
+select jsonb_path_query_array('{}', '2.0 / 3', '{"x": 1, "y z": "q"}')
+= [0.66666666666666666667]
+
+select jsonb_path_match('{}', '2.0 / 3', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{}', 'lax 1000000 / 3', '{"x": 1, "y z": "q"}')
+= [333333.333333333333]
+
+select jsonb_path_query('{}', 'lax 1000000 / 3', '{"x": 1, "y z": "q"}', true)
+= 333333.333333333333
+
+select jsonb_path_query_array('{}', 'strict 0.0001 / 3', '{"x": 1, "y z": "q"}')
+= [0.000033333333333333333333]
+
+select jsonb_path_match('{}', 'strict 0.0001 / 3', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{}', 'strict 1e30 / 7', '{"x": 1, "y z": "q"}')
+= [142857142857142857142857142857]
+
+select jsonb_path_query_array_tz('{}', 'strict 1e30 / 7', '{"x": 1, "y z": "q"}')
+= [142857142857142857142857142857]
+
+select jsonb_path_query_array('{}', 'lax "abc" starts with "ab"', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_match('{}', 'lax "abc" starts with "ab"', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('{}', 'null == null', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query_first('{}', 'null == null', '{"x": 1, "y z": "q"}', true)
+= true
+
+select jsonb_path_query_array('{}', 'lax true > false', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query_array_tz('{}', 'lax true > false', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query_array('{}', 'lax $.b == $.b', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_match('{}', 'lax $.b == $.b', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('[]', '$', '{"x": 1, "y z": "q"}')
+= [[]]
+
+select jsonb_path_query_first('[]', '$', '{"x": 1, "y z": "q"}', true)
+= []
+
+select jsonb_path_query_array('[]', 'strict $.a', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select '[]'::jsonb @? 'strict $.a', '[]'::jsonb @@ 'strict $.a'
+= |
+
+select jsonb_path_query_array('[]', '$.b[*]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('[]', '$.b[*]', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('[]', 'lax $.b[last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('[]', 'lax $.b[last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('[]', '$.b[0 to last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('[]', '$.b[0 to last]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.b[1, 0]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_first('[]', 'strict $.b[1, 0]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.*', '{"x": 1, "y z": "q"}')
+= ERROR:  2203C: jsonpath wildcard member accessor can only be applied to an object
+
+select jsonb_path_match('[]', 'strict $.*', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203C: jsonpath wildcard member accessor can only be applied to an object
+
+select jsonb_path_query_array('[]', '$.**', '{"x": 1, "y z": "q"}')
+= [[]]
+
+select '[]'::jsonb @? '$.**', '[]'::jsonb @@ '$.**'
+= t|
+
+select jsonb_path_query_array('[]', '$.**{1}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('[]', '$.**{1}', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'lax $.**{2 to last}', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('[]', 'lax $.**{2 to last}', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('[]', 'strict $.**{last}', '{"x": 1, "y z": "q"}')
+= []
+
+select '[]'::jsonb @? 'strict $.**{last}', '[]'::jsonb @@ 'strict $.**{last}'
+= f|
+
+select jsonb_path_query_array('[]', 'lax $.a.b', '{"x": 1, "y z": "q"}')
+= []
+
+select '[]'::jsonb @? 'lax $.a.b', '[]'::jsonb @@ 'lax $.a.b'
+= f|
+
+select jsonb_path_query_array('[]', 'strict $.a[*].b', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('[]', 'strict $.a[*].b', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.a[*] ? (@.b > 0).c', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_first('[]', 'strict $.a[*] ? (@.b > 0).c', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'lax $.a[*] ? (@.c starts with "a")', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('[]', 'lax $.a[*] ? (@.c starts with "a")', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.a[*] ? (@.c like_regex "^a" flag "i")', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select '[]'::jsonb @? 'strict $.a[*] ? (@.c like_regex "^a" flag "i")', '[]'::jsonb @@ 'strict $.a[*] ? (@.c like_regex "^a" flag "i")'
+= |
+
+select jsonb_path_query_array('[]', '$[*] ? (@ == "3")', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('[]', '$[*] ? (@ == "3")', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('[]', 'strict $[*] ? (@.type() == "number")', '{"x": 1, "y z": "q"}')
+= []
+
+select '[]'::jsonb @? 'strict $[*] ? (@.type() == "number")', '[]'::jsonb @@ 'strict $[*] ? (@.type() == "number")'
+= f|
+
+select jsonb_path_query_array('[]', 'lax $[*].type()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('[]', 'lax $[*].type()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', '$[*].size()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('[]', '$[*].size()', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('[]', 'lax $.size()', '{"x": 1, "y z": "q"}')
+= [0]
+
+select jsonb_path_match('[]', 'lax $.size()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', '$.type()', '{"x": 1, "y z": "q"}')
+= ["array"]
+
+select jsonb_path_exists('[]', '$.type()', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('[]', '$.n + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query('[]', '$.n + 1', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.n * $.n', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_match('[]', 'strict $.n * $.n', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('[]', 'strict $.n / 7', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array_tz('[]', 'strict $.n / 7', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('[]', '$.m / 3', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_exists('[]', '$.m / 3', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_query_array('[]', 'strict $.n % 7', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query('[]', 'strict $.n % 7', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.z / $.z', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_first('[]', 'strict $.z / $.z', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', '$.s.number()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('[]', '$.s.number()', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('[]', 'strict $.s.decimal(3,1)', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_match('[]', 'strict $.s.decimal(3,1)', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', '$.s.decimal(4)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('[]', '$.s.decimal(4)', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('[]', 'lax $.t.integer()', '{"x": 1, "y z": "q"}')
+= []
+
+select '[]'::jsonb @? 'lax $.t.integer()', '[]'::jsonb @@ 'lax $.t.integer()'
+= f|
+
+select jsonb_path_query_array('[]', 'strict $.h.bigint()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('[]', 'strict $.n.floor()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_match('[]', 'strict $.n.floor()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('[]', 'lax $.m.ceiling()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('[]', 'lax $.m.ceiling()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', '$.m.abs()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('[]', '$.m.abs()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.n.double()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('[]', 'strict $.n.double()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.s.double()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('[]', 'strict $.s.double()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', '$.n.string()', '{"x": 1, "y z": "q"}')
+= []
+
+select '[]'::jsonb @? '$.n.string()', '[]'::jsonb @@ '$.n.string()'
+= f|
+
+select jsonb_path_query_array('[]', 'lax $.n.integer()', '{"x": 1, "y z": "q"}')
+= []
+
+select '[]'::jsonb @? 'lax $.n.integer()', '[]'::jsonb @@ 'lax $.n.integer()'
+= f|
+
+select jsonb_path_query_array('[]', '$.n.bigint()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('[]', '$.n.bigint()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'lax $.d[*].datetime()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('[]', 'lax $.d[*].datetime()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'lax $.d[*].datetime().type()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('[]', 'strict $.d[*].date()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_match('[]', 'strict $.d[*].date()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'lax $.d[*].timestamp()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('[]', 'lax $.d[*].timestamp()', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('[]', '$.d[*].time()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('[]', '$.d[*].time()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.d[0].datetime("yyyy-mm-dd").string()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('[]', 'lax $.d[*] ? (@.datetime() > "2020-01-01".datetime())', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('[]', 'lax $.d[*] ? (@.datetime() > "2020-01-01".datetime())', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('[]', 'strict $.keyvalue()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203C: jsonpath item method .keyvalue() can only be applied to an object
+
+select jsonb_path_query_array('[]', '$.*.keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('[]', '$.c.keyvalue().value', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('[]', '$.c.keyvalue().value', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', '$.a[*].keyvalue()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('[]', '$.a[*].keyvalue()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('[]', '$.**.a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('[]', '$.**.a', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('[]', 'exists($.a)', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_array('[]', 'lax $.a == 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_array_tz('[]', 'lax $.a == 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_array('[]', 'lax $.a > 1 && $.b[0] < 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select '[]'::jsonb @? 'lax $.a > 1 && $.b[0] < 2', '[]'::jsonb @@ 'lax $.a > 1 && $.b[0] < 2'
+= t|f
+
+select jsonb_path_query_array('[]', 'lax !($.a == 2)', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_exists('[]', 'lax !($.a == 2)', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('[]', 'strict ($.a == "x") is unknown', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_match('[]', 'strict ($.a == "x") is unknown', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('[]', 'strict $.b[*] > 2', '{"x": 1, "y z": "q"}')
+= [null]
+
+select '[]'::jsonb @? 'strict $.b[*] > 2', '[]'::jsonb @@ 'strict $.b[*] > 2'
+= t|
+
+select jsonb_path_query_array('[]', '$.c.d starts with "x"', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_match('[]', '$.c.d starts with "x"', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('[]', 'lax $x', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_query('[]', 'lax $x', '{"x": 1, "y z": "q"}', true)
+= 1
+
+select jsonb_path_query_array('[]', 'strict $x + $.a', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array_tz('[]', 'strict $x + $.a', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('[]', '$.b[$x]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('[]', '$.b[$x]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('[]', '$.b[$x to last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('[]', '$ ? (@.a == $x)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('[]', '$ ? (@.a == $x)', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('[]', 'lax $"y z"', '{"x": 1, "y z": "q"}')
+= ["q"]
+
+select jsonb_path_exists('[]', 'lax $"y z"', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('[]', '-$.b[*]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('[]', 'strict +$.a', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query('[]', 'strict +$.a', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'lax -$', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('[]', 'lax -$', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('[]', 'strict $.b.size() + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query('[]', 'strict $.b.size() + 1', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.a.**{0}', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('[]', 'strict $.a.**{0}', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query_array('[]', 'last', '{"x": 1, "y z": "q"}')
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select jsonb_path_match('[]', 'last', '{"x": 1, "y z": "q"}', true)
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select jsonb_path_query_array('[]', '$.b[last - 1]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array_tz('[]', '$.b[last - 1]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('[]', 'lax $.b[100]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('[]', 'lax $.b[100]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.b[-1]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_query('[]', 'strict $.b[-1]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $.b[1.9]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_match('[]', 'strict $.b[1.9]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', '$.a ? (@ > 1)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('[]', '$.a ? (@ > 1)', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('[]', 'strict $ ? (exists(@.a))', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('[]', 'strict $ ? (exists(@.a))', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'strict $ ? (!exists(@.zz))', '{"x": 1, "y z": "q"}')
+= []
+
+select '[]'::jsonb @? 'strict $ ? (!exists(@.zz))', '[]'::jsonb @@ 'strict $ ? (!exists(@.zz))'
+= f|
+
+select jsonb_path_query_array('[]', 'strict $.a ? (@.b ? (@ > 0) > 0)', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select '[]'::jsonb @? 'strict $.a ? (@.b ? (@ > 0) > 0)', '[]'::jsonb @@ 'strict $.a ? (@.b ? (@ > 0) > 0)'
+= |
+
+select jsonb_path_query_array('[]', 'strict $[0].a', '{"x": 1, "y z": "q"}')
+= ERROR:  22033: jsonpath array subscript is out of bounds
+
+select jsonb_path_exists('[]', 'strict $[0].a', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'lax $.a.a.a[*].a', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('[]', 'lax $.a.a.a[*].a', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('[]', 'lax 1 + 2 * 3', '{"x": 1, "y z": "q"}')
+= [7]
+
+select jsonb_path_query_array('[]', 'lax (1 + 2) * 3', '{"x": 1, "y z": "q"}')
+= [9]
+
+select '[]'::jsonb @? 'lax (1 + 2) * 3', '[]'::jsonb @@ 'lax (1 + 2) * 3'
+= t|
+
+select jsonb_path_query_array('[]', 'strict 10 / 4', '{"x": 1, "y z": "q"}')
+= [2.5000000000000000]
+
+select jsonb_path_exists('[]', 'strict 10 / 4', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('[]', 'strict 10 % 4', '{"x": 1, "y z": "q"}')
+= [2]
+
+select jsonb_path_match('[]', 'strict 10 % 4', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('[]', '-10 % 3', '{"x": 1, "y z": "q"}')
+= [-1]
+
+select jsonb_path_query_array('[]', '1.5 * 2', '{"x": 1, "y z": "q"}')
+= [3.0]
+
+select jsonb_path_match('[]', '1.5 * 2', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('[]', '7 / 7', '{"x": 1, "y z": "q"}')
+= [1.00000000000000000000]
+
+select jsonb_path_exists('[]', '7 / 7', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('[]', '1 / 3', '{"x": 1, "y z": "q"}')
+= [0.33333333333333333333]
+
+select jsonb_path_query_array('[]', '2.0 / 3', '{"x": 1, "y z": "q"}')
+= [0.66666666666666666667]
+
+select jsonb_path_match('[]', '2.0 / 3', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('[]', 'lax 1000000 / 3', '{"x": 1, "y z": "q"}')
+= [333333.333333333333]
+
+select jsonb_path_exists('[]', 'lax 1000000 / 3', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('[]', 'lax 0.0001 / 3', '{"x": 1, "y z": "q"}')
+= [0.000033333333333333333333]
+
+select jsonb_path_match('[]', 'lax 0.0001 / 3', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('[]', 'strict 1e30 / 7', '{"x": 1, "y z": "q"}')
+= [142857142857142857142857142857]
+
+select jsonb_path_exists('[]', 'strict 1e30 / 7', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('[]', '"abc" starts with "ab"', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_match('[]', '"abc" starts with "ab"', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('[]', 'null == null', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query('[]', 'null == null', '{"x": 1, "y z": "q"}', true)
+= true
+
+select jsonb_path_query_array('[]', 'lax true > false', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query_array_tz('[]', 'lax true > false', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query_array('[]', 'lax $.b == $.b', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_exists('[]', 'lax $.b == $.b', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$', '{"x": 1, "y z": "q"}')
+= [{"a": {"a": {"a": [1, {"a": 2}]}}}]
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$', '{"x": 1, "y z": "q"}', true)
+= {"a": {"a": {"a": [1, {"a": 2}]}}}
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.a', '{"x": 1, "y z": "q"}')
+= [{"a": {"a": [1, {"a": 2}]}}]
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? 'lax $.a', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ 'lax $.a'
+= t|
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.b[*]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "b"
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.b[*]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[last]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[0 to last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[0 to last]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[1, 0]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[1, 0]', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.*', '{"x": 1, "y z": "q"}')
+= [{"a": {"a": [1, {"a": 2}]}}]
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.*', '{"x": 1, "y z": "q"}', true)
+= {"a": {"a": [1, {"a": 2}]}}
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.**', '{"x": 1, "y z": "q"}')
+= [{"a": {"a": {"a": [1, {"a": 2}]}}}, {"a": {"a": [1, {"a": 2}]}}, {"a": [1, {"a": 2}]}, [1, {"a": 2}], 1, {"a": 2}, 2]
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.**', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.**{1}', '{"x": 1, "y z": "q"}')
+= [{"a": {"a": [1, {"a": 2}]}}]
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.**{1}', '{"x": 1, "y z": "q"}', true)
+= {"a": {"a": [1, {"a": 2}]}}
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.**{2 to last}', '{"x": 1, "y z": "q"}')
+= [{"a": [1, {"a": 2}]}, [1, {"a": 2}], 1, {"a": 2}, 2]
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.**{2 to last}', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.**{last}', '{"x": 1, "y z": "q"}')
+= [1, 2]
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.**{last}', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a.b', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a.b', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.a[*].b', '{"x": 1, "y z": "q"}')
+= ERROR:  22039: jsonpath wildcard array accessor can only be applied to an array
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.a[*].b', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22039: jsonpath wildcard array accessor can only be applied to an array
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a[*] ? (@.b > 0).c', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a[*] ? (@.b > 0).c', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.a[*] ? (@.c starts with "a")', '{"x": 1, "y z": "q"}')
+= []
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? 'lax $.a[*] ? (@.c starts with "a")', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ 'lax $.a[*] ? (@.c starts with "a")'
+= f|
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a[*] ? (@.c like_regex "^a" flag "i")', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a[*] ? (@.c like_regex "^a" flag "i")', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $[*] ? (@ == "3")', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $[*] ? (@ == "3")', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $[*] ? (@.type() == "number")', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $[*] ? (@.type() == "number")', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $[*].type()', '{"x": 1, "y z": "q"}')
+= ["object"]
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $[*].type()', '{"x": 1, "y z": "q"}', true)
+= "object"
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $[*].size()', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_query_array_tz('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $[*].size()', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.size()', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.size()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.type()', '{"x": 1, "y z": "q"}')
+= ["object"]
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? 'lax $.type()', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ 'lax $.type()'
+= t|
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n + 1', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.n * $.n', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator * is not a single numeric value
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.n * $.n', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.n / 7', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.n / 7', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.m / 3', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.m / 3', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n % 7', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator % is not a single numeric value
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n % 7', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.z / $.z', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.z / $.z', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.s.number()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "s"
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.s.number()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  2203A: JSON object does not contain key "s"
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.s.decimal(3,1)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.s.decimal(3,1)', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.s.decimal(4)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.s.decimal(4)', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.t.integer()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.t.integer()', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.h.bigint()', '{"x": 1, "y z": "q"}')
+= []
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? '$.h.bigint()', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ '$.h.bigint()'
+= f|
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n.floor()', '{"x": 1, "y z": "q"}')
+= []
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? 'lax $.n.floor()', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ 'lax $.n.floor()'
+= f|
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.m.ceiling()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "m"
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.m.ceiling()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.m.abs()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "m"
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.m.abs()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n.double()', '{"x": 1, "y z": "q"}')
+= []
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? 'lax $.n.double()', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ 'lax $.n.double()'
+= f|
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.s.double()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.s.double()', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n.string()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n.string()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n.integer()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n.integer()', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n.bigint()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.n.bigint()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.d[*].datetime()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.d[*].datetime()', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.d[*].datetime().type()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "d"
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.d[*].datetime().type()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.d[*].date()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "d"
+
+select jsonb_path_query_array_tz('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.d[*].date()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "d"
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.d[*].timestamp()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.d[*].timestamp()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.d[*].time()', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "d"
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.d[*].time()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.d[0].datetime("yyyy-mm-dd").string()', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.d[0].datetime("yyyy-mm-dd").string()', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.d[*] ? (@.datetime() > "2020-01-01".datetime())', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.keyvalue()', '{"x": 1, "y z": "q"}')
+= [{"id": 0, "key": "a", "value": {"a": {"a": [1, {"a": 2}]}}}]
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.keyvalue()', '{"x": 1, "y z": "q"}', true)
+= {"id": 0, "key": "a", "value": {"a": {"a": [1, {"a": 2}]}}}
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.*.keyvalue()', '{"x": 1, "y z": "q"}')
+= [{"id": 16, "key": "a", "value": {"a": [1, {"a": 2}]}}]
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.*.keyvalue()', '{"x": 1, "y z": "q"}', true)
+= {"id": 16, "key": "a", "value": {"a": [1, {"a": 2}]}}
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.c.keyvalue().value', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "c"
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.c.keyvalue().value', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a[*].keyvalue()', '{"x": 1, "y z": "q"}')
+= [{"id": 16, "key": "a", "value": {"a": [1, {"a": 2}]}}]
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a[*].keyvalue()', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.**.a', '{"x": 1, "y z": "q"}')
+= [{"a": {"a": [1, {"a": 2}]}}, {"a": [1, {"a": 2}]}, [1, {"a": 2}], 2, 2]
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.**.a', '{"x": 1, "y z": "q"}', true)
+= {"a": {"a": [1, {"a": 2}]}}
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'exists($.a)', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'exists($.a)', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.a == 2', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.a == 2', '{"x": 1, "y z": "q"}', true)
+= null
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a > 1 && $.b[0] < 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a > 1 && $.b[0] < 2', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax !($.a == 2)', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax !($.a == 2)', '{"x": 1, "y z": "q"}', true)
+= null
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax ($.a == "x") is unknown', '{"x": 1, "y z": "q"}')
+= [true]
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? 'lax ($.a == "x") is unknown', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ 'lax ($.a == "x") is unknown'
+= t|t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.b[*] > 2', '{"x": 1, "y z": "q"}')
+= [false]
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.b[*] > 2', '{"x": 1, "y z": "q"}', true)
+= false
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.c.d starts with "x"', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.c.d starts with "x"', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $x', '{"x": 1, "y z": "q"}')
+= [1]
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $x', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $x + $.a', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: right operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $x + $.a', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: right operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[$x]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[$x]', '{"x": 1, "y z": "q"}', true)
+= f
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[$x to last]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $ ? (@.a == $x)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$"y z"', '{"x": 1, "y z": "q"}')
+= ["q"]
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? '$"y z"', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ '$"y z"'
+= ERROR:  42704: could not find jsonpath variable "y z"
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax -$.b[*]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict +$.a', '{"x": 1, "y z": "q"}')
+= ERROR:  2203B: operand of unary jsonpath operator + is not a numeric value
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict +$.a', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict -$', '{"x": 1, "y z": "q"}')
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b.size() + 1', '{"x": 1, "y z": "q"}')
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b.size() + 1', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.a.**{0}', '{"x": 1, "y z": "q"}')
+= [{"a": {"a": [1, {"a": 2}]}}]
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.a.**{0}', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict last', '{"x": 1, "y z": "q"}')
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict last', '{"x": 1, "y z": "q"}', true)
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[last - 1]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[last - 1]', '{"x": 1, "y z": "q"}', false)
+= f
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.b[100]', '{"x": 1, "y z": "q"}')
+= []
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? '$.b[100]', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ '$.b[100]'
+= f|
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.b[-1]', '{"x": 1, "y z": "q"}')
+= ERROR:  2203A: JSON object does not contain key "b"
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? 'strict $.b[-1]', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ 'strict $.b[-1]'
+= |
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[1.9]', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax $.b[1.9]', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.a ? (@ > 1)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.a ? (@ > 1)', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$ ? (exists(@.a))', '{"x": 1, "y z": "q"}')
+= [{"a": {"a": {"a": [1, {"a": 2}]}}}]
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$ ? (exists(@.a))', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$ ? (!exists(@.zz))', '{"x": 1, "y z": "q"}')
+= [{"a": {"a": {"a": [1, {"a": 2}]}}}]
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? '$ ? (!exists(@.zz))', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ '$ ? (!exists(@.zz))'
+= t|
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.a ? (@.b ? (@ > 0) > 0)', '{"x": 1, "y z": "q"}')
+= []
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $[0].a', '{"x": 1, "y z": "q"}')
+= ERROR:  22039: jsonpath array accessor can only be applied to an array
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $[0].a', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22039: jsonpath array accessor can only be applied to an array
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a.a.a[*].a', '{"x": 1, "y z": "q"}')
+= [2]
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', '$.a.a.a[*].a', '{"x": 1, "y z": "q"}', true)
+= 2
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '1 + 2 * 3', '{"x": 1, "y z": "q"}')
+= [7]
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', '1 + 2 * 3', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict (1 + 2) * 3', '{"x": 1, "y z": "q"}')
+= [9]
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict (1 + 2) * 3', '{"x": 1, "y z": "q"}', true)
+=
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict 10 / 4', '{"x": 1, "y z": "q"}')
+= [2.5000000000000000]
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict 10 / 4', '{"x": 1, "y z": "q"}', true)
+= t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '10 % 4', '{"x": 1, "y z": "q"}')
+= [2]
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? '10 % 4', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ '10 % 4'
+= t|
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax -10 % 3', '{"x": 1, "y z": "q"}')
+= [-1]
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax -10 % 3', '{"x": 1, "y z": "q"}', true)
+= -1
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict 1.5 * 2', '{"x": 1, "y z": "q"}')
+= [3.0]
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict 1.5 * 2', '{"x": 1, "y z": "q"}', true)
+= 3.0
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax 7 / 7', '{"x": 1, "y z": "q"}')
+= [1.00000000000000000000]
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax 7 / 7', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict 1 / 3', '{"x": 1, "y z": "q"}')
+= [0.33333333333333333333]
+
+select jsonb_path_query_array_tz('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict 1 / 3', '{"x": 1, "y z": "q"}')
+= [0.33333333333333333333]
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '2.0 / 3', '{"x": 1, "y z": "q"}')
+= [0.66666666666666666667]
+
+select '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @? '2.0 / 3', '{"a": {"a": {"a": [1, {"a": 2}]}}}'::jsonb @@ '2.0 / 3'
+= t|
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax 1000000 / 3', '{"x": 1, "y z": "q"}')
+= [333333.333333333333]
+
+select jsonb_path_query_array_tz('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax 1000000 / 3', '{"x": 1, "y z": "q"}')
+= [333333.333333333333]
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '0.0001 / 3', '{"x": 1, "y z": "q"}')
+= [0.000033333333333333333333]
+
+select jsonb_path_match('{"a": {"a": {"a": [1, {"a": 2}]}}}', '0.0001 / 3', '{"x": 1, "y z": "q"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', '1e30 / 7', '{"x": 1, "y z": "q"}')
+= [142857142857142857142857142857]
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', '1e30 / 7', '{"x": 1, "y z": "q"}', true)
+= 142857142857142857142857142857
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax "abc" starts with "ab"', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query_first('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax "abc" starts with "ab"', '{"x": 1, "y z": "q"}', true)
+= true
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict null == null', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_query('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict null == null', '{"x": 1, "y z": "q"}', true)
+= true
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax true > false', '{"x": 1, "y z": "q"}')
+= [true]
+
+select jsonb_path_exists('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'lax true > false', '{"x": 1, "y z": "q"}', false)
+= t
+
+select jsonb_path_query_array('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.b == $.b', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_query_array_tz('{"a": {"a": {"a": [1, {"a": 2}]}}}', 'strict $.b == $.b', '{"x": 1, "y z": "q"}')
+= [null]
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $ / $.**{last}.**{last}[*] <> ) $', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select jsonb_path_match('"abcdef"', '? $.time(2)', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select jsonb_path_query_first('"abcdef"', 'strict 1e2[0, last - 1].decimal(4,1) ? (exists($.type) || $.type."c d" + $ != $.type().type % $x[$.i])', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax -$x.string().**{last}', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('"abcdef"', 'strict $ * -true.size().b', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '"s"[1 to 2].decimal(4,1).boolean() % $', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '(($) ? (($.string() >= $x.**{last}) is unknown) != 1e2) is unknown', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_first('"abcdef"', 'strict $', '{"x": 2, "y z": "a"}', true)
+= "abcdef"
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $.b starts with $x && !($.a[0].** != .5[$.i].keyvalue()) && $[0, last - 1] ? ($.size >= $) <= $.a.**{1}[*]', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $ > $.datetime()', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_query_first('"abcdef"', '0x10.**{last} * $.datetime().datetime("yyyy").number() < -0x10 * $.double() - .5 - == -($ % $).b', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', '+$ < $', '{"x": 2, "y z": "a"}', false)
+= [null]
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '(2.5.* ? ($ starts with "a") != true) is unknown', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $.**{1 to last} >= -($ ? ($.**{1 to last}[0] != $."c d"))[$.i] || exists(-$.keyvalue().floor().double())', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_array('"abcdef"', 'lax 2.5[last] <= -null[1 to 2].**', '{"x": 2, "y z": "a"}', true)
+= [false]
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $.type', '{"x": 2, "y z": "a"}', false)
+= []
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax +$[$.i][last] > -3.* % $ / -$.time(2)[$.i] - $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "%" of jsonpath input
+
+select jsonb_path_match('"abcdef"', '(+1e2.double().*) >= (($.floor())).bigint().time(2).time(2) % -1.type().decimal(4,1).**', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ starts with "a"', '{"x": 2, "y z": "a"}', false)
+= [true]
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax ($x ? ($ / $[last][0, last - 1] == -1e2).a) starts with "a"', '{"x": 2, "y z": "a"}', true)
+= f
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '$', '{"x": 2, "y z": "a"}', true)
+= [1, "a", [2, 3], {"a": {"a": 4}}]
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', '+($.b / 1.type.type() / $.timestamp_tz()[1 to 2]) ? ($[0, last - 1][last] == 0x10[*].**{1}.**{1} || $ <= @.date().size() || $[0, last - 1] * $ starts with $x)', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select jsonb_path_match('"abcdef"', '(+$x[0, last - 1].*[$.i]).type[1 to 2].datetime() == $.abs() % true[*].**{1 to last}.type', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('"abcdef"', '$ starts with $x', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_match('"abcdef"', 'strict ($ >= $.**{1} && $.a != $ && 1e2[0][*] - $.decimal().number() < $.number()) is unknown', '{"x": 2, "y z": "a"}', false)
+= f
+
+select jsonb_path_query_array('"abcdef"', 'strict $.number()[0]', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22036: argument "abcdef" of jsonpath item method .number() is invalid for type numeric
+
+select jsonb_path_query_first('"abcdef"', 'lax ($ + $ <> +$.size && $.last <= +$x[1 to 2].string().**) is unknown', '{"x": 2, "y z": "a"}', true)
+= false
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '+$ > $[0, last - 1] * 2.5.last[$.i]', '{"x": 2, "y z": "a"}', true)
+= null
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$"y z".timestamp_tz()', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('"abcdef"', 'strict -$ + -$.a ? ($[0] / $ != +$)', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$x.time(2) + $.type() - null.a[last] + $.last[0, last - 1]', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: jsonpath item method .time() can only be applied to a string
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'to ($[$.i].**) - +$', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict "s"', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '!($ starts with $x) && (1.time(2)[last]).last starts with "a"', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select jsonb_path_query_array('"abcdef"', '-3 >= $.number() + $.datetime("yyyy") / .5 ? ($[last] <= $.**{1 to last}.datetime())[$.i].time(2) / $.keyvalue().timestamp_tz().size - $[0] ? ($.b >= $.a[*][0])', '{"x": 2, "y z": "a"}', false)
+= [null]
+
+select jsonb_path_query_first('"abcdef"', 'lax $[1 to 2].**{last} / $[$.i] / $.**{1} % $.**{1} * +$ ? ($ == $).boolean() * $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22033: jsonpath array subscript is not a single numeric value
+
+select jsonb_path_query_array('"abcdef"', '$.floor() ? (+$.b[1 to 2] like_regex "^a.b" flag "q" || !($.size().b == == $)) != ($.datetime()[$.i])', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select jsonb_path_query_array('"abcdef"', 'lax exists("s".bigint() + . -$."c d".*)', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict -($ - $[$.i] + $).b like_regex "^a.b" flag "i"', '{"x": 2, "y z": "a"}', false)
+= null
+
+select jsonb_path_query_first('"abcdef"', 'strict $[0, last - 1].**{1}.datetime() * $[0].b % 1 * $ like_regex "^a.b" flag "sm"', '{"x": 2, "y z": "a"}', false)
+= null
+
+select jsonb_path_query_first('"abcdef"', 'true', '{"x": 2, "y z": "a"}', true)
+= true
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', '-$.keyvalue().datetime() - ($.string())', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict ($[0][$.i] - true * $ % [ $)', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$x.**{last}[0]', '{"x": 2, "y z": "a"}', false)
+= f
+
+select jsonb_path_match('"abcdef"', '$.datetime() ? (exists($.keyvalue().timestamp_tz().keyvalue())) ? ($ / -3.a[1 to 2] < $.type() % @.timestamp_tz().string()) like_regex "^a.b" flag "sm" || !($.last starts with $x)', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: trailing junk after numeric literal at or near "3.a" of jsonpath input
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict ($) starts with ( "a"', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ ? ($.size() % -$[0, last - 1] < (+@).abs()) ? (+($."c d").date().timestamp_tz() >= -$.bigint().datetime("yyyy")[last]).date() like_regex "^a.b" flag "iq"', '{"x": 2, "y z": "a"}', true)
+= false
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '$.type * $ + $[$.i] - $.time(2) ? ($ % @.last.string() like_regex "^a.b" flag "") ? (null <> @.*.**{1} || $[last] <= $.b.*)', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_array('"abcdef"', 'lax -1e2.floor() * -3 / $.*.date()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: right operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_exists('"abcdef"', 'lax $ - $[0, last - 1] % null / $ starts with $x && $ / null > +$.floor() && null <> [ $[$.i] || $ == $', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict -2.5[1 to 2]', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $[*].abs() + -($.size().bigint().last)[1 to 2] * $"y z".**{last} / $.decimal(4,1) - $.**', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22039: jsonpath wildcard array accessor can only be applied to an array
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '+.5', '{"x": 2, "y z": "a"}', false)
+= [0.5]
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax to exists(+$.decimal())', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict [ $.date()[0].**{1 to last} * null * ($[$.i][last].**{1 to last}) ? ("s" > $.*) - -$', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $.last.last % $.type() - +$[0]."c d" ? (($.time(2) >= $) is unknown)', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$[$.i].boolean() + -1e2 * $.type() * $x.decimal(4,1) / $', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', '$x ? ($ >= @.type) ? ($ == $[*]) - $ ? ($ == $).b - $ ? ($.date() != $) - $.type.floor()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator - is not a single numeric value
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict "s" ? (@.decimal() <= $).b - $ ? ($.last.size() == $.floor().decimal())[last] - true ? (1 > $.**{1}) + $', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_exists('"abcdef"', '+(.5.timestamp_tz().a).floor().last', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('"abcdef"', 'strict 1 ? ($[last].decimal(4,1).timestamp_tz() like_regex "^a.b" flag "q") - $.date().time(2) * "s" + .5 ? ($.decimal() <= $.abs().**{1 to last}).**{1}', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: date format is not recognized: "abcdef"
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict exists(-($[last].b.a + && $.bigint().string() - $.**.**{last})[*].type.**{1 to last})', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $.**{1}', '{"x": 2, "y z": "a"}', true)
+= [1, "a", [2, 3], {"a": {"a": 4}}]
+
+select jsonb_path_match('"abcdef"', '-$.**{1} >= $.type[1 to 2].time(2) + $ / $ % null && +.5.floor().string() ? ($[*] > +@.size().boolean()) >= $[*] ? ($ <> +$)', '{"x": 2, "y z": "a"}', false)
+= f
+
+select jsonb_path_query_array('"abcdef"', '$[last]', '{"x": 2, "y z": "a"}', true)
+= ["abcdef"]
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $ ? (!(true != $[$.i])) * -$ ? ($ < $.**{last}.date() || $.**{last} > $.b.keyvalue()).timestamp_tz() == $.size() + -$ % $.floor() - $[0].decimal()', '{"x": 2, "y z": "a"}', true)
+= null
+
+select jsonb_path_query_first('"abcdef"', 'true.decimal(4,1)', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $.**{1} - $', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('"abcdef"', '.5.last.boolean()[0] starts with "a" && !($.**{1 to last} > $.double().**{1 to last})', '{"x": 2, "y z": "a"}', false)
+= f
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ ? (exists($.floor() + $.string())) + .5 ? ($ <> @ ? ($[0] > @.decimal()))', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_query_array('"abcdef"', '$.bigint()[0, last - . 1]', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $[0]', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $.abs().datetime("yyyy")', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22036: jsonpath item method .abs() can only be applied to a numeric value
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict ($.date()) ? (!($ > 2.5.number().time(2)[1 to 2]) || ($.type)[1 to 2] > -$."c d").**{last}', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: jsonpath item method .date() can only be applied to a string
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $ ? (exists(-3)) ( != -$[*] - +($.datetime()) && $ + +$.a.**{1} == 1e2.type', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select jsonb_path_query_array('"abcdef"', 'lax $.a.floor().type', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $ % $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator % is not a single numeric value
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $.datetime() - 0x10 ? ($.**{1}.**{1 to last} > .5)[$.i] % ** $ + $ < -$[1 to 2]', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $.**{1 to last} % +($.last[*]) ? (exists($))', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator % is not a single numeric value
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$.datetime("yyyy")', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ - ** $ % $ - $', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax (+$).keyvalue()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203B: operand of unary jsonpath operator + is not a numeric value
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $[0, last - 1].**{1 to last}[0]', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $.abs() ? ((@ + .5 starts with $x) is unknown) ? ($.timestamp_tz()[last] * $.decimal().bigint().type() - $[last].**{1 to last} != $.size())', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '!(-$.keyvalue() <= +$.datetime().string() - .5)', '{"x": 2, "y z": "a"}', true)
+= null
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '2.5.a."c d".decimal(4,1)', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('"abcdef"', '$.b.b < $ ? (($ <= $.date() && $x[0] >= @) is unknown)', '{"x": 2, "y z": "a"}', true)
+= false
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $ ? ($ > $.floor()[last]).last > $ ? ($."c d" / $ + $ != $[$.i]).**{1}.**{last}', '{"x": 2, "y z": "a"}', false)
+= [false]
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', '(null.a[0]) - "s"[$.i] > $[1 to 2][1 to 2]', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '-$[0, last - 1]', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '$.abs()[0] + null.**{last} % $ / $', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('"abcdef"', '(+$.**{last}).bigint() like_regex "^a.b" flag ""', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict ($.type().string() ? (exists($.b[1 to 2] * $.boolean().*))).decimal().b', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('"abcdef"', '-3.size <> -true.**{1}.abs()', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: trailing junk after numeric literal at or near "3.s" of jsonpath input
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '1.**{last}.b.b * -0x10[*]."c d" - $.abs().size.size', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select jsonb_path_match('"abcdef"', 'strict -$ - ( $[0] starts with $x || ($) like_regex "^a.b" flag "iq"', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$[last] ? ($ / $ <= -$[0][$.i]) % "s"[0] + $x ? ($.*.a <> $).floor().type starts with "a"', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax -3[last] ? ($.b - @.*.date() <= $.boolean().**{last})', '{"x": 2, "y z": "a"}', true)
+= f
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'exists(null * $[0][0] ? - $.number())', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "-" of jsonpath input
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict ($x.datetime().decimal())[0, last - 1] ? ($ - $.**{last} starts with "a")', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $ % $ * $[0].**{1 to last} % $ like_regex "^a.b" flag "iq"', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('"abcdef"', 'strict $[*]', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax true ? ($.type > "s".b) * $ - $ / $.datetime()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator * is not a single numeric value
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax -$.a', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$[1 to 2] < $.number().**.timestamp_tz()', '{"x": 2, "y z": "a"}', true)
+= [null]
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '-$ ? == ($.string().date() * $ <> $.type.a / null.*)[last] + $ ? ($ like_regex "^a.b" flag "iq").**."c d"', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ * null.size() * -(1e2).last', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '? 2.5', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select jsonb_path_query_array('"abcdef"', 'lax 1e2[0, last - 1].number() ? ($.last <> $) * $.a - +$.*', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator * is not a single numeric value
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$ ? (($.** / @ >= -$) is unknown)[$.i]', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_match('"abcdef"', 'lax !("s".last like_regex "^a.b" flag "i")', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $.**{last}[0, last - 1]', '{"x": 2, "y z": "a"}', true)
+= f
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $.**[1 to 2].b', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_exists('"abcdef"', 'lax -$.size() != 2.5 % 2.5.last', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '(1.*.boolean()) % $ / $ <= $.size()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select jsonb_path_match('"abcdef"', 'strict (1e2)."c d" % $ + $ % $.* * $ / "s".decimal()[1 to 2][*] + $.a', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('"abcdef"', '+$.datetime() ? (($.**{1}.number() % $[*]) ? ($.last + $.size().size() <> null.time(2) * @.**{last}).datetime().date() != 2.5).abs()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: datetime format is not recognized: "abcdef"
+= HINT:  Use a datetime template argument to specify the input data format.
+
+select jsonb_path_query_array('"abcdef"', 'strict 1 * 1e2[0, last - 1].**{1} + $[0].**{last} + $.type() * $ / null + 1', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22039: jsonpath array accessor can only be applied to an array
+
+select jsonb_path_exists('"abcdef"', '$.date()', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $ - +$.string() ? ($.**{last} <= +$ ? ($.datetime("yyyy") == $.type()).b.a)', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $ "q" + $.**', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict !(!($.bigint().size() < $.last[1 to 2] / 2.5.type))', '{"x": 2, "y z": "a"}', true)
+= [null]
+
+select jsonb_path_exists('"abcdef"', 'strict $.timestamp_tz()[$.i] + $ / $.keyvalue()[$.i] % $ * ($.* / $.**[*])', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: timestamp_tz format is not recognized: "abcdef"
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '&& strict -$', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax ) $[$.i] % $ ? ($[*] <> @.**.size.**) / +-3', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '+$.number() % -"s".time(2)[0] / $.**{1} - $', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('"abcdef"', '$"y z".* * $', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_array('"abcdef"', '$.* ? (!($[$.i] <> $)) % $.**{1 to last} ? ($.a.datetime("yyyy") like_regex "^a.b" flag "i") ? (-3.floor() != @ && $ <> $.**{last})', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: trailing junk after numeric literal at or near "3.f" of jsonpath input
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $.number().timestamp_tz() < +$x * -($) ? (@ <= $.double()) + +$[*]', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('"abcdef"', '$.**{1 to last} + $.last.datetime("yyyy") like_regex "^a.b" flag "sm"', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_array('"abcdef"', 'lax +$"y z".* ? ($ <> @.keyvalue()[0, last - 1]).**{1} - 0x10 * $ ? ($.**.timestamp_tz()[0, last - 1] * @.abs() > $) starts with "a"', '{"x": 2, "y z": "a"}', true)
+= [null]
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '!(exists($.**{1}[$.i] ? ($ <= @) + true.a - $))', '{"x": 2, "y z": "a"}', true)
+= [null]
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '(!($.a[0, last - 1] + $[0, last - 1] like_regex "^a.b" flag "q")) is unknown', '{"x": 2, "y z": "a"}', false)
+= true
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict -3', '{"x": 2, "y z": "a"}', false)
+= [-3]
+
+select jsonb_path_match('"abcdef"', 'strict $."c d" starts with ( $x', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $.**{1 && to last} ? ($.size() ? (@[1 to 2] < $) < 2.5[$.i] - $.datetime()) - -3.boolean()[last]', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $ - $.boolean()[0, last - 1].** / -$ like_regex "^a.b" flag ""', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $ == $ + $.date() && !($[0, last - 1] > $.*)', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '-$.size * $.**{1} + $ + 1e2.decimal(4,1) % $.a.**{1} * +$ > $.**{1 to last} - $"y z" % $.abs() - --3.string().number() ? (@.**{1} <= $)', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: trailing junk after numeric literal at or near "3.s" of jsonpath input
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '!($ == +$.decimal()[*])', '{"x": 2, "y z": "a"}', false)
+= null
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $ ? (exists($x % $[$.i]) || ($.type()) <> @[0] % $.b) ? (!($.bigint()[0] % @ >= $.*.type())) ? (!(null >= @.bigint()[0] || $.abs() < $.size))', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $ ? ($.type ? (@ < $"y z" || $ == $).type like_regex "^a.b" flag "q")[1 to 2][$.i]', '{"x": 2, "y z": "a"}', false)
+= []
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax !(+$.type() != .5 ? ($ <= $[$.i] || $ < $.date()) ? (exists($)) ? ($ / $[last] starts with "a"))', '{"x": 2, "y z": "a"}', false)
+= null
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax ($ < $) is unknown && (1e2.**{last}[0]).decimal() ? ($[0, last - 1]."c d" > $.**{1}.*.**{1}) == ($."c d")[0] && $.b.date().timestamp_tz() <= 0x10[0, last - 1]', '{"x": 2, "y z": "a"}', false)
+= f
+
+select jsonb_path_match('"abcdef"', '? -.5[*].type', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'true + $.a[$.i]."c d" / $[0][last] % $.size.** - $[0] / $', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'exists($.date().size()[0]) && $[last].bigint().a like_regex "^a.b" flag "" || ($.double() <> $.**{1} || $ >= $) is unknown', '{"x": 2, "y z": "a"}', true)
+= true
+
+select jsonb_path_match('"abcdef"', 'strict +$ / .5 ? (($[last] == @.time(2).last) is unknown)', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203B: operand of unary jsonpath operator + is not a numeric value
+
+select jsonb_path_exists('"abcdef"', '1[*][1 to 2] / ($.datetime() ? ($.type[$.i] == $.type)[1 to 2]) ? (!($ <= $))[0] starts with "a"', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$."c d"[0].**{1 to last}', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('"abcdef"', 'lax $[1 to 2] - -$.type + $.**{1}[0] * $ % ($.**{1 to last}) > $ / +null + -$[last]', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_array('"abcdef"', 'strict $[$.i]', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ < $.floor().datetime("yyyy") - $.a . / +$."c d"[last] + $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "/" of jsonpath input
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $ ? ((-@[1 to 2]).type.* <= +$.b.type)', '{"x": 2, "y z": "a"}', false)
+= []
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict -$.number() * 1e2[*] - -3.**{1 to last}.**.datetime() - 2.5.bigint() * .5[1 to 2]', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select jsonb_path_query_array('"abcdef"', 'strict true[0].number().size', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22039: jsonpath array accessor can only be applied to an array
+
+select jsonb_path_query_array('"abcdef"', 'lax -$[*] > ($).* || !("s".**{last}.datetime("yyyy") <> $."c d") && $ + $.decimal(4,1) starts with $x', '{"x": 2, "y z": "a"}', true)
+= [null]
+
+select jsonb_path_query_first('"abcdef"', 'lax $."c d".last % $[*]', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax 0x10[0].date()', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('"abcdef"', '-$ - -true.time(2) / $.timestamp_tz().datetime("yyyy")[1 to 2] starts with "a"', '{"x": 2, "y z": "a"}', true)
+= null
+
+select jsonb_path_exists('"abcdef"', '!($ == $)', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax +$ ? ($.last starts with "a") < -$x ? ($.**{1}."c d" like_regex "^a.b" flag "i")', '{"x": 2, "y z": "a"}', true)
+= f
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '0x10.size()[1 to 2] <> $[*] && exists($.floor() + $ * $.type.a)', '{"x": 2, "y z": "a"}', true)
+= [false]
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $.last.decimal() * $ != 0x10 / true[*].**{1 to last}."c d" && 2.5.* like_regex "^a.b" flag "q" || exists(-$)', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_exists('"abcdef"', 'strict 1.b.type() == $.string().bigint().b', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.b" of jsonpath input
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$[0][0][0]', '{"x": 2, "y z": "a"}', false)
+= [{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}]
+
+select jsonb_path_exists('"abcdef"', '+(($.type / 1e2).type.type) ? (@ <> $) > +$[1 to 2] - .5[$.i] - null.size - $.timestamp_tz()', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '? true.**{1 to last}.**.string()', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict 1', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '2.5 ? ($ ? ($ >= $[$.i]) <> $.type / null[*].decimal(4,1) || -3 >= $x[last].time(2) && $.last."c d" >= $.size.timestamp_tz()).time(2)', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'exists(+$.**{1} * $.double().**{1 to last} + $.**{1} - $.decimal(4,1))', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $"y z"', '{"x": 2, "y z": "a"}', false)
+= ["a"]
+
+select jsonb_path_exists('"abcdef"', '** lax -$', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict -$.**.** - 2.5[0, last - 1].timestamp_tz().timestamp_tz() starts with "a"', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $ ? (!($ != $.decimal(4,1))).**{last} * -$.string()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22036: jsonpath item method .string() can only be applied to a boolean, string, numeric, or datetime value
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax --3 / ($ - $.decimal(4,1))', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22036: jsonpath item method .decimal() can only be applied to a string or numeric value
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $.**{1 == to last} == $.a / $.b', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax ($.b + $.*).a[1 to 2] + ($ * $.size.string().**{last}).**{1}', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $ + $.* like_regex "^a.b" flag ""', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_first('"abcdef"', '$x[$.i].**', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22033: jsonpath array subscript is not a single numeric value
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax +$.b[*] != $.**{1 to last}', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_array('"abcdef"', 'strict $.*', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203C: jsonpath wildcard member accessor can only be applied to an object
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '($x.last).* ? ($ >= -@ ? (@ >= $[0, last - 1].**{last}).floor().last) + $.**.decimal() / $ % $[$.i] / $[$.i]', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('"abcdef"', '$.date().double() * .5 ? ($ < @) + (null).type().** / $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: date format is not recognized: "abcdef"
+
+select jsonb_path_query_first('"abcdef"', 'strict $[0, last abc - 1].keyvalue() * $.size', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select jsonb_path_query_first('"abcdef"', 'lax ((!($ <> $)) is unknown) is unknown', '{"x": 2, "y z": "a"}', true)
+= false
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '$[1 to 2].last <> $.b ? ($."c d" <> @.date().type)', '{"x": 2, "y z": "a"}', false)
+= false
+
+select jsonb_path_query_array('"abcdef"', 'lax $.bigint() ? ($[$.i].timestamp_tz() != $ || $ <> 1 $.b || $[*] / $[*] starts with "a")', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select jsonb_path_exists('"abcdef"', 'lax 2.5[1 to 2] <> $', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_first('"abcdef"', '+$[*]', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('"abcdef"', 'strict -true * $.last - $[$.i] - $.b.** + $ starts with "a"', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '-$[last].string() + 1 (-$x.floor()).**{last}', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'exists(-(-3).time(2)[0] / $.last.size() ? ($[last].**{1} / $.number() starts with "a"))', '{"x": 2, "y z": "a"}', true)
+= null
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '$[*] <= -$.decimal(4,1).time(2) && +$ ? ($.boolean()."c d" like_regex "^a.b" flag "sm") ? ($[0, last - 1] + $ <> $.type[*] - $."c d") < $', '{"x": 2, "y z": "a"}', false)
+= f
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax null', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('"abcdef"', '1e2 ? ($.**{1}[$.i] >= $.time(2)) * +$ ? ($.**{last}.**{last} == $[1 1 to 2].**{1 to last})[*].floor() - $"y z" % $"y z"[$.i][*].a / $', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "1" of jsonpath input
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $ ? (@ == $) ? ($.b <= $.date()) / $.**{last} * $.*[$.i].last / $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', '($[$.i][*])[0] % $[0] <> true.** * $.timestamp_tz()[last] - $.last.* || $ ? ($ <> @)[1 to 2] ? ($.b.**{1} > $) like_regex "^a.b" flag "sm" && $ != 2.5[$.i] && $.keyvalue().a > $', '{"x": 2, "y z": "a"}', false)
+= [null]
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', '$.**{1}.keyvalue() <> $.number().type() ? (-$.** - $ ? ($ == 1e2.time(2))[1 to 2] >= "s" ? (1.timestamp_tz() > $) + null.decimal(4,1))', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $x', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $"y z".datetime("yyyy") ? ($."c d".b.** == @ && $.double() != @.**{last}.last) % +$.time(2)', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22007: invalid value "a" for "yyyy"
+= DETAIL:  Value must be an integer.
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $ >= $."c d"[*].**{1 to last} || $ ? (-$ >= ? $[1 to 2][0] + $[$.i]).**.size <> $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax == true', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '.5 like_regex "^a.b" flag "sm"', '{"x": 2, "y z": "a"}', true)
+= [null]
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $[last] - $.string() % $[0].last / $ ? ($ < $) - true.b', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_array('"abcdef"', 'strict $ ? (exists(@.floor() / $[$.i].**{1})) * $[last]', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax !(($ * $ <= (null)) is unknown)', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_exists('"abcdef"', 'strict $.floor() * $ - $.** ? (@."c d" <= $).* + 1.timestamp_tz() starts with "a"', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ ? (($.**{last}.**{last}.number() != $[last]) is unknown || @.**{last}.bigint() <= $ || @[$.i][0].time(2) <= $.**{1 to last})[0, last - 1]', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '((0x10 <= $) is unknown) is unknown || !($.floor() / $ like_regex "^a.b" flag "q")', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_exists('"abcdef"', '$ ? . ($.**{1} >= $[last].type()) + $.**{1 to last} >= "s".boolean().last && $.**{last} starts with "a"', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $ starts with "a"', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax -$"y z"[last] - $[1 to 2] - $.**{last} * 1e2', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_query_array('"abcdef"', 'lax null.floor()[$.i]', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $ <> "s" ? (exists($.**{1 to last}.**{last}.type % $ ) - @.**{last}."c d"[$.i] * $.string()))', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "-" of jsonpath input
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax .5 <= -$.*.number().** && $"y z" starts with "a"', '{"x": 2, "y z": "a"}', true)
+= [null]
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict 2.5', '{"x": 2, "y z": "a"}', true)
+= 2.5
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '+1e2 + -$[*]', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax ($.size) * $.last + 0x10.last * $[0]', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator * is not a single numeric value
+
+select jsonb_path_match('"abcdef"', '+$[0]', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '$.size().**{1 to last}.boolean() / 2.5 ? (@ <= @.date()).a / .5.size[$.i].b', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax !(-null.number().bigint() like_regex "^a.b" flag "")', '{"x": 2, "y z": "a"}', true)
+= null
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ % $ ? (exists($[last] + $))', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator % is not a single numeric value
+
+select jsonb_path_query_first('"abcdef"', '&& $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select jsonb_path_exists('"abcdef"', 'strict $[0, last - 1] ? ($.last % $[1 to 2] <= $ || +1e2.** starts with "a") like_regex "^a.b" flag "sm"', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_first('"abcdef"', '$[last].size[$.i] % $.timestamp_tz() - -(.5) / $.a / $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: timestamp_tz format is not recognized: "abcdef"
+
+select jsonb_path_exists('"abcdef"', '$ ? ((@ % $.last)[0][0].* > $.type * true.a abc * $) != $ * -$x.size() * $x.type.type * $[last]', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select jsonb_path_match('"abcdef"', 'lax $.decimal() - +1.a', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.a" of jsonpath input
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict +($[1 to 2][*].boolean() + .5.string() - $ / $) ? ($[*][*] - $ == $[*] % $.abs() % $).number()', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('"abcdef"', '-("s"."c d")[0, last - 1].floor()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '-2.5 >= $ % +$', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax ($ ? (-$[0, last - 1] starts with $x)) ? ($.bigint() % $ - $ ? ($ >= $[0, last - 1]).time(2) >= $[0, last - 1] ? (@ != $) / -$) < -$ - $ * .5.last[*]', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $.floor().date().boolean()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22036: jsonpath item method .floor() can only be applied to a numeric value
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $ ? ($[last].datetime("yyyy") >= -$[last] / $.abs() % $.floor()."c d")."c d"', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$[last].bigint().**{last} * $ <= $.decimal(4,1) - -$.b && ($.bigint())[$.i] like_regex "^a.b" flag "sm"', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$[last].**{1} + $ + $ * -$.keyvalue()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator + is not a single numeric value
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ <= $', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $.decimal(4,1) < $ ? (($.last[0, last - 1] starts with $x) is unknown)', '{"x": 2, "y z": "a"}', false)
+= null
+
+select jsonb_path_query_array('"abcdef"', 'strict $.type ? ($.**{last}.bigint() == $[last] + "s"[0] / "s".bigint().* + $.size)', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203A: jsonpath member accessor can only be applied to an object
+
+select jsonb_path_exists('"abcdef"', '[ strict -"s"', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax 0x10 < 1e2 % $.**{last}.time(2)[1 to 2] / $ ? (1.b[1 to 2] <= $.date()) && !($.string() == $[*]."c d" ? ($ > @))', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.b" of jsonpath input
+
+select jsonb_path_query_first('"abcdef"', 'lax +($.**{1 to last}[$.i] % $.size [ + $[*])', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select jsonb_path_query_array('"abcdef"', '+null ? (.5 starts with $x) ? (!($.b < @ && 1.number() <= @))', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.n" of jsonpath input
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax -2.5', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '+$[*] % $ +$[0][last]', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203B: operand of unary jsonpath operator + is not a numeric value
+
+select jsonb_path_exists('"abcdef"', '2.5', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_match('"abcdef"', 'lax $.bigint().type % $ % 1e2 - $.type', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22036: argument "abcdef" of jsonpath item method .bigint() is invalid for type bigint
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '$"y z" >= +($."c d"[0, last - 1] / 0x10.datetime().last - $.double()[1 to 2])', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict +($."c d").last ? ($.time(2) / @ == -3 && $ >= @.*.decimal(4,1))[0]', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', '($.decimal()[$.i] / -$).floor()', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '-$[0, ( last - 1] - $.floor().type.number() + $ % +$', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "]" of jsonpath input
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$ ? (@[0].date()[1 to 2] <= @.datetime() + $ / -"s".**{last}.time(2) ? (@ > @)).size() <= +$.**{1 to last}.*', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_match('"abcdef"', 'strict ($.boolean().double() > $) is unknown', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '1 + 0x10 <= $.**{last} * $.double() % $.last.type().**{last} * $ - $', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', 'null ? (+$.*[0] ? (exists(1)) like_regex "^a.b" flag "sm")', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ ? (!($.a starts with $x)).* ? ($ * $."c d" * --3.abs() <= $ ? (exists($.**[0, last - 1] * $))[0].abs())', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: trailing junk after numeric literal at or near "3.a" of jsonpath input
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '"s" ? (null[0].keyvalue() + $[0, $ last - 1] * 1e2 * $ >= 2.5.b[0])', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'exists($ / .5 * $.type / $ ? (@.a[0, last - 1].string() * @ like_regex "^a.b" flag "i") ? ((@) > null.size % $))', '{"x": 2, "y z": "a"}', true)
+= null
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $.datetime("yyyy") - $.type() ? ($[1 to 2].number() < 1.size) < +$ && +$ <= true', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.s" of jsonpath input
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict ($ ? (exists($ * 1)).boolean().* starts with "a") is unknown', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax (-3.floor() ? (($ >= $[*]) is unknown)."c d") > +$.**.abs().size', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: trailing junk after numeric literal at or near "3.f" of jsonpath input
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '+$ like_regex "^a.b" flag "iq"', '{"x": 2, "y z": "a"}', false)
+= null
+
+select jsonb_path_query_first('"abcdef"', '[ lax $', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', '$.number()."c d" * .5 + $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22036: argument "a" of jsonpath item method .number() is invalid for type numeric
+
+select jsonb_path_exists('"abcdef"', '0x10.floor()', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '-$ ? ($.datetime("yyyy").string() - @ starts with "a") ? ($ >= $[0, last - 1] + $.type())[1 to 2] * +true[1 to 2]', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator * is not a single numeric value
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax 1e2 ? ($.time(2) >= @.size[*] + $.**{1}) / $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_match('"abcdef"', 'strict +.5 ? (!(@ == $ || $ < $.**{last}))[$.i]."c d" like_regex "^a.b" flag "iq"', '{"x": 2, "y z": "a"}', true)
+= f
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax -$ / $.number().**{1 to last} - $.decimal() * -$ != $."c d"[0]', '{"x": 2, "y z": "a"}', false)
+= [null]
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$.type.**{1 to last} % $[0] - $ + $[last].last + $ ? (@ > $"y z").type() + $.number() / $', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax ("s".floor()) ? (exists($))[last] % $[$.i].type', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $ ? ($[1 to 2] starts with $x).boolean() ? (exists($.**{1})) * $.timestamp_tz() / $ - $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: jsonpath item method .timestamp_tz() can only be applied to a string
+
+select jsonb_path_query_array('"abcdef"', 'exists($ ? (exists($)).last / $.a[*] % +1 ? ($.** > $.**{last})[$.i])', '{"x": 2, "y z": "a"}', false)
+= [null]
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $ ? (1e2."c d".type == $ * $.decimal(4,1).time(2) / $.type.type())', '{"x": 2, "y z": "a"}', false)
+= []
+
+select jsonb_path_query_first('"abcdef"', '$x.*.b[*] < [ $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select jsonb_path_match('"abcdef"', '-($[1 to 2][0, last - 1]).** > $[1 to 2] / $.last.**{last} - 2.5', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '.5 + $[1 to 2] / $ ? ($ != $[0].**{last}.number()) - $ ? ($ <= "s"[0, last - 1] && $.abs() < $."c d".**).size', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict -null', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203B: operand of unary jsonpath operator - is not a numeric value
+
+select jsonb_path_exists('"abcdef"', 'lax (-$ ? (!("s".last > @.bigint())))', '{"x": 2, "y z": "a"}', false)
+= f
+
+select jsonb_path_query_array('"abcdef"', 'strict $ < $[0].decimal()', '{"x": 2, "y z": "a"}', true)
+= [null]
+
+select jsonb_path_query_first('"abcdef"', '(+$.decimal(4,1)[1 to 2])', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22036: argument "abcdef" of jsonpath item method .decimal() is invalid for type numeric
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict .5', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '-.5.a % $.boolean()[last] * $.size[*] + $.** * -3.**{1 [ to last} + +$ ? ($ >= $).datetime()[last]', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'true ? (@ / @ != -$.size() + @ ? ($ >= $)[last]).time(2).bigint() <> ($.b) / $[0, last - 1] * .5.*', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '0x10 > -$.**{1} / $.date() - $.date().**{last}', '{"x": 2, "y z": "a"}', false)
+= null
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', '$.date().size', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: jsonpath item method .date() can only be applied to a string
+
+select jsonb_path_exists('"abcdef"', 'lax -3', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', '$ ? (.5.type < $[*][last])[0] / $[0, last - 1] * -3 + $"y z".size % 1.boolean() < ($) % $[*].type + $.decimal(4,1) + $.double()."c d" / $[0] * $.bigint()', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.b" of jsonpath input
+
+select jsonb_path_query_array('"abcdef"', 'lax $ < true ? (+@ like_regex "^a.b" flag "i").*', '{"x": 2, "y z": "a"}', false)
+= [false]
+
+select jsonb_path_query_array('"abcdef"', 'strict $[1 to 2] / $ % $ * +$[0, last - 1]', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_match('"abcdef"', '$.time(2) / $ + +2.5 ? (+@ ? ($ <= @).decimal() like_regex "^a.b" flag "iq") > $ ? ($ < $.decimal(4,1).type) - $.**{1}.floor() / true.*.size * 1e2.decimal().decimal(4,1)', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $.number().datetime()', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_match('"abcdef"', '+$', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', '+($.decimal().a) / $.bigint() + $ - $[last] >= $.b * $ * 0x10 + $ * $ % $ + null.*.**{1 to last}', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', '2.5[last] ? ($.string() && < @[$.i]).abs() + $[1 to 2] + $.**{last}.a[last] % $.timestamp_tz()', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select jsonb_path_query_first('"abcdef"', '.5[1 to 2]', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_exists('"abcdef"', 'strict (1e2[$.i] ? ($.**{last}.boolean() * -3."c $ d" <> $ - $.size).size)', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '!($ ? ($ <= $ && @.date() >= $.size.last) like_regex "^a.b" flag "i")', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '($.double() ? ($.type <= $[0, last - 1]))[last].type.decimal(4,1) - 1.**{last} ? (+(1).type() == +$"y z"[0].datetime())', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $x[0, last - 1].last / $', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_query_first('"abcdef"', 'strict $.type like_regex "^a.b" flag ""', '{"x": 2, "y z": "a"}', true)
+= null
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $.decimal() - $.double()[*] % $.size().a * 1', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '($[0].double() - $.last * -0x10 "q" <= $) is unknown', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select jsonb_path_match('"abcdef"', 'lax "s".number()[*] like_regex "^a.b" flag "q"', '{"x": 2, "y z": "a"}', false)
+=
+
+select jsonb_path_exists('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $.* <> $"y z".boolean().timestamp_tz() ? ((+$ ? ($ != $.**{1 to last}[last]).abs()) starts with $x)', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict (.5 + $ - $).decimal(4,1).size.bigint() <= -$.last', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_array('"abcdef"', 'strict ($.**) * $.double().last / -3[*] * -$[0, last - 1][*] like_regex "^a.b" flag "iq"', '{"x": 2, "y z": "a"}', true)
+= [null]
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$[last][0]', '{"x": 2, "y z": "a"}', true)
+= {"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}
+
+select jsonb_path_query_first('"abcdef"', 'lax null ? (!($ > $ && $ && == $.**.**{last})) <= $', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$"y z" + -$ ? ($.** like_regex "^a.b" flag "iq").b.**{last}', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_first('"abcdef"', '+$.date().b', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: date format is not recognized: "abcdef"
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '-.5[last] * $[last].a', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: right operand of jsonpath operator * is not a single numeric value
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax 1.string()[*] like_regex "^a.b" flag "sm"', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.s" of jsonpath input
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict -$.size', '{"x": 2, "y z": "a"}', false)
+= ERROR:  2203A: JSON object does not contain key "size"
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$.date().size - true.a', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22031: jsonpath item method .date() can only be applied to a string
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict !($x[*] <= $.type)', '{"x": 2, "y z": "a"}', true)
+= t
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict $ ? (@.time(2) / $.type().* starts with $x)[last] / $', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_array('"abcdef"', 'strict ($ != $"y z") is unknown', '{"x": 2, "y z": "a"}', true)
+= [false]
+
+select jsonb_path_match('"abcdef"', '$.floor().**{1 to last} % 2.5.keyvalue() - $ * $ + $ ? ($[0, last - 1] != $ - $.type()).**', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '!($[$.i] + +null[last] starts with $x)', '{"x": 2, "y z": "a"}', true)
+= [null]
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax (+$.size.**{1 to last})', '{"x": 2, "y z": "a"}', false)
+= []
+
+select jsonb_path_exists('"abcdef"', '$ ? ($.type <= $.timestamp_tz() / -@) ? (-$.a == +$)', '{"x": 2, "y z": "a"}', false)
+= f
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict !("s" ? ($[*].datetime() >= $[last][0, last - 1]) < $) || ($.size() + $.b.type()) >= $', '{"x": 2, "y z": "a"}', true)
+= true
+
+select jsonb_path_match('"abcdef"', ') $', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select jsonb_path_match('"abcdef"', 'lax $.bigint() < $.size() ? ($ > $).boolean() + $ || -1 starts with $x', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', '(-$.type().**)', '{"x": 2, "y z": "a"}', false)
+= f
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$.datetime() starts with $x', '{"x": 2, "y z": "a"}', false)
+= null
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'strict (+$).* starts with "a"', '{"x": 2, "y z": "a"}', false)
+= [null]
+
+select jsonb_path_query_first('"abcdef"', 'strict -$.b.**{last}.time(2) <> ? (1 * $ + null).timestamp_tz().**{1}', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', '$.b', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '$."c d".**{1 to last}', '{"x": 2, "y z": "a"}', true)
+= []
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '$.date().size().** / $ + $ "q" % null ? ($.abs() <= $.double().**{1}.double()) starts with "a"', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select jsonb_path_query_array('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax $ < $ ? ($.**{1 to last} / $.type starts with "a").** ? (!(@ >= $.size)) || exists($.boolean()) || $.size()[*] / $ < $.number()', '{"x": 2, "y z": "a"}', true)
+= [true]
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $ ? ($[*].**{1} <= $[$.i]) / $x.size() / $.bigint() / +0x10[1 to 2] + ($).keyvalue()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: left operand of jsonpath operator / is not a single numeric value
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict $ % $ ? (exists(@ + $.abs()[last]))', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('"abcdef"', 'lax $.number()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22036: argument "abcdef" of jsonpath item method .number() is invalid for type numeric
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax $ == $ ? ($.*.time(2) ? (!(@ >= $)) <> $.type[1 to 2] / $.datetime("yyyy").**{1} % 1e2.datetime("yyyy") / @[last].bigint().a)[1 to 2]', '{"x": 2, "y z": "a"}', true)
+= f
+
+select jsonb_path_query_array('"abcdef"', 'lax $ ? (($.double() ? ($.a > $"y z") == @.**{1 to last} * $.*) is unknown)', '{"x": 2, "y z": "a"}', false)
+= ["abcdef"]
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'exists($.date())', '{"x": 2, "y z": "a"}', true)
+=
+
+select jsonb_path_exists('[1, "a", [2, 3], {"a": {"a": 4}}]', 'strict . "s".date()."c d".decimal(4,1) <= $', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', '1.date().**{last}.number()', '{"x": 2, "y z": "a"}', false)
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select jsonb_path_match('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax -$."c d".**{last}', '{"x": 2, "y z": "a"}', false)
+= ERROR:  22038: single boolean result is expected
+
+select jsonb_path_query_first('[1, "a", [2, 3], {"a": {"a": 4}}]', 'lax -$[0].decimal() % $.date() / 1.** - $.keyvalue() ? (@ < $).type starts with $x', '{"x": 2, "y z": "a"}', true)
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select jsonb_path_match('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', '(-$x ? ($ <= $) + $ <> $[last].*.**{last} * +$) is unknown', '{"x": 2, "y z": "a"}', false)
+= t
+
+select jsonb_path_query_first('"abcdef"', 'lax ($.type != +1e2 * $.timestamp_tz() ? (@."c d" <= $[0, last - 1]).abs()) is unknown', '{"x": 2, "y z": "a"}', false)
+= true
+
+select jsonb_path_match('"abcdef"', '$ >= $.b', '{"x": 2, "y z": "a"}', false)
+= f
+
+select jsonb_path_query_array('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax -(-$.last)', '{"x": 2, "y z": "a"}', false)
+= []
+
+select jsonb_path_query_first('{"a": [1, 2, {"b": "abc"}], "b": 2.5, "i": 1, "c d": "2020-01-02"}', 'lax -(($.b.a.double() / $.b[last][1 to 2]))', '{"x": 2, "y z": "a"}', true)
+=

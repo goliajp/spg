@@ -524,6 +524,7 @@ mod e2e_jsonb_strip_nulls;
 mod e2e_jsonb_subscript;
 mod e2e_jsonb_total_order;
 mod e2e_jsonb_typeof_array_length;
+mod e2e_jsonpath_engine_920;
 mod e2e_jsonpath_filter;
 mod e2e_jsonpath_like_mac;
 mod e2e_jsonpath_modes_round235;

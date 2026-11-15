@@ -4793,7 +4793,7 @@ impl Engine {
             }
         };
 
-        let items = crate::json::json_table_path(root, &jt.row_path, vars.as_ref())
+        let items = crate::json::jsonpath::table_path(root, &jt.row_path, vars.as_ref())
             .map_err(EngineError::Eval)?;
         let mut rows: alloc::vec::Vec<Row<'static>> = alloc::vec::Vec::new();
         for (idx, item) in items.iter().enumerate() {
@@ -4910,7 +4910,8 @@ impl Engine {
         else {
             unreachable!("caller guards Regular");
         };
-        let matches = crate::json::json_table_path(item, path, vars).map_err(EngineError::Eval)?;
+        let matches =
+            crate::json::jsonpath::table_path(item, path, vars).map_err(EngineError::Eval)?;
         if *exists {
             return Ok(Value::Bool(!matches.is_empty()));
         }
@@ -12474,7 +12475,12 @@ pub(crate) fn top_level_srf_kind(expr: &spg_sql::ast::Expr) -> Option<SrfKind> {
         return Some(SrfKind::ArrayElements { as_text: true });
     }
     // v7.39 (jsonpath depth) — 3rd arg = vars, 4th = silent.
-    if (2..=4).contains(&n) && name_is(name, &["jsonb_path_query", "json_path_query"]) {
+    if (2..=4).contains(&n)
+        && name_is(
+            name,
+            &["jsonb_path_query", "json_path_query", "jsonb_path_query_tz"],
+        )
+    {
         return Some(SrfKind::PathQuery);
     }
     if (2..=3).contains(&n) && name.eq_ignore_ascii_case("regexp_matches") {
@@ -12637,26 +12643,13 @@ pub(crate) fn top_level_srf_output(
         }
         // One Value per matched JSON value.
         SrfKind::PathQuery => {
-            let doc = eval::eval_expr(&args[0], row, ctx).map_err(EngineError::Eval)?;
-            let path = eval::eval_expr(&args[1], row, ctx).map_err(EngineError::Eval)?;
-            // v7.39 — optional vars document (3rd arg).
-            let vars = match args.get(2) {
-                Some(a) => {
-                    let v = eval::eval_expr(a, row, ctx).map_err(EngineError::Eval)?;
-                    crate::json::parse_path_vars(&v).map_err(EngineError::Eval)?
-                }
-                None => None,
-            };
-            match crate::json::path_query_vars(&doc, &path, vars.as_ref())
-                .map_err(EngineError::Eval)?
-            {
-                Value::Null => Ok(Vec::new()),
-                Value::TextArray(items) => Ok(items
-                    .into_iter()
-                    .map(|opt| opt.map(Value::text).unwrap_or(Value::Null))
-                    .collect()),
-                other => Ok(alloc::vec![other]),
-            }
+            let vals = args
+                .iter()
+                .map(|a| eval::eval_expr(a, row, ctx))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(EngineError::Eval)?;
+            let use_tz = name.to_ascii_lowercase().ends_with("_tz");
+            crate::json::jsonpath::query_rows(&vals, use_tz, ctx).map_err(EngineError::Eval)
         }
     }
 }

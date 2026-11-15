@@ -25,6 +25,8 @@ pub fn notice_sqlstate(severity: NoticeSeverity, msg: &str) -> &'static str {
 fn warning_sqlstate(msg: &str) -> &'static str {
     if msg.starts_with("there is already a transaction in progress") {
         "25001"
+    } else if msg.ends_with("precision reduced to maximum allowed, 6") {
+        "22023"
     } else if msg.starts_with("there is no transaction in progress")
         || msg.contains("can only be used in transaction blocks")
     {

@@ -42,7 +42,7 @@ fn vals(e: &mut Engine, sql: &str) -> Vec<String> {
 #[test]
 fn round639_pg_operator_lists_what_the_engine_evaluates() {
     let mut e = Engine::new();
-    // 9.0.0 (N22) — 330 to 690 (692 with `|/` and `||/`). The table was generated (same-type
+    // 9.0.0 (N22) — 330 to 690 (692 with `|/` and `||/`, 693 with `@@` over jsonpath). The table was generated (same-type
     // comparisons over one type list, arithmetic over another, oids
     // from 70,000 up); it carries PostgreSQL 18.6's own rows now, for
     // every operator a NON-NULL probe showed SPG evaluates. The first
@@ -55,7 +55,7 @@ fn round639_pg_operator_lists_what_the_engine_evaluates() {
     // `&&` over arrays and the whole range family.
     assert_eq!(
         vals(&mut e, "SELECT count(*) FROM pg_operator"),
-        vec!["692"]
+        vec!["693"]
     );
     // Cross-type arithmetic, which the same-type loops never produced.
     assert_eq!(
@@ -75,7 +75,7 @@ fn round639_pg_operator_lists_what_the_engine_evaluates() {
             "SELECT count(*) FROM pg_operator o JOIN pg_type l ON l.oid = o.oprleft \
              WHERE l.typname = 'jsonb'"
         ),
-        vec!["16"]
+        vec!["17"]
     );
 }
 
@@ -84,7 +84,7 @@ fn round639_pg_operator_lists_what_the_engine_evaluates() {
 #[test]
 fn round639_only_the_unary_rows_have_no_left_type() {
     let mut e = Engine::new();
-    // every one of the 654 rows with three non-zero type ends resolves,
+    // every one of the 655 rows with three non-zero type ends resolves,
     // as on PostgreSQL 18.6, since `pg_type` lists every built-in type
     assert_eq!(
         vals(
@@ -93,7 +93,7 @@ fn round639_only_the_unary_rows_have_no_left_type() {
              JOIN pg_type l ON l.oid = o.oprleft JOIN pg_type r ON r.oid = o.oprright \
              JOIN pg_type t ON t.oid = o.oprresult"
         ),
-        vec!["654"]
+        vec!["655"]
     );
     assert_eq!(
         vals(&mut e, "SELECT count(*) FROM pg_operator WHERE oprleft = 0"),

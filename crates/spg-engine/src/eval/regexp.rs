@@ -14,6 +14,10 @@ use spg_storage::Value;
 
 use super::{EvalError, text_arg};
 
+mod similar;
+pub(crate) use similar::similar_to_regex;
+use similar::similar_to_regex_mode;
+
 // ─── v7.17.0 Phase 3.7 — minimal POSIX-ERE-shaped regex matcher ───────
 //
 // SPG-engine is `#![no_std]` and has no external regex dependency, so
@@ -157,6 +161,9 @@ enum ReNode {
     Start,
     /// Anchor end.
     End,
+    /// `^` / `$` that also match next to a newline
+    LineStart,
+    LineEnd,
     /// Word-boundary zero-width assertion (PG ARE `\y \m \M \b \B \Y`).
     /// Consumes no input; asserts on the word-ness of the chars flanking
     /// the current position. See `WordBoundaryKind`.
@@ -193,7 +200,10 @@ enum ReNode {
     /// at a position iff `inner` matches starting there; `(?!inner)` (negative
     /// == true) succeeds iff it does NOT. Either way it consumes no input. Runs
     /// under the same ReDoS step/depth budget as every other node.
-    Lookahead { negative: bool, inner: Box<ReNode> },
+    Lookahead {
+        negative: bool,
+        inner: Box<ReNode>,
+    },
     /// v7.38 (read01) — a capturing group `(inner)`. `idx` is the 1-based
     /// group number (assigned left-to-right at parse time). Matching is
     /// transparent — it matches exactly what `inner` matches — but the matcher
@@ -201,11 +211,17 @@ enum ReNode {
     /// captures array so regexp_replace `\N`, regexp_matches and
     /// substring(from pattern) can read the sub-match. `(?:…)` non-capturing
     /// groups and lookarounds are NOT wrapped in this node.
-    Group { idx: usize, inner: Box<ReNode> },
+    Group {
+        idx: usize,
+        inner: Box<ReNode>,
+    },
     /// v7.38 (read01, T7-br) — in-pattern backreference `\1`..`\9`: matches the
     /// literal text captured by group `idx`. `ci` is set by `fold_case` for the
     /// `~*` case-insensitive path (the comparison folds both sides).
-    Backref { idx: usize, ci: bool },
+    Backref {
+        idx: usize,
+        ci: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -999,6 +1015,8 @@ fn re_match_at(
         },
         ReNode::Start => Ok(if pos == 0 { Some(pos) } else { None }),
         ReNode::End => Ok(if pos == s.len() { Some(pos) } else { None }),
+        ReNode::LineStart => Ok((pos == 0 || s[pos - 1] == '\n').then_some(pos)),
+        ReNode::LineEnd => Ok((pos == s.len() || s[pos] == '\n').then_some(pos)),
         ReNode::WordBoundary(kind) => {
             // Zero-width: assert on the flanking chars, consume nothing.
             let before = pos > 0 && is_word_char(s[pos - 1]);
@@ -1442,9 +1460,12 @@ fn variable_length(node: &ReNode) -> bool {
 fn len_range(node: &ReNode) -> (usize, Option<usize>) {
     match node {
         ReNode::Literal(_) | ReNode::AnyChar | ReNode::Class { .. } => (1, Some(1)),
-        ReNode::Start | ReNode::End | ReNode::WordBoundary(_) | ReNode::Lookahead { .. } => {
-            (0, Some(0))
-        }
+        ReNode::Start
+        | ReNode::End
+        | ReNode::LineStart
+        | ReNode::LineEnd
+        | ReNode::WordBoundary(_)
+        | ReNode::Lookahead { .. } => (0, Some(0)),
         ReNode::Group { inner, .. } => len_range(inner),
         ReNode::Quant {
             inner, min, max, ..
@@ -1845,6 +1866,8 @@ fn re_match_at_caps(
         },
         ReNode::Start => Ok((pos == 0).then_some(pos)),
         ReNode::End => Ok((pos == s.len()).then_some(pos)),
+        ReNode::LineStart => Ok((pos == 0 || s[pos - 1] == '\n').then_some(pos)),
+        ReNode::LineEnd => Ok((pos == s.len() || s[pos] == '\n').then_some(pos)),
         ReNode::WordBoundary(kind) => {
             let before = pos > 0 && is_word_char(s[pos - 1]);
             let after = pos < s.len() && is_word_char(s[pos]);
@@ -2337,116 +2360,6 @@ fn flags_have_i(args: &[Value<'_>], idx: usize) -> Result<bool, EvalError> {
     }
 }
 
-/// v7.39 (jsonpath like_regex) — bare "does `pat` match anywhere in
-/// `text`" entry over the engine's POSIX regex core.
-/// v7.39 (read01 regexp.c) — clean-room SQL `SIMILAR TO` → POSIX regex
-/// transform (PG's similar_escape_internal contract): wrap `^(?: … )$`,
-/// `%` → `.*`, `_` → `.`, `(` → non-capturing `(?:`, regex metachars
-/// `\ . ^ $` escaped, bracket classes pass through (nesting tracked),
-/// the escape character hides the next char, and the escape-double-quote
-/// separators split the pattern into `^(?:p1){1,1}?(p2){1,1}(?:p3)$`
-/// for SUBSTRING (part2 is the one capturing group).
-pub(crate) fn similar_to_regex(pat: &str, esc: Option<&str>) -> Result<String, EvalError> {
-    similar_to_regex_mode(pat, esc, false)
-}
-
-/// The `for_substring` mode emits a backtracking-friendly shape for SPG's
-/// enumerating matcher: the part separators become plain `)(` / `)(?:`
-/// (dropping PG's `{1,1}?` / `{1,1}` wrappers, which pin the inner
-/// quantifiers to a single end position) and part1's `%` compiles to the
-/// lazy `.*?` so the captured part2 starts at the EARLIEST position — the
-/// SQL "smallest part1" rule. The default mode is byte-identical to PG's
-/// similar_escape output (exposed via similar_to_escape()).
-fn similar_to_regex_mode(
-    pat: &str,
-    esc: Option<&str>,
-    for_substring: bool,
-) -> Result<String, EvalError> {
-    let esc_char: Option<char> = match esc {
-        None => Some('\\'),
-        Some("") => None,
-        Some(e) => {
-            let mut it = e.chars();
-            let c = it.next();
-            if it.next().is_some() {
-                return Err(EvalError::TypeMismatch {
-                    detail: "invalid escape string".into(),
-                });
-            }
-            c
-        }
-    };
-    let mut out = String::with_capacity(pat.len() * 3 + 8);
-    out.push_str("^(?:");
-    let mut nquotes = 0u8;
-    let mut afterescape = false;
-    let mut bracket_depth = 0i32;
-    let mut charclass_pos = 0i32;
-    for c in pat.chars() {
-        if afterescape {
-            if c == '"' && bracket_depth < 1 {
-                match nquotes {
-                    0 => out.push_str(if for_substring { ")(" } else { "){1,1}?(" }),
-                    1 => out.push_str(if for_substring { ")(?:" } else { "){1,1}(?:" }),
-                    _ => {
-                        return Err(EvalError::TypeMismatch {
-                            detail: "SQL regular expression may not contain more than \
-                                     two escape-double-quote separators"
-                                .into(),
-                        });
-                    }
-                }
-                nquotes += 1;
-            } else {
-                out.push('\\');
-                out.push(c);
-                charclass_pos = 3;
-            }
-            afterescape = false;
-        } else if Some(c) == esc_char {
-            afterescape = true;
-        } else if bracket_depth > 0 {
-            if c == '\\' {
-                out.push('\\');
-            }
-            out.push(c);
-            if c == ']' && charclass_pos > 2 {
-                bracket_depth -= 1;
-            } else if c == '[' {
-                bracket_depth += 1;
-                charclass_pos = 3;
-            } else if c == '^' {
-                charclass_pos += 1;
-            } else {
-                charclass_pos = 3;
-            }
-        } else if c == '[' {
-            out.push('[');
-            bracket_depth = 1;
-            charclass_pos = 1;
-        } else if c == '%' {
-            // Substring mode: part1 (before the first escape-double-quote)
-            // must match as little as possible.
-            out.push_str(if for_substring && nquotes == 0 {
-                ".*?"
-            } else {
-                ".*"
-            });
-        } else if c == '_' {
-            out.push('.');
-        } else if c == '(' {
-            out.push_str("(?:");
-        } else if matches!(c, '\\' | '.' | '^' | '$') {
-            out.push('\\');
-            out.push(c);
-        } else {
-            out.push(c);
-        }
-    }
-    out.push_str(")$");
-    Ok(out)
-}
-
 /// `expr SIMILAR TO pattern [ESCAPE e]` — whole-string match.
 pub(super) fn similar_to_match(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     if !matches!(args.len(), 2 | 3) {
@@ -2506,6 +2419,7 @@ pub(super) fn substring_similar(args: &[Value<'_>]) -> Result<Value<'static>, Ev
     }
 }
 
+/// does `pat` match anywhere in `text`, over the engine's POSIX regex core
 pub(crate) fn regex_is_match(pat: &str, text: &str) -> Result<bool, EvalError> {
     let node = re_compile(pat)?;
     let chars: Vec<char> = text.chars().collect();
@@ -3129,6 +3043,43 @@ pub(crate) fn compile_re(pat: &str, case_insensitive: bool) -> Result<CompiledRe
     }
     let matchall = matchall_length_bounds(&node);
     Ok(CompiledRe { node, matchall })
+}
+
+impl CompiledRe {
+    /// the newline-sensitive options XQuery regexes use: without
+    /// `newline_dot` neither `.` nor a negated class matches a newline;
+    /// with `line_anchors` `^` / `$` also match at line breaks
+    pub(crate) fn newline_sensitive(mut self, newline_dot: bool, line_anchors: bool) -> Self {
+        newline_mode(&mut self.node, !newline_dot, line_anchors);
+        self.matchall = matchall_length_bounds(&self.node);
+        self
+    }
+}
+
+fn newline_mode(node: &mut ReNode, stop: bool, anchors: bool) {
+    match node {
+        ReNode::AnyChar if stop => {
+            *node = ReNode::Class {
+                members: alloc::vec![ClassMember::Single('\n')],
+                negated: true,
+            };
+        }
+        ReNode::Class {
+            members,
+            negated: true,
+        } if stop => members.push(ClassMember::Single('\n')),
+        ReNode::Start if anchors => *node = ReNode::LineStart,
+        ReNode::End if anchors => *node = ReNode::LineEnd,
+        ReNode::Quant { inner, .. }
+        | ReNode::Lookahead { inner, .. }
+        | ReNode::Group { inner, .. } => {
+            newline_mode(inner, stop, anchors);
+        }
+        ReNode::Concat(v) | ReNode::Alt(v) => {
+            v.iter_mut().for_each(|n| newline_mode(n, stop, anchors))
+        }
+        _ => {}
+    }
 }
 
 /// The body `regexp_like` runs per row, minus the compile.

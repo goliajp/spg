@@ -114,15 +114,16 @@ fn n22_polymorphic_operators_are_listed() {
             "{what}"
         );
     }
-    // `@?` over jsonpath is listed; `@@` over jsonpath is not, because
-    // SPG cannot parse a jsonpath predicate — the probe failed there and
-    // PG answered it, so the difference is SPG's.
+    // both jsonpath operators, as PostgreSQL 18.6 lists them
     assert_eq!(
         vals(
             &mut e,
-            "SELECT oprname FROM pg_operator WHERE oprleft = 3802 AND oprright = 4072 \
-             ORDER BY 1"
+            "SELECT oid || ' ' || oprname || ' ' || oprcode FROM pg_operator \
+             WHERE oprleft = 3802 AND oprright = 4072 ORDER BY 1"
         ),
-        vec!["@?"]
+        vec![
+            "4012 @? jsonb_path_exists_opr",
+            "4013 @@ jsonb_path_match_opr"
+        ]
     );
 }

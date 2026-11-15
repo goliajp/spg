@@ -22,7 +22,28 @@ fn reg_cast_literal_where(sql: &str, pick: &dyn Fn(&str) -> bool) -> Option<usiz
 /// reg* literal of this statement that its type's input refused does.
 pub(in crate::pgwire) fn raised_position(e: &spg_engine::EngineError, sql: &str) -> Option<usize> {
     let msg = crate::pgwire::engine_error_to_wire(e).1;
-    reg_input_position(sql, crate::strip_internal_error_prefixes(&msg))
+    let msg = crate::strip_internal_error_prefixes(&msg);
+    // a jsonpath's refusal states its code and still sits under its literal
+    let as_jsonpath = |s: &str| spg_engine::json::jsonpath_input_error(s).as_deref() == Some(msg);
+    match spg_sql::parser::string_literal_position_where(sql, super::PG, as_jsonpath) {
+        Some(at) => Some(last_copy(sql, at).unwrap_or(at)),
+        None => reg_input_position(sql, msg),
+    }
+}
+
+/// The last place the literal at `at` is written again: where a statement
+/// repeats a text, the one read as the type comes after its other uses.
+fn last_copy(sql: &str, at: usize) -> Option<usize> {
+    let rest = sql.get(at..)?;
+    let mut end = 1;
+    while let Some(q) = rest[end..].find('\'') {
+        end += q + 1;
+        if !rest[end..].starts_with('\'') {
+            break;
+        }
+        end += 1;
+    }
+    rest.rfind(&rest[..end]).map(|i| at + i)
 }
 
 /// A reg* literal its type's input refused, under the literal: a name of

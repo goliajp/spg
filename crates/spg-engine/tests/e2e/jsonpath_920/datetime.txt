@@ -1,0 +1,210 @@
+set timezone='Asia/Tokyo'; select jsonb_path_query_tz('"2020-01-02 03:04:05"', '$.timestamp_tz()')
+= "2020-01-02T03:04:05+09:00"
+
+set timezone='Asia/Tokyo'; select jsonb_path_query_tz('"2020-01-02 03:04:05+05"', '$.timestamp()')
+= "2020-01-02T07:04:05"
+
+set timezone='Asia/Tokyo'; select jsonb_path_query_tz('"2020-01-02 03:04:05+05"', '$.date()')
+= "2020-01-02"
+
+set timezone='Asia/Tokyo'; select jsonb_path_query_tz('"2020-01-02 03:04:05+05"', '$.time()')
+= "07:04:05"
+
+set timezone='Asia/Tokyo'; select jsonb_path_query_tz('"2020-01-02 03:04:05+05"', '$.time_tz()')
+= "07:04:05+09:00"
+
+set timezone='Asia/Tokyo'; select jsonb_path_query_tz('"03:04:05"', '$.time_tz()')
+= "03:04:05+09:00"
+
+set timezone='Asia/Tokyo'; select jsonb_path_query_tz('"2020-01-02"', '$.timestamp_tz()')
+= "2020-01-02T00:00:00+09:00"
+
+set timezone='Asia/Tokyo'; select jsonb_path_query_tz('"2020-01-02 03:04:05+05"', '$.datetime().string()')
+= "2020-01-02T03:04:05+05:00"
+
+set timezone='Asia/Tokyo'; select jsonb_path_query_tz('"2020-01-02"', '$.timestamp_tz().string()')
+= "2020-01-02T00:00:00+09:00"
+
+set timezone='Asia/Tokyo'; select jsonb_path_query('"2020-01-02"', '$.timestamp_tz()')
+= ERROR:  0A000: cannot convert value from date to timestamptz without time zone usage
+= HINT:  Use *_tz() function for time zone support.
+
+set timezone='Asia/Tokyo'; select jsonb_path_query_tz('"03:04:05+05"', '$.time()')
+= "03:04:05"
+
+select jsonb_path_query('"03:04:05+05"', '$.time()')
+= ERROR:  0A000: cannot convert value from timetz to time without time zone usage
+= HINT:  Use *_tz() function for time zone support.
+
+select jsonb_path_query('"2020-01-02 03:04:05+05"', '$.date()')
+= ERROR:  0A000: cannot convert value from timestamptz to date without time zone usage
+= HINT:  Use *_tz() function for time zone support.
+
+select jsonb_path_query('"2020-01-02 03:04:05"', '$.date()')
+= "2020-01-02"
+
+select jsonb_path_query('"2020-01-02"', '$.timestamp()')
+= "2020-01-02T00:00:00"
+
+select jsonb_path_query('"2020-01-02"', '$.time()')
+= ERROR:  22031: time format is not recognized: "2020-01-02"
+
+select jsonb_path_query('"03:04:05"', '$.date()')
+= ERROR:  22031: date format is not recognized: "03:04:05"
+
+select jsonb_path_query('"03:04:05"', '$.timestamp()')
+= ERROR:  22031: timestamp format is not recognized: "03:04:05"
+
+select jsonb_path_query('"2020-01-02 03:04:05"', '$.time()')
+= "03:04:05"
+
+select jsonb_path_query('"2020-01-02 03:04:05"', '$.time_tz()')
+= ERROR:  22031: time_tz format is not recognized: "2020-01-02 03:04:05"
+
+select jsonb_path_query('"2020-01-02 03:04:05.123456"', '$.timestamp(2)')
+= "2020-01-02T03:04:05.12"
+
+select jsonb_path_query('"2020-01-02T03:04:05Z"', '$.datetime()')
+= "2020-01-02T03:04:05+00:00"
+
+select jsonb_path_query('"2020-01-02 03:04:05+0530"', '$.datetime()')
+= ERROR:  22031: datetime format is not recognized: "2020-01-02 03:04:05+0530"
+= HINT:  Use a datetime template argument to specify the input data format.
+
+select jsonb_path_query('"2020-01-02 03:04:05 +05:30"', '$.datetime()')
+= "2020-01-02T03:04:05+05:30"
+
+select jsonb_path_query('"2020-01-02 03:04:05-05:30:15"', '$.datetime()')
+= ERROR:  22031: datetime format is not recognized: "2020-01-02 03:04:05-05:30:15"
+= HINT:  Use a datetime template argument to specify the input data format.
+
+select jsonb_path_query('"2020-01-02 3:4:5"', '$.datetime()')
+= "2020-01-02T03:04:05"
+
+select jsonb_path_query('"20-01-02"', '$.datetime()')
+= "0020-01-02"
+
+select jsonb_path_query('"2020-1-2"', '$.datetime()')
+= "2020-01-02"
+
+select jsonb_path_query('" 2020-01-02"', '$.datetime()')
+= "2020-01-02"
+
+select jsonb_path_query('"2020-01-02 "', '$.datetime()')
+= "2020-01-02"
+
+select jsonb_path_query('"2020-01-02  03:04:05"', '$.datetime()')
+= "2020-01-02T03:04:05"
+
+select jsonb_path_query('"12:34:56.1234567"', '$.datetime()')
+= ERROR:  22031: datetime format is not recognized: "12:34:56.1234567"
+= HINT:  Use a datetime template argument to specify the input data format.
+
+select jsonb_path_query('"24:00:00"', '$.datetime()')
+= ERROR:  22031: datetime format is not recognized: "24:00:00"
+= HINT:  Use a datetime template argument to specify the input data format.
+
+select jsonb_path_query('"0001-01-01"', '$.datetime()')
+= "0001-01-01"
+
+select jsonb_path_query('"10000-01-01"', '$.datetime()')
+= "10000-01-01"
+
+select jsonb_path_query('["2020-01-02", "2020-01-02 00:00:00", "2020-01-03"]', '$[*] ? (@.datetime() < "2020-01-02 12:00:00".datetime())')
+= "2020-01-02"
+= "2020-01-02 00:00:00"
+
+select jsonb_path_query('["2020-01-02", "2020-01-02 00:00:00+01"]', '$[*] ? (@.datetime() < "2020-01-02 12:00:00".datetime())')
+= ERROR:  0A000: cannot convert value from timestamp to timestamptz without time zone usage
+= HINT:  Use *_tz() function for time zone support.
+
+select jsonb_path_query_tz('["2020-01-02", "2020-01-02 00:00:00+01"]', '$[*] ? (@.datetime() < "2020-01-02 12:00:00".datetime())')
+= "2020-01-02"
+= "2020-01-02 00:00:00+01"
+
+select jsonb_path_query('["12:00", "12:00+01"]', '$[*].datetime("HH24:MI TZH") ')
+= ERROR:  22007: input string is too short for datetime format
+
+select jsonb_path_query('["10:00:00", "13:00:00"]', '$[*] ? (@.datetime() < "12:00:00+01".datetime())')
+= ERROR:  0A000: cannot convert value from time to timetz without time zone usage
+= HINT:  Use *_tz() function for time zone support.
+
+select jsonb_path_query('["10:00:00", "2020-01-02"]', '$[*] ? (@.datetime() < "12:00:00".datetime())')
+= "10:00:00"
+
+select jsonb_path_query('"2020-01-02 03:04:05"', '$.datetime("YYYY-MM-DD HH24:MI:SS").type()')
+= "timestamp without time zone"
+
+select jsonb_path_query('"2020-01-02 03:04:05 PM"', '$.datetime("YYYY-MM-DD HH:MI:SS AM")')
+= "2020-01-02T15:04:05"
+
+select jsonb_path_query('"2020-01-02"', '$.datetime("YYYY-MM-DD HH24")')
+= ERROR:  22007: input string is too short for datetime format
+
+select jsonb_path_query('"2020-01-02 xx"', '$.datetime("YYYY-MM-DD HH24")')
+= ERROR:  22007: invalid value "xx" for "HH24"
+= DETAIL:  Value must be an integer.
+
+select jsonb_path_query('"2020/01/02"', '$.datetime("YYYY-MM-DD")')
+= ERROR:  22007: unmatched format separator "-"
+
+select jsonb_path_query('"2020 01 02"', '$.datetime("YYYY-MM-DD")')
+= ERROR:  22007: unmatched format separator "-"
+
+select jsonb_path_query('"Jan 02 2020"', '$.datetime("Mon DD YYYY")')
+= "2020-01-02"
+
+select jsonb_path_query('"02.01.2020"', '$.datetime("DD.MM.YYYY")')
+= "2020-01-02"
+
+select jsonb_path_query('"12:34:56.789"', '$.datetime("HH24:MI:SS.FF3")')
+= "12:34:56.789"
+
+select jsonb_path_query('"12:34:56.789"', '$.datetime("HH24:MI:SS.MS")')
+= "12:34:56.789"
+
+select jsonb_path_query('"12:34:56"', '$.datetime("HH24:MI")')
+= ERROR:  22007: trailing characters remain in input string after datetime format
+
+select jsonb_path_query('"12:34 +05:30"', '$.datetime("HH24:MI TZH:TZM")')
+= "12:34:00+05:30"
+
+select jsonb_path_query('"12:34 -05"', '$.datetime("HH24:MI TZH")')
+= "12:34:00-05:00"
+
+select jsonb_path_query('"2020-01-02T03:04:05"', '$.datetime("YYYY-MM-DD\"T\"HH24:MI:SS")')
+= "2020-01-02T03:04:05"
+
+select jsonb_path_query('"2020-01-02"', '$.datetime("YYYY-MM-DD").string()')
+= "2020-01-02"
+
+select jsonb_path_query('"2020-01-02"', '$.datetime().double()')
+= ERROR:  22036: jsonpath item method .double() can only be applied to a string or numeric value
+
+select jsonb_path_query('"2020-01-02"', '$.datetime().number()')
+= ERROR:  22036: jsonpath item method .number() can only be applied to a string or numeric value
+
+select jsonb_path_query('"2020-01-02"', '$.datetime().datetime()')
+= ERROR:  22031: jsonpath item method .datetime() can only be applied to a string
+
+select jsonb_path_query('"2020-01-02"', '$.datetime() == "2020-01-02"')
+= null
+
+select jsonb_path_query('"2020-01-02"', '$.date() == "2020-01-02".date()')
+= true
+
+select jsonb_path_query('"2020-01-02 03:04"', '$.datetime()')
+= ERROR:  22031: datetime format is not recognized: "2020-01-02 03:04"
+= HINT:  Use a datetime template argument to specify the input data format.
+
+select jsonb_path_query('"2020-01-02"', '$.datetime("yyyy-mm-dd TZH")')
+= ERROR:  22007: input string is too short for datetime format
+
+select jsonb_path_query('"2020-01-02 +05"', '$.datetime("yyyy-mm-dd TZH")')
+= ERROR:  22007: datetime format is zoned but not timed
+
+select jsonb_path_query('"12"', '$.datetime("TZH")')
+= ERROR:  22007: datetime format is not dated and not timed
+
+select jsonb_path_query('"2020"', '$.datetime("yyyy").string()')
+= "2020-01-01"

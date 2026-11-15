@@ -101,6 +101,10 @@ fn bare_null(e: &Expr) -> bool {
 
 /// The string read as the operand type `p` it reaches.
 fn read_as(text: &str, p: i64) -> Result<(), EngineError> {
+    // jsonpath travels as text, so its input function is called directly
+    if p == 4072 {
+        return (crate::json::jsonpath::canonical(text).map(|_| ())).map_err(EngineError::Eval);
+    }
     // an array's oid is named by the built-in type table: `integer[]`
     let name = (crate::conversions::regtype_oid_to_name(p).map(alloc::string::String::from))
         .or_else(|| crate::system_catalog::builtin_types::name(p));

@@ -1,0 +1,4397 @@
+select 'c', '$', '$'::jsonpath;
+= c|$|$
+
+select 'c', '$.a', '$.a'::jsonpath;
+= c|$.a|$."a"
+
+select 'c', '$."a b"', '$."a b"'::jsonpath;
+= c|$."a b"|$."a b"
+
+select 'c', '$.a.b[0]', '$.a.b[0]'::jsonpath;
+= c|$.a.b[0]|$."a"."b"[0]
+
+select 'c', '$[*]', '$[*]'::jsonpath;
+= c|$[*]|$[*]
+
+select 'c', '$.a[1 to 2]', '$.a[1 to 2]'::jsonpath;
+= c|$.a[1 to 2]|$."a"[1 to 2]
+
+select 'c', '$.a[last]', '$.a[last]'::jsonpath;
+= c|$.a[last]|$."a"[last]
+
+select 'c', '$.a[last - 1]', '$.a[last - 1]'::jsonpath;
+= c|$.a[last - 1]|$."a"[last - 1]
+
+select 'c', '$.**', '$.**'::jsonpath;
+= c|$.**|$.**
+
+select 'c', '$.**{2}', '$.**{2}'::jsonpath;
+= c|$.**{2}|$.**{2}
+
+select 'c', '$.**{1 to last}', '$.**{1 to last}'::jsonpath;
+= c|$.**{1 to last}|$.**{1 to last}
+
+select 'c', '$.*', '$.*'::jsonpath;
+= c|$.*|$.*
+
+select 'c', '$.a == 1', '$.a == 1'::jsonpath;
+= c|$.a == 1|($."a" == 1)
+
+select 'c', 'strict $.b == 1', 'strict $.b == 1'::jsonpath;
+= c|strict $.b == 1|strict ($."b" == 1)
+
+select 'c', 'lax $.a', 'lax $.a'::jsonpath;
+= c|lax $.a|$."a"
+
+select 'c', '$.a > 1 && $.b < 2', '$.a > 1 && $.b < 2'::jsonpath;
+= c|$.a > 1 && $.b < 2|($."a" > 1 && $."b" < 2)
+
+select 'c', '!($.a == 1)', '!($.a == 1)'::jsonpath;
+= c|!($.a == 1)|!($."a" == 1)
+
+select 'c', '$.a ? (@ > 1)', '$.a ? (@ > 1)'::jsonpath;
+= c|$.a ? (@ > 1)|$."a"?(@ > 1)
+
+select 'c', '$ ? (@.a == "x")', '$ ? (@.a == "x")'::jsonpath;
+= c|$ ? (@.a == "x")|$?(@."a" == "x")
+
+select 'c', '$.a + 1', '$.a + 1'::jsonpath;
+= c|$.a + 1|($."a" + 1)
+
+select 'c', '-$.a', '-$.a'::jsonpath;
+= c|-$.a|(-$."a")
+
+select 'c', '$.a * 2 - 3 / 4 % 5', '$.a * 2 - 3 / 4 % 5'::jsonpath;
+= c|$.a * 2 - 3 / 4 % 5|($."a" * 2 - (3 / 4) % 5)
+
+select 'c', '($.a + 1) * 2', '($.a + 1) * 2'::jsonpath;
+= c|($.a + 1) * 2|(($."a" + 1) * 2)
+
+select 'c', '$.a.size()', '$.a.size()'::jsonpath;
+= c|$.a.size()|$."a".size()
+
+select 'c', '$.a.type()', '$.a.type()'::jsonpath;
+= c|$.a.type()|$."a".type()
+
+select 'c', '$.a.abs()', '$.a.abs()'::jsonpath;
+= c|$.a.abs()|$."a".abs()
+
+select 'c', '$.a.floor()', '$.a.floor()'::jsonpath;
+= c|$.a.floor()|$."a".floor()
+
+select 'c', '$.a.ceiling()', '$.a.ceiling()'::jsonpath;
+= c|$.a.ceiling()|$."a".ceiling()
+
+select 'c', '$.a.double()', '$.a.double()'::jsonpath;
+= c|$.a.double()|$."a".double()
+
+select 'c', '$.a.keyvalue()', '$.a.keyvalue()'::jsonpath;
+= c|$.a.keyvalue()|$."a".keyvalue()
+
+select 'c', '$.a.datetime()', '$.a.datetime()'::jsonpath;
+= c|$.a.datetime()|$."a".datetime()
+
+select 'c', '$.a.datetime("yyyy-mm-dd")', '$.a.datetime("yyyy-mm-dd")'::jsonpath;
+= c|$.a.datetime("yyyy-mm-dd")|$."a".datetime("yyyy-mm-dd")
+
+select 'c', '$.a.string()', '$.a.string()'::jsonpath;
+= c|$.a.string()|$."a".string()
+
+select 'c', '$.a.number()', '$.a.number()'::jsonpath;
+= c|$.a.number()|$."a".number()
+
+select 'c', '$.a.bigint()', '$.a.bigint()'::jsonpath;
+= c|$.a.bigint()|$."a".bigint()
+
+select 'c', '$.a.integer()', '$.a.integer()'::jsonpath;
+= c|$.a.integer()|$."a".integer()
+
+select 'c', '$.a.boolean()', '$.a.boolean()'::jsonpath;
+= c|$.a.boolean()|$."a".boolean()
+
+select 'c', '$.a.decimal(5,2)', '$.a.decimal(5,2)'::jsonpath;
+= c|$.a.decimal(5,2)|$."a".decimal(5,2)
+
+select 'c', '$.a.date()', '$.a.date()'::jsonpath;
+= c|$.a.date()|$."a".date()
+
+select 'c', '$.a.time()', '$.a.time()'::jsonpath;
+= c|$.a.time()|$."a".time()
+
+select 'c', '$.a.timestamp()', '$.a.timestamp()'::jsonpath;
+= c|$.a.timestamp()|$."a".timestamp()
+
+select 'c', '$.a.timestamp_tz()', '$.a.timestamp_tz()'::jsonpath;
+= c|$.a.timestamp_tz()|$."a".timestamp_tz()
+
+select 'c', '$.a.time_tz()', '$.a.time_tz()'::jsonpath;
+= c|$.a.time_tz()|$."a".time_tz()
+
+select 'c', '$.a starts with "x"', '$.a starts with "x"'::jsonpath;
+= c|$.a starts with "x"|($."a" starts with "x")
+
+select 'c', '$.a like_regex "^x" flag "i"', '$.a like_regex "^x" flag "i"'::jsonpath;
+= c|$.a like_regex "^x" flag "i"|($."a" like_regex "^x" flag "i")
+
+select 'c', 'exists($.a)', 'exists($.a)'::jsonpath;
+= c|exists($.a)|exists ($."a")
+
+select 'c', '($.a > 1) is unknown', '($.a > 1) is unknown'::jsonpath;
+= c|($.a > 1) is unknown|($."a" > 1) is unknown
+
+select 'c', '$var', '$var'::jsonpath;
+= c|$var|$"var"
+
+select 'c', '$.a == $x', '$.a == $x'::jsonpath;
+= c|$.a == $x|($."a" == $"x")
+
+select 'c', '$.a ? (@ == $"x y")', '$.a ? (@ == $"x y")'::jsonpath;
+= c|$.a ? (@ == $"x y")|$."a"?(@ == $"x y")
+
+select 'c', '1 + 2', '1 + 2'::jsonpath;
+= c|1 + 2|(1 + 2)
+
+select 'c', 'true', 'true'::jsonpath;
+= c|true|true
+
+select 'c', 'null', 'null'::jsonpath;
+= c|null|null
+
+select 'c', '"str"', '"str"'::jsonpath;
+= c|"str"|"str"
+
+select 'c', '1.5e3', '1.5e3'::jsonpath;
+= c|1.5e3|1500
+
+select 'c', '.5', '.5'::jsonpath;
+= c|.5|0.5
+
+select 'c', '$.a[$.b]', '$.a[$.b]'::jsonpath;
+= c|$.a[$.b]|$."a"[$."b"]
+
+select 'c', '$[1,2,3 to 4]', '$[1,2,3 to 4]'::jsonpath;
+= c|$[1,2,3 to 4]|$[1,2,3 to 4]
+
+select 'c', '$.a ? (@.b ? (@ > 1))', '$.a ? (@.b ? (@ > 1))'::jsonpath;
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select 'c', '$ ? (exists (@.a))', '$ ? (exists (@.a))'::jsonpath;
+= c|$ ? (exists (@.a))|$?(exists (@."a"))
+
+select 'c', '$.a ? (@ starts with $p)', '$.a ? (@ starts with $p)'::jsonpath;
+= c|$.a ? (@ starts with $p)|$."a"?(@ starts with $"p")
+
+select 'c', '$.g.datetime().type()', '$.g.datetime().type()'::jsonpath;
+= c|$.g.datetime().type()|$."g".datetime().type()
+
+select 'c', 'last', 'last'::jsonpath;
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select 'c', '@', '@'::jsonpath;
+= ERROR:  42601: @ is not allowed in root expressions
+
+select 'c', '$.a ? (@ like_regex "a\\d")', '$.a ? (@ like_regex "a\\d")'::jsonpath;
+= c|$.a ? (@ like_regex "a\\d")|$."a"?(@ like_regex "a\\d")
+
+select '$.a ='::jsonpath
+= ERROR:  42601: syntax error at or near "=" of jsonpath input
+
+select ''::jsonpath
+= ERROR:  22P02: invalid input syntax for type jsonpath: ""
+
+select '   '::jsonpath
+= ERROR:  22P02: invalid input syntax for type jsonpath: "   "
+
+select '$.a b'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '1a'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1a" of jsonpath input
+
+select '1.a'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.a" of jsonpath input
+
+select '1.type()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select '(1).type()'::jsonpath
+= (1).type()
+
+select '1 .type()'::jsonpath
+= (1).type()
+
+select '"abc'::jsonpath
+= ERROR:  42601: unterminated quoted string at end of jsonpath input
+
+select '$."a\qb"'::jsonpath
+= $."aqb"
+
+select '$.a ? (@ like_regex "x" flag "z")'::jsonpath
+= ERROR:  42601: invalid input syntax for type jsonpath
+= DETAIL:  Unrecognized flag character "z" in LIKE_REGEX predicate.
+
+select '$.a ? (@ like_regex "x" flag "x")'::jsonpath
+= ERROR:  0A000: XQuery "x" flag (expanded regular expressions) is not implemented
+
+select '$.a ? (@ like_regex "(" )'::jsonpath
+= ERROR:  2201B: invalid regular expression: parentheses () not balanced
+
+select '$.a ? (@ like_regex "x" flag "qmsi")'::jsonpath
+= $."a"?(@ like_regex "x" flag "ismq")
+
+select '$.a ? (@ like_regex "x" flag "ii")'::jsonpath
+= $."a"?(@ like_regex "x" flag "i")
+
+select '$.a ? (@ like_regex "x" flag "")'::jsonpath
+= $."a"?(@ like_regex "x")
+
+select '(1 + 2).type()'::jsonpath
+= (1 + 2).type()
+
+select '(1 + 2).type() == 3'::jsonpath
+= (1 + 2.type() == 3)
+
+select '-(1 + 2)'::jsonpath
+= (-(1 + 2))
+
+select '- 1'::jsonpath
+= -1
+
+select '+1'::jsonpath
+= 1
+
+select '-1.type()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select '-(1).type()'::jsonpath
+= (-(1).type())
+
+select '-$.a.type()'::jsonpath
+= (-$."a".type())
+
+select '$.a == 1 == 2'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select '1 - (2 - 3)'::jsonpath
+= (1 - (2 - 3))
+
+select '1 - 2 - 3'::jsonpath
+= ((1 - 2) - 3)
+
+select '$.a && $.b'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select '($.a > 1 || $.b) '::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '$.a > 1 || $.b > 2 && $.c < 1'::jsonpath
+= ($."a" > 1 || $."b" > 2 && $."c" < 1)
+
+select '($.a > 1 || $.b > 2) && $.c < 1'::jsonpath
+= (($."a" > 1 || $."b" > 2) && $."c" < 1)
+
+select '!($.a > 1) && !exists($.b)'::jsonpath
+= (!($."a" > 1) && !(exists ($."b")))
+
+select '$ ? (@.a > 1).b'::jsonpath
+= $?(@."a" > 1)."b"
+
+select '$.**{last}'::jsonpath
+= $.**{last}
+
+select '$.**{0 to last}'::jsonpath
+= $.**
+
+select '$.**{last to 2}'::jsonpath
+= $.**{last to 2}
+
+select '$.**{2 to 5}'::jsonpath
+= $.**{2 to 5}
+
+select '$.**{0}'::jsonpath
+= $.**{0}
+
+select '$.a.**.b'::jsonpath
+= $."a".**."b"
+
+select '$.**{-1}'::jsonpath
+= ERROR:  42601: syntax error at or near "-" of jsonpath input
+
+select '$[last-1, 0 to last]'::jsonpath
+= $[last - 1,0 to last]
+
+select '$[1.5]'::jsonpath
+= $[1.5]
+
+select '$.a[-1]'::jsonpath
+= $."a"[-1]
+
+select '0x1F'::jsonpath
+= 31
+
+select '0o17 + 0b101'::jsonpath
+= (15 + 5)
+
+select '1_000_000'::jsonpath
+= 1000000
+
+select '1.50'::jsonpath
+= 1.50
+
+select '1e-3'::jsonpath
+= 0.001
+
+select '1.0e10'::jsonpath
+= 10000000000
+
+select '1.e2'::jsonpath
+= 100
+
+select '1.'::jsonpath
+= 1
+
+select '00'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "00" of jsonpath input
+
+select '01'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "01" of jsonpath input
+
+select '0.0'::jsonpath
+= 0.0
+
+select '-0'::jsonpath
+= 0
+
+select '1e'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1e" of jsonpath input
+
+select '1..a'::jsonpath
+= (1)."a"
+
+select '$.a.decimal(5)'::jsonpath
+= $."a".decimal(5)
+
+select '$.a.decimal()'::jsonpath
+= $."a".decimal()
+
+select '$.a.decimal(5,2,1)'::jsonpath
+= ERROR:  42601: invalid input syntax for type jsonpath
+= DETAIL:  .decimal() can only have an optional precision[,scale].
+
+select '$.a.decimal(-1,2)'::jsonpath
+= $."a".decimal(-1,2)
+
+select '$.a.decimal(5,-2)'::jsonpath
+= $."a".decimal(5,-2)
+
+select '$.a.decimal(1.5)'::jsonpath
+= ERROR:  42601: syntax error at or near "1.5" of jsonpath input
+
+select '$.a.time(3)'::jsonpath
+= $."a".time(3)
+
+select '$.a.time(-1)'::jsonpath
+= ERROR:  42601: syntax error at or near "-" of jsonpath input
+
+select '$.a.time(1.5)'::jsonpath
+= ERROR:  42601: syntax error at or near "1.5" of jsonpath input
+
+select '$.a.time(7)'::jsonpath
+= $."a".time(7)
+
+select '$.a.timestamp_tz(2)'::jsonpath
+= $."a".timestamp_tz(2)
+
+select '$.a.datetime("HH24:MI TZH")'::jsonpath
+= $."a".datetime("HH24:MI TZH")
+
+select '$.a.datetime(1)'::jsonpath
+= ERROR:  42601: syntax error at or near "1" of jsonpath input
+
+select '$.a.foo()'::jsonpath
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select '$.size'::jsonpath
+= $."size"
+
+select '$.last.true.null.to'::jsonpath
+= $."last"."true"."null"."to"
+
+select '$.exists.like_regex.datetime.flag.is.unknown.starts.with.strict.lax.keyvalue'::jsonpath
+= $."exists"."like_regex"."datetime"."flag"."is"."unknown"."starts"."with"."strict"."lax"."keyvalue"
+
+select '$ ? (@ == "\n\t\"\\é\u{1F600}\b\f\r\v\/")'::jsonpath
+= $?(@ == "\n\t\"\\é😀\b\f\r\u000b/")
+
+select '$."\x41"'::jsonpath
+= $."A"
+
+select '$.abc$'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select '$a.b'::jsonpath
+= $"a"."b"
+
+select '$ ? (@.a == 1) ? (@.b == 2)'::jsonpath
+= $?(@."a" == 1)?(@."b" == 2)
+
+select 'strict lax $'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'STRICT $'::jsonpath
+= strict $
+
+select 'Strict $'::jsonpath
+= strict $
+
+select '$.A.Size()'::jsonpath
+= $."A".size()
+
+select '$.a.SIZE()'::jsonpath
+= $."a".size()
+
+select 'TRUE'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$ ? ($.a == 1)'::jsonpath
+= $?($."a" == 1)
+
+select '@ + 1'::jsonpath
+= ERROR:  42601: @ is not allowed in root expressions
+
+select '$[last]'::jsonpath
+= $[last]
+
+select '$.a ? (last > 1)'::jsonpath
+= ERROR:  42601: LAST is allowed only in array subscripts
+
+select '$[$[last]]'::jsonpath
+= $[$[last]]
+
+select '$.a.type'::jsonpath
+= $."a"."type"
+
+select '$.é'::jsonpath
+= $."é"
+
+select '$.a_b1'::jsonpath
+= $."a_b1"
+
+select '"\u0000"'::jsonpath
+= ERROR:  22P05: unsupported Unicode escape sequence
+= DETAIL:  \u0000 cannot be converted to text.
+
+select '$.a starts with $x'::jsonpath
+= ($."a" starts with $"x")
+
+select '$.a starts with 1'::jsonpath
+= ERROR:  42601: syntax error at or near "1" of jsonpath input
+
+select '$ ? (@ is unknown)'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$ ? ((@ > 1) is unknown)'::jsonpath
+= $?((@ > 1) is unknown)
+
+select 'exists($)'::jsonpath
+= exists ($)
+
+select '$ ? (exists(@))'::jsonpath
+= $?(exists (@))
+
+select '$.a ? (@ == true && @ != false || @ == null)'::jsonpath
+= $."a"?(@ == true && @ != false || @ == null)
+
+select '($)'::jsonpath
+= $
+
+select '(($.a))'::jsonpath
+= $."a"
+
+select '($.a).b'::jsonpath
+= $."a"."b"
+
+select '($.a > 1).b'::jsonpath
+= ($."a" > 1)."b"
+
+select '$.a + $.b * $.c'::jsonpath
+= ($."a" + $."b" * $."c")
+
+select '($.a + $.b) * -$.c'::jsonpath
+= (($."a" + $."b") * -$."c")
+
+select '-(-1)'::jsonpath
+= 1
+
+select '--1'::jsonpath
+= 1
+
+select '-+1'::jsonpath
+= -1
+
+select '- $.a.size()'::jsonpath
+= (-$."a".size())
+
+select '-"a"'::jsonpath
+= (-"a")
+
+select '-$'::jsonpath
+= (-$)
+
+select '$ <> 1'::jsonpath
+= ($ != 1)
+
+select '$ < 1 '::jsonpath
+= ($ < 1)
+
+select '$ ? (@ >= 1 && @ <= 2)'::jsonpath
+= $?(@ >= 1 && @ <= 2)
+
+select '$.datetime("yyyy").type()'::jsonpath
+= $.datetime("yyyy").type()
+
+select '$.a ? (@ == 1'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.a)'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '$[1'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.a.'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$..a'::jsonpath
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select '$ $'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select '$ ? (@ > 1) == 1'::jsonpath
+= ($?(@ > 1) == 1)
+
+select '1 == 1'::jsonpath
+= (1 == 1)
+
+select '$.a/2'::jsonpath
+= ($."a" / 2)
+
+select '$.a%2'::jsonpath
+= ($."a" % 2)
+
+select '$ ? (@ == -1)'::jsonpath
+= $?(@ == -1)
+
+select '$ ? (@ == - 1.5e2)'::jsonpath
+= $?(@ == -150)
+
+select '$[*].a[*]'::jsonpath
+= $[*]."a"[*]
+
+select '$.*.*'::jsonpath
+= $.*.*
+
+select '$.a[*  ]'::jsonpath
+= $."a"[*]
+
+select '$.a ? (@.b ? (@ > 1) > 2)'::jsonpath
+= $."a"?(@."b"?(@ > 1) > 2)
+
+select '$.a.keyvalue().key'::jsonpath
+= $."a".keyvalue()."key"
+
+select '1.5.type()'::jsonpath
+= (1.5).type()
+
+select '"a".type()'::jsonpath
+= "a".type()
+
+select 'true.type()'::jsonpath
+= true.type()
+
+select 'null.type()'::jsonpath
+= null.type()
+
+select '$var.a'::jsonpath
+= $"var"."a"
+
+select '$"x y".a'::jsonpath
+= $"x y"."a"
+
+select '$"a\"b"'::jsonpath
+= $"a\"b"
+
+select '$.a ? (@ like_regex "\\d+")'::jsonpath
+= $."a"?(@ like_regex "\\d+")
+
+select '$.a like_regex "x" && $.b'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '!$.a'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select '!(1)'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '$.a.datetime("yyyy-mm-dd HH24:MI:SS.US TZH:TZM")'::jsonpath
+= $."a".datetime("yyyy-mm-dd HH24:MI:SS.US TZH:TZM")
+
+select '$.**{1 to 2}.a'::jsonpath
+= $.**{1 to 2}."a"
+
+select '$.**{ 1 to 2 }'::jsonpath
+= $.**{1 to 2}
+
+select '$."a"."b"'::jsonpath
+= $."a"."b"
+
+select '$.''a'''::jsonpath
+= $."'a'"
+
+select '$.a1e5'::jsonpath
+= $."a1e5"
+
+select '$.1a'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near ".1a" of jsonpath input
+
+select '$.1'::jsonpath
+= ERROR:  42601: syntax error at or near ".1" of jsonpath input
+
+select '$[0x10]'::jsonpath
+= $[16]
+
+select '1.5e+3'::jsonpath
+= 1500
+
+select '123456789012345678901234567890.123456789'::jsonpath
+= 123456789012345678901234567890.123456789
+
+select '0.000000000000000000000000001'::jsonpath
+= 0.000000000000000000000000001
+
+select '1e100'::jsonpath
+= 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+
+select '$ ? (@ like_regex "a" flag "q")'::jsonpath
+= $?(@ like_regex "a" flag "q")
+
+select '$ ? (@ like_regex "a.b" flag "sx")'::jsonpath
+= ERROR:  0A000: XQuery "x" flag (expanded regular expressions) is not implemented
+
+select '$.a ?(@>1)'::jsonpath
+= $."a"?(@ > 1)
+
+select '$	.	a'::jsonpath
+= $."a"
+
+select E'$\n.a'::jsonpath
+= $."a"
+
+select '$.a.b.c.d.e.f'::jsonpath
+= $."a"."b"."c"."d"."e"."f"
+
+select '$.a[1,2][3]'::jsonpath
+= $."a"[1,2][3]
+
+select '$[1 to 2, last]'::jsonpath
+= $[1 to 2,last]
+
+select '$[(1+2)]'::jsonpath
+= $[1 + 2]
+
+select '$[@]'::jsonpath
+= ERROR:  42601: @ is not allowed in root expressions
+
+select '$ ? (@[@.size() - 1] > 1)'::jsonpath
+= $?(@[@.size() - 1] > 1)
+
+select '$.a ? (@ > $"x")'::jsonpath
+= $."a"?(@ > $"x")
+
+select '$.a ? (@.x == "\u00")'::jsonpath
+= ERROR:  42601: invalid Unicode escape sequence at or near "\u00" of jsonpath input
+
+select '$.a ? (@.x == "😀")'::jsonpath
+= $."a"?(@."x" == "😀")
+
+select '$.a ? (@.x == "\uD83D")'::jsonpath
+= ERROR:  22P02: invalid input syntax for type jsonpath
+= DETAIL:  Unicode low surrogate must follow a high surrogate.
+
+select '$.a ? (@.x == "\x4")'::jsonpath
+= ERROR:  42601: invalid hexadecimal character sequence at or near "\x4" of jsonpath input
+
+select '$.a ? (@.x == "\x41\x7f")'::jsonpath
+= $."a"?(@."x" == "A")
+
+select '$ ? (@ == "/*")'::jsonpath
+= $?(@ == "/*")
+
+select '$ /* comment */ .a'::jsonpath
+= $."a"
+
+select '$ ? (@ == 1) /* x'::jsonpath
+= ERROR:  42601: unexpected end of comment at end of jsonpath input
+
+select '$.a . b'::jsonpath
+= $."a"."b"
+
+select '$ . **'::jsonpath
+= $.**
+
+select '$ . size ()'::jsonpath
+= $.size()
+
+select '$.size()()'::jsonpath
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select '$.a ? (@ like_regex "x" flag "i" flag "i")'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '1ab'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '12abc'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '1.5ab'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.5a" of jsonpath input
+
+select '1e5ab'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '1e5a'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1e5a" of jsonpath input
+
+select '1e+'::jsonpath
+= ERROR:  42601: invalid numeric literal at or near "1e+" of jsonpath input
+
+select '1e+5'::jsonpath
+= 100000
+
+select '0x1Fg'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '0x1F_F'::jsonpath
+= 511
+
+select '$ ? (@ == abc   )'::jsonpath
+= ERROR:  42601: syntax error at or near "   " of jsonpath input
+
+select E'$ ? (@ == abc\t)'::jsonpath
+= ERROR:  42601: syntax error at or near "	" of jsonpath input
+
+select '$ $ "abc'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select '$ $"x"'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select '$ = "\u00"'::jsonpath
+= ERROR:  42601: syntax error at or near "=" of jsonpath input
+
+select '"\xg"'::jsonpath
+= ERROR:  42601: invalid hexadecimal character sequence at or near "\x" of jsonpath input
+
+select '"\uD83D\uD83D"'::jsonpath
+= ERROR:  22P02: invalid input syntax for type jsonpath
+= DETAIL:  Unicode high surrogate must not follow a high surrogate.
+
+select '"\uDE00\uD83D"'::jsonpath
+= ERROR:  22P02: invalid input syntax for type jsonpath
+= DETAIL:  Unicode low surrogate must follow a high surrogate.
+
+select '$.abc'::jsonpath
+= $."abc"
+
+select '$ ? (@ == abc)'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$ ? (@ == 1) abc'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$ ? (@ == 1) /* c */ abc'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.a /* */'::jsonpath
+= $."a"
+
+select '$.a */'::jsonpath
+= ERROR:  42601: syntax error at or near "/" of jsonpath input
+
+select '$.a /'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.a / '::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$ ? (@ == "a") (1)'::jsonpath
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select '$ . "a"'::jsonpath
+= $."a"
+
+select '$.a ? (@.b == 1 && @.c ? (@ > 1) == 2)'::jsonpath
+= $."a"?(@."b" == 1 && @."c"?(@ > 1) == 2)
+
+select '$.a.b[1].c'::jsonpath
+= $."a"."b"[1]."c"
+
+select '$[1][2]'::jsonpath
+= $[1][2]
+
+select '$ ? (@ == $x) ? (@ == $y)'::jsonpath
+= $?(@ == $"x")?(@ == $"y")
+
+select '$.decimal(1,2).type()'::jsonpath
+= $.decimal(1,2).type()
+
+select '$.**{1}.**{2}'::jsonpath
+= $.**{1}.**{2}
+
+select 'strict $.a.b ? (exists(@.c ? (@ == 1)))'::jsonpath
+= strict $."a"."b"?(exists (@."c"?(@ == 1)))
+
+select '$ ? (@ like_regex "a\\.b")'::jsonpath
+= $?(@ like_regex "a\\.b")
+
+select '$ ? (@ like_regex "é")'::jsonpath
+= $?(@ like_regex "é")
+
+select '$.a$'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select '$.a@'::jsonpath
+= ERROR:  42601: syntax error at or near "@" of jsonpath input
+
+select '$.a#'::jsonpath
+= ERROR:  42601: syntax error at or near "#" of jsonpath input
+
+select '$#'::jsonpath
+= ERROR:  42601: syntax error at or near "#" of jsonpath input
+
+select '$:'::jsonpath
+= ERROR:  42601: syntax error at or near ":" of jsonpath input
+
+select '$.a:b'::jsonpath
+= ERROR:  42601: syntax error at or near ":" of jsonpath input
+
+select '$.a|b'::jsonpath
+= ERROR:  42601: syntax error at or near "|" of jsonpath input
+
+select '$ | 1'::jsonpath
+= ERROR:  42601: syntax error at or near "|" of jsonpath input
+
+select '$ || 1'::jsonpath
+= ERROR:  42601: syntax error at or near "||" of jsonpath input
+
+select '$ & 1'::jsonpath
+= ERROR:  42601: syntax error at or near "&" of jsonpath input
+
+select '$ ! 1'::jsonpath
+= ERROR:  42601: syntax error at or near "!" of jsonpath input
+
+select '$ != 1'::jsonpath
+= ($ != 1)
+
+select '$ !1'::jsonpath
+= ERROR:  42601: syntax error at or near "!" of jsonpath input
+
+select '$ ? (@ ==)'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '$.a.b.'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$ ? ()'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '$[]'::jsonpath
+= ERROR:  42601: syntax error at or near "]" of jsonpath input
+
+select '$[,]'::jsonpath
+= ERROR:  42601: syntax error at or near "," of jsonpath input
+
+select '$.**{}'::jsonpath
+= ERROR:  42601: syntax error at or near "}" of jsonpath input
+
+select '$.**{1 to}'::jsonpath
+= ERROR:  42601: syntax error at or near "}" of jsonpath input
+
+select 'exists'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select 'exists ('::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select 'exists ($ > 1)'::jsonpath
+= ERROR:  42601: syntax error at or near ">" of jsonpath input
+
+select '$ ? (exists ($ > 1))'::jsonpath
+= ERROR:  42601: syntax error at or near ">" of jsonpath input
+
+select '$.datetime("x").time()'::jsonpath
+= $.datetime("x").time()
+
+select '$ ? (@ == null.type())'::jsonpath
+= $?(@ == null.type())
+
+select '$x.y'::jsonpath
+= $"x"."y"
+
+select '$x1_2'::jsonpath
+= $"x1_2"
+
+select '$1'::jsonpath
+= $"1"
+
+select '$.a."b"."c d"'::jsonpath
+= $."a"."b"."c d"
+
+select '$ ? (@ == true) .a'::jsonpath
+= $?(@ == true)."a"
+
+select '$ ? (@ starts with "a" && @ like_regex "b")'::jsonpath
+= $?(@ starts with "a" && @ like_regex "b")
+
+select '$.a ? (@ like_regex "x" flag "ix")'::jsonpath
+= ERROR:  0A000: XQuery "x" flag (expanded regular expressions) is not implemented
+
+select '$ ? (@.a == 1).b ? (@ > 2)'::jsonpath
+= $?(@."a" == 1)."b"?(@ > 2)
+
+select 'lax $.**{1} / -$.**{1} + +$ ? ($ > @.datetime("yyyy") || $ <= $.**{1 to last})'::jsonpath
+= ($.**{1} / -$.**{1} + +$?($ > @.datetime("yyyy") || $ <= $.**{1 to last}))
+
+select 'lax $ / $.**{last}.**{last}[*] <> ) $'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '? $.time(2)'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'exists(-$.size()) || $.last <> -$.*."c d" || $ < $.b.type.* || true == $"y z"'::jsonpath
+= (((exists (-$.size()) || $."last" != -$.*."c d") || $ < $."b"."type".*) || true == $"y z")
+
+select '&& 1e2'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select 'true.size() < $.type[*].**{1} * $ * $ / 1[*] ? ($[$.i] < $).date() + $'::jsonpath
+= (true.size() < (($."type"[*].**{1} * $) * $) / (1)[*]?($[$."i"] < $).date() + $)
+
+select 'lax $[$.i] ? ($[$.i][$.i] / $ like_regex "^a.b" flag "iq") - +$.type()'::jsonpath
+= ($[$."i"]?(($[$."i"][$."i"] / $) like_regex "^a.b" flag "iq") - +$.type())
+
+select 'strict 1e2[0, last - 1].decimal(4,1) ? (exists($.type) || $.type."c d" + $ != $.type().type % $x[$.i])'::jsonpath
+= strict (100)[0,last - 1].decimal(4,1)?(exists ($."type") || $."type"."c d" + $ != $.type()."type" % $"x"[$."i"])
+
+select 'lax -$x.string().**{last}'::jsonpath
+= (-$"x".string().**{last})
+
+select 'strict $ * -true.size().b'::jsonpath
+= strict ($ * -true.size()."b")
+
+select 'lax 2.5.datetime("yyyy") % true[1 to 2] % $.string().floor() % true like_regex "^a.b" flag ""'::jsonpath
+= (((((2.5).datetime("yyyy") % true[1 to 2]) % $.string().floor()) % true) like_regex "^a.b")
+
+select '"s"[1 to 2].decimal(4,1).boolean() % $'::jsonpath
+= ("s"[1 to 2].decimal(4,1).boolean() % $)
+
+select '(($) ? (($.string() >= $x.**{last}) is unknown) != 1e2) is unknown'::jsonpath
+= ($?(($.string() >= $"x".**{last}) is unknown) != 100) is unknown
+
+select 'strict -$ + $.**{1} ? ($.a % $ != $.a) starts with "a"'::jsonpath
+= strict (-$ + $.**{1}?($."a" % $ != $."a") starts with "a")
+
+select '+$.a starts with "a"'::jsonpath
+= (+$."a" starts with "a")
+
+select 'strict $'::jsonpath
+= strict $
+
+select 'strict $ * $ + $[$.i].double() % null ? (!($[1 to 2] >= $.type[last].date()))'::jsonpath
+= strict ($ * $ + $[$."i"].double() % null?(!($[1 to 2] >= $."type"[last].date())))
+
+select '($[0] / $.date()[last]).boolean() ? ($.size.double() like_regex "^a.b" flag "iq") / "s"'::jsonpath
+= (($[0] / $.date()[last]).boolean()?($."size".double() like_regex "^a.b" flag "iq") / "s")
+
+select 'strict $.b starts with $x && !($.a[0].** != .5[$.i].keyvalue()) && $[0, last - 1] ? ($.size >= $) <= $.a.**{1}[*]'::jsonpath
+= strict (($."b" starts with $"x" && !($."a"[0].** != (0.5)[$."i"].keyvalue())) && $[0,last - 1]?($."size" >= $) <= $."a".**{1}[*])
+
+select 'lax $ > $.datetime()'::jsonpath
+= ($ > $.datetime())
+
+select '$.b.boolean()'::jsonpath
+= $."b".boolean()
+
+select '0x10.**{last} * $.datetime().datetime("yyyy").number() < -0x10 * $.double() - .5 - == -($ % $).b'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select '0x10[0] / $'::jsonpath
+= ((16)[0] / $)
+
+select 'lax $ + -$."c d"'::jsonpath
+= ($ + -$."c d")
+
+select '+$ < $'::jsonpath
+= (+$ < $)
+
+select '(+($.datetime("yyyy") ? ($[0, last - 1] > 1e2."c $ d"[0, last - 1])).size) > 1e2 ? (@ != +1.double())."c d"'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select '$.size.abs() / true.type[1 to 2].type'::jsonpath
+= ($."size".abs() / true."type"[1 to 2]."type")
+
+select '(2.5.* ? ($ starts with "a") != true) is unknown'::jsonpath
+= ((2.5).*?($ starts with "a") != true) is unknown
+
+select '$ + $.* like_regex "^a.b" flag "i" || exists($)'::jsonpath
+= (($ + $.*) like_regex "^a.b" flag "i" || exists ($))
+
+select 'strict $"y z"'::jsonpath
+= strict $"y z"
+
+select 'strict +($ ? (exists(@[1 to 2].*))).datetime("yyyy")'::jsonpath
+= strict (+$?(exists (@[1 to 2].*)).datetime("yyyy"))
+
+select '$.string() like_regex "^a.b" flag ""'::jsonpath
+= ($.string() like_regex "^a.b")
+
+select 'strict $.**{1 to last} >= -($ ? ($.**{1 to last}[0] != $."c d"))[$.i] || exists(-$.keyvalue().floor().double())'::jsonpath
+= strict ($.**{1 to last} >= -$?($.**{1 to last}[0] != $."c d")[$."i"] || exists (-$.keyvalue().floor().double()))
+
+select '2.5[0, last - 1].timestamp_tz() * $.b'::jsonpath
+= ((2.5)[0,last - 1].timestamp_tz() * $."b")
+
+select 'lax $ ) ? ((@ != @.floor().number()) is unknown || exists($.double() - @))'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select 'lax 2.5[last] <= -null[1 to 2].**'::jsonpath
+= ((2.5)[last] <= -null[1 to 2].**)
+
+select 'strict -3.number()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.n" of jsonpath input
+
+select '$ ? ($ + $ % @ % $ [ <> $.date().a)'::jsonpath
+= ERROR:  42601: syntax error at or near "<>" of jsonpath input
+
+select 'lax $.type'::jsonpath
+= $."type"
+
+select 'lax $[1 to 2] >= $.double() && exists(.5[0, last - 1])'::jsonpath
+= ($[1 to 2] >= $.double() && exists ((0.5)[0,last - 1]))
+
+select 'lax -3.a ? (!($ == $)) + $ ? (!($[0] != $.*.string())) == $.**'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.a" of jsonpath input
+
+select '$ ? (($ >= @) is unknown) != $x.* && ($.time(2) - $.number() like_regex "^a.b" flag "sm") is unknown'::jsonpath
+= ($?(($ >= @) is unknown) != $"x".* && (($.time(2) - $.number()) like_regex "^a.b" flag "sm") is unknown)
+
+select 'lax null ? ($[last] ? ($x[last] == $.size) == @.time(2)[0, last - 1] ? (1e2.keyvalue() == @.keyvalue().datetime()[1 to 2]) || $.time(2).decimal().type <> $) <= -$ ? (+$.**{last}[1 to 2] + $[$.i][0] < $ ? (@.datetime() ? ($.b[1 to 2] < $.a) <> @[$.i]) ? ($ >= $ % $))[1 to 2]'::jsonpath
+= (null?($[last]?($"x"[last] == $."size") == @.time(2)[0,last - 1]?((100).keyvalue() == @.keyvalue().datetime()[1 to 2]) || $.time(2).decimal()."type" != $) <= -$?(+$.**{last}[1 to 2] + $[$."i"][0] < $?(@.datetime()?($."b"[1 to 2] < $."a") != @[$."i"])?($ >= $ % $))[1 to 2])
+
+select 'lax +null != +$.a'::jsonpath
+= (+null != +$."a")
+
+select '+$ + $ ? ($[1 to 2][$.i] <= $[$.i] && $ > $).boolean() starts with "a"'::jsonpath
+= (+$ + $?($[1 to 2][$."i"] <= $[$."i"] && $ > $).boolean() starts with "a")
+
+select 'lax +$[$.i][last] > -3.* % $ / -$.time(2)[$.i] - $'::jsonpath
+= ERROR:  42601: syntax error at or near "%" of jsonpath input
+
+select 'strict $[1 to 2] % $ ? ($.b.datetime() < @)[0, last - 1].**{last} / $.**{1}[*].a'::jsonpath
+= strict (($[1 to 2] % $?($."b".datetime() < @)[0,last - 1].**{last}) / $.**{1}[*]."a")
+
+select '$.timestamp_tz()[0, last - 1][*] != +$'::jsonpath
+= ($.timestamp_tz()[0,last - 1][*] != +$)
+
+select '$ ( <> $.**.size'::jsonpath
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select 'strict $ / $ ? (@.datetime() <> @[$.i][*]) * $."c d"'::jsonpath
+= strict (($ / $?(@.datetime() != @[$."i"][*])) * $."c d")
+
+select '$ == $'::jsonpath
+= ($ == $)
+
+select '(+1e2.double().*) >= (($.floor())).bigint().time(2).time(2) % -1.type().decimal(4,1).**'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select 'lax $'::jsonpath
+= $
+
+select '$[last].size() / $.**{1}'::jsonpath
+= ($[last].size() / $.**{1})
+
+select '$ starts with "a"'::jsonpath
+= ($ starts with "a")
+
+select '$.**{last} ? ($.timestamp_tz() / @ <= -$.**{1 to last} || $ ? ($ <> $.**{last})[last] > +true)'::jsonpath
+= $.**{last}?($.timestamp_tz() / @ <= -$.**{1 to last} || $?($ != $.**{last})[last] > +true)
+
+select 'lax ($x ? ($ / $[last][0, last - 1] == -1e2).a) starts with "a"'::jsonpath
+= ($"x"?($ / $[last][0,last - 1] == -100)."a" starts with "a")
+
+select '$'::jsonpath
+= $
+
+select '-$ 1 + (+$.**.last)'::jsonpath
+= ERROR:  42601: syntax error at or near "1" of jsonpath input
+
+select '. $'::jsonpath
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select 'strict !($.double() >= $)'::jsonpath
+= strict !($.double() >= $)
+
+select '+($.b / 1.type.type() / $.timestamp_tz()[1 to 2]) ? ($[0, last - 1][last] == 0x10[*].**{1}.**{1} || $ <= @.date().size() || $[0, last - 1] * $ starts with $x)'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select '$.**{1 to last} ? (@."c d" * $ < -$) ? (($.abs().b.keyvalue() < $) is unknown) / $ > $'::jsonpath
+= ($.**{1 to last}?(@."c d" * $ < -$)?(($.abs()."b".keyvalue() < $) is unknown) / $ > $)
+
+select 'abc true'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'lax $.time(2).boolean()."c d"'::jsonpath
+= $.time(2).boolean()."c d"
+
+select '(+$x[0, last - 1].*[$.i]).type[1 to 2].datetime() == $.abs() % true[*].**{1 to last}.type'::jsonpath
+= (+$"x"[0,last - 1].*[$."i"]."type"[1 to 2].datetime() == $.abs() % true[*].**{1 to last}."type")
+
+select 'lax $ % -3.decimal() * $ ? ($.**{1} <= $[*])[last] * true ? ($"y z"[1 to 2] <> null[0]) % $.**{1} == -1'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.d" of jsonpath input
+
+select '$ starts with $x'::jsonpath
+= ($ starts with $"x")
+
+select '. $.**'::jsonpath
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select 'strict ($ >= $.**{1} && $.a != $ && 1e2[0][*] - $.decimal().number() < $.number()) is unknown'::jsonpath
+= strict (($ >= $.**{1} && $."a" != $) && (100)[0][*] - $.decimal().number() < $.number()) is unknown
+
+select '1e2 > $.type()'::jsonpath
+= (100 > $.type())
+
+select 'strict $.number()[0]'::jsonpath
+= strict $.number()[0]
+
+select '$ - 1e2[0].last == $'::jsonpath
+= ($ - (100)[0]."last" == $)
+
+select 'lax ($ + $ <> +$.size && $.last <= +$x[1 to 2].string().**) is unknown'::jsonpath
+= ($ + $ != +$."size" && $."last" <= +$"x"[1 to 2].string().**) is unknown
+
+select 'strict $.boolean() % $ - $.boolean() <> +$'::jsonpath
+= strict ($.boolean() % $ - $.boolean() != +$)
+
+select 'lax -true * ($) starts with $x || $ ? (($.last.boolean()."c d" == @) is unknown)[*].* like_regex "^a.b" flag "i"'::jsonpath
+= (-true * $ starts with $"x" || $?(($."last".boolean()."c d" == @) is unknown)[*].* like_regex "^a.b" flag "i")
+
+select '-null[$.i]'::jsonpath
+= (-null[$."i"])
+
+select '$ ? abc (!($.** <> $)) % ($"y z").type / $ ? ($ >= null[last])'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'exists($[last] ? ($ <> $)[0, last - 1])'::jsonpath
+= exists ($[last]?($ != $)[0,last - 1])
+
+select '+$ > $[0, last - 1] * 2.5.last[$.i]'::jsonpath
+= (+$ > $[0,last - 1] * (2.5)."last"[$."i"])
+
+select '$"y z".timestamp_tz()'::jsonpath
+= $"y z".timestamp_tz()
+
+select 'strict +$'::jsonpath
+= strict (+$)
+
+select 'lax $ % $.number()'::jsonpath
+= ($ % $.number())
+
+select 'lax (1.* ? (exists($)) ? ($ ? ($ <= $.*[0, last - 1].type) ? ($.time(2) <= $) <= $.b.decimal(4,1) % $[1 to 2][0, last - 1][1 to 2]) <> $ / -$.last ? ($.size().**{1 to last}[$.i] >= $.boolean()[$.i])) is unknown'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'lax "q" $.bigint().datetime("yyyy")[*]'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select 'strict $.date().last'::jsonpath
+= strict $.date()."last"
+
+select 'strict -$ + -$.a ? ($[0] / $ != +$)'::jsonpath
+= strict (-$ + -$."a"?($[0] / $ != +$))
+
+select 'strict to $.last'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$x.time(2) + $.type() - null.a[last] + $.last[0, last - 1]'::jsonpath
+= ((($"x".time(2) + $.type()) - null."a"[last]) + $."last"[0,last - 1])
+
+select '!(exists("s"[last].date().number() * 1)) || $ ? (!($.size >= true.type.abs())).floor()."c d" > ((true).size).** ? (!($ != $)).type'::jsonpath
+= (!(exists ("s"[last].date().number() * 1)) || $?(!($."size" >= true."type".abs())).floor()."c d" > true."size".**?(!($ != $))."type")
+
+select 'to $'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'to ($[$.i].**) - +$'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'strict "s"'::jsonpath
+= strict "s"
+
+select 'strict exists(-null.boolean()) && $.* ? ($ <> $) - $ - $ >= $.timestamp_tz()'::jsonpath
+= strict (exists (-null.boolean()) && ($.*?($ != $) - $) - $ >= $.timestamp_tz())
+
+select '!($ starts with $x) && (1.time(2)[last]).last starts with "a"'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select '0x10.b * $ * $x - $[last] / 1.**{1} ? ($.a * true == $.**)'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'lax (!(-$ ? (1e2.b == $.decimal()) like_regex "^a.b" flag "i")) ( is unknown'::jsonpath
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select '-3 >= $.number() + $.datetime("yyyy") / .5 ? ($[last] <= $.**{1 to last}.datetime())[$.i].time(2) / $.keyvalue().timestamp_tz().size - $[0] ? ($.b >= $.a[*][0])'::jsonpath
+= (-3 >= ($.number() + ($.datetime("yyyy") / (0.5)?($[last] <= $.**{1 to last}.datetime())[$."i"].time(2)) / $.keyvalue().timestamp_tz()."size") - $[0]?($."b" >= $."a"[*][0]))
+
+select 'lax $[1 to 2].**{last} / $[$.i] / $.**{1} % $.**{1} * +$ ? ($ == $).boolean() * $'::jsonpath
+= ((((($[1 to 2].**{last} / $[$."i"]) / $.**{1}) % $.**{1}) * +$?($ == $).boolean()) * $)
+
+select '0x10'::jsonpath
+= 16
+
+select '$.floor() ? (+$.b[1 to 2] like_regex "^a.b" flag "q" || !($.size().b == == $)) != ($.datetime()[$.i])'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select '"s"."c d" ? == ($ < $).last / 2.5.type % $"y z".type() * true.boolean()'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select '$.b[1 to 2] - $ ? + ($.last) ? ($ >= @)'::jsonpath
+= ERROR:  42601: syntax error at or near "+" of jsonpath input
+
+select 'strict $[0].a.number()'::jsonpath
+= strict $[0]."a".number()
+
+select '$.**[1 to 2] == $ ? ($ != @.**{1 to last}.* && $[*].timestamp_tz().size < @.type())[last] % $[1 to 2] ? (@ ? ($.** >= $.**{1}.size()).time(2) > $.keyvalue() / $)'::jsonpath
+= ($.**[1 to 2] == $?($ != @.**{1 to last}.* && $[*].timestamp_tz()."size" < @.type())[last] % $[1 to 2]?(@?($.** >= $.**{1}.size()).time(2) > $.keyvalue() / $))
+
+select 'lax exists("s".bigint() + . -$."c d".*)'::jsonpath
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select 'strict -($ - $[$.i] + $).b like_regex "^a.b" flag "i"'::jsonpath
+= strict ((-(($ - $[$."i"]) + $)."b") like_regex "^a.b" flag "i")
+
+select 'lax $.size - $ / $ + $.**{1 to last}.string() * ($.string().**) - 1e2.* > $ % $ * $ / $.size() - +$ ? ($.time(2) <= @.**{1 to last}[last]).b % 2.5'::jsonpath
+= ((($."size" - $ / $) + $.**{1 to last}.string() * $.string().**) - (100).* > (($ % $) * $) / $.size() - +$?($.time(2) <= @.**{1 to last}[last])."b" % 2.5)
+
+select '-true.datetime("yyyy")[0, last - 1] >= 2.5[last] && !($ == $[last]) || $ <> $ ? ($ <= $) ? (-3 >= $.**)'::jsonpath
+= (-true.datetime("yyyy")[0,last - 1] >= (2.5)[last] && !($ == $[last]) || $ != $?($ <= $)?(-3 >= $.**))
+
+select 'strict $[0, last - 1].**{1}.datetime() * $[0].b % 1 * $ like_regex "^a.b" flag "sm"'::jsonpath
+= strict (((($[0,last - 1].**{1}.datetime() * $[0]."b") % 1) * $) like_regex "^a.b" flag "sm")
+
+select 'strict $.a[0, last - 1] + $ ? ($.type() > $ && $ == @.**{1})[0]'::jsonpath
+= strict ($."a"[0,last - 1] + $?($.type() > $ && $ == @.**{1})[0])
+
+select 'strict ("s" ? ($.type != $.type().type()) / $.** % $.decimal()).size()."c d".type'::jsonpath
+= strict (("s"?($."type" != $.type().type()) / $.**) % $.decimal()).size()."c d"."type"
+
+select 'true'::jsonpath
+= true
+
+select 'lax 1.keyvalue()[1 to 2] * $ % $ * $.string() ? (@ > $) ? ($ != $)'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.k" of jsonpath input
+
+select '-$.keyvalue().datetime() - ($.string())'::jsonpath
+= (-$.keyvalue().datetime() - $.string())
+
+select 'strict ($[0][$.i] - true * $ % [ $)'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select '$x.**{last}[0]'::jsonpath
+= $"x".**{last}[0]
+
+select '-$[0, last - 1] / $.*.bigint()'::jsonpath
+= (-$[0,last - 1] / $.*.bigint())
+
+select '$.double() % +-3.date() ? ($.string() $ <> $."c d") % $[*]'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.d" of jsonpath input
+
+select '$ ? ($ like_regex "^a.b" flag "iq").boolean()'::jsonpath
+= $?($ like_regex "^a.b" flag "iq").boolean()
+
+select 'strict $.**{1} != $ % $[last] + $ % +$[0, ? last - 1]'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'strict $.datetime()'::jsonpath
+= strict $.datetime()
+
+select '$.datetime() ? (exists($.keyvalue().timestamp_tz().keyvalue())) ? ($ / -3.a[1 to 2] < $.type() % @.timestamp_tz().string()) like_regex "^a.b" flag "sm" || !($.last starts with $x)'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.a" of jsonpath input
+
+select 'strict ($) starts with ( "a"'::jsonpath
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select '-true ? ($ > -3[last].bigint() || @ < $[0, last - 1]) - true.datetime() / true ? (@ < $.boolean().last).**{last}'::jsonpath
+= (-true?($ > -(3)[last].bigint() || @ < $[0,last - 1]) - true.datetime() / true?(@ < $.boolean()."last").**{last})
+
+select '$ ? ($.size() % -$[0, last - 1] < (+@).abs()) ? (+($."c d").date().timestamp_tz() >= -$.bigint().datetime("yyyy")[last]).date() like_regex "^a.b" flag "iq"'::jsonpath
+= ($?($.size() % -$[0,last - 1] < +@.abs())?(+$."c d".date().timestamp_tz() >= -$.bigint().datetime("yyyy")[last]).date() like_regex "^a.b" flag "iq")
+
+select '$.type * $ + $[$.i] - $.time(2) ? ($ % @.last.string() like_regex "^a.b" flag "") ? (null <> @.*.**{1} || $[last] <= $.b.*)'::jsonpath
+= (($."type" * $ + $[$."i"]) - $.time(2)?(($ % @."last".string()) like_regex "^a.b")?(null != @.*.**{1} || $[last] <= $."b".*))
+
+select '($ / $.**.last.time(2) % $.*.a != $.bigint() - 0x10[*].abs()) is unknown'::jsonpath
+= (($ / $.**."last".time(2)) % $.*."a" != $.bigint() - (16)[*].abs()) is unknown
+
+select 'lax -1e2.floor() * -3 / $.*.date()'::jsonpath
+= ((-(100).floor() * -3) / $.*.date())
+
+select 'true ? (@ ? ($.type().**{1 to last}.* < $.datetime("yyyy")[1 to 2]) + $.type() starts with "a")'::jsonpath
+= true?(@?($.type().**{1 to last}.* < $.datetime("yyyy")[1 to 2]) + $.type() starts with "a")
+
+select 'lax $ - $[0, last - 1] % null / $ starts with $x && $ / null > +$.floor() && null <> [ $[$.i] || $ == $'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select 'strict -2.5[1 to 2]'::jsonpath
+= strict (-(2.5)[1 to 2])
+
+select 'strict $[*].abs() + -($.size().bigint().last)[1 to 2] * $"y z".**{last} / $.decimal(4,1) - $.**'::jsonpath
+= strict (($[*].abs() + (-$.size().bigint()."last"[1 to 2] * $"y z".**{last}) / $.decimal(4,1)) - $.**)
+
+select 'lax -null <> (+$x.*[$.i])'::jsonpath
+= (-null != +$"x".*[$."i"])
+
+select 'strict $."c d"'::jsonpath
+= strict $."c d"
+
+select 'lax +0x10'::jsonpath
+= 16
+
+select 'strict $[*] * $.**{1 to last}.b <= $.b.string()'::jsonpath
+= strict ($[*] * $.**{1 to last}."b" <= $."b".string())
+
+select '+.5'::jsonpath
+= 0.5
+
+select 'lax to exists(+$.decimal())'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'lax 2.5.**{1} ? (exists($ ? ($.**{last} / @ <= $.datetime()) ? (($) <= +($).**{1 to last}.keyvalue()))) starts with "a"'::jsonpath
+= ((2.5).**{1}?(exists ($?($.**{last} / @ <= $.datetime())?($ <= +$.**{1 to last}.keyvalue()))) starts with "a")
+
+select 'lax $.bigint()[last] starts with "a"'::jsonpath
+= ($.bigint()[last] starts with "a")
+
+select 'strict $ * $'::jsonpath
+= strict ($ * $)
+
+select 'strict [ $.date()[0].**{1 to last} * null * ($[$.i][last].**{1 to last}) ? ("s" > $.*) - -$'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select 'strict $"y z" ? (($ 1 <> $.**{1}.type) is unknown || $.**{1}.b - $ > $).abs() >= $'::jsonpath
+= ERROR:  42601: syntax error at or near "1" of jsonpath input
+
+select '$.decimal()'::jsonpath
+= $.decimal()
+
+select '2.5.last'::jsonpath
+= (2.5)."last"
+
+select '$ "q" >= $'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select 'lax $.a.* < $.type.datetime() + $ * "s"'::jsonpath
+= ($."a".* < $."type".datetime() + $ * "s")
+
+select '( $'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select 'lax $.last.last % $.type() - +$[0]."c d" ? (($.time(2) >= $) is unknown)'::jsonpath
+= ($."last"."last" % $.type() - +$[0]."c d"?(($.time(2) >= $) is unknown))
+
+select '$[$.i].boolean() + -1e2 * $.type() * $x.decimal(4,1) / $'::jsonpath
+= ($[$."i"].boolean() + ((-100 * $.type()) * $"x".decimal(4,1)) / $)
+
+select '$x ? ($ >= @.type) ? ($ == $[*]) - $ ? ($ == $).b - $ ? ($.date() != $) - $.type.floor()'::jsonpath
+= ((($"x"?($ >= @."type")?($ == $[*]) - $?($ == $)."b") - $?($.date() != $)) - $."type".floor())
+
+select '$ < to +$'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'strict "s" ? (@.decimal() <= $).b - $ ? ($.last.size() == $.floor().decimal())[last] - true ? (1 > $.**{1}) + $'::jsonpath
+= strict ((("s"?(@.decimal() <= $)."b" - $?($."last".size() == $.floor().decimal())[last]) - true?(1 > $.**{1})) + $)
+
+select 'true.**{1}'::jsonpath
+= true.**{1}
+
+select '+(.5.timestamp_tz().a).floor().last'::jsonpath
+= (+(0.5).timestamp_tz()."a".floor()."last")
+
+select '+$ ? (!($.a <= $."c d"))[0].string() / $.timestamp_tz() + $ + $'::jsonpath
+= ((+$?(!($."a" <= $."c d"))[0].string() / $.timestamp_tz() + $) + $)
+
+select '!("s" > $.timestamp_tz() ? (@[1 to 2] ? ($."c d".size < null.*.date()) > $.string() * $[last]))'::jsonpath
+= !("s" > $.timestamp_tz()?(@[1 to 2]?($."c d"."size" < null.*.date()) > $.string() * $[last]))
+
+select '1.decimal(4,1).double()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select 'lax +(.5.decimal()).** - $ % -$[0, last - to 1].**{1 to last}.bigint()'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'strict 1 ? ($[last].decimal(4,1).timestamp_tz() like_regex "^a.b" flag "q") - $.date().time(2) * "s" + .5 ? ($.decimal() <= $.abs().**{1 to last}).**{1}'::jsonpath
+= strict (((1)?($[last].decimal(4,1).timestamp_tz() like_regex "^a.b" flag "q") - $.date().time(2) * "s") + (0.5)?($.decimal() <= $.abs().**{1 to last}).**{1})
+
+select 'strict exists(-($[last].b.a + && $.bigint().string() - $.**.**{last})[*].type.**{1 to last})'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select 'lax $.**{1}'::jsonpath
+= $.**{1}
+
+select 'strict -$.**{last}.type'::jsonpath
+= strict (-$.**{last}."type")
+
+select '-$.**{1} >= $.type[1 to 2].time(2) + $ / $ % null && +.5.floor().string() ? ($[*] > +@.size().boolean()) >= $[*] ? ($ <> +$)'::jsonpath
+= (-$.**{1} >= $."type"[1 to 2].time(2) + ($ / $) % null && +(0.5).floor().string()?($[*] > +@.size().boolean()) >= $[*]?($ != +$))
+
+select 'exists(+$.bigint()[0, last - 1] % $"y z")'::jsonpath
+= exists (+$.bigint()[0,last - 1] % $"y z")
+
+select '$.*'::jsonpath
+= $.*
+
+select 'lax $.size()[1 to 2]'::jsonpath
+= $.size()[1 to 2]
+
+select 'strict $ ? (!(true != $[$.i])) * -$ ? ($ < $.**{last}.date() || $.**{last} > $.b.keyvalue()).timestamp_tz() == $.size() + -$ % $.floor() - $[0].decimal()'::jsonpath
+= strict ($?(!(true != $[$."i"])) * -$?($ < $.**{last}.date() || $.**{last} > $."b".keyvalue()).timestamp_tz() == ($.size() + -$ % $.floor()) - $[0].decimal())
+
+select '$.string().**{1 to last}[0, last - 1] / +$.datetime() + +$.**{last}.** + -3[*] % $.time(2)[0, last - 1] > .5.bigint()'::jsonpath
+= (($.string().**{1 to last}[0,last - 1] / +$.datetime() + +$.**{last}.**) + -(3)[*] % $.time(2)[0,last - 1] > (0.5).bigint())
+
+select 'strict abc $'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'true.decimal(4,1)'::jsonpath
+= true.decimal(4,1)
+
+select 'lax (+(+$.b) != $) is unknown'::jsonpath
+= (+(+$."b") != $) is unknown
+
+select '($ * $."c d"[1 to 2]).**{last}'::jsonpath
+= ($ * $."c d"[1 to 2]).**{last}
+
+select 'lax ($.type.**{last} > $ ? ($.last % $ != -$.**{last}) ? ($.decimal(4,1) % $ starts with $x)) is unknown'::jsonpath
+= ($."type".**{last} > $?($."last" % $ != -$.**{last})?($.decimal(4,1) % $ starts with $"x")) is unknown
+
+select 'strict +$ [ - +$'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '+$.**{last} >= $"y z"[*].size'::jsonpath
+= (+$.**{last} >= $"y z"[*]."size")
+
+select '-2.5."c d".a'::jsonpath
+= (-(2.5)."c d"."a")
+
+select 'lax -$.a == $[$.i]'::jsonpath
+= (-$."a" == $[$."i"])
+
+select 'strict (+$[$.i][1 to 2]) ? ($.size ( <> @ || $.type >= @ && $.*[0] <> $.type() ? ($ != $.datetime()[0, last - 1]).keyvalue()) != $ * $.last'::jsonpath
+= ERROR:  42601: syntax error at or near "<>" of jsonpath input
+
+select '($ + $.b[0, last - 1])[$.i] + $[0]'::jsonpath
+= (($ + $."b"[0,last - 1])[$."i"] + $[0])
+
+select '(+$ % $"y z".**{1 to last}.double() * 1.bigint() == $ + +$.double()) is unknown'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.b" of jsonpath input
+
+select '-3 <= -$'::jsonpath
+= (-3 <= -$)
+
+select 'strict $.**{1} - $'::jsonpath
+= strict ($.**{1} - $)
+
+select '.5.last.boolean()[0] starts with "a" && !($.**{1 to last} > $.double().**{1 to last})'::jsonpath
+= ((0.5)."last".boolean()[0] starts with "a" && !($.**{1 to last} > $.double().**{1 to last}))
+
+select '-$ starts $ with $x'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select '$ ? (exists($.floor() + $.string())) + .5 ? ($ <> @ ? ($[0] > @.decimal()))'::jsonpath
+= ($?(exists ($.floor() + $.string())) + (0.5)?($ != @?($[0] > @.decimal())))
+
+select 'lax 1 ? ($.**{1 to last}[0] * $.**{last} <> $[1 to 2] + @."c d") * $ / $ + -3[0] / $.boolean()'::jsonpath
+= (((1)?($.**{1 to last}[0] * $.**{last} != $[1 to 2] + @."c d") * $) / $ + -(3)[0] / $.boolean())
+
+select 'strict -$'::jsonpath
+= strict (-$)
+
+select '.5[last].datetime("yyyy") + $.floor() / $'::jsonpath
+= ((0.5)[last].datetime("yyyy") + $.floor() / $)
+
+select 'strict exists($[last].number() ? ($[last] like_regex "^a.b" flag "i"))'::jsonpath
+= strict exists ($[last].number()?($[last] like_regex "^a.b" flag "i"))
+
+select '$.bigint()[0, last - . 1]'::jsonpath
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select '[ $.**{1 to last}[0, last - 1] - 0x10 % 1.time(2) - -$.last != $[last]'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select 'lax true'::jsonpath
+= true
+
+select 'lax -$.*.keyvalue() >= 0x10[0, last - 1]'::jsonpath
+= (-$.*.keyvalue() >= (16)[0,last - 1])
+
+select 'strict $[0]'::jsonpath
+= strict $[0]
+
+select '$ ? (!($ <= $[*] && $.floor() >= $.**.string())) like_regex "^a.b" flag "q"'::jsonpath
+= ($?(!($ <= $[*] && $.floor() >= $.**.string())) like_regex "^a.b" flag "q")
+
+select 'lax $ > +1 / ("s").datetime()'::jsonpath
+= ($ > 1 / "s".datetime())
+
+select 'strict $.abs().datetime("yyyy")'::jsonpath
+= strict $.abs().datetime("yyyy")
+
+select '$ * $ ? ((-3 < $.abs()) is unknown)'::jsonpath
+= ($ * $?((-3 < $.abs()) is unknown))
+
+select 'strict ($.date()) ? (!($ > 2.5.number().time(2)[1 to 2]) || ($.type)[1 to 2] > -$."c d").**{last}'::jsonpath
+= strict $.date()?(!($ > (2.5).number().time(2)[1 to 2]) || $."type"[1 to 2] > -$."c d").**{last}
+
+select 'strict $ ? (exists(-3)) ( != -$[*] - +($.datetime()) && $ + +$.a.**{1} == 1e2.type'::jsonpath
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select '$.datetime() ? (+$ ? ($ like_regex "^a.b" flag "i") like_regex "^a.b" flag "i") starts with $x'::jsonpath
+= ($.datetime()?((+$?($ like_regex "^a.b" flag "i")) like_regex "^a.b" flag "i") starts with $"x")
+
+select 'lax $.a.floor().type'::jsonpath
+= $."a".floor()."type"
+
+select 'strict $ + $ + $.abs() / $ * 1e2 ? ($.size() / $[0, last - 1] < -$) >= (($) ? ($."c d" != 1).abs().size) * +$ ? ($ > $.**)."c d" * $ * $.floor().b'::jsonpath
+= strict (($ + $) + ($.abs() / $) * (100)?($.size() / $[0,last - 1] < -$) >= (($?($."c d" != 1).abs()."size" * +$?($ > $.**)."c d") * $) * $.floor()."b")
+
+select 'strict "s".type ? ($.decimal(4,1).**{last} == $[*][1 to 2].** || $ != @).**{1 to last} % $ / --3.* like_regex "^a.b" flag "i"'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'lax $[last] <= $.last'::jsonpath
+= ($[last] <= $."last")
+
+select '-$.b.**'::jsonpath
+= (-$."b".**)
+
+select 'strict exists($)'::jsonpath
+= strict exists ($)
+
+select '$[0, last - 1] ? (+$ ? (!($[0, last - 1][0, last - 1] != @.size)) starts with $x) ? ((($ <> $) is unknown) is unknown)'::jsonpath
+= $[0,last - 1]?(+$?(!($[0,last - 1][0,last - 1] != @."size")) starts with $"x")?((($ != $) is unknown) is unknown)
+
+select '? $.bigint() % $.last / ($) + $.**{1 to last} + $.type() - $ like_regex "^a.b" flag "sm"'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'lax $ ? ($ ? (exists(-$.datetime().size.b)) like_regex "^a.b" flag "sm").time(2)'::jsonpath
+= $?($?(exists (-$.datetime()."size"."b")) like_regex "^a.b" flag "sm").time(2)
+
+select 'strict !($.size <> 0x10.**{1}) || $ * 0x10.**{last} != $.*.bigint() + $[0] || $[last].**{1 to last} % $.bigint() + $.abs().**{1}.** like_regex "^a.b" flag "sm"'::jsonpath
+= strict ((!($."size" != (16).**{1}) || $ * (16).**{last} != $.*.bigint() + $[0]) || ($[last].**{1 to last} % $.bigint() + $.abs().**{1}.**) like_regex "^a.b" flag "sm")
+
+select '-$.**{1 to last}.string()'::jsonpath
+= (-$.**{1 to last}.string())
+
+select 'strict $.timestamp_tz().type."c d"'::jsonpath
+= strict $.timestamp_tz()."type"."c d"
+
+select 'strict $ % $'::jsonpath
+= strict ($ % $)
+
+select 'strict $.datetime() - 0x10 ? ($.**{1}.**{1 to last} > .5)[$.i] % ** $ + $ < -$[1 to 2]'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'lax $.**{1 to last} % +($.last[*]) ? (exists($))'::jsonpath
+= ($.**{1 to last} % +$."last"[*]?(exists ($)))
+
+select 'lax $.datetime()."c d" ? (@ ? (@ >= $x.a).* > @[0] == % $) - $.size() == $[*] - $ + .5 - -$.type'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'lax $ ? ($.*[$.i].* >= $[$.i][0])[last] % +$.size - 1e2'::jsonpath
+= ($?($.*[$."i"].* >= $[$."i"][0])[last] % +$."size" - 100)
+
+select '-3[1 to 2] / $ ? (@.decimal().** / $ == +@)'::jsonpath
+= (-(3)[1 to 2] / $?(@.decimal().** / $ == +@))
+
+select '$.datetime("yyyy")'::jsonpath
+= $.datetime("yyyy")
+
+select 'lax $ ? ($ - @[1 to 2].**{1} like_regex "^a.b" flag "q" == && $.double() - $ like_regex "^a.b" flag "sm").keyvalue()'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'strict -$.date()[0, last - 1]'::jsonpath
+= strict (-$.date()[0,last - 1])
+
+select 'lax to exists(true)'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'strict $ ? ($.last."c d".size == +$ / $ ? ($ >= $.timestamp_tz()) ? ($ <= $.*.floor()))."c d"'::jsonpath
+= strict $?($."last"."c d"."size" == +$ / $?($ >= $.timestamp_tz())?($ <= $.*.floor()))."c d"
+
+select '(!($.number()[0] < $) && -$[last] == $.decimal().size[0]) is unknown'::jsonpath
+= (!($.number()[0] < $) && -$[last] == $.decimal()."size"[0]) is unknown
+
+select '$ - ** $ % $ - $'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'lax (+$).keyvalue()'::jsonpath
+= (+$).keyvalue()
+
+select 'lax +$.b ? (@ ? ($ % $ >= "s".double() + @) <= $)[*]'::jsonpath
+= (+$."b"?(@?($ % $ >= "s".double() + @) <= $)[*])
+
+select '$"y z" like_regex "^a.b" flag "i"'::jsonpath
+= ($"y z" like_regex "^a.b" flag "i")
+
+select 'lax -(+$) + $.b ? ((@ == $) is unknown)'::jsonpath
+= (-(+$) + $."b"?((@ == $) is unknown))
+
+select '-3 % $ / 0x10 + $.**{last}.type / $."c d".decimal() * $ % $'::jsonpath
+= ((-3 % $) / 16 + (($.**{last}."type" / $."c d".decimal()) * $) % $)
+
+select 'lax $[0, last - 1].**{1 to last}[0]'::jsonpath
+= $[0,last - 1].**{1 to last}[0]
+
+select 'strict $.abs() ? ((@ + .5 starts with $x) is unknown) ? ($.timestamp_tz()[last] * $.decimal().bigint().type() - $[last].**{1 to last} != $.size())'::jsonpath
+= strict $.abs()?((@ + 0.5 starts with $"x") is unknown)?($.timestamp_tz()[last] * $.decimal().bigint().type() - $[last].**{1 to last} != $.size())
+
+select '!(exists(-"s".**.abs().number())) && $.**{1} starts with $x'::jsonpath
+= (!(exists (-"s".**.abs().number())) && $.**{1} starts with $"x")
+
+select 'strict $[$.i] + "s" / $.timestamp_tz() * $ - -$'::jsonpath
+= strict (($[$."i"] + ("s" / $.timestamp_tz()) * $) - -$)
+
+select '($.last).** * $.keyvalue()[0] % $.last'::jsonpath
+= (($."last".** * $.keyvalue()[0]) % $."last")
+
+select '2.5 % +$"y z" ? ("s".**{1 to last} <> $) - $ ? ($[0] == $.boolean())[0, last - 1].**{last} / $ + $'::jsonpath
+= ((2.5 % +$"y z"?("s".**{1 to last} != $) - $?($[0] == $.boolean())[0,last - 1].**{last} / $) + $)
+
+select '$ ? (+1e2 ? ($[last].size != $.type()[0, last - 1]) < -@[*] && exists("s"."c d" - $)).last.number() == $ / $"y z".bigint().floor().b * $ - $.size.*'::jsonpath
+= ($?(+(100)?($[last]."size" != $.type()[0,last - 1]) < -@[*] && exists ("s"."c d" - $))."last".number() == ($ / $"y z".bigint().floor()."b") * $ - $."size".*)
+
+select '!(-$.keyvalue() <= +$.datetime().string() - .5)'::jsonpath
+= !(-$.keyvalue() <= +$.datetime().string() - 0.5)
+
+select '.5 > (+$.date()).**{1} ? ($ ? ($ - $.number().type starts with $x) ? ($ == $.a ? || $.** == "s"[0])[*] > @).date()'::jsonpath
+= ERROR:  42601: syntax error at or near "||" of jsonpath input
+
+select 'lax !(exists(0x10 / $.keyvalue()[0][$.i] + $.size + $.**{last}.*))'::jsonpath
+= !(exists ((16 / $.keyvalue()[0][$."i"] + $."size") + $.**{last}.*))
+
+select '$x[0] - 2.5.abs() ? (!($ >= $.*[0, last - 1]))'::jsonpath
+= ($"x"[0] - (2.5).abs()?(!($ >= $.*[0,last - 1])))
+
+select '$ == null.*[*] % $"y z".**{1 to last}[0, last - 1] && -3.* / $ / $ <> -$.size'::jsonpath
+= ERROR:  42601: syntax error at or near "/" of jsonpath input
+
+select '2.5.a."c d".decimal(4,1)'::jsonpath
+= (2.5)."a"."c d".decimal(4,1)
+
+select '$.keyvalue()'::jsonpath
+= $.keyvalue()
+
+select '+$ like_regex "^a.b" flag "i"'::jsonpath
+= ((+$) like_regex "^a.b" flag "i")
+
+select '$.b.b < $ ? (($ <= $.date() && $x[0] >= @) is unknown)'::jsonpath
+= ($."b"."b" < $?(($ <= $.date() && $"x"[0] >= @) is unknown))
+
+select '+$ > 1.**."c d" / $[1 to 2] + $ / $.double() - $.a.timestamp_tz() / $'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'strict $ ? ($ > $.floor()[last]).last > $ ? ($."c d" / $ + $ != $[$.i]).**{1}.**{last}'::jsonpath
+= strict ($?($ > $.floor()[last])."last" > $?($."c d" / $ + $ != $[$."i"]).**{1}.**{last})
+
+select '(null.a[0]) - "s"[$.i] > $[1 to 2][1 to 2]'::jsonpath
+= (null."a"[0] - "s"[$."i"] > $[1 to 2][1 to 2])
+
+select 'lax true ? ((@ <> $) is unknown) + $'::jsonpath
+= (true?((@ != $) is unknown) + $)
+
+select '-$[0, last - 1]'::jsonpath
+= (-$[0,last - 1])
+
+select '"s" starts with $x'::jsonpath
+= ("s" starts with $"x")
+
+select 'lax $ ? (@ < -@ ? ($.** - $ == $)).*'::jsonpath
+= $?(@ < -@?($.** - $ == $)).*
+
+select '$.abs()[0] + null.**{last} % $ / $'::jsonpath
+= ($.abs()[0] + (null.**{last} % $) / $)
+
+select '(null ? ($[*].size <= $).datetime() * 1.datetime().string())'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select '(+$.**{last}).bigint() like_regex "^a.b" flag ""'::jsonpath
+= ((+$.**{last}).bigint() like_regex "^a.b")
+
+select 'strict $.date() / $ / -1e2.**{last}[last] - +$.**.size.**'::jsonpath
+= strict (($.date() / $) / -(100).**{last}[last] - +$.**."size".**)
+
+select '"s" != $.b - $ % $"y 1 z".datetime("yyyy") % +$'::jsonpath
+= ("s" != $."b" - ($ % $"y 1 z".datetime("yyyy")) % +$)
+
+select 'lax null <> -$'::jsonpath
+= (null != -$)
+
+select 'strict ($.type().string() ? (exists($.b[1 to 2] * $.boolean().*))).decimal().b'::jsonpath
+= strict $.type().string()?(exists ($."b"[1 to 2] * $.boolean().*)).decimal()."b"
+
+select 'lax -"s" * 0x10 <> .5'::jsonpath
+= (-"s" * 16 != 0.5)
+
+select 'lax !($.timestamp_tz().keyvalue() <= null[1 to 2].**{1 to last})'::jsonpath
+= !($.timestamp_tz().keyvalue() <= null[1 to 2].**{1 to last})
+
+select 'strict -3.a.type <> -$'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.a" of jsonpath input
+
+select '-1e2 / null + $.date()[0, last - 1]'::jsonpath
+= (-100 / null + $.date()[0,last - 1])
+
+select '$[last] ? (exists($.**{1 to last}))[$.i] starts with $x'::jsonpath
+= ($[last]?(exists ($.**{1 to last}))[$."i"] starts with $"x")
+
+select '-3.size <> -true.**{1}.abs()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.s" of jsonpath input
+
+select '$[1 to 2][0].number()'::jsonpath
+= $[1 to 2][0].number()
+
+select '.5[0] > $ ? (@ <> @).type % $.* && exists(2.5[last][$.i].decimal(4,1) - $ + $)'::jsonpath
+= ((0.5)[0] > $?(@ != @)."type" % $.* && exists (((2.5)[last][$."i"].decimal(4,1) - $) + $))
+
+select '1.**{last}.b.b * -0x10[*]."c d" - $.abs().size.size'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select '-$ + && $.*'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select 'strict -$ - ( $[0] starts with $x || ($) like_regex "^a.b" flag "iq"'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$"y z".double()'::jsonpath
+= $"y z".double()
+
+select '$ ? ($.a <> $ || $ < $.keyvalue()[0, last - 1]).**{last} * $.datetime("yyyy") <> $'::jsonpath
+= ($?($."a" != $ || $ < $.keyvalue()[0,last - 1]).**{last} * $.datetime("yyyy") != $)
+
+select '$[last] ? ($ / $ <= -$[0][$.i]) % "s"[0] + $x ? ($.*.a <> $).floor().type starts with "a"'::jsonpath
+= ($[last]?($ / $ <= -$[0][$."i"]) % "s"[0] + $"x"?($.*."a" != $).floor()."type" starts with "a")
+
+select 'lax -3[last] ? ($.b - @.*.date() <= $.boolean().**{last})'::jsonpath
+= (-(3)[last]?($."b" - @.*.date() <= $.boolean().**{last}))
+
+select 'strict true.last >= null'::jsonpath
+= strict (true."last" >= null)
+
+select 'exists(null * $[0][0] ? - $.number())'::jsonpath
+= ERROR:  42601: syntax error at or near "-" of jsonpath input
+
+select '$[0]'::jsonpath
+= $[0]
+
+select '1e2 % $"y z" + $.type.boolean() % $.double().floor() * $"y z".**{1}'::jsonpath
+= (100 % $"y z" + ($."type".boolean() % $.double().floor()) * $"y z".**{1})
+
+select 'strict ($x.datetime().decimal())[0, last - 1] ? ($ - $.**{last} starts with "a")'::jsonpath
+= strict $"x".datetime().decimal()[0,last - 1]?($ - $.**{last} starts with "a")
+
+select '$.a * -3.timestamp_tz() <> $.* - $ && $.size[*] < -3 && +$ - -3 ? ($[0] <> @[0, last - 1])[$.i] >= $."c d".boolean() / $.bigint().**{1 to last}[last]'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.t" of jsonpath input
+
+select 'strict !(!($ != 2.5.string()) || $ ? ($.double()[$.i][0, last - 1] != $) like_regex "^a.b" flag "i")'::jsonpath
+= strict !(!($ != (2.5).string()) || $?($.double()[$."i"][0,last - 1] != $) like_regex "^a.b" flag "i")
+
+select 'lax $ % $ * $[0].**{1 to last} % $ like_regex "^a.b" flag "iq"'::jsonpath
+= (((($ % $) * $[0].**{1 to last}) % $) like_regex "^a.b" flag "iq")
+
+select 'strict $[*]'::jsonpath
+= strict $[*]
+
+select 'lax true ? ($.type > "s".b) * $ - $ / $.datetime()'::jsonpath
+= (true?($."type" > "s"."b") * $ - $ / $.datetime())
+
+select '$ + $.last > +$.abs()'::jsonpath
+= ($ + $."last" > +$.abs())
+
+select 'true == $ / $.type() ? ($ != @ / $) ? ($ + $.**{last} <> $ % $)'::jsonpath
+= (true == $ / $.type()?($ != @ / $)?($ + $.**{last} != $ % $))
+
+select 'lax -$.a'::jsonpath
+= (-$."a")
+
+select '$.type.**{1 to last} * $.abs() / ($[$.i][0]) * $ starts with $x'::jsonpath
+= ((($."type".**{1 to last} * $.abs()) / $[$."i"][0]) * $ starts with $"x")
+
+select '$[1 to 2] < $.number().**.timestamp_tz()'::jsonpath
+= ($[1 to 2] < $.number().**.timestamp_tz())
+
+select '-$ ? == ($.string().date() * $ <> $.type.a / null.*)[last] + $ ? ($ like_regex "^a.b" flag "iq").**."c d"'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'strict -"s".keyvalue()'::jsonpath
+= strict (-"s".keyvalue())
+
+select 'lax $ ? (exists($ + $[0])).** / 1."c d"'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select '!(!($.decimal(4,1) / $ < $))'::jsonpath
+= !(!($.decimal(4,1) / $ < $))
+
+select '$.floor()[0]'::jsonpath
+= $.floor()[0]
+
+select '$ * null.size() * -(1e2).last'::jsonpath
+= (($ * null.size()) * -(100)."last")
+
+select 'to (1.b.bigint() - $."c d".**{last}) <= $ && $.boolean() != $."c d".floor() + $.type() * 1'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '? 2.5'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'lax 1e2[0, last - 1].number() ? ($.last <> $) * $.a - +$.*'::jsonpath
+= ((100)[0,last - 1].number()?($."last" != $) * $."a" - +$.*)
+
+select '$ ? (($.** / @ >= -$) is unknown)[$.i]'::jsonpath
+= $?(($.** / @ >= -$) is unknown)[$."i"]
+
+select 'lax $ * +-3 ? ($.decimal().type.** <> $.type[$.i].date() || $ < $)'::jsonpath
+= ($ * +(-(3)?($.decimal()."type".** != $."type"[$."i"].date() || $ < $)))
+
+select '$.time(2)'::jsonpath
+= $.time(2)
+
+select '+$ ? ($ - $ == >= $.type()).size.**{last} % ($[$.i] / $.**{1}.**{1 to last}[0])[1 to 2].decimal().datetime() < $'::jsonpath
+= ERROR:  42601: syntax error at or near ">=" of jsonpath input
+
+select 'lax !("s".last like_regex "^a.b" flag "i")'::jsonpath
+= !("s"."last" like_regex "^a.b" flag "i")
+
+select '-$"y z"[0, last - 1]'::jsonpath
+= (-$"y z"[0,last - 1])
+
+select 'strict $.**{last}[0, last - 1]'::jsonpath
+= strict $.**{last}[0,last - 1]
+
+select 'strict "s".**{last}.* % $ like_regex "^a.b" flag ""'::jsonpath
+= strict (("s".**{last}.* % $) like_regex "^a.b")
+
+select 'lax $.**[0].size()'::jsonpath
+= $.**[0].size()
+
+select 'lax $.**[1 to 2].b'::jsonpath
+= $.**[1 to 2]."b"
+
+select 'lax -$.size() != 2.5 % 2.5.last'::jsonpath
+= (-$.size() != 2.5 % (2.5)."last")
+
+select '(1.*.boolean()) % $ / $ <= $.size()'::jsonpath
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select '+0x10[last].last like_regex "^a.b" flag "q"'::jsonpath
+= ((+(16)[last]."last") like_regex "^a.b" flag "q")
+
+select 'strict (1e2)."c d" % $ + $ % $.* * $ / "s".decimal()[1 to 2][*] + $.a'::jsonpath
+= strict (((100)."c d" % $ + (($ % $.*) * $) / "s".decimal()[1 to 2][*]) + $."a")
+
+select 'lax $ != $.b[0]'::jsonpath
+= ($ != $."b"[0])
+
+select 'lax +2.5 % +($) * $.double() ? ($ ? ($.type().a > $) != $"y z"[1 to 2] / $)'::jsonpath
+= ((2.5 % +$) * $.double()?($?($.type()."a" > $) != $"y z"[1 to 2] / $))
+
+select 'lax $.date() starts with "a" && ($.decimal(4,1) == $.datetime()) is unknown || $."c d"."c d" % $ starts with $x'::jsonpath
+= ($.date() starts with "a" && ($.decimal(4,1) == $.datetime()) is unknown || $."c d"."c d" % $ starts with $"x")
+
+select '+$.datetime() ? (($.**{1}.number() % $[*]) ? ($.last + $.size().size() <> null.time(2) * @.**{last}).datetime().date() != 2.5).abs()'::jsonpath
+= (+$.datetime()?($.**{1}.number() % $[*]?($."last" + $.size().size() != null.time(2) * @.**{last}).datetime().date() != 2.5).abs())
+
+select 'exists($ * $[0] - $ % -(-$.**{1}[1 to 2]))'::jsonpath
+= exists ($ * $[0] - $ % -(-$.**{1}[1 to 2]))
+
+select 'strict +$"y z"[$.i][last] * -(-3 * $[*].boolean().size)'::jsonpath
+= strict (+$"y z"[$."i"][last] * -(-3 * $[*].boolean()."size"))
+
+select '( $[last]'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select 'lax exists($ ? ($[1 to 2][$.i][$.i] % $[*][0, last - 1] != $) ? (exists(+true.boolean())).**{1} + $.**{1 to last})'::jsonpath
+= exists ($?($[1 to 2][$."i"][$."i"] % $[*][0,last - 1] != $)?(exists (+true.boolean())).**{1} + $.**{1 to last})
+
+select 'lax "s" / $ % $ * $.size() ? (!($ == $)).* 1 > 1.timestamp_tz() - $ * (-3)[*]'::jsonpath
+= ERROR:  42601: syntax error at or near "1" of jsonpath input
+
+select 'strict 1 * 1e2[0, last - 1].**{1} + $[0].**{last} + $.type() * $ / null + 1'::jsonpath
+= strict (((1 * (100)[0,last - 1].**{1} + $[0].**{last}) + ($.type() * $) / null) + 1)
+
+select '1e2 ? (-$.**{1} starts with $x) == .5 * $.**{last} * $.string().** * $.keyvalue()'::jsonpath
+= ((100)?(-$.**{1} starts with $"x") == ((0.5 * $.**{last}) * $.string().**) * $.keyvalue())
+
+select '$.date()'::jsonpath
+= $.date()
+
+select 'lax $ - +$.string() ? ($.**{last} <= +$ ? ($.datetime("yyyy") == $.type()).b.a)'::jsonpath
+= ($ - +$.string()?($.**{last} <= +$?($.datetime("yyyy") == $.type())."b"."a"))
+
+select 'lax $ "q" + $.**'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select '-$.b.last / 1e2 / $.**{1} % $x'::jsonpath
+= (((-$."b"."last" / 100) / $.**{1}) % $"x")
+
+select '? 0x10'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'strict -$[1 to 2] - -($"y z".size.**{1 to last}).b[$.i][*] % +$.* != $'::jsonpath
+= strict (-$[1 to 2] - -$"y z"."size".**{1 to last}."b"[$."i"][*] % +$.* != $)
+
+select '$.** / to $ / $ * true.boolean() + 2.5'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'lax +$ ? ($[last].double().abs() > $ || !($[last] > $[$.i][*]))'::jsonpath
+= (+$?($[last].double().abs() > $ || !($[last] > $[$."i"][*])))
+
+select 'strict $ / .5.last < -3.timestamp_tz() / $'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.t" of jsonpath input
+
+select '$ % $ ? (($.type.last <> $) is unknown)'::jsonpath
+= ($ % $?(($."type"."last" != $) is unknown))
+
+select 'strict !(!($.bigint().size() < $.last[1 to 2] / 2.5.type))'::jsonpath
+= strict !(!($.bigint().size() < $."last"[1 to 2] / (2.5)."type"))
+
+select 'strict $.timestamp_tz()[$.i] + $ / $.keyvalue()[$.i] % $ * ($.* / $.**[*])'::jsonpath
+= strict ($.timestamp_tz()[$."i"] + (($ / $.keyvalue()[$."i"]) % $) * ($.* / $.**[*]))
+
+select '&& strict -$'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select 'strict exists(0x10.datetime("yyyy").type())'::jsonpath
+= strict exists ((16).datetime("yyyy").type())
+
+select '"s".date().**'::jsonpath
+= "s".date().**
+
+select 'lax $.decimal(4,1)'::jsonpath
+= $.decimal(4,1)
+
+select '$ ? ((exists($)) is unknown) ? (exists($.date()))'::jsonpath
+= $?((exists ($)) is unknown)?(exists ($.date()))
+
+select 'lax ) $[$.i] % $ ? ($[*] <> @.**.size.**) / +-3'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '+$.number() % -"s".time(2)[0] / $.**{1} - $'::jsonpath
+= ((+$.number() % -"s".time(2)[0]) / $.**{1} - $)
+
+select 'lax ($ + -$ == (.5)[$.i] - $"y z" - $.b) is unknown'::jsonpath
+= ($ + -$ == ((0.5)[$."i"] - $"y z") - $."b") is unknown
+
+select 'strict $.keyvalue() % 1.datetime().decimal(4,1) <= $x."c d" && $[*].datetime("yyyy") == $x && $ > 2.5.last && $.decimal(4,1) * -3.size() * $."c d" ? ($ == 2.5.date()) like_regex "^a.b" flag "iq"'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select '$"y z".* * $'::jsonpath
+= ($"y z".* * $)
+
+select 'strict exists("s")'::jsonpath
+= strict exists ("s")
+
+select '$.* ? (!($[$.i] <> $)) % $.**{1 to last} ? ($.a.datetime("yyyy") like_regex "^a.b" flag "i") ? (-3.floor() != @ && $ <> $.**{last})'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.f" of jsonpath input
+
+select 'strict $ ) - null / $ / $."c d"'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '"s".**{last}'::jsonpath
+= "s".**{last}
+
+select 'lax $.number().timestamp_tz() < +$x * -($) ? (@ <= $.double()) + +$[*]'::jsonpath
+= ($.number().timestamp_tz() < +$"x" * -$?(@ <= $.double()) + +$[*])
+
+select 'lax $[*] / $.boolean()[*] - $"y z" ? (@.decimal(4,1) == $.size.size).a ? ($ > $.size) - $."c d"'::jsonpath
+= (($[*] / $.boolean()[*] - $"y z"?(@.decimal(4,1) == $."size"."size")."a"?($ > $."size")) - $."c d")
+
+select 'lax -$[last]'::jsonpath
+= (-$[last])
+
+select 'lax -$ ? (!($ ? ($ > $.**) ? ("s".* >= $).** <> $.decimal())).a > $[$.i]'::jsonpath
+= (-$?(!($?($ > $.**)?("s".* >= $).** != $.decimal()))."a" > $[$."i"])
+
+select 'lax $x'::jsonpath
+= $"x"
+
+select '$.**{1 to last} + $.last.datetime("yyyy") like_regex "^a.b" flag "sm"'::jsonpath
+= (($.**{1 to last} + $."last".datetime("yyyy")) like_regex "^a.b" flag "sm")
+
+select 'lax $ + $."c d"[last] - "q" true ? ($[1 to 2] > $.**{1})[1 to 2] % $'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$ >= $ ? (!($ * $[0].size != $.last))'::jsonpath
+= ($ >= $?(!($ * $[0]."size" != $."last")))
+
+select '$.decimal() ? ($ > $ && $.decimal() != $.**{last} $ || $ starts with "a") <> 2.5 + null - $ % $.time(2)[0, last - 1]'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select '+true ? (@ % $.last.double() % -$"y z".size[0] > $).b'::jsonpath
+= (+true?((@ % $."last".double()) % -$"y z"."size"[0] > $)."b")
+
+select 'lax +$"y z".* ? ($ <> @.keyvalue()[0, last - 1]).**{1} - 0x10 * $ ? ($.**.timestamp_tz()[0, last - 1] * @.abs() > $) starts with "a"'::jsonpath
+= (+$"y z".*?($ != @.keyvalue()[0,last - 1]).**{1} - 16 * $?($.**.timestamp_tz()[0,last - 1] * @.abs() > $) starts with "a")
+
+select 'lax true + +$ starts with "a"'::jsonpath
+= (true + +$ starts with "a")
+
+select '!(exists($.**{1}[$.i] ? ($ <= @) + true.a - $))'::jsonpath
+= !(exists (($.**{1}[$."i"]?($ <= @) + true."a") - $))
+
+select '$"y z" ? (+$.boolean().size() <= $)[*] >= $ ? ($ ? ($.decimal(4,1).** == $[0]) < $ ? ($ < $)[0, last - 1] && exists($ ? (@.type.floor() == $))).abs()'::jsonpath
+= ($"y z"?(+$.boolean().size() <= $)[*] >= $?($?($.decimal(4,1).** == $[0]) < $?($ < $)[0,last - 1] && exists ($?(@."type".floor() == $))).abs())
+
+select 'strict 0x10.b + null.string() % ($."c d") starts with $x || $ / $[*] - $.type like_regex "^a.b" flag "sm"'::jsonpath
+= strict ((16)."b" + null.string() % $."c d" starts with $"x" || ($ / $[*] - $."type") like_regex "^a.b" flag "sm")
+
+select '-(-3.decimal(4,1) - $[*].**{1} + null.type) like_regex "^a.b" flag "q"'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.d" of jsonpath input
+
+select 'strict -$[*]'::jsonpath
+= strict (-$[*])
+
+select '(0x10) ? (@[0].boolean() <= -$.**{1 to last} && @.type()[1 to 2] + $.**{1 to last}.floor() <= $.size.date())[$.i] == $.number() + +$ * $[0, last - 1].a[$.i]'::jsonpath
+= ((16)?(@[0].boolean() <= -$.**{1 to last} && @.type()[1 to 2] + $.**{1 to last}.floor() <= $."size".date())[$."i"] == $.number() + +$ * $[0,last - 1]."a"[$."i"])
+
+select '$ ? (-$ % +$.string() > @) ? (($.date() ? (1e2.a == @) >= $.timestamp_tz().* + $) is $ unknown) != 1e2.date().type * $'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select '($.keyvalue().a % null * $.**{last} / $.abs() >= $"y z") is unknown'::jsonpath
+= ((($.keyvalue()."a" % null) * $.**{last}) / $.abs() >= $"y z") is unknown
+
+select 'strict ($ * $ / $ + $.abs()) == +(($ ? ($ < @) ? (.5 > $[0, last - 1]) ? ($ >= $."c d")).date().boolean())[last]'::jsonpath
+= strict (($ * $) / $ + $.abs() == +$?($ < @)?(0.5 > $[0,last - 1])?($ >= $."c d").date().boolean()[last])
+
+select '(!($.a[0, last - 1] + $[0, last - 1] like_regex "^a.b" flag "q")) is unknown'::jsonpath
+= (!(($."a"[0,last - 1] + $[0,last - 1]) like_regex "^a.b" flag "q")) is unknown
+
+select 'strict -3'::jsonpath
+= strict -3
+
+select '$.timestamp_tz().**{1 to last}[0, last - 1] starts with "a"'::jsonpath
+= ($.timestamp_tz().**{1 to last}[0,last - 1] starts with "a")
+
+select 'lax $.**{1 to last}.a >= $'::jsonpath
+= ($.**{1 to last}."a" >= $)
+
+select 'strict $."c d" starts with ( $x'::jsonpath
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select 'true.a like_regex "^a.b" flag "iq" || $[*] - $.datetime("yyyy") % $ + $.size()[1 to 2] < $.size.a.**{1}'::jsonpath
+= (true."a" like_regex "^a.b" flag "iq" || ($[*] - $.datetime("yyyy") % $) + $.size()[1 to 2] < $."size"."a".**{1})
+
+select 'strict $.**{1 && to last} ? ($.size() ? (@[1 to 2] < $) < 2.5[$.i] - $.datetime()) - -3.boolean()[last]'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select 'lax $ - $.boolean()[0, last - 1].** / -$ like_regex "^a.b" flag ""'::jsonpath
+= (($ - $.boolean()[0,last - 1].** / -$) like_regex "^a.b")
+
+select 'strict $[$.i] / $ > 1[$.i]'::jsonpath
+= strict ($[$."i"] / $ > (1)[$."i"])
+
+select '[ strict $x > -$.**{last}'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select 'lax $ == $ + $.date() && !($[0, last - 1] > $.*)'::jsonpath
+= ($ == $ + $.date() && !($[0,last - 1] > $.*))
+
+select 'lax $ - $'::jsonpath
+= ($ - $)
+
+select '-$.size * $.**{1} + $ + 1e2.decimal(4,1) % $.a.**{1} * +$ > $.**{1 to last} - $"y z" % $.abs() - --3.string().number() ? (@.**{1} <= $)'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.s" of jsonpath input
+
+select '+0x10."c d" * $ <> -($x.boolean() % $.bigint() + $) ? (($ <= -$.floor().type) is unknown) ? (+1e2.type[*] + $.timestamp_tz() != -$[1 to 2])'::jsonpath
+= (+(16)."c d" * $ != -($"x".boolean() % $.bigint() + $)?(($ <= -$.floor()."type") is unknown)?(+(100)."type"[*] + $.timestamp_tz() != -$[1 to 2]))
+
+select '!($ == +$.decimal()[*])'::jsonpath
+= !($ == +$.decimal()[*])
+
+select '$ < $.bigint().timestamp_tz()'::jsonpath
+= ($ < $.bigint().timestamp_tz())
+
+select '($.decimal()[*].** < $.*.**{1} % $ && exists($)) is unknown'::jsonpath
+= ($.decimal()[*].** < $.*.**{1} % $ && exists ($)) is unknown
+
+select 'strict ($ - null != ($)) is $ unknown'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select 'lax +$.date() ? (!($[0][*]."c d" == $[last] || $ @.datetime("yyyy").timestamp_tz() == @))'::jsonpath
+= ERROR:  42601: syntax error at or near "@" of jsonpath input
+
+select '$ == $ / $ ? (!($.size() <> $)).type() ? (!($ != @))'::jsonpath
+= ($ == $ / $?(!($.size() != $)).type()?(!($ != @)))
+
+select 'lax $ ? (exists($x % $[$.i]) || ($.type()) <> @[0] % $.b) ? (!($.bigint()[0] % @ >= $.*.type())) ? (!(null >= @.bigint()[0] || $.abs() < $.size))'::jsonpath
+= $?(exists ($"x" % $[$."i"]) || $.type() != @[0] % $."b")?(!($.bigint()[0] % @ >= $.*.type()))?(!(null >= @.bigint()[0] || $.abs() < $."size"))
+
+select '$ ? ($.**{last}.type like_regex "^a.b" flag "").**{1 to last}'::jsonpath
+= $?($.**{last}."type" like_regex "^a.b").**{1 to last}
+
+select '$.last % $ - 1e2 - $.**{1 to last}.decimal() / $.size - == 1e2.type + $'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'strict +$ + $.decimal(4,1) * 1'::jsonpath
+= strict (+$ + $.decimal(4,1) * 1)
+
+select 'strict -$.**{last}'::jsonpath
+= strict (-$.**{last})
+
+select 'strict exists($) && (0x10.date().**{1}) like_regex "^a.b" flag "i"'::jsonpath
+= strict (exists ($) && (16).date().**{1} like_regex "^a.b" flag "i")
+
+select 'lax +$.last[last] > $ ? ($ < $ / $) - $'::jsonpath
+= (+$."last"[last] > $?($ < $ / $) - $)
+
+select 'exists("s".decimal(4,1)[1 to 2])'::jsonpath
+= exists ("s".decimal(4,1)[1 to 2])
+
+select 'exists(-$.decimal()[0, last - 1])'::jsonpath
+= exists (-$.decimal()[0,last - 1])
+
+select '+$ + 2.5.abs()'::jsonpath
+= (+$ + (2.5).abs())
+
+select 'lax $ ? ($.type ? (@ < $"y z" || $ == $).type like_regex "^a.b" flag "q")[1 to 2][$.i]'::jsonpath
+= $?($."type"?(@ < $"y z" || $ == $)."type" like_regex "^a.b" flag "q")[1 to 2][$."i"]
+
+select 'lax ($).decimal(4,1) + $.boolean().size() < ($)[$.i] / $ / $'::jsonpath
+= ($.decimal(4,1) + $.boolean().size() < ($[$."i"] / $) / $)
+
+select '$.date().a * $[*] + -3[1 to 2] ? ($.size() <= @)'::jsonpath
+= ($.date()."a" * $[*] + -(3)[1 to 2]?($.size() <= @))
+
+select 'lax !(+$.type() != .5 ? ($ <= $[$.i] || $ < $.date()) ? (exists($)) ? ($ / $[last] starts with "a"))'::jsonpath
+= !(+$.type() != (0.5)?($ <= $[$."i"] || $ < $.date())?(exists ($))?($ / $[last] starts with "a"))
+
+select 'strict ($"y z" / $ / $).**{last}[*]'::jsonpath
+= strict (($"y z" / $) / $).**{last}[*]
+
+select '+($ to - $.**{1}.a) / $x.keyvalue()'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'strict $.size + $.b > $.time(2) + $[last] * $ ? ($.** != $[last]).** || $ ? (@ >= $.size) + ($).string().size starts with "a"'::jsonpath
+= strict ($."size" + $."b" > $.time(2) + $[last] * $?($.** != $[last]).** || $?(@ >= $."size") + $.string()."size" starts with "a")
+
+select 'lax $[0, last - 1]."c d"'::jsonpath
+= $[0,last - 1]."c d"
+
+select 'lax ($ < $) is unknown && (1e2.**{last}[0]).decimal() ? ($[0, last - 1]."c d" > $.**{1}.*.**{1}) == ($."c d")[0] && $.b.date().timestamp_tz() <= 0x10[0, last - 1]'::jsonpath
+= ((($ < $) is unknown && (100).**{last}[0].decimal()?($[0,last - 1]."c d" > $.**{1}.*.**{1}) == $."c d"[0]) && $."b".date().timestamp_tz() <= (16)[0,last - 1])
+
+select 'lax exists(0x10 + ? 1.datetime() * $.date()[0, last - 1] % $) || !($.b.time(2)."c d" starts with "a")'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select '? -.5[*].type'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'true + $.a[$.i]."c d" / $[0][last] % $.size.** - $[0] / $'::jsonpath
+= ((true + ($."a"[$."i"]."c d" / $[0][last]) % $."size".**) - $[0] / $)
+
+select '$.datetime()'::jsonpath
+= $.datetime()
+
+select '$.time(2) == $.decimal(4,1) ? ((exists($[1 to 2] - $[last])) is unknown)'::jsonpath
+= ($.time(2) == $.decimal(4,1)?((exists ($[1 to 2] - $[last])) is unknown))
+
+select 'strict $[*].**{1 to last} ? ($.double() like_regex "^a.b" flag "q") <> +$ ? (!(.5.b.last > @.type) && -$[1 to 2] like_regex "^a.b" flag "")'::jsonpath
+= strict ($[*].**{1 to last}?($.double() like_regex "^a.b" flag "q") != +$?(!((0.5)."b"."last" > @."type") && (-$[1 to 2]) like_regex "^a.b"))
+
+select 'null'::jsonpath
+= null
+
+select 'exists($.date().size()[0]) && $[last].bigint().a like_regex "^a.b" flag "" || ($.double() <> $.**{1} || $ >= $) is unknown'::jsonpath
+= (exists ($.date().size()[0]) && $[last].bigint()."a" like_regex "^a.b" || ($.double() != $.**{1} || $ >= $) is unknown)
+
+select 'to $.last'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'strict $ / +$ ? ($.boolean() < $).timestamp_tz() % +$'::jsonpath
+= strict (($ / +$?($.boolean() < $).timestamp_tz()) % +$)
+
+select '$.type[last] + ($) * ( $'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.**.abs()'::jsonpath
+= $.**.abs()
+
+select 'strict +$ / .5 ? (($[last] == @.time(2).last) is unknown)'::jsonpath
+= strict (+$ / (0.5)?(($[last] == @.time(2)."last") is unknown))
+
+select '$[*]'::jsonpath
+= $[*]
+
+select 'strict exists($.boolean() + $"y z" / -$ / 2.5)'::jsonpath
+= strict exists ($.boolean() + ($"y z" / -$) / 2.5)
+
+select '-3 < $.last.size ? ((-$ ? ($.double() >= $).**{last} > $ - $.timestamp_tz()) is unknown)'::jsonpath
+= (-3 < $."last"."size"?((-$?($.double() >= $).**{last} > $ - $.timestamp_tz()) is unknown))
+
+select '$ ? (($ / @ starts with $x) is unknown) >= $.type().size'::jsonpath
+= ($?(($ / @ starts with $"x") is unknown) >= $.type()."size")
+
+select '1[*][1 to 2] / ($.datetime() ? ($.type[$.i] == $.type)[1 to 2]) ? (!($ <= $))[0] starts with "a"'::jsonpath
+= ((1)[*][1 to 2] / $.datetime()?($."type"[$."i"] == $."type")[1 to 2]?(!($ <= $))[0] starts with "a")
+
+select '$."c d"[0].**{1 to last}'::jsonpath
+= $."c d"[0].**{1 to last}
+
+select 'lax $[1 to 2] - -$.type + $.**{1}[0] * $ % ($.**{1 to last}) > $ / +null + -$[last]'::jsonpath
+= (($[1 to 2] - -$."type") + ($.**{1}[0] * $) % $.**{1 to last} > $ / +null + -$[last])
+
+select '$.bigint() <= $ + $[$.i].date() + -3.decimal().date() * null.**{last}'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.d" of jsonpath input
+
+select 'strict $[$.i]'::jsonpath
+= strict $[$."i"]
+
+select '($ % $[last].last + $[1 to 2][0]).number()'::jsonpath
+= ($ % $[last]."last" + $[1 to 2][0]).number()
+
+select 'strict $ ? ($ % $.**{last}.** * $[0, last - 1][$.i] < $ ? (($.keyvalue()).decimal().**{1} ? (1e2.floor()[*] != $.floor()) like_regex "^a.b" flag "")[0].timestamp_tz()).**{last}.bigint()'::jsonpath
+= strict $?(($ % $.**{last}.**) * $[0,last - 1][$."i"] < $?($.keyvalue().decimal().**{1}?((100).floor()[*] != $.floor()) like_regex "^a.b")[0].timestamp_tz()).**{last}.bigint()
+
+select 'strict 1 starts with "a"'::jsonpath
+= strict (1 starts with "a")
+
+select '1 >= $.**{1 to last}.**{1 to last} - $.a'::jsonpath
+= (1 >= $.**{1 to last}.**{1 to last} - $."a")
+
+select 'true.type() / 1e2 * .5.last.date() - $ like_regex "^a.b" flag "iq"'::jsonpath
+= (((true.type() / 100) * (0.5)."last".date() - $) like_regex "^a.b" flag "iq")
+
+select 'strict -3 != +$ ? == (-$ ? ($[last].** - @.type == ($[last]).string()).type <> $)'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'strict exists(($ * +$).timestamp_tz())'::jsonpath
+= strict exists ($ * +$.timestamp_tz())
+
+select '$[0].a * $.type.date() + $ * $.size().floor() % +$ ? (-(@).size() <= +$)'::jsonpath
+= ($[0]."a" * $."type".date() + ($ * $.size().floor()) % +$?(-@.size() <= +$))
+
+select '$ < $.floor().datetime("yyyy") - $.a . / +$."c d"[last] + $'::jsonpath
+= ERROR:  42601: syntax error at or near "/" of jsonpath input
+
+select 'lax $ ? ((-@[1 to 2]).type.* <= +$.b.type)'::jsonpath
+= $?(-@[1 to 2]."type".* <= +$."b"."type")
+
+select '? $x.last[0]'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'strict -$.number() * 1e2[*] - -3.**{1 to last}.**.datetime() - 2.5.bigint() * .5[1 to 2]'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select '$ ? (-3 ? (@.number()."c d" + $ <> $.double()) != @[last].decimal(4,1)."c d" + $).**{1}.size'::jsonpath
+= $?(-(3)?(@.number()."c d" + $ != $.double()) != @[last].decimal(4,1)."c d" + $).**{1}."size"
+
+select ') lax $.size()'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '($[$.i]).**{1 to last} <= +$[*]'::jsonpath
+= ($[$."i"].**{1 to last} <= +$[*])
+
+select '+$."c d".time(2) - $ - $.size().**{last}.last <= $'::jsonpath
+= ((+$."c d".time(2) - $) - $.size().**{last}."last" <= $)
+
+select 'strict $[last].bigint() / ($.time(2).decimal()[0, last - 1]).number().*.**{last}'::jsonpath
+= strict ($[last].bigint() / $.time(2).decimal()[0,last - 1].number().*.**{last})
+
+select 'strict true[0].number().size'::jsonpath
+= strict true[0].number()."size"
+
+select '$.abs()'::jsonpath
+= $.abs()
+
+select 'lax -$[*] > ($).* || !("s".**{last}.datetime("yyyy") <> $."c d") && $ + $.decimal(4,1) starts with $x'::jsonpath
+= (-$[*] > $.* || !("s".**{last}.datetime("yyyy") != $."c d") && $ + $.decimal(4,1) starts with $"x")
+
+select 'lax $."c d".last % $[*]'::jsonpath
+= ($."c d"."last" % $[*])
+
+select '$.**{1}'::jsonpath
+= $.**{1}
+
+select '== lax .5.datetime("yyyy")[0]'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'lax 0x10[0].date()'::jsonpath
+= (16)[0].date()
+
+select '-$ - -true.time(2) / $.timestamp_tz().datetime("yyyy")[1 to 2] starts with "a"'::jsonpath
+= (-$ - -true.time(2) / $.timestamp_tz().datetime("yyyy")[1 to 2] starts with "a")
+
+select '!(($ - $ < -$) is unknown)'::jsonpath
+= !(($ - $ < -$) is unknown)
+
+select '$.number() % -3 + $.size * $'::jsonpath
+= ($.number() % -3 + $."size" * $)
+
+select '!($ == $)'::jsonpath
+= !($ == $)
+
+select 'lax +$ ? ($.last starts with "a") < -$x ? ($.**{1}."c d" like_regex "^a.b" flag "i")'::jsonpath
+= (+$?($."last" starts with "a") < -$"x"?($.**{1}."c d" like_regex "^a.b" flag "i"))
+
+select '$"y z"'::jsonpath
+= $"y z"
+
+select '$."c d"'::jsonpath
+= $."c d"
+
+select '0x10.size()[1 to 2] <> $[*] && exists($.floor() + $ * $.type.a)'::jsonpath
+= ((16).size()[1 to 2] != $[*] && exists ($.floor() + $ * $."type"."a"))
+
+select 'lax $ / 1e2'::jsonpath
+= ($ / 100)
+
+select 'strict $.last.decimal() * $ != 0x10 / true[*].**{1 to last}."c d" && 2.5.* like_regex "^a.b" flag "q" || exists(-$)'::jsonpath
+= strict ($."last".decimal() * $ != 16 / true[*].**{1 to last}."c d" && (2.5).* like_regex "^a.b" flag "q" || exists (-$))
+
+select '0x10.*.** <> [ $ % $.floor()[*].type'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select 'strict 1.b.type() == $.string().bigint().b'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.b" of jsonpath input
+
+select 'lax !(+$[$.i] ? (@ >= -true[0, last - 1].type()).boolean() starts with $x)'::jsonpath
+= !(+$[$."i"]?(@ >= -true[0,last - 1].type()).boolean() starts with $"x")
+
+select '$[0][0][0]'::jsonpath
+= $[0][0][0]
+
+select '-3.timestamp_tz()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.t" of jsonpath input
+
+select 'strict $ + ** $[0] % 1e2.abs()'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'lax (+$."c d".decimal(4,1))[last].bigint()'::jsonpath
+= (+$."c d".decimal(4,1))[last].bigint()
+
+select 'strict (-$ like_regex "^a.b" flag "i") is unknown'::jsonpath
+= strict ((-$) like_regex "^a.b" flag "i") is unknown
+
+select 'lax $[$.i]'::jsonpath
+= $[$."i"]
+
+select 'lax $[last].a % $.size - $ ? ($ <> "s") / "s"'::jsonpath
+= ($[last]."a" % $."size" - $?($ != "s") / "s")
+
+select '+(($.type / 1e2).type.type) ? (@ <> $) > +$[1 to 2] - .5[$.i] - null.size - $.timestamp_tz()'::jsonpath
+= (+($."type" / 100)."type"."type"?(@ != $) > ((+$[1 to 2] - (0.5)[$."i"]) - null."size") - $.timestamp_tz())
+
+select '$ / $ - $.b.abs() starts with "a" && +$.a <= -$[0].decimal()'::jsonpath
+= ($ / $ - $."b".abs() starts with "a" && +$."a" <= -$[0].decimal())
+
+select '1 * $x.last.bigint() % $.floor()[0].floor() starts with "a" && ($[0]) - +($.type())[$.i].size starts with $x'::jsonpath
+= ((1 * $"x"."last".bigint()) % $.floor()[0].floor() starts with "a" && $[0] - +$.type()[$."i"]."size" starts with $"x")
+
+select '$.**{last}[last]'::jsonpath
+= $.**{last}[last]
+
+select '? true.**{1 to last}.**.string()'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'strict 1'::jsonpath
+= strict 1
+
+select '2.5 ? ($ ? ($ >= $[$.i]) <> $.type / null[*].decimal(4,1) || -3 >= $x[last].time(2) && $.last."c d" >= $.size.timestamp_tz()).time(2)'::jsonpath
+= (2.5)?($?($ >= $[$."i"]) != $."type" / null[*].decimal(4,1) || -3 >= $"x"[last].time(2) && $."last"."c d" >= $."size".timestamp_tz()).time(2)
+
+select '-$.b.** % 1e2 % $[$.i]'::jsonpath
+= ((-$."b".** % 100) % $[$."i"])
+
+select '.5.b.time(2) ? ($ <> $[*].time(2)) - null.**{1 to last}.type.abs() - $"y z".type.type * "s".last * $.last / $'::jsonpath
+= (((0.5)."b".time(2)?($ != $[*].time(2)) - null.**{1 to last}."type".abs()) - (($"y z"."type"."type" * "s"."last") * $."last") / $)
+
+select 'lax !($x[last][$.i] % $.decimal()[0, last - 1] - $ > true)'::jsonpath
+= !($"x"[last][$."i"] % $.decimal()[0,last - 1] - $ > true)
+
+select 'strict -$.last <= $[0]'::jsonpath
+= strict (-$."last" <= $[0])
+
+select 'strict $ ? (@ ? ($ != $[*] || $[$.i] == $) <= -"s").abs().**{1}'::jsonpath
+= strict $?(@?($ != $[*] || $[$."i"] == $) <= -"s").abs().**{1}
+
+select 'lax $.double()."c d".keyvalue()'::jsonpath
+= $.double()."c d".keyvalue()
+
+select 'lax .5.decimal() > $ || $ > $.a.**{last} && +$[*] <> $."c d".decimal(4,1) + $ && $ > ($x[1 to 2].bigint().type)[last] * $ ? ($.double().double() > $.decimal(4,1)).double()'::jsonpath
+= ((0.5).decimal() > $ || ($ > $."a".**{last} && +$[*] != $."c d".decimal(4,1) + $) && $ > $"x"[1 to 2].bigint()."type"[last] * $?($.double().double() > $.decimal(4,1)).double())
+
+select 'lax ($[0] - $ - +2.5 <= $ ? ($.b <= $ ? ($ <> @) ? ($.keyvalue() <> 2.5.*))) is unknown'::jsonpath
+= (($[0] - $) - 2.5 <= $?($."b" <= $?($ != @)?($.keyvalue() != (2.5).*))) is unknown
+
+select 'exists(+$.**{1} * $.double().**{1 to last} + $.**{1} - $.decimal(4,1))'::jsonpath
+= exists ((+$.**{1} * $.double().**{1 to last} + $.**{1}) - $.decimal(4,1))
+
+select 'lax $"y z"'::jsonpath
+= $"y z"
+
+select 'strict 1.number() ? (($[last] != $ + true.last) is unknown)'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.n" of jsonpath input
+
+select '** lax -$'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'strict -$.**.** - 2.5[0, last - 1].timestamp_tz().timestamp_tz() starts with "a"'::jsonpath
+= strict (-$.**.** - (2.5)[0,last - 1].timestamp_tz().timestamp_tz() starts with "a")
+
+select 'lax $.**{1 to last} starts with "a"'::jsonpath
+= ($.**{1 to last} starts with "a")
+
+select 'strict $.abs()'::jsonpath
+= strict $.abs()
+
+select '$[*] >= null.datetime("yyyy")'::jsonpath
+= ($[*] >= null.datetime("yyyy"))
+
+select 'exists($ ? (-true >= $.decimal()[*] && !($ > $."c d"))[$.i])'::jsonpath
+= exists ($?(-true >= $.decimal()[*] && !($ > $."c d"))[$."i"])
+
+select 'lax $.decimal(4,1) / $.datetime("yyyy") - $ / $'::jsonpath
+= ($.decimal(4,1) / $.datetime("yyyy") - $ / $)
+
+select 'strict $[0].type.decimal(4,1) starts with "a"'::jsonpath
+= strict ($[0]."type".decimal(4,1) starts with "a")
+
+select 'lax .5'::jsonpath
+= 0.5
+
+select '$ / $ * $ - $ - +($.bigint()[0, last - 1] + $.type.floor().floor()).time(2).**{last}'::jsonpath
+= ((($ / $) * $ - $) - +($.bigint()[0,last - 1] + $."type".floor().floor()).time(2).**{last})
+
+select 'lax -$[$.i] starts with "a" && $.b > $ || $.decimal() >= $.type().floor() || ($.boolean() <> $.datetime()) is unknown'::jsonpath
+= ((-$[$."i"] starts with "a" && $."b" > $ || $.decimal() >= $.type().floor()) || ($.boolean() != $.datetime()) is unknown)
+
+select 'exists(+$[0, last - 1])'::jsonpath
+= exists (+$[0,last - 1])
+
+select 'lax $ ? (!($ != $.decimal(4,1))).**{last} * -$.string()'::jsonpath
+= ($?(!($ != $.decimal(4,1))).**{last} * -$.string())
+
+select 'lax --3 / ($ - $.decimal(4,1))'::jsonpath
+= (3 / ($ - $.decimal(4,1)))
+
+select '($[$.i].**{last} - .5.string()) / "s".**[0, last - 1]'::jsonpath
+= (($[$."i"].**{last} - (0.5).string()) / "s".**[0,last - 1])
+
+select 'lax $.**{1 == to last} == $.a / $.b'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'lax (exists(+$.type.*)) is unknown'::jsonpath
+= (exists (+$."type".*)) is unknown
+
+select 'lax $ ? ($ like_regex "^a.b" flag "sm")'::jsonpath
+= $?($ like_regex "^a.b" flag "sm")
+
+select '+$[last].type() - 1e2'::jsonpath
+= (+$[last].type() - 100)
+
+select 'lax ($.b + $.*).a[1 to 2] + ($ * $.size.string().**{last}).**{1}'::jsonpath
+= (($."b" + $.*)."a"[1 to 2] + $ * $."size".string().**{last}.**{1})
+
+select 'lax $[0].** * (null) % $.number() * $.**{1} % $x ? ($ <> $[*].size) != ($) + 1.datetime().time(2) / $.datetime("yyyy") / $.**{last}.*'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select '"s".boolean() >= 0x10 && $x != .5.datetime("yyyy")[1 to 2] || $[$.i] % $ <> $ && $ > $[last]'::jsonpath
+= ("s".boolean() >= 16 && $"x" != (0.5).datetime("yyyy")[1 to 2] || $[$."i"] % $ != $ && $ > $[last])
+
+select 'strict "s".last / $ - (null) * null."c d"'::jsonpath
+= strict ("s"."last" / $ - null * null."c d")
+
+select 'lax $ / $.size.keyvalue()[last] * 2.5 + ($) ? (@ <> $).abs() ? ($ == $) - $ ? ($ == $.timestamp_tz())'::jsonpath
+= ((($ / $."size".keyvalue()[last]) * 2.5 + $?(@ != $).abs()?($ == $)) - $?($ == $.timestamp_tz()))
+
+select 'strict $ + $.* like_regex "^a.b" flag ""'::jsonpath
+= strict (($ + $.*) like_regex "^a.b")
+
+select '+null * .5'::jsonpath
+= (+null * 0.5)
+
+select '.5'::jsonpath
+= 0.5
+
+select 'abc $ ? (exists(@.floor()[0]))'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'lax $x + (1)[0].double() - $.b'::jsonpath
+= (($"x" + (1)[0].double()) - $."b")
+
+select '$x[$.i].**'::jsonpath
+= $"x"[$."i"].**
+
+select 'lax +$.b[*] != $.**{1 to last}'::jsonpath
+= (+$."b"[*] != $.**{1 to last})
+
+select '"s".datetime("yyyy") % $ * $ ? ($.last[0, last - 1].last > true.**{1}.type()).type - $ % $.date() - $"y z" - $[0] starts with "a"'::jsonpath
+= (((("s".datetime("yyyy") % $) * $?($."last"[0,last - 1]."last" > true.**{1}.type())."type" - $ % $.date()) - $"y z") - $[0] starts with "a")
+
+select '--3 % $ ? ($ * $ > $ * $.abs()[0].**{1 to last})'::jsonpath
+= (3 % $?($ * $ > $ * $.abs()[0].**{1 to last}))
+
+select '$.last * $ + $x.abs().time(2).abs() / -$.**{last} ? ($ like_regex "^a.b" flag "q") <> $'::jsonpath
+= ($."last" * $ + $"x".abs().time(2).abs() / -$.**{last}?($ like_regex "^a.b" flag "q") != $)
+
+select '($[$.i] * $.last.boolean())[last][$.i] * $[0, last - 1].abs()'::jsonpath
+= (($[$."i"] * $."last".boolean())[last][$."i"] * $[0,last - 1].abs())
+
+select '$[last] <> $[last].**'::jsonpath
+= ($[last] != $[last].**)
+
+select '$ >= $"y z".abs().a'::jsonpath
+= ($ >= $"y z".abs()."a")
+
+select '$[$.i] + +$[$.i] <> $ / 1e2 ? (1.**{last} != $.*[last]).last % $"y z" + true.keyvalue()'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'lax $ <= $ / $ / $.type() && ($."c d" + $[1 to 2])."c d" >= $.a % $.abs().**{last} * $x'::jsonpath
+= ($ <= ($ / $) / $.type() && $."c d" + $[1 to 2]."c d" >= ($."a" % $.abs().**{last}) * $"x")
+
+select ') -.5.floor()'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select 'strict $.*'::jsonpath
+= strict $.*
+
+select '$."c d".type.timestamp_tz() * $[0, last - 1] + $ == (+$) && $ * $.timestamp_tz().b.boolean() != $ + $x[0] % +$[*].last'::jsonpath
+= ($."c d"."type".timestamp_tz() * $[0,last - 1] + $ == +$ && $ * $.timestamp_tz()."b".boolean() != $ + $"x"[0] % +$[*]."last")
+
+select '$ != (null.b - $.number()[$.i].size - $ - $[$.i])[0, last - 1][0]'::jsonpath
+= ($ != ((null."b" - $.number()[$."i"]."size") - $) - $[$."i"][0,last - 1][0])
+
+select 'lax true + $.last'::jsonpath
+= (true + $."last")
+
+select '-$x <> $ || $ > $.**{last} && $ > $ || $.datetime()[0] % $ ? ($ <> true.boolean())[$.i] starts with $x'::jsonpath
+= ((-$"x" != $ || $ > $.**{last} && $ > $) || $.datetime()[0] % $?($ != true.boolean())[$."i"] starts with $"x")
+
+select '$ -$ * $ % $.*.size / +$'::jsonpath
+= ($ - (($ * $) % $.*."size") / +$)
+
+select 'lax $.string()[0].time(2)'::jsonpath
+= $.string()[0].time(2)
+
+select 'lax $.**{last}.**{1}[0, last - ? 1] * $ ? ($ == @.**{1}.size()).timestamp_tz().**{1} / -$.time(2) / $.decimal(4,1).type'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select '($x.last).* ? ($ >= -@ ? (@ >= $[0, last - 1].**{last}).floor().last) + $.**.decimal() / $ % $[$.i] / $[$.i]'::jsonpath
+= ($"x"."last".*?($ >= -@?(@ >= $[0,last - 1].**{last}).floor()."last") + (($.**.decimal() / $) % $[$."i"]) / $[$."i"])
+
+select '$.date().double() * .5 ? ($ < @) + (null).type().** / $'::jsonpath
+= ($.date().double() * (0.5)?($ < @) + null.type().** / $)
+
+select 'strict $[0, last abc - 1].keyvalue() * $.size'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$ ? ($ / $."c d" <= $ - $.last).last * $.* - .5 - $ - $'::jsonpath
+= ((($?($ / $."c d" <= $ - $."last")."last" * $.* - 0.5) - $) - $)
+
+select 'strict $ % "s"[0, last - 1] - 0x10 > $.**{1 to last}.type && 1e2 != $.**{1} && $ > $ || $.**{1}.boolean() starts with $x'::jsonpath
+= strict (($ % "s"[0,last - 1] - 16 > $.**{1 to last}."type" && 100 != $.**{1}) && $ > $ || $.**{1}.boolean() starts with $"x")
+
+select 'lax ((!($ <> $)) is unknown) is unknown'::jsonpath
+= ((!($ != $)) is unknown) is unknown
+
+select '+$.type.date()'::jsonpath
+= (+$."type".date())
+
+select 'lax $.**{last} starts with $x || $.number() >= $.*[$.i].bigint() || $ + $.type()[1 to 2] starts with "a"'::jsonpath
+= (($.**{last} starts with $"x" || $.number() >= $.*[$."i"].bigint()) || $ + $.type()[1 to 2] starts with "a")
+
+select '$[1 to 2].last <> $.b ? ($."c d" <> @.date().type)'::jsonpath
+= ($[1 to 2]."last" != $."b"?($."c d" != @.date()."type"))
+
+select 'lax $.bigint() ? ($[$.i].timestamp_tz() != $ || $ <> 1 $.b || $[*] / $[*] starts with "a")'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select 'lax 2.5[1 to 2] <> $'::jsonpath
+= ((2.5)[1 to 2] != $)
+
+select '+$[*]'::jsonpath
+= (+$[*])
+
+select '+$ ? (null.timestamp_tz().size <> $ && @[last] < $ && @."c d".number() <= $.type - $[*][0]) > $.size()'::jsonpath
+= (+$?((null.timestamp_tz()."size" != $ && @[last] < $) && @."c d".number() <= $."type" - $[*][0]) > $.size())
+
+select 'strict -true * $.last - $[$.i] - $.b.** + $ starts with "a"'::jsonpath
+= strict (((-true * $."last" - $[$."i"]) - $."b".**) + $ starts with "a")
+
+select 'strict ($) * +.5'::jsonpath
+= strict ($ * 0.5)
+
+select 'lax $.string().**{1 to last} starts with $x'::jsonpath
+= ($.string().**{1 to last} starts with $"x")
+
+select 'lax $ ? ($.abs()[$.i] starts with "a") ? ($[1 to 2].**{1} < +(@.timestamp_tz().decimal()).b.timestamp_tz() * @ ? ($ != @.decimal())[1 to 2] ? ($.a < -3.datetime("yyyy")))'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.d" of jsonpath input
+
+select '-$[last].string() + 1 (-$x.floor()).**{last}'::jsonpath
+= ERROR:  42601: syntax error at or near "(" of jsonpath input
+
+select 'strict ($ % $.**{last}) ? (exists(($.**{1 to last})[last]."c d")) + $.**{last} <= $'::jsonpath
+= strict ($ % $.**{last}?(exists ($.**{1 to last}[last]."c d")) + $.**{last} <= $)
+
+select 'exists(-(-3).time(2)[0] / $.last.size() ? ($[last].**{1} / $.number() starts with "a"))'::jsonpath
+= exists (-(-3).time(2)[0] / $."last".size()?($[last].**{1} / $.number() starts with "a"))
+
+select '+$ - $.timestamp_tz().b starts with "a"'::jsonpath
+= (+$ - $.timestamp_tz()."b" starts with "a")
+
+select '$[*] <= -$.decimal(4,1).time(2) && +$ ? ($.boolean()."c d" like_regex "^a.b" flag "sm") ? ($[0, last - 1] + $ <> $.type[*] - $."c d") < $'::jsonpath
+= ($[*] <= -$.decimal(4,1).time(2) && +$?($.boolean()."c d" like_regex "^a.b" flag "sm")?($[0,last - 1] + $ != $."type"[*] - $."c d") < $)
+
+select 'lax $ % +$'::jsonpath
+= ($ % +$)
+
+select '$x + $ ? ($.abs() <> $.keyvalue()).boolean().**{last} % $ * $[0]'::jsonpath
+= ($"x" + ($?($.abs() != $.keyvalue()).boolean().**{last} % $) * $[0])
+
+select 'lax null'::jsonpath
+= null
+
+select 'strict $[0].type ? ((!($.**.abs() < 0x10.**{1})) is unknown) < $'::jsonpath
+= strict ($[0]."type"?((!($.**.abs() < (16).**{1})) is unknown) < $)
+
+select '$ - 1e2.string().keyvalue() * -3[$.i] * $.bigint() % $.floor() + $x'::jsonpath
+= (($ - (((100).string().keyvalue() * -(3)[$."i"]) * $.bigint()) % $.floor()) + $"x")
+
+select 'lax $.**{1 to ** last}.number()'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select '.5.boolean() != $x[0, last - 1][0, last - 1] * $ && +$[*] ? ($.*.bigint().b <> $) != $[0, last - 1]."c d" || !($.last == $"y z"[$.i].datetime())'::jsonpath
+= ((0.5).boolean() != $"x"[0,last - 1][0,last - 1] * $ && +$[*]?($.*.bigint()."b" != $) != $[0,last - 1]."c d" || !($."last" == $"y z"[$."i"].datetime()))
+
+select '(0x10) ? (+$ ? (@[last] <= $.size).**{last} == -3.bigint() * $).decimal() - -($[0].**[0] + $)[0].**{last}'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.b" of jsonpath input
+
+select 'lax +$.time(2)'::jsonpath
+= (+$.time(2))
+
+select 'strict $.date().**{1} ? (!(@.decimal(4,1) < $.type)) + $.abs() + $."c d".**{1}[last]'::jsonpath
+= strict (($.date().**{1}?(!(@.decimal(4,1) < $."type")) + $.abs()) + $."c d".**{1}[last])
+
+select 'strict -$.boolean() + -3 == -(($)[*] ? ($ < @).decimal(4,1) / $[*].bigint() - $).bigint()'::jsonpath
+= strict (-$.boolean() + -3 == -($[*]?($ < @).decimal(4,1) / $[*].bigint() - $).bigint())
+
+select 'lax $ % $ <= $ % $"y z"[last] - $ && !(-3.number()[$.i] <> $[1 to 2]) || $ * $ > (0x10).floor()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.n" of jsonpath input
+
+select '1e2 ? ($.**{1}[$.i] >= $.time(2)) * +$ ? ($.**{last}.**{last} == $[1 1 to 2].**{1 to last})[*].floor() - $"y z" % $"y z"[$.i][*].a / $'::jsonpath
+= ERROR:  42601: syntax error at or near "1" of jsonpath input
+
+select 'lax exists($[0, last - 1] % $ - $[last] % true * -0x10)'::jsonpath
+= exists ($[0,last - 1] % $ - ($[last] % true) * -16)
+
+select 'strict exists(0x10)'::jsonpath
+= strict exists (16)
+
+select 'lax +$.**{last}.decimal(4,1).type'::jsonpath
+= (+$.**{last}.decimal(4,1)."type")
+
+select 'lax --3 ? (+$[0] != @[*].time(2)).**{last} % -$'::jsonpath
+= (-(-(3)?(+$[0] != @[*].time(2)).**{last}) % -$)
+
+select 'strict [ $'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select 'lax -$'::jsonpath
+= (-$)
+
+select 'lax +1e2.type().decimal(4,1) ? ($ != $.boolean()) % $ * ($ + $.**{1}.abs().last) ? (($ > $) is unknown)'::jsonpath
+= ((+(100).type().decimal(4,1)?($ != $.boolean()) % $) * ($ + $.**{1}.abs()."last")?(($ > $) is unknown))
+
+select '!($ / $.**.double().abs() / $ to starts with "a")'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$ + $.**{last}'::jsonpath
+= ($ + $.**{last})
+
+select 'strict $ ? (@ == $) ? ($.b <= $.date()) / $.**{last} * $.*[$.i].last / $'::jsonpath
+= strict ((($?(@ == $)?($."b" <= $.date()) / $.**{last}) * $.*[$."i"]."last") / $)
+
+select '$ / $ ? ($.a.**{1 to last} >= 2.5) / $.last.**{1 to last}.abs() / $ % $x to * $.**{1 to last}'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '-$.* + +true > $ ** - $'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'strict && $.**.last'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select 'strict $.datetime("yyyy") ? (@.**."c d" == $[1 to 2] ? ($.* > $ ? ("s".datetime() == $)))'::jsonpath
+= strict $.datetime("yyyy")?(@.**."c d" == $[1 to 2]?($.* > $?("s".datetime() == $)))
+
+select 'lax -3 + $.* % -3.boolean() ? ($.**{last} < $.a) + +$."c d"[last]'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.b" of jsonpath input
+
+select 'strict ($)[0]'::jsonpath
+= strict $[0]
+
+select '($[$.i][*])[0] % $[0] <> true.** * $.timestamp_tz()[last] - $.last.* || $ ? ($ <> @)[1 to 2] ? ($.b.**{1} > $) like_regex "^a.b" flag "sm" && $ != 2.5[$.i] && $.keyvalue().a > $'::jsonpath
+= ($[$."i"][*][0] % $[0] != true.** * $.timestamp_tz()[last] - $."last".* || ($?($ != @)[1 to 2]?($."b".**{1} > $) like_regex "^a.b" flag "sm" && $ != (2.5)[$."i"]) && $.keyvalue()."a" > $)
+
+select '$.**{1}.keyvalue() <> $.number().type() ? (-$.** - $ ? ($ == 1e2.time(2))[1 to 2] >= "s" ? (1.timestamp_tz() > $) + null.decimal(4,1))'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select 'strict $ - 1 ? (@ > $[0, last - 1][0]) - $'::jsonpath
+= strict (($ - (1)?(@ > $[0,last - 1][0])) - $)
+
+select 'strict -$ * $.**{last}'::jsonpath
+= strict (-$ * $.**{last})
+
+select 'strict $x'::jsonpath
+= strict $"x"
+
+select '+$[0, last - 1].a % $ ? (!($ > $[0].**{last}.boolean())) <= -$"y z".**{last} ? (!($ > $.date()))[0, last - 1]'::jsonpath
+= (+$[0,last - 1]."a" % $?(!($ > $[0].**{last}.boolean())) <= -$"y z".**{last}?(!($ > $.date()))[0,last - 1])
+
+select '$[0, last - 1]'::jsonpath
+= $[0,last - 1]
+
+select 'lax (+$.b starts with $x) is unknown'::jsonpath
+= (+$."b" starts with $"x") is unknown
+
+select 'lax $"y z".datetime("yyyy") ? ($."c d".b.** == @ && $.double() != @.**{last}.last) % +$.time(2)'::jsonpath
+= ($"y z".datetime("yyyy")?($."c d"."b".** == @ && $.double() != @.**{last}."last") % +$.time(2))
+
+select '!(exists(($)[*]))'::jsonpath
+= !(exists ($[*]))
+
+select '$.**{last}.**{1 to last}'::jsonpath
+= $.**{last}.**{1 to last}
+
+select 'lax $ >= $."c d"[*].**{1 to last} || $ ? (-$ >= ? $[1 to 2][0] + $[$.i]).**.size <> $'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'lax == true'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select '.5 like_regex "^a.b" flag "sm"'::jsonpath
+= (0.5 like_regex "^a.b" flag "sm")
+
+select '$[*][1 to 2] / $ starts 1 with "a"'::jsonpath
+= ERROR:  42601: syntax error at or near "1" of jsonpath input
+
+select 'lax $[last] - $.string() % $[0].last / $ ? ($ < $) - true.b'::jsonpath
+= (($[last] - ($.string() % $[0]."last") / $?($ < $)) - true."b")
+
+select 'strict $ ? (exists(@.floor() / $[$.i].**{1})) * $[last]'::jsonpath
+= strict ($?(exists (@.floor() / $[$."i"].**{1})) * $[last])
+
+select 'lax !(($ * $ <= (null)) is unknown)'::jsonpath
+= !(($ * $ <= null) is unknown)
+
+select '$.** % -$"y z" + $.type.date() / $ / 2.5'::jsonpath
+= ($.** % -$"y z" + ($."type".date() / $) / 2.5)
+
+select 'strict true ? (exists($ ? (1e2 <= $)[1 to 2])).* * 1."c d"[1 to 2]'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select 'lax -$[last].type'::jsonpath
+= (-$[last]."type")
+
+select 'lax .5.size()."c d"'::jsonpath
+= (0.5).size()."c d"
+
+select '$ >= $ ? (+$.**{1}[0][0] % $."c d" / $[0, last - 1] >= -$).type.size'::jsonpath
+= ($ >= $?((+$.**{1}[0][0] % $."c d") / $[0,last - 1] >= -$)."type"."size")
+
+select 'to -$[last].**{last} ? (exists($)) == -$'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$.datetime("yyyy") starts with $x'::jsonpath
+= ($.datetime("yyyy") starts with $"x")
+
+select 'lax -$ != -$[0] + $[$.i] / $[$.i] - $.abs() - $[0].**{1} + $.timestamp_tz() % $[last]'::jsonpath
+= (-$ != (((-$[0] + $[$."i"] / $[$."i"]) - $.abs()) - $[0].**{1}) + $.timestamp_tz() % $[last])
+
+select 'lax $"y z" % $ ? ($ == $.last) * $.*.**{last} - $ + $[*][*]'::jsonpath
+= ((($"y z" % $?($ == $."last")) * $.*.**{last} - $) + $[*][*])
+
+select 'strict $.**{1 to last}.a * $ - ** $[*] + $.**.a.floor() % $[last]'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'strict +$.datetime("yyyy").datetime()[*] != -$.type - ($[0, last - 1].string() % null).type'::jsonpath
+= strict (+$.datetime("yyyy").datetime()[*] != -$."type" - $[0,last - 1].string() % null."type")
+
+select 'strict $ ? (exists(+$ ? ($[0].size > $).string().bigint()) && $ > @.date()[0, last - 1].time(2) || $.number() < $) like_regex "^a.b" flag "i"'::jsonpath
+= strict ($?(exists (+$?($[0]."size" > $).string().bigint()) && $ > @.date()[0,last - 1].time(2) || $.number() < $) like_regex "^a.b" flag "i")
+
+select 'strict $.floor() * $ - $.** ? (@."c d" <= $).* + 1.timestamp_tz() starts with "a"'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select 'strict (-($.double()).abs() ? ($ < $) != +($.size()).last.keyvalue() && -$.type() like_regex "^a.b" flag "") is unknown'::jsonpath
+= strict (-$.double().abs()?($ < $) != +$.size()."last".keyvalue() && (-$.type()) like_regex "^a.b") is unknown
+
+select '($)[last] % $[$.i].**{last} % $ - $ ? ($ <= $) / -$ == $[*] * "s" - 1e2.b * $.size().timestamp_tz() - $[*].type'::jsonpath
+= (($[last] % $[$."i"].**{last}) % $ - $?($ <= $) / -$ == ($[*] * "s" - (100)."b" * $.size().timestamp_tz()) - $[*]."type")
+
+select 'lax exists((0x10[1 to 2])[1 to 2] / $ / $.last / $ / 2.5.size)'::jsonpath
+= exists (((((16)[1 to 2][1 to 2] / $) / $."last") / $) / (2.5)."size")
+
+select '$ ? (($.**{last}.**{last}.number() != $[last]) is unknown || @.**{last}.bigint() <= $ || @[$.i][0].time(2) <= $.**{1 to last})[0, last - 1]'::jsonpath
+= $?((($.**{last}.**{last}.number() != $[last]) is unknown || @.**{last}.bigint() <= $) || @[$."i"][0].time(2) <= $.**{1 to last})[0,last - 1]
+
+select '((0x10 <= $) is unknown) is unknown || !($.floor() / $ like_regex "^a.b" flag "q")'::jsonpath
+= (((16 <= $) is unknown) is unknown || !(($.floor() / $) like_regex "^a.b" flag "q"))
+
+select '$.a'::jsonpath
+= $."a"
+
+select 'lax $[1 to 2] like_regex "^a.b" flag "sm"'::jsonpath
+= ($[1 to 2] like_regex "^a.b" flag "sm")
+
+select '$ % +$ ? ($ <= $.boolean().**{1 to last}.**{1 to last} && $ > $.double().type)'::jsonpath
+= ($ % +$?($ <= $.boolean().**{1 to last}.**{1 to last} && $ > $.double()."type"))
+
+select 'exists($"y z")'::jsonpath
+= exists ($"y z")
+
+select '$ ? . ($.**{1} >= $[last].type()) + $.**{1 to last} >= "s".boolean().last && $.**{last} starts with "a"'::jsonpath
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select '$[1 to 2] / $.string() / ($."c d").decimal(4,1).**.**{last} / -3 ? ($.date()."c d".b < $[1 to 2]) ? (@.a <> $) - 0x10."c d" % $'::jsonpath
+= ((($[1 to 2] / $.string()) / $."c d".decimal(4,1).**.**{last}) / -(3)?($.date()."c d"."b" < $[1 to 2])?(@."a" != $) - (16)."c d" % $)
+
+select '(+$ ? ($.date() like_regex "^a.b" flag "i")[*])[last]."c d" starts with $x'::jsonpath
+= (+$?($.date() like_regex "^a.b" flag "i")[*][last]."c d" starts with $"x")
+
+select 'strict $ starts with "a"'::jsonpath
+= strict ($ starts with "a")
+
+select 'lax $.*.type'::jsonpath
+= $.*."type"
+
+select '$ like_regex [ "^a.b" flag "q"'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select '$.size()'::jsonpath
+= $.size()
+
+select '$.decimal().**{1 to last} + $ / $.double() like_regex "^a.b" flag "i"'::jsonpath
+= (($.decimal().**{1 to last} + $ / $.double()) like_regex "^a.b" flag "i")
+
+select 'lax $"y z".time(2) ? (exists($ - $.datetime() / @))'::jsonpath
+= $"y z".time(2)?(exists ($ - $.datetime() / @))
+
+select 'lax -$"y z"[last] - $[1 to 2] - $.**{last} * 1e2'::jsonpath
+= ((-$"y z"[last] - $[1 to 2]) - $.**{last} * 100)
+
+select 'lax null.floor()[$.i]'::jsonpath
+= null.floor()[$."i"]
+
+select '&& lax $'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select 'strict ( $'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '($[last] + $.date() - $.size starts with "a") is unknown'::jsonpath
+= (($[last] + $.date()) - $."size" starts with "a") is unknown
+
+select 'lax $ <> "s" ? (exists($.**{1 to last}.**{last}.type % $ ) - @.**{last}."c d"[$.i] * $.string()))'::jsonpath
+= ERROR:  42601: syntax error at or near "-" of jsonpath input
+
+select 'strict ("s").**{last} >= $ * 1 ? (-$ <> @.size()[0, last - 1])'::jsonpath
+= strict ("s".**{last} >= $ * (1)?(-$ != @.size()[0,last - 1]))
+
+select 'strict && true'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select 'lax exists(1 ? ((1[$.i] >= $.size.bigint()) is unknown && !($ >= $)).b."c d")'::jsonpath
+= exists ((1)?(((1)[$."i"] >= $."size".bigint()) is unknown && !($ >= $))."b"."c d")
+
+select 'lax $.a ? (@.last.datetime("yyyy") / @.number().double().**{1} like_regex "^a.b" flag "q")'::jsonpath
+= $."a"?((@."last".datetime("yyyy") / @.number().double().**{1}) like_regex "^a.b" flag "q")
+
+select 'strict $.type + $ / $.decimal(4,1) / $[*][last] == $ ? (($[last]) != @.**)'::jsonpath
+= strict ($."type" + ($ / $.decimal(4,1)) / $[*][last] == $?($[last] != @.**))
+
+select '$ ? ($"y z"[0] <> @.abs().floor().string())."c d" == +$.datetime().* || $.**{1} == $.b || 1.size + 1e2.datetime() + .5.floor()[last] - $.** starts with "a"'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.s" of jsonpath input
+
+select 'strict exists(.5.**{1 to last}.timestamp_tz())'::jsonpath
+= strict exists ((0.5).**{1 to last}.timestamp_tz())
+
+select 'lax $.timestamp_tz() ? (exists($))'::jsonpath
+= $.timestamp_tz()?(exists ($))
+
+select 'strict $.**{1}'::jsonpath
+= strict $.**{1}
+
+select 'lax .5 <= -$.*.number().** && $"y z" starts with "a"'::jsonpath
+= (0.5 <= -$.*.number().** && $"y z" starts with "a")
+
+select 'lax $x ? (0x10.type != @) + $[0, last - 1] / $.b[0, last - 1]'::jsonpath
+= ($"x"?((16)."type" != @) + $[0,last - 1] / $."b"[0,last - 1])
+
+select 'strict exists($.**{1} % $ / $[last].* - $[1 to 2][0][last] % .5 - $)'::jsonpath
+= strict exists ((($.**{1} % $) / $[last].* - $[1 to 2][0][last] % 0.5) - $)
+
+select '$ ? (2.5.**{1 to last} != @.**{last}.timestamp_tz() % $[*]) > -3 || ($) > .5'::jsonpath
+= ($?((2.5).**{1 to last} != @.**{last}.timestamp_tz() % $[*]) > -3 || $ > 0.5)
+
+select 'lax $.**{last}."c d"'::jsonpath
+= $.**{last}."c d"
+
+select 'strict +$.**{last}'::jsonpath
+= strict (+$.**{last})
+
+select 'lax $"y z".bigint() ? ((@ == $) is unknown)'::jsonpath
+= $"y z".bigint()?((@ == $) is unknown)
+
+select 'strict (!(1e2 > $ && $[0] == $.**{1}.**)) is unknown'::jsonpath
+= strict (!(100 > $ && $[0] == $.**{1}.**)) is unknown
+
+select '!(($ < $) is unknown || $ >= $[*].double()."c d" && $[1 to 2].a != $"y z".*.**{1 to last})'::jsonpath
+= !(($ < $) is unknown || $ >= $[*].double()."c d" && $[1 to 2]."a" != $"y z".*.**{1 to last})
+
+select 'strict $.**{1 to last}.number()'::jsonpath
+= strict $.**{1 to last}.number()
+
+select 'exists($.**{last} ? (($.boolean() <= 1e2 && $ != $[*].a) is unknown))'::jsonpath
+= exists ($.**{last}?(($.boolean() <= 100 && $ != $[*]."a") is unknown))
+
+select 'lax $ ? (!(($[0, last - 1] != $[0]) is unknown)).**'::jsonpath
+= $?(!(($[0,last - 1] != $[0]) is unknown)).**
+
+select 'strict 2.5'::jsonpath
+= strict 2.5
+
+select '+1e2 + -$[*]'::jsonpath
+= (100 + -$[*])
+
+select 'lax ($.size) * $.last + 0x10.last * $[0]'::jsonpath
+= ($."size" * $."last" + (16)."last" * $[0])
+
+select '+"s" % $ ? ($ <> 2.5.boolean()) ? ($.** <= $[0]) - +-3.size[1 to 2] * $.type'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.s" of jsonpath input
+
+select 'strict $ % $.**{last} / -$[*] <= $.a + $ % null.*.type.type % $.string() && ($."c d".**{last} >= $.keyvalue() || $ <> $) is unknown'::jsonpath
+= strict (($ % $.**{last}) / -$[*] <= $."a" + ($ % null.*."type"."type") % $.string() && ($."c d".**{last} >= $.keyvalue() || $ != $) is unknown)
+
+select '+$[0]'::jsonpath
+= (+$[0])
+
+select '$.size().**{1 to last}.boolean() / 2.5 ? (@ <= @.date()).a / .5.size[$.i].b'::jsonpath
+= (($.size().**{1 to last}.boolean() / (2.5)?(@ <= @.date())."a") / (0.5)."size"[$."i"]."b")
+
+select 'lax -$ ? ($ < -$).time(2)'::jsonpath
+= (-$?($ < -$).time(2))
+
+select '(1e2 ? (@.type.keyvalue() < $) * .5.*.**{last} <> $.**[0][0, last - 1]) is unknown'::jsonpath
+= ((100)?(@."type".keyvalue() < $) * (0.5).*.**{last} != $.**[0][0,last - 1]) is unknown
+
+select 'lax !(-null.number().bigint() like_regex "^a.b" flag "")'::jsonpath
+= !((-null.number().bigint()) like_regex "^a.b")
+
+select '+$ - +$.* - $[0, last - 1]'::jsonpath
+= ((+$ - +$.*) - $[0,last - 1])
+
+select 'strict $ + $ / $ / $.floor()'::jsonpath
+= strict ($ + ($ / $) / $.floor())
+
+select 'lax -1 >= 1e2 % $ - 0x10.bigint() ? (!($[$.i] > $.*))'::jsonpath
+= (-1 >= 100 % $ - (16).bigint()?(!($[$."i"] > $.*)))
+
+select '** +$ ? ($.abs()[0] - $.string().size() / @.* == (-$))[$.i]'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'to strict -$[last].**{1} * -$'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '(-0x10.size + +$."c d" >= $.number()[0, last - 1] - +$[$.i].**{last}) is unknown'::jsonpath
+= (-(16)."size" + +$."c d" >= $.number()[0,last - 1] - +$[$."i"].**{last}) is unknown
+
+select '$ % $ ? (exists($[last] + $))'::jsonpath
+= ($ % $?(exists ($[last] + $)))
+
+select 'lax $ + $.boolean() < $[0].**{1 to last}'::jsonpath
+= ($ + $.boolean() < $[0].**{1 to last})
+
+select '$.date() ? (($ > @.**{1 to last}.decimal(4,1) && $ < $.last) is unknown) <> $ ? (!($.b.time(2).**{1 to last} <= 1e2.time(2))).number() % $.abs()'::jsonpath
+= ($.date()?(($ > @.**{1 to last}.decimal(4,1) && $ < $."last") is unknown) != $?(!($."b".time(2).**{1 to last} <= (100).time(2))).number() % $.abs())
+
+select '&& $'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select 'strict $[0, last - 1] ? ($.last % $[1 to 2] <= $ || +1e2.** starts with "a") like_regex "^a.b" flag "sm"'::jsonpath
+= strict ($[0,last - 1]?($."last" % $[1 to 2] <= $ || +(100).** starts with "a") like_regex "^a.b" flag "sm")
+
+select '$ ? (@ == $.type().type % $) + $'::jsonpath
+= ($?(@ == $.type()."type" % $) + $)
+
+select '$[last] + $.floor()[*]'::jsonpath
+= ($[last] + $.floor()[*])
+
+select '$ <> "s".a'::jsonpath
+= ($ != "s"."a")
+
+select 'strict $ <> +$.decimal()'::jsonpath
+= strict ($ != +$.decimal())
+
+select 'lax $ ? ($.floor() like_regex "^a.b" flag "q" && $[0, last - 1] * $ starts with "a").*'::jsonpath
+= $?($.floor() like_regex "^a.b" flag "q" && $[0,last - 1] * $ starts with "a").*
+
+select '$[last].size[$.i] % $.timestamp_tz() - -(.5) / $.a / $'::jsonpath
+= ($[last]."size"[$."i"] % $.timestamp_tz() - (-0.5 / $."a") / $)
+
+select '($).**{1 to last} ? ($"y z" >= @ && 0x10 >= $[0, last - 1].type()).time(2) / +$[$.i].size * $.bigint() ? ($"y z".size.**{1 ? to last} <= $)'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'to lax $.type().bigint()'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'lax && exists(null[*])'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select '"q" +"s".datetime().datetime("yyyy")'::jsonpath
+= ("q" + "s".datetime().datetime("yyyy"))
+
+select '!($ == -3.abs().b) || ($ == $.**{1}[last].time(2)) is unknown || +(+null ? ($.string() <= $.b)[1 to 2]) ? ($ ? && (1 <> $.floor().time(2).type).**{1 to last}.decimal(4,1) like_regex "^a.b" flag "iq") <> $.bigint()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.a" of jsonpath input
+
+select '+($).size().**{last} >= .5'::jsonpath
+= (+$.size().**{last} >= 0.5)
+
+select 'lax $ / $[$.i].floor().last + $ <> $ ? (+@ == null - $.boolean() * $ ? ($[0].** != @.**{1}.decimal().type)) ? ((@) - $ >= +$).**{1 to last}'::jsonpath
+= ($ / $[$."i"].floor()."last" + $ != $?(+@ == null - $.boolean() * $?($[0].** != @.**{1}.decimal()."type"))?(@ - $ >= +$).**{1 to last})
+
+select 'lax $.bigint()'::jsonpath
+= $.bigint()
+
+select '$.**{last}.abs()'::jsonpath
+= $.**{last}.abs()
+
+select 'strict -$"y z".keyvalue() * $.string() + "q" $x[0, last - 1].size + $.time(2).type - $.double()'::jsonpath
+= ERROR:  42601: syntax error at or near "$x" of jsonpath input
+
+select 'strict $[last].a'::jsonpath
+= strict $[last]."a"
+
+select 'strict $"y z"[$.i]'::jsonpath
+= strict $"y z"[$."i"]
+
+select '$ ? ((@ % $.last)[0][0].* > $.type * true.a abc * $) != $ * -$x.size() * $x.type.type * $[last]'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'strict abc true.size().**{1} - true - $.* * $.type / $.**{1}'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$.string().decimal().**{1 to last} - 1.**.size * $."c d" % $."c d" + $[0, last - 1][0].datetime() / $x'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select '+$ [ >= $.last'::jsonpath
+= ERROR:  42601: syntax error at or near ">=" of jsonpath input
+
+select '$[last].**{last}'::jsonpath
+= $[last].**{last}
+
+select 'strict 0x10 * "s" >= 2.5[last].boolean() && $[0] + $.* / $ % $ starts with "a"'::jsonpath
+= strict (16 * "s" >= (2.5)[last].boolean() && $[0] + ($.* / $) % $ starts with "a")
+
+select 'lax $.number().decimal(4,1) <> -"s".size || null == 1.boolean() ? . (!($ == $.b))'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.b" of jsonpath input
+
+select 'lax $ ? (@ ? (@[0] + @."c d" starts with $x).datetime("yyyy") >= @ ? ($.type() != $)[last])[last]'::jsonpath
+= $?(@?(@[0] + @."c d" starts with $"x").datetime("yyyy") >= @?($.type() != $)[last])[last]
+
+select 'lax $.decimal() - +1.a'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.a" of jsonpath input
+
+select 'lax 1e2.time(2).time(2) % +$'::jsonpath
+= ((100).time(2).time(2) % +$)
+
+select 'strict +($[1 to 2][*].boolean() + .5.string() - $ / $) ? ($[*][*] - $ == $[*] % $.abs() % $).number()'::jsonpath
+= strict (+(($[1 to 2][*].boolean() + (0.5).string()) - $ / $)?($[*][*] - $ == ($[*] % $.abs()) % $).number())
+
+select 'strict $.decimal(4,1) - (-3).size.floor().abs() * "s"'::jsonpath
+= strict ($.decimal(4,1) - (-3)."size".floor().abs() * "s")
+
+select 'lax $ % $'::jsonpath
+= ($ % $)
+
+select 'lax +$x.string() >= $'::jsonpath
+= (+$"x".string() >= $)
+
+select 'strict exists($[$.i].type()[1 to 2] % $x[*][last] - $."c d".**{last} - $.a.**{1})'::jsonpath
+= strict exists (($[$."i"].type()[1 to 2] % $"x"[*][last] - $."c d".**{last}) - $."a".**{1})
+
+select ') strict +$.double().b'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select 'strict -$.** ? ($[0, last - 1] * -@.last <> $.**{1 to last}.size()).boolean() starts with $x'::jsonpath
+= strict (-$.**?($[0,last - 1] * -@."last" != $.**{1 to last}.size()).boolean() starts with $"x")
+
+select '-("s"."c d")[0, last - 1].floor()'::jsonpath
+= (-"s"."c d"[0,last - 1].floor())
+
+select 'strict $.date().type.last'::jsonpath
+= strict $.date()."type"."last"
+
+select '-2.5 >= $ % +$'::jsonpath
+= (-2.5 >= $ % +$)
+
+select 'true + 0x10.boolean() == ? (!($ != @.*))'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'strict exists(+$.a)'::jsonpath
+= strict exists (+$."a")
+
+select '$.string() - +$.*[$.i]'::jsonpath
+= ($.string() - +$.*[$."i"])
+
+select 'lax ($ ? (-$[0, last - 1] starts with $x)) ? ($.bigint() % $ - $ ? ($ >= $[0, last - 1]).time(2) >= $[0, last - 1] ? (@ != $) / -$) < -$ - $ * .5.last[*]'::jsonpath
+= ($?(-$[0,last - 1] starts with $"x")?($.bigint() % $ - $?($ >= $[0,last - 1]).time(2) >= $[0,last - 1]?(@ != $) / -$) < -$ - $ * (0.5)."last"[*])
+
+select 'strict $.floor().date().boolean()'::jsonpath
+= strict $.floor().date().boolean()
+
+select '$ - $'::jsonpath
+= ($ - $)
+
+select '$ ? (exists($.number().a % 2.5.decimal(4,1).size()))[1 to 2]'::jsonpath
+= $?(exists ($.number()."a" % (2.5).decimal(4,1).size()))[1 to 2]
+
+select 'strict $ ? ($[last].datetime("yyyy") >= -$[last] / $.abs() % $.floor()."c d")."c d"'::jsonpath
+= strict $?($[last].datetime("yyyy") >= (-$[last] / $.abs()) % $.floor()."c d")."c d"
+
+select '$.*.size().b'::jsonpath
+= $.*.size()."b"
+
+select '+$.**{1 to last}'::jsonpath
+= (+$.**{1 to last})
+
+select 'lax $.**{1 to last} == +1[$.i]'::jsonpath
+= ($.**{1 to last} == +(1)[$."i"])
+
+select '.5.**{1} / -($[0].**).timestamp_tz() - $ ? ($.size.boolean() == $[0, last - 1]) ? (@ == $.boolean())'::jsonpath
+= ((0.5).**{1} / -$[0].**.timestamp_tz() - $?($."size".boolean() == $[0,last - 1])?(@ == $.boolean()))
+
+select '!($ != -3) && $ != $ && $[*] <> 1e2[1 to 2].b || (.5[0, last - 1] - $) ? (-1e2.bigint() >= $ + $.**{last}) starts with $x'::jsonpath
+= ((!($ != -3) && $ != $) && $[*] != (100)[1 to 2]."b" || (0.5)[0,last - 1] - $?(-(100).bigint() >= $ + $.**{last}) starts with $"x")
+
+select '$[last].bigint().**{last} * $ <= $.decimal(4,1) - -$.b && ($.bigint())[$.i] like_regex "^a.b" flag "sm"'::jsonpath
+= ($[last].bigint().**{last} * $ <= $.decimal(4,1) - -$."b" && $.bigint()[$."i"] like_regex "^a.b" flag "sm")
+
+select 'lax "s" != $ && "q" exists((-$.number()."c d").**{1 to last})'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select 'lax $.**{1 to last}.keyvalue()'::jsonpath
+= $.**{1 to last}.keyvalue()
+
+select '-$"y z" * $.time(2) ? (-(.5).datetime().decimal(4,1).**{last} like_regex "^a.b" flag "q") > -(-0x10.decimal(4,1)[0, last - 1]).size().type * $.keyvalue()'::jsonpath
+= (-$"y z" * $.time(2)?((-(0.5).datetime().decimal(4,1).**{last}) like_regex "^a.b" flag "q") > -(-(16).decimal(4,1)[0,last - 1]).size()."type" * $.keyvalue())
+
+select 'lax $ starts with "a"'::jsonpath
+= ($ starts with "a")
+
+select 'strict +null ? (+@ <> $.abs() ? (-3[*] <= $.size) ? ($ <= $.size)) % .5 * $'::jsonpath
+= strict ((+null?(+@ != $.abs()?(-(3)[*] <= $."size")?($ <= $."size")) % 0.5) * $)
+
+select 'true != $.**{1}.* || ($.size.timestamp_tz() >= .5[0] / 1e2.a.**{1 to last}) is unknown'::jsonpath
+= (true != $.**{1}.* || ($."size".timestamp_tz() >= (0.5)[0] / (100)."a".**{1 to last}) is unknown)
+
+select '($ % $.b).b.datetime()'::jsonpath
+= ($ % $."b")."b".datetime()
+
+select '$.timestamp_tz() / $ ? (($ == $) is unknown)[0][0] <= $.size * "s"'::jsonpath
+= ($.timestamp_tz() / $?(($ == $) is unknown)[0][0] <= $."size" * "s")
+
+select 'strict to $'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$[last].**{1} + $ + $ * -$.keyvalue()'::jsonpath
+= (($[last].**{1} + $) + $ * -$.keyvalue())
+
+select 'lax $.bigint().**{last} + $.timestamp_tz()'::jsonpath
+= ($.bigint().**{last} + $.timestamp_tz())
+
+select '$.abs() < $[0] ? (!($.datetime() >= $.last) || $[1 to 2] != true.datetime("yyyy"))'::jsonpath
+= ($.abs() < $[0]?(!($.datetime() >= $."last") || $[1 to 2] != true.datetime("yyyy")))
+
+select '$ <= $'::jsonpath
+= ($ <= $)
+
+select '$ ? (!($[*] - $ <= $ * -3[0, last - 1])) like_regex "^a.b" flag "q"'::jsonpath
+= ($?(!($[*] - $ <= $ * -(3)[0,last - 1])) like_regex "^a.b" flag "q")
+
+select '$.keyvalue().last % +$"y z"[0, last - 1].size().**{last} * +$ ? (@ >= $.string().a).double() <= == .5."c d".number().**{last}'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'lax $[0]'::jsonpath
+= $[0]
+
+select '0x10 >= $[*][0, last - 1] % $.size.floor() && exists($) && (($ <= $[1 to 2]) is unknown) is unknown'::jsonpath
+= ((16 >= $[*][0,last - 1] % $."size".floor() && exists ($)) && (($ <= $[1 to 2]) is unknown) is unknown)
+
+select '-$.last ? (-3.size == .5.datetime("yyyy") && $.**.bigint().* != $x) / $'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.s" of jsonpath input
+
+select 'lax "s" / $[1 to 2].*'::jsonpath
+= ("s" / $[1 to 2].*)
+
+select 'lax $.decimal(4,1) < $ ? (($.last[0, last - 1] starts with $x) is unknown)'::jsonpath
+= ($.decimal(4,1) < $?(($."last"[0,last - 1] starts with $"x") is unknown))
+
+select '+$.**{1} ? ($ <= -true)'::jsonpath
+= (+$.**{1}?($ <= -true))
+
+select '!(!(($.date().bigint().**{last} <> $.a) is unknown))'::jsonpath
+= !(!(($.date().bigint().**{last} != $."a") is unknown))
+
+select 'strict !($.double() - $[*].bigint() == 1.keyvalue()."c d".**{last})'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.k" of jsonpath input
+
+select 'true ? (exists(@[last] - 0x10.**{1}[0, last - 1] % $ ? (@.floor() > $[*])))'::jsonpath
+= true?(exists (@[last] - (16).**{1}[0,last - 1] % $?(@.floor() > $[*])))
+
+select '.5 + $ / -3 - $ <> 0x10 * $.**{1} * 2.5.boolean() + +$[*]'::jsonpath
+= ((0.5 + $ / -3) - $ != (16 * $.**{1}) * (2.5).boolean() + +$[*])
+
+select '(+1.double()).size'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select 'strict $.type ? ($.**{last}.bigint() == $[last] + "s"[0] / "s".bigint().* + $.size)'::jsonpath
+= strict $."type"?($.**{last}.bigint() == ($[last] + "s"[0] / "s".bigint().*) + $."size")
+
+select '[ strict -"s"'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select 'lax 0x10 < 1e2 % $.**{last}.time(2)[1 to 2] / $ ? (1.b[1 to 2] <= $.date()) && !($.string() == $[*]."c d" ? ($ > @))'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.b" of jsonpath input
+
+select 'lax +($.**{1 to last}[$.i] % $.size [ + $[*])'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select 'null * $ < .5."c d".**{1}'::jsonpath
+= (null * $ < (0.5)."c d".**{1})
+
+select 'strict +$ * $[*][last]'::jsonpath
+= strict (+$ * $[*][last])
+
+select 'lax exists(-3 ? ($ > @[last] - $ / -($.datetime()[*]) ? (.5[0, last - 1] <> $)[last])[*])'::jsonpath
+= exists (-(3)?($ > @[last] - $ / -$.datetime()[*]?((0.5)[0,last - 1] != $)[last])[*])
+
+select '+null ? (.5 starts with $x) ? (!($.b < @ && 1.number() <= @))'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.n" of jsonpath input
+
+select '+$.last ? (!($.a == @.last)) ? ($ + "s".b.bigint().datetime() <= (-$))'::jsonpath
+= (+$."last"?(!($."a" == @."last"))?($ + "s"."b".bigint().datetime() <= -$))
+
+select 'lax -2.5'::jsonpath
+= -2.5
+
+select 'strict $[1 to 2].size ? (($.** < @.floor()[0] || $ > $.type[1 to 2]) is unknown)'::jsonpath
+= strict $[1 to 2]."size"?(($.** < @.floor()[0] || $ > $."type"[1 to 2]) is unknown)
+
+select 'strict ($.decimal(4,1).size()) * $[last].type.last'::jsonpath
+= strict ($.decimal(4,1).size() * $[last]."type"."last")
+
+select '+$[*] % $ +$[0][last]'::jsonpath
+= (+$[*] % $ + $[0][last])
+
+select 'null ? ($[$.i] <= 2.5.last || $.string()[$.i].timestamp_tz() < $[last]) - +$[1 to 2].**{last}.**{1} + $ + $[1 to 2]'::jsonpath
+= (((null?($[$."i"] <= (2.5)."last" || $.string()[$."i"].timestamp_tz() < $[last]) - +$[1 to 2].**{last}.**{1}) + $) + $[1 to 2])
+
+select ') lax $x'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '.5.date() % null[*] ? ($.datetime("yyyy") <= $) * +$ ? (!(.5 >= $.size."c d"[*])).*'::jsonpath
+= (((0.5).date() % null[*]?($.datetime("yyyy") <= $)) * +$?(!(0.5 >= $."size"."c d"[*])).*)
+
+select 'lax !($."c d"[0, last - 1] < $.keyvalue()[1 to 2]) && -0x10.size < +$ % $ - $'::jsonpath
+= (!($."c d"[0,last - 1] < $.keyvalue()[1 to 2]) && -(16)."size" < +$ % $ - $)
+
+select '$ ? ($.time(2) == $[0][0] && $ <> $.b[$.i]) * $.string() - .5[last] ? ($ >= $.**{last}[*]).size'::jsonpath
+= ($?($.time(2) == $[0][0] && $ != $."b"[$."i"]) * $.string() - (0.5)[last]?($ >= $.**{last}[*])."size")
+
+select 'strict ? $ ? ($ starts with "a")'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'lax -$.number().last < $[0, last - 1] + -$.bigint()'::jsonpath
+= (-$.number()."last" < $[0,last - 1] + -$.bigint())
+
+select '(-3."c d" + true[0, last - ( 1].decimal() % $)[0]'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select 'lax 1e2'::jsonpath
+= 100
+
+select '2.5'::jsonpath
+= 2.5
+
+select 'strict !($[$.i] == $[1 to 2] ? (@[0, last - 1] != @.a.**)[0, last - 1]) || -$[*].size [ / $ > $[1 to 2]'::jsonpath
+= ERROR:  42601: syntax error at or near "/" of jsonpath input
+
+select 'lax $.**{last}.size()[*] == -$.**{last}'::jsonpath
+= ($.**{last}.size()[*] == -$.**{last})
+
+select '$.**{last} == null'::jsonpath
+= ($.**{last} == null)
+
+select 'strict "q" 2.5.last starts with $x'::jsonpath
+= ERROR:  42601: syntax error at or near "2.5" of jsonpath input
+
+select 'lax $.bigint().type % $ % 1e2 - $.type'::jsonpath
+= (($.bigint()."type" % $) % 100 - $."type")
+
+select '-$ ? (exists($))'::jsonpath
+= (-$?(exists ($)))
+
+select '!($.* != $) && $.*.**{1}.**{1 to last} starts with "a" && $.b.decimal(4,1) * "s".b[1 to 2] starts with $x'::jsonpath
+= ((!($.* != $) && $.*.**{1}.**{1 to last} starts with "a") && $."b".decimal(4,1) * "s"."b"[1 to 2] starts with $"x")
+
+select 'strict $ % $[$.i]'::jsonpath
+= strict ($ % $[$."i"])
+
+select '$ - +$'::jsonpath
+= ($ - +$)
+
+select '"s".a[0, last - 1] % -($.decimal(4,1)).**{1}[*][*]'::jsonpath
+= ("s"."a"[0,last - 1] % -$.decimal(4,1).**{1}[*][*])
+
+select '$"y z" >= +($."c d"[0, last - 1] / 0x10.datetime().last - $.double()[1 to 2])'::jsonpath
+= ($"y z" >= +($."c d"[0,last - 1] / (16).datetime()."last" - $.double()[1 to 2]))
+
+select 'strict $.datetime() to * -$'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'strict $[0, last - 1][$.i] >= ($.timestamp_tz().**{1}.type) ? ($[last].**{1 to last} <= $[0, last - 1])[last][last] / $[*].size + 1.number() || $ ? (@.a <= $).timestamp_tz() starts with $x && $.**{1 to last} ? (@ >= $) >= 1e2[0].a'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.n" of jsonpath input
+
+select 'strict +($."c d").last ? ($.time(2) / @ == -3 && $ >= @.*.decimal(4,1))[0]'::jsonpath
+= strict (+$."c d"."last"?($.time(2) / @ == -3 && $ >= @.*.decimal(4,1))[0])
+
+select '+$ ? ($.last[$.i][1 to 2] < -3.size() * -3[*] || exists(-$))'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.s" of jsonpath input
+
+select '$ * $ / true * $[$.i] - -$'::jsonpath
+= ((($ * $) / true) * $[$."i"] - -$)
+
+select '($.decimal()[$.i] / -$).floor()'::jsonpath
+= ($.decimal()[$."i"] / -$).floor()
+
+select '-$.** >= $ ? (-$[0] like_regex "^a.b" flag "sm" || ($ < $.*.**{1}) is unknown)'::jsonpath
+= (-$.** >= $?((-$[0]) like_regex "^a.b" flag "sm" || ($ < $.*.**{1}) is unknown))
+
+select 'null.size().**{last}'::jsonpath
+= null.size().**{last}
+
+select '$ % $.size % $ % $."c d"[1 to 2] <> ($[*][1 to 2]).last.date()'::jsonpath
+= ((($ % $."size") % $) % $."c d"[1 to 2] != $[*][1 to 2]."last".date())
+
+select '-$[0, ( last - 1] - $.floor().type.number() + $ % +$'::jsonpath
+= ERROR:  42601: syntax error at or near "]" of jsonpath input
+
+select '$ ? (@[0].date()[1 to 2] <= @.datetime() + $ / -"s".**{last}.time(2) ? (@ > @)).size() <= +$.**{1 to last}.*'::jsonpath
+= ($?(@[0].date()[1 to 2] <= @.datetime() + $ / -"s".**{last}.time(2)?(@ > @)).size() <= +$.**{1 to last}.*)
+
+select 'strict ($.boolean().double() > $) is unknown'::jsonpath
+= strict ($.boolean().double() > $) is unknown
+
+select 'lax $ + $.a + $[$.i].size + $ - $[*]'::jsonpath
+= (((($ + $."a") + $[$."i"]."size") + $) - $[*])
+
+select '1 + 0x10 <= $.**{last} * $.double() % $.last.type().**{last} * $ - $'::jsonpath
+= (1 + 16 <= (($.**{last} * $.double()) % $."last".type().**{last}) * $ - $)
+
+select '-$.timestamp_tz()'::jsonpath
+= (-$.timestamp_tz())
+
+select 'lax $[$.i] ? ($ != $.type) - ($[last]) ? (@[1 to 2].datetime().time(2) <> $.string()).**{1 to last} / $.a + $ / $[0, last - 1].**{last} != $[*].b'::jsonpath
+= (($[$."i"]?($ != $."type") - $[last]?(@[1 to 2].datetime().time(2) != $.string()).**{1 to last} / $."a") + $ / $[0,last - 1].**{last} != $[*]."b")
+
+select 'null ? (+$.*[0] ? (exists(1)) like_regex "^a.b" flag "sm")'::jsonpath
+= null?((+$.*[0]?(exists (1))) like_regex "^a.b" flag "sm")
+
+select 'strict $.last.string() < $'::jsonpath
+= strict ($."last".string() < $)
+
+select '$.*."c d"'::jsonpath
+= $.*."c d"
+
+select 'strict +$.a[0]'::jsonpath
+= strict (+$."a"[0])
+
+select '$ ? (!($.a starts with $x)).* ? ($ * $."c d" * --3.abs() <= $ ? (exists($.**[0, last - 1] * $))[0].abs())'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.a" of jsonpath input
+
+select '$ ? (($.b.last + $.**).floor() < $[last] + $ / $.double()[$.i] * @) < $ ? ($.boolean().*.abs() != $.*[*]).**{1}[*] * $.keyvalue().size() % true.decimal() % $.**{1 to last}.a.bigint() / $ / true ? (2.5.* >= $)'::jsonpath
+= ($?($."b"."last" + $.**.floor() < $[last] + ($ / $.double()[$."i"]) * @) < (((($?($.boolean().*.abs() != $.*[*]).**{1}[*] * $.keyvalue().size()) % true.decimal()) % $.**{1 to last}."a".bigint()) / $) / true?((2.5).* >= $))
+
+select '.5.type / -true.keyvalue().double()[*]'::jsonpath
+= ((0.5)."type" / -true.keyvalue().double()[*])
+
+select 'lax +((("s")).type.**{last})[last].size() != .5'::jsonpath
+= (+"s"."type".**{last}[last].size() != 0.5)
+
+select 'lax 1.type'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.t" of jsonpath input
+
+select 'strict +$x >= ($[1 to 2])."c d"[last].b + $ || $.type >= $"y z".double() || $ <= .5 || $[*] like_regex "^a.b" flag "iq"'::jsonpath
+= strict (((+$"x" >= $[1 to 2]."c d"[last]."b" + $ || $."type" >= $"y z".double()) || $ <= 0.5) || $[*] like_regex "^a.b" flag "iq")
+
+select 'lax (+($.bigint()).abs().decimal() > $.**{last}) is unknown'::jsonpath
+= (+$.bigint().abs().decimal() > $.**{last}) is unknown
+
+select '"s" ? (null[0].keyvalue() + $[0, $ last - 1] * 1e2 * $ >= 2.5.b[0])'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'exists($ / .5 * $.type / $ ? (@.a[0, last - 1].string() * @ like_regex "^a.b" flag "i") ? ((@) > null.size % $))'::jsonpath
+= exists ((($ / 0.5) * $."type") / $?((@."a"[0,last - 1].string() * @) like_regex "^a.b" flag "i")?(@ > null."size" % $))
+
+select '-$x.datetime()'::jsonpath
+= (-$"x".datetime())
+
+select 'strict $.datetime("yyyy") - $.type() ? ($[1 to 2].number() < 1.size) < +$ && +$ <= true'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.s" of jsonpath input
+
+select 'exists($.**{last}.type() * "s"[*].**{1 to last} / .5.last + $.boolean().size)'::jsonpath
+= exists (($.**{last}.type() * "s"[*].**{1 to last}) / (0.5)."last" + $.boolean()."size")
+
+select '$ * $[0, last - 1].**{1} * $ * $ / +$.timestamp_tz()[*] starts with "a"'::jsonpath
+= (((($ * $[0,last - 1].**{1}) * $) * $) / +$.timestamp_tz()[*] starts with "a")
+
+select 'strict ($ ? (exists($ * 1)).boolean().* starts with "a") is unknown'::jsonpath
+= strict ($?(exists ($ * 1)).boolean().* starts with "a") is unknown
+
+select '$.abs() ? (!(0x10.timestamp_tz().string() <> $)).double() / $"y z"[$.i].abs()'::jsonpath
+= ($.abs()?(!((16).timestamp_tz().string() != $)).double() / $"y z"[$."i"].abs())
+
+select 'lax (-3.floor() ? (($ >= $[*]) is unknown)."c d") > +$.**.abs().size'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.f" of jsonpath input
+
+select '+$ like_regex "^a.b" flag "iq"'::jsonpath
+= ((+$) like_regex "^a.b" flag "iq")
+
+select '[ lax $'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select '(-$) ? ($.**{1}.**.**{1 to last} == $)[0, last - 1]'::jsonpath
+= (-$)?($.**{1}.**.**{1 to last} == $)[0,last - 1]
+
+select '-$ ? ($[$.i] == @.a.decimal(4,1).time(2) && $.timestamp_tz()[0].number() != $.**{1} || $ % $.last starts with "a")[last]'::jsonpath
+= (-$?($[$."i"] == @."a".decimal(4,1).time(2) && $.timestamp_tz()[0].number() != $.**{1} || $ % $."last" starts with "a")[last])
+
+select '$.number()."c d" * .5 + $'::jsonpath
+= ($.number()."c d" * 0.5 + $)
+
+select '0x10.floor()'::jsonpath
+= (16).floor()
+
+select '($).abs() ? ((1e2 - abc $).* <= $.timestamp_tz())'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'true ? (+$ ? ($.type.a <> +$.type).** <= @.b.datetime() + $ / $)[0, last - 1]'::jsonpath
+= true?(+$?($."type"."a" != +$."type").** <= @."b".datetime() + $ / $)[0,last - 1]
+
+select 'lax exists(0x10."c d".bigint() % $ - $ - $)'::jsonpath
+= exists (((16)."c d".bigint() % $ - $) - $)
+
+select 'strict -$[$.i].size.keyvalue() like_regex "^a.b" flag "i"'::jsonpath
+= strict ((-$[$."i"]."size".keyvalue()) like_regex "^a.b" flag "i")
+
+select '-$ ? ($.datetime("yyyy").string() - @ starts with "a") ? ($ >= $[0, last - 1] + $.type())[1 to 2] * +true[1 to 2]'::jsonpath
+= (-$?($.datetime("yyyy").string() - @ starts with "a")?($ >= $[0,last - 1] + $.type())[1 to 2] * +true[1 to 2])
+
+select 'lax 1e2 ? ($.time(2) >= @.size[*] + $.**{1}) / $'::jsonpath
+= ((100)?($.time(2) >= @."size"[*] + $.**{1}) / $)
+
+select 'lax $.a / $.timestamp_tz() % $x % .5[last][*]'::jsonpath
+= ((($."a" / $.timestamp_tz()) % $"x") % (0.5)[last][*])
+
+select 'lax $.b ? ($ starts with $x) starts with $x'::jsonpath
+= ($."b"?($ starts with $"x") starts with $"x")
+
+select '== lax -1e2'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select '-$.size() ? ($.**{last}.**{last} * $.timestamp_tz() % @ <> $)'::jsonpath
+= (-$.size()?(($.**{last}.**{last} * $.timestamp_tz()) % @ != $))
+
+select 'strict $.size * $.type().size[$.i] to + ($.decimal(4,1)) - 2.5 / $.size.decimal(4,1) - -1e2[$.i]'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'strict $[0, last - 1] - $'::jsonpath
+= strict ($[0,last - 1] - $)
+
+select '$ ? (@ + $ like_regex "^a.b" flag "").size / $'::jsonpath
+= ($?((@ + $) like_regex "^a.b")."size" / $)
+
+select '!((-$ <= $.**{1 to last}.boolean() * $.datetime("yyyy")) is unknown)'::jsonpath
+= !((-$ <= $.**{1 to last}.boolean() * $.datetime("yyyy")) is unknown)
+
+select 'strict +.5 ? (!(@ == $ || $ < $.**{last}))[$.i]."c d" like_regex "^a.b" flag "iq"'::jsonpath
+= strict ((+(0.5)?(!(@ == $ || $ < $.**{last}))[$."i"]."c d") like_regex "^a.b" flag "iq")
+
+select '1e2 ? ($ + $ <= @ + $ && ($.**{1}.**{1} != @.**{last}) is unknown).size()[0, last - 1]'::jsonpath
+= (100)?($ + $ <= @ + $ && ($.**{1}.**{1} != @.**{last}) is unknown).size()[0,last - 1]
+
+select 'lax -$ / $.number().**{1 to last} - $.decimal() * -$ != $."c d"[0]'::jsonpath
+= (-$ / $.number().**{1 to last} - $.decimal() * -$ != $."c d"[0])
+
+select '-$.type / ($)[0] ? ($.keyvalue() == $.**{1 to last}.type).**{1} * 1e2 ? (($ == $.**{1 to last}[last]) is unknown)'::jsonpath
+= ((-$."type" / $[0]?($.keyvalue() == $.**{1 to last}."type").**{1}) * (100)?(($ == $.**{1 to last}[last]) is unknown))
+
+select 'strict exists($.keyvalue() % $ % ($.size[last]).**.decimal(4,1).datetime() % $)'::jsonpath
+= strict exists ((($.keyvalue() % $) % $."size"[last].**.decimal(4,1).datetime()) % $)
+
+select '$.last'::jsonpath
+= $."last"
+
+select '1.date().decimal().boolean() + $.b.abs()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select '$.type.**{1 to last} % $[0] - $ + $[last].last + $ ? (@ > $"y z").type() + $.number() / $'::jsonpath
+= (((($."type".**{1 to last} % $[0] - $) + $[last]."last") + $?(@ > $"y z").type()) + $.number() / $)
+
+select 'strict !($ * $[0, last - 1] > 1e2[0, last - 1][0, last - 1] ? ($ > $.bigint()[0, last - 1][$.i]) || exists(($[$.i]).double().double()))'::jsonpath
+= strict !($ * $[0,last - 1] > (100)[0,last - 1][0,last - 1]?($ > $.bigint()[0,last - 1][$."i"]) || exists ($[$."i"].double().double()))
+
+select 'strict $ * +$ * $'::jsonpath
+= strict (($ * +$) * $)
+
+select '.5[*] % $.a.string() * 1 == $.*'::jsonpath
+= (((0.5)[*] % $."a".string()) * 1 == $.*)
+
+select 'strict $.bigint()'::jsonpath
+= strict $.bigint()
+
+select '$[$.i][$.i].**{1} - -$'::jsonpath
+= ($[$."i"][$."i"].**{1} - -$)
+
+select 'to lax $[last] * ($).type.date() % $."c d".abs()'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select 'strict (+$.string()).**[0, last - 1] < +$.*.* ? ($ % $ <> $.number() $ + $.* && $[$.i].**{1 to last} / $.**{1} != +$.date().last[0])'::jsonpath
+= ERROR:  42601: syntax error at or near "$" of jsonpath input
+
+select '$.floor()'::jsonpath
+= $.floor()
+
+select 'lax ("s".floor()) ? (exists($))[last] % $[$.i].type'::jsonpath
+= ("s".floor()?(exists ($))[last] % $[$."i"]."type")
+
+select 'lax $ ? ($[1 to 2] starts with $x).boolean() ? (exists($.**{1})) * $.timestamp_tz() / $ - $'::jsonpath
+= (($?($[1 to 2] starts with $"x").boolean()?(exists ($.**{1})) * $.timestamp_tz()) / $ - $)
+
+select 'strict $ == $ * $ ? (@ <= $ || $ == $[last]).timestamp_tz()'::jsonpath
+= strict ($ == $ * $?(@ <= $ || $ == $[last]).timestamp_tz())
+
+select 'exists($ / $.**{1 "q" to last} - -(-1e2.boolean()[0]))'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select 'lax $ * null[0].abs()[*]'::jsonpath
+= ($ * null[0].abs()[*])
+
+select 'exists($ ? (exists($)).last / $.a[*] % +1 ? ($.** > $.**{last})[$.i])'::jsonpath
+= exists (($?(exists ($))."last" / $."a"[*]) % +(1)?($.** > $.**{last})[$."i"])
+
+select '$x.type().timestamp_tz().size() % true'::jsonpath
+= ($"x".type().timestamp_tz().size() % true)
+
+select 'strict $ * "s".*.timestamp_tz() ? (+($[last].a)[$.i] >= $[1 to 2] - $)'::jsonpath
+= strict ($ * "s".*.timestamp_tz()?(+$[last]."a"[$."i"] >= $[1 to 2] - $))
+
+select '$[*] * $.timestamp_tz() * true.keyvalue().* + $.number() / $.type() * 0x10[last].bigint() * $.string() - $'::jsonpath
+= ((($[*] * $.timestamp_tz()) * true.keyvalue().* + (($.number() / $.type()) * (16)[last].bigint()) * $.string()) - $)
+
+select 'lax ($.* [ ? ($ <= $).type * null[$.i] / $.**{last}[0, last - 1])[0, last - 1]'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'lax $ ? (1e2."c d".type == $ * $.decimal(4,1).time(2) / $.type.type())'::jsonpath
+= $?((100)."c d"."type" == ($ * $.decimal(4,1).time(2)) / $."type".type())
+
+select 'lax exists($.size().**{1} * -$ ? ($.time(2) != $) / $ ? ($.keyvalue() <> $.timestamp_tz()).**)'::jsonpath
+= exists (($.size().**{1} * -$?($.time(2) != $)) / $?($.keyvalue() != $.timestamp_tz()).**)
+
+select '$x.*.b[*] < [ $'::jsonpath
+= ERROR:  42601: syntax error at or near "[" of jsonpath input
+
+select 'lax $."c d"[0]'::jsonpath
+= $."c d"[0]
+
+select '-($[1 to 2][0, last - 1]).** > $[1 to 2] / $.last.**{last} - 2.5'::jsonpath
+= (-$[1 to 2][0,last - 1].** > $[1 to 2] / $."last".**{last} - 2.5)
+
+select '1e2[0, last ? - 1].double()'::jsonpath
+= ERROR:  42601: syntax error at or near "-" of jsonpath input
+
+select 'strict $.**{1}[0][last]'::jsonpath
+= strict $.**{1}[0][last]
+
+select 'true.time(2)'::jsonpath
+= true.time(2)
+
+select '(true * $.b * $ ? ($ == $).bigint()) <= "s"'::jsonpath
+= ((true * $."b") * $?($ == $).bigint() <= "s")
+
+select '.5 + $[1 to 2] / $ ? ($ != $[0].**{last}.number()) - $ ? ($ <= "s"[0, last - 1] && $.abs() < $."c d".**).size'::jsonpath
+= ((0.5 + $[1 to 2] / $?($ != $[0].**{last}.number())) - $?($ <= "s"[0,last - 1] && $.abs() < $."c d".**)."size")
+
+select 'strict -null'::jsonpath
+= strict (-null)
+
+select '$.last.**'::jsonpath
+= $."last".**
+
+select '$ % $ / $.string()[1 to 2] * $ - $[0, last - 1] * $ - $ == +$[$.i].datetime("yyyy") % ($.b / $.size)'::jsonpath
+= (((($ % $) / $.string()[1 to 2]) * $ - $[0,last - 1] * $) - $ == +$[$."i"].datetime("yyyy") % ($."b" / $."size"))
+
+select 'lax (-$ ? (!("s".last > @.bigint())))'::jsonpath
+= (-$?(!("s"."last" > @.bigint())))
+
+select 'strict $ < $[0].decimal()'::jsonpath
+= strict ($ < $[0].decimal())
+
+select '-3 ? ($.**{1}.b % $[$.i].type + $ / $.keyvalue() starts with "a").**'::jsonpath
+= (-(3)?($.**{1}."b" % $[$."i"]."type" + $ / $.keyvalue() starts with "a").**)
+
+select '+$ ? (-@.b[last] <> $ + $[$.i] || @ + @.a[last] > $."c d" + $[*]).**.double()'::jsonpath
+= (+$?(-@."b"[last] != $ + $[$."i"] || @ + @."a"[last] > $."c d" + $[*]).**.double())
+
+select '$.**{last}.type like_regex "^a.b" flag "" || $ + 2.5 % $."c d" > $.**{1}[0, last - 1]'::jsonpath
+= ($.**{last}."type" like_regex "^a.b" || $ + 2.5 % $."c d" > $.**{1}[0,last - 1])
+
+select 'exists((1 / $).floor() ? (@ <> "s") % +1.decimal() + $.**{1}.**)'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select '($ ? ($.keyvalue().**{last} == $) + $.**{1}) ? (($.**{1 to last}).**{last}.**{last} != $) >= (1.**[last] * $.floor()) ? ($ > true.type)'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select '(+$.decimal(4,1)[1 to 2])'::jsonpath
+= (+$.decimal(4,1)[1 to 2])
+
+select 'lax $x * $ ? ($ == $).** % +$ * +($.last) ? (@.**{1} == @) ? ? (@.**{last} <= $.type.size()).floor()'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'strict $ * $ + $.**{last}.date() - $."c d"[$.i] - -true ? (@.last.**{1 to last} == $[$.i]).time(2) ? ($ <> $[$.i].a)'::jsonpath
+= strict ((($ * $ + $.**{last}.date()) - $."c d"[$."i"]) - -true?(@."last".**{1 to last} == $[$."i"]).time(2)?($ != $[$."i"]."a"))
+
+select '$ <= $ ? (!($ <> $ || @ >= $.**)).date()'::jsonpath
+= ($ <= $?(!($ != $ || @ >= $.**)).date())
+
+select '-3 <= $.**'::jsonpath
+= (-3 <= $.**)
+
+select 'strict .5'::jsonpath
+= strict 0.5
+
+select '-.5.a % $.boolean()[last] * $.size[*] + $.** * -3.**{1 [ to last} + +$ ? ($ >= $).datetime()[last]'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'lax $ ? ($ like_regex "^a.b" flag "iq")[0, last - 1] starts with $x'::jsonpath
+= ($?($ like_regex "^a.b" flag "iq")[0,last - 1] starts with $"x")
+
+select '$.**{1} == $.**{1}.a.type()'::jsonpath
+= ($.**{1} == $.**{1}."a".type())
+
+select '-($[0, last - 1]).size.**{1 to last}'::jsonpath
+= (-$[0,last - 1]."size".**{1 to last})
+
+select '== ($[last]) * -$ + $."c d" starts with $x'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'true ? (@ / @ != -$.size() + @ ? ($ >= $)[last]).time(2).bigint() <> ($.b) / $[0, last - 1] * .5.*'::jsonpath
+= (true?(@ / @ != -$.size() + @?($ >= $)[last]).time(2).bigint() != ($."b" / $[0,last - 1]) * (0.5).*)
+
+select '0x10 > -$.**{1} / $.date() - $.date().**{last}'::jsonpath
+= (16 > -$.**{1} / $.date() - $.date().**{last})
+
+select 'strict $ ? (($ >= $.**{last}[0, last - 1]) is unknown).size() * +2.5[$.i]'::jsonpath
+= strict ($?(($ >= $.**{last}[0,last - 1]) is unknown).size() * +(2.5)[$."i"])
+
+select 'lax -$[last][1 to 2].keyvalue() + +$ abc ? ($.number()[last] == $ + @.date()) <> 1e2.**.time(2) - $.b.decimal()'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '-1e2 ? (@[*].time(2).type() != $.*)'::jsonpath
+= (-(100)?(@[*].time(2).type() != $.*))
+
+select '$.date().size'::jsonpath
+= $.date()."size"
+
+select '!(!(2.5.**{last} > $.number()[1 to 2])) && ($) / $.**{1 to last}[*][1 to 2] * null.size != 2.5."c d"[last]'::jsonpath
+= (!(!((2.5).**{last} > $.number()[1 to 2])) && ($ / $.**{1 to last}[*][1 to 2]) * null."size" != (2.5)."c d"[last])
+
+select '$.size().a + $ % $ * 1 <= $ ) ? (+$ starts with $x)'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select '"s".**{1}.*'::jsonpath
+= "s".**{1}.*
+
+select 'lax -3'::jsonpath
+= -3
+
+select '+$ + +($).**{last}.size()'::jsonpath
+= (+$ + +$.**{last}.size())
+
+select '$ ? (.5.type < $[*][last])[0] / $[0, last - 1] * -3 + $"y z".size % 1.boolean() < ($) % $[*].type + $.decimal(4,1) + $.double()."c d" / $[0] * $.bigint()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.b" of jsonpath input
+
+select 'lax $ < true ? (+@ like_regex "^a.b" flag "i").*'::jsonpath
+= ($ < true?((+@) like_regex "^a.b" flag "i").*)
+
+select '$ / $ ? ($[*] / @.b == @.decimal(4,1))'::jsonpath
+= ($ / $?($[*] / @."b" == @.decimal(4,1)))
+
+select '(-3.last.**{1 to last} % $.boolean())."c d"'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.l" of jsonpath input
+
+select '+null.double()'::jsonpath
+= (+null.double())
+
+select 'strict $[1 to 2] / $ % $ * +$[0, last - 1]'::jsonpath
+= strict ((($[1 to 2] / $) % $) * +$[0,last - 1])
+
+select 'lax +$.decimal(4,1).decimal()'::jsonpath
+= (+$.decimal(4,1).decimal())
+
+select 'strict $ - $[1 to 2].decimal(4,1)'::jsonpath
+= strict ($ - $[1 to 2].decimal(4,1))
+
+select 'lax -$ ? ($.* / @ >= $.keyvalue() ? ($.last[0, last - 1] <= $)).last[last] / true[last].**'::jsonpath
+= (-$?($.* / @ >= $.keyvalue()?($."last"[0,last - 1] <= $))."last"[last] / true[last].**)
+
+select '$.time(2) / $ + +2.5 ? (+@ ? ($ <= @).decimal() like_regex "^a.b" flag "iq") > $ ? ($ < $.decimal(4,1).type) - $.**{1}.floor() / true.*.size * 1e2.decimal().decimal(4,1)'::jsonpath
+= ($.time(2) / $ + +(2.5)?((+@?($ <= @).decimal()) like_regex "^a.b" flag "iq") > $?($ < $.decimal(4,1)."type") - ($.**{1}.floor() / true.*."size") * (100).decimal().decimal(4,1))
+
+select 'strict $.number().datetime()'::jsonpath
+= strict $.number().datetime()
+
+select '+$'::jsonpath
+= (+$)
+
+select 'lax $ ? ($.b == $.**{last}) starts with $x'::jsonpath
+= ($?($."b" == $.**{last}) starts with $"x")
+
+select '+($.decimal().a) / $.bigint() + $ - $[last] >= $.b * $ * 0x10 + $ * $ % $ + null.*.**{1 to last}'::jsonpath
+= ((+$.decimal()."a" / $.bigint() + $) - $[last] >= (($."b" * $) * 16 + ($ * $) % $) + null.*.**{1 to last})
+
+select '$.**{1 to last} * 0x10.** ? ($."c d".b != $[1 to 2] || $.decimal() == $).decimal(4,1)'::jsonpath
+= ($.**{1 to last} * (16).**?($."c d"."b" != $[1 to 2] || $.decimal() == $).decimal(4,1))
+
+select '2.5[last] ? ($.string() && < @[$.i]).abs() + $[1 to 2] + $.**{last}.a[last] % $.timestamp_tz()'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select '.5[1 to 2]'::jsonpath
+= (0.5)[1 to 2]
+
+select 'strict (1e2[$.i] ? ($.**{last}.boolean() * -3."c $ d" <> $ - $.size).size)'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select '!($ ? ($ <= $ && @.date() >= $.size.last) like_regex "^a.b" flag "i")'::jsonpath
+= !($?($ <= $ && @.date() >= $."size"."last") like_regex "^a.b" flag "i")
+
+select 'strict $.time(2)'::jsonpath
+= strict $.time(2)
+
+select '($.double() ? ($.type <= $[0, last - 1]))[last].type.decimal(4,1) - 1.**{last} ? (+(1).type() == +$"y z"[0].datetime())'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'exists($ + $.datetime() * +($x[last]) ** ? ($.**{1} <= $)[last] % 2.5)'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'abc $.decimal() - $x[*] / $ + "s"'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '-$ ? ((!($.string().** != $[1 to 2])) is unknown)'::jsonpath
+= (-$?((!($.string().** != $[1 to 2])) is unknown))
+
+select 'lax $x[0, last - 1].last / $'::jsonpath
+= ($"x"[0,last - 1]."last" / $)
+
+select '? +$ - $.**{1}.number()."c d" - $'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select 'lax -$."c d"'::jsonpath
+= (-$."c d")
+
+select 'strict $.type like_regex "^a.b" flag ""'::jsonpath
+= strict ($."type" like_regex "^a.b")
+
+select 'strict $.b + -$ % -3.**{last}.**{1} + $[1 to 2].bigint()'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'lax $.decimal() - $.double()[*] % $.size().a * 1'::jsonpath
+= ($.decimal() - ($.double()[*] % $.size()."a") * 1)
+
+select '((-2.5).**{1 to last} > $ % 1e2.string()[$.i] + 0x10 ? ($ <= $.**{1})) is unknown'::jsonpath
+= ((-2.5).**{1 to last} > $ % (100).string()[$."i"] + (16)?($ <= $.**{1})) is unknown
+
+select '($[0].double() - $.last * -0x10 "q" <= $) is unknown'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select 'strict "s" + $.string() ? (@ <= $).**{last} / $ >= ($.**{1}.a).type.last'::jsonpath
+= strict ("s" + $.string()?(@ <= $).**{last} / $ >= $.**{1}."a"."type"."last")
+
+select 'lax +$ starts with "a"'::jsonpath
+= (+$ starts with "a")
+
+select 'lax $ <= $[0].floor() / .5 * $ % $ * $.**'::jsonpath
+= ($ <= ((($[0].floor() / 0.5) * $) % $) * $.**)
+
+select 'strict $[$.i].datetime() != ($[$.i][*])'::jsonpath
+= strict ($[$."i"].datetime() != $[$."i"][*])
+
+select '$.boolean().* == $ % 1e2.*'::jsonpath
+= ($.boolean().* == $ % (100).*)
+
+select 'strict -$.a'::jsonpath
+= strict (-$."a")
+
+select '($).datetime() + .5[0, last - 1] ? ($.** <> $) - $.datetime() <> $ ? (+$ ? ($ like_regex "^a.b" flag "i")[*] like_regex "^a.b" flag "")'::jsonpath
+= (($.datetime() + (0.5)[0,last - 1]?($.** != $)) - $.datetime() != $?((+$?($ like_regex "^a.b" flag "i")[*]) like_regex "^a.b"))
+
+select '$.**{last}.floor()'::jsonpath
+= $.**{last}.floor()
+
+select '$.abs().** * $ + $x * (-$[last].type.*) ? ($.* < $ && $[$.i] <> $.string())."c d".abs()'::jsonpath
+= ($.abs().** * $ + $"x" * -$[last]."type".*?($.* < $ && $[$."i"] != $.string())."c d".abs())
+
+select '$ ? (+.5 <= @.size)'::jsonpath
+= $?(0.5 <= @."size")
+
+select 'lax "s" - ($.last.last && % $).b.**{last}.a'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select '-$.decimal().**{1}'::jsonpath
+= (-$.decimal().**{1})
+
+select 'strict -$x > $ / $x'::jsonpath
+= strict (-$"x" > $ / $"x")
+
+select 'lax "s".number()[*] like_regex "^a.b" flag "q"'::jsonpath
+= ("s".number()[*] like_regex "^a.b" flag "q")
+
+select 'strict ($)[0].**.last % $.datetime()'::jsonpath
+= strict ($[0].**."last" % $.datetime())
+
+select 'strict !(2.5.datetime("yyyy").**{1 to last}.**{1} < $.decimal().b && $ != $) || !($.**{1}.decimal(4,1) <> $) && $[last] > 0x10 || $.last.**{1 to last} < $.abs().a'::jsonpath
+= strict ((!((2.5).datetime("yyyy").**{1 to last}.**{1} < $.decimal()."b" && $ != $) || !($.**{1}.decimal(4,1) != $) && $[last] > 16) || $."last".**{1 to last} < $.abs()."a")
+
+select '$.a[last]'::jsonpath
+= $."a"[last]
+
+select '-1[0, last - 1] ? (null.type() % $ != ($).keyvalue()) / $.**{last}.**{last}'::jsonpath
+= (-(1)[0,last - 1]?(null.type() % $ != $.keyvalue()) / $.**{last}.**{last})
+
+select 'strict exists($.datetime("yyyy")[1 to 2][0])'::jsonpath
+= strict exists ($.datetime("yyyy")[1 to 2][0])
+
+select '.5.type ? (!($.**{last}[$.i] >= $.datetime()) || 1.decimal() <> $.**{1}.date() || $[*] <> $.**{last}.b)'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select 'strict $.* <> $"y z".boolean().timestamp_tz() ? ((+$ ? ($ != $.**{1 to last}[last]).abs()) starts with $x)'::jsonpath
+= strict ($.* != $"y z".boolean().timestamp_tz()?(+$?($ != $.**{1 to last}[last]).abs() starts with $"x"))
+
+select 'strict (.5 + $ - $).decimal(4,1).size.bigint() <= -$.last'::jsonpath
+= strict ((0.5 + $) - $.decimal(4,1)."size".bigint() <= -$."last")
+
+select 'lax $"y z" + $ ? ($.*."c d" > $.type().b.a) - $ / $ / 1'::jsonpath
+= (($"y z" + $?($.*."c d" > $.type()."b"."a")) - ($ / $) / 1)
+
+select 'strict ($.**) * $.double().last / -3[*] * -$[0, last - 1][*] like_regex "^a.b" flag "iq"'::jsonpath
+= strict (((($.** * $.double()."last") / -(3)[*]) * -$[0,last - 1][*]) like_regex "^a.b" flag "iq")
+
+select 'strict "q" 1e2 starts with $x && -$x.** <= 1.*[1 to 2][last]'::jsonpath
+= ERROR:  42601: syntax error at or near "1e2" of jsonpath input
+
+select 'strict $.**{last}[0].b * $'::jsonpath
+= strict ($.**{last}[0]."b" * $)
+
+select '$.last[$.i].type >= +$.datetime("yyyy") ? (@ <> $ || $.b[0, last - 1] >= $.number().*) ? (!(@ <= $.*)) * -1 ? ($ % $[*] like_regex "^a.b" flag "iq")'::jsonpath
+= ($."last"[$."i"]."type" >= +$.datetime("yyyy")?(@ != $ || $."b"[0,last - 1] >= $.number().*)?(!(@ <= $.*)) * -(1)?(($ % $[*]) like_regex "^a.b" flag "iq"))
+
+select '(true ? (-$.time(2) like_regex "^a.b" flag "sm")[0] like_regex "^a.b" flag "sm") is unknown'::jsonpath
+= (true?((-$.time(2)) like_regex "^a.b" flag "sm")[0] like_regex "^a.b" flag "sm") is unknown
+
+select 'lax $ + $.string() ? (exists($ ? ($.**{1 to last}.number() > $) ? ($ >= $.a.abs())))'::jsonpath
+= ($ + $.string()?(exists ($?($.**{1 to last}.number() > $)?($ >= $."a".abs()))))
+
+select 'lax $[0, last - 1] % $.type[0, last - 1].last == $.type.double() / $.**{1 to last} - $ ? (@.double() >= $.string().*)."c d"'::jsonpath
+= ($[0,last - 1] % $."type"[0,last - 1]."last" == $."type".double() / $.**{1 to last} - $?(@.double() >= $.string().*)."c d")
+
+select '$[last][0]'::jsonpath
+= $[last][0]
+
+select 'strict +$.last'::jsonpath
+= strict (+$."last")
+
+select '-$ * 0x10.* ? ($.keyvalue() * @.boolean() <= @.bigint())'::jsonpath
+= (-$ * (16).*?($.keyvalue() * @.boolean() <= @.bigint()))
+
+select 'exists(-$.**.abs().b / $.number())'::jsonpath
+= exists (-$.**.abs()."b" / $.number())
+
+select 'lax null ? (!($ > $ && $ && == $.**.**{last})) <= $'::jsonpath
+= ERROR:  42601: syntax error at or near "&&" of jsonpath input
+
+select 'to 1'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '-$.b[0].* != $[0] || $.keyvalue().decimal(4,1).keyvalue() <= $.last'::jsonpath
+= (-$."b"[0].* != $[0] || $.keyvalue().decimal(4,1).keyvalue() <= $."last")
+
+select 'lax .5.type'::jsonpath
+= (0.5)."type"
+
+select 'lax exists(2.5)'::jsonpath
+= exists (2.5)
+
+select '$"y z" + -$ ? ($.** like_regex "^a.b" flag "iq").b.**{last}'::jsonpath
+= ($"y z" + -$?($.** like_regex "^a.b" flag "iq")."b".**{last})
+
+select 'lax ($[*].**{last} * $) + $ % 0x10 + -3 ? (@[1 to 2] == null.datetime("yyyy"))'::jsonpath
+= (($[*].**{last} * $ + $ % 16) + -(3)?(@[1 to 2] == null.datetime("yyyy")))
+
+select 'strict ($.date()) >= $ ? == (!(!($.b > @)))'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'lax $ ? ($ starts with "a") like_regex "^a.b" flag "q"'::jsonpath
+= ($?($ starts with "a") like_regex "^a.b" flag "q")
+
+select '-(true[last].last % $).size() - $[0, last - 1].abs() + null / $.size'::jsonpath
+= ((-(true[last]."last" % $).size() - $[0,last - 1].abs()) + null / $."size")
+
+select 'lax "s".size()[last] starts with $x'::jsonpath
+= ("s".size()[last] starts with $"x")
+
+select '+$.date().b'::jsonpath
+= (+$.date()."b")
+
+select '$ ? (exists(+@ ? (@ <= $[last])) || $[*].* > $ && $.**{1 to last} != $.size().size) == $'::jsonpath
+= ($?(exists (+@?(@ <= $[last])) || $[*].* > $ && $.**{1 to last} != $.size()."size") == $)
+
+select '-.5[last] * $[last].a'::jsonpath
+= (-(0.5)[last] * $[last]."a")
+
+select '-($.last % -$.number().bigint()) ? ($.**{last} - $[$.i] like_regex "^a.b" flag "" || exists(@)).a <> $.string() % $ - +$ ? ($ <= $).**.last - $.b'::jsonpath
+= (-($."last" % -$.number().bigint())?(($.**{last} - $[$."i"]) like_regex "^a.b" || exists (@))."a" != ($.string() % $ - +$?($ <= $).**."last") - $."b")
+
+select '$."c d"[*][*] % -3.boolean() ? ($ < $.datetime() + $)'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.b" of jsonpath input
+
+select 'lax $[0, last - 1].type + $.**{1} / .5 / "s"[0] - "s"'::jsonpath
+= (($[0,last - 1]."type" + ($.**{1} / 0.5) / "s"[0]) - "s")
+
+select 'lax 1.string()[*] like_regex "^a.b" flag "sm"'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.s" of jsonpath input
+
+select 'lax $ ? ($ >= $).**{last} + -$'::jsonpath
+= ($?($ >= $).**{last} + -$)
+
+select 'strict -$.size'::jsonpath
+= strict (-$."size")
+
+select 'lax $.**{1 to last} ? ($.b like_regex "^a.b" flag "i") <> $ || !($.**.string() like_regex "^a.b" flag "iq")'::jsonpath
+= ($.**{1 to last}?($."b" like_regex "^a.b" flag "i") != $ || !($.**.string() like_regex "^a.b" flag "iq"))
+
+select 'lax (null).**{last}.size[last] <> $'::jsonpath
+= (null.**{last}."size"[last] != $)
+
+select '+($ ? ($.decimal().last < $[$.i][last]).last).b / $.a == starts with "a"'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$.date().size - true.a'::jsonpath
+= ($.date()."size" - true."a")
+
+select '+$ + -$[0, last - 1] - +$ ? ($.* * @ > $)."c d".datetime("yyyy") >= -$ / 2.5.**'::jsonpath
+= ((+$ + -$[0,last - 1]) - +$?($.* * @ > $)."c d".datetime("yyyy") >= -$ / (2.5).**)
+
+select 'exists($.boolean().type[$.i])'::jsonpath
+= exists ($.boolean()."type"[$."i"])
+
+select 'strict !($x[*] <= $.type)'::jsonpath
+= strict !($"x"[*] <= $."type")
+
+select 'strict ($ > -($ ? ($.floor() > $.*)).**{1}."c d") is unknown'::jsonpath
+= strict ($ > -$?($.floor() > $.*).**{1}."c d") is unknown
+
+select 'strict $ ? (@.time(2) / $.type().* starts with $x)[last] / $'::jsonpath
+= strict ($?(@.time(2) / $.type().* starts with $"x")[last] / $)
+
+select 'strict ($ != $"y z") is unknown'::jsonpath
+= strict ($ != $"y z") is unknown
+
+select 'lax $ ? (0x10 / -3 - @ % $ == -$[last]).last ? ((-3.type * $.b < "s" - true) is unknown)'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.t" of jsonpath input
+
+select '$ <> -$x'::jsonpath
+= ($ != -$"x")
+
+select '$.floor().**{1 to last} % 2.5.keyvalue() - $ * $ + $ ? ($[0, last - 1] != $ - $.type()).**'::jsonpath
+= (($.floor().**{1 to last} % (2.5).keyvalue() - $ * $) + $?($[0,last - 1] != $ - $.type()).**)
+
+select '$[$.i]'::jsonpath
+= $[$."i"]
+
+select '$[$.i] >= $x.* && +.5.size.last <= $ / $[0, last - 1] % $'::jsonpath
+= ($[$."i"] >= $"x".* && +(0.5)."size"."last" <= ($ / $[0,last - 1]) % $)
+
+select 'strict !($.boolean() - $.last + 1e2 < $.decimal(4,1) / $ ? ($ >= == $.keyvalue()).**[0])'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select '!($[$.i] + +null[last] starts with $x)'::jsonpath
+= !($[$."i"] + +null[last] starts with $"x")
+
+select 'lax (+$.size.**{1 to last})'::jsonpath
+= (+$."size".**{1 to last})
+
+select '$ ? ($.type <= $.timestamp_tz() / -@) ? (-$.a == +$)'::jsonpath
+= $?($."type" <= $.timestamp_tz() / -@)?(-$."a" == +$)
+
+select 'strict +$.decimal()[0] starts with $x'::jsonpath
+= strict (+$.decimal()[0] starts with $"x")
+
+select 'lax $ exists(1e2)'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.time(2) ? (($ starts with $x) is unknown)'::jsonpath
+= $.time(2)?(($ starts with $"x") is unknown)
+
+select 'lax $ ? ($.*.double() <> null.size.**{1 to last}).keyvalue()[0]'::jsonpath
+= $?($.*.double() != null."size".**{1 to last}).keyvalue()[0]
+
+select '$[last] + ($) > $'::jsonpath
+= ($[last] + $ > $)
+
+select 'strict -$.datetime("yyyy").last < 2.5[0, last - 1].b - -$ - $.timestamp_tz() % $.**{1}'::jsonpath
+= strict (-$.datetime("yyyy")."last" < ((2.5)[0,last - 1]."b" - -$) - $.timestamp_tz() % $.**{1})
+
+select '(-3 ? (-.5.type()[$.i] starts with "a").type).**[0] < .5.a.**{1} * null.time(2) ? ($ < $.keyvalue().**{1 to last}) ? (0x10[$.i].size() <> $) + +$.**{1 to last}.boolean() ? (@[*] == 2.5) * 1e2[*][0, last - 1].abs() * $[1 to 2]'::jsonpath
+= (-(3)?(-(0.5).type()[$."i"] starts with "a")."type".**[0] < (0.5)."a".**{1} * null.time(2)?($ < $.keyvalue().**{1 to last})?((16)[$."i"].size() != $) + (+$.**{1 to last}.boolean()?(@[*] == 2.5) * (100)[*][0,last - 1].abs()) * $[1 to 2])
+
+select '$ ? ($"y z" ? (0x10 <> $.date()) starts with "a" && $[$.i].a != @ && $.timestamp_tz() == $.number().last.*)'::jsonpath
+= $?(($"y z"?(16 != $.date()) starts with "a" && $[$."i"]."a" != @) && $.timestamp_tz() == $.number()."last".*)
+
+select 'exists(+true[*].**.*)'::jsonpath
+= exists (+true[*].**.*)
+
+select 'strict --3.b.abs() % $ ? ($.type < $.b).**{1 to last}.a / -$.**{1 to last}.boolean()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.b" of jsonpath input
+
+select 'lax $ / 1 + -$.**{1 to last}.**{1 to last}'::jsonpath
+= ($ / 1 + -$.**{1 to last}.**{1 to last})
+
+select '(exists($.**{1} + $)) is unknown'::jsonpath
+= (exists ($.**{1} + $)) is unknown
+
+select 'exists($.*.datetime() + 0x10 ? ($ <> $.datetime("yyyy")))'::jsonpath
+= exists ($.*.datetime() + (16)?($ != $.datetime("yyyy")))
+
+select 'strict $.decimal()[1 to 2].b * true.** / "s" - $ starts with $x'::jsonpath
+= strict (($.decimal()[1 to 2]."b" * true.**) / "s" - $ starts with $"x")
+
+select 'lax $.timestamp_tz()'::jsonpath
+= $.timestamp_tz()
+
+select 'strict !("s" ? ($[*].datetime() >= $[last][0, last - 1]) < $) || ($.size() + $.b.type()) >= $'::jsonpath
+= strict (!("s"?($[*].datetime() >= $[last][0,last - 1]) < $) || $.size() + $."b".type() >= $)
+
+select '== strict $'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'strict -1.size ? ($ == null && $.b.b == $.**) % -$.decimal() ? (@[1 to 2].date() < .5) * $[last]'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.s" of jsonpath input
+
+select ') $'::jsonpath
+= ERROR:  42601: syntax error at or near ")" of jsonpath input
+
+select 'strict $[0, last - 1] / -($[1 to 2])'::jsonpath
+= strict ($[0,last - 1] / -$[1 to 2])
+
+select '$ exists(-null.date().decimal())'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select 'lax exists($ % $ - $ + $)'::jsonpath
+= exists (($ % $ - $) + $)
+
+select 'lax $.bigint() < $.size() ? ($ > $).boolean() + $ || -1 starts with $x'::jsonpath
+= ($.bigint() < $.size()?($ > $).boolean() + $ || -1 starts with $"x")
+
+select '$.timestamp_tz() like_regex "^a.b" flag "iq"'::jsonpath
+= ($.timestamp_tz() like_regex "^a.b" flag "iq")
+
+select 'lax $.* * $.**{last} / -$ ? ($ <> $[1 to 2].string())[$.i] - $.decimal()[0] % -$.**{1}.**{last}.last'::jsonpath
+= (($.* * $.**{last}) / -$?($ != $[1 to 2].string())[$."i"] - $.decimal()[0] % -$.**{1}.**{last}."last")
+
+select '$.**{1 to last}'::jsonpath
+= $.**{1 to last}
+
+select 'strict -($.**.datetime()) ? ($ <> $[0][1 to 2]) + -$.size() ? ($.last.**{1 to last} > -3.b).a % $.timestamp_tz()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.b" of jsonpath input
+
+select '!(-$[0, last - 1] <= -3 + $"y z".floor().size[0]) || $ starts with $x'::jsonpath
+= (!(-$[0,last - 1] <= -3 + $"y z".floor()."size"[0]) || $ starts with $"x")
+
+select '$.**'::jsonpath
+= $.**
+
+select '(-$.type().**)'::jsonpath
+= (-$.type().**)
+
+select '$.datetime() starts with $x'::jsonpath
+= ($.datetime() starts with $"x")
+
+select 'strict (+$).* starts with "a"'::jsonpath
+= strict (+$.* starts with "a")
+
+select 'strict (exists($ ? (@ / $.**{last}[0] starts with "a"))) is unknown'::jsonpath
+= strict (exists ($?(@ / $.**{last}[0] starts with "a"))) is unknown
+
+select '1e2[$.i].datetime("yyyy") == $[*]'::jsonpath
+= ((100)[$."i"].datetime("yyyy") == $[*])
+
+select 'lax 1.**{1 to last}.**.**{1}'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select '+$ like_regex "^a.b" flag "sm"'::jsonpath
+= ((+$) like_regex "^a.b" flag "sm")
+
+select '$.size.size().**{1 to last} % (.5) <= ($) / $ ? ($.timestamp_tz() > $.keyvalue()) * true.keyvalue()'::jsonpath
+= ($."size".size().**{1 to last} % 0.5 <= ($ / $?($.timestamp_tz() > $.keyvalue())) * true.keyvalue())
+
+select 'strict -$.b.**{last}.time(2) <> ? (1 * $ + null).timestamp_tz().**{1}'::jsonpath
+= ERROR:  42601: syntax error at or near "?" of jsonpath input
+
+select '$x'::jsonpath
+= $"x"
+
+select '($ != $x.type) is unknown && -$.**{1} like_regex "^a.b" flag "" || exists($.date() ? ($ != $) % $x[0, last - 1])'::jsonpath
+= (($ != $"x"."type") is unknown && (-$.**{1}) like_regex "^a.b" || exists ($.date()?($ != $) % $"x"[0,last - 1]))
+
+select '$.b'::jsonpath
+= $."b"
+
+select 'strict -3.last.* + $ ? ($ >= @.type) - $'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.l" of jsonpath input
+
+select 'lax $.time(2)[$.i] * $.type.timestamp_tz()'::jsonpath
+= ($.time(2)[$."i"] * $."type".timestamp_tz())
+
+select '-$ ? (!(+$ <= @[1 to 2][*] * $)).timestamp_tz().decimal(4,1)'::jsonpath
+= (-$?(!(+$ <= @[1 to 2][*] * $)).timestamp_tz().decimal(4,1))
+
+select '$."c d".**{1 to last}'::jsonpath
+= $."c d".**{1 to last}
+
+select 'lax !(!($ == $.keyvalue())) && $.** ? ($.datetime() != $.b && $ > @[*]) like_regex "^a.b" flag "sm"'::jsonpath
+= (!(!($ == $.keyvalue())) && $.**?($.datetime() != $."b" && $ > @[*]) like_regex "^a.b" flag "sm")
+
+select 'lax $.datetime("yyyy").** <= 1.decimal()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select 'lax !(1e2[0] / $.* / $.type[last].string() != ( (-$)[*].a.type)'::jsonpath
+= ERROR:  42601: syntax error at end of jsonpath input
+
+select '$.date().size().** / $ + $ "q" % null ? ($.abs() <= $.double().**{1}.double()) starts with "a"'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select 'strict 0x10.a.datetime("yyyy") / true.**{last} / $[0] * $[last]."c d"[1 to 2]'::jsonpath
+= strict ((((16)."a".datetime("yyyy") / true.**{last}) / $[0]) * $[last]."c d"[1 to 2])
+
+select '$"y z" / $ ? ($ ? ($ < $[0, last - 1].**{1}) ? ($.** != $).**{last} > $)'::jsonpath
+= ($"y z" / $?($?($ < $[0,last - 1].**{1})?($.** != $).**{last} > $))
+
+select '$.decimal() % $.floor().boolean() * $.a + $ - null starts with $x'::jsonpath
+= ((($.decimal() % $.floor().boolean()) * $."a" + $) - null starts with $"x")
+
+select 'strict !(!(exists($.type ? (true.floor()[$.i] < $.**{last}))))'::jsonpath
+= strict !(!(exists ($."type"?(true.floor()[$."i"] < $.**{last}))))
+
+select 'lax $ < $ ? ($.**{1 to last} / $.type starts with "a").** ? (!(@ >= $.size)) || exists($.boolean()) || $.size()[*] / $ < $.number()'::jsonpath
+= (($ < $?($.**{1 to last} / $."type" starts with "a").**?(!(@ >= $."size")) || exists ($.boolean())) || $.size()[*] / $ < $.number())
+
+select 'lax $.floor() ? (($.a + $.datetime().datetime("yyyy") starts with "a") is unknown) like_regex "^a.b" flag "sm"'::jsonpath
+= ($.floor()?(($."a" + $.datetime().datetime("yyyy") starts with "a") is unknown) like_regex "^a.b" flag "sm")
+
+select 'lax $ ? ($[*].**{1} <= $[$.i]) / $x.size() / $.bigint() / +0x10[1 to 2] + ($).keyvalue()'::jsonpath
+= ((($?($[*].**{1} <= $[$."i"]) / $"x".size()) / $.bigint()) / +(16)[1 to 2] + $.keyvalue())
+
+select '$.bigint().date() ? (-$.*."c ( d" / (@).type.datetime("yyyy")."c d" starts with $x) like_regex "^a.b" flag "iq"'::jsonpath
+= ($.bigint().date()?(-$.*."c ( d" / @."type".datetime("yyyy")."c d" starts with $"x") like_regex "^a.b" flag "iq")
+
+select 'strict +true / -$'::jsonpath
+= strict (+true / -$)
+
+select 'strict +(--3.b.**.size).keyvalue()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "3.b" of jsonpath input
+
+select '+$.floor().last < +("s"[0].type / $ ? (@.datetime() <> $)).boolean()'::jsonpath
+= (+$.floor()."last" < +("s"[0]."type" / $?(@.datetime() != $)).boolean())
+
+select '$x.time(2) ? ($.size().*.b != @.** % $ || $.**{1}.**.decimal() / $.a starts with "a") != null ? (($ ? ($.size.type.**{1} <= $).decimal(4,1)[last] > $.datetime() + $.datetime("yyyy")) is unknown) ? ($ < (1e2.abs().last))'::jsonpath
+= ($"x".time(2)?($.size().*."b" != @.** % $ || $.**{1}.**.decimal() / $."a" starts with "a") != null?(($?($."size"."type".**{1} <= $).decimal(4,1)[last] > $.datetime() + $.datetime("yyyy")) is unknown)?($ < (100).abs()."last"))
+
+select '-$.*'::jsonpath
+= (-$.*)
+
+select 'strict $ % $ ? (exists(@ + $.abs()[last]))'::jsonpath
+= strict ($ % $?(exists (@ + $.abs()[last])))
+
+select '-($.floor().decimal() / null."c d" % $[0] + $"y z".decimal(4,1).**{1})[$.i].abs() != -$ ? (($.datetime("yyyy") + $ <= $ % $) is unknown)'::jsonpath
+= (-(($.floor().decimal() / null."c d") % $[0] + $"y z".decimal(4,1).**{1})[$."i"].abs() != -$?(($.datetime("yyyy") + $ <= $ % $) is unknown))
+
+select 'lax $.number()'::jsonpath
+= $.number()
+
+select 'lax $ ? (!($ == $.string() && @ <= $x[0]))'::jsonpath
+= $?(!($ == $.string() && @ <= $"x"[0]))
+
+select 'lax ($ * $.bigint().**{1 to last} < $.time(2)."c d" || $ > $.datetime("yyyy").number() && $.**{1 to last} <> $[1 to 2]) is unknown'::jsonpath
+= ($ * $.bigint().**{1 to last} < $.time(2)."c d" || $ > $.datetime("yyyy").number() && $.**{1 to last} != $[1 to 2]) is unknown
+
+select 'strict $.**{last} <> ($[last][0, last - 1]).**{1} + $.b ? ($ != $.**) && $ * $.size() * 1 <= true[*] * $ * $ - .5.keyvalue()[0, last - 1].last'::jsonpath
+= strict ($.**{last} != $[last][0,last - 1].**{1} + $."b"?($ != $.**) && ($ * $.size()) * 1 <= (true[*] * $) * $ - (0.5).keyvalue()[0,last - 1]."last")
+
+select 'lax +(1e2.a - -1)[1 to 2].date() starts with $x'::jsonpath
+= (+((100)."a" - -1)[1 to 2].date() starts with $"x")
+
+select 'lax $ == $ ? ($.*.time(2) ? (!(@ >= $)) <> $.type[1 to 2] / $.datetime("yyyy").**{1} % 1e2.datetime("yyyy") / @[last].bigint().a)[1 to 2]'::jsonpath
+= ($ == $?($.*.time(2)?(!(@ >= $)) != (($."type"[1 to 2] / $.datetime("yyyy").**{1}) % (100).datetime("yyyy")) / @[last].bigint()."a")[1 to 2])
+
+select 'lax $ ? (($.double() ? ($.a > $"y z") == @.**{1 to last} * $.*) is unknown)'::jsonpath
+= $?(($.double()?($."a" > $"y z") == @.**{1 to last} * $.*) is unknown)
+
+select 'lax $"y z".boolean() >= $ % ($.size) / $.decimal(4,1).**{last}[1 to 2] * $'::jsonpath
+= ($"y z".boolean() >= (($ % $."size") / $.decimal(4,1).**{last}[1 to 2]) * $)
+
+select 'exists($.date())'::jsonpath
+= exists ($.date())
+
+select 'strict $ like_regex "^a.b" flag ""'::jsonpath
+= strict ($ like_regex "^a.b")
+
+select '($ / $) ? ($.last + @.type == $ + @) + -$[0, last - 1] / 1e2 % $'::jsonpath
+= ($ / $?($."last" + @."type" == $ + @) + (-$[0,last - 1] / 100) % $)
+
+select 'strict $.string()."c ( d"'::jsonpath
+= strict $.string()."c ( d"
+
+select 'strict +($.a).type.last / $ % $x.floor() ** / $x'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'strict . "s".date()."c d".decimal(4,1) <= $'::jsonpath
+= ERROR:  42601: syntax error at or near "." of jsonpath input
+
+select '1.date().**{last}.number()'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select '$ * +($.**{1 to last}).** ? ($.size.b > 2.5)."c d" % +($).abs()'::jsonpath
+= (($ * +$.**{1 to last}.**?($."size"."b" > 2.5)."c d") % +$.abs())
+
+select '($).type.bigint() * +$ / $ <= .5'::jsonpath
+= (($."type".bigint() * +$) / $ <= 0.5)
+
+select 'lax $.datetime("yyyy")'::jsonpath
+= $.datetime("yyyy")
+
+select 'lax -$."c d".**{last}'::jsonpath
+= (-$."c d".**{last})
+
+select 'strict $ + $[*].**[*] * $[1 to 2][0, last - 1] - $.time(2).** * ($.keyvalue())'::jsonpath
+= strict (($ + $[*].**[*] * $[1 to 2][0,last - 1]) - $.time(2).** * $.keyvalue())
+
+select 'lax -$[0].decimal() % $.date() / 1.** - $.keyvalue() ? (@ < $).type starts with $x'::jsonpath
+= ERROR:  42601: syntax error at or near "**" of jsonpath input
+
+select 'lax $.a'::jsonpath
+= $."a"
+
+select '(-$x ? ($ <= $) + $ <> $[last].*.**{last} * +$) is unknown'::jsonpath
+= (-$"x"?($ <= $) + $ != $[last].*.**{last} * +$) is unknown
+
+select 'lax ($.type != +1e2 * $.timestamp_tz() ? (@."c d" <= $[0, last - 1]).abs()) is unknown'::jsonpath
+= ($."type" != 100 * $.timestamp_tz()?(@."c d" <= $[0,last - 1]).abs()) is unknown
+
+select 'lax !($.floor() <> (($).size))'::jsonpath
+= !($.floor() != $."size")
+
+select 'lax $.size()'::jsonpath
+= $.size()
+
+select 'strict $ == $.timestamp_tz().* + -$'::jsonpath
+= strict ($ == $.timestamp_tz().* + -$)
+
+select 'lax $"y z".number() * $ + $ . + 0x10 % $[1 to 2].decimal(4,1)'::jsonpath
+= ERROR:  42601: syntax error at or near "+" of jsonpath input
+
+select 'strict "s" ? "q" ($.**{1 to last}[0, last - 1].**{1} * $.floor() != $.**{1 to last}.datetime("yyyy") / $) ? (($.**{last} <> $) is unknown) + ($ * $)'::jsonpath
+= ERROR:  42601: syntax error at or near """ of jsonpath input
+
+select 'strict $ == $.**{last}.* || $ * .5.size * -("s".datetime()) ? ($ <= $) starts with "a"'::jsonpath
+= strict ($ == $.**{last}.* || ($ * (0.5)."size") * -"s".datetime()?($ <= $) starts with "a")
+
+select '!($ != true.floor() / $ ? ($.**{last}.last != == $.b.**{1 to last}).b[*])'::jsonpath
+= ERROR:  42601: syntax error at or near "==" of jsonpath input
+
+select 'strict $[0].type'::jsonpath
+= strict $[0]."type"
+
+select '$ >= $.b'::jsonpath
+= ($ >= $."b")
+
+select 'lax $ <> ($[last].**{1})[1 to 2]'::jsonpath
+= ($ != $[last].**{1}[1 to 2])
+
+select 'lax -(-$.last)'::jsonpath
+= (-(-$."last"))
+
+select 'lax -(($.b.a.double() / $.b[last][1 to 2]))'::jsonpath
+= (-($."b"."a".double() / $."b"[last][1 to 2]))
+
+select 'lax $."c d"'::jsonpath
+= $."c d"
+
+select '("s".last) ? ("s" % null[1 to 2] * $ - $ != @.size.timestamp_tz()).**{last}.last starts with $x'::jsonpath
+= ("s"."last"?(("s" % null[1 to 2]) * $ - $ != @."size".timestamp_tz()).**{last}."last" starts with $"x")
+
+select '1 lax $ <> $'::jsonpath
+= ERROR:  42601: syntax error at or near " " of jsonpath input
+
+select '$ <> true && $ == $.string() && null.b != $ + $ && true.decimal().bigint() + $[last] * +$ <= $'::jsonpath
+= ((($ != true && $ == $.string()) && null."b" != $ + $) && true.decimal().bigint() + $[last] * +$ <= $)
+
+select 'strict $.b / ($.b.b - $).*'::jsonpath
+= strict ($."b" / ($."b"."b" - $).*)
+
+select '($.size)'::jsonpath
+= $."size"
+
+select '-$[last][last]'::jsonpath
+= (-$[last][last])
+
+select '$ * (1.decimal() / $"y z"[last].**{1 to last}).**'::jsonpath
+= ERROR:  42601: trailing junk after numeric literal at or near "1.d" of jsonpath input
+
+select '(-.5.floor().a.floor()) >= $ ? ($.timestamp_tz() >= $.last) % $[$.i] * $'::jsonpath
+= (-(0.5).floor()."a".floor() >= ($?($.timestamp_tz() >= $."last") % $[$."i"]) * $)
+
+select 'lax ($[last] > $ || $."c d".keyvalue().a > $."c d" && 1e2 starts with "a") is unknown'::jsonpath
+= ($[last] > $ || $."c d".keyvalue()."a" > $."c d" && 100 starts with "a") is unknown

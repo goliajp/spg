@@ -27,7 +27,6 @@ const ANYRANGE: i64 = 3831;
 const ANYMULTIRANGE: i64 = 4537;
 const ANYCOMPATIBLERANGE: i64 = 5080;
 const ANYCOMPATIBLEMULTIRANGE: i64 = 4538;
-const JSONPATH: i64 = 4072;
 
 fn is_array(oid: i64) -> bool {
     category(oid).is_some_and(|(c, _, elem)| c == b'A' && elem != 0)
@@ -297,10 +296,6 @@ pub(crate) fn untyped_type(params: [u32; 2], t: i64, left: bool) -> Option<i64> 
         (params[1], params[0])
     };
     let p = i64::from(p);
-    // jsonpath's input takes plain paths only; its operators read the rest
-    if p == JSONPATH {
-        return None;
-    }
     if !polymorphic(p) {
         return Some(p);
     }

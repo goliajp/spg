@@ -49,16 +49,21 @@ fn path_exists_array_wildcard() {
 #[test]
 fn path_match_boolean_result() {
     let mut e = Engine::new();
-    // Non-empty match set → true.
     assert!(as_bool(&first(
         &mut e,
-        r#"SELECT jsonb_path_match('{"a": 5}', '$.a')"#
+        r#"SELECT jsonb_path_match('{"a": 5}', '$.a == 5')"#
     )));
-    // No matches → false.
-    assert!(!as_bool(&first(
-        &mut e,
-        r#"SELECT jsonb_path_match('{"a": 5}', '$.b')"#
-    )));
+    // PG 18.6 wants exactly one boolean: a number, or no item at all,
+    // is 22038 "single boolean result is expected"
+    for path in ["$.a", "$.b"] {
+        let sql = format!(r#"SELECT jsonb_path_match('{{"a": 5}}', '{path}')"#);
+        let err = e.execute(&sql).expect_err(&sql);
+        let (code, msg) = spg_engine::sqlstate::error_to_wire(&err);
+        assert_eq!(
+            (&*code, msg.as_str()),
+            ("22038", "single boolean result is expected")
+        );
+    }
 }
 
 #[test]
