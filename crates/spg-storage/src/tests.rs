@@ -5114,8 +5114,8 @@ fn partition_range_child_schema(name: &str, lower_micros: i64, upper_micros: i64
     );
     s.partition_role = Some(PartitionRole::Range {
         parent_name: "events_partitioned".to_string(),
-        lower: PartitionBound::TimestampTz(lower_micros),
-        upper: PartitionBound::TimestampTz(upper_micros),
+        lower: vec![PartitionBound::TimestampTz(lower_micros)],
+        upper: vec![PartitionBound::TimestampTz(upper_micros)],
     });
     s
 }
@@ -5217,8 +5217,8 @@ fn partition_role_all_three_variants_round_trip() {
             upper,
         } => {
             assert_eq!(parent_name, "events_partitioned");
-            assert_eq!(*lower, PartitionBound::TimestampTz(1_748_736_000_000_000));
-            assert_eq!(*upper, PartitionBound::TimestampTz(1_751_328_000_000_000));
+            assert_eq!(*lower, [PartitionBound::TimestampTz(1_748_736_000_000_000)]);
+            assert_eq!(*upper, [PartitionBound::TimestampTz(1_751_328_000_000_000)]);
         }
         other => panic!("expected Range, got {other:?}"),
     }
@@ -5260,8 +5260,8 @@ fn partition_bound_minvalue_maxvalue_round_trip() {
     );
     s.partition_role = Some(PartitionRole::Range {
         parent_name: "events_partitioned".to_string(),
-        lower: PartitionBound::MinValue,
-        upper: PartitionBound::MaxValue,
+        lower: vec![PartitionBound::MinValue],
+        upper: vec![PartitionBound::MaxValue],
     });
     c.create_table(s).unwrap();
 
@@ -5276,8 +5276,8 @@ fn partition_bound_minvalue_maxvalue_round_trip() {
         .unwrap()
     {
         PartitionRole::Range { lower, upper, .. } => {
-            assert_eq!(*lower, PartitionBound::MinValue);
-            assert_eq!(*upper, PartitionBound::MaxValue);
+            assert_eq!(*lower, [PartitionBound::MinValue]);
+            assert_eq!(*upper, [PartitionBound::MaxValue]);
         }
         other => panic!("expected Range, got {other:?}"),
     }

@@ -246,10 +246,9 @@ fn overlapping_range_children_rejected() {
              FOR VALUES FROM ('2026-06-15 00:00:00+00') TO ('2026-07-15 00:00:00+00')",
         )
         .expect_err("expected overlap error");
-    let msg = format!("{err}");
-    assert!(
-        msg.contains("overlaps") && msg.contains("events_2026_06"),
-        "unexpected overlap error: {msg}"
+    assert_eq!(
+        format!("{err}"),
+        "partition \"events_overlap\" would overlap partition \"events_2026_06\""
     );
 }
 
@@ -267,10 +266,9 @@ fn second_default_child_rejected() {
     let err = e
         .execute("CREATE TABLE p_default_2 PARTITION OF p DEFAULT")
         .expect_err("expected duplicate DEFAULT error");
-    let msg = format!("{err}");
-    assert!(
-        msg.contains("DEFAULT") && msg.contains("p_default"),
-        "unexpected duplicate DEFAULT message: {msg}"
+    assert_eq!(
+        format!("{err}"),
+        "partition \"p_default_2\" conflicts with existing default partition \"p_default\""
     );
 }
 

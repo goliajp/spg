@@ -767,6 +767,7 @@ mod language;
 mod large_objects;
 mod not_null;
 mod object_grants;
+mod partition_bounds;
 mod plpgsql_case;
 mod plpgsql_declare;
 mod plpgsql_diagnostics;
@@ -11420,149 +11421,6 @@ impl Parser {
         Ok(cols)
     }
 
-    fn parse_partition_bounds_tail(
-        &mut self,
-    ) -> Result<crate::ast::PartitionOfBoundsAst, ParseError> {
-        use crate::ast::PartitionOfBoundsAst;
-        match self.peek() {
-            Token::Default => {
-                self.advance();
-                Ok(PartitionOfBoundsAst::Default)
-            }
-            Token::For => {
-                self.advance();
-                if !matches!(self.peek(), Token::Values) {
-                    return Err(
-                        self.err(format!("expected VALUES after FOR, got {:?}", self.peek()))
-                    );
-                }
-                self.advance();
-                let want_with = matches!(
-                    self.peek(),
-                    Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("with")
-                );
-                if want_with {
-                    self.advance();
-                    if !matches!(self.peek(), Token::LParen) {
-                        return Err(self.err(format!(
-                            "expected '(' after FOR VALUES WITH, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    let (mut modulus, mut remainder): (Option<u32>, Option<u32>) = (None, None);
-                    loop {
-                        let key = self.expect_ident_like()?;
-                        let n = match self.peek().clone() {
-                            Token::Integer(v) if u32::try_from(v).is_ok() => {
-                                self.advance();
-                                v as u32
-                            }
-                            other => {
-                                return Err(self.err(format!(
-                                    "FOR VALUES WITH: expected unsigned integer literal, got {other:?}"
-                                )));
-                            }
-                        };
-                        match key.to_ascii_uppercase().as_str() {
-                            "MODULUS" => modulus = Some(n),
-                            "REMAINDER" => remainder = Some(n),
-                            other => {
-                                return Err(self.err(format!(
-                                    "FOR VALUES WITH: unknown key {other:?}; \
-                                     expected MODULUS or REMAINDER"
-                                )));
-                            }
-                        }
-                        match self.peek() {
-                            Token::Comma => {
-                                self.advance();
-                            }
-                            Token::RParen => {
-                                self.advance();
-                                break;
-                            }
-                            other => {
-                                return Err(self.err(format!(
-                                    "expected ',' or ')' in FOR VALUES WITH list, got {other:?}"
-                                )));
-                            }
-                        }
-                    }
-                    let modulus = modulus
-                        .ok_or_else(|| self.err("FOR VALUES WITH: missing MODULUS".to_string()))?;
-                    let remainder = remainder.ok_or_else(|| {
-                        self.err("FOR VALUES WITH: missing REMAINDER".to_string())
-                    })?;
-                    if modulus == 0 {
-                        return Err(self.err("FOR VALUES WITH: MODULUS must be > 0".to_string()));
-                    }
-                    if remainder >= modulus {
-                        return Err(self.err(format!(
-                            "FOR VALUES WITH: REMAINDER ({remainder}) must be < MODULUS ({modulus})"
-                        )));
-                    }
-                    return Ok(PartitionOfBoundsAst::Hash { modulus, remainder });
-                }
-                match self.peek() {
-                    Token::From => {
-                        self.advance();
-                        let lower = Box::new(self.parse_partition_bound_expr()?);
-                        if !matches!(self.peek(), Token::To) {
-                            return Err(self.err(format!(
-                                "expected TO after FROM (...), got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance();
-                        let upper = Box::new(self.parse_partition_bound_expr()?);
-                        Ok(PartitionOfBoundsAst::Range { lower, upper })
-                    }
-                    Token::In => {
-                        self.advance();
-                        if !matches!(self.peek(), Token::LParen) {
-                            return Err(self.err(format!(
-                                "expected '(' after FOR VALUES IN, got {:?}",
-                                self.peek()
-                            )));
-                        }
-                        self.advance();
-                        let mut values = Vec::new();
-                        loop {
-                            values.push(self.parse_expr(0)?);
-                            match self.peek() {
-                                Token::Comma => {
-                                    self.advance();
-                                }
-                                Token::RParen => {
-                                    self.advance();
-                                    break;
-                                }
-                                other => {
-                                    return Err(self.err(format!(
-                                        "expected ',' or ')' in FOR VALUES IN list, got {other:?}"
-                                    )));
-                                }
-                            }
-                        }
-                        if values.is_empty() {
-                            return Err(
-                                self.err("FOR VALUES IN requires at least one literal".to_string())
-                            );
-                        }
-                        Ok(PartitionOfBoundsAst::List { values })
-                    }
-                    other => Err(self.err(format!(
-                        "expected FROM / IN / WITH after FOR VALUES, got {other:?}"
-                    ))),
-                }
-            }
-            other => Err(self.err(format!(
-                "expected DEFAULT or FOR VALUES after ATTACH PARTITION child, got {other:?}"
-            ))),
-        }
-    }
-
     /// v7.16.2 — peek for `information_schema.<tbl>` /
     /// `pg_catalog.<tbl>` triples and, if matched, consume all
     /// three tokens + return a synthetic table name the engine's
@@ -14064,213 +13922,6 @@ impl Parser {
             return Err(self.err("PARTITION BY requires at least one key column".to_string()));
         }
         Ok(PartitionBySpec { kind, key_columns })
-    }
-
-    /// v7.37.6-B — after `PARTITION OF`, expect
-    ///   <parent> FOR VALUES FROM ( <expr> ) TO ( <expr> )
-    /// or
-    ///   <parent> DEFAULT
-    fn parse_partition_of_tail(&mut self) -> Result<crate::ast::PartitionOfSpec, ParseError> {
-        use crate::ast::{PartitionOfBoundsAst, PartitionOfSpec};
-        let parent_name = self.expect_relation_name()?;
-        // v7.37.6-B rejects an explicit column list — the child
-        // inherits from the parent. mailrs round-7 taught us that
-        // CREATE TABLE-side schema reconciliation hides drift, so
-        // we surface this as a parse error rather than silently
-        // ignoring user columns.
-        if matches!(self.peek(), Token::LParen) {
-            return Err(self.err(
-                "CREATE TABLE … PARTITION OF parent: explicit column list not supported \
-                 at v7.37.6-B; the child inherits its columns from the parent"
-                    .to_string(),
-            ));
-        }
-        let bounds = match self.peek() {
-            Token::Default => {
-                self.advance();
-                PartitionOfBoundsAst::Default
-            }
-            Token::For => {
-                self.advance();
-                if !matches!(self.peek(), Token::Values) {
-                    return Err(
-                        self.err(format!("expected VALUES after FOR, got {:?}", self.peek()))
-                    );
-                }
-                self.advance();
-                // WITH is not a reserved Token in the lexer — it lexes
-                // as Token::Ident("with"). Disambiguate manually.
-                let want_with = matches!(
-                    self.peek(),
-                    Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("with")
-                );
-                if want_with {
-                    self.advance();
-                    if !matches!(self.peek(), Token::LParen) {
-                        return Err(self.err(format!(
-                            "expected '(' after FOR VALUES WITH, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    let (mut modulus, mut remainder): (Option<u32>, Option<u32>) = (None, None);
-                    loop {
-                        let key = self.expect_ident_like()?;
-                        let n = match self.peek().clone() {
-                            Token::Integer(v) if u32::try_from(v).is_ok() => {
-                                self.advance();
-                                v as u32
-                            }
-                            other => {
-                                return Err(self.err(format!(
-                                    "FOR VALUES WITH: expected unsigned integer literal, got {other:?}"
-                                )));
-                            }
-                        };
-                        match key.to_ascii_uppercase().as_str() {
-                            "MODULUS" => modulus = Some(n),
-                            "REMAINDER" => remainder = Some(n),
-                            other => {
-                                return Err(self.err(format!(
-                                    "FOR VALUES WITH: unknown key {other:?}; \
-                                     expected MODULUS or REMAINDER"
-                                )));
-                            }
-                        }
-                        match self.peek() {
-                            Token::Comma => {
-                                self.advance();
-                            }
-                            Token::RParen => {
-                                self.advance();
-                                break;
-                            }
-                            other => {
-                                return Err(self.err(format!(
-                                    "expected ',' or ')' in FOR VALUES WITH list, got {other:?}"
-                                )));
-                            }
-                        }
-                    }
-                    let modulus = modulus
-                        .ok_or_else(|| self.err("FOR VALUES WITH: missing MODULUS".to_string()))?;
-                    let remainder = remainder.ok_or_else(|| {
-                        self.err("FOR VALUES WITH: missing REMAINDER".to_string())
-                    })?;
-                    if modulus == 0 {
-                        return Err(self.err("FOR VALUES WITH: MODULUS must be > 0".to_string()));
-                    }
-                    if remainder >= modulus {
-                        return Err(self.err(format!(
-                            "FOR VALUES WITH: REMAINDER ({remainder}) \
-                             must be < MODULUS ({modulus})"
-                        )));
-                    }
-                    PartitionOfBoundsAst::Hash { modulus, remainder }
-                } else {
-                    match self.peek() {
-                        Token::From => {
-                            self.advance();
-                            let lower = Box::new(self.parse_partition_bound_expr()?);
-                            if !matches!(self.peek(), Token::To) {
-                                return Err(self.err(format!(
-                                    "expected TO after FROM (...), got {:?}",
-                                    self.peek()
-                                )));
-                            }
-                            self.advance();
-                            let upper = Box::new(self.parse_partition_bound_expr()?);
-                            PartitionOfBoundsAst::Range { lower, upper }
-                        }
-                        // v7.37.16 (16.1) — FOR VALUES IN (lit [, lit, …])
-                        Token::In => {
-                            self.advance();
-                            if !matches!(self.peek(), Token::LParen) {
-                                return Err(self.err(format!(
-                                    "expected '(' after FOR VALUES IN, got {:?}",
-                                    self.peek()
-                                )));
-                            }
-                            self.advance();
-                            let mut values = Vec::new();
-                            loop {
-                                values.push(self.parse_expr(0)?);
-                                match self.peek() {
-                                    Token::Comma => {
-                                        self.advance();
-                                    }
-                                    Token::RParen => {
-                                        self.advance();
-                                        break;
-                                    }
-                                    other => {
-                                        return Err(self.err(format!(
-                                        "expected ',' or ')' in FOR VALUES IN list, got {other:?}"
-                                    )));
-                                    }
-                                }
-                            }
-                            if values.is_empty() {
-                                return Err(self.err(
-                                    "FOR VALUES IN requires at least one literal".to_string(),
-                                ));
-                            }
-                            PartitionOfBoundsAst::List { values }
-                        }
-                        other => {
-                            return Err(self.err(format!(
-                                "expected FROM / IN / WITH after FOR VALUES, got {other:?}"
-                            )));
-                        }
-                    }
-                }
-            }
-            other => {
-                return Err(self.err(format!(
-                    "expected FOR VALUES or DEFAULT after PARTITION OF parent, got {other:?}"
-                )));
-            }
-        };
-        Ok(PartitionOfSpec {
-            parent_name,
-            bounds,
-        })
-    }
-
-    /// v7.37.6-B — a single `( <expr> )` bound. `MINVALUE` /
-    /// `MAXVALUE` lex as Ident; rewrite them into FunctionCall
-    /// markers (no-arg builtins) so the engine resolves them
-    /// against [`spg_storage::PartitionBound::{MinValue, MaxValue}`].
-    fn parse_partition_bound_expr(&mut self) -> Result<crate::ast::Expr, ParseError> {
-        if !matches!(self.peek(), Token::LParen) {
-            return Err(self.err(format!(
-                "expected '(' before partition bound, got {:?}",
-                self.peek()
-            )));
-        }
-        self.advance();
-        let expr = match self.peek() {
-            Token::Ident(s) | Token::QuotedIdent(s)
-                if s.eq_ignore_ascii_case("minvalue") || s.eq_ignore_ascii_case("maxvalue") =>
-            {
-                let name = s.to_ascii_uppercase();
-                self.advance();
-                crate::ast::Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name,
-                    args: Vec::new(),
-                }
-            }
-            _ => self.parse_expr(0)?,
-        };
-        if !matches!(self.peek(), Token::RParen) {
-            return Err(self.err(format!(
-                "expected ')' after partition bound, got {:?}",
-                self.peek()
-            )));
-        }
-        self.advance();
-        Ok(expr)
     }
 
     /// v7.14.0 — true when the next tokens look like an inline
@@ -26507,9 +26158,9 @@ mod tests {
         assert_eq!(of.parent_name, "events_partitioned");
         let PartitionOfSpec { bounds, .. } = of.clone();
         match bounds {
-            PartitionOfBoundsAst::Range { lower, upper } => {
-                assert!(lower.to_string().contains("2026-06-01"));
-                assert!(upper.to_string().contains("2026-07-01"));
+            PartitionOfBoundsAst::Range { lower, upper, .. } => {
+                assert!(lower[0].0.to_string().contains("2026-06-01"));
+                assert!(upper[0].0.to_string().contains("2026-07-01"));
             }
             other => panic!("expected Range, got {other:?}"),
         }
@@ -26536,7 +26187,7 @@ mod tests {
         };
         let of = t.partition_of.as_ref().expect("expected PARTITION OF");
         assert_eq!(of.parent_name, "events_partitioned");
-        assert!(matches!(of.bounds, PartitionOfBoundsAst::Default));
+        assert!(matches!(of.bounds, PartitionOfBoundsAst::Default { .. }));
         assert!(
             t.to_string()
                 .contains("PARTITION OF events_partitioned DEFAULT"),
@@ -26575,7 +26226,7 @@ mod tests {
             panic!("expected CreateTable");
         };
         let of = c.partition_of.as_ref().expect("expected PARTITION OF");
-        let PartitionOfBoundsAst::List { values } = &of.bounds else {
+        let PartitionOfBoundsAst::List { values, .. } = &of.bounds else {
             panic!("expected List bounds, got {:?}", of.bounds);
         };
         assert_eq!(values.len(), 3);
@@ -26613,7 +26264,10 @@ mod tests {
             panic!("expected CreateTable");
         };
         let of = c.partition_of.as_ref().expect("expected PARTITION OF");
-        let PartitionOfBoundsAst::Hash { modulus, remainder } = of.bounds else {
+        let PartitionOfBoundsAst::Hash {
+            modulus, remainder, ..
+        } = of.bounds
+        else {
             panic!("expected Hash bounds");
         };
         assert_eq!(modulus, 4);
@@ -26624,15 +26278,13 @@ mod tests {
             "Display lost HASH bounds: {disp}"
         );
 
-        // Validation: REMAINDER ≥ MODULUS is rejected at parse time.
-        let bad = parse_statement(
-            "CREATE TABLE orders_h_bad PARTITION OF orders_h \
-             FOR VALUES WITH (MODULUS 4, REMAINDER 4)",
-        );
-        let msg = format!("{}", bad.unwrap_err());
+        // a remainder past the modulus is the engine's to refuse, as PG's analysis does
         assert!(
-            msg.contains("REMAINDER") && msg.contains("MODULUS"),
-            "expected REMAINDER/MODULUS validation error: {msg}"
+            parse_statement(
+                "CREATE TABLE orders_h_bad PARTITION OF orders_h \
+                 FOR VALUES WITH (MODULUS 4, REMAINDER 4)",
+            )
+            .is_ok()
         );
     }
 

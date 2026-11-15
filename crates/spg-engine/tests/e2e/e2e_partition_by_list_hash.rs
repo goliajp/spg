@@ -188,7 +188,7 @@ fn hash_routing_is_deterministic() {
 }
 
 #[test]
-fn hash_modulus_zero_or_remainder_ge_modulus_rejected_at_parse() {
+fn hash_remainder_past_modulus_rejected() {
     let mut e = Engine::new();
     e.execute("CREATE TABLE oh (id BIGINT) PARTITION BY HASH (id)")
         .unwrap();
@@ -198,10 +198,10 @@ fn hash_modulus_zero_or_remainder_ge_modulus_rejected_at_parse() {
              FOR VALUES WITH (MODULUS 4, REMAINDER 4)",
         )
         .unwrap_err();
-    let msg = format!("{err:?}");
-    assert!(
-        msg.contains("REMAINDER") && msg.contains("MODULUS"),
-        "expected REMAINDER<MODULUS validation, got {msg}"
+    // PostgreSQL 18.6 refuses it after parsing, in these words
+    assert_eq!(
+        format!("{err}"),
+        "remainder for hash partition must be less than modulus"
     );
 }
 
@@ -218,15 +218,14 @@ fn hash_duplicate_remainder_rejected() {
              FOR VALUES WITH (MODULUS 4, REMAINDER 0)",
         )
         .unwrap_err();
-    let msg = format!("{err:?}");
-    assert!(
-        msg.contains("REMAINDER") || msg.contains("already"),
-        "expected duplicate-remainder error, got {msg}"
+    assert_eq!(
+        format!("{err}"),
+        "partition \"oh_0_dup\" would overlap partition \"oh_0\""
     );
 }
 
 #[test]
-fn hash_mixed_modulus_rejected() {
+fn hash_remainder_inside_a_smaller_modulus_rejected() {
     let mut e = Engine::new();
     e.execute("CREATE TABLE oh (id BIGINT) PARTITION BY HASH (id)")
         .unwrap();
@@ -238,9 +237,9 @@ fn hash_mixed_modulus_rejected() {
              FOR VALUES WITH (MODULUS 8, REMAINDER 0)",
         )
         .unwrap_err();
-    let msg = format!("{err:?}");
-    assert!(
-        msg.contains("MODULUS"),
-        "expected mixed-modulus error, got {msg}"
+    // moduli may mix; remainder 0 of 8 is part of remainder 0 of 4
+    assert_eq!(
+        format!("{err}"),
+        "partition \"oh_2\" would overlap partition \"oh_0\""
     );
 }

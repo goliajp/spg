@@ -17,6 +17,8 @@ pub(crate) mod builtin_types;
 mod databases;
 mod monitoring_views;
 pub(crate) mod object_address;
+mod partition_bounds;
+mod partition_constraint;
 mod partitioned;
 pub(crate) use databases::{current_database_oid, database_oid, databases, subscription_oid};
 pub(crate) use monitoring_views::{
@@ -25,6 +27,8 @@ pub(crate) use monitoring_views::{
     synth_pg_replication_slots, synth_pg_stat_bgwriter, synth_pg_stat_io,
     synth_pg_stat_progress_analyze, synth_pg_stat_progress_vacuum, synth_pg_stat_replication,
 };
+pub(crate) use partition_bounds::{partkey_def_text, range_bound_list_sql, relpartbound_text};
+pub(crate) use partition_constraint::partition_constraint_def;
 pub(crate) use partitioned::{pg_partitioned_table_schema, synth_pg_partitioned_table};
 mod catalog_acls;
 pub(crate) use builtin_types::{
@@ -11674,117 +11678,4 @@ pub(crate) fn collect_meta_view_names(
             collect_meta_view_names(s, into);
         }
     }
-}
-
-/// 7.38.1 S5.2 — a partition bound in PG's SQL literal form (what
-/// `pg_get_expr(relpartbound, oid)` prints and pg_dump replays).
-///
-/// 8.0.3 — every temporal bound is held as an instant, so the key column's
-/// type decides the spelling: PG 18.6 prints `'2026-01-01'` for a `date`
-/// key and `'2026-06-01 12:30:00'` for a `timestamp` one. Both used to come
-/// out as timestamptz text, `'2026-01-01 00:00:00+00'`.
-pub(crate) fn partition_bound_sql(
-    b: &spg_storage::PartitionBound,
-    key: Option<DataType>,
-) -> String {
-    use spg_storage::PartitionBound as B;
-    match b {
-        B::MinValue => String::from("MINVALUE"),
-        B::MaxValue => String::from("MAXVALUE"),
-        B::TimestampTz(us) => match key {
-            Some(DataType::Date) => alloc::format!(
-                "'{}'",
-                crate::eval::format_date(
-                    i32::try_from(us.div_euclid(86_400_000_000)).unwrap_or(i32::MAX)
-                )
-            ),
-            Some(DataType::Timestamp) => {
-                alloc::format!("'{}'", crate::eval::format_timestamp(*us))
-            }
-            _ => alloc::format!("'{}'", crate::eval::format_timestamptz(*us)),
-        },
-        B::BigInt(n) => alloc::format!("{n}"),
-        B::Int(n) => alloc::format!("{n}"),
-        B::SmallInt(n) => alloc::format!("{n}"),
-        B::Date(d) => alloc::format!("'{}'", crate::eval::format_date(*d)),
-        B::Text(s) => alloc::format!("'{}'", s.replace('\'', "''")),
-    }
-}
-
-/// 7.38.1 S5.2 — `pg_class.relpartbound` deparse for a partition
-/// child, PG's exact clause shape. `None` for parents / plain tables.
-pub(crate) fn relpartbound_text(
-    cat: &Catalog,
-    role: &spg_storage::PartitionRole,
-) -> Option<String> {
-    use spg_storage::PartitionRole as R;
-    // The parent's first key column's type.
-    let key_type = |parent: &str| -> Option<DataType> {
-        let t = cat.get(parent)?;
-        let R::Parent {
-            key_column_positions,
-            ..
-        } = t.schema().partition_role.as_ref()?
-        else {
-            return None;
-        };
-        let pos = *key_column_positions.first()?;
-        t.schema().columns.get(pos).map(|c| c.ty)
-    };
-    Some(match role {
-        R::Parent { .. } => return None,
-        R::Range {
-            parent_name,
-            lower,
-            upper,
-            ..
-        } => {
-            let key = key_type(parent_name);
-            alloc::format!(
-                "FOR VALUES FROM ({}) TO ({})",
-                partition_bound_sql(lower, key),
-                partition_bound_sql(upper, key)
-            )
-        }
-        R::List {
-            parent_name,
-            values,
-            ..
-        } => {
-            let key = key_type(parent_name);
-            let items: Vec<String> = values.iter().map(|v| partition_bound_sql(v, key)).collect();
-            alloc::format!("FOR VALUES IN ({})", items.join(", "))
-        }
-        R::Hash {
-            modulus, remainder, ..
-        } => alloc::format!("FOR VALUES WITH (modulus {modulus}, remainder {remainder})"),
-        R::Default { .. } => String::from("DEFAULT"),
-        // Inheritance children are not partitions; no bound clause.
-        R::Inherits { .. } => return None,
-    })
-}
-
-/// 7.38.1 S5.2 — `pg_get_partkeydef(oid)`: "RANGE (ts)" and friends,
-/// from the parent's own partition metadata. `None` when the oid does
-/// not name a partitioned parent.
-pub(crate) fn partkey_def_text(cat: &Catalog, oid: i64) -> Option<String> {
-    let t = cat.get(&relation_key_for_oid(cat, oid)?)?;
-    let spg_storage::PartitionRole::Parent {
-        kind,
-        key_column_positions,
-        ..
-    } = t.schema().partitioned_as()?
-    else {
-        return None;
-    };
-    let strat = match kind {
-        spg_storage::PartitionKind::Range => "RANGE",
-        spg_storage::PartitionKind::List => "LIST",
-        spg_storage::PartitionKind::Hash => "HASH",
-    };
-    let cols: Vec<String> = key_column_positions
-        .iter()
-        .filter_map(|p| t.schema().columns.get(*p).map(|c| c.name.clone()))
-        .collect();
-    Some(alloc::format!("{strat} ({})", cols.join(", ")))
 }

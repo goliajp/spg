@@ -2613,16 +2613,10 @@ pub struct CreateTableStatement {
     pub partition_of: Option<PartitionOfSpec>,
 }
 
-/// v7.37.6-B — `PARTITION BY <kind> (key_columns…)` parent suffix.
-/// v7.37.6-B only RANGE is recognised; the enum keeps space for
-/// future LIST / HASH without breaking the public AST shape.
+/// `PARTITION BY <kind> (key_columns…)`: the key columns in key order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PartitionBySpec {
     pub kind: PartitionKindAst,
-    /// One or more ident references into the parent's column list.
-    /// v7.37.6-B contracts a single TIMESTAMPTZ key; multi-key
-    /// RANGE is a phase-2 extension. Parser allows ≥1 to keep the
-    /// shape PG-compatible.
     pub key_columns: Vec<String>,
 }
 
@@ -2637,38 +2631,73 @@ pub enum PartitionKindAst {
     Hash,
 }
 
-/// v7.37.6-B — `PARTITION OF <parent> <bounds>` child suffix.
-/// Bounds is either a half-open range (`FOR VALUES FROM (a) TO (b)`)
-/// or the catch-all `DEFAULT` partition.
+/// `PARTITION OF <parent> <bounds>`
 #[derive(Debug, Clone, PartialEq)]
 pub struct PartitionOfSpec {
     pub parent_name: String,
     pub bounds: PartitionOfBoundsAst,
 }
 
+/// A partition's bound; `at` is the keyword after `FOR VALUES` (or
+/// `DEFAULT`), where PostgreSQL points an error about the whole bound.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartitionOfBoundsAst {
-    /// `FOR VALUES FROM (lower) TO (upper)`. `Expr` is ~144 bytes
-    /// (lits include vector bodies), so we box both bounds to keep
-    /// the variant size in line with `Default` for clippy and to
-    /// minimise per-statement footprint when the partition shape
-    /// isn't in use.
+    /// `FOR VALUES FROM (lower, …) TO (upper, …)`, each value with the
+    /// token it starts at.
     Range {
-        lower: Box<Expr>,
-        upper: Box<Expr>,
+        lower: Vec<(Expr, SrcToken)>,
+        upper: Vec<(Expr, SrcToken)>,
+        at: SrcToken,
     },
-    /// v7.37.16 (16.1) — `FOR VALUES IN (lit [, lit, …])`. Each
-    /// expr resolves to a typed literal at child-create time.
+    /// `FOR VALUES IN (lit [, lit, …])`, each value with its token
     List {
-        values: Vec<Expr>,
+        values: Vec<(Expr, SrcToken)>,
+        at: SrcToken,
     },
-    /// v7.37.16 (16.2) — `FOR VALUES WITH (MODULUS m, REMAINDER r)`.
-    /// PG enforces `0 ≤ r < m`; m must be positive.
+    /// `FOR VALUES WITH (MODULUS m, REMAINDER r)`
     Hash {
         modulus: u32,
         remainder: u32,
+        at: SrcToken,
     },
-    Default,
+    Default {
+        at: SrcToken,
+    },
+}
+
+impl PartitionOfBoundsAst {
+    /// Where PostgreSQL points an error about the bound as a whole.
+    #[must_use]
+    pub fn at(&self) -> SrcToken {
+        match self {
+            Self::Range { at, .. }
+            | Self::List { at, .. }
+            | Self::Hash { at, .. }
+            | Self::Default { at } => *at,
+        }
+    }
+}
+
+impl fmt::Display for PartitionOfBoundsAst {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |items: &[(Expr, SrcToken)]| {
+            let shown: Vec<String> = items.iter().map(|(e, _)| e.to_string()).collect();
+            shown.join(", ")
+        };
+        match self {
+            Self::Range { lower, upper, .. } => {
+                write!(f, "FOR VALUES FROM ({}) TO ({})", list(lower), list(upper))
+            }
+            Self::List { values, .. } => write!(f, "FOR VALUES IN ({})", list(values)),
+            Self::Hash {
+                modulus, remainder, ..
+            } => write!(
+                f,
+                "FOR VALUES WITH (MODULUS {modulus}, REMAINDER {remainder})"
+            ),
+            Self::Default { .. } => f.write_str("DEFAULT"),
+        }
+    }
 }
 
 /// v7.9.18 — table-level constraint at the end of a CREATE TABLE
@@ -7889,30 +7918,12 @@ impl fmt::Display for CreateTableStatement {
         // no column list and no constraints; the table inherits its
         // columns from the parent at engine-DDL time.
         if let Some(spec) = &self.partition_of {
-            write!(f, " PARTITION OF {} ", quote_ident(&spec.parent_name))?;
-            match &spec.bounds {
-                PartitionOfBoundsAst::Range { lower, upper } => {
-                    write!(f, "FOR VALUES FROM ({}) TO ({})", *lower, *upper)
-                }
-                PartitionOfBoundsAst::List { values } => {
-                    f.write_str("FOR VALUES IN (")?;
-                    for (i, v) in values.iter().enumerate() {
-                        if i > 0 {
-                            f.write_str(", ")?;
-                        }
-                        write!(f, "{}", v)?;
-                    }
-                    f.write_str(")")
-                }
-                PartitionOfBoundsAst::Hash { modulus, remainder } => {
-                    write!(
-                        f,
-                        "FOR VALUES WITH (MODULUS {}, REMAINDER {})",
-                        modulus, remainder
-                    )
-                }
-                PartitionOfBoundsAst::Default => f.write_str("DEFAULT"),
-            }?;
+            write!(
+                f,
+                " PARTITION OF {} {}",
+                quote_ident(&spec.parent_name),
+                spec.bounds
+            )?;
             return write_partition_by(f, self.partition_by.as_ref());
         }
         f.write_str(" (")?;
@@ -8171,30 +8182,7 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
             (None, None) => Ok(()),
         },
         AlterTableTarget::AttachPartition { child, bounds } => {
-            write!(f, "ATTACH PARTITION {} ", quote_ident(child))?;
-            match bounds {
-                PartitionOfBoundsAst::Range { lower, upper } => {
-                    write!(f, "FOR VALUES FROM ({}) TO ({})", *lower, *upper)
-                }
-                PartitionOfBoundsAst::List { values } => {
-                    f.write_str("FOR VALUES IN (")?;
-                    for (i, v) in values.iter().enumerate() {
-                        if i > 0 {
-                            f.write_str(", ")?;
-                        }
-                        write!(f, "{}", v)?;
-                    }
-                    f.write_str(")")
-                }
-                PartitionOfBoundsAst::Hash { modulus, remainder } => {
-                    write!(
-                        f,
-                        "FOR VALUES WITH (MODULUS {}, REMAINDER {})",
-                        modulus, remainder
-                    )
-                }
-                PartitionOfBoundsAst::Default => f.write_str("DEFAULT"),
-            }
+            write!(f, "ATTACH PARTITION {} {bounds}", quote_ident(child))
         }
         AlterTableTarget::DetachPartition {
             child,

@@ -15111,24 +15111,21 @@ fn apply_builtin_arms(
             Ok(crate::system_catalog::statisticsobjdef_columns(cat, oid)
                 .map_or(Value::Null, Value::text))
         }
-        // the partition key, which pg_dump writes after `PARTITION BY`
-        ids::pg_get_partkeydef => {
-            let (Some(cat), Some(oid)) = (
-                ctx.catalog,
-                args.first().and_then(|v| match v {
-                    Value::Int(n) => Some(i64::from(*n)),
-                    Value::BigInt(n) => Some(*n),
-                    Value::RegClass(o, _) => Some(*o),
-                    // pg_dump spells it as a quoted literal:
-                    // `SELECT pg_get_partkeydef('16388')`.
-                    Value::Text(t) => t.trim().parse::<i64>().ok(),
-                    _ => None,
-                }),
-            ) else {
+        // the partition key, which pg_dump writes after `PARTITION BY`, and
+        // a partition's constraint; pg_dump passes the oid as a quoted literal
+        ids::pg_get_partkeydef | ids::pg_get_partition_constraintdef => {
+            let oid = match args.first() {
+                Some(Value::Text(t)) => t.trim().parse::<i64>().ok(),
+                other => oid_arg(other),
+            };
+            let (Some(cat), Some(oid)) = (ctx.catalog, oid) else {
                 return Ok(Value::Null);
             };
-            Ok(crate::system_catalog::partkey_def_text(cat, oid)
-                .map_or(Value::Null, Value::text))
+            let def = match id {
+                ids::pg_get_partkeydef => crate::system_catalog::partkey_def_text(cat, oid),
+                _ => crate::system_catalog::partition_constraint_def(cat, oid),
+            };
+            Ok(def.map_or(Value::Null, Value::text))
         }
         // pg_get_userbyid always returns "admin" — SPG's single-user
         // model; matches CURRENT_USER default.

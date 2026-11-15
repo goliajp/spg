@@ -130,7 +130,8 @@ ids! {
     pg_function_is_visible pg_get_backend_memory_contexts pg_get_constraintdef pg_get_expr
     pg_get_function_arguments pg_get_function_identity_arguments pg_get_function_result
     pg_get_function_sqlbody pg_get_functiondef pg_get_indexdef pg_get_multixact_members
-    pg_get_object_address pg_get_partkeydef pg_get_publication_tables
+    pg_get_object_address pg_get_partition_constraintdef pg_get_partkeydef
+    pg_get_publication_tables
     pg_get_replica_identity_index pg_get_ruledef pg_get_serial_sequence pg_get_shmem_allocations
     pg_get_statisticsobjdef pg_get_statisticsobjdef_columns pg_get_triggerdef pg_get_userbyid
     pg_get_viewdef pg_get_wait_event_name pg_get_wait_event_type pg_get_wal_replay_pause_state

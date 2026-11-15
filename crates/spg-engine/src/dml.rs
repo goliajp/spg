@@ -687,7 +687,7 @@ fn and_optional_predicates(
         (None, None) => None,
     }
 }
-use spg_storage::{ColumnSchema, DataType, Row, StorageError, Value};
+use spg_storage::{ColumnSchema, Row, StorageError, Value};
 
 use crate::auto_counter::{SeqCounter, auto_cursor_seed, column_counter_sequence, pg_next_auto};
 use crate::eval::{EvalContext, EvalError};
@@ -6038,60 +6038,47 @@ impl Engine {
         // statement per child rather than one per row.
         let per_row = stmt.returning.is_some() || stmt.on_conflict.is_some();
         let parent_name = stmt.table.clone();
-        let (parent_columns, key_positions, parent_kind): (
-            Vec<spg_storage::ColumnSchema>,
-            Vec<usize>,
-            spg_storage::PartitionKind,
-        ) = {
+        let (parent_columns, key_positions): (Vec<spg_storage::ColumnSchema>, Vec<usize>) = {
             let parent = self.active_catalog().get(&parent_name).ok_or_else(|| {
                 EngineError::Storage(StorageError::TableNotFound {
                     name: parent_name.clone(),
                 })
             })?;
             let cols = parent.schema().columns.clone();
-            let (key_position, kind) = match parent.schema().partitioned_as() {
+            let key_positions = match parent.schema().partitioned_as() {
                 Some(PartitionRole::Parent {
                     key_column_positions,
-                    kind,
                     ..
-                }) => (key_column_positions.clone(), *kind),
+                }) => key_column_positions.clone(),
                 _ => {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "INSERT routing: {parent_name:?} is not a partition parent"
                     )));
                 }
             };
-            (cols, key_position, kind)
+            (cols, key_positions)
         };
-        let key_position = key_positions[0];
-        let is_hash = matches!(parent_kind, spg_storage::PartitionKind::Hash);
-        // where each key column stands in a tuple; one the list leaves out is NULL
-        let key_tuple_indexes: Vec<Option<usize>> = (key_positions.iter())
-            .map(|p| match &stmt.columns {
-                None => Some(*p),
-                Some(list) => {
-                    (list.iter()).position(|c| c.eq_ignore_ascii_case(&parent_columns[*p].name))
-                }
-            })
-            .collect();
         self.number_before_routing(&mut stmt, &parent_name, &parent_columns)?;
-        // the first key column's place in a tuple; no column list is schema order
-        let tuple_key_index: usize = match &stmt.columns {
-            None => key_position,
-            Some(col_list) => {
-                let key_col_name = parent_columns[key_position].name.as_str();
-                col_list
-                    .iter()
-                    .position(|c| c.as_str().eq_ignore_ascii_case(key_col_name))
-                    .ok_or_else(|| {
-                        EngineError::Unsupported(alloc::format!(
-                            "INSERT INTO {parent_name:?}: partition key column \
-                             {key_col_name:?} is not in the INSERT column list, \
-                             so the engine cannot route the tuple to a child"
-                        ))
-                    })?
+        // where each key column stands in a tuple; one the list leaves out
+        // is its default, NULL without one
+        let mut key_tuple_indexes: Vec<Option<usize>> = Vec::with_capacity(key_positions.len());
+        for p in &key_positions {
+            let col = &parent_columns[*p];
+            let at = match &stmt.columns {
+                None => Some(*p),
+                Some(list) => (list.iter()).position(|c| c.eq_ignore_ascii_case(&col.name)),
+            };
+            if at.is_none()
+                && (col.runtime_default.is_some() || col.generated_stored_expr.is_some())
+            {
+                return Err(EngineError::Unsupported(alloc::format!(
+                    "INSERT INTO {parent_name:?}: partition key column {:?} is not in the \
+                     INSERT column list, so the engine cannot route the tuple to a child",
+                    col.name
+                )));
             }
-        };
+            key_tuple_indexes.push(at);
+        }
         // `ON CONFLICT DO UPDATE` refuses two tuples affecting one row, which
         // per-row routing would make two statements; comparing the target's
         // key is enough, as a partitioned table's unique key covers its keys
@@ -6134,134 +6121,30 @@ impl Engine {
                 }
             }
         }
-        // every child's role, read once before the routing loop
-        let children = crate::partition::children_of_parent(self.active_catalog(), &parent_name);
-        type Bound = spg_storage::PartitionBound;
-        let mut range_children: Vec<(String, Bound, Bound)> = Vec::new();
-        let mut list_children: Vec<(String, Vec<spg_storage::PartitionBound>)> = Vec::new();
-        // HASH children: (name, modulus, remainder, placed by PostgreSQL's hash)
-        let mut hash_children: Vec<(String, u32, u32, bool)> = Vec::new();
-        let mut default_child: Option<String> = None;
-        for child_name in &children {
-            let Some(child) = self.active_catalog().get(child_name) else {
-                continue;
-            };
-            match &child.schema().partition_role {
-                Some(PartitionRole::Range { lower, upper, .. }) => {
-                    range_children.push((child_name.clone(), lower.clone(), upper.clone()));
-                }
-                Some(PartitionRole::List { values, .. }) => {
-                    list_children.push((child_name.clone(), values.clone()));
-                }
-                Some(PartitionRole::Hash {
-                    modulus,
-                    remainder,
-                    pg_placed,
-                    ..
-                }) => {
-                    hash_children.push((child_name.clone(), *modulus, *remainder, *pg_placed));
-                }
-                Some(PartitionRole::Default { .. }) => {
-                    default_child = Some(child_name.clone());
-                }
-                _ => {}
-            }
-        }
+        let router = crate::partition::route::Router::new(self.active_catalog(), &parent_name);
+        let key_cols: Vec<&spg_storage::ColumnSchema> =
+            key_positions.iter().map(|p| &parent_columns[*p]).collect();
         // tuples by destination child; the per-row path keeps the written order
         let mut buckets = alloc::collections::BTreeMap::<String, Vec<Vec<Expr>>>::new();
         let mut ordered: Vec<(String, Vec<Vec<Expr>>)> = Vec::new();
         let key_sess = self.dml_session();
         let key_ctx = crate::eval::EvalContext::new(&[], None).with_session(&key_sess);
         for tuple in stmt.rows {
-            if tuple.len() <= tuple_key_index {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "INSERT INTO {parent_name:?}: tuple has {} expressions, \
-                     partition key index is {tuple_key_index} — column list / \
-                     value list shape mismatch",
-                    tuple.len()
-                )));
-            }
-            let key_expr = tuple[tuple_key_index].clone();
-            // a quoted (COPY) integer key reads as its column's, a timestamptz in the session's zone
-            let key_col = &parent_columns[key_position];
-            let key_value = match literal_expr_to_value(key_expr)? {
-                v if key_col.ty == DataType::Timestamptz => {
-                    crate::partition::key_as_column(v, key_col, Some(&key_ctx))?
-                }
-                v @ Value::Text(_)
-                    if matches!(
-                        key_col.ty,
-                        DataType::Int | DataType::BigInt | DataType::SmallInt
-                    ) =>
-                {
-                    coerce_value(v, key_col.ty, &key_col.name, 0)?
-                }
-                v => v,
-            };
-            if matches!(key_value, Value::Null) && !is_hash {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "INSERT INTO {parent_name:?}: partition key value is \
-                     NULL, but the partition key is NOT NULL"
-                )));
-            }
-            let no_partition = || {
-                EngineError::Unsupported(alloc::format!(
-                    "no partition of relation \"{}\" found for row DETAIL: Partition \
-                     key of the failing row contains ({}) = ({}).",
-                    spg_sql::namespace::relname(&parent_name),
-                    parent_columns[key_position].name,
-                    crate::eval::value_to_text(&key_value)
-                ))
-            };
-            let target = match parent_kind {
-                spg_storage::PartitionKind::Range => {
-                    // the key read as each partition's bounds are
-                    if crate::partition::value_to_bound(&key_value).is_none() {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "INSERT INTO {parent_name:?}: partition key value \
-                             {key_value:?} is not a supported RANGE key type"
-                        )));
+            // every key column, read as its column's type in the session's zone
+            let mut keys = Vec::with_capacity(key_positions.len());
+            for (p, ix) in key_positions.iter().zip(&key_tuple_indexes) {
+                let col = &parent_columns[*p];
+                keys.push(match ix.and_then(|i| tuple.get(i)).cloned() {
+                    None => col.default.clone().unwrap_or(Value::Null),
+                    Some(e) => {
+                        let v = literal_expr_to_value(e)?;
+                        crate::partition::key_as_column(v, col, Some(&key_ctx))?
                     }
-                    range_children
-                        .iter()
-                        .find(|(_, lo, hi)| {
-                            crate::partition_prune::key_in_range(&key_value, lo, hi)
-                        })
-                        .map(|(name, _, _)| name.clone())
-                        .or_else(|| default_child.clone())
-                        .ok_or_else(|| no_partition())?
-                }
-                // LIST: the first child whose values hold the key
-                spg_storage::PartitionKind::List => list_children
-                    .iter()
-                    .find(|(_, values)| values.iter().any(|b| b.equals_value(&key_value)))
-                    .map(|(name, _)| name.clone())
-                    .or_else(|| default_child.clone())
-                    .ok_or_else(|| no_partition())?,
-                // HASH: every key column, read as its column's type in the session's zone
-                spg_storage::PartitionKind::Hash => {
-                    let mut keys = Vec::with_capacity(key_positions.len());
-                    for (p, ix) in key_positions.iter().zip(&key_tuple_indexes) {
-                        let col = &parent_columns[*p];
-                        keys.push(match ix.and_then(|i| tuple.get(i)).cloned() {
-                            None => Value::Null,
-                            Some(e) => {
-                                let v = literal_expr_to_value(e)?;
-                                crate::partition::key_as_column(v, col, Some(&key_ctx))?
-                            }
-                        });
-                    }
-                    let holds = |(_, m, r, pg): &&(String, u32, u32, bool)| {
-                        crate::partition::hash_child_holds(*pg, *m, *r, &keys)
-                    };
-                    hash_children
-                        .iter()
-                        .find(holds)
-                        .map(|(name, ..)| name.clone())
-                        .or_else(|| default_child.clone())
-                        .ok_or_else(|| no_partition())?
-                }
-            };
+                });
+            }
+            let target = router.target(&keys).ok_or_else(|| {
+                crate::partition::route::no_partition(&parent_name, &key_cols, &keys)
+            })?;
             if per_row {
                 ordered.push((target, alloc::vec![tuple]));
             } else {

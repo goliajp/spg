@@ -7,7 +7,7 @@
 //! engine-side primitives that read it and act on it.
 
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::Expr;
@@ -16,11 +16,16 @@ use spg_storage::{Catalog, PartitionBound, PartitionRole, Value};
 use crate::EngineError;
 use crate::conversions::literal_expr_to_value;
 
+mod bound_spec;
+mod hash_moduli;
 mod keys;
 mod pg_hash;
+pub(crate) mod range_bounds;
+pub(crate) mod route;
 
+pub(crate) use bound_spec::raised;
 pub(crate) use keys::{hash_child_holds, hash_role, key_as_column, key_value_of};
-pub(crate) use keys::{range_bound, refuse_misplaced_rows, role_holds};
+pub(crate) use keys::{refuse_misplaced_rows, role_holds};
 pub(crate) use pg_hash::pg_compatible_hash;
 
 /// Whether a relation is a partition or an inheritance parent (only children record the latter).
@@ -153,6 +158,12 @@ pub(crate) fn evaluate_partition_bound(
     }
 }
 
+/// Whether a key column of type `ty` holds text bounds.
+pub(crate) fn bound_text_kind(ty: spg_storage::DataType) -> bool {
+    use spg_storage::DataType as D;
+    matches!(ty, D::Text | D::Varchar(_) | D::Char(_))
+}
+
 /// The i64 an ordered bound compares by, a date as its midnight's
 /// microseconds; `None` for the sentinels and text.
 fn bound_i64(b: &PartitionBound) -> Option<i64> {
@@ -205,47 +216,6 @@ pub(crate) fn bound_cmp(a: &PartitionBound, b: &PartitionBound) -> core::cmp::Or
     }
 }
 
-/// Two half-open ranges `[a_lo, a_hi)` and `[b_lo, b_hi)` overlap iff
-/// `a_lo < b_hi && b_lo < a_hi`. Used by the engine's child-create
-/// path to reject siblings that would shadow each other.
-pub(crate) fn ranges_overlap(
-    a_lo: &PartitionBound,
-    a_hi: &PartitionBound,
-    b_lo: &PartitionBound,
-    b_hi: &PartitionBound,
-) -> bool {
-    use core::cmp::Ordering;
-    bound_cmp(a_lo, b_hi) == Ordering::Less && bound_cmp(b_lo, a_hi) == Ordering::Less
-}
-
-/// A key bound falls in `[lower, upper)`.
-pub(crate) fn value_in_range(
-    key: &PartitionBound,
-    lower: &PartitionBound,
-    upper: &PartitionBound,
-) -> bool {
-    use core::cmp::Ordering;
-    // key >= lower (inclusive) AND key < upper (exclusive).
-    bound_cmp(key, lower) != Ordering::Less && bound_cmp(key, upper) == Ordering::Less
-}
-
-/// Render a [`PartitionBound`] for diagnostic / error messages.
-pub(crate) fn bound_to_diag(b: &PartitionBound) -> String {
-    match b {
-        PartitionBound::MinValue => "MINVALUE".to_string(),
-        PartitionBound::MaxValue => "MAXVALUE".to_string(),
-        PartitionBound::TimestampTz(m) => format!("'{m}'::timestamptz"),
-        // v7.37.16 (16.6) — diagnostic renderers for the extended
-        // bound types. These appear in EXPLAIN + error messages
-        // when describing LIST partitions or future Range-on-X.
-        PartitionBound::BigInt(n) => format!("{n}::bigint"),
-        PartitionBound::Int(n) => format!("{n}::integer"),
-        PartitionBound::SmallInt(n) => format!("{n}::smallint"),
-        PartitionBound::Date(d) => format!("{d}::date"),
-        PartitionBound::Text(s) => format!("'{}'", s.replace('\'', "''")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,77 +234,5 @@ mod tests {
             bound_cmp(&TimestampTz(100), &TimestampTz(99)),
             Ordering::Greater
         );
-    }
-
-    /// `[a, b)` overlap rules — adjacent windows don't overlap; the
-    /// upper bound is exclusive. Sentori partitions monthly windows
-    /// `[2026-06-01, 2026-07-01)` + `[2026-07-01, 2026-08-01)`, so
-    /// this is the load-bearing check for child registration.
-    #[test]
-    fn ranges_overlap_half_open() {
-        let a_lo = TimestampTz(0);
-        let a_hi = TimestampTz(100);
-        let b_lo = TimestampTz(100);
-        let b_hi = TimestampTz(200);
-        let c_lo = TimestampTz(50);
-        let c_hi = TimestampTz(150);
-        // Adjacent: a ends where b starts — half-open ⇒ no overlap.
-        assert!(!ranges_overlap(&a_lo, &a_hi, &b_lo, &b_hi));
-        // Straddle: c overlaps a (50..100) and b (100..150).
-        assert!(ranges_overlap(&a_lo, &a_hi, &c_lo, &c_hi));
-        assert!(ranges_overlap(&b_lo, &b_hi, &c_lo, &c_hi));
-        // Self-overlap (caller uses this as the empty-range guard).
-        assert!(ranges_overlap(&a_lo, &a_hi, &a_lo, &a_hi));
-        // Empty range (lower == upper): no self-overlap, so the
-        // engine rejects it at child create time.
-        assert!(!ranges_overlap(&a_lo, &a_lo, &a_lo, &a_lo));
-        // MINVALUE / MAXVALUE: spans the whole timeline, overlaps
-        // everything finite.
-        assert!(ranges_overlap(&MinValue, &MaxValue, &a_lo, &a_hi));
-    }
-
-    /// `value_in_range` follows PG's inclusive-lower /
-    /// exclusive-upper rule. Sentinel bounds skip the comparison.
-    #[test]
-    fn value_in_range_inclusive_lower_exclusive_upper() {
-        use PartitionBound::{Date, Int};
-        assert!(value_in_range(
-            &TimestampTz(50),
-            &TimestampTz(0),
-            &TimestampTz(100)
-        ));
-        assert!(value_in_range(
-            &TimestampTz(0),
-            &TimestampTz(0),
-            &TimestampTz(100)
-        ));
-        assert!(!value_in_range(
-            &TimestampTz(100),
-            &TimestampTz(0),
-            &TimestampTz(100)
-        ));
-        assert!(!value_in_range(
-            &TimestampTz(-1),
-            &TimestampTz(0),
-            &TimestampTz(100)
-        ));
-        // MINVALUE always satisfies lower; MAXVALUE always satisfies
-        // upper (the catch-all "everything" range).
-        assert!(value_in_range(&TimestampTz(i64::MIN), &MinValue, &MaxValue));
-        assert!(value_in_range(
-            &TimestampTz(i64::MAX - 1),
-            &MinValue,
-            &MaxValue
-        ));
-        // MAXVALUE as lower or MINVALUE as upper rejects everything.
-        assert!(!value_in_range(&TimestampTz(0), &MaxValue, &MaxValue));
-        assert!(!value_in_range(&TimestampTz(0), &MinValue, &MinValue));
-        // v7.37 D.45 — INTEGER and DATE range keys route by their own type.
-        assert!(value_in_range(&Int(5), &Int(0), &Int(10)));
-        assert!(!value_in_range(&Int(10), &Int(0), &Int(10))); // upper exclusive
-        assert!(value_in_range(&Int(0), &Int(0), &Int(10))); // lower inclusive
-        assert!(value_in_range(&Int(12), &Int(10), &MaxValue));
-        assert!(value_in_range(&Date(100), &Date(0), &Date(365)));
-        assert!(!value_in_range(&Date(400), &Date(0), &Date(365)));
     }
 }

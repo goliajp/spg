@@ -687,6 +687,7 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
     "pg_get_indexdef",
     "pg_get_multixact_members",
     "pg_get_object_address",
+    "pg_get_partition_constraintdef",
     "pg_get_partkeydef",
     "pg_get_publication_tables",
     "pg_get_replica_identity_index",

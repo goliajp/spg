@@ -25,7 +25,7 @@ pub(crate) use view_shapes::{
 
 /// v7.37.16 (16.11) — render a PartitionBound for the
 /// `spg_partition_health.bound_desc` column. Mirrors
-/// `crate::partition::bound_to_diag` but lives here so this
+/// the engine-side diagnostics but lives here so this
 /// crate's `spg_admin` module doesn't need to depend on the
 /// engine-private partition helpers.
 fn partition_bound_diag(b: &spg_storage::PartitionBound) -> String {
@@ -40,6 +40,11 @@ fn partition_bound_diag(b: &spg_storage::PartitionBound) -> String {
         PartitionBound::Date(d) => alloc::format!("{d}::date"),
         PartitionBound::Text(s) => alloc::format!("'{}'", s.replace('\'', "''")),
     }
+}
+
+fn bound_list_diag(bounds: &[spg_storage::PartitionBound]) -> String {
+    let items: alloc::vec::Vec<String> = bounds.iter().map(partition_bound_diag).collect();
+    items.join(", ")
 }
 
 impl Engine {
@@ -663,28 +668,18 @@ impl Engine {
                     alloc::string::String::from("Range"),
                     alloc::format!(
                         "FROM ({}) TO ({})",
-                        partition_bound_diag(lower),
-                        partition_bound_diag(upper)
+                        bound_list_diag(lower),
+                        bound_list_diag(upper)
                     ),
                 ),
                 PartitionRole::List {
                     parent_name,
                     values,
-                } => {
-                    let mut diag = alloc::string::String::from("IN (");
-                    for (i, v) in values.iter().enumerate() {
-                        if i > 0 {
-                            diag.push_str(", ");
-                        }
-                        diag.push_str(&partition_bound_diag(v));
-                    }
-                    diag.push(')');
-                    (
-                        parent_name.clone(),
-                        alloc::string::String::from("List"),
-                        diag,
-                    )
-                }
+                } => (
+                    parent_name.clone(),
+                    alloc::string::String::from("List"),
+                    alloc::format!("IN ({})", bound_list_diag(values)),
+                ),
                 PartitionRole::Hash {
                     parent_name,
                     modulus,

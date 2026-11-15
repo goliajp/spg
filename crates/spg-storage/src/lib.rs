@@ -2334,41 +2334,33 @@ pub mod priv_bits {
     pub const ALL_PARAMETER: u16 = SET | ALTER_SYSTEM;
 }
 
-/// v7.37.6-B — partition 三态(parent / range child / default child)。
+/// How a table takes part in a partition or inheritance tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartitionRole {
     Parent {
         kind: PartitionKind,
-        /// 父表 columns 中 key 列的下标(单列 v7.37.6-B,
-        /// `Vec` 为将来扩多列预留)。
+        /// The key columns, in key order, as positions in the parent's columns.
         key_column_positions: Vec<usize>,
-        /// `CREATE INDEX ON parent (…)` 的 Display-form 源串。
-        /// child 创建时再 parse + 在 child 上 execute,这样 future
-        /// child 也自动继承父表索引。fan-out 实施在引擎层。
+        /// `CREATE INDEX ON parent (…)` in Display form, run again on each
+        /// child created later.
         index_template_sources: Vec<String>,
     },
+    /// `FOR VALUES FROM (lower) TO (upper)`: one bound per key column, a
+    /// row's key tuple held when `lower <= key < upper` compared column by
+    /// column.
     Range {
         parent_name: String,
-        /// 半开区间下界(`>=`,SQL `FROM (lower)`).
-        lower: PartitionBound,
-        /// 半开区间上界(`<`,SQL `TO (upper)`).
-        upper: PartitionBound,
+        lower: Vec<PartitionBound>,
+        upper: Vec<PartitionBound>,
     },
-    /// v7.37.16 (16.1) — LIST child:行属于本 child iff key ∈ values。
-    /// `values` 在 child 创建时从 SQL `FOR VALUES IN (lit, …)` 求值;
-    /// 跟 PG 一样,显式 NULL ∈ values 由 caller 单独处理(不在
-    /// PartitionBound 内表达 NULL)。
+    /// `FOR VALUES IN (…)`: a NULL among the values is the caller's.
     List {
         parent_name: String,
         values: Vec<PartitionBound>,
     },
-    /// v7.39 (round 645) — PG 表继承的 CHILD:`CREATE TABLE c (…)
-    /// INHERITS (p1, p2)`。跟分区 child 的三个本质区别(实测 PG18):
-    ///   * 父表**自己有行**(分区父表永远空),所以父表的联合体要含自身;
-    ///   * `INSERT INTO 父表` **不路由**到 child(分区会路由);
-    ///   * `DROP TABLE 父表` 不带 CASCADE **报错**(分区父表连子表一起删)。
-    /// 多父继承合法,故 `parent_names` 是 Vec;`pg_inherits.inhseqno`
-    /// 正是父表在这个列表里的位置(1-based)。
+    /// `INHERITS (p1, p2)`: the parents hold rows of their own, an INSERT
+    /// into one does not route, and DROP of one without CASCADE is refused;
+    /// a parent's place in the list is `pg_inherits.inhseqno`.
     Inherits {
         parent_names: Vec<String>,
     },
@@ -2385,10 +2377,6 @@ pub enum PartitionRole {
     },
 }
 
-/// v7.37.6-B — 分区策略。
-/// - `Range`:半开区间 `[lower, upper)`(v7.37.6-B 初始)
-/// - `List` (v7.37.16):枚举集合 — 行属于 partition iff key ∈ children list
-/// - `Hash` (v7.37.16):`hash(key) mod modulus == remainder`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartitionKind {
     Range,
@@ -2396,31 +2384,19 @@ pub enum PartitionKind {
     Hash,
 }
 
-/// v7.37.6-B — partition 边界 literal。
-///
-/// v7.37.6-B 仅 `TimestampTz`(i64 microseconds since epoch);
-/// v7.37.16 (16.6) 加全 PG 内建可比类型,匹配 `Value` 的对应 variant
-/// 以避免 LIST membership 比较时的类型转换。
-///
-/// `MinValue` / `MaxValue` 对应 SQL `MINVALUE` / `MAXVALUE`,仅
-/// Range 策略有意义(LIST 无 minvalue/maxvalue 概念,HASH 不
-/// 使用 PartitionBound)。
+/// One key column's partition bound value; `MinValue` and `MaxValue` are
+/// RANGE's `MINVALUE` and `MAXVALUE`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PartitionBound {
     MinValue,
     MaxValue,
     TimestampTz(i64),
-    /// v7.37.16 (16.6) — BIGINT partition key.
     BigInt(i64),
-    /// v7.37.16 (16.6) — INTEGER partition key (also covers
-    /// `SERIAL` since SPG decomposes it to INTEGER + sequence).
+    /// also `SERIAL`, an INTEGER with a sequence
     Int(i32),
-    /// v7.37.16 (16.6) — SMALLINT partition key.
     SmallInt(i16),
-    /// v7.37.16 (16.6) — DATE partition key. Stored as days
-    /// since the Unix epoch (matches `Value::Date`).
+    /// days since the Unix epoch, as `Value::Date`
     Date(i32),
-    /// v7.37.16 (16.6) — TEXT / VARCHAR partition key.
     Text(alloc::string::String),
 }
 
@@ -9493,8 +9469,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// replica identities; v128 a trigger's REPLICA / ALWAYS firing; v129 a foreign key's;
 /// v130 a rule's; v131 a trigger's transition tables; v132 a view's column defaults; v133
 /// each database's ACLs of built-in types and functions; v134 its large objects; v135
-/// the parameters a routine runs with; v136 the datadir's own database's name.
-const FILE_VERSION: u8 = 136;
+/// the parameters a routine runs with; v136 the datadir's own database's name; v137 a
+/// RANGE child's bound for each key column.
+const FILE_VERSION: u8 = 137;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10217,9 +10194,8 @@ impl Catalog {
                     write_str(&mut out, v.as_str());
                 }
             }
-            // v7.37.6-B — partition role appendix(FILE_VERSION 49+)。
-            // Layout 详见 FILE_VERSION 49 docstring。普通表 = 单字节 0。
-            write_partition_role(&mut out, t.schema.partition_role.as_ref());
+            // the partition role (FILE_VERSION 49+), a plain table's the byte 0
+            write_partition_role(&mut out, t.schema.partition_role.as_ref(), version);
             // v7.37.7 — per-table generated_stored_expr appendix
             // (FILE_VERSION 50+). Sparse: only columns whose
             // generated_stored_expr is Some land here.
@@ -10656,7 +10632,7 @@ impl Catalog {
             }
             if version >= 117 {
                 elem_lens::write(&t.schema.columns, &mut out);
-                codec::write_partition_role(&mut out, t.schema.sub_partition.as_ref());
+                codec::write_partition_role(&mut out, t.schema.sub_partition.as_ref(), version);
             }
         }
         // the catalog-wide functions then triggers (FILE_VERSION 22+).

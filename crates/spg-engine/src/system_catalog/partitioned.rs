@@ -79,11 +79,21 @@ pub(crate) fn synth_pg_partitioned_table(cat: &Catalog) -> (Vec<ColumnSchema>, V
             u32::try_from(pg_default_opclass_oid(am, ty).unwrap_or(0)).unwrap_or(0)
         };
         let collation = |c: &&ColumnSchema| u32::try_from(attr_collation(cat, c)).unwrap_or(0);
+        let default = (crate::partition::children_of_parent(cat, &key).iter())
+            .find(|c| {
+                cat.get(c).is_some_and(|t| {
+                    matches!(
+                        t.schema().partition_role,
+                        Some(PartitionRole::Default { .. })
+                    )
+                })
+            })
+            .and_then(|c| relation_oid(cat, c));
         rows.push(Row::new(alloc::vec![
             Value::BigInt(oid),
             char1(strat),
             Value::SmallInt(i16::try_from(key_column_positions.len()).unwrap_or(1)),
-            Value::BigInt(0), // partdefid — no DEFAULT partition recorded
+            Value::BigInt(default.unwrap_or(0)),
             Value::Int2Vector(attrs),
             Value::OidVector(cols.iter().map(class).collect()),
             Value::OidVector(cols.iter().map(collation).collect()),

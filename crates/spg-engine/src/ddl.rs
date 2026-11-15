@@ -67,12 +67,12 @@ use alloc::vec::Vec;
 use spg_sql::namespace::{bare_of, display_key};
 
 use spg_sql::ast::{
-    ColumnDef, CreateIndexStatement, CreateTableStatement, Expr, IndexMethod, PartitionOfBoundsAst,
-    Statement, VecEncoding as SqlVecEncoding,
+    ColumnDef, CreateIndexStatement, CreateTableStatement, Expr, IndexMethod, Statement,
+    VecEncoding as SqlVecEncoding,
 };
 use spg_storage::{
-    ColumnSchema, DataType, ExclusionConstraint, PartitionKind, PartitionRole, RangeKind,
-    StorageError, TableSchema, Value, VecEncoding,
+    ColumnSchema, DataType, ExclusionConstraint, PartitionRole, RangeKind, StorageError,
+    TableSchema, Value, VecEncoding,
 };
 
 /// The `&&` element on a range column `range_excl_index_key` reduces to an
@@ -836,8 +836,7 @@ impl Engine {
         child_name: String,
         bounds: spg_sql::ast::PartitionOfBoundsAst,
     ) -> Result<(), EngineError> {
-        use spg_sql::ast::PartitionOfBoundsAst;
-        use spg_storage::{PartitionKind, PartitionRole};
+        use spg_storage::PartitionRole;
         // Parent gate.
         let (parent_kind, parent_columns, parent_uniqueness, index_template_sources) = {
             let parent = self.active_catalog().get(parent_name).ok_or_else(|| {
@@ -878,10 +877,9 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|r| !matches!(r, PartitionRole::Parent { .. }))
             {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "ALTER TABLE … ATTACH PARTITION: {child_name:?} is already a partition; \
-                     DETACH it first"
-                )));
+                let name = spg_sql::namespace::relname(&child_name);
+                let msg = alloc::format!("\"{name}\" is already a partition");
+                return Err(crate::partition::raised("42809", msg));
             }
             let child_cols = &child.schema().columns;
             if child_cols.len() != parent_columns.len() {
@@ -905,135 +903,7 @@ impl Engine {
                 }
             }
         }
-        // Resolve bounds (same gates as CREATE TABLE … PARTITION OF).
-        let role = match bounds {
-            PartitionOfBoundsAst::Default => PartitionRole::Default {
-                parent_name: parent_name.into(),
-            },
-            PartitionOfBoundsAst::Range { lower, upper } => {
-                if !matches!(parent_kind, PartitionKind::Range) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "ATTACH PARTITION: FOR VALUES FROM/TO only valid for a RANGE-partitioned \
-                         parent (parent {parent_name:?} is {parent_kind:?})"
-                    )));
-                }
-                let lower_b = crate::partition::range_bound(self, parent_name, *lower)?;
-                let upper_b = crate::partition::range_bound(self, parent_name, *upper)?;
-                if !crate::partition::ranges_overlap(&lower_b, &upper_b, &lower_b, &upper_b) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "ATTACH PARTITION: FROM ({}) TO ({}) is empty (lower must be < upper)",
-                        crate::partition::bound_to_diag(&lower_b),
-                        crate::partition::bound_to_diag(&upper_b),
-                    )));
-                }
-                for sib in crate::partition::children_of_parent(self.active_catalog(), parent_name)
-                {
-                    let Some(t) = self.active_catalog().get(&sib) else {
-                        continue;
-                    };
-                    if let Some(PartitionRole::Range {
-                        lower: sl,
-                        upper: su,
-                        ..
-                    }) = &t.schema().partition_role
-                    {
-                        if crate::partition::ranges_overlap(&lower_b, &upper_b, sl, su) {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "ATTACH PARTITION: range FROM ({}) TO ({}) overlaps sibling \
-                                 {sib:?} (FROM ({}) TO ({}))",
-                                crate::partition::bound_to_diag(&lower_b),
-                                crate::partition::bound_to_diag(&upper_b),
-                                crate::partition::bound_to_diag(sl),
-                                crate::partition::bound_to_diag(su),
-                            )));
-                        }
-                    }
-                }
-                PartitionRole::Range {
-                    parent_name: parent_name.into(),
-                    lower: lower_b,
-                    upper: upper_b,
-                }
-            }
-            PartitionOfBoundsAst::List { values } => {
-                let textual =
-                    crate::partition_prune::textual_key(self.active_catalog(), parent_name);
-                if !matches!(parent_kind, PartitionKind::List) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "ATTACH PARTITION: FOR VALUES IN only valid for a LIST-partitioned \
-                         parent (parent {parent_name:?} is {parent_kind:?})"
-                    )));
-                }
-                let mut bounds_v = Vec::with_capacity(values.len());
-                for v in values {
-                    bounds_v.push(crate::partition::evaluate_partition_bound(v, textual)?);
-                }
-                for sib in crate::partition::children_of_parent(self.active_catalog(), parent_name)
-                {
-                    let Some(t) = self.active_catalog().get(&sib) else {
-                        continue;
-                    };
-                    if let Some(PartitionRole::List {
-                        values: existing, ..
-                    }) = &t.schema().partition_role
-                    {
-                        for new_b in &bounds_v {
-                            if existing.iter().any(|e| e == new_b) {
-                                // v7.39 (round 770) — PG's overlap sentence.
-                                let _ = crate::partition::bound_to_diag(new_b);
-                                return Err(EngineError::Unsupported(alloc::format!(
-                                    "partition \"{child_name}\" would overlap partition \"{sib}\"",
-                                )));
-                            }
-                        }
-                    }
-                }
-                PartitionRole::List {
-                    parent_name: parent_name.into(),
-                    values: bounds_v,
-                }
-            }
-            PartitionOfBoundsAst::Hash { modulus, remainder } => {
-                if !matches!(parent_kind, PartitionKind::Hash) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "ATTACH PARTITION: FOR VALUES WITH only valid for a HASH-partitioned \
-                         parent (parent {parent_name:?} is {parent_kind:?})"
-                    )));
-                }
-                if modulus == 0 || remainder >= modulus {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "ATTACH PARTITION: HASH (MODULUS={modulus}, REMAINDER={remainder}) \
-                         must satisfy modulus > 0 and remainder < modulus"
-                    )));
-                }
-                for sib in crate::partition::children_of_parent(self.active_catalog(), parent_name)
-                {
-                    let Some(t) = self.active_catalog().get(&sib) else {
-                        continue;
-                    };
-                    if let Some(PartitionRole::Hash {
-                        modulus: m,
-                        remainder: r,
-                        ..
-                    }) = &t.schema().partition_role
-                    {
-                        if *m != modulus {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "ATTACH PARTITION: HASH MODULUS {modulus} differs from sibling \
-                                 {sib:?} MODULUS {m} (mixed moduli not yet supported)"
-                            )));
-                        }
-                        if *r == remainder {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "ATTACH PARTITION: HASH REMAINDER {remainder} already used \
-                                 by sibling {sib:?}"
-                            )));
-                        }
-                    }
-                }
-                crate::partition::hash_role(self.active_catalog(), parent_name, modulus, remainder)
-            }
-        };
+        let role = self.partition_role_for(parent_name, &child_name, bounds)?;
         // every visible row of the child must fit the bound, refused in PG's
         // wording before anything changes
         let key_positions = match (self.active_catalog().get(parent_name))
@@ -1054,9 +924,11 @@ impl Engine {
                 // a DEFAULT partition, attached, takes what no sibling claims
                 let fits = crate::partition::role_holds(&role, &keys);
                 if !fits {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "partition constraint of relation {child_name:?} is violated by some row"
-                    )));
+                    let msg = alloc::format!(
+                        "partition constraint of relation \"{}\" is violated by some row",
+                        spg_sql::namespace::relname(&child_name)
+                    );
+                    return Err(crate::partition::raised("23514", msg).on_table(&child_name));
                 }
             }
         }
@@ -3819,220 +3691,13 @@ impl Engine {
                 }
             }
         };
-        // Resolve bounds before we mutate the catalog so a bad
-        // literal surfaces before any visible state changes.
-        let role = match spec.bounds {
-            PartitionOfBoundsAst::Default => PartitionRole::Default {
-                parent_name: spec.parent_name.clone(),
-            },
-            PartitionOfBoundsAst::Range { lower, upper } => {
-                let lower_b = crate::partition::range_bound(self, &spec.parent_name, *lower)?;
-                let upper_b = crate::partition::range_bound(self, &spec.parent_name, *upper)?;
-                // Half-open: lower must be < upper. Same-bound or
-                // inverted ranges accept no rows in PG; SPG raises
-                // because every sentori migration shapes intentional
-                // calendar windows.
-                if !crate::partition::ranges_overlap(&lower_b, &upper_b, &lower_b, &upper_b) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "PARTITION OF: FROM ({}) TO ({}) is empty (lower must be < upper)",
-                        crate::partition::bound_to_diag(&lower_b),
-                        crate::partition::bound_to_diag(&upper_b),
-                    )));
-                }
-                // Overlap check against every existing sibling Range
-                // child of the same parent. DEFAULT siblings don't
-                // participate(they're a catch-all, not a range).
-                let siblings =
-                    crate::partition::children_of_parent(self.active_catalog(), &spec.parent_name);
-                // Partition-key column of the parent (RANGE uses one key).
-                let key_pos = match &self
-                    .active_catalog()
-                    .get(&spec.parent_name)
-                    .and_then(|p| p.schema().partitioned_as().cloned())
-                {
-                    Some(PartitionRole::Parent {
-                        key_column_positions,
-                        ..
-                    }) => key_column_positions.first().copied().unwrap_or(0),
-                    _ => 0,
-                };
-                for sib in &siblings {
-                    let Some(t) = self.active_catalog().get(sib) else {
-                        continue;
-                    };
-                    match &t.schema().partition_role {
-                        Some(PartitionRole::Range {
-                            lower: sl,
-                            upper: su,
-                            ..
-                        }) => {
-                            if crate::partition::ranges_overlap(&lower_b, &upper_b, sl, su) {
-                                return Err(EngineError::Unsupported(alloc::format!(
-                                    "PARTITION OF: range FROM ({}) TO ({}) overlaps existing \
-                                     child {sib:?} (FROM ({}) TO ({}))",
-                                    crate::partition::bound_to_diag(&lower_b),
-                                    crate::partition::bound_to_diag(&upper_b),
-                                    crate::partition::bound_to_diag(sl),
-                                    crate::partition::bound_to_diag(su),
-                                )));
-                            }
-                        }
-                        // v7.38 (read01) — DEFAULT-partition cross-check:
-                        // any row already parked in the default partition
-                        // that falls in the new range means adding it would
-                        // strand that row in the wrong partition. PG rejects
-                        // rather than allow the inconsistency.
-                        Some(PartitionRole::Default { .. }) => {
-                            // 9.2.0 — the rows that are there: a deleted
-                            // one, not yet vacuumed, refused the range.
-                            let live = self.check_snapshot();
-                            for (i, row) in t.rows().iter().enumerate() {
-                                if !t.is_row_visible(i, &live) {
-                                    continue;
-                                }
-                                let Some(v) = row.values.get(key_pos) else {
-                                    continue;
-                                };
-                                if v.is_null() {
-                                    continue;
-                                }
-                                if crate::partition_prune::key_in_range(v, &lower_b, &upper_b) {
-                                    return Err(EngineError::Unsupported(alloc::format!(
-                                        "updated partition constraint for default partition \
-                                         {sib:?} would be violated by some row"
-                                    )));
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                PartitionRole::Range {
-                    parent_name: spec.parent_name.clone(),
-                    lower: lower_b,
-                    upper: upper_b,
-                }
-            }
-            // v7.37.16 (16.1) — LIST child create.
-            PartitionOfBoundsAst::List { values } => {
-                let textual =
-                    crate::partition_prune::textual_key(self.active_catalog(), &spec.parent_name);
-                if !matches!(parent_kind, PartitionKind::List) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "PARTITION OF: FOR VALUES IN (...) only valid for \
-                         a LIST-partitioned parent (parent {:?} is {:?})",
-                        spec.parent_name,
-                        parent_kind,
-                    )));
-                }
-                let mut bounds = Vec::with_capacity(values.len());
-                for v in values {
-                    bounds.push(crate::partition::evaluate_partition_bound(v, textual)?);
-                }
-                // Reject duplicate values across siblings (PG raises
-                // "is already specified in partition X" at create
-                // time so the dispatch never sees ambiguity).
-                let siblings =
-                    crate::partition::children_of_parent(self.active_catalog(), &spec.parent_name);
-                for sib in &siblings {
-                    let Some(t) = self.active_catalog().get(sib) else {
-                        continue;
-                    };
-                    if let Some(PartitionRole::List {
-                        values: existing, ..
-                    }) = &t.schema().partition_role
-                    {
-                        for new_b in &bounds {
-                            if existing.iter().any(|e| e == new_b) {
-                                // v7.39 (round 770, F31 tranche 6 #170) —
-                                // PG's sentence, measured: `partition "b"
-                                // would overlap partition "a"`.
-                                let _ = crate::partition::bound_to_diag(new_b);
-                                return Err(EngineError::Unsupported(alloc::format!(
-                                    "partition \"{}\" would overlap partition \"{sib}\"",
-                                    stmt.name,
-                                )));
-                            }
-                        }
-                    }
-                }
-                PartitionRole::List {
-                    parent_name: spec.parent_name.clone(),
-                    values: bounds,
-                }
-            }
-            // v7.37.16 (16.2) — HASH child create.
-            PartitionOfBoundsAst::Hash { modulus, remainder } => {
-                if !matches!(parent_kind, PartitionKind::Hash) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "PARTITION OF: FOR VALUES WITH (MODULUS, REMAINDER) only \
-                         valid for a HASH-partitioned parent (parent {:?} is {:?})",
-                        spec.parent_name,
-                        parent_kind,
-                    )));
-                }
-                if modulus == 0 || remainder >= modulus {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "PARTITION OF HASH: invalid (MODULUS={modulus}, REMAINDER={remainder}); \
-                         require modulus > 0 and remainder < modulus",
-                    )));
-                }
-                // Reject duplicate (modulus, remainder) and partial overlap
-                // (different modulus / same residue class) — PG handles
-                // multi-modulus by requiring divisibility; we keep it
-                // simple and demand modulus equality across HASH siblings.
-                let siblings =
-                    crate::partition::children_of_parent(self.active_catalog(), &spec.parent_name);
-                for sib in &siblings {
-                    let Some(t) = self.active_catalog().get(sib) else {
-                        continue;
-                    };
-                    if let Some(PartitionRole::Hash {
-                        modulus: m,
-                        remainder: r,
-                        ..
-                    }) = &t.schema().partition_role
-                    {
-                        if *m != modulus {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "PARTITION OF HASH: MODULUS {modulus} differs from \
-                                 sibling {sib:?} MODULUS {m} (mixed moduli not yet \
-                                 supported in v7.37.16.2)",
-                            )));
-                        }
-                        if *r == remainder {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "PARTITION OF HASH: REMAINDER {remainder} already \
-                                 used by sibling {sib:?}",
-                            )));
-                        }
-                    }
-                }
-                let cat = self.active_catalog();
-                crate::partition::hash_role(cat, &spec.parent_name, modulus, remainder)
-            }
-        };
-        // For DEFAULT children, reject when the parent already has
-        // one(PG semantics — exactly 0 or 1 DEFAULT per parent).
-        if matches!(role, PartitionRole::Default { .. }) {
-            for sib in
-                crate::partition::children_of_parent(self.active_catalog(), &spec.parent_name)
-            {
-                if let Some(t) = self.active_catalog().get(&sib)
-                    && matches!(
-                        t.schema().partition_role,
-                        Some(PartitionRole::Default { .. })
-                    )
-                {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "PARTITION OF DEFAULT: parent {:?} already has a DEFAULT \
-                         partition ({sib:?})",
-                        spec.parent_name
-                    )));
-                }
-            }
+        // the name is taken before the bound is looked at, then the bound is
+        // resolved before anything changes
+        if self.active_catalog().get(&stmt.name).is_some() {
+            let name = stmt.name.clone();
+            return Err(EngineError::Storage(StorageError::DuplicateTable { name }));
         }
-        let _ = parent_kind; // v7.37.6-B locks RANGE; future kinds key off this.
+        let role = self.partition_role_for(&spec.parent_name, &stmt.name, spec.bounds)?;
         let mut schema = TableSchema::new(stmt.name.clone(), parent_columns);
         // v7.39 (read01 round 57) — whoever runs CREATE TABLE owns it.
         schema.owner = Some(alloc::string::String::from(self.current_role()));

@@ -674,9 +674,7 @@ fn scan_node(
     let typed = |w: &Expr| crate::explain_typed::cond(engine, &cols, w);
     let seek_shown = |w: &Expr| crate::explain_typed::index_cond(engine, &cols, w);
     let members = if crate::partition::is_partition_parent(cat, name) {
-        where_
-            .and_then(|_| engine.explain_partition_kept_children_by_where(name, where_))
-            .or_else(|| engine.explain_partition_kept_children_by_where(name, None))
+        engine.explain_partition_kept_children_by_where(name, where_)
     } else if !only && crate::partition::has_inheritance_children(cat, name) {
         let mut m = alloc::vec![String::from(name)];
         m.extend(crate::partition::inheritance_descendants(cat, name));
@@ -685,14 +683,15 @@ fn scan_node(
         None
     };
     if let Some(members) = members {
-        let label = alias.unwrap_or(name);
+        let label = alias.unwrap_or(spg_sql::namespace::relname(name));
         let scan = |m: &str, a: &str| {
-            let named = if a == m {
-                alloc::format!("Seq Scan on {m}")
+            let m = spg_sql::namespace::relname(m);
+            let as_a = if a == m {
+                String::new()
             } else {
-                alloc::format!("Seq Scan on {m} {a}")
+                alloc::format!(" {a}")
             };
-            let mut sc = PlanNode::new(named);
+            let mut sc = PlanNode::new(alloc::format!("Seq Scan on {m}{as_a}"));
             if let Some(w) = where_ {
                 sc.attrs
                     .push(alloc::format!("Filter: {}", typed(&unqualified(w))));
@@ -702,9 +701,9 @@ fn scan_node(
         match members.as_slice() {
             [one] => return scan(one, label),
             [] => {
-                let mut app = PlanNode::new(String::from("Append"));
-                app.children.push(scan(name, label));
-                return app;
+                let mut none = PlanNode::new(String::from("Result"));
+                none.attrs.push(String::from("One-Time Filter: false"));
+                return none;
             }
             many => {
                 let mut app = PlanNode::new(String::from("Append"));

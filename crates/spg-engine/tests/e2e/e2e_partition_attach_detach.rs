@@ -164,10 +164,10 @@ fn attach_rejects_overlap_with_existing_sibling() {
              FOR VALUES FROM ('2026-06-15 00:00:00+00') TO ('2026-08-01 00:00:00+00')",
         )
         .unwrap_err();
-    let msg = format!("{err:?}");
-    assert!(
-        msg.contains("overlaps"),
-        "expected overlap rejection: {msg}"
+    // PostgreSQL 18.6's words
+    assert_eq!(
+        format!("{err}"),
+        "partition \"c2\" would overlap partition \"c1\""
     );
 }
 
