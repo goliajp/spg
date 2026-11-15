@@ -775,6 +775,7 @@ mod e2e_orderby_topk;
 mod e2e_ordered_set_direct_args_round765;
 mod e2e_ordered_set_round21;
 mod e2e_ordered_set_round255;
+mod e2e_outer_column_operands_920;
 mod e2e_outer_join_whole_row_920;
 mod e2e_overlay_and_bit_ops;
 mod e2e_overload_round62;

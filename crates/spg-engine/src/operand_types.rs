@@ -15,10 +15,10 @@ mod enums;
 mod no_operators;
 mod operators;
 mod regex_operands;
+mod subqueries;
 
-/// Check every expression of `stmt` at its own level against `cols`. A
-/// subquery is not entered: its names resolve in its own scope, and
-/// reading them against the outer one could refuse a valid statement.
+/// Check every expression of `stmt` at its own level against `cols`, then
+/// each subquery in its own scope (see [`subqueries`]).
 pub(crate) fn check(
     stmt: &SelectStatement,
     cols: &[ColumnSchema],
@@ -61,6 +61,7 @@ pub(crate) fn check(
     sampled(true)?;
     resolve_operators(&doubtful, cols, cat)?;
     sampled(false)?;
+    subqueries::check(stmt, cat, mysql)?;
     // an ORDER BY key carries its COLLATE beside the expression
     for o in stmt.order_by.iter().filter(|o| o.collation.is_some()) {
         collatable(&o.expr, cols)?;
