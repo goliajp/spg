@@ -9532,12 +9532,12 @@ pub(crate) fn pg_rewrite_schema() -> Vec<ColumnSchema> {
 
 pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_rewrite_schema();
-    // `ev_class` has to be the SAME oid pg_class / pg_constraint hand out
-    // for that relation, or a join against them silently returns nothing.
+    // `ev_class` is the oid pg_class hands out, or a join finds nothing
     let rows: Vec<Row<'static>> = cat
         .rules()
         .iter()
         .enumerate()
+        .filter(|(_, r)| cat.in_current_database(&r.table))
         .map(|(i, r)| {
             // PG's ev_type: 1 SELECT, 2 UPDATE, 3 INSERT, 4 DELETE
             let ev_type = match r.event.to_ascii_uppercase().as_str() {
@@ -9569,8 +9569,7 @@ pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
 /// The oid band of user rules, apart from every other catalog's oids.
 pub(crate) const RULE_OID_BASE: i64 = 500_000;
 
-/// `pg_catalog.pg_rules`, one row per rule; `definition` is the CREATE RULE
-/// text rebuilt from the stored `RuleDef` on one line.
+/// `pg_rules`, a row per rule, its CREATE RULE text rebuilt on one line.
 pub(crate) fn synth_pg_rules(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("schemaname", DataType::Name, false),

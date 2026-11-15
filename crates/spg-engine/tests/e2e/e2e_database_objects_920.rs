@@ -15,6 +15,31 @@
 
 use crate::e2e_before_row_triggers_920::check;
 
+// another database's views and rules are not in this one's pg_rewrite,
+// where pg_dump checked each against pg_class and stopped
+#[test]
+fn a_database_s_rewrite_rules_are_its_own() {
+    check(REWRITE);
+}
+
+const REWRITE: &[(&str, &str)] = &[
+    ("create database r", "CREATE DATABASE"),
+    ("set spg.database = 'r'", "SET"),
+    ("create table t2 (a int)", "CREATE TABLE"),
+    ("create view v2 as select a from t2", "CREATE VIEW"),
+    (
+        "create materialized view m2 as select a from t2",
+        "SELECT 0",
+    ),
+    (
+        "create rule r2 as on insert to t2 do instead nothing",
+        "CREATE RULE",
+    ),
+    ("select count(*) from pg_rewrite", "3"),
+    ("set spg.database = 'postgres'", "SET"),
+    ("select count(*) from pg_rewrite", "0"),
+];
+
 #[test]
 fn each_database_has_its_own_schemas_functions_and_types() {
     check(SCHEMAS);

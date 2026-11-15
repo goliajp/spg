@@ -36,8 +36,10 @@ fn views(cat: &Catalog) -> Vec<(i64, &str)> {
         .materialized_views()
         .iter()
         .map(|(k, b)| (k.as_str(), b.as_str()));
+    // only this database's: another's view is not in this pg_class
     plain
         .chain(materialized)
+        .filter(|(k, _)| cat.in_current_database(k))
         .filter_map(|(k, body)| Some((relation_oid(cat, k)?, body)))
         .collect()
 }
