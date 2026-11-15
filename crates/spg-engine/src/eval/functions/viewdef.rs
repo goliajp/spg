@@ -6,6 +6,7 @@ use super::*;
 mod from;
 mod set_ops;
 mod tail;
+mod xml_table;
 use from::{viewdef_columns, viewdef_from_text};
 use set_ops::{output_name, set_operation_text};
 use tail::{locking_text, row_count_text};
@@ -126,12 +127,13 @@ fn select_text(
     // writes the join tree over several lines and analyses the ON.
     let laid_out = from.is_none_or(|from| {
         from.joins.iter().all(|j| {
-            j.table.lateral_subquery.is_none()
+            (j.table.lateral_subquery.is_none() || j.table.wrapped_xml_table().is_some())
                 && j.table.unnest_expr.is_none()
                 && j.table.generate_series_args.is_none()
                 && j.table.jsonb_each_text_arg.is_none()
                 && j.table.table_fn_call.is_none()
-        }) && from.primary.lateral_subquery.is_none()
+        }) && (from.primary.lateral_subquery.is_none()
+            || from.primary.wrapped_xml_table().is_some())
             && from.primary.rows_from.is_none()
             && from.primary.unnest_expr.is_none()
             && from.primary.generate_series_args.is_none()

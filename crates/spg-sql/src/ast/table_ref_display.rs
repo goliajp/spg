@@ -31,6 +31,18 @@ impl fmt::Display for TableRef {
             }
             return Ok(());
         }
+        if let Some(xt) = &self.xml_table {
+            f.write_str(if self.lateral { "LATERAL " } else { "" })?;
+            write!(f, "{xt}")?;
+            if let Some(a) = &self.alias {
+                write!(f, " AS {}", quote_ident(a))?;
+                write_column_aliases(f, &self.unnest_column_aliases)?;
+            }
+            return Ok(());
+        }
+        if let Some(xt) = self.wrapped_xml_table() {
+            return write!(f, "{xt}");
+        }
         if let Some(inner) = &self.lateral_subquery {
             write!(f, "LATERAL ({inner})")?;
             if let Some(a) = &self.alias {
@@ -226,4 +238,13 @@ pub(super) fn write_target(
         Some(a) => write!(f, " AS {}", quote_ident(a)),
         None => Ok(()),
     }
+}
+
+/// ` (a, b)`, or nothing for no column aliases.
+fn write_column_aliases(f: &mut fmt::Formatter<'_>, cols: &[String]) -> fmt::Result {
+    if cols.is_empty() {
+        return Ok(());
+    }
+    let cols: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
+    write!(f, " ({})", cols.join(", "))
 }

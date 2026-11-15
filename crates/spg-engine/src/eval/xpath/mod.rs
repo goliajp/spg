@@ -21,6 +21,7 @@ mod parse;
 mod run;
 mod serialize;
 mod syntax;
+pub(crate) mod table;
 mod tags;
 
 use axes::NRef;

@@ -606,13 +606,7 @@ impl crate::Engine {
         // that asks the query which rows it returned.
         let p = &from.primary;
         let one_table = from.joins.is_empty()
-            && p.lateral_subquery.is_none()
-            && p.unnest_expr.is_none()
-            && p.generate_series_args.is_none()
-            && p.table_fn_call.is_none()
-            && p.jsonb_each_text_arg.is_none()
-            && p.rows_from.is_none()
-            && p.json_table.is_none()
+            && p.names_a_relation()
             && (p.qualified || !stmt.ctes.iter().any(|c| c.name == p.name))
             && self.active_catalog().view(&p.name).is_none();
         if !one_table {

@@ -220,7 +220,9 @@ impl Ev<'_> {
         if n.ns > 0 {
             let prefix = self.doc.ns_nodes(n.id).swap_remove(n.ns - 1).prefix;
             return match want {
-                Want::Node | Want::Any(None) => axis == Axis::Namespace,
+                // `node()` keeps a namespace node on any axis that reaches it
+                Want::Node => true,
+                Want::Any(None) => axis == Axis::Namespace,
                 Want::Name(None, l) => axis == Axis::Namespace && prefix.as_deref() == Some(*l),
                 _ => false,
             };

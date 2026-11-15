@@ -2976,12 +2976,9 @@ impl Engine {
             // an outer reference stopped the probe: the shape comes from
             // the FROM item or the items, the outer columns typing them
             _ => {
-                // `SELECT * FROM <srf>(… outer.col …)` — the wrapped
-                // correlated-SRF shape. The probe can't evaluate the
-                // outer reference, but the SRF ref itself dictates
-                // the schema: column-alias list first, then the
-                // executor's natural defaults (alias / fn name), plus
-                // the WITH ORDINALITY counter.
+                // `SELECT * FROM <srf>(… outer.col …)`, the wrapped correlated
+                // SRF: its alias list names the columns, else the alias or
+                // the function, and WITH ORDINALITY adds the counter
                 if let [SelectItem::Wildcard] = inner.items.as_slice()
                     && let Some(from) = &inner.from
                     && from.joins.is_empty()
@@ -3009,15 +3006,19 @@ impl Engine {
                     }
                     return Ok(out);
                 }
-                // a wrapped correlated JSON_TABLE declares its columns, and
+                // a wrapped JSON_TABLE or XMLTABLE declares its columns, and
                 // a function its RETURNS TABLE or one column named after the
                 // call's alias
                 if let Some(from) = &inner.from
                     && from.joins.is_empty()
                     && matches!(inner.items.as_slice(), [SelectItem::Wildcard])
-                    && let Some(jt) = from.primary.json_table.as_deref()
+                    && (from.primary.json_table.is_some() || from.primary.xml_table.is_some())
                 {
-                    return Ok(crate::select::json_table_schema_pub(&jt.columns));
+                    let cat = Some(self.active_catalog());
+                    return match from.primary.json_table.as_deref() {
+                        Some(jt) => Ok(crate::select::json_table_schema_pub(&jt.columns)),
+                        None => crate::select::xml_table::schema(&from.primary, cat),
+                    };
                 }
                 if let Some(from) = &inner.from
                     && from.joins.is_empty()
@@ -3083,11 +3084,8 @@ impl Engine {
         }
     }
 
-    /// v7.17.0 Phase 3.P0-41 — try the inner LATERAL subquery against
-    /// the engine in read-only mode for schema-probe purposes. Failure
-    /// is expected when the subquery references an outer column the
-    /// probe can't resolve; the caller falls back to a best-effort
-    /// schema based on the SELECT items.
+    /// The inner LATERAL subquery run read-only to learn its columns; it
+    /// fails where it reads an outer column, and the caller falls back.
     fn execute_readonly_select_for_lateral_probe(
         &self,
         inner: &SelectStatement,
@@ -4264,10 +4262,8 @@ pub(crate) fn substitute_outer_in_table_ref(
     if let Some(arg) = t.unnest_expr.as_deref_mut() {
         substitute_outer_in_expr(arg, outer_row, outer_schema, true, false);
     }
-    // v7.39 (read01 round 69) — a user function on a JOIN's right side
-    // (`t JOIN LATERAL dbl(t.id) AS d ON true`): its ARGUMENTS reference the
-    // outer row, so they take the substitution too. Without this the call would
-    // see an unresolved column and the correlation would silently not happen.
+    // a function on a JOIN's right side (`t JOIN LATERAL dbl(t.id) d ON
+    // true`) reads the outer row in its arguments
     if let Some(call) = t.table_fn_call.as_deref_mut() {
         for a in call.1.iter_mut() {
             substitute_outer_in_expr(a, outer_row, outer_schema, true, false);
@@ -4281,12 +4277,15 @@ pub(crate) fn substitute_outer_in_table_ref(
     if let Some(inner) = t.lateral_subquery.as_deref_mut() {
         substitute_outer_in_select(inner, outer_row, outer_schema);
     }
-    // JSON_TABLE's document and PASSING values have no inner scope
+    // JSON_TABLE's and XMLTABLE's arguments have no inner scope
     if let Some(jt) = t.json_table.as_deref_mut() {
         substitute_outer_in_expr(&mut jt.doc, outer_row, outer_schema, true, false);
         for (_, e) in jt.passing.iter_mut() {
             substitute_outer_in_expr(e, outer_row, outer_schema, true, false);
         }
+    }
+    for e in t.xml_table.iter_mut().flat_map(|x| x.exprs_mut()) {
+        substitute_outer_in_expr(e, outer_row, outer_schema, true, false);
     }
 }
 

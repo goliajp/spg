@@ -26,6 +26,7 @@ fn args(t: &TableRef) -> impl Iterator<Item = &Expr> {
         .chain(t.unnest_expr.as_deref())
         .chain(t.jsonb_each_text_arg.as_ref().map(|(_, e)| &**e))
         .chain(json_table)
+        .chain(t.xml_table.iter().flat_map(|x| x.exprs()))
 }
 
 /// Every FROM-position call argument.
@@ -64,6 +65,7 @@ pub(crate) fn all_mut(stmt: &mut SelectStatement) -> Vec<&mut Expr> {
             out.push(&mut j.doc);
             out.extend(j.passing.iter_mut().map(|(_, e)| e));
         }
+        out.extend(t.xml_table.iter_mut().flat_map(|x| x.exprs_mut()));
     }
     out
 }

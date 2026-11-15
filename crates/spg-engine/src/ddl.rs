@@ -5498,18 +5498,19 @@ impl Engine {
         // `*` alone.
         let mut rels: alloc::vec::Vec<(String, alloc::vec::Vec<String>)> = alloc::vec::Vec::new();
         for r in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-            if r.lateral_subquery.is_some()
-                || r.unnest_expr.is_some()
-                || r.generate_series_args.is_some()
-                || r.jsonb_each_text_arg.is_some()
-                || r.table_fn_call.is_some()
-            {
+            let label = r.alias.clone().unwrap_or_else(|| r.name.clone());
+            if let Some(x) = r.wrapped_xml_table() {
+                let cols = crate::select::xml_table::schema(x, Some(self.active_catalog()))?;
+                rels.push((label, cols.into_iter().map(|c| c.name).collect()));
+                continue;
+            }
+            if !r.names_a_relation() {
                 return Ok(());
             }
             let Some(columns) = self.relation_column_names(&r.name, r.qualified) else {
                 return Ok(());
             };
-            rels.push((r.alias.clone().unwrap_or_else(|| r.name.clone()), columns));
+            rels.push((label, columns));
         }
         if rels.is_empty()
             || !body
@@ -7481,16 +7482,7 @@ fn matview_dep_tables(
     let from = stmt.from.as_ref()?;
     let mut out = alloc::collections::BTreeSet::new();
     let mut take = |t: &spg_sql::ast::TableRef| -> bool {
-        if t.name.is_empty()
-            || t.lateral_subquery.is_some()
-            || t.unnest_expr.is_some()
-            || t.generate_series_args.is_some()
-            || t.as_of_segment.is_some()
-            || t.jsonb_each_text_arg.is_some()
-            || t.table_fn_call.is_some()
-            || t.rows_from.is_some()
-            || t.json_table.is_some()
-        {
+        if t.name.is_empty() || t.as_of_segment.is_some() || !t.names_a_relation() {
             return false;
         }
         out.insert(t.name.to_ascii_lowercase());

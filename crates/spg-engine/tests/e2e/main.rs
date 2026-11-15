@@ -1206,6 +1206,7 @@ mod e2e_xid_type_round640;
 mod e2e_xml_probes;
 mod e2e_xml_wellformed;
 mod e2e_xmlconcat_xmlagg_round111;
+mod e2e_xmltable_920;
 mod e2e_xmltext_concat;
 mod e2e_xpath_920;
 mod e2e_zero_arg_crashes_round636;

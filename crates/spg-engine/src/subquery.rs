@@ -4121,16 +4121,11 @@ pub(crate) fn select_is_correlated(s: &SelectStatement) -> bool {
             exprs.push(on);
         }
     }
-    if let Some(gs) = &s.group_by {
-        for g in gs {
-            exprs.push(g);
-        }
-    }
-    if let Some(h) = &s.having {
-        exprs.push(h);
-    }
-    for o in &s.order_by {
-        exprs.push(&o.expr);
+    exprs.extend(s.group_by.iter().flatten().chain(&s.having));
+    exprs.extend(s.order_by.iter().map(|o| &o.expr));
+    // XMLTABLE's arguments read the items to its left, and beyond them
+    for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
+        exprs.extend(t.xml_table.iter().flat_map(|x| x.exprs()));
     }
     let mut correlated = false;
     // v7.39 (round 545) — an UNQUALIFIED name that this statement's own

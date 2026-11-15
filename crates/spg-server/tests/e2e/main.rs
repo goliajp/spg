@@ -1046,6 +1046,7 @@ mod e2e_written_public_920;
 mod e2e_wrong_arity_types_920;
 mod e2e_xml_input_920;
 mod e2e_xml_syntax_920;
+mod e2e_xmltable_920;
 mod e2e_zone_name_position_920;
 #[path = "../../src/tempstore.rs"]
 mod tempstore_shim;

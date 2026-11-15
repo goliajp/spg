@@ -1,5 +1,6 @@
 //! A view's FROM clause, as PostgreSQL's deparse lays it out.
 
+use super::xml_table::xml_table_text;
 use super::*;
 
 /// 9.0.0 — the FROM clause as PostgreSQL's deparse lays it out.
@@ -39,12 +40,12 @@ pub(super) fn viewdef_from_text(
         .iter()
         .map(|(primary, joins)| {
             let mut s = "(".repeat(joins.len());
-            s.push_str(&viewdef_relation_text(primary));
+            s.push_str(&item_text(primary, from, (cat, qualify_in), pretty));
             for j in joins {
                 s.push_str("\n     ");
                 s.push_str(viewdef_join_keyword(j.kind));
                 s.push(' ');
-                s.push_str(&viewdef_relation_text(&j.table));
+                s.push_str(&item_text(&j.table, from, (cat, qualify_in), pretty));
                 match viewdef_join_using(j, from, cat) {
                     Some(using) => {
                         s.push_str(" USING (");
@@ -67,6 +68,15 @@ pub(super) fn viewdef_from_text(
         })
         .collect();
     alloc::format!("\n   FROM {}", rendered.join(",\n    "))
+}
+
+fn item_text(
+    r: &spg_sql::ast::TableRef,
+    from: &spg_sql::ast::FromClause,
+    (cat, qualify_in): (Option<&spg_storage::Catalog>, Option<&spg_storage::Catalog>),
+    pretty: bool,
+) -> String {
+    xml_table_text(r, from, cat, qualify_in, pretty).unwrap_or_else(|| viewdef_relation_text(r))
 }
 
 /// `t alias`, the spelling PostgreSQL's deparse uses — no `AS`.

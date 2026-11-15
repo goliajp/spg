@@ -20,10 +20,12 @@ mod trigger_transition;
 pub use trigger_transition::TriggerTransition;
 mod dml_display;
 mod grant_scope;
+mod json_table;
 mod literal_display;
 mod sql_syntax_display;
 mod table_ref_display;
 mod xml_display;
+mod xml_table;
 use literal_display::interval_text;
 mod maintain;
 mod objects;
@@ -44,6 +46,8 @@ pub use event_trigger::{
     EventTriggerChange,
 };
 pub use grant_scope::AllInSchemaKind;
+use json_table::fmt_json_table_columns;
+pub use json_table::{JsonTable, JsonTableColumn, JsonTableOnBehavior};
 pub use maintain::{MaintainKind, MaintainedRelation};
 pub use objects::TsMapping;
 pub use operator::{
@@ -64,6 +68,7 @@ pub use schema::CreateSchemaStatement;
 pub use sequence::{SeqBound, SequenceDataType, SequenceOptions, SequenceOwnedBy};
 pub use type_attributes::AttributeAction;
 pub use views::{AlterViewOptions, RelOption};
+pub use xml_table::{XmlTable, XmlTableColumn};
 
 /// `COPY … TO STDOUT` output format. `text` is PG's default
 /// (tab-separated, `\N` nulls, backslash escapes); `csv` follows
@@ -4543,6 +4548,8 @@ pub struct TableRef {
     /// `JSON_TABLE(doc, '$path' COLUMNS (...))`, whose doc may read the
     /// items to its left
     pub json_table: Option<Box<JsonTable>>,
+    /// `XMLTABLE(…)`, which reads the items to its left like JSON_TABLE
+    pub xml_table: Option<Box<XmlTable>>,
 }
 
 /// What a FROM item IS: an enum, so every consumer matching it without a
@@ -4566,6 +4573,8 @@ pub enum FromItemKind {
     RowsFrom,
     /// `JSON_TABLE(...)`.
     JsonTable,
+    /// `XMLTABLE(...)`.
+    XmlTable,
     /// A scalar function in FROM position, which yields one row.
     ScalarFn,
 }
@@ -4627,6 +4636,7 @@ impl TableRef {
             table_fn_call,
             rows_from,
             json_table,
+            xml_table,
         } = self;
         if unnest_expr.is_some() {
             FromItemKind::Unnest
@@ -4642,6 +4652,8 @@ impl TableRef {
             FromItemKind::RowsFrom
         } else if json_table.is_some() {
             FromItemKind::JsonTable
+        } else if xml_table.is_some() {
+            FromItemKind::XmlTable
         } else if *scalar_fn_item {
             FromItemKind::ScalarFn
         } else {
@@ -4684,6 +4696,7 @@ impl TableRef {
             table_fn_call,
             rows_from,
             json_table,
+            xml_table,
         } = self;
         if let Some(e) = unnest_expr {
             visit(FromSlot::Expr(e))?;
@@ -4723,6 +4736,9 @@ impl TableRef {
                 visit(FromSlot::Expr(e))?;
             }
         }
+        for e in xml_table.iter_mut().flat_map(|x| x.exprs_mut()) {
+            visit(FromSlot::Expr(e))?;
+        }
         Ok(())
     }
 
@@ -4756,6 +4772,7 @@ impl TableRef {
             table_fn_call,
             rows_from,
             json_table,
+            xml_table,
         } = self;
         if let Some(e) = unnest_expr {
             visit(FromSlotRef::Expr(e))?;
@@ -4795,67 +4812,11 @@ impl TableRef {
                 visit(FromSlotRef::Expr(e))?;
             }
         }
+        for e in xml_table.iter().flat_map(|x| x.exprs()) {
+            visit(FromSlotRef::Expr(e))?;
+        }
         Ok(())
     }
-}
-
-/// v7.39 (round 205) — a `JSON_TABLE` FROM item.
-#[derive(Debug, Clone, PartialEq)]
-pub struct JsonTable {
-    /// The document expression (jsonb/json/text). May reference outer
-    /// columns → implicit LATERAL.
-    pub doc: Box<Expr>,
-    /// The row-pattern jsonpath (the 2nd JSON_TABLE argument); each
-    /// match is one row's context item.
-    pub row_path: String,
-    /// The COLUMNS list (regular columns, FOR ORDINALITY, NESTED).
-    pub columns: Vec<JsonTableColumn>,
-    /// `PASSING <expr> AS <name>` variables, folded into jsonpath `$name`.
-    pub passing: Vec<(String, Expr)>,
-}
-
-/// v7.39 (round 205) — one entry in a JSON_TABLE (or NESTED) COLUMNS list.
-#[derive(Debug, Clone, PartialEq)]
-pub enum JsonTableColumn {
-    /// `<name> FOR ORDINALITY` — 1-based counter within this level.
-    Ordinality { name: String },
-    /// `<name> <type> [FORMAT JSON] PATH '<p>' [WITH WRAPPER]
-    /// [{DEFAULT <e>|ERROR|NULL} ON EMPTY] [... ON ERROR]`, or
-    /// `<name> <type> EXISTS [PATH '<p>']`.
-    Regular {
-        name: String,
-        ty: ColumnTypeName,
-        /// The column jsonpath; defaults to `$.<name>` when `PATH` omitted.
-        path: String,
-        /// `EXISTS [PATH …]` — the column is a boolean "did the path match".
-        exists: bool,
-        /// `FORMAT JSON` — return the raw jsonb value (not a coerced scalar).
-        format_json: bool,
-        /// `WITH [UNCONDITIONAL] WRAPPER` — wrap the result in a json array.
-        wrapper: bool,
-        /// Behaviour when the path matches nothing (default NULL).
-        on_empty: JsonTableOnBehavior,
-        /// Behaviour when coercion fails (default NULL).
-        on_error: JsonTableOnBehavior,
-    },
-    /// `NESTED PATH '<p>' COLUMNS (...)` — a child level joined per parent
-    /// row like a LEFT JOIN (a parent with no nested match still emits one
-    /// row, nested cols NULL).
-    Nested {
-        path: String,
-        columns: Vec<JsonTableColumn>,
-    },
-}
-
-/// v7.39 (round 205) — a JSON_TABLE column's ON EMPTY / ON ERROR clause.
-#[derive(Debug, Clone, PartialEq)]
-pub enum JsonTableOnBehavior {
-    /// Default: the column value is NULL.
-    Null,
-    /// `ERROR ON {EMPTY|ERROR}` — raise PG's error.
-    Error,
-    /// `DEFAULT <expr> ON {EMPTY|ERROR}` — the given value.
-    Default(Box<Expr>),
 }
 
 /// FROM clause shape. v1.10 accepts a primary table plus a flat list of
@@ -8981,60 +8942,6 @@ impl fmt::Display for FromClause {
         }
         Ok(())
     }
-}
-
-/// v7.39 (round 205) — render a JSON_TABLE COLUMNS list (recursive
-/// for NESTED). Kept close to the parser's grammar so it re-parses.
-fn fmt_json_table_columns(f: &mut fmt::Formatter<'_>, cols: &[JsonTableColumn]) -> fmt::Result {
-    for (i, c) in cols.iter().enumerate() {
-        if i > 0 {
-            f.write_str(", ")?;
-        }
-        match c {
-            JsonTableColumn::Ordinality { name } => {
-                write!(f, "{} FOR ORDINALITY", quote_ident(name))?;
-            }
-            JsonTableColumn::Nested { path, columns } => {
-                write!(f, "NESTED PATH '{path}' COLUMNS (")?;
-                fmt_json_table_columns(f, columns)?;
-                f.write_str(")")?;
-            }
-            JsonTableColumn::Regular {
-                name,
-                ty,
-                path,
-                exists,
-                format_json,
-                wrapper,
-                on_empty,
-                on_error,
-            } => {
-                write!(f, "{} {ty}", quote_ident(name))?;
-                if *format_json {
-                    f.write_str(" FORMAT JSON")?;
-                }
-                if *exists {
-                    write!(f, " EXISTS PATH '{path}'")?;
-                } else {
-                    write!(f, " PATH '{path}'")?;
-                }
-                if *wrapper {
-                    f.write_str(" WITH WRAPPER")?;
-                }
-                if let JsonTableOnBehavior::Error = on_empty {
-                    f.write_str(" ERROR ON EMPTY")?;
-                } else if let JsonTableOnBehavior::Default(e) = on_empty {
-                    write!(f, " DEFAULT {e} ON EMPTY")?;
-                }
-                if let JsonTableOnBehavior::Error = on_error {
-                    f.write_str(" ERROR ON ERROR")?;
-                } else if let JsonTableOnBehavior::Default(e) = on_error {
-                    write!(f, " DEFAULT {e} ON ERROR")?;
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 impl fmt::Display for ColumnName {

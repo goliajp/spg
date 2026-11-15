@@ -66,14 +66,7 @@ impl crate::Engine {
             return None;
         }
         let from = stmt.from.as_ref()?;
-        if !from.joins.is_empty()
-            || from.primary.unnest_expr.is_some()
-            || from.primary.lateral_subquery.is_some()
-            || from.primary.generate_series_args.is_some()
-            || from.primary.table_fn_call.is_some()
-            || from.primary.json_table.is_some()
-            || from.primary.jsonb_each_text_arg.is_some()
-        {
+        if !from.joins.is_empty() || !from.primary.names_a_relation() {
             return None;
         }
         let table = self

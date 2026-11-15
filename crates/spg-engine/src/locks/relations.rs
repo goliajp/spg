@@ -296,12 +296,8 @@ pub(super) fn shown(t: &TableRef) -> String {
 
 /// `t` names a table or a view rather than a function or a VALUES list.
 fn names_a_relation(t: &TableRef) -> bool {
-    t.unnest_expr.is_none()
-        && t.generate_series_args.is_none()
-        && t.table_fn_call.is_none()
-        && t.jsonb_each_text_arg.is_none()
-        && t.rows_from.is_none()
-        && t.json_table.is_none()
+    use spg_sql::ast::FromItemKind as K;
+    matches!(t.kind(), K::Relation | K::Subquery | K::ScalarFn)
 }
 
 /// `t`, now a derived table, keeps the name the query calls it by.

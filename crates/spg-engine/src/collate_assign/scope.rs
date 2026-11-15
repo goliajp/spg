@@ -129,6 +129,7 @@ fn table_columns<'a>(engine: &'a Engine, t: &TableRef) -> Option<&'a [ColumnSche
         || t.generate_series_args.is_some()
         || t.rows_from.is_some()
         || t.json_table.is_some()
+        || t.xml_table.is_some()
     {
         return None;
     }

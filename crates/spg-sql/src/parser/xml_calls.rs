@@ -29,11 +29,11 @@ fn word(s: &str) -> Expr {
 }
 
 impl Parser {
-    fn peek_word(&self, w: &str) -> bool {
+    pub(super) fn peek_word(&self, w: &str) -> bool {
         matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case(w))
     }
 
-    fn eat_word(&mut self, w: &str) -> bool {
+    pub(super) fn eat_word(&mut self, w: &str) -> bool {
         let here = self.peek_word(w);
         if here {
             self.advance();
@@ -41,7 +41,7 @@ impl Parser {
         here
     }
 
-    fn expect_word(&mut self, w: &str, what: &str) -> Result<(), ParseError> {
+    pub(super) fn expect_word(&mut self, w: &str, what: &str) -> Result<(), ParseError> {
         if self.eat_word(w) {
             return Ok(());
         }
@@ -233,7 +233,7 @@ impl Parser {
 
     /// A primary expression, as XMLEXISTS takes its two arguments: a cast
     /// or an operator outside parentheses is refused at its token.
-    fn xml_primary(&mut self) -> Result<Expr, ParseError> {
+    pub(super) fn xml_primary(&mut self) -> Result<Expr, ParseError> {
         // read ahead: consumed tokens are not kept
         let mut depth = 0i32;
         for at in self.pos..self.tokens.len() {
@@ -247,7 +247,13 @@ impl Parser {
                     );
                 }
                 Token::Comma | Token::By | Token::Eof if depth == 0 => break,
-                Token::Ident(w) if depth == 0 && w.eq_ignore_ascii_case("passing") => break,
+                Token::Ident(w)
+                    if depth == 0
+                        && (w.eq_ignore_ascii_case("passing")
+                            || w.eq_ignore_ascii_case("columns")) =>
+                {
+                    break;
+                }
                 _ => {}
             }
         }
@@ -255,7 +261,7 @@ impl Parser {
     }
 
     /// `BY REF` or `BY VALUE`, which PostgreSQL accepts and ignores.
-    fn xml_passing_mechanism(&mut self) {
+    pub(super) fn xml_passing_mechanism(&mut self) {
         if matches!(self.peek(), Token::By) || self.peek_word("by") {
             self.advance();
             if !self.eat_word("ref") {
@@ -264,7 +270,7 @@ impl Parser {
         }
     }
 
-    fn close_xml_call(&mut self, what: &str) -> Result<(), ParseError> {
+    pub(super) fn close_xml_call(&mut self, what: &str) -> Result<(), ParseError> {
         if !matches!(self.peek(), Token::RParen) {
             return Err(self.err(format!("expected ')' to close {what}")));
         }

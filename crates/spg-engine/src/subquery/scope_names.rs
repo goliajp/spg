@@ -50,6 +50,13 @@ pub(crate) fn inner_scope_column_names(
     cat: &spg_storage::Catalog,
 ) -> Option<BTreeSet<String>> {
     fn add_table(t: &TableRef, cat: &spg_storage::Catalog, names: &mut BTreeSet<String>) -> bool {
+        if t.xml_table.is_some() {
+            let Ok(cols) = crate::select::xml_table::schema(t, Some(cat)) else {
+                return false;
+            };
+            names.extend(cols.into_iter().map(|c| c.name));
+            return true;
+        }
         if let Some(body) = &t.lateral_subquery {
             // A derived body publishes its own items; a `*` among them
             // republishes whatever it selected from, so recurse.

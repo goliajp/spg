@@ -12,7 +12,6 @@ mod bits;
 pub(crate) mod columns;
 mod concat;
 mod distances;
-mod json_table;
 mod lateral;
 mod outer_scope;
 pub(crate) mod params;
@@ -387,21 +386,14 @@ pub(crate) fn relation_columns(
             true
         )]);
     }
+    // the COLUMNS list of JSON_TABLE and XMLTABLE is the shape, declared
+    // in the statement
     if let Some(jt) = &t.json_table {
-        // Its COLUMNS list IS the shape, declared in the statement, so
-        // this one needs no inference at all.
-        fn flatten(out: &mut Vec<ColumnSchema>, cols: &[spg_sql::ast::JsonTableColumn]) {
-            for c in cols {
-                if let spg_sql::ast::JsonTableColumn::Nested { columns, .. } = c {
-                    flatten(out, columns);
-                } else if let Some(cs) = json_table::column_schema(c) {
-                    out.push(cs);
-                }
-            }
-        }
-        let mut cols: Vec<ColumnSchema> = Vec::new();
-        flatten(&mut cols, &jt.columns);
+        let cols = crate::select::json_table_schema_pub(&jt.columns);
         return (!cols.is_empty()).then_some(cols);
+    }
+    if t.xml_table.is_some() {
+        return crate::select::xml_table::schema(t, Some(catalog)).ok();
     }
     // VALUES / anything else the executor synthesises has no catalog
     // shape to read here.
