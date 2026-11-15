@@ -5516,11 +5516,8 @@ pub(crate) fn synth_pg_type(
         Row::new(alloc::vec![
             Value::BigInt(oid),
             Value::text::<String>(name.into()),
-            // 7.38.1 S5.1 — builtin types live in pg_catalog (11).
-            // Claiming 'public' made pg_dump treat all ~100 of them as
-            // USER-DEFINED base types and try to dump each (first
-            // casualty: dumpBaseType on _aclitem, whose '-' regproc
-            // fields do not survive an oid cast).
+            // built-in types live in pg_catalog (11); in `public` pg_dump
+            // would try to dump each as a user base type
             Value::BigInt(11), // typnamespace
             Value::BigInt(10), // typowner (postgres superuser OID)
             Value::SmallInt(len),
@@ -5537,13 +5534,8 @@ pub(crate) fn synth_pg_type(
             // must resolve (PG has no dangling one). A type whose array SPG
             // does not carry writes 0, as PG does for a type with no array.
             Value::BigInt(arr),
-            // round 543 — the seven I/O-function oids, all 0: SPG's I/O
-            // is not a catalogued function, so there is nothing to name.
-            // 9.0.0 — four of the seven ARE named now: the functions are
-            // in `pg_proc` (see `PG_TYPE_IO`), so `typinput` reads
-            // `int4in` as PostgreSQL 18.6 reports it and the join to
-            // `pg_proc` resolves. `typmodin` / `typmodout` /
-            // `typanalyze` read `-` on PG too for these types, measured.
+            // the I/O functions in pg_proc are named (`PG_TYPE_IO`);
+            // `typmodin` / `typmodout` / `typanalyze` read `-`, as on PG
             io.0,
             io.1,
             io.2,
@@ -5665,6 +5657,14 @@ pub(crate) fn synth_pg_type(
         {
             *slot = Value::BigInt(declared);
         }
+        // the default as information_schema.domains shows it, its source
+        // standing for the node tree as pg_attrdef's adbin does
+        for col in ["typdefault", "typdefaultbin"] {
+            let text = def.and_then(|d| d.default.clone());
+            if let (Some(i), Some(t)) = (schema.iter().position(|c| c.name == col), text) {
+                r.values[i] = Value::text(t);
+            }
+        }
         rows.push(owned(
             into_public(r, &name),
             spg_storage::NonTableKind::DomainType,
@@ -5679,8 +5679,7 @@ pub(crate) fn synth_pg_type(
     (schema, rows)
 }
 
-/// 8.0.3 — a catalogued type's collation by oid; a domain collates as its
-/// base type does.
+/// A catalogued type's collation by oid; a domain collates as its base type.
 fn type_collation_of_oid(cat: &Catalog, oid: i64) -> i64 {
     let (_, _, domains) = user_type_oids(cat);
     if let Some((name, _)) = domains.iter().find(|(_, o)| *o == oid) {
