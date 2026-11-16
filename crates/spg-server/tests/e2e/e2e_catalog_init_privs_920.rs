@@ -19,7 +19,7 @@ fn the_catalog_relations_start_with_their_acls() {
         ),
         (
             "SELECT objoid::regclass, privtype, initprivs FROM pg_init_privs WHERE classoid = 'pg_class'::regclass AND objoid IN ('pg_authid'::regclass, 'pg_class'::regclass, 'pg_settings'::regclass, 'pg_aios'::regclass) ORDER BY 1",
-            "pg_class|i|{postgres=arwdDxtm/postgres,=r/postgres}\npg_authid|i|{postgres=arwdDxtm/postgres}\npg_settings|i|{postgres=arwdDxtm/postgres,=rw/postgres}\npg_aios|i|{postgres=arwdDxtm/postgres,pg_read_all_stats=r/postgres}\n",
+            "pg_class|i|{bench=arwdDxtm/bench,=r/bench}\npg_authid|i|{bench=arwdDxtm/bench}\npg_settings|i|{bench=arwdDxtm/bench,=rw/bench}\npg_aios|i|{bench=arwdDxtm/bench,pg_read_all_stats=r/bench}\n",
         ),
         (
             "SELECT count(*) FROM pg_init_privs WHERE classoid = 'pg_class'::regclass AND objoid = 'information_schema.tables'::regclass",

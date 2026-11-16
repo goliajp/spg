@@ -105,12 +105,7 @@ pub(super) fn call_def(
         },
         |u| u.effective_roles(&role),
     );
-    let superuser = role.eq_ignore_ascii_case(crate::session::LOGIN_ROLE)
-        || role.eq_ignore_ascii_case(crate::session::BOOTSTRAP_ROLE)
-        || ctx
-            .users
-            .and_then(|u| u.get(&role))
-            .is_some_and(|r| r.superuser);
+    let superuser = super::privilege_roles::role_superuser(&role, ctx);
     if !superuser && crate::acl::function_privs(def, &roles) & spg_storage::priv_bits::EXECUTE == 0
     {
         return Err(EvalError::TypeMismatch {

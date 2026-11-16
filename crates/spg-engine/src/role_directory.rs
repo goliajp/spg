@@ -85,10 +85,20 @@ impl RoleDirectory {
             .iter()
             .find(|(_, rec)| rec.superuser && rec.can_login)
             .map(|(name, _)| name);
+        // with no such role declared, an undeclared trust login is the
+        // superuser PostgreSQL's image would have created for that name;
+        // the embedded engine's default login is not anyone's choice
+        let login = engine.login_user();
+        let login_bootstraps =
+            bootstrap.is_none() && login != crate::session::LOGIN_ROLE && !users.contains(&login);
         let mut entries: Vec<RoleEntry> = Vec::new();
         entries.push(RoleEntry {
             oid: BOOTSTRAP_OID,
-            name: String::from(bootstrap.unwrap_or("postgres")),
+            name: String::from(match bootstrap {
+                Some(name) => name,
+                None if login_bootstraps => login.as_str(),
+                None => "postgres",
+            }),
             superuser: true,
             inherit: true,
             can_login: true,

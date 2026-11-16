@@ -26,12 +26,7 @@ pub(super) fn asked_role(
         || BTreeSet::from([role.clone()]),
         |u| u.effective_roles(&role),
     );
-    let superuser = role.eq_ignore_ascii_case(crate::session::LOGIN_ROLE)
-        || role.eq_ignore_ascii_case(crate::session::BOOTSTRAP_ROLE)
-        || ctx
-            .users
-            .and_then(|u| u.get(&role))
-            .is_some_and(|r| r.superuser);
+    let superuser = super::privilege_roles::role_superuser(&role, ctx);
     (role, roles, superuser)
 }
 

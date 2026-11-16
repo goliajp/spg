@@ -59,7 +59,7 @@ fn session_user_follows_the_login() {
             &mut e,
             "SELECT current_user, session_user, pg_get_userbyid(10), system_user"
         ),
-        vec!["unmei", "unmei", "postgres", "trust:unmei"]
+        vec!["unmei", "unmei", "unmei", "trust:unmei"]
     );
 }
 

@@ -44,12 +44,7 @@ pub(crate) fn system_relation_privilege(
         (3, Some(Value::Text(r))) => alloc::string::String::from(r.as_ref()),
         _ => current_role_from_ctx(ctx),
     };
-    let superuser = role.eq_ignore_ascii_case(crate::session::LOGIN_ROLE)
-        || role.eq_ignore_ascii_case(crate::session::BOOTSTRAP_ROLE)
-        || ctx
-            .users
-            .and_then(|u| u.get(&role))
-            .is_some_and(|r| r.superuser);
+    let superuser = role_superuser(&role, ctx);
     superuser || bit == spg_storage::priv_bits::SELECT
 }
 
@@ -75,11 +70,13 @@ pub(crate) fn asked_role_of(
     }
 }
 
-/// Whether `role` is a superuser; PUBLIC is not.
+/// Whether `role` is a superuser; PUBLIC is not. The engine also knows
+/// the session's unverified trust login, which no declared role records.
 pub(crate) fn role_superuser(role: &str, ctx: &EvalContext<'_>) -> bool {
     role != "public"
         && (role.eq_ignore_ascii_case(crate::session::LOGIN_ROLE)
             || role.eq_ignore_ascii_case(crate::session::BOOTSTRAP_ROLE)
+            || ctx.engine.is_some_and(|e| e.role_is_superuser(role))
             || ctx
                 .users
                 .and_then(|u| u.get(role))

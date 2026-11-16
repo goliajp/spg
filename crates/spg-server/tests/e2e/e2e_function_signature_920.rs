@@ -193,7 +193,10 @@ fn functions_an_older_release_made_keep_their_numbers() {
             "int[]float8varcharintbigint",
             "{case}"
         );
-        // the privilege PUBLIC lost there
+        // the privilege PUBLIC lost there, asked of a role that is no
+        // superuser, as the trust login is
+        ok(&mut s, "CREATE ROLE nobody_much");
+        ok(&mut s, "SET ROLE nobody_much");
         assert_eq!(
             q(&mut s, "SELECT f(1)").unwrap_err(),
             "42501 permission denied for function f",

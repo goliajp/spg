@@ -199,7 +199,7 @@ fn subscription_options_are_checked_and_the_ones_spg_has_take_effect() {
             &mut s,
             "select subname, subowner::regrole::text from pg_subscription order by 1"
         ),
-        vec!["q|zsub_r", "q2|postgres", "q3|postgres"]
+        vec!["q|zsub_r", "q2|bench", "q3|bench"]
     );
     let msgs = query(&mut s, "drop role zsub_r");
     let e = msgs
@@ -222,7 +222,7 @@ fn subscription_options_are_checked_and_the_ones_spg_has_take_effect() {
             &mut s,
             "select subowner::regrole::text from pg_subscription where subname = 'q'"
         ),
-        vec!["postgres"]
+        vec!["bench"]
     );
     ok(&mut s, "drop role zsub_r");
 }
