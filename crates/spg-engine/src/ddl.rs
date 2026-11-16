@@ -34,6 +34,7 @@ mod persistence;
 pub(crate) mod policy_names;
 mod published_columns;
 mod rename_on_table;
+mod replaced_function;
 mod replica_identity;
 mod row_type_values;
 mod schema_dependents;
@@ -4719,9 +4720,7 @@ impl Engine {
             config,
         };
         crate::procedure::refuse_replacing(self.active_catalog(), &def, s.or_replace)?;
-        self.active_catalog_mut()
-            .create_function(def, s.or_replace)
-            .map_err(EngineError::Storage)?;
+        self.store_function(def, s.or_replace)?;
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: true,

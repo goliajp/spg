@@ -1485,6 +1485,7 @@ mod e2e_regproc_values_900;
 mod e2e_rename_follows_views_900;
 mod e2e_repeat;
 mod e2e_replace;
+mod e2e_replaced_function_index_920;
 mod e2e_returning;
 mod e2e_rls_catalog;
 mod e2e_rls_enforce;

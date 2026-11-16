@@ -21,7 +21,12 @@ pub(crate) fn function_scope(
 ) -> Option<spg_storage::Catalog> {
     let sources = |t: &Table| {
         (t.indices().iter())
-            .filter_map(|i| i.expression.clone())
+            .flat_map(|i| {
+                i.expression
+                    .iter()
+                    .chain(i.extra_expressions.iter().flatten())
+            })
+            .cloned()
             .collect::<Vec<_>>()
     };
     scope_for(cat, table, cat.get(table).map(sources).unwrap_or_default())

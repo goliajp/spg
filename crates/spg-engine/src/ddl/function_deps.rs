@@ -61,7 +61,7 @@ impl Engine {
         hit
     }
 
-    fn text_calls(&self, text: &str, fkey: &str) -> bool {
+    pub(crate) fn text_calls(&self, text: &str, fkey: &str) -> bool {
         spg_sql::parser::parse_expression(text).is_ok_and(|e| self.calls(&e, fkey))
     }
 

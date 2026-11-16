@@ -2218,7 +2218,7 @@ impl Table {
     /// Every path that rewrites `rows` wholesale, or appends without
     /// keying, drops the expression indexes back to unusable. They hold
     /// row positions, and this crate cannot re-derive their keys.
-    pub(crate) fn invalidate_expr_indices(&mut self) {
+    pub fn invalidate_expr_indices(&mut self) {
         self.expr_index_complete.clear();
     }
 
