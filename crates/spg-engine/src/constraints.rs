@@ -3751,12 +3751,6 @@ pub(crate) fn enforce_fk_inserts(
                         crate::conversions::pg_type_name_for_error_opt(v.data_type())
                     ))
                 })?;
-                // v7.37.15 (Phase C.3) — a tombstoned parent index
-                // hit means the parent was DELETE-tombstoned under
-                // the gate-on in-place path; the parent is gone, so
-                // the child FK insert must FAIL "no parent" (PG
-                // agrees — a deleted parent violates the FK). Gate-off
-                // has no tombstones → every locator counts → unchanged.
                 // 9.2.0 — every version holding the key, judged by what it
                 // will be once the transactions still running end (see
                 // `parent_key_stands`); a cold row is committed.
@@ -3775,6 +3769,7 @@ pub(crate) fn enforce_fk_inserts(
                 } else {
                     parent_key_stands(parent, &hot, live, &mut pending)
                 };
+                parent.note_index_scan(idx, u64::from(there != KeyThere::No));
                 if let KeyThere::Yes(Some(p)) = there
                     && let Some(prow) = parent.rows().get(p)
                 {

@@ -2811,48 +2811,38 @@ pub(crate) fn pg_stat_user_indexes_schema() -> Vec<ColumnSchema> {
 pub(crate) fn synth_pg_stat_user_indexes(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_stat_user_indexes_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
-    // v7.39.13 — through the one enumeration, so `indexrelid` still
-    // means the same object `pg_class.oid` and `pg_index.indexrelid` do.
-    let mut relid_of: alloc::collections::BTreeMap<alloc::string::String, i64> =
-        alloc::collections::BTreeMap::new();
-    for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
-        let key = tname;
-        let relid = table_oid(cat, &key);
-        let nsp = alloc::string::String::from(cat.listed_schema(&key));
-        let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
-            continue;
-        };
-        if crate::is_internal_table_name(&tname) {
-            continue;
-        }
-        relid_of.insert(tname.clone(), relid);
-    }
     for ci in catalog_indexes(cat) {
-        let Some(relid) = relid_of.get(&ci.table).copied() else {
+        let Some(t) = cat.get_by_key(&ci.table) else {
             continue;
         };
-        {
-            let indexrelid = ci.oid;
-            let tname = &ci.table;
-            rows.push(Row::new(alloc::vec![
-                Value::BigInt(relid),
-                Value::BigInt(indexrelid),
-                // 9.0.0 (C9) — the table's own schema and bare name.
-                Value::text(alloc::string::String::from(cat.listed_schema(&ci.table))),
-                Value::Text(alloc::borrow::Cow::Owned(
-                    cat.listed_name(&ci.table)
-                        .map_or_else(|| ci.table.clone(), alloc::string::String::from),
-                )),
-                Value::Text(alloc::borrow::Cow::Owned(ci.name.clone())),
-                Value::BigInt(0), // idx_scan
-                Value::Null,      // last_idx_scan
-                Value::BigInt(0), // idx_tup_read
-                Value::BigInt(0), // idx_tup_fetch
-            ]));
+        let Some(tname) = cat.listed_name(&ci.table) else {
+            continue;
+        };
+        if crate::is_internal_table_name(tname) {
+            continue;
         }
+        // an index-shaped object with no stored index behind it (a
+        // partitioned parent's declaration) is never scanned
+        let usage = t
+            .indices()
+            .iter()
+            .find(|i| i.name == ci.key_name)
+            .map(|i| &i.usage);
+        let big = |n: u64| Value::BigInt(i64::try_from(n).unwrap_or(i64::MAX));
+        let tuples = big(usage.map_or(0, |u| u.tuples()));
+        rows.push(Row::new(alloc::vec![
+            Value::BigInt(table_oid(cat, &ci.table)),
+            Value::BigInt(ci.oid),
+            Value::text(alloc::string::String::from(cat.listed_schema(&ci.table))),
+            Value::text(alloc::string::String::from(tname)),
+            Value::Text(alloc::borrow::Cow::Owned(ci.name.clone())),
+            big(usage.map_or(0, |u| u.scans())),
+            usage
+                .and_then(|u| u.last_scan_us())
+                .map_or(Value::Null, Value::Timestamp),
+            tuples.clone(),
+            tuples,
+        ]));
     }
     (schema, rows)
 }

@@ -180,6 +180,7 @@ fn build_row_comparison(row: &[Expr], op: spg_sql::ast::BinOp, rhs: &[Expr]) -> 
 
 mod array_literal;
 mod no_outer_row;
+mod pk_probe;
 mod scope_names;
 mod unknown_names;
 use array_literal::scalar_literal;
@@ -3715,11 +3716,8 @@ impl Engine {
             Some(Value::Null) | None => return Value::BigInt(0),
             _ => return Value::BigInt(0),
         };
-        // v7.37.42 attack 1 — bypass per-row `BTreeMap<String,usize>::get`
-        // by going through the cached positional index. The prepare-time
-        // analyser stores the index against the same catalog snapshot
-        // the executor sees (same engine read guard), so the cached
-        // index remains valid for the query's duration.
+        // v7.37.42 — the cached positional index, valid for the query: the
+        // analyser stored it against the snapshot the executor sees.
         let Some(inner_table) = self.active_catalog().tables_at(plan.table_idx) else {
             return Value::BigInt(0);
         };
@@ -3737,7 +3735,7 @@ impl Engine {
         else {
             return Value::BigInt(0);
         };
-        let hit = !idx.lookup_eq(&key).is_empty();
+        let hit = self.pk_probe_sees(inner_table, idx, &key);
         SCALARSQ_PK_PROBE_FIRED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         Value::BigInt(i64::from(hit))
     }
@@ -3982,7 +3980,7 @@ impl Engine {
             return Ok(None);
         };
         SCALARSQ_PK_PROBE_FIRED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        let hit = !idx.lookup_eq(&key).is_empty();
+        let hit = self.pk_probe_sees(inner_table, idx, &key);
         Ok(Some(Value::BigInt(i64::from(hit))))
     }
 }

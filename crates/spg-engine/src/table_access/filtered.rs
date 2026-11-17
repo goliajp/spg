@@ -114,6 +114,7 @@ impl Engine {
                         }
                     }
                     if all_hot {
+                        table.note_index_scan(idx, ids.len() as u64);
                         seeded = Some(ids);
                         break;
                     }

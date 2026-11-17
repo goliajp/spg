@@ -107,18 +107,16 @@ pub(crate) fn try_nsw_knn(
                 }
             }
         }
+        table.note_index_scan(idx, kept.len() as u64);
         Some(kept)
     } else {
-        // Phase C.3 step 2c — MVCC read gate on the WHERE-less kNN
-        // path too: drop hot rows this snapshot cannot see so a
-        // writer's dead/old version never surfaces. No-op today (every
-        // hot header is committed-alive so `is_row_visible` is `true`).
-        Some(
-            spg_storage::nsw_query(table, &idx.name, &query, limit, metric)
-                .into_iter()
-                .filter(|&i| table.is_row_visible(i, snapshot))
-                .collect(),
-        )
+        // the WHERE-less kNN path drops rows this snapshot cannot see too
+        let kept: Vec<usize> = spg_storage::nsw_query(table, &idx.name, &query, limit, metric)
+            .into_iter()
+            .filter(|&i| table.is_row_visible(i, snapshot))
+            .collect();
+        table.note_index_scan(idx, kept.len() as u64);
+        Some(kept)
     }
 }
 
@@ -356,23 +354,19 @@ pub(crate) fn try_pk_walk_top_n<'a>(
             }
             kept.push(row_cow);
             if kept.len() >= want {
+                table.note_index_scan(index, kept.len() as u64);
                 return Some(kept);
             }
         }
     }
-    // r1020 — the walk ran out of INDEXED rows before filling the request.
-    // On a nullable key that is exactly the case where NULL-keyed rows —
-    // which no btree holds — would have completed it, and PG places them
-    // last under ASC. Returning what we have would be a short answer, so
-    // hand the query back to the sort, which sees every row.
-    //
-    // A NOT NULL key cannot be short for that reason, so it keeps its
-    // result. On a nullable key this costs the walk when the limit was not
-    // satisfied anyway, and keeps the fast path for every request the
-    // indexed rows do satisfy — which is the shape that wins.
+    // r1020 — the walk ran out of indexed rows. On a nullable key the
+    // NULL-keyed rows no btree holds would have completed it (PG places
+    // them last under ASC), so hand the query back to the sort rather
+    // than answer short. A NOT NULL key cannot be short for that reason.
     if key_nullable && kept.len() < want {
         return None;
     }
+    table.note_index_scan(index, kept.len() as u64);
     Some(kept)
 }
 
@@ -503,9 +497,9 @@ pub(crate) fn try_index_seek_positions(
             // v7.38.19 — see the rows variant: a composite index's
             // leading column answers a range too.
             let walked = match table.index_on(col_pos) {
-                Some(idx) => {
-                    idx.lookup_range_capped_by(bound_as_ref(&lo), bound_as_ref(&hi), seek_cap, keep)
-                }
+                Some(idx) => idx
+                    .lookup_range_capped_by(bound_as_ref(&lo), bound_as_ref(&hi), seek_cap, keep)
+                    .map(|l| (idx, l)),
                 None => try_leading_composite_range(
                     table,
                     schema_cols,
@@ -517,7 +511,7 @@ pub(crate) fn try_index_seek_positions(
                     keep,
                 ),
             };
-            let Some(locators) = walked else {
+            let Some((used, locators)) = walked else {
                 break 'range;
             };
             let mut out = Vec::with_capacity(locators.len());
@@ -532,8 +526,7 @@ pub(crate) fn try_index_seek_positions(
                 }
             }
             if all_hot {
-                // v7.39 (pg_stat knife B) — one index scan.
-                table.note_index_scan(out.len() as u64);
+                table.note_index_scan(used, out.len() as u64);
                 return Some(out);
             }
         }
@@ -607,7 +600,8 @@ pub(crate) fn try_index_seek_positions(
         // competes on materialised row count like everything else, and
         // the winner is still only a CANDIDATE set — the caller
         // re-evaluates the whole WHERE per row.
-        let mut best_multi: Option<(usize, Vec<spg_storage::RowLocator>)> = None;
+        let mut best_multi: Option<(usize, Vec<spg_storage::RowLocator>, &spg_storage::Index)> =
+            None;
         for idx in table.indices() {
             if !matches!(idx.kind, spg_storage::IndexKind::BTreeMulti(_))
                 || idx.partial_predicate.is_some()
@@ -668,15 +662,15 @@ pub(crate) fn try_index_seek_positions(
                     .min(
                         best_multi
                             .as_ref()
-                            .map_or(usize::MAX, |(n, _)| n.saturating_sub(1)),
+                            .map_or(usize::MAX, |(n, ..)| n.saturating_sub(1)),
                     )
                     .max(64);
                 idx.lookup_prefix_capped_by(&prefix, multi_cap, |_| true)
             };
             if let Some(locs) = locs
-                && best_multi.as_ref().is_none_or(|(bn, _)| locs.len() < *bn)
+                && best_multi.as_ref().is_none_or(|(bn, ..)| locs.len() < *bn)
             {
-                best_multi = Some((locs.len(), locs));
+                best_multi = Some((locs.len(), locs, idx));
             }
         }
         // 7.38.1 S7 (round two) — RANGE candidates compete too: merge
@@ -733,7 +727,7 @@ pub(crate) fn try_index_seek_positions(
         // rows. `<=` on purpose: at equal counts one descent over the
         // whole tuple beats a single-column lookup that the caller
         // then has to re-filter.
-        if let Some((n, locs)) = &best_multi
+        if let Some((n, locs, used)) = &best_multi
             && best.is_none_or(|(bn, _)| *n <= bn)
             && best_range.as_ref().is_none_or(|(bn, ..)| *n <= *bn)
         {
@@ -754,7 +748,7 @@ pub(crate) fn try_index_seek_positions(
             }
             if all_hot {
                 out.sort_unstable();
-                table.note_index_scan(out.len() as u64);
+                table.note_index_scan(used, out.len() as u64);
                 return Some(out);
             }
         }
@@ -783,7 +777,7 @@ pub(crate) fn try_index_seek_positions(
                 }
                 if all_hot {
                     out.sort_unstable();
-                    table.note_index_scan(out.len() as u64);
+                    table.note_index_scan(idx, out.len() as u64);
                     return Some(out);
                 }
             }
@@ -821,18 +815,13 @@ pub(crate) fn try_index_seek_positions(
     let key = probe_key(schema_cols, col_pos, &value, mysql, db_coll)?;
     // v7.38.19 — see the rows variant: same choice, same reason.
     let composite;
-    let locators: &spg_storage::posting::PostingList = match table.index_on(col_pos) {
-        Some(idx) => idx.lookup_eq(&key),
+    let (used, locators): (_, &spg_storage::posting::PostingList) = match table.index_on(col_pos) {
+        Some(idx) => (idx, idx.lookup_eq(&key)),
         None => {
-            composite = spg_storage::posting::PostingList::from(try_leading_composite_prefix(
-                table,
-                schema_cols,
-                col_pos,
-                &key,
-                &value,
-                db_coll,
-            )?);
-            &composite
+            let (idx, locs) =
+                try_leading_composite_prefix(table, schema_cols, col_pos, &key, &value, db_coll)?;
+            composite = spg_storage::posting::PostingList::from(locs);
+            (idx, &composite)
         }
     };
     let mut out = Vec::with_capacity(locators.len());
@@ -849,8 +838,7 @@ pub(crate) fn try_index_seek_positions(
             spg_storage::RowLocator::Cold { .. } => return None,
         }
     }
-    // v7.39 (pg_stat knife B) — one index scan.
-    table.note_index_scan(out.len() as u64);
+    table.note_index_scan(used, out.len() as u64);
     Some(out)
 }
 
@@ -872,14 +860,14 @@ pub(crate) fn try_index_seek_positions(
 ///
 /// The result is a CANDIDATE set like every other seek here: the caller
 /// re-applies the whole predicate per row.
-fn try_leading_composite_prefix(
-    table: &Table,
+fn try_leading_composite_prefix<'t>(
+    table: &'t Table,
     schema_cols: &[ColumnSchema],
     col_pos: usize,
     key: &IndexKey,
     value: &Value<'_>,
     db_coll: &str,
-) -> Option<Vec<spg_storage::RowLocator>> {
+) -> Option<(&'t spg_storage::Index, Vec<spg_storage::RowLocator>)> {
     // v7.39.6 — a collated leading column made this decline, and that
     // cost every composite index over a text column its whole purpose
     // on the image we ship. It is fixed by probing in the space the
@@ -926,7 +914,7 @@ fn try_leading_composite_prefix(
     // more than the scan it replaces. The floor keeps tiny tables
     // seekable (rows/4 of a 3-row table is 0).
     let cap = (table.rows().len() / 4).max(64);
-    let mut best: Option<Vec<spg_storage::RowLocator>> = None;
+    let mut best: Option<(&spg_storage::Index, Vec<spg_storage::RowLocator>)> = None;
     for idx in table.indices() {
         if !matches!(idx.kind, spg_storage::IndexKind::BTreeMulti(_))
             || idx.column_position != col_pos
@@ -936,9 +924,9 @@ fn try_leading_composite_prefix(
             continue;
         }
         if let Some(locs) = idx.lookup_prefix_capped_by(core::slice::from_ref(key), cap, |_| true)
-            && best.as_ref().is_none_or(|b| locs.len() < b.len())
+            && best.as_ref().is_none_or(|(_, b)| locs.len() < b.len())
         {
-            best = Some(locs);
+            best = Some((idx, locs));
         }
     }
     best
@@ -948,8 +936,8 @@ fn try_leading_composite_prefix(
 ///
 /// Same defect, same shape: with only `(project_id, kind)` present,
 /// `project_id > 90` read all 200,000 rows to return none of them.
-fn try_leading_composite_range(
-    table: &Table,
+fn try_leading_composite_range<'t>(
+    table: &'t Table,
     schema_cols: &[ColumnSchema],
     col_pos: usize,
     lo: Bound<&IndexKey>,
@@ -957,14 +945,14 @@ fn try_leading_composite_range(
     cap: usize,
     db_coll: &str,
     keep: impl Fn(spg_storage::RowLocator) -> bool + Copy,
-) -> Option<Vec<spg_storage::RowLocator>> {
+) -> Option<(&'t spg_storage::Index, Vec<spg_storage::RowLocator>)> {
     if schema_cols
         .get(col_pos)
         .is_some_and(|c| collated_column(c, db_coll).is_some())
     {
         return None;
     }
-    let mut best: Option<Vec<spg_storage::RowLocator>> = None;
+    let mut best: Option<(&spg_storage::Index, Vec<spg_storage::RowLocator>)> = None;
     for idx in table.indices() {
         if !matches!(idx.kind, spg_storage::IndexKind::BTreeMulti(_))
             || idx.column_position != col_pos
@@ -974,9 +962,9 @@ fn try_leading_composite_range(
             continue;
         }
         if let Some(locs) = idx.lookup_leading_range_capped_by(lo, hi, cap, keep)
-            && best.as_ref().is_none_or(|b| locs.len() < b.len())
+            && best.as_ref().is_none_or(|(_, b)| locs.len() < b.len())
         {
-            best = Some(locs);
+            best = Some((idx, locs));
         }
     }
     best
@@ -1486,8 +1474,11 @@ fn try_range_seek<'a>(
     // means the cap stops counting them too (see `lookup_range_capped_by`).
     // v7.38.19 — and when the only index covering this column is a
     // composite one, walk its leading component instead of scanning.
-    let locators = match table.index_on(col_pos) {
-        Some(idx) => idx.lookup_range_capped_by(bound_as_ref(&lo), bound_as_ref(&hi), cap, keep)?,
+    let (used, locators) = match table.index_on(col_pos) {
+        Some(idx) => (
+            idx,
+            idx.lookup_range_capped_by(bound_as_ref(&lo), bound_as_ref(&hi), cap, keep)?,
+        ),
         None => try_leading_composite_range(
             table,
             schema_cols,
@@ -1514,8 +1505,7 @@ fn try_range_seek<'a>(
             spg_storage::RowLocator::Cold { .. } => return None,
         }
     }
-    // v7.39 (pg_stat knife B) — one index scan.
-    table.note_index_scan(out.len() as u64);
+    table.note_index_scan(used, out.len() as u64);
     // v7.38.19 — `parse_range_bounds_exact` is exact by name and by
     // contract: it refuses a predicate that is a range PLUS something
     // else, which is why the AND recursion exists above it. So the walk
@@ -1649,6 +1639,7 @@ pub(crate) fn try_range_count(
             spg_storage::RowLocator::Cold { .. } => return None,
         }
     }
+    table.note_index_scan(idx, count.unsigned_abs());
     Some(count)
 }
 
@@ -1833,7 +1824,8 @@ pub(crate) fn try_index_seek<'a>(
         // competes on materialised row count like everything else, and
         // the winner is still only a CANDIDATE set — the caller
         // re-evaluates the whole WHERE per row.
-        let mut best_multi: Option<(usize, Vec<spg_storage::RowLocator>)> = None;
+        let mut best_multi: Option<(usize, Vec<spg_storage::RowLocator>, &spg_storage::Index)> =
+            None;
         for idx in table.indices() {
             if !matches!(idx.kind, spg_storage::IndexKind::BTreeMulti(_))
                 || idx.partial_predicate.is_some()
@@ -1894,15 +1886,15 @@ pub(crate) fn try_index_seek<'a>(
                     .min(
                         best_multi
                             .as_ref()
-                            .map_or(usize::MAX, |(n, _)| n.saturating_sub(1)),
+                            .map_or(usize::MAX, |(n, ..)| n.saturating_sub(1)),
                     )
                     .max(64);
                 idx.lookup_prefix_capped_by(&prefix, multi_cap, |_| true)
             };
             if let Some(locs) = locs
-                && best_multi.as_ref().is_none_or(|(bn, _)| locs.len() < *bn)
+                && best_multi.as_ref().is_none_or(|(bn, ..)| locs.len() < *bn)
             {
-                best_multi = Some((locs.len(), locs));
+                best_multi = Some((locs.len(), locs, idx));
             }
         }
         // 7.38.1 S7 (round two) — RANGE candidates compete with the
@@ -1951,7 +1943,7 @@ pub(crate) fn try_index_seek<'a>(
         }
         // v7.38.1 (L12) — the composite wins when it names the fewest
         // rows (see the positions variant for the `<=` rationale).
-        if let Some((n, locs)) = &best_multi
+        if let Some((n, locs, used)) = &best_multi
             && best.is_none_or(|(bn, _)| *n <= bn)
             && best_range.as_ref().is_none_or(|(bn, ..)| *n <= *bn)
         {
@@ -1974,7 +1966,7 @@ pub(crate) fn try_index_seek<'a>(
                 }
             }
             if all_hot {
-                table.note_index_scan(out.len() as u64);
+                table.note_index_scan(used, out.len() as u64);
                 // Inside the AND branch: the other conjuncts were not applied.
                 return Some(Seeked::candidates(out));
             }
@@ -2007,7 +1999,7 @@ pub(crate) fn try_index_seek<'a>(
                 }
             }
             if all_hot {
-                table.note_index_scan(out.len() as u64);
+                table.note_index_scan(idx, out.len() as u64);
                 // Inside the AND branch: the other conjuncts were not applied.
                 return Some(Seeked::candidates(out));
             }
@@ -2171,18 +2163,13 @@ pub(crate) fn try_index_seek<'a>(
     // codebase has been bitten by twice), so the composite is asked
     // through the primitive built for tuples instead.
     let composite;
-    let locators: &spg_storage::posting::PostingList = match table.index_on(col_pos) {
-        Some(idx) => idx.lookup_eq(&key),
+    let (used, locators): (_, &spg_storage::posting::PostingList) = match table.index_on(col_pos) {
+        Some(idx) => (idx, idx.lookup_eq(&key)),
         None => {
-            composite = spg_storage::posting::PostingList::from(try_leading_composite_prefix(
-                table,
-                schema_cols,
-                col_pos,
-                &key,
-                &value,
-                db_coll,
-            )?);
-            &composite
+            let (idx, locs) =
+                try_leading_composite_prefix(table, schema_cols, col_pos, &key, &value, db_coll)?;
+            composite = spg_storage::posting::PostingList::from(locs);
+            (idx, &composite)
         }
     };
     let table_name = table.schema().name.as_str();
@@ -2213,8 +2200,7 @@ pub(crate) fn try_index_seek<'a>(
             }
         }
     }
-    // v7.39 (pg_stat knife B) — one index scan.
-    table.note_index_scan(out.len() as u64);
+    table.note_index_scan(used, out.len() as u64);
     // v7.38.19 — this arm answered `col = <literal>`, which IS the whole
     // predicate: the function only reaches here when `where_expr` is that
     // single equality. The rows are every row whose key equals the probe,
@@ -2308,19 +2294,17 @@ fn try_inlist_seek<'a>(
     }
     let table_name = table.schema().name.as_str();
     let mut out: Vec<Cow<'a, Row>> = Vec::new();
+    // one scan of one index, as PostgreSQL counts an IN list's
+    let mut used = single;
     for (key, value) in &keys {
         let composite;
         let locators: &spg_storage::posting::PostingList = match single {
             Some(idx) => idx.lookup_eq(key),
             None => {
-                composite = spg_storage::posting::PostingList::from(try_leading_composite_prefix(
-                    table,
-                    schema_cols,
-                    col_pos,
-                    key,
-                    value,
-                    db_coll,
-                )?);
+                let (idx, locs) =
+                    try_leading_composite_prefix(table, schema_cols, col_pos, key, value, db_coll)?;
+                used.get_or_insert(idx);
+                composite = spg_storage::posting::PostingList::from(locs);
                 &composite
             }
         };
@@ -2343,8 +2327,9 @@ fn try_inlist_seek<'a>(
             }
         }
     }
-    // v7.39 (pg_stat knife B) — one index scan.
-    table.note_index_scan(out.len() as u64);
+    if let Some(idx) = used {
+        table.note_index_scan(idx, out.len() as u64);
+    }
     // v7.38.19 — the list IS the whole predicate: this function only
     // fires on a bare non-negated `IN`, and it refuses the whole seek if
     // any element is not a literal. So the union of per-literal lookups
@@ -2482,11 +2467,7 @@ pub(crate) fn try_gin_seek<'a>(
             spg_storage::RowLocator::Cold { .. } => {}
         }
     }
-    // v7.38.16 — count it. This seek never did, so `idx_scan` on a table
-    // whose only index is a GIN read 0 whether the index answered the
-    // query or nothing did — and a test could not tell those apart. The
-    // B-tree seeks have counted since they were written.
-    table.note_index_scan(out.len() as u64);
+    table.note_index_scan(idx, out.len() as u64);
     Some(out)
 }
 
@@ -2524,15 +2505,14 @@ pub(crate) fn try_gin_jsonb_seek<'a>(
     // sub-expression the recursion below descends into: the range that
     // prunes lives in a different conjunct from the containment that
     // seeks.
-    let brin_slots = crate::brin::candidate_slots(where_expr, table);
-    try_gin_jsonb_seek_in(
-        where_expr,
-        schema_cols,
-        table,
-        table_alias,
-        snapshot,
-        &brin_slots,
-    )
+    let brin = crate::brin::candidate_slots(where_expr, table);
+    let slots = brin.as_ref().map(|p| p.slots.as_slice());
+    let rows = try_gin_jsonb_seek_in(where_expr, schema_cols, table, table_alias, snapshot, slots)?;
+    // the summary narrowed the GIN's answer, so both indexes were read
+    if let Some(p) = brin {
+        p.used(table);
+    }
+    Some(rows)
 }
 
 fn try_gin_jsonb_seek_in<'a>(
@@ -2541,7 +2521,7 @@ fn try_gin_jsonb_seek_in<'a>(
     table: &'a Table,
     table_alias: &str,
     snapshot: &spg_storage::snapshot::Snapshot,
-    brin_slots: &Option<Vec<core::ops::Range<usize>>>,
+    brin_slots: Option<&[core::ops::Range<usize>]>,
 ) -> Option<Vec<Cow<'a, Row<'static>>>> {
     if let Expr::Binary {
         lhs,
@@ -2615,13 +2595,14 @@ fn try_gin_jsonb_seek_in<'a>(
     for loc in candidates {
         // Phase C.3 step 2c — MVCC read gate on the Hot arm. No-op today.
         if let spg_storage::RowLocator::Hot(i) = loc
-            && slot_kept(brin_slots.as_deref(), i)
+            && slot_kept(brin_slots, i)
             && table.is_row_visible(i, snapshot)
             && let Some(row) = table.rows().get(i)
         {
             out.push(Cow::Borrowed(row));
         }
     }
+    table.note_index_scan(idx, out.len() as u64);
     Some(out)
 }
 
@@ -2785,6 +2766,7 @@ pub(crate) fn try_trgm_seek<'a>(
         }
         // Cold-tier rows: skipped in MVP (same as try_gin_seek).
     }
+    table.note_index_scan(idx, out.len() as u64);
     Some(out)
 }
 
@@ -3019,7 +3001,7 @@ fn try_expression_index_seek(
         }
     }
     out.sort_unstable();
-    table.note_index_scan(out.len() as u64);
+    table.note_index_scan(idx, out.len() as u64);
     Some(out)
 }
 

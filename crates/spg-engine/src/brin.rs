@@ -30,7 +30,7 @@ use spg_storage::{Table, Value};
 /// only ever in claiming a range can be skipped.
 #[cold]
 #[inline(never)]
-pub(crate) fn candidate_slots(where_: &Expr, table: &Table) -> Option<Vec<Range<usize>>> {
+pub(crate) fn candidate_slots<'t>(where_: &Expr, table: &'t Table) -> Option<Pruned<'t>> {
     PROBE_ENTERED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     for col_pos in table.brin_columns() {
         let name = table.schema().columns.get(col_pos)?.name.as_str();
@@ -40,10 +40,33 @@ pub(crate) fn candidate_slots(where_: &Expr, table: &Table) -> Option<Vec<Range<
         }
         if let Some(slots) = table.brin_candidate_slots(col_pos, lo, hi) {
             PROBE_PRUNED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            return Some(slots);
+            let index = table.indices().iter().find(|i| {
+                matches!(i.kind, spg_storage::IndexKind::Brin { .. })
+                    && i.column_position == col_pos
+            });
+            return Some(Pruned { slots, index });
         }
     }
     None
+}
+
+/// The slots a BRIN summary could not rule out, and the index that said
+/// so. Working them out is not yet a scan of that index: a caller that
+/// goes on to read every row anyway has not used it.
+pub(crate) struct Pruned<'t> {
+    pub slots: Vec<Range<usize>>,
+    index: Option<&'t spg_storage::Index>,
+}
+
+impl Pruned<'_> {
+    /// The slots, for a caller that reads only those: one scan of the index.
+    pub(crate) fn used(self, table: &Table) -> Vec<Range<usize>> {
+        if let Some(idx) = self.index {
+            let rows = self.slots.iter().map(Range::len).sum::<usize>();
+            table.note_index_scan(idx, rows as u64);
+        }
+        self.slots
+    }
 }
 
 /// Walk the AND-chain and collect the tightest lower and upper bound on

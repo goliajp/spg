@@ -5986,8 +5986,8 @@ impl Engine {
                 .iter()
                 .any(|u| u.columns.as_slice() == [ipos])
         })();
-        // Collect inner i64 values directly into a HashSet, then probe.
-        let mut count: i64 = 0;
+        // collect inner i64 values directly into a HashSet, then probe
+        let (mut count, mut probes, mut snapshot): (i64, u64, _) = (0, 0, None);
         let mut probed = if inner_unique {
             hashbrown::HashSet::<i64>::new()
         } else {
@@ -6013,10 +6013,12 @@ impl Engine {
             // `IndexKey` wrapper construction. The outer column is
             // already gated to integer-family above, so an i64 key
             // always corresponds to a valid PK lookup.
-            if !idx.lookup_eq_i64(n).is_empty() {
+            probes += 1;
+            if self.probe_sees(outer_table, idx.lookup_eq_i64(n), &mut snapshot) {
                 count += 1;
             }
         }
+        outer_table.note_index_scans(idx, probes, count.unsigned_abs());
         let columns_out = alloc::vec![ColumnSchema::new(
             "count".to_string(),
             spg_storage::DataType::BigInt,
@@ -6112,24 +6114,19 @@ impl Engine {
             return None;
         }
         let idx = table.index_on(col_pos)?;
-        // Tally non-empty seek results across all literal values.
-        let mut count: i64 = 0;
+        let (mut count, mut snapshot): (i64, _) = (0, None);
+        // a value the list names twice is still one row
+        let mut probed = alloc::collections::BTreeSet::new();
         for lit in list {
             let Expr::Literal(l) = lit else {
                 return None;
             };
-            // r1039 — through the shared resolver, so a literal spelled
-            // in another type ('5' against an integer PK) is read as the
-            // column's before it becomes a key. This tally answers from
-            // the index alone, so a key in the wrong space would return a
-            // COUNT of zero rather than fall back to a scan.
+            // r1039 / v7.40.11 — the literal is read as the column's type
+            // and keyed in the space the index's entries are in: this
+            // tally has no scan to fall back to, so a key in the wrong
+            // space would answer a COUNT of zero.
             let col = schema.columns.get(col_pos)?;
             let v = crate::index_access::literal_as_column_value(l, col, col_pos)?;
-            // v7.40.11 — and through the shared probe, which asks the
-            // index what space its entries are in. This tally has no
-            // scan to fall back to, so a key built in the wrong space
-            // would answer a COUNT of zero — the comment above said so
-            // and the key was still built from the value alone.
             let key = crate::index_access::probe_key_for_index(
                 table,
                 idx,
@@ -6137,10 +6134,13 @@ impl Engine {
                 &v,
                 self.sess().speaks_mysql,
             )?;
-            if !idx.lookup_eq(&key).is_empty() {
+            if probed.insert(key.clone())
+                && self.probe_sees(table, idx.lookup_eq(&key), &mut snapshot)
+            {
                 count += 1;
             }
         }
+        table.note_index_scan(idx, count.unsigned_abs());
         let columns = alloc::vec![ColumnSchema::new(
             "count".to_string(),
             spg_storage::DataType::BigInt,
@@ -6377,7 +6377,7 @@ impl Engine {
                 .and_then(|w| crate::brin::candidate_slots(w, table));
             let brin_prunes = brin_slots
                 .as_ref()
-                .is_some_and(|s| s.iter().map(core::ops::Range::len).sum::<usize>() * 2 < n);
+                .is_some_and(|s| s.slots.iter().map(core::ops::Range::len).sum::<usize>() * 2 < n);
             if let Some(r) = par
                 && !brin_prunes
             {
@@ -6460,7 +6460,7 @@ impl Engine {
                 // out. The predicate still runs on every row that
                 // survives: the summary decides what to SKIP, never
                 // what to return.
-                let ranges = brin_slots.unwrap_or_else(|| alloc::vec![0..n]);
+                let ranges = brin_slots.map_or_else(|| alloc::vec![0..n], |p| p.used(table));
                 for range in ranges {
                     for i in range {
                         if !table.is_row_visible(i, &scan_snapshot) {
@@ -7199,7 +7199,7 @@ impl Engine {
                 .where_
                 .as_ref()
                 .and_then(|w| crate::brin::candidate_slots(w, table))
-                .unwrap_or_else(|| alloc::vec![0..table.row_count()]);
+                .map_or_else(|| alloc::vec![0..table.row_count()], |p| p.used(table));
             for i in brin_slots.into_iter().flatten() {
                 if let Some(cap) = early_cap
                     && emitted >= cap
@@ -8344,10 +8344,8 @@ impl Engine {
         // the same rule `order_by_value_cmp_raw` applies to the sort this
         // replaces, so the two orders agree.
         //
-        // Finding them costs one pass over the column. That pass is why
-        // this is still worth doing: the sort it replaces encodes and
-        // decodes every row, and the walk plus the pass measured 72.0 ms
-        // down to about 22 on 400,000 rows.
+        // Finding them costs one pass over the column; with the walk it
+        // measured 72.0 ms down to about 22 on 400,000 rows.
         let nulls_first = order.nulls_first.unwrap_or(order.desc);
         // r1047 — under DISTINCT the walk emits the FIRST passing row of
         // each key group and skips the rest; the gate admits DISTINCT
@@ -8573,6 +8571,7 @@ impl Engine {
                 emit,
             )?;
         }
+        table.note_index_scan(index, visited as u64);
         Ok(Some(count))
     }
 
@@ -9389,7 +9388,7 @@ impl Engine {
                     .where_
                     .as_ref()
                     .and_then(|w| crate::brin::candidate_slots(w, table))
-                    .unwrap_or_else(|| alloc::vec![0..table.row_count()]);
+                    .map_or_else(|| alloc::vec![0..table.row_count()], |p| p.used(table));
                 for (i, row) in table.scan_visible_slots(slots, &snapshot) {
                     if i.is_multiple_of(256) {
                         cancel.check()?;

@@ -18,6 +18,7 @@ mod object_privilege_fns;
 mod operator_call;
 mod positional_args;
 mod privilege_roles;
+mod relation_stats;
 mod type_privilege_fns;
 mod user_call;
 mod user_typed_call;
@@ -1774,22 +1775,6 @@ fn apply_builtin_arms(
         | ids::pg_stat_get_wal_sync_time
         | ids::pg_stat_get_archiver_archived_count
         | ids::pg_stat_get_archiver_failed_count
-        | ids::pg_stat_get_analyze_count
-        | ids::pg_stat_get_autoanalyze_count
-        | ids::pg_stat_get_vacuum_count
-        | ids::pg_stat_get_autovacuum_count
-        | ids::pg_stat_get_live_tuples
-        | ids::pg_stat_get_dead_tuples
-        | ids::pg_stat_get_mod_since_analyze
-        | ids::pg_stat_get_ins_since_vacuum
-        | ids::pg_stat_get_tuples_inserted
-        | ids::pg_stat_get_tuples_updated
-        | ids::pg_stat_get_tuples_deleted
-        | ids::pg_stat_get_tuples_hot_updated
-        | ids::pg_stat_get_tuples_newpage_updated
-        | ids::pg_stat_get_numscans
-        | ids::pg_stat_get_tuples_returned
-        | ids::pg_stat_get_tuples_fetched
         | ids::pg_stat_get_blocks_fetched
         | ids::pg_stat_get_blocks_hit
         | ids::pg_stat_get_xact_tuples_inserted
@@ -1806,11 +1791,30 @@ fn apply_builtin_arms(
         ids::pg_stat_get_bgwriter_stat_reset_time
         | ids::pg_stat_get_archiver_last_archived_time
         | ids::pg_stat_get_archiver_last_failed_time
-        | ids::pg_stat_get_archiver_stat_reset_time
-        | ids::pg_stat_get_last_analyze_time
+        | ids::pg_stat_get_archiver_stat_reset_time => Ok(Value::Null),
+        ids::pg_stat_get_last_analyze_time
         | ids::pg_stat_get_last_autoanalyze_time
         | ids::pg_stat_get_last_vacuum_time
-        | ids::pg_stat_get_last_autovacuum_time => Ok(Value::Null),
+        | ids::pg_stat_get_last_autovacuum_time
+        | ids::pg_stat_get_lastscan
+        | ids::pg_stat_get_analyze_count
+        | ids::pg_stat_get_autoanalyze_count
+        | ids::pg_stat_get_vacuum_count
+        | ids::pg_stat_get_autovacuum_count
+        | ids::pg_stat_get_live_tuples
+        | ids::pg_stat_get_dead_tuples
+        | ids::pg_stat_get_mod_since_analyze
+        | ids::pg_stat_get_ins_since_vacuum
+        | ids::pg_stat_get_tuples_inserted
+        | ids::pg_stat_get_tuples_updated
+        | ids::pg_stat_get_tuples_deleted
+        | ids::pg_stat_get_tuples_hot_updated
+        | ids::pg_stat_get_tuples_newpage_updated
+        | ids::pg_stat_get_numscans
+        | ids::pg_stat_get_tuples_returned
+        | ids::pg_stat_get_tuples_fetched => {
+            Ok(relation_stats::relation_stat(id, oid_arg(args.first()), ctx).unwrap_or(Value::Null))
+        }
         // Text-shaped ones.
         ids::pg_stat_get_archiver_last_archived_wal
         | ids::pg_stat_get_archiver_last_failed_wal => {
@@ -17169,18 +17173,14 @@ fn apply_builtin_arms(
             }
             Ok(Value::BigInt(!crc as i64))
         }
-        // v7.37.17 (17.6 siblings) — pg_stat_get_all_indexes /
-        // _all_sequences family. Aggregate per-relation stats used
-        // by monitoring exporters — return 0 counter.
+        // v7.37.17 — spellings PostgreSQL 18 has no function under
         ids::pg_stat_get_last_scan
         | ids::pg_stat_get_last_idx_scan
-        | ids::pg_stat_get_lastscan
         | ids::pg_stat_get_lastidxscan => Ok(Value::Null),
         // pg_stat_get_backend_userid variant (with real userid arg).
         // Already covered above; keep alt spelling.
         ids::pg_stat_get_backend_role => Ok(Value::Null),
-        // pg_stat_get_seq_scan_pos / _tid_scan — pg 17+ new counters
-        // for scan-position tracking.
+        // pg_stat_get_seq_scan_pos / _tid_scan — scan-position counters
         ids::pg_stat_get_seq_scan_pos | ids::pg_stat_get_tid_scan_pos => {
             Ok(Value::BigInt(0))
         }

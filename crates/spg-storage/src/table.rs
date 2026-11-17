@@ -139,10 +139,8 @@ impl Table {
         &self.scan_stats
     }
 
-    /// v7.39 (pg_stat knife B) — one sequential scan over the visible
-    /// rows, reported by engine scan loops that walk headers directly
-    /// (parallel shards, the aggregate full scan) instead of
-    /// `scan_visible`.
+    /// One sequential scan over the visible rows, reported by the scan
+    /// loops that walk headers directly instead of `scan_visible`.
     pub fn note_seq_scan(&self) {
         use core::sync::atomic::Ordering;
         self.scan_stats.seq_scan.fetch_add(1, Ordering::Relaxed);
@@ -155,11 +153,18 @@ impl Table {
             .fetch_add(visible, Ordering::Relaxed);
     }
 
-    /// v7.39 (pg_stat knife B) — one index scan returning `fetched`
-    /// rows (the engine's index-seek paths report here).
-    pub fn note_index_scan(&self, fetched: u64) {
+    /// One scan of `index` returning `fetched` rows, counted for the
+    /// table and for the index.
+    pub fn note_index_scan(&self, index: &crate::Index, fetched: u64) {
+        self.note_index_scans(index, 1, fetched);
+    }
+
+    /// `scans` scans of `index` (a loop of probes, counted once at its
+    /// end so the loop does not write shared counters per probe).
+    pub fn note_index_scans(&self, index: &crate::Index, scans: u64, fetched: u64) {
         use core::sync::atomic::Ordering;
-        self.scan_stats.idx_scan.fetch_add(1, Ordering::Relaxed);
+        index.usage.note(scans, fetched);
+        self.scan_stats.idx_scan.fetch_add(scans, Ordering::Relaxed);
         self.scan_stats
             .last_idx_scan_us
             .store(crate::statement_micros(), Ordering::Relaxed);
@@ -2172,6 +2177,7 @@ impl Table {
             prefix_len: None,
             extra_expressions: Vec::new(),
             extra_collations: Vec::new(),
+            usage: alloc::sync::Arc::default(),
         });
         Ok(())
     }
@@ -4302,17 +4308,15 @@ impl Table {
             descending: bool,
             nulls_first: Option<bool>,
             collation: Option<String>,
-            // 8.0.3 — the four this list had not caught up with. Losing
-            // the two constraint flags turned a primary key's own index
-            // into a plain one and published SPG's internal probe indexes
-            // as user indexes, after any DROP COLUMN or VACUUM; `pg_dump`
-            // then wrote them all out as CREATE INDEX.
+            // 8.0.3 — losing the two constraint flags turned a primary
+            // key's index into a plain one after any DROP COLUMN or VACUUM.
             constraint_internal: bool,
             constraint_backing: bool,
             extra_orders: Vec<crate::KeyOrder>,
             prefix_len: Option<u32>,
             extra_expressions: Vec<Option<String>>,
             extra_collations: Vec<Option<String>>,
+            usage: alloc::sync::Arc<crate::IndexUsage>,
         }
         let descriptors: Vec<RebuildDesc> = self
             .indices
@@ -4351,6 +4355,7 @@ impl Table {
                     prefix_len,
                     extra_expressions,
                     extra_collations,
+                    usage,
                 } = idx;
                 RebuildDesc {
                     name: name.clone(),
@@ -4371,6 +4376,7 @@ impl Table {
                     prefix_len: *prefix_len,
                     extra_expressions: extra_expressions.clone(),
                     extra_collations: extra_collations.clone(),
+                    usage: usage.clone(),
                 }
             })
             .collect();
@@ -4395,6 +4401,7 @@ impl Table {
                 prefix_len,
                 extra_expressions,
                 extra_collations,
+                usage,
             } = desc;
             let pre_len = self.indices.len();
             match rebuild_kind {
@@ -4410,17 +4417,9 @@ impl Table {
                 RebuildKind::Brin(column_type) => {
                     self.indices
                         .push(Index::new_brin(name, column_position, column_type));
-                    // v7.38.11 — recompute the hot-tier summaries. They
-                    // are derived from the rows, so a rebuild is a
-                    // single pass and can never disagree with what is
-                    // stored; that is also why they are not serialised.
-                    //
-                    // Without this an UPDATE — which lands here, since
-                    // BRIN cannot be repaired in place — would leave the
-                    // summaries empty. That is SAFE (an absent summary
-                    // is never skipped) but it silently turns pruning
-                    // off for the rest of the table's life, which is the
-                    // kind of regression nothing would report.
+                    // v7.38.11 — recompute the summaries, which derive
+                    // from the rows. Left empty, an UPDATE (which lands
+                    // here) would silently turn pruning off for good.
                     let idx_pos = self.indices.len() - 1;
                     // v7.39.6 — the same pass `add_brin_index` makes.
                     let sums = self.brin_summaries_for(column_position);
@@ -4431,10 +4430,8 @@ impl Table {
                     }
                 }
                 RebuildKind::BTree => {
-                    // v7.39 (round 170) — bulk build: collect + sort +
-                    // group + from_sorted. The per-row insert_mut paid a
-                    // path-copy allocation per row per index (~15ms per
-                    // index on a 50k-row VACUUM, the dominant cost).
+                    // v7.39 (round 170) — bulk build: per-row inserts paid a
+                    // path copy each, ~15 ms per index on a 50k-row VACUUM.
                     let mut idx = Index::new_btree(name, column_position);
                     let mut pairs: Vec<(IndexKey, usize)> = Vec::with_capacity(self.rows.len());
                     for (i, row) in self.rows.iter().enumerate() {
@@ -4601,6 +4598,7 @@ impl Table {
                 idx.prefix_len = prefix_len;
                 idx.extra_expressions = extra_expressions;
                 idx.extra_collations = extra_collations;
+                idx.usage = usage;
             }
         }
 
@@ -4676,6 +4674,7 @@ impl Table {
                 prefix_len: None,
                 extra_expressions: Vec::new(),
                 extra_collations: Vec::new(),
+                usage: alloc::sync::Arc::default(),
             });
             return Ok(());
         }

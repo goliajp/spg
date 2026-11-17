@@ -30,6 +30,7 @@ mod function_names;
 mod function_types;
 pub mod halfvec;
 mod home_database;
+mod index_usage;
 pub mod jsonb_gin;
 pub mod keyed_redo;
 mod merge;
@@ -92,6 +93,7 @@ pub use comments::*;
 pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
 pub use event_triggers::EventTriggerDef;
+pub use index_usage::IndexUsage;
 pub use numeric_cell::NumericCell;
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
 pub use publications::{PublicationDef, PublishedActions, PublishedTable};
@@ -3352,15 +3354,9 @@ pub struct Index {
     ///
     /// Recorded for the same reason `descending`, `nulls_first` and
     /// `collation` are: `SHOW INDEX` reports it as `Sub_part` and
-    /// `SHOW CREATE TABLE` reproduces it, and a declaration that is
-    /// accepted and then unrecorded reads back as a different schema.
-    ///
-    /// The index itself keys the WHOLE column. A full key answers every
-    /// lookup a prefix key answers, and answers it at least as
-    /// precisely — the difference is index size, which is not
-    /// observable in any answer. It IS observable for a UNIQUE prefix
-    /// key, where MySQL rejects two rows sharing the prefix; that form
-    /// is refused at DDL rather than under-enforced (see `ddl.rs`).
+    /// `SHOW CREATE TABLE` reproduces it. The index keys the whole column,
+    /// which answers every lookup a prefix key does; a UNIQUE prefix key,
+    /// where the difference shows, is refused at DDL.
     pub prefix_len: Option<u32>,
     /// 9.0.0 — each EXTRA key part's expression, positionally aligned
     /// with `extra_column_positions`; `None` (or a position past the end)
@@ -3377,6 +3373,7 @@ pub struct Index {
     /// 9.0.0 — each extra key part's explicit `COLLATE`, aligned the same
     /// way; the leading part's is `collation`.
     pub extra_collations: Vec<Option<String>>,
+    pub usage: alloc::sync::Arc<IndexUsage>,
 }
 
 impl Index {
@@ -3889,12 +3886,14 @@ impl Index {
         }
     }
 
-    fn new_btree(name: String, column_position: usize) -> Self {
+    /// An index of `kind` over `column_position` with every other
+    /// property at its default; the callers set what the statement asked for.
+    fn with_kind(name: String, column_position: usize, kind: IndexKind) -> Self {
         Self {
             declared_am: None,
             name,
             column_position,
-            kind: IndexKind::BTree(PersistentBTreeMap::new()),
+            kind,
             included_columns: Vec::new(),
             constraint_internal: false,
             constraint_backing: false,
@@ -3910,18 +3909,27 @@ impl Index {
             prefix_len: None,
             extra_expressions: Vec::new(),
             extra_collations: Vec::new(),
+            usage: alloc::sync::Arc::default(),
         }
+    }
+
+    fn new_btree(name: String, column_position: usize) -> Self {
+        Self::with_kind(
+            name,
+            column_position,
+            IndexKind::BTree(PersistentBTreeMap::new()),
+        )
     }
 
     /// v7.38.1 (L12) — a real multi-column B-tree shell. The caller
     /// sets `extra_column_positions` before the first row enters; the
     /// key arity is `1 + extras` from then on.
     fn new_btree_multi(name: String, column_position: usize) -> Self {
-        Self {
-            declared_am: None,
-            kind: IndexKind::BTreeMulti(PersistentBTreeMap::new()),
-            ..Self::new_btree(name, column_position)
-        }
+        Self::with_kind(
+            name,
+            column_position,
+            IndexKind::BTreeMulti(PersistentBTreeMap::new()),
+        )
     }
 
     /// v7.38.1 (L12) — the composite key this row takes in a
@@ -3934,57 +3942,21 @@ impl Index {
     }
 
     fn new_nsw(name: String, column_position: usize, m: usize) -> Self {
-        Self {
-            declared_am: None,
-            name,
-            column_position,
-            kind: IndexKind::Nsw(NswGraph::new(m)),
-            included_columns: Vec::new(),
-            constraint_internal: false,
-            constraint_backing: false,
-            partial_predicate: None,
-            expression: None,
-            is_unique: false,
-            nulls_not_distinct: false,
-            descending: false,
-            nulls_first: None,
-            collation: None,
-            extra_column_positions: Vec::new(),
-            extra_orders: Vec::new(),
-            prefix_len: None,
-            extra_expressions: Vec::new(),
-            extra_collations: Vec::new(),
-        }
+        Self::with_kind(name, column_position, IndexKind::Nsw(NswGraph::new(m)))
     }
 
     /// v6.7.1 — BRIN index constructor. BRIN carries no in-memory
     /// data; the `column_type` snapshot is used by the segment
     /// encoder + planner for type-checking range predicates.
     fn new_brin(name: String, column_position: usize, column_type: DataType) -> Self {
-        Self {
-            declared_am: None,
+        Self::with_kind(
             name,
             column_position,
-            kind: IndexKind::Brin {
+            IndexKind::Brin {
                 column_type,
                 summaries: alloc::vec::Vec::new(),
             },
-            included_columns: Vec::new(),
-            constraint_internal: false,
-            constraint_backing: false,
-            partial_predicate: None,
-            expression: None,
-            is_unique: false,
-            nulls_not_distinct: false,
-            descending: false,
-            nulls_first: None,
-            collation: None,
-            extra_column_positions: Vec::new(),
-            extra_orders: Vec::new(),
-            prefix_len: None,
-            extra_expressions: Vec::new(),
-            extra_collations: Vec::new(),
-        }
+        )
     }
 
     /// v7.12.3 — GIN inverted-index constructor. Empty posting-list
@@ -3992,27 +3964,11 @@ impl Index {
     /// [`Table::restore_gin_index`]) populates it from existing rows
     /// or from a deserialised snapshot.
     fn new_gin(name: String, column_position: usize) -> Self {
-        Self {
-            declared_am: None,
+        Self::with_kind(
             name,
             column_position,
-            kind: IndexKind::Gin(PersistentBTreeMap::new()),
-            included_columns: Vec::new(),
-            constraint_internal: false,
-            constraint_backing: false,
-            partial_predicate: None,
-            expression: None,
-            is_unique: false,
-            nulls_not_distinct: false,
-            descending: false,
-            nulls_first: None,
-            collation: None,
-            extra_column_positions: Vec::new(),
-            extra_orders: Vec::new(),
-            prefix_len: None,
-            extra_expressions: Vec::new(),
-            extra_collations: Vec::new(),
-        }
+            IndexKind::Gin(PersistentBTreeMap::new()),
+        )
     }
 
     /// v7.15.0 — `gin_trgm_ops`-flavoured GIN constructor. Same
@@ -4020,27 +3976,11 @@ impl Index {
     /// trigram shingles (`pg_trgm`-compatible) and the column
     /// type is `TEXT` / `VARCHAR` (not `TSVECTOR`).
     fn new_gin_trgm(name: String, column_position: usize) -> Self {
-        Self {
-            declared_am: None,
+        Self::with_kind(
             name,
             column_position,
-            kind: IndexKind::GinTrgm(PersistentBTreeMap::new()),
-            included_columns: Vec::new(),
-            constraint_internal: false,
-            constraint_backing: false,
-            partial_predicate: None,
-            expression: None,
-            is_unique: false,
-            nulls_not_distinct: false,
-            descending: false,
-            nulls_first: None,
-            collation: None,
-            extra_column_positions: Vec::new(),
-            extra_orders: Vec::new(),
-            prefix_len: None,
-            extra_expressions: Vec::new(),
-            extra_collations: Vec::new(),
-        }
+            IndexKind::GinTrgm(PersistentBTreeMap::new()),
+        )
     }
 
     /// v7.17.0 Phase 2.2 — MySQL `FULLTEXT KEY` GIN constructor.
@@ -4049,27 +3989,11 @@ impl Index {
     /// equivalent) instead of trigrams, and the column type is
     /// `TEXT` / `VARCHAR` (not `TSVECTOR`).
     fn new_gin_fulltext(name: String, column_position: usize) -> Self {
-        Self {
-            declared_am: None,
+        Self::with_kind(
             name,
             column_position,
-            kind: IndexKind::GinFulltext(PersistentBTreeMap::new()),
-            included_columns: Vec::new(),
-            constraint_internal: false,
-            constraint_backing: false,
-            partial_predicate: None,
-            expression: None,
-            is_unique: false,
-            nulls_not_distinct: false,
-            descending: false,
-            nulls_first: None,
-            collation: None,
-            extra_column_positions: Vec::new(),
-            extra_orders: Vec::new(),
-            prefix_len: None,
-            extra_expressions: Vec::new(),
-            extra_collations: Vec::new(),
-        }
+            IndexKind::GinFulltext(PersistentBTreeMap::new()),
+        )
     }
 
     /// v7.37.8(sentori Epic 5 P2)— JSONB-GIN constructor. Same
@@ -4079,27 +4003,11 @@ impl Index {
     /// lists from `Value::Json` cells(JSONB is a synonym for the
     /// same in-memory string-backed Value).
     fn new_gin_jsonb(name: String, column_position: usize) -> Self {
-        Self {
-            declared_am: None,
+        Self::with_kind(
             name,
             column_position,
-            kind: IndexKind::GinJsonb(PersistentBTreeMap::new()),
-            included_columns: Vec::new(),
-            constraint_internal: false,
-            constraint_backing: false,
-            partial_predicate: None,
-            expression: None,
-            is_unique: false,
-            nulls_not_distinct: false,
-            descending: false,
-            nulls_first: None,
-            collation: None,
-            extra_column_positions: Vec::new(),
-            extra_orders: Vec::new(),
-            prefix_len: None,
-            extra_expressions: Vec::new(),
-            extra_collations: Vec::new(),
-        }
+            IndexKind::GinJsonb(PersistentBTreeMap::new()),
+        )
     }
 
     /// v7.34.4 — descending-order iterator over `(IndexKey, locators)`

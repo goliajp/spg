@@ -419,9 +419,8 @@ impl Engine {
         // the same decision on the single-table seek; this is the third
         // copy of it, and the one a JOIN takes.
         //
-        // r1039 — it is no longer a copy: both halves (what the literal
-        // MEANS, and which key space it belongs in) come from the
-        // resolver every other seek uses.
+        // r1039 — both halves (what the literal means, and its key space)
+        // come from the resolver every other seek uses.
         let seek_keys =
             |col_pos: usize, idx: &spg_storage::Index, lits: &[&spg_sql::ast::Literal]| {
                 let mut ids = Vec::new();
@@ -448,6 +447,7 @@ impl Engine {
                 // any order-sensitive downstream deterministic).
                 ids.sort_unstable();
                 ids.dedup();
+                table.note_index_scan(idx, ids.len() as u64);
                 Some(ids)
             };
         for (i, p) in preds.iter().enumerate() {

@@ -1726,21 +1726,15 @@ impl Engine {
         };
         let peer_col = peer_col.clone();
         let mut next: Vec<usize> = Vec::new();
+        let (mut probes, mut fetched) = (0u64, 0u64);
         for tuple in pipe.working.chunks(pipe.stride) {
             cancel.check()?;
             let mut left_matched = false;
-            // r1036 — a key this index cannot represent is NOT a miss.
-            // `IndexKey` had Int, Text, Bool and Uuid and nothing else, so
-            // a `bytea` or `numeric` join key produced `None` here, fell
-            // past the `if let`, and left the row unmatched: an inner join
-            // silently dropped every row rather than answering. Hand the
-            // whole stage back instead, and let the hash join — which
-            // compares values rather than index keys — take it.
-            //
-            // r1039 gave those two types their own key spaces, so this
-            // now declines only for what really has none (float, arrays,
-            // geometry) and for a left value that cannot be expressed in
-            // the peer's space at all.
+            // r1036 — a key this index cannot represent is NOT a miss: an
+            // inner join silently dropped every such row. Hand the stage
+            // back to the hash join, which compares values. r1039 gave
+            // bytea and numeric key spaces, so this declines only for
+            // types with none (float, arrays, geometry).
             let probe_key = match tuple_value(&pipe.sources, &pipe.offsets, tuple, lpos0) {
                 Some(Value::Null) => None,
                 Some(kv) => match crate::index_access::probe_in_space(&space, &peer_col, kv) {
@@ -1750,6 +1744,7 @@ impl Engine {
                 None => None,
             };
             if let Some(key) = probe_key {
+                probes += 1;
                 for loc in idx.lookup_eq(&key) {
                     let ri = match *loc {
                         spg_storage::RowLocator::Hot(i) => i,
@@ -1775,10 +1770,10 @@ impl Engine {
                     } else {
                         cold_rows.get(ri - hot_len)
                     };
-                    let right = match right_opt {
-                        Some(r) => r,
-                        None => continue,
+                    let Some(right) = right_opt else {
+                        continue;
                     };
+                    fetched += 1;
                     // Remaining eq pairs + residual ON check on the
                     // candidate only.
                     let mut ok = true;
@@ -1846,6 +1841,7 @@ impl Engine {
                 cold_locator_map: cold_pk_map,
             }
         };
+        table.note_index_scans(idx, probes, fetched);
         pipe.advance(next, src, peer_mask.clone(), right_arity);
         Ok(true)
     }
@@ -3618,20 +3614,13 @@ impl Engine {
         // drives a join tuple. Cold locators are frozen = always visible.
         // No-op today: every hot header is frozen/committed-alive.
         let scan_snapshot = self.current_snapshot();
+        let mut walked = 0u64;
         'walk: for (key, locators) in walker {
             cancel.check()?;
             for loc in locators {
-                // v7.34.6 (mailrs prod #6) — cold-tier dispatch on the
-                // walker. Pre-v7.34.6 bailed the whole walker on the
-                // first cold locator, which is exactly the prod-803MB
-                // shape: messages at scale has older rows promoted to
-                // cold segments, so the ORDER BY id DESC walk hits a
-                // cold locator on the very first batch and the entire
-                // plan falls back to the 82ms NOT-IN scan-and-sort.
-                // `Catalog::resolve_cold_locator` reads one cold
-                // segment page + decodes the dense row body, which
-                // ports the walker's early-stop across the tier
-                // boundary at ~µs per row.
+                // v7.34.6 (mailrs prod #6) — a cold locator is resolved
+                // (one segment page) rather than bailing the walk, which
+                // at scale meets one on its first batch.
                 let left_cow: Cow<'_, Row> = match *loc {
                     spg_storage::RowLocator::Hot(i) => {
                         if !primary_table.is_row_visible(i, &scan_snapshot) {
@@ -3653,6 +3642,7 @@ impl Engine {
                         }
                     }
                 };
+                walked += 1;
                 let left: &Row<'static> = left_cow.as_ref();
                 keybuf.clear();
                 let mut left_has_null = false;
@@ -3753,6 +3743,7 @@ impl Engine {
                 }
             }
         }
+        primary_table.note_index_scan(order_index, walked);
         // Already in ORDER BY order from the walk.
         let mut output = plain_sink;
         apply_offset_and_limit(&mut output, stmt.offset_literal(), stmt.limit_literal());
