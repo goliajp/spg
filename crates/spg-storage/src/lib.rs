@@ -30,6 +30,7 @@ mod function_names;
 mod function_types;
 pub mod halfvec;
 mod home_database;
+mod index_range_walk;
 mod index_usage;
 pub mod jsonb_gin;
 pub mod keyed_redo;
@@ -3921,9 +3922,8 @@ impl Index {
         )
     }
 
-    /// v7.38.1 (L12) — a real multi-column B-tree shell. The caller
-    /// sets `extra_column_positions` before the first row enters; the
-    /// key arity is `1 + extras` from then on.
+    /// v7.38.1 (L12) — a multi-column B-tree shell; the caller sets
+    /// `extra_column_positions` before the first row enters.
     fn new_btree_multi(name: String, column_position: usize) -> Self {
         Self::with_kind(
             name,

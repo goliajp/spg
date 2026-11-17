@@ -4,6 +4,7 @@
 //! bare-SELECT entry points and drive the non-trivial SELECT shapes.
 
 mod literal_coercions;
+mod order_walk;
 mod record_fn;
 mod row_caps;
 use row_caps::{fuses_where, limit_expr, projection_cap, union_all_cap};
@@ -7898,9 +7899,8 @@ impl Engine {
         // ORDER BY whose order that IS — the same question the leading-
         // column gate asks, for the same reason.
         let order_col = cols.get(order_pos)?;
-        if crate::index_access::collated_column(order_col, table.db_collation()).is_none()
-            && !crate::collate::column_key_is_bytewise(order_col, self.sess().speaks_mysql)
-        {
+        let mysql = self.sess().speaks_mysql;
+        if !crate::index_access::walk_gives_column_order(order_col, table.db_collation(), mysql) {
             return None;
         }
         // a nullable ordering column walks too: the stream both walks feed
@@ -8152,9 +8152,8 @@ impl Engine {
         // keys are ICU sort keys, so it takes only an ORDER BY whose order
         // that is; otherwise an index's existence would reorder the answer.
         let order_col = cols.get(order_pos)?;
-        if crate::index_access::collated_column(order_col, table.db_collation()).is_none()
-            && !crate::collate::column_key_is_bytewise(order_col, self.sess().speaks_mysql)
-        {
+        let mysql = self.sess().speaks_mysql;
+        if !crate::index_access::walk_gives_column_order(order_col, table.db_collation(), mysql) {
             return None;
         }
         // v7.39.11 — a composite B-tree LEADING on the ORDER BY column
@@ -8218,9 +8217,8 @@ impl Engine {
                 if col.nullable {
                     return None;
                 }
-                if crate::index_access::collated_column(col, table.db_collation()).is_none()
-                    && !crate::collate::column_key_is_bytewise(col, self.sess().speaks_mysql)
-                {
+                let mysql = self.sess().speaks_mysql;
+                if !crate::index_access::walk_gives_column_order(col, table.db_collation(), mysql) {
                     return None;
                 }
             }
@@ -8456,7 +8454,18 @@ impl Engine {
             Ok(n)
         };
 
-        if nulls_first {
+        let (walker, nulls_can_pass) = order_walk::walk(
+            index,
+            table,
+            prefix.as_deref(),
+            stmt.where_.as_ref(),
+            &cols,
+            alias,
+            self.sess().speaks_mysql,
+            order_pos,
+            order.desc,
+        );
+        if nulls_first && nulls_can_pass {
             count += emit_null_rows(
                 &mut emitted_rows,
                 &mut eval_stack,
@@ -8468,29 +8477,6 @@ impl Engine {
             )?;
         }
 
-        // v7.39.13 — a prefix walk when the statement binds the index's
-        // leading column, the whole tree otherwise. The key is not read
-        // by the loop, so the two shapes meet as posting lists.
-        let walker: alloc::boxed::Box<dyn Iterator<Item = &spg_storage::PostingList>> =
-            match prefix.as_ref().and_then(|p| {
-                if order.desc {
-                    index.iter_prefix_desc(p).map(
-                        |it| -> alloc::boxed::Box<dyn Iterator<Item = &spg_storage::PostingList>> {
-                            alloc::boxed::Box::new(it.map(|(_, l)| l))
-                        },
-                    )
-                } else {
-                    index.iter_prefix_asc(p).map(
-                        |it| -> alloc::boxed::Box<dyn Iterator<Item = &spg_storage::PostingList>> {
-                            alloc::boxed::Box::new(it.map(|(_, l)| l))
-                        },
-                    )
-                }
-            }) {
-                Some(it) => it,
-                None if order.desc => alloc::boxed::Box::new(index.iter_desc().map(|(_, l)| l)),
-                None => alloc::boxed::Box::new(index.iter_asc().map(|(_, l)| l)),
-            };
         'walk: for locators in walker {
             if remaining == Some(0) {
                 break;
@@ -8560,7 +8546,7 @@ impl Engine {
             }
         }
 
-        if !nulls_first {
+        if !nulls_first && nulls_can_pass {
             count += emit_null_rows(
                 &mut emitted_rows,
                 &mut eval_stack,

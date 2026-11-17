@@ -588,6 +588,19 @@ impl Ord for TopNEntry {
     }
 }
 
+/// `cols` named `alias.col`, every other property kept: rebuilt from name,
+/// type and nullability alone, an enum column lost its enum and sorted by
+/// its label's text under `ORDER BY … LIMIT`.
+fn qualified_columns(alias: &str, cols: &[ColumnSchema]) -> Vec<ColumnSchema> {
+    cols.iter()
+        .map(|c| {
+            let mut c = c.clone();
+            c.name = alloc::format!("{alias}.{}", c.name);
+            c
+        })
+        .collect()
+}
+
 // v7.28 (round-22) - intermediate-row ceiling: a join whose working set
 // explodes errors instead of eating the host (mailrs watched RSS climb
 // to 7 GiB of 15 before a manual restart). The ceiling is per join
@@ -3429,8 +3442,7 @@ impl Engine {
             .as_deref()
             .unwrap_or(from.primary.name.as_str())
             .to_string();
-        // Walker eligibility — single-key ORDER BY on a btree-indexed
-        // primary column.
+        // walker eligibility: one ORDER BY key, on an indexed primary column
         if stmt.order_by.len() != 1 {
             return Ok(None);
         }
@@ -3453,7 +3465,14 @@ impl Engine {
         let Some(order_index) = primary_table.index_on(order_col_pos) else {
             return Ok(None);
         };
-        if !matches!(order_index.kind, spg_storage::IndexKind::BTree(_)) {
+        let mysql = self.sess().speaks_mysql;
+        if !matches!(order_index.kind, spg_storage::IndexKind::BTree(_))
+            || !crate::index_access::walk_gives_column_order(
+                &primary_cols[order_col_pos],
+                primary_table.db_collation(),
+                mysql,
+            )
+        {
             return Ok(None);
         }
         // Peer side: same materialise + prune as the heap streamer.
@@ -3471,21 +3490,8 @@ impl Engine {
             Self::null_out_unreferenced(&mut peer_rows, &peer_cols, &peer_alias, &needed);
         }
         budget.charge(approx_rows_bytes(&peer_rows))?;
-        let mut combined_schema: Vec<ColumnSchema> = Vec::new();
-        for col in &primary_cols {
-            combined_schema.push(ColumnSchema::new(
-                alloc::format!("{primary_alias}.{}", col.name),
-                col.ty,
-                col.nullable,
-            ));
-        }
-        for col in &peer_cols {
-            combined_schema.push(ColumnSchema::new(
-                alloc::format!("{peer_alias}.{}", col.name),
-                col.ty,
-                col.nullable,
-            ));
-        }
+        let mut combined_schema = qualified_columns(&primary_alias, &primary_cols);
+        combined_schema.extend(qualified_columns(&peer_alias, &peer_cols));
         // a joined WHERE / ON is the predicate a single-table SELECT carries:
         // it needs the catalog (a `::regclass` cast), the session
         // (`current_setting`) and the dialect (how text compares)
@@ -3597,9 +3603,7 @@ impl Engine {
                     && !crate::joinfold::expr_references_any_other_alias(e, &primary_alias)
             });
         let mut outer_memo = memoize::MemoizeCache::default();
-        // Walker drive: walk primary via btree index in ORDER BY
-        // direction. Rows arrive already sorted; plain_sink + early
-        // stop replaces the heap.
+        // rows arrive in ORDER BY order, so an early stop replaces the heap
         let walker: alloc::boxed::Box<
             dyn Iterator<Item = (&spg_storage::IndexKey, &spg_storage::PostingList)>,
         > = if order.desc {
@@ -3608,11 +3612,7 @@ impl Engine {
             alloc::boxed::Box::new(order_index.iter_asc())
         };
         let primary_table_name = primary_table.schema().name.clone();
-        // Phase C.3 step 2b — MVCC read gate for the streamed-join
-        // walker's primary. Snapshot computed once; a hot primary row
-        // this snapshot cannot see is skipped so a dead/old version never
-        // drives a join tuple. Cold locators are frozen = always visible.
-        // No-op today: every hot header is frozen/committed-alive.
+        // a primary row this snapshot cannot see drives no join tuple
         let scan_snapshot = self.current_snapshot();
         let mut walked = 0u64;
         'walk: for (key, locators) in walker {
@@ -3846,21 +3846,8 @@ impl Engine {
         }
         budget.charge(approx_rows_bytes(&peer_rows))?;
         let primary_cols = primary_table.schema().columns.clone();
-        let mut combined_schema: Vec<ColumnSchema> = Vec::new();
-        for col in &primary_cols {
-            combined_schema.push(ColumnSchema::new(
-                alloc::format!("{primary_alias}.{}", col.name),
-                col.ty,
-                col.nullable,
-            ));
-        }
-        for col in &peer_cols {
-            combined_schema.push(ColumnSchema::new(
-                alloc::format!("{peer_alias}.{}", col.name),
-                col.ty,
-                col.nullable,
-            ));
-        }
+        let mut combined_schema = qualified_columns(&primary_alias, &primary_cols);
+        combined_schema.extend(qualified_columns(&peer_alias, &peer_cols));
         // a joined WHERE / ON is the predicate a single-table SELECT carries:
         // it needs the catalog (a `::regclass` cast), the session
         // (`current_setting`) and the dialect (how text compares)

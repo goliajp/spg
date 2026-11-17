@@ -1,8 +1,10 @@
 //! Index-access planning — B-tree equality seeks, PK fast paths, GIN /
 //! trigram / NSW-vector lookups, and the `col = literal` helpers behind
-//! them. Split out of `lib.rs` (v7.32 engine modularisation). Pure
-//! planners over (WHERE/ORDER expr, schema, catalog, table): they return
-//! candidate row indices/locators or `None` to fall back to a scan.
+//! them. Pure planners over (WHERE/ORDER expr, schema, catalog, table):
+//! they return candidate row indices/locators or `None` to scan.
+
+mod walk_bounds;
+pub(crate) use walk_bounds::{walk_bounds, walk_gives_column_order};
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -120,9 +122,7 @@ pub(crate) fn try_nsw_knn(
     }
 }
 
-/// Lower bound on the over-fetch pool when WHERE is present — even
-/// for tiny `LIMIT 1` queries we keep enough candidates to absorb a
-/// few WHERE rejections.
+/// The least kNN over-fetch under a WHERE, so `LIMIT 1` survives rejections.
 const NSW_OVER_FETCH_FLOOR: usize = 32;
 
 /// v7.34.5 — drive the row scan via a BTree index walk in the
@@ -196,9 +196,7 @@ pub(crate) fn try_pk_walk_top_n<'a>(
         .position(|s| s.name.eq_ignore_ascii_case(&col.name))?;
     // The B-tree walks in byte order, or a locale-collated column's ICU
     // sort-key order; any other collation's order is not the walk's.
-    if collated_column(schema_cols.get(col_pos)?, table.db_collation()).is_none()
-        && !crate::collate::column_key_is_bytewise(schema_cols.get(col_pos)?, mysql)
-    {
+    if !walk_gives_column_order(schema_cols.get(col_pos)?, table.db_collation(), mysql) {
         return None;
     }
     // v7.38.1 (L12) — a composite B-tree leading on the ORDER BY column
