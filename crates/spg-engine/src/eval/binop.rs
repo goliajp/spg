@@ -1428,6 +1428,19 @@ fn apply_native(
         // Array operands claim && / @> / <@ before the inet / JSON
         // interpretations: ARRAY[1,2] && ARRAY[2,3] is the overlap
         // test, ARRAY[1,2,3] @> ARRAY[2] the containment test.
+        // an array kept as element text, beside its kind or an array literal
+        BinOp::JsonContains | BinOp::JsonContainedBy | BinOp::InetOverlap
+            if let Some((a, b)) = super::elem_array_calls::operands(&l, &r) =>
+        {
+            let has = |xs: &[Option<alloc::string::String>], y: &Option<alloc::string::String>| {
+                y.is_some() && xs.contains(y)
+            };
+            Ok(Value::Bool(match op {
+                BinOp::JsonContains => b.iter().all(|y| has(&a, y)),
+                BinOp::JsonContainedBy => a.iter().all(|y| has(&b, y)),
+                _ => a.iter().any(|y| has(&b, y)),
+            }))
+        }
         BinOp::JsonContains
             if array_scalar_elems(&l).is_some() && array_scalar_elems(&r).is_some() =>
         {

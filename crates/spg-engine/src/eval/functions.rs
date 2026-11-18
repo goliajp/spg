@@ -392,6 +392,9 @@ pub(crate) fn apply_function(
     } else {
         alloc::borrow::Cow::Borrowed(name)
     };
+    if let Some(out) = super::elem_array_calls::call(&name, args, ctx) {
+        return out;
+    }
     if let Some(out) = crate::array_shape::call(&name, args, ctx) {
         return out;
     }

@@ -37,6 +37,7 @@ mod collations;
 mod datetime;
 mod datetime_array;
 pub(crate) mod dml_session;
+mod elem_array_calls;
 mod encoding;
 mod encodings;
 mod field_assign;
@@ -4584,6 +4585,10 @@ fn eval_array_slice_arm(
         Value::TextArray(items) => {
             let (s, e) = window(items.len(), lo_b, hi_b);
             Ok(Value::TextArray(items[s..e].to_vec()))
+        }
+        Value::ElemArray(el, items) => {
+            let (s, e) = window(items.len(), lo_b, hi_b);
+            Ok(Value::ElemArray(el, items[s..e].to_vec()))
         }
         Value::IntArray(items) => {
             let (s, e) = window(items.len(), lo_b, hi_b);

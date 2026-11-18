@@ -1232,11 +1232,13 @@ fn function_return_shape(
         {
             (ty, true)
         }
-        // a varchar array keeps its type; it is held as text
-        "array_append" | "array_remove" | "array_cat"
-            if first.as_ref().is_some_and(|f| f.ty == DataType::VarcharArray) =>
+        // a varchar array, or one kept as element text, keeps its type
+        "array_append" | "array_remove" | "array_cat" | "array_replace" | "array_reverse"
+        | "array_sort" | "trim_array" | "array_shuffle" | "array_sample"
+            if let Some(ty @ (DataType::VarcharArray | DataType::ElemArray(_))) =
+                first.as_ref().map(|f| f.ty) =>
         {
-            (DataType::VarcharArray, true)
+            (ty, true)
         }
         // Time-of-now → engine clock literals.
         "now"
@@ -1480,8 +1482,7 @@ fn function_return_shape(
                 Some(DataType::Uuid) => DataType::UuidArray,
                 Some(DataType::Numeric { .. }) => DataType::NumericArray,
                 Some(DataType::Float) => DataType::FloatArray,
-                // v7.40.0 — PG 18.6: `ARRAY[1.5::real]` is `real[]`,
-                // not `double precision[]` (measured).
+                // `ARRAY[1.5::real]` is `real[]`, not `double precision[]`
                 Some(DataType::Real) => DataType::RealArray,
                 Some(DataType::Time) => DataType::TimeArray,
                 Some(DataType::TimeTz) => DataType::TimeTzArray,
@@ -1494,6 +1495,7 @@ fn function_return_shape(
                 Some(DataType::Jsonb) => DataType::JsonbArray,
                 Some(DataType::Bytes) => DataType::BytesArray,
                 Some(DataType::Interval) => DataType::IntervalArray,
+                Some(DataType::Name) => DataType::ElemArray(spg_storage::ArrayElem::Name),
                 // arrays stack into one more dimension
                 Some(DataType::IntArray) => DataType::IntArray2D,
                 Some(DataType::BigIntArray) => DataType::BigIntArray2D,
