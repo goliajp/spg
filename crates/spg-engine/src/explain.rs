@@ -560,7 +560,9 @@ fn index_name_for_cond(engine: &Engine, table: &str, alias: &str, cond: &Expr) -
                 column_of(lhs, out);
                 column_of(rhs, out);
             }
-            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => column_of(expr, out),
+            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::InList { expr, .. } => {
+                column_of(expr, out)
+            }
             _ => {}
         }
     }
@@ -589,8 +591,7 @@ fn index_name_for_cond(engine: &Engine, table: &str, alias: &str, cond: &Expr) -
             continue;
         };
         if let Some(idx) = t.indices().iter().find(|i| {
-            // v7.38.1 (L12) — a composite B-tree leading on the column
-            // seeks it too (prefix descent), so the mirror must say so.
+            // a composite B-tree leading on the column seeks it too
             i.column_position == pos
                 && matches!(
                     i.kind,
@@ -759,8 +760,7 @@ fn scan_node(
         // goes to Index Cond, everything else to a Filter line beneath it.
         let a = alias.unwrap_or(name);
         let split = where_.map(|w| split_index_cond(engine, name, a, w));
-        // v7.39 (round 551) — name the index that actually serves the
-        // condition, not the table's first BTree one.
+        // the index that serves the condition, not the table's first B-tree
         let idx_name = split
             .as_ref()
             .and_then(|(cond, _)| cond.as_ref().copied())

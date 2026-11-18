@@ -93,12 +93,30 @@ fn a_folded_constant_of_the_column_type_still_seeks() {
             "{sql}"
         );
     }
-    // the plan names the wrong index for an IN list, so only its shape and
-    // condition are pinned here
-    let plan = ok(
-        &mut s,
-        "explain (costs off) select id from cf where s in ('x7'::text, 'x8')",
-    );
-    assert!(plan[0].starts_with("Index Scan using "), "{plan:?}");
-    assert_eq!(plan[1], "  Index Cond: (s = ANY ('{x7,x8}'::text[]))");
+    // an IN list names the index on its column, not the primary key
+    for (list, index, cond) in [
+        (
+            "s in ('x7'::text, 'x8')",
+            "cf_s",
+            "(s = ANY ('{x7,x8}'::text[]))",
+        ),
+        (
+            "v in ('y7', 'y8')",
+            "cf_v",
+            "((v)::text = ANY ('{y7,y8}'::text[]))",
+        ),
+    ] {
+        let plan = ok(
+            &mut s,
+            &format!("explain (costs off) select id from cf where {list}"),
+        );
+        assert_eq!(
+            plan,
+            [
+                format!("Index Scan using {index} on cf"),
+                format!("  Index Cond: {cond}")
+            ],
+            "{list}"
+        );
+    }
 }
