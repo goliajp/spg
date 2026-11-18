@@ -121,6 +121,7 @@ mod e2e_bytea_round261;
 mod e2e_bytea_round36;
 mod e2e_c09_round662;
 mod e2e_cardinality_violation;
+mod e2e_case_by_collation_920;
 mod e2e_case_coalesce_types_round237;
 mod e2e_casefold;
 mod e2e_cash_words;

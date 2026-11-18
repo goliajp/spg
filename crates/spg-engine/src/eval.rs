@@ -31,6 +31,7 @@ pub(crate) mod cast;
 pub mod compiled;
 mod user_types;
 pub(crate) use user_types::{apply_domain_constraints, apply_enum_cast};
+mod case_rules;
 mod collation_use;
 mod collations;
 mod datetime;
@@ -3368,6 +3369,20 @@ fn eval_function_call_arm(
         && let Some(row_type) = crate::row_typeof::answer(args, ctx)
     {
         return Ok(row_type);
+    }
+    // case mapped by the argument's collation
+    if let [arg] = args
+        && !ctx.mysql_dialect
+        && let Some(op) = ["upper", "lower", "initcap", "casefold"]
+            .into_iter()
+            .find(|n| name.eq_ignore_ascii_case(n))
+        && let Some(rules) = case_rules::of(arg, ctx)
+    {
+        let v = eval_expr(arg, row, ctx)?;
+        if let Some(mapped) = case_rules::apply(op, &v, rules) {
+            return Ok(mapped);
+        }
+        return apply_function(name, &[v], ctx);
     }
     if let Some(answer) = session_calls::zoned_call(name, args, row, ctx) {
         return answer;
