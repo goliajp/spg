@@ -69,18 +69,25 @@ impl Engine {
     pub(crate) fn rewrite_for_run(&self, stmt: &mut Statement) {
         self.fold_zone_casts(stmt);
         self.bind_type_names(stmt);
+        if let Statement::Select(q) = stmt {
+            self.bind_vector_literals(q);
+        }
     }
 
     /// The same for a prepared SELECT shared between executions, copied
     /// only when there is something to rewrite.
     pub(crate) fn run_ready<'s>(&self, s: &'s SelectStatement) -> Cow<'s, SelectStatement> {
         let folded = self.zone_folded(s);
-        if !self.holds_user_types() {
+        let vectors = super::vector_literals::may_bind(s);
+        if !self.holds_user_types() && !vectors {
             return folded;
         }
         let mut owned = folded.into_owned();
         let cat = self.active_catalog();
         let _ = crate::substitute::walk_select_exprs_mut(&mut owned, &mut |e| bind_casts(e, cat));
+        if vectors {
+            self.bind_vector_literals(&mut owned);
+        }
         Cow::Owned(owned)
     }
 

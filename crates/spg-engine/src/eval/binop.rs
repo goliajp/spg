@@ -376,9 +376,20 @@ pub(crate) fn apply_binary_by_ref(
             _ => return Ok(None),
         }
     }
-    // Integer arithmetic answered here, by the same `arith` / `div_op` /
-    // `mod_op` / `int_div_op` the bottom of `apply_binary` calls, without
-    // walking its guards for other types.
+    // two f32 vectors are measured where they lie, not copied first
+    if let (Value::Vector(_), Value::Vector(_)) = (l, r) {
+        let sym = match op {
+            BinOp::L2Distance => "<->",
+            BinOp::InnerProduct => "<#>",
+            BinOp::CosineDistance => "<=>",
+            _ => "",
+        };
+        if let Some(measured) = super::pgvector::operator(sym, l, r) {
+            return measured.map(Some);
+        }
+    }
+    // integer arithmetic by the `arith` / `div_op` / `mod_op` /
+    // `int_div_op` the owning path calls, past its guards for other types
     let int_operand = |v: &Value<'_>| match v {
         Value::SmallInt(n) => Some(Value::SmallInt(*n)),
         Value::Int(n) => Some(Value::Int(*n)),
@@ -3600,18 +3611,11 @@ fn sqrt_newton(x: f64) -> f64 {
     libm::sqrt(x)
 }
 
-/// v7.37.7 C.1.7 — PG integer modulo. PG's `%` (like C and the SQL
-/// `mod()` function) is truncated-division remainder: the result takes
-/// the sign of the DIVIDEND, so `-5 % 3 = -2`, not the Euclidean `1`.
-/// That is exactly Rust's native `%`; `wrapping_rem` is used so the
-/// `i64::MIN % -1` corner returns 0 instead of panicking. Division by
-/// zero surfaces as `DivisionByZero` so callers see the same error
-/// variant for `/` and `%`.
+/// PG's `%`: the truncated remainder (`-5 % 3 = -2`), with the error
+/// `/` raises for a zero divisor.
 fn mod_op(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, EvalError> {
-    // v7.39 (round 779 audit, F2) — the float arm below is an SPG
-    // SUPERSET: PG resolves `%` over numeric / integer only (measured:
-    // `5.5::float8 % 2::float8` is "operator does not exist" there).
-    // §9-ledgered; the spelling MySQL callers expect.
+    // the float arm is an SPG superset (PG has no float8 % float8), the
+    // spelling MySQL callers expect
     let any_float = matches!(l.data_type(), Some(DataType::Float))
         || matches!(r.data_type(), Some(DataType::Float));
     if any_float {
@@ -3622,21 +3626,16 @@ fn mod_op(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, EvalEr
         }
         return Ok(Value::Float(a % b));
     }
-    // 9.0.0 — a zero divisor is checked HERE, the way `div_op` checks it.
-    // It used to be recovered from the message `arith` produced, by
-    // reading any type error that mentioned `%` as a zero divide — so
-    // `'x' % 'y'` answered `division by zero` instead of naming the
-    // operator it could not find. Found measuring pg_trgm's `%`.
+    // 9.0.0 — a zero divisor is checked here, as `div_op` does; read off
+    // `arith`'s message, `'x' % 'y'` answered `division by zero`
     if matches!(
         r,
         Value::SmallInt(0) | Value::Int(0) | Value::BigInt(0) | Value::Numeric { scaled: 0, .. }
     ) {
         return Err(EvalError::DivisionByZero);
     }
-    // `arith()` is integer-only when the float fast path above didn't
-    // match; both closures take `i64`. `wrapping_rem` is truncated
-    // remainder (sign of the dividend, matching PG / C / `mod()`) and
-    // is panic-free including the `i64::MIN % -1` overflow corner.
+    // `wrapping_rem`: the dividend's sign, as PG has it, and no panic at
+    // `i64::MIN % -1`
     arith(
         l,
         r,

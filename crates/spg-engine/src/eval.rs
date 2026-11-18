@@ -5104,9 +5104,8 @@ pub fn eval_expr(
         return Err(EvalError::StackDepthExceeded);
     }
     match expr {
-        // a collation does not change the VALUE, only what comparing it means. So evaluation is the
-        // inner expression's, and the collation is read by the comparison sites rather than here.
-        // An arm rather than a traversal join, because that is a decision and not a walk.
+        // a collation changes what comparing a value means, not the value: the comparison
+        // sites read it
         Expr::Collate {
             expr, collation, ..
         } => {
@@ -5121,9 +5120,7 @@ pub fn eval_expr(
         Expr::AggregateOrdered { .. } => Err(EvalError::TypeMismatch {
             detail: "aggregate ORDER BY is only valid inside an aggregating SELECT".into(),
         }),
-        // A named argument is only meaningful inside a call, where the callee's
-        // parameter names give it a slot. Anywhere else it is a syntax error,
-        // and saying so beats silently evaluating it as if the name were absent.
+        // a named argument means something only inside a call; anywhere else it is an error
         Expr::NamedArg { name, .. } => Err(EvalError::TypeMismatch {
             detail: alloc::format!("named argument \"{name}\" is only valid in a function call"),
         }),
@@ -5168,10 +5165,8 @@ pub fn eval_expr(
             }
             apply_unary(*op, v)
         }
-        // MariaDB reads both sides of AND / OR as truth values (`1 AND 2` is 1, measured).
-        // apply_binary has no dialect, so the coercion happens here, where it does. The body is
-        // out-of-line: `eval_expr` is the recursive frame the 768 KiB stack-depth budget is tuned
-        // against, and locals added here cost one nesting level each (the round-305 frame cliff).
+        // every body out of line: this is the recursive frame the 768 KiB stack
+        // budget is tuned against, and a local here costs a nesting level
         Expr::UserOperator { name, left, right } => {
             crate::user_operators::eval(name, left.as_deref(), right, row, ctx)
         }
@@ -5191,11 +5186,15 @@ pub fn eval_expr(
         {
             eval_mysql_connective(lhs, *op, rhs, row, ctx)
         }
-        // v7.39 (round 620/621) — the unknown-literal resolution and the
-        // short circuit, both out of line. Placed AFTER the MySQL arm so the
-        // dialect keeps its own reading of these connectives.
+        // v7.39 (round 620/621) — out of line, and after the MySQL arm,
+        // which reads these connectives its own way
         Expr::Binary { lhs, op, rhs } if matches!(op, BinOp::And | BinOp::Or) => {
             eval_connective(lhs, *op, rhs, row, ctx)
+        }
+        Expr::Binary { lhs, op, rhs }
+            if !ctx.mysql_dialect && binop::vectors::column_distance(*op, lhs, rhs) =>
+        {
+            binop::vectors::distance_in_place(*op, lhs, rhs, row, ctx)
         }
         Expr::Binary { lhs, op, rhs } => {
             // a plain comparison reads its operands borrowed; NUMERIC, INTERVAL and

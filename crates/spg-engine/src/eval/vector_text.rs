@@ -29,6 +29,7 @@ pub fn format_vector(cells: &[f32]) -> String {
 
 /// `s` as a vector, or as a halfvec's elements rounded to half precision.
 pub(crate) fn read_vector(s: &str, half: bool) -> Result<Vec<f32>, EvalError> {
+    crate::bump_counter!(crate::cost_counters::VECTOR_TEXT_PARSES);
     let ty = if half { "halfvec" } else { "vector" };
     // the SQLSTATE follows from the sentence (`sqlstate`); a refusal that is
     // no RAISE keeps the literal's position

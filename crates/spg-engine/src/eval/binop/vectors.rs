@@ -224,3 +224,57 @@ pub(crate) fn apply(
         Value::Vector(Cow::Owned(out))
     }))
 }
+
+/// Whether `lhs op rhs` is a vector distance between a column and a vector
+/// literal, which [`distance_in_place`] measures without copying either.
+pub(crate) fn column_distance(op: BinOp, lhs: &Expr, rhs: &Expr) -> bool {
+    use spg_sql::ast::Literal;
+    let column_and_vector = |a: &Expr, b: &Expr| {
+        matches!(a, Expr::Column(_)) && matches!(b, Expr::Literal(Literal::Vector(_)))
+    };
+    matches!(
+        op,
+        BinOp::L2Distance | BinOp::InnerProduct | BinOp::CosineDistance
+    ) && (column_and_vector(lhs, rhs) || column_and_vector(rhs, lhs))
+}
+
+/// `lhs op rhs` for the shape [`column_distance`] admits, reading the row's
+/// vector and the literal where they lie. Neither side has an effect, so a
+/// cell that is no f32 vector is measured as any other operands are.
+#[inline(never)]
+pub(crate) fn distance_in_place(
+    op: BinOp,
+    lhs: &Expr,
+    rhs: &Expr,
+    row: &spg_storage::Row<'static>,
+    ctx: &crate::eval::EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
+    use spg_sql::ast::Literal;
+    let (column, v, literal_left) = match (lhs, rhs) {
+        (Expr::Literal(Literal::Vector(v)), column) => (column, v, true),
+        (column, Expr::Literal(Literal::Vector(v))) => (column, v, false),
+        _ => unreachable!("admitted by column_distance"),
+    };
+    let cell = crate::eval::resolve::eval_expr_cow(column, row, ctx)?;
+    let literal = Value::Vector(Cow::Borrowed(v.as_slice()));
+    let (l, r) = if literal_left {
+        (&literal, cell.as_ref())
+    } else {
+        (cell.as_ref(), &literal)
+    };
+    let sym = match op {
+        BinOp::L2Distance => "<->",
+        BinOp::InnerProduct => "<#>",
+        _ => "<=>",
+    };
+    if let Some(measured) = crate::eval::pgvector::operator(sym, l, r) {
+        return measured;
+    }
+    let (literal, cell) = (Value::Vector(Cow::Owned(v.clone())), cell.into_owned());
+    let (l, r) = if literal_left {
+        (literal, cell)
+    } else {
+        (cell, literal)
+    };
+    super::apply_binary(op, l, r)
+}

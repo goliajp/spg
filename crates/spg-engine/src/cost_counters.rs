@@ -32,3 +32,5 @@ pub static BUILTIN_ACL_CHECKS: AtomicU64 = AtomicU64::new(0);
 pub static PGVECTOR_NAME_LOOKUPS: AtomicU64 = AtomicU64::new(0);
 /// Built-in names looked up for their number in the function dispatch.
 pub static BUILTIN_NAME_LOOKUPS: AtomicU64 = AtomicU64::new(0);
+/// Texts read as a vector or a halfvec.
+pub static VECTOR_TEXT_PARSES: AtomicU64 = AtomicU64::new(0);

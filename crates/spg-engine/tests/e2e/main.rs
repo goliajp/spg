@@ -1177,6 +1177,7 @@ mod e2e_values_setop_v7411;
 mod e2e_varbit_round33;
 mod e2e_variadic_array_round100;
 mod e2e_varlena_round34;
+mod e2e_vector_literal_920;
 mod e2e_view_check_option_round132;
 mod e2e_view_columns_round268;
 mod e2e_view_deparse_layout_900;

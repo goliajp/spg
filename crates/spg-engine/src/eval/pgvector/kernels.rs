@@ -33,12 +33,21 @@ pub(super) fn fma(acc: f32, x: f32, y: f32) -> f32 {
 /// and then halved twice; with `quads`, a four-lane pass over what the
 /// eight lanes leave runs on the folded four first. The rest is added
 /// one at a time.
-fn lanes(n: usize, quads: bool, mut term: impl FnMut(f32, usize) -> f32) -> f32 {
+/// `fused`, when given, is the eight lanes already summed by the CPU.
+fn lanes(
+    n: usize,
+    quads: bool,
+    fused: Option<[f32; 8]>,
+    mut term: impl FnMut(f32, usize) -> f32,
+) -> f32 {
     let main = n / 8 * 8;
-    let mut v = [0f32; 8];
-    for i in 0..main {
-        v[i % 8] = term(v[i % 8], i);
-    }
+    let v = fused.unwrap_or_else(|| {
+        let mut v = [0f32; 8];
+        for i in 0..main {
+            v[i % 8] = term(v[i % 8], i);
+        }
+        v
+    });
     let mut w = [v[0] + v[4], v[1] + v[5], v[2] + v[6], v[3] + v[7]];
     let end = if quads {
         main + (n - main) / 4 * 4
@@ -64,13 +73,14 @@ pub(super) enum Layout {
 }
 
 impl Layout {
-    fn sum(self, n: usize, term: impl FnMut(f32, usize) -> f32) -> f32 {
-        lanes(n, matches!(self, Self::Vector), term)
+    fn sum(self, n: usize, fused: Option<[f32; 8]>, term: impl FnMut(f32, usize) -> f32) -> f32 {
+        lanes(n, matches!(self, Self::Vector), fused, term)
     }
 
     /// The squared Euclidean distance.
     pub(super) fn l2_squared(self, a: &[f32], b: &[f32]) -> f32 {
-        self.sum(a.len(), |s, i| {
+        let fused = spg_storage::fused_lanes::fused_lanes8(a, b, true);
+        self.sum(a.len(), fused, |s, i| {
             let d = a[i] - b[i];
             fma(s, d, d)
         })
@@ -78,7 +88,8 @@ impl Layout {
 
     /// The dot product.
     pub(super) fn dot(self, a: &[f32], b: &[f32]) -> f32 {
-        self.sum(a.len(), |s, i| fma(s, a[i], b[i]))
+        let fused = spg_storage::fused_lanes::fused_lanes8(a, b, false);
+        self.sum(a.len(), fused, |s, i| fma(s, a[i], b[i]))
     }
 
     /// One minus the cosine of the angle, NaN for a zero vector.
@@ -92,7 +103,7 @@ impl Layout {
 
     /// The taxicab distance.
     pub(super) fn l1(self, a: &[f32], b: &[f32]) -> f32 {
-        self.sum(a.len(), |s, i| s + (a[i] - b[i]).abs())
+        self.sum(a.len(), None, |s, i| s + (a[i] - b[i]).abs())
     }
 
     /// The Euclidean norm, summed in f64.
@@ -125,6 +136,37 @@ impl Layout {
             "cosine_distance" => self.cosine(a, b),
             "l1_distance" => f64::from(self.l1(a, b)),
             _ => libm::acos(f64::from(self.dot(a, b)).clamp(-1.0, 1.0)) / core::f64::consts::PI,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Layout, fma, lanes};
+    use alloc::vec::Vec;
+
+    /// The CPU's fused lanes give each sum bit for bit what the emulated
+    /// fma gives, over every dimension count with whole eights and a tail.
+    #[test]
+    fn the_fused_lanes_sum_as_the_emulated_ones() {
+        let mut seed: u64 = 1;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            #[allow(clippy::cast_precision_loss)]
+            let u = (seed >> 40) as f32 / (1u64 << 24) as f32;
+            u * 200.0 - 100.0
+        };
+        for n in 1..300 {
+            let a: Vec<f32> = (0..n).map(|_| next()).collect();
+            let b: Vec<f32> = (0..n).map(|_| next()).collect();
+            let l2 = lanes(n, true, None, |s, i| fma(s, a[i] - b[i], a[i] - b[i]));
+            let dot = lanes(n, true, None, |s, i| fma(s, a[i], b[i]));
+            assert_eq!(
+                Layout::Vector.l2_squared(&a, &b).to_bits(),
+                l2.to_bits(),
+                "{n}"
+            );
+            assert_eq!(Layout::Vector.dot(&a, &b).to_bits(), dot.to_bits(), "{n}");
         }
     }
 }

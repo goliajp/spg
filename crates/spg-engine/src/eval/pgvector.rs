@@ -1,7 +1,5 @@
-//! pgvector 0.8's functions over `vector`, `halfvec` and `bit`, and its
-//! distance operators `<->`, `<#>`, `<=>`, `<+>`, `<~>`, `<%>`, with the
-//! overload PostgreSQL picks for a call's argument types. Values and
-//! refusals match PG 18 with pgvector 0.8.7.
+//! pgvector 0.8's functions and distance operators over `vector`, `halfvec`
+//! and `bit`, with PG 18 + pgvector 0.8.7's overloads, values and refusals.
 
 mod arrays;
 mod kernels;
@@ -146,6 +144,12 @@ pub(crate) fn operator(
         _ => None,
     };
     let (lh, rh) = (half(l)?, half(r)?);
+    // two f32 vectors are measured where they lie, not copied for every row
+    if let (Value::Vector(a), Value::Vector(b)) = (l, r)
+        && a.len() == b.len()
+    {
+        return Some(Ok(Value::Float(Layout::Vector.measure(how, a, b))));
+    }
     let half = lh || rh;
     let layout = if half { Layout::Half } else { Layout::Vector };
     Some(pair(l, r, half).map(|(a, b)| Value::Float(layout.measure(how, &a, &b))))
@@ -188,11 +192,10 @@ pub(crate) fn operator_beside(
 
 /// PostgreSQL's refusal of a call no overload, or more than one, takes.
 fn refused(why: &Refusal, name: &str, types: &[Option<DataType>]) -> EvalError {
-    let shown: Vec<String> = types
+    let shown = types
         .iter()
-        .map(|t| crate::conversions::pg_type_name_for_error_opt(*t))
-        .collect();
-    let shown = shown.join(", ");
+        .map(|t| crate::conversions::pg_type_name_for_error_opt(*t));
+    let shown = shown.collect::<Vec<String>>().join(", ");
     EvalError::TypeMismatch {
         detail: match why {
             Refusal::Missing => alloc::format!(
@@ -214,8 +217,7 @@ pub(crate) fn call(name: &str, args: &[Value<'_>]) -> Option<Result<Value<'stati
         return None;
     }
     let types: Vec<Option<DataType>> = args.iter().map(Value::data_type).collect();
-    // a NULL carries no type: a bare one was resolved before evaluation,
-    // a typed one is taken to fit
+    // a bare NULL was resolved before evaluation; a typed one is taken to fit
     let resolved = signatures::resolve(name, &types);
     if resolved != Err(Refusal::Missing) && args.iter().any(Value::is_null) {
         return Some(Ok(Value::Null));
@@ -236,8 +238,7 @@ fn evaluate(name: &str, params: &[P], args: &[Value<'_>]) -> Result<Value<'stati
         Value::SmallInt(n) => i32::from(n),
         _ => unreachable!("resolved as an integer"),
     };
-    // a typmod of -1 declares no dimension count
-    let dim = || u32::try_from(int(1)).unwrap_or(0);
+    let dim = || u32::try_from(int(1)).unwrap_or(0); // a typmod of -1: no dimension count
     let stem = name
         .strip_prefix("vector_")
         .or_else(|| name.strip_prefix("halfvec_"))
@@ -320,10 +321,9 @@ fn null(a: &Expr) -> bool {
     }
 }
 
-/// The arguments of a call to one of pgvector's functions with each
-/// untyped literal, or bare NULL, cast to the type PostgreSQL reads it
-/// as, or the refusal of the call; `None` without one, or a NULL, to
-/// choose the overload by, and when there is nothing to cast.
+/// A pgvector call's arguments, each untyped literal or bare NULL cast to
+/// the type PostgreSQL reads it as, or the call's refusal; `None` when
+/// there is nothing to cast.
 fn typed_call(
     name: &str,
     args: &[Expr],

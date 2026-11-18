@@ -4,6 +4,7 @@
 mod alter;
 pub(crate) mod anon_record;
 pub(crate) mod type_names;
+mod vector_literals;
 
 use alloc::string::String;
 

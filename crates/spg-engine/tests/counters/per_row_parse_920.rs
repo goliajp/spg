@@ -98,3 +98,46 @@ fn only_a_date_or_time_target_looks_for_a_relative_word() {
     );
     assert_eq!(plain, 0, "a text target never asks");
 }
+
+#[test]
+fn a_query_vector_is_read_once_not_once_per_row() {
+    let _one_at_a_time = crate::one_at_a_time();
+    let mut e = Engine::new();
+    e.execute("CREATE TABLE kv (id INT, v vector(3))").unwrap();
+    let c = &spg_engine::cost_counters::VECTOR_TEXT_PARSES;
+    let stored = moved(
+        c,
+        &mut e,
+        "INSERT INTO kv SELECT g, ('[' || g || ',1,2]')::vector FROM generate_series(1, 200) g",
+    );
+    if !crate::counting("vector text", stored >= 200) {
+        return;
+    }
+    for sql in [
+        "SELECT id FROM kv ORDER BY v <-> '[3,1,2]' LIMIT 3",
+        "SELECT id FROM kv ORDER BY v <=> '[3,1,2]'::vector LIMIT 3",
+        "SELECT count(*) FROM kv WHERE '[3,1,2]' <-> v < 10",
+    ] {
+        let read = moved(c, &mut e, sql);
+        assert!(read <= 1, "{sql}: read the query vector {read} times");
+    }
+    // the extended protocol's prepared statement, bound once and run again
+    let sql = "SELECT id FROM kv ORDER BY v <-> '[3,1,2]' LIMIT 3";
+    let spg_sql::ast::Statement::Select(prepared) = spg_sql::parser::parse_statement(sql).unwrap()
+    else {
+        panic!("a SELECT");
+    };
+    let before = c.load(Relaxed);
+    let none = spg_engine::CancelToken::none();
+    e.execute_readonly_select_streaming_prepared(&prepared, none, |_| Ok(()))
+        .unwrap();
+    assert!(c.load(Relaxed) - before <= 1, "the prepared query too");
+    let before = c.load(Relaxed);
+    e.execute_readonly_select_streaming(
+        "SELECT id FROM kv ORDER BY v <#> '[3,1,2]' LIMIT 3",
+        spg_engine::CancelToken::none(),
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert!(c.load(Relaxed) - before <= 1, "the streamed query too");
+}

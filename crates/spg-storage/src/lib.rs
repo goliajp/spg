@@ -28,6 +28,7 @@ mod event_triggers;
 pub mod fts_simple;
 mod function_names;
 mod function_types;
+pub mod fused_lanes;
 pub mod halfvec;
 mod home_database;
 mod index_range_walk;
@@ -3944,9 +3945,8 @@ impl Index {
         )
     }
 
-    /// v6.7.1 — BRIN index constructor. BRIN carries no in-memory
-    /// data; the `column_type` snapshot is used by the segment
-    /// encoder + planner for type-checking range predicates.
+    /// v6.7.1 — a BRIN index: no data held here, the column type for the
+    /// segment encoder and the planner's range checks.
     fn new_brin(name: String, column_position: usize, column_type: DataType) -> Self {
         Self::with_kind(
             name,

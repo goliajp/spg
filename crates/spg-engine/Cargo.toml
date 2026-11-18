@@ -38,8 +38,10 @@ md-5        = { version = "0.10", default-features = false }
 hmac        = { version = "0.12", default-features = false }
 # v7.37.17 (17.6 siblings) — trig + advanced math functions.
 # `libm` is pure-Rust no_std C math library port, already
-# transitively in the workspace via wasmtime/other crates.
-libm        = { version = "0.2", default-features = false }
+# transitively in the workspace via wasmtime/other crates. `arch` puts
+# sqrt, rint and fma, which have one correctly rounded answer, on the
+# CPU's own instructions where it has them.
+libm        = { version = "0.2", default-features = false, features = ["arch"] }
 # 9.2.0 — the lock behind the state connection handles share, for a
 # `no_std` build (hosted builds use `std::sync::Mutex`). Already in the
 # lock graph transitively; `spin_mutex` and `once`, no `std`.
