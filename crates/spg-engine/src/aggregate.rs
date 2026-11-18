@@ -4448,12 +4448,7 @@ fn finalize_synth_rows(
                 crate::array_stack::stacks(ty),
                 &st_final.items,
             )?;
-            let v = match (v, ty) {
-                (Value::TimestampArray(items), Some(DataType::TimestamptzArray)) => {
-                    Value::TimestamptzArray(items)
-                }
-                (v, _) => v,
-            };
+            let v = crate::elem_arrays::as_static_type(v, ty);
             values.push(v);
         }
         synth_rows.push(Row::new(values));
@@ -4536,12 +4531,7 @@ fn finalize_one_group(
             crate::array_stack::stacks(ty),
             &st_final.items,
         )?;
-        let v = match (v, ty) {
-            (Value::TimestampArray(items), Some(DataType::TimestamptzArray)) => {
-                Value::TimestamptzArray(items)
-            }
-            (v, _) => v,
-        };
+        let v = crate::elem_arrays::as_static_type(v, ty);
         values.push(v);
     }
     Ok(Row::new(values))

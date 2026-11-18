@@ -141,7 +141,10 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
             ("pubname", DataType::Name),
             ("schemaname", DataType::Name),
             ("tablename", DataType::Name),
-            ("attnames", DataType::TextArray),
+            (
+                "attnames",
+                DataType::ElemArray(spg_storage::ArrayElem::Name),
+            ),
             ("rowfilter", DataType::Text),
         ],
     ),
@@ -246,7 +249,10 @@ const EMPTY_PG_CATALOGS: &[(&str, &[(&str, DataType)])] = &[
             ("statistics_schemaname", DataType::Name),
             ("statistics_name", DataType::Name),
             ("statistics_owner", DataType::Name),
-            ("attnames", DataType::TextArray),
+            (
+                "attnames",
+                DataType::ElemArray(spg_storage::ArrayElem::Name),
+            ),
             ("exprs", DataType::TextArray),
             ("kinds", DataType::Char1Array),
             ("inherited", DataType::Bool),

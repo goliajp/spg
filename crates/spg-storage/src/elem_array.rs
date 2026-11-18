@@ -1,5 +1,5 @@
 //! Arrays whose elements are kept as their type's text: `cidr[]`,
-//! `macaddr[]`, `macaddr8[]`, `bit[]`, `bit varying[]`. Each element is the
+//! `macaddr[]`, `macaddr8[]`, `bit[]`, `bit varying[]`, `name[]`. Each element is the
 //! element type's own output form, checked by that type on the way in.
 
 use crate::DataType;
@@ -12,16 +12,18 @@ pub enum ArrayElem {
     Macaddr8,
     Bit,
     Varbit,
+    Name,
 }
 
 impl ArrayElem {
     /// Every element type, in tag order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Cidr,
         Self::Macaddr,
         Self::Macaddr8,
         Self::Bit,
         Self::Varbit,
+        Self::Name,
     ];
 
     /// The element's scalar type, unconstrained in length.
@@ -33,6 +35,7 @@ impl ArrayElem {
             Self::Macaddr8 => DataType::Macaddr8,
             Self::Bit => DataType::Bit(0),
             Self::Varbit => DataType::BitVarying(0),
+            Self::Name => DataType::Name,
         }
     }
 
@@ -45,6 +48,7 @@ impl ArrayElem {
             DataType::Macaddr8 => Self::Macaddr8,
             DataType::Bit(_) => Self::Bit,
             DataType::BitVarying(_) => Self::Varbit,
+            DataType::Name => Self::Name,
             _ => return None,
         })
     }
@@ -58,6 +62,7 @@ impl ArrayElem {
             Self::Macaddr8 => "macaddr8",
             Self::Bit => "bit",
             Self::Varbit => "bit varying",
+            Self::Name => "name",
         }
     }
 
@@ -70,6 +75,7 @@ impl ArrayElem {
             Self::Macaddr8 => "macaddr8[]",
             Self::Bit => "bit[]",
             Self::Varbit => "bit varying[]",
+            Self::Name => "name[]",
         }
     }
 
@@ -82,6 +88,7 @@ impl ArrayElem {
             Self::Macaddr8 => 775,
             Self::Bit => 1561,
             Self::Varbit => 1563,
+            Self::Name => 1003,
         }
     }
 
@@ -94,6 +101,7 @@ impl ArrayElem {
             Self::Macaddr8 => 774,
             Self::Bit => 1560,
             Self::Varbit => 1562,
+            Self::Name => 19,
         }
     }
 
@@ -106,6 +114,7 @@ impl ArrayElem {
             Self::Macaddr8 => 2,
             Self::Bit => 3,
             Self::Varbit => 4,
+            Self::Name => 5,
         }
     }
 

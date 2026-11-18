@@ -69,6 +69,9 @@ pub(crate) fn array_of(elem: DataType) -> Option<DataType> {
     if elem == D::Json {
         return Some(D::JsonArray);
     }
+    if elem == D::Name {
+        return Some(D::ElemArray(spg_storage::ArrayElem::Name));
+    }
     ARRAYS.into_iter().find(|a| {
         crate::conversions::array_element_type(*a)
             .is_some_and(|e| core::mem::discriminant(&e) == core::mem::discriminant(&elem))

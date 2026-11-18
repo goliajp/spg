@@ -3088,7 +3088,13 @@ fn eval_array_arm(
                 other => Some(value_to_text_for_array(&other, &ctx.render_style)),
             })
             .collect();
-        return Ok(Value::TextArray(out));
+        // a `name[]` holds text too; the elements' type says which it is
+        let out = Value::TextArray(out);
+        return Ok(crate::describe::sibling_type::upgrade_name_array(
+            out,
+            items,
+            ctx.columns,
+        ));
     }
     // array elements unify up the numeric ladder: any float makes float8[],
     // else any numeric numeric[] (each keeps its scale), else the integers

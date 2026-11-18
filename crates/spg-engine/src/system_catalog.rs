@@ -894,6 +894,7 @@ pub(crate) fn udt_name_for(col: &ColumnSchema) -> &'static str {
             spg_storage::ArrayElem::Macaddr8 => "_macaddr8",
             spg_storage::ArrayElem::Bit => "_bit",
             spg_storage::ArrayElem::Varbit => "_varbit",
+            spg_storage::ArrayElem::Name => "_name",
         },
         DataType::XmlArray => "_xml",
         DataType::UuidArray => "_uuid",
@@ -2073,7 +2074,11 @@ pub(crate) fn pg_policies_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("tablename", DataType::Name, false),
         ColumnSchema::new("policyname", DataType::Name, false),
         ColumnSchema::new("permissive", DataType::Text, false),
-        ColumnSchema::new("roles", DataType::Text, false),
+        ColumnSchema::new(
+            "roles",
+            DataType::ElemArray(spg_storage::ArrayElem::Name),
+            false
+        ),
         ColumnSchema::new("cmd", DataType::Text, false),
         ColumnSchema::new("qual", DataType::Text, true),
         ColumnSchema::new("with_check", DataType::Text, true),
@@ -2096,10 +2101,10 @@ pub(crate) fn synth_pg_policies(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
             continue;
         };
         for p in &t.schema().policies {
-            let roles = if p.roles.is_empty() {
-                alloc::string::String::from("{public}")
+            let roles: Vec<Option<alloc::string::String>> = if p.roles.is_empty() {
+                alloc::vec![Some(alloc::string::String::from("public"))]
             } else {
-                alloc::format!("{{{}}}", p.roles.join(","))
+                p.roles.iter().cloned().map(Some).collect()
             };
             rows.push(Row::new(alloc::vec![
                 Value::text(nsp.clone()),
@@ -2110,7 +2115,7 @@ pub(crate) fn synth_pg_policies(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
                 } else {
                     "RESTRICTIVE"
                 }),
-                Value::text(roles),
+                Value::ElemArray(spg_storage::ArrayElem::Name, roles),
                 Value::text(p.cmd.as_pg_word()),
                 p.using_expr.clone().map_or(Value::Null, Value::text),
                 p.with_check_expr.clone().map_or(Value::Null, Value::text),

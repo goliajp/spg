@@ -172,3 +172,26 @@ pub(crate) fn time_precision(e: &Expr, cols: &[ColumnSchema]) -> Option<u8> {
     let first = each.next()??;
     each.all(|p| p == Some(first)).then_some(first)
 }
+
+/// An array built from `items` as the type its elements resolve to where
+/// the value cannot tell: a `name[]` holds text, as a name does.
+pub(crate) fn upgrade_name_array(
+    v: spg_storage::Value<'static>,
+    items: &[Expr],
+    cols: &[ColumnSchema],
+) -> spg_storage::Value<'static> {
+    let spg_storage::Value::TextArray(xs) = &v else {
+        return v;
+    };
+    let types: Vec<DataType> = (items.iter())
+        .filter(|e| !untyped(e))
+        .filter_map(|e| super::describe_expr(e, cols).map(|s| s.ty))
+        .collect();
+    if resolved(&types) != Some(DataType::Name) {
+        return v;
+    }
+    let items = xs
+        .iter()
+        .map(|x| x.as_ref().map(|s| alloc::string::String::from(&**s)));
+    crate::elem_arrays::from_items(spg_storage::ArrayElem::Name, items.collect()).unwrap_or(v)
+}

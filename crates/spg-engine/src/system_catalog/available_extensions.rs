@@ -88,7 +88,10 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
             col("trusted", DataType::Bool),
             col("relocatable", DataType::Bool),
             col("schema", DataType::Name),
-            col("requires", DataType::TextArray),
+            col(
+                "requires",
+                DataType::ElemArray(spg_storage::ArrayElem::Name)
+            ),
             col("comment", DataType::Text),
         ],
         _ => return None,

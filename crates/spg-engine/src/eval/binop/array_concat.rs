@@ -11,6 +11,9 @@ use crate::eval::EvalError;
 /// The concatenation, or `None` when `l` and `r` are not two arrays or an
 /// array and a value whose types share one.
 pub(super) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'static>> {
+    if let Some(v) = elem_concat(l, r) {
+        return Some(v);
+    }
     let (model, elems): (_, alloc::vec::Vec<_>) = match (array_len(l), array_len(r)) {
         (Some(_), Some(_)) => (
             l,
@@ -54,6 +57,26 @@ pub(super) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'st
     array_rebuild(&empty_array(to)?, &elems)
 }
 
+/// `||` on an array kept as element text (`cidr[]`, `bit[]`, `name[]`):
+/// two of one element type, or one and a value it reads as an element.
+fn elem_concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'static>> {
+    let item = |v: &Value<'static>| (!v.is_null()).then(|| crate::eval::value_to_text(v));
+    let (e, items) = match (l, r) {
+        (Value::ElemArray(a, x), Value::ElemArray(b, y)) if a == b => {
+            (*a, x.iter().chain(y).cloned().collect())
+        }
+        (Value::ElemArray(e, x), v) if array_len(v).is_none() => {
+            (*e, x.iter().cloned().chain([item(v)]).collect())
+        }
+        (v, Value::ElemArray(e, x)) if array_len(v).is_none() => (
+            *e,
+            core::iter::once(item(v)).chain(x.iter().cloned()).collect(),
+        ),
+        _ => return None,
+    };
+    crate::elem_arrays::from_items(e, items).ok()
+}
+
 /// `array_append` / `array_prepend` on an array without an arm of its
 /// own: the element joins it, both first brought to the type they share; a
 /// NULL array is the element's array of it alone.
@@ -66,6 +89,13 @@ pub(crate) fn with_element(
         return Some(crate::conversions::array_literal_widen(alloc::vec![
             el.clone()
         ]));
+    }
+    if matches!(arr, Value::ElemArray(..)) && array_len(el).is_none() {
+        return if prepend {
+            elem_concat(el, arr)
+        } else {
+            elem_concat(arr, el)
+        };
     }
     if el.is_null() {
         let mut elems = array_elements(arr)?;

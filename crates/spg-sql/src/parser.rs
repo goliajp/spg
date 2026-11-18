@@ -16179,6 +16179,7 @@ impl Parser {
                     self.elem_len = (n > 0).then_some(n);
                     ColumnTypeName::VarbitArray
                 }
+                ColumnTypeName::Name => ColumnTypeName::NameArray,
                 ColumnTypeName::Xml => ColumnTypeName::XmlArray,
                 ColumnTypeName::Money => ColumnTypeName::MoneyArray,
                 ColumnTypeName::Reg(name) => ColumnTypeName::RegArray(name),

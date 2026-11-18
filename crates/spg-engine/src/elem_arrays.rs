@@ -84,3 +84,18 @@ pub(crate) fn bits_of_length(
     }
     Ok(Value::ElemArray(e, out))
 }
+
+/// An aggregate's array as the type its argument gives it, which the value
+/// cannot carry: a timestamptz array holds timestamps, a `name[]` text.
+pub(crate) fn as_static_type(v: Value<'static>, ty: Option<DataType>) -> Value<'static> {
+    match (v, ty) {
+        (Value::TimestampArray(items), Some(DataType::TimestamptzArray)) => {
+            Value::TimestamptzArray(items)
+        }
+        (Value::TextArray(items), Some(DataType::ElemArray(e @ ArrayElem::Name))) => {
+            let texts = items.iter().map(|x| x.as_ref().map(|s| String::from(&**s)));
+            from_items(e, texts.collect()).unwrap_or(Value::TextArray(items))
+        }
+        (v, _) => v,
+    }
+}

@@ -165,7 +165,7 @@ impl Engine {
                         Value::text(p.name.clone()),
                         Value::text(String::from(cat.listed_schema(&key))),
                         Value::text(String::from(cat.listed_name(&key).unwrap_or(&key))),
-                        Value::TextArray(attnames),
+                        Value::ElemArray(spg_storage::ArrayElem::Name, attnames),
                         filter.map_or(Value::Null, |f| filter_text(cat, &key, f)),
                     ]))
                 })
@@ -186,7 +186,9 @@ impl Engine {
         for v in names {
             match v {
                 Value::Text(s) => wanted.push(String::from(s.as_ref())),
-                Value::TextArray(items) => wanted.extend(items.iter().flatten().cloned()),
+                Value::TextArray(items) | Value::ElemArray(_, items) => {
+                    wanted.extend(items.iter().flatten().cloned());
+                }
                 _ => {}
             }
         }

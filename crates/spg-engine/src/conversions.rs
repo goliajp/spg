@@ -2433,7 +2433,6 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "oid" => DataType::Oid,
         // the system types' arrays; a reg* array keeps its element type
         "oid_array" => DataType::OidArray,
-        "name_array" => DataType::TextArray,
         n if reg_array_of(n).is_some() => DataType::RegArray(reg_array_of(n)?),
         // TIME [WITHOUT TIME ZONE] — first-class since the codec
         // carries Value::Time; the coerce path parses HH:MM:SS.
@@ -2453,6 +2452,7 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "macaddr8_array" => DataType::ElemArray(spg_storage::ArrayElem::Macaddr8),
         "bit_array" => DataType::ElemArray(spg_storage::ArrayElem::Bit),
         "varbit_array" | "bit varying_array" => DataType::ElemArray(spg_storage::ArrayElem::Varbit),
+        "name_array" => DataType::ElemArray(spg_storage::ArrayElem::Name),
         "char_array" | "bpchar_array" | "character_array" => DataType::CharArray,
         "text_array" => DataType::TextArray,
         "date_array" => DataType::DateArray,
@@ -2585,6 +2585,7 @@ pub(crate) fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
         ColumnTypeName::Macaddr8Array => DataType::ElemArray(spg_storage::ArrayElem::Macaddr8),
         ColumnTypeName::BitArray => DataType::ElemArray(spg_storage::ArrayElem::Bit),
         ColumnTypeName::VarbitArray => DataType::ElemArray(spg_storage::ArrayElem::Varbit),
+        ColumnTypeName::NameArray => DataType::ElemArray(spg_storage::ArrayElem::Name),
         ColumnTypeName::XmlArray => DataType::XmlArray,
         ColumnTypeName::Multirange(k) => DataType::Multirange(match k {
             spg_sql::ast::RangeKindAst::Int4 => spg_storage::RangeKind::Int4,

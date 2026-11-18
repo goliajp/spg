@@ -3279,6 +3279,8 @@ pub enum ColumnTypeName {
     Macaddr8Array,
     BitArray,
     VarbitArray,
+    /// 9.2.0 — `name[]`
+    NameArray,
     XmlArray,
     /// v7.37.5 δ — PG 14+ multirange types. Same wrapper pattern
     /// as `Range(RangeKindAst)` — one column type variant covers
@@ -3404,6 +3406,7 @@ impl fmt::Display for ColumnTypeName {
             Self::Macaddr8Array => f.write_str("MACADDR8[]"),
             Self::BitArray => f.write_str("BIT[]"),
             Self::VarbitArray => f.write_str("BIT VARYING[]"),
+            Self::NameArray => f.write_str("NAME[]"),
             Self::XmlArray => f.write_str("XML[]"),
             Self::Multirange(k) => f.write_str(match k {
                 RangeKindAst::Int4 => "INT4MULTIRANGE",
