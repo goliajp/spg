@@ -1010,6 +1010,7 @@ mod e2e_setop_multiplicity_round121;
 mod e2e_setop_types_round233;
 mod e2e_setseed;
 mod e2e_settings_boot_val_920;
+mod e2e_several_query_bodies_920;
 mod e2e_shadowed_key_920;
 mod e2e_shipped_collation_indexes_v7394;
 mod e2e_show_all;

@@ -82,10 +82,14 @@ impl Engine {
         {
             let ctx = self.ev_ctx(&empty, None);
             let dummy = spg_storage::Row::new(Vec::new());
-            name_v = crate::eval::eval_expr(&args[0], &dummy, &ctx).map_err(EngineError::Eval)?;
-            value_v = crate::eval::eval_expr(&args[1], &dummy, &ctx).map_err(EngineError::Eval)?;
+            // an argument may be a query's answer (`(select count(*) from t)::text`)
+            let eval = |e: &Expr| {
+                self.eval_expr_with_correlated(e, &dummy, &ctx, crate::CancelToken::none(), None)
+            };
+            name_v = eval(&args[0])?;
+            value_v = eval(&args[1])?;
             local_v = if args.len() == 3 {
-                crate::eval::eval_expr(&args[2], &dummy, &ctx).map_err(EngineError::Eval)?
+                eval(&args[2])?
             } else {
                 Value::Bool(false)
             };

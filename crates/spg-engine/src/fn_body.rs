@@ -17,6 +17,7 @@ use crate::{Engine, EngineError};
 
 mod reg_literals;
 mod returns;
+pub(crate) mod several;
 
 impl Engine {
     pub(crate) fn check_function_body(

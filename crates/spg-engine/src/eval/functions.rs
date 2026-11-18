@@ -18179,6 +18179,15 @@ pub(crate) fn call_user_function<'v>(
         });
     }
     let engines = body_engine::BodyEngine::new(ctx);
+    // a body of several queries runs those before the last first, then
+    // the last as the whole body
+    if let Some((earlier, last)) = crate::fn_body::several::split(def) {
+        engines
+            .get(def)?
+            .run_earlier_queries(def, &earlier, &names, &positional)?;
+        return call_user_function(&last, &positional, ctx)
+            .map_err(|e| crate::fn_body::several::in_statement(e, def, earlier.len() + 1));
+    }
     if let Some(stmt) = user_fn_body_query(def)? {
         let engine = engines.get(def)?;
         return crate::maintenance_path::body(|| {

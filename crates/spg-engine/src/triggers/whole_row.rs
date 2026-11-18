@@ -46,6 +46,18 @@ pub(super) fn statement_expr(
     columns: &[ColumnSchema],
 ) -> Result<(), EvalError> {
     records::check_fields(e, locals)?;
-    substitute_locals(e, locals);
+    // inside a subquery too (`(SELECT count(*) FROM t WHERE a > x)`)
+    let mut failed = None;
+    super::substitute_locals_visiting(e, locals, &mut |n| {
+        if failed.is_none()
+            && let Err(err) =
+                super::subquery_nodes::substitute(n, (new_row, old_row), locals, columns)
+        {
+            failed = Some(err);
+        }
+    });
+    if let Some(err) = failed {
+        return Err(err);
+    }
     substitute_new_old(e, new_row, old_row, columns)
 }

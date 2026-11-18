@@ -88,6 +88,25 @@ impl Engine {
             let rows = out_rows.into_iter().map(Row::new).collect();
             return Ok((rows, cols));
         }
+        let arg_names =
+            spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
+        // a body of several queries runs those before the last first
+        let several = crate::fn_body::several::split(def);
+        if let Some((earlier, _)) = &several {
+            self.run_earlier_queries(def, earlier, &arg_names, arg_values)
+                .map_err(EngineError::Eval)?;
+        }
+        // an error of the last of several statements says which it was
+        let whole = def;
+        let last_of = |e: EngineError| match &several {
+            Some((earlier, _)) => EngineError::Eval(crate::fn_body::several::in_statement(
+                crate::plpgsql::errors::engine_to_eval(e),
+                whole,
+                earlier.len() + 1,
+            )),
+            None => e,
+        };
+        let def: &spg_storage::FunctionDef = several.as_ref().map_or(def, |(_, last)| last);
         let body = def.body.trim().trim_end_matches(';');
         let stmt = spg_sql::parser::parse_statement(body).map_err(|e| {
             EngineError::Unsupported(alloc::format!("function {name} body does not parse: {e}"))
@@ -97,8 +116,6 @@ impl Engine {
                 "function {name}(): a set-returning body must be a SELECT"
             )));
         };
-        let arg_names =
-            spg_storage::function_arg_names(&spg_storage::signature::input_args(&def.args_repr));
         let bound = crate::eval::bind_user_fn_args(
             self.active_catalog(),
             &body_select,
@@ -106,7 +123,9 @@ impl Engine {
             arg_values,
         )
         .map_err(EngineError::Eval)?;
-        let out = self.exec_select_cancel(&bound, crate::CancelToken::none())?;
+        let out = self
+            .exec_select_cancel(&bound, crate::CancelToken::none())
+            .map_err(last_of)?;
         let QueryResult::Rows { columns, rows } = out else {
             return Ok((alloc::vec::Vec::new(), alloc::vec::Vec::new()));
         };
