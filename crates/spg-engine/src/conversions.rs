@@ -2924,10 +2924,8 @@ fn column_int_bounds(schema: &ColumnSchema) -> Option<(i128, i128)> {
     })
 }
 
-/// What strict MySQL 9.7.2 says of a value that does not fit: the errno,
-/// its SQLSTATE and the message, or `None` when it fits. The codes are not
-/// always the warning's: a too-long string warns 1265 but errors 1406
-/// (22001) `Data too long…`; 1264, 1366, 1265 and 1364 keep their wording.
+/// Strict MySQL 9.7.2's errno, SQLSTATE and message for a value that does
+/// not fit, or `None`: a too-long string warns 1265 but errors 1406.
 pub(crate) fn mysql_fit_error(
     before: &Value<'_>,
     after: &Value<'_>,
@@ -2940,10 +2938,11 @@ pub(crate) fn mysql_fit_error(
     Some(match w.code {
         // A string that had to be cut is refused as "too long", not as
         // "truncated" — different errno AND different wording.
-        1265 if matches!(
-            schema.ty,
-            DataType::Varchar(_) | DataType::Char(_) | DataType::Text
-        ) =>
+        1265 if schema.mysql_binary.is_some()
+            || matches!(
+                schema.ty,
+                DataType::Varchar(_) | DataType::Char(_) | DataType::Text
+            ) =>
         {
             (
                 1406,
@@ -2973,8 +2972,7 @@ pub(crate) fn mysql_fit_warning(
         return None;
     }
     let col = &schema.name;
-    // An omitted NOT NULL column is a different complaint from a value
-    // that would not fit.
+    // an omitted NOT NULL column is its own complaint
     if omitted || before.is_null() {
         return Some(crate::MysqlWarning {
             level: "Warning",
@@ -2982,9 +2980,7 @@ pub(crate) fn mysql_fit_warning(
             message: alloc::format!("Field '{col}' doesn't have a default value"),
         });
     }
-    // v7.39 — `Numeric` belongs here. Without it a DECIMAL that would not
-    // fit fell to the 1265 default and was reported as a truncation, where
-    // MySQL calls it 1264 `Out of range value`.
+    // a DECIMAL that does not fit is 1264 `Out of range value`, not 1265
     let numeric_col = matches!(
         schema.ty,
         DataType::SmallInt
@@ -2995,8 +2991,7 @@ pub(crate) fn mysql_fit_warning(
             | DataType::Numeric { .. }
     );
     if numeric_col {
-        // MySQL 9.7.2 names the type as it does, case and all: `integer`,
-        // `decimal`, `FLOAT`, `DOUBLE`
+        // MySQL 9.7.2's own spelling, case and all
         let noun = match schema.ty {
             DataType::Numeric { .. } => "decimal",
             DataType::Real => "FLOAT",
@@ -3029,8 +3024,7 @@ pub(crate) fn mysql_fit_warning(
     })
 }
 
-/// v7.39 — carry a value that this clamp does not model through
-/// unchanged, so a shape nobody measured is not silently rewritten.
+/// A value this clamp does not model, unchanged.
 fn numeric_untouched(v: Value<'static>, _schema: &ColumnSchema) -> Value<'static> {
     v
 }
@@ -3058,12 +3052,9 @@ fn restate_scaled(scaled: i128, from: u16, to: u16) -> i128 {
     }
 }
 
-/// Bend a value so a MySQL `INSERT IGNORE` can store it, as MariaDB 11 does:
-/// NULL into NOT NULL becomes the type's default, an out-of-range integer
-/// clamps, a non-numeric string takes its numeric prefix (or 0), an
-/// over-long string truncates. Anything else is returned unchanged, so the
-/// ordinary coercion still raises its error rather than storing a value
-/// MySQL would not have stored.
+/// Bend a value so a MySQL `INSERT IGNORE` can store it, as MariaDB 11 does
+/// (NULL to the type's zero, clamps, numeric prefixes, truncation); anything
+/// else unchanged, for the ordinary coercion to refuse.
 pub(crate) fn mysql_ignore_fit(v: Value<'static>, schema: &ColumnSchema) -> Value<'static> {
     if v.is_null() {
         if schema.nullable {
@@ -3136,6 +3127,17 @@ pub(crate) fn mysql_ignore_fit(v: Value<'static>, schema: &ColumnSchema) -> Valu
     {
         return int_value_for_column(n.clamp(lo, hi));
     }
+    // a BINARY / VARBINARY keeps its first n bytes
+    if let Some(b) = schema.mysql_binary {
+        let bytes: Option<&[u8]> = match &v {
+            Value::Text(s) => Some(s.as_bytes()),
+            Value::Bytes(x) => Some(x),
+            _ => None,
+        };
+        if let Some(x) = bytes.filter(|x| x.len() > b.len as usize) {
+            return Value::Bytes(alloc::borrow::Cow::Owned(x[..b.len as usize].to_vec()));
+        }
+    }
     // An over-long string truncates to the declared length.
     if let Value::Text(ref s) = v {
         let max = match schema.ty {
@@ -3149,11 +3151,9 @@ pub(crate) fn mysql_ignore_fit(v: Value<'static>, schema: &ColumnSchema) -> Valu
     v
 }
 
-/// MySQL's string → integer coercion: take the longest leading numeric
-/// prefix, read it as a double, and round half AWAY FROM ZERO. Measured on
-/// MariaDB 11 — `'3.7abc'` → 4, `'2.4'` → 2, `'2.5'` → 3, `'-2.5'` → -3,
-/// `'1e3x'` → 1000, `'0x10'` → 0 (the prefix is just the leading `0`),
-/// `'abc'` / `'-'` / `''` → 0.
+/// MySQL's string → integer coercion: the longest leading numeric prefix,
+/// read as a double, rounded half away from zero (MariaDB 11: `'3.7abc'` → 4,
+/// `'-2.5'` → -3, `'1e3x'` → 1000, `'0x10'` → 0, `'abc'` → 0).
 ///
 /// The prefix is a float, not an integer: reading only digits would answer 0
 /// for `'.5'` where MySQL answers 1.

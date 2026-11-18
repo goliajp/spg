@@ -36,6 +36,7 @@ mod index_usage;
 pub mod jsonb_gin;
 pub mod keyed_redo;
 mod merge;
+mod mysql_binary;
 pub mod name_context;
 mod nsw;
 mod nsw_kernels;
@@ -97,6 +98,7 @@ pub use conversions::ConversionDef;
 pub use estimates::{RelEstimates, RelSize};
 pub use event_triggers::EventTriggerDef;
 pub use index_usage::IndexUsage;
+pub use mysql_binary::MysqlBinary;
 pub use numeric_cell::NumericCell;
 pub use oids::{NEW_OID_FLOOR, OidClass, TRANSIENT_OID_FLOOR};
 pub use publications::{PublicationDef, PublishedActions, PublishedTable};
@@ -1871,6 +1873,8 @@ pub struct ColumnSchema {
     pub time_precision: Option<u8>,
     /// The element length a `char(n)[]` / `varchar(n)[]` column declares.
     pub elem_len: Option<u32>,
+    /// MySQL's `BINARY(n)` / `VARBINARY(n)`, for a column stored as bytes.
+    pub mysql_binary: Option<MysqlBinary>,
     /// v7.39.2 — this column was DECLARED `TIMESTAMP` in a MySQL session.
     /// MySQL keeps `timestamp` and `datetime` apart in `SHOW CREATE TABLE`,
     /// `SHOW COLUMNS` and `information_schema`; SPG stores both as
@@ -9057,6 +9061,7 @@ impl ColumnSchema {
             mysql_fsp: None,
             time_precision: None,
             elem_len: None,
+            mysql_binary: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
             declared_locally: false,
@@ -9377,8 +9382,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v130 a rule's; v131 a trigger's transition tables; v132 a view's column defaults; v133
 /// each database's ACLs of built-in types and functions; v134 its large objects; v135
 /// the parameters a routine runs with; v136 the datadir's own database's name; v137 a
-/// RANGE child's bound for each key column; v138 the distance an HNSW graph is built with.
-const FILE_VERSION: u8 = 138;
+/// RANGE child's bound for each key column; v138 the distance an HNSW graph is built with;
+/// v139 a MySQL BINARY / VARBINARY column's length.
+const FILE_VERSION: u8 = 139;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10376,12 +10382,8 @@ impl Catalog {
                 write_u16(&mut out, u16::try_from(pos).expect("≤ 65k columns/table"));
                 out.push(tag);
             }
-            // v7.39 (round 424, type-fidelity epic) — per-table mysql_fsp
-            // appendix (FILE_VERSION 82+). Sparse: only MySQL-declared
-            // temporal columns land. Layout:
-            // `[u16 count]([u16 col_pos][u8 fsp]) × count`, fsp in 0..=6.
-            // v81-and-below readers stop after the int-width appendix,
-            // leaving every column at None (PG microsecond behaviour).
+            // the MySQL temporal columns' fsp (FILE_VERSION 82+):
+            // `[u16 count]([u16 col_pos][u8 fsp]) × count`, fsp in 0..=6
             let fsps: Vec<(usize, u8)> = t
                 .schema
                 .columns
@@ -10397,11 +10399,8 @@ impl Catalog {
                 write_u16(&mut out, u16::try_from(pos).expect("≤ 65k columns/table"));
                 out.push(fsp);
             }
-            // v7.39.2 — the declared-TIMESTAMP appendix (FILE_VERSION
-            // 93+). Sparse: only the columns written as `TIMESTAMP` in a
-            // MySQL session. Layout: `[u16 count]([u16 col_pos]) × count`.
-            // v92-and-below readers stop after the CHECK appendix below,
-            // leaving every column at `false` — which is what they meant.
+            // the columns written `TIMESTAMP` in a MySQL session (FILE_VERSION
+            // 93+): `[u16 count]([u16 col_pos]) × count`
             let declared_ts: Vec<usize> = t
                 .schema
                 .columns
@@ -10454,14 +10453,8 @@ impl Catalog {
             for idx in unvalidated {
                 write_u16(&mut out, u16::try_from(idx).expect("≤ 65k CHECK/table"));
             }
-            // v7.39 (round 677) — per-column collation names (FILE_VERSION
-            // 88+). Sparse: only the columns that were written with an
-            // explicit `COLLATE` appear, so a table that declares none pays
-            // two bytes. Layout: `[u16 count]([u16 col_idx][str]) × count`.
-            // Without this the declaration survives CREATE TABLE and dies
-            // at the next restart — measured: a column declared
-            // `COLLATE "C"` reported attcollation 950 in the session that
-            // created it and 100 after a reload.
+            // the columns written with an explicit `COLLATE` (FILE_VERSION
+            // 88+): `[u16 count]([u16 col_idx][str]) × count`
             let collated: Vec<(usize, &str)> = t
                 .schema
                 .columns
@@ -10541,6 +10534,9 @@ impl Catalog {
             if version >= 117 {
                 elem_lens::write(&t.schema.columns, &mut out);
                 codec::write_partition_role(&mut out, t.schema.sub_partition.as_ref(), version);
+            }
+            if version >= 139 {
+                mysql_binary::write(&t.schema.columns, &mut out);
             }
         }
         // the catalog-wide functions then triggers (FILE_VERSION 22+).

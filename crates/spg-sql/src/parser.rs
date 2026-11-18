@@ -870,8 +870,10 @@ struct Parser {
     merges: Vec<(usize, usize)>,
     /// The `(n)` of the time type the last type parse read, for its column.
     time_precision: Option<u8>,
-    /// The element length of the `char(n)[]` / `varchar(n)[]` it read.
+    /// The element length of the `char(n)[]` / `varchar(n)[]`, and the
+    /// MySQL `BINARY(n)` / `VARBINARY(n)`, it read.
     elem_len: Option<u32>,
+    mysql_binary: Option<(u32, bool)>,
 }
 
 /// 9.0.0 (N19) — the catalogs SPG answers for, from the ONE list.
@@ -975,6 +977,7 @@ impl Parser {
             merges: Vec::new(),
             time_precision: None,
             elem_len: None,
+            mysql_binary: None,
             body_lines: Vec::new(),
             body_src: None,
         }
@@ -15447,16 +15450,13 @@ impl Parser {
         let mut inline_enum_variants: Option<Vec<String>> = None;
         // v7.17.0 Phase 3.P0-37 — MySQL inline SET variant list.
         let mut inline_set_variants: Option<Vec<String>> = None;
-        // v7.39 (round 386, type-fidelity epic P1) — the declared MySQL
-        // narrow-int width (TINYINT / MEDIUMINT), captured before the type
-        // collapses to SmallInt / Int. Only under the MySQL dialect.
+        // MySQL's declared narrow-int width (TINYINT / MEDIUMINT) and a
+        // temporal column's fractional-seconds precision; None under PG
         let mut mysql_int_width: Option<MysqlIntWidth> = None;
-        // v7.39 (round 424) — the declared fractional-seconds precision of a
-        // MySQL temporal column. Set by the temporal arms below; stays None
-        // for PG (whose temporal columns keep full microseconds).
         let mut mysql_fsp: Option<u8> = None;
         self.time_precision = None;
         self.elem_len = None;
+        self.mysql_binary = None;
         let mut mysql_declared_timestamp = false;
         let mut mysql_float_md: Option<(u8, u8)> = None;
         let mut ty = match ty_ident.as_str() {
@@ -15611,19 +15611,24 @@ impl Parser {
             "float4" => ColumnTypeName::Real,
             "float8" => ColumnTypeName::Float,
             "text" => ColumnTypeName::Text,
-            // v7.39 (round 360) — MySQL's sized TEXT and BLOB families.
-            // `LONGTEXT`, `BLOB` and `VARBINARY` appear in nearly every
-            // real MySQL schema and NONE of them existed: the CREATE
-            // failed outright with `type "blob" does not exist`, so the
-            // table was never made. The sizes differ only in MySQL's
-            // maximum length, which SPG does not cap, so they collapse
-            // onto TEXT and BYTEA the way the unsized spellings do.
+            // v7.39 (round 360) — MySQL's sized TEXT and BLOB families,
+            // whose sizes only cap a length SPG does not, are TEXT and BYTEA
             "tinytext" | "mediumtext" | "longtext" => ColumnTypeName::Text,
             "blob" | "tinyblob" | "mediumblob" | "longblob" => ColumnTypeName::Bytes,
-            // `VARBINARY(n)` / `BINARY(n)` — a length that SPG does not
-            // enforce, consumed so the declaration parses.
+            // MySQL's `VARBINARY(n)` / `BINARY(n)` (a bare `BINARY` is
+            // one byte); stored as bytes, the declaration beside it
             "varbinary" | "binary" => {
-                self.consume_optional_paren_size();
+                let fixed = ty_ident == "binary";
+                if self.mysql_dialect && (fixed || matches!(self.peek(), Token::LParen)) {
+                    let len = if matches!(self.peek(), Token::LParen) {
+                        self.parse_paren_size("BINARY")?
+                    } else {
+                        1
+                    };
+                    self.mysql_binary = Some((len, fixed));
+                } else {
+                    self.consume_optional_paren_size();
+                }
                 ColumnTypeName::Bytes
             }
             "name" => ColumnTypeName::Name,
@@ -15635,13 +15640,8 @@ impl Parser {
             }
             "xid8" => ColumnTypeName::Xid8,
             "bool" | "boolean" => ColumnTypeName::Bool,
-            // v7.39 (round 620) — an UNBOUNDED `varchar` is the same type as
-            // an unbounded `character varying`, which the arm below has always
-            // read as text. Only the short spelling demanded a length, so
-            // `CREATE TABLE t (x VARCHAR)` — as ordinary a line of DDL as
-            // there is — failed on `VARCHAR type requires (N)` while the long
-            // spelling of the same thing was accepted. The same asymmetry
-            // round 613 closed on the CAST side, here on the DDL side.
+            // v7.39 (round 620) — an unbounded `varchar` is the unbounded
+            // `character varying` below; it demanded a length
             "varchar" => {
                 if matches!(self.peek(), Token::LParen) {
                     ColumnTypeName::Varchar(self.parse_paren_size("VARCHAR")?)

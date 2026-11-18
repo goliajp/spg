@@ -13,6 +13,7 @@ mod fk_cascade;
 pub(crate) mod fk_row_triggers;
 mod instant_source;
 pub(crate) mod merge_returning;
+mod mysql_assign;
 pub(crate) mod returning;
 mod source_leaves;
 mod view_instead;
@@ -1832,33 +1833,19 @@ impl Engine {
         let candidate_positions: Vec<usize> = match &seek_positions {
             Some(list) => list.clone(),
             None => {
-                // v7.39 (round 455) — a mutation that finds no usable index
-                // walks the table, and PG counts those tuples: its
-                // `pg_stat_user_tables.seq_tup_read` covers DML, not just
-                // SELECT. SPG only reported from `scan_visible`, which the
-                // mutation paths do not use, so an UPDATE or DELETE that
-                // scanned every row reported reading none — measured in
-                // round 454 with a deliberately unindexed predicate over
-                // 50k rows, which came back 0.
-                //
-                // Silently-wrong monitoring for any write workload, and the
-                // instrument the round-452 investigation needs to tell a
-                // range mutation's seek from a scan.
+                // v7.39 (round 455) — a mutation that walks the table counts
+                // the scan, as PG's `seq_tup_read` covers DML
                 table.note_seq_scan();
                 (0..table.row_count()).collect()
             }
         };
-        // v7.37.16 (gate-on inventory) — MVCC visibility gate for the
-        // UPDATE target scan. Without it, a tombstoned old version
-        // matched the WHERE again and entered `planned` alongside its
-        // live successor — the whole gate-on UPDATE e2e fail cluster
-        // (double-apply → spurious UNIQUE violations, double triggers,
-        // doubled affected counts / redo). A no-op under the default
-        // gate-off: every hot row is visible.
+        // the scan sees only visible rows: a tombstoned old version would
+        // otherwise be planned beside its live successor and applied twice
+        // a MySQL session's assignments, checked as an INSERT's are
+        let (mut matched, mysql, mut bent) = (0usize, self.sess().speaks_mysql, Vec::new());
+        let non_strict = mysql && !self.sess().mysql_strict;
         for (loop_n, &i) in candidate_positions.iter().enumerate() {
-            // v4.5: cooperative cancel checkpoint every 256 rows so
-            // a runaway UPDATE without WHERE doesn't drag past the
-            // server's query-timeout watchdog.
+            // cancel checkpoint every 256 rows, for the query-timeout watchdog
             if loop_n.is_multiple_of(256) {
                 cancel.check()?;
             }
@@ -1892,6 +1879,7 @@ impl Engine {
                     continue;
                 }
             }
+            matched += 1;
             let mut new_vals = row.values.clone();
             for (pos, expr) in &targets {
                 // `SET col = DEFAULT` — the parser's marker call;
@@ -1927,6 +1915,11 @@ impl Engine {
                 let sc = crate::eval::SessionCoercion::from_ctx(&ctx);
                 let col = &schema_cols[*pos];
                 let v = crate::eval::session_read_temporal_text(v, col.ty, sc.as_ref());
+                let v = if mysql {
+                    mysql_assign::assign(v, col, matched, non_strict, &mut bent)?
+                } else {
+                    v
+                };
                 let coerced = coerce_value(v, col.ty, &col.name, *pos)?;
                 let src_instant = is_zoned(col.ty)
                     && source_names_an_instant(
@@ -2118,9 +2111,9 @@ impl Engine {
             );
             return Err(e);
         }
+        self.sess_mut().mysql_stmt_warnings.append(&mut bent);
         // 9.0.3 — the function scope an expression index may call, read
-        // before the table is borrowed for the apply; see
-        // `ExprKeyPlan::row_keys`.
+        // before the table is borrowed for the apply (`ExprKeyPlan::row_keys`)
         let key_functions = crate::expr_index::function_scope(self.active_catalog(), &stmt.table);
         // 9.1.1 — see `version_prune_horizon`. Read before the mutable
         // borrow below, which it cannot share.

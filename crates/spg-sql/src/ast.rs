@@ -2916,19 +2916,16 @@ pub struct ColumnDef {
     /// path can enforce the real range. None for every other column and
     /// under the PG dialect.
     pub mysql_int_width: Option<MysqlIntWidth>,
-    /// v7.39 (round 424, type-fidelity epic) — the declared MySQL
-    /// fractional-seconds precision of a temporal column (`DATETIME(3)` is
-    /// `Some(3)`; a bare `DATETIME` / `TIME` / `TIMESTAMP` is `Some(0)`,
-    /// MySQL's default). The engine copies it to `ColumnSchema.mysql_fsp` at
-    /// CREATE TABLE time so the write path can truncate and the render path
-    /// can pad. None under the PG dialect, where temporal columns keep full
-    /// microseconds.
+    /// A MySQL temporal column's declared fractional-seconds precision
+    /// (`DATETIME(3)`: 3, a bare one 0); None under PG's full microseconds.
     pub mysql_fsp: Option<u8>,
     /// The `(n)` written after a PG time / timetz / timestamp / timestamptz
     /// column type; None for full microseconds.
     pub time_precision: Option<u8>,
     /// The element length of a `char(n)[]` / `varchar(n)[]` column.
     pub elem_len: Option<u32>,
+    /// MySQL's `BINARY(n)` / `VARBINARY(n)`: the length, and whether fixed.
+    pub mysql_binary: Option<(u32, bool)>,
     /// v7.39.2 — the column was written `TIMESTAMP` rather than
     /// `DATETIME` in a MySQL session. The engine copies it to
     /// `ColumnSchema.mysql_declared_timestamp` at CREATE TABLE.

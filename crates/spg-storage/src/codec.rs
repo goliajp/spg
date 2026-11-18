@@ -71,6 +71,7 @@ pub(crate) fn deserialize_table(
             mysql_fsp: None,
             time_precision: None,
             elem_len: None,
+            mysql_binary: None,
             mysql_declared_timestamp: false,
             mysql_float_md: None,
             declared_locally: false,
@@ -536,9 +537,7 @@ pub(crate) fn deserialize_table(
             }
         }
     }
-    // v7.39 (round 386, type-fidelity epic P1) — mysql_int_width appendix
-    // (FILE_VERSION 81+). Sparse: only TINYINT / MEDIUMINT columns. v80-and-
-    // below catalogs leave every column at None.
+    // the TINYINT / MEDIUMINT columns' widths (FILE_VERSION 81+)
     if version >= 81 {
         let n = cur.read_u16()? as usize;
         for _ in 0..n {
@@ -562,9 +561,7 @@ pub(crate) fn deserialize_table(
             }
         }
     }
-    // v7.39 (round 424, type-fidelity epic) — mysql_fsp appendix
-    // (FILE_VERSION 82+). Sparse: only MySQL-declared temporal columns.
-    // v81-and-below catalogs leave every column at None.
+    // the MySQL temporal columns' fsp (FILE_VERSION 82+)
     if version >= 82 {
         let n = cur.read_u16()? as usize;
         for _ in 0..n {
@@ -620,11 +617,7 @@ pub(crate) fn deserialize_table(
             c.validated = false;
         }
     }
-    // v7.39 (round 677) — per-column collation appendix (FILE_VERSION 88+).
-    // Index-aligned to the column list, sparse: only the columns declared
-    // with an explicit `COLLATE` are present. A v87 catalog has none, and
-    // its columns keep `collation_name: None`, which reads as "takes the
-    // type's collation" — exactly what those catalogs meant.
+    // the columns declared with an explicit `COLLATE` (FILE_VERSION 88+)
     if version >= 88 {
         let n = cur.read_u16()? as usize;
         for _ in 0..n {
@@ -706,6 +699,9 @@ pub(crate) fn deserialize_table(
     if version >= 117 {
         crate::elem_lens::read(cur, &mut t.schema_mut().columns, &table_name)?;
         t.schema_mut().sub_partition = read_partition_role(cur)?;
+    }
+    if version >= 139 {
+        crate::mysql_binary::read(cur, &mut t.schema_mut().columns, &table_name)?;
     }
     let _ = table_name;
     Ok(())

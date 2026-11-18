@@ -64,13 +64,11 @@ impl Engine {
                 } else {
                     ""
                 };
-                // MySQL prints the declared default, and `DEFAULT NULL`
-                // for a nullable column that has none; a NOT NULL column
-                // without one gets nothing.
-                // A TEXT or BLOB column gets nothing either, nullable or
-                // not (MySQL 9.7.2 writes a bare `text`); JSON does get
-                // `json DEFAULT NULL`.
-                let cannot_default = matches!(c.ty, DataType::Text | DataType::Bytes);
+                // the declared default, else `DEFAULT NULL` for a nullable
+                // column; nothing for TEXT or BLOB (a bare `text`, as MySQL
+                // 9.7.2 writes it), where a (VAR)BINARY or JSON gets it
+                let cannot_default =
+                    c.ty == DataType::Text || (c.ty == DataType::Bytes && c.mysql_binary.is_none());
                 let default = match (&c.default_text, c.nullable, c.auto_increment) {
                     (Some(d), _, _) => alloc::format!(" DEFAULT {}", mysql_default_text(d)),
                     (None, true, false) if !cannot_default => " DEFAULT NULL".into(),
@@ -929,7 +927,9 @@ pub(crate) fn render_mysql_type(col: &ColumnSchema) -> String {
             mysql_temporal_with_fsp(base, col)
         }
         DataType::Time => mysql_temporal_with_fsp("time", col),
-        DataType::Bytes => "blob".into(),
+        DataType::Bytes => col
+            .mysql_binary
+            .map_or_else(|| "blob".into(), |b| b.type_name()),
         DataType::Json | DataType::Jsonb => "json".into(),
         // Anything without a MySQL spelling keeps SPG's own, lower-cased.
         other => render_data_type(other).to_ascii_lowercase(),

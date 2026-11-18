@@ -471,8 +471,7 @@ fn describe_select_items(
                     }
                     _ => describe_output_expr(expr, schema_cols, Some(cat), typing),
                 };
-                // an item that cannot be typed still names a column, typed text, rather
-                // than costing the statement its whole shape
+                // an item that cannot be typed is a text column, not a lost shape
                 let desc = shape.unwrap_or_else(|| ExprShape {
                     name: pg_select_item_name(expr, schema_cols),
                     ty: DataType::Text,
@@ -517,6 +516,7 @@ fn describe_select_items(
                     mysql_fsp: None,
                     time_precision: None,
                     elem_len: None,
+                    mysql_binary: None,
                 });
             }
         }

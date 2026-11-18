@@ -1,8 +1,7 @@
-//! MySQL 9.7.2 refuses a TEXT column as a whole key part: `ERROR 1170
-//! (42000) BLOB/TEXT column 'b' used in key specification without a key
-//! length`. BLOB is refused alike, but SPG stores a BLOB and a
-//! `VARBINARY(n)`, which MySQL keys whole, as the same type, so only TEXT
-//! is told apart.
+//! MySQL 9.7.2 refuses a TEXT or BLOB column as a whole key part: `ERROR
+//! 1170 (42000) BLOB/TEXT column 'b' used in key specification without a
+//! key length`. A `BINARY(n)` / `VARBINARY(n)`, stored as bytes like a
+//! BLOB, is keyed whole.
 
 use alloc::string::String;
 
@@ -29,9 +28,10 @@ pub(super) fn check_key(
             .iter()
             .find(|c| c.name.eq_ignore_ascii_case(name))
             .is_some_and(|c| {
-                c.ty == DataType::Text
+                (c.ty == DataType::Text
                     && c.inline_enum_variants.is_none()
-                    && c.inline_set_variants.is_none()
+                    && c.inline_set_variants.is_none())
+                    || (c.ty == DataType::Bytes && c.mysql_binary.is_none())
             });
         if text && prefixes.get(k).copied().flatten().is_none() {
             return Err(refused(name));
@@ -72,9 +72,10 @@ pub(super) fn check_create_table(stmt: &CreateTableStatement) -> Result<(), Engi
     let text = |name: &String| {
         stmt.columns.iter().any(|c| {
             c.name.eq_ignore_ascii_case(name)
-                && c.ty == ColumnTypeName::Text
-                && c.inline_enum_variants.is_none()
-                && c.inline_set_variants.is_none()
+                && ((c.ty == ColumnTypeName::Text
+                    && c.inline_enum_variants.is_none()
+                    && c.inline_set_variants.is_none())
+                    || (c.ty == ColumnTypeName::Bytes && c.mysql_binary.is_none()))
         })
     };
     let inline = stmt
@@ -86,10 +87,39 @@ pub(super) fn check_create_table(stmt: &CreateTableStatement) -> Result<(), Engi
     }
     for (columns, prefixes) in stmt.table_constraints.iter().filter_map(key_of) {
         for (k, name) in columns.iter().enumerate() {
-            if text(name) && prefixes.get(k).copied().flatten().is_none() {
+            let prefix = prefixes.get(k).copied().flatten();
+            if text(name) && prefix.is_none() {
                 return Err(refused(name));
             }
+            if let Some(n) = prefix {
+                check_prefix(stmt, name, n)?;
+            }
         }
+    }
+    Ok(())
+}
+
+/// A prefix of `n` on column `name` as written: a string or binary type
+/// whose declared width it does not exceed (TEXT and BLOB have none), as
+/// `CREATE INDEX` checks it.
+fn check_prefix(stmt: &CreateTableStatement, name: &str, n: u32) -> Result<(), EngineError> {
+    let Some(c) = stmt
+        .columns
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(name))
+    else {
+        return Ok(());
+    };
+    let width = match c.ty {
+        ColumnTypeName::Varchar(w) | ColumnTypeName::Char(w) => Some(w),
+        ColumnTypeName::Bytes => c.mysql_binary.map(|(len, _)| len),
+        ColumnTypeName::Text => None,
+        _ => Some(0),
+    };
+    if width.is_some_and(|w| n > w) {
+        return Err(EngineError::Unsupported(String::from(
+            super::index_prefix::INCORRECT,
+        )));
     }
     Ok(())
 }

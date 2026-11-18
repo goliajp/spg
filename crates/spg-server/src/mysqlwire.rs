@@ -1941,11 +1941,8 @@ fn handle_com_stmt_prepare(
     // ---- parameter definitions ----
     if param_count > 0 {
         for _ in 0..param_count {
-            // SPG describe_prepared doesn't surface per-parameter
-            // type info today — we hand back a generic
-            // VAR_STRING column_def so the bind path remains
-            // wire-correct. EXECUTE then dispatches on the
-            // type byte the client sent.
+            // no per-parameter type is known: a generic VAR_STRING keeps the
+            // bind wire-correct, and EXECUTE reads the type byte sent
             let placeholder = ColumnSchema {
                 // a prepared-statement placeholder declares nothing
                 mysql_declared_timestamp: false,
@@ -1982,6 +1979,7 @@ fn handle_com_stmt_prepare(
                 mysql_fsp: None,
                 time_precision: None,
                 elem_len: None,
+                mysql_binary: None,
             };
             let buf = encode_column_def_41(&placeholder);
             write_packet(stream, seq, &buf)?;

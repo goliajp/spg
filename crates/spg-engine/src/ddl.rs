@@ -6675,12 +6675,9 @@ pub(crate) fn column_def_to_schema_in(
             spg_sql::ast::Collation::CaseInsensitive => spg_storage::Collation::CaseInsensitive,
         }
     };
-    // v7.17.0 Phase 4.4 — MySQL `UNSIGNED` flag propagates to
-    // storage so engine INSERT / UPDATE can range-check.
+    // MySQL's UNSIGNED and its declared TINYINT / MEDIUMINT width, which
+    // the write path range-checks
     schema.is_unsigned = c.is_unsigned;
-    // v7.39 (round 386, type-fidelity epic P1) — declared TINYINT /
-    // MEDIUMINT width, lost when the type collapsed to SmallInt / Int.
-    // Drives the epic-P2 write-path range check.
     schema.mysql_int_width = c.mysql_int_width.map(|w| match w {
         spg_sql::ast::MysqlIntWidth::Tiny => spg_storage::MysqlIntWidth::Tiny,
         spg_sql::ast::MysqlIntWidth::Medium => spg_storage::MysqlIntWidth::Medium,
@@ -6688,12 +6685,14 @@ pub(crate) fn column_def_to_schema_in(
         spg_sql::ast::MysqlIntWidth::Int => spg_storage::MysqlIntWidth::Int,
         spg_sql::ast::MysqlIntWidth::Big => spg_storage::MysqlIntWidth::Big,
     });
-    // v7.39 (round 424, type-fidelity epic) — declared fractional-seconds
-    // precision of a MySQL temporal column. Drives write-path truncation
-    // and render padding; None keeps PG's full-microsecond behaviour.
+    // a MySQL temporal column's fractional-seconds precision (None: PG's
+    // full microseconds), a BINARY / VARBINARY column's length
     schema.mysql_fsp = c.mysql_fsp;
     schema.time_precision = c.time_precision;
     schema.elem_len = c.elem_len;
+    schema.mysql_binary = c
+        .mysql_binary
+        .map(|(len, fixed)| spg_storage::MysqlBinary { len, fixed });
     schema.mysql_declared_timestamp = c.mysql_declared_timestamp;
     schema.mysql_float_md = c.mysql_float_md;
     // v7.39 (round 389, type-fidelity epic P4a) — a "real" SMALLINT /

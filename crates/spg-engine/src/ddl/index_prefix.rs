@@ -11,7 +11,7 @@ use spg_storage::DataType;
 
 use crate::{Engine, EngineError};
 
-const INCORRECT: &str = "Incorrect prefix key; the used key part isn't a string, the used length \
+pub(super) const INCORRECT: &str = "Incorrect prefix key; the used key part isn't a string, the used length \
                          is longer than the key part, or the storage engine doesn't support \
                          unique prefix keys";
 
@@ -61,7 +61,8 @@ impl Engine {
                 )));
             }
             let width = match col.ty {
-                DataType::Text | DataType::Bytes => None,
+                DataType::Bytes => col.mysql_binary.map(|b| b.len),
+                DataType::Text => None,
                 DataType::Varchar(w) | DataType::Char(w) => Some(w),
                 _ => return Err(EngineError::Unsupported(String::from(INCORRECT))),
             };

@@ -88,19 +88,10 @@ impl Parser {
         }
         let name_tok = self.pos;
         let name = self.expect_ident_like()?;
-        // v7.39.3 — MySQL 9.7.2 reports a column by the SPELLING it was
-        // declared with: `MyCol` stays `MyCol` in SHOW COLUMNS, in
-        // information_schema, and in SHOW CREATE (measured). SPG folded
-        // an unquoted name, so a table restored from a dump reported
-        // names the application had never written.
-        //
-        // The written form comes back from the source span, which only
-        // the MySQL dialect keeps. The span runs to the START of the
-        // next token, so a comment or unusual spacing between them
-        // arrives with it — hence the check that what came back is the
-        // same identifier. It is not decoration: without it,
-        // `CREATE TABLE t (MyCol /* c */ INT)` names the column
-        // `MyCol /* c */`.
+        // v7.39.3 — MySQL 9.7.2 reports a column by the spelling it was
+        // declared with, which the MySQL dialect's source span keeps; the
+        // span runs to the next token, so it must still be the identifier
+        // (`MyCol /* c */ INT` is the column `MyCol`)
         let name = self
             .source_span(name_tok, name_tok)
             .map(|raw| raw.trim().trim_matches('`').trim_matches('"'))
@@ -124,6 +115,7 @@ impl Parser {
         ) = self.parse_type_with_implied_flags()?;
         let time_precision = self.time_precision.take();
         let elem_len = self.elem_len.take();
+        let mysql_binary = self.mysql_binary.take();
         let col = ColumnDef {
             name,
             ty,
@@ -153,6 +145,7 @@ impl Parser {
             mysql_fsp,
             time_precision,
             elem_len,
+            mysql_binary,
             mysql_declared_timestamp,
             mysql_float_md,
         };

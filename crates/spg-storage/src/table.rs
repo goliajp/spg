@@ -1576,7 +1576,7 @@ impl Table {
     /// here?" — and only the caller can answer it.
     pub fn insert_keyed(
         &mut self,
-        row: Row<'static>,
+        mut row: Row<'static>,
         expr_values: Option<&[Option<Value<'static>>]>,
     ) -> Result<(), StorageError> {
         if row.len() != self.schema.columns.len() {
@@ -1585,6 +1585,7 @@ impl Table {
                 actual: row.len(),
             });
         }
+        crate::mysql_binary::pad(&self.schema.columns, &mut row.values);
         for (i, (val, col)) in row.values.iter().zip(&self.schema.columns).enumerate() {
             if val.is_null() {
                 if !col.nullable {
@@ -1594,13 +1595,6 @@ impl Table {
                 }
                 continue;
             }
-            // v7.39 (read01 round 54) — `data_type()` is None for the
-            // eval-only variants that carry no DataType (RegClass, Composite).
-            // They are NOT NULL, so `.expect("non-null")` PANICKED on them —
-            // materialising a CTE like `WITH w AS (SELECT 't'::regclass)` blew
-            // up the query with an "internal error". Report a clean type
-            // mismatch instead; the engine coerces these before they get here
-            // on every path that knows how.
             let Some(actual) = val.data_type() else {
                 // an eval-only value (a regclass, a composite) has no storage
                 // type; it keeps its shape and comparisons handle it
@@ -3790,13 +3784,14 @@ impl Table {
     /// sequence of `*_no_index` mutations on this table.
     /// Schema validation (arity + per-column type compatibility) is
     /// applied so a malformed redo log surfaces honestly.
-    pub fn insert_no_index(&mut self, row: Row<'static>) -> Result<(), StorageError> {
+    pub fn insert_no_index(&mut self, mut row: Row<'static>) -> Result<(), StorageError> {
         if row.len() != self.schema.columns.len() {
             return Err(StorageError::ArityMismatch {
                 expected: self.schema.columns.len(),
                 actual: row.len(),
             });
         }
+        crate::mysql_binary::pad(&self.schema.columns, &mut row.values);
         validate_row_against_schema(&row.values, &self.schema)?;
         self.invalidate_expr_indices();
         self.hot_bytes = self
@@ -3836,7 +3831,7 @@ impl Table {
     pub fn update_row_no_index(
         &mut self,
         position: usize,
-        new_values: Vec<Value<'static>>,
+        mut new_values: Vec<Value<'static>>,
     ) -> Result<(), StorageError> {
         if position >= self.rows.len() {
             return Err(StorageError::Corrupt(alloc::format!(
@@ -3850,6 +3845,7 @@ impl Table {
                 actual: new_values.len(),
             });
         }
+        crate::mysql_binary::pad(&self.schema.columns, &mut new_values);
         validate_row_against_schema(&new_values, &self.schema)?;
         let old_row = self
             .rows
@@ -3878,7 +3874,7 @@ impl Table {
     pub fn update_row(
         &mut self,
         position: usize,
-        new_values: Vec<Value<'static>>,
+        mut new_values: Vec<Value<'static>>,
     ) -> Result<(), StorageError> {
         if position >= self.rows.len() {
             return Err(StorageError::Corrupt(alloc::format!(
@@ -3892,9 +3888,8 @@ impl Table {
                 actual: new_values.len(),
             });
         }
-        // Reuse the per-cell type-compat validation that `insert`
-        // applies. The body below mirrors that check intentionally —
-        // factoring it would be more code than the duplication.
+        crate::mysql_binary::pad(&self.schema.columns, &mut new_values);
+        // the per-cell check `insert` applies, repeated as shorter than shared
         for (i, (val, col)) in new_values.iter().zip(&self.schema.columns).enumerate() {
             if val.is_null() {
                 if !col.nullable {
@@ -3904,13 +3899,6 @@ impl Table {
                 }
                 continue;
             }
-            // v7.39 (read01 round 54) — `data_type()` is None for the
-            // eval-only variants that carry no DataType (RegClass, Composite).
-            // They are NOT NULL, so `.expect("non-null")` PANICKED on them —
-            // materialising a CTE like `WITH w AS (SELECT 't'::regclass)` blew
-            // up the query with an "internal error". Report a clean type
-            // mismatch instead; the engine coerces these before they get here
-            // on every path that knows how.
             let Some(actual) = val.data_type() else {
                 // an eval-only value (a regclass, a composite) has no storage
                 // type; it keeps its shape and comparisons handle it

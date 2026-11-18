@@ -259,14 +259,14 @@ pub(crate) fn pg_check_connames(
     out
 }
 
-/// MariaDB's `information_schema.data_type` name: bare, no display width
-/// (that is `column_type`). Measured on MariaDB 11.
+/// `information_schema.data_type`: the bare name (MariaDB 11), no width.
 pub(crate) fn mysql_data_type_text_of(col: &ColumnSchema) -> alloc::string::String {
-    // v7.39.2 — `timestamp` and `datetime` are two types on MySQL and
-    // this reported the latter for both; the declared spelling decides.
     if col.mysql_declared_timestamp && matches!(col.ty, DataType::Timestamp | DataType::Timestamptz)
     {
         return alloc::string::String::from("timestamp");
+    }
+    if let Some(b) = col.mysql_binary {
+        return alloc::string::String::from(if b.fixed { "binary" } else { "varbinary" });
     }
     mysql_data_type_text(col.ty, col.mysql_int_width)
 }
@@ -275,10 +275,8 @@ pub(crate) fn mysql_data_type_text(
     ty: DataType,
     width: Option<spg_storage::MysqlIntWidth>,
 ) -> alloc::string::String {
-    // v7.39 (round 389, epic P4a) — the bare integer name honours the
-    // declared width (TINYINT / MEDIUMINT / the widened SMALLINT / INT
-    // UNSIGNED), no display width and no ` unsigned` suffix (that is the
-    // separate `column_type`).
+    // the bare integer name of the declared width, no display width or
+    // ` unsigned` (those are `column_type`'s)
     if let Some(base) = crate::show::mysql_int_base_name(ty, width) {
         return alloc::string::String::from(base);
     }
@@ -561,10 +559,9 @@ pub(crate) fn mysql_column_key(t: &spg_storage::Table, pos: usize) -> &'static s
     ""
 }
 
-/// The two length columns, measured on MySQL 9.7.2. A character type
-/// reports its declared limit and that limit in bytes (four per
-/// character for utf8mb4); a binary type reports the same number twice;
-/// TEXT and BLOB report 65535 for both, where SPG answered NULL.
+/// The two length columns, as MySQL 9.7.2 reports them: a character
+/// type's limit and four bytes a character, a binary type's limit twice,
+/// 65535 twice for TEXT and BLOB.
 fn mysql_char_lengths(col: &ColumnSchema) -> (Value<'static>, Value<'static>) {
     let pair = |chars: i64, bytes: i64| (Value::BigInt(chars), Value::BigInt(bytes));
     match col.ty {
@@ -573,7 +570,10 @@ fn mysql_char_lengths(col: &ColumnSchema) -> (Value<'static>, Value<'static>) {
             pair(n, n * 4)
         }
         DataType::Text => pair(65535, 65535),
-        DataType::Bytes => pair(65535, 65535),
+        DataType::Bytes => col.mysql_binary.map_or(pair(65535, 65535), |b| {
+            let n = i64::from(b.len);
+            pair(n, n)
+        }),
         _ => (Value::Null, Value::Null),
     }
 }
