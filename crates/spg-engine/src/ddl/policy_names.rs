@@ -25,6 +25,14 @@ pub(crate) fn written_names(e: &Expr) -> Expr {
     let _ = e.for_each_node_mut::<()>(
         &mut |n| {
             match n {
+                // a bare name a built-in also has reaches the built-in first
+                Expr::FunctionCall { name, .. }
+                    if name.contains(SEP)
+                        && split_key(name).0 == PUBLIC
+                        && crate::system_catalog::has_builtin_named(split_key(name).1) =>
+                {
+                    *name = alloc::format!("{PUBLIC}.{}", split_key(name).1);
+                }
                 Expr::FunctionCall { name, .. } => written(name),
                 Expr::Cast {
                     target: CastTarget::Named(t),

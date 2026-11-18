@@ -112,6 +112,7 @@ mod e2e_brin_backfill_v7396;
 mod e2e_builtin_aggregates_920;
 mod e2e_builtin_function_acls_920;
 mod e2e_builtin_function_privileges_920;
+mod e2e_builtin_namesakes_920;
 mod e2e_by_is_an_identifier_round621;
 mod e2e_bytea;
 mod e2e_bytea_bitops;

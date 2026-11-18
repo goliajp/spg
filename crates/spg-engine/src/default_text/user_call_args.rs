@@ -121,8 +121,11 @@ pub(crate) fn returns<'c>(
     args: &[Expr],
     cols: &[ColumnSchema],
 ) -> Option<&'c str> {
-    if let Ok(Some(def)) = picked(cat, name, args, cols) {
-        return Some(def.returns.trim());
+    match reach(cat, name, args, cols) {
+        Some((_, Ok(Reached::User(def, _)))) => return Some(def.returns.trim()),
+        // a built-in answers, and its type is its own
+        Some((_, Ok(Reached::Builtin))) => return None,
+        _ => {}
     }
     let defs = cat.functions_on_path(name);
     let declared = defs.first()?.returns.trim();
