@@ -196,6 +196,7 @@ fn type_name(ty: DataType) -> Option<&'static str> {
         DataType::Timestamp => "timestamp without time zone",
         DataType::Timestamptz => "timestamp with time zone",
         DataType::Uuid => "uuid",
+        DataType::Bytes => "bytea",
         DataType::Jsonb => "jsonb",
         DataType::Int => "integer",
         DataType::BigInt => "bigint",
@@ -232,9 +233,8 @@ fn constant(engine: &Engine, ty: DataType, s: &str) -> Option<String> {
 /// plain literal.
 fn element(e: &Expr) -> Option<String> {
     match e {
-        Expr::Literal(Literal::String(s)) => Some(s.clone()),
         Expr::Literal(Literal::Integer(n)) => Some(alloc::format!("{n}")),
-        _ => None,
+        _ => string_lit(e).map(String::from),
     }
 }
 
@@ -255,9 +255,11 @@ fn written(e: &Expr) -> Option<&str> {
     }
 }
 
+/// A string constant, bare or folded with its type kept (`'x'::text`).
 fn string_lit(e: &Expr) -> Option<&str> {
     match e {
         Expr::Literal(Literal::String(s)) => Some(s.as_str()),
+        Expr::Cast { expr, .. } if crate::constfold::kept_type(e).is_some() => string_lit(expr),
         _ => None,
     }
 }

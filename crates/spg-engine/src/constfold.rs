@@ -147,7 +147,53 @@ pub(super) fn evaluate(e: &Expr) -> Option<Expr> {
     if v.is_null() {
         return None;
     }
-    Some(Expr::Literal(crate::clock::value_to_literal(v)))
+    Some(typed_literal(v))
+}
+
+/// The folded value as a literal of its own type.
+///
+/// A string literal has no type, so folding `n = '1'::text` to `n = '1'`
+/// compared an integer with an untyped string and matched, where
+/// PostgreSQL refuses `integer = text`. Text, uuid and bytea therefore
+/// keep their cast, and a numeric becomes a numeric literal.
+fn typed_literal(v: spg_storage::Value<'static>) -> Expr {
+    use spg_storage::{NumericKind, Value};
+    let target = match &v {
+        Value::Text(_) => CastTarget::Text,
+        Value::Uuid(_) => CastTarget::Uuid,
+        Value::Bytes(_) => CastTarget::Bytea,
+        Value::Numeric {
+            scaled,
+            scale,
+            kind: NumericKind::Finite,
+        } => {
+            return Expr::Literal(Literal::Numeric {
+                unscaled: *scaled,
+                scale: *scale,
+            });
+        }
+        _ => return Expr::Literal(crate::clock::value_to_literal(v)),
+    };
+    Expr::Cast {
+        expr: alloc::boxed::Box::new(Expr::Literal(crate::clock::value_to_literal(v))),
+        target,
+    }
+}
+
+/// The type a folded constant keeps as a cast on a string literal.
+pub(crate) fn kept_type(e: &Expr) -> Option<&CastTarget> {
+    match e {
+        Expr::Cast { expr, target }
+            if matches!(**expr, Expr::Literal(Literal::String(_)))
+                && matches!(
+                    target,
+                    CastTarget::Text | CastTarget::Uuid | CastTarget::Bytea
+                ) =>
+        {
+            Some(target)
+        }
+        _ => None,
+    }
 }
 
 /// Whether this node is a constant this pass is willing to evaluate.
@@ -235,6 +281,7 @@ fn children_mut(e: &mut Expr) -> alloc::vec::Vec<&mut Expr> {
         Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => {
             alloc::vec![&mut **expr]
         }
+        Expr::Like { expr, pattern, .. } => alloc::vec![&mut **expr, &mut **pattern],
         Expr::InList { expr, list, .. } => {
             let mut out = alloc::vec![&mut **expr];
             out.extend(list.iter_mut());

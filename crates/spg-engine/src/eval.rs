@@ -6417,6 +6417,10 @@ fn require_in_list_comparable(
     list: &[Expr],
     ctx: &EvalContext<'_>,
 ) -> Result<(), EvalError> {
+    // MySQL compares across types
+    if ctx.mysql_dialect {
+        return Ok(());
+    }
     let known_ty = |e: &Expr| {
         matches!(e, Expr::Cast { .. } | Expr::Literal(_) | Expr::Column(_))
             .then(|| crate::describe::describe_expr(e, ctx.columns).map(|s| s.ty))

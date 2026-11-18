@@ -4,6 +4,7 @@
 //! they return candidate row indices/locators or `None` to scan.
 
 mod knn;
+mod seek_literal;
 mod walk_bounds;
 pub(crate) use knn::{ef_search, hnsw_metric, try_nsw_knn};
 pub(crate) use walk_bounds::{walk_bounds, walk_gives_column_order};
@@ -2177,9 +2178,7 @@ fn try_inlist_seek<'a>(
     // value again rather than from the sort key `probe_key` produced.
     let mut keys: Vec<(IndexKey, Value<'static>)> = Vec::with_capacity(list.len());
     for e in list {
-        let Expr::Literal(l) = e else {
-            return None;
-        };
+        let l = seek_literal::seek_literal(e, Some(col.ty))?;
         let v = literal_as_column_value(l, col, col_pos)?;
         let k = probe_key(schema_cols, col_pos, &v, mysql, db_coll)?;
         keys.push((k, v.into_owned()));
@@ -2603,7 +2602,9 @@ pub(crate) fn try_trgm_seek<'a>(
     // Pattern side must be a literal TEXT — anything else (column
     // ref, function call, parameter that hasn't been bound yet)
     // falls through to full scan.
-    let Expr::Literal(spg_sql::ast::Literal::String(pat)) = pattern.as_ref() else {
+    let Some(spg_sql::ast::Literal::String(pat)) =
+        seek_literal::seek_literal(pattern, Some(schema_cols[col_pos].ty))
+    else {
         return None;
     };
     let trigrams = spg_storage::trgm::trigrams_from_like_pattern(pat)?;
@@ -2856,10 +2857,7 @@ fn try_expression_index_seek(
     // here. Decline and let the scan answer it. Non-text keys do not
     // fold, so `(k + 0) = 42` keeps its seek in both dialects.
     if mysql && !matches!(expr_side, Expr::Column(_) | Expr::Literal(_)) {
-        let probe = match lit_side {
-            Expr::Literal(l) => crate::eval::literal_to_value(l),
-            _ => return None,
-        };
+        let probe = crate::eval::literal_to_value(seek_literal::seek_literal(lit_side, None)?);
         if matches!(probe, Value::Text(_) | Value::BpChar(_)) {
             return None;
         }
@@ -2867,9 +2865,7 @@ fn try_expression_index_seek(
     if matches!(expr_side, Expr::Column(_) | Expr::Literal(_)) {
         return None;
     }
-    let Expr::Literal(l) = lit_side else {
-        return None;
-    };
+    let l = seek_literal::seek_literal(lit_side, None)?;
     let name = crate::expr_index::index_for_expression(table, expr_side)?;
     let idx = table.indices().iter().find(|i| i.name == name)?;
     let key = IndexKey::from_value(&crate::eval::literal_to_value(l))?;
@@ -3081,9 +3077,7 @@ pub(crate) fn resolve_col_literal_pair(
         return None;
     }
     let pos = schema_cols.iter().position(|s| s.name == c.name)?;
-    let Expr::Literal(l) = lit_side else {
-        return None;
-    };
+    let l = seek_literal::seek_literal(lit_side, Some(schema_cols[pos].ty))?;
     Some((pos, literal_as_column_value(l, &schema_cols[pos], pos)?))
 }
 
