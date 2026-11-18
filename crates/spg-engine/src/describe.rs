@@ -515,7 +515,7 @@ fn describe_select_items(
                     scalar_row_source: false,
                     mysql_int_width: None,
                     mysql_fsp: None,
-                    time_precision: None,
+                    time_precision: sibling_type::time_precision(expr, schema_cols),
                     elem_len: None,
                     mysql_binary: None,
                 });
@@ -742,6 +742,14 @@ pub(crate) fn describe_output_expr(
         // representation (`timestamp` / `timestamptz`, `json` / `jsonb`,
         // `bit` / `varbit`), and there the value cannot tell them apart but
         // the static rules can.
+        // a numeric keeps its precision only where a value passes through
+        // unchanged, which of the calls only the conditional family does
+        Some(mut sh)
+            if matches!(sh.ty, DataType::Numeric { .. }) && !sibling_type::passes_through(e) =>
+        {
+            sh.ty = ty;
+            Some(sh)
+        }
         Some(sh) if crate::describe_sample::same_encoding(&sh.ty, &ty) => Some(sh),
         Some(mut sh) => {
             sh.ty = ty;
@@ -1025,9 +1033,8 @@ pub(crate) fn describe_expr_in(
             else_branch,
             ..
         } => {
-            let arms = else_branch
-                .as_deref()
-                .into_iter()
+            // no ELSE is an ELSE NULL
+            let arms = core::iter::once(else_branch.as_deref().unwrap_or(&sibling_type::NULL))
                 .chain(branches.iter().map(|(_, t)| t));
             sibling_type::shape_of(arms, schema_cols, cat, "case")
         }

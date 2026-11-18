@@ -12,6 +12,9 @@ use spg_storage::{Catalog, ColumnSchema, DataType};
 
 use super::ExprShape;
 
+/// The NULL a CASE without an ELSE answers.
+pub(crate) const NULL: Expr = Expr::Literal(Literal::Null);
+
 fn string(t: DataType) -> bool {
     matches!(
         t,
@@ -118,6 +121,12 @@ pub(super) fn nullif_shape(args: &[Expr], schema_cols: &[ColumnSchema]) -> Optio
     })
 }
 
+/// Whether `e` is a call that answers one of its arguments unchanged.
+pub(crate) fn passes_through(e: &Expr) -> bool {
+    matches!(e, Expr::FunctionCall { name, .. }
+        if ["coalesce", "greatest", "least", "nullif"].iter().any(|n| name.eq_ignore_ascii_case(n)))
+}
+
 /// The type a value of sibling `inputs` (in PostgreSQL's order) is coerced
 /// to at run time, `None` where nothing changes. Among string types only a
 /// char value changes, losing its trailing blanks, when the result is
@@ -139,4 +148,27 @@ pub(crate) fn runtime<'e>(
     }
     let all: Vec<DataType> = inputs.filter_map(describe).collect();
     super::common_type(&all)
+}
+
+/// The time precision a CASE or a call of the conditional family keeps:
+/// its inputs', when every one has the same (`timestamp(0)` from columns
+/// of that type); none where any input is untyped or of another.
+pub(crate) fn time_precision(e: &Expr, cols: &[ColumnSchema]) -> Option<u8> {
+    let inputs: Vec<&Expr> = match e {
+        Expr::Case {
+            branches,
+            else_branch,
+            ..
+        } => {
+            let mut v: Vec<&Expr> = branches.iter().map(|(_, t)| t).collect();
+            v.push(else_branch.as_deref().unwrap_or(&NULL));
+            v
+        }
+        Expr::FunctionCall { args, .. } if passes_through(e) => args.iter().collect(),
+        Expr::Column(c) => return super::columns::column(cols, c)?.time_precision,
+        _ => return None,
+    };
+    let mut each = inputs.into_iter().map(|i| time_precision(i, cols));
+    let first = each.next()??;
+    each.all(|p| p == Some(first)).then_some(first)
 }

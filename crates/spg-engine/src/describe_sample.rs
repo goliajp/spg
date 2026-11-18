@@ -109,6 +109,8 @@ pub(crate) fn same_encoding(a: &DataType, b: &DataType) -> bool {
             D::Json | D::Jsonb => 2,
             D::Bit(_) | D::BitVarying(_) => 3,
             D::Text | D::Varchar(_) | D::Char(_) | D::Name => 4,
+            // a numeric value carries no precision or scale
+            D::Numeric { .. } => 5,
             _ => 0,
         }
     };

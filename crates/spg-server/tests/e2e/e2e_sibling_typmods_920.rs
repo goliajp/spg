@@ -1,0 +1,59 @@
+//! A CASE or a call of the conditional family (COALESCE, GREATEST, NULLIF)
+//! keeps the precision of its inputs when every one has the same, as
+//! PostgreSQL describes it: `coalesce(d, e)` over two `numeric(5,2)` is
+//! `numeric(5,2)` and over `timestamp(0)` columns `timestamp(0)`; an
+//! untyped input, a missing ELSE or any other call (`round`, `-d`) gives
+//! none. Expected values are PostgreSQL 18.6's.
+
+use std::io::Write;
+use std::net::TcpStream;
+
+use crate::e2e_derived_column_types_920::described_typmods;
+use crate::e2e_drop_column_920::start;
+use crate::e2e_table_locks_920::{msg, ok, unique_dir};
+
+/// Each column's type modifier in the RowDescription a simple query sends.
+fn executed_typmods(s: &mut TcpStream, sql: &str) -> Vec<i32> {
+    let mut q = vec![b'Q'];
+    q.extend_from_slice(&((sql.len() + 5) as u32).to_be_bytes());
+    q.extend_from_slice(sql.as_bytes());
+    q.push(0);
+    s.write_all(&q).unwrap();
+    let mut mods = Vec::new();
+    loop {
+        let (ty, body) = msg(s);
+        if ty == b'T' {
+            let n = u16::from_be_bytes([body[0], body[1]]) as usize;
+            let mut at = 2;
+            for _ in 0..n {
+                at += body[at..].iter().position(|&c| c == 0).unwrap() + 1;
+                let m = &body[at + 12..at + 16];
+                mods.push(i32::from_be_bytes([m[0], m[1], m[2], m[3]]));
+                at += 18;
+            }
+        }
+        if ty == b'Z' {
+            return mods;
+        }
+    }
+}
+
+const N52: i32 = (5 << 16 | 2) + 4;
+
+#[test]
+fn the_conditional_family_keeps_a_shared_precision() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(
+        &mut s,
+        "create table tm (d numeric(5,2), e numeric(5,2), t timestamp(0), i int)",
+    );
+    let sql = "select coalesce(d, e), case when i = 1 then d else e end, nullif(d, 1), \
+               greatest(d, e), coalesce(t, t), coalesce(d, 1), round(d, 1), -d, abs(d), \
+               case when i = 1 then t end, case when i = 1 then d end, coalesce(t, null), \
+               coalesce(coalesce(t, t), t), d from tm";
+    let want = vec![N52, N52, N52, N52, 0, -1, -1, -1, -1, -1, -1, -1, 0, N52];
+    assert_eq!(described_typmods(&mut s, sql), want);
+    assert_eq!(executed_typmods(&mut s, sql), want);
+}

@@ -11751,7 +11751,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_composite_type: user.composite_type,
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
-                        time_precision: None,
+                        time_precision: describe::sibling_type::time_precision(expr, schema_cols),
                         elem_len: None,
                         // A bare column reference keeps its collation; any
                         // other expression produces a new value and has none.
