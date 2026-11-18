@@ -53,6 +53,15 @@ pub(super) fn first_ungrouped_column<'a>(
         | Expr::BoolTest { expr, .. } => rec(expr),
         Expr::Like { expr, pattern, .. } => rec(expr).or_else(|| rec(pattern)),
         Expr::InList { expr, list, .. } => rec(expr).or_else(|| list.iter().find_map(rec)),
+        Expr::Array(items) => items.iter().find_map(rec),
+        Expr::ArraySubscript { target, index } => rec(target).or_else(|| rec(index)),
+        Expr::ArraySlice { target, lo, hi } => rec(target)
+            .or_else(|| lo.as_deref().and_then(rec))
+            .or_else(|| hi.as_deref().and_then(rec)),
+        Expr::AnyAll { expr, array, .. } => rec(expr).or_else(|| rec(array)),
+        Expr::Collate { expr, .. }
+        | Expr::FieldAccess { base: expr, .. }
+        | Expr::Extract { source: expr, .. } => rec(expr),
         Expr::Case {
             operand,
             branches,

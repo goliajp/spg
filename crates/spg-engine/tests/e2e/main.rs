@@ -1147,6 +1147,7 @@ mod e2e_udf_tail_round68;
 mod e2e_unary_plus_round507;
 mod e2e_uncommitted_unique_key_wait;
 mod e2e_unconstrained_numeric;
+mod e2e_ungrouped_in_arrays_920;
 mod e2e_unicode_encoding_probes;
 mod e2e_unicode_string;
 mod e2e_unique_index_collated_v7410;
