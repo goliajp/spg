@@ -572,7 +572,7 @@ impl Engine {
                     return Ok(Some(spg_storage::Value::Null));
                 };
                 let key = (crate::advisory::MYSQL, mysql_lock_key(&name));
-                let got = self.advisory_take(key, false);
+                let got = self.advisory_take(key, false, false);
                 Ok(Some(spg_storage::Value::Int(i32::from(got))))
             }
             "release_lock" => {
@@ -591,7 +591,7 @@ impl Engine {
                     None => spg_storage::Value::Null,
                     Some(owner) if owner == me => {
                         // We hold it; release one level.
-                        let _ = self.advisory_release(key);
+                        let _ = self.advisory_release(key, false);
                         spg_storage::Value::Int(1)
                     }
                     Some(_) => spg_storage::Value::Int(0),

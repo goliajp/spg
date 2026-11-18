@@ -1081,14 +1081,14 @@ impl Engine {
         }
         // an advisory key splits into classid and objid; objsubid says
         // whether it was one bigint (1) or two integers (2)
-        for ((kind, key), pid) in self.advisory_holds() {
+        for ((kind, key), pid, shared) in self.advisory_holds() {
             let mut r = row(
                 "advisory",
                 None,
                 None,
                 None,
                 pid,
-                "ExclusiveLock",
+                if shared { "ShareLock" } else { "ExclusiveLock" },
                 true,
                 Value::Null,
             );

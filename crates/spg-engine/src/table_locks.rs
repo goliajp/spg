@@ -345,7 +345,7 @@ impl crate::Engine {
 
     /// The writer version a table lock is taken under: the transaction's
     /// (or its savepoint's), or this statement's, fresh if it has none.
-    fn lock_version(&self) -> u64 {
+    pub(crate) fn lock_version(&self) -> u64 {
         if let Some(tx) = self.current_tx
             && let Some(&v) = self.tx_writer_versions.get(&tx)
         {

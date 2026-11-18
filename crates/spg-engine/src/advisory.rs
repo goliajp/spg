@@ -3,7 +3,9 @@
 //! session-level hold lasts until it is released or the session ends, a
 //! transaction-level one until the transaction ends. A blocking request on
 //! a key another session holds gives back what the statement took so far
-//! and asks the host to wait and run it again.
+//! and asks the host to wait and run it again. A key is taken in one of two
+//! modes: any number of sessions may share it, one may hold it exclusively,
+//! and a session's own holds never conflict.
 
 #[cfg(feature = "std")]
 extern crate std;
@@ -23,23 +25,54 @@ const BIGINT: u8 = 1;
 const PAIR: u8 = 2;
 pub(crate) const MYSQL: u8 = 3;
 
-/// Who holds a key, and how many times at each level.
-#[derive(Clone, Copy, Debug)]
+/// One session's holds of a key: how many at each level, in each mode.
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Hold {
     pub(crate) owner: u32,
     session: u32,
     xact: u32,
+    session_shared: u32,
+    xact_shared: u32,
 }
+
+impl Hold {
+    fn exclusive(&self) -> bool {
+        self.session + self.xact > 0
+    }
+
+    fn shared(&self) -> bool {
+        self.session_shared + self.xact_shared > 0
+    }
+
+    fn empty(&self) -> bool {
+        !self.exclusive() && !self.shared()
+    }
+
+    fn count(&mut self, xact: bool, shared: bool) -> &mut u32 {
+        match (xact, shared) {
+            (false, false) => &mut self.session,
+            (true, false) => &mut self.xact,
+            (false, true) => &mut self.session_shared,
+            (true, true) => &mut self.xact_shared,
+        }
+    }
+}
+
+/// Every session's holds of each key.
+pub(crate) type Holds = alloc::collections::BTreeMap<AdvisoryKey, Vec<Hold>>;
+
+/// A statement's take: the key, at which level, in which mode.
+type Taken = (AdvisoryKey, bool, bool);
 
 #[cfg(feature = "std")]
 std::thread_local! {
     /// The keys the running statement has taken, at which level.
-    static TAKEN: core::cell::RefCell<Vec<(AdvisoryKey, bool)>> =
+    static TAKEN: core::cell::RefCell<Vec<Taken>> =
         const { core::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(not(feature = "std"))]
-static TAKEN: crate::sync::Lock<Vec<(AdvisoryKey, bool)>> = crate::sync::Lock::new(Vec::new());
+static TAKEN: crate::sync::Lock<Vec<Taken>> = crate::sync::Lock::new(Vec::new());
 
 /// A statement begins: nothing taken yet.
 pub(crate) fn begin_statement() {
@@ -49,14 +82,14 @@ pub(crate) fn begin_statement() {
     TAKEN.lock().clear();
 }
 
-fn note_taken(key: AdvisoryKey, xact: bool) {
+fn note_taken(taken: Taken) {
     #[cfg(feature = "std")]
-    TAKEN.with(|t| t.borrow_mut().push((key, xact)));
+    TAKEN.with(|t| t.borrow_mut().push(taken));
     #[cfg(not(feature = "std"))]
-    TAKEN.lock().push((key, xact));
+    TAKEN.lock().push(taken);
 }
 
-fn drain_taken() -> Vec<(AdvisoryKey, bool)> {
+fn drain_taken() -> Vec<Taken> {
     #[cfg(feature = "std")]
     return TAKEN.with(|t| core::mem::take(&mut *t.borrow_mut()));
     #[cfg(not(feature = "std"))]
@@ -64,46 +97,61 @@ fn drain_taken() -> Vec<(AdvisoryKey, bool)> {
 }
 
 impl Engine {
-    /// Take `key` for this session; `false` when another holds it.
-    pub(crate) fn advisory_take(&self, key: AdvisoryKey, xact: bool) -> bool {
+    /// Take `key` for this session; `false` when another session's hold
+    /// conflicts: any, for an exclusive take, an exclusive one for a shared.
+    pub(crate) fn advisory_take(&self, key: AdvisoryKey, xact: bool, shared: bool) -> bool {
         let me = self.session_id();
         let mut held = self.shared.advisory_locks.lock();
-        let hold = held.entry(key).or_insert(Hold {
-            owner: me,
-            session: 0,
-            xact: 0,
-        });
-        if hold.owner != me {
+        let holds = held.entry(key).or_default();
+        let blocked = holds
+            .iter()
+            .any(|h| h.owner != me && (h.exclusive() || !shared && h.shared()));
+        if blocked {
+            if holds.is_empty() {
+                held.remove(&key);
+            }
             return false;
         }
-        if xact {
-            hold.xact += 1;
-        } else {
-            hold.session += 1;
-        }
+        let i = match holds.iter().position(|h| h.owner == me) {
+            Some(i) => i,
+            None => {
+                holds.push(Hold {
+                    owner: me,
+                    ..Hold::default()
+                });
+                holds.len() - 1
+            }
+        };
+        *holds[i].count(xact, shared) += 1;
         true
     }
 
-    /// Release one session-level hold of `key`; `false`, with PG's warning,
-    /// when this session holds none.
-    pub(crate) fn advisory_release(&self, key: AdvisoryKey) -> bool {
+    /// Release one session-level hold of `key` in its mode; `false`, with
+    /// PG's warning, when this session holds none.
+    pub(crate) fn advisory_release(&self, key: AdvisoryKey, shared: bool) -> bool {
         let me = self.session_id();
         let mut held = self.shared.advisory_locks.lock();
-        let released = match held.get_mut(&key) {
-            Some(h) if h.owner == me && h.session > 0 => {
-                h.session -= 1;
-                if h.session == 0 && h.xact == 0 {
-                    held.remove(&key);
-                }
-                true
+        let released = held.get_mut(&key).is_some_and(|holds| {
+            let Some(h) = holds.iter_mut().find(|h| h.owner == me) else {
+                return false;
+            };
+            let n = h.count(false, shared);
+            if *n == 0 {
+                return false;
             }
-            _ => false,
-        };
+            *n -= 1;
+            holds.retain(|h| !h.empty());
+            true
+        });
+        if held.get(&key).is_some_and(Vec::is_empty) {
+            held.remove(&key);
+        }
         drop(held);
         if !released {
+            let mode = if shared { "ShareLock" } else { "ExclusiveLock" };
             self.eval_notices.lock().push((
                 crate::NoticeSeverity::Warning,
-                alloc::string::String::from("you don't own a lock of type ExclusiveLock"),
+                alloc::format!("you don't own a lock of type {mode}"),
             ));
         }
         released
@@ -112,10 +160,20 @@ impl Engine {
     /// Drop this session's holds that `keep` rejects.
     fn advisory_drop(&self, keep: impl Fn(&AdvisoryKey, &mut Hold) -> bool) {
         let me = self.session_id();
-        self.shared
-            .advisory_locks
-            .lock()
-            .retain(|k, h| h.owner != me || keep(k, h));
+        let mut held = self.shared.advisory_locks.lock();
+        for (k, holds) in held.iter_mut() {
+            holds.retain_mut(|h| h.owner != me || keep(k, h));
+        }
+        held.retain(|_, holds| !holds.is_empty());
+    }
+
+    /// Session `id` ended: every hold it had goes.
+    pub(crate) fn release_advisory_of(&self, id: u32) {
+        let mut held = self.shared.advisory_locks.lock();
+        for holds in held.values_mut() {
+            holds.retain(|h| h.owner != id);
+        }
+        held.retain(|_, holds| !holds.is_empty());
     }
 
     /// `pg_advisory_unlock_all()`: every session-level hold of this session.
@@ -125,7 +183,8 @@ impl Engine {
                 return true;
             }
             h.session = 0;
-            h.xact > 0
+            h.session_shared = 0;
+            !h.empty()
         });
     }
 
@@ -134,7 +193,8 @@ impl Engine {
     pub(crate) fn advisory_end_transaction(&self) {
         self.advisory_drop(|_, h| {
             h.xact = 0;
-            h.session > 0
+            h.xact_shared = 0;
+            !h.empty()
         });
     }
 
@@ -170,20 +230,69 @@ impl Engine {
     fn advisory_give_back_statement(&self) {
         let me = self.session_id();
         let mut held = self.shared.advisory_locks.lock();
-        for (key, xact) in drain_taken() {
-            if let Some(h) = held.get_mut(&key).filter(|h| h.owner == me) {
-                let n = if xact { &mut h.xact } else { &mut h.session };
-                *n = n.saturating_sub(1);
-                if h.session == 0 && h.xact == 0 {
+        for (key, xact, shared) in drain_taken() {
+            if let Some(holds) = held.get_mut(&key) {
+                if let Some(h) = holds.iter_mut().find(|h| h.owner == me) {
+                    let n = h.count(xact, shared);
+                    *n = n.saturating_sub(1);
+                }
+                holds.retain(|h| !h.empty());
+                if holds.is_empty() {
                     held.remove(&key);
                 }
             }
         }
     }
 
-    /// Who holds `key`, any session.
+    /// A blocking take of `key` has to wait: its wait joins the wait-for
+    /// graph every lock wait is in, and where that closes a cycle, the
+    /// session of the cycle that has waited longest gives up with 40P01,
+    /// as PostgreSQL's, whose deadlock timeout runs out first, does.
+    fn advisory_wait(&self, key: AdvisoryKey, shared: bool) -> EvalError {
+        let me = self.session_id();
+        let holders: Vec<u32> = (self.shared.advisory_locks.lock().get(&key))
+            .map(|holds| {
+                (holds.iter())
+                    .filter(|h| h.owner != me && (h.exclusive() || !shared && h.shared()))
+                    .map(|h| h.owner)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let noted = self.shared.waits.lock().get(&me).map(|w| w.node);
+        // taken outside the waits table: making an identity locks others
+        let node = noted.unwrap_or_else(|| self.lock_version());
+        let (since, blockers) = {
+            let waits = self.shared.waits.lock();
+            let since = waits.get(&me).map(|w| (w.since_us, w.node));
+            let blockers: Vec<(u64, (Option<i64>, u64))> = (holders.iter())
+                .filter_map(|s| waits.get(s).map(|w| (w.node, (w.since_us, w.node))))
+                .collect();
+            (since, blockers)
+        };
+        let nodes: Vec<u64> = blockers.iter().map(|(n, _)| *n).collect();
+        let outcome = self.shared.locks.lock().wait_on_versions(node, &nodes);
+        if matches!(outcome, crate::locks::LockOutcome::Deadlock { .. }) {
+            // the earliest wait start, the older identity where none is known
+            let started = |(at, n): (Option<i64>, u64)| (at.unwrap_or(i64::MAX), n);
+            let mine = since.map_or((i64::MAX, node), started);
+            if blockers.iter().all(|(_, w)| mine <= started(*w)) {
+                self.shared.locks.lock().clear_wait(node);
+                return EvalError::Raised {
+                    sqlstate: alloc::borrow::Cow::Borrowed("40P01"),
+                    message: alloc::string::String::from("deadlock detected"),
+                };
+            }
+        }
+        self.note_locking_read_wait(&nodes, None, node);
+        EvalError::LockWouldBlock
+    }
+
+    /// Who holds `key`, any session (MySQL's named locks have one holder).
     pub(crate) fn advisory_holder(&self, key: AdvisoryKey) -> Option<u32> {
-        self.shared.advisory_locks.lock().get(&key).map(|h| h.owner)
+        let held = self.shared.advisory_locks.lock();
+        held.get(&key)
+            .and_then(|holds| holds.first())
+            .map(|h| h.owner)
     }
 
     /// MySQL's `RELEASE_ALL_LOCKS()`: how many holds of its named locks
@@ -191,23 +300,36 @@ impl Engine {
     pub(crate) fn advisory_release_all_named(&self) -> i32 {
         let me = self.session_id();
         let mut n: i32 = 0;
-        self.shared.advisory_locks.lock().retain(|k, h| {
-            if h.owner == me && k.0 == MYSQL {
-                n = n.saturating_add(i32::try_from(h.session).unwrap_or(i32::MAX));
-                return false;
-            }
-            true
-        });
+        let mut held = self.shared.advisory_locks.lock();
+        for (_, holds) in held.iter_mut().filter(|(k, _)| k.0 == MYSQL) {
+            holds.retain(|h| {
+                if h.owner == me {
+                    n = n.saturating_add(i32::try_from(h.session).unwrap_or(i32::MAX));
+                    return false;
+                }
+                true
+            });
+        }
+        held.retain(|_, holds| !holds.is_empty());
         n
     }
 
-    /// Every hold, for `pg_locks`: (key, holding session).
-    pub(crate) fn advisory_holds(&self) -> Vec<(AdvisoryKey, u32)> {
+    /// Every hold, for `pg_locks`: (key, holding session, shared), a
+    /// session holding a key in both modes listed in each.
+    pub(crate) fn advisory_holds(&self) -> Vec<(AdvisoryKey, u32, bool)> {
         let held = self.shared.advisory_locks.lock();
-        held.iter()
-            .filter(|(k, _)| k.0 != MYSQL)
-            .map(|(k, h)| (*k, h.owner))
-            .collect()
+        let mut out = Vec::new();
+        for (k, holds) in held.iter().filter(|(k, _)| k.0 != MYSQL) {
+            for h in holds {
+                if h.exclusive() {
+                    out.push((*k, h.owner, false));
+                }
+                if h.shared() {
+                    out.push((*k, h.owner, true));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -242,6 +364,7 @@ pub(crate) fn call(
     );
     let trying = name.starts_with("pg_try_advisory_");
     let unlock = matches!(name, "pg_advisory_unlock" | "pg_advisory_unlock_shared");
+    let shared = name.ends_with("_shared");
     if name == "pg_advisory_unlock_all" {
         engine.advisory_release_all();
         return Some(Ok(Value::Void));
@@ -253,18 +376,18 @@ pub(crate) fn call(
         return Some(Ok(Value::Null));
     };
     if unlock {
-        return Some(Ok(Value::Bool(engine.advisory_release(key))));
+        return Some(Ok(Value::Bool(engine.advisory_release(key, shared))));
     }
-    let got = engine.advisory_take(key, xact);
+    let got = engine.advisory_take(key, xact, shared);
     if got {
-        note_taken(key, xact);
+        note_taken((key, xact, shared));
     }
     Some(match (got, blocking) {
         (true, true) => Ok(Value::Void),
         (got, false) => Ok(Value::Bool(got)),
         (false, true) => {
             engine.advisory_give_back_statement();
-            Err(EvalError::LockWouldBlock)
+            Err(engine.advisory_wait(key, shared))
         }
     })
 }

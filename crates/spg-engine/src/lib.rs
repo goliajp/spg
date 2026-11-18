@@ -2854,10 +2854,7 @@ impl Engine {
             match self.session_slots.get(&id) {
                 Some(&slot) => Some(slot),
                 None => {
-                    self.shared
-                        .advisory_locks
-                        .lock()
-                        .retain(|_, h| h.owner != id);
+                    self.release_advisory_of(id);
                     return;
                 }
             }
@@ -2895,10 +2892,7 @@ impl Engine {
                 self.session0 = fresh;
             }
         }
-        self.shared
-            .advisory_locks
-            .lock()
-            .retain(|_, h| h.owner != id);
+        self.release_advisory_of(id);
         // 9.2.0 — and its table locks, held or waited for.
         {
             let mut locks = self.shared.locks.lock();

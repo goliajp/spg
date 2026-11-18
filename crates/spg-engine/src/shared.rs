@@ -32,7 +32,7 @@ pub(crate) struct Shared {
     /// transaction takes no table lock ([`crate::table_locks`]).
     pub(crate) rel_strong: core::sync::atomic::AtomicUsize,
     /// advisory locks, held across sessions (`crate::advisory`)
-    pub(crate) advisory_locks: Lock<BTreeMap<crate::advisory::AdvisoryKey, crate::advisory::Hold>>,
+    pub(crate) advisory_locks: Lock<crate::advisory::Holds>,
     /// Monotonic counter for `alloc_tx_id`. Starts at 1 — slot 0 is
     /// reserved for `IMPLICIT_TX`.
     pub(crate) next_tx_id: AtomicU64,
