@@ -3,6 +3,8 @@ use super::*;
 // unit tests exercise its crate-internal distance kernels + search
 // directly. Glob keeps the aarch64 NEON variants cfg-correct.
 use crate::nsw::*;
+#[cfg(target_arch = "aarch64")]
+use crate::nsw_kernels::*;
 use alloc::string::ToString;
 use alloc::vec;
 
@@ -2321,7 +2323,7 @@ fn nsw_clone_is_o1() {
         ]))
         .unwrap();
     }
-    t.add_nsw_index("docs_nsw".into(), "v", NSW_DEFAULT_M)
+    t.add_nsw_index("docs_nsw".into(), "v", NSW_DEFAULT_M, NswMetric::L2)
         .unwrap();
     let g = match &cat.get("docs").unwrap().indices()[0].kind {
         IndexKind::Nsw(g) => g,
@@ -2400,7 +2402,8 @@ fn sq8_catalog_serialise_roundtrip_preserves_cells_and_index() {
         ]))
         .unwrap();
     }
-    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M).unwrap();
+    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M, NswMetric::L2)
+        .unwrap();
     // Capture a pre-serialise reference cell + nsw hits to
     // compare against the restored catalog.
     let query = alloc::vec![0.15_f32, 0.16, 0.17, 0.18, 0.19, 0.20, 0.21, 0.22];
@@ -2464,7 +2467,8 @@ fn half_catalog_serialise_roundtrip_preserves_cells_and_index() {
         ]))
         .unwrap();
     }
-    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M).unwrap();
+    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M, NswMetric::L2)
+        .unwrap();
     let query = alloc::vec![0.15_f32, 0.16, 0.17, 0.18, 0.19, 0.20, 0.21, 0.22];
     let (before_cell, before_ty, before_hits) = {
         let t_ref = cat.get("vecs").unwrap();
@@ -2547,7 +2551,8 @@ fn hnsw_half_recall_at_10_matches_f32_groundtruth() {
         ]))
         .unwrap();
     }
-    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M).unwrap();
+    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M, NswMetric::L2)
+        .unwrap();
     let table = cat.get("vecs").unwrap();
     let mut total_overlap = 0_usize;
     for (q, exact) in queries.iter().zip(exact_top10.iter()) {
@@ -2636,7 +2641,8 @@ fn hnsw_sq8_recall_at_10_above_0_95_vs_f32_groundtruth() {
         ]))
         .unwrap();
     }
-    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M).unwrap();
+    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M, NswMetric::L2)
+        .unwrap();
     let table = cat.get("vecs").unwrap();
     let mut total_overlap = 0_usize;
     for (q, exact) in queries.iter().zip(exact_top10.iter()) {
@@ -2689,7 +2695,8 @@ fn nsw_index_topology_persists_through_round_trip() {
         ]);
         t.insert(row).unwrap();
     }
-    t.add_nsw_index("docs_nsw".into(), "v", NSW_DEFAULT_M)
+    // a cosine graph, so the metric has something to carry
+    t.add_nsw_index("docs_nsw".into(), "v", NSW_DEFAULT_M, NswMetric::Cosine)
         .unwrap();
     let original = match &cat.get("docs").unwrap().indices()[0].kind {
         IndexKind::Nsw(g) => g.clone(),
@@ -2717,6 +2724,7 @@ fn nsw_index_topology_persists_through_round_trip() {
             panic!("expected NSW")
         }
     };
+    assert_eq!(restored_graph.metric, NswMetric::Cosine);
     assert_eq!(restored_graph.m, original.m);
     assert_eq!(restored_graph.m_max_0, original.m_max_0);
     assert_eq!(restored_graph.entry, original.entry);
@@ -2785,7 +2793,8 @@ fn hnsw_search_matches_brute_force_for_l2_top1() {
         ]))
         .unwrap();
     }
-    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M).unwrap();
+    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M, NswMetric::L2)
+        .unwrap();
     let idx_pos = cat
         .get("vecs")
         .unwrap()
@@ -3411,7 +3420,8 @@ fn register_cold_locators_rejects_nsw_index() {
         Value::vector(vec![1.0, 0.0, 0.0, 0.0]),
     ]))
     .unwrap();
-    t.add_nsw_index("by_v".into(), "v", NSW_DEFAULT_M).unwrap();
+    t.add_nsw_index("by_v".into(), "v", NSW_DEFAULT_M, NswMetric::L2)
+        .unwrap();
     let err = t
         .register_cold_locators(
             "by_v",

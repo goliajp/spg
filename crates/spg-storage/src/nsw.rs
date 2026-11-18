@@ -5,6 +5,9 @@
 //! vocabulary; this module is the algorithms over it.
 
 use super::*;
+pub(crate) use crate::nsw_kernels::l2_distance_sq;
+use crate::nsw_kernels::metric_distance;
+pub use crate::nsw_kernels::{cosine_dot_norms_f32, inner_product_f32};
 
 /// Insert one row into the HNSW graph held by index slot `idx_pos`.
 /// No-op when the row's value at the indexed column isn't a vector.
@@ -32,8 +35,8 @@ pub(crate) fn nsw_insert_at(table: &mut Table, idx_pos: usize, new_row_idx: usiz
     }
     let level = nsw_assign_level(new_row_idx);
     ensure_node_slot(table, idx_pos, new_row_idx, level);
-    let (entry, entry_level, m) = match &table.indices[idx_pos].kind {
-        IndexKind::Nsw(g) => (g.entry, g.entry_level, g.m),
+    let (entry, entry_level, m, metric) = match &table.indices[idx_pos].kind {
+        IndexKind::Nsw(g) => (g.entry, g.entry_level, g.m, g.metric),
         IndexKind::BTree(_)
         | IndexKind::Brin { .. }
         | IndexKind::Gin(_)
@@ -77,7 +80,7 @@ pub(crate) fn nsw_insert_at(table: &mut Table, idx_pos: usize, new_row_idx: usiz
     // Phase 1: greedy descend from `entry` down to `level + 1`, keeping
     // exactly one current best so the next layer starts from it.
     let mut current = entry.expect("entry was Some above");
-    let mut current_d = vec_l2_sq(table, col_pos, current, &query);
+    let mut current_d = cell_to_query_metric_distance(table, col_pos, current, &query, metric);
     if entry_level > level {
         for layer in (level + 1..=entry_level).rev() {
             (current, current_d) =
@@ -88,18 +91,11 @@ pub(crate) fn nsw_insert_at(table: &mut Table, idx_pos: usize, new_row_idx: usiz
     // `ef_construction` candidates, run the HNSW §4 heuristic neighbour
     // selection over them, and connect bidirectionally.
     let top = level.min(entry_level);
-    let ef = (m * 2).max(8);
+    let ef = (m * 2).max(EF_CONSTRUCTION);
     for layer in (0..=top).rev() {
         let cap = if layer == 0 { m * 2 } else { m };
         let mut candidates = layer_beam_search(
-            table,
-            idx_pos,
-            layer,
-            current,
-            current_d,
-            &query,
-            ef,
-            NswMetric::L2,
+            table, idx_pos, layer, current, current_d, &query, ef, metric,
         );
         candidates.retain(|&(_, n)| n != new_row_idx);
         // Take the closest as the entry for the next layer down — done
@@ -108,7 +104,7 @@ pub(crate) fn nsw_insert_at(table: &mut Table, idx_pos: usize, new_row_idx: usiz
             current = n;
             current_d = d;
         }
-        let peers = select_neighbours_heuristic(&candidates, cap, table, col_pos);
+        let peers = select_neighbours_heuristic(&candidates, cap, table, col_pos, metric);
         connect_at_layer(table, idx_pos, layer, new_row_idx, &peers);
     }
     // Phase 3: if the new node climbed above the current entry, take
@@ -177,7 +173,7 @@ fn greedy_layer_walk(
         let mut best_d = current_d;
         for &n in neighbours {
             let n = n as usize;
-            let d = vec_l2_sq(table, col_pos, n, query);
+            let d = cell_to_query_metric_distance(table, col_pos, n, query, g.metric);
             if d < best_d {
                 best = n;
                 best_d = d;
@@ -224,7 +220,7 @@ fn layer_beam_search(
         | IndexKind::BTreeMulti(_) => return Vec::new(),
     };
     let col_pos = table.indices[idx_pos].column_position;
-    let d0 = if matches!(metric, NswMetric::L2) {
+    let d0 = if metric == g.metric {
         entry_d
     } else {
         cell_to_query_metric_distance(table, col_pos, entry_node, query, metric)
@@ -356,8 +352,10 @@ fn select_neighbours_heuristic(
     m: usize,
     table: &Table,
     col_pos: usize,
+    metric: NswMetric,
 ) -> Vec<usize> {
     let mut chosen: Vec<usize> = Vec::with_capacity(m);
+    let mut pruned: Vec<usize> = Vec::new();
     for &(d_q, e) in candidates {
         if chosen.len() >= m {
             break;
@@ -377,15 +375,20 @@ fn select_neighbours_heuristic(
             // dist(e, r) measured in the same metric the topology was
             // built with (L2). If a chosen `r` is closer to `e` than
             // the query is, `r` already "covers" `e` for navigation.
-            if cell_l2_sq(table, col_pos, e, r) < d_q {
+            if cell_distance(table, col_pos, e, r, metric) < d_q {
                 covered = true;
                 break;
             }
         }
-        if !covered {
+        if covered {
+            pruned.push(e);
+        } else {
             chosen.push(e);
         }
     }
+    // the slots diversity left empty go to the closest pruned candidates
+    let room = m.saturating_sub(chosen.len());
+    chosen.extend(pruned.into_iter().take(room));
     chosen
 }
 
@@ -400,8 +403,8 @@ fn connect_at_layer(
     peers: &[usize],
 ) {
     let col_pos = table.indices[idx_pos].column_position;
-    let cap = match &table.indices[idx_pos].kind {
-        IndexKind::Nsw(g) => g.cap_for_layer(layer),
+    let (cap, metric) = match &table.indices[idx_pos].kind {
+        IndexKind::Nsw(g) => (g.cap_for_layer(layer), g.metric),
         IndexKind::BTree(_)
         | IndexKind::Brin { .. }
         | IndexKind::Gin(_)
@@ -476,10 +479,10 @@ fn connect_at_layer(
             // symmetric ADC.
             let mut tagged: Vec<(f32, usize)> = current_peers
                 .iter()
-                .map(|&p| (cell_l2_sq(table, col_pos, peer, p), p))
+                .map(|&p| (cell_distance(table, col_pos, peer, p, metric), p))
                 .collect();
             tagged.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
-            let kept = select_neighbours_heuristic(&tagged, cap, table, col_pos);
+            let kept = select_neighbours_heuristic(&tagged, cap, table, col_pos, metric);
             if let IndexKind::Nsw(g) = &mut table.indices[idx_pos].kind
                 && let Some(slot) = g.layers[layer as usize].get_mut(peer)
             {
@@ -489,28 +492,6 @@ fn connect_at_layer(
                     .collect();
             }
         }
-    }
-}
-
-/// Squared L2 distance from `query` (raw f32) to the cell at
-/// `(row, col_pos)`. Dispatches on cell encoding: `Value::Vector`
-/// (F32) uses `l2_distance_sq`; `Value::Sq8Vector` uses
-/// `sq8_l2_distance_sq_asymmetric` (the v6.0.1 quantised path).
-/// Returns `f32::INFINITY` for any non-vector cell so callers can
-/// compare uniformly.
-fn vec_l2_sq(table: &Table, col_pos: usize, row: usize, query: &[f32]) -> f32 {
-    match table.rows.get(row).and_then(|r| r.values.get(col_pos)) {
-        Some(Value::Vector(v)) if v.len() == query.len() => l2_distance_sq(v, query),
-        Some(Value::Sq8Vector(q)) if q.bytes.len() == query.len() => {
-            quantize::sq8_l2_distance_sq_asymmetric(q, query)
-        }
-        // v6.0.6: halfvec → fused NEON SIMD kernel; no Vec<f32>
-        // allocation. v6.0.3 used `to_f32_vec()` + f32 NEON which
-        // was correct but allocated per call (5× slower than F32).
-        Some(Value::HalfVector(h)) if h.dim() == query.len() => {
-            halfvec::half_l2_distance_sq_asymmetric(h, query)
-        }
-        _ => f32::INFINITY,
     }
 }
 
@@ -543,6 +524,44 @@ fn cell_l2_sq(table: &Table, col_pos: usize, row_a: usize, row_b: usize) -> f32 
     }
 }
 
+/// The distance between two stored cells under `metric`.
+fn cell_distance(table: &Table, col_pos: usize, a: usize, b: usize, metric: NswMetric) -> f32 {
+    if metric == NswMetric::L2 {
+        return cell_l2_sq(table, col_pos, a, b);
+    }
+    let cell = |r: usize| table.rows.get(r).and_then(|r| r.values.get(col_pos));
+    if let (Some(Value::Vector(x)), Some(Value::Vector(y))) = (cell(a), cell(b))
+        && x.len() == y.len()
+    {
+        return metric_distance(metric, x, y);
+    }
+    let b = match cell(b) {
+        Some(Value::Vector(v)) => v.to_vec(),
+        Some(Value::Sq8Vector(q)) => quantize::dequantize(q),
+        Some(Value::HalfVector(h)) => h.to_f32_vec(),
+        _ => return f32::INFINITY,
+    };
+    cell_to_query_metric_distance(table, col_pos, a, &b, metric)
+}
+
+/// The byte a graph's metric is stored as, and back.
+pub(crate) const fn metric_tag(metric: NswMetric) -> u8 {
+    match metric {
+        NswMetric::L2 => 0,
+        NswMetric::InnerProduct => 1,
+        NswMetric::Cosine => 2,
+    }
+}
+
+pub(crate) const fn metric_of_tag(tag: u8) -> Option<NswMetric> {
+    match tag {
+        0 => Some(NswMetric::L2),
+        1 => Some(NswMetric::InnerProduct),
+        2 => Some(NswMetric::Cosine),
+        _ => None,
+    }
+}
+
 /// kNN-search-time distance: stored cell → f32 query under the
 /// caller's metric. Dispatches on cell encoding so SQ8 columns
 /// take the ADC path with the right asymmetric variant. NaN /
@@ -572,11 +591,10 @@ fn cell_to_query_metric_distance(
     }
 }
 
-/// Distance metric used at NSW search time. The graph topology is
-/// always built with `L2`; querying with `InnerProduct` / `Cosine`
-/// reuses the same edges but ranks candidates by the chosen metric.
-/// For the corpus-sized graphs this loses negligible recall vs
-/// building separate per-metric graphs.
+/// The distance an index orders by, set by its operator class: the graph
+/// is built with it, and a query is answered only by an index built with
+/// the query's distance (an L2 graph gave cosine queries 0.87 recall
+/// against pgvector's 0.92, inner product 0.74 against 0.93).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NswMetric {
@@ -593,9 +611,7 @@ pub enum NswMetric {
 
 /// Multi-layer HNSW kNN search: greedy-descend from the entry to layer 0,
 /// then beam-search there with the requested `ef` to return the top `k`
-/// results under the caller-chosen metric. Topology was built with L2 —
-/// upper-layer descent uses L2 as a coarse heuristic; final beam search
-/// runs in the requested metric so rankings are correct for `<#>` / `<=>`.
+/// results under the caller-chosen metric.
 pub(crate) fn nsw_search(
     table: &Table,
     idx_pos: usize,
@@ -636,8 +652,12 @@ pub(crate) fn nsw_search(
     } else {
         ef.max(k)
     };
-    // Descend by L2 (the topology metric) so layers prune consistently.
-    let entry_d = vec_l2_sq(table, col_pos, entry, query);
+    // descend by the metric the graph was built with
+    let graph_metric = match &table.indices[idx_pos].kind {
+        IndexKind::Nsw(g) => g.metric,
+        _ => NswMetric::L2,
+    };
+    let entry_d = cell_to_query_metric_distance(table, col_pos, entry, query, graph_metric);
     let mut current = entry;
     let mut current_d = entry_d;
     for layer in (1..=entry_level).rev() {
@@ -691,220 +711,11 @@ fn sq8_rerank(
 /// can re-tune once full corpus profiling is in.
 const SQ8_RERANK_OVER_FETCH: usize = 3;
 
-fn metric_distance(metric: NswMetric, a: &[f32], b: &[f32]) -> f32 {
-    match metric {
-        NswMetric::L2 => l2_distance_sq(a, b),
-        NswMetric::InnerProduct => -inner_product_f32(a, b),
-        NswMetric::Cosine => {
-            let (dot, na, nb) = cosine_dot_norms_f32(a, b);
-            if na == 0.0 || nb == 0.0 {
-                return f32::INFINITY;
-            }
-            // `f32::sqrt` lives in std, so hand-roll Newton-Raphson on
-            // f64 — same trick the L2 binary op already uses.
-            let denom = sqrt_newton_f32(na) * sqrt_newton_f32(nb);
-            1.0 - dot / denom
-        }
-    }
-}
-
-/// v6.0.2: dispatch wrapper for the f32 dot product (used by `<#>` +
-/// the cosine numerator). NEON path when `len % 4 == 0 && len >= 4`,
-/// scalar fallback otherwise. Returns the positive dot — callers
-/// negate for the pgvector `<#>` "smaller = closer" convention.
-///
-/// Public so perf gates + downstream benches can microbenchmark the
-/// dispatch directly; not part of the STABILITY contract — internal
-/// SIMD layout can evolve in any release.
-#[doc(hidden)]
-#[inline]
-pub fn inner_product_f32(a: &[f32], b: &[f32]) -> f32 {
-    #[cfg(target_arch = "aarch64")]
-    {
-        if a.len() == b.len() && a.len() >= 4 && a.len().is_multiple_of(4) {
-            // SAFETY: NEON is a baseline aarch64 feature; preconditions
-            // (matching lengths, ≥ 1 full lane group) are checked above.
-            return unsafe { inner_product_neon(a, b) };
-        }
-    }
-    inner_product_scalar(a, b)
-}
-
-pub(crate) fn inner_product_scalar(a: &[f32], b: &[f32]) -> f32 {
-    let mut dot: f32 = 0.0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        dot += x * y;
-    }
-    dot
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-#[allow(clippy::many_single_char_names)] // NEON intrinsics work in single-letter regs by convention
-pub(crate) unsafe fn inner_product_neon(a: &[f32], b: &[f32]) -> f32 {
-    use core::arch::aarch64::{
-        float32x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32,
-    };
-    unsafe {
-        // Two parallel accumulators (same trick as L2 NEON) so the
-        // FMA dependency chain doesn't serialise.
-        let zero: float32x4_t = vdupq_n_f32(0.0);
-        let mut acc0 = zero;
-        let mut acc1 = zero;
-        let n = a.len();
-        let mut i = 0usize;
-        while i + 8 <= n {
-            let av0 = vld1q_f32(a.as_ptr().add(i));
-            let bv0 = vld1q_f32(b.as_ptr().add(i));
-            acc0 = vfmaq_f32(acc0, av0, bv0);
-            let av1 = vld1q_f32(a.as_ptr().add(i + 4));
-            let bv1 = vld1q_f32(b.as_ptr().add(i + 4));
-            acc1 = vfmaq_f32(acc1, av1, bv1);
-            i += 8;
-        }
-        while i + 4 <= n {
-            let av = vld1q_f32(a.as_ptr().add(i));
-            let bv = vld1q_f32(b.as_ptr().add(i));
-            acc0 = vfmaq_f32(acc0, av, bv);
-            i += 4;
-        }
-        vaddvq_f32(vaddq_f32(acc0, acc1))
-    }
-}
-
-/// v6.0.2: dispatch wrapper for the three accumulators (`dot`, `||a||²`,
-/// `||b||²`) cosine needs. Same NEON pre-condition as the L2 / IP
-/// paths; same scalar fallback shape.
-///
-/// Public for benchmarking only (see `inner_product_f32`); not in the
-/// STABILITY contract.
-#[doc(hidden)]
-#[inline]
-pub fn cosine_dot_norms_f32(a: &[f32], b: &[f32]) -> (f32, f32, f32) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        if a.len() == b.len() && a.len() >= 4 && a.len().is_multiple_of(4) {
-            // SAFETY: see `inner_product_neon`.
-            return unsafe { cosine_dot_norms_neon(a, b) };
-        }
-    }
-    cosine_dot_norms_scalar(a, b)
-}
-
-pub(crate) fn cosine_dot_norms_scalar(a: &[f32], b: &[f32]) -> (f32, f32, f32) {
-    let mut dot: f32 = 0.0;
-    let mut na: f32 = 0.0;
-    let mut nb: f32 = 0.0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        dot += x * y;
-        na += x * x;
-        nb += y * y;
-    }
-    (dot, na, nb)
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-#[allow(clippy::many_single_char_names, clippy::similar_names)]
-pub(crate) unsafe fn cosine_dot_norms_neon(a: &[f32], b: &[f32]) -> (f32, f32, f32) {
-    use core::arch::aarch64::{float32x4_t, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32};
-    unsafe {
-        let zero: float32x4_t = vdupq_n_f32(0.0);
-        let mut acc_dot = zero;
-        let mut acc_na = zero;
-        let mut acc_nb = zero;
-        let n = a.len();
-        let mut i = 0usize;
-        while i + 4 <= n {
-            let av = vld1q_f32(a.as_ptr().add(i));
-            let bv = vld1q_f32(b.as_ptr().add(i));
-            acc_dot = vfmaq_f32(acc_dot, av, bv);
-            acc_na = vfmaq_f32(acc_na, av, av);
-            acc_nb = vfmaq_f32(acc_nb, bv, bv);
-            i += 4;
-        }
-        (vaddvq_f32(acc_dot), vaddvq_f32(acc_na), vaddvq_f32(acc_nb))
-    }
-}
-
-fn sqrt_newton_f32(x: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let mut g = x;
-    for _ in 0..10 {
-        g = 0.5 * (g + x / g);
-    }
-    g
-}
-
-/// Squared Euclidean distance — used for ordering inside NSW (the sqrt
-/// preserves the order). Caller takes sqrt before reporting back to SQL.
-///
-/// v3.3.2: aarch64 NEON path for `len % 4 == 0` (which covers every
-/// HNSW-indexed VECTOR(N) where N is a multiple of 4 — i.e. all
-/// production-shaped embeddings: 64, 128, 256, 384, 512, 768, 1024,
-/// 1536, ...). Other shapes fall back to the scalar loop.
-#[inline]
-pub(crate) fn l2_distance_sq(a: &[f32], b: &[f32]) -> f32 {
-    #[cfg(target_arch = "aarch64")]
-    {
-        if a.len() == b.len() && a.len() >= 4 && a.len().is_multiple_of(4) {
-            // SAFETY: NEON is a baseline aarch64 feature (ARMv8);
-            // the precondition is checked above (matching lengths,
-            // multiple of 4, at least one 128-bit lane group).
-            return unsafe { l2_distance_sq_neon(a, b) };
-        }
-    }
-    l2_distance_sq_scalar(a, b)
-}
-
-pub(crate) fn l2_distance_sq_scalar(a: &[f32], b: &[f32]) -> f32 {
-    let mut sum: f32 = 0.0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        let d = *x - *y;
-        sum += d * d;
-    }
-    sum
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-#[allow(clippy::many_single_char_names)] // NEON intrinsics work in single-letter regs by convention
-pub(crate) unsafe fn l2_distance_sq_neon(a: &[f32], b: &[f32]) -> f32 {
-    use core::arch::aarch64::{
-        float32x4_t, vaddq_f32, vaddvq_f32, vdupq_n_f32, vfmaq_f32, vld1q_f32, vsubq_f32,
-    };
-    unsafe {
-        // Two independent accumulator registers so the FMA dependency
-        // chain doesn't serialise (each FMA depends on prior FMA).
-        // Pre-conditions checked by caller: `a.len() == b.len()`,
-        // `a.len() % 4 == 0`, `a.len() >= 4`.
-        let zero: float32x4_t = vdupq_n_f32(0.0);
-        let mut acc0 = zero;
-        let mut acc1 = zero;
-        let n = a.len();
-        let mut i = 0usize;
-        // Process 8 floats per iter when available (two parallel
-        // accumulators). Tail of 4 falls into the second loop.
-        while i + 8 <= n {
-            let d0 = vsubq_f32(vld1q_f32(a.as_ptr().add(i)), vld1q_f32(b.as_ptr().add(i)));
-            acc0 = vfmaq_f32(acc0, d0, d0);
-            let d1 = vsubq_f32(
-                vld1q_f32(a.as_ptr().add(i + 4)),
-                vld1q_f32(b.as_ptr().add(i + 4)),
-            );
-            acc1 = vfmaq_f32(acc1, d1, d1);
-            i += 8;
-        }
-        while i + 4 <= n {
-            let d = vsubq_f32(vld1q_f32(a.as_ptr().add(i)), vld1q_f32(b.as_ptr().add(i)));
-            acc0 = vfmaq_f32(acc0, d, d);
-            i += 4;
-        }
-        vaddvq_f32(vaddq_f32(acc0, acc1))
-    }
-}
+/// Candidates a build keeps per layer, and a search keeps: pgvector's
+/// `ef_construction` and `hnsw.ef_search` defaults, whose recall is what
+/// an index here is held to.
+const EF_CONSTRUCTION: usize = 64;
+const EF_SEARCH: usize = 40;
 
 /// Public wrapper: run an NSW kNN search and return the top-k row
 /// indices ordered by ascending distance under the given metric.
@@ -915,10 +726,23 @@ pub fn nsw_query(
     k: usize,
     metric: NswMetric,
 ) -> Vec<usize> {
+    nsw_query_with_ef(table, idx_name, query, k, EF_SEARCH, metric)
+}
+
+/// [`nsw_query`] keeping `ef` candidates while it searches (at least `k`):
+/// pgvector's `hnsw.ef_search`, which trades time for recall.
+pub fn nsw_query_with_ef(
+    table: &Table,
+    idx_name: &str,
+    query: &[f32],
+    k: usize,
+    ef: usize,
+    metric: NswMetric,
+) -> Vec<usize> {
     let Some(idx_pos) = table.indices.iter().position(|i| i.name == idx_name) else {
         return Vec::new();
     };
-    let ef = (k * 2).max(NSW_DEFAULT_M);
+    let ef = k.max(ef);
     let mut hits = nsw_search(table, idx_pos, query, k, ef, metric);
     hits.truncate(k);
     hits.into_iter().map(|(_, idx)| idx).collect()
@@ -933,3 +757,6 @@ pub fn nsw_index_on(table: &Table, column_position: usize) -> Option<&Index> {
         .iter()
         .find(|i| i.column_position == column_position && matches!(i.kind, IndexKind::Nsw(_)))
 }
+
+#[cfg(test)]
+mod recall_tests;

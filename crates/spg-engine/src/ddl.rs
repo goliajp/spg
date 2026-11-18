@@ -2777,11 +2777,11 @@ impl Engine {
                             "access method \"hnsw\" does not support included columns"
                         )));
                     }
-                    table.add_nsw_index(
-                        stmt.name.clone(),
-                        &stmt.column,
-                        spg_storage::NSW_DEFAULT_M,
-                    )?;
+                    // a class no distance operator orders by still gets a graph
+                    let metric = crate::index_access::hnsw_metric(stmt.opclass.as_deref())
+                        .unwrap_or(spg_storage::NswMetric::L2);
+                    let m = spg_storage::NSW_DEFAULT_M;
+                    table.add_nsw_index(stmt.name.clone(), &stmt.column, m, metric)?;
                 }
                 // v6.7.1 — BRIN. Pure metadata; no in-memory data.
                 IndexMethod::Brin => {

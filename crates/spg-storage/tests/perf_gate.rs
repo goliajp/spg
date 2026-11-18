@@ -167,7 +167,8 @@ fn hnsw_search_under_budget() {
         ]))
         .unwrap();
     }
-    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M).unwrap();
+    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M, NswMetric::L2)
+        .unwrap();
     let table = cat.get("vecs").unwrap();
     let query = vec![1.5_f32, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0];
     let iters: u32 = 200;

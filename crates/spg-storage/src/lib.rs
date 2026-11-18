@@ -37,6 +37,7 @@ pub mod keyed_redo;
 mod merge;
 pub mod name_context;
 mod nsw;
+mod nsw_kernels;
 mod numeric_cell;
 mod object_acls;
 mod oid_cursor;
@@ -126,7 +127,9 @@ pub use self::codec::{
 };
 // HNSW is `nsw`'s, re-exported; `nsw_insert_at` is crate-visible for `table`
 pub(crate) use self::nsw::nsw_insert_at;
-pub use self::nsw::{NswMetric, cosine_dot_norms_f32, inner_product_f32, nsw_index_on, nsw_query};
+pub use self::nsw::{
+    NswMetric, cosine_dot_norms_f32, inner_product_f32, nsw_index_on, nsw_query, nsw_query_with_ef,
+};
 pub use self::posting::PostingList;
 
 /// The list handed back for an absent key, so callers cannot tell an
@@ -3617,8 +3620,7 @@ pub enum IndexKind {
 pub struct NswGraph {
     /// Max neighbours per node on layers ≥ 1.
     pub m: usize,
-    /// Max neighbours on layer 0 (the dense bottom layer). HNSW
-    /// convention: `m_max_0 = 2 * m`.
+    /// Max neighbours on the dense layer 0: `2 * m`, as HNSW has it.
     pub m_max_0: usize,
     /// Entry point — the node that sits on the topmost layer. Search
     /// always starts here.
@@ -3628,31 +3630,24 @@ pub struct NswGraph {
     /// `levels[i]` = top layer of node `i`. Nodes whose vector cell is
     /// NULL / non-Vector have `levels[i] = 0` and no neighbour entries.
     ///
-    /// v5.5.0: backed by `PersistentVec` so `NswGraph::clone` (and the
-    /// `Catalog::clone` on every group-commit write that contains it) is O(1)
-    /// structural-sharing instead of an O(N) element copy.
+    /// A `PersistentVec`, so cloning the graph shares it rather than copying.
     pub levels: PersistentVec<u8>,
     /// `layers[l][i]` = neighbours of node `i` at layer `l`. Inner vec
     /// is empty when node `i` doesn't reach layer `l`.
     ///
-    /// v5.5.0: the per-node middle dimension (the O(N) one) is a
-    /// `PersistentVec`; the outer layer dimension stays a plain `Vec`
-    /// (layer count ≤ 8, so its clone is O(1) in practice) and the inner
-    /// neighbour list stays a `Vec` (bounded by `m_max_0`).
-    ///
-    /// v6.1.x: neighbour slot widened from `usize` (8 B on 64-bit) to
-    /// `u32` (4 B). Row indices are catalog-bounded by `u32::MAX` (4G
-    /// rows per table); the cast at the NSW boundary asserts this. At
-    /// 1M dim-128 SQ8, layer 0 adjacency alone shrinks by ~128 MiB
-    /// — the largest single contribution to the v6.0.5-measured
-    /// 624 MiB ambition gap. On-disk format already used u32 LE, so
-    /// this is a pure in-memory layout change; no `FILE_VERSION` bump.
+    /// The per-node dimension is a `PersistentVec` (cloned by sharing);
+    /// layers (≤ 8) and each neighbour list (≤ `m_max_0`) are plain.
+    /// Neighbours are `u32` row indices, as a table holds ≤ 4G rows: at
+    /// 1M dim-128 SQ8 rows that saves ~128 MiB on layer 0 against `usize`.
     pub layers: Vec<PersistentVec<Vec<u32>>>,
+    /// The distance the graph is built with, from the operator class.
+    pub metric: NswMetric,
 }
 
 impl NswGraph {
-    fn new(m: usize) -> Self {
+    fn new(m: usize, metric: NswMetric) -> Self {
         Self {
+            metric,
             m,
             m_max_0: m.saturating_mul(2),
             entry: None,
@@ -3941,8 +3936,12 @@ impl Index {
         compose_multi_key(values, self.column_position, &self.extra_column_positions)
     }
 
-    fn new_nsw(name: String, column_position: usize, m: usize) -> Self {
-        Self::with_kind(name, column_position, IndexKind::Nsw(NswGraph::new(m)))
+    fn new_nsw(name: String, column_position: usize, m: usize, metric: NswMetric) -> Self {
+        Self::with_kind(
+            name,
+            column_position,
+            IndexKind::Nsw(NswGraph::new(m, metric)),
+        )
     }
 
     /// v6.7.1 — BRIN index constructor. BRIN carries no in-memory
@@ -9378,8 +9377,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v130 a rule's; v131 a trigger's transition tables; v132 a view's column defaults; v133
 /// each database's ACLs of built-in types and functions; v134 its large objects; v135
 /// the parameters a routine runs with; v136 the datadir's own database's name; v137 a
-/// RANGE child's bound for each key column.
-const FILE_VERSION: u8 = 137;
+/// RANGE child's bound for each key column; v138 the distance an HNSW graph is built with.
+const FILE_VERSION: u8 = 138;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -9588,6 +9587,7 @@ impl Catalog {
                     IndexKind::Nsw(g) => {
                         out.push(1);
                         write_u16(&mut out, u16::try_from(g.m).expect("≤ 65k NSW neighbours"));
+                        out.push(nsw::metric_tag(g.metric));
                         write_nsw_graph(&mut out, g);
                     }
                     IndexKind::Brin { column_type, .. } => {

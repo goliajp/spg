@@ -2043,21 +2043,17 @@ impl Table {
         name: String,
         column_name: &str,
         m: usize,
+        metric: crate::NswMetric,
     ) -> Result<(), StorageError> {
-        self.add_nsw_index_inner(name, column_name, m, None)
+        self.add_nsw_index_inner(name, column_name, m, metric, None)
     }
 
     /// v6.0.4 — synchronous rebuild of the named NSW index. If
     /// `new_encoding` is `Some(target)` and differs from the column's
     /// current encoding, every stored cell at the indexed column is
     /// re-coded into the target encoding before the new graph
-    /// builds. Returns `IndexNotFound` if no index by that name exists
-    /// and `Unsupported` for non-NSW indexes (`BTree` REBUILD is a no-op
-    /// the engine layer rejects, not a storage-level concept).
-    ///
-    /// Holds the caller's `&mut self` for the duration — no
-    /// concurrency / staging / WAL-replay machinery in v6.0.4. The
-    /// "live" optimisation lands as v6.0.4.1.
+    /// builds; the graph keeps its metric and the index its scan counts.
+    /// `IndexNotFound` without such an index, `Unsupported` for a non-NSW one.
     pub fn rebuild_nsw_index(
         &mut self,
         name: &str,
@@ -2071,8 +2067,8 @@ impl Table {
                 name: String::from(name),
             })?;
         let col_pos = self.indices[idx_pos].column_position;
-        let m = match &self.indices[idx_pos].kind {
-            IndexKind::Nsw(g) => g.m,
+        let (m, metric) = match &self.indices[idx_pos].kind {
+            IndexKind::Nsw(g) => (g.m, g.metric),
             IndexKind::BTree(_)
             | IndexKind::Brin { .. }
             | IndexKind::Gin(_)
@@ -2119,8 +2115,11 @@ impl Table {
             }
         }
         // 2. Drop the existing index slot + rebuild from row payload.
-        self.indices.remove(idx_pos);
-        self.add_nsw_index_inner(String::from(name), &col_name, m, None)?;
+        let usage = self.indices.remove(idx_pos).usage;
+        self.add_nsw_index_inner(String::from(name), &col_name, m, metric, None)?;
+        if let Some(rebuilt) = self.indices.last_mut() {
+            rebuilt.usage = usage;
+        }
         Ok(())
     }
 
@@ -2134,7 +2133,7 @@ impl Table {
         column_name: &str,
         graph: NswGraph,
     ) -> Result<(), StorageError> {
-        self.add_nsw_index_inner(name, column_name, graph.m, Some(graph))
+        self.add_nsw_index_inner(name, column_name, graph.m, graph.metric, Some(graph))
     }
 
     /// Restore a `BTree` index from a pre-built `(IndexKey, Vec<RowLocator>)`
@@ -4279,7 +4278,7 @@ impl Table {
             // v7.38.1 (L12) — rebuilt from rows over the full column
             // tuple, exactly like BTree but with composite keys.
             BTreeMulti,
-            Nsw(usize),
+            Nsw(usize, crate::NswMetric),
             Brin(DataType),
             Gin,
             GinTrgm,
@@ -4323,7 +4322,7 @@ impl Table {
             .iter()
             .map(|idx| {
                 let kind = match &idx.kind {
-                    IndexKind::Nsw(g) => RebuildKind::Nsw(g.m),
+                    IndexKind::Nsw(g) => RebuildKind::Nsw(g.m, g.metric),
                     IndexKind::Brin { column_type, .. } => RebuildKind::Brin(*column_type),
                     IndexKind::BTree(_) => RebuildKind::BTree,
                     IndexKind::BTreeMulti(_) => RebuildKind::BTreeMulti,
@@ -4405,8 +4404,8 @@ impl Table {
             } = desc;
             let pre_len = self.indices.len();
             match rebuild_kind {
-                RebuildKind::Nsw(m) => {
-                    let idx = Index::new_nsw(name, column_position, m);
+                RebuildKind::Nsw(m, metric) => {
+                    let idx = Index::new_nsw(name, column_position, m, metric);
                     self.indices.push(idx);
                     let idx_pos = self.indices.len() - 1;
                     let row_indices: Vec<usize> = (0..self.rows.len()).collect();
@@ -4629,6 +4628,7 @@ impl Table {
         name: String,
         column_name: &str,
         m: usize,
+        metric: crate::NswMetric,
         restore: Option<NswGraph>,
     ) -> Result<(), StorageError> {
         if self.indices.iter().any(|i| i.name == name) {
@@ -4678,7 +4678,7 @@ impl Table {
             });
             return Ok(());
         }
-        let idx = Index::new_nsw(name, column_position, m);
+        let idx = Index::new_nsw(name, column_position, m, metric);
         self.indices.push(idx);
         let idx_pos = self.indices.len() - 1;
         // Bulk-build by walking the existing rows in order — each insert

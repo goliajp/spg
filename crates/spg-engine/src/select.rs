@@ -4382,11 +4382,11 @@ impl Engine {
         if stmt.items.iter().any(expands) {
             return Ok(None);
         }
-        if let Some(nsw_rows) = try_nsw_knn(stmt, table, schema_cols, alias, seek_snapshot) {
-            // NSW kNN dispatches against the hot-tier vector index only
-            // (vector cells aren't promoted to cold segments), so wrap
-            // the returned row indices as `Cow::Borrowed` for the
-            // unified `materialise_in_order` shape.
+        let ef = self.sess().session_params.get("hnsw.ef_search");
+        let ef = crate::index_access::ef_search(ef.map(String::as_str));
+        let (cat, snap) = (self.active_catalog(), seek_snapshot);
+        if let Some(nsw_rows) = try_nsw_knn(stmt, cat, table, schema_cols, alias, snap, ef) {
+            // vector cells stay hot, so the rows are borrowed
             let ordered: Vec<Cow<'_, Row<'static>>> = nsw_rows
                 .into_iter()
                 .filter_map(|i| table.rows().get(i).map(Cow::Borrowed))

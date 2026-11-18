@@ -3,7 +3,9 @@
 //! them. Pure planners over (WHERE/ORDER expr, schema, catalog, table):
 //! they return candidate row indices/locators or `None` to scan.
 
+mod knn;
 mod walk_bounds;
+pub(crate) use knn::{ef_search, hnsw_metric, try_nsw_knn};
 pub(crate) use walk_bounds::{walk_bounds, walk_gives_column_order};
 
 use alloc::borrow::Cow;
@@ -27,104 +29,6 @@ use crate::{
 ///
 /// v0.8 recognises a single top-level `col = literal` (in either operand
 /// order). AND chains and range scans land in later milestones.
-/// Look for `ORDER BY col <dist-op> literal LIMIT k` against an
-/// NSW-indexed vector column. Recognised distance ops: `<->` (L2),
-/// `<#>` (inner product), `<=>` (cosine). When a WHERE clause is
-/// present, the planner does an "over-fetch and filter" pass — it
-/// asks the graph for `k * over_fetch` candidates, evaluates WHERE
-/// against each, and trims back to `k`. Returns the row indices in
-/// ascending-distance order when the plan applies.
-pub(crate) fn try_nsw_knn(
-    stmt: &SelectStatement,
-    table: &Table,
-    schema_cols: &[ColumnSchema],
-    table_alias: &str,
-    snapshot: &spg_storage::snapshot::Snapshot,
-) -> Option<Vec<usize>> {
-    if stmt.distinct {
-        return None;
-    }
-    let limit = usize::try_from(stmt.limit_literal()?).ok()?;
-    if limit == 0 {
-        return None;
-    }
-    // v6.4.0 — NSW kNN dispatch needs a single ORDER BY key on the
-    // distance metric. Multi-key ORDER BY falls through to the
-    // generic sort path.
-    if stmt.order_by.len() != 1 {
-        return None;
-    }
-    let order = &stmt.order_by[0];
-    // NSW kNN returns rows ascending by distance — DESC inverts the
-    // natural order, so the planner can't handle it without a sort
-    // pass. Fall back to the generic ORDER BY path.
-    if order.desc {
-        return None;
-    }
-    let Expr::Binary { lhs, op, rhs } = &order.expr else {
-        return None;
-    };
-    let metric = match op {
-        BinOp::L2Distance => spg_storage::NswMetric::L2,
-        BinOp::InnerProduct => spg_storage::NswMetric::InnerProduct,
-        BinOp::CosineDistance => spg_storage::NswMetric::Cosine,
-        _ => return None,
-    };
-    // Accept both `col <op> literal` and `literal <op> col`.
-    let ((Expr::Column(col), literal) | (literal, Expr::Column(col))) =
-        (lhs.as_ref(), rhs.as_ref())
-    else {
-        return None;
-    };
-    if let Some(q) = &col.qualifier
-        && q != table_alias
-    {
-        return None;
-    }
-    let col_pos = schema_cols.iter().position(|s| s.name == col.name)?;
-    let query = literal_to_vector(literal)?;
-    let idx = spg_storage::nsw_index_on(table, col_pos)?;
-    if let Some(where_expr) = &stmt.where_ {
-        // Over-fetch and filter. The factor (10×) is a heuristic that
-        // covers typical selectivity for the corpus tests; v2.x will
-        // make it configurable.
-        let over_fetch = limit.saturating_mul(10).max(NSW_OVER_FETCH_FLOOR);
-        let candidates = spg_storage::nsw_query(table, &idx.name, &query, over_fetch, metric);
-        let ctx = EvalContext::new(schema_cols, Some(table_alias));
-        let mut kept: Vec<usize> = Vec::with_capacity(limit);
-        for i in candidates {
-            // Phase C.3 step 2c — MVCC read gate. Skip hot rows this
-            // snapshot cannot see so an in-place writer's dead/old
-            // version never surfaces on the NSW kNN fast path, and an
-            // invisible row never counts toward LIMIT. No-op today.
-            if !table.is_row_visible(i, snapshot) {
-                continue;
-            }
-            let row = &table.rows()[i];
-            let cond = eval::eval_expr(where_expr, row, &ctx).ok()?;
-            if crate::eval::predicate_is_true(&cond, "WHERE", ctx.mysql_dialect).ok()? {
-                kept.push(i);
-                if kept.len() >= limit {
-                    break;
-                }
-            }
-        }
-        table.note_index_scan(idx, kept.len() as u64);
-        Some(kept)
-    } else {
-        // the WHERE-less kNN path drops rows this snapshot cannot see too
-        let kept: Vec<usize> = spg_storage::nsw_query(table, &idx.name, &query, limit, metric)
-            .into_iter()
-            .filter(|&i| table.is_row_visible(i, snapshot))
-            .collect();
-        table.note_index_scan(idx, kept.len() as u64);
-        Some(kept)
-    }
-}
-
-/// The least kNN over-fetch under a WHERE, so `LIMIT 1` survives rejections.
-const NSW_OVER_FETCH_FLOOR: usize = 32;
-
 /// v7.34.5 — drive the row scan via a BTree index walk in the
 /// requested ORDER BY direction, emitting matched row indices lazily
 /// and stopping after `LIMIT + OFFSET` survive WHERE. Avoids the
@@ -366,16 +270,6 @@ pub(crate) fn try_pk_walk_top_n<'a>(
     }
     table.note_index_scan(index, kept.len() as u64);
     Some(kept)
-}
-
-/// Pull a `Vec<f32>` out of a literal-or-cast expression. Returns
-/// `None` for anything we can't fold at plan time.
-pub(crate) fn literal_to_vector(e: &Expr) -> Option<Vec<f32>> {
-    match e {
-        Expr::Literal(Literal::Vector(v)) => Some(v.clone()),
-        Expr::Cast { expr, .. } => literal_to_vector(expr),
-        _ => None,
-    }
 }
 
 /// Materialise rows in a planner-supplied order (used by the NSW path)

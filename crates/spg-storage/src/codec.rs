@@ -839,23 +839,22 @@ fn deserialize_indices(
         match kind_tag {
             0 => {
                 if version >= 9 {
-                    // v9+: BTree entries serialised inline (tag-prefixed
-                    // locator codec). Restore the map directly so any
-                    // freezer-produced Cold locators come back exactly
-                    // as they went out.
+                    // entries inline, so cold locators come back as they went
                     let map = read_btree_map(cur)?;
                     t.restore_btree_index(idx_name, &column_name, map)?;
                 } else {
-                    // v8: no entries on disk; rebuild from rows. Every
-                    // entry is materialised as `RowLocator::Hot(i)` —
-                    // semantically identical to the v5.1 in-memory state
-                    // since v8 catalogs never produced Cold locators.
+                    // v8 wrote no entries (and no cold locators): rebuild
                     t.add_index(idx_name, &column_name)?;
                 }
             }
             1 => {
                 let m = cur.read_u16()? as usize;
-                let graph = cur.read_nsw_graph(m)?;
+                // before v138 every graph was built with L2
+                let tag = if version >= 138 { cur.read_u8()? } else { 0 };
+                let metric = crate::nsw::metric_of_tag(tag)
+                    .ok_or_else(|| StorageError::Corrupt(format!("unknown HNSW metric {tag}")))?;
+                let mut graph = cur.read_nsw_graph(m)?;
+                graph.metric = metric;
                 t.restore_nsw_index(idx_name, &column_name, graph)?;
             }
             2 => {
@@ -4727,10 +4726,7 @@ impl<'a> Cursor<'a> {
         };
         let entry_level = self.read_u8()?;
         let node_count = self.read_u32()? as usize;
-        // v5.5.0: levels/per-layer are PV-backed in memory, but the wire
-        // format is unchanged — decode element-by-element into a PV via
-        // push_mut (transient in-place, no per-element path-copy here since
-        // the freshly-built PV is uniquely owned).
+        // persistent vectors in memory, element by element on the wire
         let mut levels: PersistentVec<u8> = PersistentVec::new();
         for _ in 0..node_count {
             levels.push_mut(self.read_u8()?);
@@ -4751,6 +4747,7 @@ impl<'a> Cursor<'a> {
             layers.push(per_layer);
         }
         Ok(NswGraph {
+            metric: crate::NswMetric::L2,
             m,
             m_max_0,
             entry,

@@ -81,7 +81,8 @@ fn build_vector_catalog(n_rows: usize) -> Catalog {
         ]))
         .unwrap();
     }
-    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M).unwrap();
+    t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M, NswMetric::L2)
+        .unwrap();
     cat
 }
 
@@ -172,7 +173,8 @@ fn bench_hnsw_build(c: &mut Criterion) {
             },
             |mut cat| {
                 let t = cat.get_mut("vecs").unwrap();
-                t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M).unwrap();
+                t.add_nsw_index("v_idx".into(), "v", NSW_DEFAULT_M, NswMetric::L2)
+                    .unwrap();
                 black_box(cat);
             },
             criterion::BatchSize::SmallInput,
