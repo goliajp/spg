@@ -16,7 +16,7 @@ use crate::e2e_drop_column_920::{err, start};
 use crate::e2e_table_locks_920::{msg, ok, q, unique_dir};
 
 /// Each column's type modifier as a Describe of `sql` announces it.
-fn described_typmods(s: &mut TcpStream, sql: &str) -> Vec<i32> {
+pub(crate) fn described_typmods(s: &mut TcpStream, sql: &str) -> Vec<i32> {
     let mut parse = vec![0];
     parse.extend_from_slice(sql.as_bytes());
     parse.extend_from_slice(&[0, 0, 0]);

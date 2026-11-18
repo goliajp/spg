@@ -871,6 +871,7 @@ mod e2e_statement_clock_900;
 mod e2e_statement_timeout;
 mod e2e_statistics_920;
 mod e2e_streamed_error_runs_once_920;
+mod e2e_string_column_oids_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_subqueries;
 mod e2e_subquery_columns_920;

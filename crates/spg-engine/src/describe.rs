@@ -1498,6 +1498,9 @@ fn function_return_shape(
         }
         // the conditional family resolves one type across its arguments, an
         // untyped NULL adding nothing: `coalesce(NULL, <timestamptz>)` keeps its zone
+        "nullif" if let Some(shape) = sibling_type::nullif_shape(args, schema_cols) => {
+            return Some(shape);
+        }
         "coalesce" | "greatest" | "least" | "ifnull" | "isnull" | "nullif" => {
             return sibling_type::shape_of(args.iter(), schema_cols, None, "?column?");
         }

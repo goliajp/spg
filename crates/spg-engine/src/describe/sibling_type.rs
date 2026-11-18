@@ -68,8 +68,51 @@ pub(super) fn shape_of<'e>(
             super::describe_expr_in(probe, schema_cols, cat)?.ty
         }
     };
+    // a length or precision survives only when every input has it
+    let kept = inputs.clone().all(|e| {
+        !untyped(e) && super::describe_expr_in(e, schema_cols, cat).is_some_and(|s| s.ty == ty)
+    });
     Some(ExprShape {
         name: alloc::string::String::from(name),
+        ty: if kept { ty } else { without_modifier(ty) },
+        nullable: true,
+    })
+}
+
+fn without_modifier(t: DataType) -> DataType {
+    match t {
+        DataType::Varchar(_) => DataType::Varchar(0),
+        DataType::Char(_) => DataType::Char(0),
+        DataType::Numeric { .. } => DataType::Numeric {
+            precision: 0,
+            scale: 0,
+        },
+        t => t,
+    }
+}
+
+/// NULLIF is its first argument as the `=` it compares with reads it: a
+/// varchar, or a char beside text, as text, a number widened to the
+/// other's type.
+pub(super) fn nullif_shape(args: &[Expr], schema_cols: &[ColumnSchema]) -> Option<ExprShape> {
+    let [a, b] = args else {
+        return None;
+    };
+    let first = super::describe_expr(a, schema_cols)?.ty;
+    let other = (!untyped(b))
+        .then(|| super::describe_expr(b, schema_cols).map(|s| s.ty))
+        .flatten();
+    let ty = match (first, other) {
+        (DataType::Varchar(_), _) => DataType::Text,
+        (DataType::Char(_), Some(DataType::Text | DataType::Varchar(_))) => DataType::Text,
+        (f, Some(o)) => match super::common_type(&[f, o]) {
+            Some(c) if c != f && super::numeric_rank(f).is_some() => without_modifier(c),
+            _ => f,
+        },
+        (f, None) => f,
+    };
+    Some(ExprShape {
+        name: alloc::string::String::from("nullif"),
         ty,
         nullable: true,
     })
