@@ -1046,6 +1046,7 @@ mod e2e_stream_index_seek_round970;
 mod e2e_string_agg_per_row_sep_round762;
 mod e2e_string_borrow_round608;
 mod e2e_string_pg_differential;
+mod e2e_string_sibling_type_920;
 mod e2e_string_slice_round610;
 mod e2e_string_to_table;
 mod e2e_string_to_table_srf;

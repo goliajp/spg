@@ -3408,11 +3408,23 @@ fn eval_function_call_arm(
             crate::describe::describe_expr(a, ctx.columns)
                 .is_some_and(|s| s.ty == spg_storage::DataType::VarcharArray)
         };
+        // a text value of a narrower string type, resolved where it was described
+        let string_kind = |a: &Expr| {
+            let ty = crate::describe::describe_expr_in(a, ctx.columns, ctx.catalog)?.ty;
+            let name = match ty {
+                spg_storage::DataType::Name => "name",
+                spg_storage::DataType::Varchar(_) => "character varying",
+                spg_storage::DataType::Char(_) => "character",
+                _ => return None,
+            };
+            Some(Value::text(name))
+        };
         let v = match (&v, args) {
             (Value::Text(t), [a]) if t == "bit varying" && fixed(a) => Value::text("bit"),
             (Value::Text(t), [a]) if t == "text[]" && varchar_array(a) => {
                 Value::text("character varying[]")
             }
+            (Value::Text(t), [a]) if t == "text" => string_kind(a).unwrap_or(v),
             _ => v,
         };
         return pg_typeof_as_regtype(v, ctx);
@@ -4108,6 +4120,11 @@ fn eval_function_call_positional(
             }
         }
         let result = result.unwrap_or(Value::Null);
+        if matches!(result, Value::BpChar(_))
+            && let Some(t) = crate::describe::sibling_type::runtime(args.iter(), ctx.columns)
+        {
+            return Ok(widen_value_to(result, t));
+        }
         if matches!(result, Value::Text(_)) {
             if let Some(target) = args.iter().find_map(coalesce_type_hint) {
                 return cast_to_hint(result, &target, row, ctx);
@@ -4432,18 +4449,20 @@ fn eval_case_arm(
     // numeric when a sibling branch is numeric (and `pg_typeof` /
     // downstream division match PG). Only one branch is evaluated, so
     // the type must come from the branch expressions statically.
-    let branch_types: Vec<spg_storage::DataType> = branches
-        .iter()
-        .map(|(_, t)| t)
-        .chain(else_branch.iter().map(|b| b.as_ref()))
-        .filter_map(|e| crate::describe::describe_expr(e, ctx.columns).map(|s| s.ty))
-        .collect();
+    let arms = else_branch
+        .as_deref()
+        .into_iter()
+        .chain(branches.iter().map(|(_, t)| t));
+    let common = crate::describe::sibling_type::runtime(arms, ctx.columns);
     let coerce = |v: Value<'static>| -> Result<Value<'static>, EvalError> {
         let v = match (&v, &case_hint) {
             (Value::Text(_), Some(target)) => cast_to_hint(v, target, row, ctx)?,
             _ => v,
         };
-        Ok(widen_to_common(v, &branch_types))
+        Ok(match common {
+            Some(t) => widen_value_to(v, t),
+            None => v,
+        })
     };
     for (when_expr, then_expr) in branches {
         let when_value = eval_expr(when_expr, row, ctx)?;
@@ -5413,6 +5432,12 @@ fn coalesce_type_hint(e: &Expr) -> Option<CastTarget> {
 /// scale (`COALESCE(1.50, 2)` is `1.50`); only integers promote, to scale 0.
 pub(crate) fn widen_value_to(v: Value<'static>, common: spg_storage::DataType) -> Value<'static> {
     use spg_storage::DataType as DT;
+    // a char beside another string type is that type, without its blanks
+    if let Value::BpChar(s) = &v
+        && matches!(common, DT::Text | DT::Varchar(_) | DT::Name)
+    {
+        return Value::text(alloc::string::String::from(s.trim_end_matches(' ')));
+    }
     // only numeric and temporal results widen, where the type changes a later
     // value; a string's would risk a spurious varchar length error
     if !matches!(

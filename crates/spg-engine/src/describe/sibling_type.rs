@@ -1,0 +1,99 @@
+//! The one type PostgreSQL resolves sibling inputs to (a CASE's results,
+//! COALESCE's arguments), in its order: a CASE's ELSE first, then its
+//! results as written. Untyped string literals and NULLs take the type
+//! the others resolve to. Within the string category every type casts
+//! implicitly to every other, so the first input's type stands, but for a
+//! varchar or char beside a name; numbers and date / time types widen.
+
+use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, Literal};
+use spg_storage::{Catalog, ColumnSchema, DataType};
+
+use super::ExprShape;
+
+fn string(t: DataType) -> bool {
+    matches!(
+        t,
+        DataType::Text | DataType::Varchar(_) | DataType::Char(_) | DataType::Name
+    )
+}
+
+/// What takes the others' type: a NULL, a parameter, a bare string.
+fn untyped(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Literal(Literal::Null | Literal::String(_)) | Expr::Placeholder(_)
+    )
+}
+
+/// The type `types`, in PostgreSQL's order, resolve to.
+pub(crate) fn resolved(types: &[DataType]) -> Option<DataType> {
+    let first = *types.first()?;
+    if types.iter().all(|t| string(*t)) {
+        // a varchar or char casts to name implicitly and not back, so name
+        // takes over from either; text, the preferred type, is kept
+        let name = |t: &DataType| *t == DataType::Name;
+        let narrow = matches!(first, DataType::Varchar(_) | DataType::Char(_));
+        return Some(if narrow && types.iter().any(name) {
+            DataType::Name
+        } else {
+            first
+        });
+    }
+    Some(super::common_type(types).unwrap_or(first))
+}
+
+/// The shape of sibling inputs `inputs`, in PostgreSQL's order; `None` when
+/// none can be described.
+pub(super) fn shape_of<'e>(
+    inputs: impl Iterator<Item = &'e Expr> + Clone,
+    schema_cols: &[ColumnSchema],
+    cat: Option<&Catalog>,
+    name: &str,
+) -> Option<ExprShape> {
+    let types: Vec<DataType> = inputs
+        .clone()
+        .filter(|e| !untyped(e))
+        .filter_map(|e| super::describe_expr_in(e, schema_cols, cat).map(|s| s.ty))
+        .collect();
+    let ty = match resolved(&types) {
+        Some(t) => t,
+        // all untyped: a string literal is text, as PostgreSQL resolves it
+        None => {
+            let probe = inputs
+                .clone()
+                .find(|e| !matches!(e, Expr::Literal(Literal::Null) | Expr::Placeholder(_)))
+                .or_else(|| inputs.clone().next())?;
+            super::describe_expr_in(probe, schema_cols, cat)?.ty
+        }
+    };
+    Some(ExprShape {
+        name: alloc::string::String::from(name),
+        ty,
+        nullable: true,
+    })
+}
+
+/// The type a value of sibling `inputs` (in PostgreSQL's order) is coerced
+/// to at run time, `None` where nothing changes. Among string types only a
+/// char value changes, losing its trailing blanks, when the result is
+/// another string type.
+pub(crate) fn runtime<'e>(
+    inputs: impl Iterator<Item = &'e Expr> + Clone,
+    schema_cols: &[ColumnSchema],
+) -> Option<DataType> {
+    let describe = |e: &Expr| super::describe_expr(e, schema_cols).map(|s| s.ty);
+    let typed: Vec<DataType> = inputs
+        .clone()
+        .filter(|e| !untyped(e))
+        .filter_map(describe)
+        .collect();
+    if !typed.is_empty() && typed.iter().all(|t| string(*t)) {
+        let to = resolved(&typed)?;
+        let char = |t: &DataType| matches!(t, DataType::Char(_));
+        return (!char(&to) && typed.iter().any(char)).then_some(to);
+    }
+    let all: Vec<DataType> = inputs.filter_map(describe).collect();
+    super::common_type(&all)
+}

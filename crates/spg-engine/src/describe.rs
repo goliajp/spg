@@ -19,12 +19,13 @@ mod qualified_star;
 mod routine_shape;
 pub(crate) mod series;
 mod set_types;
+pub(crate) mod sibling_type;
 mod whole_row;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement, Statement, UnOp};
+use spg_sql::ast::{Expr, SelectItem, SelectStatement, Statement, UnOp};
 use spg_storage::{Catalog, ColumnSchema, DataType, Value};
 
 pub(crate) use crate::describe_sample::{Dialect, Typing};
@@ -1024,20 +1025,11 @@ pub(crate) fn describe_expr_in(
             else_branch,
             ..
         } => {
-            let mut arms = branches
-                .iter()
-                .map(|(_, t)| t)
-                .chain(else_branch.as_deref());
-            let probe = arms
-                .clone()
-                .find(|e| !matches!(e, Expr::Literal(Literal::Null) | Expr::Placeholder(_)))
-                .or_else(|| arms.next())?;
-            let inner = describe_expr_in(probe, schema_cols, cat)?;
-            Some(ExprShape {
-                name: "case".to_string(),
-                ty: inner.ty,
-                nullable: true,
-            })
+            let arms = else_branch
+                .as_deref()
+                .into_iter()
+                .chain(branches.iter().map(|(_, t)| t));
+            sibling_type::shape_of(arms, schema_cols, cat, "case")
         }
         // Binary — comparisons/logic → BOOL; anything else the left operand's shape
         Expr::Binary { lhs, op, rhs } => {
@@ -1507,18 +1499,7 @@ fn function_return_shape(
         // the conditional family resolves one type across its arguments, an
         // untyped NULL adding nothing: `coalesce(NULL, <timestamptz>)` keeps its zone
         "coalesce" | "greatest" | "least" | "ifnull" | "isnull" | "nullif" => {
-            let shapes: Vec<ExprShape> = args
-                .iter()
-                .filter(|a| !matches!(a, Expr::Literal(Literal::Null)))
-                .filter_map(|a| describe_expr(a, schema_cols))
-                .collect();
-            let first = shapes.first()?;
-            let types: Vec<DataType> = shapes.iter().map(|s| s.ty).collect();
-            return Some(ExprShape {
-                name: "?column?".to_string(),
-                ty: common_type(&types).unwrap_or(first.ty),
-                nullable: true,
-            });
+            return sibling_type::shape_of(args.iter(), schema_cols, None, "?column?");
         }
         // sum / avg promote (sum(int) is bigint), as the values they send
         "sum" => {

@@ -1210,13 +1210,11 @@ fn compile_into(e: &Expr, ctx: &EvalContext<'_>, steps: &mut Vec<Step>) {
             // coercion so a taken integer branch is widened to numeric (and
             // `pg_typeof` / downstream division match PG). Costs nothing when
             // the branches already share a type (common_type → None).
-            let branch_types: Vec<spg_storage::DataType> = branches
-                .iter()
-                .map(|(_, t)| t)
-                .chain(else_branch.iter().map(|b| b.as_ref()))
-                .filter_map(|e| crate::describe::describe_expr(e, ctx.columns).map(|s| s.ty))
-                .collect();
-            if let Some(common) = crate::describe::common_type(&branch_types) {
+            let arms = else_branch
+                .as_deref()
+                .into_iter()
+                .chain(branches.iter().map(|(_, t)| t));
+            if let Some(common) = crate::describe::sibling_type::runtime(arms, ctx.columns) {
                 steps.push(Step::CoerceCommon(common));
             }
         }
