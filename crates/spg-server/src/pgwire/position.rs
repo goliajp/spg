@@ -9,7 +9,10 @@ use spg_sql::element_position::ungrouped_column_position;
 mod aggregates;
 mod literals;
 pub(super) use literals::raised_position;
-use literals::{cast_elsewhere, cast_spellings, reg_cast_literal_position, reg_input_position};
+use literals::{
+    array_literal_holding, cast_elsewhere, cast_spellings, reg_cast_literal_position,
+    reg_input_position,
+};
 
 const PG: spg_sql::lexer::Dialect = spg_sql::lexer::Dialect::PG;
 
@@ -111,7 +114,9 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     })
                     .and_then(|rest| rest.split('"').nth(1))
                 {
-                    let at = spg_sql::parser::string_literal_position(sql, PG, v)?;
+                    // or an element of an array literal (`'{1,zzz}'`)
+                    let at = spg_sql::parser::string_literal_position(sql, PG, v)
+                        .or_else(|| array_literal_holding(sql, v))?;
                     // a literal read as another type converted later, at run
                     // time, where PostgreSQL has no position
                     return match input_type {

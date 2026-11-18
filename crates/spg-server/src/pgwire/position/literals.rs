@@ -6,6 +6,16 @@ pub(super) fn reg_cast_literal_position(sql: &str, named: &str) -> Option<usize>
     reg_cast_literal_where(sql, &|s| s == named).or_else(|| reg_cast_literal_where(sql, &|_| true))
 }
 
+/// The 1-based position of the array literal (`'{a,zzz}'`) holding the
+/// element `v`.
+pub(super) fn array_literal_holding(sql: &str, v: &str) -> Option<usize> {
+    let holds = |l: &str| {
+        let inner = l.strip_prefix('{').and_then(|l| l.strip_suffix('}'));
+        inner.is_some_and(|i| i.split(',').any(|e| e.trim().trim_matches('"') == v))
+    };
+    spg_sql::parser::string_literal_position_where(sql, spg_sql::lexer::Dialect::PG, holds)
+}
+
 fn reg_cast_literal_where(sql: &str, pick: &dyn Fn(&str) -> bool) -> Option<usize> {
     use spg_sql::lexer::Token;
     let (tokens, offsets) =

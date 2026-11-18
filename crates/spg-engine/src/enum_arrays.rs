@@ -13,8 +13,14 @@ use spg_storage::Value;
 use crate::eval::{EvalContext, EvalError};
 
 /// The labels of the enum an array expression holds: an array column of
-/// the enum (or of a domain over it), or a cast to `enum[]`.
+/// the enum (or of a domain over it), a cast to `enum[]`, or an ARRAY of
+/// the enum's values.
 pub(crate) fn array_labels<'c>(e: &Expr, ctx: &EvalContext<'c>) -> Option<&'c [String]> {
+    array_enum(e, ctx).map(|(_, labels)| labels)
+}
+
+/// The enum an array expression holds, by its stored key, with its labels.
+fn array_enum<'c>(e: &Expr, ctx: &EvalContext<'c>) -> Option<(String, &'c [String])> {
     let cat = ctx.catalog?;
     let name = match e {
         Expr::Cast {
@@ -33,10 +39,54 @@ pub(crate) fn array_labels<'c>(e: &Expr, ctx: &EvalContext<'c>) -> Option<&'c [S
                     .or(col.user_domain_type.as_deref())?,
             )
         }
+        Expr::Array(items) => return items.iter().find_map(|i| scalar_enum(i, ctx)),
         _ => return None,
     };
-    let base = cat.domain_enum_base(&name).unwrap_or(&name);
-    cat.enum_types().get(base).map(|en| en.labels.as_slice())
+    labelled(name, ctx)
+}
+
+/// The enum a scalar expression is of, by its stored key, with its labels.
+fn scalar_enum<'c>(e: &Expr, ctx: &EvalContext<'c>) -> Option<(String, &'c [String])> {
+    labelled(
+        crate::eval::user_type_key_of(e, ctx.columns, ctx.catalog?)?,
+        ctx,
+    )
+}
+
+fn labelled<'c>(name: String, ctx: &EvalContext<'c>) -> Option<(String, &'c [String])> {
+    let cat = ctx.catalog?;
+    let base = String::from(cat.domain_enum_base(&name).unwrap_or(&name));
+    let labels = cat.enum_types().get(&base)?.labels.as_slice();
+    Some((base, labels))
+}
+
+/// An untyped string literal beside a value of the enum is read as one
+/// (an array literal beside an array of it), so a label the enum does not
+/// have is refused, as PostgreSQL refuses it.
+fn untyped_are_labels<'e>(
+    exprs: impl IntoIterator<Item = &'e Expr>,
+    (name, labels): (&str, &[String]),
+    array: bool,
+) -> Result<(), EvalError> {
+    for e in exprs {
+        let Expr::Literal(spg_sql::ast::Literal::String(s)) = e else {
+            continue;
+        };
+        let items = if array {
+            crate::conversions::decode_text_array_literal(s).unwrap_or_default()
+        } else {
+            alloc::vec![Some(s.clone())]
+        };
+        if let Some(bad) = items.into_iter().flatten().find(|i| !labels.contains(i)) {
+            return Err(EvalError::TypeMismatch {
+                detail: alloc::format!(
+                    "invalid input value for enum {}: \"{bad}\"",
+                    spg_sql::namespace::display_key(name)
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Each element's position in `labels` (NULL stays NULL); `None` when an
@@ -81,7 +131,10 @@ pub(crate) fn compare(
     ) {
         return None;
     }
-    let labels = array_labels(lhs, ctx).or_else(|| array_labels(rhs, ctx))?;
+    let (name, labels) = array_enum(lhs, ctx).or_else(|| array_enum(rhs, ctx))?;
+    if let Err(e) = untyped_are_labels([lhs, rhs], (&name, labels), true) {
+        return Some(Err(e));
+    }
     let ord = cmp(labels, l, r)?;
     let answer = match op {
         BinOp::Eq => ord == Ordering::Equal,
@@ -117,4 +170,49 @@ pub(crate) fn cmp(labels: &[String], l: &Value<'_>, r: &Value<'_>) -> Option<Ord
             .find(|o| *o != Ordering::Equal)
             .unwrap_or_else(|| a.len().cmp(&b.len())),
     )
+}
+
+/// `greatest` or `least` over an enum, or arrays of one, by position;
+/// `None` when no argument is of an enum or a value is not one of its
+/// labels.
+pub(crate) fn greatest_least(
+    greatest: bool,
+    args: &[Expr],
+    vals: &[Value<'static>],
+    ctx: &EvalContext<'_>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    let array = args.iter().find_map(|a| array_enum(a, ctx));
+    let is_array = array.is_some();
+    let (name, labels) = match array {
+        Some(found) => found,
+        None => args.iter().find_map(|a| scalar_enum(a, ctx))?,
+    };
+    if let Err(e) = untyped_are_labels(args, (&name, labels), is_array) {
+        return Some(Err(e));
+    }
+    let mut best: Option<&Value<'static>> = None;
+    for v in vals.iter().filter(|v| !v.is_null()) {
+        best = Some(match best {
+            None => v,
+            Some(b) => match crate::eval::enum_ord_cmp(labels, v, b)? {
+                Ordering::Greater if greatest => v,
+                Ordering::Less if !greatest => v,
+                _ => b,
+            },
+        });
+    }
+    Some(Ok(best.cloned().unwrap_or(Value::Null)))
+}
+
+/// `ARRAY['zzz', 'ok'::mood]`: an untyped element beside a value of an
+/// enum is read as one, so a label the enum does not have is refused.
+pub(crate) fn untyped_in_array(items: &[Expr], ctx: &EvalContext<'_>) -> Result<(), EvalError> {
+    let untyped = |e: &Expr| matches!(e, Expr::Literal(spg_sql::ast::Literal::String(_)));
+    if !items.iter().any(untyped) {
+        return Ok(());
+    }
+    match items.iter().find_map(|i| scalar_enum(i, ctx)) {
+        Some((name, labels)) => untyped_are_labels(items, (&name, labels), false),
+        None => Ok(()),
+    }
 }

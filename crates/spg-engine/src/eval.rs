@@ -3031,6 +3031,8 @@ fn eval_array_arm(
             .collect();
         return Ok(Value::IntArray2D(rows));
     }
+    // an untyped element beside an enum's value is read as one
+    crate::enum_arrays::untyped_in_array(items, ctx)?;
     // an array of one type outside the numeric ladder keeps that type
     if let Some(v) = values::homogeneous_typed_array(&materialised) {
         return Ok(crate::describe::upgrade_timestamptz_array(
@@ -3039,8 +3041,7 @@ fn eval_array_arm(
             ctx.columns,
         ));
     }
-    // the elements resolve to one type or the constructor is refused; an
-    // untyped literal, told by its syntax, takes the others' type
+    // the elements resolve to one type or are refused; an untyped literal takes the others'
     unify_array_elements(items, &mut materialised)?;
     // coercing the untyped elements can make the array homogeneous
     if let Some(v) = values::homogeneous_typed_array(&materialised) {
@@ -4216,38 +4217,17 @@ fn eval_function_call_positional(
             }
         }
     }
-    // v7.39 (enum order knife) — greatest/least over enum-typed arguments
-    // pick by member order, not label text (PG). The witness needs the arg
-    // ASTs, so this can't live in the value-level function dispatch.
-    if (name.eq_ignore_ascii_case("greatest") || name.eq_ignore_ascii_case("least"))
-        && let Some(labels) = args
-            .iter()
-            .find_map(|a| expr_enum_labels(a, ctx.columns, ctx.catalog))
-        && evaluated
-            .iter()
-            .all(|v| matches!(v, Value::Text(_) | Value::Null))
+    // greatest/least over enums (or arrays of one) pick by member order, which the argument
+    // expressions say, so this cannot live in the value-level dispatch
+    let extreme = name.eq_ignore_ascii_case("greatest") || name.eq_ignore_ascii_case("least");
+    let greatest = name.eq_ignore_ascii_case("greatest");
+    if extreme && let Some(v) = crate::enum_arrays::greatest_least(greatest, args, &evaluated, ctx)
     {
-        let is_greatest = name.eq_ignore_ascii_case("greatest");
-        let mut best: Option<&Value<'static>> = None;
-        for v in evaluated.iter().filter(|v| !matches!(v, Value::Null)) {
-            best = Some(match best {
-                None => v,
-                Some(b) => match enum_ord_cmp(labels, v, b) {
-                    Some(core::cmp::Ordering::Greater) if is_greatest => v,
-                    Some(core::cmp::Ordering::Less) if !is_greatest => v,
-                    Some(_) => b,
-                    // A non-member snuck in — fall out to the generic path.
-                    None => return apply_function(name, &evaluated, ctx),
-                },
-            });
-        }
-        return Ok(best.cloned().unwrap_or(Value::Null));
+        return v;
     }
-    // and the same for a declared COLLATION, which `least`/`greatest` need for the same structural
-    // reason: the witness is the argument's column, so it cannot live in the value-level dispatch
-    // either. Measured on PG18 over a column declaring en_US.utf8: `least(a,'d')` is `d` and
-    // `greatest(a,'d')` is `Zebra`, where byte order gives the pair reversed.
-    if (name.eq_ignore_ascii_case("greatest") || name.eq_ignore_ascii_case("least"))
+    // and a declared COLLATION, for the same reason: over en_US.utf8 `least(a, 'd')` is `d` and
+    // `greatest(a, 'd')` is `Zebra`, where byte order gives the pair reversed
+    if extreme
         && evaluated
             .iter()
             .all(|v| matches!(v, Value::Text(_) | Value::Null))
