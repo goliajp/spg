@@ -117,11 +117,7 @@ pub(crate) fn east_of(
         }
         Value::Text(z) => {
             let z = z.trim();
-            match super::datetime::resolve_zone_offset(z) {
-                // a fixed zone reads with POSIX's sign: `+09` is west
-                Some(off) => off,
-                None => ctx.zone_offset_at(z, at).ok_or_else(|| unknown_zone(z))?,
-            }
+            ctx.zone_offset_at(z, at).ok_or_else(|| unknown_zone(z))?
         }
         other => {
             return Err(EvalError::TypeMismatch {

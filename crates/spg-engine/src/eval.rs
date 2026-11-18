@@ -416,6 +416,11 @@ impl<'a> EvalContext<'a> {
     /// through the host tzdb. None = unknown zone.
     #[must_use]
     pub fn zone_offset_at(&self, zone: &str, utc_micros: i64) -> Option<i64> {
+        if let Some((secs, _)) =
+            crate::tz_abbrevs::session_meaning(zone, utc_micros, self.session_zone())
+        {
+            return Some(secs * 1_000_000);
+        }
         if let Some(off) = datetime::resolve_zone_offset(zone) {
             return Some(off);
         }
@@ -650,6 +655,9 @@ pub(crate) fn zone_local_to_utc_with(
     localize: Option<crate::TzLocalizeFn>,
     session_zone: Option<&str>,
 ) -> Option<i64> {
+    if let Some((secs, _)) = crate::tz_abbrevs::session_meaning(zone, local_micros, session_zone) {
+        return Some(local_micros - secs * 1_000_000);
+    }
     if let Some(off) = datetime::resolve_zone_offset(zone) {
         return Some(local_micros - off);
     }
@@ -2785,9 +2793,12 @@ fn eval_cast_arm(
                 && tail.bytes().any(|b| b.is_ascii_alphabetic())
                 && !tail.eq_ignore_ascii_case("bc")
                 && !tail.eq_ignore_ascii_case("ad");
+            // the session zone's own designation wins even where the plain
+            // parse reads the word itself (`UTC` in a session on `UTC+3`)
+            let own = |wall| crate::tz_abbrevs::session_meaning(tail, wall, sess_zone).is_some();
             if tail_is_zoneish
-                && format::parse_timestamp_literal_tz_ordered(txt, order).is_none()
                 && let Some((wall, false)) = format::parse_timestamp_literal_tz_ordered(head, order)
+                && (own(wall) || format::parse_timestamp_literal_tz_ordered(txt, order).is_none())
             {
                 if let Some(utc) = ctx.zone_local_to_utc(tail, wall) {
                     return Ok(Value::Timestamp(utc));
@@ -6598,6 +6609,11 @@ pub(crate) fn unify_construct_values(
 /// for a zone-less type; `None` when the literal parses alone or the last
 /// token is not shaped like a zone (PG's input syntax error). Whether the
 /// zone exists is the caller's question; a bare time takes no zone name.
+/// A wall-clock reading of `txt`, which carries no zone.
+pub(crate) fn wall_reading(txt: &str, order: format::DateOrder) -> Option<i64> {
+    format::parse_timestamp_literal_wall_ordered(txt, order)
+}
+
 pub(crate) fn split_trailing_zone_name(txt: &str, order: format::DateOrder) -> Option<(i64, &str)> {
     // Already valid without help — leave it alone.
     if format::parse_timestamp_literal_wall_ordered(txt, order).is_some() {

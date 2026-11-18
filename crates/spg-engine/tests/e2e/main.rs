@@ -992,6 +992,7 @@ mod e2e_session_isolation_round279;
 mod e2e_session_probes;
 mod e2e_session_state_pg_dump_compat;
 mod e2e_session_timezone_round523;
+mod e2e_session_zone_designations_920;
 mod e2e_session_zone_offsets_920;
 mod e2e_set_config_unified;
 mod e2e_set_constraints_named_round308;

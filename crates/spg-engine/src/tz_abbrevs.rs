@@ -46,13 +46,25 @@ pub(crate) fn resolve(
     if !abbr.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()) || abbr.contains('/') {
         return None;
     }
-    if let Some(zone) = session_zone
-        && let Some(m) = crate::host::tz_abbrev_meaning(zone, abbr, at_micros, false)
-    {
+    if let Some(m) = session_meaning(abbr, at_micros, session_zone) {
         return Some(m);
     }
     let (_, m) = default_entry(abbr)?;
     meaning_at(abbr, m, at_micros)
+}
+
+/// What `abbr` means as one of the session zone's own designations, which
+/// come before any other reading of the name, `UTC` and `GMT` included: in
+/// a session on `UTC+3`, `UTC` is three hours west.
+pub(crate) fn session_meaning(
+    abbr: &str,
+    at_micros: i64,
+    session_zone: Option<&str>,
+) -> Option<(i64, bool)> {
+    if !abbr.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()) || abbr.contains('/') {
+        return None;
+    }
+    crate::host::tz_abbrev_meaning(session_zone?, abbr, at_micros, false)
 }
 
 /// The rows of `pg_timezone_abbrevs` at `now_micros`: the `Default` set and
@@ -95,7 +107,15 @@ pub(crate) fn zoned_text_instant(
     coercion: Option<&crate::eval::SessionCoercion>,
 ) -> Option<i64> {
     let order = coercion.map_or(crate::eval::DateOrder::Mdy, |c| c.order);
-    let (wall, zone) = crate::eval::split_trailing_zone_name(s, order)?;
     let session = coercion.and_then(|c| c.zone.as_deref());
+    // the session zone's own designation, even one read without help (`UTC`)
+    if let Some((head, tail)) = s.trim_end().rsplit_once(' ')
+        && session.is_some()
+        && let Some(wall) = crate::eval::wall_reading(head.trim(), order)
+        && let Some((secs, _)) = session_meaning(tail, wall, session)
+    {
+        return Some(wall - secs * 1_000_000);
+    }
+    let (wall, zone) = crate::eval::split_trailing_zone_name(s, order)?;
     crate::eval::zone_local_to_utc_with(zone, wall, crate::host::tz_localize(), session)
 }
