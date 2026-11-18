@@ -45,3 +45,14 @@ pub fn call_position_from(
     })?;
     text.position(call)
 }
+
+/// The first `IN`, or the `NOT` written before it.
+pub fn in_position(input: &str, dialect: lexer::Dialect) -> Option<usize> {
+    let text = Text::of(input, dialect)?;
+    let i = text.tokens.iter().position(|t| matches!(t, Token::In))?;
+    let at = match i.checked_sub(1).map(|p| &text.tokens[p]) {
+        Some(Token::Not) => i - 1,
+        _ => i,
+    };
+    text.position(at)
+}

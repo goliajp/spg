@@ -168,7 +168,14 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                             })
                     })
                 {
-                    return spg_sql::element_position::operator_position(sql, PG, op);
+                    // `x IN (…)` compares with an `=` nobody wrote: at the IN
+                    return spg_sql::element_position::operator_position(sql, PG, op).or_else(
+                        || {
+                            (op == "=")
+                                .then(|| spg_sql::element_position::in_position(sql, PG))
+                                .flatten()
+                        },
+                    );
                 }
                 // a missing schema an operator is written with: at its OPERATOR
                 if let Some(schema) = bare

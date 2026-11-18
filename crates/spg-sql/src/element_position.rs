@@ -14,7 +14,7 @@ mod enclosing;
 mod explicit_operator;
 mod ungrouped;
 mod with_query;
-pub use enclosing::{call_position_from, enclosing_call_position};
+pub use enclosing::{call_position_from, enclosing_call_position, in_position};
 pub use explicit_operator::operator_schema_position;
 pub use ungrouped::ungrouped_column_position;
 pub use with_query::modifying_with_position;

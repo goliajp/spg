@@ -6455,7 +6455,8 @@ fn require_in_list_comparable(
         if !crate::conversions::types_unify(nt, it) {
             return Err(EvalError::TypeMismatch {
                 detail: alloc::format!(
-                    "operator does not exist: {} = {}",
+                    "operator does not exist: {} = {}\nHINT:  No operator matches the given name \
+                     and argument types. You might need to add explicit type casts.",
                     crate::conversions::pg_type_name_for_error(nt),
                     crate::conversions::pg_type_name_for_error(it),
                 ),
