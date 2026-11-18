@@ -63,6 +63,18 @@ fn a_refusal_has_postgresql_code_and_position() {
             2,
         ),
         (
+            "select * from xmltable('/r' passing '<r/>' columns a int default count(*))",
+            "42803",
+            "count(*)",
+            0,
+        ),
+        (
+            "select * from xmltable('/r' passing '<r/>' columns a int default 1 + count(*))",
+            "42803",
+            "count(*)",
+            0,
+        ),
+        (
             "select * from xmltable('/r' passing '<r/>' columns a int path 'x' path 'y')",
             "42601",
             "path 'y'",

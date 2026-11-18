@@ -30,3 +30,18 @@ pub fn enclosing_call_position(
         })?;
     text.position(call)
 }
+
+/// The first call `is_name` accepts at token `from` or after it.
+pub fn call_position_from(
+    input: &str,
+    dialect: lexer::Dialect,
+    from: usize,
+    is_name: impl Fn(&str) -> bool,
+) -> Option<usize> {
+    let text = Text::of(input, dialect)?;
+    let toks = &text.tokens;
+    let call = (from..toks.len().saturating_sub(1)).find(|&i| {
+        matches!(&toks[i], Token::Ident(n) if is_name(n)) && matches!(toks[i + 1], Token::LParen)
+    })?;
+    text.position(call)
+}

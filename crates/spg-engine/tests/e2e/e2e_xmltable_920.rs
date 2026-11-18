@@ -390,3 +390,30 @@ fn a_view_over_xmltable_reads_back_as_postgresql_writes_it() {
     let got = err(&mut e, "select * from w2");
     assert!(got.contains("DEFAULT namespace is not supported"), "{got}");
 }
+
+/// A default already of the column's type keeps its precision; one of
+/// another type, or an untyped literal, takes the column's modifier.
+/// PostgreSQL 18.6's answers.
+#[test]
+fn a_default_of_the_columns_own_type_keeps_its_precision() {
+    let mut e = Engine::new();
+    let col = |decl: &str| {
+        format!("select a from xmltable('/r/x' passing '<r><x/></r>' columns a {decl})")
+    };
+    for (decl, want) in [
+        ("numeric(5,2) path 'a' default 1.005", "1.005"),
+        ("numeric(5,2) path 'a' default 1.005::numeric(6,3)", "1.005"),
+        ("numeric(5,2) path 'a' default '1.005'", "1.01"),
+        ("numeric(5,2) path 'a' default 7", "7.00"),
+        (
+            "timestamp(0) path 'a' default '2024-01-01 10:00:00.6'::timestamp",
+            "2024-01-01 10:00:00.6",
+        ),
+        (
+            "timestamp(0) path 'a' default '2024-01-01 10:00:00.6'",
+            "2024-01-01 10:00:01",
+        ),
+    ] {
+        assert_eq!(rows(&mut e, &col(decl)), vec![want], "{decl}");
+    }
+}

@@ -4,7 +4,8 @@
 use spg_engine::EngineError;
 use spg_engine::aggregate::is_aggregate_name;
 use spg_sql::element_position::{
-    call_position_after, call_position_preferring_group_by, enclosing_call_position,
+    call_position_after, call_position_from, call_position_preferring_group_by,
+    enclosing_call_position,
 };
 use spg_sql::lexer::Token;
 
@@ -29,6 +30,8 @@ pub(super) enum Site {
     GroupBy,
     // a subquery computes it for this query: around a column it reads
     Around(usize),
+    // an argument of a function in FROM: the first call from where it starts
+    From(usize),
     After { where_: bool },
 }
 
@@ -42,7 +45,11 @@ pub(super) fn misplaced_call(e: &EngineError) -> Option<Site> {
     if bare.starts_with("aggregate functions are not allowed in ")
         && let Some(t) = e.error_token()
     {
-        return Some(Site::Around(t));
+        return Some(if bare.ends_with("functions in FROM") {
+            Site::From(t)
+        } else {
+            Site::Around(t)
+        });
     }
     let clause = bare
         .strip_prefix("aggregate functions are not allowed in ")
@@ -58,6 +65,7 @@ impl Site {
         match self {
             Site::GroupBy => call_position_preferring_group_by(sql, PG, is_aggregate_name),
             Site::Around(t) => enclosing_call_position(sql, PG, t, is_aggregate_name),
+            Site::From(t) => call_position_from(sql, PG, t, is_aggregate_name),
             Site::After { where_ } => call_position_after(
                 sql,
                 PG,

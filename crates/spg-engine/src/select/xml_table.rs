@@ -163,6 +163,14 @@ impl Reader<'_> {
                 ),
             ));
         }
+        // a value of the column's own type keeps its precision: PostgreSQL
+        // coerces a default to the type, its modifier only through a cast
+        // (`numeric(5,2) DEFAULT 1.005` is 1.005, `DEFAULT 7` is 7.00)
+        if from.is_some_and(|f| core::mem::discriminant(&f) == core::mem::discriminant(&c.ty))
+            && !text_like(c.ty)
+        {
+            return self.eval(e);
+        }
         match c.ty {
             t if text_like(t) => match self.eval(e)? {
                 Value::Null => Ok(Value::Null),
@@ -209,6 +217,14 @@ impl Engine {
         };
         let mut cols = Vec::new();
         for (c, sc) in xt.columns.iter().zip(&schema) {
+            if c.default
+                .as_ref()
+                .is_some_and(crate::aggregate::contains_aggregate)
+            {
+                let message =
+                    String::from("aggregate functions are not allowed in functions in FROM");
+                return Err(at(c.default_at, raised("42803", message)));
+            }
             if let Some(ty) = &c.ty {
                 reader.eval(&cast(Expr::Literal(Literal::Null), ty.clone()))?;
             }
