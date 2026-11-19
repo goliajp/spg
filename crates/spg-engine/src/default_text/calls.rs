@@ -12,11 +12,24 @@ use super::{nested, quoted, type_name};
 /// position `i`; without an overload of `n` arguments, a shorter one's
 /// last argument is the variadic one.
 pub(crate) fn overload_types(name: &str, n: usize, i: usize) -> Vec<u32> {
+    overload_types_in(name, n, i, false)
+}
+
+/// [`overload_types`] over every overload `pg_proc` lists (`listed`), not only those a call
+/// resolves among: what a printed constant's type is read off.
+fn overload_types_in(name: &str, n: usize, i: usize, listed: bool) -> Vec<u32> {
     let Ok(n) = i32::try_from(n) else {
         return Vec::new();
     };
+    let rows = || -> alloc::boxed::Box<dyn Iterator<Item = &'static ProcRow>> {
+        if listed {
+            alloc::boxed::Box::new(listed_named(name))
+        } else {
+            alloc::boxed::Box::new(procs_named(name))
+        }
+    };
     let overloads = |exact: bool| -> Vec<u32> {
-        procs_named(name)
+        rows()
             .filter(|(.., nargs, _)| {
                 if exact {
                     *nargs == n
@@ -44,6 +57,23 @@ fn folded_cmp(a: &str, b: &str) -> core::cmp::Ordering {
         .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
 }
 
+/// The `pg_proc` rows named `name`, ignoring ASCII case, from every list `pg_proc` is built of:
+/// what a constant's type is read off, where [`procs_named`] is what a call resolves among.
+fn listed_named(name: &str) -> impl Iterator<Item = &'static ProcRow> {
+    static BY_NAME: spin::Once<Vec<&'static ProcRow>> = spin::Once::new();
+    let rows = BY_NAME.call_once(|| {
+        let mut rows: Vec<&'static ProcRow> =
+            crate::system_catalog::function_oids::listed_procs().collect();
+        rows.sort_by(|a, b| folded_cmp(a.1, b.1));
+        rows
+    });
+    let start = rows.partition_point(|r| folded_cmp(r.1, name).is_lt());
+    rows[start..]
+        .iter()
+        .copied()
+        .take_while(move |row| row.1.eq_ignore_ascii_case(name))
+}
+
 /// The `pg_proc` rows named `name`, ignoring ASCII case, in table order.
 pub(super) fn procs_named(name: &str) -> impl Iterator<Item = &'static ProcRow> {
     static BY_NAME: spin::Once<Vec<usize>> = spin::Once::new();
@@ -67,7 +97,16 @@ pub(super) fn procs_named(name: &str) -> impl Iterator<Item = &'static ProcRow> 
 /// arguments, as PostgreSQL resolves an unknown one; none for `any` and
 /// for a choice PostgreSQL itself refuses as not unique.
 pub(crate) fn argument_type(name: &str, n: usize, i: usize) -> Option<&'static str> {
-    let types = overload_types(name, n, i);
+    argument_type_in(name, n, i, false)
+}
+
+/// [`argument_type`] as a printed constant is typed, over every overload `pg_proc` lists.
+pub(crate) fn printed_argument_type(name: &str, n: usize, i: usize) -> Option<&'static str> {
+    argument_type_in(name, n, i, true)
+}
+
+fn argument_type_in(name: &str, n: usize, i: usize, listed: bool) -> Option<&'static str> {
+    let types = overload_types_in(name, n, i, listed);
     if types.is_empty() || types.contains(&2276) {
         return None;
     }
@@ -93,7 +132,7 @@ pub(crate) fn argument_type(name: &str, n: usize, i: usize) -> Option<&'static s
 /// A string constant as argument `i` of a call, typed as PostgreSQL types it.
 fn argument(name: &str, args: &[Expr], i: usize) -> String {
     match &args[i] {
-        Expr::Literal(Literal::String(s)) => match argument_type(name, args.len(), i) {
+        Expr::Literal(Literal::String(s)) => match printed_argument_type(name, args.len(), i) {
             // the constant as PostgreSQL prints one of that type
             Some(ty) => crate::conversions::type_name_to_data_type(ty).map_or_else(
                 || alloc::format!("{}::{ty}", quoted(s)),
@@ -157,7 +196,8 @@ pub(crate) fn typed_unknown_args(name: &str, args: &[Expr]) -> Option<Vec<Expr>>
     (0..args.len())
         .map(|i| match &args[i] {
             Expr::Literal(Literal::String(_)) => {
-                let target = CastTarget::Named(String::from(argument_type(name, args.len(), i)?));
+                let target =
+                    CastTarget::Named(String::from(printed_argument_type(name, args.len(), i)?));
                 Some(Expr::Cast {
                     expr: alloc::boxed::Box::new(args[i].clone()),
                     target,

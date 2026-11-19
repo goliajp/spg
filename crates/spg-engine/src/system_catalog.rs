@@ -39,7 +39,7 @@ mod builtin_aggregates;
 pub(crate) mod builtin_signatures;
 mod conversions;
 mod dropped_attributes;
-mod function_oids;
+pub(crate) mod function_oids;
 pub(crate) mod indexes;
 pub(crate) mod lo_procs;
 mod pg_aggregate;

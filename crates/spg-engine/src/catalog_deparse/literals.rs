@@ -122,7 +122,7 @@ pub(super) fn parameter_type(name: &str, n: usize, i: usize, arg: &Expr) -> Opti
     if own.is_some_and(|o| crate::default_text::overload_types(name, n, i).contains(&o)) {
         return None;
     }
-    crate::default_text::argument_type(name, n, i)
+    crate::default_text::printed_argument_type(name, n, i)
 }
 
 /// A minus over a number literal, which PostgreSQL folds into a constant,

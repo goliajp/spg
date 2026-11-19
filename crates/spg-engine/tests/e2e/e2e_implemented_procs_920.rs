@@ -9,7 +9,17 @@ use spg_engine::Engine;
 #[test]
 fn a_function_a_call_reaches_is_in_pg_proc() {
     let mut e = Engine::new();
+    run(
+        &mut e,
+        "CREATE TABLE qd (a text DEFAULT quote_literal('x'), b text DEFAULT quote_ident('y'))",
+    );
     for (sql, want) in [
+        // a default's constant is typed off every overload pg_proc lists
+        (
+            "SELECT string_agg(pg_get_expr(adbin, adrelid), ' ' ORDER BY adnum) FROM pg_attrdef \
+             WHERE adrelid = 'qd'::regclass",
+            "quote_literal('x'::text) quote_ident('y'::text)",
+        ),
         (
             "SELECT 'area(box)'::regprocedure::oid, 'textlen(text)'::regprocedure::oid, \
              'format_type(oid, integer)'::regprocedure",

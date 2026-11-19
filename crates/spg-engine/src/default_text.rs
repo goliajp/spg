@@ -20,7 +20,9 @@ pub(crate) mod user_resolve;
 mod variadic_args;
 pub(crate) use call_casts::widen_call;
 use calls::call;
-pub(crate) use calls::{argument_type, overload_types, typed_unknown_args, typed_unknown_args_by};
+pub(crate) use calls::{
+    argument_type, overload_types, printed_argument_type, typed_unknown_args, typed_unknown_args_by,
+};
 pub(crate) use resolve::{
     Arg, Unresolved, operator_result, pick_operator, polymorphic, resolve, resolve_operator,
     untyped_operand, untyped_type,
