@@ -249,14 +249,14 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             };
             wrap(body, cx, e, parent)
         }
-        // any other operator beside a cast, a negative constant or a subscript:
-        // each side laid out on its own, in the form it prints in
+        // an operator beside a cast, negative constant, subscript or interval: each side as printed
         Expr::Binary { lhs, op, rhs }
             if !matches!(op, BinOp::And | BinOp::Or)
                 && [lhs, rhs].iter().any(|s| {
                     negative(s)
                         || domains::reaches_one(s, cx)
                         || matches!(&***s, Expr::ArraySubscript { .. } | Expr::ArraySlice { .. })
+                        || matches!(&***s, Expr::Literal(Literal::Interval { .. }))
                         || matches!(&***s, Expr::Cast { expr, .. }
                         if matches!(**expr, Expr::Literal(Literal::String(_))))
                 }) =>
