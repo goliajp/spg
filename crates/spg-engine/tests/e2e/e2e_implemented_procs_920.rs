@@ -39,6 +39,17 @@ fn a_function_a_call_reaches_is_in_pg_proc() {
             "SELECT provolatile, proparallel FROM pg_proc WHERE oid = 'random()'::regprocedure",
             "v|r",
         ),
+        // an operator names its function, which a call reaches
+        (
+            "SELECT oprcode::oid, oprcode FROM pg_operator WHERE oid IN (96, 596) ORDER BY oid",
+            "65|int4eq\n230|dsqrt",
+        ),
+        ("SELECT int4eq(1, 1), dsqrt(4::float8)", "t|2"),
+        // a name several overloads share, by the operand types, shown qualified or not
+        (
+            "SELECT oid, oprcode::oid FROM pg_operator WHERE oid IN (3285, 5005) ORDER BY oid",
+            "3285|3302\n5005|5003",
+        ),
     ] {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }

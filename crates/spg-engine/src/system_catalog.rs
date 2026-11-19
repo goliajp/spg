@@ -1994,12 +1994,10 @@ pub(crate) fn synth_pg_policy(
         for (i, p) in t.schema().policies.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
             let row_oid = table_oid.saturating_mul(1000).saturating_add(i as i64 + 1);
-            // 9.0.0 — `oid[]`, as PostgreSQL declares it, and the
-            // grantee's own oid. Every entry used to be 0, which is
-            // PUBLIC: `CREATE POLICY … TO alice` read `{0}` and said
-            // the policy applies to everyone. `pg_policies.roles`, the
-            // view over the same fact, named `alice` correctly — two
-            // surfaces, one question, and only one of them right.
+            // 9.0.0 — `oid[]`, as PostgreSQL declares it, and the grantee's own oid. Every entry
+            // used to be 0, which is PUBLIC: `CREATE POLICY … TO alice` read `{0}` and said the
+            // policy applies to everyone. `pg_policies.roles`, the view over the same fact, named
+            // `alice` correctly — two surfaces, one question, and only one of them right.
             let role_oids: Vec<Option<i64>> = if p.roles.is_empty() {
                 alloc::vec![Some(0)]
             } else {
@@ -2061,9 +2059,8 @@ pub(crate) fn synth_pg_policies(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
     let schema = pg_policies_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = tname;
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
@@ -2179,9 +2176,8 @@ pub(crate) fn synth_pg_stats(
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
     for name in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `name` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `name` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = name;
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(name) = cat.listed_name(&key).map(alloc::string::String::from) else {
@@ -2251,9 +2247,8 @@ pub(crate) fn synth_pg_statistic(
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
     for name in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `name` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `name` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = name;
         let starelid = table_oid(cat, &key);
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
@@ -2400,11 +2395,10 @@ pub(crate) fn synth_pg_am(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static
         ColumnSchema::new("amhandler", DataType::RegProc, false),
         ColumnSchema::new("amtype", DataType::Char1, false), // 't' table / 'i' index
     ];
-    // v7.39 (read01 round 52/53) — every AM PG ships, at PG's own oids, so a
-    // join through pg_class.relam lands on the right name. SPG implements
-    // btree / gin / brin / hnsw for real; `USING hash` and `USING gist` are
-    // ACCEPTED but backed by the btree kind, and the catalog reports what the
-    // index actually IS (btree) rather than claiming an AM SPG doesn't have.
+    // v7.39 (read01 round 52/53) — every AM PG ships, at PG's own oids, so a join through
+    // pg_class.relam lands on the right name. SPG implements btree / gin / brin / hnsw for real;
+    // `USING hash` and `USING gist` are ACCEPTED but backed by the btree kind, and the catalog
+    // reports what the index actually IS (btree) rather than claiming an AM SPG doesn't have.
     let rows = alloc::vec![
         Row::new(alloc::vec![
             Value::BigInt(2),
@@ -2481,9 +2475,8 @@ pub(crate) fn synth_pg_collation(
         ColumnSchema::new("collencoding", DataType::Int, false),
         ColumnSchema::new("collcollate", DataType::Text, true),
         ColumnSchema::new("collctype", DataType::Text, true),
-        // v7.39 (round 543) — PG18 tail columns, measured.
-        // PG18 reads all three NULL for C / POSIX / default —
-        // colllocale carries a name only for an ICU collation.
+        // v7.39 (round 543) — PG18 tail columns, measured. PG18 reads all three NULL for C / POSIX
+        // / default — colllocale carries a name only for an ICU collation.
         ColumnSchema::new("colllocale", DataType::Text, true),
         ColumnSchema::new("collicurules", DataType::Text, true),
         ColumnSchema::new("collversion", DataType::Text, true),
@@ -2492,17 +2485,15 @@ pub(crate) fn synth_pg_collation(
     // can actually perform.
     // Three rows stood here, and a column declared `COLLATE
     // "en_US.utf8"` therefore worked while the catalogue said the
-    // collation did not exist — the same disagreement `pg_settings` had.
-    // The candidate list is PG's; the filter is ours. A name this build
-    // cannot perform is NOT emitted, because a row here is a promise
-    // that `COLLATE <name>` will be honoured, and `collate::is_supported`
-    // is the only thing that can keep it.
+    // collation did not exist — the same disagreement `pg_settings` had. The candidate list is
+    // PG's; the filter is ours. A name this build cannot perform is NOT emitted, because a row here
+    // is a promise that `COLLATE <name>` will be honoured, and `collate::is_supported` is the only
+    // thing that can keep it.
     let mut rows: Vec<Row<'static>> = crate::collation_catalog::PG_COLLATIONS
         .iter()
         .filter(|(_, name, provider, ..)| {
-            // `default` names whatever the database was created with and
-            // is always performable; the rest have to answer for
-            // themselves.
+            // `default` names whatever the database was created with and is always performable; the
+            // rest have to answer for themselves.
             *provider == "d" || crate::collate::is_supported(name)
         })
         .map(
@@ -2827,11 +2818,10 @@ pub(crate) fn synth_pg_stat_user_indexes(cat: &Catalog) -> (Vec<ColumnSchema>, V
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
 /// relation's columns without building its rows.
 pub(crate) fn pg_stat_user_tables_schema() -> Vec<ColumnSchema> {
-    // 9.0.5 — PostgreSQL 18's thirty columns, in its order. There were
-    // sixteen, and the fourteen missing ones did not read as zero: a
-    // dashboard query naming `autovacuum_count` or `n_mod_since_analyze`
-    // was REFUSED, so Datadog / pganalyze / a hand-written Grafana panel
-    // got an error rather than a number.
+    // 9.0.5 — PostgreSQL 18's thirty columns, in its order. There were sixteen, and the fourteen
+    // missing ones did not read as zero: a dashboard query naming `autovacuum_count` or
+    // `n_mod_since_analyze` was REFUSED, so Datadog / pganalyze / a hand-written Grafana panel got
+    // an error rather than a number.
     alloc::vec![
         ColumnSchema::new("relid", DataType::Oid, false),
         ColumnSchema::new("schemaname", DataType::Name, false),
@@ -2874,9 +2864,8 @@ pub(crate) fn synth_pg_stat_user_tables(
     let schema = pg_stat_user_tables_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
     for name in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `name` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `name` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = name;
         let relid = table_oid(cat, &key);
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
@@ -2889,20 +2878,17 @@ pub(crate) fn synth_pg_stat_user_tables(
         let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
-        // v7.39 (pg_stat knife A) — real counters: live = visible
-        // (physical minus tombstoned; counting `rows()` would include
-        // the flip's dead versions), dead = the autovacuum counter,
-        // writes = the per-table volatile stats the DML dispatcher
-        // bumps. seq/idx scan counters await the scan-path
-        // instrumentation knife.
+        // v7.39 (pg_stat knife A) — real counters: live = visible (physical minus tombstoned;
+        // counting `rows()` would include the flip's dead versions), dead = the autovacuum counter,
+        // writes = the per-table volatile stats the DML dispatcher bumps. seq/idx scan counters
+        // await the scan-path instrumentation knife.
         let dead = i64::try_from(t.dead_rows()).unwrap_or(i64::MAX);
         let live_rows = (t.rows().len() as i64).saturating_sub(dead);
         // r192 — engine-side non-transactional counters (the on-table
         // ones vanished in the RC rebase when bumped inside a tx).
         let (ins, upd, del) = write_stats.get(&key).copied().unwrap_or((0, 0, 0));
-        // v7.39 (pg_stat knife B) — scan counters (scan_visible +
-        // index-seek instrumentation). This synth query itself walks
-        // the catalog, not the user tables, so it doesn't self-count.
+        // v7.39 (pg_stat knife B) — scan counters (scan_visible + index-seek instrumentation). This
+        // synth query itself walks the catalog, not the user tables, so it doesn't self-count.
         use core::sync::atomic::Ordering;
         let sc = t.scan_stats();
         let as_big = |a: &core::sync::atomic::AtomicU64| {
@@ -2933,11 +2919,10 @@ pub(crate) fn synth_pg_stat_user_tables(
             Value::BigInt(i64::try_from(ins).unwrap_or(i64::MAX)),
             Value::BigInt(i64::try_from(upd).unwrap_or(i64::MAX)),
             Value::BigInt(i64::try_from(del).unwrap_or(i64::MAX)),
-            // 9.0.5 — a heap-only-tuple update is a PostgreSQL storage
-            // optimisation: a new row version on the same page, with no
-            // index entry. SPG's storage has no such path, so the true
-            // count of them is zero — this is the number, not a
-            // placeholder. `n_tup_newpage_upd` is the same story.
+            // 9.0.5 — a heap-only-tuple update is a PostgreSQL storage optimisation: a new row
+            // version on the same page, with no index entry. SPG's storage has no such path, so the
+            // true count of them is zero — this is the number, not a placeholder.
+            // `n_tup_newpage_upd` is the same story.
             Value::BigInt(0),
             Value::BigInt(0),
             Value::BigInt(live_rows),
@@ -5034,7 +5019,17 @@ pub(crate) fn synth_pg_operator(
         ColumnSchema::new("oprjoin", DataType::RegProc, false),
     ];
     // PostgreSQL 18.6's own rows for the operators SPG evaluates; one the probe
-    // could not spell is left out rather than listed and not applied
+    // could not spell is left out rather than listed and not applied. Each names its function
+    // by the oid `pg_proc` lists it under.
+    // by name and, for a name several overloads share, the operand types
+    let listed: Vec<(i64, &str)> = function_oids::listed_procs().map(|f| (f.0, f.1)).collect();
+    let proc_of = |name: &str, args: &[u32]| {
+        // a name PostgreSQL shows qualified, being ambiguous, is the pg_catalog function
+        let name = name.strip_prefix("pg_catalog.").unwrap_or(name);
+        let named = || listed.iter().filter(move |p| p.1 == name);
+        let typed = named().find(|p| proc_argtypes::proc_argtypes(p.0) == Some(args));
+        typed.or_else(|| named().next()).map_or(0, |p| p.0)
+    };
     let mut rows: Vec<Row<'static>> = PG_OPERATORS
         .iter()
         .map(
@@ -5053,6 +5048,11 @@ pub(crate) fn synth_pg_operator(
                 rest,
                 join,
             )| {
+                let operands: Vec<u32> = [left, right]
+                    .into_iter()
+                    .filter(|t| *t != 0)
+                    .filter_map(|t| u32::try_from(t).ok())
+                    .collect();
                 Row::new(alloc::vec![
                     Value::BigInt(oid),
                     Value::text::<String>(name.into()),
@@ -5066,9 +5066,9 @@ pub(crate) fn synth_pg_operator(
                     Value::BigInt(result),
                     Value::BigInt(com),
                     Value::BigInt(negate),
-                    Value::RegProc(0, code.into()),
-                    Value::RegProc(0, rest.into()),
-                    Value::RegProc(0, join.into()),
+                    Value::RegProc(proc_of(code, &operands), code.into()),
+                    Value::RegProc(proc_of(rest, &[]), rest.into()),
+                    Value::RegProc(proc_of(join, &[]), join.into()),
                 ])
             },
         )
