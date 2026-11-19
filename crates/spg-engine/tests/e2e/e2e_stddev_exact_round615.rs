@@ -110,7 +110,8 @@ fn round615_exact_over_every_integer_width() {
     );
     assert_eq!(
         vals(&mut e, "SELECT stddev(f), variance(f) FROM sv"),
-        vec!["2.5885335524927924|6.700505952380955"],
+        // PostgreSQL 18.6's own answer; the naive Σx² sum gave ...924 | ...955
+        vec!["2.5885335524927915|6.700505952380952"],
         "a float input takes PG's float8 overload — a different answer from \
          the exact one just above, and deliberately so"
     );

@@ -35,6 +35,7 @@ use crate::eval::{self, EvalContext, EvalError};
 use crate::join::AggRows;
 
 pub(crate) mod domain_args;
+mod float_accum;
 mod int_key;
 pub(crate) mod outer_aggregates;
 mod result_type;
@@ -2191,13 +2192,19 @@ fn acc_cell(a: &mut NumAcc, v: &Value<'_>) -> Result<(), EvalError> {
             a.count += 1;
         }
         Value::Float(x) => {
-            a.sum_float += *x;
+            a.sum_float = float_accum::add(a.sum_float, *x, f64::MAX)?;
             a.use_float = true;
             a.float_not_real = true;
             a.count += 1;
         }
         Value::Real(x) => {
-            a.sum_float += f64::from(*x);
+            // a real sum overflows where a real does, unless a double joined it
+            let limit = if a.float_not_real {
+                f64::MAX
+            } else {
+                f64::from(f32::MAX)
+            };
+            a.sum_float = float_accum::add(a.sum_float, f64::from(*x), limit)?;
             a.use_float = true;
             a.count += 1;
         }
@@ -5771,9 +5778,11 @@ pub(crate) fn update_state(
                     ),
                 });
             };
+            // Youngs-Cramer: Σx and the sum of squared deviations, as PG's float8 aggregates keep
             st.num.count += 1;
-            st.num.sum_float += x;
-            st.sum_sq += x * x;
+            let (sx, sxx) = float_accum::step(st.num.count, st.num.sum_float, st.sum_sq, x)?;
+            st.num.sum_float = sx;
+            st.sum_sq = sxx;
         }
         // v7.32 (round-29) — bitwise aggregates over integer inputs.
         AggKind::BitAnd | AggKind::BitOr | AggKind::BitXor => {
@@ -5834,20 +5843,9 @@ pub(crate) fn update_state(
             // mathematically equal but rounds differently, so `corr` drifted in
             // the 16th digit. reg_sx / reg_sy stay raw sums (for the averages).
             st.reg_n += 1;
-            let new_n = st.reg_n as f64;
-            let new_sx = st.reg_sx + x;
-            let new_sy = st.reg_sy + y;
-            if st.reg_n > 1 {
-                let n_prev = new_n - 1.0;
-                let tmp_x = x * new_n - new_sx;
-                let tmp_y = y * new_n - new_sy;
-                let scale = 1.0 / (n_prev * new_n);
-                st.reg_sxx += tmp_x * tmp_x * scale;
-                st.reg_syy += tmp_y * tmp_y * scale;
-                st.reg_sxy += tmp_x * tmp_y * scale;
-            }
-            st.reg_sx = new_sx;
-            st.reg_sy = new_sy;
+            let sums = [st.reg_sx, st.reg_sy, st.reg_sxx, st.reg_syy, st.reg_sxy];
+            [st.reg_sx, st.reg_sy, st.reg_sxx, st.reg_syy, st.reg_sxy] =
+                float_accum::pair_step(st.reg_n, sums, x, y)?;
         }
         // v7.32 (round-29) — json_agg / jsonb_agg collect every input
         // (NULL becomes JSON null, per PG) in row order.
@@ -6247,16 +6245,9 @@ fn finalize_value(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
                     }
                 }
             }
-            // Match PG's float8 accumulator operation order exactly
-            // (utils/adt/float.c float8_var_pop / _samp): the numerator
-            // is `N*Σx² - (Σx)²` and the divisor is `N²` (pop) or
-            // `N*(N-1)` (samp). SPG previously used the algebraically
-            // equal `(Σx² - (Σx)²/N) / denom`, whose different float
-            // rounding drifted a ULP from PG on stddev (only masked
-            // before by an imprecise hand-rolled sqrt).
-            let numerator = (nf * st.sum_sq - st.num.sum_float * st.num.sum_float).max(0.0);
-            let divisor = if pop { nf * nf } else { nf * (nf - 1.0) };
-            let var = numerator / divisor;
+            // the sum of squared deviations over N (pop) or N - 1 (samp), as PG's float8 overload
+            // computes it
+            let var = st.sum_sq / if pop { nf } else { nf - 1.0 };
             let result = if name.starts_with("stddev") || name == "std" {
                 crate::eval::f64_sqrt(var)
             } else {
