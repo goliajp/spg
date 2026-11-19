@@ -1162,11 +1162,11 @@ pub(crate) fn describe_expr_in(
 /// `arr[1]` over a `smallint[]` as `smallint[]`).
 pub(crate) fn array_element_type(ty: DataType) -> Option<DataType> {
     Some(match ty {
-        DataType::IntArray => DataType::Int,
+        DataType::IntArray | DataType::IntArray2D => DataType::Int,
         DataType::SmallIntArray => DataType::SmallInt,
-        DataType::BigIntArray => DataType::BigInt,
+        DataType::BigIntArray | DataType::BigIntArray2D => DataType::BigInt,
         DataType::OidArray => DataType::Oid,
-        DataType::BoolArray => DataType::Bool,
+        DataType::BoolArray | DataType::BoolArray2D => DataType::Bool,
         DataType::UuidArray => DataType::Uuid,
         DataType::FloatArray => DataType::Float,
         DataType::NumericArray => DataType::Numeric {
@@ -1180,7 +1180,7 @@ pub(crate) fn array_element_type(ty: DataType) -> Option<DataType> {
         DataType::JsonbArray => DataType::Jsonb,
         DataType::BytesArray => DataType::Bytes,
         DataType::IntervalArray => DataType::Interval,
-        DataType::TextArray => DataType::Text,
+        DataType::TextArray | DataType::TextArray2D => DataType::Text,
         DataType::VarcharArray => DataType::Varchar(0),
         DataType::CharArray => DataType::Char(0),
         DataType::MoneyArray => DataType::Money,
@@ -1500,7 +1500,7 @@ fn function_return_shape(
                 Some(DataType::IntArray) => DataType::IntArray2D,
                 Some(DataType::BigIntArray) => DataType::BigIntArray2D,
                 Some(DataType::BoolArray) => DataType::BoolArray2D,
-                Some(t) if crate::conversions::array_element_type(t).is_some() => DataType::TextArray2D,
+                Some(t) if crate::conversions::array_element_type(t).is_some() => t,
                 _ => DataType::TextArray,
             };
             (ty, true)

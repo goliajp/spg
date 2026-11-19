@@ -209,3 +209,52 @@ fn the_binary_format_writes_every_dimension() {
         ]
     );
 }
+
+/// A subscript of an aggregate's array is its element type, so it takes
+/// part in arithmetic and comparison; SPG called it `unknown` and refused
+/// `(array_agg(i))[1][2] + 1`.
+#[test]
+fn a_subscript_of_an_aggregated_array_is_its_element() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "create table ai (i int[], n numeric[], g bigint[], b bool[], t text[])",
+        "insert into ai values ('{1,2}', '{1.5,2}', '{5}', '{t}', '{a}'), \
+         ('{3,4}', '{3,4.25}', '{6}', '{f}', '{b}')",
+    ] {
+        ok(&mut s, sql);
+    }
+    assert_eq!(
+        ok(
+            &mut s,
+            "select (array_agg(i))[1][2] + 1, (array_agg(n))[2][2] * 2, 1 + (array_agg(n))[1][2], \
+             pg_typeof((array_agg(i))[1][2]), (array_agg(i))[2][1] > 1 from ai"
+        ),
+        ["3|8.50|3|integer|t"]
+    );
+    assert_eq!(
+        ok(
+            &mut s,
+            "select (array_agg(g))[2][1] + 1, (array_agg(b))[2][1] or false, \
+             (array_agg(t))[1][1] || 'z' from ai"
+        ),
+        ["7|f|az"]
+    );
+    // and a client is told so: bool (16), text (25), integer (23)
+    assert_eq!(
+        crate::e2e_array_type_oids_v7400::column_type_oids(
+            &mut s,
+            "select (array_agg(b))[1][1], (array_agg(t))[1][1], (array_agg(i))[1][1] from ai"
+        ),
+        [16, 25, 23]
+    );
+    ok(&mut s, "create extension if not exists hstore");
+    assert_eq!(
+        crate::e2e_array_type_oids_v7400::column_type_oids(
+            &mut s,
+            "select (hstore_to_matrix('a=>1'::hstore))[1][1]"
+        ),
+        [25]
+    );
+}
