@@ -17,7 +17,7 @@ pub(crate) fn cast(v: Value<'static>, t: IntervalTypmod) -> Result<Value<'static
     let v = match v {
         Value::Text(s) => {
             let (months, days, micros) = t.read(&s).ok_or_else(|| EvalError::TypeMismatch {
-                detail: alloc::format!("invalid input syntax for type interval: \"{s}\""),
+                detail: spg_sql::interval_typmod::input_error(&s),
             })?;
             return Ok(Value::Interval {
                 months,

@@ -391,6 +391,7 @@ mod e2e_index_only_stream_round564;
 mod e2e_information_schema_user_table_920;
 mod e2e_inheritance_scan_920;
 mod e2e_internal_array_names_920;
+mod e2e_interval_input_920;
 mod e2e_interval_typmod_920;
 mod e2e_isolation_leak_round553;
 mod e2e_join_collation_920;

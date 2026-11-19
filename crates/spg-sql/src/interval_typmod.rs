@@ -319,6 +319,23 @@ impl IntervalTypmod {
     }
 }
 
+/// PostgreSQL's error for interval text that does not read: a `Y-M` form
+/// whose month is past 11 is out of range, anything else bad syntax.
+#[must_use]
+pub fn input_error(text: &str) -> String {
+    let t = text.trim();
+    let body = t.strip_prefix('-').unwrap_or(t);
+    let past_a_year = !t.contains(char::is_whitespace)
+        && body.split_once('-').is_some_and(|(y, m)| {
+            y.parse::<u32>().is_ok() && m.parse::<u32>().is_ok_and(|m| m > 11)
+        });
+    if past_a_year {
+        format!("interval field value out of range: \"{text}\"")
+    } else {
+        format!("invalid input syntax for type interval: \"{text}\"")
+    }
+}
+
 /// The forms a field qualifier reads differently from a bare interval.
 fn qualified(t: &str, f: IntervalFields) -> Option<(i32, i32, i64)> {
     if let Ok(n) = t.parse::<f64>() {

@@ -102,6 +102,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .strip_prefix("invalid input syntax for type ")
                     .filter(|_| !initcond)
                     .or_else(|| msg.strip_prefix("invalid input value for enum "))
+                    .or_else(|| bare_msg.strip_prefix("interval field value out of range: "))
                     .or_else(|| bare_msg.strip_prefix("malformed array literal: "))
                     .or_else(|| bare_msg.strip_prefix("malformed range literal: "))
                     .or_else(|| bare_msg.strip_prefix("malformed multirange literal: "))

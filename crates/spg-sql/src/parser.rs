@@ -22872,19 +22872,15 @@ impl Parser {
                 "expected string literal after INTERVAL, got {tok:?}"
             )));
         };
+        let literal_pos = self.consumed_pos();
         // a trailing field qualifier (`INTERVAL '1 2' DAY TO HOUR`, `'1.26' SECOND(1)`) sets
         // which field a bare number means and what the value keeps
         let (months, days, micros) =
             self.parse_interval_qualifier()?
                 .read(&text)
                 .ok_or_else(|| ParseError {
-                    message: format!(
-                        "cannot parse INTERVAL {text:?}; \
-                     expected `<n> <unit> [<n> <unit> ...]` with units \
-                     microsecond[s], millisecond[s], second[s], minute[s], \
-                     hour[s], day[s], week[s], month[s], year[s]"
-                    ),
-                    token_pos: self.consumed_pos(),
+                    message: crate::interval_typmod::input_error(&text),
+                    token_pos: literal_pos,
                     body_pos: None,
                 })?;
         Ok(Expr::Literal(Literal::Interval {
@@ -24477,7 +24473,7 @@ fn parse_year_month_interval(s: &str) -> Option<(i32, i32, i64)> {
     let (y, m) = body.split_once('-')?;
     let years: i32 = y.parse().ok()?;
     let mons: i32 = m.parse().ok()?;
-    if years < 0 || mons < 0 {
+    if years < 0 || !(0..12).contains(&mons) {
         return None;
     }
     let total = years.checked_mul(12)?.checked_add(mons)?;

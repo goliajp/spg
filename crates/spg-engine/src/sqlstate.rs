@@ -143,6 +143,13 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }
+        // an interval literal the parser could not read
+        if msg.contains("interval field value out of range") {
+            return (alloc::borrow::Cow::Borrowed("22015"), msg);
+        }
+        if msg.contains("invalid input syntax for type interval") {
+            return (alloc::borrow::Cow::Borrowed("22007"), msg);
+        }
         // a recursive query's shape
         if msg.contains("in a recursive query is not implemented") {
             return (alloc::borrow::Cow::Borrowed("0A000"), msg);
@@ -385,14 +392,12 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // an explicit value for a GENERATED ALWAYS column
     } else if msg.contains("cannot insert a non-DEFAULT value into column") {
         "428C9"
-    // A duplicate column on ALTER TABLE ADD COLUMN is 42701
-    // DUPLICATE_COLUMN; a missing column is 42703 UNDEFINED_COLUMN.
+    // a duplicate column on ADD COLUMN is 42701, a missing column 42703
     } else if msg.contains("column \"") && msg.contains("already exists") {
         "42701"
     } else if msg.contains("column \"") && msg.contains("does not exist") {
         "42703"
-    // the qualified form carries no quotes (`column ea.no_such does not
-    // exist`); matched past the error's class prefix
+    // the qualified form has no quotes (`column ea.no_such does not exist`), past the prefix
     } else if strip_error_class(&msg).starts_with("column ") && msg.ends_with(" does not exist") {
         "42703"
     // constraint errors before the table patterns their `for table "t"` would
@@ -416,8 +421,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // v7.39 (read01 round 49) — ALTER TYPE ADD VALUE / RENAME VALUE.
     } else if msg.contains("enum label \"") && msg.contains("already exists") {
         "42710"
-    // jsonpath strict-mode refusals each carry their own code: 2203A for a
-    // missing key, 22033 a subscript out of range, 22039 a non-array
+    // jsonpath strict-mode refusals: 2203A a missing key, 22033 a bad subscript, 22039 a non-array
     } else if msg.contains("JSON object does not contain key")
         || msg.contains("jsonpath member accessor can only be applied")
     {
@@ -442,14 +446,12 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // A duplicate relation (table / index / view / sequence) is 42P07.
     } else if msg.contains("relation \"") && msg.contains("already exists") {
         "42P07"
-    // DROP TABLE on a missing table is 42P01 UNDEFINED_TABLE; every
-    // other path (SELECT / ALTER / …) says "relation", same state.
+    // a missing table is 42P01, whether DROP TABLE's "table" or every other path's "relation"
     } else if (msg.contains("table \"")
             || msg.contains("relation \"")
             // v7.39 (read01 round 89) — a missing view is PG's 42P01 too.
             || msg.contains("view \"")
-            // a missing sequence is 42P01 too; left unclassified, 42000
-            // kept the `corrupt on-disk format: ` prefix
+            // a missing sequence is 42P01 too (unclassified, it kept a `corrupt …` prefix)
             || msg.contains("sequence \""))
         && msg.contains("does not exist")
     {
@@ -605,8 +607,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     {
         "0A000"
     } else if msg.contains("cannot be dropped because some objects depend on it")
-            // every DROP refused for its dependents is 2BP01, which a
-            // migration tool branches on to run the CASCADE form
+            // a DROP refused for its dependents is 2BP01, which migration tools branch on
             || msg.contains("because other objects depend on")
             || msg.contains("required by the database system")
     {
@@ -614,8 +615,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // an overloaded name with no signature to tell its functions apart
     } else if msg.contains("is not unique") {
         "42725"
-    // …and a call / GRANT / DROP naming a function that has no such
-    // signature (PG 42883 undefined_function).
+    // …and a call / GRANT / DROP naming a function with no such signature is 42883
     } else if (msg.contains("function") || msg.contains("procedure"))
         && (msg.contains("does not exist") || msg.contains("could not find a "))
     {

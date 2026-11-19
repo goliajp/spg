@@ -5064,7 +5064,7 @@ pub(crate) fn coerce_value(
             }),
             None => {
                 return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!("invalid input syntax for type interval: {s:?}"),
+                    detail: spg_sql::interval_typmod::input_error(&s),
                 }));
             }
         },

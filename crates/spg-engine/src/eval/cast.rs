@@ -1932,8 +1932,7 @@ fn cast_to_interval(v: Value) -> Result<Value, EvalError> {
             let (months, days, micros) =
                 spg_sql::parser::parse_interval_text(&s).ok_or_else(|| {
                     EvalError::TypeMismatch {
-                        // v7.39 (round 324, V42) — PG's wording.
-                        detail: alloc::format!("invalid input syntax for type interval: \"{s}\""),
+                        detail: spg_sql::interval_typmod::input_error(&s),
                     }
                 })?;
             Ok(Value::Interval {

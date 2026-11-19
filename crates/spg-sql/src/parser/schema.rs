@@ -45,7 +45,7 @@ impl Parser {
             && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
             && matches!(
                 self.tokens.get(self.pos + 2),
-                Some(Token::Ident(_) | Token::QuotedIdent(_))
+                Some(Token::Ident(_) | Token::QuotedIdent(_) | Token::Interval)
             );
         let schema = if qualified {
             let schema = self.expect_one_ident()?;
@@ -56,6 +56,8 @@ impl Parser {
         };
         let bare = match self.peek() {
             Token::Ident(s) | Token::QuotedIdent(s) => Some(s.clone()),
+            // `interval` is a keyword, and `pg_catalog.interval` the type
+            Token::Interval => Some(String::from("interval")),
             _ => None,
         };
         let target = self.parse_cast_target_bare()?;
