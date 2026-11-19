@@ -122,7 +122,8 @@ pub(crate) fn from_text(
                 .map(i64::from)
                 .or_else(|| {
                     let cat = scope.cat?;
-                    cat.schema_oid(&name).map(i64::from)
+                    (cat.schema_oid(&name).map(i64::from))
+                        .or_else(|| crate::system_catalog::temp_schema_oid(cat, &name))
                 });
             oid.ok_or_else(|| fail(alloc::format!("schema \"{name}\" does not exist")))?
         }

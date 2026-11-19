@@ -31,6 +31,10 @@ pub(crate) struct Shared {
     /// step with `locks` under it: while it is 0 a statement outside a
     /// transaction takes no table lock ([`crate::table_locks`]).
     pub(crate) rel_strong: core::sync::atomic::AtomicUsize,
+    /// Each session's temporary namespace number, `pg_temp_N`: the lowest free, from 1, kept
+    /// until the session ends. Every connection's handle numbers from this one table, so two
+    /// sessions never share a namespace.
+    pub(crate) temp_numbers: Lock<alloc::collections::BTreeMap<u32, usize>>,
     /// advisory locks, held across sessions (`crate::advisory`)
     pub(crate) advisory_locks: Lock<crate::advisory::Holds>,
     /// Monotonic counter for `alloc_tx_id`. Starts at 1 — slot 0 is

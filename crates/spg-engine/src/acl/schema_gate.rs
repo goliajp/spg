@@ -30,6 +30,17 @@ impl Engine {
         if self.is_superuser() {
             return Ok(());
         }
+        // a temporary object goes in the session's own namespace, which TEMPORARY on the
+        // database lets it make
+        let temporary = match stmt {
+            Statement::CreateTable(s) => s.temporary,
+            Statement::CreateSequence(s) => s.temporary,
+            Statement::CreateView(s) => s.temporary,
+            _ => false,
+        };
+        if temporary {
+            return self.acl_require_database_temp();
+        }
         let written = match stmt {
             Statement::CreateTable(s) => &s.name,
             Statement::CreateSequence(s) => &s.name,
@@ -167,6 +178,30 @@ impl Engine {
         )))
     }
 
+    /// The database the session is connected to, as an error names it.
+    fn connected_database(&self) -> String {
+        let db = self.sess().session_params.get("spg.database").cloned();
+        db.unwrap_or_else(|| String::from("spg"))
+    }
+
+    fn acl_require_database_temp(&self) -> Result<(), EngineError> {
+        let roles = self.effective_users().effective_roles(self.current_role());
+        if !self.acts_on_grants_alone() || self.database_privs(&roles) & priv_bits::TEMPORARY != 0 {
+            return Ok(());
+        }
+        // once the session's namespace is made, it is that schema PostgreSQL names
+        if let Some(prefix) = &self.sess().names.temp_prefix {
+            let n = crate::Engine::temp_session_of(prefix).unwrap_or(0);
+            return Err(EngineError::Unsupported(alloc::format!(
+                "permission denied for schema pg_temp_{n}"
+            )));
+        }
+        Err(EngineError::Unsupported(alloc::format!(
+            "permission denied to create temporary tables in database \"{}\"",
+            self.connected_database()
+        )))
+    }
+
     fn acl_require_database_create(&self) -> Result<(), EngineError> {
         if !self.acts_on_grants_alone() {
             return Ok(());
@@ -175,14 +210,9 @@ impl Engine {
         if self.database_privs(&roles) & priv_bits::CREATE != 0 {
             return Ok(());
         }
-        let database: String = self
-            .sess()
-            .session_params
-            .get("spg.database")
-            .cloned()
-            .unwrap_or_else(|| String::from("spg"));
         Err(EngineError::Unsupported(alloc::format!(
-            "permission denied for database {database}"
+            "permission denied for database {}",
+            self.connected_database()
         )))
     }
 }

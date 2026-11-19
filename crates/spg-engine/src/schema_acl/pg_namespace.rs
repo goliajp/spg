@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use spg_storage::{Catalog, ColumnSchema, DataType, Row, Value};
 
-use crate::system_catalog::{TEMP_NS_OID_BASE, user_schema_oid};
+use crate::system_catalog::{TEMP_NS_OID_BASE, TEMP_TOAST_NS_OID_BASE, user_schema_oid};
 
 /// `pg_catalog.pg_namespace`: PostgreSQL's own schemas, `pg_spg`, every
 /// schema made here and each session's `pg_temp_N`.
@@ -53,6 +53,8 @@ pub(crate) fn synth_pg_namespace(
                 .filter_map(|n| crate::Engine::temp_session_of(n)),
         )
         .collect();
+    // and every namespace a session has used, which stays for the next one in the slot
+    temp_ns.extend(cat.temp_slots().keys());
     temp_ns.sort_unstable();
     temp_ns.dedup();
     let mut rows = alloc::vec![
@@ -114,13 +116,26 @@ pub(crate) fn synth_pg_namespace(
             acl(name),
         ]));
     }
+    // each with its toast namespace, owned by the role that first made it
     for sid in temp_ns {
-        rows.push(Row::new(alloc::vec![
-            Value::BigInt(TEMP_NS_OID_BASE + i64::from(sid)),
-            Value::text(alloc::format!("pg_temp_{sid}")),
-            Value::BigInt(10),
-            Value::Null,
-        ]));
+        let owner = Value::BigInt(
+            dir.owner_oid(
+                cat.temp_slots()
+                    .get(&sid)
+                    .map(alloc::string::String::as_str),
+            ),
+        );
+        for (base, prefix) in [
+            (TEMP_NS_OID_BASE, "pg_temp"),
+            (TEMP_TOAST_NS_OID_BASE, "pg_toast_temp"),
+        ] {
+            rows.push(Row::new(alloc::vec![
+                Value::BigInt(base + i64::from(sid)),
+                Value::text(alloc::format!("{prefix}_{sid}")),
+                owner.clone(),
+                Value::Null,
+            ]));
+        }
     }
     (schema, rows)
 }

@@ -139,6 +139,7 @@ mod routine_defaults;
 mod routine_pseudo;
 mod schema_acl;
 mod session_scope;
+mod temp_numbers;
 mod transition_tables;
 mod trigger_when;
 mod type_acl;
@@ -2736,10 +2737,6 @@ impl Engine {
         alloc::format!("__spg_temp_{n}__")
     }
 
-    fn temp_number(slot: Option<usize>) -> usize {
-        slot.map_or(0, |s| s + 1)
-    }
-
     /// The `n` of the `pg_temp_{n}` a catalog name belongs to, if any.
     pub(crate) fn temp_session_of(catalog_name: &str) -> Option<u32> {
         let rest = catalog_name.strip_prefix("__spg_temp_")?;
@@ -2749,10 +2746,7 @@ impl Engine {
 
     /// The catalog name this session's TEMPORARY table `logical` takes.
     pub(crate) fn session_temp_name(&self, logical: &str) -> String {
-        alloc::format!(
-            "{}{logical}",
-            Self::temp_prefix_for(Self::temp_number(self.resolved_session_slot()))
-        )
+        alloc::format!("{}{logical}", Self::temp_prefix_for(self.temp_number()))
     }
 
     /// Does this session let a non-aggregated column past a GROUP BY?
@@ -2787,9 +2781,11 @@ impl Engine {
         {
             None
         } else {
-            Some(Self::temp_prefix_for(Self::temp_number(
-                self.resolved_session_slot(),
-            )))
+            // the namespace stays once used, as PG's does
+            let n = self.temp_number();
+            let role = String::from(self.current_role());
+            (self.active_catalog_mut()).note_temp_slot(u32::try_from(n).unwrap_or(u32::MAX), &role);
+            Some(Self::temp_prefix_for(n))
         };
         self.update_session_names(|n| n.temp_prefix = prefix);
     }
@@ -2866,7 +2862,8 @@ impl Engine {
         let owned: Vec<String> = bag.temp_tables.iter().cloned().collect();
         let owned_seqs: Vec<String> = bag.temp_sequences.iter().cloned().collect();
         let owned_views: Vec<String> = bag.temp_views.iter().cloned().collect();
-        let prefix = Self::temp_prefix_for(Self::temp_number(slot));
+        let prefix = Self::temp_prefix_for(self.temp_number_of(id));
+        self.shared.temp_numbers.lock().remove(&id);
         for logical in owned {
             let mangled = alloc::format!("{prefix}{logical}");
             self.world.catalog.drop_table(&mangled);
@@ -2917,9 +2914,8 @@ impl Engine {
     pub fn sql_dialect(&self) -> spg_sql::lexer::Dialect {
         spg_sql::lexer::Dialect {
             backslash_escapes: self.sess().backslash_escapes,
-            // A PG session is never in ANSI_QUOTES' scope: `"…"` is an
-            // identifier there. Keyed on `speaks_mysql`, not on the
-            // escapes flag — `NO_BACKSLASH_ESCAPES` turns the latter off
+            // A PG session is never in ANSI_QUOTES' scope: `"…"` is an identifier there. Keyed on
+            // `speaks_mysql`, not on the escapes flag — `NO_BACKSLASH_ESCAPES` turns the latter off
             // without making the session any less MySQL.
             double_quoted_identifiers: !self.sess().speaks_mysql || self.sess().mysql_ansi_quotes,
             speaks_mysql: self.sess().speaks_mysql,
@@ -3102,10 +3098,9 @@ impl Engine {
         if let Some(seed) = env_cfg.random_seed {
             crate::eval::math::prng_install_seed(seed);
         }
-        // r1058 — `SPG_TEST_FIXED_CLOCK_MICROS` pins the clock for
-        // hosts that read GUCs from env instead of calling
-        // `with_clock` (the server). Process-global by necessity: a
-        // `ClockFn` is a plain fn pointer and cannot capture.
+        // r1058 — `SPG_TEST_FIXED_CLOCK_MICROS` pins the clock for hosts that read GUCs from env
+        // instead of calling `with_clock` (the server). Process-global by necessity: a `ClockFn` is
+        // a plain fn pointer and cannot capture.
         if let Some(micros) = env_cfg.fixed_clock_micros {
             FIXED_CLOCK_MICROS.store(micros, core::sync::atomic::Ordering::Relaxed);
             self = self.with_clock(fixed_clock_from_env);
@@ -3136,9 +3131,8 @@ impl Engine {
         }
         match self.clock {
             Some(f) => f() as u64,
-            // Production engines without a clock installed get a fixed
-            // non-zero sentinel; same shape as PG's `random()` start
-            // state under a `setseed(0)`.
+            // Production engines without a clock installed get a fixed non-zero sentinel; same
+            // shape as PG's `random()` start state under a `setseed(0)`.
             None => 0xBAD_5EED_DEAD_BEEF,
         }
     }
@@ -3494,9 +3488,8 @@ impl Engine {
     /// # Errors
     /// When the database already has tables under a different collation.
     pub fn set_database_collation(&mut self, name: &str) -> Result<bool, EngineError> {
-        // v7.38.18 (G2) — a name PostgreSQL does not have is not a
-        // collation. Before this, ICU's fallback to root made `zz_ZZ` a
-        // perfectly acceptable database collation.
+        // v7.38.18 (G2) — a name PostgreSQL does not have is not a collation. Before this, ICU's
+        // fallback to root made `zz_ZZ` a perfectly acceptable database collation.
         if !crate::collate::is_known(name) {
             return Err(crate::collate::unknown_collation_error(
                 name,

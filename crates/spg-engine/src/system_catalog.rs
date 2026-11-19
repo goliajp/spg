@@ -426,9 +426,8 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
         DataType::ElemArray(e) => e.array_pg_name(),
         DataType::XmlArray => "xml[]",
         DataType::Vector { .. } => "USER-DEFINED",
-        // v7.39.11 — PG's catalog vectors have names, and an error that
-        // does not use them ("got USER-DEFINED") tells the reader
-        // nothing about what they had.
+        // v7.39.11 — PG's catalog vectors have names, and an error that does not use them ("got
+        // USER-DEFINED") tells the reader nothing about what they had.
         DataType::Int2Vector => "int2vector",
         DataType::OidVector => "oidvector",
         // not USER-DEFINED: information_schema and error messages name them
@@ -490,9 +489,8 @@ pub(crate) fn mysql_info_columns(
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = tname;
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
@@ -635,10 +633,9 @@ fn mysql_info_column_row(
     col: &ColumnSchema,
     column_key: &str,
 ) -> Row<'static> {
-    // Measured on 9.7.2: an AUTO_INCREMENT column has NULL here and
-    // says so in EXTRA; a CURRENT_TIMESTAMP default is spelled without
-    // parentheses and marked DEFAULT_GENERATED; a generated column has
-    // NULL here and its source text in GENERATION_EXPRESSION.
+    // Measured on 9.7.2: an AUTO_INCREMENT column has NULL here and says so in EXTRA; a
+    // CURRENT_TIMESTAMP default is spelled without parentheses and marked DEFAULT_GENERATED; a
+    // generated column has NULL here and its source text in GENERATION_EXPRESSION.
     let default_text: Value<'static> = if col.auto_increment || col.generated_stored_expr.is_some()
     {
         Value::Null
@@ -756,9 +753,8 @@ fn mysql_info_tables(cat: &Catalog, schema_name: &str) -> (Vec<ColumnSchema>, Ve
     };
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = tname;
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
@@ -844,37 +840,33 @@ pub(crate) fn udt_name_for(col: &ColumnSchema) -> &'static str {
         DataType::Bool => "bool",
         DataType::Text => "text",
         DataType::Bytes => "bytea",
-        // v7.39 (round 620) — `Jsonb` is its OWN variant beside `Json`,
-        // and this table only had the latter, so every JSONB column
-        // reported itself as `text` here while `pg_attribute.atttypid`
-        // said 3802 right next to it. Two mappings for the same question,
+        // v7.39 (round 620) — `Jsonb` is its OWN variant beside `Json`, and this table only had the
+        // latter, so every JSONB column reported itself as `text` here while
+        // `pg_attribute.atttypid` said 3802 right next to it. Two mappings for the same question,
         // disagreeing. And `json` is `json`, not `jsonb`.
         DataType::Json => "json",
         DataType::Jsonb => "jsonb",
         DataType::Uuid => "uuid",
         DataType::Date => "date",
         DataType::Timestamp => "timestamp",
-        // v7.38 (T-tstz Phase 1) — these fell to the `text` catch-all
-        // and mis-reported themselves. PG18.4 udt_name, verified:
-        // timestamptz / time / interval / numeric.
+        // v7.38 (T-tstz Phase 1) — these fell to the `text` catch-all and mis-reported themselves.
+        // PG18.4 udt_name, verified: timestamptz / time / interval / numeric.
         DataType::Timestamptz => "timestamptz",
         DataType::Time => "time",
         DataType::TimeTz => "timetz",
         DataType::Interval => "interval",
         DataType::Numeric { .. } => "numeric",
-        // v7.39 (round 248) — varchar/char kept falling into the
-        // text catch-all, and an array's udt_name is PG's
-        // underscore-prefixed element name (`_text`).
+        // v7.39 (round 248) — varchar/char kept falling into the text catch-all, and an array's
+        // udt_name is PG's underscore-prefixed element name (`_text`).
         DataType::Varchar(_) => "varchar",
         DataType::Char(_) => "bpchar",
         DataType::Char1 => "char",
         DataType::TextArray => "_text",
         DataType::IntArray => "_int4",
         DataType::BigIntArray => "_int8",
-        // v7.40.0 — `oid[]` became a column type, and a column type
-        // that cannot name itself is the defect 7.39.13 closed for
-        // `year` and `timetz`. `ARRAY_TYPE_OIDS` already carried
-        // (1028, "_oid", 26); these two tables did not.
+        // v7.40.0 — `oid[]` became a column type, and a column type that cannot name itself is the
+        // defect 7.39.13 closed for `year` and `timetz`. `ARRAY_TYPE_OIDS` already carried (1028,
+        // "_oid", 26); these two tables did not.
         DataType::OidArray => "_oid",
         DataType::SmallIntArray => "_int2",
         DataType::FloatArray => "_float8",
@@ -973,9 +965,8 @@ pub(crate) fn synth_information_schema_tables(
         ColumnSchema::new("table_schema", DataType::Text, false),
         ColumnSchema::new("table_name", DataType::Text, false),
         ColumnSchema::new("table_type", DataType::Text, false),
-        // v7.39 (round 266) — the SQL-standard tail of the view. PG
-        // leaves every one of these NULL for an ordinary table and
-        // answers YES/NO for the two flags, so the columns exist to be
+        // v7.39 (round 266) — the SQL-standard tail of the view. PG leaves every one of these NULL
+        // for an ordinary table and answers YES/NO for the two flags, so the columns exist to be
         // *read*: reflection tools select them by name and previously
         // got "column does not exist" instead of PG's NULL.
         ColumnSchema::new("self_referencing_column_name", DataType::Text, true),
@@ -989,19 +980,16 @@ pub(crate) fn synth_information_schema_tables(
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = tname;
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        // v7.39 (round 267) — a materialized view is backed by a real
-        // table in SPG, but PG omits materialized views from this view
-        // entirely (they are not in the SQL standard), and reporting one
-        // as a BASE TABLE would have a migration tool try to recreate it
-        // as a table.
+        // v7.39 (round 267) — a materialized view is backed by a real table in SPG, but PG omits
+        // materialized views from this view entirely (they are not in the SQL standard), and
+        // reporting one as a BASE TABLE would have a migration tool try to recreate it as a table.
         if cat.materialized_views().contains_key(&key) {
             continue;
         }
@@ -1020,14 +1008,12 @@ pub(crate) fn synth_information_schema_tables(
             Value::Null,
         ]));
     }
-    // v7.39 (round 267) — views. The view was table-only, so every
-    // reflection tool saw a database with no views in it. table_type is
-    // VIEW and is_insertable_into follows the same auto-updatability
-    // judgement the write path uses.
+    // v7.39 (round 267) — views. The view was table-only, so every reflection tool saw a database
+    // with no views in it. table_type is VIEW and is_insertable_into follows the same
+    // auto-updatability judgement the write path uses.
     for (key, _) in cat.views_all() {
-        // 9.0.0 (C9) — a view belongs to its schema, like a table. It
-        // was listed in `public` whatever the key said, so `pg_class`
-        // and this view disagreed about the same view.
+        // 9.0.0 (C9) — a view belongs to its schema, like a table. It was listed in `public`
+        // whatever the key said, so `pg_class` and this view disagreed about the same view.
         if !cat.in_current_database(key) {
             continue;
         }
@@ -1051,10 +1037,9 @@ pub(crate) fn synth_information_schema_tables(
             Value::Null,
         ]));
     }
-    // 9.0.0 — the system catalogs. PostgreSQL 18.6 lists them here —
-    // `SELECT … WHERE table_name='pg_class'` answers one row there and
-    // none here — so a tool that asks `information_schema` what the
-    // database holds was told the catalogs do not exist.
+    // 9.0.0 — the system catalogs. PostgreSQL 18.6 lists them here — `SELECT … WHERE
+    // table_name='pg_class'` answers one row there and none here — so a tool that asks
+    // `information_schema` what the database holds was told the catalogs do not exist.
     for (name, _, relkind, _) in CATALOG_RELATIONS {
         rows.push(Row::new(alloc::vec![
             Value::text("spg"),
@@ -1075,10 +1060,9 @@ pub(crate) fn synth_information_schema_tables(
             Value::Null,
         ]));
     }
-    // 9.0.0 (N20) — and `information_schema`'s own relations, which it
-    // did not list. PostgreSQL 18.6 covers nine schemas here, its own
-    // among them; SPG covered `public` and `pg_catalog`, so a tool that
-    // asked what `information_schema` holds was told it holds nothing.
+    // 9.0.0 (N20) — and `information_schema`'s own relations, which it did not list. PostgreSQL
+    // 18.6 covers nine schemas here, its own among them; SPG covered `public` and `pg_catalog`, so
+    // a tool that asked what `information_schema` holds was told it holds nothing.
     for name in crate::info_schema::info_schema_relation_names() {
         rows.push(Row::new(alloc::vec![
             Value::text("spg"),
@@ -1109,13 +1093,11 @@ pub(crate) fn synth_information_schema_tables(
 pub(crate) fn synth_information_schema_schemata(
     cat: &Catalog,
     mysql: bool,
-    // v7.39.2 — the databases a MySQL session lists, from
-    // `Engine::listed_database_names`. In MySQL a schema IS a database
-    // and this view lists databases; SPG answered PostgreSQL's three
-    // namespaces to both wires, so a MySQL client asking "does database
-    // X exist" here got `public`, `pg_catalog` and `information_schema`
-    // — and a different answer from `SHOW DATABASES`, which is the same
-    // question spelled the other way.
+    // v7.39.2 — the databases a MySQL session lists, from `Engine::listed_database_names`. In MySQL
+    // a schema IS a database and this view lists databases; SPG answered PostgreSQL's three
+    // namespaces to both wires, so a MySQL client asking "does database X exist" here got `public`,
+    // `pg_catalog` and `information_schema` — and a different answer from `SHOW DATABASES`, which
+    // is the same question spelled the other way.
     mysql_databases: &alloc::collections::BTreeSet<alloc::string::String>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     // MySQL's SCHEMATA is its own six columns in its own order (9.7.2);
@@ -1140,9 +1122,8 @@ pub(crate) fn synth_information_schema_schemata(
             ColumnSchema::new("sql_path", DataType::Text, true),
         ]
     };
-    // The charset name goes in the column PG already has, so a MySQL
-    // client reading `DEFAULT_CHARACTER_SET_NAME` finds it where MySQL
-    // puts it.
+    // The charset name goes in the column PG already has, so a MySQL client reading
+    // `DEFAULT_CHARACTER_SET_NAME` finds it where MySQL puts it.
     let charset = |mysql: bool| -> Value<'static> {
         if mysql {
             Value::text("utf8mb4")
@@ -1159,13 +1140,11 @@ pub(crate) fn synth_information_schema_schemata(
             Vec::new()
         }
     };
-    // v7.39 (round 543) — a row here once carried TEN values against a
-    // seven-column schema. Round 543's width check at
-    // materialise_meta_view is what found it; nothing had, because a row
-    // is an untyped value list. Building the three rows from one shape
-    // is why the width can no longer drift per row.
-    // v7.39.2 — MySQL's catalog is `def` (measured on 9.7.2); PG's is the
-    // database name, which SPG answers as `spg`.
+    // v7.39 (round 543) — a row here once carried TEN values against a seven-column schema. Round
+    // 543's width check at materialise_meta_view is what found it; nothing had, because a row is an
+    // untyped value list. Building the three rows from one shape is why the width can no longer
+    // drift per row. v7.39.2 — MySQL's catalog is `def` (measured on 9.7.2); PG's is the database
+    // name, which SPG answers as `spg`.
     let catalog_name = if mysql { "def" } else { "spg" };
     let listed: Vec<alloc::string::String> = if mysql {
         mysql_databases.iter().cloned().collect()
@@ -1246,11 +1225,10 @@ pub(crate) fn synth_information_schema_views(
                 Value::text("spg"),
                 Value::text(nsp),
                 Value::text(vname),
-                // v7.39 (round 336, V58) — the DEPARSED definition, the same
-                // text `pg_get_viewdef` gives. This used to be the stored
-                // body verbatim, which meant no layout and — worse — SPG's
-                // internal `count_star()` spelling reaching a client that
-                // introspects views (PG says `count(*)`).
+                // v7.39 (round 336, V58) — the DEPARSED definition, the same text `pg_get_viewdef`
+                // gives. This used to be the stored body verbatim, which meant no layout and —
+                // worse — SPG's internal `count_star()` spelling reaching a client that introspects
+                // views (PG says `count(*)`).
                 Value::text(crate::eval::functions::pg_viewdef_render_in(
                     &v.body,
                     false,
@@ -1263,12 +1241,10 @@ pub(crate) fn synth_information_schema_views(
                     2 => "CASCADED",
                     _ => "NONE",
                 }),
-                // v7.39 (round 267) — the same auto-updatability
-                // judgement the write path uses. These read NO for every
-                // view until this round, while INSERT/UPDATE/DELETE
-                // through a simple view had worked since 19.13: the
-                // catalog was telling every reflection tool the engine
-                // could not do something it does.
+                // v7.39 (round 267) — the same auto-updatability judgement the write path uses.
+                // These read NO for every view until this round, while INSERT/UPDATE/DELETE through
+                // a simple view had worked since 19.13: the catalog was telling every reflection
+                // tool the engine could not do something it does.
                 Value::text::<&str>(if crate::dml::view_is_auto_updatable(cat, &v.name) {
                     "YES"
                 } else {
@@ -3509,9 +3485,18 @@ pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::stri
     }
     // a session's temporary namespace, `pg_temp_N`, while that session
     // holds a temporary relation (an oid naming none is just a number)
+    if let Some(sid) = oid.checked_sub(TEMP_TOAST_NS_OID_BASE)
+        && (0..TEMP_NS_OID_SPAN).contains(&sid)
+    {
+        let used = u32::try_from(sid).is_ok_and(|s| cat.temp_slots().contains_key(&s));
+        return used.then(|| alloc::format!("pg_toast_temp_{sid}"));
+    }
     if let Some(sid) = oid.checked_sub(TEMP_NS_OID_BASE)
         && (0..TEMP_NS_OID_SPAN).contains(&sid)
     {
+        if u32::try_from(sid).is_ok_and(|s| cat.temp_slots().contains_key(&s)) {
+            return Some(alloc::format!("pg_temp_{sid}"));
+        }
         let keys = cat
             .iter_tables()
             .map(|t| t.schema().name.as_str())
@@ -3536,10 +3521,24 @@ pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::stri
 /// above every oid this catalog hands out so the two spaces cannot
 /// collide, and derived from the namespace's number.
 pub(crate) const TEMP_NS_OID_BASE: i64 = 900_000;
-/// How many sessions the temp-namespace oid space covers before it would
-/// run into whatever comes next. Nothing allocates above it today; the
-/// bound exists so `schema_name_for_oid` cannot claim an unrelated oid.
-pub(crate) const TEMP_NS_OID_SPAN: i64 = 100_000;
+/// How many sessions the temp-namespace oid space covers: its toast namespaces take the next
+/// span, and the catalog's own oids start at 1,000,000 after both. The bound exists so
+/// `schema_name_for_oid` cannot claim an unrelated oid.
+pub(crate) const TEMP_NS_OID_SPAN: i64 = 50_000;
+/// The oid of a session's `pg_toast_temp_N`, past the temporary namespaces' own.
+pub(crate) const TEMP_TOAST_NS_OID_BASE: i64 = TEMP_NS_OID_BASE + TEMP_NS_OID_SPAN;
+
+/// The oid of a used temporary namespace, `pg_temp_N` or `pg_toast_temp_N`, by name.
+pub(crate) fn temp_schema_oid(cat: &Catalog, name: &str) -> Option<i64> {
+    let (base, n) = match name.strip_prefix("pg_toast_temp_") {
+        Some(n) => (TEMP_TOAST_NS_OID_BASE, n),
+        None => (TEMP_NS_OID_BASE, name.strip_prefix("pg_temp_")?),
+    };
+    let n: u32 = n.parse().ok()?;
+    cat.temp_slots()
+        .contains_key(&n)
+        .then(|| base + i64::from(n))
+}
 
 /// The namespace oid a relation named `name` belongs to: its session's
 /// temporary one when the name carries a temp prefix, `public` otherwise.

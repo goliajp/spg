@@ -75,6 +75,7 @@ mod shadowing;
 mod shaped;
 pub mod signature;
 mod statistics_ext;
+mod temp_slots;
 mod text_kind;
 mod trigger_states;
 mod ts_configs;
@@ -1579,12 +1580,10 @@ impl<'arena> Value<'arena> {
                     bytes: Cow::Borrowed(slot),
                 }
             }
-            // Copy-able scalars + variants whose nested heap blocks are
-            // `'static` regardless of `'arena` (TextArray, JsonArray,
-            // Hstore, TsVector, Range bounds, …). Clone the heap block
-            // via the standard `into_owned()` path then lift the
-            // resulting `Value<'static>` to `Value<'a>` via the Cow
-            // variance — `'static` covers any lifetime.
+            // Copy-able scalars + variants whose nested heap blocks are `'static` regardless of
+            // `'arena` (TextArray, JsonArray, Hstore, TsVector, Range bounds, …). Clone the heap
+            // block via the standard `into_owned()` path then lift the resulting `Value<'static>`
+            // to `Value<'a>` via the Cow variance — `'static` covers any lifetime.
             other => other.clone().into_owned(),
         }
     }
@@ -2987,11 +2986,10 @@ impl Ord for NumericKey {
             (true, false) => return Ordering::Less,
             _ => {}
         }
-        // Same sign, both non-zero: more integer digits is bigger, and at
-        // equal exponent the left-aligned heads compare as one integer —
-        // the alignment is what makes that the same answer as comparing
-        // the digit strings. The tail only speaks when the first 37
-        // significant digits are identical.
+        // Same sign, both non-zero: more integer digits is bigger, and at equal exponent the
+        // left-aligned heads compare as one integer — the alignment is what makes that the same
+        // answer as comparing the digit strings. The tail only speaks when the first 37 significant
+        // digits are identical.
         let mag = self
             .exp
             .cmp(&other.exp)
@@ -3095,31 +3093,26 @@ impl IndexKey {
             // index key — same order semantics, same comparison.
             Value::Date(d) => Some(Self::Int(i64::from(*d))),
             Value::Timestamp(t) => Some(Self::Int(*t)),
-            // v7.17.0: UUID indexable via byte-wise ordering. Lookup
-            // on `id = '...'::uuid` resolves through the secondary
-            // index rather than full-scan.
+            // v7.17.0: UUID indexable via byte-wise ordering. Lookup on `id = '...'::uuid` resolves
+            // through the secondary index rather than full-scan.
             Value::Uuid(b) => Some(Self::Uuid(*b)),
             // v7.17.0 Phase 3.P0-32: TIME indexable via i64 — same
             // order semantics as Date/Timestamp.
             Value::Time(us) => Some(Self::Int(*us)),
-            // v7.17.0 Phase 3.P0-33: YEAR indexable as i64 — u16
-            // widens losslessly and gives the natural calendar
-            // ordering.
+            // v7.17.0 Phase 3.P0-33: YEAR indexable as i64 — u16 widens losslessly and gives the
+            // natural calendar ordering.
             Value::Year(y) => Some(Self::Int(i64::from(*y))),
-            // v7.17.0 Phase 3.P0-34: TIMETZ indexable by its
-            // UTC-equivalent microseconds (local wall - offset).
-            // Without normalising, two values for the same
-            // physical instant in different zones would sort
-            // wrong. Matches PG's TIMETZ index behaviour.
+            // v7.17.0 Phase 3.P0-34: TIMETZ indexable by its UTC-equivalent microseconds (local
+            // wall - offset). Without normalising, two values for the same physical instant in
+            // different zones would sort wrong. Matches PG's TIMETZ index behaviour.
             Value::TimeTz { us, offset_secs } => {
                 Some(Self::Int(timetz_sort_key(*us, *offset_secs)))
             }
             // v7.17.0 Phase 3.P0-35: MONEY indexable as i64 cents
             // (no scaling needed — natural numeric ordering).
             Value::Money(c) => Some(Self::Int(*c)),
-            // v7.17.0 Phase 3.P0-38: ranges are NOT indexable in
-            // v7.17.0 — they'd need a custom comparator (PG uses
-            // SP-GiST for this). Skip.
+            // v7.17.0 Phase 3.P0-38: ranges are NOT indexable in v7.17.0 — they'd need a custom
+            // comparator (PG uses SP-GiST for this). Skip.
             Value::Range { .. } => None,
             // v7.17.0 Phase 3.P0-39: hstore is NOT indexable in
             // v7.17.0 — map columns need GIN with bespoke ops.
@@ -3142,14 +3135,12 @@ impl IndexKey {
             | Value::BigIntArray2D(_)
             | Value::TextArray2D(_)
             | Value::BoolArray2D(_) => None,
-            // v7.37.5 β-P4: INTERVAL[] isn't indexable (PG uses
-            // GIN/intarray for array-contains queries; SPG plans
-            // that as a separate axis under v7.37.8 GIN-on-jsonb).
+            // v7.37.5 β-P4: INTERVAL[] isn't indexable (PG uses GIN/intarray for array-contains
+            // queries; SPG plans that as a separate axis under v7.37.8 GIN-on-jsonb).
             Value::IntervalArray(_) => None,
-            // v7.37.5 γ — none of the array-of-scalar family is
-            // B-tree indexable. Same reason as IntervalArray: PG
-            // serves array-contains / array-overlap queries via
-            // GIN, and SPG's GIN axis lands in v7.37.8.
+            // v7.37.5 γ — none of the array-of-scalar family is B-tree indexable. Same reason as
+            // IntervalArray: PG serves array-contains / array-overlap queries via GIN, and SPG's
+            // GIN axis lands in v7.37.8.
             Value::BoolArray(_)
             | Value::SmallIntArray(_)
             | Value::Int2Vector(_)
@@ -3173,9 +3164,8 @@ impl IndexKey {
             | Value::TimeTzArray(_)
             | Value::InetArray(_)
             | Value::XmlArray(_)
-            // v7.37.5 δ — multirange not indexable (PG uses GiST/
-            // SP-GiST + a custom operator class; SPG plans the same
-            // axis under v7.37.8 with ranges).
+            // v7.37.5 δ — multirange not indexable (PG uses GiST/ SP-GiST + a custom operator
+            // class; SPG plans the same axis under v7.37.8 with ranges).
             | Value::Multirange { .. }
             // v7.37.5 ε — geometric scalars not B-tree indexable
             // (PG uses GiST/SP-GiST for these too; SPG plans the
@@ -5511,6 +5501,8 @@ pub struct Catalog {
     created_databases: CowMeta<alloc::collections::BTreeSet<String>>,
     /// The datadir's own database's name; see `home_database`.
     home_database: Option<String>,
+    /// The temporary namespaces sessions have used; see `temp_slots`.
+    temp_slots: CowMeta<BTreeMap<u32, String>>,
     /// Composite types (`CREATE TYPE name AS (…)`), which columns name
     /// through `ColumnSchema.user_composite_type`.
     composite_types: CowMeta<BTreeMap<String, CompositeDef>>,
@@ -6036,6 +6028,7 @@ impl Catalog {
             db_collation: None,
             created_databases: CowMeta::inline(alloc::collections::BTreeSet::new()),
             home_database: None,
+            temp_slots: CowMeta::inline(BTreeMap::new()),
             composite_types: CowMeta::inline(BTreeMap::new()),
             schemas: CowMeta::inline(alloc::collections::BTreeSet::new()),
             schema_acls: CowMeta::inline(BTreeMap::new()),
@@ -9374,8 +9367,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// each database's ACLs of built-in types and functions; v134 its large objects; v135
 /// the parameters a routine runs with; v136 the datadir's own database's name; v137 a
 /// RANGE child's bound for each key column; v138 the distance an HNSW graph is built with;
-/// v139 a MySQL BINARY / VARBINARY column's length; v140 the fields an interval column keeps.
-const FILE_VERSION: u8 = 140;
+/// v139 a MySQL BINARY / VARBINARY column's length; v140 the fields an interval column keeps;
+/// v141 the temporary namespaces sessions have used.
+const FILE_VERSION: u8 = 141;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -11010,6 +11004,9 @@ impl Catalog {
         if version >= 136 {
             self.write_home_database(&mut out);
         }
+        if version >= 141 {
+            self.write_temp_slots(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11680,6 +11677,9 @@ impl Catalog {
         }
         if version >= 136 {
             cat.read_home_database(&mut cur)?;
+        }
+        if version >= 141 {
+            cat.read_temp_slots(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it
