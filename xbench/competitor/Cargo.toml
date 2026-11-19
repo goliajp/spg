@@ -23,7 +23,6 @@ spg-sql            = { path = "../../crates/spg-sql", version = "9.0" }
 # + embed wrappers so the harness can stand up SpgPool and an
 # AsyncDatabase side-by-side with the wire-protocol PgPool.
 spg-embedded       = { workspace = true }
-tokio-postgres     = "0.7"
 spg-embedded-tokio = { workspace = true }
 spg-sqlx           = { workspace = true }
 sqlx = { version = "0.8", default-features = false, features = [
@@ -37,6 +36,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 tempfile = "3"
 
 [dev-dependencies]
+# the wire probe example drives a plain tokio-postgres client
+tokio-postgres = "0.7"
 criterion = { workspace = true }
 
 [[bin]]

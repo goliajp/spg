@@ -291,6 +291,7 @@ pub fn owner_pid(owner: &str) -> Option<u32> {
 /// let the second run start, which is the collision this file exists
 /// to prevent.
 #[must_use]
+#[allow(unsafe_code)] // signal 0 through libc: no Rust API asks whether a pid is alive
 pub fn pid_alive(pid: u32) -> bool {
     // SAFETY: signal 0 performs error checking only; it delivers
     // nothing and cannot affect the target.
@@ -300,6 +301,7 @@ pub fn pid_alive(pid: u32) -> bool {
     std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
 }
 
+#[allow(unsafe_code)] // the libc call `pid_alive` makes
 unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
@@ -372,8 +374,8 @@ mod tests {
 
     #[test]
     fn a_run_that_dirties_nothing_reports_nothing() {
-        assert!(newly_dirty("", "").is_empty());
-        assert!(newly_dirty(" M a.rs\n", " M a.rs\n").is_empty());
+        assert_eq!(newly_dirty("", ""), Vec::<String>::new());
+        assert_eq!(newly_dirty(" M a.rs\n", " M a.rs\n"), Vec::<String>::new());
     }
 
     #[test]

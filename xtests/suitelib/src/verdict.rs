@@ -148,9 +148,10 @@ mod tests {
     /// the median rule alone, the test above stops proving anything.
     #[test]
     fn the_median_rule_alone_would_still_call_it_green() {
-        let median_only = match 3_910_900u128 > 2_655_000u128 * SLOWDOWN_FACTOR {
-            true => Verdict::Slower,
-            false => Verdict::HostIsSlow,
+        let median_only = if 3_910_900u128 > 2_655_000u128 * SLOWDOWN_FACTOR {
+            Verdict::Slower
+        } else {
+            Verdict::HostIsSlow
         };
         assert_eq!(median_only, Verdict::HostIsSlow);
     }

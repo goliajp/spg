@@ -6,6 +6,7 @@
 pub use crate::changes::{changed_crates, changed_files};
 use crate::crategraph::CrateGraph;
 use crate::proclib::Roster;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -182,7 +183,10 @@ pub fn affected_selection(
         return Ok(None);
     }
     let affected = graph.affected(&changed);
-    let flags: String = affected.iter().map(|c| format!(" -p {c}")).collect();
+    let flags: String = affected.iter().fold(String::new(), |mut out, c| {
+        let _ = write!(out, " -p {c}");
+        out
+    });
     Ok(Some((affected, flags)))
 }
 
@@ -1594,7 +1598,10 @@ pub fn oracle_three(root: &Path) -> Result<String, String> {
     if !path.split(':').any(|p| p == orb) && std::path::Path::new(orb).exists() {
         // Safety: the suite runner is effectively single-threaded at
         // this point (steps run sequentially).
-        unsafe { std::env::set_var("PATH", format!("{path}:{orb}")) };
+        #[allow(unsafe_code)] // set_var is unsafe from edition 2024
+        unsafe {
+            std::env::set_var("PATH", format!("{path}:{orb}"));
+        }
     }
     sh(root, "cargo build -q --release -p spg-oracle-runner")?;
     sh(

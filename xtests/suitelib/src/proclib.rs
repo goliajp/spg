@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 pub const PORT_RANGE: std::ops::Range<u16> = 25460..25480;
 
 /// One suite-owned child process.
+#[derive(Debug)]
 pub struct Proc {
     pub name: String,
     pub child: Child,
@@ -80,7 +81,7 @@ fn port_is_claimed(p: u16) -> bool {
 }
 
 /// All processes this run owns. Dropping the roster reaps.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Roster {
     procs: Vec<Proc>,
 }

@@ -174,7 +174,7 @@ fn main() {
             let inside = std::env::var("SPG_SUITE_LOCK_OWNER")
                 .ok()
                 .and_then(|v| v.trim().parse::<u32>().ok());
-            let _lock = match suitelib::preflightlib::RunLock::acquire(
+            let run_lock = match suitelib::preflightlib::RunLock::acquire(
                 &root.join("target"),
                 tier,
                 std::process::id(),
@@ -408,12 +408,12 @@ fn main() {
                                 "prepare: {label} failed ({}) — nothing below would mean anything",
                                 o.status
                             );
-                            drop(_lock);
+                            drop(run_lock);
                             std::process::exit(1);
                         }
                         Err(e) => {
                             eprintln!("prepare: {label} could not run: {e}");
-                            drop(_lock);
+                            drop(run_lock);
                             std::process::exit(1);
                         }
                     }
@@ -847,7 +847,7 @@ fn main() {
             // "clearing a stale lock" line at best, and at worst refuses
             // that run outright once the operating system has handed the
             // pid to somebody else.
-            drop(_lock);
+            drop(run_lock);
             std::process::exit(rc);
         }
         Some(other) => {

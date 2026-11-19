@@ -49,6 +49,7 @@ pub struct StepRecord {
     pub carried_from: Option<String>,
 }
 
+#[derive(Debug)]
 pub struct Ledger {
     pub tier: String,
     pub runid: String,
@@ -91,6 +92,7 @@ pub struct Ledger {
 /// say. Deliberately not an `Option` in the JSON: a missing field reads
 /// as "nobody looked", and this is "the machine would not answer".
 #[must_use]
+#[allow(unsafe_code)] // getloadavg through libc: std has no load average
 pub fn load_avg_1m() -> f64 {
     let mut avg = [0f64; 3];
     // SAFETY: `getloadavg` writes at most `nelem` doubles into the
@@ -99,6 +101,7 @@ pub fn load_avg_1m() -> f64 {
     if n >= 1 { avg[0] } else { -1.0 }
 }
 
+#[allow(unsafe_code)] // the libc call the load average is read through
 unsafe extern "C" {
     fn getloadavg(loadavg: *mut f64, nelem: i32) -> i32;
 }
@@ -352,7 +355,7 @@ mod tests {
         let json = l.to_json();
         assert!(json.contains("\"tier\": \"precommit\""), "{json}");
         assert!(json.contains("\"fmt\""), "{json}");
-        assert!(diff_reports(&json, &json).is_empty());
+        assert_eq!(diff_reports(&json, &json), Vec::<String>::new());
     }
 
     #[test]
@@ -483,9 +486,15 @@ mod history_tests {
         let dir = std::env::temp_dir().join(format!("spg-hist-none-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         write_run(&dir, "a-1111111", 1, 900);
-        assert!(recent_step_ms(&dir, "precommit", "no-such-step", 1, 6).is_empty());
+        assert_eq!(
+            recent_step_ms(&dir, "precommit", "no-such-step", 1, 6),
+            Vec::<u64>::new()
+        );
         // And a band nobody has run at: empty, not the nearest one.
-        assert!(recent_step_ms(&dir, "precommit", "unit-affected", 5, 6).is_empty());
+        assert_eq!(
+            recent_step_ms(&dir, "precommit", "unit-affected", 5, 6),
+            Vec::<u64>::new()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
