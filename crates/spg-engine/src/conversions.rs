@@ -264,9 +264,8 @@ fn widen_uniform_typed(items: &[Value<'static>]) -> Option<UniformArrayKind> {
             Value::Bytes(_) => UniformArrayKind::Bytes,
             Value::Interval { .. } => UniformArrayKind::Interval,
             Value::Money(_) => UniformArrayKind::Money,
-            // Int / BigInt / Text / Json — defer to the legacy
-            // Int/Text widen below so the existing IntArray /
-            // BigIntArray / TextArray behaviour is unchanged.
+            // Int / BigInt / Text / Json — defer to the legacy Int/Text widen below so the existing
+            // IntArray / BigIntArray / TextArray behaviour is unchanged.
             _ => return None,
         };
         match kind {
@@ -370,9 +369,8 @@ pub(crate) fn malformed_array_literal(text: &str) -> alloc::string::String {
     let detail = if !t.starts_with('{') {
         "Array value must start with \"{\" or dimension information."
     } else {
-        // The array ends at the FIRST unquoted `}` — the same rule the
-        // decoder applies, so `{1,2}}` is junk after the brace rather
-        // than an unterminated literal.
+        // The array ends at the FIRST unquoted `}` — the same rule the decoder applies, so `{1,2}}`
+        // is junk after the brace rather than an unterminated literal.
         match first_unquoted_close_brace(&t[1..]) {
             None => "Unexpected end of input.",
             Some(close) => {
@@ -950,9 +948,8 @@ pub(crate) fn parse_multirange_str(
     if inner.is_empty() {
         return Some(Vec::new());
     }
-    // Split the inner on commas that sit *between* ranges — not the
-    // commas inside `[a,b)`. Walk depth: bump on `[` / `(`, drop on
-    // `]` / `)`. Commas at depth 0 are range separators.
+    // Split the inner on commas that sit *between* ranges — not the commas inside `[a,b)`. Walk
+    // depth: bump on `[` / `(`, drop on `]` / `)`. Commas at depth 0 are range separators.
     let mut spans: Vec<spg_storage::RangeSpan> = Vec::new();
     let bytes = inner.as_bytes();
     let mut depth: i32 = 0;
@@ -1129,9 +1126,8 @@ pub(crate) fn parse_range_element(
                         return None;
                     }
                     let d = crate::eval::parse_date_literal(date_part.trim())?;
-                    // 9.2.0 — checked: `infinity+00` reached here as the
-                    // infinite date and overflowed (PostgreSQL 18: invalid
-                    // input).
+                    // 9.2.0 — checked: `infinity+00` reached here as the infinite date and
+                    // overflowed (PostgreSQL 18: invalid input).
                     let t = i64::from(d).checked_mul(86_400_000_000)?;
                     // Apply the offset (east-positive) back to UTC.
                     let secs = parse_hhmm_offset_secs(off)?;
@@ -1168,9 +1164,8 @@ pub(crate) fn format_range_str(v: &Value) -> alloc::string::String {
     // tstzrange bounds render with the UTC offset suffix, as PG's timestamptz_out does
     let elem = |v: &Value| -> alloc::string::String {
         let base = format_range_element(v);
-        // 9.2.0 — not on an infinity, which has no zone: it read back
-        // `infinity+00`, which PostgreSQL 18 never writes and SPG's own
-        // input could not parse (it overflowed).
+        // 9.2.0 — not on an infinity, which has no zone: it read back `infinity+00`, which
+        // PostgreSQL 18 never writes and SPG's own input could not parse (it overflowed).
         if matches!(kind, spg_storage::RangeKind::TsTz)
             && matches!(v, Value::Timestamp(t) if *t != i64::MAX && *t != i64::MIN)
         {
@@ -3582,6 +3577,11 @@ pub(crate) fn array_oid_element(oid: i64) -> Option<i64> {
 pub(crate) fn regtype_oid_to_name_owned(oid: i64) -> Option<alloc::string::String> {
     if let Some(scalar) = regtype_oid_to_name(oid) {
         return Some(alloc::string::String::from(scalar));
+    }
+    if let Some((name, ..)) =
+        (crate::system_catalog::INFORMATION_SCHEMA_DOMAINS.iter()).find(|d| d.2 == oid)
+    {
+        return Some(alloc::string::String::from(*name));
     }
     let (_, _, elem) = crate::system_catalog::ARRAY_TYPE_OIDS
         .iter()

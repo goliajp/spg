@@ -4764,6 +4764,11 @@ pub fn pg_atttypmod(ty: DataType) -> i32 {
 /// A column's `pg_attribute.atttypid`: a user type's or row type's own oid
 /// (pg_dump writes CREATE TABLE from it), else its stored type's.
 pub(crate) fn attr_type_oid(cat: &Catalog, col: &ColumnSchema) -> i64 {
+    if let Some((.., oid)) = (col.user_domain_type.as_deref())
+        .and_then(|d| INFORMATION_SCHEMA_DOMAINS.iter().find(|(n, ..)| *n == d))
+    {
+        return *oid;
+    }
     let user = match crate::user_type_arrays::column_user_type(cat, col) {
         Some((key, false)) => cat
             .oid_of(spg_storage::OidClass::Type, key)
@@ -5555,26 +5560,17 @@ pub(crate) fn synth_pg_type(
         ])
     };
     rows.extend(builtin_types::rows());
-    // the four domains information_schema is built of, in pg_type with
-    // their base types; each oid is its position in the list, two sharing
-    // a base type (one oid for two rows stopped pg_dump)
-    for (i, (full, base)) in INFORMATION_SCHEMA_DOMAINS.iter().enumerate() {
+    // the domains information_schema is built of, in pg_type with their base types and
+    // PostgreSQL's oids
+    for (full, base, oid) in INFORMATION_SCHEMA_DOMAINS {
         let bare = full.rsplit('.').next().unwrap_or(full);
         let (base_oid, len): (i64, i16) = match base {
             DataType::Name => (19, 64),
             DataType::Int => (23, 4),
+            DataType::Timestamptz => (1184, 8),
             _ => (1043, -1),
         };
-        let mut row = build_row(
-            INFORMATION_SCHEMA_DOMAIN_OID_BASE + i64::try_from(i).unwrap_or(0),
-            bare,
-            len,
-            "d",
-            "S",
-            0,
-            0,
-            "-",
-        );
+        let mut row = build_row(*oid, bare, len, "d", "S", 0, 0, "-");
         // typnamespace → information_schema, typbasetype → the base type.
         row.values[2] = Value::BigInt(spg_sql::catalog_registry::INFORMATION_SCHEMA_OID);
         if let Some(slot) = schema.iter().position(|c| c.name == "typbasetype") {
@@ -5703,10 +5699,6 @@ fn type_collation(oid: i64) -> i64 {
         _ => 0,
     }
 }
-
-/// v7.39 (round 330, V48) — OID base for the synthesised
-/// information_schema domains. Kept clear of PG's built-in type OIDs.
-pub(crate) const INFORMATION_SCHEMA_DOMAIN_OID_BASE: i64 = 13_500;
 
 /// `pg_catalog.pg_trigger`: PostgreSQL 18's nineteen columns. `tgtype` is
 /// PG's bitmask (1 ROW, 2 BEFORE, 4 INSERT, 8 DELETE, 16 UPDATE, 32
@@ -11192,81 +11184,59 @@ static PG_CATALOG_NAME_COLUMNS: &[(&str, &[&str])] = &[
 /// data — it serialises into the snapshot and a dump would emit
 /// `CREATE DOMAIN` for it. These are built into the server, so they are a
 /// table the reflection paths consult instead.
-pub(crate) static INFORMATION_SCHEMA_DOMAINS: &[(&str, DataType)] = &[
-    ("information_schema.cardinal_number", DataType::Int),
-    ("information_schema.character_data", DataType::Text),
-    ("information_schema.sql_identifier", DataType::Name),
-    ("information_schema.yes_or_no", DataType::Text),
+pub(crate) static INFORMATION_SCHEMA_DOMAINS: &[(&str, DataType, i64)] = &[
+    ("information_schema.cardinal_number", DataType::Int, 13307),
+    ("information_schema.character_data", DataType::Text, 13310),
+    ("information_schema.sql_identifier", DataType::Name, 13312),
+    (
+        "information_schema.time_stamp",
+        DataType::Timestamptz,
+        13318,
+    ),
+    ("information_schema.yes_or_no", DataType::Text, 13320),
 ];
 
 /// Is `name` one of them?
 #[must_use]
 pub(crate) fn is_information_schema_domain(name: &str) -> bool {
-    INFORMATION_SCHEMA_DOMAINS.iter().any(|(n, _)| *n == name)
+    INFORMATION_SCHEMA_DOMAINS.iter().any(|(n, ..)| *n == name)
 }
 
-/// v7.39 (round 330, V48) — (view, [(column, domain)]) for the
-/// information_schema columns PG declares over one of its domains.
-/// `pg_typeof` reports the DOMAIN there, not the base type, and the
-/// column's storage type follows the domain's base.
-static INFORMATION_SCHEMA_DOMAIN_COLUMNS: &[(&str, &[(&str, &str)])] = &[
-    (
-        "tables",
-        &[
-            ("table_catalog", "information_schema.sql_identifier"),
-            ("table_schema", "information_schema.sql_identifier"),
-            ("table_name", "information_schema.sql_identifier"),
-            ("table_type", "information_schema.character_data"),
-        ],
-    ),
-    (
-        "columns",
-        &[
-            ("table_catalog", "information_schema.sql_identifier"),
-            ("table_schema", "information_schema.sql_identifier"),
-            ("table_name", "information_schema.sql_identifier"),
-            ("column_name", "information_schema.sql_identifier"),
-            ("ordinal_position", "information_schema.cardinal_number"),
-            ("is_nullable", "information_schema.yes_or_no"),
-            ("data_type", "information_schema.character_data"),
-        ],
-    ),
-    (
-        "table_constraints",
-        &[
-            ("constraint_catalog", "information_schema.sql_identifier"),
-            ("constraint_schema", "information_schema.sql_identifier"),
-            ("constraint_name", "information_schema.sql_identifier"),
-            ("table_catalog", "information_schema.sql_identifier"),
-            ("table_schema", "information_schema.sql_identifier"),
-            ("table_name", "information_schema.sql_identifier"),
-        ],
-    ),
-    (
-        "key_column_usage",
-        &[
-            ("constraint_name", "information_schema.sql_identifier"),
-            ("table_name", "information_schema.sql_identifier"),
-            ("column_name", "information_schema.sql_identifier"),
-            ("ordinal_position", "information_schema.cardinal_number"),
-        ],
-    ),
-    (
-        "schemata",
-        &[
-            ("catalog_name", "information_schema.sql_identifier"),
-            ("schema_name", "information_schema.sql_identifier"),
-            ("schema_owner", "information_schema.sql_identifier"),
-        ],
-    ),
-    (
-        "views",
-        &[
-            ("table_catalog", "information_schema.sql_identifier"),
-            ("table_schema", "information_schema.sql_identifier"),
-            ("table_name", "information_schema.sql_identifier"),
-        ],
-    ),
+/// The information_schema columns PostgreSQL 18.6 declares `yes_or_no`;
+/// every other column is the domain of its type: `sql_identifier` a name,
+/// `cardinal_number` an integer, `time_stamp` a timestamptz,
+/// `character_data` a string.
+static YES_OR_NO_COLUMNS: &[&str] = &[
+    "as_locator",
+    "cycle_option",
+    "enforced",
+    "identity_cycle",
+    "initially_deferred",
+    "is_deferrable",
+    "is_derived_reference_attribute",
+    "is_deterministic",
+    "is_final",
+    "is_grantable",
+    "is_identity",
+    "is_implicitly_invocable",
+    "is_insertable_into",
+    "is_instantiable",
+    "is_null_call",
+    "is_nullable",
+    "is_result",
+    "is_self_referencing",
+    "is_trigger_deletable",
+    "is_trigger_insertable_into",
+    "is_trigger_updatable",
+    "is_typed",
+    "is_udt_dependent",
+    "is_updatable",
+    "is_user_defined_cast",
+    "new_savepoint_level",
+    "nulls_distinct",
+    "result_cast_as_locator",
+    "schema_level_routine",
+    "with_hierarchy",
 ];
 
 /// Tag the information_schema columns PG declares over a domain, and give
@@ -11274,22 +11244,42 @@ static INFORMATION_SCHEMA_DOMAIN_COLUMNS: &[(&str, &[(&str, &str)])] = &[
 /// answered the base spelling (`text`) where PG answers
 /// `information_schema.sql_identifier`.
 fn apply_information_schema_domains(view: &str, columns: &mut [ColumnSchema]) {
-    // The synth views arrive as `__spg_info_<name>`.
-    let Some(bare) = view.strip_prefix("__spg_info_") else {
-        return;
-    };
-    let Some((_, pairs)) = INFORMATION_SCHEMA_DOMAIN_COLUMNS
-        .iter()
-        .find(|(v, _)| *v == bare)
+    // The synth views arrive as `__spg_info_<name>`; a catalog's own name column stays a name
+    let Some(declared) = view
+        .strip_prefix("__spg_info_")
+        .and_then(crate::info_schema::info_schema_columns)
     else {
         return;
     };
     for c in columns.iter_mut() {
-        let Some((_, domain)) = pairs.iter().find(|(n, _)| *n == c.name) else {
+        if matches!(c.name.as_str(), "attname" | "nspname" | "relname") {
             continue;
+        }
+        // by the type PostgreSQL gives the column, which a synthesized view may hold as text
+        let pg = declared
+            .iter()
+            .find(|d| d.name == c.name)
+            .map_or(c.ty, |d| d.ty);
+        let domain = if YES_OR_NO_COLUMNS.contains(&c.name.as_str()) {
+            "information_schema.yes_or_no"
+        } else {
+            match pg {
+                DataType::Name => "information_schema.sql_identifier",
+                DataType::Int | DataType::SmallInt | DataType::BigInt => {
+                    "information_schema.cardinal_number"
+                }
+                DataType::Timestamptz => "information_schema.time_stamp",
+                DataType::Text | DataType::Varchar(_) => "information_schema.character_data",
+                _ => continue,
+            }
         };
-        c.user_domain_type = Some(alloc::string::String::from(*domain));
-        if let Some((_, base)) = INFORMATION_SCHEMA_DOMAINS.iter().find(|(n, _)| n == domain) {
+        c.user_domain_type = Some(alloc::string::String::from(domain));
+        // the base type, where the rows already hold its values (a bigint stays one)
+        if let Some((_, base, _)) = INFORMATION_SCHEMA_DOMAINS
+            .iter()
+            .find(|(n, ..)| *n == domain)
+            && !matches!(c.ty, DataType::BigInt | DataType::SmallInt)
+        {
             c.ty = *base;
         }
     }
@@ -11322,8 +11312,15 @@ pub(crate) fn is_synthesised_catalog(name: &str, cat: &Catalog) -> bool {
     catalog_relation_columns(name, cat).is_some()
 }
 
+/// An `information_schema` view's columns, each the domain PostgreSQL declares it over.
+pub(crate) fn information_schema_columns(name: &str) -> Option<Vec<ColumnSchema>> {
+    let mut cols = crate::info_schema::info_schema_columns(name)?;
+    apply_information_schema_domains(&alloc::format!("__spg_info_{name}"), &mut cols);
+    Some(cols)
+}
+
 pub(crate) fn catalog_relation_columns(name: &str, cat: &Catalog) -> Option<Vec<ColumnSchema>> {
-    builtin_relations::shape(name, cat)
+    builtin_relations::shape(name)
         .map(<[ColumnSchema]>::to_vec)
         .or_else(|| catalog_relation_columns_built(name, cat))
 }

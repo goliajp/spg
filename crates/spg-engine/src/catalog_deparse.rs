@@ -102,8 +102,7 @@ const VALUE: &str = "VALUE";
 struct Ctx<'a> {
     cols: &'a [ColumnSchema],
     qualify: bool,
-    /// PG's pretty form (`pg_get_constraintdef(…, true)`): the parentheses
-    /// the grammar can put back left out, literals still typed.
+    /// PG's pretty form (`pg_get_constraintdef(…, true)`): optional parens out, literals typed.
     pretty: bool,
     /// A domain's CHECK, whose `VALUE` is a keyword, not a column to quote.
     domain: bool,
@@ -142,6 +141,7 @@ fn pg_literal_type_name(ty: DataType) -> Option<String> {
         DataType::Interval => "interval",
         DataType::Uuid => "uuid",
         DataType::Jsonb => "jsonb",
+        DataType::Name => "name",
         ty if spg_storage::shapeable(ty) => crate::eval::pg_typeof_name_for_datatype(ty)?,
         _ => return None,
     };
@@ -321,7 +321,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 (false, true) => "~~*",
                 (true, true) => "!~~*",
             };
-            let ty = literal_type(expr, cx);
+            let ty = literals::pattern_type(literal_type(expr, cx));
             wrap(
                 format!(
                     "{} {op} {}",

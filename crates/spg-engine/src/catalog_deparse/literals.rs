@@ -61,6 +61,8 @@ fn number_needs_cast(lit: &Literal, target: &str) -> bool {
         && match target {
             "numeric" => !is_exact_decimal,
             "double precision" => true,
+            // an integer constant meeting an oid is coerced to it
+            "oid" => matches!(lit, Literal::Integer(n) if i32::try_from(*n).is_ok()),
             _ => false,
         }
 }
@@ -147,4 +149,10 @@ pub(super) fn constant(e: &Expr, lit: &Literal) -> Option<String> {
         Literal::Numeric { .. } | Literal::NumericBig(_) => crate::default_text::number(e),
         _ => return None,
     })
+}
+
+/// The type a LIKE pattern is printed as, given its operand's: a name matches a text pattern
+/// (`name ~~ text`).
+pub(super) fn pattern_type(operand: Option<String>) -> Option<String> {
+    operand.map(|t| if t == "name" { String::from("text") } else { t })
 }

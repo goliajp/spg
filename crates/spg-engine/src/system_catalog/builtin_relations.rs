@@ -16,10 +16,13 @@ static SHAPES: spin::Once<BTreeMap<&'static str, Vec<ColumnSchema>>> = spin::Onc
 /// shape does not follow what the database holds, and reading it off the
 /// catalog synthesized every row only to drop them (pg_attribute and
 /// pg_class did that for every catalog on every query).
-pub(crate) fn shape(name: &str, cat: &Catalog) -> Option<&'static [ColumnSchema]> {
+/// Worked out on an empty catalog: on the caller's, pg_views renders each view, and a view
+/// over a catalog asks for this shape again while it is being built.
+pub(crate) fn shape(name: &str) -> Option<&'static [ColumnSchema]> {
     let shapes = SHAPES.call_once(|| {
+        let empty = Catalog::default();
         (CATALOG_RELATIONS.iter())
-            .filter_map(|(n, ..)| Some((*n, catalog_relation_columns_built(n, cat)?)))
+            .filter_map(|(n, ..)| Some((*n, catalog_relation_columns_built(n, &empty)?)))
             .collect()
     });
     shapes.get(name).map(Vec::as_slice)
@@ -41,7 +44,7 @@ pub(super) fn all(cat: &Catalog) -> impl Iterator<Item = BuiltinRelation> + '_ {
             oid: *oid,
             relkind,
             namespace: 11,
-            columns: shape(name, cat).map(alloc::borrow::Cow::Borrowed),
+            columns: shape(name).map(alloc::borrow::Cow::Borrowed),
         });
     let info = INFORMATION_SCHEMA_RELATIONS
         .iter()
@@ -50,7 +53,7 @@ pub(super) fn all(cat: &Catalog) -> impl Iterator<Item = BuiltinRelation> + '_ {
             oid: *oid,
             relkind,
             namespace: INFORMATION_SCHEMA_OID,
-            columns: crate::info_schema::info_schema_columns(name).map(alloc::borrow::Cow::Owned),
+            columns: super::information_schema_columns(name).map(alloc::borrow::Cow::Owned),
         });
     catalogs.chain(info)
 }
