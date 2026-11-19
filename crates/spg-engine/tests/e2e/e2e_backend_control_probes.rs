@@ -44,12 +44,13 @@ fn safe_snapshot_blocking_pids_returns_null() {
 }
 
 #[test]
-fn activity_started_at_returns_null() {
+fn activity_started_at_does_not_exist() {
+    // PostgreSQL 18.6 has no such function; its own is pg_stat_get_backend_activity_start
     let mut e = Engine::new();
-    assert!(matches!(
-        first(&mut e, "SELECT pg_stat_get_backend_activity_started_at(1)"),
-        spg_storage::Value::Null
-    ));
+    let err = e
+        .execute("SELECT pg_stat_get_backend_activity_started_at(1)")
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("does not exist"), "{err:?}");
 }
 
 #[test]

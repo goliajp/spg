@@ -202,13 +202,11 @@ impl Engine {
         // the statement's own clock reading, before anything it contains is
         // folded; a re-entrant execute (a trigger's SQL) inherits it
         let _stmt_clock = self.begin_statement();
-        // v7.34 (crash-recovery P0 #2) — row-level redo capture. Arm the
-        // active catalog before dispatch; on success drain the physical
-        // changes into `last_redo` for the embedding layer's WAL, on
-        // failure discard them (a failed statement leaves no redo; the
-        // drain clears the tables' capture buffers either way).
-        // A delta-maintainable materialized view reads the same change
-        // stream, so it enables capture too; `last_redo` stays the WAL's.
+        // v7.34 (crash-recovery P0 #2) — row-level redo capture. Arm the active catalog before
+        // dispatch; on success drain the physical changes into `last_redo` for the embedding
+        // layer's WAL, on failure discard them (a failed statement leaves no redo; the drain clears
+        // the tables' capture buffers either way). A delta-maintainable materialized view reads the
+        // same change stream, so it enables capture too; `last_redo` stays the WAL's.
         let matview_capture = !self.world.matview_maintainable.is_empty();
         // 9.2.0 — a statement sharing the committed database only reads it
         // (outside a transaction, or in one writing in place): no rows to
@@ -220,9 +218,8 @@ impl Engine {
             self.active_catalog_mut().enable_redo_all();
         } else if reads_the_base {
         } else if self.active_catalog().any_redo_capturing() {
-            // 9.1.0 — `drain_redo` now leaves capture on (so the sweep
-            // writes only the tables that captured something), which
-            // makes turning it OFF this statement's job when capture is
+            // 9.1.0 — `drain_redo` now leaves capture on (so the sweep writes only the tables that
+            // captured something), which makes turning it OFF this statement's job when capture is
             // no longer wanted.
             //
             // asked read-only first: `active_catalog_mut` marks a shadow
@@ -230,16 +227,14 @@ impl Engine {
             // the catalog it froze at BEGIN over other connections' commits
             self.active_catalog_mut().disable_redo_all();
         }
-        // behind catch_unwind a panic becomes an `EngineError` after the
-        // tx is rolled back (a no-op under release's `panic = "abort"`)
-        // 9.2.0 — THIS statement's slot. `in_transaction()` asks whether
-        // any connection has one open, and under a steady transactional
-        // load one always has: no autocommit statement was counted.
+        // behind catch_unwind a panic becomes an `EngineError` after the tx is rolled back (a no-op
+        // under release's `panic = "abort"`) 9.2.0 — THIS statement's slot. `in_transaction()` asks
+        // whether any connection has one open, and under a steady transactional load one always
+        // has: no autocommit statement was counted.
         let pre_in_tx = self.tx_catalogs.contains_key(&tx_id);
-        // v7.40.11 — the OK packet's insert id describes THIS statement,
-        // so it is cleared before the statement rather than after: an
-        // UPDATE that follows an INSERT must report no key, and a JDBC
-        // caller turns whatever is here into `getGeneratedKeys()`.
+        // v7.40.11 — the OK packet's insert id describes THIS statement, so it is cleared before
+        // the statement rather than after: an UPDATE that follows an INSERT must report no key, and
+        // a JDBC caller turns whatever is here into `getGeneratedKeys()`.
         self.statement_insert_id
             .store(0, core::sync::atomic::Ordering::Relaxed);
         let mut result = self.execute_inner_catching(sql, cancel);
@@ -275,9 +270,8 @@ impl Engine {
             if !self.world.is_shared() {
                 self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
             }
-            // large-object descriptors die with the transaction that opened
-            // them (this one's slot, not another connection's); numbering
-            // restarts from 0, as PG's does
+            // large-object descriptors die with the transaction that opened them (this one's slot,
+            // not another connection's); numbering restarts from 0, as PG's does
             self.sess_mut().lo_descriptors.clear();
             self.sess_mut().lo_next_fd = 0;
         }
@@ -410,10 +404,9 @@ impl Engine {
     /// statement's own text does — so every row of one INSERT carries the
     /// same timestamp. See [`crate::ddl::eval_runtime_default_free`].
     pub(crate) fn default_now_micros(&self) -> Option<i64> {
-        // Readings already taken, in the order `clock_at` prefers them.
-        // Not `clock_at()` itself: it reads the wall clock for a field
-        // this does not use, and a host whose clock counts its calls
-        // (the slow-query log's test clock) can tell.
+        // Readings already taken, in the order `clock_at` prefers them. Not `clock_at()` itself: it
+        // reads the wall clock for a field this does not use, and a host whose clock counts its
+        // calls (the slow-query log's test clock) can tell.
         self.current_tx
             .and_then(|tx| self.tx_catalogs.get(&tx))
             .and_then(|st| st.xact_start_micros)
@@ -456,9 +449,8 @@ impl Engine {
         let saved_clock = self.clock;
         let saved_fixed = crate::FIXED_CLOCK_MICROS.load(core::sync::atomic::Ordering::Relaxed);
         crate::FIXED_CLOCK_MICROS.store(at_micros, core::sync::atomic::Ordering::Relaxed);
-        // `clock_timestamp()` reads the clock itself rather than the
-        // statement's pinned start, so the clock has to answer the
-        // recorded instant too, not just the statement guard.
+        // `clock_timestamp()` reads the clock itself rather than the statement's pinned start, so
+        // the clock has to answer the recorded instant too, not just the statement guard.
         self.clock = Some(crate::fixed_clock_from_env);
         let out = {
             let _stmt = crate::clock::StatementClock::begin_at(inputs);
@@ -1817,8 +1809,7 @@ impl Engine {
                 .query_stats
                 .lock()
                 .record_with_rows(sql, elapsed, now as u64, row_count);
-            // v6.5.6 — slow-query log: fire callback when elapsed
-            // exceeds the configured floor.
+            // v6.5.6 — slow-query log: fire callback when elapsed exceeds the configured floor.
             if let (Some(threshold), Some(logger)) =
                 (self.slow_query_threshold_us(), self.slow_query_logger)
                 && elapsed >= threshold
@@ -1854,8 +1845,7 @@ impl Engine {
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         self.ran_as_rollback = false;
-        // v7.39 (round 298) — ask THIS transaction, not "is any
-        // transaction anywhere aborted".
+        // v7.39 (round 298) — ask THIS transaction, not "is any transaction anywhere aborted".
         if self.current_tx_aborted() {
             match stmt {
                 Statement::Rollback | Statement::RollbackToSavepoint(_) => {}
@@ -2353,6 +2343,10 @@ impl Engine {
                 {
                     self.freeze_constraint_names(&key);
                 }
+                if let Some(t) = self.active_catalog().get_written(&name, qualified) {
+                    let key = t.schema().name.clone();
+                    self.note_index_builds(&key, None);
+                }
                 self.sync_index_oids();
                 Ok(result)
             }
@@ -2696,8 +2690,10 @@ impl Engine {
                     self.require_no_transaction_block("CREATE INDEX CONCURRENTLY")?;
                 }
                 let key = self.target_key(&s.table, s.table_qualified);
+                let marks = self.index_count(&key);
                 let result = crate::maintenance_path::during(|| self.exec_create_index(s))
                     .map_err(|e| e.on_table(&key))?;
+                self.note_index_builds(&key, marks);
                 self.sync_index_oids();
                 Ok(result)
             }
@@ -2989,7 +2985,9 @@ impl Engine {
             }
             Statement::AlterTable(s) => {
                 let key = self.target_key(&s.name, true);
+                let marks = self.index_count(&key);
                 let result = self.exec_alter_table(s).map_err(|e| e.on_table(&key))?;
+                self.note_index_builds(&key, marks);
                 self.sync_index_oids();
                 Ok(result)
             }

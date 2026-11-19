@@ -23,8 +23,6 @@ fn stat_probes_return_null() {
         "pg_stat_get_slru('SUBTRANS')",
         "pg_stat_get_progress_info('VACUUM')",
         "pg_stat_get_wal_senders()",
-        "pg_stat_get_wal_receivers()",
-        "pg_stat_get_client_addr(1)",
     ] {
         let sql = format!("SELECT {f}");
         assert!(

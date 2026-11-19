@@ -80,12 +80,12 @@ pub(crate) fn synth_pg_namespace(
             owner("information_schema"),
             acl("information_schema"),
         ]),
-        // v7.39 (round 661) — F34. SPG answers 86 functions PG18 does not
+        // v7.39 (round 661) — F34. SPG answers 44 functions PG18 does not
         // have: the MySQL-dialect family, four `spg_*` of its own, the
-        // extension families (uuid-ossp, pg_trgm, pg_prewarm) and fifty
-        // `pg_*` names PG never had — `pg_stat_get_idx_scan` against PG's
-        // `pg_stat_get_numscans`, `pg_start_backup` which PG15 removed.
-        // Every one of them is callable (measured, 86/86), so removing the
+        // extension families (uuid-ossp, pg_trgm, pg_prewarm) and fifteen
+        // `pg_*` names PG never had — `pg_start_backup`, which PG15 removed.
+        // (9.2.0 dropped the 55 `pg_stat_get_*` names PG never had.)
+        // Every one of them is callable, so removing the
         // rows would cost discoverability; leaving them at
         // `pronamespace = 11` claims PostgreSQL provides them, which is the
         // same lie round 653 refused when it kept 149 dialect names OUT of

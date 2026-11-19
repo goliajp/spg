@@ -31,24 +31,3 @@ fn function_stat_probes_return_zero() {
         }
     }
 }
-
-#[test]
-fn slru_stat_probes_return_zero() {
-    let mut e = Engine::new();
-    for f in &[
-        "pg_stat_get_slru_blks_zeroed('SUBTRANS')",
-        "pg_stat_get_slru_blks_hit('SUBTRANS')",
-        "pg_stat_get_slru_blks_read('SUBTRANS')",
-        "pg_stat_get_slru_blks_written('SUBTRANS')",
-        "pg_stat_get_slru_blks_exists('SUBTRANS')",
-        "pg_stat_get_slru_flushes('SUBTRANS')",
-        "pg_stat_get_slru_truncates('SUBTRANS')",
-        "pg_stat_get_slru_stat_reset_time('SUBTRANS')",
-    ] {
-        let sql = format!("SELECT {f}");
-        match first(&mut e, &sql) {
-            spg_storage::Value::BigInt(0) => {}
-            other => panic!("SELECT {f}: got {other:?}"),
-        }
-    }
-}

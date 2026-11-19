@@ -125,6 +125,7 @@ mod immutable_fn;
 mod implicit_alias;
 mod index_access;
 mod index_def;
+mod index_scans;
 mod info_schema;
 mod info_schema_columns;
 mod insert_subqueries;
@@ -2844,10 +2845,9 @@ impl Engine {
         // 9.2.0 — and what its statements noted while they waited.
         self.clear_epq_of_session(id);
         self.clear_wait_note_of(id);
-        // v7.39 (round 436) — a TEMPORARY table dies with its session, in
-        // both PG and MySQL, and so (round 469) do TEMPORARY sequences and
-        // views, which PG also drops at backend exit. Done before the
-        // session's state goes, since that is what knows what it owns.
+        // v7.39 (round 436) — a TEMPORARY table dies with its session, in both PG and MySQL, and so
+        // (round 469) do TEMPORARY sequences and views, which PG also drops at backend exit. Done
+        // before the session's state goes, since that is what knows what it owns.
         let slot = if id == 0 {
             None
         } else {

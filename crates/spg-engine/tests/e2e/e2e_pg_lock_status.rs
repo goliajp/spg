@@ -15,17 +15,10 @@ fn first(e: &mut Engine, sql: &str) -> spg_storage::Value<'static> {
 #[test]
 fn lock_and_progress_probes_return_null() {
     let mut e = Engine::new();
-    for f in &[
-        "pg_lock_status()",
-        "pg_stat_get_progress_command(1)",
-        "pg_stat_get_progress_relid(1)",
-        "pg_stat_get_progress_datid(1)",
-        "pg_stat_get_progress_pid(1)",
-    ] {
-        let sql = format!("SELECT {f}");
-        assert!(
-            matches!(first(&mut e, &sql), spg_storage::Value::Null),
-            "SELECT {f} should be NULL"
-        );
-    }
+    let f = "pg_lock_status()";
+    let sql = format!("SELECT {f}");
+    assert!(
+        matches!(first(&mut e, &sql), spg_storage::Value::Null),
+        "SELECT {f} should be NULL"
+    );
 }

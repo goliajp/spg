@@ -16,14 +16,7 @@ fn first(e: &mut Engine, sql: &str) -> spg_storage::Value<'static> {
 #[test]
 fn setof_probes_return_null() {
     let mut e = Engine::new();
-    for f in &[
-        "pg_stat_get_wal()",
-        "pg_stat_get_io()",
-        "pg_stat_get_activity_start_time(1)",
-        "pg_stat_get_backend_query_start(1)",
-        "pg_stat_get_backend_leader_pid(1)",
-        "pg_stat_get_backend_pid_by_activity_start('2020-01-01')",
-    ] {
+    for f in &["pg_stat_get_wal()", "pg_stat_get_io()"] {
         let sql = format!("SELECT {f}");
         assert!(
             matches!(first(&mut e, &sql), spg_storage::Value::Null),
@@ -35,15 +28,11 @@ fn setof_probes_return_null() {
 #[test]
 fn recovery_prefetch_probes_return_zero() {
     let mut e = Engine::new();
-    for f in &[
-        "pg_stat_get_recovery_prefetch()",
-        "pg_stat_get_recovery_prefetch_reset_time()",
-    ] {
-        let sql = format!("SELECT {f}");
-        match first(&mut e, &sql) {
-            spg_storage::Value::BigInt(0) => {}
-            other => panic!("SELECT {f}: got {other:?}"),
-        }
+    let f = "pg_stat_get_recovery_prefetch()";
+    let sql = format!("SELECT {f}");
+    match first(&mut e, &sql) {
+        spg_storage::Value::BigInt(0) => {}
+        other => panic!("SELECT {f}: got {other:?}"),
     }
 }
 

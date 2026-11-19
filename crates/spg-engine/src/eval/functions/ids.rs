@@ -159,31 +159,25 @@ ids! {
     pg_sequence_last_value pg_sequence_parameters pg_show_replication_origin_status
     pg_size_bytes pg_size_pretty pg_sleep pg_sleep_for pg_sleep_until pg_snapshot_xip
     pg_snapshot_xmax pg_snapshot_xmin pg_start_backup pg_stat_clear_snapshot pg_stat_file
-    pg_stat_force_next_flush pg_stat_get_activity pg_stat_get_activity_start_time
-    pg_stat_get_analyze_count pg_stat_get_archiver_archived_count
-    pg_stat_get_archiver_failed_count pg_stat_get_archiver_last_archived_time
-    pg_stat_get_archiver_last_archived_wal pg_stat_get_archiver_last_failed_time
-    pg_stat_get_archiver_last_failed_wal pg_stat_get_archiver_stat_reset_time
+    pg_stat_force_next_flush pg_stat_get_activity
+    pg_stat_get_analyze_count
     pg_stat_get_autoanalyze_count pg_stat_get_autovacuum_count pg_stat_get_backend_activity
-    pg_stat_get_backend_activity_start pg_stat_get_backend_activity_started_at
+    pg_stat_get_backend_activity_start
     pg_stat_get_backend_client_addr pg_stat_get_backend_client_port pg_stat_get_backend_dbid
-    pg_stat_get_backend_idset pg_stat_get_backend_leader_pid pg_stat_get_backend_pid
-    pg_stat_get_backend_pid_by_activity_start pg_stat_get_backend_query_start
-    pg_stat_get_backend_role pg_stat_get_backend_start pg_stat_get_backend_subxact
+    pg_stat_get_backend_idset pg_stat_get_backend_pid
+    pg_stat_get_backend_start pg_stat_get_backend_subxact
     pg_stat_get_backend_userid pg_stat_get_backend_wait_event
     pg_stat_get_backend_wait_event_type pg_stat_get_backend_xact_start
-    pg_stat_get_bgwriter_buf_written_checkpoints pg_stat_get_bgwriter_buf_written_clean
-    pg_stat_get_bgwriter_maxwritten_clean pg_stat_get_bgwriter_requested_checkpoints
-    pg_stat_get_bgwriter_stat_reset_time pg_stat_get_bgwriter_timed_checkpoints
+    pg_stat_get_bgwriter_buf_written_clean
+    pg_stat_get_bgwriter_maxwritten_clean
+    pg_stat_get_bgwriter_stat_reset_time
     pg_stat_get_blocks_fetched pg_stat_get_blocks_hit pg_stat_get_buf_alloc
-    pg_stat_get_buf_fsync_backend pg_stat_get_buf_written_backend
-    pg_stat_get_checkpoint_sync_time pg_stat_get_checkpoint_write_time
     pg_stat_get_checkpointer_buffers_written pg_stat_get_checkpointer_num_requested
     pg_stat_get_checkpointer_num_timed pg_stat_get_checkpointer_restartpoints_performed
     pg_stat_get_checkpointer_restartpoints_requested
     pg_stat_get_checkpointer_restartpoints_timed pg_stat_get_checkpointer_stat_reset_time
     pg_stat_get_checkpointer_sync_time pg_stat_get_checkpointer_write_time
-    pg_stat_get_client_addr pg_stat_get_db_active_time pg_stat_get_db_blk_read_time
+    pg_stat_get_db_active_time pg_stat_get_db_blk_read_time
     pg_stat_get_db_blk_write_time pg_stat_get_db_blocks_fetched pg_stat_get_db_blocks_hit
     pg_stat_get_db_checksum_failures pg_stat_get_db_checksum_last_failure
     pg_stat_get_db_conflict_all pg_stat_get_db_conflict_bufferpin pg_stat_get_db_conflict_lock
@@ -196,28 +190,24 @@ ids! {
     pg_stat_get_db_tuples_fetched pg_stat_get_db_tuples_inserted pg_stat_get_db_tuples_returned
     pg_stat_get_db_tuples_updated pg_stat_get_db_xact_commit pg_stat_get_db_xact_rollback
     pg_stat_get_dead_tuples pg_stat_get_function_calls pg_stat_get_function_self_time
-    pg_stat_get_function_total_time pg_stat_get_idx_scan pg_stat_get_idx_tup_fetch
-    pg_stat_get_idx_tup_read pg_stat_get_ins_since_vacuum pg_stat_get_io
+    pg_stat_get_function_total_time
+    pg_stat_get_ins_since_vacuum pg_stat_get_io
     pg_stat_get_last_analyze_time pg_stat_get_last_autoanalyze_time
-    pg_stat_get_last_autovacuum_time pg_stat_get_last_idx_scan pg_stat_get_last_scan
-    pg_stat_get_last_vacuum_time pg_stat_get_lastidxscan pg_stat_get_lastscan
+    pg_stat_get_last_autovacuum_time
+    pg_stat_get_last_vacuum_time pg_stat_get_lastscan
     pg_stat_get_live_tuples pg_stat_get_mod_since_analyze pg_stat_get_numscans
-    pg_stat_get_progress_command pg_stat_get_progress_datid pg_stat_get_progress_info
-    pg_stat_get_progress_info_start pg_stat_get_progress_pid pg_stat_get_progress_relid
-    pg_stat_get_recovery_prefetch pg_stat_get_recovery_prefetch_reset_time
-    pg_stat_get_replication_slot pg_stat_get_seq_scan pg_stat_get_seq_scan_pos
-    pg_stat_get_seq_tup_read pg_stat_get_slru pg_stat_get_slru_blks_exists
-    pg_stat_get_slru_blks_hit pg_stat_get_slru_blks_read pg_stat_get_slru_blks_written
-    pg_stat_get_slru_blks_zeroed pg_stat_get_slru_flushes pg_stat_get_slru_stat_reset_time
-    pg_stat_get_slru_truncates pg_stat_get_snapshot_timestamp
-    pg_stat_get_stat_snapshot_timestamp pg_stat_get_subscription pg_stat_get_subscription_stats
-    pg_stat_get_tid_scan_pos pg_stat_get_tuples_deleted pg_stat_get_tuples_fetched
+    pg_stat_get_progress_info
+    pg_stat_get_recovery_prefetch
+    pg_stat_get_replication_slot
+    pg_stat_get_slru
+    pg_stat_get_snapshot_timestamp
+    pg_stat_get_subscription pg_stat_get_subscription_stats
+    pg_stat_get_tuples_deleted pg_stat_get_tuples_fetched
     pg_stat_get_tuples_hot_updated pg_stat_get_tuples_inserted
     pg_stat_get_tuples_newpage_updated pg_stat_get_tuples_returned pg_stat_get_tuples_updated
-    pg_stat_get_vacuum_count pg_stat_get_wal pg_stat_get_wal_buffers_full pg_stat_get_wal_bytes
-    pg_stat_get_wal_fpi pg_stat_get_wal_receivers pg_stat_get_wal_records
-    pg_stat_get_wal_senders pg_stat_get_wal_sync pg_stat_get_wal_sync_time pg_stat_get_wal_write
-    pg_stat_get_wal_write_time pg_stat_get_xact_blocks_fetched pg_stat_get_xact_blocks_hit
+    pg_stat_get_vacuum_count pg_stat_get_wal
+    pg_stat_get_wal_senders
+    pg_stat_get_xact_blocks_fetched pg_stat_get_xact_blocks_hit
     pg_stat_get_xact_function_calls pg_stat_get_xact_function_self_time
     pg_stat_get_xact_function_total_time pg_stat_get_xact_numscans
     pg_stat_get_xact_tuples_deleted pg_stat_get_xact_tuples_fetched

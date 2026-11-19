@@ -1751,26 +1751,9 @@ fn apply_builtin_arms(
         // pg_stat_get_wal_* + pg_stat_get_archiver families.
         // Aggregate cluster-wide counter probes emitted by
         // postgres_exporter's default scrape.
-        ids::pg_stat_get_bgwriter_timed_checkpoints
-        | ids::pg_stat_get_bgwriter_requested_checkpoints
-        | ids::pg_stat_get_bgwriter_buf_written_checkpoints
-        | ids::pg_stat_get_bgwriter_buf_written_clean
+        ids::pg_stat_get_bgwriter_buf_written_clean
         | ids::pg_stat_get_bgwriter_maxwritten_clean
-        | ids::pg_stat_get_buf_written_backend
-        | ids::pg_stat_get_buf_fsync_backend
         | ids::pg_stat_get_buf_alloc
-        | ids::pg_stat_get_checkpoint_write_time
-        | ids::pg_stat_get_checkpoint_sync_time
-        | ids::pg_stat_get_wal_records
-        | ids::pg_stat_get_wal_fpi
-        | ids::pg_stat_get_wal_bytes
-        | ids::pg_stat_get_wal_buffers_full
-        | ids::pg_stat_get_wal_write
-        | ids::pg_stat_get_wal_sync
-        | ids::pg_stat_get_wal_write_time
-        | ids::pg_stat_get_wal_sync_time
-        | ids::pg_stat_get_archiver_archived_count
-        | ids::pg_stat_get_archiver_failed_count
         | ids::pg_stat_get_blocks_fetched
         | ids::pg_stat_get_blocks_hit
         | ids::pg_stat_get_xact_tuples_inserted
@@ -1784,10 +1767,7 @@ fn apply_builtin_arms(
         | ids::pg_stat_get_xact_blocks_fetched
         | ids::pg_stat_get_xact_blocks_hit => Ok(Value::BigInt(0)),
         // Timestamp-shaped ones.
-        ids::pg_stat_get_bgwriter_stat_reset_time
-        | ids::pg_stat_get_archiver_last_archived_time
-        | ids::pg_stat_get_archiver_last_failed_time
-        | ids::pg_stat_get_archiver_stat_reset_time => Ok(Value::Null),
+        ids::pg_stat_get_bgwriter_stat_reset_time => Ok(Value::Null),
         ids::pg_stat_get_last_analyze_time
         | ids::pg_stat_get_last_autoanalyze_time
         | ids::pg_stat_get_last_vacuum_time
@@ -1812,10 +1792,6 @@ fn apply_builtin_arms(
             Ok(relation_stats::relation_stat(id, oid_arg(args.first()), ctx).unwrap_or(Value::Null))
         }
         // Text-shaped ones.
-        ids::pg_stat_get_archiver_last_archived_wal
-        | ids::pg_stat_get_archiver_last_failed_wal => {
-            Ok(Value::text::<String>(String::new()))
-        }
         // v7.37.17 (17.6 siblings) — pg_stat_get_db_* family.
         // Per-database counter probes; postgres_exporter emits
         // these in the "high cardinality" scrape mode. Return
@@ -1860,7 +1836,7 @@ fn apply_builtin_arms(
         // detect frozen stats. Return the 2020-01-01 anchor
         // consistent with pg_backend_start_time; v7.38 wall-clock
         // plumbing replaces this with a real per-scrape timestamp.
-        ids::pg_stat_get_snapshot_timestamp | ids::pg_stat_get_stat_snapshot_timestamp => {
+        ids::pg_stat_get_snapshot_timestamp => {
             const ANCHOR_2020_UTC: i64 = 1_577_836_800_000_000;
             Ok(Value::Timestamp(ANCHOR_2020_UTC))
         }
@@ -8644,10 +8620,9 @@ fn apply_builtin_arms(
         | ids::pg_stat_get_progress_info => Ok(Value::Null),
         // pg_stat_get_wal_senders / _receivers — return NULL for
         // scalar surface; row surface via pg_stat_replication view.
-        ids::pg_stat_get_wal_senders | ids::pg_stat_get_wal_receivers => Ok(Value::Null),
+        ids::pg_stat_get_wal_senders => Ok(Value::Null),
         // pg_stat_get_backend_client_addr fallback (v7.37.17 slice
         // handled parent; keep alt name too).
-        ids::pg_stat_get_client_addr => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — PG 16+ pg_input_is_valid(
         // text, type_name) probes whether a text value can be
         // parsed as the given type. Real implementation attempts
@@ -9926,9 +9901,6 @@ fn apply_builtin_arms(
         // has no session-blocking model yet; return NULL / false.
         ids::pg_isolation_test_session_is_blocked => Ok(Value::Bool(false)),
         ids::pg_safe_snapshot_blocking_pids => Ok(Value::Null),
-        // pg_stat_get_backend_activity_started_at etc — variants of
-        // the activity_start probe (alt spellings by tooling).
-        ids::pg_stat_get_backend_activity_started_at => Ok(Value::Null),
         // pg_terminate_backend can take (int, int) too (PG 14+
         // with timeout arg). Original arm handles the 1-arg form.
         ids::pg_terminate_backend_with_timeout => Ok(Value::Bool(true)),
@@ -17168,37 +17140,17 @@ fn apply_builtin_arms(
             }
             Ok(Value::BigInt(!crc as i64))
         }
-        // v7.37.17 — spellings PostgreSQL 18 has no function under
-        ids::pg_stat_get_last_scan
-        | ids::pg_stat_get_last_idx_scan
-        | ids::pg_stat_get_lastidxscan => Ok(Value::Null),
-        // pg_stat_get_backend_userid variant (with real userid arg).
-        // Already covered above; keep alt spelling.
-        ids::pg_stat_get_backend_role => Ok(Value::Null),
-        // pg_stat_get_seq_scan_pos / _tid_scan — scan-position counters
-        ids::pg_stat_get_seq_scan_pos | ids::pg_stat_get_tid_scan_pos => {
-            Ok(Value::BigInt(0))
-        }
-        // pg_stat_get_seq_tup_read / _idx_tup_fetch — tuple accessors
-        // for per-table stat views.
-        ids::pg_stat_get_seq_tup_read | ids::pg_stat_get_idx_tup_fetch | ids::pg_stat_get_idx_tup_read
-        | ids::pg_stat_get_idx_scan | ids::pg_stat_get_seq_scan => Ok(Value::BigInt(0)),
         // v7.37.17 (17.6 siblings) — pg_stat_get_wal / pg_stat_get_io
         // aggregate probes (PG 14+ / 16+). Both are SETOF probes;
         // scalar-surface NULL.
         ids::pg_stat_get_wal
-        | ids::pg_stat_get_io
-        | ids::pg_stat_get_activity_start_time
-        | ids::pg_stat_get_backend_query_start
-        | ids::pg_stat_get_backend_leader_pid
-        | ids::pg_stat_get_backend_pid_by_activity_start => Ok(Value::Null),
+        | ids::pg_stat_get_io => Ok(Value::Null),
         // pg_get_backend_memory_contexts / pg_backend_memory_contexts
         // covered separately as _memory_contexts.
         //
         // v7.37.17 (17.6 siblings) — pg_stat_get_recovery_prefetch:
         // recovery-prefetch tuning stats (PG 15+).
-        ids::pg_stat_get_recovery_prefetch
-        | ids::pg_stat_get_recovery_prefetch_reset_time => Ok(Value::BigInt(0)),
+        ids::pg_stat_get_recovery_prefetch => Ok(Value::BigInt(0)),
         // v7.37.17 (17.6 siblings) — pg_stat_get_checkpointer_*:
         // separate checkpointer stats view (PG 17+).
         ids::pg_stat_get_checkpointer_num_timed
@@ -17220,26 +17172,10 @@ fn apply_builtin_arms(
         | ids::pg_stat_get_xact_function_calls
         | ids::pg_stat_get_xact_function_total_time
         | ids::pg_stat_get_xact_function_self_time => Ok(Value::BigInt(0)),
-        // v7.37.17 (17.6 siblings) — pg_stat_get_slru_blks_zeroed /
-        // _blks_hit / _blks_read family. Buffer stats. All 0.
-        ids::pg_stat_get_slru_blks_zeroed
-        | ids::pg_stat_get_slru_blks_hit
-        | ids::pg_stat_get_slru_blks_read
-        | ids::pg_stat_get_slru_blks_written
-        | ids::pg_stat_get_slru_blks_exists
-        | ids::pg_stat_get_slru_flushes
-        | ids::pg_stat_get_slru_truncates
-        | ids::pg_stat_get_slru_stat_reset_time => Ok(Value::BigInt(0)),
         // v7.37.17 (17.6 siblings) — pg_lock_status / pg_locks
         // sibling probes. Return NULL until real lock tracking
         // threads with v7.38 MVCC.
         ids::pg_lock_status => Ok(Value::Null),
-        // pg_stat_get_progress_command emits the command name for
-        // an in-progress background operation. NULL when idle.
-        ids::pg_stat_get_progress_command
-        | ids::pg_stat_get_progress_relid
-        | ids::pg_stat_get_progress_datid
-        | ids::pg_stat_get_progress_pid => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — recovery-control probes.
         // Streaming-replica orchestration tools (patroni, repmgr)
         // emit these.
@@ -17250,11 +17186,6 @@ fn apply_builtin_arms(
         ids::pg_get_wal_replay_pause_state => {
             Ok(Value::text::<String>("not paused".into()))
         }
-        // pg_stat_get_progress_info takes a text arg naming the
-        // progress view (VACUUM/CLUSTER/CREATE_INDEX/ANALYZE/
-        // BASEBACKUP/COPY). Already handled above via NULL; keep
-        // the alt spelling for pg_stat_get_progress_info_start.
-        ids::pg_stat_get_progress_info_start => Ok(Value::Null),
         // pg_get_wait_event_type / _name — resolve wait event to
         // its category / description. Return the text.
         ids::pg_get_wait_event_type => Ok(Value::text::<String>("Client".into())),

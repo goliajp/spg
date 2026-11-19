@@ -1770,8 +1770,15 @@ impl Engine {
                             initially_deferred: timing.1,
                         },
                     );
-                    // PK implies NOT NULL on referenced cols.
+                    // PK implies NOT NULL on its columns, which PG checks with a scan of its own
                     if is_pk {
+                        let cols = &table.schema().columns;
+                        if positions
+                            .iter()
+                            .any(|p| cols.get(*p).is_some_and(|c| c.nullable))
+                        {
+                            table.note_seq_scan();
+                        }
                         for p in &positions {
                             if let Some(c) = table.schema_mut().columns.get_mut(*p) {
                                 c.nullable = false;
@@ -1817,9 +1824,8 @@ impl Engine {
                 // the rows already there are scanned unless NOT VALID, and
                 // one breaking the predicate refuses the whole ALTER
                 if !not_valid {
-                    // The name PG puts in the message is the one the
-                    // constraint would end up with, dedup suffix included,
-                    // so ask for the whole prospective list and take the
+                    // The name PG puts in the message is the one the constraint would end up with,
+                    // dedup suffix included, so ask for the whole prospective list and take the
                     // entry the new one occupies.
                     let mut prospective = table.schema().checks.clone();
                     prospective.push(spg_storage::CheckConstraint {
@@ -1899,10 +1905,9 @@ impl Engine {
                 method,
                 elements,
             } => {
-                // v7.39 (round 210/211) — ALTER TABLE ADD EXCLUDE. Resolve
-                // element columns to positions and synthesise PG's
-                // `<table>_<col…>_excl` name (ALL element columns joined by
-                // `_`, e.g. `book_room_during_excl`) when unnamed.
+                // v7.39 (round 210/211) — ALTER TABLE ADD EXCLUDE. Resolve element columns to
+                // positions and synthesise PG's `<table>_<col…>_excl` name (ALL element columns
+                // joined by `_`, e.g. `book_room_during_excl`) when unnamed.
                 let mut els = Vec::with_capacity(elements.len());
                 let cols_joined = elements
                     .iter()
@@ -1983,10 +1988,9 @@ impl Engine {
         if_exists: bool,
         cascade: bool,
     ) -> Result<(), EngineError> {
-        // RESTRICT (the default) refuses what depends on the column;
-        // CASCADE removes it first.
-        // a view that reads this column is refused as PostgreSQL refuses
-        // it; before the borrow below, because the check reads the catalog
+        // RESTRICT (the default) refuses what depends on the column; CASCADE removes it first. a
+        // view that reads this column is refused as PostgreSQL refuses it; before the borrow below,
+        // because the check reads the catalog
         if !cascade {
             let readers = self.views_reading(tbl, &column);
             if !readers.is_empty() {
@@ -2027,14 +2031,12 @@ impl Engine {
             .schema_mut()
             .foreign_keys
             .retain(|fk| !fk.local_columns.contains(&col_pos));
-        // v7.38.2 (sentori report 5) — PG's ALTER TABLE rule: "Indexes
-        // and table constraints involving the column will be
-        // automatically dropped as well." A CHECK left behind after its
-        // column made the table permanently un-insertable (every later
-        // INSERT hit ColumnNotFound on the ghost column). Any CHECK
-        // whose expression references the dropped column goes with it;
-        // an expression we can't parse can't be evaluated either way,
-        // so it is kept untouched.
+        // v7.38.2 (sentori report 5) — PG's ALTER TABLE rule: "Indexes and table constraints
+        // involving the column will be automatically dropped as well." A CHECK left behind after
+        // its column made the table permanently un-insertable (every later INSERT hit
+        // ColumnNotFound on the ghost column). Any CHECK whose expression references the dropped
+        // column goes with it; an expression we can't parse can't be evaluated either way, so it is
+        // kept untouched.
         let dropped = table.schema().columns[col_pos].name.clone();
         table.schema_mut().checks.retain(|chk| {
             let Ok(expr) = spg_sql::parser::parse_expression(&chk.expr) else {
@@ -2052,12 +2054,10 @@ impl Engine {
             );
             !involves
         });
-        // 9.0.0 — and every index whose key EXPRESSION or predicate reads
-        // the column, as PG does (measured on 18.6: `(p, lower(a || b))`
-        // goes with `b`). Storage drops an index by the positions it keys
-        // on, which never includes a column only an expression names, so
-        // the index stayed and every later INSERT failed on the ghost
-        // column.
+        // 9.0.0 — and every index whose key EXPRESSION or predicate reads the column, as PG does
+        // (measured on 18.6: `(p, lower(a || b))` goes with `b`). Storage drops an index by the
+        // positions it keys on, which never includes a column only an expression names, so the
+        // index stayed and every later INSERT failed on the ghost column.
         let reads_dropped = |src: &str| {
             spg_sql::parser::parse_expression(src).is_ok_and(|expr| {
                 let mut involves = false;

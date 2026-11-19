@@ -16,14 +16,10 @@ fn first(e: &mut Engine, sql: &str) -> spg_storage::Value<'static> {
 #[test]
 fn snapshot_timestamp_returns_timestamp() {
     let mut e = Engine::new();
-    for f in &[
-        "pg_stat_get_snapshot_timestamp()",
-        "pg_stat_get_stat_snapshot_timestamp()",
-    ] {
-        let sql = format!("SELECT {f}");
-        match first(&mut e, &sql) {
-            spg_storage::Value::Timestamp(_) => {}
-            other => panic!("SELECT {f}: expected Timestamp, got {other:?}"),
-        }
+    let f = "pg_stat_get_snapshot_timestamp()";
+    let sql = format!("SELECT {f}");
+    match first(&mut e, &sql) {
+        spg_storage::Value::Timestamp(_) => {}
+        other => panic!("SELECT {f}: expected Timestamp, got {other:?}"),
     }
 }

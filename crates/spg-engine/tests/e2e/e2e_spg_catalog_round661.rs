@@ -75,8 +75,9 @@ fn round661_pg_catalog_claims_only_what_pg_has() {
         ),
         // 9.0.0 — eight, not ten: an extension's functions live in the
         // schema the extension was installed into, which is where PG 18.6
-        // puts them, not in SPG's own `pg_spg`.
-        "8"
+        // puts them, not in SPG's own `pg_spg`. 9.2.0 — seven:
+        // `pg_stat_get_idx_scan`, a name PG never had, is no function now.
+        "7"
     );
     // The two that left `pg_spg` are in `public`, where CREATE EXTENSION
     // put them — the same place PG 18.6 reports them from.

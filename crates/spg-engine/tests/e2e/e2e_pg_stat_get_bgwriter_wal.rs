@@ -17,26 +17,9 @@ fn first(e: &mut Engine, sql: &str) -> spg_storage::Value<'static> {
 fn bgwriter_and_wal_counters_return_zero() {
     let mut e = Engine::new();
     for f in &[
-        "pg_stat_get_bgwriter_timed_checkpoints()",
-        "pg_stat_get_bgwriter_requested_checkpoints()",
-        "pg_stat_get_bgwriter_buf_written_checkpoints()",
         "pg_stat_get_bgwriter_buf_written_clean()",
         "pg_stat_get_bgwriter_maxwritten_clean()",
-        "pg_stat_get_buf_written_backend()",
-        "pg_stat_get_buf_fsync_backend()",
         "pg_stat_get_buf_alloc()",
-        "pg_stat_get_checkpoint_write_time()",
-        "pg_stat_get_checkpoint_sync_time()",
-        "pg_stat_get_wal_records()",
-        "pg_stat_get_wal_fpi()",
-        "pg_stat_get_wal_bytes()",
-        "pg_stat_get_wal_buffers_full()",
-        "pg_stat_get_wal_write()",
-        "pg_stat_get_wal_sync()",
-        "pg_stat_get_wal_write_time()",
-        "pg_stat_get_wal_sync_time()",
-        "pg_stat_get_archiver_archived_count()",
-        "pg_stat_get_archiver_failed_count()",
     ] {
         let sql = format!("SELECT {f}");
         match first(&mut e, &sql) {
@@ -82,9 +65,6 @@ fn timestamp_probes_return_null() {
     let mut e = Engine::new();
     for f in &[
         "pg_stat_get_bgwriter_stat_reset_time()",
-        "pg_stat_get_archiver_last_archived_time()",
-        "pg_stat_get_archiver_last_failed_time()",
-        "pg_stat_get_archiver_stat_reset_time()",
         "pg_stat_get_last_analyze_time(1)",
         "pg_stat_get_last_autoanalyze_time(1)",
         "pg_stat_get_last_vacuum_time(1)",
@@ -95,20 +75,5 @@ fn timestamp_probes_return_null() {
             matches!(first(&mut e, &sql), spg_storage::Value::Null),
             "SELECT {f} should be NULL"
         );
-    }
-}
-
-#[test]
-fn archiver_wal_text_probes_return_empty() {
-    let mut e = Engine::new();
-    for f in &[
-        "pg_stat_get_archiver_last_archived_wal()",
-        "pg_stat_get_archiver_last_failed_wal()",
-    ] {
-        let sql = format!("SELECT {f}");
-        match first(&mut e, &sql) {
-            spg_storage::Value::Text(s) => assert_eq!(s.as_ref().len(), 0),
-            other => panic!("SELECT {f}: expected empty Text, got {other:?}"),
-        }
     }
 }
