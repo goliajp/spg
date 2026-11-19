@@ -202,11 +202,10 @@ pub(super) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>,
                 kind,
             },
         ) => {
-            // v7.38.19 — negating an infinity gives the other one, and
-            // it must be answered BEFORE the arithmetic: the fields hold
-            // `i64::MIN` for `-infinity`, whose negation overflows, so
-            // the finite path answered "INTERVAL overflows on unary -"
-            // for a value PostgreSQL simply flips.
+            // v7.38.19 — negating an infinity gives the other one, and it must be answered BEFORE
+            // the arithmetic: the fields hold `i64::MIN` for `-infinity`, whose negation overflows,
+            // so the finite path answered "INTERVAL overflows on unary -" for a value PostgreSQL
+            // simply flips.
             use spg_storage::IntervalKind as K;
             match kind {
                 K::PosInf | K::NegInf => {
@@ -330,10 +329,9 @@ fn values_not_distinct(l: &Value<'_>, r: &Value<'_>) -> bool {
     match (l, r) {
         (Value::Null, Value::Null) => true,
         (Value::Null, _) | (_, Value::Null) => false,
-        // v7.38 (read01) — "not distinct" is the type's `=` semantics, not a
-        // representation-exact match, so `1 IS NOT DISTINCT FROM 1.0` is true
-        // (int and numeric compare equal) like PG. Fall back to structural
-        // equality only for types `compare` cannot order.
+        // v7.38 (read01) — "not distinct" is the type's `=` semantics, not a representation-exact
+        // match, so `1 IS NOT DISTINCT FROM 1.0` is true (int and numeric compare equal) like PG.
+        // Fall back to structural equality only for types `compare` cannot order.
         _ => match compare(BinOp::Eq, l, r) {
             Ok(Value::Bool(b)) => b,
             _ => l == r,
@@ -440,10 +438,7 @@ fn and_3vl_by_ref(l: &Value<'_>, r: &Value<'_>) -> Value<'static> {
 }
 
 fn or_3vl_by_ref(l: &Value<'_>, r: &Value<'_>) -> Value<'static> {
-    // TRUE OR _   = TRUE
-    // _ OR TRUE   = TRUE
-    // NULL OR FALSE/NULL = NULL
-    // FALSE OR FALSE = FALSE
+    // TRUE OR _ = TRUE _ OR TRUE = TRUE NULL OR FALSE/NULL = NULL FALSE OR FALSE = FALSE
     match (l, r) {
         (Value::Bool(true), _) | (_, Value::Bool(true)) => Value::Bool(true),
         (Value::Bool(false), Value::Bool(false)) => Value::Bool(false),
@@ -478,10 +473,9 @@ fn apply_native(
     // a range beside a multirange is the one-element multirange holding it, for the
     // containment, overlap and positional operators
     //
-    // The list is deliberately NOT every operator: PG declares no mixed
-    // overload for the set algebra (`+` `-` `*`) or the comparisons, and
-    // a blanket promotion made `multirange + range` silently answer where
-    // PG raises `operator does not exist` (caught by probing the widened
+    // The list is deliberately NOT every operator: PG declares no mixed overload for the set
+    // algebra (`+` `-` `*`) or the comparisons, and a blanket promotion made `multirange + range`
+    // silently answer where PG raises `operator does not exist` (caught by probing the widened
     // surface, not by the cases this round set out to fix).
     let mixed_promotable = matches!(
         op,
@@ -551,9 +545,8 @@ fn apply_native(
     if let Some((l, r)) = unknown_numeric::literal_as_number(op, &l, &r) {
         return apply_binary(op, l, r);
     }
-    // NUMERIC arithmetic runs in fixed point (an INTERVAL beside one is scaling, below)
-    // `inet - inet` -> bigint: the count of addresses between them. Same
-    // family required, matching PG.
+    // NUMERIC arithmetic runs in fixed point (an INTERVAL beside one is scaling, below) `inet -
+    // inet` -> bigint: the count of addresses between them. Same family required, matching PG.
     if op == BinOp::Sub {
         if let (
             Value::Inet {
@@ -581,9 +574,8 @@ fn apply_native(
                 });
         }
     }
-    // `inet ± bigint` -> inet: shift the address by N, keeping family + bits.
-    // `bigint + inet` is commutative. PG18-verified: 192.168.1.5 + 10 =
-    // 192.168.1.15/32.
+    // `inet ± bigint` -> inet: shift the address by N, keeping family + bits. `bigint + inet` is
+    // commutative. PG18-verified: 192.168.1.5 + 10 = 192.168.1.15/32.
     if matches!(op, BinOp::Add | BinOp::Sub) {
         let as_int = |v: &Value| -> Option<i128> {
             match v {
@@ -696,9 +688,8 @@ fn apply_native(
             });
         }
     }
-    // PG `point ± point` translates a point by another's coordinates;
-    // `point * point` / `point / point` are complex-number multiply/divide
-    // (PG treats a point as the complex number x + yi).
+    // PG `point ± point` translates a point by another's coordinates; `point * point` / `point /
+    // point` are complex-number multiply/divide (PG treats a point as the complex number x + yi).
     if let (Value::Point(a), Value::Point(b)) = (&l, &r) {
         match op {
             BinOp::Add => {
@@ -865,9 +856,8 @@ fn apply_native(
         || matches!(r, Value::Real(_)))
         && !matches!(l, Value::Interval { .. })
         && !matches!(r, Value::Interval { .. })
-        // A range containment/overlap op (`range @> numeric`, `<@`, `&&`) keeps
-        // a Numeric element — don't let the numeric fast-path claim it; the
-        // range arms below handle it.
+        // A range containment/overlap op (`range @> numeric`, `<@`, `&&`) keeps a Numeric element —
+        // don't let the numeric fast-path claim it; the range arms below handle it.
         && !matches!(l, Value::Range { .. })
         && !matches!(r, Value::Range { .. })
         // `||` is not arithmetic whatever the operands are: this path keys on
@@ -5879,7 +5869,17 @@ pub(super) fn compare(
 
 fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'static>, EvalError> {
     // an array with its own bounds orders by elements, then by bounds
-    if (matches!(l, Value::Shaped(_)) || matches!(r, Value::Shaped(_)))
+    // text read as an array of anonymous records has no field types to read into
+    if matches!(
+        (l, r),
+        (Value::RecordArray(_), Value::Text(_)) | (Value::Text(_), Value::RecordArray(_))
+    ) {
+        return Err(EvalError::TypeMismatch {
+            detail: "input of anonymous composite types is not implemented".into(),
+        });
+    }
+    let ordered = |v: &Value<'_>| matches!(v, Value::Shaped(_) | Value::RecordArray(_));
+    if (ordered(l) || ordered(r))
         && let Some(ord) = crate::array_order::array_order(l, r, crate::orderby::value_cmp)
     {
         return cmp_result(op, ord);

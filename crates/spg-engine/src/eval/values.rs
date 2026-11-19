@@ -28,9 +28,8 @@ pub(super) fn value_cmp_for_min_max(a: &Value, b: &Value, mysql: bool) -> core::
     if let Some(ord) = crate::orderby::numeric_bignum_cmp(a, b) {
         return ord;
     }
-    // v7.38 (read01, T6.P3) — min()/max() over NUMERIC honor the special total
-    // order -Inf < finite < +Inf < NaN, ahead of the f64 widen (which reads a
-    // special's canonical 0 as the number 0).
+    // v7.38 (read01, T6.P3) — min()/max() over NUMERIC honor the special total order -Inf < finite
+    // < +Inf < NaN, ahead of the f64 widen (which reads a special's canonical 0 as the number 0).
     {
         use spg_storage::NumericKind as NK;
         let kind = |v: &Value| -> Option<NK> {
@@ -115,9 +114,8 @@ pub(super) fn value_cmp_for_min_max(a: &Value, b: &Value, mysql: bool) -> core::
                 .cmp(&bkind.rank())
                 .then_with(|| total(*am, *ad, *au).cmp(&total(*bm, *bd, *bu)))
         }
-        // v7.39 (round 511) — a tid orders by block then offset. GREATEST /
-        // LEAST share this comparator with min/max's, and both used to reach
-        // the `_ => Equal` below.
+        // v7.39 (round 511) — a tid orders by block then offset. GREATEST / LEAST share this
+        // comparator with min/max's, and both used to reach the `_ => Equal` below.
         (Value::Tid(b1, o1), Value::Tid(b2, o2)) => b1.cmp(b2).then(o1.cmp(o2)),
         (Value::Xid(a), Value::Xid(b)) => a.cmp(b),
         (Value::Cid(a), Value::Cid(b)) => a.cmp(b),
@@ -285,12 +283,12 @@ pub fn value_to_text_typed_styled(
 pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> String {
     match v {
         Value::Shaped(a) => crate::array_shape::text(a, style),
+        Value::RecordArray(items) => crate::record_array::text(items),
         Value::SmallInt(n) => format!("{n}"),
         Value::Int(n) => format!("{n}"),
         Value::BigInt(n) => format!("{n}"),
-        // PG `float8out`: shortest round-trip, scientific notation past
-        // the ±exponent thresholds, `Infinity` / `-Infinity` / `NaN` for
-        // the non-finite values.
+        // PG `float8out`: shortest round-trip, scientific notation past the ±exponent thresholds,
+        // `Infinity` / `-Infinity` / `NaN` for the non-finite values.
         Value::Float(x) => crate::eval::format_float_styled(*x, style),
         // v7.38 (read01, T-float4) — PG float4out (f32 shortest round-trip).
         Value::Real(x) => crate::eval::format_real_styled(*x, style),
@@ -504,6 +502,7 @@ pub(crate) fn array_len(v: &Value) -> Option<usize> {
         Value::IntArray(items) => Some(items.len()),
         Value::BigIntArray(items) => Some(items.len()),
         Value::RegArray(_, items) => Some(items.len()),
+        Value::RecordArray(items) => Some(items.len()),
         Value::SmallIntArray(items) => Some(items.len()),
         // v7.39.11 — the catalog vectors ARE arrays; only their I/O
         // differs. Without these two arms `= ANY (i.indkey)` raised.
@@ -585,6 +584,7 @@ pub(crate) fn array_element_at(v: &Value, pos: usize) -> Option<Value<'static>> 
             nth!(items, |s| Value::Text(Cow::Owned(s.clone())))
         }
         Value::CharArray(items) => nth!(items, |s| Value::BpChar(Cow::Owned(s.clone()))),
+        Value::RecordArray(items) => items.get(pos).cloned(),
         Value::ElemArray(e, items) => nth!(items, |s| crate::elem_arrays::element(*e, s)),
         Value::JsonArray(items) | Value::JsonbArray(items) => {
             nth!(items, |s| Value::Json(Cow::Owned(s.clone())))

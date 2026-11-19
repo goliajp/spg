@@ -119,6 +119,7 @@ impl Engine {
         let bound = crate::eval::bind_user_fn_args(
             self.active_catalog(),
             &body_select,
+            def,
             &arg_names,
             arg_values,
         )

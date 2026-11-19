@@ -1969,7 +1969,7 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         // NULL is encoded only in the bitmap, never in the body.
         // v7.38 (read01, T9) — a composite/record is a transient value
         // (row() → to_json); it is never persisted, so it has no on-disk body.
-        Value::Composite(_) => 0,
+        Value::Composite(_) | Value::RecordArray(_) => 0,
         // v8.0 — `void` is transient for the same reason: it is what a
         // void-returning function answers with, never a stored column.
         Value::Void => 0,
@@ -2804,7 +2804,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
             write_value_body(out, v, ty);
         }
         // v7.38 (read01, T9) — a composite is transient: encoded as absent.
-        Value::Composite(_) => out.push(0),
+        Value::Composite(_) | Value::RecordArray(_) => out.push(0),
         Value::Void => out.push(0),
         Value::RegClass(..) | Value::RegType(..) | Value::RegProc(..) | Value::Reg(..) => {
             reg::write_tagged(out, v);

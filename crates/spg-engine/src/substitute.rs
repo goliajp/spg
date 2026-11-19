@@ -1250,7 +1250,7 @@ fn substitute_expr(e: &mut Expr, params: Params<'_>) -> Result<(), EngineError> 
             }),
             _ => value_to_literal_expr_permissive(v.clone())?,
         };
-        if let Some((_, ty)) = params.routine.get(idx) {
+        if let Some((_, ty)) = params.routine.get(idx).filter(|(_, t)| !t.is_empty()) {
             let expr = alloc::boxed::Box::new(core::mem::replace(e, Expr::Placeholder(0)));
             let target = crate::eval::declared_return_cast_target(ty);
             *e = Expr::Cast { expr, target };

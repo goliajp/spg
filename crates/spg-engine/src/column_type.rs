@@ -140,9 +140,18 @@ impl Engine {
         // exists; it just cannot hold a value, which PG reports as an
         // INVALID TABLE DEFINITION (42P16) naming the column rather
         // than an undefined type (42704) naming the type.
-        if let Some(pseudo) = crate::conversions::pseudo_type(&name) {
+        // of the pseudo-types' arrays PG reports `record[]` and `cstring`; another's is no type
+        let array = crate::conversions::array_element_type(col.ty).is_some();
+        if let Some(pseudo) = crate::conversions::pseudo_type(&name)
+            && (!array || matches!(pseudo, "record" | "cstring"))
+        {
+            let shown = if array && pseudo == "record" {
+                "record[]"
+            } else {
+                pseudo
+            };
             return Err(EngineError::Unsupported(alloc::format!(
-                "column \"{}\" has pseudo-type {pseudo}",
+                "column \"{}\" has pseudo-type {shown}",
                 col.name
             )));
         }

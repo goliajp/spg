@@ -79,10 +79,9 @@ pub(super) fn string_left_right(
     if args.iter().any(|v| matches!(v, Value::Null)) {
         return Ok(Value::Null);
     }
-    // v7.39 (round 610) — `left(s, 5)` allocated 5.5 times a row over 200k
-    // rows to hand back five characters: a copy of the operand, a `Vec<char>`
-    // of it (four bytes a character), and then the result collected out of
-    // that vector. The operand is borrowed now and the answer is one slice.
+    // v7.39 (round 610) — `left(s, 5)` allocated 5.5 times a row over 200k rows to hand back five
+    // characters: a copy of the operand, a `Vec<char>` of it (four bytes a character), and then the
+    // result collected out of that vector. The operand is borrowed now and the answer is one slice.
     let s = value_to_format_text_ref(&args[0]);
     let n = match &args[1] {
         Value::SmallInt(x) => i64::from(*x),
@@ -634,6 +633,7 @@ pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
         Value::Char1(_) => "\"char\"",
         // An anonymous `row(...)` / whole-row reference is PG's `record`.
         Value::Composite(_) => "record",
+        Value::RecordArray(_) => "record[]",
         Value::Point(_) => "point",
         Value::Lseg(..) => "lseg",
         Value::Path { .. } => "path",

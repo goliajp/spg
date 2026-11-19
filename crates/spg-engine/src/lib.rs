@@ -233,6 +233,7 @@ mod qualorder;
 pub mod query_stats;
 mod read_view;
 mod readonly;
+mod record_array;
 mod reg_columns;
 mod reg_names;
 mod rel_estimates;
@@ -1923,9 +1924,8 @@ impl Engine {
     /// reports it.
     #[must_use]
     pub fn role_name_for_oid(&self, oid: i64) -> Option<String> {
-        // 8.0.3 — the numbering `pg_roles` publishes, so a join on
-        // `relowner = pg_roles.oid` and `pg_get_userbyid(relowner)` name the
-        // same role.
+        // 8.0.3 — the numbering `pg_roles` publishes, so a join on `relowner = pg_roles.oid` and
+        // `pg_get_userbyid(relowner)` name the same role.
         crate::role_directory::RoleDirectory::of(self)
             .name_of(oid)
             .map(String::from)

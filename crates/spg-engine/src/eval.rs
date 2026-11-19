@@ -29,6 +29,7 @@ pub(crate) use dml_session::DmlSession;
 pub(crate) mod binop;
 pub(crate) mod cast;
 pub mod compiled;
+mod user_typed_args;
 mod user_types;
 pub(crate) use user_types::{apply_domain_constraints, apply_enum_cast};
 mod case_rules;
@@ -1361,10 +1362,9 @@ fn eval_connective(
         }
     };
     let l = side(lhs)?;
-    // The analysis-time half: refuse a right-hand operand that is plainly not
-    // boolean, whether or not the short circuit would reach it. Only a
-    // literal is read: `describe_expr_type` types `NULL` as text and sees
-    // MATCH … AGAINST's tsvector operands, and both were refused.
+    // The analysis-time half: refuse a right-hand operand that is plainly not boolean, whether or
+    // not the short circuit would reach it. Only a literal is read: `describe_expr_type` types
+    // `NULL` as text and sees MATCH … AGAINST's tsvector operands, and both were refused.
     if let Some(ty) = non_boolean_literal_type(rhs) {
         return Err(EvalError::TypeMismatch {
             detail: alloc::format!(
@@ -2933,6 +2933,9 @@ fn eval_array_arm(
     if let Some(v) = datetime_array::constructor(items, &materialised, row, ctx)? {
         return Ok(v);
     }
+    if let Some(records) = crate::record_array::of(&materialised) {
+        return Ok(records);
+    }
     if let Some(out) = crate::array_stack::of_arrays(items, &mut materialised, ctx.columns) {
         return out;
     }
@@ -3689,9 +3692,8 @@ fn eval_function_call_inner(
             ),
         });
     }
-    // MySQL's `COERCIBILITY(expr)`, a property of the syntax, MySQL 9.7.2's
-    // ranks: COLLATE 0, a column 2, USER()/DATABASE()/VERSION() 3, a string
-    // 4, a number 5, NULL 6
+    // MySQL's `COERCIBILITY(expr)`, a property of the syntax, MySQL 9.7.2's ranks: COLLATE 0, a
+    // column 2, USER()/DATABASE()/VERSION() 3, a string 4, a number 5, NULL 6
     if name.eq_ignore_ascii_case("coercibility")
         && let [arg] = args
     {
@@ -3700,10 +3702,9 @@ fn eval_function_call_inner(
     if name.eq_ignore_ascii_case("pg_typeof")
         && let [arg] = args
     {
-        // a user type (enum, domain, composite) travels as its base value,
-        // so the name comes from the expression; `expr_enum_type_name`
-        // returns any cast's target verbatim, so it is gated on the catalog
-        // or `x::float8` would report SPG's internal spelling
+        // a user type (enum, domain, composite) travels as its base value, so the name comes from
+        // the expression; `expr_enum_type_name` returns any cast's target verbatim, so it is gated
+        // on the catalog or `x::float8` would report SPG's internal spelling
         let is_user_type = |e: &Expr| {
             // the information_schema domains are built into the server
             // rather than catalog objects, so they are recognised by name
@@ -4103,13 +4104,11 @@ fn eval_function_call_positional(
         }
         return apply_function(name, &[v], ctx);
     }
-    // COALESCE takes the common type of its branches: a typed sibling
-    // (`NULL::time`) coerces an untyped literal branch, so
-    // `COALESCE(NULL::time, '12:00')::text` is `12:00:00`
+    // COALESCE takes the common type of its branches: a typed sibling (`NULL::time`) coerces an
+    // untyped literal branch, so `COALESCE(NULL::time, '12:00')::text` is `12:00:00`
     if name.eq_ignore_ascii_case("coalesce") && !args.is_empty() {
-        // a branch past the first non-NULL one is read only for its type
-        // (`COALESCE(1, 2.5)` is numeric), and its error is discarded:
-        // `coalesce(1, 1/0)` is 1
+        // a branch past the first non-NULL one is read only for its type (`COALESCE(1, 2.5)` is
+        // numeric), and its error is discarded: `coalesce(1, 1/0)` is 1
         let mut result: Option<Value<'static>> = None;
         let mut tbuf = [spg_storage::DataType::Int; 8];
         let mut ntypes = 0usize;
@@ -4164,10 +4163,9 @@ fn eval_function_call_positional(
     let evaluated: Result<Vec<Value<'static>>, _> =
         args.iter().map(|a| eval_expr(a, row, ctx)).collect();
     let mut evaluated = evaluated?;
-    // A timestamptz in JSON is ISO 8601 with the session-zone offset. A
-    // value carries no tz tag, so the argument's static type decides, and
-    // the value is rewritten ahead of the dispatch so every builder
-    // (scalar, composite, object) renders it the same way.
+    // A timestamptz in JSON is ISO 8601 with the session-zone offset. A value carries no tz tag, so
+    // the argument's static type decides, and the value is rewritten ahead of the dispatch so every
+    // builder (scalar, composite, object) renders it the same way.
     if is_json_builder(name) {
         let keys_are_odd = name.len() > 5 && name.to_ascii_lowercase().ends_with("build_object");
         for (i, v) in evaluated.iter_mut().enumerate() {
@@ -4241,9 +4239,8 @@ fn eval_function_call_positional(
         }
         return Ok(best.cloned().unwrap_or(Value::Null));
     }
-    // an untyped string literal takes the parameter's type
-    // (`justify_interval('36 hours')`); a text column is still refused, as
-    // PostgreSQL refuses it, so this needs the argument expressions
+    // an untyped string literal takes the parameter's type (`justify_interval('36 hours')`); a text
+    // column is still refused, as PostgreSQL refuses it, so this needs the argument expressions
     if let Some(want) = unknown_literal_param_type(name) {
         let mut coerced = evaluated;
         for (i, a) in args.iter().enumerate() {
@@ -4307,9 +4304,8 @@ pub(crate) fn any_all_over(
     if matches!(arr, Value::Null) {
         return Ok(Value::Null);
     }
-    // v7.38 (read01) — an unknown-string RHS (`x = ANY('{1,2,3}')`)
-    // takes the LHS's type: coerce the external array text to the array
-    // type matching the LHS's element type, like PG.
+    // v7.38 (read01) — an unknown-string RHS (`x = ANY('{1,2,3}')`) takes the LHS's type: coerce
+    // the external array text to the array type matching the LHS's element type, like PG.
     let arr = match &arr {
         Value::Text(_) => {
             // The LHS's element type, or TEXT when the LHS is an
@@ -4328,9 +4324,8 @@ pub(crate) fn any_all_over(
         }
         _ => arr,
     };
-    // Build the element list generically so every scalar array type
-    // (numeric[], float8[], bool[], date[], …) is accepted, not just
-    // int/bigint/text.
+    // Build the element list generically so every scalar array type (numeric[], float8[], bool[],
+    // date[], …) is accepted, not just int/bigint/text.
     let Some(len) = array_len(&arr) else {
         return Err(EvalError::TypeMismatch {
             detail: format!(
@@ -4345,11 +4340,10 @@ pub(crate) fn any_all_over(
             Some(v) => Some(v),
         })
         .collect();
-    // PG: `x op ANY (empty)` → false and `x op ALL (empty)` →
-    // true, decided purely by emptiness — the comparison is
-    // never evaluated, so a NULL LHS is irrelevant. This must
-    // short-circuit before `saw_null` is seeded from the LHS,
-    // otherwise `NULL op ANY/ALL (empty)` wrongly yields NULL.
+    // PG: `x op ANY (empty)` → false and `x op ALL (empty)` → true, decided purely by emptiness —
+    // the comparison is never evaluated, so a NULL LHS is irrelevant. This must short-circuit
+    // before `saw_null` is seeded from the LHS, otherwise `NULL op ANY/ALL (empty)` wrongly yields
+    // NULL.
     if elems.is_empty() {
         return Ok(Value::Bool(!is_any));
     }
@@ -4415,11 +4409,10 @@ fn eval_case_arm(
     // one, before running anything. SPG returned whichever branch fired, so `CASE WHEN true THEN 1
     // ELSE 'a'::text END` answered `1` and the same expression answered text on another row.
     {
-        // PG resolves the ELSE branch FIRST and then the WHEN results, and
-        // its message names the running type before the conflicting one —
-        // which is why `THEN 1 ELSE 'a'::text` reports "text and integer"
-        // while a two-WHEN `THEN 1 ... THEN true` reports "integer and
-        // boolean". Probed against 18.4; the order is observable.
+        // PG resolves the ELSE branch FIRST and then the WHEN results, and its message names the
+        // running type before the conflicting one — which is why `THEN 1 ELSE 'a'::text` reports
+        // "text and integer" while a two-WHEN `THEN 1 ... THEN true` reports "integer and boolean".
+        // Probed against 18.4; the order is observable.
         let mut results: Vec<&Expr> = Vec::with_capacity(branches.len() + 1);
         if let Some(e) = else_branch {
             results.push(e);
@@ -4436,20 +4429,18 @@ fn eval_case_arm(
         Some(o) => Some(eval_expr(o, row, ctx)?),
         None => None,
     };
-    // v7.37 D.1 — CASE result-type coercion (same rule as COALESCE): a
-    // typed result branch (`... THEN '10:00'::time`) makes the whole
-    // CASE that type, so an untyped string-literal branch is coerced to
-    // it. Compute the hint once from every THEN/ELSE branch.
+    // v7.37 D.1 — CASE result-type coercion (same rule as COALESCE): a typed result branch (`...
+    // THEN '10:00'::time`) makes the whole CASE that type, so an untyped string-literal branch is
+    // coerced to it. Compute the hint once from every THEN/ELSE branch.
     let case_hint = branches
         .iter()
         .map(|(_, t)| t)
         .chain(else_branch.iter().map(|b| b.as_ref()))
         .find_map(coalesce_type_hint);
-    // v7.38 (read01) — the CASE result is PG's common type of every
-    // THEN/ELSE branch, so a taken integer branch is widened to
-    // numeric when a sibling branch is numeric (and `pg_typeof` /
-    // downstream division match PG). Only one branch is evaluated, so
-    // the type must come from the branch expressions statically.
+    // v7.38 (read01) — the CASE result is PG's common type of every THEN/ELSE branch, so a taken
+    // integer branch is widened to numeric when a sibling branch is numeric (and `pg_typeof` /
+    // downstream division match PG). Only one branch is evaluated, so the type must come from the
+    // branch expressions statically.
     let arms = else_branch
         .as_deref()
         .into_iter()
@@ -4468,14 +4459,12 @@ fn eval_case_arm(
     for (when_expr, then_expr) in branches {
         let when_value = eval_expr(when_expr, row, ctx)?;
         let matched = match &operand_value {
-            // v7.39 (round 346, M1) — the WHEN condition is a truth value,
-            // not a boolean-shaped one: `CASE WHEN 1 THEN 'a' END` used to
-            // answer NULL in BOTH dialects, where MariaDB answers `a` and
-            // PG raises `argument of CASE/WHEN must be type boolean`.
+            // v7.39 (round 346, M1) — the WHEN condition is a truth value, not a boolean-shaped
+            // one: `CASE WHEN 1 THEN 'a' END` used to answer NULL in BOTH dialects, where MariaDB
+            // answers `a` and PG raises `argument of CASE/WHEN must be type boolean`.
             None => predicate_is_true(&when_value, "CASE/WHEN", ctx.mysql_dialect)?,
-            // v7.39 (round 412) — under the MySQL default collation the
-            // `CASE op WHEN v` equality folds Text/BpChar operands (CI +
-            // accent + PAD SPACE), matching `op = v` outside CASE.
+            // v7.39 (round 412) — under the MySQL default collation the `CASE op WHEN v` equality
+            // folds Text/BpChar operands (CI + accent + PAD SPACE), matching `op = v` outside CASE.
             Some(op_v) => {
                 let (l, r) = if ctx.mysql_dialect {
                     match (op_v, &when_value) {
@@ -4601,11 +4590,10 @@ fn eval_in_list_arm(
         && !resolve::operand_is_binary_column(expr, ctx)
         && !resolve::is_binary_coerced(expr)
         && !list.iter().any(|i| resolve::is_binary_coerced(i));
-    // v7.38.18 — the membership test has ONE collation, the needle's,
-    // and its NAME decides whether trailing spaces count.
-    // v7.39 — same as `text_compare`: a literal needle has no column, so
-    // this used to fall to `None` = NO PAD. `'a ' IN ('a')` answered 1 on
-    // MySQL 9.7.2 and 0 here under a matched `utf8mb4_general_ci`.
+    // v7.38.18 — the membership test has ONE collation, the needle's, and its NAME decides whether
+    // trailing spaces count. v7.39 — same as `text_compare`: a literal needle has no column, so
+    // this used to fall to `None` = NO PAD. `'a ' IN ('a')` answered 1 on MySQL 9.7.2 and 0 here
+    // under a matched `utf8mb4_general_ci`.
     let in_pads = crate::collate::pads_space(
         resolve::column_collation_name(expr, ctx)
             .or_else(|| resolve::session_collation_name(ctx))
@@ -4668,9 +4656,8 @@ fn eval_like_arm(
     collation_use::check(what, [expr, pattern], ctx)?;
     let v = eval_expr(expr, row, ctx)?;
     let p = eval_expr(pattern, row, ctx)?;
-    // NULL on either side propagates to NULL — same as PG.
-    // v7.39 (bpchar epic) — LIKE matches bpchar on its PADDED
-    // stored form, per PG's bpchar pattern operators.
+    // NULL on either side propagates to NULL — same as PG. v7.39 (bpchar epic) — LIKE matches
+    // bpchar on its PADDED stored form, per PG's bpchar pattern operators.
     let (text, pat) = match (v, p) {
         (Value::Null, _) | (_, Value::Null) => return Ok(Value::Null),
         (Value::Text(a) | Value::BpChar(a), Value::Text(b) | Value::BpChar(b)) => (a, b),
@@ -4683,9 +4670,8 @@ fn eval_like_arm(
             });
         }
     };
-    // ILIKE folds both operands, and so does LIKE in a MySQL session,
-    // whose default collation ignores case and accents, unless the column
-    // or either side is `utf8mb4_bin` / `BINARY`
+    // ILIKE folds both operands, and so does LIKE in a MySQL session, whose default collation
+    // ignores case and accents, unless the column or either side is `utf8mb4_bin` / `BINARY`
     let mysql = ctx.mysql_dialect
         && !resolve::operand_is_binary_column(expr, ctx)
         && !resolve::operand_is_binary_column(pattern, ctx)
@@ -4741,9 +4727,8 @@ pub(crate) fn extract_from_value(
         Value::Text(s) if ctx.mysql_dialect => text_as_temporal(s).unwrap_or(v),
         _ => v,
     };
-    // v7.39 (tz epic) — timezone[_hour|_minute] of a timestamptz
-    // reports the SESSION offset at that instant (PG: 32400 for
-    // Tokyo; -14400 for New York in July).
+    // v7.39 (tz epic) — timezone[_hour|_minute] of a timestamptz reports the SESSION offset at that
+    // instant (PG: 32400 for Tokyo; -14400 for New York in July).
     if matches!(
         field,
         spg_sql::ast::ExtractField::Timezone
@@ -5963,11 +5948,9 @@ impl crate::Engine {
         // own FROM shadows a same-named argument, as in PG
         let owned: alloc::vec::Vec<Value<'static>> =
             args.values.iter().map(|v| v.clone().into_owned()).collect();
-        let bound =
-            bind_user_fn_args(self.active_catalog(), stmt, arg_names, &owned).map_err(|e| {
-                EvalError::TypeMismatch {
-                    detail: alloc::format!("function {:?}: {e}", def.name),
-                }
+        let bound = bind_user_fn_args(self.active_catalog(), stmt, def, arg_names, &owned)
+            .map_err(|e| EvalError::TypeMismatch {
+                detail: alloc::format!("function {:?}: {e}", def.name),
             })?;
 
         // a SECURITY DEFINER body is authorised as the function's owner
@@ -6007,16 +5990,22 @@ impl crate::Engine {
 pub(crate) fn bind_user_fn_args(
     cat: &spg_storage::Catalog,
     stmt: &spg_sql::ast::SelectStatement,
+    def: &spg_storage::FunctionDef,
     arg_names: &[alloc::string::String],
     args: &[Value<'static>],
 ) -> Result<spg_sql::ast::SelectStatement, EvalError> {
     let mut bound = stmt.clone();
-    let binds = arg_binds(arg_names, args)?;
+    let declared = user_typed_args::declared(cat, def);
+    let binds = arg_binds(arg_names, args, &declared)?;
     substitute_arg_refs_in_select(cat, &mut bound, &binds);
+    let routine: Vec<(alloc::string::String, alloc::string::String)> = declared
+        .into_iter()
+        .map(|t| (alloc::string::String::new(), t))
+        .collect();
     let params = crate::substitute::Params {
         values: args,
         oids: &[],
-        routine: &[],
+        routine: &routine,
     };
     crate::substitute::substitute_select(&mut bound, params).map_err(|e| {
         EvalError::TypeMismatch {
@@ -6032,9 +6021,15 @@ type ArgBinds = alloc::collections::BTreeMap<alloc::string::String, spg_sql::ast
 fn arg_binds(
     arg_names: &[alloc::string::String],
     args: &[Value<'static>],
+    declared: &[alloc::string::String],
 ) -> Result<ArgBinds, EvalError> {
     let mut binds = ArgBinds::new();
-    for (name, v) in arg_names.iter().zip(args).filter(|(n, _)| !n.is_empty()) {
+    for (i, (name, v)) in arg_names
+        .iter()
+        .zip(args)
+        .enumerate()
+        .filter(|(_, (n, _))| !n.is_empty())
+    {
         let lit = crate::substitute::value_to_literal_expr(v.clone()).map_err(|e| {
             EvalError::TypeMismatch {
                 detail: alloc::format!("argument {name} cannot be bound into the body: {e}"),
@@ -6055,7 +6050,10 @@ fn arg_binds(
                 );
             }
         }
-        binds.insert(name.to_ascii_lowercase(), lit);
+        binds.insert(
+            name.to_ascii_lowercase(),
+            user_typed_args::typed(lit, declared.get(i)),
+        );
     }
     Ok(binds)
 }
@@ -6065,10 +6063,12 @@ fn arg_binds(
 pub(crate) fn bind_user_fn_args_expr(
     cat: &spg_storage::Catalog,
     e: &mut spg_sql::ast::Expr,
+    def: &spg_storage::FunctionDef,
     arg_names: &[alloc::string::String],
     args: &[Value<'static>],
 ) -> Result<(), EvalError> {
-    substitute_arg_refs(cat, e, &arg_binds(arg_names, args)?);
+    let declared = user_typed_args::declared(cat, def);
+    substitute_arg_refs(cat, e, &arg_binds(arg_names, args, &declared)?);
     Ok(())
 }
 

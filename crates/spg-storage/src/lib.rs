@@ -1206,9 +1206,8 @@ pub enum Value<'arena> {
     /// bounds).
     Range {
         kind: RangeKind,
-        // v7.37.42-arena Phase 1: Range bounds stay owned ('static).
-        // Recursive arena lifetimes are awkward to migrate at this
-        // phase and the SCALARSQ hot path doesn't construct ranges.
+        // v7.37.42-arena Phase 1: Range bounds stay owned ('static). Recursive arena lifetimes are
+        // awkward to migrate at this phase and the SCALARSQ hot path doesn't construct ranges.
         lower: Option<alloc::boxed::Box<Value<'static>>>,
         upper: Option<alloc::boxed::Box<Value<'static>>>,
         lower_inc: bool,
@@ -1221,6 +1220,9 @@ pub enum Value<'arena> {
     /// names for a table row. Transient — flows through row_to_json / to_json
     /// and the composite text form `(a,b)`; not a storable column type here.
     Composite(alloc::vec::Vec<(alloc::string::String, Value<'static>)>),
+    /// An array of anonymous records (`ARRAY[ROW(1, 'x')]`, `record[]`): each
+    /// element a [`Value::Composite`] or NULL. Transient, like a record.
+    RecordArray(alloc::vec::Vec<Value<'static>>),
     Null,
 }
 
@@ -1301,13 +1303,11 @@ impl<'arena> Value<'arena> {
                 dim: u32::try_from(h.dim()).expect("vector dim ≤ u32"),
                 encoding: VecEncoding::F16,
             }),
-            // `Value::Numeric` doesn't carry its precision (the column
-            // schema does); we surface precision=0 as "unknown" and let
-            // the engine reconcile against the column type at coercion
-            // time.
-            // v7.39 (round 273) — a VALUE's display scale is unsigned and
-            // never exceeds PG's 16383 ceiling, so it always fits the
-            // signed declared-scale field this describes itself with.
+            // `Value::Numeric` doesn't carry its precision (the column schema does); we surface
+            // precision=0 as "unknown" and let the engine reconcile against the column type at
+            // coercion time. v7.39 (round 273) — a VALUE's display scale is unsigned and never
+            // exceeds PG's 16383 ceiling, so it always fits the signed declared-scale field this
+            // describes itself with.
             Self::Numeric { scale, .. } => Some(DataType::Numeric {
                 precision: 0,
                 scale: i16::try_from(*scale).unwrap_or(i16::MAX),
@@ -1359,10 +1359,9 @@ impl<'arena> Value<'arena> {
             Self::Macaddr(_) => Some(DataType::Macaddr),
             Self::Macaddr8(_) => Some(DataType::Macaddr8),
             Self::PgLsn(_) => Some(DataType::PgLsn),
-            // BitString could be either Bit or BitVarying; column
-            // schema decides. Default to BitVarying when called
-            // schema-less (rare; storage path is always
-            // schema-aware so this only matters for diagnostics).
+            // BitString could be either Bit or BitVarying; column schema decides. Default to
+            // BitVarying when called schema-less (rare; storage path is always schema-aware so this
+            // only matters for diagnostics).
             Self::BitString { .. } => Some(DataType::BitVarying(0)),
             Self::Xml(_) => Some(DataType::Xml),
             Self::Char1(_) => Some(DataType::Char1),
@@ -1386,15 +1385,13 @@ impl<'arena> Value<'arena> {
             Self::BoolArray2D(_) => Some(DataType::BoolArray2D),
             // v7.38 (read01, T9) — a transient composite/record has no storable
             // column DataType (it flows through row_to_json / to_json).
-            Self::Composite(_) => None,
-            // v7.39 (round 640) — `xid` became a column type, so its value
-            // has a DataType to answer with.
-            // 9.0.0 — and so do the other five. They answered `None`, which
-            // is what made every one of them describe as `text` on the wire
-            // and refuse a binary result. They remain RESULT types — SPG's
-            // grammar still has no keyword to declare a column with one —
-            // but a value that has no declared type cannot be announced,
-            // and PostgreSQL announces all six.
+            Self::Composite(_) | Self::RecordArray(_) => None,
+            // v7.39 (round 640) — `xid` became a column type, so its value has a DataType to answer
+            // with. 9.0.0 — and so do the other five. They answered `None`, which is what made
+            // every one of them describe as `text` on the wire and refuse a binary result. They
+            // remain RESULT types — SPG's grammar still has no keyword to declare a column with one
+            // — but a value that has no declared type cannot be announced, and PostgreSQL announces
+            // all six.
             Self::Xid(_) => Some(DataType::Xid),
             Self::Tid(..) => Some(DataType::Tid),
             Self::Cid(_) => Some(DataType::Cid),
@@ -1486,6 +1483,7 @@ impl<'arena> Value<'arena> {
             Value::Multirange { kind, ranges } => Value::Multirange { kind, ranges },
             // v7.38 (read01, T9) — Composite fields are already `Value<'static>`.
             Value::Composite(fields) => Value::Composite(fields),
+            Value::RecordArray(items) => Value::RecordArray(items),
             Value::RegClass(oid, name) => Value::RegClass(oid, name),
             Value::Tid(b, o) => Value::Tid(b, o),
             Value::Xid(x) => Value::Xid(x),
@@ -3204,6 +3202,7 @@ impl IndexKey {
             | Value::Char1(_)
             | Value::MoneyArray(_)
             | Value::Composite(_)
+            | Value::RecordArray(_)
             | Value::Tid(..)
             | Value::Xid(_)
             | Value::Cid(_)

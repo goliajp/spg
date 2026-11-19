@@ -288,13 +288,11 @@ fn random_in_range(lo: &Value<'_>, hi: &Value<'_>) -> Result<Value<'static>, Eva
 /// the probing happens once, offline, rather than per query.
 #[cfg(test)]
 pub(crate) fn probe_refuses_arity(name: &str, argc: usize) -> bool {
-    // Several argument fillings. A count is accepted once any filling
-    // runs it, and refused only when none runs and one answers
-    // `WrongArity`; a type refusal says nothing either way. NULLs alone
-    // never reach an arm that routes on a value (`jsonb_insert` with a
-    // `$` path is MySQL's), and a type guard ahead of the dispatch
-    // (`ltrim(1,1,1)`) must not read as acceptance. Both dialects have to
-    // refuse it.
+    // Several argument fillings. A count is accepted once any filling runs it, and refused only
+    // when none runs and one answers `WrongArity`; a type refusal says nothing either way. NULLs
+    // alone never reach an arm that routes on a value (`jsonb_insert` with a `$` path is MySQL's),
+    // and a type guard ahead of the dispatch (`ltrim(1,1,1)`) must not read as acceptance. Both
+    // dialects have to refuse it.
     let ctx_cols: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
     for mysql in [false, true] {
         let mut ctx = crate::eval::EvalContext::new(&ctx_cols, None);
@@ -327,10 +325,9 @@ pub(crate) fn probe_knows_name(name: &str) -> bool {
     let ctx_cols: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
     let unknown_prefix = alloc::format!("function {name}(");
     let row = spg_storage::Row::new(alloc::vec::Vec::new());
-    // Through `eval_expr`, not `apply_function`: several names are
-    // answered BEFORE the scalar dispatch (`coercibility` in `eval.rs`
-    // is one), and a probe that skips those layers calls a real
-    // function unknown. This asks the path a query takes.
+    // Through `eval_expr`, not `apply_function`: several names are answered BEFORE the scalar
+    // dispatch (`coercibility` in `eval.rs` is one), and a probe that skips those layers calls a
+    // real function unknown. This asks the path a query takes.
     for mysql in [false, true] {
         let mut ctx = crate::eval::EvalContext::new(&ctx_cols, None);
         ctx.mysql_dialect = mysql;
@@ -1071,10 +1068,9 @@ fn apply_builtin_arms(
             return apply_function_lower(name, &coerced, ctx);
         }
     }
-    // v7.39 (bpchar epic) — normalise bpchar arguments to stripped text
-    // before dispatch so every text builtin (upper / substring / position /
-    // length / …) accepts CHAR(n) without a per-function arm. The padded
-    // whitelist keeps the stored form where PG does.
+    // v7.39 (bpchar epic) — normalise bpchar arguments to stripped text before dispatch so every
+    // text builtin (upper / substring / position / length / …) accepts CHAR(n) without a
+    // per-function arm. The padded whitelist keeps the stored form where PG does.
     if args.iter().any(|a| matches!(a, Value::BpChar(_))) && !BPCHAR_PADDED_FNS.contains(&name) {
         let stripped: alloc::vec::Vec<Value<'_>> = args
             .iter()
@@ -1093,12 +1089,10 @@ fn apply_builtin_arms(
     if !ctx.mysql_dialect && matches!(name, "char_length" | "character_length") {
         reject_non_character_length_arg(name, args)?;
     }
-    // v7.39 (round 254) — NUMERIC specials (NaN / ±Infinity) reach the
-    // scalar math family through one shared table instead of each arm
-    // rebuilding its result with `kind: Finite` (which silently
-    // collapsed a special to the canonical mantissa 0). Runs before the
-    // coercion pass below: a special is already typed, so there is
-    // nothing to resolve.
+    // v7.39 (round 254) — NUMERIC specials (NaN / ±Infinity) reach the scalar math family through
+    // one shared table instead of each arm rebuilding its result with `kind: Finite` (which
+    // silently collapsed a special to the canonical mantissa 0). Runs before the coercion pass
+    // below: a special is already typed, so there is nothing to resolve.
     if let Some(result) = crate::numeric::special_math(name, args) {
         return result;
     }
@@ -1177,9 +1171,8 @@ fn apply_builtin_arms(
                     Ok(Value::Int(i32::try_from(t.chars().count()).unwrap_or(i32::MAX)))
                 }
                 Value::Text(s) => {
-                    // characters, which an ASCII string counts as bytes
-                    // without walking it; MySQL's LENGTH counts bytes
-                    // ('héllo' is 6), its CHAR_LENGTH characters
+                    // characters, which an ASCII string counts as bytes without walking it; MySQL's
+                    // LENGTH counts bytes ('héllo' is 6), its CHAR_LENGTH characters
                     let bytes = ctx.mysql_dialect && name == "length";
                     let n = if bytes || s.is_ascii() {
                         i32::try_from(s.len()).unwrap_or(i32::MAX)
@@ -18197,7 +18190,14 @@ pub(crate) fn call_user_function<'v>(
         });
     }
 
-    let body_expr = user_fn_body_expr(def)?;
+    let mut body_expr = user_fn_body_expr(def)?;
+    if let Some(cat) = ctx.catalog {
+        super::user_typed_args::cast_in(
+            &mut body_expr,
+            &names,
+            &super::user_typed_args::declared(cat, def),
+        );
+    }
 
     let mut child = EvalContext::new(&columns, None);
     child.params = &positional;
@@ -18237,7 +18237,7 @@ pub(crate) fn call_user_function<'v>(
             let engine = engines.get(def)?;
             let mut body_expr = body_expr;
             if let Some(cat) = ctx.catalog {
-                crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;
+                crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, def, &names, &row.values)?;
             }
             let body_expr = positional_args::bound(body_expr, &row.values)?;
             engine
@@ -18262,7 +18262,7 @@ pub(crate) fn call_user_function<'v>(
                 }
             });
             if let (true, Some(cat)) = (field, ctx.catalog) {
-                crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, &names, &row.values)?;
+                crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, def, &names, &row.values)?;
             }
             crate::eval::eval_expr(&body_expr, &row, &child).map_err(framed)?
         })

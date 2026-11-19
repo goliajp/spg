@@ -54,11 +54,12 @@ impl Engine {
     ) -> Result<(), EvalError> {
         let as_role = def.security_definer.then(|| def.owner.as_deref()).flatten();
         for (i, stmt) in earlier.iter().enumerate() {
-            let bound = crate::eval::bind_user_fn_args(self.active_catalog(), stmt, names, args)
-                .and_then(|q| {
-                    self.exec_select_cancel_as(&q, crate::CancelToken::none(), as_role)
-                        .map_err(crate::plpgsql::errors::engine_to_eval)
-                });
+            let bound =
+                crate::eval::bind_user_fn_args(self.active_catalog(), stmt, def, names, args)
+                    .and_then(|q| {
+                        self.exec_select_cancel_as(&q, crate::CancelToken::none(), as_role)
+                            .map_err(crate::plpgsql::errors::engine_to_eval)
+                    });
             bound.map_err(|e| in_statement(e, def, i + 1))?;
         }
         Ok(())

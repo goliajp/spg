@@ -90,26 +90,50 @@ pub(crate) fn relation_of(name: &str) -> Option<String> {
 }
 
 /// `pg_typeof(<item>)` when the item is a table or view the statement
-/// reads and no column takes the name; `None` otherwise.
+/// reads and no column takes the name, or an `ARRAY[…]` of such items
+/// (its row type's array type); `None` otherwise.
 pub(crate) fn answer(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Value<'static>> {
-    let [Expr::Column(c)] = args else {
-        return None;
-    };
+    let cat = ctx.catalog?;
+    match args {
+        [Expr::Column(c)] => {
+            let oid = crate::system_catalog::row_types::row_type_oid(cat, &whole_row(c, ctx)?)?;
+            let name = crate::system_catalog::row_types::row_type_name(cat, oid)?;
+            Some(Value::RegType(oid, name.into()))
+        }
+        [Expr::Array(items)] => {
+            let mut rows = items.iter().map(|e| match e {
+                Expr::Column(c) => whole_row(c, ctx),
+                _ => None,
+            });
+            let first = rows.next()??;
+            if !rows.all(|r| r.as_ref() == Some(&first)) {
+                return None;
+            }
+            let row = crate::system_catalog::row_types::row_type_oid(cat, &first)?;
+            let key = crate::system_catalog::row_types::row_type_key(cat, &first)?;
+            let name = crate::system_catalog::row_types::row_type_name(cat, row)?;
+            let oid = cat.array_type_oid(&key)?;
+            Some(Value::RegType(
+                i64::from(oid),
+                alloc::format!("{name}[]").into(),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The relation `c` names as a whole row, as written: an unqualified name
+/// no column takes (an outer query's item, or one written `s.t`, is none).
+fn whole_row(c: &spg_sql::ast::ColumnName, ctx: &EvalContext<'_>) -> Option<String> {
     if c.qualifier.is_some() {
         return None;
     }
-    // an outer query's item, or one written `s.t`, is no column here either
-    let whole_row = matches!(
+    matches!(
         crate::eval::locate_column(c, ctx),
         Ok(None) | Err(EvalError::ColumnNotFound { .. })
-    );
-    if !whole_row {
-        return None;
-    }
-    let cat = ctx.catalog?;
-    let oid = crate::system_catalog::row_types::row_type_oid(cat, &written(&c.name)?)?;
-    let name = crate::system_catalog::row_types::row_type_name(cat, oid)?;
-    Some(Value::RegType(oid, name.into()))
+    )
+    .then(|| written(&c.name))
+    .flatten()
 }
 
 /// The relation, as written, whose row the one thing a scalar subquery
