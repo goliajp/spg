@@ -143,6 +143,7 @@ fn visit<'e>(
             );
             if pg.is_some() {
                 no_operators::comparison(lhs, *op, rhs, cols)?;
+                crate::record_array::refuse_unknown_equality(*op, lhs, rhs)?;
             }
             if comparison
                 && pg.is_some()

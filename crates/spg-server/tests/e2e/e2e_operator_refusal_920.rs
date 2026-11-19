@@ -26,7 +26,7 @@ fn error(msgs: &[crate::e2e_pg_extended::PgMessage]) -> Option<(String, Option<u
     Some((code, pos))
 }
 
-fn simple(s: &mut std::net::TcpStream, sql: &str) -> Option<(String, Option<usize>)> {
+pub(crate) fn simple(s: &mut std::net::TcpStream, sql: &str) -> Option<(String, Option<usize>)> {
     send_query(s, sql);
     error(&read_until_ready(s))
 }

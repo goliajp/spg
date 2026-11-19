@@ -104,3 +104,69 @@ fn a_sql_function_reads_its_parameters_as_their_declared_user_types() {
         ["pt|pt|pd|en|pt|en|t|1"]
     );
 }
+
+/// An element of an anonymous `record[]` has no field a query can name, and
+/// its untyped strings stay `unknown`, which has no equality; an element of
+/// an array of a table's rows is that row type. Expected values are
+/// PostgreSQL 18.6's, positions 1-based.
+#[test]
+fn an_anonymous_record_has_no_field_names_and_unknown_has_no_equality() {
+    use crate::e2e_operator_refusal_920::simple;
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "create type pt as (a int, b text)",
+        "create table tt (a int, b text)",
+        "insert into tt values (1, 'x')",
+    ] {
+        ok(&mut s, sql);
+    }
+    let unnamed = |at: usize| Some((String::from("42703"), Some(at)));
+    let no_eq = Some((String::from("42883"), None));
+    for (sql, want) in [
+        ("select ((array[row(1,'x')])[1]).f1", unnamed(10)),
+        ("select ((array[row(1,'x'::text)])[1]).f2", unnamed(10)),
+        ("select 1, (((array[row(1,'x')]))[1]).f1", unnamed(14)),
+        (
+            "select (x[1]).f1 from (select array[row(1,'x')] x) s",
+            unnamed(9),
+        ),
+        ("select (row(1,'x')).f9", unnamed(9)),
+        (
+            "select array[row(1,'x')] = array[row(1,'x')]",
+            no_eq.clone(),
+        ),
+        (
+            "select array[row(1,'x')] <> array[row(1,'x')]",
+            no_eq.clone(),
+        ),
+        (
+            "select array[row(1,'x')] is distinct from array[row(1,'x')]",
+            no_eq.clone(),
+        ),
+    ] {
+        assert_eq!(simple(&mut s, sql), want, "{sql}");
+    }
+    for (sql, want) in [
+        (
+            "select (row(1,'x')).f1, (x[1]).a from (select array[row(1,'x')::pt] x) s",
+            "1|1",
+        ),
+        (
+            "select array[row(1,'x'::text)] = array[row(1,'x'::text)]",
+            "t",
+        ),
+        ("select row(1,'x') = row(1,'x')", "t"),
+        (
+            "select pg_typeof((array[tt])[1]), ((array[tt])[1]).b from tt",
+            "tt|x",
+        ),
+        (
+            "select pg_typeof(x) from (select array[row(1,'x')::pt] x) s",
+            "pt[]",
+        ),
+    ] {
+        assert_eq!(ok(&mut s, sql), vec![want], "{sql}");
+    }
+}

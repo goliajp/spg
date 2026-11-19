@@ -101,14 +101,7 @@ pub(crate) fn answer(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Value<'stat
             Some(Value::RegType(oid, name.into()))
         }
         [Expr::Array(items)] => {
-            let mut rows = items.iter().map(|e| match e {
-                Expr::Column(c) => whole_row(c, ctx),
-                _ => None,
-            });
-            let first = rows.next()??;
-            if !rows.all(|r| r.as_ref() == Some(&first)) {
-                return None;
-            }
+            let first = same_rows(items, ctx)?;
             let row = crate::system_catalog::row_types::row_type_oid(cat, &first)?;
             let key = crate::system_catalog::row_types::row_type_key(cat, &first)?;
             let name = crate::system_catalog::row_types::row_type_name(cat, row)?;
@@ -118,8 +111,27 @@ pub(crate) fn answer(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Value<'stat
                 alloc::format!("{name}[]").into(),
             ))
         }
+        // an element of one is the row type
+        [Expr::ArraySubscript { target, .. }] => {
+            let Expr::Array(items) = &**target else {
+                return None;
+            };
+            let oid = crate::system_catalog::row_types::row_type_oid(cat, &same_rows(items, ctx)?)?;
+            let name = crate::system_catalog::row_types::row_type_name(cat, oid)?;
+            Some(Value::RegType(oid, name.into()))
+        }
         _ => None,
     }
+}
+
+/// The relation every item of `ARRAY[…]` names as a whole row, when they all name the same one.
+fn same_rows(items: &[Expr], ctx: &EvalContext<'_>) -> Option<String> {
+    let mut rows = items.iter().map(|e| match e {
+        Expr::Column(c) => whole_row(c, ctx),
+        _ => None,
+    });
+    let first = rows.next()??;
+    rows.all(|r| r.as_ref() == Some(&first)).then_some(first)
 }
 
 /// The relation `c` names as a whole row, as written: an unqualified name

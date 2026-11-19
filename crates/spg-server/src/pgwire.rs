@@ -22,6 +22,7 @@ mod bind_error;
 mod copy_context;
 mod copy_freeze;
 mod fastpath;
+mod field_position;
 mod missing;
 mod position;
 mod split;
@@ -415,8 +416,7 @@ fn handle_pg_simple_query(
         wbuf.clear();
         return Ok(());
     }
-    // the statement's deadline and cancel flag, cleared first so an idle
-    // cancel does not kill it
+    // the statement's deadline and cancel flag, cleared first so an idle cancel does not kill it
     conn_state
         .cancel_flag
         .store(false, std::sync::atomic::Ordering::Relaxed);

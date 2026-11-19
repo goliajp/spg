@@ -2225,8 +2225,7 @@ fn eval_enum_introspection(
     if name.eq_ignore_ascii_case("enum_last") {
         return Ok(Value::text(labels[labels.len() - 1].clone()));
     }
-    // enum_range(NULL) = all; enum_range(lo, hi) slices inclusively,
-    // NULL bound = open end (PG).
+    // enum_range(NULL) = all; enum_range(lo, hi) slices inclusively, NULL bound = open end (PG).
     let pos_of = |v: &Value<'_>| -> Option<usize> {
         match v {
             Value::Text(s) => labels.iter().position(|l| l == s.as_ref()),
@@ -4038,7 +4037,10 @@ fn eval_function_call_positional(
             .find(|sc| sc.name.eq_ignore_ascii_case(&c.name))
             .and_then(|sc| sc.user_composite_type.as_deref())
     {
-        return Ok(Value::text::<alloc::string::String>(cname.into()));
+        // an array of the type, which a derived table's column carries as the type itself
+        let array = matches!(eval_expr(&args[0], row, ctx)?, Value::RecordArray(_));
+        let shown = alloc::format!("{cname}{}", if array { "[]" } else { "" });
+        return Ok(Value::text::<alloc::string::String>(shown));
     }
     // a varchar is text in the value; its type is the expression's
     if args.len() == 1
@@ -4780,9 +4782,8 @@ pub(crate) fn extract_from_value(
         Some(spg_storage::DataType::Timestamptz) => "timestamp with time zone",
         _ => datetime::value_src_type_name(&v),
     };
-    // PG rejects the timezone family on a plain timestamp (0A000);
-    // only reject when the declared type is STATICALLY timestamp — a
-    // dynamic value stays lenient (the pre-r253 zero answer).
+    // PG rejects the timezone family on a plain timestamp (0A000); only reject when the declared
+    // type is STATICALLY timestamp — a dynamic value stays lenient (the pre-r253 zero answer).
     if matches!(
         field,
         spg_sql::ast::ExtractField::Timezone
@@ -4878,6 +4879,12 @@ fn eval_field_access_arm(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     // `(expr).field` by name (`f1`..`fN` for an anonymous ROW); NULL gives NULL
+    if let Some(refused) = crate::record_array::unnamed_field(base, field, |c| {
+        base_named_type(c, ctx).is_none()
+            && matches!(eval_expr(c, row, ctx), Ok(Value::RecordArray(_)))
+    }) {
+        return Err(refused);
+    }
     let v = match eval_expr(base, row, ctx)? {
         Value::Text(t) => field_assign::element_record(base, &t, ctx)?.unwrap_or(Value::Text(t)),
         v => v,
@@ -4945,8 +4952,7 @@ fn missing_field_error(base: &Expr, field: &str, ctx: &EvalContext<'_>) -> EvalE
                 detail: alloc::format!("column \"{field}\" not found in data type {name}"),
             };
         }
-        // A whole-row reference to a real table is the odd wording out:
-        // qualified, and unquoted.
+        // A whole-row reference to a real table is the odd wording out: qualified, and unquoted.
         if ctx.catalog.is_some_and(|cat| cat.get(&c.name).is_some()) {
             return EvalError::TypeMismatch {
                 detail: alloc::format!("column {}.{field} does not exist", c.name),
@@ -5018,9 +5024,8 @@ fn eval_bool_test_arm(
     let hit = match (value, &v) {
         // IS UNKNOWN — the input is NULL.
         (None, Value::Null) => true,
-        // v7.39 (round 625) — and PG rejects a non-boolean here too:
-        // `argument of IS UNKNOWN must be type boolean`. MySQL has no
-        // IS UNKNOWN, so there is no dialect branch.
+        // v7.39 (round 625) — and PG rejects a non-boolean here too: `argument of IS UNKNOWN must
+        // be type boolean`. MySQL has no IS UNKNOWN, so there is no dialect branch.
         (None, Value::Bool(_)) => false,
         (None, other) => {
             return Err(EvalError::TypeMismatch {
@@ -5033,10 +5038,9 @@ fn eval_bool_test_arm(
         }
         (Some(_), Value::Null) => false,
         (Some(want), Value::Bool(b)) => *b == want,
-        // v7.39 (round 397) — MySQL reads a non-boolean as a truth value
-        // for `IS TRUE` / `IS FALSE` (`5 IS TRUE` is 1, `0 IS FALSE` is 1,
-        // `'abc' IS TRUE` is 0). PG rejects a non-boolean at parse time, so
-        // this only fires under the dialect; a NULL is already handled.
+        // v7.39 (round 397) — MySQL reads a non-boolean as a truth value for `IS TRUE` / `IS FALSE`
+        // (`5 IS TRUE` is 1, `0 IS FALSE` is 1, `'abc' IS TRUE` is 0). PG rejects a non-boolean at
+        // parse time, so this only fires under the dialect; a NULL is already handled.
         (Some(want), other) if ctx.mysql_dialect => mysql_truthy(other) == want,
         // on PG a non-boolean is REJECTED, and the comment above said so while the arm below
         // answered `false` anyway. `1 IS TRUE` came back false, which reads as "the test was run
@@ -5109,10 +5113,9 @@ pub fn eval_expr(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // v7.38 (read01 P3.25) — guard against a native stack overflow on a
-    // pathologically nested expression (`a AND a AND … ` × thousands): the
-    // recursion base is seeded on the outermost call, and once a deeper
-    // call has consumed more than the budget we return an error the way
+    // v7.38 (read01 P3.25) — guard against a native stack overflow on a pathologically nested
+    // expression (`a AND a AND … ` × thousands): the recursion base is seeded on the outermost
+    // call, and once a deeper call has consumed more than the budget we return an error the way
     // PG's check_stack_depth() does, rather than aborting the process.
     let sp = eval_stack_ptr();
     let base = ctx.recursion_base.get();
@@ -5127,9 +5130,8 @@ pub fn eval_expr(
         Expr::Collate {
             expr, collation, ..
         } => {
-            // an unknown name is refused when evaluated, as PG refuses
-            // `SELECT 'a' COLLATE "nosuch"`; the dialect's own question is
-            // the parser's
+            // an unknown name is refused when evaluated, as PG refuses `SELECT 'a' COLLATE
+            // "nosuch"`; the dialect's own question is the parser's
             if !crate::collate::is_known(collation) {
                 return Err(collations::unknown_collation(collation, ctx));
             }
@@ -5171,11 +5173,10 @@ pub fn eval_expr(
         }
         Expr::Unary { op, expr } => {
             let v = eval_expr(expr, row, ctx)?;
-            // The MySQL-specific unary readings (NOT any truth value, `-`/`~`
-            // on a string, `~` unsigned) live out-of-line: `eval_expr` is the
-            // recursive frame the 768 KiB stack-depth budget is tuned
-            // against, and locals added here cost one nesting level each (the
-            // round-305 / round-383 frame cliff).
+            // The MySQL-specific unary readings (NOT any truth value, `-`/`~` on a string, `~`
+            // unsigned) live out-of-line: `eval_expr` is the recursive frame the 768 KiB
+            // stack-depth budget is tuned against, and locals added here cost one nesting level
+            // each (the round-305 / round-383 frame cliff).
             if ctx.mysql_dialect {
                 if let Some(r) = mysql_unary_arm(*op, &v) {
                     return r;
@@ -5229,9 +5230,8 @@ pub fn eval_expr(
                 {
                     return r;
                 }
-                // v7.39 (enum order knife) — enum-typed operands compare by
-                // member order, not label text. Cold unless both sides are
-                // Text and the catalog has enum types at all.
+                // v7.39 (enum order knife) — enum-typed operands compare by member order, not label
+                // text. Cold unless both sides are Text and the catalog has enum types at all.
                 if matches!(lc.as_ref(), Value::Text(_)) && matches!(rc.as_ref(), Value::Text(_)) {
                     if let Some(r) = enum_compare_hook(*op, lhs, rhs, lc.as_ref(), rc.as_ref(), ctx)
                     {
@@ -5336,9 +5336,8 @@ pub fn eval_expr(
             case_insensitive,
         } => eval_like_arm(expr, pattern, *negated, *case_insensitive, row, ctx),
         Expr::Extract { field, source } => eval_extract_arm(field, source, row, ctx),
-        // v4.10: subquery nodes should have been resolved into
-        // Literal / InList nodes by Engine::resolve_select_subqueries
-        // before the row loop. Anything reaching here is a bug.
+        // v4.10: subquery nodes should have been resolved into Literal / InList nodes by
+        // Engine::resolve_select_subqueries before the row loop. Anything reaching here is a bug.
         Expr::ScalarSubquery(_)
         | Expr::Exists { .. }
         | Expr::InSubquery { .. }
@@ -5355,10 +5354,9 @@ pub fn eval_expr(
             list,
             negated,
         } => eval_in_list_arm(expr, list, *negated, row, ctx),
-        // v4.12: window functions should have been rewritten into
-        // synthetic __win_N column references by
-        // exec_select_with_window before row eval. Anything
-        // reaching here is similarly a bug.
+        // v4.12: window functions should have been rewritten into synthetic __win_N column
+        // references by exec_select_with_window before row eval. Anything reaching here is
+        // similarly a bug.
         Expr::WindowFunction { .. } => Err(EvalError::TypeMismatch {
             detail: "window function reached row eval — engine rewrite bug".into(),
         }),
@@ -5367,10 +5365,9 @@ pub fn eval_expr(
         Expr::Array(items) => eval_array_arm(items, row, ctx),
         // `arr[i]`, 1-based; an index out of range (i ≤ 0 too) is NULL
         Expr::ArraySubscript { .. } => eval_array_subscript_arm(expr, row, ctx),
-        // Array slice `arr[lo:hi]` — PG 1-based, both ends
-        // inclusive, out-of-range bounds clamp, missing bounds
-        // extend to the array's ends. Result keeps the element
-        // type; an empty window yields an empty array.
+        // Array slice `arr[lo:hi]` — PG 1-based, both ends inclusive, out-of-range bounds clamp,
+        // missing bounds extend to the array's ends. Result keeps the element type; an empty window
+        // yields an empty array.
         Expr::ArraySlice { target, lo, hi } => eval_array_slice_arm(target, lo, hi, row, ctx),
         // `x op ANY(arr)` / `x op ALL(arr)`. PG 3VL: ANY → true if any element compares-true; NULL
         // if no true but some NULL; false otherwise. ALL: false if any compares-false; NULL if no
@@ -5519,9 +5516,8 @@ pub(crate) fn value_to_text_for_array(v: &Value, style: &format::RenderStyle) ->
             scale,
             kind,
         } => format_numeric_kind(*kind, *scaled, *scale),
-        // v7.39 — everything else renders its canonical PG text (this
-        // Debug fallback is how `ARRAY['\xff'::bytea]` printed
-        // `{Bytes([255])}` on the wire).
+        // v7.39 — everything else renders its canonical PG text (this Debug fallback is how
+        // `ARRAY['\xff'::bytea]` printed `{Bytes([255])}` on the wire).
         _ => values::value_to_text_styled(v, style),
     }
 }
@@ -5621,9 +5617,8 @@ pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'
         D::VarcharArray => "character varying[]",
         D::CharArray => "\"char\"[]",
         D::IntervalArray => "interval[]",
-        // v7.39.13 — the two temporal types this table never named.
-        // `timetz` answered correctly through the VALUE path and
-        // `unknown` through this one, so `pg_typeof(NULL::timetz)` and
+        // v7.39.13 — the two temporal types this table never named. `timetz` answered correctly
+        // through the VALUE path and `unknown` through this one, so `pg_typeof(NULL::timetz)` and
         // `pg_typeof(k)` disagreed about one column.
         D::TimeTz => "time with time zone",
         D::Year => "year",
@@ -5666,11 +5661,10 @@ pub(crate) fn like_match_str(text: &str, pat: &[char], mut pi: usize) -> Result<
                 }
                 None => return Ok(false),
             },
-            // v7.39 (round 144, like_match.c) — a trailing unpaired escape is
-            // PG's 22025 error, but LAZILY: only when the matcher reaches it
-            // with text left. A branch where the text is already exhausted
-            // returns false without ever "seeing" the trailing escape
-            // ('x' LIKE 'x\' is false; 'xy' LIKE 'x\' errors).
+            // v7.39 (round 144, like_match.c) — a trailing unpaired escape is PG's 22025 error, but
+            // LAZILY: only when the matcher reaches it with text left. A branch where the text is
+            // already exhausted returns false without ever "seeing" the trailing escape ('x' LIKE
+            // 'x\' is false; 'xy' LIKE 'x\' errors).
             '\\' if pi + 1 >= pat.len() => {
                 if t.is_empty() {
                     return Ok(false);
@@ -5837,9 +5831,8 @@ const MONTH_ABBR: [&str; 12] = [
 fn civil_from_days(days: i32) -> (i32, u32, u32) {
     let z = i64::from(days) + 719_468;
     let era = z.div_euclid(146_097);
-    // doe ∈ [0, 146_097); fits in u32 with room to spare. Same for
-    // every other quantity below — `as u32` truncations are safe by
-    // construction.
+    // doe ∈ [0, 146_097); fits in u32 with room to spare. Same for every other quantity below — `as
+    // u32` truncations are safe by construction.
     let doe = (z - era * 146_097) as u32;
     let yoe = (doe.saturating_sub(doe / 1460) + doe / 36524 - doe / 146_096) / 365;
     let y_base = i64::from(yoe) + era * 400;
@@ -6111,8 +6104,7 @@ fn substitute_arg_refs_in_select(
         .filter(|(n, _)| !hidden(n))
         .map(|(n, e)| (n.clone(), e.clone()))
         .collect();
-    // every slot of the statement, a FROM item's function arguments too;
-    // the visitor never fails
+    // every slot of the statement, a FROM item's function arguments too; the visitor never fails
     let _ = crate::substitute::walk_select_exprs_mut(stmt, &mut |e| {
         substitute_arg_refs(cat, e, &binds);
         Ok(())
@@ -6239,8 +6231,7 @@ impl crate::Engine {
 
         let (label, find) = (crate::plpgsql::routine_label(def), self.conflict_finder());
         let trace = crate::triggers::Trace::checked(&label, &find);
-        // what the body raises joins the statement's notices, those before
-        // an error included
+        // what the body raises joins the statement's notices, those before an error included
         let raised = crate::triggers::NoticeSink::default();
         let out = crate::triggers::call_plpgsql_scalar_live(
             &def.name,
@@ -6430,9 +6421,8 @@ fn require_in_list_comparable(
                     | Expr::Literal(spg_sql::ast::Literal::Null)
             )
     };
-    // The needle can be untyped too (`NULL IN (1,2)`): SPG has no `Unknown`
-    // DataType, so a bare NULL describes as TEXT and would look like a text
-    // needle conflicting with integer list items.
+    // The needle can be untyped too (`NULL IN (1,2)`): SPG has no `Unknown` DataType, so a bare
+    // NULL describes as TEXT and would look like a text needle conflicting with integer list items.
     if untyped(needle) {
         return Ok(());
     }
@@ -6480,10 +6470,9 @@ pub(crate) fn unify_branch_types_static<'e>(
         if untyped(e) {
             continue;
         }
-        // Only branches whose type is GENUINELY known take part. A general
-        // `describe_expr` reports an operator as its left operand's type, so
-        // only an explicit cast, a typed literal and a column are judged:
-        // refusing a valid query is worse than missing an invalid one
+        // Only branches whose type is GENUINELY known take part. A general `describe_expr` reports
+        // an operator as its left operand's type, so only an explicit cast, a typed literal and a
+        // column are judged: refusing a valid query is worse than missing an invalid one
         let known = matches!(e, Expr::Cast { .. } | Expr::Literal(_) | Expr::Column(_));
         if !known {
             continue;
@@ -7015,9 +7004,8 @@ mod tests {
         let c = ctx(&cs, None);
         let err = eval_expr(&e, &r, &c).unwrap_err();
         assert!(matches!(err, EvalError::StackDepthExceeded), "{err:?}");
-        // Dropping a 30 000-deep Box chain recurses in the drop glue —
-        // deeper than the eval guard allows the EVAL side to go — so
-        // leak it rather than gamble on the test thread's stack.
+        // Dropping a 30 000-deep Box chain recurses in the drop glue — deeper than the eval guard
+        // allows the EVAL side to go — so leak it rather than gamble on the test thread's stack.
         core::mem::forget(e);
     }
 

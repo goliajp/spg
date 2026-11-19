@@ -17,8 +17,7 @@ use literals::{
 const PG: spg_sql::lexer::Dialect = spg_sql::lexer::Dialect::PG;
 
 pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
-    // An error that states its own code (RAISE, a setting's check) carries
-    // no position in PostgreSQL.
+    // An error that states its own code (RAISE, a setting's check) has no position in PG.
     if let EngineError::Raised { .. } = e {
         return None;
     }
@@ -28,8 +27,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     if let Some(site) = aggregates::misplaced_call(e) {
         return site.position(sql);
     }
-    // an error inside a PL/pgSQL body: its token in this statement plus the
-    // offset inside the body, where PG draws the caret
+    // in a PL/pgSQL body: its token in this statement plus the offset inside the body
     if let EngineError::Parse(pe) = e
         && let Some(body_off) = pe.body_pos
     {
@@ -150,7 +148,6 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 {
                     return Some(pos);
                 }
-                // A malformed reg* literal: the caret is under the literal.
                 let bare = crate::strip_internal_error_prefixes(&msg);
                 if bare
                     == "WITH clause containing a data-modifying statement must be at the top level"
@@ -261,6 +258,9 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 {
                     let first = name.split('.').next().unwrap_or(name);
                     return spg_sql::parser::identifier_position(sql, PG, first);
+                }
+                if let Some(f) = bare.strip_prefix("could not identify column \"") {
+                    return super::field_position::record_field_position(sql, f.split('"').next()?);
                 }
                 if bare.starts_with("RETURN cannot have a parameter in function ") {
                     return super::missing::void_return_position(sql);

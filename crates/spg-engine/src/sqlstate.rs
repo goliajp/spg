@@ -29,6 +29,7 @@ fn strip_error_class(msg: &str) -> String {
 
 mod notices;
 mod topics;
+mod undefined_column;
 
 pub use notices::notice_sqlstate;
 use topics::{copy_sqlstate, object_sqlstate, window_sqlstate};
@@ -395,10 +396,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // a duplicate column on ADD COLUMN is 42701, a missing column 42703
     } else if msg.contains("column \"") && msg.contains("already exists") {
         "42701"
-    } else if msg.contains("column \"") && msg.contains("does not exist") {
-        "42703"
-    // the qualified form has no quotes (`column ea.no_such does not exist`), past the prefix
-    } else if strip_error_class(&msg).starts_with("column ") && msg.ends_with(" does not exist") {
+    } else if undefined_column::undefined_column(&msg) {
         "42703"
     // constraint errors before the table patterns their `for table "t"` would
     // match; a duplicate key names a constraint too, so it is keyed on the table
