@@ -237,6 +237,7 @@ mod e2e_create_table_nextval_default;
 mod e2e_create_wider_pg_dump_compat;
 mod e2e_crypt;
 mod e2e_ctas;
+mod e2e_ctas_simplified_types_920;
 mod e2e_cte_cycle;
 mod e2e_cte_dialect_920;
 mod e2e_cte_dml_describe_r1050;

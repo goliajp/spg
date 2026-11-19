@@ -202,7 +202,7 @@ pub(crate) fn kept_type(e: &Expr) -> Option<&CastTarget> {
 /// column": a node this walk does not know about would otherwise be
 /// admitted by default, and the ones it does not know about include
 /// every function call.
-fn is_foldable(e: &Expr) -> bool {
+pub(crate) fn is_foldable(e: &Expr) -> bool {
     crate::eval::compiled::constant_expr(e) && is_context_free(e)
 }
 

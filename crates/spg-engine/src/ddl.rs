@@ -16,6 +16,7 @@ mod column_stats;
 mod constraint_names;
 pub(crate) mod conversions;
 mod create_keys;
+mod ctas_simplify;
 mod database_rename;
 mod declared_key;
 pub(crate) mod drop_column_deps;
@@ -5856,7 +5857,8 @@ impl Engine {
         view_routines::bind_routines(&mut mat_body, self.active_catalog());
         let body_repr = alloc::format!("{}", spg_sql::ast::Statement::Select(mat_body));
         // the body runs to learn the columns (and, WITH DATA, the rows)
-        let result = self.exec_select_cancel(&s.body, CancelToken::none())?;
+        let body = ctas_simplify::query(&s, !self.sess().speaks_mysql);
+        let result = self.exec_select_cancel(&body, CancelToken::none())?;
         let (mut cols, rows) = match result {
             QueryResult::Rows { columns, rows } => (columns, rows),
             other => {
@@ -5879,8 +5881,7 @@ impl Engine {
                 c.name.clone_from(name);
             }
         }
-        // Promote any synthetic-Text projections to their actual
-        // observed types so the backing table accepts the rows.
+        // synthetic-Text projections take their observed types, so the table accepts the rows
         cols = infer_column_types(&cols, &rows);
         // 8.0.3 — a result column's nullability is a fact about the query,
         // not a constraint on the table made from it: PG gives a
@@ -5890,13 +5891,9 @@ impl Engine {
         for c in &mut cols {
             c.nullable = true;
         }
-        // v7.39.2 — `CREATE TABLE t AS SELECT 1 AS a, 2 AS a` built a
-        // table with two columns named `a`, where both engines refuse.
-        // Checked on the RESOLVED names rather than the AST, because
-        // `SELECT *` does not carry them until the body has run — which
-        // is also where PostgreSQL checks it (its target list, after
-        // resolution). Before `create_table`, so a refusal leaves
-        // nothing behind.
+        // `CREATE TABLE t AS SELECT 1 AS a, 2 AS a` is refused, on the resolved names: `SELECT *`
+        // has none until the body has run, which is also where PostgreSQL checks it. Before
+        // `create_table`, so a refusal leaves nothing behind.
         if let Some(dup) = first_duplicate(
             cols.iter().map(|c| c.name.as_str()),
             self.sess().speaks_mysql,
