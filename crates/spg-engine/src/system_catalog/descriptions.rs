@@ -30,18 +30,19 @@ pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
             Value::text(text.clone()),
         ]));
     }
-    let builtin = builtin_descriptions::BUILTIN_DESCRIPTIONS.iter();
+    let implemented = super::implemented_procs::DESCRIPTIONS
+        .iter()
+        .map(|(o, d)| (1255, *o, *d));
+    let builtin = builtin_descriptions::BUILTIN_DESCRIPTIONS
+        .iter()
+        .copied()
+        .chain(implemented);
     rows.extend(
         builtin
             .filter(|(c, o, _)| !own.contains(&(*c, *o)))
             .map(|(c, o, d)| {
                 let int = |n: u32| Value::Int(i32::try_from(n).unwrap_or(0));
-                Row::new(alloc::vec![
-                    int(*o),
-                    int(*c),
-                    Value::Int(0),
-                    Value::text(*d)
-                ])
+                Row::new(alloc::vec![int(o), int(c), Value::Int(0), Value::text(d)])
             }),
     );
     rows.extend(pg_conversion::description_rows(cat));
@@ -80,7 +81,14 @@ pub(crate) fn synth_pg_description(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
 /// Whether PostgreSQL gives the built-in object `oid` of `class` a
 /// description of its own.
 pub(crate) fn has_builtin_description(class: u32, oid: u32) -> bool {
+    let implemented = || {
+        class == 1255
+            && super::implemented_procs::DESCRIPTIONS
+                .iter()
+                .any(|(o, _)| *o == oid)
+    };
     builtin_descriptions::BUILTIN_DESCRIPTIONS
         .binary_search_by(|(c, o, _)| (*c, *o).cmp(&(class, oid)))
         .is_ok()
+        || implemented()
 }

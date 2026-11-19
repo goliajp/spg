@@ -426,6 +426,7 @@ mod e2e_hstore_record_920;
 mod e2e_hstore_wire_round780;
 mod e2e_identity_domain_round220;
 mod e2e_if_exists_notice_round282;
+mod e2e_implemented_procs_920;
 mod e2e_in_set_fast_path_round486;
 mod e2e_index_am_round53;
 mod e2e_index_attrs_survive_rebuild_round170;

@@ -53,6 +53,7 @@ pub(crate) mod extension_types;
 mod pg_operators;
 pub(crate) mod proc_argtypes;
 use pg_operators::PG_OPERATORS;
+pub(crate) mod implemented_procs;
 pub(crate) mod proc_strict;
 mod relation_oids;
 pub(crate) mod ri_triggers;
@@ -1318,9 +1319,8 @@ pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
     for cname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `cname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `cname` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = cname;
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(cname) = cat.listed_name(&key).map(alloc::string::String::from) else {
@@ -1771,9 +1771,8 @@ pub(crate) fn synth_pg_opclass(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
     };
     let mut rows: Vec<Row<'static>> = Vec::new();
     for (i, (am, name)) in crate::opclass::all_opclasses().enumerate() {
-        // 9.0.0 — PostgreSQL's oid when it has this class, so
-        // `pg_index.indclass` joins; the synthetic one only for a class
-        // PostgreSQL does not carry.
+        // 9.0.0 — PostgreSQL's oid when it has this class, so `pg_index.indclass` joins; the
+        // synthetic one only for a class PostgreSQL does not carry.
         let oid = pg_opclass_oid(am, name).unwrap_or(20000 + i as i64);
         rows.push(Row::new(alloc::vec![
             Value::BigInt(oid),
@@ -1879,9 +1878,8 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
             continue;
         };
         let attnum = i32::from(t.schema().attnum_of(pos));
-        // An identity column's sequence is INTERNAL to it ('i'); a
-        // serial's is merely AUTO ('a'), which is what lets a serial's
-        // sequence be dropped on its own.
+        // An identity column's sequence is INTERNAL to it ('i'); a serial's is merely AUTO ('a'),
+        // which is what lets a serial's sequence be dropped on its own.
         let deptype = if t.schema().columns[pos].identity.is_some() {
             "i"
         } else {
@@ -5889,6 +5887,8 @@ pub(crate) fn synth_pg_proc(
             "i"
         };
         let prorows: f64 = srf.map_or(0.0, |s| f64::from(s.rows));
+        // PostgreSQL's own volatility, parallel safety and strictness, where they are known
+        let known = implemented_procs::attrs(oid);
         // proargtypes — PG 18.6's own list for a built-in; SPG's own
         // functions (pg_spg) have none measured and keep N zeros.
         let arg_count = if nargs < 0 { 0 } else { nargs };
@@ -5911,19 +5911,19 @@ pub(crate) fn synth_pg_proc(
                 None if SPG_ONLY_PROCS.contains(&name) => 13500,
                 None => 11,
             }),
-            Value::BigInt(10),                                // proowner
-            Value::BigInt(12),                                // prolang = internal
-            Value::Real(1.0),                                 // procost
-            Value::Real(prorows as f32),                      // prorows
-            Value::BigInt(0),                                 // provariadic
-            Value::RegProc(0, "-".into()),                    // prosupport
-            char1(kind),                                      // prokind
-            Value::Bool(false),                               // prosecdef
-            Value::Bool(false),                               // proleakproof
-            Value::Bool(proc_strict::builtin_is_strict(oid)), // proisstrict
-            Value::Bool(srf.is_some()),                       // proretset
-            char1(provolatile),
-            char1("s"), // proparallel = safe
+            Value::BigInt(10),             // proowner
+            Value::BigInt(12),             // prolang = internal
+            Value::Real(1.0),              // procost
+            Value::Real(prorows as f32),   // prorows
+            Value::BigInt(0),              // provariadic
+            Value::RegProc(0, "-".into()), // prosupport
+            char1(kind),                   // prokind
+            Value::Bool(false),            // prosecdef
+            Value::Bool(false),            // proleakproof
+            Value::Bool(known.map_or_else(|| proc_strict::builtin_is_strict(oid), |k| k.2)),
+            Value::Bool(srf.is_some()), // proretset
+            known.map_or_else(|| char1(provolatile), |k| Value::Char1(k.0)),
+            known.map_or_else(|| char1("s"), |k| Value::Char1(k.1)), // proparallel
             Value::SmallInt(i16::try_from(nargs.max(0)).unwrap_or(i16::MAX)),
             Value::SmallInt(0), // pronargdefaults
             Value::BigInt(rettype),
