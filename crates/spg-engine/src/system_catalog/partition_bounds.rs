@@ -36,6 +36,7 @@ pub(crate) fn partition_bound_sql(b: &PartitionBound, key: Option<DataType>) -> 
         B::SmallInt(n) => alloc::format!("'{n}'"),
         B::Date(d) => alloc::format!("'{}'", crate::eval::format_date(*d)),
         B::Text(s) => alloc::format!("'{}'", s.replace('\'', "''")),
+        B::Null => String::from("NULL"),
     }
 }
 

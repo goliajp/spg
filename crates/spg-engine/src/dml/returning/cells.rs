@@ -128,3 +128,27 @@ pub(super) fn name_system_outputs(
         }
     }
 }
+
+/// An unaliased item PostgreSQL names by what it reads, `tableoid::regclass` as `tableoid`, where
+/// the derived name is `?column?`.
+pub(super) fn name_as_postgres(
+    items: &[SelectItem],
+    table_width: usize,
+    columns: &mut [ColumnSchema],
+) {
+    let mut at = 0usize;
+    for it in items {
+        match it {
+            SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => at += table_width,
+            SelectItem::Expr { expr, alias } => {
+                if alias.is_none()
+                    && let Some(col) = columns.get_mut(at).filter(|c| c.name == "?column?")
+                    && let Some(name) = spg_sql::ast::figure_column_name(expr)
+                {
+                    col.name = name;
+                }
+                at += 1;
+            }
+        }
+    }
+}

@@ -2397,6 +2397,8 @@ pub enum PartitionBound {
     /// days since the Unix epoch, as `Value::Date`
     Date(i32),
     Text(alloc::string::String),
+    /// a LIST partition's `IN (NULL)`, which takes the rows whose key is NULL
+    Null,
 }
 
 impl PartitionBound {
@@ -2413,6 +2415,7 @@ impl PartitionBound {
             (PartitionBound::SmallInt(a), Value::SmallInt(b)) => a == b,
             (PartitionBound::Date(a), Value::Date(b)) => a == b,
             (PartitionBound::Text(a), Value::Text(b)) => a.as_str() == b.as_ref(),
+            (PartitionBound::Null, Value::Null) => true,
             _ => false,
         }
     }
@@ -3167,9 +3170,8 @@ impl IndexKey {
             // v7.37.5 δ — multirange not indexable (PG uses GiST/ SP-GiST + a custom operator
             // class; SPG plans the same axis under v7.37.8 with ranges).
             | Value::Multirange { .. }
-            // v7.37.5 ε — geometric scalars not B-tree indexable
-            // (PG uses GiST/SP-GiST for these too; SPG plans the
-            // same axis under v7.37.8).
+            // v7.37.5 ε — geometric scalars not B-tree indexable (PG uses GiST/SP-GiST for these
+            // too; SPG plans the same axis under v7.37.8).
             | Value::Point(_)
             | Value::Lseg(_, _)
             | Value::Path { .. }
@@ -3177,11 +3179,10 @@ impl IndexKey {
             | Value::Polygon(_)
             | Value::Line { .. }
             | Value::Circle { .. }
-            // v7.37.5 ζ-A — network / bit / xml / "char" / money[].
-            // INET / CIDR / MACADDR / MACADDR8 could be B-tree
-            // indexable (PG does this), but the byte-wise compare
-            // family-blind would mis-order IPv4 vs IPv6; left as
-            // a follow-up under v7.37.8 GIN window.
+            // v7.37.5 ζ-A — network / bit / xml / "char" / money[]. INET / CIDR / MACADDR /
+            // MACADDR8 could be B-tree indexable (PG does this), but the byte-wise compare
+            // family-blind would mis-order IPv4 vs IPv6; left as a follow-up under v7.37.8 GIN
+            // window.
             | Value::Inet { .. }
             | Value::Cidr { .. }
             | Value::Macaddr(_)
@@ -3201,9 +3202,8 @@ impl IndexKey {
             | Value::RegType(..)
             | Value::Reg(..)
             | Value::RegArray(..) => None,
-            // Interval isn't index-eligible (and can't reach this path
-            // through column storage anyway). Float / Real stay out
-            // because `f64` is only `PartialOrd`.
+            // Interval isn't index-eligible (and can't reach this path through column storage
+            // anyway). Float / Real stay out because `f64` is only `PartialOrd`.
             Value::Null
             | Value::Float(_)
             | Value::Vector(_)

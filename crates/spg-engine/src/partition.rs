@@ -139,6 +139,7 @@ pub(crate) fn evaluate_partition_bound(
         Value::BigInt(n) => Ok(PartitionBound::BigInt(n)),
         Value::Int(n) => Ok(PartitionBound::Int(n)),
         Value::SmallInt(n) => Ok(PartitionBound::SmallInt(n)),
+        Value::Null => Ok(PartitionBound::Null),
         // a text key's bound is text, whatever it reads as
         Value::Text(s) if textual => Ok(PartitionBound::Text(s.into_owned())),
         Value::Text(s) => {
@@ -173,7 +174,10 @@ fn bound_i64(b: &PartitionBound) -> Option<i64> {
         PartitionBound::Int(n) => Some(i64::from(*n)),
         PartitionBound::SmallInt(n) => Some(i64::from(*n)),
         PartitionBound::Date(d) => Some(i64::from(*d) * 86_400_000_000),
-        PartitionBound::MinValue | PartitionBound::MaxValue | PartitionBound::Text(_) => None,
+        PartitionBound::MinValue
+        | PartitionBound::MaxValue
+        | PartitionBound::Text(_)
+        | PartitionBound::Null => None,
     }
 }
 

@@ -94,6 +94,7 @@ impl Engine {
         // name + type, matching PG.
         let qualifier = alias.unwrap_or(table_name);
         let mut columns = self.derive_output_columns(items, &schema_cols, qualifier);
+        cells::name_as_postgres(items, schema_cols.len(), &mut columns);
 
         let mut items_rw = items.to_vec();
         let mut uses_old_new = false;

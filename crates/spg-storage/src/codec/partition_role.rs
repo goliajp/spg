@@ -131,6 +131,7 @@ fn write_partition_bound(out: &mut Vec<u8>, bound: &PartitionBound) {
             out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             out.extend_from_slice(bytes);
         }
+        PartitionBound::Null => out.push(8),
     }
 }
 
@@ -238,6 +239,7 @@ fn read_partition_bound(cur: &mut Cursor<'_>) -> Result<PartitionBound, StorageE
                 StorageError::Corrupt(format!("partition_bound Text: invalid UTF-8: {e}"))
             })?)
         }
+        8 => PartitionBound::Null,
         other => {
             return Err(StorageError::Corrupt(format!(
                 "partition_bound: unknown tag {other}"

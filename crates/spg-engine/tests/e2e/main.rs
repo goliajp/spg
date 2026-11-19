@@ -567,6 +567,7 @@ mod e2e_limit_offset_order_round314;
 mod e2e_limit_placeholder_nested_v7410;
 mod e2e_limit_rowcount_round239;
 mod e2e_limit_stops_evaluation_920;
+mod e2e_list_null_partition_920;
 mod e2e_listen_notify_round222;
 mod e2e_literal_coercion_round71;
 mod e2e_literal_round_trip_920;

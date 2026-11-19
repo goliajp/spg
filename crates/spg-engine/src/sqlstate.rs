@@ -1,5 +1,4 @@
-//! The SQLSTATE and message of an [`EngineError`], for the wire and for
-//! PL/pgSQL's `EXCEPTION WHEN`.
+//! The SQLSTATE and message of an [`EngineError`], for the wire and PL/pgSQL's `EXCEPTION WHEN`.
 
 extern crate alloc;
 
@@ -229,6 +228,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 "42P01"
             } else if msg.contains("type \"") && msg.ends_with("\" does not exist") {
                 "42704"
+            // a hash partition's modulus or remainder written twice
+            } else if msg.ends_with(" for hash partition provided more than once") {
+                "42710"
             } else {
                 "42601"
             };
@@ -564,8 +566,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("contains null values")
     {
         "23502"
-    // file access, by the OS message: ENOSPC 53100, ENOMEM 53200, EACCES
-    // 42501, ENOENT 58P01, anything else 58030
+    // file access by OS message: ENOSPC 53100, ENOMEM 53200, EACCES 42501, ENOENT 58P01, or 58030
     } else if msg.contains("durability append failed") || msg.contains("could not write") {
         let lower = msg.to_ascii_lowercase();
         if lower.contains("no space left")
@@ -648,8 +649,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     } else {
         "42000"
     };
-    // PG sends a bare message: the class prefix ("eval: …") goes here, after
-    // the SQLSTATE was read from the full string
+    // PG sends a bare message: the class prefix ("eval: …") goes, the SQLSTATE read before it
     let msg = strip_error_class(&msg);
     (alloc::borrow::Cow::Borrowed(code), msg)
 }

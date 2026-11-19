@@ -39,6 +39,7 @@ fn partition_bound_diag(b: &spg_storage::PartitionBound) -> String {
         PartitionBound::SmallInt(n) => alloc::format!("{n}::smallint"),
         PartitionBound::Date(d) => alloc::format!("{d}::date"),
         PartitionBound::Text(s) => alloc::format!("'{}'", s.replace('\'', "''")),
+        PartitionBound::Null => "NULL".into(),
     }
 }
 
@@ -59,10 +60,9 @@ impl Engine {
             ColumnSchema::new("null_frac", DataType::Float, false),
             ColumnSchema::new("n_distinct", DataType::BigInt, false),
             ColumnSchema::new("histogram_bounds", DataType::Text, false),
-            // v6.7.0 — appended column (v6.2.0 stability contract
-            // allows APPEND to spg_statistic, not reorder/rename).
-            // Reports the cached per-table cold-row count; same
-            // value across every column row of the same table.
+            // v6.7.0 — appended column (v6.2.0 stability contract allows APPEND to spg_statistic,
+            // not reorder/rename). Reports the cached per-table cold-row count; same value across
+            // every column row of the same table.
             ColumnSchema::new("cold_row_count", DataType::BigInt, false),
         ];
         let rows: Vec<Row<'static>> = self
