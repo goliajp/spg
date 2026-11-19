@@ -2304,17 +2304,15 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
     if let Some(kind) = spg_storage::TextKind::from_type_name(n) {
         return Some(DataType::TextTyped(kind));
     }
-    // `numeric(p,s)` and the other typmod spellings
+    // `interval hour to minute`, `numeric(p,s)` and the other typmod spellings
+    if crate::eval::cast::interval::typmod(n).is_some() {
+        return Some(DataType::Interval);
+    }
     if let Some((head, paren)) = n.split_once('(')
         && let Some(args) = paren.strip_suffix(')')
     {
-        // v7.39 (round 272) — parsed as u16. At u8 a typmod PG accepts
-        // (`numeric(1000,999)`) failed to parse and `unwrap_or(0)`
-        // turned it into the UNCONSTRAINED type, so the cast silently
-        // did nothing at all rather than reporting anything.
-        // v7.39 (round 607) — a fixed pair rather than two Vecs. No typmod
-        // this resolves has a third argument, and both were built for every
-        // row a `numeric(p,s)` cast touched.
+        // u16, so a typmod PG accepts (`numeric(1000,999)`) is not read as unconstrained; a fixed
+        // pair, as no typmod here has a third argument and this runs for every row a cast touches
         let mut wide: [Option<i32>; 2] = [None, None];
         for (slot, s) in wide.iter_mut().zip(args.split(',')) {
             *slot = s.trim().parse::<i32>().ok();
@@ -2813,14 +2811,13 @@ pub(crate) fn int_value_for(n: i64) -> Value<'static> {
     }
 }
 
-/// v7.39 (round 424, type-fidelity epic) — apply a MySQL temporal column's
-/// declared fractional-seconds precision to a value on its way in. MariaDB
-/// TRUNCATES toward zero to the declared digits — `DATETIME(1)` stores
-/// `.256789` as `.2`, and a BARE `DATETIME` (precision 0) drops the fraction
-/// entirely. Called next to `check_unsigned_range` at each INSERT / UPDATE
-/// site; a column with no declared precision (every PG column) is untouched,
-/// which is what keeps microsecond behaviour intact there.
+/// A temporal column's declared precision (and an interval's fields) applied to a value on its way
+/// in, at each INSERT / UPDATE site. MariaDB TRUNCATES toward zero to the declared digits
+/// (`DATETIME(1)` stores `.256789` as `.2`, a bare `DATETIME` drops the fraction); PG rounds.
 pub(crate) fn truncate_to_column_fsp(v: Value<'static>, schema: &ColumnSchema) -> Value<'static> {
+    if let Some(t) = crate::eval::cast::interval::column_typmod(schema) {
+        return crate::eval::cast::interval::adjust(v, t);
+    }
     // a PG column's declared precision rounds, as `::time(n)` does
     if let Some(p) = schema.time_precision {
         return crate::eval::cast::round_temporal_to_precision(v, p, false);

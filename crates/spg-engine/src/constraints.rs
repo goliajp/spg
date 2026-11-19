@@ -21,7 +21,7 @@ use spg_storage::{Catalog, ColumnSchema, Row, StorageError, Value};
 use crate::aggregate;
 use crate::eval::{self, EvalError};
 use crate::reg_names::{domain_check_error, domain_null_error};
-use crate::{Engine, EngineError, check_unsigned_range, coerce_value, value_to_literal_expr};
+use crate::{Engine, EngineError, check_unsigned_range, value_to_literal_expr};
 
 mod batch_keys;
 mod duplicates;
@@ -1155,11 +1155,11 @@ pub(crate) fn apply_on_conflict_assignments(
             })?;
         let sub = substitute_excluded_refs(expr.clone(), &schema_cols, incoming);
         let v = eval::eval_expr(&sub, &existing, &ctx)?;
-        let coerced = coerce_value(v, schema_cols[target_idx].ty, col_name, target_idx)?;
-        let coerced = crate::conversions::truncate_to_column_fsp(coerced, &schema_cols[target_idx]);
-        let coerced =
-            crate::conversions::round_to_column_float_md(coerced, &schema_cols[target_idx])?;
-        check_unsigned_range(&coerced, &schema_cols[target_idx], target_idx)?;
+        let col = &schema_cols[target_idx];
+        let coerced = crate::eval::cast::interval::coerce_for_column(v, col, target_idx)?;
+        let coerced = crate::conversions::truncate_to_column_fsp(coerced, col);
+        let coerced = crate::conversions::round_to_column_float_md(coerced, col)?;
+        check_unsigned_range(&coerced, col, target_idx)?;
         new_values[target_idx] = coerced;
     }
     Ok(Some(new_values))

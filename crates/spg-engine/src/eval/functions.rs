@@ -15997,24 +15997,16 @@ fn apply_builtin_arms(
         // format_type(type_oid [, typmod]): PG's names with its typmod
         // rendering; an unknown oid is `???`
         ids::format_type => {
-            // An `_`-prefixed internal name (`_int4`, `_text`) is an array
-            // type: render the element spelling followed by `[]` (PG:
-            // `integer[]`, `text[]`).
+            // an `_`-prefixed internal name (`_int4`) is an array type: `integer[]`
             let mut is_array = false;
             let oid = match args.first() {
                 None | Some(Value::Null) => return Ok(Value::Null),
                 Some(Value::Int(n)) => i64::from(*n),
                 Some(Value::BigInt(n)) => *n,
                 Some(Value::SmallInt(n)) => i64::from(*n),
-                // v7.39 (round 648) — a regtype carries its oid now, so
-                // there is nothing to look up. The comment here used to
-                // say SPG's `::regtype` yields the type NAME because it
-                // has no OID space; it has one.
+                // a regtype carries its oid
                 Some(Value::RegType(oid, _)) => *oid,
-                // A bare name still arrives as Text — `format_type` takes
-                // one from a catalog column as readily as from a cast.
-                // Map the internal / SQL spelling back to an OID and reuse
-                // the OID path (which also renders the typmod).
+                // a bare name (from a catalog column) maps back to an OID, whose path renders the typmod
                 Some(Value::Text(s)) => {
                     let raw = s.trim().trim_start_matches("pg_catalog.").to_ascii_lowercase();
                     let name = match raw.strip_prefix('_') {
@@ -16144,12 +16136,12 @@ fn apply_builtin_arms(
                 // bit typmods are the bit count directly (no varlena
                 // header offset).
                 alloc::format!("{base}({typmod})")
-            } else if typmod >= 4 {
+            } else if typmod >= 4 && matches!(oid, 1042 | 1043 | 1700) {
                 match oid {
                     1042 | 1043 => {
                         alloc::format!("{base}({})", typmod - 4)
                     }
-                    1700 => {
+                    _ => {
                         let packed = typmod - 4;
                         alloc::format!(
                             "{base}({},{})",
@@ -16157,8 +16149,15 @@ fn apply_builtin_arms(
                             packed & 0xFFFF
                         )
                     }
-                    _ => base.clone(),
                 }
+            } else if typmod >= 0 && oid == 1186 {
+                i32::try_from(typmod)
+                    .ok()
+                    .and_then(spg_sql::interval_typmod::IntervalTypmod::from_typmod)
+                    .ok_or_else(|| EvalError::TypeMismatch {
+                        detail: alloc::format!("invalid INTERVAL typmod: {typmod:#x}"),
+                    })?
+                    .type_name()
             } else if typmod >= 0
                 && matches!(oid, 1083 | 1114 | 1184 | 1266)
             {

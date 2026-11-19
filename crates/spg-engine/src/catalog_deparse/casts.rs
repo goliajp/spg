@@ -62,6 +62,7 @@ pub(super) fn canonical(target: &CastTarget) -> String {
 fn changes_nothing(inner: &Expr, ty: &str, cx: &Ctx<'_>) -> bool {
     matches!(inner, Expr::Column(_) | Expr::FunctionCall { .. })
         && !ty.contains(['(', '['])
+        && crate::eval::cast::interval::typmod(ty).is_none()
         && crate::conversions::type_name_to_data_type(ty)
             .is_some_and(|t| crate::describe::describe_expr_type(inner, cx.cols) == Some(t))
 }
@@ -103,7 +104,10 @@ pub(super) fn constant(lit: &str, ty: &str) -> String {
         )
         .ok(),
         "tsvector" => read(DataType::TsVector),
-        _ => None,
+        // a qualified interval in the value its fields leave (`'00:05:00'::interval minute`)
+        _ => crate::eval::cast::interval::typmod(ty).and_then(|t| {
+            crate::eval::cast::interval::cast(Value::text(String::from(lit)), t).ok()
+        }),
     }
     .map_or_else(
         || super::literals::normalise_constant(lit, ty),

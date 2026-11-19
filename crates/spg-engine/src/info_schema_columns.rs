@@ -323,7 +323,7 @@ fn info_column_row_in(
         num_scale,
         dt_prec,
         // interval_type, interval_precision, character_set_{catalog,schema,name}
-        Value::Null,
+        crate::eval::cast::interval::information_schema_type(col),
         Value::Null,
         Value::Null,
         Value::Null,

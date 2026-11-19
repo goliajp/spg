@@ -1082,6 +1082,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
     const EMPTY_ELEM_LEN_APPENDIX: usize = 2;
     const EMPTY_SUB_PARTITION_APPENDIX: usize = 1;
     const EMPTY_MYSQL_BINARY_APPENDIX: usize = 2;
+    const EMPTY_INTERVAL_FIELDS_APPENDIX: usize = 2;
     // 9.2.0 — schema ACLs and default privileges (FILE_VERSION 106): two u32 zeros.
     const EMPTY_SCHEMA_ACLS_APPENDIX: usize = 8;
     // 9.2.0 — the appendices of 108-110, 112, 113, 116, 119-127 and 132-136 come off.
@@ -1132,6 +1133,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         + EMPTY_ELEM_LEN_APPENDIX
         + EMPTY_SUB_PARTITION_APPENDIX
         + EMPTY_MYSQL_BINARY_APPENDIX
+        + EMPTY_INTERVAL_FIELDS_APPENDIX
         + EMPTY_SCHEMA_ACLS_APPENDIX;
     let mut v52 = Vec::with_capacity(v53.len() - appendix.len() - trailing_v53plus - tail_v60plus);
     v52.extend_from_slice(&v53[..start - trailing_v53plus]);

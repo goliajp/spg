@@ -8,6 +8,7 @@
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, Literal};
+use spg_sql::interval_typmod::{IntervalFields, IntervalTypmod};
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
 use super::ExprShape;
@@ -152,8 +153,35 @@ pub(crate) fn runtime<'e>(
 
 /// The time precision a CASE or a call of the conditional family keeps:
 /// its inputs', when every one has the same (`timestamp(0)` from columns
-/// of that type); none where any input is untyped or of another.
+/// of that type); none where any input is untyped or of another. A cast
+/// keeps the precision it names (`::interval(1)`, `::time(3)`).
 pub(crate) fn time_precision(e: &Expr, cols: &[ColumnSchema]) -> Option<u8> {
+    uniform(e, &|e| match e {
+        Expr::Column(c) => super::columns::column(cols, c)?.time_precision,
+        Expr::Cast {
+            target: spg_sql::ast::CastTarget::Named(n),
+            ..
+        } => IntervalTypmod::from_type_name(n)
+            .map_or_else(|| crate::eval::cast::temporal_typmod(n), |t| t.precision),
+        _ => None,
+    })
+}
+
+/// The fields an interval expression keeps, by the same rule.
+pub(crate) fn interval_fields(e: &Expr, cols: &[ColumnSchema]) -> Option<IntervalFields> {
+    uniform(e, &|e| match e {
+        Expr::Column(c) => super::columns::column(cols, c)?.interval_fields,
+        Expr::Cast {
+            target: spg_sql::ast::CastTarget::Named(n),
+            ..
+        } => IntervalTypmod::from_type_name(n)?.fields,
+        _ => None,
+    })
+}
+
+/// What `leaf` says of `e`, or of every input of a CASE or a call of the
+/// conditional family when they all say the same.
+fn uniform<T: Copy + PartialEq>(e: &Expr, leaf: &dyn Fn(&Expr) -> Option<T>) -> Option<T> {
     let inputs: Vec<&Expr> = match e {
         Expr::Case {
             branches,
@@ -165,10 +193,9 @@ pub(crate) fn time_precision(e: &Expr, cols: &[ColumnSchema]) -> Option<u8> {
             v
         }
         Expr::FunctionCall { args, .. } if passes_through(e) => args.iter().collect(),
-        Expr::Column(c) => return super::columns::column(cols, c)?.time_precision,
-        _ => return None,
+        _ => return leaf(e),
     };
-    let mut each = inputs.into_iter().map(|i| time_precision(i, cols));
+    let mut each = inputs.into_iter().map(|i| uniform(i, leaf));
     let first = each.next()??;
     each.all(|p| p == Some(first)).then_some(first)
 }

@@ -10284,23 +10284,16 @@ pub(crate) struct ProjectedItem {
     pub(crate) user_composite_type: Option<String>,
     /// An anonymous record's field types, as `ColumnSchema::record_fields`.
     pub(crate) record_fields: Option<alloc::vec::Vec<(u32, DataType)>>,
-    /// v7.39 (round 425) — a projected MySQL temporal column keeps its
-    /// declared fractional-seconds precision, so the renderer can pad to
-    /// exactly that many digits (`DATETIME(3)` shows `.250`, and `.000` for
-    /// a whole second). Like `user_enum_type` this lives outside the
-    /// DataType lattice, so a projection that dropped it made the RESULT
-    /// schema forget how wide the fraction should print.
+    /// A projected MySQL temporal column's fractional-seconds precision, which the renderer pads
+    /// to (`DATETIME(3)` shows `.250`, `.000` for a whole second).
     pub(crate) mysql_fsp: Option<u8>,
-    /// A PG time column's declared precision, which a table made from the
-    /// result keeps.
+    /// A PG time column's declared precision (and an interval's fields), which a table made
+    /// from the result keeps.
     pub(crate) time_precision: Option<u8>,
+    pub(crate) interval_fields: Option<spg_sql::interval_typmod::IntervalFields>,
     pub(crate) elem_len: Option<u32>,
-    /// v7.39 (round 688) — and its declared collation, the third thing to
-    /// live outside the DataType lattice and the third to be lost the same
-    /// way. Measured: `SELECT a.loc FROM a JOIN b … ORDER BY a.loc` over a
-    /// column declared `COLLATE "en_US.utf8"` sorted by bytes, because the
-    /// projection rebuilt the output column and the ORDER BY resolves
-    /// against THAT schema.
+    /// Its declared collation, which an ORDER BY over the projection resolves against
+    /// (`SELECT a.loc FROM a JOIN b … ORDER BY a.loc` sorted by bytes without it).
     pub(crate) collation_name: Option<String>,
     /// v7.38.13 — and whether this position must NOT fold when DISTINCT
     /// de-dups it. The fourth thing to live outside the DataType lattice
@@ -10336,6 +10329,7 @@ impl ProjectedItem {
         c.collation_name.clone_from(&self.collation_name);
         c.mysql_fsp = self.mysql_fsp;
         c.time_precision = self.time_precision;
+        c.interval_fields = self.interval_fields;
         c.elem_len = self.elem_len;
         // `fold_exempt` and the schema's collation must agree, or a later
         // de-duplication reads the opposite of what the projection knew
@@ -11636,6 +11630,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: None,
                         mysql_fsp: col.mysql_fsp,
                         time_precision: col.time_precision,
+                        interval_fields: col.interval_fields,
                         elem_len: col.elem_len,
                         collation_name: col.collation_name.clone(),
                         fold_exempt: matches!(col.collation, spg_storage::Collation::Binary),
@@ -11679,6 +11674,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: None,
                         mysql_fsp: col.mysql_fsp,
                         time_precision: col.time_precision,
+                        interval_fields: col.interval_fields,
                         elem_len: col.elem_len,
                         collation_name: col.collation_name.clone(),
                         fold_exempt: matches!(col.collation, spg_storage::Collation::Binary),
@@ -11720,6 +11716,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: None,
                         mysql_fsp: sch.mysql_fsp,
                         time_precision: sch.time_precision,
+                        interval_fields: sch.interval_fields,
                         elem_len: sch.elem_len,
                         collation_name: sch.collation_name.clone(),
                         // v7.38.13 — and its byte-wise-ness. This is the
@@ -11752,6 +11749,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         time_precision: describe::sibling_type::time_precision(expr, schema_cols),
+                        interval_fields: describe::sibling_type::interval_fields(expr, schema_cols),
                         elem_len: None,
                         // A bare column reference keeps its collation; any
                         // other expression produces a new value and has none.
@@ -11797,6 +11795,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         time_precision: None,
+                        interval_fields: None,
                         elem_len: None,
                         collation_name: match expr {
                             Expr::Column(c) => schema_cols

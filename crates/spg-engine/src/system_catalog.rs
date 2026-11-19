@@ -4722,12 +4722,12 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (5078, "anycompatiblearray", -1, "p", "P", 0, 0),
 ];
 
-/// PG's packed type modifier: `n + 4` for a character length (none for a
-/// bare `bpchar`), `((precision << 16) | scale) + 4` for numeric.
-/// [`pg_atttypmod`] of a column, which also carries a time type's
-/// declared precision.
+/// [`pg_atttypmod`] of a column, with a time type's precision and an interval's fields.
 #[must_use]
 pub fn column_atttypmod(col: &ColumnSchema) -> i32 {
+    if let Some(t) = crate::eval::cast::interval::column_typmod(col) {
+        return t.typmod();
+    }
     if let Some(n) = col.elem_len {
         // a bit length is the typmod itself, a character one is offset by 4
         let offset = if matches!(col.ty, spg_storage::DataType::ElemArray(_)) {

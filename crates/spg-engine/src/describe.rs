@@ -481,8 +481,7 @@ fn describe_select_items(
                 let name = alias.clone().unwrap_or(desc.name);
                 let user = crate::column_type::projected_user_type(Some(cat), expr, schema_cols);
                 out.push(ColumnSchema {
-                    // a view column declares nothing; every field listed
-                    // so a new one makes the compiler ask
+                    // a view column declares nothing; every field listed so a new one is asked about
                     mysql_declared_timestamp: false,
                     mysql_float_md: None,
                     declared_locally: false,
@@ -516,6 +515,7 @@ fn describe_select_items(
                     mysql_int_width: None,
                     mysql_fsp: None,
                     time_precision: sibling_type::time_precision(expr, schema_cols),
+                    interval_fields: sibling_type::interval_fields(expr, schema_cols),
                     elem_len: None,
                     mysql_binary: None,
                 });

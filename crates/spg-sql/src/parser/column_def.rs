@@ -60,14 +60,9 @@ impl Parser {
     /// The column's name and type, with no constraint yet; whether NULL or
     /// NOT NULL has been said, which the type itself can (`serial`).
     fn parse_column_head(&mut self) -> Result<(ColumnDef, bool), ParseError> {
-        // v7.20 — PG reserves the table-constraint keywords, so a
-        // BARE `UNIQUE` / `PRIMARY` / … in column position is a
-        // malformed constraint clause (e.g. `UNIQUE a` missing its
-        // parens), not a column named "unique". Since v7.17's
-        // unknown-type leniency (`user_type_ref`) such a clause
-        // would otherwise parse as a column with a user-defined
-        // type — silently accepting invalid DDL. Quoted
-        // identifiers ("unique" / `unique`) remain valid names.
+        // PG reserves the table-constraint keywords, so a bare `UNIQUE` / `PRIMARY` / … here is a
+        // malformed constraint clause (`UNIQUE a`), not a column of a user type named by the next
+        // word; quoted identifiers ("unique") remain valid names
         if let Token::Ident(s) = self.peek()
             && [
                 "unique",
@@ -114,6 +109,7 @@ impl Parser {
             mysql_float_md,
         ) = self.parse_type_with_implied_flags()?;
         let time_precision = self.time_precision.take();
+        let interval_fields = self.interval_fields.take();
         let elem_len = self.elem_len.take();
         let mysql_binary = self.mysql_binary.take();
         let col = ColumnDef {
@@ -144,6 +140,7 @@ impl Parser {
             mysql_int_width,
             mysql_fsp,
             time_precision,
+            interval_fields,
             elem_len,
             mysql_binary,
             mysql_declared_timestamp,
@@ -165,15 +162,9 @@ impl Parser {
         loop {
             // `CONSTRAINT name` names the constraint the next arm parses
             if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint")) {
-                // v7.39 (round 308, V29) — a name on an inline
-                // REFERENCES belongs to the FOREIGN KEY, and the caller
-                // (`parse_column_def_with_fk`) is what builds it, so
-                // leave the whole clause for it. Dropping the name here
-                // is what made `CONSTRAINT fk_a REFERENCES …` come back
-                // as the synthesised `c_pid_fkey` — which then could
-                // not be matched by `SET CONSTRAINTS fk_a`. Peek only:
-                // `advance()` takes tokens by `mem::replace`, so there
-                // is no rewinding once consumed.
+                // a name on an inline REFERENCES belongs to the FOREIGN KEY, which the caller
+                // (`parse_column_def_with_fk`) builds, so the clause is left for it (else
+                // `SET CONSTRAINTS fk_a` finds no `fk_a`); peek only, as `advance()` cannot rewind
                 if matches!(
                     self.tokens.get(self.pos + 2),
                     Some(Token::Ident(s)) if s.eq_ignore_ascii_case("references")

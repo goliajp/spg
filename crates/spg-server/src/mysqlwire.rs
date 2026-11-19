@@ -1943,44 +1943,8 @@ fn handle_com_stmt_prepare(
         for _ in 0..param_count {
             // no per-parameter type is known: a generic VAR_STRING keeps the
             // bind wire-correct, and EXECUTE reads the type byte sent
-            let placeholder = ColumnSchema {
-                // a prepared-statement placeholder declares nothing
-                mysql_declared_timestamp: false,
-                mysql_float_md: None,
-                declared_locally: false,
-                not_null_declared_locally: false,
-                not_null_name: None,
-                not_null_no_inherit: false,
-                stattarget: None,
-                record_fields: None,
-                collation_name: None,
-                collation_oid: None,
-                user_composite_type: None,
-                acl: Vec::new(),
-                name: "?".to_string(),
-                ty: DataType::Text,
-                nullable: true,
-                auto_increment: false,
-                default: None,
-                runtime_default: None,
-                user_enum_type: None,
-                user_domain_type: None,
-                on_update_runtime: None,
-                collation: spg_storage::Collation::Binary,
-                is_unsigned: false,
-                inline_enum_variants: None,
-                inline_set_variants: None,
-                generated_stored_expr: None,
-                identity: None,
-                default_text: None,
-                auto_restart: None,
-                scalar_row_source: false,
-                mysql_int_width: None,
-                mysql_fsp: None,
-                time_precision: None,
-                elem_len: None,
-                mysql_binary: None,
-            };
+            // a prepared-statement placeholder declares nothing
+            let placeholder = ColumnSchema::new("?", DataType::Text, true);
             let buf = encode_column_def_41(&placeholder);
             write_packet(stream, seq, &buf)?;
             seq = seq.wrapping_add(1);

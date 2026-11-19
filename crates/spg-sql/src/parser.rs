@@ -762,6 +762,7 @@ mod fn_column_defs;
 mod grant_routines;
 mod grant_tail;
 mod index_keys;
+mod interval_qualifier;
 mod json_table;
 mod language;
 mod large_objects;
@@ -870,6 +871,8 @@ struct Parser {
     merges: Vec<(usize, usize)>,
     /// The `(n)` of the time type the last type parse read, for its column.
     time_precision: Option<u8>,
+    /// The fields an `interval` column type keeps, beside `time_precision`.
+    interval_fields: Option<crate::interval_typmod::IntervalFields>,
     /// The element length of the `char(n)[]` / `varchar(n)[]`, and the
     /// MySQL `BINARY(n)` / `VARBINARY(n)`, it read.
     elem_len: Option<u32>,
@@ -976,6 +979,7 @@ impl Parser {
             src: None,
             merges: Vec::new(),
             time_precision: None,
+            interval_fields: None,
             elem_len: None,
             mysql_binary: None,
             body_lines: Vec::new(),
@@ -10679,6 +10683,7 @@ impl Parser {
                 let (new_type, _, _, user_type, coll, coll_explicit, coll_name, _, _, _, _, _, _, _) =
                     self.parse_type_with_implied_flags()?;
                 let time_precision = self.time_precision.take();
+                let interval_fields = self.interval_fields.take();
                 let elem_len = self.elem_len.take();
                 let collation = if coll_explicit {
                     coll_name.map(|n| (coll, n))
@@ -10700,6 +10705,7 @@ impl Parser {
                     using,
                     collation,
                     time_precision,
+                    interval_fields,
                     elem_len,
                 }])
             }
@@ -15455,6 +15461,7 @@ impl Parser {
         let mut mysql_int_width: Option<MysqlIntWidth> = None;
         let mut mysql_fsp: Option<u8> = None;
         self.time_precision = None;
+        self.interval_fields = None;
         self.elem_len = None;
         self.mysql_binary = None;
         let mut mysql_declared_timestamp = false;
@@ -15790,18 +15797,9 @@ impl Parser {
             // tag 34, FILE_VERSION 48+, wire OID 1186. Prior to this
             // line `INTERVAL` was parser-rejected at CREATE TABLE.
             "interval" => {
-                // pg_dump emits field-qualified forms like `INTERVAL DAY TO
-                // SECOND` and an optional `(p)` precision. SPG stores the full
-                // {months,days,micros}; consume + ignore the qualifier/precision.
-                while matches!(self.peek(), Token::To)
-                    || matches!(self.peek(), Token::Ident(s) if matches!(
-                        s.to_ascii_lowercase().as_str(),
-                        "year" | "month" | "day" | "hour" | "minute" | "second"
-                    ))
-                {
-                    self.advance();
-                }
-                self.consume_optional_paren_size();
+                let typmod = self.parse_interval_qualifier()?;
+                self.time_precision = typmod.precision;
+                self.interval_fields = typmod.fields;
                 ColumnTypeName::Interval
             }
             // v7.17.0 Phase 3.P0-32 — PG `TIME` (without time zone).
@@ -20904,7 +20902,10 @@ impl Parser {
                     CastTarget::Named(name)
                 }
             },
-            Token::Interval => CastTarget::Interval,
+            Token::Interval => match self.parse_interval_qualifier()? {
+                t if t.is_some() => CastTarget::Named(t.type_name()),
+                _ => CastTarget::Interval,
+            },
             // a quoted type name keeps its case; `::"char"` is the 1-byte
             // "char" (SPG Char1), not char(1)
             Token::QuotedIdent(q) => {
@@ -22871,44 +22872,21 @@ impl Parser {
                 "expected string literal after INTERVAL, got {tok:?}"
             )));
         };
-        // v7.39 (read01 round 102) — SQL-standard trailing field qualifier
-        // `<FIELD> [TO <FIELD>]` (`INTERVAL '2' YEAR`, `INTERVAL '1-6' YEAR TO
-        // MONTH`, `INTERVAL '1 2:03:04' DAY TO SECOND`). It sets which field a
-        // bare number means and the leading/trailing precision.
-        let field1 = interval_field_of(self.peek());
-        let qualifier = if let Some(f1) = field1 {
-            self.advance();
-            let f2 = if matches!(self.peek(), Token::To) {
-                self.advance();
-                let Some(f) = interval_field_of(self.peek()) else {
-                    return Err(self.err(format!(
-                        "expected an interval field after TO, got {:?}",
-                        self.peek()
-                    )));
-                };
-                self.advance();
-                Some(f)
-            } else {
-                None
-            };
-            Some((f1, f2))
-        } else {
-            None
-        };
-        let (months, days, micros) = match qualifier {
-            Some(q) => interpret_qualified_interval(&text, q),
-            None => parse_interval_text(&text),
-        }
-        .ok_or_else(|| ParseError {
-            message: format!(
-                "cannot parse INTERVAL {text:?}; \
+        // a trailing field qualifier (`INTERVAL '1 2' DAY TO HOUR`, `'1.26' SECOND(1)`) sets
+        // which field a bare number means and what the value keeps
+        let (months, days, micros) =
+            self.parse_interval_qualifier()?
+                .read(&text)
+                .ok_or_else(|| ParseError {
+                    message: format!(
+                        "cannot parse INTERVAL {text:?}; \
                      expected `<n> <unit> [<n> <unit> ...]` with units \
                      microsecond[s], millisecond[s], second[s], minute[s], \
                      hour[s], day[s], week[s], month[s], year[s]"
-            ),
-            token_pos: self.consumed_pos(),
-            body_pos: None,
-        })?;
+                    ),
+                    token_pos: self.consumed_pos(),
+                    body_pos: None,
+                })?;
         Ok(Expr::Literal(Literal::Interval {
             months,
             days,
@@ -24571,18 +24549,6 @@ fn canonical_interval_unit(raw: &str) -> Option<&'static str> {
     })
 }
 
-/// v7.39 (read01 round 102) — the six SQL-standard interval fields that can
-/// qualify an `INTERVAL '…' <FIELD> [TO <FIELD>]` literal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum IntervalField {
-    Year,
-    Month,
-    Day,
-    Hour,
-    Minute,
-    Second,
-}
-
 /// Lower a `@name` / `@@name` reference to its call. One `@` is a MySQL user
 /// variable (its own namespace; unset reads NULL); `@@` keeps a `session.` /
 /// `global.` scope, since a global read must not see a session override.
@@ -24680,89 +24646,6 @@ fn scale_mysql_interval(count: &str, unit: &str) -> Option<(i32, i32, i64)> {
         "year" => (i32::try_from(n.checked_mul(12)?).ok()?, 0, 0),
         _ => return None,
     })
-}
-
-fn interval_field_of(tok: &Token) -> Option<IntervalField> {
-    let Token::Ident(s) = tok else { return None };
-    Some(match () {
-        () if s.eq_ignore_ascii_case("year") => IntervalField::Year,
-        () if s.eq_ignore_ascii_case("month") => IntervalField::Month,
-        () if s.eq_ignore_ascii_case("day") => IntervalField::Day,
-        () if s.eq_ignore_ascii_case("hour") => IntervalField::Hour,
-        () if s.eq_ignore_ascii_case("minute") => IntervalField::Minute,
-        () if s.eq_ignore_ascii_case("second") => IntervalField::Second,
-        () => return None,
-    })
-}
-
-/// v7.39 (read01 round 102) — interpret an interval literal under a field
-/// qualifier. Returns `(months, days, micros)`.
-///
-/// * A single field applied to a bare number sets which unit the number means,
-///   truncated to that field's precision (`INTERVAL '1.5' HOUR` → `01:00:00`);
-///   SECOND keeps its fraction (`'90.5' SECOND` → `00:01:30.5`).
-/// * `YEAR TO MONTH` reads the `Y-M` form (`'1-6'` → 1 year 6 months).
-/// * Every other range, and any literal a single field can't read as a plain
-///   number (`'2 days' DAY`), falls back to the unqualified parse — SPG's
-///   interval-text parser already reads the `D H:MM:SS` / `H:MM` forms exactly
-///   like PG, and the qualifier there only bounds precision.
-fn interpret_qualified_interval(
-    text: &str,
-    (f1, f2): (IntervalField, Option<IntervalField>),
-) -> Option<(i32, i32, i64)> {
-    if let Some(f2) = f2 {
-        if f1 == IntervalField::Year && f2 == IntervalField::Month {
-            if let Some(m) = parse_year_month_literal(text) {
-                return Some((m, 0, 0));
-            }
-        }
-        return parse_interval_text(text);
-    }
-    // Single field: reinterpret a bare number; otherwise the default parse.
-    let trimmed = text.trim();
-    if let Ok(val) = trimmed.parse::<f64>() {
-        // no_std: f64 has no trunc/round; cast toward zero + round-half-away.
-        #[allow(clippy::cast_possible_truncation)]
-        let whole = val as i64;
-        #[allow(clippy::cast_possible_truncation)]
-        let secs_micros = {
-            let m = val * 1_000_000.0;
-            if m >= 0.0 {
-                (m + 0.5) as i64
-            } else {
-                (m - 0.5) as i64
-            }
-        };
-        return Some(match f1 {
-            IntervalField::Year => (i32::try_from(whole).ok()?.checked_mul(12)?, 0, 0),
-            IntervalField::Month => (i32::try_from(whole).ok()?, 0, 0),
-            IntervalField::Day => (0, i32::try_from(whole).ok()?, 0),
-            IntervalField::Hour => (0, 0, whole.checked_mul(3_600_000_000)?),
-            IntervalField::Minute => (0, 0, whole.checked_mul(60_000_000)?),
-            IntervalField::Second => (0, 0, secs_micros),
-        });
-    }
-    parse_interval_text(text)
-}
-
-/// Parse the `Y-M` (optionally signed) year-to-month literal into total months.
-fn parse_year_month_literal(text: &str) -> Option<i32> {
-    let t = text.trim();
-    let (neg, body) = match t.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, t.strip_prefix('+').unwrap_or(t)),
-    };
-    let mut it = body.split('-');
-    let years: i32 = it.next()?.trim().parse().ok()?;
-    let months: i32 = match it.next() {
-        Some(m) => m.trim().parse().ok()?,
-        None => 0,
-    };
-    if it.next().is_some() {
-        return None;
-    }
-    let total = years.checked_mul(12)?.checked_add(months)?;
-    Some(if neg { -total } else { total })
 }
 
 pub fn parse_interval_text(s: &str) -> Option<(i32, i32, i64)> {
@@ -27010,6 +26893,8 @@ mod tests {
             "CREATE TABLE t (a time(2), b timetz(1), c timestamp(0), d timestamptz(3))",
             "ALTER TABLE t ALTER COLUMN a TYPE time(0)",
             "ALTER TABLE t ALTER COLUMN d TYPE timestamptz(1) USING d",
+            "CREATE TABLE t (a interval hour to minute, b interval second(3), c interval(2))",
+            "ALTER TABLE t ALTER COLUMN a TYPE interval day to second(0)",
         ] {
             let s = parse(sql);
             let printed = s.to_string();

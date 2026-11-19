@@ -1603,14 +1603,12 @@ pub enum AlterTableTarget {
         /// a composite type, or none); `new_type` is then a placeholder.
         user_type: Option<String>,
         using: Option<Expr>,
-        /// `COLLATE <name>` between the type and USING. PG re-collates the column, and an ABSENT
-        /// clause RESETS the collation to the type default (measured round 713) — so `None` is not
-        /// "leave it alone". The type parser consumed the clause all along and this surface dropped
-        /// it on the floor: the statement succeeded and the ordering did not change, the
-        /// silent-divergence shape. Folded variant + the name as written.
+        /// `COLLATE <name>` between the type and USING, folded and as written. PG re-collates the
+        /// column, and an absent clause resets it to the type default, so `None` is not "leave it".
         collation: Option<(Collation, String)>,
-        /// The `(n)` of a time type; None for full microseconds.
+        /// The `(n)` of a time type or interval, and an interval's fields.
         time_precision: Option<u8>,
+        interval_fields: Option<crate::interval_typmod::IntervalFields>,
         /// The element length of a `char(n)[]` / `varchar(n)[]`.
         elem_len: Option<u32>,
     },
@@ -2909,26 +2907,21 @@ pub struct ColumnDef {
     /// 9.2.0 — `GENERATED … AS IDENTITY (START WITH 10 INCREMENT BY 5 …)`:
     /// the options of the column's sequence.
     pub identity_options: Option<SequenceOptions>,
-    /// v7.39 (round 386, type-fidelity epic P1) — the declared MySQL narrow
-    /// integer width (TINYINT / MEDIUMINT), captured before the type
-    /// collapses to SmallInt / Int. The engine copies it to
-    /// `ColumnSchema.mysql_int_width` at CREATE TABLE time so the write
-    /// path can enforce the real range. None for every other column and
-    /// under the PG dialect.
+    /// The declared MySQL narrow integer width (TINYINT / MEDIUMINT), kept before the type
+    /// collapses to SmallInt / Int so the write path can enforce the real range.
     pub mysql_int_width: Option<MysqlIntWidth>,
     /// A MySQL temporal column's declared fractional-seconds precision
     /// (`DATETIME(3)`: 3, a bare one 0); None under PG's full microseconds.
     pub mysql_fsp: Option<u8>,
-    /// The `(n)` written after a PG time / timetz / timestamp / timestamptz
-    /// column type; None for full microseconds.
+    /// The `(n)` of a PG time, timestamp or interval column type; None for full microseconds.
     pub time_precision: Option<u8>,
+    /// The fields an `interval` column keeps (`HOUR TO MINUTE`).
+    pub interval_fields: Option<crate::interval_typmod::IntervalFields>,
     /// The element length of a `char(n)[]` / `varchar(n)[]` column.
     pub elem_len: Option<u32>,
     /// MySQL's `BINARY(n)` / `VARBINARY(n)`: the length, and whether fixed.
     pub mysql_binary: Option<(u32, bool)>,
-    /// v7.39.2 — the column was written `TIMESTAMP` rather than
-    /// `DATETIME` in a MySQL session. The engine copies it to
-    /// `ColumnSchema.mysql_declared_timestamp` at CREATE TABLE.
+    /// The column was written `TIMESTAMP` rather than `DATETIME` in a MySQL session.
     pub mysql_declared_timestamp: bool,
     /// v7.39.3 — a MySQL `FLOAT(m,d)` / `DOUBLE(m,d)` pair, copied to
     /// `ColumnSchema.mysql_float_md` at CREATE TABLE.
@@ -8078,6 +8071,7 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
             using,
             collation,
             time_precision,
+            interval_fields,
             ..
         } => {
             match user_type {
@@ -8088,6 +8082,9 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
                     quote_ident(t)
                 )?,
                 None => write!(f, "ALTER COLUMN {} TYPE {new_type}", quote_ident(column))?,
+            }
+            if let Some(fields) = interval_fields {
+                write!(f, " {}", fields.sql())?;
             }
             if let Some(p) = time_precision {
                 write!(f, "({p})")?;
@@ -8483,6 +8480,9 @@ impl fmt::Display for ColumnDef {
             write_variant_list(f, "SET", variants)?;
         } else {
             write!(f, " {}", self.ty)?;
+            if let Some(fields) = self.interval_fields {
+                write!(f, " {}", fields.sql())?;
+            }
             if let Some(p) = self.time_precision {
                 write!(f, "({p})")?;
             }

@@ -405,13 +405,14 @@ impl Engine {
                 user_type,
                 using,
                 collation,
-                time_precision,
+                time_precision: tp,
+                interval_fields: iv,
                 elem_len,
                 ..
             } => self.alter_column_type(
                 tbl,
                 column,
-                (new_type, user_type, time_precision, elem_len),
+                (new_type, user_type, (tp, iv), elem_len),
                 using,
                 collation,
             ),
@@ -1330,7 +1331,7 @@ impl Engine {
             (
                 definition.ty,
                 definition.user_type_ref.clone(),
-                definition.time_precision,
+                (definition.time_precision, definition.interval_fields),
                 definition.elem_len,
             ),
             None,
@@ -5883,11 +5884,8 @@ impl Engine {
         }
         // synthetic-Text projections take their observed types, so the table accepts the rows
         cols = infer_column_types(&cols, &rows);
-        // 8.0.3 — a result column's nullability is a fact about the query,
-        // not a constraint on the table made from it: PG gives a
-        // materialized view's columns and a CTAS table's none (measured on
-        // 18.6: `count(*) AS n` is attnotnull f). SPG copied `count(*)`'s
-        // non-nullness into a NOT NULL, which `pg_constraint` then reported.
+        // a result column's nullability is a fact about the query, not a constraint on the table
+        // made from it: PG 18.6 gives `count(*) AS n` attnotnull f in a CTAS or materialized view
         for c in &mut cols {
             c.nullable = true;
         }
@@ -6682,10 +6680,10 @@ pub(crate) fn column_def_to_schema_in(
         spg_sql::ast::MysqlIntWidth::Int => spg_storage::MysqlIntWidth::Int,
         spg_sql::ast::MysqlIntWidth::Big => spg_storage::MysqlIntWidth::Big,
     });
-    // a MySQL temporal column's fractional-seconds precision (None: PG's
-    // full microseconds), a BINARY / VARBINARY column's length
+    // MySQL's fractional-seconds precision, PG's time precision and interval fields, a BINARY's length
     schema.mysql_fsp = c.mysql_fsp;
     schema.time_precision = c.time_precision;
+    schema.interval_fields = c.interval_fields;
     schema.elem_len = c.elem_len;
     schema.mysql_binary = c
         .mysql_binary

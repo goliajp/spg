@@ -1920,7 +1920,7 @@ impl Engine {
                 } else {
                     v
                 };
-                let coerced = coerce_value(v, col.ty, &col.name, *pos)?;
+                let coerced = crate::eval::cast::interval::coerce_for_column(v, col, *pos)?;
                 let src_instant = is_zoned(col.ty)
                     && source_names_an_instant(
                         expr,
@@ -7277,7 +7277,7 @@ fn parse_insert_rows(
                     raw
                 };
                 let raw = crate::eval::session_read_temporal_text(raw, col.ty, session_zone);
-                let coerced = coerce_value(raw, col.ty, &col.name, i)
+                let coerced = crate::eval::cast::interval::coerce_for_column(raw, col, i)
                     .map_err(|e| mysql_datetime_column_error(e, mysql, &col.name, row_no))?;
                 let src_instant = map[i].map_or_else(
                     || default_names_an_instant(col, date_order),
@@ -7396,7 +7396,7 @@ fn parse_insert_rows(
                 };
                 let raw = crate::eval::session_read_temporal_text(raw, col.ty, session_zone);
                 let raw = crate::eval::session_read_temporal_text(raw, col.ty, session_zone);
-                let coerced = coerce_value(raw, col.ty, &col.name, i)?;
+                let coerced = crate::eval::cast::interval::coerce_for_column(raw, col, i)?;
                 let coerced = localize_assignment_to_tstz(coerced, col, src_is_tstz, session_zone);
                 let coerced = naive_assignment_from_tstz(coerced, col, src_is_tstz, session_zone);
                 enforce_enum_label(enum_label_lookup, i, col, &coerced)?;

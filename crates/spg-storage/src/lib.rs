@@ -33,6 +33,7 @@ pub mod halfvec;
 mod home_database;
 mod index_range_walk;
 mod index_usage;
+mod interval_fields;
 pub mod jsonb_gin;
 pub mod keyed_redo;
 mod merge;
@@ -1849,28 +1850,18 @@ pub struct ColumnSchema {
     /// (`SELECT j FROM jsonb_array_elements('[1]') AS j` → `1`, PG). Runtime
     /// only — a catalogued table column is never one, and it is not persisted.
     pub scalar_row_source: bool,
-    /// v7.39 (round 386, type-fidelity epic P1) — the declared MySQL narrow
-    /// integer width (TINYINT / MEDIUMINT) whose range the storage `ty`
-    /// (SmallInt / Int) is too wide to enforce. `None` for every other
-    /// column. Drives the epic-P2 write-path range check. Persisted in the
-    /// FILE_VERSION 81+ sparse appendix; older catalogs deserialise as None.
+    /// The declared MySQL narrow integer width (TINYINT / MEDIUMINT) whose range the storage `ty`
+    /// is too wide to enforce, checked on write. FILE_VERSION 81+ appendix.
     pub mysql_int_width: Option<MysqlIntWidth>,
-    /// v7.39 (round 424, type-fidelity epic) — the declared MySQL
-    /// fractional-seconds precision of a temporal column: `DATETIME(3)` is
-    /// `Some(3)`, a BARE `DATETIME` / `TIME` / `TIMESTAMP` is `Some(0)`
-    /// (MySQL's default is zero — the fraction is dropped on write), and
-    /// `None` means "not a MySQL-declared temporal column", which is every
-    /// PG column and leaves microsecond behaviour untouched.
-    ///
-    /// Drives write-path truncation (toward zero) and render padding
-    /// (exactly this many digits, `.000` when the fraction is zero).
-    /// Persisted in the FILE_VERSION 82+ sparse appendix; older catalogs
-    /// deserialise as None.
+    /// A MySQL temporal column's fractional-seconds precision: `DATETIME(3)` is `Some(3)`, a bare
+    /// one `Some(0)`; `None` for every PG column. A written value is truncated toward zero and
+    /// rendered with exactly this many digits. FILE_VERSION 82+ appendix.
     pub mysql_fsp: Option<u8>,
-    /// The fractional-seconds precision a PG time / timetz / timestamp /
-    /// timestamptz column declares, which a written value is rounded to;
-    /// None for full microseconds. FILE_VERSION 115 appendix.
+    /// The precision a PG time, timestamp or interval column declares, which a written value is
+    /// rounded to; None for full microseconds. FILE_VERSION 115 appendix.
     pub time_precision: Option<u8>,
+    /// The fields an `interval` column keeps (`HOUR TO MINUTE`). FILE_VERSION 140 appendix.
+    pub interval_fields: Option<spg_sql::interval_typmod::IntervalFields>,
     /// The element length a `char(n)[]` / `varchar(n)[]` column declares.
     pub elem_len: Option<u32>,
     /// MySQL's `BINARY(n)` / `VARBINARY(n)`, for a column stored as bytes.
@@ -9060,6 +9051,7 @@ impl ColumnSchema {
             mysql_int_width: None,
             mysql_fsp: None,
             time_precision: None,
+            interval_fields: None,
             elem_len: None,
             mysql_binary: None,
             mysql_declared_timestamp: false,
@@ -9383,8 +9375,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// each database's ACLs of built-in types and functions; v134 its large objects; v135
 /// the parameters a routine runs with; v136 the datadir's own database's name; v137 a
 /// RANGE child's bound for each key column; v138 the distance an HNSW graph is built with;
-/// v139 a MySQL BINARY / VARBINARY column's length.
-const FILE_VERSION: u8 = 139;
+/// v139 a MySQL BINARY / VARBINARY column's length; v140 the fields an interval column keeps.
+const FILE_VERSION: u8 = 140;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10537,6 +10529,9 @@ impl Catalog {
             }
             if version >= 139 {
                 mysql_binary::write(&t.schema.columns, &mut out);
+            }
+            if version >= 140 {
+                interval_fields::write(&t.schema.columns, &mut out);
             }
         }
         // the catalog-wide functions then triggers (FILE_VERSION 22+).

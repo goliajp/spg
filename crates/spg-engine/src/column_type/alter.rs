@@ -7,10 +7,10 @@ impl Engine {
         &mut self,
         tbl: &str,
         column: String,
-        (new_type, user_type, time_precision, elem_len): (
+        (new_type, user_type, (time_precision, interval_fields), elem_len): (
             spg_sql::ast::ColumnTypeName,
             Option<String>,
-            Option<u8>,
+            (Option<u8>, Option<spg_sql::interval_typmod::IntervalFields>),
             Option<u32>,
         ),
         using: Option<Expr>,
@@ -60,8 +60,7 @@ impl Engine {
                  HINT:  You might need to specify \"USING {column}::{target_name}\"."
             ))
         };
-        // `TYPE <ty> COLLATE <name>`: refused on a non-collatable type;
-        // otherwise it re-collates, and no clause resets to the default
+        // `TYPE <ty> COLLATE <name>`: refused on a non-collatable type, else re-collates; none resets
         let is_collatable = matches!(
             new_data_type,
             DataType::Text | DataType::Varchar(_) | DataType::Char(_)
@@ -96,8 +95,7 @@ impl Engine {
         }
         let mysql_dialect = self.sess().speaks_mysql;
         let bound = collation.as_ref().map(|(_, n)| self.bound_collation(n));
-        // the table is written out again, as PostgreSQL does; versions no
-        // transaction sees are dropped and the rest converted below
+        // the table is written out again, as PostgreSQL does; unseen versions dropped, the rest converted
         let scan_snapshot = self.current_snapshot();
         let oldest_active = self.vacuum_oldest_active();
         let mvcc = self.mvcc_inplace;
@@ -147,9 +145,8 @@ impl Engine {
             return Err(cannot_cast());
         }
         let ctx = eval::EvalContext::new(&schema_cols, None);
-        // `None` = a version no snapshot sees, whose value still takes the
-        // new type (NULL when it does not convert), since a checkpoint
-        // writes every version by the column's type
+        // `None` = a version no snapshot sees, still in the new type (NULL when it does not
+        // convert), since a checkpoint writes every version by the column's type
         let mut new_values: alloc::vec::Vec<Option<Value<'static>>> =
             alloc::vec::Vec::with_capacity(table.row_count());
         let mut dead: alloc::vec::Vec<(usize, Value<'static>)> = alloc::vec::Vec::new();
@@ -174,8 +171,7 @@ impl Engine {
                 })?,
                 None => row.values.get(col_pos).cloned().unwrap_or(Value::Null),
             };
-            // without USING the assignment cast applies, wider than INSERT's:
-            // anything converts to the text family through its output
+            // without USING the assignment cast (wider than INSERT's): anything converts to text
             let coerced = match coerce_value(raw.clone(), new_data_type, &column, col_pos) {
                 Ok(v) => v,
                 Err(_)
@@ -200,6 +196,9 @@ impl Engine {
                 }
             };
             let coerced = match (time_precision, elem_len) {
+                _ if new_data_type == DataType::Interval => {
+                    crate::eval::cast::interval::adjust_to(coerced, interval_fields, time_precision)
+                }
                 (Some(p), _) => crate::eval::cast::round_temporal_to_precision(coerced, p, false),
                 (_, Some(n)) => crate::char_arrays::assign(new_data_type, n, &column, coerced)?,
                 _ => coerced,
@@ -245,6 +244,7 @@ impl Engine {
             let sc = &mut table.schema_mut().columns[col_pos];
             sc.ty = new_data_type;
             sc.time_precision = time_precision;
+            sc.interval_fields = interval_fields;
             sc.elem_len = elem_len;
             spg_storage::note_reg_type(new_data_type);
             sc.user_enum_type = target.as_ref().and_then(|c| c.user_enum_type.clone());

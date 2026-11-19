@@ -1,0 +1,59 @@
+//! What follows the word `interval` in a type: `(p)`, or fields
+//! (`HOUR TO MINUTE`) with a `(p)` after a last field of SECOND.
+
+use alloc::format;
+
+use super::{ParseError, Parser};
+use crate::interval_typmod::{Field, IntervalFields, IntervalTypmod};
+use crate::lexer::Token;
+
+impl Parser {
+    pub(super) fn parse_interval_qualifier(&mut self) -> Result<IntervalTypmod, ParseError> {
+        let mut typmod = IntervalTypmod {
+            fields: None,
+            precision: self.interval_precision(),
+        };
+        let Some(first) = self.interval_field() else {
+            return Ok(typmod);
+        };
+        self.advance();
+        let last = if matches!(self.peek(), Token::To) {
+            self.advance();
+            let Some(last) = self.interval_field() else {
+                return Err(self.err(format!("syntax error at or near {:?}", self.peek())));
+            };
+            self.advance();
+            Some(last)
+        } else {
+            None
+        };
+        let Some(fields) = IntervalFields::of(first, last) else {
+            return Err(self.err(alloc::string::String::from(
+                "syntax error at or near \"to\"",
+            )));
+        };
+        if fields.last() == Field::Second && typmod.precision.is_none() {
+            typmod.precision = self.interval_precision();
+        }
+        typmod.fields = Some(fields);
+        Ok(typmod)
+    }
+
+    fn interval_field(&self) -> Option<Field> {
+        match self.peek() {
+            Token::Ident(w) => Field::named(w),
+            _ => None,
+        }
+    }
+
+    /// A `(p)` here, capped at 6 as PostgreSQL caps it.
+    fn interval_precision(&mut self) -> Option<u8> {
+        let is_size = matches!(self.peek(), Token::LParen)
+            && matches!(self.tokens.get(self.pos + 1), Some(Token::Integer(_)));
+        if is_size {
+            self.take_optional_paren_size().map(|p| p.min(6))
+        } else {
+            None
+        }
+    }
+}

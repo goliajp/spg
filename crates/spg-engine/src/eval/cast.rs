@@ -10,6 +10,7 @@
 
 mod aclitem;
 pub(crate) mod catalog_columns;
+pub(crate) mod interval;
 pub(crate) mod vector;
 
 use alloc::format;
@@ -1108,10 +1109,11 @@ pub fn cast_value_ref_in(
             {
                 return cast_mysql_integer(v, name.eq_ignore_ascii_case("unsigned"));
             }
-            // v7.39 (round 423) — a bare MySQL temporal type carries
-            // fractional precision 0, so `CAST(x AS DATETIME)` drops the
-            // fraction (measured on MariaDB 11). PG's `::timestamp` keeps
-            // every microsecond, so the default is dialect-gated.
+            if let Some(t) = interval::typmod(name) {
+                return interval::cast(v, t);
+            }
+            // a bare MySQL temporal type has precision 0 (`CAST(x AS DATETIME)` drops the
+            // fraction, MariaDB 11); PG's `::timestamp` keeps every microsecond
             let temporal_prec = temporal_typmod(name)
                 .or_else(|| (mysql && is_bare_temporal_type(name)).then_some(0));
             let resolve_name: alloc::borrow::Cow<'_, str> = if temporal_prec.is_some() {
@@ -1119,11 +1121,7 @@ pub fn cast_value_ref_in(
             } else {
                 alloc::borrow::Cow::Borrowed(name.as_str())
             };
-            // v7.37.5 ship triage — generic typed-cast dispatch.
-            // Resolve the ident to a `DataType` and route the value
-            // through the existing `coerce_value` text-decoder for
-            // every v7.37.5 γ/δ/ε/ζ-A type that already speaks
-            // Text→typed via codec.
+            // any other name resolves to a `DataType` and goes through `coerce_value`
             let dt =
                 crate::conversions::type_name_to_data_type(&resolve_name).ok_or_else(|| {
                     // a numeric typmod out of bounds, or an unknown name
@@ -1622,7 +1620,7 @@ fn int_to_bit_string(v: Value<'static>, width: u32) -> Result<Value<'static>, Ev
 /// Extract the fractional-seconds precision from a temporal cast name like
 /// `time(3)` / `timestamp(0)` / `timestamptz(2)`; `None` for any non-temporal
 /// type or a bare temporal type with no `(N)`.
-fn temporal_typmod(name: &str) -> Option<u8> {
+pub(crate) fn temporal_typmod(name: &str) -> Option<u8> {
     crate::conversions::with_lower_name(name, |lower| {
         let (base, rest) = lower.split_once('(')?;
         if !matches!(

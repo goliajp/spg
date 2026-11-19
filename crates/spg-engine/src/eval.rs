@@ -1019,10 +1019,7 @@ pub(crate) fn mysql_true_division(
     r: &Value<'_>,
     text_operand: bool,
 ) -> Option<Value<'static>> {
-    // v7.39 (round 372) — MySQL's `x % 0` / `x MOD 0` is NULL, not the PG
-    // "division by zero" error (measured on MariaDB 11: `10%0`, `10 MOD
-    // 0`, `10.5%0` are all NULL, matching `1/0`). A non-zero divisor takes
-    // the normal modulo path.
+    // MySQL's `x % 0` / `x MOD 0` is NULL, as `1/0` is (MariaDB 11), not PG's division by zero
     if matches!(op, BinOp::Mod) {
         return if value_is_zero(r) {
             Some(Value::Null)
@@ -2389,6 +2386,15 @@ fn eval_cast_arm(
         let text = eval_cast_arm(expr, &CastTarget::Text, row, ctx)?;
         return cast::cast_value_ref_in(text, target, false);
     }
+    // a qualified interval reads only a bare literal under its fields; anything else is an interval
+    // first (`'9'::text::interval minute` is nine seconds, cut to 0)
+    if let CastTarget::Named(n) = target
+        && !matches!(expr, Expr::Literal(spg_sql::ast::Literal::String(_)))
+        && cast::interval::typmod(n).is_some()
+    {
+        let v = eval_cast_arm(expr, &CastTarget::Interval, row, ctx)?;
+        return cast::cast_value_ref_in(v, target, false);
+    }
     let pushed = array_cast::constructor(expr, target);
     let v = eval_expr(pushed.as_ref().unwrap_or(expr), row, ctx)?;
     if let Some(r) = crate::user_casts::apply(expr, target, &v, ctx) {
@@ -2752,11 +2758,8 @@ fn eval_cast_arm(
         && let Some((wall, zone)) = split_trailing_zone_name(txt, ctx.render_style.date_order)
     {
         if ctx.zone_local_to_utc(zone, wall).is_none() {
-            // Measured boundary: PG calls the token a ZONE NAME — and
-            // so reports a misspelling as such — only when it is
-            // path-shaped. A bare word it does not know (`ABCD`, `QQQ`,
-            // `UTC_X`) makes the whole literal invalid syntax instead,
-            // because nothing marks it as having meant a zone at all.
+            // PG reports an unknown zone NAME only when it is path-shaped; a bare unknown word
+            // (`ABCD`, `UTC_X`) makes the whole literal invalid syntax instead
             if zone.contains('/') {
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::format!(
@@ -3159,11 +3162,8 @@ fn eval_array_arm(
                 Value::Int(n) => Some(i64::from(n)),
                 Value::SmallInt(n) => Some(i64::from(n)),
                 Value::BigInt(n) => Some(n),
-                // Keep in step with the `has_bigint` classification above:
-                // whatever is counted there has to be convertible here, and
-                // the arm below panics rather than errors. Round 652 added
-                // the reg family to the classifier and this materialiser
-                // took a wire-visible panic until it learned them too.
+                // in step with the `has_bigint` classification above: whatever it counts must
+                // convert here, as the arm below panics rather than errors
                 Value::RegClass(oid, _)
                 | Value::RegProc(oid, _)
                 | Value::RegType(oid, _)
@@ -3978,11 +3978,8 @@ fn eval_function_call_positional(
         ];
         return datetime::date_trunc(&vals, ctx);
     }
-    // v7.29 (round-22 phase 3) - prefix fast path: LEFT(col, n)
-    // on a TEXT column borrows the cell and clones only the
-    // prefix. The generic path clones the WHOLE cell first -
-    // a LEFT(body, 120) over 24k x 30 KB rows spent 383 ms
-    // copying bytes it then threw away (7 ms without LEFT).
+    // LEFT(col, n) on a TEXT column borrows the cell and clones only the prefix; the generic path
+    // clones the whole cell first (383 ms against 7 over 24k rows of 30 KB)
     if args.len() == 2
         && name.eq_ignore_ascii_case("left")
         && let Expr::Column(c) = &args[0]

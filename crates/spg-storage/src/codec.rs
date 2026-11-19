@@ -70,6 +70,7 @@ pub(crate) fn deserialize_table(
             mysql_int_width: None,
             mysql_fsp: None,
             time_precision: None,
+            interval_fields: None,
             elem_len: None,
             mysql_binary: None,
             mysql_declared_timestamp: false,
@@ -599,9 +600,7 @@ pub(crate) fn deserialize_table(
             }
         }
     }
-    // v7.39 (round 652) — CHECK-validated appendix (FILE_VERSION 87+),
-    // index-aligned to the CHECK appendix above. Only the NOT VALID ones
-    // are written, so a catalog with no such constraint pays two bytes.
+    // which CHECKs are NOT VALID (FILE_VERSION 87+), indexed as the CHECK appendix above
     if version >= 87 {
         let n = cur.read_u16()? as usize;
         for _ in 0..n {
@@ -634,9 +633,7 @@ pub(crate) fn deserialize_table(
             c.collation_name = Some(name);
         }
     }
-    // v7.39 (round 711) — PK/UNIQUE constraint timing (FILE_VERSION 89+).
-    // Dense, one byte per uniqueness constraint in declaration order; the
-    // FK block has carried the same bit layout since round 288.
+    // PK/UNIQUE constraint timing (FILE_VERSION 89+), a byte per one in declaration order
     if version >= 89 {
         let n = cur.read_u16()? as usize;
         let ucs = &mut t.schema_mut().uniqueness_constraints;
@@ -674,8 +671,7 @@ pub(crate) fn deserialize_table(
             Ok(())
         };
         read_list(cur, t, spg_sql::ast::IdentityKind::Always)?;
-        // 9.0.0 — the BY DEFAULT half. An 8.0.x image stops after the
-        // ALWAYS list, which is every identity column it could name.
+        // the BY DEFAULT half; an 8.0.x image stops after the ALWAYS list
         if version >= 102 {
             read_list(cur, t, spg_sql::ast::IdentityKind::ByDefault)?;
         }
@@ -702,6 +698,9 @@ pub(crate) fn deserialize_table(
     }
     if version >= 139 {
         crate::mysql_binary::read(cur, &mut t.schema_mut().columns, &table_name)?;
+    }
+    if version >= 140 {
+        crate::interval_fields::read(cur, &mut t.schema_mut().columns, &table_name)?;
     }
     let _ = table_name;
     Ok(())
