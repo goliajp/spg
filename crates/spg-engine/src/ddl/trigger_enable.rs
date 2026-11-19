@@ -30,13 +30,25 @@ impl Engine {
                     TriggerSelector::Named(n) => &t.name == n,
                 })
                 .collect();
-        if let (Some(t), false) = (internal.first(), self.is_superuser()) {
+        // a deferrable key's recheck trigger is switched with them; SPG does not record its letter
+        let unique: Vec<String> =
+            crate::system_catalog::unique_triggers::on_table(self.active_catalog(), tbl)
+                .into_iter()
+                .filter(|name| match &which {
+                    TriggerSelector::All => true,
+                    TriggerSelector::User => false,
+                    TriggerSelector::Named(n) => name == n,
+                })
+                .collect();
+        // the first by name, the order PostgreSQL reads a table's triggers in
+        let first = (internal.iter().map(|t| &t.name)).chain(&unique).min();
+        if let (Some(name), false) = (first, self.is_superuser()) {
             return Err(EngineError::Raised {
                 sqlstate: alloc::borrow::Cow::Borrowed("42501"),
-                message: alloc::format!("permission denied: \"{}\" is a system trigger", t.name),
+                message: alloc::format!("permission denied: \"{name}\" is a system trigger"),
             });
         }
-        let mut touched = !internal.is_empty();
+        let mut touched = !internal.is_empty() || !unique.is_empty();
         let cat = self.active_catalog_mut();
         for t in internal {
             if let Some(fk) = (cat.get_by_key_mut(&t.owner))

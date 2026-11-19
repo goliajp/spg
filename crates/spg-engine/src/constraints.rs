@@ -47,6 +47,7 @@ pub(crate) fn resolve_foreign_key(
     fk: spg_sql::ast::ForeignKeyConstraint,
     catalog: &Catalog,
     own_pk: Option<&[usize]>,
+    mysql: bool,
 ) -> Result<spg_storage::ForeignKeyConstraint, EngineError> {
     // Resolve local columns.
     let mut local_columns = Vec::with_capacity(fk.columns.len());
@@ -112,6 +113,16 @@ pub(crate) fn resolve_foreign_key(
             "number of referencing and referenced columns for foreign key disagree".into(),
         ));
     }
+    // a table being created checks its own keys once they are declared; MySQL 8.0 references
+    // any indexed columns
+    if let Some(t) = catalog
+        .get_written(parent_table_str, true)
+        .filter(|_| !mysql)
+    {
+        let (keys, indexes) = (&t.schema().uniqueness_constraints, t.indices());
+        let omitted = fk.parent_columns.is_empty();
+        crate::fk_target::check(parent_table_str, keys, indexes, &parent_columns, omitted)?;
+    }
     // a non-self-referencing FK's parent columns must be covered by a
     // BTree index whose first column is the first parent column
     if !is_self_ref {
@@ -125,9 +136,8 @@ pub(crate) fn resolve_foreign_key(
             .get(primary_parent_col)
             .is_some()
             && parent_table.indices().iter().any(|idx| {
-                // v7.38.1 (L12) — a composite B-tree leading on the
-                // parent column covers it too (a prefix probe descends
-                // on the leading component alone).
+                // v7.38.1 (L12) — a composite B-tree leading on the parent column covers it too (a
+                // prefix probe descends on the leading component alone).
                 matches!(
                     idx.kind,
                     spg_storage::IndexKind::BTree(_) | spg_storage::IndexKind::BTreeMulti(_)
@@ -313,10 +323,9 @@ pub(crate) fn on_conflict_arbiters(
         for idx in table.indices().iter().filter(|i| unique_btree(i)) {
             let predicate = idx.partial_predicate.clone();
             if idx.has_expression_part() {
-                // 9.0.0 — an expression unique index is an arbiter too. It
-                // was skipped, so `INSERT … ON CONFLICT DO NOTHING` over
-                // `UNIQUE (lower(email))` escaped to the uniqueness check
-                // and raised where PG 18.6 answers `INSERT 0 0`.
+                // 9.0.0 — an expression unique index is an arbiter too. It was skipped, so `INSERT
+                // … ON CONFLICT DO NOTHING` over `UNIQUE (lower(email))` escaped to the uniqueness
+                // check and raised where PG 18.6 answers `INSERT 0 0`.
                 out.push(Arbiter {
                     key: ArbiterKey::Index(idx.name.clone()),
                     nnd: idx.nulls_not_distinct,
@@ -333,10 +342,9 @@ pub(crate) fn on_conflict_arbiters(
                 out.push(Arbiter::columns(cols, idx.nulls_not_distinct, predicate));
             }
         }
-        // Legacy fallback, kept deliberately: schemas from before SPG
-        // tracked index uniqueness spell their arbiter as a plain
-        // `CREATE INDEX`, and the bare clause has always deduped on it.
-        // Only engaged when nothing declared-unique exists.
+        // Legacy fallback, kept deliberately: schemas from before SPG tracked index uniqueness
+        // spell their arbiter as a plain `CREATE INDEX`, and the bare clause has always deduped on
+        // it. Only engaged when nothing declared-unique exists.
         if out.is_empty() {
             for idx in table.indices() {
                 if matches!(idx.kind, spg_storage::IndexKind::BTree(_))
@@ -465,11 +473,10 @@ pub(crate) fn on_conflict_arbiters(
                 .into(),
         ));
     };
-    // DELIBERATE divergence, awaiting the owner's decision: PG
-    // refuses a column target that nothing it can infer enforces (42P10);
-    // SPG arbitrates on the columns, and on a partial unique index over
-    // exactly them when the clause's WHERE does not name its predicate.
-    // mailrs's caldav upserts still issue that shape.
+    // DELIBERATE divergence, awaiting the owner's decision: PG refuses a column target that nothing
+    // it can infer enforces (42P10); SPG arbitrates on the columns, and on a partial unique index
+    // over exactly them when the clause's WHERE does not name its predicate. mailrs's caldav
+    // upserts still issue that shape.
     //
     // 8.0.2 — accepting must not DISCARD: with a unique index on `LOWER(a)`
     // and nothing on `a`, the existence probe asks about `a` itself, and
@@ -715,12 +722,10 @@ fn on_conflict_key_exists(
             && idx.partial_predicate.is_none()
             // 8.0.3 — and not an EXPRESSION index on this column.
             //
-            // `CREATE UNIQUE INDEX ON t (LOWER(a))` records
-            // `column_position` = a's position and an `expression`. Every
-            // other filter in this file excludes it; this one did not, so
-            // a tree keyed by `lower(a)` answered a question about `a`.
-            // Probed with the RAW value it hits whenever the value is
-            // already lower-case:
+            // `CREATE UNIQUE INDEX ON t (LOWER(a))` records `column_position` = a's position and an
+            // `expression`. Every other filter in this file excludes it; this one did not, so a
+            // tree keyed by `lower(a)` answered a question about `a`. Probed with the RAW value it
+            // hits whenever the value is already lower-case:
             //
             //   one row ('X'), INSERT ('x') ON CONFLICT (a) DO NOTHING
             //     PG 18.6   ERROR: there is no unique or exclusion
@@ -728,20 +733,17 @@ fn on_conflict_key_exists(
             //               specification
             //     SPG       INSERT 0 0        -- the row is GONE
             //
-            // `SELECT count(*) FROM t WHERE a = 'x'` is 0 on both
-            // engines, so nothing about the data said they should
-            // collide. The recorded divergence above says SPG's laxness
-            // "only ACCEPTS more"; here it accepted the statement and
-            // then silently dropped the row, which is the opposite.
+            // `SELECT count(*) FROM t WHERE a = 'x'` is 0 on both engines, so nothing about the
+            // data said they should collide. The recorded divergence above says SPG's laxness "only
+            // ACCEPTS more"; here it accepted the statement and then silently dropped the row,
+            // which is the opposite.
             && idx.expression.is_none()
-            // v7.40.11 / 9.0.3 — asked in the tree's own key space: a
-            // locale-collated tree is keyed by sort keys, and `lookup_eq`
-            // of the RAW value answered "no locators" whatever was
-            // stored. `unique_probe_key` declines a tree it cannot ask.
-            // v7.37.15 (Phase C.3) — a tombstoned index hit is not a
-            // live conflict: the key was freed by a gate-on DELETE, so
-            // re-inserting it must NOT trip ON CONFLICT. Gate-off has no
-            // tombstones → every locator counts → unchanged.
+            // v7.40.11 / 9.0.3 — asked in the tree's own key space: a locale-collated tree is keyed
+            // by sort keys, and `lookup_eq` of the RAW value answered "no locators" whatever was
+            // stored. `unique_probe_key` declines a tree it cannot ask. v7.37.15 (Phase C.3) — a
+            // tombstoned index hit is not a live conflict: the key was freed by a gate-on DELETE,
+            // so re-inserting it must NOT trip ON CONFLICT. Gate-off has no tombstones → every
+            // locator counts → unchanged.
             && unique_probe_key(table, idx, column_pos, false, key).is_some_and(|ik| {
                 idx.lookup_eq(&ik)
                     .iter()
@@ -753,9 +755,8 @@ fn on_conflict_key_exists(
     }
     // v7.40.11 — and if no index could answer, ASK THE ROWS.
     //
-    // 7.40.10 taught the INSERT-time uniqueness check to decline a
-    // locale-collated index and fold the table; this arbiter kept
-    // probing, found nothing, and let the row through to be refused by
+    // 7.40.10 taught the INSERT-time uniqueness check to decline a locale-collated index and fold
+    // the table; this arbiter kept probing, found nothing, and let the row through to be refused by
     // the check that had just been fixed:
     //
     //   INSERT … ON CONFLICT (email) DO UPDATE …
@@ -765,21 +766,16 @@ fn on_conflict_key_exists(
     // Before that release the second row was simply stored, so the case
     // passed for the wrong reason and neither half was visible.
     //
-    // Only when a unique index on this column exists but could not be
-    // probed — an unindexed column has no arbiter and no conflict, and
-    // must keep answering false.
-    // 8.0.2 — a PRIMARY KEY and a UNIQUE constraint are uniqueness
-    // rules too, and their index does not carry `is_unique`.
+    // Only when a unique index on this column exists but could not be probed — an unindexed column
+    // has no arbiter and no conflict, and must keep answering false. 8.0.2 — a PRIMARY KEY and a
+    // UNIQUE constraint are uniqueness rules too, and their index does not carry `is_unique`.
     //
-    // Both install an implicit B-tree on the leading column
-    // (`ddl.rs`, the two `add_index` sites) and record the rule as a
-    // `UniquenessConstraint`; only `CREATE UNIQUE INDEX` sets the flag
-    // on the index itself. So this test found nothing for the two ways
-    // a schema usually declares uniqueness, the fallback below never
-    // ran, the arbiter answered "no such key", and the row went on to
-    // be refused by the uniqueness check — the exact failure v7.40.11
-    // wrote this fallback to stop, still open for `PRIMARY KEY` and
-    // `UNIQUE`.
+    // Both install an implicit B-tree on the leading column (`ddl.rs`, the two `add_index` sites)
+    // and record the rule as a `UniquenessConstraint`; only `CREATE UNIQUE INDEX` sets the flag on
+    // the index itself. So this test found nothing for the two ways a schema usually declares
+    // uniqueness, the fallback below never ran, the arbiter answered "no such key", and the row
+    // went on to be refused by the uniqueness check — the exact failure v7.40.11 wrote this
+    // fallback to stop, still open for `PRIMARY KEY` and `UNIQUE`.
     //
     // Measured on the candidate image under `en_US.utf8`, one row
     // present, `INSERT … ON CONFLICT (k) DO NOTHING`:
@@ -788,13 +784,11 @@ fn on_conflict_key_exists(
     //   k text UNIQUE             ERROR: duplicate key value …
     //   CREATE UNIQUE INDEX (k)   INSERT 0 0
     //
-    // Three spellings of one rule, and only the third worked. PG
-    // answers `INSERT 0 0` to all three. Reported by sentori as §3.22
-    // at a fifth site; this is what made that site different from the
-    // four v8.0.1 taught.
-    // 9.0.3 — "could not be probed" means exactly that: a collated tree
-    // that `unique_probe_key` can ask has answered above, and reading
-    // every row after a miss made each non-conflicting insert O(table).
+    // Three spellings of one rule, and only the third worked. PG answers `INSERT 0 0` to all three.
+    // Reported by sentori as §3.22 at a fifth site; this is what made that site different from the
+    // four v8.0.1 taught. 9.0.3 — "could not be probed" means exactly that: a collated tree that
+    // `unique_probe_key` can ask has answered above, and reading every row after a miss made each
+    // non-conflicting insert O(table).
     let unprobable = |idx: &spg_storage::Index| {
         table.index_collation(idx).is_some()
             && unique_probe_key(table, idx, column_pos, false, key).is_none()
@@ -4533,8 +4527,14 @@ impl Engine {
                 Some(t) => t.schema().columns.clone(),
                 None => continue,
             };
-            let storage_fk =
-                resolve_foreign_key(&child, &cols_snapshot, fk, self.active_catalog(), None)?;
+            let storage_fk = resolve_foreign_key(
+                &child,
+                &cols_snapshot,
+                fk,
+                self.active_catalog(),
+                None,
+                true,
+            )?;
             let table = self
                 .active_catalog_mut()
                 .get_mut(&child)

@@ -28,18 +28,19 @@ fn snapshot_restore_preserves_all_actions() {
     // FKs per table + composite + self-ref.
     let eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE v (id INT NOT NULL)",
-        "CREATE INDEX v_pk ON v (id)",
+        "CREATE UNIQUE INDEX v_pk ON v (id)",
         "CREATE TABLE c1 (id INT NOT NULL, a INT NOT NULL, \
          FOREIGN KEY (a) REFERENCES u(id) ON DELETE CASCADE ON UPDATE SET NULL)",
         "CREATE TABLE c2 (id INT NOT NULL, b INT DEFAULT 0 NOT NULL, \
          FOREIGN KEY (b) REFERENCES v(id) ON DELETE SET DEFAULT)",
+        "CREATE TABLE w (a INT NOT NULL, b INT NOT NULL, UNIQUE (a, b))",
         "CREATE TABLE c3 (id INT NOT NULL, x INT NOT NULL, y INT NOT NULL, \
-         FOREIGN KEY (x, y) REFERENCES u(id, id))", // composite (silly but exercises code)
-        "CREATE TABLE tree (id INT NOT NULL, parent_id INT, \
+         FOREIGN KEY (x, y) REFERENCES w(a, b))",
+        "CREATE TABLE tree (id INT NOT NULL UNIQUE, parent_id INT, \
          FOREIGN KEY (parent_id) REFERENCES tree(id) ON DELETE CASCADE)",
-        "CREATE INDEX tree_pk ON tree (id)",
+        "CREATE UNIQUE INDEX tree_pk ON tree (id)",
     ]);
 
     let bytes = eng.snapshot();
@@ -66,7 +67,7 @@ fn restored_engine_enforces_fk_identically() {
     // verify B rejects/accepts identical inputs.
     let mut a = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
         "INSERT INTO u VALUES (1), (2)",
     ]);
@@ -90,7 +91,7 @@ fn alter_add_against_violating_data_leaves_catalog_clean() {
     // must fail AND the catalog must NOT carry the constraint.
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL)",
         "INSERT INTO u VALUES (1)",
         "INSERT INTO o VALUES (10, 99)", // 99 doesn't exist in u
@@ -113,7 +114,7 @@ fn restrict_branch_blocks_cascade_branch_atomically() {
     // cascade-able child) untouched — no partial application.
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE b (id INT NOT NULL, a_id INT NOT NULL, \
          FOREIGN KEY (a_id) REFERENCES u(id) ON DELETE CASCADE)",
         "CREATE TABLE c (id INT NOT NULL, a_id INT NOT NULL, \
@@ -141,9 +142,9 @@ fn deep_cascade_chain_handles_subtree_size() {
     // Self-ref tree: build a 50-node chain, delete the root,
     // verify the whole chain disappears.
     let mut eng = engine_with(&[
-        "CREATE TABLE node (id INT NOT NULL, parent_id INT, \
+        "CREATE TABLE node (id INT NOT NULL UNIQUE, parent_id INT, \
          FOREIGN KEY (parent_id) REFERENCES node(id) ON DELETE CASCADE)",
-        "CREATE INDEX node_pk ON node (id)",
+        "CREATE UNIQUE INDEX node_pk ON node (id)",
     ]);
     // Build chain via single VALUES list (v7.6.7 widening).
     let mut values = String::from("(0, NULL)");

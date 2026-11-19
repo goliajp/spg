@@ -133,6 +133,8 @@ impl Engine {
                 old,
                 &new,
             );
+            let cat = self.active_catalog_mut();
+            crate::system_catalog::unique_triggers::move_key(cat, &table_key, old, &new);
             return Ok(());
         }
         let sch = table.schema_mut();

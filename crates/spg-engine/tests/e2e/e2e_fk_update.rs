@@ -25,7 +25,7 @@ fn select(eng: &mut Engine, sql: &str) -> Vec<Vec<Value<'static>>> {
 fn updating_child_fk_to_existing_parent_succeeds() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
         "INSERT INTO u VALUES (1), (2)",
         "INSERT INTO o VALUES (10, 1)",
@@ -39,7 +39,7 @@ fn updating_child_fk_to_existing_parent_succeeds() {
 fn updating_child_fk_to_missing_parent_is_rejected() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
         "INSERT INTO u VALUES (1)",
         "INSERT INTO o VALUES (10, 1)",
@@ -59,7 +59,7 @@ fn updating_child_fk_to_missing_parent_is_rejected() {
 fn updating_parent_pk_with_default_restrict_is_rejected_when_child_references() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
         "INSERT INTO u VALUES (1)",
         "INSERT INTO o VALUES (10, 1)",
@@ -74,7 +74,7 @@ fn updating_parent_pk_with_default_restrict_is_rejected_when_child_references() 
 fn updating_parent_pk_with_on_update_cascade_rewrites_child_fk() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL, \
          FOREIGN KEY (uid) REFERENCES u(id) ON UPDATE CASCADE)",
         "INSERT INTO u VALUES (1)",
@@ -91,7 +91,7 @@ fn updating_parent_pk_with_on_update_cascade_rewrites_child_fk() {
 fn updating_parent_pk_with_set_null_blanks_child_fk() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT, \
          FOREIGN KEY (uid) REFERENCES u(id) ON UPDATE SET NULL)",
         "INSERT INTO u VALUES (1)",
@@ -109,7 +109,7 @@ fn updating_parent_unrelated_column_does_not_trigger_fk_action() {
     // should not touch the child table.
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL, name TEXT)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
         "INSERT INTO u VALUES (1, 'alice')",
         "INSERT INTO o VALUES (10, 1)",
@@ -125,7 +125,7 @@ fn updating_parent_unrelated_column_does_not_trigger_fk_action() {
 fn updating_child_fk_to_null_does_not_require_parent() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT, \
          FOREIGN KEY (uid) REFERENCES u(id))",
         "INSERT INTO u VALUES (1)",

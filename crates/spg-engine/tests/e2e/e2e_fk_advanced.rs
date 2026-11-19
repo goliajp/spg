@@ -26,9 +26,9 @@ fn self_ref_batch_insert_chain_within_one_statement() {
     // v7.6.7 widens v7.6.2 — multi-VALUES INSERT can reference
     // earlier rows in the same batch.
     let mut eng = engine_with(&[
-        "CREATE TABLE org (id INT NOT NULL, parent_id INT, \
+        "CREATE TABLE org (id INT NOT NULL UNIQUE, parent_id INT, \
          FOREIGN KEY (parent_id) REFERENCES org(id))",
-        "CREATE INDEX org_pk ON org (id)",
+        "CREATE UNIQUE INDEX org_pk ON org (id)",
     ]);
     eng.execute("INSERT INTO org VALUES (1, NULL), (2, 1), (3, 2), (4, 3)")
         .unwrap();
@@ -40,9 +40,9 @@ fn self_ref_forward_reference_in_same_batch_is_accepted() {
     // a row may name a LATER row of its own statement: PostgreSQL 18.6
     // checks the key when the statement ends
     let mut eng = engine_with(&[
-        "CREATE TABLE org (id INT NOT NULL, parent_id INT, \
+        "CREATE TABLE org (id INT NOT NULL UNIQUE, parent_id INT, \
          FOREIGN KEY (parent_id) REFERENCES org(id))",
-        "CREATE INDEX org_pk ON org (id)",
+        "CREATE UNIQUE INDEX org_pk ON org (id)",
     ]);
     eng.execute("INSERT INTO org VALUES (2, 3), (3, NULL)")
         .unwrap();
@@ -55,7 +55,7 @@ fn composite_fk_insert_check_against_committed_parent() {
     // (a, b). v7.6.2 falls back to a parent-row scan for composites
     // — verified by this test.
     let mut eng = engine_with(&[
-        "CREATE TABLE p (a INT NOT NULL, b INT NOT NULL)",
+        "CREATE TABLE p (a INT NOT NULL, b INT NOT NULL, UNIQUE (a, b))",
         "CREATE INDEX p_a ON p (a)",
         "CREATE TABLE c (a INT NOT NULL, b INT NOT NULL, \
          FOREIGN KEY (a, b) REFERENCES p(a, b))",
@@ -71,7 +71,7 @@ fn composite_fk_insert_check_against_committed_parent() {
 #[test]
 fn composite_fk_batch_self_ref_supported() {
     let mut eng = engine_with(&[
-        "CREATE TABLE tree (a INT NOT NULL, b INT NOT NULL, pa INT, pb INT, \
+        "CREATE TABLE tree (a INT NOT NULL, b INT NOT NULL, pa INT, pb INT, UNIQUE (a, b), \
          FOREIGN KEY (pa, pb) REFERENCES tree(a, b))",
         "CREATE INDEX tree_a ON tree (a)",
     ]);
@@ -93,7 +93,7 @@ fn deferrable_clause_accepted_as_immediate() {
     // elsewhere in this file.
     let mut eng = Engine::new();
     eng.execute("CREATE TABLE u (id INT NOT NULL)").unwrap();
-    eng.execute("CREATE INDEX u_pk ON u (id)").unwrap();
+    eng.execute("CREATE UNIQUE INDEX u_pk ON u (id)").unwrap();
     eng.execute("CREATE TABLE o (uid INT NOT NULL REFERENCES u(id) DEFERRABLE INITIALLY DEFERRED)")
         .unwrap();
     eng.execute("INSERT INTO u VALUES (1)").unwrap();
@@ -109,7 +109,7 @@ fn not_deferrable_clause_is_accepted_silently() {
     // even though it's the default — accept without complaint.
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (uid INT NOT NULL REFERENCES u(id) NOT DEFERRABLE INITIALLY IMMEDIATE)",
         "INSERT INTO u VALUES (1)",
         "INSERT INTO o VALUES (1)",
@@ -121,9 +121,9 @@ fn not_deferrable_clause_is_accepted_silently() {
 fn self_ref_cascade_subtree_after_bulk_insert() {
     // Combines v7.6.7 (bulk-insert self-ref) with v7.6.4 (CASCADE).
     let mut eng = engine_with(&[
-        "CREATE TABLE node (id INT NOT NULL, parent_id INT, \
+        "CREATE TABLE node (id INT NOT NULL UNIQUE, parent_id INT, \
          FOREIGN KEY (parent_id) REFERENCES node(id) ON DELETE CASCADE)",
-        "CREATE INDEX node_pk ON node (id)",
+        "CREATE UNIQUE INDEX node_pk ON node (id)",
         "INSERT INTO node VALUES (1, NULL), (2, 1), (3, 1), (4, 2)",
     ]);
     eng.execute("DELETE FROM node WHERE id = 1").unwrap();

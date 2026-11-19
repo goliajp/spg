@@ -36,7 +36,7 @@ fn engine_with(sqls: &[&str]) -> Engine {
 fn fk_with_btree_parent_index_succeeds() {
     let eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL, name TEXT)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
     ]);
     let cat = snapshot_catalog(&eng);
@@ -53,8 +53,12 @@ fn fk_without_parent_index_is_rejected() {
     let mut eng = Engine::new();
     eng.execute("CREATE TABLE u (id INT NOT NULL, name TEXT)")
         .unwrap();
+    // PostgreSQL 18.6 asks for a unique key, not just an index
     let r = eng.execute("CREATE TABLE o (uid INT NOT NULL REFERENCES u(id))");
-    assert!(matches!(r, Err(EngineError::Unsupported(_))));
+    assert!(
+        matches!(r, Err(EngineError::Raised { ref sqlstate, .. }) if sqlstate == "42830"),
+        "{r:?}"
+    );
 }
 
 #[test]
@@ -69,7 +73,7 @@ fn fk_against_missing_parent_table_is_rejected() {
 fn fk_against_unknown_parent_column_is_rejected() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
     ]);
     let r = eng.execute("CREATE TABLE o (uid INT NOT NULL, FOREIGN KEY (uid) REFERENCES u(ghost))");
     assert!(matches!(r, Err(EngineError::Unsupported(_))));
@@ -79,7 +83,7 @@ fn fk_against_unknown_parent_column_is_rejected() {
 fn fk_table_level_with_cascade() {
     let eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL, \
          FOREIGN KEY (uid) REFERENCES u(id) ON DELETE CASCADE ON UPDATE SET NULL)",
     ]);
@@ -116,8 +120,10 @@ fn fk_default_parent_columns_uses_pk_index() {
 
 #[test]
 fn fk_self_referencing_with_explicit_parent_column() {
-    let eng = engine_with(&["CREATE TABLE org (id INT NOT NULL, parent_id INT, \
-         FOREIGN KEY (parent_id) REFERENCES org(id))"]);
+    let eng = engine_with(
+        &["CREATE TABLE org (id INT NOT NULL UNIQUE, parent_id INT, \
+         FOREIGN KEY (parent_id) REFERENCES org(id))"],
+    );
     let cat = snapshot_catalog(&eng);
     let fk = &cat.get("org").unwrap().schema().foreign_keys[0];
     assert_eq!(fk.parent_table, "org");
@@ -129,7 +135,7 @@ fn fk_self_referencing_with_explicit_parent_column() {
 fn fk_round_trips_through_catalog_serialise() {
     let eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (uid INT NOT NULL REFERENCES u(id) ON DELETE CASCADE)",
     ]);
     let cat = snapshot_catalog(&eng);
@@ -146,9 +152,9 @@ fn fk_round_trips_through_catalog_serialise() {
 fn multiple_fks_persist() {
     let eng = engine_with(&[
         "CREATE TABLE p1 (id INT NOT NULL)",
-        "CREATE INDEX p1_pk ON p1 (id)",
+        "CREATE UNIQUE INDEX p1_pk ON p1 (id)",
         "CREATE TABLE p2 (id INT NOT NULL)",
-        "CREATE INDEX p2_pk ON p2 (id)",
+        "CREATE UNIQUE INDEX p2_pk ON p2 (id)",
         "CREATE TABLE c (a INT NOT NULL REFERENCES p1(id), \
          b INT NOT NULL REFERENCES p2(id) ON DELETE SET NULL)",
     ]);

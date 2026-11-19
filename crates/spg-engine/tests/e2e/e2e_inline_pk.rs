@@ -66,7 +66,7 @@ fn inline_pk_followed_by_inline_references() {
     // mailrs pattern: `address TEXT PRIMARY KEY REFERENCES accounts(address) ON DELETE CASCADE`
     let eng = engine_with(&[
         "CREATE TABLE accounts (id BIGSERIAL PRIMARY KEY, address TEXT NOT NULL)",
-        "CREATE INDEX accounts_address ON accounts (address)",
+        "CREATE UNIQUE INDEX accounts_address ON accounts (address)",
         "CREATE TABLE aliases (address TEXT PRIMARY KEY REFERENCES accounts(address) ON DELETE CASCADE)",
     ]);
     let bytes = eng.snapshot();

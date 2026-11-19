@@ -17,7 +17,7 @@ fn engine_with(sqls: &[&str]) -> Engine {
 fn add_constraint_on_compatible_existing_data_succeeds() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL)",
         "INSERT INTO u VALUES (1), (2)",
         "INSERT INTO o VALUES (10, 1), (11, 2)",
@@ -35,7 +35,7 @@ fn add_constraint_on_compatible_existing_data_succeeds() {
 fn add_constraint_against_violating_existing_data_is_rejected() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL)",
         "INSERT INTO u VALUES (1)",
         // 99 doesn't exist in u — installing the FK should fail.
@@ -51,7 +51,7 @@ fn add_constraint_against_violating_existing_data_is_rejected() {
 fn drop_constraint_removes_enforcement() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL, \
          CONSTRAINT fk_user FOREIGN KEY (uid) REFERENCES u(id))",
         "INSERT INTO u VALUES (1)",
@@ -84,7 +84,7 @@ fn drop_unknown_constraint_is_rejected() {
 fn duplicate_constraint_name_is_rejected() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, a INT NOT NULL, b INT NOT NULL, \
          CONSTRAINT shared FOREIGN KEY (a) REFERENCES u(id))",
     ]);
@@ -98,7 +98,7 @@ fn duplicate_constraint_name_is_rejected() {
 fn add_constraint_survives_catalog_snapshot_round_trip() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL)",
         "INSERT INTO u VALUES (1)",
         "INSERT INTO o VALUES (10, 1)",

@@ -24,7 +24,7 @@ fn rows(eng: &mut Engine, sql: &str) -> usize {
 fn cascade_deletes_referring_child_rows() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL, \
          FOREIGN KEY (uid) REFERENCES u(id) ON DELETE CASCADE)",
         "INSERT INTO u VALUES (1), (2)",
@@ -40,7 +40,7 @@ fn cascade_deletes_referring_child_rows() {
 fn cascade_does_not_touch_unrelated_child_rows() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL, \
          FOREIGN KEY (uid) REFERENCES u(id) ON DELETE CASCADE)",
         "INSERT INTO u VALUES (1), (2)",
@@ -62,10 +62,10 @@ fn cascade_chain_two_levels_deep() {
     // remove the chain.
     let mut eng = engine_with(&[
         "CREATE TABLE a (id INT NOT NULL)",
-        "CREATE INDEX a_pk ON a (id)",
+        "CREATE UNIQUE INDEX a_pk ON a (id)",
         "CREATE TABLE b (id INT NOT NULL, a_id INT NOT NULL, \
          FOREIGN KEY (a_id) REFERENCES a(id) ON DELETE CASCADE)",
-        "CREATE INDEX b_pk ON b (id)",
+        "CREATE UNIQUE INDEX b_pk ON b (id)",
         "CREATE TABLE c (id INT NOT NULL, b_id INT NOT NULL, \
          FOREIGN KEY (b_id) REFERENCES b(id) ON DELETE CASCADE)",
         "INSERT INTO a VALUES (1), (2)",
@@ -84,7 +84,7 @@ fn cascade_mixed_with_restrict_still_errors_on_restrict_branch() {
     // a(id=1) when c references it must fail and undo nothing.
     let mut eng = engine_with(&[
         "CREATE TABLE a (id INT NOT NULL)",
-        "CREATE INDEX a_pk ON a (id)",
+        "CREATE UNIQUE INDEX a_pk ON a (id)",
         "CREATE TABLE b (id INT NOT NULL, a_id INT NOT NULL, \
          FOREIGN KEY (a_id) REFERENCES a(id) ON DELETE CASCADE)",
         "CREATE TABLE c (id INT NOT NULL, a_id INT NOT NULL, \
@@ -107,7 +107,7 @@ fn cascade_mixed_with_restrict_still_errors_on_restrict_branch() {
 fn cascade_batch_delete_multiple_parents() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL, \
          FOREIGN KEY (uid) REFERENCES u(id) ON DELETE CASCADE)",
         "INSERT INTO u VALUES (1), (2), (3)",
@@ -126,13 +126,13 @@ fn cascade_diamond_doesnt_double_delete() {
     // y/z/w each exactly once (w is reachable via both y and z).
     let mut eng = engine_with(&[
         "CREATE TABLE x (id INT NOT NULL)",
-        "CREATE INDEX x_pk ON x (id)",
+        "CREATE UNIQUE INDEX x_pk ON x (id)",
         "CREATE TABLE y (id INT NOT NULL, x_id INT NOT NULL, \
          FOREIGN KEY (x_id) REFERENCES x(id) ON DELETE CASCADE)",
-        "CREATE INDEX y_pk ON y (id)",
+        "CREATE UNIQUE INDEX y_pk ON y (id)",
         "CREATE TABLE z (id INT NOT NULL, x_id INT NOT NULL, \
          FOREIGN KEY (x_id) REFERENCES x(id) ON DELETE CASCADE)",
-        "CREATE INDEX z_pk ON z (id)",
+        "CREATE UNIQUE INDEX z_pk ON z (id)",
         "CREATE TABLE w (id INT NOT NULL, y_id INT NOT NULL, z_id INT NOT NULL, \
          FOREIGN KEY (y_id) REFERENCES y(id) ON DELETE CASCADE, \
          FOREIGN KEY (z_id) REFERENCES z(id) ON DELETE CASCADE)",
@@ -153,9 +153,9 @@ fn cascade_self_ref_subtree() {
     // org: 1 ← 2 ← 3; deleting 1 with ON DELETE CASCADE
     // should remove 2 and 3 too.
     let mut eng = engine_with(&[
-        "CREATE TABLE org (id INT NOT NULL, parent_id INT, \
+        "CREATE TABLE org (id INT NOT NULL UNIQUE, parent_id INT, \
          FOREIGN KEY (parent_id) REFERENCES org(id) ON DELETE CASCADE)",
-        "CREATE INDEX org_pk ON org (id)",
+        "CREATE UNIQUE INDEX org_pk ON org (id)",
         "INSERT INTO org VALUES (1, NULL)",
         "INSERT INTO org VALUES (2, 1)",
         "INSERT INTO org VALUES (3, 2)",

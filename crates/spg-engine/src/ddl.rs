@@ -164,9 +164,8 @@ fn first_duplicate<'a>(
             alloc::string::String::from(n)
         };
         if !seen.insert(key) {
-            // The spelling as WRITTEN, which is what both engines quote
-            // back — MySQL 9.7.2 says `Duplicate column name 'A'` for
-            // the second one.
+            // The spelling as WRITTEN, which is what both engines quote back — MySQL 9.7.2 says
+            // `Duplicate column name 'A'` for the second one.
             return Some(alloc::string::String::from(n));
         }
     }
@@ -198,12 +197,10 @@ fn select_reads_column(sel: &spg_sql::ast::SelectStatement, column: &str) -> boo
         .iter()
         .any(|i| matches!(i, SelectItem::Wildcard | SelectItem::QualifiedWildcard(_)))
     {
-        // A `*` that survived D9's expansion stands over something the
-        // catalog cannot enumerate. A DERIVED TABLE can be asked,
-        // though — its own select list is right there — so recurse
-        // rather than refusing every column of the table it reads.
-        // Measured: PG allows `DROP COLUMN c` under
-        // `SELECT * FROM (SELECT a, b FROM sq) q` and refuses `b`.
+        // A `*` that survived D9's expansion stands over something the catalog cannot enumerate. A
+        // DERIVED TABLE can be asked, though — its own select list is right there — so recurse
+        // rather than refusing every column of the table it reads. Measured: PG allows `DROP COLUMN
+        // c` under `SELECT * FROM (SELECT a, b FROM sq) q` and refuses `b`.
         let derived: Vec<&spg_sql::ast::SelectStatement> = sel
             .from
             .iter()
@@ -215,9 +212,8 @@ fn select_reads_column(sel: &spg_sql::ast::SelectStatement, column: &str) -> boo
         }
         return derived.iter().any(|d| select_reads_column(d, column));
     }
-    // One node walk, applied to every expression a SELECT holds. A
-    // free function rather than a closure so the `USING` check below can
-    // read `found` without the borrow outliving it.
+    // One node walk, applied to every expression a SELECT holds. A free function rather than a
+    // closure so the `USING` check below can read `found` without the borrow outliving it.
     fn names_column(e: &Expr, column: &str) -> bool {
         let mut hit = false;
         let mut probe = e.clone();
@@ -361,11 +357,10 @@ impl Engine {
         use spg_sql::ast::AlterTableTarget as T;
         let tbl = table_name_outer;
         match target {
-            // v7.39 (round 647) — attach or detach an inheritance child.
-            // Accepted-and-ignored since v7.37.18, whose reasoning ("SPG
-            // doesn't support PG-style inheritance") round 645 made
-            // false. `NO INHERIT` reporting success while the child
-            // stayed attached is the worst shape a statement can have.
+            // v7.39 (round 647) — attach or detach an inheritance child. Accepted-and-ignored since
+            // v7.37.18, whose reasoning ("SPG doesn't support PG-style inheritance") round 645 made
+            // false. `NO INHERIT` reporting success while the child stayed attached is the worst
+            // shape a statement can have.
             T::Inherit { parent, detach } => self.alter_inherit(tbl, &parent, detach),
             T::SetHotTierBytes(n) => self.alter_set_hot_tier_bytes(tbl, n),
             T::SetSchema(target) => self.alter_set_schema(tbl, &target),
@@ -644,10 +639,9 @@ impl Engine {
                 ))
             })?;
         if table.schema().columns[pos].generated_stored_expr.is_none() {
-            // v7.39 (round 187, U10) — PG's wordings, live-verified
-            // 2026-07-18: plain form errors, IF EXISTS raises a NOTICE
-            // and skips (`ALTER TABLE` still succeeds — pg_dump
-            // restore scripts rely on that).
+            // v7.39 (round 187, U10) — PG's wordings, live-verified 2026-07-18: plain form errors,
+            // IF EXISTS raises a NOTICE and skips (`ALTER TABLE` still succeeds — pg_dump restore
+            // scripts rely on that).
             if if_exists {
                 self.notice(alloc::format!(
                     "column \"{column}\" of relation \"{rel}\" is not a generated column, skipping",
@@ -935,10 +929,9 @@ impl Engine {
                 }
             }
         }
-        // 9.0.0 — an attached child gets the parent's keys and indexes (PG
-        // builds `rc1_pkey`, `rc1_v_idx`), and one that already holds a
-        // duplicate key is refused before anything is installed. The scan
-        // reads the child's visible rows, as the bound check above does.
+        // 9.0.0 — an attached child gets the parent's keys and indexes (PG builds `rc1_pkey`,
+        // `rc1_v_idx`), and one that already holds a duplicate key is refused before anything is
+        // installed. The scan reads the child's visible rows, as the bound check above does.
         if !parent_uniqueness.is_empty() {
             // the child has no constraints yet: the scan is asked for explicitly
             for uc in &parent_uniqueness {
@@ -1147,10 +1140,9 @@ impl Engine {
         tbl: &str,
         fk: spg_sql::ast::ForeignKeyConstraint,
     ) -> Result<(), EngineError> {
-        // v7.6.8 — resolve FK against the live catalog first
-        // (validates parent table, columns, indices). Then
-        // verify every existing row in the child table
-        // satisfies the new constraint. Then install it.
+        // v7.6.8 — resolve FK against the live catalog first (validates parent table, columns,
+        // indices). Then verify every existing row in the child table satisfies the new constraint.
+        // Then install it.
         let cols_snapshot = self
             .active_catalog()
             .get(tbl)
@@ -1158,7 +1150,9 @@ impl Engine {
             .schema()
             .columns
             .clone();
-        let storage_fk = resolve_foreign_key(tbl, &cols_snapshot, fk, self.active_catalog(), None)?;
+        let mysql = self.sess().speaks_mysql;
+        let storage_fk =
+            resolve_foreign_key(tbl, &cols_snapshot, fk, self.active_catalog(), None, mysql)?;
         // 9.2.0 — `NOT VALID`: the rows already there wait for `VALIDATE
         // CONSTRAINT`.
         if storage_fk.validated {
@@ -1347,9 +1341,8 @@ impl Engine {
             Some(d) => self.alter_column_set_default(tbl, column.clone(), d)?,
             None => self.alter_column_drop_default(tbl, column.clone())?,
         }
-        // v7.39.9 — MySQL moves the column when the statement says so,
-        // and the move has to happen with the column's data: this is
-        // the same rewrite `ADD … AFTER` does.
+        // v7.39.9 — MySQL moves the column when the statement says so, and the move has to happen
+        // with the column's data: this is the same rewrite `ADD … AFTER` does.
         if let Some(pos) = position {
             self.move_column(tbl, &column, &pos)?;
         }
@@ -1419,12 +1412,10 @@ impl Engine {
             );
             Ok(())
         } else {
-            // MySQL's own sentence, and a DIFFERENT one from the drop
-            // path's: measured on 9.7.2, `RENAME INDEX k_none TO k_new`
-            // answers `Key 'k_none' doesn't exist in table 'm1'` (1176)
-            // where `DROP INDEX k_none ON m1` answers `Can't DROP …`
-            // (1091). A client branching on the number can tell the two
-            // apart, so they must not collapse into one.
+            // MySQL's own sentence, and a DIFFERENT one from the drop path's: measured on 9.7.2,
+            // `RENAME INDEX k_none TO k_new` answers `Key 'k_none' doesn't exist in table 'm1'`
+            // (1176) where `DROP INDEX k_none ON m1` answers `Can't DROP …` (1091). A client
+            // branching on the number can tell the two apart, so they must not collapse into one.
             Err(EngineError::Unsupported(alloc::format!(
                 "Key '{old}' doesn't exist in table '{tbl}'"
             )))
@@ -1469,10 +1460,9 @@ impl Engine {
     /// Measured on 9.7.2: `utf8mb4` succeeds, `nosuchcs` answers
     /// `ERROR 1115 (42000) Unknown character set: 'nosuchcs'`.
     fn alter_convert_charset(charset: &str, _collate: Option<&str>) -> Result<(), EngineError> {
-        // The charsets SPG can represent, which is UTF-8 and its
-        // MySQL spellings. A conversion to anything else would change
-        // what the bytes mean, so it is refused rather than accepted
-        // and ignored.
+        // The charsets SPG can represent, which is UTF-8 and its MySQL spellings. A conversion to
+        // anything else would change what the bytes mean, so it is refused rather than accepted and
+        // ignored.
         if ["utf8mb4", "utf8mb3", "utf8", "ascii", "binary"]
             .iter()
             .any(|k| k.eq_ignore_ascii_case(charset))
@@ -1680,10 +1670,9 @@ impl Engine {
                 Some((stored, names))
             }
         };
-        // the rows already there must satisfy the constraint first: a
-        // duplicate refuses UNIQUE / PRIMARY KEY, a NULL refuses PRIMARY KEY
-        // (the detector `ATTACH PARTITION` asks; it reads the whole table,
-        // so before the mutable borrow below)
+        // the rows already there must satisfy the constraint first: a duplicate refuses UNIQUE /
+        // PRIMARY KEY, a NULL refuses PRIMARY KEY (the detector `ATTACH PARTITION` asks; it reads
+        // the whole table, so before the mutable borrow below)
         if let Some(t) = self.active_catalog().get(tbl) {
             let cols_for_check: Vec<String> = match &tc {
                 spg_sql::ast::TableConstraint::PrimaryKey { columns, .. }
@@ -1710,9 +1699,8 @@ impl Engine {
                     deferrable: false,
                     initially_deferred: false,
                 };
-                // PostgreSQL reports the NULL first: a PRIMARY KEY
-                // implies NOT NULL, and it is checked while the rows are
-                // rewritten, ahead of the index build.
+                // PostgreSQL reports the NULL first: a PRIMARY KEY implies NOT NULL, and it is
+                // checked while the rows are rewritten, ahead of the index build.
                 if is_pk {
                     for (&pos, name) in positions.iter().zip(cols_for_check.iter()) {
                         let has_null = t.rows().iter().enumerate().any(|(i, row)| {
@@ -1805,9 +1793,8 @@ impl Engine {
                             _ => alloc::format!("{tbl}_{leading}_pkey"),
                         };
                         let _ = table.add_index(idx_name.clone(), leading);
-                        // a single-column key's index is the key's own; a
-                        // composite key's covers its leading column only, a
-                        // probe PostgreSQL has no equivalent of
+                        // a single-column key's index is the key's own; a composite key's covers
+                        // its leading column only, a probe PostgreSQL has no equivalent of
                         if let Some(ix) =
                             table.indices_mut().iter_mut().find(|i| i.name == idx_name)
                         {
@@ -3213,6 +3200,7 @@ impl Engine {
                 fk,
                 self.active_catalog(),
                 None,
+                self.sess().speaks_mysql,
             )?;
             let table = self
                 .active_catalog_mut()
@@ -3971,6 +3959,8 @@ impl Engine {
         let own_pk = declared_key::primary_key(&cols, inline_pk_columns, table_constraints);
         let mut fks: Vec<spg_storage::ForeignKeyConstraint> =
             Vec::with_capacity(foreign_keys.len());
+        // whether each key references this table, and then whether it named no columns
+        let mut own_refs: Vec<Option<bool>> = Vec::with_capacity(foreign_keys.len());
         for fk in foreign_keys {
             // v7.14.0 — when SET FOREIGN_KEY_CHECKS=0 is in effect
             // (mysqldump preamble + bulk imports), defer FK
@@ -3991,12 +3981,15 @@ impl Engine {
                     .push((table_name.to_string(), fk));
                 continue;
             }
+            let own = fk.parent_table.eq_ignore_ascii_case(table_name);
+            own_refs.push(own.then_some(fk.parent_columns.is_empty()));
             fks.push(resolve_foreign_key(
                 table_name,
                 &cols,
                 fk,
                 self.active_catalog(),
                 own_pk.as_deref(),
+                self.sess().speaks_mysql,
             )?);
         }
         let mut schema = TableSchema::new(table_name.to_string(), cols);
@@ -4172,6 +4165,13 @@ impl Engine {
             uc_storage = create_keys::settle_pg_keys(uc_storage, table_name, &schema.columns);
         }
         schema.uniqueness_constraints = uc_storage;
+        let own = own_refs.into_iter().filter(|_| !self.sess().speaks_mysql);
+        for (fk, omitted) in
+            (schema.foreign_keys.iter().zip(own)).filter_map(|(f, o)| Some((f, o?)))
+        {
+            let keys = &schema.uniqueness_constraints;
+            crate::fk_target::check(table_name, keys, &[], &fk.parent_columns, omitted)?;
+        }
         schema.checks = check_exprs;
         schema.exclusion_constraints = excl_storage;
         Ok(schema)

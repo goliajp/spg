@@ -25,7 +25,7 @@ fn rows(eng: &mut Engine, sql: &str) -> usize {
 fn delete_parent_with_child_reference_is_restricted() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
         "INSERT INTO u VALUES (1), (2)",
         "INSERT INTO o VALUES (10, 1)",
@@ -45,7 +45,7 @@ fn delete_parent_with_child_reference_is_restricted() {
 fn delete_unreferenced_parent_succeeds() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
         "INSERT INTO u VALUES (1), (2)",
         "INSERT INTO o VALUES (10, 1)",
@@ -59,7 +59,7 @@ fn delete_unreferenced_parent_succeeds() {
 fn delete_with_null_fk_in_child_does_not_block_parent_delete() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT REFERENCES u(id))",
         "INSERT INTO u VALUES (1)",
         "INSERT INTO o VALUES (10, NULL)",
@@ -73,7 +73,7 @@ fn delete_with_null_fk_in_child_does_not_block_parent_delete() {
 fn delete_with_explicit_no_action_is_also_restricted() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL, \
          FOREIGN KEY (uid) REFERENCES u(id) ON DELETE NO ACTION)",
         "INSERT INTO u VALUES (1)",
@@ -91,9 +91,9 @@ fn self_referencing_delete_of_orphan_succeeds() {
     // org: id=1 is root (parent_id NULL), id=2 references 1.
     // Deleting id=2 leaves no children → succeeds.
     let mut eng = engine_with(&[
-        "CREATE TABLE org (id INT NOT NULL, parent_id INT, \
+        "CREATE TABLE org (id INT NOT NULL UNIQUE, parent_id INT, \
          FOREIGN KEY (parent_id) REFERENCES org(id))",
-        "CREATE INDEX org_pk ON org (id)",
+        "CREATE UNIQUE INDEX org_pk ON org (id)",
         "INSERT INTO org VALUES (1, NULL)",
         "INSERT INTO org VALUES (2, 1)",
     ]);
@@ -104,9 +104,9 @@ fn self_referencing_delete_of_orphan_succeeds() {
 #[test]
 fn self_referencing_delete_root_with_child_is_restricted() {
     let mut eng = engine_with(&[
-        "CREATE TABLE org (id INT NOT NULL, parent_id INT, \
+        "CREATE TABLE org (id INT NOT NULL UNIQUE, parent_id INT, \
          FOREIGN KEY (parent_id) REFERENCES org(id))",
-        "CREATE INDEX org_pk ON org (id)",
+        "CREATE UNIQUE INDEX org_pk ON org (id)",
         "INSERT INTO org VALUES (1, NULL)",
         "INSERT INTO org VALUES (2, 1)",
     ]);

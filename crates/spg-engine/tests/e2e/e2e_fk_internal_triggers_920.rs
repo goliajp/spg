@@ -14,7 +14,7 @@
 use spg_engine::{Engine, QueryResult};
 use spg_storage::Value;
 
-fn run(e: &mut Engine, sql: &str) -> String {
+pub(crate) fn run(e: &mut Engine, sql: &str) -> String {
     match e.execute(sql) {
         Ok(QueryResult::Rows { rows, .. }) => rows
             .iter()

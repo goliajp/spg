@@ -78,6 +78,7 @@ pub(crate) fn trigger_identities(cat: &Catalog) -> Vec<(OidClass, String, bool)>
             }
         }
     }
+    super::unique_triggers::identities(cat, &mut out);
     out
 }
 

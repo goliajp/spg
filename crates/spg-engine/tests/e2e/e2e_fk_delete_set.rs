@@ -25,7 +25,7 @@ fn select_rows(eng: &mut Engine, sql: &str) -> Vec<Vec<Value<'static>>> {
 fn set_null_writes_null_into_child_fk_column() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT, \
          FOREIGN KEY (uid) REFERENCES u(id) ON DELETE SET NULL)",
         "INSERT INTO u VALUES (1), (2)",
@@ -46,7 +46,7 @@ fn set_null_writes_null_into_child_fk_column() {
 fn set_null_rejected_when_child_column_is_not_null() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         // uid is NOT NULL — SET NULL would violate; plan should
         // reject.
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL, \
@@ -67,7 +67,7 @@ fn set_null_rejected_when_child_column_is_not_null() {
 fn set_default_writes_default_into_child_fk_column() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT DEFAULT 999 NOT NULL, \
          FOREIGN KEY (uid) REFERENCES u(id) ON DELETE SET DEFAULT)",
         "INSERT INTO u VALUES (1), (999)",
@@ -82,7 +82,7 @@ fn set_default_writes_default_into_child_fk_column() {
 fn set_default_rejected_when_child_has_no_default() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT, \
          FOREIGN KEY (uid) REFERENCES u(id) ON DELETE SET DEFAULT)",
         "INSERT INTO u VALUES (1)",
@@ -99,7 +99,7 @@ fn set_default_rejected_when_child_has_no_default() {
 fn set_null_skips_rows_with_already_null_fk_value() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT, \
          FOREIGN KEY (uid) REFERENCES u(id) ON DELETE SET NULL)",
         "INSERT INTO u VALUES (1)",

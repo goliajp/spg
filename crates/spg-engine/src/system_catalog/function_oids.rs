@@ -221,6 +221,7 @@ pub(crate) fn listed_procs()
         .chain(super::selectivity_procs::FUNCS)
         .chain(super::agg_support_procs::FUNCS)
         .chain(super::ri_triggers::FUNCS)
+        .chain(super::unique_triggers::FUNCS)
         .chain(super::lo_procs::FUNCS)
 }
 

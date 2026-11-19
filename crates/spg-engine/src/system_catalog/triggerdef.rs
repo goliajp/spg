@@ -23,7 +23,8 @@ pub(crate) fn trigger_def(
         }
     });
     let Some((_, t)) = numbered else {
-        return super::ri_triggers::definition(cat, oid, qualify, pretty);
+        return super::ri_triggers::definition(cat, oid, qualify, pretty)
+            .or_else(|| super::unique_triggers::definition(cat, oid, qualify, pretty));
     };
     let has = |ev: &str| t.events.iter().any(|e| e.eq_ignore_ascii_case(ev));
     let mut events: Vec<alloc::string::String> = Vec::new();

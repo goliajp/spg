@@ -60,6 +60,7 @@ pub(crate) mod row_types;
 pub(crate) mod selectivity_procs;
 pub(crate) mod srf_procs;
 pub(crate) mod triggerdef;
+pub(crate) mod unique_triggers;
 use triggerdef::transition_name;
 mod type_procs;
 mod type_uses;
@@ -121,9 +122,8 @@ pub(crate) fn pg_unique_conname(
     let tname = spg_sql::namespace::relname(tname);
     // v7.39 (round 290) — a DECLARED name wins. `CONSTRAINT rdc_uq
     // UNIQUE (code)` was stored and then ignored here, so both the
-    // catalog views and pg_get_constraintdef reported the synthesised
-    // `rdc_code_key` — a dump would name the constraint something the
-    // user never wrote.
+    // catalog views and pg_get_constraintdef reported the synthesised `rdc_code_key` — a dump would
+    // name the constraint something the user never wrote.
     if let Some(n) = &uc.name {
         return n.clone();
     }
@@ -231,9 +231,8 @@ pub(crate) fn pg_check_connames(
     checks: &[spg_storage::CheckConstraint],
 ) -> Vec<String> {
     let tname = spg_sql::namespace::relname(tname);
-    // A given name wins; an unnamed CHECK takes `<table>_<col>_check` (or
-    // `<table>_check`), suffixed 1, 2, … past every name already taken,
-    // a given one included.
+    // A given name wins; an unnamed CHECK takes `<table>_<col>_check` (or `<table>_check`),
+    // suffixed 1, 2, … past every name already taken, a given one included.
     let mut taken: alloc::collections::BTreeSet<String> =
         checks.iter().filter_map(|c| c.name.clone()).collect();
     let mut out = Vec::with_capacity(checks.len());
@@ -5780,6 +5779,7 @@ pub(crate) fn synth_pg_trigger(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
         })
         .collect();
     rows.extend(ri_triggers::rows(cat));
+    rows.extend(unique_triggers::rows(cat));
     (schema, rows)
 }
 

@@ -27,7 +27,7 @@ fn count(eng: &mut Engine, sql: &str) -> usize {
 fn insert_matching_parent_succeeds() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
         "INSERT INTO u VALUES (1), (2)",
     ]);
@@ -40,7 +40,7 @@ fn insert_matching_parent_succeeds() {
 fn insert_missing_parent_is_rejected() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
         "INSERT INTO u VALUES (1)",
     ]);
@@ -56,7 +56,7 @@ fn insert_missing_parent_is_rejected() {
 fn insert_with_null_fk_column_skips_check() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT REFERENCES u(id))",
     ]);
     eng.execute("INSERT INTO o VALUES (10, NULL)").unwrap();
@@ -67,7 +67,7 @@ fn insert_with_null_fk_column_skips_check() {
 fn batch_insert_atomically_rejected_if_any_row_violates() {
     let mut eng = engine_with(&[
         "CREATE TABLE u (id INT NOT NULL)",
-        "CREATE INDEX u_pk ON u (id)",
+        "CREATE UNIQUE INDEX u_pk ON u (id)",
         "CREATE TABLE o (id INT NOT NULL, uid INT NOT NULL REFERENCES u(id))",
         "INSERT INTO u VALUES (1)",
     ]);
@@ -170,9 +170,9 @@ fn self_referencing_fk_root_insert_works() {
     // v7.6.2 enforcement is per-batch, so cross-row references in
     // a single multi-VALUES INSERT are NOT yet allowed.
     let mut eng = engine_with(&[
-        "CREATE TABLE org (id INT NOT NULL, parent_id INT, \
+        "CREATE TABLE org (id INT NOT NULL UNIQUE, parent_id INT, \
          FOREIGN KEY (parent_id) REFERENCES org(id))",
-        "CREATE INDEX org_pk ON org (id)",
+        "CREATE UNIQUE INDEX org_pk ON org (id)",
         "INSERT INTO org VALUES (1, NULL)",
         "INSERT INTO org VALUES (2, 1)",
     ]);
