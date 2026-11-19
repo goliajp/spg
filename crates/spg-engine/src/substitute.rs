@@ -126,11 +126,8 @@ pub(crate) fn value_to_literal_expr_typed(
                 || alloc::string::String::from(name),
                 |base| alloc::format!("{base}_array"),
             );
-            // Only when the name reads back as the same type. A name the
-            // cast cannot resolve would turn a NULL into an error, and
-            // the comparison is on the NAME so a modifier does not
-            // disqualify it: `numeric(8,2)` writes `numeric`, which is
-            // what `pg_typeof` answers on PG too.
+            // only when the name reads back as the same type (else a NULL becomes an error),
+            // compared by NAME so a modifier does not count: `numeric(8,2)` writes `numeric`
             let round_trips = crate::conversions::type_name_to_data_type(&cast_name)
                 .and_then(crate::eval::pg_typeof_name_for_datatype)
                 == Some(name);
@@ -145,11 +142,8 @@ pub(crate) fn value_to_literal_expr_typed(
     }
     let lit = match v {
         Value::Null => Literal::Null,
-        // a bare Literal::Integer re-types to INT when the value fits i32, so a BIGINT / SMALLINT
-        // subquery result silently narrowed through the literal round-trip (`pg_typeof((SELECT
-        // count(*) …))` came back `integer`; PG: `bigint`, and sqlx typed decodes break on the
-        // mismatch). Wrap in an explicit cast so the re-evaluated expression keeps the original
-        // type.
+        // a bare integer literal re-types to INT where it fits, so a BIGINT / SMALLINT result is
+        // cast back to its own type (`pg_typeof((SELECT count(*) …))` is `bigint`)
         Value::SmallInt(n) => {
             return Ok(Expr::Cast {
                 expr: alloc::boxed::Box::new(Expr::Literal(Literal::Integer(i64::from(n)))),
@@ -281,19 +275,24 @@ pub(crate) fn value_to_literal_expr_typed(
                 args,
             });
         }
-        // an array rebuilds as the `ARRAY[…]` it came from, on THIS road too. It was only on the
-        // permissive one, so a placeholder or a scalar subquery carrying an array whose type had no
-        // arm above fell to the text-and-cast arm below — which the comment on `array_elements`
-        // records does not resolve for an array, so the value arrived as text.
+        // an array rebuilds as the `ARRAY[…]` it came from (as text-and-cast it arrived as text)
+        // an array of more dimensions, or other bounds, as its text cast back to its type
+        v @ Value::Shaped(_) => {
+            let target = alloc::format!("{}", crate::eval::strings::pg_typeof_name(&v));
+            let text = Expr::Literal(Literal::String(crate::eval::value_to_text(&v)));
+            let target = spg_sql::ast::CastTarget::Named(target);
+            return Ok(Expr::Cast {
+                expr: alloc::boxed::Box::new(text),
+                target,
+            });
+        }
         other if array_elements(&other).is_some() => {
             return Ok(Expr::Array(
                 array_elements(&other).expect("checked by the guard"),
             ));
         }
-        // The general case: a type with a text input syntax comes back as its
-        // own rendering cast to itself (uuid, inet, the date/time family, …).
-        // A value with no such round trip — a vector, a range — is refused:
-        // materialising it wrongly would be a silent wrong answer.
+        // a type with a text input syntax comes back as its own rendering cast to itself; one
+        // with no such round trip (a vector, a range) is refused rather than answered wrongly
         other => {
             let Some(ty) = other.data_type() else {
                 return Err(EngineError::Unsupported(alloc::format!(

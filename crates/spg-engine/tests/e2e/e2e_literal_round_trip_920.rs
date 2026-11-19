@@ -224,7 +224,7 @@ fn every_value_survives_its_literal() {
         .iter()
         .map(|r| r.split_once(':').map_or(r.as_str(), |(n, _)| n))
         .collect();
-    assert_eq!(refused_names, ["int[] '{{1,2},{3,4}}'"], "{refused:#?}");
+    assert!(refused_names.is_empty(), "{refused:#?}");
     assert!(checked >= 80, "the matrix ran: {checked}");
     assert!(
         failures.is_empty(),

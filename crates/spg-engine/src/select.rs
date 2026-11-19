@@ -10954,69 +10954,9 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
         }
         _ => {}
     }
-    // v7.38 (read01, U16) — one-dimensional arrays sort element-wise, then
-    // shorter-first (PG: `{1} < {1,2} < {2} < {10}`). Each element carries its
-    // own OrderKey so integer arrays sort numerically; a NULL element rides to
-    // the end via the +INF sentinel.
-    let inf = || OrderKey::NullBig;
-    let arr = match v {
-        Value::IntArray(a) => Some(
-            a.iter()
-                .map(|o| o.map_or_else(inf, |n| OrderKey::Int(i128::from(n))))
-                .collect(),
-        ),
-        Value::SmallIntArray(a) => Some(
-            a.iter()
-                .map(|o| o.map_or_else(inf, |n| OrderKey::Int(i128::from(n))))
-                .collect(),
-        ),
-        Value::BigIntArray(a) => Some(
-            a.iter()
-                .map(|o| o.map_or_else(inf, |n| OrderKey::Int(i128::from(n))))
-                .collect(),
-        ),
-        Value::BoolArray(a) => Some(
-            a.iter()
-                .map(|o| o.map_or_else(inf, |b| OrderKey::Int(i128::from(b))))
-                .collect(),
-        ),
-        Value::TextArray(a)
-        | Value::VarcharArray(a)
-        | Value::CharArray(a)
-        | Value::ElemArray(_, a) => Some(
-            a.iter()
-                .map(|o| {
-                    o.as_ref()
-                        .map_or_else(inf, |s| OrderKey::Text(crate::orderby::CompactText::new(s)))
-                })
-                .collect(),
-        ),
-        #[allow(clippy::cast_precision_loss)]
-        Value::FloatArray(a) => Some(
-            a.iter()
-                .map(|o| o.map_or(OrderKey::NullBig, OrderKey::Num))
-                .collect(),
-        ),
-        // r1040 — array elements take the same exact key their scalar
-        // form does; an f64 projection here would order `{0.1}` against
-        // `{0.1000000000000000001}` by luck.
-        Value::NumericArray(a) => Some(
-            a.iter()
-                .map(|o| {
-                    o.as_ref()
-                        .map_or_else(inf, |c| OrderKey::Numeric(alloc::boxed::Box::new(c.key())))
-                })
-                .collect(),
-        ),
-        Value::DateArray(a) => Some(
-            a.iter()
-                .map(|o| o.map_or_else(inf, |n| OrderKey::Int(i128::from(n))))
-                .collect(),
-        ),
-        _ => None,
-    };
-    if let Some(elements) = arr {
-        return Ok(OrderKey::Array(elements));
+    // an array sorts by its elements, then by its shape
+    if let Some(key) = crate::array_order::order_key(v, value_to_order_key) {
+        return key;
     }
     // v7.39 (read01 round 56) — a COMPOSITE sorts field by field, left to
     // right, which is exactly the lexicographic element order an Array key
@@ -11107,12 +11047,6 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
         }
         // hstore's btree order, as `crate::hstore::cmp` states it
         Value::Hstore(pairs) => return Ok(crate::hstore::order_key(pairs)),
-        // v7.17.0 Phase 3.P0-40 — 2D arrays not orderable.
-        Value::IntArray2D(_) | Value::BigIntArray2D(_) | Value::TextArray2D(_) => {
-            return Err(EngineError::Unsupported(
-                "ORDER BY of a 2D array is not supported in v7.17.0".into(),
-            ));
-        }
         // r1039/r1040 — the exact canonical key, not an f64 projection.
         //
         // r1039 fixed the three specials, which carry a canonical zero in

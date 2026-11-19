@@ -14,9 +14,7 @@ use super::*;
 /// a < b, Greater when a > b. NULL handling is upstream.
 pub(super) fn value_cmp_for_min_max(a: &Value, b: &Value, mysql: bool) -> core::cmp::Ordering {
     use core::cmp::Ordering;
-    // v7.39 (round 412) — GREATEST / LEAST over text under the MySQL default
-    // collation compares by the folded form (case- and accent-insensitive,
-    // PAD SPACE), matching ORDER BY / MIN / MAX.
+    // GREATEST / LEAST over text under MySQL's default collation compare the folded form, as ORDER BY
     if mysql {
         // v7.38.18 — each side on its own type; see `mysql_fold_value`.
         if let (Some(x), Some(y)) = (
@@ -559,7 +557,7 @@ pub(crate) fn array_elements(v: &Value) -> Option<alloc::vec::Vec<Value<'static>
 
 /// v7.38 (read01, T10) — the (rows, cols) dimensions of a 2-D array, or None
 /// for anything that is not a 2-D matrix.
-pub(super) fn array_2d_dims(v: &Value) -> Option<(usize, usize)> {
+pub(crate) fn array_2d_dims(v: &Value) -> Option<(usize, usize)> {
     match v {
         Value::IntArray2D(m) => Some((m.len(), m.first().map_or(0, alloc::vec::Vec::len))),
         Value::BigIntArray2D(m) => Some((m.len(), m.first().map_or(0, alloc::vec::Vec::len))),
@@ -1054,6 +1052,7 @@ pub(crate) fn flatten_2d(v: &Value<'_>) -> Option<Value<'static>> {
         Value::BigIntArray2D(rows) => Value::BigIntArray(rows.iter().flatten().copied().collect()),
         Value::BoolArray2D(rows) => Value::BoolArray(rows.iter().flatten().copied().collect()),
         Value::TextArray2D(rows) => Value::TextArray(rows.iter().flatten().cloned().collect()),
+        Value::Shaped(a) if a.dims.len() > 1 => a.items.clone(), // row-major
         _ => return None,
     })
 }

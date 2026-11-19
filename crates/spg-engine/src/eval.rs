@@ -878,9 +878,7 @@ impl core::fmt::Display for EvalError {
             }
             Self::DivisionByZero => f.write_str("division by zero"),
             Self::TypeMismatch { detail } => write!(f, "type mismatch: {detail}"),
-            // The `type mismatch: ` prefix is the engine's own class
-            // marker, stripped at the wire boundary like every other
-            // one; what a client reads is PostgreSQL's sentence alone.
+            // the `type mismatch: ` class prefix is stripped at the wire, leaving PG's sentence
             Self::NotBoolean {
                 clause, type_name, ..
             } => write!(
@@ -1289,9 +1287,7 @@ fn mysql_unary_arm(
         UnOp::Not if !matches!(v, Value::Bool(_) | Value::Null) => Some(mysql_not(v)),
         // `-'5'` is -5, `-'abc'` is 0.
         UnOp::Neg => mysql_negate_text(op, v),
-        // `+ anything` is that thing: measured on MariaDB 11, `+'x'` is
-        // 'x', `+TRUE` is 1, `+NULL` is NULL. No type check at all, unlike
-        // PG, which refuses every non-numeric operand.
+        // `+x` is x with no type check (MariaDB 11: `+'x'` 'x', `+TRUE` 1), where PG refuses
         UnOp::Plus => Some(Ok(v.clone())),
         // `~5` is the unsigned 64-bit complement; NULL stays NULL (PG path).
         UnOp::BitNot if !matches!(v, Value::Null) => mysql_bit_not(v).map(Ok),
@@ -1509,9 +1505,7 @@ pub(crate) fn mysql_leading_number(s: &str) -> f64 {
     let mut end = 0usize;
     let mut seen_dot = false;
     let mut seen_digit = false;
-    // v7.39 (round 351, M11) — the exponent form counts: MariaDB reads
-    // `'1e3'` as 1000 and `'1.5e2'` as 150 (measured). A trailing `e`
-    // with no digits after it is not part of the number (`'1e'` is 1).
+    // the exponent counts (MariaDB: `'1e3'` 1000, `'1.5e2'` 150), a bare trailing `e` not (`'1e'` 1)
     let mut seen_exp = false;
     let mut exp_at = 0usize;
     for (i, c) in t.char_indices() {
@@ -1575,9 +1569,7 @@ pub(crate) fn regclass_name_to_oid(cat: &spg_storage::Catalog, bare: &str) -> Op
     if let Some(oid) = crate::system_catalog::relation_oid_on_path(cat, bare) {
         return Some(oid);
     }
-    // 9.0.0 (N19) — the ONE list. Thirteen of these names were spelled
-    // out here as well, which is why adding a catalog to the table was
-    // twice not enough for `::regclass` to resolve it.
+    // the one list of catalog relations, so a catalog added there resolves here too
     spg_sql::catalog_registry::catalog_relation_oid(bare)
 }
 
@@ -1953,10 +1945,8 @@ fn apply_binary_mysql_unsigned(
         }
     }
     let out = apply_binary_in(op, l, r, ctx.mysql_dialect);
-    // In a MySQL session division and modulo by zero are NULL, whatever
-    // the sql_mode: `ERROR_FOR_DIVISION_BY_ZERO` governs writes, not the
-    // expression. A non-strict INSERT of one still raises here, where
-    // MySQL stores NULL; the expression does not know it is in a write.
+    // MySQL division and modulo by zero are NULL whatever the sql_mode (which governs writes); a
+    // non-strict INSERT of one still raises here, as the expression does not know it is a write
     if ctx.mysql_dialect && matches!(out, Err(EvalError::DivisionByZero)) {
         return Ok(Value::Null);
     }
@@ -1970,10 +1960,8 @@ fn mysql_int_operand(v: &Value<'_>) -> Option<i128> {
         Value::SmallInt(n) => Some(i128::from(*n)),
         Value::Int(n) => Some(i128::from(*n)),
         Value::BigInt(n) => Some(i128::from(*n)),
-        // v7.39 (round 471) — a BIGINT UNSIGNED cell is stored as Numeric
-        // with scale 0, so the range check has to see it as the integer it
-        // is. Without this arm the column's own type moved it out of reach
-        // of round 467's guard and `c - 5` went back to answering -4.
+        // a BIGINT UNSIGNED cell is a scale-0 Numeric, which the range check must see as an
+        // integer (else `c - 5` answered -4)
         Value::Numeric { scaled, scale, .. } if *scale == 0 => Some(*scaled),
         _ => None,
     }
@@ -2153,9 +2141,8 @@ fn unknown_literal_cmp_error(
     let EvalError::TypeMismatch { detail } = &err else {
         return err;
     };
-    // three spellings of an unknown literal that failed to lift, none of
-    // them PG's: `compare`'s operator error, "cannot convert text to
-    // FLOAT" (`f = 'y'`), "NUMERIC op against non-numeric" (`1.5 + 'x'`)
+    // an unknown literal that failed to lift says so in one of three non-PG ways: `compare`'s
+    // operator error, "cannot convert text to FLOAT", "NUMERIC op against non-numeric"
     if !detail.starts_with("operator does not exist")
         && !detail.starts_with("cannot convert text to")
         && !detail.starts_with("NUMERIC op against non-numeric")
@@ -2664,9 +2651,8 @@ fn eval_cast_arm(
                     .unwrap_or_else(|| spg_sql::namespace::display_key(&bare));
                 return Ok(Value::RegClass(oid, shown.into()));
             }
-            // v7.39 (round 337, V62) — a name that is no relation is PG's
-            // error (`to_regclass` answers NULL instead). The system views
-            // SPG synthesises have no oid space and keep the textual form.
+            // a name that is no relation is PG's error (`to_regclass` answers NULL); the
+            // synthesised system views have no oid and keep the textual form
             const SYSTEM_RELS: &[&str] = &[
                 "pg_roles",
                 "pg_user",
@@ -2852,9 +2838,8 @@ fn eval_cast_arm(
     {
         return Ok(Value::Timestamp(utc));
     }
-    // and the other direction: a timestamptz cast DOWN to a zone-free type (timestamp, date,
-    // time) reads the local clock in the session zone, as PG does
-    // (a precision, `::timestamp(0)`, then rounds the local clock)
+    // a timestamptz cast down to timestamp, date or time reads the session zone's clock, as PG does
+    // (a precision, `::timestamp(0)`, then rounds it)
     let named = match target {
         CastTarget::Named(n) => crate::conversions::type_name_to_data_type(n),
         _ => None,
@@ -2948,8 +2933,10 @@ fn eval_array_arm(
     if let Some(v) = datetime_array::constructor(items, &materialised, row, ctx)? {
         return Ok(v);
     }
-    // elements that are all 1-D arrays of one length build a 2-D array; rows
-    // other than int or bigint arrays render into the text 2-D form
+    if let Some(out) = crate::array_stack::of_arrays(items, &mut materialised, ctx.columns) {
+        return out;
+    }
+    // elements that are all 1-D arrays of one length build a 2-D array
     let all_arrays = !materialised.is_empty()
         && materialised.iter().all(|v| {
             values::array_len(v).is_some()
@@ -2994,6 +2981,10 @@ fn eval_array_arm(
         let any_big = materialised
             .iter()
             .any(|v| matches!(v, Value::BigIntArray(_)));
+        // rows keep their element type, under one more dimension
+        if any_text && let Some(v) = crate::array_stack::stacked(&materialised) {
+            return Ok(v);
+        }
         if any_text {
             let rows: Vec<Vec<Option<String>>> = materialised
                 .into_iter()
@@ -4874,6 +4865,15 @@ fn eval_array_subscript_arm(
             | Value::BoolArray2D(_)
     ) {
         return eval_matrix_subscript(&base_v, &idx_exprs, row, ctx);
+    }
+    // an array of more dimensions takes its subscripts at once; a plain one given more is NULL
+    let shaped = matches!(&base_v, Value::Shaped(a) if a.dims.len() > 1);
+    if shaped || idx_exprs.len() > 1 && values::array_len(&base_v).is_some() {
+        let mut index = Vec::with_capacity(idx_exprs.len());
+        for ix in &idx_exprs {
+            index.push(crate::array_shape::subscript(&eval_expr(ix, row, ctx)?));
+        }
+        return Ok(crate::array_shape::element(&base_v, &index));
     }
     // a 1-D array or JSON takes each subscript in turn
     let mut cur = base_v;

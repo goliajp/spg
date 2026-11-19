@@ -445,6 +445,7 @@ mod e2e_midstream_error_round791;
 mod e2e_missing_names_920;
 mod e2e_missing_position_920;
 mod e2e_multi_level_partitions_920;
+mod e2e_multidim_arrays_920;
 mod e2e_mysql_binary_920;
 mod e2e_mysql_bound_limit_920;
 mod e2e_mysql_having_filter_920;

@@ -38,11 +38,17 @@ pub(crate) fn constructor(expr: &Expr, target: &CastTarget) -> Option<Expr> {
         return None;
     };
     let (elem, _) = element_target(target)?;
-    let cast = |e: &Expr| Expr::Cast {
-        expr: Box::new(e.clone()),
-        target: elem.clone(),
-    };
-    Some(Expr::Array(items.iter().map(cast).collect()))
+    // a nested ARRAY takes the cast on its own elements (`ARRAY[[1,2]]::bigint[]`)
+    fn cast(e: &Expr, elem: &CastTarget) -> Expr {
+        match e {
+            Expr::Array(inner) => Expr::Array(inner.iter().map(|i| cast(i, elem)).collect()),
+            e => Expr::Cast {
+                expr: Box::new(e.clone()),
+                target: elem.clone(),
+            },
+        }
+    }
+    Some(Expr::Array(items.iter().map(|i| cast(i, &elem)).collect()))
 }
 
 /// An array of numbers or booleans with its elements converted to the

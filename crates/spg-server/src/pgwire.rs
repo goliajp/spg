@@ -46,11 +46,8 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 use crate::ServerState;
 use crate::mysqlwire::ReadWrite;
 
-// v7.37.x (docker-fair SCALARSQ wire-overhead attack) — per-thread
-// parse cache for the simple-query streaming path. The wire-probe
-// session sends 100 + identical SQLs sequentially; caching the post-
-// `prepare_select_streaming` AST saves ~50-80 µs / query on hit
-// (parse + clock + ORDER-BY-position + reorder). Bounded LRU.
+// a per-thread, bounded LRU of the prepared AST for the simple-query streaming path, which saves
+// ~50-80 µs a repeated query (parse, clock, ORDER BY positions, reorder)
 const PGWIRE_PARSE_CACHE_CAP: usize = 64;
 
 thread_local! {
@@ -93,12 +90,8 @@ pub fn spawn_listener(
 ) -> std::io::Result<std::net::SocketAddr> {
     let listener = TcpListener::bind(addr)?;
     let local = listener.local_addr()?;
-    // v7.39 (round 459) — name both the listener and each connection
-    // thread. Every other thread this server starts is named
-    // (`spg-autovacuum`, `spg-freezer`, `spg-flusher`, `spg-auto-analyze`,
-    // `spg-follower`); the ones that actually serve clients were the
-    // anonymous ones, which is exactly backwards for anyone reading a
-    // profile, a crash log or `ps -M`.
+    // the listener and each connection thread are named, as every other thread is, for profiles,
+    // crash logs and `ps -M`
     let _ = thread::Builder::new()
         .name("spg-pgwire-listen".into())
         .spawn(move || {
@@ -7598,14 +7591,20 @@ const PG_EPOCH_MICROS: i64 = 946_684_800_000_000;
 /// binary encoder yet return an error (an honest protocol failure
 /// beats bytes the client will mis-decode).
 fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), String> {
-    // a shaped array is its elements' array with its own lower bound, which
-    // follows the cell length, ndim, null flag, element oid and length
-    if let Value::Shaped(a) = v
-        && let [(lower, _)] = a.dims.as_slice()
-    {
-        let at = out.len() + 20;
+    // a shaped array is its elements' one-dimensional array with that dimension (after the cell
+    // length, ndim, null flag and element oid) replaced by its own: count, then lengths and bounds
+    if let Value::Shaped(a) = v {
+        let start = out.len();
         encode_binary_cell(out, &a.items, ty)?;
-        out[at..at + 4].copy_from_slice(&lower.to_be_bytes());
+        let dims: Vec<u8> = a
+            .dims
+            .iter()
+            .flat_map(|&(lower, len)| [(len as i32).to_be_bytes(), lower.to_be_bytes()].concat())
+            .collect();
+        out[start + 4..start + 8].copy_from_slice(&(a.dims.len() as i32).to_be_bytes());
+        out.splice(start + 16..start + 24, dims);
+        let cell = (out.len() - start - 4) as i32;
+        out[start..start + 4].copy_from_slice(&cell.to_be_bytes());
         return Ok(());
     }
     let mut put = |payload: &[u8]| {

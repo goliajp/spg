@@ -12,22 +12,29 @@ use crate::eval::EvalError;
 /// dimension, so they must all be there, be non-empty and agree in length;
 /// PostgreSQL 18.6's refusals, word for word.
 pub(crate) fn stackable(items: &[Value<'static>], v: &Value<'_>) -> Result<(), EvalError> {
-    let len = crate::eval::values::array_len;
     let refuse = |what: &str| {
         Err(EvalError::TypeMismatch {
             detail: format!("cannot accumulate {what}"),
         })
     };
-    match (len(v), items.first()) {
-        (Some(0), _) => refuse("empty arrays"),
+    match (shape(v), items.first()) {
+        (Some(s), _) if s.iter().product::<u32>() == 0 => refuse("empty arrays"),
         (Some(_), _) if items.iter().any(|i| matches!(i, Value::Null)) => refuse("null arrays"),
-        (Some(n), Some(first)) if len(first) != Some(n) => {
+        (Some(s), Some(first)) if shape(first).as_ref() != Some(&s) => {
             refuse("arrays of different dimensionality")
         }
-        (None, _) if matches!(v, Value::Null) && items.iter().any(|i| len(i).is_some()) => {
+        (None, _) if matches!(v, Value::Null) && items.iter().any(|i| shape(i).is_some()) => {
             refuse("null arrays")
         }
         _ => Ok(()),
+    }
+}
+
+/// An array's length in each dimension; `None` for anything else.
+fn shape(v: &Value<'_>) -> Option<Vec<u32>> {
+    match v {
+        Value::Shaped(a) => Some(a.dims.iter().map(|&(_, n)| n).collect()),
+        v => crate::eval::values::array_len(v).map(|n| alloc::vec![n as u32]),
     }
 }
 
@@ -46,18 +53,16 @@ pub(crate) fn null_refused(
     Ok(())
 }
 
-/// Whether an `array_agg` declared `declared` stacks arrays.
-pub(crate) fn stacks(declared: Option<spg_storage::DataType>) -> bool {
-    use spg_storage::DataType as D;
-    matches!(
-        declared,
-        Some(D::IntArray2D | D::BigIntArray2D | D::BoolArray2D | D::TextArray2D)
-    )
+/// Whether an `array_agg` of `arg` stacks arrays: its argument is one.
+pub(crate) fn stacks(arg: Option<&spg_sql::ast::Expr>, cols: &[spg_storage::ColumnSchema]) -> bool {
+    arg.and_then(|a| crate::describe::describe_expr_type(a, cols))
+        .and_then(crate::conversions::array_element_type)
+        .is_some()
 }
 
 /// `array_agg` over arrays: one more dimension, of the inputs' own element
-/// type where SPG has a two-dimensional form of it and of their text
-/// otherwise. `None` when the inputs are not all arrays.
+/// type, as its two-dimensional form where SPG has one. `None` when the
+/// inputs are not all arrays.
 pub(crate) fn stacked(items: &[Value<'static>]) -> Option<Value<'static>> {
     macro_rules! rows {
         ($variant:ident) => {
@@ -70,10 +75,7 @@ pub(crate) fn stacked(items: &[Value<'static>]) -> Option<Value<'static>> {
                 .collect::<Option<Vec<_>>>()
         };
     }
-    if !items
-        .iter()
-        .all(|i| crate::eval::values::array_len(i).is_some())
-    {
+    if !items.iter().all(|i| shape(i).is_some()) {
         return None;
     }
     if let Some(r) = rows!(IntArray) {
@@ -88,16 +90,83 @@ pub(crate) fn stacked(items: &[Value<'static>]) -> Option<Value<'static>> {
     if let Some(r) = rows!(TextArray) {
         return Some(Value::TextArray2D(r));
     }
-    let style = crate::eval::RenderStyle::default();
-    let text = |e: Value<'static>| match e {
-        Value::Null => None,
-        e => Some(crate::eval::values::value_to_text_styled(&e, &style)),
+    // the rows' elements one after another, under one more dimension
+    let parts = |v: &Value<'static>| match v {
+        Value::Shaped(a) => (a.dims.clone(), a.items.clone()),
+        v => {
+            let n = crate::eval::values::array_len(v).unwrap_or(0) as u32;
+            (alloc::vec![(1, n)], v.clone())
+        }
     };
-    let rows = items
-        .iter()
-        .map(|i| {
-            crate::eval::values::array_elements(i).map(|es| es.into_iter().map(text).collect())
+    let (inner, mut flat) = parts(items.first()?);
+    for item in &items[1..] {
+        let (dims, next) = parts(item);
+        if dims != inner {
+            return None;
+        }
+        flat = crate::eval::binop::apply_binary(spg_sql::ast::BinOp::Concat, flat, next).ok()?;
+    }
+    let mut dims = alloc::vec![(1, items.len() as u32)];
+    dims.extend(inner);
+    Some(Value::shaped(dims, flat))
+}
+
+/// `ARRAY[a, b, …]` of arrays where some are empty or NULL: NULL counts
+/// as empty, all of them empty is an empty array of their type, and an
+/// empty one beside a non-empty one is refused, as PostgreSQL 18.6 does.
+/// `None` when every element is a non-empty array, or they are not arrays.
+pub(crate) fn of_arrays(
+    items: &[spg_sql::ast::Expr],
+    vals: &mut [Value<'static>],
+    cols: &[spg_storage::ColumnSchema],
+) -> Option<Result<Value<'static>, EvalError>> {
+    let array_typed = |e: &spg_sql::ast::Expr| {
+        crate::describe::describe_expr_type(e, cols)
+            .filter(|t| crate::conversions::array_element_type(*t).is_some())
+    };
+    let ty = items.iter().find_map(array_typed)?;
+    // an untyped literal beside arrays is one of them (`ARRAY['{}'::int[], '{}']`)
+    for (e, v) in items.iter().zip(vals.iter_mut()) {
+        if matches!(
+            e,
+            spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::String(_))
+        ) {
+            match crate::conversions::coerce_value(v.clone(), ty, "", 0) {
+                Ok(read) => *v = read,
+                Err(e) => {
+                    return Some(Err(EvalError::TypeMismatch {
+                        detail: format!("{e}"),
+                    }));
+                }
+            }
+        }
+    }
+    let vals = &*vals;
+    let empty = |v: &Value<'_>| v.is_null() || shape(v).is_some_and(|s| s.contains(&0));
+    let null_literal = |e: &spg_sql::ast::Expr| {
+        matches!(
+            e,
+            spg_sql::ast::Expr::Literal(
+                spg_sql::ast::Literal::Null | spg_sql::ast::Literal::String(_)
+            )
+        )
+    };
+    if !vals.iter().any(empty)
+        || !items
+            .iter()
+            .all(|e| array_typed(e).is_some() || null_literal(e))
+    {
+        return None;
+    }
+    Some(if vals.iter().all(empty) {
+        crate::conversions::coerce_value(Value::text(alloc::string::String::from("{}")), ty, "", 0)
+            .map_err(|e| EvalError::TypeMismatch {
+                detail: format!("{e}"),
+            })
+    } else {
+        Err(EvalError::TypeMismatch {
+            detail: "multidimensional arrays must have array expressions with matching dimensions"
+                .into(),
         })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Value::TextArray2D(rows))
+    })
 }

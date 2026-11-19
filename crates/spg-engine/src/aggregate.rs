@@ -4445,7 +4445,7 @@ fn finalize_synth_rows(
             let ty = synth_schema.get(group_len + i).map(|c| c.ty);
             crate::array_stack::null_refused(
                 &agg_specs[i].name,
-                crate::array_stack::stacks(ty),
+                crate::array_stack::stacks(agg_specs[i].arg.as_ref(), ctx.columns),
                 &st_final.items,
             )?;
             let v = crate::elem_arrays::as_static_type(v, ty);
@@ -4528,7 +4528,7 @@ fn finalize_one_group(
         let ty = synth_schema.get(group_len + i).map(|c| c.ty);
         crate::array_stack::null_refused(
             &agg_specs[i].name,
-            crate::array_stack::stacks(ty),
+            crate::array_stack::stacks(agg_specs[i].arg.as_ref(), ctx.columns),
             &st_final.items,
         )?;
         let v = crate::elem_arrays::as_static_type(v, ty);

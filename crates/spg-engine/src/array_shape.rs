@@ -7,10 +7,14 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_storage::{ArrayDim, DataType, ShapedArray, Value};
+use spg_storage::{DataType, ShapedArray, Value};
 
 use crate::EngineError;
 use crate::eval::EvalError;
+
+mod dims;
+pub(crate) use dims::{element, subscript};
+mod nested;
 
 fn malformed(text: &str, detail: &str) -> String {
     format!("malformed array literal: \"{text}\" DETAIL: {detail}")
@@ -18,66 +22,6 @@ fn malformed(text: &str, detail: &str) -> String {
 
 fn err(detail: String) -> EngineError {
     EngineError::Eval(EvalError::TypeMismatch { detail })
-}
-
-/// The dimensions `text` opens with and the contents after the `=`;
-/// `None` when it opens with none.
-fn split_dims(text: &str) -> Option<Result<(Vec<ArrayDim>, &str), String>> {
-    let mut t = text.trim_start();
-    if !t.starts_with('[') {
-        return None;
-    }
-    let mut dims = Vec::new();
-    Some(loop {
-        let Some(rest) = t.strip_prefix('[') else {
-            break match t.trim_start().strip_prefix('=') {
-                None => Err(malformed(text, "Missing \"=\" after array dimensions.")),
-                Some(body) if !body.trim_start().starts_with('{') => {
-                    Err(malformed(text, "Array contents must start with \"{\"."))
-                }
-                Some(body) => Ok((dims, body.trim_start())),
-            };
-        };
-        let (first, rest) = bound(rest);
-        let Some(first) = first else {
-            break Err(malformed(
-                text,
-                "\"[\" must introduce explicitly-specified array dimensions.",
-            ));
-        };
-        let (lower, upper, rest) = match rest.strip_prefix(':') {
-            Some(after) => match bound(after) {
-                (Some(upper), rest) => (first, upper, rest),
-                (None, _) => break Err(malformed(text, "Missing array dimension value.")),
-            },
-            None => (Ok(1), first, rest),
-        };
-        let (Ok(lower), Ok(upper)) = (lower, upper) else {
-            break Err(String::from("array bound is out of integer range"));
-        };
-        let Some(after) = rest.strip_prefix(']') else {
-            break Err(malformed(text, "Missing \"]\" after array dimensions."));
-        };
-        if upper < lower {
-            break Err(String::from("upper bound cannot be less than lower bound"));
-        }
-        if upper == i32::MAX {
-            break Err(format!("array upper bound is too large: {upper}"));
-        }
-        dims.push((lower, (i64::from(upper) - i64::from(lower) + 1) as u32));
-        t = after;
-    })
-}
-
-/// A signed integer at the start of `s`, `Err` past i32, and what follows it.
-fn bound(s: &str) -> (Option<Result<i32, ()>>, &str) {
-    let sign = usize::from(s.starts_with(['-', '+']));
-    let digits = s[sign..].bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 {
-        return (None, s);
-    }
-    let end = sign + digits;
-    (Some(s[..end].parse::<i32>().map_err(|_| ())), &s[end..])
 }
 
 /// `text` as an array of type `expected` when it opens with dimensions:
@@ -88,10 +32,10 @@ pub(crate) fn coerce_text(
     col_name: &str,
     position: usize,
 ) -> Option<Result<Value<'static>, EngineError>> {
-    let parsed = split_dims(text)?;
+    let parsed = nested::parse(text, true)?;
     Some(parsed.map_err(err).and_then(|(dims, body)| {
         let items = crate::conversions::coerce_value(
-            Value::text(String::from(body)),
+            Value::text(body.clone()),
             expected,
             col_name,
             position,
@@ -104,7 +48,7 @@ pub(crate) fn coerce_text(
         })?;
         let want: u64 = dims.iter().map(|&(_, n)| u64::from(n)).product();
         let have = crate::eval::values::array_len(&items).map(|n| n as u64);
-        if dims.len() != 1 || have != Some(want) {
+        if have != Some(want) {
             return Err(err(malformed(
                 text,
                 "Specified array dimensions do not match array contents.",
@@ -121,14 +65,19 @@ pub(crate) fn text(a: &ShapedArray, style: &crate::eval::RenderStyle) -> String 
     if a.dims.iter().any(|&(_, n)| n == 0) {
         return crate::eval::values::value_to_text_styled(&a.items, style);
     }
-    for &(lower, len) in &a.dims {
-        out.push_str(&format!(
-            "[{lower}:{}]",
-            i64::from(lower) + i64::from(len) - 1
-        ));
+    // bounds are written only where one does not start at 1
+    if a.dims.iter().any(|&(lower, _)| lower != 1) {
+        for &(lower, len) in &a.dims {
+            out.push_str(&format!(
+                "[{lower}:{}]",
+                i64::from(lower) + i64::from(len) - 1
+            ));
+        }
+        out.push('=');
     }
-    out.push('=');
-    out.push_str(&crate::eval::values::value_to_text_styled(&a.items, style));
+    let flat = crate::eval::values::value_to_text_styled(&a.items, style);
+    let lens: Vec<u32> = a.dims.iter().map(|&(_, n)| n).collect();
+    out.push_str(&nested::render(&lens, &flat));
     out
 }
 
@@ -143,19 +92,16 @@ pub(crate) fn lower_bound(v: &Value) -> i32 {
 }
 
 /// The array type a cast target names, when a shape can be given to it.
-fn shapeable_target(target: &spg_sql::ast::CastTarget) -> bool {
+fn shapeable_target(target: &spg_sql::ast::CastTarget) -> Option<DataType> {
     use spg_sql::ast::CastTarget as C;
     let ty = match target {
         C::TextArray => DataType::TextArray,
         C::IntArray => DataType::IntArray,
         C::BigIntArray => DataType::BigIntArray,
-        C::Named(n) => match crate::conversions::type_name_to_data_type(n) {
-            Some(ty) => ty,
-            None => return false,
-        },
-        _ => return false,
+        C::Named(n) => crate::conversions::type_name_to_data_type(n)?,
+        _ => return None,
     };
-    spg_storage::shapeable(ty)
+    spg_storage::shapeable(ty).then_some(ty)
 }
 
 /// A cast to an array type of text that opens with dimensions, or of a
@@ -166,7 +112,7 @@ pub(crate) fn cast(
     target: &spg_sql::ast::CastTarget,
     mysql: bool,
 ) -> Result<Result<Value<'static>, EvalError>, Value<'static>> {
-    if !shapeable_target(target) {
+    if shapeable_target(target).is_none() {
         return Err(v);
     }
     reshape(v, |items| {
@@ -185,11 +131,11 @@ pub(crate) fn reshape(
             let ShapedArray { dims, items } = *a;
             Ok(elements(items).map(|items| Value::shaped(dims, items)))
         }
-        Value::Text(s) => match split_dims(&s) {
+        Value::Text(s) => match nested::parse(&s, false) {
             None => Err(Value::Text(s)),
             Some(Err(detail)) => Ok(Err(mismatch(detail))),
             Some(Ok((dims, body))) => Ok((|| {
-                let items = elements(Value::text(String::from(body))).map_err(|e| match e {
+                let items = elements(Value::text(body.clone())).map_err(|e| match e {
                     EvalError::TypeMismatch { detail } => {
                         mismatch(detail.replace(&format!("\"{body}\""), &format!("\"{s}\"")))
                     }
@@ -197,7 +143,7 @@ pub(crate) fn reshape(
                 })?;
                 let want: u64 = dims.iter().map(|&(_, n)| u64::from(n)).product();
                 let have = crate::eval::values::array_len(&items).map(|n| n as u64);
-                if dims.len() != 1 || have != Some(want) {
+                if have != Some(want) {
                     return Err(mismatch(malformed(
                         &s,
                         "Specified array dimensions do not match array contents.",
@@ -206,6 +152,11 @@ pub(crate) fn reshape(
                 Ok(Value::shaped(dims, items))
             })()),
         },
+        // a two-dimensional value keeps its shape through the cast of its elements
+        v if crate::eval::values::array_2d_dims(&v).is_some() => {
+            let (dims, items) = crate::array_order::shape(&v).ok_or(v)?;
+            Ok(elements(items).map(|items| Value::shaped(dims, items)))
+        }
         // a catalog vector counts from 0 (`proargtypes::oid[]` is `[0:1]={23,25}`)
         Value::OidVector(items) => Ok(from_vector(
             elements(Value::BigIntArray(
@@ -256,6 +207,11 @@ pub(crate) fn binary(
     r: &Value<'static>,
 ) -> Option<Result<Value<'static>, EvalError>> {
     use spg_sql::ast::BinOp as B;
+    if op == B::Concat
+        && let Some(out) = dims::cat(l, r)
+    {
+        return Some(out);
+    }
     if !matches!(
         op,
         B::Concat | B::JsonContains | B::JsonContainedBy | B::InetOverlap
@@ -292,6 +248,14 @@ pub(crate) fn call(
     args: &[Value<'_>],
     ctx: &crate::eval::EvalContext<'_>,
 ) -> Option<Result<Value<'static>, EvalError>> {
+    if let Some(out) = dims::call(name, args) {
+        return Some(out);
+    }
+    if let ("array_cat", [l, r]) = (name, args)
+        && let Some(out) = dims::cat(&l.clone().into_owned(), &r.clone().into_owned())
+    {
+        return Some(out);
+    }
     // `array_fill(v, dims, lower bounds)`, one dimension: the fill moved to its bound
     if name == "array_fill"
         && let [_, Value::IntArray(dims), Value::IntArray(lower)] = args

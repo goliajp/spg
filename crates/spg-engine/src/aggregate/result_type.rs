@@ -59,7 +59,8 @@ pub(super) fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> Da
             Some(DataType::IntArray) => DataType::IntArray2D,
             Some(DataType::BigIntArray) => DataType::BigIntArray2D,
             Some(DataType::BoolArray) => DataType::BoolArray2D,
-            Some(t) if crate::conversions::array_element_type(t).is_some() => DataType::TextArray2D,
+            // another array is the same type, of one more dimension
+            Some(t) if crate::conversions::array_element_type(t).is_some() => t,
             Some(DataType::Int | DataType::SmallInt) => DataType::IntArray,
             Some(DataType::BigInt) => DataType::BigIntArray,
             Some(DataType::Bool) => DataType::BoolArray,

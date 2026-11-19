@@ -411,11 +411,8 @@ pub(crate) fn decode_text_array_literal(
     s: &str,
 ) -> Result<alloc::vec::Vec<Option<alloc::string::String>>, &'static str> {
     let trimmed = s.trim();
-    // v7.39 (round 325, V57) — the array ends at the FIRST unquoted `}`,
-    // and anything after it is junk. Peeling one brace off each end let
-    // `{1,2}}` through as the elements `1` and `2}`, so the failure was
-    // reported as a bad INTEGER rather than PG's "Junk after closing right
-    // brace." — a wrong diagnosis, not just wrong words.
+    // the array ends at the first unquoted `}` and anything after is junk (`{1,2}}` is PG's "Junk
+    // after closing right brace.", not a bad element `2}`)
     let body = trimmed
         .strip_prefix('{')
         .ok_or("TEXT[] literal must be enclosed in '{...}'")?;
@@ -461,10 +458,7 @@ pub(crate) fn decode_text_array_literal(
                 i += 1;
             }
             let raw = inner[start..i].trim();
-            // v7.39 (round 325, V57) — PG rejects an empty UNQUOTED
-            // element (`{1,}` is `Unexpected "}" character.`); it used to
-            // become an empty string, which then failed as a bad element
-            // of whatever the array's type was.
+            // an empty unquoted element is refused (`{1,}`: `Unexpected "}" character.`)
             if raw.is_empty() {
                 return Err("empty array element");
             }
@@ -1171,10 +1165,7 @@ pub(crate) fn format_range_str(v: &Value) -> alloc::string::String {
     if *empty {
         return "empty".into();
     }
-    // v7.39 (read01 rangetypes.c) — tstzrange bounds render with the
-    // session-UTC offset suffix, as PG's timestamptz_out does. (Named
-    // session zones inside range elements are a recorded residual with
-    // the per-value wire SessionTz channel.)
+    // tstzrange bounds render with the UTC offset suffix, as PG's timestamptz_out does
     let elem = |v: &Value| -> alloc::string::String {
         let base = format_range_element(v);
         // 9.2.0 — not on an infinity, which has no zone: it read back
@@ -1415,10 +1406,8 @@ pub fn parse_line_text(s: &str) -> Option<(f64, f64, f64)> {
         let c: f64 = parts[2].trim().parse().ok()?;
         return Some((a, b, c));
     }
-    // v7.39 (read01 geo_ops.c) — the two-point form `((x1,y1),(x2,y2))`
-    // (or the lseg spellings): PG builds Ax+By+C=0 from the slope —
-    // vertical is "x = C" (-1, 0, x), horizontal "y = C" (0, -1, y),
-    // else (m, -1, y - m·x). Coincident points are not a line.
+    // the two-point form `((x1,y1),(x2,y2))` gives Ax+By+C=0 by the slope: vertical (-1, 0, x),
+    // horizontal (0, -1, y), else (m, -1, y - m·x); coincident points are not a line
     let (p1, p2) = parse_lseg_text(s)?;
     if p1.x == p2.x && p1.y == p2.y {
         return None;
@@ -1976,10 +1965,8 @@ pub(crate) fn format_range_element(v: &Value) -> alloc::string::String {
 /// Returns None on any parse failure — caller surfaces as hard
 /// SQL error.
 pub(crate) fn parse_money_str(s: &str) -> Option<i64> {
-    // v7.39 (read01 utils/adt, cash.c) — PG's cash_in accepts the sign
-    // and currency symbol before OR after the digits, accounting
-    // parentheses for negative, and rounds the first digit past the
-    // cent (C-locale: fpoint 2, '$', ',').
+    // PG's cash_in takes the sign and currency symbol before or after the digits, parentheses for
+    // negative, and rounds past the cent (C locale: fpoint 2, '$', ',')
     let mut rest = s.trim();
     let mut neg = false;
     // Leading currency symbol / sign / accounting paren, in any order
@@ -2156,12 +2143,8 @@ pub(crate) fn parse_time_str(s: &str) -> Option<i64> {
     if s.eq_ignore_ascii_case("allballs") {
         return Some(0);
     }
-    // v7.40.0 — a TIMESTAMP literal gives its time of day. Measured,
-    // BOTH engines do this: `'2020-01-02 03:04:05'::time` is `03:04:05`
-    // on PostgreSQL 18.6 and `TIME('2020-01-02 03:04:05')` is the same
-    // on MySQL 9.7.2. SPG refused it as invalid input syntax.
-    // The date half is only dropped when what precedes the space really
-    // is a date: `10:30 x` stays a refusal.
+    // a TIMESTAMP literal gives its time of day in both engines (`'2020-01-02 03:04:05'::time`,
+    // MySQL `TIME(...)`); the date half is dropped only when it is a date (`10:30 x` is refused)
     if let Some((head, tail)) = s.split_once(' ') {
         let date_shaped = head.split('-').count() == 3
             && head
@@ -4334,6 +4317,20 @@ pub(crate) fn coerce_value(
         && let Some(r) = crate::array_shape::coerce_text(s, expected, col_name, position)
     {
         return r;
+    }
+    // a two-dimensional value is stored as its elements under its shape
+    if spg_storage::shapeable(expected)
+        && let (Some((r, c)), Some(flat)) = (
+            crate::eval::values::array_2d_dims(&v),
+            crate::eval::values::flatten_2d(&v),
+        )
+        && !matches!(v, Value::Shaped(_))
+    {
+        let items = coerce_value(flat, expected, col_name, position)?;
+        return Ok(Value::shaped(
+            alloc::vec![(1, r as u32), (1, c as u32)],
+            items,
+        ));
     }
     // v7.39 (read01 round 113) — a jsonb value cast to a scalar numeric/bool
     // target decodes its underlying JSON scalar first (PG's jsonb → int/bigint/
