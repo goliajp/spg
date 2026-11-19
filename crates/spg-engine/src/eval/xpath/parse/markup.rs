@@ -37,7 +37,7 @@ impl P<'_> {
     pub(super) fn comment(&mut self, parent: usize) -> R<()> {
         self.pos += 4;
         let Some(dash) = self.rest().find("--") else {
-            return self.fatal("Comment not terminated");
+            return self.unfinished("Comment not terminated");
         };
         let body = String::from(&self.rest()[..dash]);
         self.pos += dash;
@@ -54,8 +54,19 @@ impl P<'_> {
     pub(super) fn cdata(&mut self, parent: usize) -> R<()> {
         self.pos += 9;
         let Some(end) = self.rest().find("]]>") else {
-            self.pos = self.s.len();
-            return self.fatal("CData section not finished");
+            // libxml has read all but the last two characters into the section; fewer than two
+            // it reports without a message of its own
+            let read: String = self.rest().chars().collect();
+            let n = read.chars().count();
+            let msg = match n {
+                0 | 1 => String::from("Unregistered error message"),
+                2 => String::from("CData section not finished"),
+                _ => {
+                    let kept: String = read.chars().take((n - 2).min(50)).collect();
+                    alloc::format!("CData section not finished\n{kept}")
+                }
+            };
+            return self.unfinished(&msg);
         };
         let mut text = String::new();
         push_normalized(&mut text, &self.rest()[..end]);
@@ -86,7 +97,7 @@ impl P<'_> {
                 return self.fatal(&alloc::format!("ParsePI: PI {target} space expected"));
             }
             let Some(end) = self.rest().find("?>") else {
-                return self.fatal(&alloc::format!("ParsePI: PI {target} never end ..."));
+                return self.unfinished(&alloc::format!("ParsePI: PI {target} never end ..."));
             };
             let mut d = String::new();
             push_normalized(&mut d, &self.rest()[..end]);
@@ -97,6 +108,14 @@ impl P<'_> {
         if parent != usize::MAX {
             self.child(parent, Kind::Pi(target, data));
         }
+        Ok(())
+    }
+
+    /// Markup the input ends inside: reported at the end, where libxml stops reading, which then
+    /// goes on as at the end of input (an open element's own complaint follows).
+    fn unfinished(&mut self, msg: &str) -> R<()> {
+        self.pos = self.s.len();
+        self.note(self.pos, msg);
         Ok(())
     }
 }
