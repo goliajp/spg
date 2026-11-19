@@ -466,9 +466,8 @@ impl Engine {
     /// own start otherwise, and the wall clock. See `clock::ClockAt`.
     pub(crate) fn clock_at(&self) -> Option<crate::clock::ClockAt> {
         let clock = self.clock?;
-        // 9.0.0 — the statement's start is read once, when it starts, so
-        // everything it grows on the way — a view's body above all —
-        // folds to the same instant. See `clock::StatementClock`.
+        // 9.0.0 — the statement's start is read once, when it starts, so everything it grows on the
+        // way — a view's body above all — folds to the same instant. See `clock::StatementClock`.
         let stmt = crate::clock::stmt_start_micros().unwrap_or_else(clock);
         let xact = self
             .current_tx
@@ -2720,6 +2719,7 @@ impl Engine {
                 Ok(r)
             }
             Statement::Update(mut s) => {
+                crate::insert_fields::check_update(&s, self.active_catalog())?;
                 self.validate_update(&s, self.active_catalog())?;
                 // Materialise uncorrelated subqueries in SET / WHERE
                 // before the row walk — the SELECT path has done this

@@ -203,8 +203,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     let bare_ty = ty.rsplit('.').next().unwrap_or(ty).trim_matches('"');
                     return spg_sql::element_position::cast_position(sql, PG, bare_ty);
                 }
-                // any other cast with no conversion: at the `::` naming the
-                // target, or at `CAST`
+                // any other cast with no conversion: at the `::` naming the target, or at `CAST`
                 if let Some((_, to)) = bare
                     .strip_prefix("cannot cast type ")
                     .and_then(|r| r.rsplit_once(" to "))
@@ -259,8 +258,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     let first = name.split('.').next().unwrap_or(name);
                     return spg_sql::parser::identifier_position(sql, PG, first);
                 }
-                if let Some(f) = bare.strip_prefix("could not identify column \"") {
-                    return super::field_position::record_field_position(sql, f.split('"').next()?);
+                if let Some(at) = super::field_position::message_position(sql, bare) {
+                    return Some(at);
                 }
                 if bare.starts_with("RETURN cannot have a parameter in function ") {
                     return super::missing::void_return_position(sql);

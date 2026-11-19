@@ -226,17 +226,15 @@ impl Engine {
         // JOIN + window functions: the join and WHERE are materialised, then
         // the window pipeline runs on the joined rows' `alias.col` schema.
         let (schema_cols_owned, alias_opt): (Vec<ColumnSchema>, Option<&str>);
-        // v7.39 (round 976) — rows this walk OWNS. A derived FROM item and
-        // a JOIN both produce rows that exist nowhere else, so they land
-        // here; a plain stored table does not, and borrows instead.
-        // Cloning every stored row cost about 36 ns per row per 200 bytes
-        // of width, and nothing downstream needs them owned.
+        // v7.39 (round 976) — rows this walk OWNS. A derived FROM item and a JOIN both produce rows
+        // that exist nowhere else, so they land here; a plain stored table does not, and borrows
+        // instead. Cloning every stored row cost about 36 ns per row per 200 bytes of width, and
+        // nothing downstream needs them owned.
         let mut owned_rows: Vec<Row<'static>> = Vec::new();
         // What the pipeline reads. Borrows `owned_rows` or the table.
         let mut filtered: Vec<&Row<'static>> = Vec::new();
-        // Set by the branches that fill `owned_rows`, because "empty" is
-        // an answer a query can legitimately have and so cannot be the
-        // signal for which of the two holds the rows.
+        // Set by the branches that fill `owned_rows`, because "empty" is an answer a query can
+        // legitimately have and so cannot be the signal for which of the two holds the rows.
         let mut rows_are_owned = false;
         if from.joins.is_empty() {
             let primary = &from.primary;
@@ -13440,7 +13438,9 @@ impl crate::Engine {
                 cat,
                 &ins.table,
                 ins.table_qualified,
-                cols.iter().map(String::as_str),
+                // a field target (`c.f`) by its column
+                cols.iter()
+                    .map(|c| c.split(spg_sql::parser::FIELD_SEP).next().unwrap_or(c)),
             )?;
         }
         Ok(())

@@ -333,8 +333,7 @@ pub enum SequenceOp {
 }
 
 impl EvalContext<'_> {
-    /// The database's collation: the catalog's, or the one a PL/pgSQL body
-    /// was given in its place.
+    /// The database's collation: the catalog's, or the one a PL/pgSQL body was given in its place.
     pub(crate) fn database_collation(&self) -> Option<&str> {
         self.catalog
             .map(spg_storage::Catalog::db_collation)
@@ -1602,6 +1601,7 @@ fn coerce_composite_field(
     {
         return apply_composite_cast_in(val, &inner, cat);
     }
+    let val = field_assign::into_string_field(val, fty);
     let v = crate::conversions::coerce_value(val, fty, fname, 0).map_err(|e| {
         EvalError::TypeMismatch {
             detail: alloc::format!("{e}"),

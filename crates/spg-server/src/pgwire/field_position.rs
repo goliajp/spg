@@ -42,3 +42,95 @@ pub(super) fn record_field_position(sql: &str, field: &str) -> Option<usize> {
     }
     Some(at + 1)
 }
+
+fn word_at(chars: &[char], at: usize, word: &[char]) -> bool {
+    let boundary = |i: Option<&char>| !i.is_some_and(|c| c.is_alphanumeric() || *c == '_');
+    chars
+        .get(at..at + word.len())
+        .is_some_and(|w| w.iter().zip(word).all(|(a, b)| a.eq_ignore_ascii_case(b)))
+        && boundary(at.checked_sub(1).and_then(|i| chars.get(i)))
+        && boundary(chars.get(at + word.len()))
+}
+
+/// Where `column.field` is written (`SET c.f = …`, an INSERT's `(c.f)`), at the column.
+pub(super) fn field_target_position(sql: &str, column: &str, field: &str) -> Option<usize> {
+    let chars: Vec<char> = sql.chars().collect();
+    let (col, f): (Vec<char>, Vec<char>) = (column.chars().collect(), field.chars().collect());
+    (0..chars.len())
+        .find(|&i| {
+            word_at(&chars, i, &col) && {
+                let mut j = i + col.len();
+                while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                    j += 1;
+                }
+                chars.get(j) == Some(&'.') && word_at(&chars, j + 1, &f)
+            }
+        })
+        .map(|i| i + 1)
+}
+
+/// The `nth` (1-based) entry naming `column` in an INSERT's column list.
+pub(super) fn insert_column_position(sql: &str, column: &str, nth: usize) -> Option<usize> {
+    let lower = sql.to_ascii_lowercase();
+    if !lower.trim_start().starts_with("insert") {
+        return None;
+    }
+    let chars: Vec<char> = sql.chars().collect();
+    let open = chars.iter().position(|c| *c == '(')?;
+    let close = (open..chars.len()).find(|&i| chars[i] == ')')?;
+    let col: Vec<char> = column.chars().collect();
+    // an entry is a name after `(` or `,`, not a field after a dot
+    let entry = |i: usize| {
+        let mut k = i;
+        while k > open && chars[k - 1].is_whitespace() {
+            k -= 1;
+        }
+        matches!(chars.get(k - 1), Some('(' | ','))
+    };
+    (open + 1..close)
+        .filter(|&i| word_at(&chars, i, &col) && entry(i))
+        .nth(nth - 1)
+        .map(|i| i + 1)
+}
+
+/// The position of a field target's refusal, by its message: a field the column cannot take,
+/// a column named twice in an INSERT's list, or one its table lacks.
+pub(super) fn message_position(sql: &str, msg: &str) -> Option<usize> {
+    // the first line: a HINT may follow
+    let msg = msg.lines().next()?;
+    if let Some(f) = msg.strip_prefix("could not identify column \"") {
+        return record_field_position(sql, f.split('"').next()?);
+    }
+    let quoted: Vec<&str> = msg.split('"').skip(1).step_by(2).collect();
+    if msg.starts_with("cannot assign to field ")
+        && let [field, column, ..] = quoted.as_slice()
+    {
+        return field_target_position(sql, column, field);
+    }
+    if msg.ends_with(" specified more than once") {
+        return insert_column_position(sql, quoted.first()?, 2);
+    }
+    if msg.starts_with("column \"")
+        && msg.contains("\" of relation \"")
+        && msg.ends_with(" does not exist")
+    {
+        return insert_column_position(sql, quoted.first()?, 1)
+            .or_else(|| set_target_position(sql, quoted.first()?));
+    }
+    None
+}
+
+/// An UPDATE's SET target named `column`, after the SET.
+fn set_target_position(sql: &str, column: &str) -> Option<usize> {
+    let lower = sql.to_ascii_lowercase();
+    if !lower.trim_start().starts_with("update") {
+        return None;
+    }
+    let chars: Vec<char> = sql.chars().collect();
+    let set: Vec<char> = "set".chars().collect();
+    let from = (0..chars.len()).find(|&i| word_at(&chars, i, &set))? + set.len();
+    let col: Vec<char> = column.chars().collect();
+    (from..chars.len())
+        .find(|&i| word_at(&chars, i, &col))
+        .map(|i| i + 1)
+}

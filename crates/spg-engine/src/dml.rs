@@ -269,11 +269,10 @@ fn view_redirect_checked(
     for item in &select.items {
         match item {
             spg_sql::ast::SelectItem::Wildcard | spg_sql::ast::SelectItem::QualifiedWildcard(_) => {
-                // Leaf: resolve the primary's output columns (a base
-                // table's schema). Over a nested view the wildcard is the
-                // identity pass-through (no per-column info needed) —
-                // renamed-wildcard-over-nested-view bails at the rename
-                // length check below, as before.
+                // Leaf: resolve the primary's output columns (a base table's schema). Over a nested
+                // view the wildcard is the identity pass-through (no per-column info needed) —
+                // renamed-wildcard-over-nested-view bails at the rename length check below, as
+                // before.
                 if is_leaf {
                     let base = catalog
                         .get(&primary_name)
@@ -4904,6 +4903,7 @@ impl Engine {
         &mut self,
         mut stmt: InsertStatement,
     ) -> Result<QueryResult, EngineError> {
+        crate::insert_fields::fold(&mut stmt, self.active_catalog())?;
         self.assign_insert(&mut stmt)?;
         // a NOT NULL rejection names the relation (the storage layer has
         // no table name), and a violation is reported on the table

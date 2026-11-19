@@ -182,6 +182,7 @@ mod e2e_comments_920;
 mod e2e_commit_disk_920;
 mod e2e_composite_fields_920;
 mod e2e_composite_returns_920;
+mod e2e_composite_targets_920;
 #[allow(unsafe_code)]
 mod e2e_compression_metrics;
 mod e2e_concat_types_920;

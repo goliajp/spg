@@ -128,6 +128,7 @@ mod index_def;
 mod index_scans;
 mod info_schema;
 mod info_schema_columns;
+mod insert_fields;
 mod insert_subqueries;
 mod int_input;
 mod merge_after;
@@ -1227,8 +1228,7 @@ pub struct RoutedNotification {
     pub payload: String,
     /// The session that sent it — PostgreSQL reports its backend pid.
     pub sender: u32,
-    /// The sessions listening on `channel` when it was delivered. Only
-    /// they receive it.
+    /// The sessions listening on `channel` when it was delivered. Only they receive it.
     pub listeners: Vec<u32>,
 }
 

@@ -55,15 +55,12 @@ fn is_dump_noise_statement(lc: &str) -> bool {
         // COMMENT, GRANT and REVOKE are real statements, not noise
         // MySQL bulk-load brackets.
         "unlock"
-            // MySQL OPTIMIZE / ANALYZE TABLE / CHECK TABLE
-            // diagnostics that pg_dump-style tools also emit
-            // post-restore.
+            // MySQL OPTIMIZE / ANALYZE TABLE / CHECK TABLE diagnostics that pg_dump-style tools
+            // also emit post-restore.
             | "optimize"
             | "check"
-            // PG psql backslash meta-commands that newer
-            // pg_dump versions emit unescaped (\restrict /
-            // \unrestrict). Real psql intercepts these; SPG's
-            // PG-wire sees them as raw text.
+            // PG psql backslash meta-commands that newer pg_dump versions emit unescaped (\restrict
+            // / \unrestrict). Real psql intercepts these; SPG's PG-wire sees them as raw text.
             | "\\restrict"
             | "\\unrestrict"
             // MySQL's `DELIMITER` lines, a client directive mysqldump emits inline
@@ -349,10 +346,9 @@ fn parse_decimal_literal(s: &str) -> Option<(i128, u16)> {
 fn is_json_to_record_name(s: &str) -> bool {
     s.eq_ignore_ascii_case("jsonb_to_recordset")
         || s.eq_ignore_ascii_case("jsonb_to_record")
-        // v7.39 (read01 jsonfuncs.c) — the populate family with an AS
-        // column-definition list desugars identically (the record base
-        // argument only carries the type; a non-NULL base's field
-        // defaults are a recorded delta, RD-6).
+        // v7.39 (read01 jsonfuncs.c) — the populate family with an AS column-definition list
+        // desugars identically (the record base argument only carries the type; a non-NULL base's
+        // field defaults are a recorded delta, RD-6).
         || s.eq_ignore_ascii_case("json_populate_record")
         || s.eq_ignore_ascii_case("jsonb_populate_record")
         || s.eq_ignore_ascii_case("json_populate_recordset")
@@ -366,10 +362,9 @@ impl Parser {
     /// an operator class is told from anything else in that position.
     fn opclass_position_follows(next: Option<&Token>) -> bool {
         match next {
-            // `ASC` / `DESC` have their own tokens; matching them as
-            // identifiers named "asc" / "desc" — which the first version of
-            // this did — never fires, and `(c text_pattern_ops DESC)` (which
-            // PG18.4 accepts, verified) went on failing to parse.
+            // `ASC` / `DESC` have their own tokens; matching them as identifiers named "asc" /
+            // "desc" — which the first version of this did — never fires, and `(c text_pattern_ops
+            // DESC)` (which PG18.4 accepts, verified) went on failing to parse.
             Some(Token::Comma | Token::RParen | Token::Asc | Token::Desc) => true,
             Some(Token::Ident(w)) => {
                 w.eq_ignore_ascii_case("nulls") || w.eq_ignore_ascii_case("collate")
@@ -758,6 +753,7 @@ mod create_database;
 mod default_privileges;
 mod event_trigger;
 mod field_assign;
+pub use field_assign::FIELD_SEP;
 mod fn_column_defs;
 mod grant_routines;
 mod grant_tail;
@@ -16674,7 +16670,11 @@ impl Parser {
             }
             let mut names = Vec::new();
             loop {
-                names.push(self.expect_ident_like()?);
+                // `c.f`, a field of composite column `c`, unless `c` names the table
+                match self.insert_field_target(&table)? {
+                    Some(target) => names.push(target),
+                    None => names.push(self.expect_ident_like()?),
+                }
                 match self.peek() {
                     Token::Comma => {
                         self.advance();

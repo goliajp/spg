@@ -396,8 +396,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // a duplicate column on ADD COLUMN is 42701, a missing column 42703
     } else if msg.contains("column \"") && msg.contains("already exists") {
         "42701"
-    } else if undefined_column::undefined_column(&msg) {
-        "42703"
+    } else if let Some(code) = undefined_column::column_code(&msg) {
+        code
     // constraint errors before the table patterns their `for table "t"` would
     // match; a duplicate key names a constraint too, so it is keyed on the table
     } else if ["constraint \"", "trigger \"", "rule \"", "policy \""]

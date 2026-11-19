@@ -53,13 +53,20 @@ pub(super) fn eval(
     {
         root = first;
     }
-    let Expr::Column(c) = root else {
-        return Err(mismatch(String::from("malformed field assignment")));
+    // an INSERT's first field starts from `NULL::<type>`, an UPDATE's from the column
+    let (c, cast) = match root {
+        Expr::Column(c) => (c.name.as_str(), None),
+        Expr::Cast {
+            target: spg_sql::ast::CastTarget::Named(k),
+            ..
+        } => ("", Some(k.as_str())),
+        _ => return Err(mismatch(String::from("malformed field assignment"))),
     };
-    let col = ctx.columns.iter().find(|col| col.name == c.name);
-    let key = col
-        .filter(|col| col.ty != DataType::TextArray)
-        .and_then(|col| col.user_composite_type.as_deref());
+    let col = ctx.columns.iter().find(|col| col.name == c);
+    let key = cast.or_else(|| {
+        col.filter(|col| col.ty != DataType::TextArray)
+            .and_then(|col| col.user_composite_type.as_deref())
+    });
     let cat = ctx.catalog;
     let def = key
         .zip(cat)
@@ -69,14 +76,12 @@ pub(super) fn eval(
             .and_then(|col| super::pg_typeof_name_for_datatype(col.ty))
             .unwrap_or("unknown");
         return Err(mismatch(alloc::format!(
-            "cannot assign to field \"{field}\" of column \"{}\" because its type {ty} is not a composite type",
-            c.name
+            "cannot assign to field \"{field}\" of column \"{c}\" because its type {ty} is not a composite type"
         )));
     };
     let Some(at) = def.fields.iter().position(|(f, _)| f == field) else {
         return Err(mismatch(alloc::format!(
-            "cannot assign to field \"{field}\" of column \"{}\" because there is no such column in data type {}",
-            c.name,
+            "cannot assign to field \"{field}\" of column \"{c}\" because there is no such column in data type {}",
             spg_sql::namespace::display_key(key)
         )));
     };
@@ -92,4 +97,17 @@ pub(super) fn eval(
     };
     fields[at].1 = eval_expr(value, row, ctx)?;
     super::apply_composite_cast_pub(Value::Composite(fields), &def, Some(cat))
+}
+
+/// A value for a string field of a record: every type converts to a string by its text form, as
+/// an explicit cast does.
+pub(super) fn into_string_field(val: Value<'static>, fty: DataType) -> Value<'static> {
+    match val {
+        v if matches!(fty, DataType::Text | DataType::Varchar(_))
+            && !matches!(v, Value::Text(_) | Value::Composite(_)) =>
+        {
+            Value::text(super::values::value_to_text(&v))
+        }
+        v => v,
+    }
 }
