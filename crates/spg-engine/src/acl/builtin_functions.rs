@@ -1,7 +1,6 @@
 //! The built-in functions PostgreSQL 18 takes EXECUTE away from PUBLIC on
 //! (`REVOKE EXECUTE … FROM public` in its system functions), and the
-//! predefined roles it grants it back to. `lo_import` / `lo_export` are
-//! refused where large objects are. A database's own GRANT or REVOKE on a
+//! predefined roles it grants it back to. A database's own GRANT or REVOKE on a
 //! built-in replaces this default there; a call is checked against the
 //! overload its arguments reach.
 
@@ -15,6 +14,8 @@ use crate::Engine;
 /// Each function, and the predefined roles that may call it besides a
 /// superuser, in name order. Read off PostgreSQL 18.6's `pg_proc.proacl`.
 const SUPERUSER_FUNCTIONS: &[(&str, &[&str])] = &[
+    ("lo_export", &[]),
+    ("lo_import", &[]),
     ("pg_backup_start", &[]),
     ("pg_backup_stop", &[]),
     ("pg_config", &[]),

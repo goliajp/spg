@@ -55,6 +55,13 @@ fn a_function_a_call_reaches_is_in_pg_proc() {
             "65|int4eq\n230|dsqrt",
         ),
         ("SELECT int4eq(1, 1), dsqrt(4::float8)", "t|2"),
+        // lo_import and lo_export are a superuser's, as PostgreSQL revokes them from PUBLIC
+        (
+            "SELECT p.proname, pg_get_function_identity_arguments(p.oid) FROM pg_init_privs i \
+             JOIN pg_proc p ON p.oid = i.objoid WHERE p.proname IN ('lo_import', 'lo_export') \
+             ORDER BY 1, 2",
+            "lo_export|oid, text\nlo_import|text\nlo_import|text, oid",
+        ),
         // a name several overloads share, by the operand types, shown qualified or not
         (
             "SELECT oid, oprcode::oid FROM pg_operator WHERE oid IN (3285, 5005) ORDER BY oid",
@@ -63,4 +70,13 @@ fn a_function_a_call_reaches_is_in_pg_proc() {
     ] {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
+    run(&mut e, "CREATE ROLE lr");
+    run(&mut e, "SET ROLE lr");
+    assert_eq!(
+        run(
+            &mut e,
+            "SELECT has_function_privilege('lo_import(text)', 'execute')"
+        ),
+        "f"
+    );
 }
