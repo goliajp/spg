@@ -1181,10 +1181,9 @@ fn apply_builtin_arms(
                     };
                     Ok(Value::Int(n))
                 }
-                // v7.10.4 — PG semantics: length(bytea) returns
-                // byte count (= octet_length). Without this branch
-                // mailrs's INSERT … SELECT length(body) … against a
-                // BYTEA column would type-mismatch.
+                // v7.10.4 — PG semantics: length(bytea) returns byte count (= octet_length).
+                // Without this branch mailrs's INSERT … SELECT length(body) … against a BYTEA
+                // column would type-mismatch.
                 Value::Bytes(b) => {
                     let n = i32::try_from(b.len()).unwrap_or(i32::MAX);
                     Ok(Value::Int(n))
@@ -1197,10 +1196,9 @@ fn apply_builtin_arms(
                 Value::TsVector(lexemes) => {
                     Ok(Value::Int(i32::try_from(lexemes.len()).unwrap_or(i32::MAX)))
                 }
-                // v7.39 (round 348, M3) — MySQL applies LENGTH to a number
-                // through its string form (`LENGTH(12345)` is 5, measured);
-                // PG refuses it (`function length(integer) does not exist`),
-                // and SPG refused it in both.
+                // v7.39 (round 348, M3) — MySQL applies LENGTH to a number through its string form
+                // (`LENGTH(12345)` is 5, measured); PG refuses it (`function length(integer) does
+                // not exist`), and SPG refused it in both.
                 other if ctx.mysql_dialect => {
                     let text = crate::eval::values::value_to_text(other);
                     Ok(Value::Int(i32::try_from(text.len()).unwrap_or(i32::MAX)))
@@ -1217,9 +1215,8 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.10.4 — `OCTET_LENGTH(x)` returns byte count for both
-        // TEXT (UTF-8 byte length) and BYTEA. PG-spec name; aliases
-        // to length() for bytea by design.
+        // v7.10.4 — `OCTET_LENGTH(x)` returns byte count for both TEXT (UTF-8 byte length) and
+        // BYTEA. PG-spec name; aliases to length() for bytea by design.
         ids::octet_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("octet_length"), types: arg_type_list(args) });
@@ -1253,10 +1250,9 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.37.17 (17.6 siblings) — SQL:2003 OVERLAY(string PLACING
-        // replacement FROM start [FOR length]). Splices `replacement`
-        // into `string` at 1-based `start`, replacing `length` chars
-        // (or replacement.len() chars if `length` is omitted).
+        // v7.37.17 (17.6 siblings) — SQL:2003 OVERLAY(string PLACING replacement FROM start [FOR
+        // length]). Splices `replacement` into `string` at 1-based `start`, replacing `length`
+        // chars (or replacement.len() chars if `length` is omitted).
         //
         // Real implementation, multi-byte-safe via chars().
         ids::overlay => {
@@ -1424,9 +1420,8 @@ fn apply_builtin_arms(
             }
             Ok(Value::text(out))
         }
-        // v7.37.17 (17.6 siblings) — set_bit / get_bit / set_byte /
-        // get_byte for bytea manipulation. PG-standard low-level
-        // byte / bit access.
+        // v7.37.17 (17.6 siblings) — set_bit / get_bit / set_byte / get_byte for bytea
+        // manipulation. PG-standard low-level byte / bit access.
         ids::get_byte => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("get_byte"), types: arg_type_list(args) });
@@ -1529,9 +1524,8 @@ fn apply_builtin_arms(
             let bit = (b[byte_idx] >> bit_off) & 1;
             Ok(Value::Int(i32::from(bit)))
         }
-        // v7.37.17 (17.6 siblings) — set_byte(bytea, index, val) /
-        // set_bit(bytea, bit_index, val). Complements get_byte /
-        // get_bit; returns modified bytea copy.
+        // v7.37.17 (17.6 siblings) — set_byte(bytea, index, val) / set_bit(bytea, bit_index, val).
+        // Complements get_byte / get_bit; returns modified bytea copy.
         ids::set_byte => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("set_byte"), types: arg_type_list(args) });
@@ -1815,18 +1809,19 @@ fn apply_builtin_arms(
         | ids::pg_stat_get_db_conflict_logicalslot
         | ids::pg_stat_get_db_deadlocks
         | ids::pg_stat_get_db_checksum_failures
-        | ids::pg_stat_get_db_active_time
-        | ids::pg_stat_get_db_idle_in_transaction_time
-        | ids::pg_stat_get_db_session_time
         | ids::pg_stat_get_db_sessions
         | ids::pg_stat_get_db_sessions_abandoned
         | ids::pg_stat_get_db_sessions_fatal
         | ids::pg_stat_get_db_sessions_killed
         | ids::pg_stat_get_db_temp_bytes
-        | ids::pg_stat_get_db_temp_files
-        | ids::pg_stat_get_db_numbackends
+        | ids::pg_stat_get_db_temp_files => Ok(Value::BigInt(0)),
+        ids::pg_stat_get_db_numbackends => Ok(Value::Int(0)),
+        // the milliseconds ones are double precision
+        ids::pg_stat_get_db_active_time
+        | ids::pg_stat_get_db_idle_in_transaction_time
+        | ids::pg_stat_get_db_session_time
         | ids::pg_stat_get_db_blk_read_time
-        | ids::pg_stat_get_db_blk_write_time => Ok(Value::BigInt(0)),
+        | ids::pg_stat_get_db_blk_write_time => Ok(Value::Float(0.0)),
         // Timestamp-shaped db-stat probes.
         ids::pg_stat_get_db_stat_reset_time
         | ids::pg_stat_get_db_checksum_last_failure => Ok(Value::Null),
@@ -13759,8 +13754,8 @@ fn apply_builtin_arms(
         // GIN / BRIN maintenance functions emitted by autovacuum
         // scripts + cron cleanups. Return 0 (count of pages/rows
         // processed) so scripts complete cleanly.
-        ids::gin_clean_pending_list
-        | ids::brin_summarize_new_values => Ok(Value::BigInt(0)),
+        ids::gin_clean_pending_list => Ok(Value::BigInt(0)),
+        ids::brin_summarize_new_values => Ok(Value::Int(0)),
         // brin_summarize_range / brin_desummarize_range are void.
         // v8.0 — measured: PG types `brin_desummarize_range` void and
         // `brin_summarize_range` integer. One arm answered NULL for both.
@@ -17158,20 +17153,25 @@ fn apply_builtin_arms(
         | ids::pg_stat_get_checkpointer_restartpoints_timed
         | ids::pg_stat_get_checkpointer_restartpoints_requested
         | ids::pg_stat_get_checkpointer_restartpoints_performed
-        | ids::pg_stat_get_checkpointer_write_time
-        | ids::pg_stat_get_checkpointer_sync_time
-        | ids::pg_stat_get_checkpointer_buffers_written
-        | ids::pg_stat_get_checkpointer_stat_reset_time => Ok(Value::BigInt(0)),
+        | ids::pg_stat_get_checkpointer_buffers_written => Ok(Value::BigInt(0)),
+        ids::pg_stat_get_checkpointer_write_time | ids::pg_stat_get_checkpointer_sync_time => {
+            Ok(Value::Float(0.0))
+        }
+        // never reset since the server started
+        ids::pg_stat_get_checkpointer_stat_reset_time => {
+            Ok(Value::Timestamp(crate::control_fns::started_at()))
+        }
         // v7.37.17 (17.6 siblings) — pg_stat_get_function_* family.
         // Per-function invocation stats for track_function_calls
         // observability. Real per-function tracking threads with
         // v7.38 observability epic.
-        ids::pg_stat_get_function_calls
-        | ids::pg_stat_get_function_total_time
+        ids::pg_stat_get_function_calls | ids::pg_stat_get_xact_function_calls => {
+            Ok(Value::BigInt(0))
+        }
+        ids::pg_stat_get_function_total_time
         | ids::pg_stat_get_function_self_time
-        | ids::pg_stat_get_xact_function_calls
         | ids::pg_stat_get_xact_function_total_time
-        | ids::pg_stat_get_xact_function_self_time => Ok(Value::BigInt(0)),
+        | ids::pg_stat_get_xact_function_self_time => Ok(Value::Float(0.0)),
         // v7.37.17 (17.6 siblings) — pg_lock_status / pg_locks
         // sibling probes. Return NULL until real lock tracking
         // threads with v7.38 MVCC.

@@ -55,6 +55,19 @@ fn a_function_a_call_reaches_is_in_pg_proc() {
             "65|int4eq\n230|dsqrt",
         ),
         ("SELECT int4eq(1, 1), dsqrt(4::float8)", "t|2"),
+        // a function answers the type pg_proc says it returns
+        (
+            "SELECT pg_typeof(pg_client_encoding()), pg_typeof(getdatabaseencoding()), \
+             pg_typeof(pg_stat_get_db_numbackends(1)), pg_typeof(pg_stat_get_db_blk_read_time(1)), \
+             pg_typeof(pg_stat_get_function_total_time(1)), pg_typeof(pg_stat_get_snapshot_timestamp()), \
+             pg_typeof(pg_stat_get_checkpointer_stat_reset_time()), pg_typeof(pg_stat_get_checkpointer_write_time())",
+            "name|name|integer|double precision|double precision|timestamp with time zone|\
+             timestamp with time zone|double precision",
+        ),
+        (
+            "SELECT p.prorettype::regtype FROM pg_proc p WHERE p.oid IN (1741, 1706, 810) ORDER BY p.oid",
+            "name\nnumeric\nnumeric",
+        ),
         // lo_import and lo_export are a superuser's, as PostgreSQL revokes them from PUBLIC
         (
             "SELECT p.proname, pg_get_function_identity_arguments(p.oid) FROM pg_init_privs i \

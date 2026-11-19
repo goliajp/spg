@@ -2929,12 +2929,10 @@ pub(crate) fn synth_pg_stat_user_tables(
             Value::BigInt(dead),
             big(m.mod_since_analyze),
             big(m.ins_since_vacuum),
-            // v7.39 (pg_stat knife C) — PG's four maintenance stamps.
-            // 9.0.5 — `last_vacuum` is an operator's `VACUUM <table>`,
-            // which used to stamp `last_autovacuum` instead, so a
-            // manual vacuum was reported as the daemon's work and this
-            // column was NULL whatever anyone did. SPG runs no
-            // autoanalyze daemon, so that one stays NULL.
+            // v7.39 (pg_stat knife C) — PG's four maintenance stamps. 9.0.5 — `last_vacuum` is an
+            // operator's `VACUUM <table>`, which used to stamp `last_autovacuum` instead, so a
+            // manual vacuum was reported as the daemon's work and this column was NULL whatever
+            // anyone did. SPG runs no autoanalyze daemon, so that one stays NULL.
             m.last_vacuum_us.map_or(Value::Null, Value::Timestamp),
             t.maintenance_stamps()
                 .0
@@ -2974,9 +2972,8 @@ pub(crate) fn pg_stat_database_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("tup_inserted", DataType::BigInt, false),
         ColumnSchema::new("tup_updated", DataType::BigInt, false),
         ColumnSchema::new("tup_deleted", DataType::BigInt, false),
-        // v7.39 (read01 pgstatfuncs.c) — the full PG18 column set in PG's
-        // order (deadlocks sits after temp_bytes; the checksum / session /
-        // parallel-worker columns follow).
+        // v7.39 (read01 pgstatfuncs.c) — the full PG18 column set in PG's order (deadlocks sits
+        // after temp_bytes; the checksum / session / parallel-worker columns follow).
         ColumnSchema::new("conflicts", DataType::BigInt, false),
         ColumnSchema::new("temp_files", DataType::BigInt, false),
         ColumnSchema::new("temp_bytes", DataType::BigInt, false),
@@ -3005,11 +3002,9 @@ pub(crate) fn synth_pg_stat_database(
     tup_deleted: u64,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_stat_database_schema();
-    // Single-row, single-database; everything reads as 0 until
-    // per-counter wiring lands (the shape is stable so monitoring
-    // queries parse).
-    // v7.39 (pg_stat knife A) — real xact counters + the host's live
-    // backend count (embedded: no host slot -> 1, the calling session).
+    // Single-row, single-database; everything reads as 0 until per-counter wiring lands (the shape
+    // is stable so monitoring queries parse). v7.39 (pg_stat knife A) — real xact counters + the
+    // host's live backend count (embedded: no host slot -> 1, the calling session).
     let commits = eng
         .shared
         .xact_commit
@@ -3027,9 +3022,8 @@ pub(crate) fn synth_pg_stat_database(
         use core::sync::atomic::Ordering;
         let cat = eng.active_catalog();
         for name in cat.visible_relation_keys() {
-            // 9.0.0 (C9) — the loop walks KEYS; `name` is the name a client
-            // reads and `nsp` the schema column it belongs in, while every
-            // catalog lookup below goes on `key`.
+            // 9.0.0 (C9) — the loop walks KEYS; `name` is the name a client reads and `nsp` the
+            // schema column it belongs in, while every catalog lookup below goes on `key`.
             let key = name;
             let nsp = alloc::string::String::from(cat.listed_schema(&key));
             let Some(name) = cat.listed_name(&key).map(alloc::string::String::from) else {
@@ -6196,7 +6190,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (1603, "atan2", "f", 2, 701),
     (8001, "benchmark", "f", 0, 23),
     (1811, "bit_length", "f", 1, 23),
-    (3952, "brin_summarize_new_values", "f", 1, 20),
+    (3952, "brin_summarize_new_values", "f", 1, 23),
     (1372, "char_length", "f", 1, 23),
     (1367, "character_length", "f", 1, 23),
     (8002, "connection_id", "f", 0, 20),
@@ -6204,7 +6198,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (8003, "current_catalog", "f", 0, 25),
     (817, "current_query", "f", 0, 25),
     (8004, "current_role", "f", 0, 25),
-    (1403, "current_schemas", "f", 1, 1009),
+    (1403, "current_schemas", "f", 1, 1003),
     (8005, "database", "f", 0, 25),
     (6221, "date_add", "f", 2, 1184),
     (6177, "date_bin", "f", 3, 1114),
@@ -6217,7 +6211,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (8008, "from_unixtime", "f", 1, 1114),
     (8009, "gen_uuid_v7", "f", 0, 2950),
     (3759, "get_current_ts_config", "f", 0, 3734),
-    (1039, "getdatabaseencoding", "f", 0, 25),
+    (1039, "getdatabaseencoding", "f", 0, 19),
     (3789, "gin_clean_pending_list", "f", 1, 20),
     (3724, "gin_cmp_tslexeme", "f", 2, 23),
     (3480, "gin_compare_jsonb", "f", 2, 23),
@@ -6236,13 +6230,13 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (8087, "isnull", "f", 1, 23),
     (8011, "json_array", "f", 0, 114),
     (8012, "last_insert_id", "f", 0, 20),
-    (1741, "log", "f", 1, 701),
+    (1741, "log", "f", 1, 1700),
     (8013, "log2", "f", 1, 701),
     (3846, "make_date", "f", 3, 1082),
     (3464, "make_interval", "f", 7, 1186),
     (3461, "make_timestamp", "f", 6, 1114),
     (3462, "make_timestamptz", "f", 6, 1184),
-    (1728, "mod", "f", 2, 23),
+    (1728, "mod", "f", 2, 1700),
     (8014, "nullif", "f", 2, 23),
     (440, "num_nonnulls", "f", 1, 23),
     (438, "num_nulls", "f", 1, 23),
@@ -6253,9 +6247,9 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (2885, "pg_advisory_unlock_shared", "f", 1, 16),
     (2026, "pg_backend_pid", "f", 0, 23),
     (8015, "pg_backend_start_time", "f", 0, 1114),
-    (2172, "pg_backup_start", "f", 2, 25),
-    (2739, "pg_backup_stop", "f", 1, 25),
-    (810, "pg_client_encoding", "f", 0, 25),
+    (2172, "pg_backup_start", "f", 2, 3220),
+    (2739, "pg_backup_stop", "f", 1, 2249),
+    (810, "pg_client_encoding", "f", 0, 19),
     (3448, "pg_collation_actual_version", "f", 1, 25),
     (1269, "pg_column_size", "f", 1, 23),
     (2034, "pg_conf_load_time", "f", 0, 1184),
@@ -6264,15 +6258,15 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3444, "pg_control_init", "f", 0, 2249),
     (3443, "pg_control_recovery", "f", 0, 2249),
     (3441, "pg_control_system", "f", 0, 2249),
-    (3098, "pg_create_restore_point", "f", 1, 25),
+    (3098, "pg_create_restore_point", "f", 1, 3220),
     (8016, "pg_current_edition", "f", 0, 25),
     (3800, "pg_current_logfile", "f", 0, 25),
     (8017, "pg_current_query", "f", 0, 25),
-    (5061, "pg_current_snapshot", "f", 0, 25),
-    (3330, "pg_current_wal_flush_lsn", "f", 0, 25),
-    (2852, "pg_current_wal_insert_lsn", "f", 0, 25),
-    (2849, "pg_current_wal_lsn", "f", 0, 25),
-    (5059, "pg_current_xact_id", "f", 0, 20),
+    (5061, "pg_current_snapshot", "f", 0, 5038),
+    (3330, "pg_current_wal_flush_lsn", "f", 0, 3220),
+    (2852, "pg_current_wal_insert_lsn", "f", 0, 3220),
+    (2849, "pg_current_wal_lsn", "f", 0, 3220),
+    (5059, "pg_current_xact_id", "f", 0, 5069),
     (6249, "pg_database_collation_actual_version", "f", 1, 25),
     (2324, "pg_database_size", "f", 1, 20),
     (8018, "pg_get_wait_event_name", "f", 0, 25),
@@ -6289,10 +6283,10 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3073, "pg_is_wal_replay_paused", "f", 0, 16),
     (3378, "pg_isolation_test_session_is_blocked", "f", 2, 16),
     (315, "pg_jit_available", "f", 0, 16),
-    (3820, "pg_last_wal_receive_lsn", "f", 0, 25),
-    (3821, "pg_last_wal_replay_lsn", "f", 0, 25),
+    (3820, "pg_last_wal_receive_lsn", "f", 0, 3220),
+    (3821, "pg_last_wal_replay_lsn", "f", 0, 3220),
     (8021, "pg_last_xid", "f", 0, 20),
-    (3577, "pg_logical_emit_message", "f", 4, 25),
+    (3577, "pg_logical_emit_message", "f", 4, 3220),
     (3296, "pg_notification_queue_usage", "f", 0, 701),
     (8022, "pg_object_size", "f", 0, 20),
     (2560, "pg_postmaster_start_time", "f", 0, 1184),
@@ -6308,7 +6302,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3056, "pg_stat_get_analyze_count", "f", 1, 20),
     (3057, "pg_stat_get_autoanalyze_count", "f", 1, 20),
     (3055, "pg_stat_get_autovacuum_count", "f", 1, 20),
-    (1391, "pg_stat_get_backend_start", "f", 1, 1114),
+    (1391, "pg_stat_get_backend_start", "f", 1, 1184),
     (2772, "pg_stat_get_bgwriter_buf_written_clean", "f", 0, 20),
     (2773, "pg_stat_get_bgwriter_maxwritten_clean", "f", 0, 20),
     (1934, "pg_stat_get_blocks_fetched", "f", 1, 20),
@@ -6338,12 +6332,18 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
         0,
         20,
     ),
-    (6314, "pg_stat_get_checkpointer_stat_reset_time", "f", 0, 20),
-    (3161, "pg_stat_get_checkpointer_sync_time", "f", 0, 20),
-    (3160, "pg_stat_get_checkpointer_write_time", "f", 0, 20),
-    (6186, "pg_stat_get_db_active_time", "f", 1, 20),
-    (2844, "pg_stat_get_db_blk_read_time", "f", 1, 20),
-    (2845, "pg_stat_get_db_blk_write_time", "f", 1, 20),
+    (
+        6314,
+        "pg_stat_get_checkpointer_stat_reset_time",
+        "f",
+        0,
+        1184,
+    ),
+    (3161, "pg_stat_get_checkpointer_sync_time", "f", 0, 701),
+    (3160, "pg_stat_get_checkpointer_write_time", "f", 0, 701),
+    (6186, "pg_stat_get_db_active_time", "f", 1, 701),
+    (2844, "pg_stat_get_db_blk_read_time", "f", 1, 701),
+    (2845, "pg_stat_get_db_blk_write_time", "f", 1, 701),
     (1944, "pg_stat_get_db_blocks_fetched", "f", 1, 20),
     (1945, "pg_stat_get_db_blocks_hit", "f", 1, 20),
     (3426, "pg_stat_get_db_checksum_failures", "f", 1, 20),
@@ -6355,9 +6355,9 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3069, "pg_stat_get_db_conflict_startup_deadlock", "f", 1, 20),
     (3065, "pg_stat_get_db_conflict_tablespace", "f", 1, 20),
     (3152, "pg_stat_get_db_deadlocks", "f", 1, 20),
-    (6187, "pg_stat_get_db_idle_in_transaction_time", "f", 1, 20),
-    (1941, "pg_stat_get_db_numbackends", "f", 1, 20),
-    (6185, "pg_stat_get_db_session_time", "f", 1, 20),
+    (6187, "pg_stat_get_db_idle_in_transaction_time", "f", 1, 701),
+    (1941, "pg_stat_get_db_numbackends", "f", 1, 23),
+    (6185, "pg_stat_get_db_session_time", "f", 1, 701),
     (6188, "pg_stat_get_db_sessions", "f", 1, 20),
     (6189, "pg_stat_get_db_sessions_abandoned", "f", 1, 20),
     (6190, "pg_stat_get_db_sessions_fatal", "f", 1, 20),
@@ -6373,14 +6373,14 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (1943, "pg_stat_get_db_xact_rollback", "f", 1, 20),
     (2879, "pg_stat_get_dead_tuples", "f", 1, 20),
     (2978, "pg_stat_get_function_calls", "f", 1, 20),
-    (2980, "pg_stat_get_function_self_time", "f", 1, 20),
-    (2979, "pg_stat_get_function_total_time", "f", 1, 20),
+    (2980, "pg_stat_get_function_self_time", "f", 1, 701),
+    (2979, "pg_stat_get_function_total_time", "f", 1, 701),
     (5053, "pg_stat_get_ins_since_vacuum", "f", 1, 20),
     (2878, "pg_stat_get_live_tuples", "f", 1, 20),
     (3177, "pg_stat_get_mod_since_analyze", "f", 1, 20),
     (1928, "pg_stat_get_numscans", "f", 1, 20),
     (6248, "pg_stat_get_recovery_prefetch", "f", 0, 20),
-    (3788, "pg_stat_get_snapshot_timestamp", "f", 0, 1114),
+    (3788, "pg_stat_get_snapshot_timestamp", "f", 0, 1184),
     (1933, "pg_stat_get_tuples_deleted", "f", 1, 20),
     (1930, "pg_stat_get_tuples_fetched", "f", 1, 20),
     (1972, "pg_stat_get_tuples_hot_updated", "f", 1, 20),
@@ -6392,8 +6392,8 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3044, "pg_stat_get_xact_blocks_fetched", "f", 1, 20),
     (3045, "pg_stat_get_xact_blocks_hit", "f", 1, 20),
     (3046, "pg_stat_get_xact_function_calls", "f", 1, 20),
-    (3048, "pg_stat_get_xact_function_self_time", "f", 1, 20),
-    (3047, "pg_stat_get_xact_function_total_time", "f", 1, 20),
+    (3048, "pg_stat_get_xact_function_self_time", "f", 1, 701),
+    (3047, "pg_stat_get_xact_function_total_time", "f", 1, 701),
     (3037, "pg_stat_get_xact_numscans", "f", 1, 20),
     (3042, "pg_stat_get_xact_tuples_deleted", "f", 1, 20),
     (3039, "pg_stat_get_xact_tuples_fetched", "f", 1, 20),
@@ -6413,7 +6413,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (8065, "pg_wait_for_backend_termination", "f", 0, 16),
     (1610, "pi", "f", 0, 701),
     (849, "position", "f", 2, 23),
-    (1738, "pow", "f", 2, 23),
+    (1738, "pow", "f", 2, 1700),
     (8066, "quote", "f", 1, 25),
     (1289, "quote_nullable", "f", 1, 25),
     (1609, "radians", "f", 1, 701),
@@ -6421,7 +6421,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (6212, "random_normal", "f", 2, 701),
     (8068, "row", "f", 0, 2249),
     (8069, "row_count", "f", 0, 20),
-    (1706, "sign", "f", 1, 23),
+    (1706, "sign", "f", 1, 1700),
     // pg_trgm returns `real`, numbered from 8500, one oid a function (pg_dump
     // stops on `query returned 2 rows instead of one` otherwise)
     (8515, "similarity", "f", 2, 700),
@@ -6457,16 +6457,16 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (6311, "system_user", "f", 0, 25),
     (1606, "tan", "f", 1, 701),
     (274, "timeofday", "f", 0, 25),
-    (1159, "timezone", "f", 2, 1184),
+    (1159, "timezone", "f", 2, 1114),
     (1780, "to_date", "f", 2, 1082),
     (1158, "to_timestamp", "f", 1, 1184),
-    (4112, "trunc", "f", 1, 23),
+    (4112, "trunc", "f", 1, 774),
     (4286, "tsmultirange", "f", 0, 4533),
     (3933, "tsrange", "f", 2, 3908),
     (4289, "tstzmultirange", "f", 0, 4534),
     (3937, "tstzrange", "f", 2, 3910),
     (2943, "txid_current", "f", 0, 20),
-    (2944, "txid_current_snapshot", "f", 0, 25),
+    (2944, "txid_current_snapshot", "f", 0, 2970),
     (4549, "unicode_version", "f", 0, 25),
     (8076, "unix_timestamp", "f", 0, 20),
     (8077, "user", "f", 0, 25),

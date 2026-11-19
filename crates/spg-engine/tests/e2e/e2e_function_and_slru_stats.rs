@@ -26,7 +26,8 @@ fn function_stat_probes_return_zero() {
     ] {
         let sql = format!("SELECT {f}");
         match first(&mut e, &sql) {
-            spg_storage::Value::BigInt(0) => {}
+            spg_storage::Value::BigInt(0) | spg_storage::Value::Int(0) => {}
+            spg_storage::Value::Float(0.0) => {}
             other => panic!("SELECT {f}: got {other:?}"),
         }
     }

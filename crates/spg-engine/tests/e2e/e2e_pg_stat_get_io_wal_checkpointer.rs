@@ -48,11 +48,11 @@ fn checkpointer_probes_return_zero() {
         "pg_stat_get_checkpointer_write_time()",
         "pg_stat_get_checkpointer_sync_time()",
         "pg_stat_get_checkpointer_buffers_written()",
-        "pg_stat_get_checkpointer_stat_reset_time()",
     ] {
         let sql = format!("SELECT {f}");
         match first(&mut e, &sql) {
-            spg_storage::Value::BigInt(0) => {}
+            spg_storage::Value::BigInt(0) | spg_storage::Value::Int(0) => {}
+            spg_storage::Value::Float(0.0) => {}
             other => panic!("SELECT {f}: got {other:?}"),
         }
     }

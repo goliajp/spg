@@ -240,9 +240,8 @@ pub(crate) fn relation_columns(
             spg_sql::ast::CteBody::Delete(d) => {
                 dml_returning_columns(&d.table, d.returning.as_ref()?, catalog, typing)
             }
-            // MERGE RETURNING may project merge_action() and both
-            // aliases; that shape has no describe path yet, and a
-            // wrong answer here is worse than NoData.
+            // MERGE RETURNING may project merge_action() and both aliases; that shape has no
+            // describe path yet, and a wrong answer here is worse than NoData.
             spg_sql::ast::CteBody::Merge(_) => return None,
         };
         if cols.is_empty() {
@@ -288,10 +287,9 @@ pub(crate) fn relation_columns(
             DataType::XmlArray => DataType::Xml,
             _ => DataType::Text,
         });
-        // The FROM-SRF rewrite resolves the column name into the alias
-        // list; a bare `unnest(a) AS v` leaves it empty and carries the
-        // name on the item itself, which is also what the executor
-        // projects.
+        // The FROM-SRF rewrite resolves the column name into the alias list; a bare `unnest(a) AS
+        // v` leaves it empty and carries the name on the item itself, which is also what the
+        // executor projects.
         let first = t
             .unnest_column_aliases
             .first()
@@ -1248,7 +1246,10 @@ fn function_return_shape(
         | "statement_timestamp"
         | "clock_timestamp"
         | "pg_postmaster_start_time"
-        | "pg_conf_load_time" => (DataType::Timestamptz, false),
+        | "pg_conf_load_time"
+        | "pg_stat_get_backend_start"
+        | "pg_stat_get_snapshot_timestamp"
+        | "pg_stat_get_checkpointer_stat_reset_time" => (DataType::Timestamptz, false),
         "current_date" => (DataType::Date, false),
         // AT TIME ZONE flips the flavour: a timestamp becomes a timestamptz,
         // a timestamptz a timestamp
@@ -1317,9 +1318,8 @@ fn function_return_shape(
         "to_regcollation" => (DataType::Reg(spg_storage::RegKind::Collation), true),
         "get_current_ts_config" => (DataType::Reg(spg_storage::RegKind::Config), false),
         // PG's identifier type; `name` encodes as text, only the OID differs
-        "current_database" | "current_schema" | "current_user" | "session_user" | "user" => {
-            (DataType::Name, false)
-        }
+        "current_database" | "current_schema" | "current_user" | "session_user" | "user"
+        | "pg_client_encoding" | "getdatabaseencoding" => (DataType::Name, false),
         // Bytes-returning.
         "decode" | "hex" => (DataType::Bytes, true),
         // Integer-returning length / position helpers.
