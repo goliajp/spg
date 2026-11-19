@@ -5857,8 +5857,9 @@ impl Engine {
         self.bind_ts_configs(&mut mat_body);
         view_routines::bind_routines(&mut mat_body, self.active_catalog());
         let body_repr = alloc::format!("{}", spg_sql::ast::Statement::Select(mat_body));
-        // the body runs to learn the columns (and, WITH DATA, the rows)
-        let body = ctas_simplify::query(&s, !self.sess().speaks_mysql);
+        // the body runs, simplified, to learn the columns (and, WITH DATA, the rows)
+        let coll = (!self.sess().speaks_mysql).then(|| self.database_collation());
+        let body = ctas_simplify::query(&s, coll);
         let result = self.exec_select_cancel(&body, CancelToken::none())?;
         let (mut cols, rows) = match result {
             QueryResult::Rows { columns, rows } => (columns, rows),
@@ -5882,8 +5883,7 @@ impl Engine {
                 c.name.clone_from(name);
             }
         }
-        // synthetic-Text projections take their observed types, so the table accepts the rows
-        cols = infer_column_types(&cols, &rows);
+        cols = infer_column_types(&cols, &rows); // synthetic Text takes the observed types
         // a result column's nullability is a fact about the query, not a constraint on the table
         // made from it: PG 18.6 gives `count(*) AS n` attnotnull f in a CTAS or materialized view
         for c in &mut cols {

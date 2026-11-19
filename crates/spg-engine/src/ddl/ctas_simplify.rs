@@ -17,21 +17,24 @@ use spg_storage::{Row, Value};
 use crate::eval::{self, EvalContext};
 
 /// The query a CREATE TABLE AS or MATERIALIZED VIEW runs.
-pub(crate) fn query(s: &CreateMaterializedViewStatement, pg: bool) -> Cow<'_, SelectStatement> {
+pub(crate) fn query<'s>(
+    s: &'s CreateMaterializedViewStatement,
+    coll: Option<&str>,
+) -> Cow<'s, SelectStatement> {
     // a set operation's columns are typed from its branches as written
     if !s.as_plain_table || !s.body.unions.is_empty() {
         return Cow::Borrowed(&s.body);
     }
     let mut body = s.body.clone();
-    simplify_items(&mut body, pg);
+    simplify_items(&mut body, coll);
     Cow::Owned(body)
 }
 
 /// Simplify each select item of `body`, keeping the name it had.
-fn simplify_items(body: &mut SelectStatement, pg: bool) {
+fn simplify_items(body: &mut SelectStatement, coll: Option<&str>) {
     for item in &mut body.items {
         if let SelectItem::Expr { expr, alias } = item
-            && let Some(simpler) = simplify(expr, pg)
+            && let Some(simpler) = simplify(expr, coll)
         {
             alias.get_or_insert_with(|| crate::describe::pg_select_item_name(expr, &[]));
             *expr = simpler;
@@ -40,7 +43,7 @@ fn simplify_items(body: &mut SelectStatement, pg: bool) {
 }
 
 /// `e` simplified, or `None` when nothing changes.
-fn simplify(e: &Expr, pg: bool) -> Option<Expr> {
+fn simplify(e: &Expr, coll: Option<&str>) -> Option<Expr> {
     match e {
         Expr::Case {
             operand: None,
@@ -50,7 +53,7 @@ fn simplify(e: &Expr, pg: bool) -> Option<Expr> {
             let mut kept = alloc::vec::Vec::new();
             let mut otherwise = else_branch.clone();
             for (when, then) in branches {
-                match truth(when, pg) {
+                match truth(when, coll) {
                     Some(true) => {
                         otherwise = Some(Box::new(then.clone()));
                         break;
@@ -62,7 +65,7 @@ fn simplify(e: &Expr, pg: bool) -> Option<Expr> {
             if kept.len() == branches.len() && otherwise == *else_branch {
                 return None;
             }
-            let otherwise = otherwise.map(|o| simplify(&o, pg).unwrap_or(*o));
+            let otherwise = otherwise.map(|o| simplify(&o, coll).unwrap_or(*o));
             // a bare NULL would lose the type the CASE resolved to
             Some(match (kept.is_empty(), otherwise) {
                 (true, Some(o)) if !matches!(o, Expr::Literal(Literal::Null)) => o,
@@ -87,7 +90,7 @@ fn simplify(e: &Expr, pg: bool) -> Option<Expr> {
                 .collect();
             Some(match kept.len() {
                 0 => return None,
-                1 => kept.pop().map(|k| simplify(&k, pg).unwrap_or(k))?,
+                1 => kept.pop().map(|k| simplify(&k, coll).unwrap_or(k))?,
                 _ => {
                     let mut call = e.clone();
                     if let Expr::FunctionCall { args, .. } = &mut call {
@@ -103,7 +106,7 @@ fn simplify(e: &Expr, pg: bool) -> Option<Expr> {
 
 /// Whether a constant condition holds (NULL does not), or `None` when the
 /// condition is not a constant.
-fn truth(e: &Expr, pg: bool) -> Option<bool> {
+fn truth(e: &Expr, coll: Option<&str>) -> Option<bool> {
     if let Expr::Literal(Literal::Bool(b)) = e {
         return Some(*b);
     }
@@ -117,18 +120,26 @@ fn truth(e: &Expr, pg: bool) -> Option<bool> {
             .then(|| eval::eval_expr(e, &row, &ctx).ok())
             .flatten()
     };
-    // a comparison of two constants; text only for (in)equality, which no
-    // deterministic collation changes, and not under MySQL, where 'a' = 'A'
+    // a comparison of two constants; text by the database's collation, and
+    // not under MySQL (`coll` None), where 'a' = 'A'
     if let Expr::Binary { lhs, op, rhs } = e
         && matches!(
             op,
             BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
         )
     {
-        let (l, r) = (constant(lhs)?, constant(rhs)?);
-        let text = matches!(l, Value::Text(_)) || matches!(r, Value::Text(_));
-        if text && !(pg && matches!(op, BinOp::Eq | BinOp::NotEq)) {
-            return None;
+        match (constant(lhs)?, constant(rhs)?) {
+            (Value::Text(a), Value::Text(b)) if !matches!(op, BinOp::Eq | BinOp::NotEq) => {
+                let ord = crate::collate::compare(coll?, &a, &b)?;
+                return Some(match op {
+                    BinOp::Lt => ord.is_lt(),
+                    BinOp::LtEq => ord.is_le(),
+                    BinOp::Gt => ord.is_gt(),
+                    _ => ord.is_ge(),
+                });
+            }
+            (Value::Text(_), _) | (_, Value::Text(_)) if coll.is_none() => return None,
+            _ => {}
         }
     } else if !crate::constfold::is_foldable(e) {
         return None;

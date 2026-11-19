@@ -2,7 +2,8 @@
 //! as PostgreSQL 18.6 plans it, so a CASE a constant decides or a COALESCE
 //! with NULL constants keeps the length and precision of the column it
 //! reduces to; a materialized view and a set operation are typed as
-//! written. Expected types are PostgreSQL 18.6's.
+//! written. A text comparison is decided by the database's collation.
+//! Expected types are PostgreSQL 18.6's.
 
 use spg_engine::{Engine, QueryResult};
 
@@ -96,14 +97,12 @@ fn what_postgresql_types_as_written_is_not_simplified() {
          case when true then null else n end k FROM src",
         "CREATE MATERIALIZED VIEW mv1 AS SELECT case when true then a else null end c1 FROM src",
         "CREATE TABLE x4 AS SELECT case when true then a end u FROM src UNION ALL SELECT a FROM src",
-        "CREATE TABLE x5 AS SELECT case when 'a' < 'B' then a end w FROM src",
     ] {
         rows(&mut e, sql);
     }
     assert_eq!(types(&mut e, "x3"), ["q|bpchar", "r|text", "k|numeric"]);
     assert_eq!(types(&mut e, "mv1"), ["c1|character varying"]);
     assert_eq!(types(&mut e, "x4"), ["u|character varying"]);
-    assert_eq!(types(&mut e, "x5"), ["w|character varying"]);
 }
 
 #[test]
@@ -118,4 +117,22 @@ fn mysql_text_equality_is_left_to_the_query() {
         rows(&mut e, sql);
     }
     assert_eq!(rows(&mut e, "SELECT v FROM x7"), ["ab"]);
+}
+
+#[test]
+fn a_text_comparison_is_decided_by_the_database_collation() {
+    for (collation, want) in [
+        ("en_US.utf8", "w|character varying(4)"),
+        ("C", "w|character varying"),
+    ] {
+        let mut e = Engine::new();
+        e.set_database_collation(collation).unwrap();
+        for sql in [
+            "CREATE TABLE src (a varchar(4))",
+            "CREATE TABLE x5 AS SELECT case when 'a' < 'B' then a end w FROM src",
+        ] {
+            rows(&mut e, sql);
+        }
+        assert_eq!(types(&mut e, "x5"), [want], "{collation}");
+    }
 }
