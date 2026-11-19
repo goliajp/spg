@@ -54,6 +54,7 @@ mod pg_operators;
 pub(crate) mod proc_argtypes;
 use pg_operators::PG_OPERATORS;
 pub(crate) mod implemented_procs;
+mod proc_attrs;
 pub(crate) mod proc_strict;
 mod relation_oids;
 pub(crate) mod ri_triggers;
@@ -1896,9 +1897,8 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
     // orders the parent's CREATE TABLE ahead of its partitions in a dump.
     for (row_oid, table_oid, attnum, text) in attrdef_rows(cat) {
         rows.push(dep_row((2604, row_oid, 0), (1259, table_oid, attnum), "a"));
-        // A default that names a sequence depends on it, whatever made
-        // the sequence — which is what orders `CREATE SEQUENCE` ahead of
-        // the table in a dump.
+        // A default that names a sequence depends on it, whatever made the sequence — which is what
+        // orders `CREATE SEQUENCE` ahead of the table in a dump.
         if let Some(seq_oid) = nextval_target(&text).and_then(|s| relation_oid(cat, &s)) {
             rows.push(dep_row((2604, row_oid, 0), (1259, seq_oid, 0), "n"));
         }
@@ -1980,9 +1980,8 @@ pub(crate) fn synth_pg_policy(
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = tname;
         let table_oid = table_oid(cat, &key);
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
@@ -5889,6 +5888,7 @@ pub(crate) fn synth_pg_proc(
         let prorows: f64 = srf.map_or(0.0, |s| f64::from(s.rows));
         // PostgreSQL's own volatility, parallel safety and strictness, where they are known
         let known = implemented_procs::attrs(oid);
+        let pg = proc_attrs::of(oid).or(known.map(|k| (k.0, k.1)));
         // proargtypes — PG 18.6's own list for a built-in; SPG's own
         // functions (pg_spg) have none measured and keep N zeros.
         let arg_count = if nargs < 0 { 0 } else { nargs };
@@ -5922,8 +5922,8 @@ pub(crate) fn synth_pg_proc(
             Value::Bool(false),            // proleakproof
             Value::Bool(known.map_or_else(|| proc_strict::builtin_is_strict(oid), |k| k.2)),
             Value::Bool(srf.is_some()), // proretset
-            known.map_or_else(|| char1(provolatile), |k| Value::Char1(k.0)),
-            known.map_or_else(|| char1("s"), |k| Value::Char1(k.1)), // proparallel
+            pg.map_or_else(|| char1(provolatile), |k| Value::Char1(k.0)),
+            pg.map_or_else(|| char1("s"), |k| Value::Char1(k.1)), // proparallel
             Value::SmallInt(i16::try_from(nargs.max(0)).unwrap_or(i16::MAX)),
             Value::SmallInt(0), // pronargdefaults
             Value::BigInt(rettype),

@@ -30,6 +30,15 @@ fn a_function_a_call_reaches_is_in_pg_proc() {
              FROM pg_proc WHERE oid = 1081",
             "s|s|f|format a type oid and atttypmod to canonical SQL",
         ),
+        // and so are every other built-in's: now() is stable, random() volatile and restricted
+        (
+            "SELECT provolatile, proparallel FROM pg_proc WHERE oid = 'now()'::regprocedure",
+            "s|s",
+        ),
+        (
+            "SELECT provolatile, proparallel FROM pg_proc WHERE oid = 'random()'::regprocedure",
+            "v|r",
+        ),
     ] {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }

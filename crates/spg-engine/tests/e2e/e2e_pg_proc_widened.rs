@@ -63,15 +63,15 @@ fn pg_proc_provolatile_v_for_now_random_current_timestamp() {
     // were reading SPG's narrower layout.
     // Position: 1=proname, 14=provolatile. (current_timestamp is a
     // parser keyword in PG, not a pg_proc row.)
-    let volatile_names = ["now", "random", "gen_random_uuid"];
-    for name in &volatile_names {
+    // as PostgreSQL 18.6 has them: now() is stable, the same through a transaction
+    for (name, want) in [("now", b's'), ("random", b'v'), ("gen_random_uuid", b'v')] {
         let row = rs
             .iter()
-            .find(|r| matches!(&r[1], Value::Text(s) if s.as_ref() == *name))
+            .find(|r| matches!(&r[1], Value::Text(s) if s.as_ref() == name))
             .unwrap_or_else(|| panic!("missing pg_proc row for {name}"));
         assert!(
-            matches!(&row[14], Value::Char1(b) if *b == b'v'),
-            "provolatile for {name} should be 'v', got {:?}",
+            matches!(&row[14], Value::Char1(b) if *b == want),
+            "provolatile for {name}: {:?}",
             row[14]
         );
     }
