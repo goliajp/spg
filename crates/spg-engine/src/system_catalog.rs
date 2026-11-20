@@ -28,8 +28,8 @@ pub(crate) use monitoring_views::{
     synth_pg_stat_progress_analyze, synth_pg_stat_progress_vacuum, synth_pg_stat_replication,
 };
 pub(crate) use partition_bounds::{
-    partition_constraint_shown, partkey_def_text, range_bound_list_sql, relpartbound_shown,
-    relpartbound_text,
+    Instant, partition_constraint_shown, partkey_def_text, relpartbound_shown, relpartbound_text,
+    shown_at,
 };
 pub(crate) use partition_constraint::partition_constraint_def;
 pub(crate) use partitioned::{pg_partitioned_table_schema, synth_pg_partitioned_table};

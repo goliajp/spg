@@ -74,18 +74,17 @@ impl Router {
 }
 
 /// PostgreSQL's 23514 for a row no partition of `parent` takes, naming
-/// every key column and its value; a timestamptz with its offset.
+/// every key column and its value; a timestamptz written by `at`.
 pub(crate) fn no_partition(
     parent: &str,
     cols: &[&spg_storage::ColumnSchema],
     keys: &[Value<'static>],
+    at: crate::system_catalog::Instant,
 ) -> EngineError {
     let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
     let values: Vec<String> = (cols.iter().zip(keys))
         .map(|(c, k)| match k {
-            Value::Timestamp(m) if c.ty == spg_storage::DataType::Timestamptz => {
-                crate::eval::format_timestamptz(*m)
-            }
+            Value::Timestamp(m) if c.ty == spg_storage::DataType::Timestamptz => at(*m),
             k => crate::constraints::format_failing_row(core::slice::from_ref(k)),
         })
         .collect();

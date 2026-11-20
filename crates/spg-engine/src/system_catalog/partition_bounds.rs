@@ -15,7 +15,7 @@ pub(crate) type Instant<'a> = &'a dyn Fn(i64) -> String;
 
 /// An instant as the session shows a timestamptz: its zone's offset at
 /// that instant, in its DateStyle.
-fn shown_at(us: i64, ctx: &crate::eval::EvalContext<'_>) -> String {
+pub(crate) fn shown_at(us: i64, ctx: &crate::eval::EvalContext<'_>) -> String {
     let abbr = ctx.session_tz_abbrev_at(us);
     let off = ctx.session_tz_offset_at(us);
     crate::eval::format_timestamptz_tz(us, &ctx.render_style, off, abbr.as_deref())
@@ -166,4 +166,16 @@ pub(crate) fn partkey_def_text(cat: &Catalog, oid: i64) -> Option<String> {
         .filter_map(|p| t.schema().columns.get(*p).map(|c| c.name.clone()))
         .collect();
     Some(alloc::format!("{strat} ({})", cols.join(", ")))
+}
+
+impl crate::Engine {
+    /// A RANGE bound's values as the session shows them, for a message.
+    pub(crate) fn range_bounds_shown(
+        &self,
+        bounds: &[PartitionBound],
+        types: &[DataType],
+    ) -> String {
+        let ctx = self.ev_ctx(&[], None);
+        range_bound_list_sql_at(bounds, types, &|us| shown_at(us, &ctx))
+    }
 }

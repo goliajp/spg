@@ -1512,16 +1512,13 @@ impl Engine {
                 // SET v = 120` — measured: the row lands in the partition its new key belongs to,
                 // and a key no partition takes raises `no partition of relation … found for row`.
                 //
-                // Implemented as capture + reinsert, through machinery that
-                // already exists: each child's victims are taken with
-                // `DELETE … RETURNING *` (one statement, so the pre-image and
-                // the removal cannot disagree), the SET list is evaluated
-                // against the PRE-image (PG's rule — `SET v = v + 100` reads
-                // the old v), and the post-images go back through the
-                // parent's own INSERT routing, which places each row or
-                // raises PG's error. If that insert fails, the pre-images are
-                // put back into the child they came from before the error
-                // propagates, so a failed statement does not eat rows.
+                // Implemented as capture + reinsert, through machinery that already exists: each
+                // child's victims are taken with `DELETE … RETURNING *` (one statement, so the
+                // pre-image and the removal cannot disagree), the SET list is evaluated against the
+                // PRE-image (PG's rule — `SET v = v + 100` reads the old v), and the post-images go
+                // back through the parent's own INSERT routing, which places each row or raises
+                // PG's error. If that insert fails, the pre-images are put back into the child they
+                // came from before the error propagates, so a failed statement does not eat rows.
                 self.check_published_leaves(&stmt.table, crate::publications::Change::Update)?;
                 return self.exec_partition_key_update(stmt, &key_cols, cancel);
             }
@@ -6135,7 +6132,8 @@ impl Engine {
                 });
             }
             let target = router.target(&keys).ok_or_else(|| {
-                crate::partition::route::no_partition(&parent_name, &key_cols, &keys)
+                let at = |us| crate::system_catalog::shown_at(us, &key_ctx);
+                crate::partition::route::no_partition(&parent_name, &key_cols, &keys, &at)
             })?;
             if per_row {
                 ordered.push((target, alloc::vec![tuple]));

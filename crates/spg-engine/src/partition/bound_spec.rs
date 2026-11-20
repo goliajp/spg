@@ -154,8 +154,7 @@ impl Engine {
         match check_new_range(&lo, &hi, &siblings) {
             None => {}
             Some(RangeRefusal::Empty { column }) => {
-                let show =
-                    |b: &[PartitionBound]| crate::system_catalog::range_bound_list_sql(b, &types);
+                let show = |b: &[_]| self.range_bounds_shown(b, &types);
                 let msg = format!(
                     "empty range bound specified for partition \"{}\" DETAIL: Specified lower \
                      bound ({}) is greater than or equal to upper bound ({}).",

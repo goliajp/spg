@@ -59,3 +59,45 @@ fn a_timestamptz_bound_is_shown_in_the_sessions_zone() {
         assert_eq!(run(&mut e, &sql), want, "{sql}");
     }
 }
+
+/// The DETAIL of an empty range and of a row no partition takes writes a
+/// timestamptz the same way.
+#[test]
+fn a_partition_errors_detail_is_in_the_sessions_zone() {
+    let mut e = Engine::new();
+    for sql in [
+        "SET timezone = 'Asia/Tokyo'",
+        "CREATE TABLE pt (t timestamptz, k int) PARTITION BY RANGE (t)",
+        "CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM ('2024-01-02 00:00:00+09') TO ('2024-02-01 00:00:00+09')",
+        "CREATE TABLE pr (t timestamptz, k int) PARTITION BY RANGE (t, k)",
+    ] {
+        assert_eq!(run(&mut e, sql), "", "{sql}");
+    }
+    for (sql, want) in [
+        (
+            "CREATE TABLE pt9 PARTITION OF pt FOR VALUES FROM ('2024-03-01 00:00:00+09') TO ('2024-02-01 00:00:00+09')",
+            "ERROR:  42P17: empty range bound specified for partition \"pt9\"\n\
+             DETAIL:  Specified lower bound ('2024-03-01 00:00:00+09') is greater than or equal to \
+             upper bound ('2024-02-01 00:00:00+09').",
+        ),
+        (
+            "INSERT INTO pt VALUES ('2025-01-01 00:00:00+09', 1)",
+            "ERROR:  23514: no partition of relation \"pt\" found for row\n\
+             DETAIL:  Partition key of the failing row contains (t) = (2025-01-01 00:00:00+09).",
+        ),
+        ("SET datestyle = 'SQL, DMY'", ""),
+        (
+            "CREATE TABLE pr1 PARTITION OF pr FOR VALUES FROM ('2024-03-01 00:00:00+09', 1) TO ('2024-03-01 00:00:00+09', 0)",
+            "ERROR:  42P17: empty range bound specified for partition \"pr1\"\n\
+             DETAIL:  Specified lower bound ('01/03/2024 00:00:00 JST', 1) is greater than or equal to \
+             upper bound ('01/03/2024 00:00:00 JST', 0).",
+        ),
+        (
+            "INSERT INTO pr VALUES ('2025-01-01 00:00:00+09', 1)",
+            "ERROR:  23514: no partition of relation \"pr\" found for row\n\
+             DETAIL:  Partition key of the failing row contains (t, k) = (01/01/2025 00:00:00 JST, 1).",
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}
