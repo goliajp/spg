@@ -3784,10 +3784,9 @@ pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
         | DataType::Polygon
         | DataType::Line
         | DataType::Circle => false,
-        // Network and bit strings. `inet`/`cidr` COULD be B-tree keyed
-        // — PostgreSQL does — but a family-blind byte compare would
-        // mis-order IPv4 against IPv6, so the key form does not exist
-        // here yet.
+        // Network and bit strings. `inet`/`cidr` COULD be B-tree keyed — PostgreSQL does — but a
+        // family-blind byte compare would mis-order IPv4 against IPv6, so the key form does not
+        // exist here yet.
         DataType::Inet
         | DataType::Cidr
         | DataType::Macaddr
@@ -3819,9 +3818,8 @@ pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
         | DataType::VarcharArray
         | DataType::ElemArray(_)
         | DataType::CharArray
-        // v7.40.0 — the five array spellings this version adds. Same
-        // answer as every other array: PostgreSQL answers containment
-        // over these with GIN, not a B-tree over the whole value.
+        // v7.40.0 — the five array spellings this version adds. Same answer as every other array:
+        // PostgreSQL answers containment over these with GIN, not a B-tree over the whole value.
         | DataType::RealArray
         | DataType::TimeArray
         | DataType::TimeTzArray
@@ -4004,11 +4002,9 @@ impl Index {
     {
         match &self.kind {
             IndexKind::BTree(m) => alloc::boxed::Box::new(m.iter_rev()),
-            // v7.38.1 (L12) — projecting the leading component of a
-            // composite key preserves order: keys sort by the whole
-            // tuple, so the leading component is non-increasing here
-            // (non-decreasing in iter_asc), exactly what an ORDER BY
-            // on the leading column needs.
+            // v7.38.1 (L12) — projecting the leading component of a composite key preserves order:
+            // keys sort by the whole tuple, so the leading component is non-increasing here
+            // (non-decreasing in iter_asc), exactly what an ORDER BY on the leading column needs.
             IndexKind::BTreeMulti(m) => {
                 alloc::boxed::Box::new(m.iter_rev().map(|(k, l)| (&k[0], l)))
             }
@@ -4052,9 +4048,8 @@ impl Index {
     pub fn lookup_eq(&self, key: &IndexKey) -> &crate::posting::PostingList {
         match &self.kind {
             IndexKind::BTree(m) => m.get(key).map_or(&EMPTY_POSTINGS, |l| l),
-            // BRIN / NSW / GIN / trigram-GIN / fulltext-GIN have
-            // no IndexKey-keyed map; lookup is a no-op. GIN uses
-            // [`Index::gin_lookup_word`] instead.
+            // BRIN / NSW / GIN / trigram-GIN / fulltext-GIN have no IndexKey-keyed map; lookup is a
+            // no-op. GIN uses [`Index::gin_lookup_word`] instead.
             IndexKind::Nsw(_)
             | IndexKind::Brin { .. }
             | IndexKind::Gin(_)
@@ -4277,11 +4272,10 @@ impl Index {
         let IndexKind::BTreeMulti(m) = &self.kind else {
             return None;
         };
-        // The start of the run. An EXCLUDED lower bound cannot be
-        // handed to the map as-is: `[x]` sorts BEFORE `[x, y]`, so
-        // excluding `[x]` would still admit every tuple that begins
-        // with `x`. Start at `[x]` included and drop those tuples by
-        // the per-key test below, which compares the component.
+        // The start of the run. An EXCLUDED lower bound cannot be handed to the map as-is: `[x]`
+        // sorts BEFORE `[x, y]`, so excluding `[x]` would still admit every tuple that begins with
+        // `x`. Start at `[x]` included and drop those tuples by the per-key test below, which
+        // compares the component.
         let lo_key: Option<crate::MultiKey> = match lo {
             core::ops::Bound::Included(k) | core::ops::Bound::Excluded(k) => {
                 Some(alloc::vec![k.clone()].into())
@@ -4356,9 +4350,8 @@ impl Index {
     /// absent from the index or this isn't a GIN index.
     pub fn gin_lookup_word(&self, word: &str) -> &crate::posting::PostingList {
         match &self.kind {
-            // v7.17.0 Phase 2.2 — fulltext-GIN shares the same
-            // lexeme-keyed posting list shape as the
-            // tsvector-typed GIN, so the same lookup applies.
+            // v7.17.0 Phase 2.2 — fulltext-GIN shares the same lexeme-keyed posting list shape as
+            // the tsvector-typed GIN, so the same lookup applies.
             IndexKind::Gin(m) | IndexKind::GinFulltext(m) => {
                 m.get(&String::from(word)).map_or(&EMPTY_POSTINGS, |l| l)
             }
@@ -4569,12 +4562,10 @@ impl RowChange {
             RowChange::Insert { writer_version, .. }
             | RowChange::Update { writer_version, .. }
             | RowChange::Delete { writer_version, .. } => *writer_version = v,
-            // A tombstone captures `xmax` directly from the deleting
-            // statement's version at record time (via
-            // `mark_row_deleted`), so it already equals `v`. Keep the
-            // "one statement, one version" invariant mechanical by
-            // asserting agreement in debug builds rather than silently
-            // overwriting a possibly-different value.
+            // A tombstone captures `xmax` directly from the deleting statement's version at record
+            // time (via `mark_row_deleted`), so it already equals `v`. Keep the "one statement, one
+            // version" invariant mechanical by asserting agreement in debug builds rather than
+            // silently overwriting a possibly-different value.
             RowChange::Tombstone { xmax, .. } => {
                 debug_assert_eq!(
                     *xmax, v,
@@ -4623,9 +4614,8 @@ pub fn unresolved_tombstones() -> u64 {
 pub fn unresolved_tombstone_count() -> u64 {
     UNRESOLVED_TOMBSTONES.load(core::sync::atomic::Ordering::Relaxed)
 }
-// Provably-unambiguous old/new distinction: the pre-Epic-W layout's
-// first byte is `FILE_VERSION`, which must stay strictly below the
-// marker forever.
+// Provably-unambiguous old/new distinction: the pre-Epic-W layout's first byte is `FILE_VERSION`,
+// which must stay strictly below the marker forever.
 const _: () = assert!(FILE_VERSION < REDO_META_MARKER);
 
 /// v7.34 (crash-recovery P0 #2), extended v7.37.15 (Epic W slice 1) —
@@ -4705,10 +4695,9 @@ pub fn encode_redo_log(changes: &[RowChange]) -> Vec<u8> {
                 for p in positions {
                     codec::write_u32(&mut out, *p as u32);
                 }
-                // Epic W: one RowId per position (parallel). Capture
-                // sites always produce `rowids.len() == positions.len()`;
-                // this assertion pins that invariant at encode time so a
-                // mismatch is a loud bug, not a silently short payload.
+                // Epic W: one RowId per position (parallel). Capture sites always produce
+                // `rowids.len() == positions.len()`; this assertion pins that invariant at encode
+                // time so a mismatch is a loud bug, not a silently short payload.
                 debug_assert_eq!(
                     rowids.len(),
                     positions.len(),
@@ -4847,10 +4836,9 @@ pub fn decode_redo_log(bytes: &[u8]) -> Result<Vec<RowChange>, StorageError> {
                     writer_version,
                 }
             }
-            // Op 3 is the Epic W in-place tombstone — it only exists in
-            // the metadata-carrying layout. Guarding on `has_meta` means
-            // a legacy stream that happens to contain a `3` byte here is
-            // reported as an unknown op (corruption), never mis-decoded.
+            // Op 3 is the Epic W in-place tombstone — it only exists in the metadata-carrying
+            // layout. Guarding on `has_meta` means a legacy stream that happens to contain a `3`
+            // byte here is reported as an unknown op (corruption), never mis-decoded.
             3 if has_meta => {
                 let n = cur.read_u32()? as usize;
                 let mut rowids = Vec::with_capacity(n);
@@ -7278,6 +7266,18 @@ impl Catalog {
     /// catalog snapshot the caller holds (same engine read guard).
     pub fn tables_position_of(&self, name: &str) -> Option<usize> {
         self.resolve_index(name)
+    }
+
+    /// [`Self::tables_position_of`] for a name as a client wrote it (see [`Self::get_written`]).
+    #[must_use]
+    pub fn tables_position_written(&self, name: &str, written_qualified: bool) -> Option<usize> {
+        if written_qualified {
+            return self
+                .by_name
+                .get(self.in_this_database(name).as_ref())
+                .copied();
+        }
+        self.resolve_index_strict(name)
     }
 
     /// Direct positional fetch counterpart to [`tables_position_of`].

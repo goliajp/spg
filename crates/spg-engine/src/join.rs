@@ -747,11 +747,10 @@ fn extract_join_keys<'a>(
                 eq_pairs.push(pair);
                 eq_modes.push(mode);
                 if mode.fold {
-                    // Fold-equal is COARSER than byte-equal, so the hash can
-                    // now bring together rows that are not actually equal
-                    // under any collation. Keeping the conjunct in `residual`
-                    // makes the comparator -- fixed in 5cb145d5 -- the final
-                    // word, exactly as the computed-key path below does.
+                    // Fold-equal is COARSER than byte-equal, so the hash can now bring together
+                    // rows that are not actually equal under any collation. Keeping the conjunct in
+                    // `residual` makes the comparator -- fixed in 5cb145d5 -- the final word,
+                    // exactly as the computed-key path below does.
                     residual.push(sub);
                 }
                 continue;
@@ -3268,7 +3267,8 @@ impl Engine {
         // no uniqueness gate is needed on either shape; the columns just
         // have to be integer-family so the i64 set is exact.
         let catalog = self.active_catalog();
-        let Some(inner_table) = catalog.get(join.table.name.as_str()) else {
+        let Some(inner_table) = catalog.get_written(join.table.name.as_str(), join.table.qualified)
+        else {
             return Ok(None);
         };
         let inner_schema = inner_table.schema();

@@ -208,3 +208,71 @@ fn a_joined_table_with_other_columns_reads_public_t() {
         ],
     );
 }
+
+#[test]
+fn a_subquery_over_public_t_reads_public_t() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE TABLE a (id int PRIMARY KEY, pv text)", ""),
+            ("INSERT INTO a VALUES (9, 'p9'), (8, 'p8')", ""),
+            ("CREATE TEMP TABLE a (tv text, id int)", ""),
+            ("INSERT INTO a VALUES ('t1', 1), ('t9', 9)", ""),
+            (
+                "SELECT count(*) FROM a WHERE NOT EXISTS (SELECT 1 FROM public.a b WHERE b.id = a.id)",
+                "1",
+            ),
+            (
+                "SELECT count(*) FROM a x WHERE EXISTS (SELECT 1 FROM public.a b WHERE b.id = x.id)",
+                "1",
+            ),
+            (
+                "SELECT x.id FROM a x WHERE x.id IN (SELECT b.id FROM public.a b) ORDER BY 1",
+                "9",
+            ),
+            (
+                "SELECT x.id FROM a x WHERE x.id NOT IN (SELECT b.id FROM public.a b) ORDER BY 1",
+                "1",
+            ),
+            (
+                "SELECT x.id, (SELECT count(*) FROM public.a b WHERE b.id = x.id) FROM a x ORDER BY 1",
+                "1|0\n9|1",
+            ),
+            (
+                "SELECT x.id, (SELECT b.pv FROM public.a b WHERE b.id = x.id) FROM a x ORDER BY 1",
+                "1|\n9|p9",
+            ),
+            (
+                "SELECT x.id, (SELECT b.pv FROM public.a b WHERE b.id = x.id LIMIT 1) FROM a x ORDER BY 1",
+                "1|\n9|p9",
+            ),
+            (
+                "SELECT b.id FROM public.a b WHERE EXISTS (SELECT 1 FROM a x WHERE x.id = b.id)",
+                "9",
+            ),
+            (
+                "SELECT b.id FROM public.a b WHERE NOT EXISTS (SELECT 1 FROM pg_temp.a x WHERE x.id = b.id)",
+                "8",
+            ),
+            // a key on the temporary table and none on public's: the count still reads public's rows
+            ("CREATE TABLE c (id int, pv text)", ""),
+            ("INSERT INTO c VALUES (9, 'p9'), (9, 'p9b'), (8, NULL)", ""),
+            (
+                "CREATE TEMP TABLE c (id int PRIMARY KEY, tv text NOT NULL)",
+                "",
+            ),
+            ("INSERT INTO c VALUES (1, 't1'), (9, 't9')", ""),
+            ("CREATE TABLE o (id int)", ""),
+            ("INSERT INTO o VALUES (9), (8), (7)", ""),
+            (
+                "SELECT o.id, (SELECT count(*) FROM public.c b WHERE b.id = o.id) FROM o ORDER BY 1",
+                "7|0\n8|1\n9|2",
+            ),
+            (
+                "SELECT o.id, (SELECT count(*) FROM c b WHERE b.id = o.id) FROM o ORDER BY 1",
+                "7|0\n8|0\n9|1",
+            ),
+        ],
+    );
+}

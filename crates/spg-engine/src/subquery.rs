@@ -209,9 +209,8 @@ impl Engine {
             }
             let v = self.eval_expr_with_correlated(&o.expr, row, ctx, cancel, None)?;
             let mut o2 = o.clone();
-            // The same materialisation a resolved subquery takes, so a
-            // key keeps the type its inner SELECT declared — see
-            // `value_to_literal_expr_typed`.
+            // The same materialisation a resolved subquery takes, so a key keeps the type its inner
+            // SELECT declared — see `value_to_literal_expr_typed`.
             o2.expr = crate::substitute::value_to_literal_expr(v)?;
             out.push(o2);
         }
@@ -228,10 +227,9 @@ impl Engine {
         cancel: CancelToken<'_>,
         mut memo: Option<&mut memoize::MemoizeCache>,
     ) -> Result<Value<'static>, EngineError> {
-        // v7.30.2 (mailrs round-25) — the has-subquery walk is
-        // O(tree) and a materialised `IN (…)` list makes the tree
-        // huge; cache the answer per expression address so the
-        // per-row dispatch stops re-walking 24k list elements.
+        // v7.30.2 (mailrs round-25) — the has-subquery walk is O(tree) and a materialised `IN (…)`
+        // list makes the tree huge; cache the answer per expression address so the per-row dispatch
+        // stops re-walking 24k list elements.
         let has_subq = if let Some(m) = memo.as_deref_mut() {
             let key = core::ptr::from_ref::<Expr>(expr) as usize;
             match m.has_subquery.get(&key) {
@@ -246,10 +244,9 @@ impl Engine {
             expr_has_subquery(expr)
         };
         if !has_subq {
-            // A large materialised `IN (…)` list inside the WHERE
-            // makes the plain eval O(rows × list); route through the
-            // per-query membership set (built once, keyed by node
-            // address) when one is reachable on the AND spine.
+            // A large materialised `IN (…)` list inside the WHERE makes the plain eval O(rows ×
+            // list); route through the per-query membership set (built once, keyed by node address)
+            // when one is reachable on the AND spine.
             if let Some(m) = memo.as_deref_mut()
                 && expr_may_use_in_set(expr)
             {
@@ -2965,6 +2962,7 @@ impl Engine {
             return None;
         }
         let inner_table = from.primary.name.clone();
+        let inner_qualified = from.primary.qualified;
         let inner_alias = from
             .primary
             .alias
@@ -3210,6 +3208,7 @@ impl Engine {
             },
             table: TableRef {
                 name: inner_table,
+                qualified: inner_qualified,
                 alias: Some(fresh.clone()),
                 ..Default::default()
             },
@@ -3830,7 +3829,8 @@ impl Engine {
         // alongside the table fetch so the per-row probe can skip the
         // `BTreeMap<String,usize>::get(&str)` descent.
         let catalog = self.active_catalog();
-        let table_idx = catalog.tables_position_of(inner_table_name.as_str())?;
+        let table_idx =
+            catalog.tables_position_written(inner_table_name.as_str(), from.primary.qualified)?;
         let inner_table = catalog.tables_at(table_idx)?;
         let inner_schema_ref = inner_table.schema();
         let inner_pos = inner_schema_ref
