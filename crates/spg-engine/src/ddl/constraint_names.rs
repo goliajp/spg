@@ -112,7 +112,8 @@ impl Engine {
         })?;
         if !constraint_name_taken(table, old) {
             return Err(EngineError::Unsupported(alloc::format!(
-                "constraint \"{old}\" for table \"{tbl}\" does not exist"
+                "constraint \"{old}\" for table \"{}\" does not exist",
+                spg_storage::shown_relname(tbl)
             )));
         }
         if constraint_name_taken(table, &new) {

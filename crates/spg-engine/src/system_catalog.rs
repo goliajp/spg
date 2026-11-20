@@ -3361,9 +3361,8 @@ pub(crate) fn synth_information_schema_table_constraints(
                 Value::text("YES"),
             ]));
         }
-        // v7.38 (read01 P6.37) — PG 18 tracks each NOT NULL column as a CHECK
-        // constraint named `{table}_{col}_not_null`, so it appears in
-        // table_constraints with constraint_type CHECK.
+        // v7.38 (read01 P6.37) — PG 18 tracks each NOT NULL column as a CHECK constraint named
+        // `{table}_{col}_not_null`, so it appears in table_constraints with constraint_type CHECK.
         for col in t.schema().columns.iter() {
             // MySQL has no NOT NULL constraint object to list.
             if col.nullable || mysql {
@@ -3904,7 +3903,8 @@ pub(crate) fn synth_pg_class(
                 Value::Bool(false), // relhasindex (an index has none)
                 Value::Bool(false),
                 char1(persistence(
-                    false,
+                    // an index is as temporary as its table
+                    spg_sql::namespace::bare_of(&ci.table).starts_with(Catalog::TEMP_NAME_MARKER),
                     cat.get_by_key(&ci.table)
                         .is_some_and(|t| t.schema().unlogged)
                 )), // relpersistence

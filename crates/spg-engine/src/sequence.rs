@@ -47,12 +47,11 @@ pub const MUTATING_CALL_NEEDLES: &[&[u8]] = &[
     b"lastval(",
     // Session GUC store.
     b"set_config(",
-    // 9.0.0 — pg_trgm's `set_limit` writes the same store, and
-    // `show_limit` has to fold in the SAME pass so it sees the instant
-    // PostgreSQL shows it. Left out, `SELECT set_limit(0.66)` took the
-    // read-only fast path, the pass never ran, and the write was lost:
-    // the next `SELECT show_limit()` answered 0.3. It only worked when
-    // psql happened to send the statement in a multi-statement string.
+    // 9.0.0 — pg_trgm's `set_limit` writes the same store, and `show_limit` has to fold in the SAME
+    // pass so it sees the instant PostgreSQL shows it. Left out, `SELECT set_limit(0.66)` took the
+    // read-only fast path, the pass never ran, and the write was lost: the next `SELECT
+    // show_limit()` answered 0.3. It only worked when psql happened to send the statement in a
+    // multi-statement string.
     b"set_limit(",
     b"show_limit(",
     // v7.40.12 — the sleep family. `pg_sleep` does not mutate, but the
@@ -183,20 +182,16 @@ impl Engine {
                     // v7.38.19 — name the column BEFORE the rewrite, or the
                     // name goes with the node.
                     //
-                    // This pass replaces a `nextval(...)` / `setval(...)` /
-                    // `pg_advisory_lock(...)` / `lo_*(...)` call with the
-                    // literal it evaluated to, and a literal has no name to
-                    // figure out. So `SELECT nextval('s')` came back as
-                    // `?column?` where PostgreSQL says `nextval` -- measured
-                    // on PG 18.4 across the family. An ORM or a driver that
-                    // reads column names got `?column?` for every one of
-                    // them.
+                    // This pass replaces a `nextval(...)` / `setval(...)` / `pg_advisory_lock(...)`
+                    // / `lo_*(...)` call with the literal it evaluated to, and a literal has no
+                    // name to figure out. So `SELECT nextval('s')` came back as `?column?` where
+                    // PostgreSQL says `nextval` -- measured on PG 18.4 across the family. An ORM or
+                    // a driver that reads column names got `?column?` for every one of them.
                     //
-                    // Found by pulling on a different thread: a "recorded
-                    // delta" comment said `pg_advisory_unlock` differs from
-                    // PG only in a missing WARNING. Measuring it showed the
-                    // NAME was wrong too, and that the name was wrong for
-                    // the whole statement-resolved family.
+                    // Found by pulling on a different thread: a "recorded delta" comment said
+                    // `pg_advisory_unlock` differs from PG only in a missing WARNING. Measuring it
+                    // showed the NAME was wrong too, and that the name was wrong for the whole
+                    // statement-resolved family.
                     if alias.is_none()
                         && let Some(n) = spg_sql::ast::figure_column_name(expr)
                     {
@@ -206,9 +201,8 @@ impl Engine {
                         );
                         let mut e = before;
                         self.resolve_sequence_calls_in_expr(&mut e)?;
-                        // Only claim the name when the rewrite actually
-                        // happened; otherwise the ordinary naming path is
-                        // still in charge and adding an alias here would
+                        // Only claim the name when the rewrite actually happened; otherwise the
+                        // ordinary naming path is still in charge and adding an alias here would
                         // change what `*`-expansion and DISTINCT see.
                         if spg_sql::ast::figure_column_name(&e).is_none() {
                             *alias = Some(n);
@@ -243,33 +237,26 @@ impl Engine {
         match expr {
             Expr::Literal(_) | Expr::Column(_) | Expr::Placeholder(_) => Ok(()),
             Expr::FunctionCall { name, args, syntax } => {
-                // Descend first so nested calls — e.g.
-                // setval('seq', currval('other')) — resolve
+                // Descend first so nested calls — e.g. setval('seq', currval('other')) — resolve
                 // innermost-first.
                 for a in args.iter_mut() {
                     self.resolve_sequence_calls_in_expr(a)?;
                 }
                 let lc = name.to_ascii_lowercase();
-                // v7.39 (round 279) — advisory locks resolve here too.
-                // They mutate engine state, and the value dispatch only
-                // ever sees `&EvalContext`; this statement-level pass is
-                // the established home for a state-changing function
-                // (nextval / setval land here for the same reason).
-                // v7.40.12 — `pg_sleep` lands here for the same reason,
-                // and one more: the value dispatch would have to sleep
-                // while the engine lock is held, stalling every writer
-                // for the duration. PG's `pg_sleep` stalls nobody. So
-                // this pass RECORDS the request, folds the call to its
-                // return value, and the host sleeps after it has
-                // dropped the guard. Measured: PG 18.6 takes 2,082 ms
-                // for `pg_sleep(2)`; SPG took 23 ms, because the value
-                // dispatch answered NULL and never slept. It fooled this
-                // project's own concurrency probe before anyone noticed.
-                // 9.0.0 — pg_trgm's `set_limit(real)` writes the session
-                // setting `pg_trgm.similarity_threshold`, which
-                // `show_limit()` and the `%` operator then read. It lands
-                // here for the same reason the family above does: the
-                // value dispatch only ever holds `&EvalContext`.
+                // v7.39 (round 279) — advisory locks resolve here too. They mutate engine state,
+                // and the value dispatch only ever sees `&EvalContext`; this statement-level pass
+                // is the established home for a state-changing function (nextval / setval land here
+                // for the same reason). v7.40.12 — `pg_sleep` lands here for the same reason, and
+                // one more: the value dispatch would have to sleep while the engine lock is held,
+                // stalling every writer for the duration. PG's `pg_sleep` stalls nobody. So this
+                // pass RECORDS the request, folds the call to its return value, and the host sleeps
+                // after it has dropped the guard. Measured: PG 18.6 takes 2,082 ms for
+                // `pg_sleep(2)`; SPG took 23 ms, because the value dispatch answered NULL and never
+                // slept. It fooled this project's own concurrency probe before anyone noticed.
+                // 9.0.0 — pg_trgm's `set_limit(real)` writes the session setting
+                // `pg_trgm.similarity_threshold`, which `show_limit()` and the `%` operator then
+                // read. It lands here for the same reason the family above does: the value dispatch
+                // only ever holds `&EvalContext`.
                 if let Some(v) = self.eval_set_limit_call(&lc, args)? {
                     *expr = Expr::Cast {
                         expr: alloc::boxed::Box::new(Expr::Literal(value_to_literal(v))),
@@ -1321,7 +1308,18 @@ pub(crate) fn serial_sequence_of(
                 .as_ref()
                 .is_some_and(|(t, c)| *t == table_key && c == column)
         })
-        .map(|(seq_key, _)| spg_sql::namespace::written_sql(&seq_key, true)))
+        .map(|(seq_key, _)| {
+            // a temporary one in the session's namespace, which PostgreSQL calls `pg_temp`
+            let bare = spg_sql::namespace::bare_of(&seq_key);
+            if bare.starts_with(spg_storage::Catalog::TEMP_NAME_MARKER) {
+                let shown = spg_storage::shown_relname(&seq_key);
+                return spg_sql::namespace::written_sql(
+                    &spg_sql::namespace::qualified_key("pg_temp", shown),
+                    true,
+                );
+            }
+            spg_sql::namespace::written_sql(&seq_key, true)
+        }))
 }
 
 /// 8.0.3 — every sequence a catalog lists, in the order oids are assigned:

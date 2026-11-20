@@ -28,6 +28,7 @@ impl Engine {
     /// PostgreSQL 18.6 refuses a schema that does not exist and a move
     /// onto a name the target schema already holds.
     pub(super) fn alter_set_schema(&mut self, tbl: &str, target: &str) -> Result<(), EngineError> {
+        self.refuse_temporary_move(None, target)?;
         if !self.active_catalog().schema_exists(target) {
             return Err(crate::schema_acl::schema_missing(target));
         }
@@ -36,6 +37,8 @@ impl Engine {
         let tbl: String = cat
             .get(tbl)
             .map_or_else(|| tbl.into(), |t| t.schema().name.clone());
+        self.refuse_temporary_move(Some(&tbl), target)?;
+        let cat = self.active_catalog();
         let bare = bare_of(&tbl);
         let moved = cat
             .in_this_database(&qualified_key(target, bare))
@@ -62,6 +65,7 @@ impl Engine {
         args: Option<&[String]>,
         schema: &str,
     ) -> Result<QueryResult, EngineError> {
+        self.refuse_temporary_move(None, schema)?;
         if !self.active_catalog().schema_exists(schema) {
             return Err(crate::schema_acl::schema_missing(schema));
         }
@@ -74,6 +78,21 @@ impl Engine {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),
         })
+    }
+
+    /// PostgreSQL 18.6 moves nothing into the session's temporary
+    /// namespace (`target`) or out of it (the relation stored at `key`).
+    fn refuse_temporary_move(&self, key: Option<&str>, target: &str) -> Result<(), EngineError> {
+        let into = target == "pg_temp" || self.made_temp_namespace().as_deref() == Some(target);
+        let out_of =
+            key.is_some_and(|k| bare_of(k).starts_with(spg_storage::Catalog::TEMP_NAME_MARKER));
+        if into || out_of {
+            return Err(EngineError::Raised {
+                sqlstate: "0A000".into(),
+                message: String::from("cannot move objects into or out of temporary schemas"),
+            });
+        }
+        Ok(())
     }
 
     fn key_in(&self, schema: &str, bare: &str) -> String {
@@ -113,6 +132,8 @@ impl Engine {
                 name: String::from(name),
             })
         })?;
+        self.refuse_temporary_move(Some(&key), schema)?;
+        let cat = self.active_catalog();
         let bare = String::from(bare_of(&key));
         let new_key = self.key_in(schema, &bare);
         if new_key == key {

@@ -15,6 +15,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::Expr;
+use spg_sql::namespace::bare_of;
 use spg_storage::shown_relname;
 use spg_storage::{Catalog, ColumnSchema, Row, StorageError, Value};
 
@@ -72,6 +73,21 @@ pub(crate) fn resolve_foreign_key(
                 name: fk.parent_table.clone(),
             })
         })?;
+        // a temporary table and a permanent one never reference each other
+        let temp = |k: &str| bare_of(k).starts_with(Catalog::TEMP_NAME_MARKER);
+        if !mysql && temp(local_table_name) != temp(&parent_table.schema().name) {
+            let (from, to) = if temp(local_table_name) {
+                ("temporary", "temporary")
+            } else {
+                ("permanent", "permanent")
+            };
+            return Err(EngineError::Raised {
+                sqlstate: "42P16".into(),
+                message: alloc::format!(
+                    "constraints on {from} tables may reference only {to} tables"
+                ),
+            });
+        }
         (
             parent_table.schema().columns.as_slice(),
             fk.parent_table.as_str(),
@@ -1363,30 +1379,24 @@ fn uc_probe_choice<'t>(
         // v7.39.4 — a locale-collated tree cannot answer this probe, and
         // answering it wrongly ADMITS A DUPLICATE.
         //
-        // Measured on the corpus under the collation the image ships
-        // with (`LANG=en_US.utf8`): `code TEXT NOT NULL UNIQUE`, insert
-        // `'a'`, insert `'a'` again — accepted, and the table then holds
-        // two rows both `'a'` in a column declared UNIQUE. Under byte
-        // order the same file rejects the second row, which is why every
-        // run of this corpus so far said the constraint held.
+        // Measured on the corpus under the collation the image ships with (`LANG=en_US.utf8`):
+        // `code TEXT NOT NULL UNIQUE`, insert `'a'`, insert `'a'` again — accepted, and the table
+        // then holds two rows both `'a'` in a column declared UNIQUE. Under byte order the same
+        // file rejects the second row, which is why every run of this corpus so far said the
+        // constraint held.
         //
-        // Such a tree is keyed by ICU sort keys the engine produces, and
-        // is EMPTY until a refresh fills it. `lookup_eq` of a RAW value
-        // therefore answers "no locators" either way — the chooser reads
-        // that as the most selective candidate, takes it, and the
-        // conflicting row is never compared. Declining sends the
-        // constraint down the whole-table fold, which folds through
-        // `collated_key_cell` and is what ran before the probe existed.
+        // Such a tree is keyed by ICU sort keys the engine produces, and is EMPTY until a refresh
+        // fills it. `lookup_eq` of a RAW value therefore answers "no locators" either way — the
+        // chooser reads that as the most selective candidate, takes it, and the conflicting row is
+        // never compared. Declining sends the constraint down the whole-table fold, which folds
+        // through `collated_key_cell` and is what ran before the probe existed.
         //
-        // This is the same rule the read paths already keep in
-        // `Table::index_for_column`: an index whose keys cannot answer
-        // the question must not stand in for one that can.
-        // 9.0.3 — a tree built under a locale collation is probed with
-        // the sample's sort key, and only once it is filled
-        // (`unique_probe_key`). v7.39.4 declined such a tree outright:
-        // probed with the RAW value, an unfilled or sort-keyed tree
-        // answers "no locators", the chooser took that as the most
-        // selective candidate, and a duplicate `'a'` was admitted.
+        // This is the same rule the read paths already keep in `Table::index_for_column`: an index
+        // whose keys cannot answer the question must not stand in for one that can. 9.0.3 — a tree
+        // built under a locale collation is probed with the sample's sort key, and only once it is
+        // filled (`unique_probe_key`). v7.39.4 declined such a tree outright: probed with the RAW
+        // value, an unfilled or sort-keyed tree answers "no locators", the chooser took that as the
+        // most selective candidate, and a duplicate `'a'` was admitted.
         let Some(ik) = sample
             .get(col)
             .and_then(|v| unique_probe_key(table, idx, col, mysql, v))
@@ -1418,19 +1428,16 @@ fn uc_probe_guards(
     if nulls_not_distinct || columns.is_empty() {
         return None;
     }
-    // v7.39 (round 365, M4 P3) — under the folding MySQL dialect the
-    // btree probe can't be used: it looks a candidate up by its RAW
-    // leading value, so `'a'` and `'A'` (byte-distinct, fold-equal) never
-    // meet. Fall to the whole-table fold path, exactly as a
-    // CaseInsensitive column already does below.
+    // v7.39 (round 365, M4 P3) — under the folding MySQL dialect the btree probe can't be used: it
+    // looks a candidate up by its RAW leading value, so `'a'` and `'A'` (byte-distinct, fold-equal)
+    // never meet. Fall to the whole-table fold path, exactly as a CaseInsensitive column already
+    // does below.
     let schema = table.schema();
     if mysql {
-        // 7.38.1 S7 (tpcc decomposition) — the blanket refusal made
-        // EVERY mysql-dialect INSERT fall to the whole-table fold
-        // (sampled: Value::clone + format! + HashMap<String> over 30k
-        // order_line rows, ~12x per TPC-C transaction). Case folding
-        // only ever touches string cells, so all-integer keys (all
-        // six TPC-C primary keys) probe the btree safely.
+        // 7.38.1 S7 (tpcc decomposition) — the blanket refusal made EVERY mysql-dialect INSERT fall
+        // to the whole-table fold (sampled: Value::clone + format! + HashMap<String> over 30k
+        // order_line rows, ~12x per TPC-C transaction). Case folding only ever touches string
+        // cells, so all-integer keys (all six TPC-C primary keys) probe the btree safely.
         let any_textual = columns.iter().any(|&i| {
             schema.columns.get(i).is_some_and(|c| {
                 matches!(
@@ -1455,9 +1462,8 @@ fn uc_probe_guards(
     if !collation_ok {
         return None;
     }
-    // r1018 — the per-column "does this type always produce an IndexKey"
-    // check moved to the chooser, which asks it of whichever column it is
-    // considering rather than only of the first.
+    // r1018 — the per-column "does this type always produce an IndexKey" check moved to the
+    // chooser, which asks it of whichever column it is considering rather than only of the first.
     Some(())
 }
 
@@ -1616,10 +1622,9 @@ pub(crate) fn enforce_uniqueness_inserts(
     mysql: bool,
     live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
-    // 9.0.3 — no rows, nothing to check. ON CONFLICT drops the rows that
-    // conflicted before this runs, and an empty batch has no sample to
-    // choose a probe with, so every `DO NOTHING` that hit folded the
-    // whole table for nothing: 38 ms on 100,000 rows.
+    // 9.0.3 — no rows, nothing to check. ON CONFLICT drops the rows that conflicted before this
+    // runs, and an empty batch has no sample to choose a probe with, so every `DO NOTHING` that hit
+    // folded the whole table for nothing: 38 ms on 100,000 rows.
     if constraints.is_empty() || rows.is_empty() {
         return Ok(());
     }
@@ -1630,27 +1635,21 @@ pub(crate) fn enforce_uniqueness_inserts(
         })
     })?;
     let schema = table.schema();
-    // v7.29 (mailrs round-23b) — set-based: ONE O(table) pass folds
-    // existing keys into a hash set, then each batch row is a probe
-    // + insert. The previous shape scanned the WHOLE table per
-    // inserted row (and earlier batch rows per row), which made
-    // bulk import O(n²) — a 104 MB dump extrapolated to ~1 hour
-    // (PG: 2 min). Collation folding (Phase 3.P0-45) and
-    // NULLS [NOT] DISTINCT semantics are unchanged: keys fold via
-    // collated_key_cell before encoding, NULL-bearing keys skip the
-    // set unless nulls_not_distinct.
+    // v7.29 (mailrs round-23b) — set-based: ONE O(table) pass folds existing keys into a hash set,
+    // then each batch row is a probe + insert. The previous shape scanned the WHOLE table per
+    // inserted row (and earlier batch rows per row), which made bulk import O(n²) — a 104 MB dump
+    // extrapolated to ~1 hour (PG: 2 min). Collation folding (Phase 3.P0-45) and NULLS [NOT]
+    // DISTINCT semantics are unchanged: keys fold via collated_key_cell before encoding,
+    // NULL-bearing keys skip the set unless nulls_not_distinct.
     for uc in constraints {
         let fold_key =
             |values: &[Value<'static>]| uniqueness_constraint_fold(uc, schema, mysql, values);
-        // v7.39 (round 166, attack A1) — btree probe instead of the
-        // per-statement O(table) fold when the constraint qualifies.
-        // The implicit PK/UNIQUE leading-column btree (create-table
-        // installs it) is maintained incrementally on every write, so
-        // a probe is O(log n) per row — this was the 6.3ms/row (94%)
-        // component of the r164 write losses.
-        // r1018 — the chooser needs a real row to count locators against.
-        // Take the first whose folded key carries no NULL, since a
-        // NULL-bearing key sits out of the constraint entirely.
+        // v7.39 (round 166, attack A1) — btree probe instead of the per-statement O(table) fold
+        // when the constraint qualifies. The implicit PK/UNIQUE leading-column btree (create-table
+        // installs it) is maintained incrementally on every write, so a probe is O(log n) per row —
+        // this was the 6.3ms/row (94%) component of the r164 write losses. r1018 — the chooser
+        // needs a real row to count locators against. Take the first whose folded key carries no
+        // NULL, since a NULL-bearing key sits out of the constraint entirely.
         let sample = rows
             .iter()
             .find(|r| !fold_key(r).iter().any(|v| matches!(v, Value::Null)))

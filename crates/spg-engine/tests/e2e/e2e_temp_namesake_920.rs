@@ -341,3 +341,84 @@ fn an_upsert_arbiter_is_public_ts() {
         ],
     );
 }
+
+#[test]
+fn temporary_and_permanent_tables_stay_apart() {
+    let mut e = Engine::new();
+    let temp_only =
+        "ERROR:  42P16: constraints on temporary tables may reference only temporary tables";
+    let perm_only =
+        "ERROR:  42P16: constraints on permanent tables may reference only permanent tables";
+    let no_move = "ERROR:  0A000: cannot move objects into or out of temporary schemas";
+    all(
+        &mut e,
+        &[
+            ("CREATE TABLE pr (id int PRIMARY KEY)", ""),
+            ("CREATE TEMP TABLE tp (id int PRIMARY KEY)", ""),
+            ("CREATE TEMP TABLE t1 (a int REFERENCES pr)", temp_only),
+            ("CREATE TABLE p1 (a int REFERENCES tp)", perm_only),
+            ("CREATE TEMP TABLE t2 (a int)", ""),
+            (
+                "ALTER TABLE t2 ADD FOREIGN KEY (a) REFERENCES pr",
+                temp_only,
+            ),
+            ("CREATE TABLE p2 (a int)", ""),
+            (
+                "ALTER TABLE p2 ADD FOREIGN KEY (a) REFERENCES tp",
+                perm_only,
+            ),
+            ("CREATE TEMP TABLE t3 (a int REFERENCES tp)", ""),
+            ("CREATE SCHEMA mv", ""),
+            ("ALTER TABLE tp SET SCHEMA mv", no_move),
+            ("ALTER TABLE pr SET SCHEMA pg_temp", no_move),
+            ("CREATE TEMP SEQUENCE tsq", ""),
+            ("ALTER SEQUENCE tsq SET SCHEMA mv", no_move),
+            ("CREATE TEMP VIEW tv AS SELECT 1", ""),
+            ("ALTER VIEW tv SET SCHEMA mv", no_move),
+            ("CREATE SEQUENCE psq", ""),
+            ("ALTER SEQUENCE psq SET SCHEMA pg_temp", no_move),
+            ("ALTER TABLE pr SET SCHEMA mv", ""),
+        ],
+    );
+    // the session's namespace by its own name too
+    let own = run(&mut e, "SELECT pg_my_temp_schema()::regnamespace");
+    assert!(own.starts_with("pg_temp_"), "{own}");
+    assert_eq!(
+        run(&mut e, &format!("ALTER TABLE mv.pr SET SCHEMA {own}")),
+        no_move
+    );
+}
+
+#[test]
+fn a_temporary_tables_index_and_sequences_are_listed_as_temporary() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            (
+                "CREATE TEMP TABLE r1 (id serial PRIMARY KEY, b int, g int GENERATED ALWAYS AS IDENTITY)",
+                "",
+            ),
+            ("CREATE INDEX i1 ON r1 (b)", ""),
+            ("ALTER TABLE r1 RENAME CONSTRAINT r1_pkey TO r1_pk", ""),
+            (
+                "ALTER TABLE r1 RENAME CONSTRAINT nosuch TO x",
+                "ERROR:  42704: constraint \"nosuch\" for table \"r1\" does not exist",
+            ),
+            (
+                "SELECT string_agg(relname || ':' || relpersistence::text, ' ' ORDER BY relname) FROM pg_class \
+                 WHERE relname IN ('i1', 'r1_pk', 'r1', 'r1_id_seq', 'r1_g_seq')",
+                "i1:t r1:t r1_g_seq:t r1_id_seq:t r1_pk:t",
+            ),
+            (
+                "SELECT pg_get_serial_sequence('r1', 'id'), pg_get_serial_sequence('r1', 'g')",
+                "pg_temp.r1_id_seq|pg_temp.r1_g_seq",
+            ),
+            ("CREATE TEMP TABLE \"Q x\" (id serial)", ""),
+            (
+                "SELECT pg_get_serial_sequence('\"Q x\"', 'id')",
+                "pg_temp.\"Q x_id_seq\"",
+            ),
+        ],
+    );
+}
