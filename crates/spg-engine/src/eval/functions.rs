@@ -2081,26 +2081,22 @@ fn apply_builtin_arms(
         | ids::pg_replication_slot_advance => Err(EvalError::TypeMismatch {
             detail: alloc::format!("{name}() is not supported"),
         }),
-        // Logical-decoding consumers — SETOF change streams +
-        // message emission. SPG's replication protocol RFC
-        // (MAGIC_SUB/MAGIC_REPL) owns the real semantics; NULL
-        // keeps wal2json/debezium-style probe queries parseable.
+        // Logical-decoding consumers — SETOF change streams + message emission. SPG's replication
+        // protocol RFC (MAGIC_SUB/MAGIC_REPL) owns the real semantics; NULL keeps
+        // wal2json/debezium-style probe queries parseable.
         ids::pg_logical_slot_get_changes
         | ids::pg_logical_slot_peek_changes
         | ids::pg_logical_slot_get_binary_changes
         | ids::pg_logical_slot_peek_binary_changes => Ok(Value::Null),
-        // pg_logical_emit_message(transactional, prefix, content) —
-        // writes a message WAL record, returns its LSN. SPG's WAL
-        // has no message record type; return the same '0/0' text
-        // LSN as the pg_current_wal_lsn family.
+        // pg_logical_emit_message(transactional, prefix, content) — writes a message WAL record,
+        // returns its LSN. SPG's WAL has no message record type; return the same '0/0' text LSN as
+        // the pg_current_wal_lsn family.
         ids::pg_logical_emit_message => {
             Ok(Value::text::<String>("0/0".into()))
         }
-        // Collation versioning — SPG collates via Rust's Unicode
-        // tables, so the actual version is the Unicode version we
-        // ship (aligned with unicode_version() at 15.0). Never
-        // reports a mismatch warning because there is exactly one
-        // collation provider.
+        // Collation versioning — SPG collates via Rust's Unicode tables, so the actual version is
+        // the Unicode version we ship (aligned with unicode_version() at 15.0). Never reports a
+        // mismatch warning because there is exactly one collation provider.
         ids::pg_collation_actual_version
         | ids::pg_database_collation_actual_version => {
             match args.first() {
@@ -2108,17 +2104,14 @@ fn apply_builtin_arms(
                 _ => Ok(Value::text::<String>("15.0".into())),
             }
         }
-        // pg_import_system_collations(schema) — count of collations
-        // imported from the OS. SPG has a single builtin provider;
-        // nothing to import → 0.
+        // pg_import_system_collations(schema) — count of collations imported from the OS. SPG has a
+        // single builtin provider; nothing to import → 0.
         ids::pg_import_system_collations => Ok(Value::Int(0)),
-        // Trigger-function names that appear in CREATE TRIGGER
-        // statements from pg_dump. Calling them directly as scalars
-        // (some ORMs probe existence this way) returns NULL.
-        // v7.39 (round 637) — PG REFUSES these when they are called as a
-        // scalar, and says which manager should have called them. The NULL
-        // here was for ORM existence probes, but an ORM probing PG gets the
-        // error, so the error is what matching PG means. Messages measured:
+        // Trigger-function names that appear in CREATE TRIGGER statements from pg_dump. Calling
+        // them directly as scalars (some ORMs probe existence this way) returns NULL. v7.39 (round
+        // 637) — PG REFUSES these when they are called as a scalar, and says which manager should
+        // have called them. The NULL here was for ORM existence probes, but an ORM probing PG gets
+        // the error, so the error is what matching PG means. Messages measured:
         //
         //   tsvector_update_trigger: not fired by trigger manager
         //   suppress_redundant_updates_trigger: must be called as trigger
@@ -2133,12 +2126,10 @@ fn apply_builtin_arms(
         ids::suppress_redundant_updates_trigger => Err(EvalError::TypeMismatch {
             detail: "suppress_redundant_updates_trigger: must be called as trigger".into(),
         }),
-        // pg_nextoid(rel, col, index) — binary-upgrade-only oid
-        // allocator; binary_upgrade_* setters are pg_upgrade
-        // internals. NULL keeps pg_upgrade-generated dumps moving.
-        // v8.0 — `pg_nextoid` is NOT in this group's return type: PG
-        // types it `oid`, the ten setters below `void`. They were one
-        // arm answering NULL for both.
+        // pg_nextoid(rel, col, index) — binary-upgrade-only oid allocator; binary_upgrade_* setters
+        // are pg_upgrade internals. NULL keeps pg_upgrade-generated dumps moving. v8.0 —
+        // `pg_nextoid` is NOT in this group's return type: PG types it `oid`, the ten setters below
+        // `void`. They were one arm answering NULL for both.
         ids::pg_nextoid => Ok(Value::Null),
         ids::binary_upgrade_set_next_pg_type_oid
         | ids::binary_upgrade_set_next_array_pg_type_oid
@@ -14964,6 +14955,15 @@ fn apply_builtin_arms(
         // canonical `pg_get_expr(adbin, adrelid) FROM pg_attrdef` form just
         // returns the first argument. A NULL / non-text first arg → NULL.
         ids::pg_get_expr => match args.first() {
+            // a partition's bound, its instants in the session's zone
+            Some(Value::Text(s))
+                if s.starts_with("FOR VALUES")
+                    && let Some(cat) = ctx.catalog
+                    && let Some(oid) = oid_arg(args.get(1))
+                    && let Some(b) = crate::system_catalog::relpartbound_shown(cat, oid, ctx) =>
+            {
+                Ok(Value::text(b))
+            }
             // names qualified as the search path needs, re-rendered only then
             Some(Value::Text(s)) => {
                 if let Some(cat) = ctx.catalog
@@ -15076,7 +15076,7 @@ fn apply_builtin_arms(
             };
             let def = match id {
                 ids::pg_get_partkeydef => crate::system_catalog::partkey_def_text(cat, oid),
-                _ => crate::system_catalog::partition_constraint_def(cat, oid),
+                _ => crate::system_catalog::partition_constraint_shown(cat, oid, ctx),
             };
             Ok(def.map_or(Value::Null, Value::text))
         }

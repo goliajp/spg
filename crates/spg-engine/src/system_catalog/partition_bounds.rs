@@ -9,11 +9,27 @@ use spg_storage::{Catalog, DataType, PartitionBound, PartitionKind, PartitionRol
 
 use super::relation_key_for_oid;
 
+/// How an instant of a timestamptz bound is written: in UTC where a
+/// catalog stores it, in the session's zone and DateStyle where it is shown.
+pub(crate) type Instant<'a> = &'a dyn Fn(i64) -> String;
+
+/// An instant as the session shows a timestamptz: its zone's offset at
+/// that instant, in its DateStyle.
+fn shown_at(us: i64, ctx: &crate::eval::EvalContext<'_>) -> String {
+    let abbr = ctx.session_tz_abbrev_at(us);
+    let off = ctx.session_tz_offset_at(us);
+    crate::eval::format_timestamptz_tz(us, &ctx.render_style, off, abbr.as_deref())
+}
+
 /// One bound value in PostgreSQL's literal form. A temporal bound may be
 /// held as an instant, so the key column's type decides the spelling; an
 /// integer prints bare unless it is negative, a bigint and a smallint are
 /// always quoted.
-pub(crate) fn partition_bound_sql(b: &PartitionBound, key: Option<DataType>) -> String {
+pub(crate) fn partition_bound_sql(
+    b: &PartitionBound,
+    key: Option<DataType>,
+    at: Instant,
+) -> String {
     use PartitionBound as B;
     match b {
         B::MinValue => String::from("MINVALUE"),
@@ -28,7 +44,7 @@ pub(crate) fn partition_bound_sql(b: &PartitionBound, key: Option<DataType>) -> 
             Some(DataType::Timestamp) => {
                 alloc::format!("'{}'", crate::eval::format_timestamp(*us))
             }
-            _ => alloc::format!("'{}'", crate::eval::format_timestamptz(*us)),
+            _ => alloc::format!("'{}'", at(*us)),
         },
         B::Int(n) if *n < 0 => alloc::format!("'{n}'"),
         B::Int(n) => alloc::format!("{n}"),
@@ -40,10 +56,15 @@ pub(crate) fn partition_bound_sql(b: &PartitionBound, key: Option<DataType>) -> 
     }
 }
 
-/// A RANGE bound's values, one per key column, comma-separated.
+/// A RANGE bound's values, one per key column, comma-separated, in UTC.
 pub(crate) fn range_bound_list_sql(bounds: &[PartitionBound], types: &[DataType]) -> String {
+    range_bound_list_sql_at(bounds, types, &crate::eval::format_timestamptz)
+}
+
+/// A RANGE bound's values, one per key column, comma-separated.
+fn range_bound_list_sql_at(bounds: &[PartitionBound], types: &[DataType], at: Instant) -> String {
     let items: Vec<String> = (bounds.iter().enumerate())
-        .map(|(i, b)| partition_bound_sql(b, types.get(i).copied()))
+        .map(|(i, b)| partition_bound_sql(b, types.get(i).copied(), at))
         .collect();
     items.join(", ")
 }
@@ -65,7 +86,11 @@ pub(crate) fn key_types(cat: &Catalog, parent: &str) -> Vec<DataType> {
 }
 
 /// `pg_class.relpartbound` of a partition; `None` for anything else.
-pub(crate) fn relpartbound_text(cat: &Catalog, role: &PartitionRole) -> Option<String> {
+pub(crate) fn relpartbound_text(
+    cat: &Catalog,
+    role: &PartitionRole,
+    at: Instant,
+) -> Option<String> {
     Some(match role {
         PartitionRole::Parent { .. } | PartitionRole::Inherits { .. } => return None,
         PartitionRole::Range {
@@ -76,8 +101,8 @@ pub(crate) fn relpartbound_text(cat: &Catalog, role: &PartitionRole) -> Option<S
             let types = key_types(cat, parent_name);
             alloc::format!(
                 "FOR VALUES FROM ({}) TO ({})",
-                range_bound_list_sql(lower, &types),
-                range_bound_list_sql(upper, &types)
+                range_bound_list_sql_at(lower, &types, at),
+                range_bound_list_sql_at(upper, &types, at)
             )
         }
         PartitionRole::List {
@@ -85,7 +110,10 @@ pub(crate) fn relpartbound_text(cat: &Catalog, role: &PartitionRole) -> Option<S
             values,
         } => {
             let key = key_types(cat, parent_name).first().copied();
-            let items: Vec<String> = values.iter().map(|v| partition_bound_sql(v, key)).collect();
+            let items: Vec<String> = values
+                .iter()
+                .map(|v| partition_bound_sql(v, key, at))
+                .collect();
             alloc::format!("FOR VALUES IN ({})", items.join(", "))
         }
         PartitionRole::Hash {
@@ -93,6 +121,28 @@ pub(crate) fn relpartbound_text(cat: &Catalog, role: &PartitionRole) -> Option<S
         } => alloc::format!("FOR VALUES WITH (modulus {modulus}, remainder {remainder})"),
         PartitionRole::Default { .. } => String::from("DEFAULT"),
     })
+}
+
+/// `pg_get_expr(relpartbound, oid)` of the partition `oid` as the session
+/// shows it; `None` for anything else.
+pub(crate) fn relpartbound_shown(
+    cat: &Catalog,
+    oid: i64,
+    ctx: &crate::eval::EvalContext<'_>,
+) -> Option<String> {
+    let t = cat.get(&relation_key_for_oid(cat, oid)?)?;
+    relpartbound_text(cat, t.schema().partition_role.as_ref()?, &|us| {
+        shown_at(us, ctx)
+    })
+}
+
+/// `pg_get_partition_constraintdef(oid)` as the session shows it.
+pub(crate) fn partition_constraint_shown(
+    cat: &Catalog,
+    oid: i64,
+    ctx: &crate::eval::EvalContext<'_>,
+) -> Option<String> {
+    super::partition_constraint_def(cat, oid, &|us| shown_at(us, ctx))
 }
 
 /// `pg_get_partkeydef(oid)`: `RANGE (a, b)` and the like; `None` when the

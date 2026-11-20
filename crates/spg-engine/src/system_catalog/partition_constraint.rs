@@ -10,17 +10,18 @@ use core::cmp::Ordering;
 
 use spg_storage::{Catalog, DataType, PartitionBound, PartitionRole};
 
-use super::partition_bounds::partition_bound_sql;
+use super::partition_bounds::{Instant, partition_bound_sql};
 use super::{relation_key_for_oid, relation_oid};
 
 /// A key column: as an operand of a comparison, by its own name, and its type.
-struct Key {
+struct Key<'a> {
     name: String,
     column: String,
     ty: DataType,
+    at: Instant<'a>,
 }
 
-pub(crate) fn partition_constraint_def(cat: &Catalog, oid: i64) -> Option<String> {
+pub(crate) fn partition_constraint_def(cat: &Catalog, oid: i64, at: Instant) -> Option<String> {
     let key = relation_key_for_oid(cat, oid)?;
     let role = cat.get(&key)?.schema().partition_role.clone()?;
     let parent = match &role {
@@ -30,7 +31,7 @@ pub(crate) fn partition_constraint_def(cat: &Catalog, oid: i64) -> Option<String
         | PartitionRole::Default { parent_name } => parent_name.clone(),
         _ => return None,
     };
-    let keys = keys_of(cat, &parent);
+    let keys = keys_of(cat, &parent, at);
     match &role {
         PartitionRole::Range { lower, upper, .. } => Some(and(range_parts(&keys, lower, upper))),
         PartitionRole::List { values, .. } => Some(list_qual(&keys[0], values)),
@@ -49,7 +50,7 @@ pub(crate) fn partition_constraint_def(cat: &Catalog, oid: i64) -> Option<String
     }
 }
 
-fn keys_of(cat: &Catalog, parent: &str) -> Vec<Key> {
+fn keys_of<'a>(cat: &Catalog, parent: &str, at: Instant<'a>) -> Vec<Key<'a>> {
     let Some(t) = cat.get(parent) else {
         return Vec::new();
     };
@@ -71,6 +72,7 @@ fn keys_of(cat: &Catalog, parent: &str) -> Vec<Key> {
                 name,
                 column: c.name.clone(),
                 ty: c.ty,
+                at,
             }
         })
         .collect()
@@ -78,7 +80,8 @@ fn keys_of(cat: &Catalog, parent: &str) -> Vec<Key> {
 
 /// A bound value as a typed constant: a non-negative integer bare, every
 /// other value quoted and labelled with its type.
-fn constant(b: &PartitionBound, ty: DataType) -> String {
+fn constant(b: &PartitionBound, key: &Key) -> String {
+    let ty = key.ty;
     let label = match (b, ty) {
         (PartitionBound::Int(n), _) if *n >= 0 => return alloc::format!("{n}"),
         (_, DataType::Int) => String::from("integer"),
@@ -90,7 +93,7 @@ fn constant(b: &PartitionBound, ty: DataType) -> String {
         (_, DataType::Varchar(n)) => alloc::format!("character varying({n})"),
         _ => String::from("text"),
     };
-    let quoted = partition_bound_sql(b, Some(ty));
+    let quoted = partition_bound_sql(b, Some(ty), key.at);
     let quoted = if quoted.starts_with('\'') {
         quoted
     } else {
@@ -130,11 +133,7 @@ fn range_parts(keys: &[Key], lower: &[PartitionBound], upper: &[PartitionBound])
         && crate::partition::bound_cmp(&lower[i], &upper[i]) == Ordering::Equal
     {
         let k = &keys[i];
-        parts.push(alloc::format!(
-            "({} = {})",
-            k.name,
-            constant(&lower[i], k.ty)
-        ));
+        parts.push(alloc::format!("({} = {})", k.name, constant(&lower[i], k)));
         i += 1;
     }
     if i < keys.len() {
@@ -155,7 +154,7 @@ fn side(keys: &[Key], bound: &[PartitionBound], j: usize, lower: bool) -> Option
     let mut disjuncts = Vec::new();
     for m in j..=last {
         let mut conj: Vec<String> = (j..m)
-            .map(|e| alloc::format!("({} = {})", keys[e].name, constant(&bound[e], keys[e].ty)))
+            .map(|e| alloc::format!("({} = {})", keys[e].name, constant(&bound[e], &keys[e])))
             .collect();
         let op = match (lower, m == last, max_after) {
             (true, true, false) => ">=",
@@ -167,7 +166,7 @@ fn side(keys: &[Key], bound: &[PartitionBound], j: usize, lower: bool) -> Option
         conj.push(alloc::format!(
             "({} {op} {})",
             k.name,
-            constant(&bound[m], k.ty)
+            constant(&bound[m], k)
         ));
         disjuncts.push(and(conj));
     }
@@ -176,9 +175,9 @@ fn side(keys: &[Key], bound: &[PartitionBound], j: usize, lower: bool) -> Option
 
 fn list_qual(key: &Key, values: &[PartitionBound]) -> String {
     let test = match values {
-        [one] => alloc::format!("({} = {})", key.name, constant(one, key.ty)),
+        [one] => alloc::format!("({} = {})", key.name, constant(one, key)),
         _ => {
-            let items: Vec<String> = values.iter().map(|v| constant(v, key.ty)).collect();
+            let items: Vec<String> = values.iter().map(|v| constant(v, key)).collect();
             alloc::format!("({} = ANY (ARRAY[{}]))", key.name, items.join(", "))
         }
     };

@@ -27,7 +27,10 @@ pub(crate) use monitoring_views::{
     synth_pg_replication_slots, synth_pg_stat_bgwriter, synth_pg_stat_io,
     synth_pg_stat_progress_analyze, synth_pg_stat_progress_vacuum, synth_pg_stat_replication,
 };
-pub(crate) use partition_bounds::{partkey_def_text, range_bound_list_sql, relpartbound_text};
+pub(crate) use partition_bounds::{
+    partition_constraint_shown, partkey_def_text, range_bound_list_sql, relpartbound_shown,
+    relpartbound_text,
+};
 pub(crate) use partition_constraint::partition_constraint_def;
 pub(crate) use partitioned::{pg_partitioned_table_schema, synth_pg_partitioned_table};
 mod catalog_acls;
@@ -3907,20 +3910,17 @@ pub(crate) fn synth_pg_class(
         let Some(name) = cat.listed_name(stored) else {
             continue;
         };
-        // v7.39 (round 526) — same witness as the table loop.
-        // 9.0.0 (C9) — a relation is TEMPORARY when its NAME carries the
-        // temp marker, not when its key differs from its name. The key
-        // differs for every relation in a schema too, so `sa.s` reported
-        // `relpersistence = t` — and a temporary relation in a non-temp
-        // schema is a contradiction `pg_dump` does not survive: it
-        // segfaulted on the sequence.
+        // v7.39 (round 526) — same witness as the table loop. 9.0.0 (C9) — a relation is TEMPORARY
+        // when its NAME carries the temp marker, not when its key differs from its name. The key
+        // differs for every relation in a schema too, so `sa.s` reported `relpersistence = t` — and
+        // a temporary relation in a non-temp schema is a contradiction `pg_dump` does not survive:
+        // it segfaulted on the sequence.
         let is_temp =
             spg_sql::namespace::bare_of(stored).starts_with(spg_storage::Catalog::TEMP_NAME_MARKER);
-        // 9.0.1 (C9) — the KEY, not the name a client reads. Two
-        // relations in two schemas share one name, and resolving by
-        // name handed BOTH of them the first one's oid: `pg_class`
-        // published two rows under one oid, which stops `pg_dump`
-        // outright (`query returned 2 rows instead of one`).
+        // 9.0.1 (C9) — the KEY, not the name a client reads. Two relations in two schemas share one
+        // name, and resolving by name handed BOTH of them the first one's oid: `pg_class` published
+        // two rows under one oid, which stops `pg_dump` outright (`query returned 2 rows instead of
+        // one`).
         let Some(seq_oid) = relation_oid(cat, stored) else {
             continue;
         };
@@ -4153,7 +4153,7 @@ fn splice_pg_class_v18_row(
         relation_key_for_oid(cat, oid)
             .and_then(|k| cat.get(&k))
             .and_then(|t| t.schema().partition_role.as_ref())
-            .and_then(|role| relpartbound_text(cat, role))
+            .and_then(|role| relpartbound_text(cat, role, &crate::eval::format_timestamptz))
             .map_or(Value::Null, Value::text),
     );
     row.values
