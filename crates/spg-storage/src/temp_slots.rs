@@ -26,6 +26,26 @@ impl Catalog {
         }
     }
 
+    /// The key `pg_temp.x` (or the session's own `pg_temp_N.x`) stands for:
+    /// `x` in the session's temporary namespace, and only there; a session
+    /// with none yet gets a key nothing is stored under.
+    pub(crate) fn temp_alias(&self, key: &str) -> Option<String> {
+        if !spg_sql::namespace::is_qualified(key) {
+            return None;
+        }
+        let (schema, name) = spg_sql::namespace::split_key(key);
+        let prefix = self.names().temp_prefix.clone();
+        let own = prefix.as_deref().and_then(|p| {
+            let n = p.strip_prefix(Self::TEMP_NAME_MARKER)?.strip_suffix("__")?;
+            Some(alloc::format!("pg_temp_{n}"))
+        });
+        if schema != "pg_temp" && own.as_deref() != Some(schema) {
+            return None;
+        }
+        let prefix = prefix.unwrap_or_else(|| alloc::format!("{}-__", Self::TEMP_NAME_MARKER));
+        Some(alloc::format!("{prefix}{name}"))
+    }
+
     pub(crate) fn write_temp_slots(&self, out: &mut Vec<u8>) {
         write_u32(
             out,

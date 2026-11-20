@@ -58,4 +58,74 @@ impl Engine {
             }
         }
     }
+
+    /// A name written in `pg_temp` (or the session's own `pg_temp_N`) is a
+    /// temporary relation's: the schema comes off, and the caller makes it
+    /// temporary, as `CREATE TABLE pg_temp.t` is `CREATE TEMP TABLE t` on PostgreSQL.
+    pub(crate) fn take_temp_schema(&self, name: &mut String, qualified: &mut bool) -> bool {
+        if !spg_sql::namespace::is_qualified(name) {
+            return false;
+        }
+        let (schema, bare) = spg_sql::namespace::split_key(name);
+        if schema != "pg_temp" && self.made_temp_namespace().as_deref() != Some(schema) {
+            return false;
+        }
+        *name = String::from(bare);
+        *qualified = false;
+        true
+    }
+
+    /// Does a view body read one of the session's temporary relations? Such
+    /// a view is temporary itself on PostgreSQL 18.6, whatever CREATE said:
+    /// SPG kept it after the relation it read was gone with the session.
+    pub(crate) fn view_reads_temp(&self, body: &spg_sql::ast::SelectStatement) -> bool {
+        let mut sel = body.clone();
+        super::view_dependents::key_relations(&mut sel, self.active_catalog());
+        let mut found = false;
+        crate::qualify::for_each_relation_ref(&mut sel, &[], &mut |t, ctes| {
+            found |= !ctes.contains(&t.name)
+                && spg_sql::namespace::bare_of(&t.name)
+                    .starts_with(spg_storage::Catalog::TEMP_NAME_MARKER);
+        });
+        found
+    }
+
+    /// PostgreSQL's notice for a view made temporary by what it reads.
+    pub(crate) fn note_temporary_view(&mut self, name: &str) {
+        let bare = spg_sql::namespace::bare_of(name);
+        self.notice(alloc::format!("view \"{bare}\" will be a temporary view"));
+    }
+
+    /// Only a relation goes in the temporary namespace here: a function,
+    /// type or other object written in `pg_temp` is refused, where it was
+    /// made permanent in a schema of that name, outliving the session.
+    pub(crate) fn refuse_pg_temp_object(stmt: &spg_sql::ast::Statement) -> Result<(), EngineError> {
+        use spg_sql::ast::Statement as S;
+        let (name, kind) = match stmt {
+            S::CreateAggregate { name, .. } => (name.as_str(), "aggregates"),
+            S::CreateCollation { name, .. } => (name.as_str(), "collations"),
+            S::CreateConversion { name, .. } => (name.as_str(), "conversions"),
+            S::CreateDomain(s) => (s.name.as_str(), "domains"),
+            S::CreateFunction(s) => (s.name.as_str(), "functions"),
+            S::CreateOperator(s) => (s.name.as_str(), "operators"),
+            S::CreateStatistics {
+                name: Some(name), ..
+            } => (name.as_str(), "statistics objects"),
+            S::CreateTsConfig { name, .. } => (name.as_str(), "text search configurations"),
+            S::CreateTsDictionary { name, .. } => (name.as_str(), "text search dictionaries"),
+            S::CreateType(s) => (s.name.as_str(), "types"),
+            _ => return Ok(()),
+        };
+        let schema = match name.split_once(spg_sql::namespace::SEP) {
+            Some((schema, _)) => schema,
+            None => name.split_once('.').map_or("", |(schema, _)| schema),
+        };
+        if schema == "pg_temp" || schema.starts_with("pg_temp_") {
+            return Err(EngineError::Raised {
+                sqlstate: "0A000".into(),
+                message: alloc::format!("temporary {kind} are not supported"),
+            });
+        }
+        Ok(())
+    }
 }

@@ -101,7 +101,10 @@ impl Catalog {
     /// Whether `name` is a built-in schema or one made in the session's
     /// database.
     pub fn schema_exists(&self, name: &str) -> bool {
-        is_builtin_schema(name) || self.schemas.contains(self.schema_key(name).as_ref())
+        // `pg_temp` is the session's temporary namespace, whatever its number
+        is_builtin_schema(name)
+            || name == "pg_temp"
+            || self.schemas.contains(self.schema_key(name).as_ref())
     }
 
     /// v7.17.0 Phase 1.6 — register a new schema. Errors if the

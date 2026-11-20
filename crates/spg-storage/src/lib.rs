@@ -3742,9 +3742,8 @@ pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
         | DataType::BigInt
         | DataType::Date
         | DataType::Timestamp
-        // `timestamptz` keys exactly as `timestamp` does: both hold the
-        // same i64 of UTC microseconds, and the zone lives in the
-        // column's type rather than in the value.
+        // `timestamptz` keys exactly as `timestamp` does: both hold the same i64 of UTC
+        // microseconds, and the zone lives in the column's type rather than in the value.
         | DataType::Timestamptz
         | DataType::Time
         | DataType::TimeTz
@@ -3754,9 +3753,8 @@ pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
         // which is how it compares.
         DataType::Text | DataType::Varchar(_) | DataType::Char(_) => true,
         DataType::Bool | DataType::Uuid => true,
-        // Exact decimal, through the canonical `NumericKey` that makes
-        // `1.5` and `1.50` one key. Safe as a component only since
-        // `compose_multi_key` began keying by COLUMN TYPE.
+        // Exact decimal, through the canonical `NumericKey` that makes `1.5` and `1.50` one key.
+        // Safe as a component only since `compose_multi_key` began keying by COLUMN TYPE.
         DataType::Numeric { .. } => true,
         // bytea orders by plain byte comparison, which is `Vec<u8>`'s.
         DataType::Bytes => true,
@@ -3764,9 +3762,8 @@ pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
         // a key whose comparison may decline to answer.
         DataType::Float | DataType::Real => false,
 
-        // Object identifiers and `name` reach storage as values
-        // `IndexKey::from_value` returns `None` for. Not a decision
-        // about the type — a statement about the key form it has.
+        // Object identifiers and `name` reach storage as values `IndexKey::from_value` returns
+        // `None` for. Not a decision about the type — a statement about the key form it has.
         DataType::Name | DataType::Xid | DataType::Xid8 | DataType::Oid => false,
         // Documents and the semi-structured family: PostgreSQL serves
         // these with GIN, not with a B-tree over the whole value.
@@ -6917,7 +6914,7 @@ impl Catalog {
     /// [`Self::get_written`], which reaches only the path.
     fn resolve_index(&self, name: &str) -> Option<usize> {
         self.resolve_index_strict(name).or_else(|| {
-            let key = Self::in_database(self.names().database.as_deref(), name);
+            let key = self.in_this_database(name);
             self.by_name.get(key.as_ref()).copied()
         })
     }
@@ -6944,7 +6941,7 @@ impl Catalog {
         // database: a relation another database owns is not reachable
         // from here, which is what `CREATE DATABASE` means.
         if spg_sql::namespace::is_qualified(name) {
-            let key = Self::in_database(db, name);
+            let key = self.in_this_database(name);
             return self.by_name.get(key.as_ref()).copied();
         }
         // …and an unqualified one along the search path, as PostgreSQL does.
@@ -7845,6 +7842,9 @@ impl Catalog {
     /// why nothing existing is re-keyed.
     #[must_use]
     pub fn in_this_database<'a>(&self, key: &'a str) -> alloc::borrow::Cow<'a, str> {
+        if let Some(temp) = self.temp_alias(key) {
+            return alloc::borrow::Cow::Owned(temp);
+        }
         Self::in_database(self.names().database.as_deref(), key)
     }
 

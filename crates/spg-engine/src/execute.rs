@@ -730,11 +730,9 @@ impl Engine {
         stmt: &Statement,
     ) -> Result<(Vec<u32>, Vec<ColumnSchema>), EngineError> {
         if let Statement::Select(s) = stmt {
-            // The catalog `describe_prepared` will answer against, chosen
-            // the same way, so the check and the shape are taken from one
-            // view of the world. A system view the engine cannot
-            // materialise fails here with the message the read path gives
-            // it.
+            // The catalog `describe_prepared` will answer against, chosen the same way, so the
+            // check and the shape are taken from one view of the world. A system view the engine
+            // cannot materialise fails here with the message the read path gives it.
             let staged = if crate::system_catalog::select_references_meta_view(s) {
                 Some(self.meta_view_catalog(s)?)
             } else {
@@ -868,17 +866,14 @@ impl Engine {
         self.install_statement_names();
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
-        // v7.38 Epic P (panic isolation) — Slice 3: route this read-only
-        // prepared-SELECT hot path (pgwire `Execute` with no bound params)
-        // through the SAME `catch_unwind` firewall as the write paths. A
-        // panic in `exec_select_cancel` is caught inside the engine and
-        // returned as `EngineError::Internal`, so it never unwinds through
-        // the caller's engine `RwLock` write guard (poisoning it) or aborts
-        // the process. This path is read-only, so the firewall's
-        // `discard_tx_on_panic` is a no-op (no shadow / writer version to
-        // drop) — exactly right: nothing to roll back, just catch + survive.
-        // `exec_select_cancel` materialises its `QueryResult` synchronously,
-        // so the whole result is produced inside the catch (statement
+        // v7.38 Epic P (panic isolation) — Slice 3: route this read-only prepared-SELECT hot path
+        // (pgwire `Execute` with no bound params) through the SAME `catch_unwind` firewall as the
+        // write paths. A panic in `exec_select_cancel` is caught inside the engine and returned as
+        // `EngineError::Internal`, so it never unwinds through the caller's engine `RwLock` write
+        // guard (poisoning it) or aborts the process. This path is read-only, so the firewall's
+        // `discard_tx_on_panic` is a no-op (no shadow / writer version to drop) — exactly right:
+        // nothing to roll back, just catch + survive. `exec_select_cancel` materialises its
+        // `QueryResult` synchronously, so the whole result is produced inside the catch (statement
         // boundary only — no per-row cost).
         #[cfg(feature = "std")]
         let result = self.catch_stmt_panic(|s| s.exec_select_cancel(stmt, cancel));
@@ -942,21 +937,18 @@ impl Engine {
                     "transaction read-write mode must be set before any query".into(),
                 ));
             }
-            // PG's third rule, and its own wording. Measured:
-            // `BEGIN; SELECT 1; SET TRANSACTION DEFERRABLE` ->
-            // 25001. Unlike the read/write half this refuses in
-            // BOTH directions, which is why it is not gated on
-            // the current value.
+            // PG's third rule, and its own wording. Measured: `BEGIN; SELECT 1; SET TRANSACTION
+            // DEFERRABLE` -> 25001. Unlike the read/write half this refuses in BOTH directions,
+            // which is why it is not gated on the current value.
             if modes.deferrable.is_some() {
                 return Err(EngineError::Unsupported(
                     "SET TRANSACTION [NOT] DEFERRABLE must be called before any query".into(),
                 ));
             }
         }
-        // inside an open savepoint PostgreSQL refuses ISOLATION LEVEL and
-        // [NOT] DEFERRABLE (25001, each its own sentence), accepts READ
-        // ONLY, and refuses READ WRITE in a read-only block; the snapshot
-        // rule above goes first, as PostgreSQL checks it first
+        // inside an open savepoint PostgreSQL refuses ISOLATION LEVEL and [NOT] DEFERRABLE (25001,
+        // each its own sentence), accepts READ ONLY, and refuses READ WRITE in a read-only block;
+        // the snapshot rule above goes first, as PostgreSQL checks it first
         let in_subtransaction = self
             .current_tx
             .and_then(|tx_id| self.tx_catalogs.get(&tx_id))
@@ -1010,12 +1002,10 @@ impl Engine {
             }
         }
         let isolation = self.sess().current_isolation_level;
-        // v7.37.17 (Phase E2) — inside an open tx, switching to
-        // RR/SER BEFORE the first query freezes the tx's view by
-        // caching a snapshot now (PG allows the switch until the
-        // first query; the RC rebase keys off cached_snapshot).
-        // Switching (back) to RC/RU clears it so the rebase
-        // resumes.
+        // v7.37.17 (Phase E2) — inside an open tx, switching to RR/SER BEFORE the first query
+        // freezes the tx's view by caching a snapshot now (PG allows the switch until the first
+        // query; the RC rebase keys off cached_snapshot). Switching (back) to RC/RU clears it so
+        // the rebase resumes.
         if let Some(tx_id) = self.current_tx
             && self.tx_catalogs.contains_key(&tx_id)
         {
@@ -1084,9 +1074,8 @@ impl Engine {
                 if canon.iter().any(|(c, ..)| (*c).eq_ignore_ascii_case(n)) {
                     continue;
                 }
-                // ...nor the two pushed above with live values. PG has
-                // rows for both, so without this `SHOW ALL` returned 400
-                // where PG returns 398, with two names twice.
+                // ...nor the two pushed above with live values. PG has rows for both, so without
+                // this `SHOW ALL` returned 400 where PG returns 398, with two names twice.
                 if rows
                     .iter()
                     .take(1)
@@ -1100,9 +1089,8 @@ impl Engine {
                     Value::text(alloc::string::String::from(d)),
                 ]));
             }
-            // PG lists them in name order and a client reading `SHOW ALL`
-            // as a table sees that order; the two lists above are each
-            // sorted but interleave.
+            // PG lists them in name order and a client reading `SHOW ALL` as a table sees that
+            // order; the two lists above are each sorted but interleave.
             rows.sort_by_key(|r| match &r.values[0] {
                 Value::Text(t) => alloc::string::String::from(t.as_ref()),
                 other => alloc::format!("{other:?}"),
@@ -1151,21 +1139,17 @@ impl Engine {
 
         self.require_setting_readable(&name)?;
         let value: alloc::string::String = match name.to_ascii_lowercase().as_str() {
-            // v7.39 — the FOURTH surface, and the one my own count of
-            // this defect missed: `SHOW transaction_isolation` read the
-            // raw field, which outside a transaction is whatever the
-            // last one left rather than the session default. The pin
-            // found it, which is the argument for pinning agreement
-            // between surfaces instead of any one value.
+            // v7.39 — the FOURTH surface, and the one my own count of this defect missed: `SHOW
+            // transaction_isolation` read the raw field, which outside a transaction is whatever
+            // the last one left rather than the session default. The pin found it, which is the
+            // argument for pinning agreement between surfaces instead of any one value.
             "transaction_isolation" => {
                 alloc::string::String::from(self.current_isolation_level().as_pg_str())
             }
-            // v7.39 — measured on PG 18.6: `off` by default, `on` inside
-            // `BEGIN READ ONLY`, `on` outside any transaction once
-            // `default_transaction_read_only` is set, and `off` again
-            // after. Both report surfaces are wired in the same change;
-            // wiring one and leaving its sibling is the shape this
-            // version keeps finding.
+            // v7.39 — measured on PG 18.6: `off` by default, `on` inside `BEGIN READ ONLY`, `on`
+            // outside any transaction once `default_transaction_read_only` is set, and `off` again
+            // after. Both report surfaces are wired in the same change; wiring one and leaving its
+            // sibling is the shape this version keeps finding.
             "transaction_read_only" => {
                 alloc::string::String::from(if self.transaction_read_only() {
                     "on"
@@ -2331,7 +2315,8 @@ impl Engine {
                 "prepared transactions are disabled HINT: Set \"max_prepared_transactions\" \
                  to a nonzero value.",
             ))),
-            Statement::CreateTable(s) => {
+            Statement::CreateTable(mut s) => {
+                s.temporary |= self.take_temp_schema(&mut s.name, &mut s.name_qualified);
                 let (name, qualified) = (s.name.clone(), s.name_qualified);
                 let result = self.exec_create_table(s)?;
                 if let Some(key) = self
@@ -3233,20 +3218,35 @@ impl Engine {
                 if_exists,
                 cascade,
             } => self.exec_drop_function(kind, &items, if_exists, cascade),
-            Statement::CreateSequence(s) => self.exec_create_sequence(s),
+            Statement::CreateSequence(mut s) => {
+                s.temporary |= self.take_temp_schema(&mut s.name, &mut s.name_qualified);
+                self.exec_create_sequence(s)
+            }
             Statement::AlterSequence(s) => self.exec_alter_sequence(s),
             Statement::DropSequence {
                 names,
                 if_exists,
                 cascade,
             } => self.exec_drop_sequence(&names, if_exists, cascade),
-            Statement::CreateView(s) => self.exec_create_view(s),
+            Statement::CreateView(mut s) => {
+                // a view in pg_temp reading a temporary relation is noted as one that becomes temporary
+                if self.take_temp_schema(&mut s.name, &mut s.name_qualified) {
+                    if !s.temporary && self.view_reads_temp(&s.body) {
+                        self.note_temporary_view(&s.name);
+                    }
+                    s.temporary = true;
+                }
+                self.exec_create_view(s)
+            }
             Statement::DropView {
                 names,
                 if_exists,
                 cascade,
             } => self.exec_drop_view(&names, if_exists, cascade),
-            Statement::CreateMaterializedView(s) => {
+            Statement::CreateMaterializedView(mut s) => {
+                if s.as_plain_table {
+                    s.temporary |= self.take_temp_schema(&mut s.name, &mut s.name_qualified);
+                }
                 crate::maintenance_path::during(|| self.exec_create_materialized_view(s))
             }
             Statement::RefreshMaterializedView { name, with_data } => {

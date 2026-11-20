@@ -844,6 +844,7 @@ mod e2e_pg_stat_get_io_wal_checkpointer;
 mod e2e_pg_stat_reset;
 mod e2e_pg_stat_scan_probes;
 mod e2e_pg_stat_statements_support;
+mod e2e_pg_temp_names_920;
 mod e2e_pg_trgm_surface_900;
 mod e2e_pg_typeof_coverage;
 mod e2e_pg_typeof_unknown_literal_round116;

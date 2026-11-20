@@ -2102,11 +2102,9 @@ impl Engine {
         column: String,
         seq_name: Option<String>,
     ) -> Result<(), EngineError> {
-        // pg_dump's identity form names an IMPLICIT sequence
-        // (`… AS IDENTITY ( SEQUENCE NAME s … )`) that never
-        // gets its own CREATE SEQUENCE statement, while the
-        // data section still calls `setval(s, …)`. Make the
-        // sequence exist (idempotent) so those calls land.
+        // pg_dump's identity form names an IMPLICIT sequence (`… AS IDENTITY ( SEQUENCE NAME s …
+        // )`) that never gets its own CREATE SEQUENCE statement, while the data section still calls
+        // `setval(s, …)`. Make the sequence exist (idempotent) so those calls land.
         if let Some(seq) = seq_name {
             let _ = self.exec_create_sequence(spg_sql::ast::CreateSequenceStatement {
                 name: seq,
@@ -2121,10 +2119,8 @@ impl Engine {
         // v7.22 (round-13 T2) — pg_dump's serial/identity
         // spellings (`SET DEFAULT nextval(…)` / `ADD
         // GENERATED … AS IDENTITY`) lower here: flip the
-        // column's auto-increment flag so post-import
-        // INSERTs without an explicit value keep numbering
-        // (max+1 semantics; the dump's setval() calls are
-        // no-ops by construction).
+        // column's auto-increment flag so post-import INSERTs without an explicit value keep
+        // numbering (max+1 semantics; the dump's setval() calls are no-ops by construction).
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -2296,9 +2292,8 @@ impl Engine {
                 spg_sql::namespace::relname(tbl)
             )));
         }
-        // Schema rename first — even idempotent same-name
-        // rename (`ALTER TABLE t RENAME a TO a`) needs to
-        // be a no-op, not an error.
+        // Schema rename first — even idempotent same-name rename (`ALTER TABLE t RENAME a TO a`)
+        // needs to be a no-op, not an error.
         if old.eq_ignore_ascii_case(&new) {
             return Ok(());
         }
@@ -2349,9 +2344,8 @@ impl Engine {
             let pred = table.indices()[i].partial_predicate.clone();
             if let Some(src) = pred {
                 let rewritten = rewrite_column_in_source(&src, &old, &new)?;
-                // SAFETY: indices_mut would be cleanest, but
-                // partial_predicate is the only mutable field
-                // here; reach in via the public mut accessor.
+                // SAFETY: indices_mut would be cleanest, but partial_predicate is the only mutable
+                // field here; reach in via the public mut accessor.
                 table.set_partial_predicate(i, Some(rewritten));
             }
         }
@@ -2396,9 +2390,8 @@ impl Engine {
         &mut self,
         stmt: spg_sql::ast::AlterIndexStatement,
     ) -> Result<QueryResult, EngineError> {
-        // Translate the optional SQL-side encoding choice into the
-        // storage-side enum; the same SqlVecEncoding -> VecEncoding
-        // bridge `column_type_to_data_type` uses.
+        // Translate the optional SQL-side encoding choice into the storage-side enum; the same
+        // SqlVecEncoding -> VecEncoding bridge `column_type_to_data_type` uses.
         let spg_sql::ast::AlterIndexStatement {
             name: idx_name,
             target,
@@ -2468,11 +2461,10 @@ impl Engine {
                 modified_catalog: false,
             });
         }
-        // 9.0.0 — `ATTACH PARTITION <child index>`, which `pg_dump`
-        // writes after a partitioned table's index declaration. SPG
-        // derives a partition's index from the parent's TEMPLATE, so
-        // the attachment already holds by construction; both relations
-        // are still resolved, which is what PostgreSQL refuses on.
+        // 9.0.0 — `ATTACH PARTITION <child index>`, which `pg_dump` writes after a partitioned
+        // table's index declaration. SPG derives a partition's index from the parent's TEMPLATE, so
+        // the attachment already holds by construction; both relations are still resolved, which is
+        // what PostgreSQL refuses on.
         if let spg_sql::ast::AlterIndexTarget::AttachPartition { child_index } = &target {
             let cat = self.active_catalog();
             let declared = crate::system_catalog::catalog_indexes(cat);
@@ -5055,6 +5047,14 @@ impl Engine {
                 &dup,
                 self.sess().speaks_mysql,
             )));
+        }
+        // (the temporary branch below comes back here with the session's key)
+        let keyed_temp = spg_sql::namespace::bare_of(&s.name)
+            .starts_with(spg_storage::Catalog::TEMP_NAME_MARKER);
+        if !s.temporary && !keyed_temp && !self.sess().speaks_mysql && self.view_reads_temp(&s.body)
+        {
+            self.note_temporary_view(&s.name);
+            s.temporary = true;
         }
         // v7.39 (round 469) — same as the temporary sequence above: the
         // keyword parsed and was dropped, so the view was permanent and

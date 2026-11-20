@@ -419,6 +419,7 @@ impl Engine {
     /// The privilege gate every statement passes through; a superuser
     /// session skips it, as on PG.
     pub(crate) fn acl_check_statement(&self, stmt: &Statement) -> Result<(), EngineError> {
+        Self::refuse_pg_temp_object(stmt)?;
         if let Some((view, wanted)) = self.view_write_target(stmt) {
             self.require_view_write(view, wanted)?;
         }
@@ -545,8 +546,7 @@ impl Engine {
         }
         // a view's body reads with its owner's privileges
         let as_role = as_role.or_else(|| self.view_body_owner());
-        // Same rule as `acl_holds_as`: the session case keeps its own
-        // superuser test.
+        // Same rule as `acl_holds_as`: the session case keeps its own superuser test.
         let superuser = match as_role {
             Some(r) => self.role_is_superuser(r),
             None => self.is_superuser(),

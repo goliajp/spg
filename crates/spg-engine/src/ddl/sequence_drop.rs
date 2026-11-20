@@ -30,6 +30,10 @@ enum Then {
 
 /// `key` as a client reads it: bare when the search path reaches it so.
 pub(crate) fn shown_relation(cat: &spg_storage::Catalog, key: &str) -> String {
+    // the session's temporary namespace leads the path: its relations by name alone
+    if spg_sql::namespace::bare_of(key).starts_with(spg_storage::Catalog::TEMP_NAME_MARKER) {
+        return String::from(spg_storage::shown_relname(key));
+    }
     let (schema, bare) = spg_sql::namespace::split_key(key);
     if cat.path_key(bare).as_deref() == Some(key) {
         return String::from(bare);

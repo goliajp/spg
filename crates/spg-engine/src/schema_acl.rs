@@ -104,6 +104,11 @@ impl Engine {
             None => String::from(self.current_role()),
         };
         let name = name.unwrap_or_else(|| owner.clone());
+        if name.len() >= 3 && name[..3].eq_ignore_ascii_case("pg_") {
+            return Err(EngineError::Unsupported(alloc::format!(
+                "unacceptable schema name \"{name}\"\nDETAIL:  The prefix \"pg_\" is reserved for system schemas."
+            )));
+        }
         if self.active_catalog().schema_exists(&name) {
             if if_not_exists {
                 self.notice(alloc::format!("schema \"{name}\" already exists, skipping"));

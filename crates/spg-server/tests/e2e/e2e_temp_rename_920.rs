@@ -171,3 +171,33 @@ fn a_temporary_namesake_still_waits_for_public_ts_uncommitted_key() {
     );
     assert_eq!(ok(&mut a, "select count(*) from public.uw"), vec!["1"]);
 }
+
+/// A view over a temporary table, and one made in `pg_temp`, go with the
+/// session, as on PostgreSQL 18.6: SPG kept the first as a permanent view
+/// over a relation that was gone, past the session and a restart.
+#[test]
+fn a_view_over_a_temporary_table_goes_with_the_session() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "create temp table ta (id int)",
+        "create view v1 as select * from ta",
+        "create table pg_temp.tb (id int)",
+        "create view pg_temp.v2 as select 1 as one",
+    ] {
+        ok(&mut s, sql);
+    }
+    let listed = "select string_agg(relname || ':' || relpersistence::text, ' ' order by relname) \
+                  from pg_class where relname in ('ta', 'tb', 'v1', 'v2')";
+    assert_eq!(ok(&mut s, listed), vec!["ta:t tb:t v1:t v2:t"]);
+    drop(s);
+    let mut s = reconnect(&dir);
+    assert_eq!(
+        ok(
+            &mut s,
+            "select count(*) from pg_class where relname in ('ta', 'tb', 'v1', 'v2')"
+        ),
+        vec!["0"]
+    );
+}

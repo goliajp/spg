@@ -601,10 +601,9 @@ fn qualified_columns(alias: &str, cols: &[ColumnSchema]) -> Vec<ColumnSchema> {
         .collect()
 }
 
-// v7.28 (round-22) - intermediate-row ceiling: a join whose working set
-// explodes errors instead of eating the host (mailrs watched RSS climb
-// to 7 GiB of 15 before a manual restart). The ceiling is per join
-// STAGE, not per query.
+// v7.28 (round-22) - intermediate-row ceiling: a join whose working set explodes errors instead of
+// eating the host (mailrs watched RSS climb to 7 GiB of 15 before a manual restart). The ceiling is
+// per join STAGE, not per query.
 const MAX_JOIN_INTERMEDIATE_ROWS: usize = 4_000_000;
 
 /// v7.32 — the accumulating state of the deferred-join pipeline: one
@@ -670,9 +669,8 @@ impl<'a> JoinPipeline<'a> {
         self.consumed_cols += right_arity;
         self.offsets.push(self.consumed_cols);
         self.widths.push(right_arity);
-        // v7.37.43 (DISTA A-2) — extend the pos_to_src table for the
-        // new peer's column span. `as u16` truncation is safe: source
-        // counts in practice are O(small).
+        // v7.37.43 (DISTA A-2) — extend the pos_to_src table for the new peer's column span. `as
+        // u16` truncation is safe: source counts in practice are O(small).
         let k = (self.sources.len() - 1) as u16;
         for _ in 0..right_arity {
             self.pos_to_src.push(k);
@@ -720,25 +718,21 @@ fn extract_join_keys<'a>(
     mysql: bool,
 ) -> (
     Vec<(usize, usize)>,
-    // v7.39 (round 719) — the third member is the whole CONJUNCT the
-    // (left-pos, key-expr) pair came from, so the int-keyed lane can
-    // identify it in `residual` and drop the re-verification (see
+    // v7.39 (round 719) — the third member is the whole CONJUNCT the (left-pos, key-expr) pair came
+    // from, so the int-keyed lane can identify it in `residual` and drop the re-verification (see
     // `join_stage_hash`).
     Vec<(usize, &'a Expr, &'a Expr)>,
     // v7.39 (round 720) — the MIRROR: `<peer column> = <integer-only
     // expression over the joined left side>` (`ON b.id = a.id + 500000`,
-    // the shape the EXISTS pull-up emits). (peer-col pos, left expr,
-    // conjunct). Only the integer-only shape is collected — anything
-    // else keeps the residual path it has today.
+    // the shape the EXISTS pull-up emits). (peer-col pos, left expr, conjunct). Only the
+    // integer-only shape is collected — anything else keeps the residual path it has today.
     Vec<(usize, &'a Expr, &'a Expr)>,
     Vec<&'a Expr>,
-    // v7.38.14 — one entry per `eq_pairs` key: may this key's TEXT fold?
-    // Resolved once here from the two columns' declared collations, never
-    // per row, and read by BOTH the build side and the probe side. A mask
-    // consulted on one side only would scatter equal rows across buckets
-    // and stop the join matching entirely -- the trap 3b494b6e names for
-    // DISTINCT's hash and comparator.
-    // 9.0.0 — and whether the key compares as float8; see `JoinKeyMode`.
+    // v7.38.14 — one entry per `eq_pairs` key: may this key's TEXT fold? Resolved once here from
+    // the two columns' declared collations, never per row, and read by BOTH the build side and the
+    // probe side. A mask consulted on one side only would scatter equal rows across buckets and
+    // stop the join matching entirely -- the trap 3b494b6e names for DISTINCT's hash and
+    // comparator. 9.0.0 — and whether the key compares as float8; see `JoinKeyMode`.
     Vec<aggregate::JoinKeyMode>,
 ) {
     let mut eq_pairs: Vec<(usize, usize)> = Vec::new();
@@ -1177,7 +1171,12 @@ impl Engine {
                 // matched pairs (`filter_join_survivors` reapplies all of
                 // WHERE to the survivors)
                 let plain = j.table.unnest_expr.is_none() && j.table.as_of_segment.is_none();
-                if plain && let Some(t) = self.active_catalog().get(&j.table.name) {
+                // as written: `public.t` is not a temporary `t`
+                if plain
+                    && let Some(t) = self
+                        .active_catalog()
+                        .get_written(&j.table.name, j.table.qualified)
+                {
                     // v7.34 (B5 ledger) — cost guard for 169ef66's INL
                     // pushdown: when the peer table is tiny AND a WHERE
                     // conjunct pushes onto it, the v7.28 eager path
@@ -1217,7 +1216,7 @@ impl Engine {
                             kind: j.kind,
                             on: j.on.as_ref(),
                             lateral: None,
-                            join_table: Some(j.table.name.clone()),
+                            join_table: Some(t.schema().name.clone()),
                             where_preds: Vec::new(),
                         });
                         continue;
@@ -1229,7 +1228,8 @@ impl Engine {
                         kind: j.kind,
                         on: j.on.as_ref(),
                         lateral: None,
-                        join_table: Some(j.table.name.clone()),
+                        // the key the table resolved to, read back by key
+                        join_table: Some(t.schema().name.clone()),
                         where_preds: peer_preds[pidx].iter().map(|e| (*e).clone()).collect(),
                     });
                     continue;
@@ -1663,7 +1663,7 @@ impl Engine {
         if !(peer.eager_rows.is_none() && !eq_pairs.is_empty() && pipe.rows() <= INL_MAX_LEFT) {
             return Ok(false);
         }
-        let Some(table) = self.active_catalog().get(tname) else {
+        let Some(table) = self.active_catalog().get_by_key(tname) else {
             return Ok(false);
         };
         let Some(idx) = peer
@@ -1905,7 +1905,7 @@ impl Engine {
                 None => match peer
                     .join_table
                     .as_deref()
-                    .and_then(|n| self.active_catalog().get(n))
+                    .and_then(|n| self.active_catalog().get_by_key(n))
                 {
                     // a cold-bearing peer hashes through `Mixed`, keyed by
                     // its eq_pairs values, so any join column works
@@ -2711,14 +2711,14 @@ impl Engine {
                 let snap = self.current_snapshot();
                 let mut rows: Vec<Row<'static>> = self
                     .active_catalog()
-                    .get(tname)
+                    .get_by_key(tname)
                     .map(|t| t.scan_visible(&snap).map(|(_, r)| r.clone()).collect())
                     .unwrap_or_default();
                 // v7.36 — nested-loop fallback materialises the peer
                 // into `lazy_rows`. Append cold-tier rows so the fall-
                 // back stays correct after the force-eager-when-cold
                 // guard was lifted in `build_join_peers`.
-                if let Some(t) = self.active_catalog().get(tname)
+                if let Some(t) = self.active_catalog().get_by_key(tname)
                     && t.has_cold_rows_fast()
                 {
                     rows.extend(crate::constraints::iter_cold_rows_of_parent(
