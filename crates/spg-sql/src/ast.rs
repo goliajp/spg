@@ -2718,6 +2718,8 @@ pub enum TableConstraint {
         /// than building one, and `columns` is empty until the engine
         /// reads them off that index.
         using_index: Option<String>,
+        /// 9.2.0 — `INCLUDE (…)`: columns the key's index carries, not part of the key.
+        include: Vec<String>,
     },
     /// `UNIQUE (col1, col2, ...)`. Engine builds a BTree index
     /// named `<table>_<leading_col>_key` (single-column) or
@@ -2743,6 +2745,8 @@ pub enum TableConstraint {
         /// 9.0.0 — `ADD CONSTRAINT … UNIQUE USING INDEX <name>`; see
         /// `PrimaryKey::using_index`.
         using_index: Option<String>,
+        /// 9.2.0 — `INCLUDE (…)`; see `PrimaryKey::include`.
+        include: Vec<String>,
     },
     /// `CHECK (<expr>)`, a column's inline CHECK folded in. `not_valid` is the
     /// `NOT VALID` suffix: the rows already there are not checked, as PG does
@@ -3880,10 +3884,9 @@ impl Statement {
             // ask, so the test is what it does, not what it is called.
             Self::CompactColdSegments => Some("COMPACT COLD SEGMENTS"),
 
-            // Allowed: reads, transaction control, session state, cursors
-            // and the maintenance PG permits (REINDEX, measured). PREPARE,
-            // EXECUTE, CALL and DO pass here; the write inside is refused
-            // when it runs, as on PG.
+            // Allowed: reads, transaction control, session state, cursors and the maintenance PG
+            // permits (REINDEX, measured). PREPARE, EXECUTE, CALL and DO pass here; the write
+            // inside is refused when it runs, as on PG.
             Self::Explain { .. }
             | Self::CopyTo { .. }
             | Self::CopyToFile { .. }
@@ -4290,9 +4293,8 @@ impl fmt::Display for LimitExpr {
         match self {
             Self::Literal(n) => write!(f, "{n}"),
             Self::Placeholder(n) => write!(f, "${n}"),
-            // Parenthesised so the round-trip text re-parses as one
-            // row-count expression (`LIMIT (SELECT 4)`), which is also
-            // the only spelling `FETCH FIRST` accepts.
+            // Parenthesised so the round-trip text re-parses as one row-count expression (`LIMIT
+            // (SELECT 4)`), which is also the only spelling `FETCH FIRST` accepts.
             Self::Expr(e) => write!(f, "({e})"),
         }
     }
@@ -4693,9 +4695,8 @@ impl TableRef {
         &mut self,
         visit: &mut dyn FnMut(FromSlot<'_>) -> Result<(), E>,
     ) -> Result<(), E> {
-        // One callback rather than two, so a caller that needs the same
-        // state for both — every caller so far — does not have to lend
-        // it twice.
+        // One callback rather than two, so a caller that needs the same state for both — every
+        // caller so far — does not have to lend it twice.
         let Self {
             // Not expressions — named so the destructure stays total.
             token: _,
@@ -5762,11 +5763,10 @@ impl Statement {
     #[must_use]
     pub fn mysql_implicit_commit(&self) -> bool {
         match self {
-            // MySQL's documented exception, measured on MariaDB 11: a
-            // TEMPORARY table is not DDL for this purpose and does not
-            // commit. (Round 435 got this for free because the parser then
-            // lowered that spelling to `Statement::Empty`; round 436 made it
-            // a real CREATE TABLE, and the round-435 pin caught it.)
+            // MySQL's documented exception, measured on MariaDB 11: a TEMPORARY table is not DDL
+            // for this purpose and does not commit. (Round 435 got this for free because the parser
+            // then lowered that spelling to `Statement::Empty`; round 436 made it a real CREATE
+            // TABLE, and the round-435 pin caught it.)
             Self::CreateTable(c) => !c.temporary,
             // MySQL commits the open transaction and opens a fresh one.
             Self::Begin { .. }
@@ -5828,9 +5828,8 @@ impl Statement {
     pub fn is_readonly(&self) -> bool {
         match self {
             Statement::RenameTables(_) => false,
-            // v7.39 (round 288) — SET CONSTRAINTS changes transaction
-            // state, and IMMEDIATE can run the deferred checks there and
-            // then; writer-path.
+            // v7.39 (round 288) — SET CONSTRAINTS changes transaction state, and IMMEDIATE can run
+            // the deferred checks there and then; writer-path.
             Statement::SetConstraints { .. } => false,
             Statement::CreateCast(_) | Statement::DropCast(_) => false,
             Statement::CreateOperator(_)
@@ -5869,9 +5868,8 @@ impl Statement {
             // but they name a relation and PG refuses one that is not
             // there, so they are not read-only in the sense this asks.
             Statement::Maintain { .. } => false,
-            // v7.39 (round 277) — the prepared-statement surface is
-            // session state, like SET; writer-path so it lands on the
-            // engine that owns the session. EXECUTE may also run a
+            // v7.39 (round 277) — the prepared-statement surface is session state, like SET;
+            // writer-path so it lands on the engine that owns the session. EXECUTE may also run a
             // write, and its body is only known at execution time.
             Statement::Prepare { .. }
             | Statement::Execute { .. }
@@ -5908,11 +5906,9 @@ impl Statement {
             | Statement::ShowPublications
             | Statement::ShowSubscriptions
             | Statement::WaitForWalPosition { .. } => true,
-            // Everything else mutates catalog, statistics,
-            // session state, or transaction state — writer path.
-            // Listed explicitly so a new Statement variant fails
-            // the match exhaustiveness check and forces a
-            // classification decision at add-site.
+            // Everything else mutates catalog, statistics, session state, or transaction state —
+            // writer path. Listed explicitly so a new Statement variant fails the match
+            // exhaustiveness check and forces a classification decision at add-site.
             Statement::Empty
             // v7.39 (round 169) — VACUUM mutates storage (reclaims
             // tombstoned versions): writer path.
@@ -7378,9 +7374,8 @@ impl fmt::Display for CreateFunctionStatement {
         }
         write!(f, " LANGUAGE {} AS $$", self.language)?;
         match &self.body {
-            // 9.0.0 — the body deparses as the text it was written as,
-            // which is what `pg_dump` has to emit for the function to
-            // restore as itself.
+            // 9.0.0 — the body deparses as the text it was written as, which is what `pg_dump` has
+            // to emit for the function to restore as itself.
             FunctionBody::PlPgSql { src, .. } => f.write_str(src)?,
             FunctionBody::Raw(s) => f.write_str(s)?,
         }
@@ -7431,10 +7426,9 @@ impl fmt::Display for PlPgSqlBlock {
             }
         }
         f.write_str("END")?;
-        // The end label is optional to PostgreSQL, and rendering it
-        // keeps a labelled block re-parseable as the labelled block it
-        // was — `END` alone would silently drop the name `EXIT <label>`
-        // refers to.
+        // The end label is optional to PostgreSQL, and rendering it keeps a labelled block
+        // re-parseable as the labelled block it was — `END` alone would silently drop the name
+        // `EXIT <label>` refers to.
         if let Some(l) = &self.label {
             write!(f, " {l}")?;
         }
@@ -7829,10 +7823,9 @@ impl fmt::Display for CreateIndexStatement {
             (None, IndexMethod::Gin) => f.write_str("USING gin ")?,
             (None, IndexMethod::BTree) => {}
         }
-        // 9.0.0 — every key part with everything written on it, because
-        // this text is what replay re-parses: a part rendered without its
-        // expression, COLLATE, operator class or order is a different
-        // index after a restart.
+        // 9.0.0 — every key part with everything written on it, because this text is what replay
+        // re-parses: a part rendered without its expression, COLLATE, operator class or order is a
+        // different index after a restart.
         f.write_str("(")?;
         let parts = 1 + self.extra_columns.len();
         for i in 0..parts {
@@ -7907,9 +7900,8 @@ impl fmt::Display for CreateTableStatement {
             f.write_str("IF NOT EXISTS ")?;
         }
         write!(f, "{}", quote_ident(&self.name))?;
-        // v7.37.6-B — `PARTITION OF parent <bounds>` child form has
-        // no column list and no constraints; the table inherits its
-        // columns from the parent at engine-DDL time.
+        // v7.37.6-B — `PARTITION OF parent <bounds>` child form has no column list and no
+        // constraints; the table inherits its columns from the parent at engine-DDL time.
         if let Some(spec) = &self.partition_of {
             write!(
                 f,
@@ -7926,18 +7918,16 @@ impl fmt::Display for CreateTableStatement {
             }
             write!(f, "{col}")?;
         }
-        // v7.6.0 — render FK constraints in table-level form, after
-        // the column list. WAL replay round-trips through Display, so
-        // every FK must serialise here for replay to reconstruct the
-        // schema bit-for-bit.
+        // v7.6.0 — render FK constraints in table-level form, after the column list. WAL replay
+        // round-trips through Display, so every FK must serialise here for replay to reconstruct
+        // the schema bit-for-bit.
         for fk in &self.foreign_keys {
             f.write_str(", ")?;
             write!(f, "{fk}")?;
         }
-        // v7.13.0 — render table-level constraints (PRIMARY KEY /
-        // UNIQUE / CHECK) so WAL replay reconstructs them. Inline
-        // column-level UNIQUE / CHECK get lifted to this list at
-        // parse time, so emitting only here avoids double-counting.
+        // v7.13.0 — render table-level constraints (PRIMARY KEY / UNIQUE / CHECK) so WAL replay
+        // reconstructs them. Inline column-level UNIQUE / CHECK get lifted to this list at parse
+        // time, so emitting only here avoids double-counting.
         for tc in &self.table_constraints {
             f.write_str(", ")?;
             write!(f, "{tc}")?;
@@ -8124,9 +8114,8 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
             None => f.write_str("SET WITHOUT CLUSTER"),
         },
         AlterTableTarget::SetColumnAutoIncrement { column, seq_name } => {
-            // Round-trip-safe spelling: re-parsing this form lowers
-            // back to SetColumnAutoIncrement (the nextval default is
-            // how pg_dump says "serial").
+            // Round-trip-safe spelling: re-parsing this form lowers back to SetColumnAutoIncrement
+            // (the nextval default is how pg_dump says "serial").
             let seq = seq_name
                 .clone()
                 .unwrap_or_else(|| alloc::format!("{column}_seq"));
@@ -8285,10 +8274,24 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
     }
 }
 
+/// A key's ` INCLUDE (…)`, when it has one.
+fn write_include(f: &mut fmt::Formatter<'_>, include: &[String]) -> fmt::Result {
+    if include.is_empty() {
+        return Ok(());
+    }
+    let cols: Vec<String> = include.iter().map(|c| quote_ident(c)).collect();
+    write!(f, " INCLUDE ({})", cols.join(", "))
+}
+
 impl fmt::Display for TableConstraint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PrimaryKey { name, columns, .. } => {
+            Self::PrimaryKey {
+                name,
+                columns,
+                include,
+                ..
+            } => {
                 if let Some(n) = name {
                     write!(f, "CONSTRAINT {} ", quote_ident(n))?;
                 }
@@ -8299,12 +8302,14 @@ impl fmt::Display for TableConstraint {
                     }
                     f.write_str(&quote_ident(c))?;
                 }
-                f.write_str(")")
+                f.write_str(")")?;
+                write_include(f, include)
             }
             Self::Unique {
                 name,
                 columns,
                 nulls_not_distinct,
+                include,
                 ..
             } => {
                 if let Some(n) = name {
@@ -8321,7 +8326,8 @@ impl fmt::Display for TableConstraint {
                     }
                     f.write_str(&quote_ident(c))?;
                 }
-                f.write_str(")")
+                f.write_str(")")?;
+                write_include(f, include)
             }
             Self::Check {
                 name,
@@ -8364,9 +8370,8 @@ impl fmt::Display for TableConstraint {
                 f.write_str(")")
             }
             Self::FulltextIndex { name, columns } => {
-                // Mysqldump emits `FULLTEXT KEY name (cols)` —
-                // Display rounds back to that shape so dump
-                // replay reproduces the input verbatim.
+                // Mysqldump emits `FULLTEXT KEY name (cols)` — Display rounds back to that shape so
+                // dump replay reproduces the input verbatim.
                 f.write_str("FULLTEXT KEY ")?;
                 if let Some(n) = name {
                     write!(f, "{} ", quote_ident(n))?;
@@ -8428,9 +8433,8 @@ impl fmt::Display for ForeignKeyConstraint {
             }
             f.write_str(")")?;
         }
-        // Only render non-default actions to keep Display output
-        // close to user input. SPG's default is RESTRICT (matches
-        // SQL spec).
+        // Only render non-default actions to keep Display output close to user input. SPG's default
+        // is RESTRICT (matches SQL spec).
         if self.on_delete != FkAction::Restrict {
             write!(f, " ON DELETE {}", self.on_delete)?;
         }
@@ -8467,9 +8471,8 @@ impl fmt::Display for FkAction {
 
 impl fmt::Display for ColumnDef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // v7.30.1 (mailrs round-24 class audit) — the type position
-        // must re-parse to the same ColumnDef: a user-defined type
-        // reference and the MySQL inline ENUM / SET value lists all
+        // v7.30.1 (mailrs round-24 class audit) — the type position must re-parse to the same
+        // ColumnDef: a user-defined type reference and the MySQL inline ENUM / SET value lists all
         // lower `ty` to Text, so rendering `ty` lost them.
         write!(f, "{}", quote_ident(&self.name))?;
         if let Some(ut) = &self.user_type_ref {
@@ -8490,9 +8493,8 @@ impl fmt::Display for ColumnDef {
         if self.is_unsigned {
             f.write_str(" UNSIGNED")?;
         }
-        // v7.17.0 Phase 2.5 — render COLLATE for round-trippable
-        // DDL. Only emits when non-default so the typical output
-        // stays unchanged.
+        // v7.17.0 Phase 2.5 — render COLLATE for round-trippable DDL. Only emits when non-default
+        // so the typical output stays unchanged.
         match self.collation {
             Collation::Binary => {}
             Collation::CaseInsensitive => f.write_str(" COLLATE \"case_insensitive\"")?,
@@ -8506,10 +8508,9 @@ impl fmt::Display for ColumnDef {
         if !self.nullable {
             f.write_str(" NOT NULL")?;
         }
-        // v7.30.1 (mailrs round-24 class audit) — inline PRIMARY KEY
-        // is NOT lifted to a table-level constraint at parse time
-        // (unlike UNIQUE / CHECK), so the WAL round trip of a
-        // prepared CREATE TABLE silently dropped the primary key.
+        // v7.30.1 (mailrs round-24 class audit) — inline PRIMARY KEY is NOT lifted to a table-level
+        // constraint at parse time (unlike UNIQUE / CHECK), so the WAL round trip of a prepared
+        // CREATE TABLE silently dropped the primary key.
         if self.is_primary_key {
             f.write_str(" PRIMARY KEY")?;
         }
@@ -8518,9 +8519,8 @@ impl fmt::Display for ColumnDef {
         if self.on_update_runtime.is_some() {
             f.write_str(" ON UPDATE CURRENT_TIMESTAMP")?;
         }
-        // v7.37.7 — render GENERATED ALWAYS AS (…) STORED so WAL
-        // replay reconstructs the computed-column declaration. The
-        // expression sits inside a single set of parens; STORED is
+        // v7.37.7 — render GENERATED ALWAYS AS (…) STORED so WAL replay reconstructs the
+        // computed-column declaration. The expression sits inside a single set of parens; STORED is
         // the only variant the parser accepts.
         if let Some(gen_expr) = &self.generated_stored_expr {
             write!(f, " GENERATED ALWAYS AS ({gen_expr}) STORED")?;

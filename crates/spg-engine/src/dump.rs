@@ -93,7 +93,16 @@ impl Engine {
                     (true, false) => " DEFERRABLE",
                     (false, _) => "",
                 };
-                lines.push(format!("  {kind} ({}){timing}", cols.join(", ")));
+                let include: Vec<String> = (uc.included.iter())
+                    .filter_map(|&p| schema.columns.get(p))
+                    .map(|c| quote_ident(&c.name))
+                    .collect();
+                let include = if include.is_empty() {
+                    String::new()
+                } else {
+                    format!(" INCLUDE ({})", include.join(", "))
+                };
+                lines.push(format!("  {kind} ({}){include}{timing}", cols.join(", ")));
             }
             out.push_str(&format!(
                 "CREATE TABLE {} (\n{}\n);\n",

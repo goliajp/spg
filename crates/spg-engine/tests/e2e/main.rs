@@ -547,6 +547,7 @@ mod e2e_jsonpath_like_mac;
 mod e2e_jsonpath_modes_round235;
 mod e2e_kcu_dialect_v73911;
 mod e2e_key_deparse_920;
+mod e2e_key_include_920;
 mod e2e_keyword_alias_v7411;
 mod e2e_large_object_calls_per_row_920;
 mod e2e_large_object_functions_920;

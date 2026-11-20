@@ -398,16 +398,13 @@ fn is_vector_opclass_name(name: &str) -> bool {
             | "sq8_cosine_ops"
             | "sq8_l2_ops"
             | "sq8_ip_ops"
-            // pg_trgm — trigram operator class. SPG's GIN index
-            // already uses tsvector tokens; trigram-style LIKE
-            // pattern matching still routes through a sequential
-            // scan, but the opclass name is accepted so PG schemas
-            // load.
+            // pg_trgm — trigram operator class. SPG's GIN index already uses tsvector tokens;
+            // trigram-style LIKE pattern matching still routes through a sequential scan, but the
+            // opclass name is accepted so PG schemas load.
             | "gin_trgm_ops"
             | "gist_trgm_ops"
-            // PG built-in btree opclasses occasionally appear in
-            // pg_dump output for column types with multiple
-            // sort orders (text_pattern_ops, varchar_pattern_ops,
+            // PG built-in btree opclasses occasionally appear in pg_dump output for column types
+            // with multiple sort orders (text_pattern_ops, varchar_pattern_ops,
             // bpchar_pattern_ops).
             | "text_pattern_ops"
             | "varchar_pattern_ops"
@@ -539,10 +536,9 @@ pub fn parse_statement_noting(
 const WRITTEN_TOKEN: &str = "\u{1a}";
 
 fn shape_syntax_error(e: ParseError, input: &str, offsets: &[usize]) -> ParseError {
-    // 9.0.0 (N17) — an error from inside a PL/pgSQL body was already
-    // shaped against the BODY's own text; the outer token it now points
-    // at is the dollar-quoted string, and naming that would answer
-    // `syntax error at or near "$$"` for a fault four lines inside it.
+    // 9.0.0 (N17) — an error from inside a PL/pgSQL body was already shaped against the BODY's own
+    // text; the outer token it now points at is the dollar-quoted string, and naming that would
+    // answer `syntax error at or near "$$"` for a fault four lines inside it.
     if e.body_pos.is_some() {
         return e;
     }
@@ -620,9 +616,8 @@ fn offending_lexeme<'a>(input: &'a str, offsets: &[usize], token_pos: usize) -> 
     if seg.is_empty() {
         return None;
     }
-    // A quoted literal / identifier keeps its inner spaces; anything else
-    // ends at the first whitespace (the segment runs to the NEXT token's
-    // start, which may swallow a comment).
+    // A quoted literal / identifier keeps its inner spaces; anything else ends at the first
+    // whitespace (the segment runs to the NEXT token's start, which may swallow a comment).
     if seg.starts_with('\'') || seg.starts_with('"') || seg.starts_with('`') {
         Some(seg)
     } else {
@@ -891,11 +886,10 @@ mod frame_meter {
     extern crate std;
     use std::cell::Cell;
 
-    // Per-THREAD, not global. `cargo test` runs tests in parallel and
-    // plenty of them parse nested expressions, so shared statics get
-    // stack addresses from several threads at once and the subtraction
-    // below turns into noise — it read 229,772 bytes per level that way,
-    // while passing when the test was run on its own.
+    // Per-THREAD, not global. `cargo test` runs tests in parallel and plenty of them parse nested
+    // expressions, so shared statics get stack addresses from several threads at once and the
+    // subtraction below turns into noise — it read 229,772 bytes per level that way, while passing
+    // when the test was run on its own.
     std::thread_local! {
         static AT_LO: Cell<usize> = const { Cell::new(0) };
         static AT_HI: Cell<usize> = const { Cell::new(0) };
@@ -1349,13 +1343,11 @@ impl Parser {
     fn parse_prepare(&mut self) -> Result<Statement, ParseError> {
         let start = self.pos;
         self.advance(); // PREPARE
-        // v7.39 (round 278) — `PREPARE TRANSACTION '<gid>'` is 2PC, a
-        // different statement that happens to share the keyword. PG
-        // ships with `max_prepared_transactions = 0` and reports it
-        // this way; SPG has no prepared-transaction registry, so the
-        // same wording is the accurate answer rather than a dodge.
-        // Round 277 turned this from a silent no-op into a confusing
-        // "expected AS in PREPARE" parse error.
+        // v7.39 (round 278) — `PREPARE TRANSACTION '<gid>'` is 2PC, a different statement that
+        // happens to share the keyword. PG ships with `max_prepared_transactions = 0` and reports
+        // it this way; SPG has no prepared-transaction registry, so the same wording is the
+        // accurate answer rather than a dodge. Round 277 turned this from a silent no-op into a
+        // confusing "expected AS in PREPARE" parse error.
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("transaction")) {
             self.advance();
             let gid = match self.advance() {
@@ -1517,9 +1509,8 @@ impl Parser {
         self.advance(); // KILL
         let mut query_only = false;
         loop {
-            // CONNECTION is a reserved keyword token (it also opens
-            // `CREATE SUBSCRIPTION … CONNECTION '…'`), so it arrives as
-            // `Token::Connection` rather than a bare ident.
+            // CONNECTION is a reserved keyword token (it also opens `CREATE SUBSCRIPTION …
+            // CONNECTION '…'`), so it arrives as `Token::Connection` rather than a bare ident.
             if matches!(self.peek(), Token::Connection) {
                 self.advance();
                 break;
@@ -1624,10 +1615,9 @@ impl Parser {
                         self.advance();
                         let mut name = s;
                         let mut schema: Option<String> = None;
-                        // `SEQUENCE NAME public.groups_id_seq`.
-                        // 9.0.2 (C9) — the schema is kept: it is part of
-                        // the sequence's identity, and dropping it created
-                        // `sa`'s serial sequence in `public` on restore.
+                        // `SEQUENCE NAME public.groups_id_seq`. 9.0.2 (C9) — the schema is kept: it
+                        // is part of the sequence's identity, and dropping it created `sa`'s serial
+                        // sequence in `public` on restore.
                         while matches!(self.peek(), Token::Dot) {
                             self.advance();
                             if let Token::Ident(n) | Token::QuotedIdent(n) = self.advance() {
@@ -1707,12 +1697,10 @@ impl Parser {
                 });
             }
         };
-        // v7.14.0 — strip optional `<schema>.` prefix. PG dumps
-        // qualify every name with `public.` (and pg_catalog.* for
-        // functions); SPG is single-schema so we discard the
-        // prefix and return only the trailing ident. Same shape
-        // also handles MySQL `db.tbl` cross-database refs (SPG
-        // ignores the db part).
+        // v7.14.0 — strip optional `<schema>.` prefix. PG dumps qualify every name with `public.`
+        // (and pg_catalog.* for functions); SPG is single-schema so we discard the prefix and
+        // return only the trailing ident. Same shape also handles MySQL `db.tbl` cross-database
+        // refs (SPG ignores the db part).
         if matches!(self.peek(), Token::Dot) {
             self.advance();
             match self.advance() {
@@ -1809,10 +1797,9 @@ impl Parser {
 
     #[allow(clippy::too_many_lines)]
     fn parse_one_statement(&mut self) -> Result<Statement, ParseError> {
-        // v7.14.0 — empty / comment-only / semicolon-only input
-        // (after the lexer strips line + block + MySQL
-        // conditional comments) lands as Statement::Empty.
-        // pg_dump and mysqldump emit several wrappers that
+        // v7.14.0 — empty / comment-only / semicolon-only input (after the lexer strips line +
+        // block + MySQL conditional comments) lands as Statement::Empty. pg_dump and mysqldump emit
+        // several wrappers that
         // collapse to nothing after stripping (`/*!40101 SET …
         // */;`, blank lines between statements); the engine
         // returns CommandOk no-op so the dump loads cleanly.
@@ -1831,12 +1818,10 @@ impl Parser {
             if lc == "grant" || lc == "revoke" {
                 return self.parse_grant_or_revoke(lc == "grant");
             }
-            // v7.39 (round 277) — the SQL-level prepared-statement
-            // surface is REAL now. It used to be accepted and dropped
-            // on the theory that "real execution still happens via the
-            // extended-query flow" — true only for a driver that uses
-            // that flow; a plain SQL PREPARE / EXECUTE returned no
-            // rows at all.
+            // v7.39 (round 277) — the SQL-level prepared-statement surface is REAL now. It used to
+            // be accepted and dropped on the theory that "real execution still happens via the
+            // extended-query flow" — true only for a driver that uses that flow; a plain SQL
+            // PREPARE / EXECUTE returned no rows at all.
             if lc == "prepare" {
                 return self.parse_prepare();
             }
@@ -1846,11 +1831,10 @@ impl Parser {
             if lc == "deallocate" {
                 return self.parse_deallocate();
             }
-            // v7.39 (round 278) — `CALL <proc>(<args>)` used to be
-            // accepted and dropped, so an application's stored-procedure
-            // invocation reported success and did nothing. SPG has no
-            // procedure catalog, so every CALL names a procedure that
-            // does not exist — which is exactly what PG says.
+            // v7.39 (round 278) — `CALL <proc>(<args>)` used to be accepted and dropped, so an
+            // application's stored-procedure invocation reported success and did nothing. SPG has
+            // no procedure catalog, so every CALL names a procedure that does not exist — which is
+            // exactly what PG says.
             if lc == "call" {
                 return self.parse_call();
             }
@@ -1894,13 +1878,11 @@ impl Parser {
                     names: Vec::new(),
                 });
             }
-            // v7.39.2 — `USE <db>` is a real statement now, and only in
-            // the MySQL dialect. It used to be swallowed here with the
-            // dump noise, so `USE myapp; SELECT DATABASE()` answered the
-            // same constant it answered before — MySQL 9.7.2 answers
-            // `myapp`. PostgreSQL has no USE at all, and pg_dump does not
-            // emit one, but the swallow stays on that side: it was put
-            // there for restores and taking it away is not this defect.
+            // v7.39.2 — `USE <db>` is a real statement now, and only in the MySQL dialect. It used
+            // to be swallowed here with the dump noise, so `USE myapp; SELECT DATABASE()` answered
+            // the same constant it answered before — MySQL 9.7.2 answers `myapp`. PostgreSQL has no
+            // USE at all, and pg_dump does not emit one, but the swallow stays on that side: it was
+            // put there for restores and taking it away is not this defect.
             if lc == "use" {
                 if self.mysql_dialect {
                     self.advance();
@@ -13739,6 +13721,7 @@ impl Parser {
                 // inline UNIQUE and CHECKs become table constraints
                 if col.is_unique {
                     table_constraints.push(crate::ast::TableConstraint::Unique {
+                        include: Vec::new(),
                         using_index: None,
                         name: col.constraint_names.unique.clone(),
                         columns: alloc::vec![col.name.clone()],
@@ -14132,6 +14115,7 @@ impl Parser {
             // synthesises the name itself, but Display round-trip
             // benefits from preserving it.
             Ok(Some(crate::ast::TableConstraint::Unique {
+                include: Vec::new(),
                 using_index: None,
                 name: idx_name,
                 columns: cols,
@@ -14351,6 +14335,7 @@ impl Parser {
         // engine refuses it anywhere else.
         if let Some(index) = self.consume_using_index()? {
             return Ok(crate::ast::TableConstraint::PrimaryKey {
+                include: Vec::new(),
                 name: None,
                 columns: Vec::new(),
                 deferrable: false,
@@ -14359,16 +14344,27 @@ impl Parser {
             });
         }
         let columns = self.parse_paren_ident_list("PRIMARY KEY")?;
+        let include = self.parse_key_include()?;
         // v7.39 (round 711) — the trailer's values are CARRIED now; round
         // 621 consumed and dropped them (the storing half of F08).
         let (deferrable, initially_deferred) = self.consume_deferrable_clauses_timed()?;
         Ok(crate::ast::TableConstraint::PrimaryKey {
+            include,
             using_index: None,
             name: None,
             columns,
             deferrable,
             initially_deferred,
         })
+    }
+
+    /// `INCLUDE (col, …)` after a key's column list; empty when absent.
+    fn parse_key_include(&mut self) -> Result<Vec<String>, ParseError> {
+        if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("include")) {
+            return Ok(Vec::new());
+        }
+        self.advance(); // INCLUDE
+        self.parse_paren_ident_list("INCLUDE")
     }
 
     /// 9.0.0 — `USING INDEX <name>`, the tail of an `ADD CONSTRAINT`
@@ -14414,6 +14410,7 @@ impl Parser {
         // `parse_table_level_primary_key`.
         if let Some(index) = self.consume_using_index()? {
             return Ok(crate::ast::TableConstraint::Unique {
+                include: Vec::new(),
                 using_index: Some(index),
                 name: None,
                 columns: Vec::new(),
@@ -14424,8 +14421,10 @@ impl Parser {
             });
         }
         let columns = self.parse_paren_ident_list("UNIQUE")?;
+        let include = self.parse_key_include()?;
         let (deferrable, initially_deferred) = self.consume_deferrable_clauses_timed()?;
         Ok(crate::ast::TableConstraint::Unique {
+            include,
             using_index: None,
             name: None,
             columns,

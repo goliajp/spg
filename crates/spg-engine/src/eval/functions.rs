@@ -1921,9 +1921,8 @@ fn apply_builtin_arms(
             }
             match &args[0] {
                 Value::Null => Ok(Value::Null),
-                // v7.38.19 — an infinity is already justified, and the
-                // fields it carries are the extremes, so the arithmetic
-                // below would overflow on a value PostgreSQL hands back
+                // v7.38.19 — an infinity is already justified, and the fields it carries are the
+                // extremes, so the arithmetic below would overflow on a value PostgreSQL hands back
                 // unchanged.
                 Value::Interval { kind, .. } if !kind.is_finite() => Ok(Value::Interval {
                     months: 0,
@@ -1963,9 +1962,8 @@ fn apply_builtin_arms(
             }
             match &args[0] {
                 Value::Null => Ok(Value::Null),
-                // v7.38.19 — an infinity is already justified, and the
-                // fields it carries are the extremes, so the arithmetic
-                // below would overflow on a value PostgreSQL hands back
+                // v7.38.19 — an infinity is already justified, and the fields it carries are the
+                // extremes, so the arithmetic below would overflow on a value PostgreSQL hands back
                 // unchanged.
                 Value::Interval { kind, .. } if !kind.is_finite() => Ok(Value::Interval {
                     months: 0,
@@ -2005,14 +2003,12 @@ fn apply_builtin_arms(
         // SPG cannot import a snapshot (no SET TRANSACTION SNAPSHOT), so it
         // exports none
         ids::pg_export_snapshot => Ok(Value::Null),
-        // v7.39 (round 517) — `pg_visible_in_snapshot` used to answer TRUE
-        // for everything, with a comment reading "no MVCC-yet model". SPG
-        // has had MVCC since v7.37.15, and the stub outlived it: a caller
-        // probing a snapshot got "visible" for an id the snapshot excludes.
-        // It shares the real check with `txid_visible_in_snapshot` below —
-        // same function, PG just gives the two different argument types.
-        // the WAL file holding an LSN's byte, its 16 MB segments named as
-        // PG names them
+        // v7.39 (round 517) — `pg_visible_in_snapshot` used to answer TRUE for everything, with a
+        // comment reading "no MVCC-yet model". SPG has had MVCC since v7.37.15, and the stub
+        // outlived it: a caller probing a snapshot got "visible" for an id the snapshot excludes.
+        // It shares the real check with `txid_visible_in_snapshot` below — same function, PG just
+        // gives the two different argument types. the WAL file holding an LSN's byte, its 16 MB
+        // segments named as PG names them
         ids::pg_walfile_name => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(v) => match crate::wal_names::lsn_of(v) {
@@ -2046,21 +2042,18 @@ fn apply_builtin_arms(
             }
             Ok(Value::Bool(false))
         }
-        // v7.37.17 (17.6 siblings) — logging / config-file probes.
-        // psql \d + tools query these. SPG uses stderr for logs and
-        // env/CLI for config, so return NULL / empty text.
-        // no log collector writes a file, so there is none (PG answers NULL then)
+        // v7.37.17 (17.6 siblings) — logging / config-file probes. psql \d + tools query these. SPG
+        // uses stderr for logs and env/CLI for config, so return NULL / empty text. no log
+        // collector writes a file, so there is none (PG answers NULL then)
         ids::pg_current_logfile => Ok(Value::Null),
         ids::pg_ident_file_mappings => {
             Ok(Value::Null)
         }
-        // Replication-origin family — pg_recvlogical / pglogical
-        // probe. SPG has no logical replication yet.
-        // v8.0 — the six PG types `void` are split out below. They were
-        // in this arm, which comes FIRST and therefore won: the new arm
-        // was unreachable and `pg_typeof(pg_replication_origin_xact_reset())`
-        // still answered `unknown`. Caught by running the whole family
-        // against PG rather than the one function that started it.
+        // Replication-origin family — pg_recvlogical / pglogical probe. SPG has no logical
+        // replication yet. v8.0 — the six PG types `void` are split out below. They were in this
+        // arm, which comes FIRST and therefore won: the new arm was unreachable and
+        // `pg_typeof(pg_replication_origin_xact_reset())` still answered `unknown`. Caught by
+        // running the whole family against PG rather than the one function that started it.
         ids::pg_replication_origin_create
         | ids::pg_replication_origin_oid
         | ids::pg_replication_origin_progress
@@ -2078,14 +2071,11 @@ fn apply_builtin_arms(
         | ids::pg_replication_origin_xact_setup => Ok(Value::Void),
         // v7.39 (round 550) — replication-slot admin, for real.
         //
-        // The whole family answered NULL, with a note saying a
-        // scalar-surface NULL was fine. It was not: a setup script ran
-        // clean and created nothing, and
-        // `pg_drop_replication_slot('nosuchslot')` reported success
-        // where PG raises. The two that MAKE and UNMAKE a slot are
-        // handled by the caller against the catalog (they need &mut);
-        // reaching here means a read-only context, which is an error
-        // rather than a quiet NULL.
+        // The whole family answered NULL, with a note saying a scalar-surface NULL was fine. It was
+        // not: a setup script ran clean and created nothing, and
+        // `pg_drop_replication_slot('nosuchslot')` reported success where PG raises. The two that
+        // MAKE and UNMAKE a slot are handled by the caller against the catalog (they need &mut);
+        // reaching here means a read-only context, which is an error rather than a quiet NULL.
         ids::pg_copy_physical_replication_slot
         | ids::pg_copy_logical_replication_slot
         | ids::pg_replication_slot_advance => Err(EvalError::TypeMismatch {
@@ -14691,7 +14681,16 @@ fn apply_builtin_arms(
                         (true, false) => " DEFERRABLE",
                         (false, _) => "",
                     };
-                    return Ok(Value::text(alloc::format!("{kw} ({}){timing}", names.join(", "))));
+                    let cols = &t.schema().columns;
+                    let include = if uc.included.is_empty() {
+                        String::new()
+                    } else {
+                        let inc: alloc::vec::Vec<String> = (uc.included.iter())
+                            .filter_map(|p| cols.get(*p).map(|c| spg_sql::keywords::quote(&c.name)))
+                            .collect();
+                        alloc::format!(" INCLUDE ({})", inc.join(", "))
+                    };
+                    return Ok(Value::text(alloc::format!("{kw} ({}){include}{timing}", names.join(", "))));
                 }
                 for fk in t.schema().foreign_keys.iter() {
                     // v7.39 (round 290) — name the constraint the way

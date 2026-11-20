@@ -256,14 +256,11 @@ impl Engine {
             }
             let n = crate::auto_counter::pg_next_auto(t, pos, col, &floors, &mut cursors)?;
             // a value of the column's own type: `serial` is an integer, not a bigint
-            let range = |t: &str| EngineError::Unsupported(alloc::format!("{t} out of range"));
+            let r = |t: &str| EngineError::Unsupported(alloc::format!("{t} out of range"));
+            use spg_storage::DataType as D;
             out.push(match col.ty {
-                spg_storage::DataType::SmallInt => {
-                    Value::SmallInt(i16::try_from(n).map_err(|_| range("smallint"))?)
-                }
-                spg_storage::DataType::Int => {
-                    Value::Int(i32::try_from(n).map_err(|_| range("integer"))?)
-                }
+                D::SmallInt => Value::SmallInt(i16::try_from(n).map_err(|_| r("smallint"))?),
+                D::Int => Value::Int(i32::try_from(n).map_err(|_| r("integer"))?),
                 _ => Value::BigInt(n),
             });
         }
@@ -283,6 +280,7 @@ fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
     let columns = alloc::vec![column.name.clone()];
     if column.is_primary_key {
         Some(C::PrimaryKey {
+            include: Vec::new(),
             name: column.constraint_names.primary_key.clone(),
             columns,
             deferrable: column.constraint_deferrable,
@@ -291,6 +289,7 @@ fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
         })
     } else if column.is_unique {
         Some(C::Unique {
+            include: Vec::new(),
             name: column.constraint_names.unique.clone(),
             columns,
             nulls_not_distinct: column.unique_nulls_not_distinct,

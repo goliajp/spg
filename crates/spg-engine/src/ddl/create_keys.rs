@@ -63,3 +63,29 @@ pub(super) fn settle_pg_keys(
     }
     kept
 }
+
+/// The `INCLUDE (…)` column names of a primary key or unique constraint.
+pub(super) fn include_of(tc: &spg_sql::ast::TableConstraint) -> Vec<String> {
+    match tc {
+        spg_sql::ast::TableConstraint::PrimaryKey { include, .. }
+        | spg_sql::ast::TableConstraint::Unique { include, .. } => include.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Those names as positions among `columns`, refused as a key column is when missing.
+pub(super) fn include_positions(
+    names: &[String],
+    columns: &[ColumnSchema],
+) -> Result<Vec<usize>, crate::EngineError> {
+    names
+        .iter()
+        .map(|n| {
+            columns.iter().position(|c| c.name == *n).ok_or_else(|| {
+                crate::EngineError::Unsupported(alloc::format!(
+                    "column \"{n}\" named in key does not exist"
+                ))
+            })
+        })
+        .collect()
+}

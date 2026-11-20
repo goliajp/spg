@@ -217,12 +217,10 @@ fn enumerate_indexes(
             // v7.39.13 — the index says whether it is a constraint's,
             // and only then are the columns matched to find WHICH.
             //
-            // Matching on columns alone — by prefix in 7.39.12, by
-            // equality in the first cut of this — renamed
-            // `CREATE INDEX idx_d_a ON d (a)` to the name of the
-            // `UNIQUE (a)` beside it, and reported an expression index
-            // on `(a + 1)` as the primary key, because its stored
-            // column position is the key's.
+            // Matching on columns alone — by prefix in 7.39.12, by equality in the first cut of
+            // this — renamed `CREATE INDEX idx_d_a ON d (a)` to the name of the `UNIQUE (a)` beside
+            // it, and reported an expression index on `(a + 1)` as the primary key, because its
+            // stored column position is the key's.
             let exact = if idx.constraint_backing {
                 ucs.iter().position(|uc| uc.columns == columns)
             } else {
@@ -232,11 +230,9 @@ fn enumerate_indexes(
                 claimed[i] = true;
             }
             let uc = exact.map(|i| &ucs[i]);
-            // A constraint's index carries PostgreSQL's name for it.
-            // SPG generates `t_a_pkey_0_0` for an inline composite key;
-            // PostgreSQL calls that index `t_pkey`, and a schema reader
-            // matching names against `pg_constraint` finds nothing under
-            // the other spelling.
+            // A constraint's index carries PostgreSQL's name for it. SPG generates `t_a_pkey_0_0`
+            // for an inline composite key; PostgreSQL calls that index `t_pkey`, and a schema
+            // reader matching names against `pg_constraint` finds nothing under the other spelling.
             let name = uc.map_or_else(
                 || idx.name.clone(),
                 |u| {
@@ -254,7 +250,11 @@ fn enumerate_indexes(
                 name,
                 key_name: idx.name.clone(),
                 columns,
-                included: idx.included_columns.clone(),
+                // a constraint's index carries the constraint's INCLUDE columns
+                included: match uc {
+                    Some(u) if idx.included_columns.is_empty() => u.included.clone(),
+                    _ => idx.included_columns.clone(),
+                },
                 is_unique: idx.is_unique || uc.is_some(),
                 is_primary: uc.is_some_and(|u| u.is_primary_key),
                 am_oid: am_oid_of_index(idx),
@@ -307,7 +307,7 @@ fn enumerate_indexes(
                 key_name: name.clone(),
                 name,
                 columns: uc.columns.clone(),
-                included: Vec::new(),
+                included: uc.included.clone(),
                 is_unique: true,
                 is_primary: uc.is_primary_key,
                 am_oid: 403, // btree — what PostgreSQL builds for a key

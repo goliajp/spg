@@ -132,9 +132,8 @@ pub(crate) fn pg_unique_conname(
     if uc.is_primary_key {
         return alloc::format!("{tname}_pkey");
     }
-    let cols = uc
-        .columns
-        .iter()
+    // PostgreSQL names a key after its INCLUDE columns too
+    let cols = (uc.columns.iter().chain(&uc.included))
         .map(|&p| {
             t.schema()
                 .columns
@@ -3391,12 +3390,10 @@ pub(crate) const CONNECTED_DATABASE_OID: i64 = 16384;
 
 /// v7.39 (round 635) — pg_cast rows need an oid of their own. Above the
 /// index range so it cannot collide with a relation's.
-// 7.38.1 S5.1 — pg_cast rows are BUILTIN casts, and pg_dump decides
-// "user-defined, dump it" by `oid >= 16384` (FirstNormalObjectId).
-// The old 200_000 band exported every one of them as a CREATE CAST
-// statement (with bogus-value warnings for the method fields) that a
-// real PG would refuse to restore. 10_000 sits inside PG's reserved
-// band and clear of every real builtin-cast oid.
+// 7.38.1 S5.1 — pg_cast rows are BUILTIN casts, and pg_dump decides "user-defined, dump it" by `oid
+// >= 16384` (FirstNormalObjectId). The old 200_000 band exported every one of them as a CREATE CAST
+// statement (with bogus-value warnings for the method fields) that a real PG would refuse to
+// restore. 10_000 sits inside PG's reserved band and clear of every real builtin-cast oid.
 pub(crate) const OID_CAST_BASE: i64 = 10_000;
 pub(crate) const OID_SEQ_BASE: i64 = 300_000;
 /// v7.39 (round 542) — pg_trigger row oids.
@@ -3575,10 +3572,9 @@ fn pg_class_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("relispopulated", DataType::Bool, false),
         ColumnSchema::new("relreplident", DataType::Char1, false),
         ColumnSchema::new("relispartition", DataType::Bool, false),
-        // v7.39 (read01 round 57) — PG leaves relacl NULL while only the
-        // owner's implicit privileges apply, and materialises the aclitem
-        // array on the first GRANT. SPG now does the same for real (round 51
-        // hard-coded the NULL, because GRANT was a no-op).
+        // v7.39 (read01 round 57) — PG leaves relacl NULL while only the owner's implicit
+        // privileges apply, and materialises the aclitem array on the first GRANT. SPG now does the
+        // same for real (round 51 hard-coded the NULL, because GRANT was a no-op).
         ColumnSchema::new("relacl", DataType::AclItemArray, true),
     ]
 }
@@ -3590,19 +3586,16 @@ pub(crate) fn synth_pg_class(
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     use spg_storage::PartitionRole;
     let schema = pg_class_schema();
-    // v7.39 (round 541) — the six PG18 columns pg_class did not publish.
-    // `pg_dump`'s main relation query selects relfrozenxid, relminmxid
-    // and reloptions by name and stopped on the first one missing. The
-    // six are spliced in ONCE, at PG's own positions, rather than
-    // threaded through each of the four row-building loops below —
-    // twelve positional insertions into untyped value lists is how a
-    // column ends up one slot out.
+    // v7.39 (round 541) — the six PG18 columns pg_class did not publish. `pg_dump`'s main relation
+    // query selects relfrozenxid, relminmxid and reloptions by name and stopped on the first one
+    // missing. The six are spliced in ONCE, at PG's own positions, rather than threaded through
+    // each of the four row-building loops below — twelve positional insertions into untyped value
+    // lists is how a column ends up one slot out.
     let mut schema = schema;
     splice_pg_class_v18_schema(&mut schema);
     let mut rows: Vec<Row<'static>> = Vec::new();
-    // relname -> reloptions, for the views that carry a check option.
-    // PG stores it there and pg_dump reads it back out to decide
-    // whether to write WITH LOCAL/CASCADED CHECK OPTION.
+    // relname -> reloptions, for the views that carry a check option. PG stores it there and
+    // pg_dump reads it back out to decide whether to write WITH LOCAL/CASCADED CHECK OPTION.
     let mut view_reloptions: alloc::collections::BTreeMap<alloc::string::String, Vec<String>> =
         alloc::collections::BTreeMap::new();
     // `relhassubclass`: true for a partitioned or an inheritance parent;
@@ -3629,10 +3622,9 @@ pub(crate) fn synth_pg_class(
         .collect();
     for stored in cat.table_names() {
         let this_oid = table_oid(cat, &stored);
-        // 9.0.0 (C8) — a relation another database owns is not listed
-        // here. It was, and `pg_dump` read `pg_class` to decide what to
-        // lock, so a dump of one database answered
-        // `relation "c8t" does not exist` on its own LOCK statement.
+        // 9.0.0 (C8) — a relation another database owns is not listed here. It was, and `pg_dump`
+        // read `pg_class` to decide what to lock, so a dump of one database answered `relation
+        // "c8t" does not exist` on its own LOCK statement.
         if !cat.in_current_database(&stored) {
             continue;
         }
@@ -3642,22 +3634,18 @@ pub(crate) fn synth_pg_class(
         let Some(t) = cat.get_by_key(&stored) else {
             continue;
         };
-        // 9.0.0 (C9) — a relation is TEMPORARY when its NAME carries the
-        // temp marker, not when its key differs from its name. The key
-        // differs for every relation in a schema too, so `sa.s` reported
-        // `relpersistence = t` — and a temporary relation in a non-temp
-        // schema is a contradiction `pg_dump` does not survive: it
-        // segfaulted on the sequence.
+        // 9.0.0 (C9) — a relation is TEMPORARY when its NAME carries the temp marker, not when its
+        // key differs from its name. The key differs for every relation in a schema too, so `sa.s`
+        // reported `relpersistence = t` — and a temporary relation in a non-temp schema is a
+        // contradiction `pg_dump` does not survive: it segfaulted on the sequence.
         let is_temp = spg_sql::namespace::bare_of(&stored)
             .starts_with(spg_storage::Catalog::TEMP_NAME_MARKER);
         let schema_ref = t.schema();
-        // v7.39 (round 338, V64) — a MATERIALIZED VIEW is backed by a real
-        // table in SPG, and that showed through: it reported relkind 'r',
-        // so a tool listing `WHERE relkind = 'm'` found none of them and a
-        // migration tool would recreate it as a plain table.
-        // 9.0.2 (C9) — by the KEY, which is what the registry is keyed by:
-        // asking with the readable name reported a materialized view in a
-        // schema as an ordinary table (`relkind = r`), so `pg_dump` wrote
+        // v7.39 (round 338, V64) — a MATERIALIZED VIEW is backed by a real table in SPG, and that
+        // showed through: it reported relkind 'r', so a tool listing `WHERE relkind = 'm'` found
+        // none of them and a migration tool would recreate it as a plain table. 9.0.2 (C9) — by the
+        // KEY, which is what the registry is keyed by: asking with the readable name reported a
+        // materialized view in a schema as an ordinary table (`relkind = r`), so `pg_dump` wrote
         // `CREATE TABLE sa.mv` and no REFRESH.
         let relkind: &'static str = if cat.materialized_views().contains_key(&stored) {
             "m"
@@ -3677,10 +3665,9 @@ pub(crate) fn synth_pg_class(
         let relnatts = schema_ref.natts();
         // 9.2.0 — what ANALYZE, VACUUM or an index build measured; -1 until one has
         let size = t.estimates().heap;
-        // 9.0.0 — a partitioned parent holds no storage index, and its
-        // index DECLARATIONS are what `pg_dump` looks for once this says
-        // the relation has any. It read `false`, so the declaration was
-        // never written and a restore lost it.
+        // 9.0.0 — a partitioned parent holds no storage index, and its index DECLARATIONS are what
+        // `pg_dump` looks for once this says the relation has any. It read `false`, so the
+        // declaration was never written and a restore lost it.
         let has_index = !t.indices().is_empty()
             || matches!(
                 schema_ref.partitioned_as(),
@@ -3714,21 +3701,18 @@ pub(crate) fn synth_pg_class(
             Value::BigInt(0), // reltoastrelid (SPG no TOAST)
             Value::Bool(has_index),
             Value::Bool(false), // relisshared
-            // v7.39 (round 526) — 't' for a TEMPORARY relation. This was
-            // pinned 'p', so every temp table, view and sequence reported
-            // itself permanent: a tool listing temp objects found none,
-            // and one deciding what to dump saw them as dumpable. The
-            // witness is the one the resolver already uses — a temp
-            // relation is stored under a session-prefixed name, so its
-            // stored and listed names differ.
+            // v7.39 (round 526) — 't' for a TEMPORARY relation. This was pinned 'p', so every temp
+            // table, view and sequence reported itself permanent: a tool listing temp objects found
+            // none, and one deciding what to dump saw them as dumpable. The witness is the one the
+            // resolver already uses — a temp relation is stored under a session-prefixed name, so
+            // its stored and listed names differ.
             char1(persistence(is_temp, t.schema().unlogged)), // relpersistence
             char1(relkind),
             Value::SmallInt(relnatts),
             Value::SmallInt(i16::try_from(has_checks).unwrap_or(i16::MAX)),
-            // v7.39 (round 338, V64) — relhasrules for real. It was pinned
-            // false with the note "SPG has no rule system", which stopped
-            // being true when CREATE RULE landed; a matview carries its
-            // _RETURN rule in PG, so it reads true there too.
+            // v7.39 (round 338, V64) — relhasrules for real. It was pinned false with the note "SPG
+            // has no rule system", which stopped being true when CREATE RULE landed; a matview
+            // carries its _RETURN rule in PG, so it reads true there too.
             Value::Bool(
                 relkind == "m"
                     || cat
@@ -3748,32 +3732,27 @@ pub(crate) fn synth_pg_class(
             crate::acl::render_relacl(schema_ref).map_or(Value::Null, crate::acl::list::acl_value),
         ]));
     }
-    // v7.39 (round 338, V64) — a row PER VIEW (relkind 'v'). pg_class had
-    // NO view rows at all: `SELECT … FROM pg_class WHERE relname = '<view>'`
-    // came back empty, `WHERE relkind = 'v'` listed none, and every
-    // pg_class-anchored join for a view (pg_attribute, pg_rewrite,
-    // relacl lookups) dead-ended. PG's values, measured: relam 0,
-    // relfilenode 0 (a view has no storage), relpages 0, reltuples -1,
-    // relhasrules TRUE (the _RETURN rule), relreplident 'n'.
+    // v7.39 (round 338, V64) — a row PER VIEW (relkind 'v'). pg_class had NO view rows at all:
+    // `SELECT … FROM pg_class WHERE relname = '<view>'` came back empty, `WHERE relkind = 'v'`
+    // listed none, and every pg_class-anchored join for a view (pg_attribute, pg_rewrite, relacl
+    // lookups) dead-ended. PG's values, measured: relam 0, relfilenode 0 (a view has no storage),
+    // relpages 0, reltuples -1, relhasrules TRUE (the _RETURN rule), relreplident 'n'.
     for stored in cat.views_here() {
         let Some(vname) = cat.listed_name(stored) else {
             continue;
         };
-        // v7.39 (round 526) — a temp relation is stored under a
-        // session-prefixed name; that is the same witness the resolver uses.
-        // 9.0.0 (C9) — a relation is TEMPORARY when its NAME carries the
-        // temp marker, not when its key differs from its name. The key
-        // differs for every relation in a schema too, so `sa.s` reported
-        // `relpersistence = t` — and a temporary relation in a non-temp
-        // schema is a contradiction `pg_dump` does not survive: it
+        // v7.39 (round 526) — a temp relation is stored under a session-prefixed name; that is the
+        // same witness the resolver uses. 9.0.0 (C9) — a relation is TEMPORARY when its NAME
+        // carries the temp marker, not when its key differs from its name. The key differs for
+        // every relation in a schema too, so `sa.s` reported `relpersistence = t` — and a temporary
+        // relation in a non-temp schema is a contradiction `pg_dump` does not survive: it
         // segfaulted on the sequence.
         let is_temp =
             spg_sql::namespace::bare_of(stored).starts_with(spg_storage::Catalog::TEMP_NAME_MARKER);
-        // 9.0.1 (C9) — the KEY, not the name a client reads. Two
-        // relations in two schemas share one name, and resolving by
-        // name handed BOTH of them the first one's oid: `pg_class`
-        // published two rows under one oid, which stops `pg_dump`
-        // outright (`query returned 2 rows instead of one`).
+        // 9.0.1 (C9) — the KEY, not the name a client reads. Two relations in two schemas share one
+        // name, and resolving by name handed BOTH of them the first one's oid: `pg_class` published
+        // two rows under one oid, which stops `pg_dump` outright (`query returned 2 rows instead of
+        // one`).
         let Some(view_oid) = relation_oid(cat, stored) else {
             continue;
         };
@@ -3822,13 +3801,11 @@ pub(crate) fn synth_pg_class(
             .map_or(Value::Null, crate::acl::list::acl_value), // relacl
         ]));
     }
-    // 7.38.1 S5.2 — a row PER COMPOSITE TYPE (relkind 'c'): PG models
-    // a composite as a field-only relation, and pg_dump reads the
-    // type's FIELDS from pg_attribute via pg_type.typrelid. Without
-    // these rows every composite dumped as `CREATE TYPE x AS ()` and
-    // its column data refused to restore anywhere. The row's OID is the
-    // one the type's relation was given when created (typrelid in
-    // synth_pg_type and attrelid in synth_pg_attribute read the same).
+    // 7.38.1 S5.2 — a row PER COMPOSITE TYPE (relkind 'c'): PG models a composite as a field-only
+    // relation, and pg_dump reads the type's FIELDS from pg_attribute via pg_type.typrelid. Without
+    // these rows every composite dumped as `CREATE TYPE x AS ()` and its column data refused to
+    // restore anywhere. The row's OID is the one the type's relation was given when created
+    // (typrelid in synth_pg_type and attrelid in synth_pg_attribute read the same).
     for (cname, def) in cat.composite_types_here() {
         let comp_oid = user_types::composite_relation_oid(cat, cname);
         let relnatts = i16::try_from(def.fields.len()).unwrap_or(0);
@@ -3865,14 +3842,12 @@ pub(crate) fn synth_pg_class(
             Value::Null,        // relacl
         ]));
     }
-    // v7.39 (read01 round 53) — pg_class also holds a row PER INDEX
-    // (relkind 'i'), which is what makes PG's canonical
-    // `pg_class JOIN pg_index ON indexrelid = oid JOIN pg_am ON relam = am.oid`
-    // join resolve. It used to emit tables only, so that join — the one psql
-    // \d and every ORM use to learn an index's access method — came back empty.
-    // Index oids follow the SAME sequence synth_pg_index_raw uses (from
-    // 100_000, tables in table_names() order, indices in catalog order), so
-    // indexrelid and pg_class.oid agree.
+    // v7.39 (read01 round 53) — pg_class also holds a row PER INDEX (relkind 'i'), which is what
+    // makes PG's canonical `pg_class JOIN pg_index ON indexrelid = oid JOIN pg_am ON relam =
+    // am.oid` join resolve. It used to emit tables only, so that join — the one psql \d and every
+    // ORM use to learn an index's access method — came back empty. Index oids follow the SAME
+    // sequence synth_pg_index_raw uses (from 100_000, tables in table_names() order, indices in
+    // catalog order), so indexrelid and pg_class.oid agree.
     for ci in catalog_indexes(cat) {
         {
             let idx_oid = ci.oid;
@@ -3884,9 +3859,8 @@ pub(crate) fn synth_pg_class(
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(idx_oid),
                 Value::text(ci.name.clone()),
-                // 9.0.0 (C9) — an index belongs to its TABLE's schema.
-                // Its own name carries none, so asking for the index's
-                // put every index in `public`, including those on a
+                // 9.0.0 (C9) — an index belongs to its TABLE's schema. Its own name carries none,
+                // so asking for the index's put every index in `public`, including those on a
                 // relation in another schema.
                 Value::BigInt(namespace_oid_for_relname(cat, &ci.table)),
                 Value::BigInt(0), // reltype (indexes have none)
@@ -3908,12 +3882,10 @@ pub(crate) fn synth_pg_class(
                     cat.get_by_key(&ci.table)
                         .is_some_and(|t| t.schema().unlogged)
                 )), // relpersistence
-                // 9.0.0 — `I` for a partitioned table's index declaration,
-                // as PostgreSQL 18.6 reports (measured). `pg_dump` reads
-                // this to decide whether to write the index at all: with
-                // `i` it took SPG's parent declaration for an ordinary
-                // index on a relation that stores nothing and emitted
-                // none.
+                // 9.0.0 — `I` for a partitioned table's index declaration, as PostgreSQL 18.6
+                // reports (measured). `pg_dump` reads this to decide whether to write the index at
+                // all: with `i` it took SPG's parent declaration for an ordinary index on a
+                // relation that stores nothing and emitted none.
                 char1(if ci.only { "I" } else { "i" }), // relkind — index
                 Value::SmallInt(relnatts),
                 Value::SmallInt(0),
@@ -10467,8 +10439,24 @@ fn render_synthesised_indexdef(t: &spg_storage::Table, ci: &CatalogIndex) -> all
     // that the schema is the relation's rather than the literal
     // `public`, and the relation is its bare name rather than the key.
     let (rel_schema, rel_name) = spg_sql::namespace::split_key(&ci.table);
+    let col_name = |p: &usize| {
+        t.schema()
+            .columns
+            .get(*p)
+            .map(|c| spg_sql::keywords::quote(&c.name))
+    };
+    let include: alloc::vec::Vec<alloc::string::String> =
+        ci.included.iter().filter_map(col_name).collect();
+    let mut tail = if include.is_empty() {
+        alloc::string::String::new()
+    } else {
+        alloc::format!(" INCLUDE ({})", include.join(", "))
+    };
+    if ci.nulls_not_distinct {
+        tail.push_str(" NULLS NOT DISTINCT");
+    }
     alloc::format!(
-        "CREATE {}INDEX {} ON {}{}.{} USING {} ({})",
+        "CREATE {}INDEX {} ON {}{}.{} USING {} ({}){tail}",
         if ci.is_unique { "UNIQUE " } else { "" },
         spg_sql::keywords::quote(spg_sql::namespace::bare_of(&ci.name)),
         if ci.only { "ONLY " } else { "" },
@@ -10665,15 +10653,26 @@ pub(crate) fn render_indexdef_in(
     // The index has enforced this since round 52; the definition it reports
     // did not carry it, so a dump / restore silently dropped the semantics
     // and rows the original refused became acceptable in the copy.
-    // a constraint's index takes its NULLS treatment from the constraint
-    let nnd = if idx.nulls_not_distinct
-        || (idx.constraint_backing
-            && (t.schema().uniqueness_constraints.iter())
-                .any(|uc| uc.columns == positions && uc.nulls_not_distinct))
-    {
+    // a constraint's index takes its NULLS treatment and INCLUDE columns from the constraint
+    let backing = (t.schema().uniqueness_constraints.iter())
+        .find(|uc| idx.constraint_backing && uc.columns == positions);
+    let nnd = if idx.nulls_not_distinct || backing.is_some_and(|uc| uc.nulls_not_distinct) {
         " NULLS NOT DISTINCT"
     } else {
         ""
+    };
+    let included = match backing {
+        Some(uc) if idx.included_columns.is_empty() => &uc.included,
+        _ => &idx.included_columns,
+    };
+    let nnd = if included.is_empty() {
+        alloc::string::String::from(nnd)
+    } else {
+        let cols = &t.schema().columns;
+        let names: Vec<alloc::string::String> = (included.iter())
+            .filter_map(|p| cols.get(*p).map(|c| spg_sql::keywords::quote(&c.name)))
+            .collect();
+        alloc::format!(" INCLUDE ({}){nnd}", names.join(", "))
     };
     // v7.39 (round 475) — the access method the index actually is. This was
     // the literal `btree` for every index, so a GIN index reported itself as

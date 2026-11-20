@@ -35,6 +35,7 @@ mod index_range_walk;
 mod index_usage;
 mod interval_fields;
 pub mod jsonb_gin;
+mod key_include;
 pub mod keyed_redo;
 mod merge;
 mod mysql_binary;
@@ -2483,6 +2484,8 @@ pub struct UniquenessConstraint {
     /// `INITIALLY DEFERRED`: the check belongs to COMMIT, not the
     /// statement, unless `SET CONSTRAINTS … IMMEDIATE` pulls it in.
     pub initially_deferred: bool,
+    /// 9.2.0 — `INCLUDE (…)`: columns the key's index carries, not part of the key.
+    pub included: Vec<usize>,
 }
 
 /// v7.39 (round 210) — an `EXCLUDE` constraint. Forbids two distinct live
@@ -6923,11 +6926,10 @@ impl Catalog {
                 return Some(idx);
             }
         }
-        // 9.0.0 (C9) — a name that already carries its schema names ONE
-        // relation; nothing else may answer for it. `sa.t` is not `t`.
-        // 9.0.0 (C8) — and the lookup happens inside the session's
-        // database: a relation another database owns is not reachable
-        // from here, which is what `CREATE DATABASE` means.
+        // 9.0.0 (C9) — a name that already carries its schema names ONE relation; nothing else may
+        // answer for it. `sa.t` is not `t`. 9.0.0 (C8) — and the lookup happens inside the
+        // session's database: a relation another database owns is not reachable from here, which is
+        // what `CREATE DATABASE` means.
         if spg_sql::namespace::is_qualified(name) {
             let key = self.in_this_database(name);
             return self.by_name.get(key.as_ref()).copied();
@@ -6964,11 +6966,10 @@ impl Catalog {
         {
             return Some(*idx);
         }
-        // a MySQL session finds the relation under any spelling of its
-        // name (`lower_case_table_names = 1`): the lexer folds unquoted
-        // identifiers but not backticked ones, and `mysqldump` backticks
-        // every one. Exact match first, so two names differing only in
-        // case keep answering as before; PostgreSQL sessions leave it off.
+        // a MySQL session finds the relation under any spelling of its name
+        // (`lower_case_table_names = 1`): the lexer folds unquoted identifiers but not backticked
+        // ones, and `mysqldump` backticks every one. Exact match first, so two names differing only
+        // in case keep answering as before; PostgreSQL sessions leave it off.
         if names.case_insensitive_names {
             return self.index_ignoring_case(name);
         }
@@ -7103,10 +7104,9 @@ impl Catalog {
     }
 
     fn table_mut_at(&mut self, idx: usize) -> Option<&mut Table> {
-        // v7.39 (round 496) — the choke point for changing a table, so the
-        // record is taken here. Over-approximate on purpose: a caller that
-        // takes the handle and writes nothing merely carries that table
-        // through a commit, which is the old behaviour.
+        // v7.39 (round 496) — the choke point for changing a table, so the record is taken here.
+        // Over-approximate on purpose: a caller that takes the handle and writes nothing merely
+        // carries that table through a commit, which is the old behaviour.
         let recorded = self.tables.get(idx).map(|t| t.schema().name.clone());
         if let Some(n) = recorded {
             if !self.dirty_tables.contains(&n) {
@@ -7308,22 +7308,19 @@ impl Catalog {
     /// is a corrupt/misaligned log and surfaces as an error rather than a
     /// silent skip.
     pub fn apply_redo(&mut self, changes: &[RowChange]) -> Result<(), StorageError> {
-        // v7.37.5 — batched replay: consecutive changes to one table are
-        // composed through a live position vector and applied once, rows and
-        // indexes, instead of rebuilding per DELETE record (27 min on a
-        // 5000-record WAL). Positions in a later record refer to the layout the
+        // v7.37.5 — batched replay: consecutive changes to one table are composed through a live
+        // position vector and applied once, rows and indexes, instead of rebuilding per DELETE
+        // record (27 min on a 5000-record WAL). Positions in a later record refer to the layout the
         // earlier ones produced; a change to another table flushes the run.
         let mut runs: alloc::vec::Vec<(String, alloc::vec::Vec<&RowChange>)> =
             alloc::vec::Vec::new();
         for change in changes {
-            // v7.39 (flip crash-replay P0) — a replayed tombstone carries
-            // the xmax the CRASHED process allocated, but this process's
-            // version cursor restarted; without advancing it past every
-            // replayed version, `Snapshot::visible`'s "deletion is in the
-            // future" branch (xmax > snapshot.version) resurrects every
-            // replayed delete. Same recovery contract as the snapshot
-            // loader (`observe_persisted_version`, the pg_control-style
-            // nextXid recovery).
+            // v7.39 (flip crash-replay P0) — a replayed tombstone carries the xmax the CRASHED
+            // process allocated, but this process's version cursor restarted; without advancing it
+            // past every replayed version, `Snapshot::visible`'s "deletion is in the future" branch
+            // (xmax > snapshot.version) resurrects every replayed delete. Same recovery contract as
+            // the snapshot loader (`observe_persisted_version`, the pg_control-style nextXid
+            // recovery).
             if let RowChange::Tombstone { xmax, .. } = change {
                 row_header::observe_persisted_version(*xmax);
             }
@@ -9368,8 +9365,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// the parameters a routine runs with; v136 the datadir's own database's name; v137 a
 /// RANGE child's bound for each key column; v138 the distance an HNSW graph is built with;
 /// v139 a MySQL BINARY / VARBINARY column's length; v140 the fields an interval column keeps;
-/// v141 the temporary namespaces sessions have used.
-const FILE_VERSION: u8 = 141;
+/// v141 the temporary namespaces sessions have used; v142 the INCLUDE columns of a key.
+const FILE_VERSION: u8 = 142;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10525,6 +10522,9 @@ impl Catalog {
             }
             if version >= 140 {
                 interval_fields::write(&t.schema.columns, &mut out);
+            }
+            if version >= 142 {
+                key_include::write(&t.schema.uniqueness_constraints, &mut out);
             }
         }
         // the catalog-wide functions then triggers (FILE_VERSION 22+).

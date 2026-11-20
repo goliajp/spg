@@ -1605,6 +1605,7 @@ impl Engine {
             | spg_sql::ast::TableConstraint::Unique { using_index, .. } => using_index.clone(),
             _ => None,
         };
+        let include = create_keys::include_of(&tc);
         let adopted: Option<(String, Vec<String>)> = match using_index {
             None => None,
             Some(idx_name) => {
@@ -1692,6 +1693,7 @@ impl Engine {
                 .collect();
             if !positions.is_empty() && positions.len() == cols_for_check.len() {
                 let probe = spg_storage::UniquenessConstraint {
+                    included: Vec::new(),
                     is_primary_key: is_pk,
                     columns: positions.clone(),
                     nulls_not_distinct: nnd,
@@ -1760,6 +1762,8 @@ impl Engine {
                     &positions,
                 )?;
                 if !already {
+                    let included =
+                        create_keys::include_positions(&include, &table.schema().columns)?;
                     table.schema_mut().uniqueness_constraints.push(
                         spg_storage::UniquenessConstraint {
                             is_primary_key: is_pk,
@@ -1768,6 +1772,7 @@ impl Engine {
                             name: con_name.clone(),
                             deferrable: timing.0,
                             initially_deferred: timing.1,
+                            included,
                         },
                     );
                     // PK implies NOT NULL on its columns, which PG checks with a scan of its own
@@ -2488,9 +2493,8 @@ impl Engine {
             SqlVecEncoding::Sq8 => VecEncoding::Sq8,
             SqlVecEncoding::F16 => VecEncoding::F16,
         });
-        // Linear scan: index names are globally unique within a
-        // catalog (enforced by add_nsw_index_inner) so the first
-        // match is the only one. Save the table name to avoid
+        // Linear scan: index names are globally unique within a catalog (enforced by
+        // add_nsw_index_inner) so the first match is the only one. Save the table name to avoid
         // borrowing while we then take a mut borrow.
         let table_name = {
             let cat = self.active_catalog();
@@ -2545,9 +2549,8 @@ impl Engine {
         }
         // a partitioned parent's index fans out to every child, now and later
         if crate::partition::is_partition_parent(self.active_catalog(), &stmt.table) {
-            // 9.0.0 — a UNIQUE index on a partitioned table is a unique
-            // constraint and answers to the same rule, measured on PG
-            // 18.6: it must include every partition-key column.
+            // 9.0.0 — a UNIQUE index on a partitioned table is a unique constraint and answers to
+            // the same rule, measured on PG 18.6: it must include every partition-key column.
             if stmt.is_unique
                 && let Some(t) = self
                     .active_catalog()
@@ -2568,11 +2571,10 @@ impl Engine {
             }
             return self.exec_create_index_on_partition_parent(stmt);
         }
-        // v7.36 — collect cold-tier rows BEFORE taking the mutable
-        // borrow on the table (the duplicate-scan post-CREATE UNIQUE
-        // INDEX consumes them). `iter_cold_rows_of_parent` borrows
-        // the catalog immutably so it would conflict with the
-        // `active_catalog_mut` borrow below.
+        // v7.36 — collect cold-tier rows BEFORE taking the mutable borrow on the table (the
+        // duplicate-scan post-CREATE UNIQUE INDEX consumes them). `iter_cold_rows_of_parent`
+        // borrows the catalog immutably so it would conflict with the `active_catalog_mut` borrow
+        // below.
         let cold_rows_for_unique_scan: alloc::vec::Vec<spg_storage::Row> = if let Some(t) = self
             .active_catalog()
             .get_written(&stmt.table, stmt.table_qualified)
@@ -2610,15 +2612,13 @@ impl Engine {
                 modified_catalog: false,
             });
         }
-        // v7.9.14 — multi-column index parses through; engine
-        // builds a single-column BTree on the leading column only.
-        // The trailing index columns are resolved + persisted below
-        // (for every index, not just UNIQUE) so the catalog reports the
-        // full column list; the BTree still keys on the leading column.
+        // v7.9.14 — multi-column index parses through; engine builds a single-column BTree on the
+        // leading column only. The trailing index columns are resolved + persisted below (for every
+        // index, not just UNIQUE) so the catalog reports the full column list; the BTree still keys
+        // on the leading column.
         let table_name = stmt.table.clone();
-        // v6.8.0 — resolve INCLUDE column names to positions. Done
-        // before `add_index` so a typo error surfaces before any
-        // catalog mutation lands.
+        // v6.8.0 — resolve INCLUDE column names to positions. Done before `add_index` so a typo
+        // error surfaces before any catalog mutation lands.
         let included_positions: Vec<usize> = if stmt.included_columns.is_empty() {
             Vec::new()
         } else {
@@ -2635,12 +2635,11 @@ impl Engine {
         // r1038 — an operator class that does not exist is refused here,
         // with PG's wording and its access method.
         //
-        // The parser recognises an opclass by its position, so it no longer
-        // rejects an unknown NAME as a syntax error the way its old
-        // eighteen-name whitelist did as a side effect. That whitelist was
-        // the sentori defect (`jsonb_path_ops` is ordinary PG and did not
-        // parse); the refusal it was also doing belongs here, where the
-        // access method is known and the error can carry it.
+        // The parser recognises an opclass by its position, so it no longer rejects an unknown NAME
+        // as a syntax error the way its old eighteen-name whitelist did as a side effect. That
+        // whitelist was the sentori defect (`jsonb_path_ops` is ordinary PG and did not parse); the
+        // refusal it was also doing belongs here, where the access method is known and the error
+        // can carry it.
         if let Some(op) = &stmt.opclass
             && !crate::opclass::exists_for_access_method(op, stmt.method_name.as_deref())
         {
@@ -2652,11 +2651,10 @@ impl Engine {
         // v7.39 (round 475) — an expression key a method cannot take is
         // refused BEFORE anything is built.
         //
-        // The check used to run after the index was created, so
-        // `CREATE INDEX gx ON g USING gin (to_tsvector('simple', doc))`
-        // raised an error AND left a btree index named `gx` on `doc`
-        // behind. The message said nothing had happened, the catalog said
-        // otherwise, and a dump carried an index the user never wrote.
+        // The check used to run after the index was created, so `CREATE INDEX gx ON g USING gin
+        // (to_tsvector('simple', doc))` raised an error AND left a btree index named `gx` on `doc`
+        // behind. The message said nothing had happened, the catalog said otherwise, and a dump
+        // carried an index the user never wrote.
         let gin_fulltext_col = match (&stmt.expression, stmt.method) {
             (Some(e), IndexMethod::Gin) => tsvector_source_column(e),
             _ => None,
@@ -2666,9 +2664,8 @@ impl Engine {
         // `USING gin (to_tsvector('english', title || ' ' || body))` and
         // `USING gin (coalesce(title,''))` and `USING gin ((meta ->
         // 'tags'))` all failed the DDL, so a customer's schema did not
-        // load at all. Only `to_tsvector(col)` worked, because
-        // `tsvector_source_column` recognises a bare column as the last
-        // argument and nothing else.
+        // load at all. Only `to_tsvector(col)` worked, because `tsvector_source_column` recognises
+        // a bare column as the last argument and nothing else.
         //
         // The index kind follows the EXPRESSION's result type, since
         // there is no column whose type could decide it.
@@ -3998,6 +3995,7 @@ impl Engine {
         // EXCLUDE: column names become positions, an unnamed one `<table>_<col>_excl`
         let mut excl_storage: Vec<spg_storage::ExclusionConstraint> = Vec::new();
         for tc in table_constraints {
+            let include = create_keys::include_of(tc);
             let (is_pk, names, nnd, con_name, timing) = match tc {
                 spg_sql::ast::TableConstraint::PrimaryKey {
                     name,
@@ -4130,6 +4128,7 @@ impl Engine {
                 name: con_name,
                 deferrable: timing.0,
                 initially_deferred: timing.1,
+                included: create_keys::include_positions(&include, &schema.columns)?,
             });
         }
         // an inline PRIMARY KEY is registered as the table-level form is
@@ -4142,6 +4141,7 @@ impl Engine {
             }
             if !uc_storage.iter().any(|uc| uc.is_primary_key) {
                 uc_storage.push(spg_storage::UniquenessConstraint {
+                    included: Vec::new(),
                     is_primary_key: true,
                     columns: positions,
                     nulls_not_distinct: false,

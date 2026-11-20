@@ -185,9 +185,8 @@ pub(crate) fn deserialize_table(
             for _ in 0..arity {
                 cols.push(cur.read_u16()? as usize);
             }
-            // v7.13.0 — trailing `nulls_not_distinct` flag
-            // (FILE_VERSION 23+). v22 and below skip — flag
-            // defaults to false (= NULLS DISTINCT).
+            // v7.13.0 — trailing `nulls_not_distinct` flag (FILE_VERSION 23+). v22 and below skip —
+            // flag defaults to false (= NULLS DISTINCT).
             let nulls_not_distinct = if version >= 23 {
                 cur.read_u8()? != 0
             } else {
@@ -204,6 +203,8 @@ pub(crate) fn deserialize_table(
                 // < v89 stays immediate, which is what those catalogs meant.
                 deferrable: false,
                 initially_deferred: false,
+                // filled by the v142 appendix
+                included: Vec::new(),
             });
         }
         t.schema_mut().uniqueness_constraints = ucs;
@@ -238,9 +239,8 @@ pub(crate) fn deserialize_table(
         }
         t.schema_mut().checks = checks;
     }
-    // v7.17.0 Phase 1.4 — per-table user_enum_type appendix
-    // (FILE_VERSION 29+). Layout: [u16 count] then
-    // [u16 col_pos][str enum_name] per binding.
+    // v7.17.0 Phase 1.4 — per-table user_enum_type appendix (FILE_VERSION 29+). Layout: [u16 count]
+    // then [u16 col_pos][str enum_name] per binding.
     if version >= 29 {
         let binding_count = cur.read_u16()? as usize;
         for _ in 0..binding_count {
@@ -263,9 +263,8 @@ pub(crate) fn deserialize_table(
             }
         }
     }
-    // v7.17.0 Phase 2.1 — per-table on_update_runtime appendix
-    // (FILE_VERSION 32+). Sparse layout matches the enum/
-    // domain bindings.
+    // v7.17.0 Phase 2.1 — per-table on_update_runtime appendix (FILE_VERSION 32+). Sparse layout
+    // matches the enum/ domain bindings.
     if version >= 32 {
         let binding_count = cur.read_u16()? as usize;
         for _ in 0..binding_count {
@@ -276,11 +275,9 @@ pub(crate) fn deserialize_table(
             }
         }
     }
-    // v7.17.0 Phase 2.5 — per-table collation appendix
-    // (FILE_VERSION 34+). Sparse: only non-Binary columns
-    // land. v33-and-below readers leave every column at its
-    // ColumnSchema::new default (Binary). Unknown tags from a
-    // forward-incompat snapshot read back as Binary.
+    // v7.17.0 Phase 2.5 — per-table collation appendix (FILE_VERSION 34+). Sparse: only non-Binary
+    // columns land. v33-and-below readers leave every column at its ColumnSchema::new default
+    // (Binary). Unknown tags from a forward-incompat snapshot read back as Binary.
     if version >= 34 {
         let binding_count = cur.read_u16()? as usize;
         for _ in 0..binding_count {
@@ -701,6 +698,9 @@ pub(crate) fn deserialize_table(
     }
     if version >= 140 {
         crate::interval_fields::read(cur, &mut t.schema_mut().columns, &table_name)?;
+    }
+    if version >= 142 {
+        crate::key_include::read(cur, &mut t.schema_mut().uniqueness_constraints, &table_name)?;
     }
     let _ = table_name;
     Ok(())
