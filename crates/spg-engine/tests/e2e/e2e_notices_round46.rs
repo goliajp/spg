@@ -66,6 +66,22 @@ fn create_if_not_exists_notices() {
         notices_of(&mut e, "CREATE SEQUENCE IF NOT EXISTS nt_seq"),
         vec!["relation \"nt_seq\" already exists, skipping"]
     );
+    // 9.2.0 — a temporary one is named as the session wrote it, not by its stored key
+    for (sql, name) in [
+        ("CREATE TEMP TABLE IF NOT EXISTS tt1 (a int)", "tt1"),
+        ("CREATE TEMP TABLE IF NOT EXISTS tt1 AS SELECT 1", "tt1"),
+        ("CREATE TEMP SEQUENCE IF NOT EXISTS ts1", "ts1"),
+    ] {
+        e.execute("CREATE TEMP TABLE IF NOT EXISTS tt1 (a int)")
+            .unwrap();
+        e.execute("CREATE TEMP SEQUENCE IF NOT EXISTS ts1").unwrap();
+        let _ = e.take_notices();
+        assert_eq!(
+            notices_of(&mut e, sql),
+            vec![format!("relation \"{name}\" already exists, skipping")],
+            "{sql}"
+        );
+    }
 }
 
 #[test]

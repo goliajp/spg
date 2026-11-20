@@ -329,9 +329,8 @@ pub(crate) fn relation_columns(
         }
         return Some(cols);
     }
-    // Every row-producing FROM slot describes its columns (a Describe with
-    // none while Execute sends rows breaks every preparing driver); types
-    // come from `srf_column_type`.
+    // Every row-producing FROM slot describes its columns (a Describe with none while Execute sends
+    // rows breaks every preparing driver); types come from `srf_column_type`.
     if let Some((fname, _)) = &t.jsonb_each_text_arg {
         // The executor's own pair. PG 18.6 agrees on
         // the names and on `text`/`jsonb` for the value.
@@ -1320,6 +1319,7 @@ fn function_return_shape(
         // PG's identifier type; `name` encodes as text, only the OID differs
         "current_database" | "current_schema" | "current_user" | "session_user" | "user"
         | "pg_client_encoding" | "getdatabaseencoding" => (DataType::Name, false),
+        "current_schemas" => (DataType::ElemArray(spg_storage::ArrayElem::Name), true),
         // Bytes-returning.
         "decode" | "hex" => (DataType::Bytes, true),
         // Integer-returning length / position helpers.

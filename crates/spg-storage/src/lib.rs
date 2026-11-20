@@ -76,6 +76,7 @@ mod shaped;
 pub mod signature;
 mod statistics_ext;
 mod temp_slots;
+pub use temp_slots::shown_relname;
 mod text_kind;
 mod trigger_states;
 mod ts_configs;
@@ -3663,10 +3664,9 @@ pub fn nsw_assign_level(row_idx: usize) -> u8 {
     x ^= x >> 27;
     x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^= x >> 31;
-    // Count contiguous low-end zero nibbles (4-bit chunks). Each zero
-    // nibble has probability 1/16, mirroring HNSW's `mL ≈ 1/ln(M)` for
-    // M=16. `trailing_zeros / 4` would lose the ordering when x = 0, so
-    // a plain loop with a cap is clearer.
+    // Count contiguous low-end zero nibbles (4-bit chunks). Each zero nibble has probability 1/16,
+    // mirroring HNSW's `mL ≈ 1/ln(M)` for M=16. `trailing_zeros / 4` would lose the ordering when x
+    // = 0, so a plain loop with a cap is clearer.
     let mut level: u8 = 0;
     while x & 0xF == 0 && level < MAX_LEVEL {
         level += 1;
@@ -8954,7 +8954,7 @@ impl fmt::Display for StorageError {
         match self {
             // v7.39 (read01 round 47) — PG's 42P07 wording.
             Self::DuplicateTable { name } => {
-                let name = spg_sql::namespace::relname(name);
+                let name = shown_relname(name);
                 write!(f, "relation \"{name}\" already exists")
             }
             Self::DuplicateType { name, hint } => {

@@ -165,6 +165,12 @@ fn a_table_that_exists_and_one_that_does_not() {
             "Table 'mc_t' already exists".to_string()
         )
     );
+    // a temporary table by the name the session wrote (MySQL 9.7.0)
+    ok_query(&mut s, "CREATE TEMPORARY TABLE mc_tt (x INT)");
+    assert_eq!(
+        err_of(&mut s, "CREATE TEMPORARY TABLE mc_tt (x INT)").2,
+        "Table 'mc_tt' already exists"
+    );
     // MySQL uses a DIFFERENT number for a DROP than for a read: 1051
     // `Unknown table` against 1146 `Table … doesn't exist`, both 42S02.
     let (errno, state, msg) = err_of(&mut s, "DROP TABLE nosuchtable");

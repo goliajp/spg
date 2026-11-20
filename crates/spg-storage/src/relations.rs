@@ -196,7 +196,7 @@ impl Catalog {
             // v7.39 (read01 round 47) — a view is a relation to PG (42P07).
             return Err(StorageError::Corrupt(format!(
                 "relation \"{}\" already exists",
-                def.name
+                crate::shown_relname(&def.name)
             )));
         }
         // Reject name collision with tables / sequences — same

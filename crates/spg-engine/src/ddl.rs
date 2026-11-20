@@ -2238,10 +2238,7 @@ impl Engine {
             .active_catalog()
             .get(tbl)
             .map_or_else(|| tbl.to_string(), |t| t.schema().name.clone());
-        let new = match old.rfind(spg_sql::namespace::SEP) {
-            Some(i) => alloc::format!("{}{new}", &old[..=i]),
-            None => new,
-        };
+        let new = Self::renamed_relation_key(&old, &new);
         // a rename onto any relation's name, its own included, is 42P07;
         // names derived from the table's (an undeclared constraint's, a
         // serial's sequence) are written down first so they stay put
@@ -2250,12 +2247,13 @@ impl Engine {
         if self.active_catalog().get_written(&new, true).is_some() {
             return Err(EngineError::Unsupported(alloc::format!(
                 "relation \"{rel}\" already exists",
-                rel = spg_sql::namespace::relname(&new)
+                rel = spg_storage::shown_relname(&new)
             )));
         }
         self.active_catalog_mut()
             .rename_table(&old, &new)
             .map_err(EngineError::Storage)?;
+        self.follow_temp_rename(&old, &new);
         // after the storage rename, so a failed one leaves them as they were
         self.shared.move_table_stats(&old, &new);
         self.rewrite_view_bodies_for_rename(&old, &new);
@@ -3521,7 +3519,7 @@ impl Engine {
             // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE.
             self.notice(alloc::format!(
                 "relation \"{}\" already exists, skipping",
-                spg_sql::namespace::relname(&stmt.name)
+                spg_storage::shown_relname(&stmt.name)
             ));
             // the existing table stays as it is, whatever columns the
             // statement declares, as on PostgreSQL
@@ -4944,7 +4942,7 @@ impl Engine {
         if s.if_not_exists && self.active_catalog().has_sequence(&s.name) {
             self.notice(alloc::format!(
                 "relation \"{}\" already exists, skipping",
-                spg_sql::namespace::relname(&s.name)
+                spg_storage::shown_relname(&s.name)
             ));
         }
         self.active_catalog_mut()
@@ -4970,10 +4968,11 @@ impl Engine {
         // a serial's sequence is made at its first address, this one included
         s.name = self.addressed_sequence_key(&s.name);
         if let Some(new) = s.rename_to {
-            let new = spg_sql::namespace::sibling_key(&s.name, &new);
+            let new = Self::renamed_relation_key(&s.name, &new);
             self.active_catalog_mut()
                 .rename_sequence(&s.name, &new)
                 .map_err(EngineError::Storage)?;
+            self.follow_temp_rename(&s.name, &new);
             // 9.0.0 — `SELECT * FROM my_seq` is legal, so a sequence is a
             // relation a view can read and the rename follows here too.
             self.rewrite_view_bodies_for_rename(&s.name, &new);
@@ -5326,13 +5325,9 @@ impl Engine {
                 _ => None,
             }
         };
-        let renamed_key = |stored: &str| match stored.rfind(spg_sql::namespace::SEP) {
-            Some(i) => alloc::format!("{}{new_name}", &stored[..=i]),
-            None => String::from(new_name),
-        };
         let (name, new_name_owned) = match relation_key(self.active_catalog()) {
             Some(stored) => {
-                let to = renamed_key(&stored);
+                let to = Self::renamed_relation_key(&stored, new_name);
                 (stored, to)
             }
             None => (String::from(name), String::from(new_name)),
@@ -5375,6 +5370,7 @@ impl Engine {
         // views read views, materialized views and sequences, not types
         if matches!(kind, K::View | K::MaterializedView | K::Sequence) {
             self.rewrite_view_bodies_for_rename(name, new_name);
+            self.follow_temp_rename(name, new_name);
         }
         Ok(())
     }
@@ -5822,34 +5818,27 @@ impl Engine {
                 "materialized views must not use data-modifying statements in WITH".into(),
             ));
         }
-        // Name-collision check (table / view / sequence / mat-view).
+        // any relation of the name is a collision, as on PostgreSQL (42P07)
         let cat = self.active_catalog();
-        if cat.materialized_views().contains_key(&s.name) || cat.get(&s.name).is_some() {
+        if cat.materialized_views().contains_key(&s.name)
+            || cat.get(&s.name).is_some()
+            || cat.has_view(&s.name)
+            || cat.has_sequence(&s.name)
+        {
             if s.if_not_exists {
+                let shown = spg_storage::shown_relname(&s.name);
+                self.notice(alloc::format!(
+                    "relation \"{shown}\" already exists, skipping"
+                ));
                 return Ok(QueryResult::CommandOk {
                     affected: 0,
                     modified_catalog: false,
                 });
             }
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!("materialized view \"{}\" already exists", s.name),
-            )));
-        }
-        if cat.has_view(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!(
-                    "materialized view {:?} would shadow an existing view",
-                    s.name
-                ),
-            )));
-        }
-        if cat.has_sequence(&s.name) {
-            return Err(EngineError::Storage(spg_storage::StorageError::Corrupt(
-                alloc::format!(
-                    "materialized view {:?} would shadow an existing sequence",
-                    s.name
-                ),
-            )));
+            let name = s.name.clone();
+            return Err(EngineError::Storage(
+                spg_storage::StorageError::DuplicateTable { name },
+            ));
         }
         // stored as PostgreSQL analyses it: `*` expanded, names bound
         let mut mat_body = s.body.clone();

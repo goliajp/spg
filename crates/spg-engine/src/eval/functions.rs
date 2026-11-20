@@ -1689,17 +1689,14 @@ fn apply_builtin_arms(
         ids::pg_index_has_property
         | ids::pg_indexam_has_property
         | ids::pg_index_column_has_property => Ok(Value::Bool(true)),
-        // v7.37.17 (17.6 siblings) — schema-visibility probes. SPG uses a
-        // single `public` namespace, so anything the caller can reference is
-        // visible. psql \d + ORMs check these.
+        // v7.37.17 (17.6 siblings) — schema-visibility probes. SPG uses a single `public`
+        // namespace, so anything the caller can reference is visible. psql \d + ORMs check these.
         //
-        // v7.39 (round 518) — but "anything the caller can reference" is the
-        // point, and these answered TRUE for an oid that references NOTHING.
-        // PG answers NULL there — it looks the object up first — so a tool
-        // asking about a dropped relation was told it was visible. Found by
-        // the constant-answer sweep: `pg_table_is_visible('pg_class')` and
-        // `pg_table_is_visible(999999)` gave the same answer where PG's
-        // differ.
+        // v7.39 (round 518) — but "anything the caller can reference" is the point, and these
+        // answered TRUE for an oid that references NOTHING. PG answers NULL there — it looks the
+        // object up first — so a tool asking about a dropped relation was told it was visible.
+        // Found by the constant-answer sweep: `pg_table_is_visible('pg_class')` and
+        // `pg_table_is_visible(999999)` gave the same answer where PG's differ.
         ids::pg_type_is_visible
         | ids::pg_table_is_visible
         | ids::pg_function_is_visible
@@ -1714,12 +1711,11 @@ fn apply_builtin_arms(
                 let oid = match v {
                     Value::Int(n) => i64::from(*n),
                     Value::BigInt(n) => *n,
-                    // A regclass / regproc VALUE only exists because the
-                    // cast that made it resolved the name, so the object is
-                    // there whether or not this engine's oid tables know the
-                    // number — which is what made a first cut answer NULL for
-                    // `pg_table_is_visible('pg_class'::regclass)`. Same for a
-                    // resolved name rendered as text (regconfig et al.).
+                    // A regclass / regproc VALUE only exists because the cast that made it resolved
+                    // the name, so the object is there whether or not this engine's oid tables know
+                    // the number — which is what made a first cut answer NULL for
+                    // `pg_table_is_visible('pg_class'::regclass)`. Same for a resolved name
+                    // rendered as text (regconfig et al.).
                     _ => return Ok(Value::Bool(true)),
                 };
                 Ok(visibility::is_visible(name, oid, ctx).map_or(Value::Null, Value::Bool))
@@ -1737,13 +1733,11 @@ fn apply_builtin_arms(
         ids::pg_get_replica_identity_index => {
             super::replica_identity::identity_index(args.first(), ctx)
         }
-        // pg_stat_get_activity(pid) — returns a row from the
-        // activity view. Return NULL for the scalar surface;
-        // real callers use the pg_stat_activity view.
+        // pg_stat_get_activity(pid) — returns a row from the activity view. Return NULL for the
+        // scalar surface; real callers use the pg_stat_activity view.
         ids::pg_stat_get_activity | ids::pg_stat_get_backend_activity => Ok(Value::Null),
-        // v7.37.17 (17.6 siblings) — pg_stat_get_bgwriter_* +
-        // pg_stat_get_wal_* + pg_stat_get_archiver families.
-        // Aggregate cluster-wide counter probes emitted by
+        // v7.37.17 (17.6 siblings) — pg_stat_get_bgwriter_* + pg_stat_get_wal_* +
+        // pg_stat_get_archiver families. Aggregate cluster-wide counter probes emitted by
         // postgres_exporter's default scrape.
         ids::pg_stat_get_bgwriter_buf_written_clean
         | ids::pg_stat_get_bgwriter_maxwritten_clean
@@ -1785,12 +1779,10 @@ fn apply_builtin_arms(
         | ids::pg_stat_get_tuples_fetched => {
             Ok(relation_stats::relation_stat(id, oid_arg(args.first()), ctx).unwrap_or(Value::Null))
         }
-        // Text-shaped ones.
-        // v7.37.17 (17.6 siblings) — pg_stat_get_db_* family.
-        // Per-database counter probes; postgres_exporter emits
-        // these in the "high cardinality" scrape mode. Return
-        // 0 (or NULL for timestamp-shaped ones) so scrapes
-        // succeed with zero-baseline metrics.
+        // Text-shaped ones. v7.37.17 (17.6 siblings) — pg_stat_get_db_* family. Per-database
+        // counter probes; postgres_exporter emits these in the "high cardinality" scrape mode.
+        // Return 0 (or NULL for timestamp-shaped ones) so scrapes succeed with zero-baseline
+        // metrics.
         ids::pg_stat_get_db_xact_commit
         | ids::pg_stat_get_db_xact_rollback
         | ids::pg_stat_get_db_blocks_fetched
@@ -1825,20 +1817,17 @@ fn apply_builtin_arms(
         // Timestamp-shaped db-stat probes.
         ids::pg_stat_get_db_stat_reset_time
         | ids::pg_stat_get_db_checksum_last_failure => Ok(Value::Null),
-        // v7.37.17 (17.6 siblings) — pg_stat_get_snapshot_timestamp
-        // returns the timestamp when the stats snapshot was taken.
-        // Monitoring dashboards + postgres_exporter check this to
-        // detect frozen stats. Return the 2020-01-01 anchor
-        // consistent with pg_backend_start_time; v7.38 wall-clock
-        // plumbing replaces this with a real per-scrape timestamp.
+        // v7.37.17 (17.6 siblings) — pg_stat_get_snapshot_timestamp returns the timestamp when the
+        // stats snapshot was taken. Monitoring dashboards + postgres_exporter check this to detect
+        // frozen stats. Return the 2020-01-01 anchor consistent with pg_backend_start_time; v7.38
+        // wall-clock plumbing replaces this with a real per-scrape timestamp.
         ids::pg_stat_get_snapshot_timestamp => {
             const ANCHOR_2020_UTC: i64 = 1_577_836_800_000_000;
             Ok(Value::Timestamp(ANCHOR_2020_UTC))
         }
-        // v7.37.17 (17.6 siblings) — array_to_json(arr [, pretty])
-        // returns JSON text representation of an array. `pretty`
-        // when true adds newlines between elements. Multi-dim arrays
-        // queue with v7.40 array-model widening.
+        // v7.37.17 (17.6 siblings) — array_to_json(arr [, pretty]) returns JSON text representation
+        // of an array. `pretty` when true adds newlines between elements. Multi-dim arrays queue
+        // with v7.40 array-model widening.
         ids::array_to_json => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_to_json"), types: arg_type_list(args) });
@@ -1847,19 +1836,17 @@ fn apply_builtin_arms(
                 return Ok(Value::Null);
             }
             let pretty = matches!(args.get(1), Some(Value::Bool(true)));
-            // v7.39 (round 521) — PG's pretty form opens on the SAME line
-            // as the first element and closes on the last: `[1,\n 2,\n 3]`.
-            // This wrote `[\n 1,\n 2,\n 3\n]`, which is a reasonable
-            // shape and not PG's.
+            // v7.39 (round 521) — PG's pretty form opens on the SAME line as the first element and
+            // closes on the last: `[1,\n 2,\n 3]`. This wrote `[\n 1,\n 2,\n 3\n]`, which is a
+            // reasonable shape and not PG's.
             let sep = if pretty { ",\n " } else { "," };
             let opener = "[";
             let closer = "]";
             let mut out = alloc::string::String::from(opener);
-            // v7.39 (read01 round 76) — one shared element menu: this used
-            // to carry its own text/int/bigint-only match, so a bool[] or a
-            // 2-D matrix was rejected with "needs array, got IntArray2D" —
-            // an error that accuses the caller of passing a non-array while
-            // naming an array type.
+            // v7.39 (read01 round 76) — one shared element menu: this used to carry its own
+            // text/int/bigint-only match, so a bool[] or a 2-D matrix was rejected with "needs
+            // array, got IntArray2D" — an error that accuses the caller of passing a non-array
+            // while naming an array type.
             let Some(elems) = crate::eval::values::array_elements(&args[0]) else {
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::format!(
@@ -15831,7 +15818,8 @@ fn apply_builtin_arms(
         // flag PG prepends pg_catalog.
         ids::current_schemas => {
             let include_implicit = match args.first() {
-                None | Some(Value::Null) => false,
+                None => false,
+                Some(Value::Null) => return Ok(Value::Null),
                 Some(Value::Bool(b)) => *b,
                 Some(other) => {
                     return Err(EvalError::TypeMismatch {
@@ -15851,14 +15839,26 @@ fn apply_builtin_arms(
                 .and_then(|g| g.get("search_path"))
                 .map_or("\"$user\", public", String::as_str);
             let me = current_role_from_ctx(ctx);
+            let entries = crate::acl::schema_gate::path::entries(path);
+            let temp = ctx.engine.and_then(crate::Engine::made_temp_namespace);
+            let listed = |n: &str| entries.iter().any(|e| e == n);
             let mut schemas: alloc::vec::Vec<Option<alloc::string::String>> =
                 alloc::vec::Vec::new();
+            // the temporary and the catalog namespace lead, unless the path places them
             if include_implicit {
-                schemas.push(Some("pg_catalog".into()));
+                let temp_listed = listed("pg_temp") || temp.as_deref().is_some_and(listed);
+                schemas.extend(temp.clone().filter(|_| !temp_listed).map(Some));
+                if !listed("pg_catalog") {
+                    schemas.push(Some("pg_catalog".into()));
+                }
             }
-            for name in crate::acl::schema_gate::path::entries(path) {
-                let name = if name == "$user" { me.as_str() } else { &name };
-                if name.is_empty() || (include_implicit && name == "pg_catalog") {
+            for name in &entries {
+                let name = if name == "$user" { me.as_str() } else { name.as_str() };
+                if name.is_empty() {
+                    continue;
+                }
+                if name == "pg_temp" || temp.as_deref() == Some(name) {
+                    schemas.extend(temp.clone().map(Some));
                     continue;
                 }
                 if ctx.catalog.is_none_or(|cat| cat.schema_exists(name))
@@ -15867,7 +15867,7 @@ fn apply_builtin_arms(
                     schemas.push(Some(alloc::string::String::from(name)));
                 }
             }
-            Ok(Value::TextArray(schemas))
+            Ok(Value::ElemArray(spg_storage::ArrayElem::Name, schemas))
         }
         // pg_trigger_depth() — nesting level of trigger execution.
         // SPG's trigger surface doesn't re-enter; top level = 0.

@@ -46,3 +46,13 @@ impl Catalog {
         Ok(())
     }
 }
+
+/// The name a message gives the relation stored at `key`: its bare name,
+/// a temporary relation's without the session's prefix (`__spg_temp_1__t` is `t`).
+#[must_use]
+pub fn shown_relname(key: &str) -> &str {
+    let bare = spg_sql::namespace::relname(key);
+    bare.strip_prefix(Catalog::TEMP_NAME_MARKER)
+        .and_then(|rest| rest.split_once("__"))
+        .map_or(bare, |(_, logical)| logical)
+}

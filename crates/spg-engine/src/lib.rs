@@ -1139,6 +1139,8 @@ pub(crate) struct SessionBag {
     /// to name the catalog map it lives in.
     pub(crate) temp_sequences: alloc::collections::BTreeSet<String>,
     pub(crate) temp_views: alloc::collections::BTreeSet<String>,
+    /// Has the session made its `pg_temp_N`, which stays until it ends (as PG's).
+    pub(crate) temp_namespace_made: bool,
     /// The diagnostics area of the statement that is running RIGHT NOW, which is not the one a read
     /// returns. MySQL 9 answers `SELECT @@warning_count` with the PREVIOUS statement's count and
     /// only then replaces the visible set with its own (a second read in a row therefore answers
@@ -1270,6 +1272,7 @@ impl Default for SessionBag {
             temp_tables: alloc::collections::BTreeSet::new(),
             temp_sequences: alloc::collections::BTreeSet::new(),
             temp_views: alloc::collections::BTreeSet::new(),
+            temp_namespace_made: false,
             mysql_stmt_warnings: Vec::new(),
             current_tx_read_only: false,
             current_tx_deferrable: false,
@@ -1313,11 +1316,9 @@ pub(crate) struct LargeObjectDescriptor {
 pub(crate) struct PreparedSqlStatement {
     /// The body with its `$N` placeholders still in place.
     pub(crate) body: spg_sql::ast::Statement,
-    /// Declared parameter type names, in order; empty when PG would
-    /// have inferred them.
+    /// Declared parameter type names, in order; empty when PG would have inferred them.
     pub(crate) param_types: alloc::vec::Vec<String>,
-    /// The whole `PREPARE …` text, which `pg_prepared_statements`
-    /// reports verbatim.
+    /// The whole `PREPARE …` text, which `pg_prepared_statements` reports verbatim.
     pub(crate) source: String,
 }
 
@@ -1390,8 +1391,7 @@ impl core::fmt::Debug for ParallelRunnerSlot {
 /// never parallelises: thread spin-up beats the win on small scans.
 pub(crate) const PARALLEL_MIN_ROWS: usize = 100_000;
 
-/// 9.0.5 — what PostgreSQL 18's `pg_stat_user_tables` reports about
-/// maintenance, per table.
+/// 9.0.5 — what PostgreSQL 18's `pg_stat_user_tables` reports about maintenance, per table.
 ///
 /// Engine-side and non-transactional, like the DML counters beside it:
 /// these describe what the server did, not what a transaction did, and
@@ -1923,8 +1923,7 @@ impl Engine {
             || crate::role_directory::predefined_role(name)
     }
 
-    /// v7.39 (round 520) — the role an oid names, as `pg_get_userbyid`
-    /// reports it.
+    /// v7.39 (round 520) — the role an oid names, as `pg_get_userbyid` reports it.
     #[must_use]
     pub fn role_name_for_oid(&self, oid: i64) -> Option<String> {
         // 8.0.3 — the numbering `pg_roles` publishes, so a join on `relowner = pg_roles.oid` and
@@ -2785,6 +2784,7 @@ impl Engine {
             let n = self.temp_number();
             let role = String::from(self.current_role());
             (self.active_catalog_mut()).note_temp_slot(u32::try_from(n).unwrap_or(u32::MAX), &role);
+            self.sess_mut().temp_namespace_made = true;
             Some(Self::temp_prefix_for(n))
         };
         self.update_session_names(|n| n.temp_prefix = prefix);

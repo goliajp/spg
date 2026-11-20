@@ -28,13 +28,14 @@ fn getdatabaseencoding_utf8() {
 fn current_schemas_search_path() {
     let mut e = Engine::new();
     match first(&mut e, "SELECT current_schemas(false)") {
-        spg_storage::Value::TextArray(items) => {
+        // a name[], as PostgreSQL types it
+        spg_storage::Value::ElemArray(spg_storage::ArrayElem::Name, items) => {
             assert_eq!(items, vec![Some("public".to_string())]);
         }
         other => panic!("got {other:?}"),
     }
     match first(&mut e, "SELECT current_schemas(true)") {
-        spg_storage::Value::TextArray(items) => {
+        spg_storage::Value::ElemArray(spg_storage::ArrayElem::Name, items) => {
             assert_eq!(
                 items,
                 vec![Some("pg_catalog".to_string()), Some("public".to_string())]

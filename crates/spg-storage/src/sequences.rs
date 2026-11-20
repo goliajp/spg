@@ -22,7 +22,7 @@ impl Catalog {
             // v7.39 (read01 round 47) — a sequence is a relation to PG (42P07).
             return Err(StorageError::Corrupt(format!(
                 "relation \"{}\" already exists",
-                def.name
+                crate::shown_relname(&def.name)
             )));
         }
         self.relation_name_free(&def.name, true)?;
@@ -43,7 +43,8 @@ impl Catalog {
         }
         if self.sequences.contains_key(new) {
             return Err(StorageError::Corrupt(format!(
-                "relation \"{new}\" already exists"
+                "relation \"{}\" already exists",
+                crate::shown_relname(new)
             )));
         }
         self.mark_nontable_dirty(NonTableKind::Sequence, old);

@@ -167,6 +167,10 @@ fn each_failure_carries_its_own_mariadb_errno() {
         err_of(&mut s, "CREATE TABLE t(x INT)"),
         (1050, "42S01".to_string())
     );
+    assert_eq!(
+        err_of(&mut s, "CREATE TABLE t AS SELECT 1"),
+        (1050, "42S01".to_string())
+    );
     // Duplicate column on ALTER.
     assert_eq!(
         err_of(&mut s, "ALTER TABLE t ADD COLUMN a INT"),

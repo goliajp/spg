@@ -1,7 +1,6 @@
-// MySQL wire protocol is a hand-rolled binary protocol. Casts
-// between integer widths (u24 lengths, u16 cap-flag halves) and
-// verbose match arms are inherent to the format. Allowlist
-// scoped to this file, mirroring pgwire.rs.
+// MySQL wire protocol is a hand-rolled binary protocol. Casts between integer widths (u24 lengths,
+// u16 cap-flag halves) and verbose match arms are inherent to the format. Allowlist scoped to this
+// file, mirroring pgwire.rs.
 #![allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
@@ -1179,6 +1178,7 @@ fn mysql_error_parts_inner(
             (1231, "42000", m.clone())
         }
         spg_engine::EngineError::Storage(spg_storage::StorageError::DuplicateTable { name }) => {
+            let name = spg_storage::shown_relname(name);
             (1050, "42S01", format!("Table '{name}' already exists"))
         }
         spg_engine::EngineError::Unsupported(m)

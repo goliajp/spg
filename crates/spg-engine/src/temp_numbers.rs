@@ -28,4 +28,10 @@ impl Engine {
     pub(crate) fn temp_number(&self) -> usize {
         self.temp_number_of(crate::session_scope::current().id)
     }
+
+    /// The session's `pg_temp_N`, once it has made one.
+    pub(crate) fn made_temp_namespace(&self) -> Option<alloc::string::String> {
+        let made = self.sess().temp_namespace_made;
+        made.then(|| alloc::format!("pg_temp_{}", self.temp_number()))
+    }
 }
