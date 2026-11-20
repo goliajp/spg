@@ -1157,10 +1157,9 @@ impl Engine {
                     "off"
                 })
             }
-            // v7.40.12 — the DEFERRABLE sibling of the two above, and
-            // wrong for the same reason: the clause was parsed and
-            // dropped. Measured on PG 18.6: `off` by default, `on`
-            // inside `BEGIN DEFERRABLE`, `off` again after it ends.
+            // v7.40.12 — the DEFERRABLE sibling of the two above, and wrong for the same reason:
+            // the clause was parsed and dropped. Measured on PG 18.6: `off` by default, `on` inside
+            // `BEGIN DEFERRABLE`, `off` again after it ends.
             "transaction_deferrable" => {
                 alloc::string::String::from(if self.transaction_deferrable() {
                     "on"
@@ -2326,6 +2325,7 @@ impl Engine {
                     .filter(|_| !self.sess().speaks_mysql)
                 {
                     self.freeze_constraint_names(&key);
+                    self.make_serial_sequences(&key);
                 }
                 if let Some(t) = self.active_catalog().get_written(&name, qualified) {
                     let key = t.schema().name.clone();

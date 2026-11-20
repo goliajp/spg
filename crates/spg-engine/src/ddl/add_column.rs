@@ -250,16 +250,21 @@ impl Engine {
             .expect("the column was just added");
         let mut out = Vec::with_capacity(live.len());
         for &l in live {
-            out.push(if l {
-                Value::BigInt(crate::auto_counter::pg_next_auto(
-                    t,
-                    pos,
-                    col,
-                    &floors,
-                    &mut cursors,
-                )?)
-            } else {
-                Value::Null
+            if !l {
+                out.push(Value::Null);
+                continue;
+            }
+            let n = crate::auto_counter::pg_next_auto(t, pos, col, &floors, &mut cursors)?;
+            // a value of the column's own type: `serial` is an integer, not a bigint
+            let range = |t: &str| EngineError::Unsupported(alloc::format!("{t} out of range"));
+            out.push(match col.ty {
+                spg_storage::DataType::SmallInt => {
+                    Value::SmallInt(i16::try_from(n).map_err(|_| range("smallint"))?)
+                }
+                spg_storage::DataType::Int => {
+                    Value::Int(i32::try_from(n).map_err(|_| range("integer"))?)
+                }
+                _ => Value::BigInt(n),
             });
         }
         if let Some(&last) = cursors.get(&pos)

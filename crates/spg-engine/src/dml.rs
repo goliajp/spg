@@ -1312,10 +1312,9 @@ impl Engine {
         if !stmt.ctes.is_empty() {
             return self.exec_update_with_ctes(stmt.clone(), cancel);
         }
-        // v7.39 (RLS) Phase 2 — UPDATE USING visibility: AND the policy's USING
-        // predicate into WHERE so a policy-subject session only updates rows it
-        // can see (a hidden row is silently skipped). None for superuser / non-
-        // RLS tables (no clone).
+        // v7.39 (RLS) Phase 2 — UPDATE USING visibility: AND the policy's USING predicate into
+        // WHERE so a policy-subject session only updates rows it can see (a hidden row is silently
+        // skipped). None for superuser / non- RLS tables (no clone).
         let rls_upd;
         let stmt = match self.rls_write_using_predicate(
             &self.target_key(&stmt.table, stmt.table_qualified),
@@ -1358,10 +1357,9 @@ impl Engine {
         // NEW per matching row. The guard bounds a rule → update cycle.
         if !self.rule_rewrite_active {
             let instead_upd = self.instead_command_rules(&stmt.table, "UPDATE");
-            // v7.39 (round 333, V59) — an UNCONDITIONAL instead-command rule
-            // replaces the statement; a CONDITIONAL one only claims the rows
-            // its WHERE holds for, and the rest still run the original (the
-            // block predicate above has already removed them from it).
+            // v7.39 (round 333, V59) — an UNCONDITIONAL instead-command rule replaces the
+            // statement; a CONDITIONAL one only claims the rows its WHERE holds for, and the rest
+            // still run the original (the block predicate above has already removed them from it).
             let (uncond, cond): (Vec<_>, Vec<_>) = instead_upd
                 .into_iter()
                 .partition(|r| r.when_condition.is_empty());
@@ -1380,9 +1378,8 @@ impl Engine {
                 return self.exec_update_with_also(stmt, also_upd, view_check, cancel);
             }
         }
-        // v7.39 (round 137, Phase 2) — INSTEAD OF UPDATE trigger on the target
-        // view fires per matching view row instead of the auto-updatable
-        // redirect. Takes precedence.
+        // v7.39 (round 137, Phase 2) — INSTEAD OF UPDATE trigger on the target view fires per
+        // matching view row instead of the auto-updatable redirect. Takes precedence.
         let iof_upd = self.snapshot_row_triggers(&stmt.table, "UPDATE", "INSTEAD OF");
         if !iof_upd.is_empty() {
             return self.exec_update_view_instead_of(stmt, iof_upd, cancel);
@@ -5277,6 +5274,9 @@ impl Engine {
                     let seq_name = column_counter_sequence(self.active_catalog(), &stmt.table, col);
                     if self.active_catalog().has_sequence(&seq_name) {
                         self.advance_sequence(&seq_name, *next);
+                        // the default's nextval sets currval and lastval, as a call would
+                        self.sess_mut().seq_currvals.insert(seq_name.clone(), *next);
+                        self.sess_mut().last_sequence_used = Some(seq_name);
                     }
                 }
             }

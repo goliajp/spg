@@ -167,6 +167,23 @@ impl Engine {
         let _ = self.active_catalog_mut().create_sequence(def, true);
     }
 
+    /// Make the sequence of each `serial` column of the table `key` now, as
+    /// PostgreSQL 18.6 does at CREATE TABLE: made at the first insert, a
+    /// value a failed or rolled-back insert drew went back to the table's
+    /// counter and was handed out again.
+    pub(crate) fn make_serial_sequences(&mut self, key: &str) {
+        let Some(t) = self.active_catalog().get_by_key(key) else {
+            return;
+        };
+        let names: alloc::vec::Vec<alloc::string::String> = (t.schema().columns.iter())
+            .filter(|c| c.auto_increment && c.default_text.is_none())
+            .map(|c| alloc::format!("{key}_{}_seq", c.name))
+            .collect();
+        for name in names {
+            self.ensure_implicit_sequence(&name);
+        }
+    }
+
     /// The key a statement addresses the sequence `name` by, a serial's made
     /// first; `name` itself when no sequence answers to it.
     pub(crate) fn addressed_sequence_key(&mut self, name: &str) -> alloc::string::String {

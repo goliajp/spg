@@ -998,6 +998,7 @@ mod e2e_sequence_draws_920;
 mod e2e_sequence_functions_round244;
 mod e2e_sequence_last_value;
 mod e2e_sequence_sqlstate_round698;
+mod e2e_serial_sequences_920;
 mod e2e_session_collation_v7393;
 mod e2e_session_identity_probes;
 mod e2e_session_identity_round51;
