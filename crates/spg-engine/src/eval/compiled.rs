@@ -2300,8 +2300,7 @@ where
             }
             Step::IsNull { negated } => {
                 let v = stack.pop().unwrap_or(Value::Null);
-                let is_null = matches!(v, Value::Null);
-                stack.push(Value::Bool(if *negated { !is_null } else { is_null }));
+                stack.push(Value::Bool(super::null_test(&v, *negated)));
             }
             Step::AnyTextMatch { negated } => {
                 let v = stack.pop().unwrap_or(Value::Null);

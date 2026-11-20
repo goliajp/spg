@@ -5089,23 +5089,21 @@ fn eval_is_null_arm(
         }
         return Ok(Value::Bool(if negated { all_non_null } else { all_null }));
     }
-    // a row-valued expression is tested field by field, as `ROW(...)` is,
-    // without recursing: a field that is itself a row is a value
-    let v = eval_expr(expr, row, ctx)?;
-    if let Value::Composite(fields) = &v {
-        let mut all_null = true;
-        let mut all_non_null = true;
-        for (_, f) in fields {
-            if matches!(f, Value::Null) {
-                all_non_null = false;
-            } else {
-                all_null = false;
-            }
-        }
-        return Ok(Value::Bool(if negated { all_non_null } else { all_null }));
+    Ok(Value::Bool(null_test(&eval_expr(expr, row, ctx)?, negated)))
+}
+
+/// `v IS [NOT] NULL`. A row is tested field by field, as `ROW(...)` is,
+/// without recursing: a field that is itself a row is a value.
+pub(crate) fn null_test(v: &Value<'_>, negated: bool) -> bool {
+    let Value::Composite(fields) = v else {
+        return matches!(v, Value::Null) != negated;
+    };
+    let mut nulls = fields.iter().map(|(_, f)| matches!(f, Value::Null));
+    if negated {
+        nulls.all(|n| !n)
+    } else {
+        nulls.all(|n| n)
     }
-    let is_null = matches!(v, Value::Null);
-    Ok(Value::Bool(if negated { !is_null } else { is_null }))
 }
 
 pub fn eval_expr(
