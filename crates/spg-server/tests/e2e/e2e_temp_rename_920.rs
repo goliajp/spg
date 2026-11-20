@@ -121,6 +121,15 @@ fn current_schemas_lists_the_sessions_temporary_namespace() {
         ("drop table ct", ""),
         // the namespace stays the session's past its objects
         (
+            "select pg_my_temp_schema()::regnamespace, pg_typeof(pg_my_temp_schema()), \
+             pg_typeof(pg_relation_filenode('pg_class'))",
+            "pg_temp_1|oid|oid",
+        ),
+        (
+            "select nspname from pg_namespace where oid = pg_my_temp_schema()",
+            "pg_temp_1",
+        ),
+        (
             "select current_schemas(true)",
             "{pg_temp_1,pg_catalog,public}",
         ),

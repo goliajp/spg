@@ -639,9 +639,8 @@ fn literal_type(lit: &spg_sql::ast::Literal) -> Option<(DataType, bool)> {
         L::Null => (DataType::Text, true),
         // an array literal comes only from a bind, and describes as text
         L::TextArray(_) | L::IntArray(_) | L::BigIntArray(_) => (DataType::Text, false),
-        // v7.38.8 — carried decoded, so it can say what it is. As text
-        // it described as TEXT, which is what a folded `now()::date`
-        // reported to a driver.
+        // v7.38.8 — carried decoded, so it can say what it is. As text it described as TEXT, which
+        // is what a folded `now()::date` reported to a driver.
         L::Timestamp { .. } => (DataType::Timestamp, false),
         L::Date { .. } => (DataType::Date, false),
         L::TimestampTz { .. } => (DataType::Timestamptz, false),
@@ -1320,6 +1319,7 @@ fn function_return_shape(
         "current_database" | "current_schema" | "current_user" | "session_user" | "user"
         | "pg_client_encoding" | "getdatabaseencoding" => (DataType::Name, false),
         "current_schemas" => (DataType::ElemArray(spg_storage::ArrayElem::Name), true),
+        "pg_my_temp_schema" | "pg_relation_filenode" => (DataType::Oid, true),
         // Bytes-returning.
         "decode" | "hex" => (DataType::Bytes, true),
         // Integer-returning length / position helpers.

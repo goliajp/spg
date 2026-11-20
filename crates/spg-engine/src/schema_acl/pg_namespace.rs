@@ -203,19 +203,13 @@ pub(crate) fn synth(engine: &crate::Engine, view: &str) -> (Vec<ColumnSchema>, V
     }
 }
 
-/// `pg_my_temp_schema()`: the oid of this session's `pg_temp_N`, or 0
-/// while it holds no temporary relation (as PostgreSQL has none yet).
+/// `pg_my_temp_schema()`: the oid of this session's `pg_temp_N` once it has
+/// one, past the relations in it (as PostgreSQL keeps it), else 0.
 pub(crate) fn my_temp_schema_oid(cat: &spg_storage::Catalog) -> i64 {
     let Some(prefix) = cat.temp_name_for("") else {
         return 0;
     };
-    let held = cat.iter_tables().any(|t| {
-        spg_sql::namespace::split_key(&t.schema().name)
-            .1
-            .starts_with(&prefix)
-    });
-    match crate::Engine::temp_session_of(&prefix) {
-        Some(sid) if held => crate::system_catalog::TEMP_NS_OID_BASE + i64::from(sid),
-        _ => 0,
-    }
+    crate::Engine::temp_session_of(&prefix).map_or(0, |sid| {
+        crate::system_catalog::TEMP_NS_OID_BASE + i64::from(sid)
+    })
 }
