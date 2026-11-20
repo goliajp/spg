@@ -106,8 +106,9 @@ fn resolve_operators(
 ) -> Result<(), EngineError> {
     for (_, e) in pending.iter().filter(|(resolved, _)| *resolved) {
         if let Expr::Binary { lhs, op, rhs } = e {
-            operators::check(lhs, *op, rhs, cols, cat)?;
-            arithmetic::check(lhs, *op, rhs, cols, cat)?;
+            let at = |e| no_operators::at_operator(e, rhs);
+            operators::check(lhs, *op, rhs, cols, cat).map_err(at)?;
+            arithmetic::check(lhs, *op, rhs, cols, cat).map_err(at)?;
         }
     }
     Ok(())
@@ -141,8 +142,9 @@ fn visit<'e>(
                 op,
                 BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
             );
+            let at = |e| no_operators::at_operator(e, rhs);
             if pg.is_some() {
-                no_operators::comparison(lhs, *op, rhs, cols)?;
+                no_operators::comparison(lhs, *op, rhs, cols).map_err(at)?;
                 crate::record_array::refuse_unknown_equality(*op, lhs, rhs)?;
             }
             if comparison
@@ -153,8 +155,8 @@ fn visit<'e>(
                 doubtful.push((false, e));
             }
             if matches!(op, BinOp::Concat) {
-                char_concat(lhs, rhs, cols)?;
-                text_array_concat(lhs, rhs, cols)?;
+                char_concat(lhs, rhs, cols).map_err(at)?;
+                text_array_concat(lhs, rhs, cols).map_err(at)?;
             }
             visit(lhs, cols, pg, doubtful)?;
             visit(rhs, cols, pg, doubtful)?;

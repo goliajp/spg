@@ -552,6 +552,7 @@ mod e2e_open_mode_roles_920;
 mod e2e_operator_conversions_920;
 mod e2e_operator_functions_920;
 mod e2e_operator_operand_types_920;
+mod e2e_operator_position_920;
 mod e2e_operator_refusal_920;
 mod e2e_operator_resolution_920;
 mod e2e_operator_rung_920;

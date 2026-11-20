@@ -85,3 +85,32 @@ pub(super) fn equality_key(e: &Expr, cols: &[ColumnSchema]) -> Result<(), Engine
         _ => Ok(()),
     }
 }
+
+/// An error about the operator of `<lhs> op <rhs>`, located at that operator:
+/// the last one written before the first column `rhs` names, which tells it
+/// from the same operator elsewhere in the statement (`a || ':' || b`).
+pub(super) fn at_operator(e: EngineError, rhs: &Expr) -> EngineError {
+    let (_, msg) = crate::sqlstate::error_to_wire(&e);
+    let Some(op) = msg
+        .strip_prefix("operator does not exist: ")
+        .or_else(|| msg.strip_prefix("operator is not unique: "))
+        .and_then(|r| r.lines().next())
+        .and_then(|r| {
+            r.split(' ')
+                .find(|w| !w.is_empty() && w.chars().all(|c| "+-*/<>=~!@#%^&|`?".contains(c)))
+        })
+        .map(alloc::string::String::from)
+    else {
+        return e;
+    };
+    let mut first = None;
+    let mut on_col = |c: &spg_sql::ast::ColumnName| first = first.or(c.token.index());
+    crate::expr_analysis::visit_expr_columns_and_subqueries(rhs, &mut on_col, &mut |_| {});
+    let Some(before) = first else {
+        return e;
+    };
+    EngineError::Located {
+        at: spg_sql::element_position::Element::OperatorBefore { before, op },
+        inner: alloc::boxed::Box::new(e),
+    }
+}

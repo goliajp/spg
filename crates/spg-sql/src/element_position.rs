@@ -12,10 +12,12 @@ use crate::lexer::{self, Token};
 
 mod enclosing;
 mod explicit_operator;
+mod operator_before;
 mod ungrouped;
 mod with_query;
 pub use enclosing::{call_position_from, enclosing_call_position, in_position};
 pub use explicit_operator::operator_schema_position;
+pub use operator_before::operator_position;
 pub use ungrouped::ungrouped_column_position;
 pub use with_query::modifying_with_position;
 
@@ -41,6 +43,8 @@ pub enum Element {
         word: String,
         nth: usize,
     },
+    /// The last operator spelt `op` before token `before`.
+    OperatorBefore { before: usize, op: String },
 }
 
 fn word(t: &Token, w: &str) -> bool {
@@ -126,6 +130,7 @@ impl<'a> Text<'a> {
         let (tokens, depth) = (&self.tokens, &self.depth);
         match el {
             Element::Field { of, k } => self.field(self.element(of.as_deref()?)?, *k),
+            Element::OperatorBefore { before, op } => operator_before::index(self, *before, op),
             Element::Word { from, word, nth } => {
                 let spelt = |i: &usize| {
                     let end = self.offsets.get(i + 1).copied().unwrap_or(self.input.len());
@@ -249,24 +254,6 @@ pub fn subquery_position(input: &str) -> Option<usize> {
     let i = (1..toks.len())
         .find(|&i| matches!((&toks[i - 1], &toks[i]), (Token::LParen, Token::Select)))?;
     text.position(i - 1)
-}
-
-/// The 1-based position of the first operator token spelled `op`, at its
-/// `OPERATOR` keyword when it is written `OPERATOR(op)`.
-#[must_use]
-pub fn operator_position(input: &str, dialect: lexer::Dialect, op: &str) -> Option<usize> {
-    let text = Text::of(input, dialect)?;
-    let i = (0..text.tokens.len()).find(|&i| {
-        !matches!(
-            text.tokens[i],
-            Token::String(_) | Token::Ident(_) | Token::QuotedIdent(_)
-        ) && text
-            .offsets
-            .get(i)
-            .and_then(|&o| input.get(o..o + op.len()))
-            == Some(op)
-    })?;
-    text.position(explicit_operator::keyword_of(&text, i).unwrap_or(i))
 }
 
 /// The 1-based position of the first call `name(` `is_name` takes, after `GROUP` first.
