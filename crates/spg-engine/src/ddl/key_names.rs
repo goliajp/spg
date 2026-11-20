@@ -32,7 +32,7 @@ pub(super) fn choose_key_name(
         }
         return cand;
     }
-    let rel = spg_sql::namespace::relname(tname);
+    let rel = spg_storage::shown_relname(tname);
     let mut base = alloc::format!("{rel}_{}_key", columns.join("_"));
     truncate_ident(&mut base);
     let mut cand = base.clone();

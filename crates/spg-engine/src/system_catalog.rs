@@ -121,7 +121,7 @@ pub(crate) fn pg_unique_conname(
     tname: &str,
 ) -> String {
     // a key in another schema names the constraint by the bare name
-    let tname = spg_sql::namespace::relname(tname);
+    let tname = spg_storage::shown_relname(tname);
     // v7.39 (round 290) — a DECLARED name wins. `CONSTRAINT rdc_uq
     // UNIQUE (code)` was stored and then ignored here, so both the
     // catalog views and pg_get_constraintdef reported the synthesised `rdc_code_key` — a dump would
@@ -156,7 +156,7 @@ pub(crate) fn pg_fk_conname(
     tname: &str,
 ) -> String {
     // a key in another schema names the constraint by the bare name
-    let tname = spg_sql::namespace::relname(tname);
+    let tname = spg_storage::shown_relname(tname);
     // v7.39 (round 290) — a DECLARED name wins, the same rule the
     // uniqueness helper follows. Verified against PG: `CONSTRAINT
     // child_pid_fk FOREIGN KEY …` reports as `child_pid_fk`, not the
@@ -232,7 +232,7 @@ pub(crate) fn pg_check_connames(
     tname: &str,
     checks: &[spg_storage::CheckConstraint],
 ) -> Vec<String> {
-    let tname = spg_sql::namespace::relname(tname);
+    let tname = spg_storage::shown_relname(tname);
     // A given name wins; an unnamed CHECK takes `<table>_<col>_check` (or `<table>_check`),
     // suffixed 1, 2, … past every name already taken, a given one included.
     let mut taken: alloc::collections::BTreeSet<String> =

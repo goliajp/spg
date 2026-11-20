@@ -33,7 +33,7 @@ pub(super) fn settle_pg_keys(
             None => kept.push(key),
         }
     }
-    let rel = spg_sql::namespace::relname(table);
+    let rel = spg_storage::shown_relname(table);
     let mut taken: Vec<String> = Vec::new();
     for key in &mut kept {
         if key.is_primary_key || key.name.is_some() {

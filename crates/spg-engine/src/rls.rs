@@ -105,7 +105,8 @@ impl Engine {
         table: &str,
         cmd: PolicyCmd,
     ) -> Result<Option<Expr>, EngineError> {
-        let Some(t) = self.active_catalog().get(table) else {
+        // by key: a temporary namesake does not stand in for `public.t`
+        let Some(t) = self.active_catalog().get_by_key(table) else {
             return Ok(None);
         };
         if !self.rls_binds(t.schema()) {
@@ -133,7 +134,8 @@ impl Engine {
         columns: &[ColumnSchema],
         rows: &[Vec<Value<'static>>],
     ) -> Result<(), EngineError> {
-        let Some(t) = self.active_catalog().get(table) else {
+        // by key: a temporary namesake does not stand in for `public.t`
+        let Some(t) = self.active_catalog().get_by_key(table) else {
             return Ok(());
         };
         if !self.rls_binds(t.schema()) {
@@ -163,7 +165,7 @@ impl Engine {
                     sqlstate: alloc::borrow::Cow::Borrowed("42501"),
                     message: alloc::format!(
                         "new row violates row-level security policy for table \"{}\"",
-                        spg_sql::namespace::bare_of(table)
+                        spg_storage::shown_relname(table)
                     ),
                 });
             }
@@ -190,11 +192,9 @@ fn build_policy_predicate(
         if !(p.cmd == target_cmd || p.cmd == PolicyCmd::All) {
             continue;
         }
-        // roles empty = PUBLIC (applies to everyone).
-        // v7.39 (round 202) — a policy `TO grp` also applies to
-        // transitive MEMBERS of grp (PG role inheritance; the r202
-        // differential showed SPG default-denying a member where PG
-        // granted visibility through the group).
+        // roles empty = PUBLIC (applies to everyone). v7.39 (round 202) — a policy `TO grp` also
+        // applies to transitive MEMBERS of grp (PG role inheritance; the r202 differential showed
+        // SPG default-denying a member where PG granted visibility through the group).
         if !(p.roles.is_empty()
             || p.roles.iter().any(|r| {
                 r.eq_ignore_ascii_case(role) || member_of.contains(&r.to_ascii_lowercase())

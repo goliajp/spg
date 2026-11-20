@@ -67,7 +67,7 @@ impl Engine {
             sqlstate: Cow::Borrowed("42501"),
             message: format!(
                 "query would be affected by row-level security policy for table \"{}\"",
-                spg_sql::namespace::bare_of(table)
+                spg_storage::shown_relname(table)
             ),
         })
     }

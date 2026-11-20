@@ -80,7 +80,7 @@ pub(crate) fn not_null_conname(cat: &Catalog, t: &Table, col: &ColumnSchema) -> 
             }
         }
     }
-    let bare = spg_sql::namespace::bare_of(&t.schema().name);
+    let bare = spg_storage::shown_relname(&t.schema().name);
     alloc::format!("{bare}_{}_not_null", col.name)
 }
 

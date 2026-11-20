@@ -1078,6 +1078,7 @@ mod e2e_system_relation_viewdef_920;
 mod e2e_table_inheritance_round645;
 mod e2e_table_write_stats_round192;
 mod e2e_target_srf_round67;
+mod e2e_temp_namesake_920;
 mod e2e_temp_persistence_round526;
 mod e2e_temp_schema_number_920;
 mod e2e_temp_sequence_view_round469;

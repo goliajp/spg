@@ -15,7 +15,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::Expr;
-use spg_sql::namespace::bare_of;
+use spg_storage::shown_relname;
 use spg_storage::{Catalog, ColumnSchema, Row, StorageError, Value};
 
 use crate::aggregate;
@@ -292,7 +292,7 @@ pub(crate) fn on_conflict_arbiters(
     index_where: Option<&spg_sql::ast::Expr>,
     constraint_columns: Option<Vec<usize>>,
 ) -> Result<Vec<Arbiter>, EngineError> {
-    let table = catalog.get(table_name).ok_or_else(|| {
+    let table = catalog.get_by_key(table_name).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: table_name.into(),
         })
@@ -710,7 +710,7 @@ fn on_conflict_key_exists(
     key: &Value,
     live: &spg_storage::snapshot::Snapshot,
 ) -> bool {
-    let Some(table) = catalog.get(table_name) else {
+    let Some(table) = catalog.get_by_key(table_name) else {
         return false;
     };
     let Some(idx_key) = spg_storage::IndexKey::from_value(key) else {
@@ -925,7 +925,7 @@ pub(crate) fn lookup_row_position_by_keys(
     key: &[&Value],
     live: &spg_storage::snapshot::Snapshot,
 ) -> Option<usize> {
-    lookup_row_position_in(catalog.get(table_name)?, column_positions, key, live)
+    lookup_row_position_in(catalog.get_by_key(table_name)?, column_positions, key, live)
 }
 
 /// [`lookup_row_position_by_keys`] in a table already in hand.
@@ -940,12 +940,11 @@ pub(crate) fn lookup_row_position_in(
         return hits.into_iter().min();
     }
     crate::bump_counter!(crate::constraints::ON_CONFLICT_ROW_SCANS);
-    // v7.37.15 (Phase C.3) — skip gate-on tombstones: a DELETE-
-    // tombstoned row is not a live conflict target, so ON CONFLICT DO
-    // UPDATE must not resolve onto it (it would resurrect a dead row).
-    // `.position()` over `.enumerate()` yields the row index, so the
-    // header check reuses the same index. `is_deleted()` is never true
-    // under the default gate → gate-off path byte-for-byte unchanged.
+    // v7.37.15 (Phase C.3) — skip gate-on tombstones: a DELETE- tombstoned row is not a live
+    // conflict target, so ON CONFLICT DO UPDATE must not resolve onto it (it would resurrect a dead
+    // row). `.position()` over `.enumerate()` yields the row index, so the header check reuses the
+    // same index. `is_deleted()` is never true under the default gate → gate-off path byte-for-byte
+    // unchanged.
     table.rows().iter().enumerate().position(|(row_idx, r)| {
         table.is_row_visible(row_idx, live)
             && column_positions
@@ -968,7 +967,7 @@ pub(crate) fn on_conflict_keys_exist(
     if column_positions.len() == 1 {
         return on_conflict_key_exists(catalog, table_name, column_positions[0], key[0], live);
     }
-    let Some(table) = catalog.get(table_name) else {
+    let Some(table) = catalog.get_by_key(table_name) else {
         return false;
     };
     let matches = |r: &Row<'static>| {
@@ -977,12 +976,11 @@ pub(crate) fn on_conflict_keys_exist(
             .enumerate()
             .all(|(i, &pos)| r.values.get(pos) == Some(key[i]))
     };
-    // v7.37.15 (Phase C.3) — a gate-on DELETE-tombstoned hot row is not
-    // a live conflict, so skip it (else re-inserting the freed composite
-    // key would falsely trip ON CONFLICT). Cold rows below cannot be
-    // tombstoned in place. `is_deleted()` is never true under the
-    // default gate → gate-off path byte-for-byte unchanged.
-    // 9.0.3 — through an index when one can answer; the rows otherwise.
+    // v7.37.15 (Phase C.3) — a gate-on DELETE-tombstoned hot row is not a live conflict, so skip it
+    // (else re-inserting the freed composite key would falsely trip ON CONFLICT). Cold rows below
+    // cannot be tombstoned in place. `is_deleted()` is never true under the default gate → gate-off
+    // path byte-for-byte unchanged. 9.0.3 — through an index when one can answer; the rows
+    // otherwise.
     let hot_hit = match hot_rows_with_key(table, column_positions, key, false, live) {
         Some(hits) => !hits.is_empty(),
         None => {
@@ -997,9 +995,8 @@ pub(crate) fn on_conflict_keys_exist(
     if hot_hit {
         return true;
     }
-    // v7.36 (cold-tier coverage) — composite ON CONFLICT key
-    // existence check must also see cold-tier rows; otherwise an
-    // INSERT whose unique-key tuple lives only in the cold tier
+    // v7.36 (cold-tier coverage) — composite ON CONFLICT key existence check must also see
+    // cold-tier rows; otherwise an INSERT whose unique-key tuple lives only in the cold tier
     // silently bypasses ON CONFLICT and writes a duplicate.
     iter_cold_rows_of_parent(catalog, table)
         .iter()
@@ -1019,7 +1016,7 @@ pub(crate) fn row_satisfies_index_predicate(
     predicate: &str,
     row: &Row<'static>,
 ) -> bool {
-    let Some(table) = catalog.get(table_name) else {
+    let Some(table) = catalog.get_by_key(table_name) else {
         return false;
     };
     let Ok(expr) = spg_sql::parser::parse_expression(predicate) else {
@@ -1043,7 +1040,7 @@ pub(crate) fn on_conflict_keys_exist_where(
     let Some(pred) = predicate else {
         return on_conflict_keys_exist(catalog, table_name, column_positions, key, live);
     };
-    let Some(table) = catalog.get(table_name) else {
+    let Some(table) = catalog.get_by_key(table_name) else {
         return false;
     };
     let matches = |r: &Row<'static>| {
@@ -1097,7 +1094,7 @@ pub(crate) fn apply_on_conflict_assignments(
     // current_setting('app.tenant')` failed the whole upsert without it.
     sess: Option<&crate::eval::DmlSession>,
 ) -> Result<Option<Vec<Value<'static>>>, EngineError> {
-    let table = catalog.get(table_name).ok_or_else(|| {
+    let table = catalog.get_by_key(table_name).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: table_name.into(),
         })
@@ -1112,10 +1109,9 @@ pub(crate) fn apply_on_conflict_assignments(
             ))
         })?
         .clone();
-    // v7.39 (round 240) — `INSERT INTO t AS me`: the DO UPDATE
-    // expressions refer to the target row by the alias when one is given
-    // (PG makes the original name unavailable then), so the alias IS the
-    // table qualifier here.
+    // v7.39 (round 240) — `INSERT INTO t AS me`: the DO UPDATE expressions refer to the target row
+    // by the alias when one is given (PG makes the original name unavailable then), so the alias IS
+    // the table qualifier here.
     let mut ctx = eval::EvalContext::new(&schema_cols, Some(alias.unwrap_or(table_name)));
     if let Some(sv) = sess {
         ctx = ctx.with_session(sv);
@@ -1129,10 +1125,9 @@ pub(crate) fn apply_on_conflict_assignments(
             return Ok(None);
         }
     }
-    // REPLACE INTO lowering — an empty assignment list means
-    // "replace the whole row with the incoming one" (MySQL
-    // delete+insert semantics; the PG ON CONFLICT grammar never
-    // produces an empty list).
+    // REPLACE INTO lowering — an empty assignment list means "replace the whole row with the
+    // incoming one" (MySQL delete+insert semantics; the PG ON CONFLICT grammar never produces an
+    // empty list).
     if assignments.is_empty() {
         return Ok(Some(incoming.to_vec()));
     }
@@ -1264,9 +1259,8 @@ fn substitute_excluded_refs(
             else_branch: else_branch
                 .map(|e| Box::new(substitute_excluded_refs(*e, schema_cols, incoming))),
         },
-        // Leaves (Literal / Placeholder / non-excluded Column) and
-        // subquery-bearing nodes (a separate scope where `excluded` does not
-        // apply) pass through unchanged.
+        // Leaves (Literal / Placeholder / non-excluded Column) and subquery-bearing nodes (a
+        // separate scope where `excluded` does not apply) pass through unchanged.
         other => other,
     }
 }
@@ -1629,7 +1623,8 @@ pub(crate) fn enforce_uniqueness_inserts(
     if constraints.is_empty() || rows.is_empty() {
         return Ok(());
     }
-    let table = catalog.get(child_table).ok_or_else(|| {
+    // by key: a temporary namesake does not stand in for `public.t`
+    let table = catalog.get_by_key(child_table).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: child_table.into(),
         })
@@ -1912,7 +1907,7 @@ pub(crate) fn enforce_exclusion_inserts(
     if constraints.is_empty() {
         return Ok(());
     }
-    let table = catalog.get(child_table).ok_or_else(|| {
+    let table = catalog.get_by_key(child_table).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: child_table.into(),
         })
@@ -2091,7 +2086,7 @@ pub(crate) fn enforce_exclusion_updates(
     if constraints.is_empty() || planned.is_empty() {
         return Ok(());
     }
-    let table = catalog.get(table_name).ok_or_else(|| {
+    let table = catalog.get_by_key(table_name).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: table_name.into(),
         })
@@ -2191,6 +2186,7 @@ fn exclusion_violation(
     };
     let (cols, new_vals) = render(newr);
     let (_, old_vals) = render(oldr);
+    let child_table = shown_relname(child_table);
     EngineError::Unsupported(alloc::format!(
         "conflicting key value violates exclusion constraint \"{}\" \
          on table \"{child_table}\" DETAIL: Key ({cols})=({new_vals}) \
@@ -2241,6 +2237,7 @@ fn unique_violation(
         ));
     }
     let detail = unique_key_detail(cols, key);
+    let table = shown_relname(table);
     EngineError::Unsupported(alloc::format!(
         "duplicate key value violates unique constraint \"{conname}\" \
          on table \"{table}\"{detail}"
@@ -2299,7 +2296,10 @@ fn fk_violation_message(
         .collect::<Vec<_>>()
         .join(", ");
     // PostgreSQL names both tables without their schemas
-    let (child_table, parent) = (bare_of(child_table), bare_of(&fk.parent_table));
+    let (child_table, parent) = (
+        spg_sql::namespace::bare_of(child_table),
+        shown_relname(&fk.parent_table),
+    );
     alloc::format!(
         "insert or update on table \"{child_table}\" violates foreign key \
          constraint \"{conname}\" DETAIL: Key ({cols})=({vals}) is not present \
@@ -2349,7 +2349,7 @@ fn fk_restrict_message(
     // The distinction is not cosmetic: the two differ in WHEN they fire (a
     // deferred NO ACTION is checked at commit, RESTRICT immediately), so a
     // reader who sees the wrong word draws the wrong conclusion about why.
-    let (parent_name, child_name) = (bare_of(parent_name), bare_of(child_name));
+    let (parent_name, child_name) = (shown_relname(parent_name), shown_relname(child_name));
     if matches!(action, spg_storage::FkAction::Restrict) {
         return alloc::format!(
             "update or delete on table \"{parent_name}\" violates RESTRICT \
@@ -2457,7 +2457,7 @@ pub(crate) fn enforce_unique_index_inserts(
     if rows.is_empty() {
         return Ok(());
     }
-    let table = catalog.get(table_name).ok_or_else(|| {
+    let table = catalog.get_by_key(table_name).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: table_name.into(),
         })
@@ -3065,7 +3065,7 @@ pub(crate) fn enforce_unique_updates(
     if planned.is_empty() {
         return Ok(());
     }
-    let table = catalog.get(table_name).ok_or_else(|| {
+    let table = catalog.get_by_key(table_name).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: table_name.into(),
         })
@@ -3290,7 +3290,7 @@ pub(crate) fn enforce_not_null(
     table_name: &str,
     rows: &[alloc::vec::Vec<Value<'static>>],
 ) -> Result<(), EngineError> {
-    let table = catalog.get(table_name).ok_or_else(|| {
+    let table = catalog.get_by_key(table_name).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: table_name.into(),
         })
@@ -3313,7 +3313,7 @@ pub(crate) fn enforce_not_null(
                      violates not-null constraint DETAIL: Failing row contains ({}).",
                     col.name,
                     format_failing_row(row),
-                    rel = spg_sql::namespace::relname(table_name)
+                    rel = shown_relname(table_name)
                 )));
             }
         }
@@ -3370,7 +3370,7 @@ pub(crate) fn enforce_check_constraints(
     sess: Option<&crate::eval::DmlSession>,
 ) -> Result<(), EngineError> {
     let catalog = engine.active_catalog();
-    let table = catalog.get(table_name).ok_or_else(|| {
+    let table = catalog.get_by_key(table_name).ok_or_else(|| {
         EngineError::Storage(StorageError::TableNotFound {
             name: table_name.into(),
         })
@@ -3460,7 +3460,7 @@ pub(crate) fn enforce_check_constraints(
                 return Err(EngineError::Unsupported(alloc::format!(
                     "new row for relation \"{rel}\" violates check constraint \
                      \"{conname}\" DETAIL: Failing row contains ({failing}).",
-                    rel = spg_sql::namespace::relname(table_name)
+                    rel = shown_relname(table_name)
                 )));
             }
         }

@@ -134,3 +134,40 @@ fn current_schemas_lists_the_sessions_temporary_namespace() {
         vec!["{pg_catalog,public}"]
     );
 }
+
+/// A key another transaction holds uncommitted in `public.uw` is waited
+/// for by a session with a temporary `uw`, then refused (23505), as on
+/// PostgreSQL 18.6: the session looked the key up in its temporary table,
+/// did not wait, and both rows committed under one primary key.
+#[test]
+fn a_temporary_namesake_still_waits_for_public_ts_uncommitted_key() {
+    let dir = unique_dir();
+    let (child, mut a) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "create table uw (id int primary key)",
+        "begin",
+        "insert into uw values (1)",
+    ] {
+        ok(&mut a, sql);
+    }
+    let mut b = reconnect(&dir);
+    ok(&mut b, "create temp table uw (id int)");
+    let waiter = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let e = err_detail(&mut b, "insert into public.uw values (1)").0;
+        (e, started.elapsed())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    ok(&mut a, "commit");
+    let (e, waited) = waiter.join().unwrap();
+    assert_eq!(
+        e,
+        "23505 duplicate key value violates unique constraint \"uw_pkey\""
+    );
+    assert!(
+        waited >= std::time::Duration::from_millis(700),
+        "{waited:?}"
+    );
+    assert_eq!(ok(&mut a, "select count(*) from public.uw"), vec!["1"]);
+}

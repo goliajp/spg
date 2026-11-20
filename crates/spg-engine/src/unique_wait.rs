@@ -206,7 +206,7 @@ impl crate::Engine {
         rows: &[Vec<Value<'static>>],
         changed: Option<&hashbrown::HashSet<usize>>,
     ) -> Result<Vec<ClaimKey>, EngineError> {
-        let Some(t) = self.active_catalog().get(table) else {
+        let Some(t) = self.active_catalog().get_by_key(table) else {
             return Ok(Vec::new());
         };
         let schema = t.schema();

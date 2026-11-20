@@ -601,10 +601,9 @@ fn rewrite_view_returning_items(
     let mut out: Vec<SelectItem> = Vec::new();
     for it in items {
         match it {
-            // `RETURNING *` / `v.*` → the view's columns (base value, view
-            // name). v7.39 (round 154) — a computed column projects its
-            // defining expression (evaluated on the post-write row, as PG);
-            // `view_cols` carries the declaration order when one exists.
+            // `RETURNING *` / `v.*` → the view's columns (base value, view name). v7.39 (round 154)
+            // — a computed column projects its defining expression (evaluated on the post-write
+            // row, as PG); `view_cols` carries the declaration order when one exists.
             SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => {
                 if view_cols.is_empty() {
                     for (view_col, base_col) in col_map {
@@ -703,10 +702,9 @@ use crate::{
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
 /// INSERT row loop, taken before the mutable catalog borrow opens.
 struct InsertSnapshots {
-    // 9.0.4 — the transaction's clock reading, taken once. A runtime
-    // DEFAULT answers `now()` with the instant the statement started,
-    // the way `now()` written in the statement does; reading the clock
-    // per row stored a different timestamp on each row of one INSERT.
+    // 9.0.4 — the transaction's clock reading, taken once. A runtime DEFAULT answers `now()` with
+    // the instant the statement started, the way `now()` written in the statement does; reading the
+    // clock per row stored a different timestamp on each row of one INSERT.
     clock: Option<i64>,
     before_insert_triggers: Vec<(spg_storage::FunctionDef, String, String)>,
     after_insert_triggers: Vec<(spg_storage::FunctionDef, String, String)>,
@@ -776,9 +774,8 @@ impl Engine {
         if r.is_ok() && !self.world.is_shared() {
             crate::expr_index::refresh_named(self.active_catalog_mut(), &table)?;
         }
-        // 7.38.1 S2.1 — an AUTOCOMMIT writer's tuple locks live only
-        // as long as its statement (its implicit tx commits with it);
-        // in-tx locks stay held until COMMIT/ROLLBACK releases them.
+        // 7.38.1 S2.1 — an AUTOCOMMIT writer's tuple locks live only as long as its statement (its
+        // implicit tx commits with it); in-tx locks stay held until COMMIT/ROLLBACK releases them.
         self.release_autocommit_stmt_locks();
         r
     }
@@ -834,9 +831,8 @@ impl Engine {
         use spg_sql::ast::{DeleteStatement, InsertStatement, Overriding, SelectItem};
         let parent = stmt.table.clone();
         let children = crate::partition::children_of_parent(self.active_catalog(), &parent);
-        // capture every child's victims before reinserting any: interleaved, a
-        // later child deleted rows an earlier one had just routed into it, and
-        // RETURNING reported them twice
+        // capture every child's victims before reinserting any: interleaved, a later child deleted
+        // rows an earlier one had just routed into it, and RETURNING reported them twice
         let mut captured: Vec<(String, Vec<ColumnSchema>, Vec<Row<'static>>)> = Vec::new();
         let mut total: usize = 0;
         for child in children {
@@ -1144,10 +1140,9 @@ impl Engine {
         sess: &crate::eval::DmlSession,
         view_check: Option<&ViewCheck>,
     ) -> Result<Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>, EngineError> {
-        // v7.37.7(sentori Epic 3 P1)— recompute stored generated
-        // columns against each post-UPDATE candidate row, BEFORE
-        // FK / CHECK / trigger passes so guards reason about the
-        // computed value the same way they would for a literal cell.
+        // v7.37.7(sentori Epic 3 P1)— recompute stored generated columns against each post-UPDATE
+        // candidate row, BEFORE FK / CHECK / trigger passes so guards reason about the computed
+        // value the same way they would for a literal cell.
         {
             let mut staged: Vec<Vec<Value<'static>>> = planned
                 .iter()
@@ -1163,9 +1158,8 @@ impl Engine {
                 *new_vals = recomputed;
             }
         }
-        // v7.6.6 — capture pre-update row values for the FK
-        // enforcement passes below. `planned` carries new values
-        // only; pair them with the old row.
+        // v7.6.6 — capture pre-update row values for the FK enforcement passes below. `planned`
+        // carries new values only; pair them with the old row.
         let (plan_with_old, self_fks) = {
             let table = self
                 .active_catalog()
@@ -1187,22 +1181,22 @@ impl Engine {
             .iter()
             .map(|(_pos, new_vals)| new_vals.clone())
             .collect();
-        // v7.13.0 — CHECK constraint enforcement on UPDATE
-        // (mailrs round-5 G3). Predicates evaluated against the
-        // candidate post-UPDATE row; false rejects the UPDATE.
+        // the checks find the table by its key: a temporary namesake does not stand in for `public.t`
+        let key = self.target_key(table_name, qualified);
+        // v7.13.0 — CHECK constraint enforcement on UPDATE (mailrs round-5 G3). Predicates
+        // evaluated against the candidate post-UPDATE row; false rejects the UPDATE.
         {
-            // v7.39 (read01 round 117) — NOT NULL on the post-update rows,
-            // pre-write with PG's `DETAIL: Failing row contains (...)`. Before
-            // CHECK, matching PG's ordering.
-            enforce_not_null(self.active_catalog(), table_name, &new_rows)?;
-            enforce_check_constraints(self, table_name, &new_rows, Some(sess))?;
+            // v7.39 (read01 round 117) — NOT NULL on the post-update rows, pre-write with PG's
+            // `DETAIL: Failing row contains (...)`. Before CHECK, matching PG's ordering.
+            enforce_not_null(self.active_catalog(), &key, &new_rows)?;
+            enforce_check_constraints(self, &key, &new_rows, Some(sess))?;
             // v7.39 (RLS) Phase 2 — UPDATE WITH CHECK on the post-update rows.
             let schema = self
                 .active_catalog()
                 .get_written(table_name, qualified)
                 .map(spg_storage::Table::schema_shared);
             let cols: &[ColumnSchema] = schema.as_ref().map_or(&[], |s| &s.columns);
-            self.rls_check_new_rows(table_name, spg_storage::PolicyCmd::Update, cols, &new_rows)?;
+            self.rls_check_new_rows(&key, spg_storage::PolicyCmd::Update, cols, &new_rows)?;
             // v7.39 (round 132) — WITH CHECK OPTION on the post-update rows.
             if let Some(check) = view_check {
                 self.enforce_view_check(check, &new_rows, cols, table_name)?;
@@ -1218,16 +1212,15 @@ impl Engine {
                 }
             }
         }
-        self.wait_for_uncommitted_unique_keys(table_name, &new_rows, Some(&changed_cols))?;
-        // v7.38 (read01 U1) — UNIQUE / PRIMARY KEY + unique-index
-        // enforcement on UPDATE. The pre-image of each updated row is
-        // excluded from the existing-key set (see enforce_unique_updates),
-        // and only keys whose columns actually changed are scanned.
+        self.wait_for_uncommitted_unique_keys(&key, &new_rows, Some(&changed_cols))?;
+        // v7.38 (read01 U1) — UNIQUE / PRIMARY KEY + unique-index enforcement on UPDATE. The
+        // pre-image of each updated row is excluded from the existing-key set (see
+        // enforce_unique_updates), and only keys whose columns actually changed are scanned.
         {
             let deferred = self.uniques_deferred_now(table_name);
             enforce_unique_updates(
                 self.active_catalog(),
-                table_name,
+                &key,
                 planned,
                 &changed_cols,
                 &deferred,
@@ -1243,7 +1236,7 @@ impl Engine {
                 .unwrap_or_default();
             crate::constraints::enforce_exclusion_updates(
                 self.active_catalog(),
-                table_name,
+                &key,
                 &exclusions,
                 planned,
                 &self.check_snapshot(),
@@ -1324,16 +1317,18 @@ impl Engine {
         // can see (a hidden row is silently skipped). None for superuser / non-
         // RLS tables (no clone).
         let rls_upd;
-        let stmt =
-            match self.rls_write_using_predicate(&stmt.table, spg_storage::PolicyCmd::Update)? {
-                Some(pred) => {
-                    let mut s = stmt.clone();
-                    s.where_ = and_optional_predicates(s.where_.take(), Some(pred));
-                    rls_upd = s;
-                    &rls_upd
-                }
-                None => stmt,
-            };
+        let stmt = match self.rls_write_using_predicate(
+            &self.target_key(&stmt.table, stmt.table_qualified),
+            spg_storage::PolicyCmd::Update,
+        )? {
+            Some(pred) => {
+                let mut s = stmt.clone();
+                s.where_ = and_optional_predicates(s.where_.take(), Some(pred));
+                rls_upd = s;
+                &rls_upd
+            }
+            None => stmt,
+        };
         // DO INSTEAD NOTHING rules narrow the UPDATE (a conditional one by
         // `COALESCE(NOT(cond), TRUE)` over the SET values); a conditional
         // instead-command rule's action runs against the rows as written.
@@ -3589,16 +3584,18 @@ impl Engine {
         // v7.39 (RLS) Phase 2 — DELETE USING visibility: only delete rows the
         // policy-subject session can see (a hidden row is silently skipped).
         let rls_del;
-        let stmt =
-            match self.rls_write_using_predicate(&stmt.table, spg_storage::PolicyCmd::Delete)? {
-                Some(pred) => {
-                    let mut s = stmt.clone();
-                    s.where_ = and_optional_predicates(s.where_.take(), Some(pred));
-                    rls_del = s;
-                    &rls_del
-                }
-                None => stmt,
-            };
+        let stmt = match self.rls_write_using_predicate(
+            &self.target_key(&stmt.table, stmt.table_qualified),
+            spg_storage::PolicyCmd::Delete,
+        )? {
+            Some(pred) => {
+                let mut s = stmt.clone();
+                s.where_ = and_optional_predicates(s.where_.take(), Some(pred));
+                rls_del = s;
+                &rls_del
+            }
+            None => stmt,
+        };
         // v7.39 (round 139/141) — DO INSTEAD NOTHING rules narrow the DELETE.
         // Unconditional → AND a constant FALSE (deletes nothing). Conditional
         // (WHERE over OLD) → AND `COALESCE(NOT(cond), TRUE)` so only rows the
@@ -5109,8 +5106,9 @@ impl Engine {
                 }
                 materialised.push(tuple);
             }
+            // the table as written: an unqualified rebuild of `public.t` reached a temporary `t`
             let recurse = InsertStatement {
-                table_qualified: false,
+                table_qualified: stmt.table_qualified,
                 ctes: Vec::new(),
                 table: stmt.table,
                 alias: stmt.alias,
@@ -5167,6 +5165,8 @@ impl Engine {
         // table mutably while it reads them. 9.2.0 — shared, not copied
         // (see `Table::schema_shared`).
         let schema = table.schema_shared();
+        // the checks find the table by its key: a temporary namesake does not stand in for `public.t`
+        let key = schema.name.clone();
         let column_meta: &[ColumnSchema] = &schema.columns;
         let schema_cols_len = column_meta.len();
         let tuple_pos = build_tuple_pos(&stmt.columns, column_meta, &stmt.table)?;
@@ -5374,15 +5374,15 @@ impl Engine {
             all_values,
             insert_mysql_dialect,
         )?;
-        enforce_not_null(self.active_catalog(), &stmt.table, &all_values)?;
+        enforce_not_null(self.active_catalog(), &key, &all_values)?;
         // v7.13.0 — CHECK constraint enforcement (mailrs round-5 G3).
         // v7.39 (round 525) — with the session: a CHECK may name one.
         let check_sess = self.dml_session();
-        enforce_check_constraints(self, &stmt.table, &all_values, Some(&check_sess))?;
+        enforce_check_constraints(self, &key, &all_values, Some(&check_sess))?;
         // v7.39 (RLS) Phase 2 — INSERT WITH CHECK: a policy-subject session's
         // new rows must satisfy the combined WITH CHECK predicate.
         self.rls_check_new_rows(
-            &stmt.table,
+            &key,
             spg_storage::PolicyCmd::Insert,
             column_meta,
             &all_values,
@@ -5396,11 +5396,11 @@ impl Engine {
         // in-batch duplicate rows, DO UPDATE also queues an UPDATE of the
         // existing row with the incoming one as EXCLUDED. A key another
         // transaction holds uncommitted is waited out first (`unique_wait`).
-        self.wait_for_uncommitted_unique_keys(&stmt.table, &all_values, None)?;
+        self.wait_for_uncommitted_unique_keys(&key, &all_values, None)?;
         let (pending_updates, skipped_count) = match &stmt.on_conflict {
             Some(clause) => {
                 let (kept, pending, skipped) = self.resolve_insert_on_conflict(
-                    &stmt.table,
+                    &key,
                     stmt.alias.as_deref(),
                     clause,
                     all_values,
@@ -5475,7 +5475,7 @@ impl Engine {
         };
         enforce_uniqueness_inserts(
             self.active_catalog(),
-            &stmt.table,
+            &key,
             &uniqueness,
             &all_values,
             mysql,
@@ -5483,14 +5483,14 @@ impl Engine {
         )?;
         enforce_unique_index_inserts(
             self.active_catalog(),
-            &stmt.table,
+            &key,
             &all_values,
             mysql,
             &self.check_snapshot(),
         )?;
         crate::constraints::enforce_exclusion_inserts(
             self.active_catalog(),
-            &stmt.table,
+            &key,
             &exclusions,
             &all_values,
             &self.check_snapshot(),
@@ -5746,11 +5746,12 @@ impl Engine {
         // `ON CONFLICT ON CONSTRAINT <name>` is that constraint's columns,
         // named as pg_constraint names it
         let named_columns: Option<Vec<usize>> = if let Some(cname) = &clause.constraint_name {
-            let table = self.active_catalog().get(table_name).ok_or_else(|| {
-                spg_storage::StorageError::TableNotFound {
+            let table = self
+                .active_catalog()
+                .get_by_key(table_name)
+                .ok_or_else(|| spg_storage::StorageError::TableNotFound {
                     name: alloc::string::String::from(table_name),
-                }
-            })?;
+                })?;
             let schema = table.schema();
             let found = schema.uniqueness_constraints.iter().find(|uc| {
                 crate::system_catalog::pg_unique_conname(table, uc, table_name)
@@ -5789,12 +5790,11 @@ impl Engine {
             clause.index_where.as_ref(),
             named_columns,
         )?;
-        let table =
-            catalog
-                .get(table_name)
-                .ok_or_else(|| spg_storage::StorageError::TableNotFound {
-                    name: alloc::string::String::from(table_name),
-                })?;
+        let table = catalog.get_by_key(table_name).ok_or_else(|| {
+            spg_storage::StorageError::TableNotFound {
+                name: alloc::string::String::from(table_name),
+            }
+        })?;
         crate::arbiter_deferrable::refuse(table, &arbiters, all_values.len())?;
         let mysql = self.in_mysql_dialect();
         // 9.0.0 — an expression-index arbiter reads its key through the
@@ -7508,9 +7508,9 @@ impl crate::Engine {
              (rows, _): &(Vec<Vec<Value<'static>>>, _)| {
                 cat.get_by_key(&key)
                     .is_some_and(|t| crate::latched_update::rows_unchanged(t, &targets))
-                    && enforce_uniqueness_inserts(cat, l.table, l.uniqueness, rows, l.mysql, live)
+                    && enforce_uniqueness_inserts(cat, &key, l.uniqueness, rows, l.mysql, live)
                         .is_ok()
-                    && enforce_unique_index_inserts(cat, l.table, rows, l.mysql, live).is_ok()
+                    && enforce_unique_index_inserts(cat, &key, rows, l.mysql, live).is_ok()
             },
             (all_values, pending_updates),
             |table: &mut spg_storage::Table, (rows, pending)| {
