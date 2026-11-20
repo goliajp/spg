@@ -1,0 +1,110 @@
+//! A call given a FROM item's whole row (`f(t)`), judged before the scan
+//! against the functions of its name, as PostgreSQL 18.6 judges it.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::Expr;
+use spg_storage::ColumnSchema;
+
+use crate::eval::{EvalError, NO_FUNCTION_HINT};
+use crate::select::static_arg_type;
+use crate::{Engine, EngineError};
+
+/// The row type `a` has when it is a bare name standing for one of `rows`.
+pub(crate) fn row_of(a: &Expr, rows: &[(String, String)]) -> Option<String> {
+    let Expr::Column(c) = a else {
+        return None;
+    };
+    let named = |(n, _): &&(String, String)| n.eq_ignore_ascii_case(&c.name);
+    c.qualifier
+        .is_none()
+        .then(|| rows.iter().find(named).map(|(_, t)| t.clone()))?
+}
+
+impl Engine {
+    /// The error for a call whose name resolves to nothing, or `None`; see
+    /// [`Engine::unresolved_call_in`].
+    pub(crate) fn unresolved_call(
+        &self,
+        lowered: &str,
+        args: &[Expr],
+        cols: &[ColumnSchema],
+    ) -> Option<EngineError> {
+        self.unresolved_call_in(lowered, args, cols, &[])
+    }
+
+    /// A call given a FROM item's whole row that no function of its name
+    /// takes: a function's parameter there must be that row type or one
+    /// taking any row. A built-in is judged on one argument only.
+    pub(crate) fn row_taken_by_none(
+        &self,
+        lowered: &str,
+        args: &[Expr],
+        cols: &[ColumnSchema],
+        rows: &[(String, String)],
+    ) -> Option<EngineError> {
+        const ANY_ROW: [&str; 6] = [
+            "record",
+            "any",
+            "anyelement",
+            "anynonarray",
+            "anycompatible",
+            "anycompatiblenonarray",
+        ];
+        if spg_sql::namespace::is_qualified(lowered) {
+            return None;
+        }
+        // a name a column takes is that column
+        let row_of = |a: &Expr| static_arg_type(a, cols).map_or_else(|| row_of(a, rows), |_| None);
+        let row_args: Vec<Option<String>> = args.iter().map(row_of).collect();
+        if row_args.iter().all(Option::is_none) {
+            return None;
+        }
+        // aggregates too: `sum(t)` is refused as PostgreSQL refuses it
+        let builtin = crate::system_catalog::PG_PROC_FUNCS
+            .iter()
+            .any(|(_, n, ..)| n.eq_ignore_ascii_case(lowered));
+        if builtin && (args.len() != 1 || crate::attribute_calls::builtin_takes_a_row(lowered)) {
+            return None;
+        }
+        let cat = self.active_catalog();
+        let user = cat.functions_on_path(lowered);
+        if (user.is_empty() && !builtin) || !cat.aggregates_on_path(lowered).is_empty() {
+            return None;
+        }
+        let takes = |declared: &str, row: &str| {
+            let bare = spg_sql::namespace::bare_of(crate::plpgsql::row_type_name(declared));
+            ANY_ROW
+                .iter()
+                .any(|p| declared.trim().eq_ignore_ascii_case(p))
+                || bare.eq_ignore_ascii_case(spg_sql::namespace::bare_of(row))
+                // a subquery's row, of no named type, is cast to a row type
+                || (row == "record" && crate::plpgsql::row_type(cat, declared).is_some())
+        };
+        let accepted = user.iter().any(|f| {
+            let input = spg_storage::signature::input_args(&f.args_repr);
+            let declared = spg_storage::function_arg_types(&input);
+            declared.len() == args.len()
+                && declared
+                    .iter()
+                    .zip(&row_args)
+                    .all(|(d, r)| r.as_ref().is_none_or(|r| takes(d, r)))
+        });
+        if accepted {
+            return None;
+        }
+        let types: Option<Vec<String>> = args
+            .iter()
+            .zip(row_args)
+            .map(|(a, r)| r.or_else(|| static_arg_type(a, cols)))
+            .collect();
+        Some(EngineError::Eval(EvalError::TypeMismatch {
+            detail: alloc::format!(
+                "function {}({}) does not exist{NO_FUNCTION_HINT}",
+                spg_sql::namespace::display_key(crate::eval::written_function_name(lowered)),
+                types?.join(", ")
+            ),
+        }))
+    }
+}

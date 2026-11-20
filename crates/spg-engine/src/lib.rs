@@ -251,6 +251,7 @@ mod role_create;
 mod role_directory;
 mod role_membership;
 mod role_rename;
+mod row_args;
 pub(crate) mod row_marks;
 pub mod row_notices;
 mod row_redo;

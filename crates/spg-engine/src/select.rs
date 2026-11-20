@@ -238,12 +238,11 @@ impl Engine {
         let mut rows_are_owned = false;
         if from.joins.is_empty() {
             let primary = &from.primary;
-            // v7.37 D.13 — window functions over a derived table (subquery /
-            // VALUES / unnest / generate_series). The catalog-by-name lookup
-            // below only finds real tables, so a derived primary threw
-            // TableNotFound. Materialise the derived rows + schema through the
-            // same helper the non-window FROM-primary path uses, then WHERE-
-            // filter and feed the identical window pipeline.
+            // v7.37 D.13 — window functions over a derived table (subquery / VALUES / unnest /
+            // generate_series). The catalog-by-name lookup below only finds real tables, so a
+            // derived primary threw TableNotFound. Materialise the derived rows + schema through
+            // the same helper the non-window FROM-primary path uses, then WHERE-filter and feed
+            // the identical window pipeline.
             let is_derived = primary.lateral_subquery.is_some()
                 || primary.unnest_expr.is_some()
                 || primary.generate_series_args.is_some()
@@ -280,12 +279,10 @@ impl Engine {
                 schema_cols_owned = table.schema().columns.clone();
                 alias_opt = Some(alias);
                 let ctx = self.ev_ctx(&schema_cols_owned, alias_opt);
-                // The WHERE test, in ONE place, for all four ways a row can
-                // reach this walk. It deliberately does not touch the row
-                // collections: a closure that pushed into them would tie
-                // its argument to the closure body and no borrowed row
-                // could escape it, which is what forced the clone-shaped
-                // version of this loop in the first place.
+                // The WHERE test, in ONE place, for all four ways a row can reach this walk. It
+                // deliberately does not touch the row collections: a closure that pushed into them
+                // would tie its argument to the closure body and no borrowed row could escape it,
+                // which is what forced the clone-shaped version of this loop in the first place.
                 let passes = |row: &Row<'static>| -> Result<bool, EngineError> {
                     if let Some(w) = &stmt.where_ {
                         let cond = eval::eval_expr(w, row, &ctx)?;
@@ -13322,6 +13319,7 @@ impl crate::Engine {
             return Ok(());
         }
         let cols = from_columns(cat, stmt);
+        let rows = crate::row_typeof::from_row_types(stmt, cat);
         for (name, args) in calls {
             // a `(x).*` left unexpanded is of no record type
             if name == "__record_expand" {
@@ -13333,7 +13331,8 @@ impl crate::Engine {
                 continue;
             }
             let refused = crate::json_args::refuse(&name, &args, &cols, mysql);
-            if let Some(e) = refused.or_else(|| self.unresolved_call(&name, &args, &cols)) {
+            let unresolved = || self.unresolved_call_in(&name, &args, &cols, &rows);
+            if let Some(e) = refused.or_else(unresolved) {
                 return Err(e);
             }
         }

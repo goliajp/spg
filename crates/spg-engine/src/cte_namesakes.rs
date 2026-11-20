@@ -50,6 +50,12 @@ pub(crate) fn mark_or_unmark(t: &mut TableRef, old: &str) {
     }
 }
 
+/// Whether `name` is a schema-qualified reference marked while a CTE has
+/// its name: the relation is kept aside, not where its name leads.
+pub(crate) fn is_marked(name: &str) -> bool {
+    name.starts_with(NAMED)
+}
+
 impl Engine {
     /// Rename the CTEs of `ctes` that share a relation's name, and the
     /// statement `stmt`'s references to them, through `rename`; what

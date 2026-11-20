@@ -235,7 +235,7 @@ impl Engine {
 /// Whether a built-in `name` can be called on one row of a table: an overload
 /// whose single argument is `record` or a pseudo-type taking any value. A
 /// row casts implicitly to nothing else, so `upper(t)` takes no row.
-fn builtin_takes_a_row(name: &str) -> bool {
+pub(crate) fn builtin_takes_a_row(name: &str) -> bool {
     // record, "any", anyelement, anynonarray, anycompatible, anycompatiblenonarray
     const TAKES_A_ROW: [u32; 6] = [2249, 2276, 2283, 2776, 5077, 5079];
     crate::system_catalog::PG_PROC_FUNCS

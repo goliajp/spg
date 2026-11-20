@@ -1496,8 +1496,7 @@ fn mysql_truthy(v: &Value<'_>) -> bool {
     }
 }
 
-/// The leading numeric prefix of a string, MySQL-style: `'1abc'` is 1,
-/// `'abc'` and `''` are 0.
+/// The leading numeric prefix of a string, MySQL-style: `'1abc'` is 1, `'abc'` and `''` are 0.
 #[inline(never)]
 pub(crate) fn mysql_leading_number(s: &str) -> f64 {
     let t = s.trim_start();
@@ -3507,15 +3506,16 @@ pub(crate) fn name_the_call_pg_s_way(
             return err;
         }
     }
-    if already_named && !args.iter().any(is_unknown_string_literal) {
-        // Already PostgreSQL's sentence and no literal to rename.
+    let renamed = |a: &Expr| crate::row_typeof::untyped(a, ctx).is_some();
+    if already_named && !args.iter().any(renamed) {
+        // Already PostgreSQL's sentence and no literal or row to rename.
         return err;
     }
     let mut types: alloc::vec::Vec<alloc::string::String> =
         alloc::vec::Vec::with_capacity(args.len());
     for a in args {
-        if is_unknown_string_literal(a) {
-            types.push(alloc::string::String::from("unknown"));
+        if let Some(t) = crate::row_typeof::untyped(a, ctx) {
+            types.push(t);
             continue;
         }
         match crate::describe::describe_expr(a, ctx.columns).map(|s| s.ty) {

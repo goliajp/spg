@@ -27,18 +27,23 @@ pub(crate) enum Place {
 
 impl Engine {
     /// The error for a call whose name resolves to nothing, or `None`. Only a call whose argument
-    /// types are all known is refused, so the message can name them as PostgreSQL does.
-    pub(crate) fn unresolved_call(
+    /// types are all known is refused, so the message can name them as PostgreSQL does. `rows`
+    /// gives the row type of each FROM item a bare name may stand for (`nosuch(t)` names `t`'s).
+    pub(crate) fn unresolved_call_in(
         &self,
         lowered: &str,
         args: &[Expr],
         cols: &[ColumnSchema],
+        rows: &[(String, String)],
     ) -> Option<EngineError> {
         let cat = self.active_catalog();
         if let core::ops::ControlFlow::Break(answer) =
             self.unresolved_qualified(lowered, args, cols)
         {
             return answer;
+        }
+        if let Some(refused) = self.row_taken_by_none(lowered, args, cols, rows) {
+            return Some(refused);
         }
         if crate::eval::arity::KNOWN_FUNCTION_NAMES
             .binary_search(&lowered)
@@ -48,11 +53,9 @@ impl Engine {
         {
             return None;
         }
-        // Everything else a call can resolve to, none of which the
-        // dispatch table describes: a user function, an aggregate,
-        // a window function, a table function, a type's
-        // constructor. Asking the catalog is cheap and asking it
-        // here keeps the refusal to names nothing at all answers.
+        // Everything else a call can resolve to, none of which the dispatch table describes: a user
+        // function, an aggregate, a window function, a table function, a type's constructor. Asking
+        // the catalog is cheap, and asking it here refuses only the names nothing answers.
         if !cat.functions_on_path(lowered).is_empty() {
             return None;
         }
@@ -80,10 +83,9 @@ impl Engine {
         {
             return None;
         }
-        // The clock family never reaches the scalar dispatch either:
-        // `preprocess` folds `now()` and its siblings to an instant
-        // before anything dispatches, so the probe that built the
-        // table calls those names unknown too. Asked of the folder.
+        // The clock family never reaches the scalar dispatch either: `preprocess` folds `now()` and
+        // its siblings to an instant before anything dispatches, so the probe that built the table
+        // calls those names unknown too. Asked of the folder.
         if crate::clock::folds_clock_call(
             &Expr::FunctionCall {
                 name: String::from(lowered),
@@ -94,10 +96,9 @@ impl Engine {
         ) {
             return None;
         }
-        // A set-returning call never reaches the scalar dispatch —
-        // the SRF machinery expands it — so the probe that built
-        // the table calls it unknown. `unnest`, `generate_series`
-        // and the jsonb element family are all here.
+        // A set-returning call never reaches the scalar dispatch — the SRF machinery expands it —
+        // so the probe that built the table calls it unknown. `unnest`, `generate_series` and the
+        // jsonb element family are all here.
         if top_level_srf_kind(&Expr::FunctionCall {
             name: String::from(lowered),
             args: args.to_vec(),
@@ -110,7 +111,8 @@ impl Engine {
         }
         let mut types: Vec<alloc::string::String> = Vec::new();
         for a in args {
-            let Some(t) = static_arg_type(a, cols) else {
+            let Some(t) = static_arg_type(a, cols).or_else(|| crate::row_args::row_of(a, rows))
+            else {
                 types.clear();
                 break;
             };
@@ -272,8 +274,7 @@ impl Engine {
     }
 }
 
-/// The expressions a column list and its table constraints store, with
-/// what each may name.
+/// The expressions a column list and its table constraints store, with what each may name.
 pub(crate) fn stored_exprs_of(
     columns: &[spg_sql::ast::ColumnDef],
     constraints: &[spg_sql::ast::TableConstraint],

@@ -36,27 +36,94 @@ pub(crate) fn clear() {
     SCOPE.with(|s| s.borrow_mut().clear());
 }
 
+/// Each FROM item of `s` by the name it goes by, and the relation it
+/// reads as written (`None` for a CTE or a derived table).
+fn from_items(
+    s: &SelectStatement,
+) -> impl Iterator<Item = (&spg_sql::ast::TableRef, &str, Option<String>)> {
+    let from = s.from.iter();
+    let items =
+        from.flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)));
+    // an expanded view's CTE: the view was noted before it expanded
+    items
+        .filter(|t| !t.name.starts_with("__spg_view_"))
+        .map(|t| {
+            let bare = spg_sql::namespace::bare_of(&t.name);
+            let cte = s.ctes.iter().any(|c| c.name == t.name);
+            let written = (t.names_a_relation() && !cte).then(|| {
+                if t.qualified {
+                    spg_sql::namespace::display_key(&t.name)
+                } else {
+                    String::from(bare)
+                }
+            });
+            (t, t.alias.as_deref().unwrap_or(bare), written)
+        })
+}
+
 /// Note the FROM items of a SELECT about to run.
 pub(crate) fn note_from(s: &SelectStatement) {
-    let Some(from) = &s.from else {
-        return;
-    };
-    for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-        // an expanded view's CTE: the view was noted before it expanded
-        if t.name.starts_with("__spg_view_") {
-            continue;
-        }
-        let bare = spg_sql::namespace::bare_of(&t.name);
-        let cte = s.ctes.iter().any(|c| c.name == t.name);
-        let written = (t.names_a_relation() && !cte).then(|| {
-            if t.qualified {
-                spg_sql::namespace::display_key(&t.name)
-            } else {
-                String::from(bare)
-            }
-        });
-        note(t.alias.as_deref().unwrap_or(bare), written);
+    for (_, name, written) in from_items(s) {
+        note(name, written);
     }
+}
+
+/// The row type each FROM item of `s` has as a whole row, by the name it
+/// goes by: its relation's, or `record`.
+pub(crate) fn from_row_types(
+    s: &SelectStatement,
+    cat: &spg_storage::Catalog,
+) -> alloc::vec::Vec<(String, String)> {
+    use spg_sql::ast::FromItemKind as K;
+    // a function's item may be its value: only a relation's or a subquery's is a row here
+    let a_row = |t: &spg_sql::ast::TableRef| match t.kind() {
+        K::Relation => !crate::cte_namesakes::is_marked(&t.name),
+        // a correlated call is held as `SELECT * FROM` it
+        K::Subquery => t
+            .lateral_subquery
+            .as_deref()
+            .and_then(|q| q.from.as_ref())
+            .is_none_or(|f| f.primary.kind() == K::Relation || f.primary.kind() == K::Subquery),
+        _ => false,
+    };
+    from_items(s)
+        .filter(|(t, ..)| a_row(t))
+        .filter_map(|(_, name, written)| Some((String::from(name), type_named(cat, written)?)))
+        .collect()
+}
+
+/// The row type a relation written `written` has, or `record` for none.
+fn type_named(cat: &spg_storage::Catalog, written: Option<String>) -> Option<String> {
+    let Some(w) = written else {
+        return Some(String::from("record"));
+    };
+    let oid = crate::system_catalog::row_types::row_type_oid(cat, &w)?;
+    crate::system_catalog::row_types::row_type_name(cat, oid)
+}
+
+/// The type the sentence naming a call no function takes gives an argument
+/// whose value does not tell it: `unknown` for a bare string literal, the
+/// row type for a FROM item's whole row.
+pub(crate) fn untyped(a: &Expr, ctx: &EvalContext<'_>) -> Option<String> {
+    if crate::eval::is_unknown_string_literal(a) {
+        return Some(String::from("unknown"));
+    }
+    arg_type(a, ctx)
+}
+
+/// The type a call's argument has when it is a FROM item's whole row.
+fn arg_type(a: &Expr, ctx: &EvalContext<'_>) -> Option<String> {
+    let Expr::Column(c) = a else {
+        return None;
+    };
+    let not_a_column = matches!(
+        crate::eval::locate_column(c, ctx),
+        Ok(None) | Err(EvalError::ColumnNotFound { .. })
+    );
+    if c.qualifier.is_some() || !not_a_column {
+        return None;
+    }
+    noted_type(ctx.catalog?, &c.name)
 }
 
 #[cfg(feature = "std")]
@@ -81,6 +148,18 @@ fn written(name: &str) -> Option<String> {
 
 #[cfg(not(feature = "std"))]
 fn written(_name: &str) -> Option<String> {
+    None
+}
+
+/// The row type of the noted item `name`: its relation's, or `record`.
+#[cfg(feature = "std")]
+fn noted_type(cat: &spg_storage::Catalog, name: &str) -> Option<String> {
+    let written = SCOPE.with(|s| Some(s.borrow().iter().find(|(n, _)| n == name)?.1.clone()))?;
+    type_named(cat, written)
+}
+
+#[cfg(not(feature = "std"))]
+fn noted_type(_cat: &spg_storage::Catalog, _name: &str) -> Option<String> {
     None
 }
 
