@@ -188,9 +188,8 @@ fn enumerate_indexes(
 ) -> Vec<CatalogIndex> {
     let mut out: Vec<CatalogIndex> = Vec::new();
     for tname in tables {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = tname;
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
@@ -204,12 +203,10 @@ fn enumerate_indexes(
             t.schema().columns.iter().map(|c| c.name.clone()).collect();
         let mut claimed: Vec<bool> = alloc::vec![false; ucs.len()];
         for idx in t.indices() {
-            // v7.39.13 — SPG's own probe index for a constraint's
-            // non-leading columns is not an index anyone declared, and
-            // PostgreSQL has no equivalent to show. Skipped because
-            // storage RECORDS that SPG built it — the fact the two
-            // versions before this one tried to infer from a name and
-            // then from a column prefix.
+            // v7.39.13 — SPG's own probe index for a constraint's non-leading columns is not an
+            // index anyone declared, and PostgreSQL has no equivalent to show. Skipped because
+            // storage RECORDS that SPG built it — the fact the two versions before this one tried
+            // to infer from a name and then from a column prefix.
             if idx.constraint_internal {
                 continue;
             }
@@ -263,7 +260,9 @@ fn enumerate_indexes(
                 am_oid: am_oid_of_index(idx),
                 partial_predicate: idx.partial_predicate.clone(),
                 expression: idx.expression.clone(),
-                nulls_not_distinct: idx.nulls_not_distinct,
+                // a constraint's index takes its NULLS treatment from the constraint
+                nulls_not_distinct: idx.nulls_not_distinct
+                    || uc.is_some_and(|u| u.nulls_not_distinct),
                 is_storage: true,
                 only: false,
                 backs_constraint: exact,

@@ -88,7 +88,12 @@ impl Engine {
                 } else {
                     "UNIQUE"
                 };
-                lines.push(format!("  {kind} ({})", cols.join(", ")));
+                let timing = match (uc.deferrable, uc.initially_deferred) {
+                    (true, true) => " DEFERRABLE INITIALLY DEFERRED",
+                    (true, false) => " DEFERRABLE",
+                    (false, _) => "",
+                };
+                lines.push(format!("  {kind} ({}){timing}", cols.join(", ")));
             }
             out.push_str(&format!(
                 "CREATE TABLE {} (\n{}\n);\n",

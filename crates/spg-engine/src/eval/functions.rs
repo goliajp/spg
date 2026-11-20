@@ -1868,9 +1868,8 @@ fn apply_builtin_arms(
             out.push_str(closer);
             Ok(Value::json(out))
         }
-        // v7.37.17 (17.6 siblings) — Interval canonicalizers.
-        // PG's `justify_days`, `justify_hours`, `justify_interval`
-        // normalize an interval's {months, days, micros} tuple:
+        // v7.37.17 (17.6 siblings) — Interval canonicalizers. PG's `justify_days`, `justify_hours`,
+        // `justify_interval` normalize an interval's {months, days, micros} tuple:
         //
         //   justify_days(interval)     : days ≥ 30 → months += days/30
         //   justify_hours(interval)    : micros ≥ 24h → days += micros/24h
@@ -1884,9 +1883,8 @@ fn apply_builtin_arms(
             }
             match &args[0] {
                 Value::Null => Ok(Value::Null),
-                // v7.38.19 — an infinity is already justified, and the
-                // fields it carries are the extremes, so the arithmetic
-                // below would overflow on a value PostgreSQL hands back
+                // v7.38.19 — an infinity is already justified, and the fields it carries are the
+                // extremes, so the arithmetic below would overflow on a value PostgreSQL hands back
                 // unchanged.
                 Value::Interval { kind, .. } if !kind.is_finite() => Ok(Value::Interval {
                     months: 0,
@@ -14683,15 +14681,17 @@ fn apply_builtin_arms(
                     if conname != bare {
                         continue;
                     }
-                    let kw = if uc.is_primary_key {
-                        "PRIMARY KEY"
-                    } else {
-                        "UNIQUE"
+                    let kw = match (uc.is_primary_key, uc.nulls_not_distinct) {
+                        (true, _) => "PRIMARY KEY",
+                        (false, true) => "UNIQUE NULLS NOT DISTINCT",
+                        (false, false) => "UNIQUE",
                     };
-                    return Ok(Value::text(alloc::format!(
-                        "{kw} ({})",
-                        names.join(", ")
-                    )));
+                    let timing = match (uc.deferrable, uc.initially_deferred) {
+                        (true, true) => " DEFERRABLE INITIALLY DEFERRED",
+                        (true, false) => " DEFERRABLE",
+                        (false, _) => "",
+                    };
+                    return Ok(Value::text(alloc::format!("{kw} ({}){timing}", names.join(", "))));
                 }
                 for fk in t.schema().foreign_keys.iter() {
                     // v7.39 (round 290) — name the constraint the way

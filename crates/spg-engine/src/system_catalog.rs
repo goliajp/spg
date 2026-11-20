@@ -3038,33 +3038,29 @@ pub(crate) fn synth_pg_stat_database(
             }
         }
     }
-    // v7.39 (pg_stat blks knife) — row-granular block statistics:
-    // blks_read = cold-segment row resolutions, blks_hit = hot row
-    // accesses (scan reads + index fetches minus the cold ones). The
-    // RATIO is what dashboards consume; SPG has no 8 KB page unit.
+    // v7.39 (pg_stat blks knife) — row-granular block statistics: blks_read = cold-segment row
+    // resolutions, blks_hit = hot row accesses (scan reads + index fetches minus the cold ones).
+    // The RATIO is what dashboards consume; SPG has no 8 KB page unit.
     let blks_read = eng
         .active_catalog()
         .cold_read_stats
         .cold_reads
         .load(core::sync::atomic::Ordering::Relaxed);
     let blks_hit = tup_returned.saturating_sub(blks_read);
-    // v7.37 (round 884) — the name `current_database()` answers, read from
-    // the same place it reads. `pg_database` was given this treatment in
-    // round 474 for exactly this reason ("so the two cannot drift apart
-    // again"); its sibling here was missed, so
-    // `SELECT ... FROM pg_stat_database WHERE datname = current_database()`
-    // — the shape every monitoring dashboard writes — matched nothing at
-    // all and returned an empty result rather than an error.
+    // v7.37 (round 884) — the name `current_database()` answers, read from the same place it reads.
+    // `pg_database` was given this treatment in round 474 for exactly this reason ("so the two
+    // cannot drift apart again"); its sibling here was missed, so `SELECT ... FROM pg_stat_database
+    // WHERE datname = current_database()` — the shape every monitoring dashboard writes — matched
+    // nothing at all and returned an empty result rather than an error.
     let datname = eng
         .sess()
         .session_params
         .get("spg.database")
         .cloned()
         .unwrap_or_else(|| alloc::string::String::from("spg"));
-    // v7.37 (round 884) — real spill counters. PG's `temp_files` counts one
-    // file per sort run and `temp_bytes` what they hold; a monitoring query
-    // watches the pair to find the queries that outgrow `work_mem`. These
-    // read 0 while the sorter was writing 26 runs a query.
+    // v7.37 (round 884) — real spill counters. PG's `temp_files` counts one file per sort run and
+    // `temp_bytes` what they hold; a monitoring query watches the pair to find the queries that
+    // outgrow `work_mem`. These read 0 while the sorter was writing 26 runs a query.
     let (temp_files, temp_bytes) = {
         use core::sync::atomic::Ordering;
         (
@@ -3287,9 +3283,8 @@ pub(crate) fn synth_information_schema_table_constraints(
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = tname;
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
@@ -10670,7 +10665,12 @@ pub(crate) fn render_indexdef_in(
     // The index has enforced this since round 52; the definition it reports
     // did not carry it, so a dump / restore silently dropped the semantics
     // and rows the original refused became acceptable in the copy.
-    let nnd = if idx.nulls_not_distinct {
+    // a constraint's index takes its NULLS treatment from the constraint
+    let nnd = if idx.nulls_not_distinct
+        || (idx.constraint_backing
+            && (t.schema().uniqueness_constraints.iter())
+                .any(|uc| uc.columns == positions && uc.nulls_not_distinct))
+    {
         " NULLS NOT DISTINCT"
     } else {
         ""
