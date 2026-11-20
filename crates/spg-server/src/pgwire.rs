@@ -506,7 +506,7 @@ fn handle_pg_simple_query(
             Some(s)
         } else if let Ok(p) = engine_lock.prepare_select_streaming(sql) {
             let arc = Arc::new(p.stmt);
-            if !p.clock_folded {
+            if !p.clock_folded && !p.depends_on_functions {
                 pgwire_parse_cache_put(sql, Arc::clone(&arc));
             }
             Some(arc)

@@ -520,8 +520,8 @@ impl Engine {
     /// 9.2.0 — every pre-pass but the clock's: what a statement prepared
     /// now and run later gets now. Its clock is read when it runs
     /// (`execute_stmt_with_cancel`), in the transaction it runs in.
-    pub(crate) fn preprocess_rest(&self, stmt: &mut Statement) {
-        self.resolve_attribute_calls(stmt);
+    pub(crate) fn preprocess_rest(&self, stmt: &mut Statement) -> bool {
+        let by_functions = self.resolve_attribute_calls(stmt);
         self.cast_zone_free_operands(stmt);
         // the constant parts of every predicate are evaluated once, here: a cast on
         // a literal cost an index seek (`WHERE id = 7::int` scanned, 23x slower)
@@ -543,6 +543,7 @@ impl Engine {
                 self.env_cfg.plan_deterministic,
             );
         }
+        by_functions
     }
 
     /// v7.39 (round 192) — bump the engine-side per-table DML
@@ -654,14 +655,15 @@ impl Engine {
         let mut stmt = parsed.clone();
         // unfolded (see `prepare`); reading the clock decides what is kept
         let clock_folded = crate::clock::statement_reads_the_clock(&stmt, self.sess().speaks_mysql);
-        self.preprocess_rest(&mut stmt);
+        // a choice between a column and a function is made again each time
+        let again = self.preprocess_rest(&mut stmt) || clock_folded;
         let source_tables = plan_cache::collect_source_tables(&stmt);
         let plan = plan_cache::PreparedPlan {
-            stmt: if clock_folded { parsed } else { stmt.clone() },
+            stmt: if again { parsed } else { stmt.clone() },
             statistics_version: current_version,
             source_tables,
             describe_columns: alloc::vec::Vec::new(),
-            needs_preprocess: clock_folded,
+            needs_preprocess: again,
         };
         self.sess_mut().plan_cache.insert(String::from(sql), plan);
         Ok(stmt)
@@ -1173,9 +1175,8 @@ impl Engine {
             // the login identity, with no pg_settings row, as PG 18.6 answers
             "session_authorization" => alloc::string::String::from(self.session_user()),
             _ => {
-                // Canonical GUC? report the session override or its
-                // boot default. Otherwise a user-set custom GUC, or a
-                // recognised-name error pointing at pg_settings.
+                // Canonical GUC? report the session override or its boot default. Otherwise a
+                // user-set custom GUC, or a recognised-name error pointing at pg_settings.
                 if let Some((_, boot, ..)) =
                     canon.iter().find(|(n, ..)| n.eq_ignore_ascii_case(&name))
                 {
@@ -1186,11 +1187,9 @@ impl Engine {
                 } else if let Some(v) = self.session_param(&name) {
                     alloc::string::String::from(v)
                 } else if let Some(boot) = crate::guc_catalog::guc_boot_value(&name) {
-                    // v7.39 (round 534) — a parameter PG18 knows but
-                    // SPG does not model reports its compiled-in
-                    // default. `SHOW random_page_cost` printed
-                    // nothing at all before, and `SHOW fsync` with
-                    // it.
+                    // v7.39 (round 534) — a parameter PG18 knows but SPG does not model reports its
+                    // compiled-in default. `SHOW random_page_cost` printed nothing at all before,
+                    // and `SHOW fsync` with it.
                     alloc::string::String::from(boot)
                 } else {
                     // v7.39 — PG's wording. SPG's own sentence was more

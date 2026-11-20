@@ -1978,10 +1978,9 @@ impl Parser {
                 let mut wal = false;
                 let mut summary_off = false;
                 let mut format = crate::ast::ExplainFormat::Text;
-                // v6.8.3 + v7.37.7 — `EXPLAIN (option [, option…])`
-                // syntax accepts SUGGEST + COSTS ON|OFF. Multiple
-                // options are comma-separated. Booleans default to ON
-                // when the value token is omitted (matches PG).
+                // v6.8.3 + v7.37.7 — `EXPLAIN (option [, option…])` syntax accepts SUGGEST + COSTS
+                // ON|OFF. Multiple options are comma-separated. Booleans default to ON when the
+                // value token is omitted (matches PG).
                 if matches!(self.peek(), Token::LParen) {
                     self.advance();
                     loop {
@@ -1998,13 +1997,10 @@ impl Parser {
                             suggest = true;
                             // SUGGEST takes no explicit value today.
                         } else if opt.eq_ignore_ascii_case("costs") {
-                            // PG syntax: `COSTS [ON | OFF]`. Default
-                            // when value omitted is ON, so plain
-                            // `COSTS` is a no-op. `COSTS OFF` flips.
-                            // `ON` lexes to `Token::On` (reserved
-                            // keyword in JOIN ... ON contexts); accept
-                            // it alongside the bare Ident form so the
-                            // grammar matches PG verbatim.
+                            // PG syntax: `COSTS [ON | OFF]`. Default when value omitted is ON, so
+                            // plain `COSTS` is a no-op. `COSTS OFF` flips. `ON` lexes to
+                            // `Token::On` (reserved keyword in JOIN ... ON contexts); accept it
+                            // alongside the bare Ident form so the grammar matches PG verbatim.
                             let value = match self.peek().clone() {
                                 Token::On => {
                                     self.advance();
@@ -15126,6 +15122,10 @@ impl Parser {
         let name = if matches!(self.peek(), Token::On) {
             String::new()
         } else {
+            // an index takes its table's schema: a schema on its name is PostgreSQL's syntax error
+            if matches!(self.tokens.get(self.pos + 1), Some(Token::Dot)) {
+                return Err(self.err_at(self.pos + 1, "unexpected token .".into()));
+            }
             self.expect_ident_like()?
         };
         if !matches!(self.peek(), Token::On) {

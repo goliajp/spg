@@ -23,6 +23,9 @@ use crate::{
 pub struct PreparedSelect {
     pub stmt: spg_sql::ast::SelectStatement,
     pub clock_folded: bool,
+    /// Whether a name was read as a column or as a function by the
+    /// functions there are now (`f(t)`, `t.f`): a host's cache may not keep it.
+    pub depends_on_functions: bool,
 }
 
 impl Engine {
@@ -134,10 +137,9 @@ impl Engine {
     ) -> Result<Statement, ParseError> {
         let mut stmt = parser::parse_statement(sql)?;
         let now_micros = snapshot.clock.map(|f| f());
-        // A snapshot carries no session, so PG's reading — the stricter
-        // one — is the honest default here.
-        // A snapshot carries no session, so there is no zone to read the
-        // local-clock family in — UTC, as before.
+        // A snapshot carries no session, so PG's reading — the stricter one — is the honest default
+        // here. A snapshot carries no session, so there is no zone to read the local-clock family
+        // in — UTC, as before.
         rewrite_clock_calls(&mut stmt, now_micros, false, 0);
         if let Statement::Select(s) = &mut stmt {
             expand_group_by_all(s);
@@ -162,7 +164,8 @@ impl Engine {
         let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
         // r1043 — the shared pre-pass. This was the third copy of the
         // list; see `Engine::preprocess`.
-        let clock_folded = self.preprocess(&mut stmt);
+        let clock_folded = self.fold_clock_calls(&mut stmt);
+        let depends_on_functions = self.preprocess_rest(&mut stmt);
         let Statement::Select(s) = stmt else {
             return Err(EngineError::Unsupported(
                 "prepare_select_streaming: not a SELECT".into(),
@@ -171,6 +174,7 @@ impl Engine {
         Ok(PreparedSelect {
             stmt: s,
             clock_folded,
+            depends_on_functions,
         })
     }
 
@@ -226,9 +230,8 @@ impl Engine {
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
         let s = &*self.run_ready(s);
-        // v7.39 (read01 round 57) — this path can short-circuit STRAIGHT into
-        // the scalarsq streaming executor, below `exec_select_cancel` and its
-        // gate. Check here too.
+        // v7.39 (read01 round 57) — this path can short-circuit STRAIGHT into the scalarsq
+        // streaming executor, below `exec_select_cancel` and its gate. Check here too.
         self.take_select_locks(s)?;
         self.acl_check_select(s)?;
         // and the unknown-column checks: over an empty table this path
@@ -247,12 +250,11 @@ impl Engine {
             ));
         };
         for (i, row) in rows.iter().enumerate() {
-            // v7.37 (round 824) — the fourth copy of this loop, and the
-            // fourth one missing a cancellation check. It cannot share
-            // `emit_materialised` because its consumer takes columns and
-            // values rather than a `StreamItem`, but it owes the same
-            // guarantee: `SELECT id + 0 FROM big` lands here, and under a
-            // 120ms timeout it delivered all 200000 rows in 400ms.
+            // v7.37 (round 824) — the fourth copy of this loop, and the fourth one missing a
+            // cancellation check. It cannot share `emit_materialised` because its consumer takes
+            // columns and values rather than a `StreamItem`, but it owes the same guarantee:
+            // `SELECT id + 0 FROM big` lands here, and under a 120ms timeout it delivered all
+            // 200000 rows in 400ms.
             if i.is_multiple_of(256) {
                 cancel.check()?;
             }
@@ -307,11 +309,10 @@ impl Engine {
         {
             return Ok(n);
         }
-        // v7.39 (round 564) — an index-only range emits straight through.
-        // Below, the materialising path builds a `Vec<Row>` and this
-        // function walks it once to borrow each cell back out; a profile
-        // at 50k rows put a fifth of the connection thread's CPU on
-        // building and dropping that vector alone.
+        // v7.39 (round 564) — an index-only range emits straight through. Below, the materialising
+        // path builds a `Vec<Row>` and this function walks it once to borrow each cell back out; a
+        // profile at 50k rows put a fifth of the connection thread's CPU on building and dropping
+        // that vector alone.
         if let Some(n) = self.try_index_only_stream(s, &mut emit)? {
             return Ok(n);
         }
@@ -353,12 +354,11 @@ impl Engine {
         // one clock reading for this statement (`Engine::begin_statement`)
         let _stmt_clock = self.begin_statement();
         let mut stmt = parser::parse_statement_with(sql, self.sql_dialect())?;
-        // r1043 — the shared pre-pass. THIS is the route every autocommit
-        // SELECT takes over the wire, and it was the copy that mattered:
-        // `WHERE b = decode(lpad(to_hex(7),16,'0'),'hex')` came through
-        // here unfolded and cost 198 ms against 0.013 ms for the same
-        // statement's `EXPLAIN ANALYZE` on the same connection, because
-        // EXPLAIN went through `prepare` and the query did not.
+        // r1043 — the shared pre-pass. THIS is the route every autocommit SELECT takes over the
+        // wire, and it was the copy that mattered: `WHERE b = decode(lpad(to_hex(7),16,'0'),'hex')`
+        // came through here unfolded and cost 198 ms against 0.013 ms for the same statement's
+        // `EXPLAIN ANALYZE` on the same connection, because EXPLAIN went through `prepare` and the
+        // query did not.
         self.preprocess(&mut stmt);
         self.rewrite_for_run(&mut stmt);
         let Statement::Select(s) = stmt else {

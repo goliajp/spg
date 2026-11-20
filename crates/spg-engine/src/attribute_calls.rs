@@ -108,7 +108,12 @@ impl Engine {
     }
 
     /// Whether `c` is `x.f` naming a function rather than a column of `x`.
-    fn is_attribute_call(&self, items: &[(String, Item)], c: &ColumnName) -> bool {
+    fn is_attribute_call(
+        &self,
+        items: &[(String, Item)],
+        c: &ColumnName,
+        consulted: &core::cell::Cell<bool>,
+    ) -> bool {
         let Some(q) = &c.qualifier else {
             return false;
         };
@@ -119,27 +124,89 @@ impl Engine {
                     cols.iter().any(|k| k.eq_ignore_ascii_case(&c.name))
                 }
             };
-            i.eq_ignore_ascii_case(q) && !column && self.takes(item, &c.name)
+            if !i.eq_ignore_ascii_case(q) || column {
+                return false;
+            }
+            consulted.set(true);
+            self.takes(item, &c.name)
+        })
+    }
+
+    /// `f(x)` where `x` is a FROM item's row with a column `f` and no
+    /// function `f` takes it: PostgreSQL 18.6 reads it as the column `x.f`.
+    fn field_call(
+        &self,
+        items: &[(String, Item)],
+        e: &Expr,
+        consulted: &core::cell::Cell<bool>,
+    ) -> Option<ColumnName> {
+        let Expr::FunctionCall {
+            name,
+            args,
+            syntax: CallSyntax::Written,
+        } = e
+        else {
+            return None;
+        };
+        let [Expr::Column(arg)] = args.as_slice() else {
+            return None;
+        };
+        if arg.qualifier.is_some() || spg_sql::namespace::is_qualified(name) {
+            return None;
+        }
+        // a bare name is a column first, and the row only when no item has that column
+        let cols_of = |item: &Item| match item {
+            Item::Row(_, cols) | Item::Derived(cols) => Some(cols.clone()),
+            Item::Value(_) => None,
+        };
+        let is_column = items
+            .iter()
+            .filter_map(|(_, i)| cols_of(i))
+            .any(|cols| cols.iter().any(|k| k.eq_ignore_ascii_case(&arg.name)));
+        let (item_name, item) = items
+            .iter()
+            .find(|(i, _)| i.eq_ignore_ascii_case(&arg.name))?;
+        let cols = cols_of(item)?;
+        if is_column || !cols.iter().any(|k| k.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        consulted.set(true);
+        if self.takes(item, name) || builtin_takes_a_row(name) {
+            return None;
+        }
+        Some(ColumnName {
+            token: arg.token,
+            qualifier: Some(item_name.clone()),
+            name: name.clone(),
         })
     }
 
     /// Each `x.f` of a SELECT that names no column of `x` but a function,
-    /// as `f(x)`.
-    pub(crate) fn resolve_attribute_calls(&self, stmt: &mut Statement) {
+    /// as `f(x)`, and each `f(x)` no function takes, as `x.f`. Whether the
+    /// answer depended on the functions there are, which a later CREATE or
+    /// DROP FUNCTION changes: a cached plan may not keep it.
+    pub(crate) fn resolve_attribute_calls(&self, stmt: &mut Statement) -> bool {
         let Statement::Select(s) = stmt else {
-            return;
+            return false;
         };
         let items = self.known_items(s);
         if items.is_empty() {
-            return;
+            return false;
         }
+        let consulted = core::cell::Cell::new(false);
         let mut call = |e: &mut Expr| {
             crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| {
+                if let Some(field) = self.field_call(&items, n, &consulted) {
+                    *n = Expr::Column(field);
+                    return true;
+                }
                 let Expr::Column(c) = n else {
                     return false;
                 };
-                let (Some(q), true) = (c.qualifier.clone(), self.is_attribute_call(&items, c))
-                else {
+                let (Some(q), true) = (
+                    c.qualifier.clone(),
+                    self.is_attribute_call(&items, c, &consulted),
+                ) else {
                     return false;
                 };
                 *n = Expr::FunctionCall {
@@ -161,5 +228,20 @@ impl Engine {
         for o in &mut s.order_by {
             call(&mut o.expr);
         }
+        consulted.get()
     }
+}
+
+/// Whether a built-in `name` can be called on one row of a table: an overload
+/// whose single argument is `record` or a pseudo-type taking any value. A
+/// row casts implicitly to nothing else, so `upper(t)` takes no row.
+fn builtin_takes_a_row(name: &str) -> bool {
+    // record, "any", anyelement, anynonarray, anycompatible, anycompatiblenonarray
+    const TAKES_A_ROW: [u32; 6] = [2249, 2276, 2283, 2776, 5077, 5079];
+    crate::system_catalog::PG_PROC_FUNCS
+        .iter()
+        .filter(|(_, n, ..)| n.eq_ignore_ascii_case(name))
+        .any(|(oid, ..)| {
+            matches!(crate::system_catalog::proc_argtypes::proc_argtypes(*oid), Some([t]) if TAKES_A_ROW.contains(t))
+        })
 }
