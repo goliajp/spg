@@ -17,6 +17,7 @@ use alloc::vec::Vec;
 
 pub(super) mod array_concat;
 mod implicit;
+mod pg_lsn_shift;
 mod unknown_numeric;
 pub(crate) mod vectors;
 
@@ -637,19 +638,6 @@ fn apply_native(
     // by N bytes (commutative for +); `pg_lsn - pg_lsn` is the byte
     // difference as numeric. Out-of-range shifts are PG's dedicated error.
     if matches!(op, BinOp::Add | BinOp::Sub) {
-        let as_bytes = |v: &Value| -> Option<i128> {
-            match v {
-                Value::SmallInt(n) => Some(i128::from(*n)),
-                Value::Int(n) => Some(i128::from(*n)),
-                Value::BigInt(n) => Some(i128::from(*n)),
-                Value::Numeric {
-                    scaled,
-                    scale: 0,
-                    kind: spg_storage::NumericKind::Finite,
-                } => Some(*scaled),
-                _ => None,
-            }
-        };
         if let (Value::PgLsn(a), Value::PgLsn(b)) = (&l, &r) {
             if op == BinOp::Sub {
                 return Ok(Value::Numeric {
@@ -659,21 +647,8 @@ fn apply_native(
                 });
             }
         }
-        let shift = match (&l, &r) {
-            (Value::PgLsn(a), other) => {
-                as_bytes(other).map(|n| (*a, if op == BinOp::Sub { -n } else { n }))
-            }
-            (other, Value::PgLsn(a)) if op == BinOp::Add => as_bytes(other).map(|n| (*a, n)),
-            _ => None,
-        };
-        if let Some((base, delta)) = shift {
-            let next = i128::from(base) + delta;
-            let Ok(next) = u64::try_from(next) else {
-                return Err(EvalError::TypeMismatch {
-                    detail: "pg_lsn out of range".into(),
-                });
-            };
-            return Ok(Value::PgLsn(next));
+        if let Some(shifted) = pg_lsn_shift::shift(&l, &r, op == BinOp::Sub) {
+            return shifted;
         }
     }
     // PG `path + path` concatenates the two point lists (both taken open);

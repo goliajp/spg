@@ -3139,6 +3139,7 @@ pub(crate) const BUILTIN_DESCRIPTIONS: &[(u32, u32, &str)] = &[
     (2617, 5005, "phrase-concatenate"),
     (2617, 5025, "add"),
     (2617, 5026, "add"),
+    (2617, 5027, "subtract"),
     (2617, 5068, "equal"),
     (2617, 5072, "not equal"),
     (2617, 5073, "less than"),

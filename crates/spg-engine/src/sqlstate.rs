@@ -307,14 +307,12 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // inverse-trig domain violations (asind(2)) are out of range
     } else if msg.contains("input is out of range")
             || msg.contains("integer out of range")
-            || msg.contains("smallint out of range")
-            || msg.contains("bigint out of range")
+            || msg.contains("int out of range")
             || msg.contains("value overflows numeric format")
             || msg.contains("OID out of range")
             || msg.contains("\" is out of range for type ")
             // v7.39 (read01 orderedsetaggs.c) — percentile fraction range.
             || msg.contains("is not between 0 and 1")
-            // r193 — numeric(p,s) precision overflow (PG's exact text).
             || msg.contains("numeric field overflow")
             // MySQL's unsigned range check (MariaDB 1690 / 22003)
             || msg.contains("BIGINT UNSIGNED value is out of range")
@@ -438,6 +436,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("cannot delete path in scalar")
             || msg.contains("cannot set path in scalar")
             || msg.contains("cannot delete from object using integer index")
+            || msg.contains("pg_lsn out of range")
     {
         "22023"
     // DROP IDENTITY on a plain column; a PL/pgSQL record's missing field
@@ -530,6 +529,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             // a numeric NaN or infinity cast to an integer type
             || msg.contains("cannot convert NaN to ")
             || msg.contains("cannot convert infinity to ")
+            || (msg.contains(" NaN ") && msg.ends_with(" pg_lsn"))
     {
         "0A000"
     } else if msg.contains("duplicate key value violates unique constraint")

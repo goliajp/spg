@@ -52,10 +52,11 @@ fn round639_pg_operator_lists_what_the_engine_evaluates() {
     // which is what caught it. The second cut left out every operator
     // whose operands are polymorphic, because `anyarray` has no literal
     // of its own; spelling them concretely added 82 rows, among them
-    // `&&` over arrays and the whole range family.
+    // `&&` over arrays and the whole range family. 9.2.0 — 694 with
+    // `pg_lsn - numeric`.
     assert_eq!(
         vals(&mut e, "SELECT count(*) FROM pg_operator"),
-        vec!["693"]
+        vec!["694"]
     );
     // Cross-type arithmetic, which the same-type loops never produced.
     assert_eq!(
@@ -84,7 +85,7 @@ fn round639_pg_operator_lists_what_the_engine_evaluates() {
 #[test]
 fn round639_only_the_unary_rows_have_no_left_type() {
     let mut e = Engine::new();
-    // every one of the 655 rows with three non-zero type ends resolves,
+    // every one of the 656 rows with three non-zero type ends resolves,
     // as on PostgreSQL 18.6, since `pg_type` lists every built-in type
     assert_eq!(
         vals(
@@ -93,7 +94,7 @@ fn round639_only_the_unary_rows_have_no_left_type() {
              JOIN pg_type l ON l.oid = o.oprleft JOIN pg_type r ON r.oid = o.oprright \
              JOIN pg_type t ON t.oid = o.oprresult"
         ),
-        vec!["655"]
+        vec!["656"]
     );
     assert_eq!(
         vals(&mut e, "SELECT count(*) FROM pg_operator WHERE oprleft = 0"),
