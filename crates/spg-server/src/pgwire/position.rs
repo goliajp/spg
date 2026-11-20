@@ -75,22 +75,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         |s: &str| spg_engine::hstore_input_error(s).as_deref() == Some(bare_msg);
                     return spg_sql::parser::string_literal_position_where(sql, PG, same);
                 }
-                // a vector's input refusal: under the first literal refused alike
                 if spg_engine::eval::vector_text::sqlstate(bare_msg).is_some() {
-                    use spg_engine::eval::vector_text::input_refusal;
-                    let same = |s: &str| {
-                        [false, true]
-                            .into_iter()
-                            .any(|half| input_refusal(s, half).as_deref() == Some(bare_msg))
-                    };
-                    let at = spg_sql::parser::string_literal_position_where(sql, PG, same)?;
-                    // a literal cast to another type first is not where it failed
-                    let ty = if bare_msg.contains("halfvec") {
-                        "halfvec"
-                    } else {
-                        "vector"
-                    };
-                    return (!cast_elsewhere(sql, at, ty)).then_some(at);
+                    return literals::vector_input_position(sql, bare_msg);
                 }
                 let input_type = bare_msg
                     .strip_prefix("invalid input syntax for type ")
@@ -271,6 +257,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 let positioned = msg.contains("does not exist")
                     || msg.contains("is ambiguous")
                     || msg.contains("missing FROM-clause entry")
+                    || msg.contains("invalid reference to FROM-clause entry")
                     || msg.contains("clause not found in FROM clause")
                     || msg.contains("must appear in the GROUP BY clause")
                     || bare.starts_with("collation attribute \"");
@@ -285,6 +272,16 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .or_else(|| spg_sql::parser::identifier_position(sql, PG, quoted))?;
                 // a name a COLLATE clause gives is pointed at the COLLATE
                 let before: String = sql.chars().take(at - 1).collect();
+                // `public.u.*` is pointed at where the qualified name starts
+                if let Some(head) = before.strip_suffix('.')
+                    && msg.contains("invalid reference to FROM-clause entry")
+                {
+                    let schema = head
+                        .chars()
+                        .rev()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_');
+                    return Some(at - 1 - schema.count());
+                }
                 let lead = before.trim_end().to_ascii_lowercase();
                 if lead.ends_with("collate") {
                     return Some(lead.len() - "collate".len() + 1);

@@ -40,3 +40,23 @@ fn a_refused_operator_is_pointed_at_where_it_is_written() {
         assert_eq!(field(&e.body, b'P'), Some(want.to_string()), "{sql}");
     }
 }
+
+/// A `t.*` naming a table its alias hides is pointed at where the qualified
+/// name starts, `public` in `public.u.*`, as PostgreSQL 18.6 does; SPG gave
+/// no position.
+#[test]
+fn a_hidden_tables_star_is_pointed_at_its_name() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "create table u (a int)");
+    for sql in ["select u.* from u x", "select public.u.* from u x"] {
+        let msgs = query(&mut s, sql);
+        let e = msgs.iter().find(|m| m.ty == b'E').expect(sql);
+        assert_eq!(
+            field(&e.body, b'M').as_deref(),
+            Some("invalid reference to FROM-clause entry for table \"u\"")
+        );
+        assert_eq!(field(&e.body, b'P').as_deref(), Some("8"), "{sql}");
+    }
+}

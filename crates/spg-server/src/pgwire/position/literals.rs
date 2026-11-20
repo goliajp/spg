@@ -131,3 +131,21 @@ pub(super) fn cast_elsewhere(sql: &str, at: usize, to: &str) -> bool {
         _ => false,
     }
 }
+
+/// A vector's input refusal: under the first literal refused alike, unless
+/// that literal is cast to another type first.
+pub(super) fn vector_input_position(sql: &str, msg: &str) -> Option<usize> {
+    use spg_engine::eval::vector_text::input_refusal;
+    let same = |s: &str| {
+        [false, true]
+            .into_iter()
+            .any(|half| input_refusal(s, half).as_deref() == Some(msg))
+    };
+    let at = spg_sql::parser::string_literal_position_where(sql, super::PG, same)?;
+    let ty = if msg.contains("halfvec") {
+        "halfvec"
+    } else {
+        "vector"
+    };
+    (!cast_elsewhere(sql, at, ty)).then_some(at)
+}
