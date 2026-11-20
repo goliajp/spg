@@ -39,7 +39,14 @@ impl Engine {
             _ => false,
         };
         if temporary {
-            return self.acl_require_database_temp();
+            // PostgreSQL points a CREATE TABLE's refusal at the table's name
+            return self.acl_require_database_temp().map_err(|e| match stmt {
+                Statement::CreateTable(s) => EngineError::At {
+                    token: s.name_token,
+                    inner: alloc::boxed::Box::new(e),
+                },
+                _ => e,
+            });
         }
         let written = match stmt {
             Statement::CreateTable(s) => &s.name,

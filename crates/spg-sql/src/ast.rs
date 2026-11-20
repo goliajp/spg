@@ -2556,6 +2556,8 @@ pub struct CreateTableStatement {
     /// `CREATE UNLOGGED TABLE`.
     pub unlogged: bool,
     pub name: String,
+    /// 9.2.0 — where the name stands, for an error PostgreSQL points at it.
+    pub name_token: SrcToken,
     /// 9.0.2 (C9) — the client WROTE a schema in front of the name. A
     /// relation in `public` is keyed by its bare name, so without this a
     /// written `public.x` was created in the first schema on the
@@ -8626,9 +8628,8 @@ impl fmt::Display for CteBody {
 }
 
 impl fmt::Display for MergeStatement {
-    // v7.17.0 Phase 3.P0-42 — MERGE display is approximate
-    // (it round-trips for the cases tests cover, not for
-    // round-tripping every edge of the surface).
+    // v7.17.0 Phase 3.P0-42 — MERGE display is approximate (it round-trips for the cases tests
+    // cover, not for round-tripping every edge of the surface).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_with_clause(&self.ctes, f)?;
         f.write_str("MERGE INTO ")?;
@@ -8869,9 +8870,8 @@ fn write_bare_select_body(s: &SelectStatement, f: &mut fmt::Formatter<'_>) -> fm
         let keys: &str = if keys.is_empty() { "()" } else { &keys };
         write!(f, " GROUP BY {keys}")?;
     } else if s.group_by_all {
-        // v7.30.1 (mailrs round-24 class audit) — the GROUP BY ALL
-        // shortcut parses to group_by: None + this flag; dropping
-        // it turned an aggregate query into a bare projection on
+        // v7.30.1 (mailrs round-24 class audit) — the GROUP BY ALL shortcut parses to group_by:
+        // None + this flag; dropping it turned an aggregate query into a bare projection on
         // re-parse.
         f.write_str(" GROUP BY ALL")?;
     }

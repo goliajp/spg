@@ -210,3 +210,34 @@ fn a_view_over_a_temporary_table_goes_with_the_session() {
         vec!["0"]
     );
 }
+
+/// A CREATE TEMP TABLE refused for want of TEMPORARY points at the table's
+/// name, as PostgreSQL 18.6 does (position 19 in `create temp table t0 …`);
+/// a temporary sequence's or view's refusal has no position there either.
+#[test]
+fn a_refused_temporary_table_points_at_its_name() {
+    use crate::e2e_error_position_900::{field, query};
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "create role r9r login",
+        "revoke temporary on database spg from public",
+        "set role r9r",
+    ] {
+        ok(&mut s, sql);
+    }
+    let err = |s: &mut std::net::TcpStream, sql: &str| {
+        let msgs = query(s, sql);
+        let e = msgs.iter().find(|m| m.ty == b'E').expect(sql);
+        (field(&e.body, b'M'), field(&e.body, b'P'))
+    };
+    assert_eq!(
+        err(&mut s, "create temp table t0 (a int)"),
+        (
+            Some("permission denied to create temporary tables in database \"spg\"".into()),
+            Some("19".into())
+        )
+    );
+    assert_eq!(err(&mut s, "create temp sequence s0").1, None);
+}

@@ -1912,16 +1912,13 @@ impl Parser {
             {
                 self.parse_select_stmt()
             }
-            // v7.37.17 (17.6 siblings) — top-level bare VALUES
-            // statement (`VALUES (1), (2) [ORDER BY …] [LIMIT …]`).
-            // Lowers to the same UNION ALL chain the FROM-position
-            // form uses, then reuses the shared SELECT tail.
+            // v7.37.17 (17.6 siblings) — top-level bare VALUES statement (`VALUES (1), (2) [ORDER
+            // BY …] [LIMIT …]`). Lowers to the same UNION ALL chain the FROM-position form uses,
+            // then reuses the shared SELECT tail.
             Token::Values => self.parse_values_statement(),
                         // SQL-standard `TABLE name` shorthand for
-            // `SELECT * FROM name` — pg_dump never emits it, but
-            // psql users and PG docs use it constantly. Set-op
-            // chains and the ORDER BY/LIMIT tail compose like any
-            // SELECT head.
+            // `SELECT * FROM name` — pg_dump never emits it, but psql users and PG docs use it
+            // constantly. Set-op chains and the ORDER BY/LIMIT tail compose like any SELECT head.
             Token::Table
                 if matches!(
                     self.tokens.get(self.pos + 1),
@@ -1962,9 +1959,8 @@ impl Parser {
                 crate::plpgsql_scope::check_body(&block, &body_text, &[]).map_err(at_body)?;
                 Ok(Statement::DoBlock(block))
             }
-            // v4.11: `WITH name AS (SELECT ...) [, ...] SELECT ...`.
-            // WITH isn't a reserved token in our lexer — comes through
-            // as `Token::Ident("with")` (case-insensitive).
+            // v4.11: `WITH name AS (SELECT ...) [, ...] SELECT ...`. WITH isn't a reserved token in
+            // our lexer — comes through as `Token::Ident("with")` (case-insensitive).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("with") => {
                 self.advance();
                 self.parse_with_cte_then_select()
@@ -13554,6 +13550,7 @@ impl Parser {
         debug_assert!(matches!(self.peek(), Token::Table));
         self.advance();
         let if_not_exists = self.consume_if_not_exists();
+        let name_token = SrcToken::at(self.pos);
         let (name, name_qualified) = self.expect_relation_ref()?;
         // v7.37.6-B — `CREATE TABLE c PARTITION OF parent <bounds>`
         // child shape has no column list; the child inherits its
@@ -13577,6 +13574,7 @@ impl Parser {
                 None
             };
             return Ok(Statement::CreateTable(CreateTableStatement {
+                name_token,
                 unlogged: false,
                 name_qualified,
                 temporary: false,
@@ -13638,6 +13636,7 @@ impl Parser {
                 ..spec
             };
             return Ok(Statement::CreateTable(CreateTableStatement {
+                name_token,
                 unlogged: false,
                 name_qualified,
                 temporary: false,
@@ -13832,6 +13831,7 @@ impl Parser {
             None
         };
         Ok(Statement::CreateTable(CreateTableStatement {
+            name_token,
             unlogged: false,
             name_qualified,
             temporary: false,
