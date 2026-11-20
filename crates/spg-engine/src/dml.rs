@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
+mod conflict_scope;
 mod fk_cascade;
 pub(crate) mod fk_row_triggers;
 mod instant_source;
@@ -837,7 +838,7 @@ impl Engine {
         let mut total: usize = 0;
         for child in children {
             let del = DeleteStatement {
-                table_qualified: false,
+                table_qualified: true,
                 ctes: Vec::new(),
                 table: child.clone(),
                 only: false,
@@ -1384,9 +1385,8 @@ impl Engine {
         if !iof_upd.is_empty() {
             return self.exec_update_view_instead_of(stmt, iof_upd, cancel);
         }
-        // An auto-updatable view redirects to its table, its WHERE AND-ed onto
-        // the caller's; any other view is refused as not updatable, not as
-        // missing.
+        // An auto-updatable view redirects to its table, its WHERE AND-ed onto the caller's; any
+        // other view is refused as not updatable, not as missing.
         if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.table) {
             if self.active_catalog().has_view(&stmt.table) {
                 return Err(view_not_updatable_error(
@@ -1417,17 +1417,15 @@ impl Engine {
                     ));
                 }
             }
-            // v7.39 (round 132/136) — WITH CHECK OPTION: the updated row must
-            // still satisfy the view chain's quals. The written (outermost)
-            // view's own option drives the cascade.
+            // v7.39 (round 132/136) — WITH CHECK OPTION: the updated row must still satisfy the
+            // view chain's quals. The written (outermost) view's own option drives the cascade.
             let written_opt = self
                 .active_catalog()
                 .views_all()
                 .get(&stmt.table)
                 .map_or(0, |v| v.check_option);
-            // v7.39 (round 152) — a lower view carrying its OWN check
-            // option enforces even when the written view has none (PG,
-            // r152 probe P6; enforce_view_check already walks the chain
+            // v7.39 (round 152) — a lower view carrying its OWN check option enforces even when the
+            // written view has none (PG, r152 probe P6; enforce_view_check already walks the chain
             // that way — the gate here just failed to arm it).
             let check = if written_opt != 0 || check_chain.iter().any(|(_, _, o)| *o != 0) {
                 Some(ViewCheck {
@@ -1438,10 +1436,9 @@ impl Engine {
                 None
             };
             let mut rewritten = stmt.clone();
-            // v7.39 (round 133) — a column-renamed view: rewrite SET targets and
-            // WHERE / assignment expressions from view columns to base columns
-            // before AND-ing the (base-column) view WHERE. Round 154 — a
-            // computed column READ substitutes its defining expression.
+            // v7.39 (round 133) — a column-renamed view: rewrite SET targets and WHERE / assignment
+            // expressions from view columns to base columns before AND-ing the (base-column) view
+            // WHERE. Round 154 — a computed column READ substitutes its defining expression.
             if !col_map.is_empty() || !computed.is_empty() {
                 let map: alloc::collections::BTreeMap<String, String> =
                     col_map.iter().cloned().collect();
@@ -1475,10 +1472,9 @@ impl Engine {
             rewritten.where_ = and_optional_predicates(where_at_base, rewritten.where_);
             return self.exec_update_cancel_inner(&rewritten, check, cancel);
         }
-        // a partition parent fans out to its children; an inheritance parent
-        // to them and itself (`only` stops it), no row moving between them
-        // the extra test stays inside the branch: hoisted to the top of the
-        // function it slowed unrelated queries through code layout
+        // a partition parent fans out to its children; an inheritance parent to them and itself
+        // (`only` stops it), no row moving between them the extra test stays inside the branch:
+        // hoisted to the top of the function it slowed unrelated queries through code layout
         if !stmt.only
             && (crate::partition::is_partition_parent(self.active_catalog(), &stmt.table)
                 || crate::partition::has_inheritance_children(self.active_catalog(), &stmt.table))
@@ -1510,13 +1506,11 @@ impl Engine {
                 .iter()
                 .any(|(col, _)| key_cols.iter().any(|k| k.eq_ignore_ascii_case(col)));
             if touches_key {
-                // v7.39 (round 621) — row movement. A key-touching parent
-                // UPDATE used to be refused (the honest stand-in: fanning it
-                // out in place leaves a row in the wrong partition, which is
-                // silent-wrong). PG moves the row, so an ordinary
-                // `UPDATE pm SET v = 120` — measured: the row lands in the
-                // partition its new key belongs to, and a key no partition
-                // takes raises `no partition of relation … found for row`.
+                // v7.39 (round 621) — row movement. A key-touching parent UPDATE used to be refused
+                // (the honest stand-in: fanning it out in place leaves a row in the wrong
+                // partition, which is silent-wrong). PG moves the row, so an ordinary `UPDATE pm
+                // SET v = 120` — measured: the row lands in the partition its new key belongs to,
+                // and a key no partition takes raises `no partition of relation … found for row`.
                 //
                 // Implemented as capture + reinsert, through machinery that
                 // already exists: each child's victims are taken with
@@ -1542,6 +1536,8 @@ impl Engine {
             for child in children {
                 let mut child_stmt = stmt.clone();
                 child_stmt.only = inherit_fanout || child == stmt.table;
+                // a member is its stored key, read as exactly that
+                child_stmt.table_qualified |= child != stmt.table;
                 child_stmt.table = child;
                 match self.exec_update_cancel(&child_stmt, cancel)? {
                     QueryResult::CommandOk { affected, .. } => total_affected += affected,
@@ -3737,6 +3733,8 @@ impl Engine {
             for child in children {
                 let mut child_stmt = stmt.clone();
                 child_stmt.only = inherit_fanout || child == stmt.table;
+                // a member is its stored key, read as exactly that
+                child_stmt.table_qualified |= child != stmt.table;
                 child_stmt.table = child;
                 match self.exec_delete_cancel(&child_stmt, cancel)? {
                     QueryResult::CommandOk { affected, .. } => total_affected += affected,
@@ -5796,6 +5794,7 @@ impl Engine {
             }
         })?;
         crate::arbiter_deferrable::refuse(table, &arbiters, all_values.len())?;
+        conflict_scope::refuse_unqualified(clause, &table.schema().columns)?;
         let mysql = self.in_mysql_dialect();
         // 9.0.0 — an expression-index arbiter reads its key through the
         // uniqueness check's own keyer, parsed once per statement.
@@ -6154,7 +6153,7 @@ impl Engine {
         };
         for (child_name, rows) in batches {
             let child_stmt = InsertStatement {
-                table_qualified: false,
+                table_qualified: true,
                 ctes: Vec::new(),
                 table: child_name,
                 alias: stmt.alias.clone(),

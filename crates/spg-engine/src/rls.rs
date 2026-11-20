@@ -54,7 +54,7 @@ impl Engine {
         if !self.rls_binds(table.schema()) {
             return Ok(None);
         }
-        self.refuse_unfiltered(&from.primary.name)?;
+        self.refuse_unfiltered(&from.primary.name, table.schema())?;
         Ok(Some(build_policy_predicate(
             table.schema(),
             self.current_role(),
@@ -112,7 +112,7 @@ impl Engine {
         if !self.rls_binds(t.schema()) {
             return Ok(None);
         }
-        self.refuse_unfiltered(table)?;
+        self.refuse_unfiltered(table, t.schema())?;
         Ok(Some(build_policy_predicate(
             t.schema(),
             self.current_role(),
@@ -141,7 +141,7 @@ impl Engine {
         if !self.rls_binds(t.schema()) {
             return Ok(());
         }
-        self.refuse_unfiltered(table)?;
+        self.refuse_unfiltered(table, t.schema())?;
         let pred = build_policy_predicate(
             t.schema(),
             self.current_role(),

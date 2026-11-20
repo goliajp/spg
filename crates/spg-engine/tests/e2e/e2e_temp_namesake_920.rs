@@ -285,15 +285,18 @@ fn a_temporary_tables_violations_name_it_as_written() {
             ("SET row_security = off", ""),
             (
                 "SELECT * FROM tl",
-                "ERROR:  42501: query would be affected by row-level security policy for table \"tl\"",
+                "ERROR:  42501: query would be affected by row-level security policy for table \"tl\"\n\
+                 HINT:  To disable the policy for the table's owner, use ALTER TABLE NO FORCE ROW LEVEL SECURITY.",
             ),
             (
                 "UPDATE tl SET c = 1",
-                "ERROR:  42501: query would be affected by row-level security policy for table \"tl\"",
+                "ERROR:  42501: query would be affected by row-level security policy for table \"tl\"\n\
+                 HINT:  To disable the policy for the table's owner, use ALTER TABLE NO FORCE ROW LEVEL SECURITY.",
             ),
             (
                 "DELETE FROM tl",
-                "ERROR:  42501: query would be affected by row-level security policy for table \"tl\"",
+                "ERROR:  42501: query would be affected by row-level security policy for table \"tl\"\n\
+                 HINT:  To disable the policy for the table's owner, use ALTER TABLE NO FORCE ROW LEVEL SECURITY.",
             ),
         ],
     );
@@ -418,6 +421,89 @@ fn a_temporary_tables_index_and_sequences_are_listed_as_temporary() {
             (
                 "SELECT pg_get_serial_sequence('\"Q x\"', 'id')",
                 "pg_temp.\"Q x_id_seq\"",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_partition_or_inheritance_child_beside_a_temporary_namesake_is_reached() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE TABLE p (id int, k int) PARTITION BY RANGE (k)", ""),
+            (
+                "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)",
+                "",
+            ),
+            (
+                "CREATE TABLE p2 PARTITION OF p FOR VALUES FROM (10) TO (20)",
+                "",
+            ),
+            ("CREATE TEMP TABLE p1 (id int, k int)", ""),
+            ("INSERT INTO p VALUES (1, 5), (2, 15)", ""),
+            ("UPDATE p SET k = 6 WHERE id = 2", ""),
+            ("DELETE FROM p WHERE id = 1", ""),
+            ("SELECT id, k FROM public.p1", "2|6"),
+            ("SELECT id, k FROM p", "2|6"),
+            ("SELECT count(*) FROM p1", "0"),
+            // a row moves out of the shadowed partition, and back in when the move fails
+            ("INSERT INTO p VALUES (3, 4), (4, 3)", ""),
+            ("UPDATE p SET k = 14 WHERE id = 3", ""),
+            (
+                "UPDATE p SET k = 50 WHERE id = 4",
+                "ERROR:  23514: no partition of relation \"p\" found for row\nDETAIL:  Partition key of the failing row contains (k) = (50).",
+            ),
+            (
+                "SELECT string_agg(tableoid::regclass || ':' || id || ':' || k, ' ' ORDER BY id) FROM p",
+                "public.p1:2:6 p2:3:14 public.p1:4:3",
+            ),
+            ("SELECT count(*) FROM p1", "0"),
+            ("CREATE TABLE ip (id int, k int)", ""),
+            ("CREATE TABLE ic (extra int) INHERITS (ip)", ""),
+            ("INSERT INTO ip VALUES (1, 1)", ""),
+            ("INSERT INTO ic VALUES (2, 2, 9)", ""),
+            ("CREATE TEMP TABLE ic (id int, k int, extra int)", ""),
+            ("INSERT INTO ic VALUES (3, 3, 3)", ""),
+            ("UPDATE ip SET k = k + 10", ""),
+            ("DELETE FROM ip WHERE id = 2", ""),
+            (
+                "SELECT string_agg(id || ':' || k, ' ' ORDER BY id) FROM ip",
+                "1:11",
+            ),
+            ("SELECT count(*) FROM public.ic", "0"),
+            ("SELECT id, k FROM ic", "3|3"),
+        ],
+    );
+}
+
+#[test]
+fn the_owner_refused_under_force_is_pointed_at_no_force() {
+    let mut e = Engine::new();
+    all(
+        &mut e,
+        &[
+            ("CREATE ROLE rso", ""),
+            ("CREATE ROLE rsu", ""),
+            ("CREATE TABLE rt (id int, c int)", ""),
+            ("ALTER TABLE rt OWNER TO rso", ""),
+            ("GRANT ALL ON rt TO rsu", ""),
+            ("ALTER TABLE rt ENABLE ROW LEVEL SECURITY", ""),
+            ("CREATE POLICY pr ON rt USING (true)", ""),
+            ("SET ROLE rsu", ""),
+            ("SET row_security = off", ""),
+            (
+                "SELECT * FROM rt",
+                "ERROR:  42501: query would be affected by row-level security policy for table \"rt\"",
+            ),
+            ("RESET ROLE", ""),
+            ("ALTER TABLE rt FORCE ROW LEVEL SECURITY", ""),
+            ("SET ROLE rso", ""),
+            (
+                "SELECT * FROM rt",
+                "ERROR:  42501: query would be affected by row-level security policy for table \"rt\"\n\
+                 HINT:  To disable the policy for the table's owner, use ALTER TABLE NO FORCE ROW LEVEL SECURITY.",
             ),
         ],
     );

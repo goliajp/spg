@@ -200,6 +200,7 @@ mod e2e_concat;
 mod e2e_concat_borrow_round612;
 mod e2e_concat_ws;
 mod e2e_conditional_instead_rule_round333;
+mod e2e_conflict_scope_920;
 mod e2e_connective_shortcircuit_round621;
 mod e2e_const_fold_round605;
 mod e2e_constant_answers_round518;

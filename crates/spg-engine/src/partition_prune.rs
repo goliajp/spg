@@ -38,7 +38,10 @@ fn kept_children(cat: &Catalog, parent: &str, where_: Option<&Expr>) -> Option<V
         return None;
     };
     let children = crate::partition::children_of_parent(cat, parent);
-    let role = |n: &String| cat.get(n).and_then(|t| t.schema().partition_role.clone());
+    let role = |n: &String| {
+        cat.get_by_key(n)
+            .and_then(|t| t.schema().partition_role.clone())
+    };
     let default = children
         .iter()
         .find(|n| matches!(role(n), Some(PartitionRole::Default { .. })))

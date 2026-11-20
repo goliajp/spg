@@ -54,7 +54,11 @@ impl Engine {
 
     /// With `row_security` off, a query the policies of `table` would
     /// filter is refused rather than run unfiltered.
-    pub(crate) fn refuse_unfiltered(&self, table: &str) -> Result<(), EngineError> {
+    pub(crate) fn refuse_unfiltered(
+        &self,
+        table: &str,
+        schema: &spg_storage::TableSchema,
+    ) -> Result<(), EngineError> {
         let off = self.session_param("row_security").is_some_and(|v| {
             ["off", "false", "no", "0"]
                 .iter()
@@ -63,10 +67,23 @@ impl Engine {
         if !off {
             return Ok(());
         }
+        // the owner is bound only by FORCE, which PostgreSQL points it at
+        let owner = self.table_owner(schema);
+        let hint = if self
+            .world
+            .users
+            .effective_roles(self.rls_role())
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(owner))
+        {
+            "\nHINT:  To disable the policy for the table's owner, use ALTER TABLE NO FORCE ROW LEVEL SECURITY."
+        } else {
+            ""
+        };
         Err(EngineError::Raised {
             sqlstate: Cow::Borrowed("42501"),
             message: format!(
-                "query would be affected by row-level security policy for table \"{}\"",
+                "query would be affected by row-level security policy for table \"{}\"{hint}",
                 spg_storage::shown_relname(table)
             ),
         })

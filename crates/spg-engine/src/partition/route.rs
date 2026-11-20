@@ -32,7 +32,7 @@ impl Router {
         };
         for name in children_of_parent(cat, parent) {
             match cat
-                .get(&name)
+                .get_by_key(&name)
                 .and_then(|t| t.schema().partition_role.clone())
             {
                 Some(PartitionRole::Range { lower, upper, .. }) => {

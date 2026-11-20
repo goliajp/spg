@@ -38,7 +38,7 @@ pub(crate) fn has_children(catalog: &Catalog, table_name: &str) -> bool {
 /// dropping it without CASCADE is refused.
 pub(crate) fn has_inheritance_children(catalog: &Catalog, table_name: &str) -> bool {
     children_of_parent(catalog, table_name).iter().any(|c| {
-        catalog.get(c).is_some_and(|t| {
+        catalog.get_by_key(c).is_some_and(|t| {
             matches!(
                 t.schema().partition_role,
                 Some(PartitionRole::Inherits { .. })
