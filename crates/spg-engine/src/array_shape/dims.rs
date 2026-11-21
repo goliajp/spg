@@ -152,3 +152,23 @@ pub(crate) fn cat(
     let items = crate::eval::binop::apply_binary(spg_sql::ast::BinOp::Concat, il, ir);
     Some(items.map(|items| Value::shaped(dims, items)))
 }
+
+/// A cast of `text` to `int[]` or `bigint[]` (`ty`) when it nests three
+/// levels or more, which the two-dimensional reading those casts make
+/// first cannot hold: `'{{{1}}}'::int[]`.
+pub(crate) fn cast_deeper(
+    text: &str,
+    ty: spg_storage::DataType,
+) -> Option<Result<spg_storage::Value<'static>, crate::eval::EvalError>> {
+    let rows = crate::eval::values::split_2d_rows(text)?;
+    if !rows.iter().any(|r| r.trim_start().starts_with("{{")) {
+        return None;
+    }
+    let read = super::coerce_text(text, ty, "", 0)?;
+    Some(read.map_err(|e| match e {
+        crate::EngineError::Eval(e) => e,
+        e => crate::eval::EvalError::TypeMismatch {
+            detail: alloc::format!("{e}"),
+        },
+    }))
+}

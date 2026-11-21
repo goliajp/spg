@@ -431,9 +431,8 @@ pub fn cast_value_ref_in(
                 Value::Int(i32::try_from(oid).unwrap_or(i32::MAX))
             })
         }
-        // v7.39 (round 544) — bytea reads back as the integer its bytes
-        // spell, big-endian and right-aligned. Measured on PG18:
-        // '\x05'::bytea::int8 is 5, '\x'::bytea::int4 is 0.
+        // v7.39 (round 544) — bytea reads back as the integer its bytes spell, big-endian and
+        // right-aligned. Measured on PG18: '\x05'::bytea::int8 is 5, '\x'::bytea::int4 is 0.
         CastTarget::Int if matches!(v, Value::Bytes(_)) => bytea_to_integer(&v, 4),
         CastTarget::BigInt if matches!(v, Value::Bytes(_)) => bytea_to_integer(&v, 8),
         CastTarget::Int => {
@@ -444,15 +443,13 @@ pub fn cast_value_ref_in(
         }
         CastTarget::Float => cast_numeric_to_float(v),
         CastTarget::Bool => cast_to_bool(v),
-        // v7.40.0 — MySQL's CAST to a temporal type answers NULL, with a
-        // warning, for a value that is not a date. Measured on 9.7.2:
-        // `SELECT CAST('2020-99-99' AS DATE)` is NULL. The same value in
-        // an INSERT is `ERROR 1292` under STRICT_TRANS_TABLES, and that
-        // is a different path. PostgreSQL raises for both.
+        // v7.40.0 — MySQL's CAST to a temporal type answers NULL, with a warning, for a value that
+        // is not a date. Measured on 9.7.2: `SELECT CAST('2020-99-99' AS DATE)` is NULL. The same
+        // value in an INSERT is `ERROR 1292` under STRICT_TRANS_TABLES, and that is a different
+        // path. PostgreSQL raises for both.
         CastTarget::Date => mysql_null_on_bad_temporal(cast_to_date(v), mysql),
-        // `::timestamp` keeps a literal's wall clock, `::timestamptz`
-        // converts by its offset; under MySQL a bare DATETIME drops the
-        // fraction
+        // `::timestamp` keeps a literal's wall clock, `::timestamptz` converts by its offset; under
+        // MySQL a bare DATETIME drops the fraction
         CastTarget::Timestamp => {
             let out = mysql_null_on_bad_temporal(cast_to_timestamp(v), mysql)?;
             Ok(if mysql && !matches!(out, Value::Null) {
@@ -462,12 +459,11 @@ pub fn cast_value_ref_in(
             })
         }
         CastTarget::Timestamptz => mysql_null_on_bad_temporal(cast_to_timestamptz(v), mysql),
-        // v7.9.25 — `expr::INTERVAL`. Currently only TEXT → Interval
-        // is supported (the mailrs idiom: `$1::INTERVAL` where the
-        // bound param is a string like `'7 days'`).
-        // v7.39 (round 544) — a time-of-day IS an interval of that
-        // length. Measured: '10:20:30.123456'::time::interval reads
-        // 10:20:30.123456 on PG18, fractional seconds and all.
+        // v7.9.25 — `expr::INTERVAL`. Currently only TEXT → Interval is supported (the mailrs
+        // idiom: `$1::INTERVAL` where the bound param is a string like `'7 days'`). v7.39 (round
+        // 544) — a time-of-day IS an interval of that length. Measured:
+        // '10:20:30.123456'::time::interval reads 10:20:30.123456 on PG18, fractional seconds and
+        // all.
         CastTarget::Interval => match v {
             Value::Time(us) => Ok(Value::Interval {
                 months: 0,
@@ -517,10 +513,8 @@ pub fn cast_value_ref_in(
         },
         CastTarget::RegType | CastTarget::RegClass => match v {
             Value::Text(s) => {
-                // Strip an optional `<schema>.` prefix — PG's
-                // regclass render drops it when the schema is on
-                // the search_path; SPG is single-schema so
-                // dropping is always safe.
+                // Strip an optional `<schema>.` prefix — PG's regclass render drops it when the
+                // schema is on the search_path; SPG is single-schema so dropping is always safe.
                 let bare = s.rsplit('.').next().unwrap_or(&s).to_string();
                 // `-` is oid 0, as for every reg type
                 if bare.trim() == "-" {
@@ -541,11 +535,9 @@ pub fn cast_value_ref_in(
                         Value::RegClass(oid, bare.into_boxed_str())
                     });
                 }
-                // v7.39 (read01 regproc.c) — regtype canonicalizes the
-                // name ('int4' → 'integer') and rejects unknown types
-                // (PG 42704).
-                // a type modifier names no other type; a quoted name is a
-                // catalog type name as written
+                // v7.39 (read01 regproc.c) — regtype canonicalizes the name ('int4' → 'integer')
+                // and rejects unknown types (PG 42704). a type modifier names no other type; a
+                // quoted name is a catalog type name as written
                 let bare = if matches!(target, CastTarget::RegType) {
                     super::regtype_input::without_typmods(&bare)
                 } else {
@@ -579,11 +571,10 @@ pub fn cast_value_ref_in(
                         },
                     };
                 }
-                // 7.38.1 S5.1 — a CATALOG relation name folds to the
-                // dual (oid, name) value, so `'pg_amop'::regclass`
-                // compares with pg_depend's numeric classid and still
-                // renders as the name (PG's regclass IS an oid). User
-                // relations keep the textual round-trip contract.
+                // 7.38.1 S5.1 — a CATALOG relation name folds to the dual (oid, name) value, so
+                // `'pg_amop'::regclass` compares with pg_depend's numeric classid and still renders
+                // as the name (PG's regclass IS an oid). User relations keep the textual round-trip
+                // contract.
                 if let Some((_, oid, _, _)) = crate::system_catalog::CATALOG_RELATIONS
                     .iter()
                     .find(|(n, _, _, _)| bare.eq_ignore_ascii_case(n))
@@ -592,10 +583,9 @@ pub fn cast_value_ref_in(
                 }
                 Ok(Value::text(bare))
             }
-            // A numeric OID → its type name for `::regtype` (the common
-            // `atttypid::regtype` column-type-name shape). `::regclass`
-            // needs a catalog reverse-lookup for user relations, which
-            // this cast has no access to, so it keeps rendering the OID.
+            // A numeric OID → its type name for `::regtype` (the common `atttypid::regtype`
+            // column-type-name shape). `::regclass` needs a catalog reverse-lookup for user
+            // relations, which this cast has no access to, so it keeps rendering the OID.
             Value::Int(_) | Value::BigInt(_) => {
                 let n = match v {
                     Value::Int(n) => i64::from(n),
@@ -1718,6 +1708,11 @@ fn cast_to_int_array(v: Value) -> Result<Value, EvalError> {
             Ok(Value::IntArray(out))
         }
         Value::Text(s) => {
+            if let Some(r) =
+                crate::array_shape::dims::cast_deeper(&s, spg_storage::DataType::IntArray)
+            {
+                return r;
+            }
             if let Some(r) = try_cast_2d_array(&s, |row| {
                 decode_int_array_external(row).map(Value::IntArray)
             }) {
@@ -1758,6 +1753,11 @@ fn cast_to_bigint_array(v: Value) -> Result<Value, EvalError> {
             items.into_iter().map(|x| x.map(i64::from)).collect(),
         )),
         Value::Text(s) => {
+            if let Some(r) =
+                crate::array_shape::dims::cast_deeper(&s, spg_storage::DataType::BigIntArray)
+            {
+                return r;
+            }
             if let Some(r) = try_cast_2d_array(&s, |row| {
                 decode_bigint_array_external(row).map(Value::BigIntArray)
             }) {

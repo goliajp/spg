@@ -530,8 +530,7 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// 9.2.0 — thread the engine, and take the dialect of the session the
-    /// calling thread acts for.
+    /// 9.2.0 — thread the engine, and take the dialect of the session the calling thread acts for.
     #[must_use]
     pub fn with_engine_session(mut self, engine: &'a crate::Engine) -> Self {
         let mysql = engine.sess().speaks_mysql;
@@ -675,8 +674,7 @@ pub(crate) fn zone_local_to_utc_with(
 /// applies.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionCoercion {
-    /// The session zone, when it is not UTC. `None` leaves an instant
-    /// where it was.
+    /// The session zone, when it is not UTC. `None` leaves an instant where it was.
     pub zone: Option<alloc::string::String>,
     pub localize: Option<crate::TzLocalizeFn>,
     /// The zone's offset at an instant, for the other direction.
@@ -702,8 +700,7 @@ impl SessionCoercion {
         utc.checked_add(off)
     }
 
-    /// The session facts an assignment is read under; `None` when both
-    /// are the defaults.
+    /// The session facts an assignment is read under; `None` when both are the defaults.
     #[must_use]
     pub(crate) fn from_ctx(ctx: &EvalContext<'_>) -> Option<Self> {
         let zone = ctx
@@ -2937,6 +2934,9 @@ fn eval_array_arm(
     if let Some(out) = crate::array_stack::of_arrays(items, &mut materialised, ctx.columns) {
         return out;
     }
+    if let Some(out) = crate::array_stack::of_matrices(&materialised) {
+        return out;
+    }
     // elements that are all 1-D arrays of one length build a 2-D array
     let all_arrays = !materialised.is_empty()
         && materialised.iter().all(|v| {
@@ -2955,11 +2955,7 @@ fn eval_array_arm(
             .iter()
             .all(|v| values::array_len(v) == Some(row_len));
         if !same_len {
-            return Err(EvalError::TypeMismatch {
-                detail: "multidimensional arrays must have array expressions \
-                         with matching dimensions"
-                    .into(),
-            });
+            return Err(crate::array_stack::mismatched_dimensions());
         }
         // bool is the one element type whose array form (`t`) differs from
         // its scalar one (`true`), so its rows cannot share the text 2-D form

@@ -12,7 +12,7 @@ use spg_storage::{DataType, ShapedArray, Value};
 use crate::EngineError;
 use crate::eval::EvalError;
 
-mod dims;
+pub(crate) mod dims;
 pub(crate) use dims::{element, subscript};
 mod nested;
 

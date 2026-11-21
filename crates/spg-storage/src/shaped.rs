@@ -32,6 +32,30 @@ impl Value<'_> {
     }
 }
 
+impl Value<'_> {
+    /// A matrix held in one of the older two-dimensional forms, as the
+    /// shaped array of its element type; `None` for any other value.
+    #[must_use]
+    pub fn matrix_as_shaped(&self) -> Option<Value<'static>> {
+        fn lay<T: Clone>(rows: &[Vec<T>], plain: fn(Vec<T>) -> Value<'static>) -> Value<'static> {
+            let cols = rows.first().map_or(0, Vec::len);
+            let items = plain(rows.iter().flatten().cloned().collect());
+            if rows.is_empty() {
+                return items;
+            }
+            #[allow(clippy::cast_possible_truncation)] // a matrix's sides are below u32::MAX
+            Value::shaped(alloc::vec![(1, rows.len() as u32), (1, cols as u32)], items)
+        }
+        Some(match self {
+            Value::IntArray2D(r) => lay(r, Value::IntArray),
+            Value::BigIntArray2D(r) => lay(r, Value::BigIntArray),
+            Value::BoolArray2D(r) => lay(r, Value::BoolArray),
+            Value::TextArray2D(r) => lay(r, Value::TextArray),
+            _ => return None,
+        })
+    }
+}
+
 /// The one-dimensional array types a shape can be given: their stored body
 /// opens with an element count, which a shape's header stands in front of.
 pub const fn shapeable(ty: DataType) -> bool {

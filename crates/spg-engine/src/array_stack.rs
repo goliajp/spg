@@ -32,6 +32,9 @@ pub(crate) fn stackable(items: &[Value<'static>], v: &Value<'_>) -> Result<(), E
 
 /// An array's length in each dimension; `None` for anything else.
 fn shape(v: &Value<'_>) -> Option<Vec<u32>> {
+    if let Some(m) = v.matrix_as_shaped() {
+        return shape(&m);
+    }
     match v {
         Value::Shaped(a) => Some(a.dims.iter().map(|&(_, n)| n).collect()),
         v => crate::eval::values::array_len(v).map(|n| alloc::vec![n as u32]),
@@ -78,6 +81,14 @@ pub(crate) fn stacked(items: &[Value<'static>]) -> Option<Value<'static>> {
     if !items.iter().all(|i| shape(i).is_some()) {
         return None;
     }
+    // a matrix in an older two-dimensional form stacks as its shaped array
+    if items.iter().any(|i| i.matrix_as_shaped().is_some()) {
+        let rows: Vec<_> = items
+            .iter()
+            .map(|i| i.matrix_as_shaped().unwrap_or_else(|| i.clone()))
+            .collect();
+        return stacked(&rows);
+    }
     if let Some(r) = rows!(IntArray) {
         return Some(Value::IntArray2D(r));
     }
@@ -109,6 +120,30 @@ pub(crate) fn stacked(items: &[Value<'static>]) -> Option<Value<'static>> {
     let mut dims = alloc::vec![(1, items.len() as u32)];
     dims.extend(inner);
     Some(Value::shaped(dims, flat))
+}
+
+/// `ARRAY[a, b, …]` of arrays that each have two dimensions or more: one
+/// more dimension above theirs, which must agree. `None` when not every
+/// element is such an array.
+pub(crate) fn of_matrices(vals: &[Value<'static>]) -> Option<Result<Value<'static>, EvalError>> {
+    let matrix = |v: &Value<'static>| match v {
+        Value::Shaped(a) if a.dims.len() > 1 => Some(v.clone()),
+        v => v.matrix_as_shaped(),
+    };
+    let rows = vals.iter().map(matrix).collect::<Option<Vec<_>>>()?;
+    if rows.is_empty() {
+        return None;
+    }
+    Some(stacked(&rows).ok_or_else(mismatched_dimensions))
+}
+
+/// PostgreSQL's refusal of `ARRAY[a, b]` whose elements differ in shape.
+pub(crate) fn mismatched_dimensions() -> EvalError {
+    EvalError::Raised {
+        sqlstate: "2202E".into(),
+        message: "multidimensional arrays must have array expressions with matching dimensions"
+            .into(),
+    }
 }
 
 /// `ARRAY[a, b, …]` of arrays where some are empty or NULL: NULL counts
@@ -164,9 +199,6 @@ pub(crate) fn of_arrays(
                 detail: format!("{e}"),
             })
     } else {
-        Err(EvalError::TypeMismatch {
-            detail: "multidimensional arrays must have array expressions with matching dimensions"
-                .into(),
-        })
+        Err(mismatched_dimensions())
     })
 }
