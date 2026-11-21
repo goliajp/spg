@@ -21,6 +21,9 @@ pub(super) fn answer(name: &str, args: &[Value<'_>], ctx: &EvalContext<'_>) -> V
             _ => crate::system_catalog::aggregate_arguments(a),
         });
     }
+    if let Some((_, args, result, _)) = crate::system_catalog::extension_procs::by_oid(cat, oid) {
+        return Value::text(if part == Part::Result { result } else { args });
+    }
     let Some(f) = crate::system_catalog::user_function_for_oid(cat, oid) else {
         return builtin_signatures::value(oid, part);
     };

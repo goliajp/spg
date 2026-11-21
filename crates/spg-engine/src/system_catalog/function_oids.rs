@@ -45,6 +45,7 @@ pub(crate) fn declared_arg_oids(cat: &Catalog, args_repr: &str) -> alloc::vec::V
                     Some(crate::user_type_arrays::type_identity(cat, &key, array)?.0)
                 })
                 .or_else(|| super::row_types::row_type_oid(cat, t))
+                .or_else(|| super::extension_procs::oid_by_name(cat, t))
                 .and_then(|o| u32::try_from(o).ok())
                 .unwrap_or(0)
         })

@@ -168,6 +168,14 @@ pub(crate) fn shown_type_word(cat: &Catalog, word: &str) -> alloc::string::Strin
             crate::user_type_arrays::typeof_shown(cat, &key),
             if array { "[]" } else { "" }
         ),
-        None => super::canonical_type_word(word),
+        // an extension's type, qualified when the path does not reach its schema
+        None => {
+            let w = word.trim();
+            let (base, array) = w.strip_suffix("[]").map_or((w, ""), |b| (b, "[]"));
+            match super::extension_types::shown_for_written(cat, base) {
+                Some(shown) => alloc::format!("{shown}{array}"),
+                None => super::canonical_type_word(word),
+            }
+        }
     }
 }

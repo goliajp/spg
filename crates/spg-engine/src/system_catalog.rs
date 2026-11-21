@@ -52,6 +52,8 @@ mod pg_ts_config;
 mod proc_args;
 pub(crate) use proc_args::{function_argument_list, function_result_type, shown_type_word};
 pub(crate) mod agg_support_procs;
+mod extension_proc_list;
+pub(crate) mod extension_procs;
 pub(crate) mod extension_types;
 mod pg_operators;
 pub(crate) mod proc_argtypes;
@@ -1938,6 +1940,7 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
         rows.push(dep_row(obj, referenced, deptype));
     }
     rows.extend(extension_types::depend_rows(cat, |e| extension_oid(cat, e)));
+    rows.extend(extension_procs::depend_rows(cat, |e| extension_oid(cat, e)));
     (schema, rows)
 }
 
@@ -3956,9 +3959,8 @@ pub(crate) fn synth_pg_class(
                 .map_or(Value::Null, crate::acl::list::acl_value),
         ]));
     }
-    // The built-in relations, each in its own namespace (pg_catalog or
-    // information_schema), which keeps them out of every listing of user
-    // relations, all of which filter on the namespace.
+    // The built-in relations, each in its own namespace (pg_catalog or information_schema), which
+    // keeps them out of every listing of user relations, all of which filter on the namespace.
     for r in builtin_relations::all(cat) {
         let relnatts = r
             .columns
@@ -3981,9 +3983,8 @@ pub(crate) fn synth_pg_class(
             Value::Bool(false), // relhasindex
             Value::Bool(false), // relisshared
             char1("p"),         // relpersistence
-            // 9.0.0 — the catalog says which kind it is: `pg_stats` and
-            // the ten views beside it are `v` on PostgreSQL 18.6, and
-            // every one of them read `r` here.
+            // 9.0.0 — the catalog says which kind it is: `pg_stats` and the ten views beside it are
+            // `v` on PostgreSQL 18.6, and every one of them read `r` here.
             char1(r.relkind), // relkind
             Value::SmallInt(relnatts),
             Value::SmallInt(0),
@@ -4083,11 +4084,9 @@ fn pg_attr_collation(ty: DataType) -> i64 {
 }
 
 fn splice_pg_class_v18_schema(schema: &mut Vec<ColumnSchema>) {
-    // v7.39 (round 541) — a REAL text[]. pg_dump does
-    // `array_remove(c.reloptions, 'check_option=local')` and
-    // `'check_option=local' = ANY (c.reloptions)`; a text column
-    // holding `{check_option=local}` LOOKS right when printed and
-    // fails both.
+    // v7.39 (round 541) — a REAL text[]. pg_dump does `array_remove(c.reloptions,
+    // 'check_option=local')` and `'check_option=local' = ANY (c.reloptions)`; a text column holding
+    // `{check_option=local}` LOOKS right when printed and fails both.
     schema.push(ColumnSchema::new("reloptions", DataType::TextArray, true));
     schema.push(ColumnSchema::new(
         "relpartbound",
@@ -5902,6 +5901,7 @@ pub(crate) fn synth_pg_proc(
                 .map_or(Value::Null, crate::acl::list::acl_value),
         ]));
     }
+    extension_procs::push_rows(cat, |e| roles.owner_oid(cat.extension_owner(e)), &mut rows);
     // one row per user function (two overloads: two rows sharing a name)
     for (key, def) in cat.functions_here() {
         let user_oid = function_oid_of_key(cat, key);

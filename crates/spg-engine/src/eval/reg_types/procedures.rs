@@ -18,7 +18,8 @@ pub(super) fn procedure_oid(scope: RegScope, t: &str) -> Result<i64, EvalError> 
     };
     let mut want: Vec<i64> = Vec::with_capacity(args.len());
     for a in &args {
-        let oid = type_oid(a).or_else(|| user_type(a));
+        let extension = || crate::system_catalog::extension_procs::oid_by_name(scope.cat?, a);
+        let oid = type_oid(a).or_else(|| user_type(a)).or_else(extension);
         want.push(oid.ok_or_else(|| fail(alloc::format!("type \"{a}\" does not exist")))?);
     }
     if let Some(cat) = scope.cat {
@@ -47,6 +48,12 @@ pub(super) fn procedure_oid(scope: RegScope, t: &str) -> Result<i64, EvalError> 
         }
     }
     let bare = ident(unqualified(name));
+    if let Some(oid) = scope
+        .cat
+        .and_then(|c| crate::system_catalog::extension_procs::by_signature(c, &bare, &want))
+    {
+        return Ok(oid);
+    }
     let takes =
         |a: &[u32]| a.len() == want.len() && a.iter().zip(&want).all(|(x, y)| i64::from(*x) == *y);
     crate::system_catalog::builtin_routines()

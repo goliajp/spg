@@ -30,7 +30,7 @@ pub(crate) fn type_keys(extension: &str, schema: &str) -> Vec<String> {
 }
 
 /// Every installed extension type: (extension, type name, key, oid).
-fn installed(cat: &Catalog) -> Vec<(&'static str, &'static str, String, i64)> {
+pub(super) fn installed(cat: &Catalog) -> Vec<(&'static str, &'static str, String, i64)> {
     let mut out = Vec::new();
     for (ext, ty, ..) in EXTENSION_TYPES {
         let Some(schema) = cat.extensions().get(ext) else {

@@ -106,6 +106,12 @@ pub(crate) fn aggregate_for_oid(cat: &Catalog, oid: i64) -> Option<&AggregateDef
 
 /// `oid::regprocedure` of a user function or aggregate: `name(types)`.
 pub(crate) fn routine_signature(cat: &Catalog, oid: i64) -> Option<String> {
+    let builtin = |o: i64| {
+        crate::conversions::regtype_oid_to_name_owned(o).unwrap_or_else(|| alloc::format!("{o}"))
+    };
+    if let Some(s) = super::extension_procs::signature_text(cat, oid, builtin) {
+        return Some(s);
+    }
     let (name, args, visible) = match super::user_function_for_oid(cat, oid) {
         // bare when the search path reaches this one by its bare name
         Some(f) => {
