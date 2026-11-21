@@ -2790,11 +2790,9 @@ impl Engine {
                                 })
                             })?;
                     let col_ty = table.schema().columns[col_pos].ty;
-                    // v7.15.0 — `gin_trgm_ops` on a TEXT/VARCHAR
-                    // column dispatches to the real trigram-shingle
-                    // GIN build (LIKE / similarity acceleration).
-                    // Other GIN opclasses fall through to the regular
-                    // tsvector-vs-BTree split below.
+                    // v7.15.0 — `gin_trgm_ops` on a TEXT/VARCHAR column dispatches to the real
+                    // trigram-shingle GIN build (LIKE / similarity acceleration). Other GIN
+                    // opclasses fall through to the regular tsvector-vs-BTree split below.
                     let is_trgm = stmt
                         .opclass
                         .as_deref()
@@ -6507,6 +6505,8 @@ pub(crate) fn deparse_policy_qual(e: &Expr) -> alloc::string::String {
         }
         Expr::FunctionCall { name, args, .. } => {
             let rendered: alloc::vec::Vec<_> = args.iter().map(deparse_policy_qual).collect();
+            // a row constructor in capitals, as PostgreSQL writes it
+            let name = if name == "row" { "ROW" } else { name };
             alloc::format!("{name}({})", rendered.join(", "))
         }
         _ => alloc::format!("{e}"),

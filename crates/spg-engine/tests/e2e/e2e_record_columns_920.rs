@@ -37,3 +37,24 @@ fn a_relation_has_no_column_of_an_anonymous_row_type() {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
 }
+
+/// A policy's row constructor is written back `ROW(...)`, as PostgreSQL
+/// writes it (SPG wrote `row(...)`).
+#[test]
+fn a_policys_row_constructor_is_written_in_capitals() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        ("CREATE TABLE u (a int, b text)", ""),
+        ("CREATE POLICY rp ON u USING (row(a, b) IS NOT NULL)", ""),
+        (
+            "SELECT pg_get_expr(polqual, polrelid) FROM pg_policy WHERE polname = 'rp'",
+            "(ROW(a, b) IS NOT NULL)",
+        ),
+        (
+            "SELECT qual FROM pg_policies WHERE policyname = 'rp'",
+            "(ROW(a, b) IS NOT NULL)",
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}
