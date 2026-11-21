@@ -638,8 +638,7 @@ pub enum Statement {
     CreateEventTrigger(CreateEventTriggerStatement),
     AlterEventTrigger(AlterEventTriggerStatement),
     DropEventTrigger(DropEventTriggerStatement),
-    /// `SET CONSTRAINTS { ALL | name [, …] } { DEFERRED | IMMEDIATE }`: an
-    /// empty `names` is ALL
+    /// `SET CONSTRAINTS { ALL | name [, …] } { DEFERRED | IMMEDIATE }`: an empty `names` is ALL
     SetConstraints {
         names: Vec<String>,
         deferred: bool,
@@ -882,8 +881,7 @@ pub enum Statement {
     /// the synthesized DDL. mysqldump emits this for every
     /// table at scrape time.
     ShowCreateTable(String),
-    /// v7.17.0 Phase 3.P0-60 — MySQL `SHOW INDEXES FROM <t>`
-    /// (also `SHOW INDEX`, `SHOW KEYS`).
+    /// v7.17.0 Phase 3.P0-60 — MySQL `SHOW INDEXES FROM <t>` (also `SHOW INDEX`, `SHOW KEYS`).
     ShowIndexes(String),
     /// v7.17.0 Phase 3.P0-61 — MySQL `SHOW STATUS`.
     ShowStatus,
@@ -916,8 +914,7 @@ pub enum Statement {
         names: Vec<RoleSpec>,
         if_exists: bool,
     },
-    /// `SET [LOCAL] ROLE { name | NONE }` / `RESET ROLE`; `None` is the
-    /// session user again.
+    /// `SET [LOCAL] ROLE { name | NONE }` / `RESET ROLE`; `None` is the session user again.
     SetRole {
         role: Option<String>,
         local: bool,
@@ -9345,7 +9342,10 @@ impl fmt::Display for Expr {
             },
             // The OPERAND carries the parentheses, not the cast: `(a)::text`, `((a + b))::text`. PG
             // words it this way, and it is what keeps `a::text = t` from reading as a cast of the
-            // comparison.
+            // comparison. a string constant is cast bare, as PostgreSQL writes it (`'1'::int`)
+            Self::Cast { expr, target } if matches!(**expr, Self::Literal(Literal::String(_))) => {
+                write!(f, "{expr}::{target}")
+            }
             Self::Cast { expr, target } => write!(f, "({expr})::{target}"),
             Self::FieldAccess { base, field } => write!(f, "({base}).{field}"),
             Self::AggregateOrdered {

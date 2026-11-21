@@ -2029,12 +2029,24 @@ pub(crate) fn synth_pg_policy(
                 Value::Char1(p.cmd.as_pg_char() as u8), // polcmd
                 Value::Bool(p.permissive),
                 Value::BigIntArray(role_oids), // polroles
-                p.using_expr.clone().map_or(Value::Null, Value::text),
-                p.with_check_expr.clone().map_or(Value::Null, Value::text),
+                policy_qual(p.using_expr.as_deref(), t),
+                policy_qual(p.with_check_expr.as_deref(), t),
             ]));
         }
     }
     (schema, rows)
+}
+
+/// A policy's qualification as PostgreSQL's deparse prints it, as a
+/// CHECK's is: `((a > '-1'::integer) AND (b IS NOT NULL))`.
+fn policy_qual(src: Option<&str>, t: &spg_storage::Table) -> Value<'static> {
+    src.map_or(Value::Null, |s| {
+        let cols = &t.schema().columns;
+        Value::text(
+            crate::catalog_deparse::predicate_text(s, cols, None)
+                .unwrap_or_else(|| String::from(s)),
+        )
+    })
 }
 
 /// v7.39 (RLS) — synthesise `pg_catalog.pg_policies` (the human-readable view
@@ -2094,8 +2106,8 @@ pub(crate) fn synth_pg_policies(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
                 }),
                 Value::ElemArray(spg_storage::ArrayElem::Name, roles),
                 Value::text(p.cmd.as_pg_word()),
-                p.using_expr.clone().map_or(Value::Null, Value::text),
-                p.with_check_expr.clone().map_or(Value::Null, Value::text),
+                policy_qual(p.using_expr.as_deref(), t),
+                policy_qual(p.with_check_expr.as_deref(), t),
             ]));
         }
     }
@@ -4375,11 +4387,10 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         let Some(vname) = cat.listed_name(stored) else {
             continue;
         };
-        // 9.0.1 (C9) — the KEY, not the name a client reads. Two
-        // relations in two schemas share one name, and resolving by
-        // name handed BOTH of them the first one's oid: `pg_class`
-        // published two rows under one oid, which stops `pg_dump`
-        // outright (`query returned 2 rows instead of one`).
+        // 9.0.1 (C9) — the KEY, not the name a client reads. Two relations in two schemas share one
+        // name, and resolving by name handed BOTH of them the first one's oid: `pg_class` published
+        // two rows under one oid, which stops `pg_dump` outright (`query returned 2 rows instead of
+        // one`).
         let Some(view_oid) = relation_oid(cat, stored) else {
             continue;
         };
@@ -4428,9 +4439,8 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
             ]));
         }
     }
-    // 7.38.1 S5.2 — the fields of each COMPOSITE TYPE, keyed to the
-    // relkind-'c' pg_class rows: pg_dump reads
-    // `CREATE TYPE x AS (…)` field lists from here via typrelid.
+    // 7.38.1 S5.2 — the fields of each COMPOSITE TYPE, keyed to the relkind-'c' pg_class rows:
+    // pg_dump reads `CREATE TYPE x AS (…)` field lists from here via typrelid.
     for (cname, def) in cat.composite_types_here() {
         let comp_oid = user_types::composite_relation_oid(cat, cname);
         for (i, (fname, fty)) in def.fields.iter().enumerate() {
@@ -4545,42 +4555,33 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (24, "regproc", 4, "b", "N", 0, 1008),
     (25, "text", -1, "b", "S", 0, 1009),
     (26, "oid", 4, "b", "N", 0, 1028),
-    // v7.39 (round 640) — the four types the row header is made of.
-    // `pg_attribute` has described `ctid` / `xmin` / `cmin` / `xmax`
-    // / `cmax` since round 623 and typed them 27 / 28 / 29, but
-    // `pg_type` listed none of the three: 120 of SPG's own catalog
-    // rows pointed at types nothing carried, and PG has exactly one
-    // such row (a dropped column, atttypid 0). xid8 joins them
-    // because `NULL::xid8` now resolves to a type of its own.
-    // Measured off PG18; typarray is 0 rather than PG's 1010 / 1011
-    // / 1012 / 271 — see the typarray note in `build_row`.
+    // v7.39 (round 640) — the four types the row header is made of. `pg_attribute` has described
+    // `ctid` / `xmin` / `cmin` / `xmax` / `cmax` since round 623 and typed them 27 / 28 / 29, but
+    // `pg_type` listed none of the three: 120 of SPG's own catalog rows pointed at types nothing
+    // carried, and PG has exactly one such row (a dropped column, atttypid 0). xid8 joins them
+    // because `NULL::xid8` now resolves to a type of its own. Measured off PG18; typarray is 0
+    // rather than PG's 1010 / 1011 / 1012 / 271 — see the typarray note in `build_row`.
     (27, "tid", 6, "b", "U", 0, 0),
     (28, "xid", 4, "b", "U", 0, 0),
     (29, "cid", 4, "b", "U", 0, 0),
     (5069, "xid8", 8, "b", "U", 0, 0),
-    // 9.0.0 — `pg_node_tree` is the type every catalog column that
-    // holds a stored expression is declared as (`pg_index.indexprs`,
-    // `pg_attrdef.adbin`, `pg_constraint.conbin`, `pg_policy.polqual`
-    // and nine more). Declaring them without listing the type left
-    // twelve `pg_attribute` rows naming a type `pg_type` did not
-    // carry — the same defect round 640 closed for `xid`. Measured
-    // off PG18: category Z (internal), no array type.
+    // 9.0.0 — `pg_node_tree` is the type every catalog column that holds a stored expression is
+    // declared as (`pg_index.indexprs`, `pg_attrdef.adbin`, `pg_constraint.conbin`,
+    // `pg_policy.polqual` and nine more). Declaring them without listing the type left twelve
+    // `pg_attribute` rows naming a type `pg_type` did not carry — the same defect round 640 closed
+    // for `xid`. Measured off PG18: category Z (internal), no array type.
     (194, "pg_node_tree", -1, "b", "Z", 0, 0),
-    // 9.0.0 — the three pseudo-types the I/O functions return. Without
-    // them `pg_proc JOIN pg_type ON prorettype` left 64 rows orphaned —
-    // a pointer at a type nothing carries, which is the invariant
-    // round 640 closed for `xid` and round 638's pin holds. `typarray`
-    // is 0 rather than PG's 1263 for `cstring`, as the note in
-    // `build_row` explains for the rows above.
+    // 9.0.0 — the three pseudo-types the I/O functions return. Without them `pg_proc JOIN pg_type
+    // ON prorettype` left 64 rows orphaned — a pointer at a type nothing carries, which is the
+    // invariant round 640 closed for `xid` and round 638's pin holds. `typarray` is 0 rather than
+    // PG's 1263 for `cstring`, as the note in `build_row` explains for the rows above.
     (2275, "cstring", -2, "p", "P", 0, 0),
     (269, "table_am_handler", 4, "p", "P", 0, 0),
     (325, "index_am_handler", 4, "p", "P", 0, 0),
-    // v7.39.11 — PG's catalog vectors. `pg_index.indkey` and kin are
-    // typed as these now, and a column whose `atttypid` names a type
-    // `pg_type` does not carry is exactly the defect round 640
-    // closed for `xid`: `format_type` answers `???` and every
-    // `pg_attribute JOIN pg_type` loses the row. Measured off PG18;
-    // typarray is 0 rather than PG's 1006 / 1013, as the note in
+    // v7.39.11 — PG's catalog vectors. `pg_index.indkey` and kin are typed as these now, and a
+    // column whose `atttypid` names a type `pg_type` does not carry is exactly the defect round 640
+    // closed for `xid`: `format_type` answers `???` and every `pg_attribute JOIN pg_type` loses the
+    // row. Measured off PG18; typarray is 0 rather than PG's 1006 / 1013, as the note in
     // `build_row` explains for the rows above.
     (22, "int2vector", -1, "b", "A", 21, 0),
     (30, "oidvector", -1, "b", "A", 26, 0),
@@ -4596,9 +4597,8 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (2249, "record", -1, "p", "P", 0, 0),
     (2277, "anyarray", -1, "p", "P", 0, 0),
     (2283, "anyelement", 4, "p", "P", 0, 0),
-    // 9.0.0 (S1) — `anycompatible`, which the three-argument `lag` and
-    // `lead` return. Same reason as `anyelement` above: a `pg_proc` row
-    // may not point at a type `pg_type` does not carry.
+    // 9.0.0 (S1) — `anycompatible`, which the three-argument `lag` and `lead` return. Same reason
+    // as `anyelement` above: a `pg_proc` row may not point at a type `pg_type` does not carry.
     (5077, "anycompatible", 4, "p", "P", 0, 0),
     (4451, "int4multirange", -1, "m", "R", 0, 0),
     (4532, "nummultirange", -1, "m", "R", 0, 0),

@@ -2507,11 +2507,9 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.37.17 (17.6 siblings) — jsonb_typeof / json_typeof
-        // returns PG's canonical type-name text for a jsonb/json
-        // value: 'object' / 'array' / 'string' / 'number' /
-        // 'boolean' / 'null'. Return NULL for SQL NULL input
-        // (not JSON null — that returns text 'null').
+        // v7.37.17 (17.6 siblings) — jsonb_typeof / json_typeof returns PG's canonical type-name
+        // text for a jsonb/json value: 'object' / 'array' / 'string' / 'number' / 'boolean' /
+        // 'null'. Return NULL for SQL NULL input (not JSON null — that returns text 'null').
         ids::jsonb_typeof | ids::json_typeof => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
@@ -2545,10 +2543,8 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.37.17 (17.6 siblings) — jsonb_array_length /
-        // json_array_length returns the element count of a JSON
-        // array. Errors on non-array input (matches PG). NULL
-        // passthrough.
+        // v7.37.17 (17.6 siblings) — jsonb_array_length / json_array_length returns the element
+        // count of a JSON array. Errors on non-array input (matches PG). NULL passthrough.
         ids::jsonb_array_length | ids::json_array_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
@@ -2590,9 +2586,8 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.37.17 (17.6 siblings) — jsonb_array_elements[_text] /
-        // json_array_elements[_text] scalar surface: returns the
-        // array elements as a TextArray (same precedent as
+        // v7.37.17 (17.6 siblings) — jsonb_array_elements[_text] / json_array_elements[_text]
+        // scalar surface: returns the array elements as a TextArray (same precedent as
         // jsonb_object_keys). The parser rewrites the FROM-clause
         // SRF form into `unnest(<this>(arg))`, so `SELECT * FROM
         // jsonb_array_elements('[…]')` emits one row per element.
@@ -2612,12 +2607,10 @@ fn apply_builtin_arms(
             let items = crate::json::array_element_rows(&args[0], as_text, name)?;
             Ok(Value::TextArray(items))
         }
-        // v7.37.17 (17.6 siblings) — pg_column_size(v) returns the
-        // storage size of a value in bytes. Real implementation for
-        // the value types SPG carries in-line (int / bigint / float /
-        // text / bytea / bool / null); the value tree doesn't yet
-        // carry TOAST length so composite/array types get their
-        // ser bytes size approximation via alloc::format.
+        // v7.37.17 (17.6 siblings) — pg_column_size(v) returns the storage size of a value in
+        // bytes. Real implementation for the value types SPG carries in-line (int / bigint / float
+        // / text / bytea / bool / null); the value tree doesn't yet carry TOAST length so
+        // composite/array types get their ser bytes size approximation via alloc::format.
         ids::pg_column_size => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_column_size"), types: arg_type_list(args) });
@@ -2639,9 +2632,8 @@ fn apply_builtin_arms(
                 Value::TimeTz { .. } => 12,
                 Value::Interval { .. } => 16,
                 Value::Numeric { scaled, scale, .. } => {
-                    // PG stores numeric in base-10000 groups: a 6-byte
-                    // short header plus two bytes per group. Measured:
-                    // 0 -> 6, 1 -> 8, 1.5 -> 10, 12345 -> 10, and a
+                    // PG stores numeric in base-10000 groups: a 6-byte short header plus two bytes
+                    // per group. Measured: 0 -> 6, 1 -> 8, 1.5 -> 10, 12345 -> 10, and a
                     // thirty-digit integer -> 22.
                     numeric_column_size(*scaled, *scale)
                 }
@@ -14974,7 +14966,15 @@ fn apply_builtin_arms(
                         crate::qualify::write_regclass_for_path(&mut e, cat)
                     };
                     if changed || e != bound {
-                        return Ok(Value::text(crate::qualify::render_qualified_expr(&e)));
+                        let text = crate::qualify::render_qualified_expr(&e);
+                        // a relation's predicate as the deparse prints it, as it was before
+                        let shown = (!cols.is_empty() && !matches!(e, Expr::FunctionCall { .. }))
+                            .then(|| {
+                                let qualify_in = public_hidden_in(ctx).then_some(cat);
+                                crate::catalog_deparse::predicate_text(&text, &cols, qualify_in)
+                            })
+                            .flatten();
+                        return Ok(Value::text(shown.unwrap_or(text)));
                     }
                 }
                 Ok(Value::text(s.clone()))
