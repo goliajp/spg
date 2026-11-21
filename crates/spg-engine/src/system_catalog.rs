@@ -52,6 +52,7 @@ mod pg_ts_config;
 mod proc_args;
 pub(crate) use proc_args::{function_argument_list, function_result_type, shown_type_word};
 pub(crate) mod agg_support_procs;
+pub(crate) mod extension_operators;
 pub(crate) mod extension_proc_list;
 pub(crate) mod extension_procs;
 pub(crate) mod extension_types;
@@ -7511,8 +7512,7 @@ pub(crate) fn synth_info_sequences(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
     (schema, rows)
 }
 
-/// v7.39.11 — the column list this view serves, which is the session's
-/// dialect's own.
+/// v7.39.11 — the column list this view serves, which is the session's dialect's own.
 ///
 /// Reported by sentori against 7.39.10, the mirror of the defect
 /// 7.39.2 closed for `SHOW CREATE TABLE`: through that version every

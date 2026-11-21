@@ -92,6 +92,17 @@ fn decide(sym: &str, left: Option<&Expr>, right: &Expr, ctx: &EvalContext<'_>) -
         }
         (Operand::Unknown, _) => None,
     };
+    // an untyped operand beside an extension's value reads as that extension's operator of
+    // the name where it has one (`h -> 'k'` is hstore's), as a string constant resolves
+    let extension_has = |t: &Operand| match t {
+        Operand::Known(k) => crate::system_catalog::extension_operators::has_operator(k, sym),
+        Operand::Unknown => false,
+    };
+    if (matches!(rt, Operand::Unknown) && lt.as_ref().is_some_and(extension_has))
+        || (matches!(lt, Some(Operand::Unknown)) && extension_has(&rt))
+    {
+        return None;
+    }
     let lo = lt.as_ref().map_or(Some(0), |l| oid(l, Some(&rt)));
     let ro = oid(&rt, lt.as_ref());
     let builtin = crate::system_catalog::builtin_operators()

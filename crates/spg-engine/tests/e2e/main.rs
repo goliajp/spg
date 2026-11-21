@@ -369,6 +369,7 @@ mod e2e_extension_names_shown_920;
 mod e2e_extension_operator_spelling_920;
 mod e2e_extension_probes;
 mod e2e_extension_procs_920;
+mod e2e_extension_type_operators_920;
 mod e2e_extract_epoch_date_round104;
 mod e2e_extract_fields_round253;
 mod e2e_extract_from_time;

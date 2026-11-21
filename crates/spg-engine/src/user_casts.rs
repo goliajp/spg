@@ -19,6 +19,11 @@ pub(crate) fn type_key(cat: &spg_storage::Catalog, written: &str) -> Option<Stri
     }
     let w = written.trim().trim_matches('"');
     let lower = w.to_ascii_lowercase();
+    // an extension's type, which is built in, also as its schema names it
+    let bare = spg_sql::namespace::relname(&lower);
+    if crate::system_catalog::extension_types::extension_of(bare).is_some() {
+        return Some(String::from(bare));
+    }
     crate::conversions::regtype_canonical_name(&lower)
         .or_else(|| crate::system_catalog::builtin_type_oid(&lower).map(|_| lower))
 }

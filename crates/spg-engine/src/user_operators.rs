@@ -119,11 +119,17 @@ impl Engine {
         };
         let left = s.left.as_deref().map(ty).transpose()?;
         let right_key = ty(right)?;
-        let written: Vec<String> = s
-            .left
-            .iter()
-            .cloned()
-            .chain([String::from(right)])
+        // an extension's type as its schema names it is the built-in one the function takes
+        let as_written =
+            |w: &String, key: &String| match crate::system_catalog::extension_types::extension_of(
+                key,
+            ) {
+                Some(_) => key.clone(),
+                None => w.clone(),
+            };
+        let written: Vec<String> = (s.left.iter().zip(&left))
+            .map(|(w, k)| as_written(w, k))
+            .chain([as_written(&String::from(right), &right_key)])
             .collect();
         let fkey = match self.routine_key(function, Some(&written))? {
             Some(k) => k,
