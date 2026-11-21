@@ -177,6 +177,14 @@ of them, ping the issue tracker and we'll discuss scope:
 - `TIMESTAMP '…'` / typed-literal syntax (cast via `::timestamptz`
   or use a plain string against a typed column instead)
 
+One difference is on purpose: pgvector's `vector` and `halfvec` and
+hstore's `hstore` are built in, and can be used without
+`CREATE EXTENSION` (PostgreSQL refuses them with 42704,
+`type "vector" does not exist`, until the extension is created).
+`CREATE EXTENSION vector` / `CREATE EXTENSION hstore` is still accepted,
+and adds the extension's rows to `pg_extension`, `pg_type` and
+`pg_proc`, which `pg_dump` reads.
+
 If a feature isn't in the drop-in promise AND isn't in the
 carve-out list, that's a real gap — file it.
 
