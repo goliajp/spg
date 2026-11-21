@@ -525,6 +525,7 @@ impl Engine {
         self.cast_zone_free_operands(stmt);
         // the constant parts of every predicate are evaluated once, here: a cast on
         // a literal cost an index seek (`WHERE id = 7::int` scanned, 23x slower)
+        crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
         crate::constfold::fold_statement(stmt);
         crate::implicit_alias::bind_implicit_aliases(stmt);
         if let Statement::Select(s) = stmt {
@@ -1203,9 +1204,8 @@ impl Engine {
             }
         };
         Ok(QueryResult::Rows {
-            // v7.40.11 — through the shared shape, so the column Describe
-            // names and the column Execute sends are one answer, and both
-            // carry the GUC's canonical spelling.
+            // v7.40.11 — through the shared shape, so the column Describe names and the column
+            // Execute sends are one answer, and both carry the GUC's canonical spelling.
             columns: crate::system_catalog::show_parameter_columns(&name),
             rows: alloc::vec![Row::new(alloc::vec![Value::text(value)])],
         })

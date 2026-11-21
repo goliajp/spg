@@ -37,6 +37,14 @@ pub(crate) fn eval(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    // a statement bound before it ran has these already (see `extension_spelling`)
+    let typed = |e: &Expr| crate::describe::describe_expr_type(e, ctx.columns);
+    if let Some(builtin) = ctx
+        .catalog
+        .and_then(|cat| super::extension_spelling::builtin_for(cat, name, left, right, &typed))
+    {
+        return crate::eval::eval_expr(&builtin, row, ctx);
+    }
     let lv = left
         .map(|e| crate::eval::eval_expr(e, row, ctx))
         .transpose()?;

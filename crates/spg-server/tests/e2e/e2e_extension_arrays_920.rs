@@ -131,6 +131,32 @@ fn vector_and_hstore_arrays_store_compare_and_read_back() {
         [array, array]
     );
     assert_eq!(described(&mut s, "SELECT array_agg(a[1]) FROM va"), [array]);
+    // a SELECT is planned with the operator `OPERATOR(public.<->)` names,
+    // so its result is described as that operator's
+    assert_eq!(
+        simple(
+            &mut s,
+            "SELECT a[1] OPERATOR(public.<->) a[1] FROM va WHERE id = 1"
+        )
+        .0,
+        [701]
+    );
+    assert_eq!(
+        simple(
+            &mut s,
+            "UPDATE va SET id = id WHERE id = 1 RETURNING a[1] OPERATOR(public.<->) a[1]"
+        )
+        .0,
+        [701]
+    );
+    assert_eq!(
+        simple(
+            &mut s,
+            "DELETE FROM va WHERE id = 9 RETURNING a[1] OPERATOR(public.<->) a[1]"
+        )
+        .0,
+        [701]
+    );
 
     // an array column depends on the type, listed ahead of its columns
     ok(&mut s, "CREATE TABLE vk (c2 hstore[], k hstore, k2 hstore)");

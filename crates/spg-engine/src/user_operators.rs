@@ -17,6 +17,7 @@ pub(crate) mod builtin_named;
 mod call;
 mod catalog;
 mod drop;
+pub(crate) mod extension_spelling;
 mod options;
 pub(crate) use call::eval;
 pub(crate) use catalog::{operator_name, pg_operator_rows, regoper_oid, regoperator_oid};
