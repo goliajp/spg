@@ -14,6 +14,7 @@ pub mod ast;
 pub mod catalog_registry;
 pub mod charset;
 pub mod element_position;
+mod expr_walk;
 pub mod interval_typmod;
 pub mod keywords;
 pub mod lexer;

@@ -912,13 +912,23 @@ impl Engine {
                         }
                     }
                     None => {
+                        let mut column = false;
                         for (t, _) in &bases {
                             if owns(t, &c.name) {
+                                column = true;
                                 into.entry(t.clone())
                                     .or_default()
                                     .cols
                                     .insert(c.name.clone());
                             }
+                        }
+                        // a name no column takes is a table's whole row, every column of it
+                        let named = |(t, a): &&(String, Option<String>)| {
+                            let name = a.as_deref().unwrap_or(spg_sql::namespace::relname(t));
+                            name.eq_ignore_ascii_case(&c.name)
+                        };
+                        if let Some((t, _)) = bases.iter().find(named).filter(|_| !column) {
+                            into.entry(t.clone()).or_default().all = true;
                         }
                     }
                 }
@@ -971,75 +981,30 @@ impl Engine {
 
     /// The expression half of `collect_select_reads`: hand every column
     /// reference to `add_col`, and recurse into subqueries with their own level.
+    /// Every kind of node is walked: a column read inside one this missed was
+    /// never checked (`string_agg(secret, ',' ORDER BY secret)` read it).
     fn walk_expr_reads(
         &self,
         e: &Expr,
         add_col: &mut impl FnMut(&ColumnName, &mut alloc::collections::BTreeMap<String, ColRead>),
         into: &mut alloc::collections::BTreeMap<String, ColRead>,
     ) {
-        match e {
-            Expr::Column(c) => add_col(c, into),
-            Expr::ScalarSubquery(s) => self.collect_select_reads(s, into),
-            Expr::Exists { subquery, .. } => self.collect_select_reads(subquery, into),
-            Expr::InSubquery { expr, subquery, .. } => {
-                self.walk_expr_reads(expr, add_col, into);
-                self.collect_select_reads(subquery, into);
-            }
-            Expr::RowInSubquery { row, subquery, .. }
-            | Expr::RowCmpSubquery { row, subquery, .. } => {
-                for x in row {
-                    self.walk_expr_reads(x, add_col, into);
+        let mut subs: alloc::vec::Vec<&SelectStatement> = alloc::vec::Vec::new();
+        let walked = e.for_each_node::<core::convert::Infallible>(
+            &mut |n| {
+                if let Expr::Column(c) = n {
+                    add_col(c, into);
                 }
-                self.collect_select_reads(subquery, into);
-            }
-            Expr::Binary { lhs, rhs, .. } => {
-                self.walk_expr_reads(lhs, add_col, into);
-                self.walk_expr_reads(rhs, add_col, into);
-            }
-            Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => {
-                self.walk_expr_reads(expr, add_col, into);
-            }
-            Expr::FunctionCall { args, .. } => {
-                for a in args {
-                    self.walk_expr_reads(a, add_col, into);
-                }
-            }
-            Expr::Case {
-                operand,
-                branches,
-                else_branch,
-            } => {
-                if let Some(o) = operand {
-                    self.walk_expr_reads(o, add_col, into);
-                }
-                for (c, v) in branches {
-                    self.walk_expr_reads(c, add_col, into);
-                    self.walk_expr_reads(v, add_col, into);
-                }
-                if let Some(x) = else_branch {
-                    self.walk_expr_reads(x, add_col, into);
-                }
-            }
-            Expr::InList { expr, list, .. } => {
-                self.walk_expr_reads(expr, add_col, into);
-                for it in list {
-                    self.walk_expr_reads(it, add_col, into);
-                }
-            }
-            Expr::AnyAll { expr, array, .. } => {
-                self.walk_expr_reads(expr, add_col, into);
-                self.walk_expr_reads(array, add_col, into);
-            }
-            Expr::Array(items) => {
-                for it in items {
-                    self.walk_expr_reads(it, add_col, into);
-                }
-            }
-            Expr::ArraySubscript { target, index } => {
-                self.walk_expr_reads(target, add_col, into);
-                self.walk_expr_reads(index, add_col, into);
-            }
-            _ => {}
+                Ok(())
+            },
+            &mut |s| {
+                subs.push(s);
+                Ok(())
+            },
+        );
+        let Ok(()) = walked;
+        for s in subs {
+            self.collect_select_reads(s, into);
         }
     }
 }

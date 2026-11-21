@@ -68,11 +68,10 @@ fn pg_subscription_empty_when_no_subscriptions() {
 }
 
 #[test]
-fn pg_subscription_subconninfo_is_always_redacted() {
-    // Walk every row through CREATE SUBSCRIPTION (even though
-    // SPG's syntax differs slightly) and verify subconninfo is
-    // never the original connection string — credential safety
-    // is a hard invariant.
+fn pg_subscription_subconninfo_is_the_connection_string_for_a_superuser() {
+    // as on PostgreSQL: a superuser reads it, so pg_dump writes a working
+    // CONNECTION; every other role is refused the column (see
+    // e2e_column_grant_reads_920)
     let mut e = Engine::new();
     e.execute(
         "CREATE SUBSCRIPTION sub_a \
@@ -83,16 +82,8 @@ fn pg_subscription_subconninfo_is_always_redacted() {
     let rs = rows(&mut e, "SELECT * FROM pg_catalog.pg_subscription");
     assert_eq!(rs.len(), 1);
     // Position 5 = subconninfo.
-    if let Value::Text(s) = &rs[0][5] {
-        assert!(
-            !s.contains("secret123"),
-            "subconninfo leaked password: {s:?}"
-        );
-        assert!(
-            s == "[redacted]",
-            "subconninfo should be the redact-sentinel: {s:?}"
-        );
-    } else {
-        panic!("subconninfo wrong type");
-    }
+    assert_eq!(
+        rs[0][5],
+        Value::text("host=upstream port=5432 user=postgres password=secret123")
+    );
 }

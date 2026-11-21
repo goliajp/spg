@@ -29,7 +29,8 @@ pub(crate) fn synth_pg_subscription(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row
             Value::text(name.clone()),
             Value::BigInt(roles.owner_oid(eng.active_catalog().object_owner(kind, name))),
             Value::Bool(sub.enabled),
-            Value::text("[redacted]"), // subconninfo
+            // what only a superuser may read, as on PostgreSQL: the column is refused to others
+            Value::text(sub.conn_str.clone()),
             sub.slot_name.clone().map_or(Value::Null, Value::text),
             Value::TextArray(pubs),
             Value::Bool(false), // subbinary
