@@ -780,6 +780,7 @@ mod schema;
 mod script;
 mod sequence_options;
 mod set_list;
+mod subscription;
 pub use set_list::LISTS as LIST_PARAMETERS;
 mod signature;
 mod sql_syntax_calls;
@@ -2096,9 +2097,8 @@ impl Parser {
                         } else if opt.eq_ignore_ascii_case("wal") {
                             wal = true;
                         } else if opt.eq_ignore_ascii_case("summary") {
-                            // v7.39 (round 227) — `SUMMARY [ON|OFF]` really
-                            // gates the trailing Planning/Execution Time
-                            // lines now (was accept-and-no-op).
+                            // v7.39 (round 227) — `SUMMARY [ON|OFF]` really gates the trailing
+                            // Planning/Execution Time lines now (was accept-and-no-op).
                             let value = match self.peek().clone() {
                                 Token::On => {
                                     self.advance();

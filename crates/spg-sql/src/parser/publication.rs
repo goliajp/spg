@@ -106,22 +106,6 @@ impl Parser {
         }))
     }
 
-    /// After `ALTER SUBSCRIPTION`: `name OWNER TO role`, the form a dump writes.
-    pub(super) fn parse_alter_subscription(&mut self) -> Result<Statement, ParseError> {
-        let name = self.expect_ident_like()?;
-        if !self.peek_keyword_ident("owner") {
-            return Err(self.err(format!("syntax error at or near {:?}", self.peek())));
-        }
-        let role = self.parse_owner_to_role()?;
-        Ok(Statement::AlterObjectOwner {
-            if_exists: false,
-            kind: AlterObjectKind::Subscription,
-            name,
-            args: None,
-            role,
-        })
-    }
-
     /// After `ALTER PUBLICATION`.
     pub(super) fn parse_alter_publication(&mut self) -> Result<Statement, ParseError> {
         let name = self.expect_ident_like()?;
@@ -254,7 +238,9 @@ impl Parser {
 
     /// `(name [= value], …)`; a value is kept as written, a string's quotes
     /// taken off.
-    fn parse_publication_options(&mut self) -> Result<Vec<PublicationOption>, ParseError> {
+    pub(super) fn parse_publication_options(
+        &mut self,
+    ) -> Result<Vec<PublicationOption>, ParseError> {
         if !matches!(self.peek(), Token::LParen) {
             return Err(self.err(format!("syntax error at or near {:?}", self.peek())));
         }

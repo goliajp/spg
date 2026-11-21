@@ -281,10 +281,9 @@ pub(crate) fn commit_queue_execute(
     cancel_flag: &Arc<AtomicBool>,
     lock_deadline: Option<std::time::Instant>,
 ) -> (Result<QueryResult, EngineError>, std::io::Result<()>, bool) {
-    // 7.38.1 S2.2 — an autocommit writer that hit another transaction's
-    // tuple lock waits here, outside every engine section, and runs again
-    // (PG waits forever at lock_timeout=0; a wait-for cycle terminates via
-    // the engine's deadlock detector, which answers the victim).
+    // 7.38.1 S2.2 — an autocommit writer that hit another transaction's tuple lock waits here,
+    // outside every engine section, and runs again (PG waits forever at lock_timeout=0; a wait-for
+    // cycle terminates via the engine's deadlock detector, which answers the victim).
     let mut waits = 0u32;
     loop {
         let (result, wal_outcome, audited, logged) =
@@ -401,7 +400,8 @@ pub(crate) struct ServerState {
     /// flag the worker polls between frame reads. `reconcile_
     /// subscriptions` adds rows when CREATE SUBSCRIPTION runs and
     /// flips the flag when DROP SUBSCRIPTION runs.
-    sub_workers: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
+    /// each running worker's stop flag, and the connection and publications it runs with
+    sub_workers: Mutex<BTreeMap<String, (Arc<AtomicBool>, String, Vec<String>)>>,
     /// v6.1.6 — stable per-cluster identifier used by MAGIC_SUB
     /// cycle detection. Loaded from the `<wal_path>.cluster_id`
     /// sidecar at startup (or `<db_path>.cluster_id` if no wal);
@@ -768,11 +768,10 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-// v7.39 (round 318, V51) — diagnostics the connection-control hook raised
-// while evaluating the CALLING connection's statement. The hook runs on
-// that connection's thread (it is called from inside the engine's
-// evaluation), so a thread-local reaches the right wire session; pgwire
-// drains it alongside the engine's own notices.
+// v7.39 (round 318, V51) — diagnostics the connection-control hook raised while evaluating the
+// CALLING connection's statement. The hook runs on that connection's thread (it is called from
+// inside the engine's evaluation), so a thread-local reaches the right wire session; pgwire drains
+// it alongside the engine's own notices.
 thread_local! {
     static PENDING_WARNINGS: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -925,10 +924,9 @@ pub(crate) fn activity_snapshot() -> Vec<spg_engine::ActivityRow> {
             }
         })
         .collect();
-    // The workers this process actually started, after the connections —
-    // PG's own ordering is unspecified, and a client that cares sorts.
-    // Their pids are synthetic: SPG runs threads, and a thread id is not
-    // the process id every row would otherwise carry.
+    // The workers this process actually started, after the connections — PG's own ordering is
+    // unspecified, and a client that cares sorts. Their pids are synthetic: SPG runs threads, and a
+    // thread id is not the process id every row would otherwise carry.
     if let Some(workers) = BACKGROUND_WORKERS.get() {
         for (i, name) in workers.iter().enumerate() {
             out.push(spg_engine::ActivityRow::background(
@@ -999,11 +997,10 @@ fn push_boot_setting(pair: &str, into: &mut Vec<(String, String)>) {
     match pair.split_once('=') {
         // 8.0.2 — a hyphen in the NAME is an underscore.
         //
-        // The name was taken verbatim, so `--work-mem=64MB` asked for a
-        // GUC called `work-mem`, which does not exist, and the container
-        // exited 1. Reported by sentori as §3.14 still open after the
-        // 7.40.11 fix, and our v8.0.1 note's claim that "all three of
-        // PostgreSQL's spellings are accepted" was wrong.
+        // The name was taken verbatim, so `--work-mem=64MB` asked for a GUC called `work-mem`,
+        // which does not exist, and the container exited 1. Reported by sentori as §3.14 still open
+        // after the 7.40.11 fix, and our v8.0.1 note's claim that "all three of PostgreSQL's
+        // spellings are accepted" was wrong.
         //
         // Measured on PG 18.6, one container per row, `SHOW work_mem`
         // read back after boot:
@@ -1012,9 +1009,8 @@ fn push_boot_setting(pair: &str, into: &mut Vec<(String, String)>) {
         //   --work_mem=64MB     started, work_mem=64MB
         //   -c work-mem=64MB    started, work_mem=64MB
         //
-        // So the conversion is not a property of the long form: PG takes
-        // either separator in either spelling. The VALUE is untouched —
-        // `--search_path=a-b` names a schema, not a GUC.
+        // So the conversion is not a property of the long form: PG takes either separator in either
+        // spelling. The VALUE is untouched — `--search_path=a-b` names a schema, not a GUC.
         Some((k, v)) if !k.is_empty() => into.push((k.replace('-', "_"), v.to_string())),
         _ => {
             eprintln!("spg-server: fatal: expected name=value, got {pair:?}");
@@ -1987,14 +1983,18 @@ pub(crate) fn reconcile_subscriptions(state: &Arc<ServerState>) {
     let Ok(mut workers) = state.sub_workers.lock() else {
         return;
     };
-    // Step 1: tear down workers that are no longer wanted.
+    // Step 1: tear down workers no longer wanted as they run: dropped,
+    // renamed, disabled, or given another connection or publications.
     let stale: Vec<String> = workers
-        .keys()
-        .filter(|n| !want.contains_key(n.as_str()))
-        .cloned()
+        .iter()
+        .filter(|(n, (_, conn, pubs))| {
+            want.get(n.as_str())
+                .is_none_or(|(c, enabled, _, p)| !enabled || c != conn || p != pubs)
+        })
+        .map(|(n, _)| n.clone())
         .collect();
     for name in stale {
-        if let Some(flag) = workers.remove(&name) {
+        if let Some((flag, ..)) = workers.remove(&name) {
             flag.store(true, std::sync::atomic::Ordering::Release);
         }
     }
@@ -2031,7 +2031,7 @@ pub(crate) fn reconcile_subscriptions(state: &Arc<ServerState>) {
                 );
             })
             .ok();
-        workers.insert(name.clone(), flag);
+        workers.insert(name.clone(), (flag, conn_str.clone(), publications.clone()));
     }
 }
 

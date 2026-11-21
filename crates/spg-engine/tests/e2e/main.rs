@@ -32,6 +32,7 @@ mod e2e_alter_object_owner_900;
 mod e2e_alter_object_rename_900;
 mod e2e_alter_role_password_round750;
 mod e2e_alter_subcommands_round49;
+mod e2e_alter_subscription_920;
 mod e2e_alter_table_pg_dump_compat;
 mod e2e_alter_table_pg_only_residuals;
 mod e2e_alter_trigger_variants;

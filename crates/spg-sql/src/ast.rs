@@ -37,6 +37,7 @@ mod roles;
 mod routine;
 mod schema;
 mod sequence;
+mod subscription;
 mod type_attributes;
 mod views;
 pub use cast::{CreateCastStatement, DropCastStatement};
@@ -66,6 +67,7 @@ pub use routine::{
 };
 pub use schema::CreateSchemaStatement;
 pub use sequence::{SeqBound, SequenceDataType, SequenceOptions, SequenceOwnedBy};
+pub use subscription::{AlterSubscriptionAction, AlterSubscriptionStatement, PublicationVerb};
 pub use type_attributes::AttributeAction;
 pub use views::{AlterViewOptions, RelOption};
 pub use xml_table::{XmlTable, XmlTableColumn};
@@ -972,6 +974,7 @@ pub enum Statement {
     /// `CREATE SUBSCRIPTION <name> CONNECTION '<conn>' PUBLICATION …`; an
     /// enabled one gets a worker that drains the publications into the engine.
     CreateSubscription(CreateSubscriptionStatement),
+    AlterSubscription(AlterSubscriptionStatement),
     /// v6.1.4 — `DROP SUBSCRIPTION <name>`. Like DROP
     /// PUBLICATION, silent no-op when absent. Stops the
     /// associated worker thread before removing the row.
@@ -3854,6 +3857,7 @@ impl Statement {
             Self::AlterPublication { .. } => Some("ALTER PUBLICATION"),
             Self::DropPublication { .. } => Some("DROP PUBLICATION"),
             Self::CreateSubscription { .. } => Some("CREATE SUBSCRIPTION"),
+            Self::AlterSubscription { .. } => Some("ALTER SUBSCRIPTION"),
             Self::DropSubscription { .. } => Some("DROP SUBSCRIPTION"),
 
             // ---- changes roles / permissions ---------------------------
@@ -5947,6 +5951,7 @@ impl Statement {
             | Statement::AlterPublication(_)
             | Statement::DropPublication { .. }
             | Statement::CreateSubscription(_)
+            | Statement::AlterSubscription(_)
             | Statement::DropSubscription { .. }
             | Statement::Analyze(_)
             | Statement::Truncate { .. }
@@ -6794,6 +6799,7 @@ impl fmt::Display for Statement {
             }
             Self::CreatePublication(p) => write!(f, "{p}"),
             Self::AlterPublication(p) => write!(f, "{p}"),
+            Self::AlterSubscription(s) => write!(f, "{s}"),
             Self::CreateExtension(name) => {
                 write!(f, "CREATE EXTENSION IF NOT EXISTS {}", quote_ident(name))
             }
@@ -8901,9 +8907,8 @@ impl fmt::Display for FromClause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.primary)?;
         for j in &self.joins {
-            // a view's body is stored as this rendering, so a comma join,
-            // `USING (id)` and NATURAL are written as such, not flattened
-            // into other joins that read differently
+            // a view's body is stored as this rendering, so a comma join, `USING (id)` and NATURAL
+            // are written as such, not flattened into other joins that read differently
             if j.comma {
                 write!(f, ", {}", j.table)?;
                 continue;
@@ -9082,9 +9087,8 @@ fn figure_name_inner(expr: &Expr) -> (Option<String>, NameStrength) {
         Expr::FieldAccess { field, .. } => strong(field.clone()),
         // a subscript is named after its operand (`arr[1]` is `arr`), weakly
         Expr::ArraySubscript { target, .. } => (figure_name_inner(target).0, NameStrength::Weak),
-        // A cast prefers its argument's name and settles for the type:
-        // `upper(s)::text` is `upper`, `(a+b)::text` is `text`.
-        // `B'101'` is a cast onto an internal target, named `?column?`
+        // A cast prefers its argument's name and settles for the type: `upper(s)::text` is `upper`,
+        // `(a+b)::text` is `text`. `B'101'` is a cast onto an internal target, named `?column?`
         Expr::Cast {
             target: CastTarget::Named(n),
             ..
@@ -9094,16 +9098,14 @@ fn figure_name_inner(expr: &Expr) -> (Option<String>, NameStrength) {
             target,
         } => match figure_name_inner(inner) {
             (Some(n), NameStrength::Strong) => strong(n),
-            // v7.38.7 — the fallback is the target type's INTERNAL name,
-            // which is what PG reports: `SELECT 7::bigint` is `int8`, not
-            // the `bigint` the user typed. Measured on PG18 alongside
-            // `CAST(7 AS bigint)`, which answers `int8` too.
+            // v7.38.7 — the fallback is the target type's INTERNAL name, which is what PG reports:
+            // `SELECT 7::bigint` is `int8`, not the `bigint` the user typed. Measured on PG18
+            // alongside `CAST(7 AS bigint)`, which answers `int8` too.
             _ => (Some(cast_target_typname(target)), NameStrength::Weak),
         },
-        // 9.0.2 — `x COLLATE "C"` is named for `x`: a collation changes
-        // how the value orders, not what the column is called. It had no
-        // arm, so `SELECT s COLLATE "C" FROM w` named its column
-        // `?column?` where PostgreSQL 18.6 names it `s` (sentori, 9.0.1).
+        // 9.0.2 — `x COLLATE "C"` is named for `x`: a collation changes how the value orders, not
+        // what the column is called. It had no arm, so `SELECT s COLLATE "C" FROM w` named its
+        // column `?column?` where PostgreSQL 18.6 names it `s` (sentori, 9.0.1).
         Expr::Collate { expr: inner, .. } => figure_name_inner(inner),
         // A scalar subquery reports whatever its single output column
         // reports: `(SELECT max(b) …)` is `max`, `(SELECT a+b …)` is not.
@@ -9138,10 +9140,9 @@ fn scalar_subquery_name(sel: &SelectStatement) -> (Option<String>, NameStrength)
 fn pretty_prec(e: &Expr) -> u8 {
     match e {
         Expr::Binary { op, .. } => match op {
-            // v7.39 (round 407) — this deparse ladder mirrors the parser's:
-            // OR < XOR < AND < NOT < comparison < additive < multiplicative.
-            // XOR (MySQL-only) sits between OR and AND, so AND and everything
-            // above shifted +1 to open rung 2 for it.
+            // v7.39 (round 407) — this deparse ladder mirrors the parser's: OR < XOR < AND < NOT <
+            // comparison < additive < multiplicative. XOR (MySQL-only) sits between OR and AND, so
+            // AND and everything above shifted +1 to open rung 2 for it.
             BinOp::Or => 1,
             BinOp::LogicalXor => 2,
             BinOp::And => 3,
@@ -9345,10 +9346,9 @@ impl fmt::Display for Expr {
                 (UnOp::Plus, _) => write!(f, "(+ {expr})"),
                 (UnOp::BitNot, _) => write!(f, "(~{expr})"),
             },
-            // The OPERAND carries the parentheses, not the cast:
-            // `(a)::text`, `((a + b))::text`. PG words it this way, and
-            // it is what keeps `a::text = t` from reading as a cast of
-            // the comparison.
+            // The OPERAND carries the parentheses, not the cast: `(a)::text`, `((a + b))::text`. PG
+            // words it this way, and it is what keeps `a::text = t` from reading as a cast of the
+            // comparison.
             Self::Cast { expr, target } => write!(f, "({expr})::{target}"),
             Self::FieldAccess { base, field } => write!(f, "({base}).{field}"),
             Self::AggregateOrdered {

@@ -22,14 +22,14 @@ pub(super) struct Options {
     pub(super) slot_name: Option<String>,
 }
 
-fn raised(sqlstate: &'static str, message: String) -> EngineError {
+pub(super) fn raised(sqlstate: &'static str, message: String) -> EngineError {
     EngineError::Raised {
         sqlstate: sqlstate.into(),
         message,
     }
 }
 
-fn hinted(inner: EngineError, hint: &str) -> EngineError {
+pub(super) fn hinted(inner: EngineError, hint: &str) -> EngineError {
     EngineError::Hinted {
         hint: alloc::format!("HINT:  {hint}"),
         inner: Box::new(inner),
@@ -37,7 +37,7 @@ fn hinted(inner: EngineError, hint: &str) -> EngineError {
 }
 
 /// A Boolean option: bare is true.
-fn boolean(o: &PublicationOption) -> Result<bool, EngineError> {
+pub(super) fn boolean(o: &PublicationOption) -> Result<bool, EngineError> {
     match o.value.as_deref().map(str::to_ascii_lowercase).as_deref() {
         None | Some("true" | "on" | "1" | "yes" | "t" | "y") => Ok(true),
         Some("false" | "off" | "0" | "no" | "f" | "n") => Ok(false),
@@ -64,7 +64,7 @@ fn unsupported_unless(o: &PublicationOption, is_default: bool) -> Result<(), Eng
     ))
 }
 
-fn slot_name(value: &str) -> Result<Option<String>, EngineError> {
+pub(super) fn slot_name(value: &str) -> Result<Option<String>, EngineError> {
     if value == "none" {
         return Ok(None);
     }

@@ -1,6 +1,5 @@
-// pedantic doc_markdown flags the embedded wire-format spec block
-// and a handful of proper nouns; allowing at the module level
-// keeps the spec readable.
+// pedantic doc_markdown flags the embedded wire-format spec block and a handful of proper nouns;
+// allowing at the module level keeps the spec readable.
 #![allow(clippy::doc_markdown)]
 
 //! The subscriptions, the receive side of logical replication, kept in the
@@ -16,6 +15,7 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 use crate::{Engine, EngineError, QueryResult};
 
+mod alter;
 mod catalog;
 mod codec;
 mod options;
@@ -91,9 +91,8 @@ impl Subscriptions {
     /// call landed (so the worker can shut down cleanly).
     pub fn update_last_received_pos(&mut self, name: &str, pos: u64) -> bool {
         if let Some(s) = self.inner.get_mut(name) {
-            // Monotone: ignore stale updates (a future restart
-            // resuming from a sidecar may send an older pos than
-            // the live worker has already passed).
+            // Monotone: ignore stale updates (a future restart resuming from a sidecar may send an
+            // older pos than the live worker has already passed).
             if pos > s.last_received_pos {
                 s.last_received_pos = pos;
             }
@@ -141,6 +140,7 @@ impl Engine {
         s: CreateSubscriptionStatement,
     ) -> Result<QueryResult, EngineError> {
         let options = options::Options::read(&s.name, &s.options)?;
+        alter::check_conninfo(&s.conn_str)?;
         let sub = Subscription {
             conn_str: s.conn_str,
             publications: s.publications,

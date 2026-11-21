@@ -293,16 +293,14 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
     };
     let start_offset = u64::from_le_bytes(hs[8..16].try_into().unwrap());
 
-    // v6.1.4: subscription protocol never sends a snapshot — the
-    // subscriber's target tables exist already (per design point
-    // 3 of `V6_1_DESIGN.md`, schema drift is the operator's
-    // problem). `start_offset = 0` means "tail from the current
-    // master WAL end"; non-zero means "resume from this byte".
+    // v6.1.4: subscription protocol never sends a snapshot — the subscriber's target tables exist
+    // already (per design point 3 of `V6_1_DESIGN.md`, schema drift is the operator's problem).
+    // `start_offset = 0` means "tail from the current master WAL end"; non-zero means "resume from
+    // this byte".
     if matches!(protocol, Protocol::Sub) {
-        // v6.1.8 — MAGIC_SUB requires effective_wal_level = logical.
-        // Replica mode (the default) is the bare streaming
-        // surface — operators opt in to logical replication via
-        // SET / SPG_WAL_LEVEL before subscribers can attach.
+        // v6.1.8 — MAGIC_SUB requires effective_wal_level = logical. Replica mode (the default) is
+        // the bare streaming surface — operators opt in to logical replication via SET /
+        // SPG_WAL_LEVEL before subscribers can attach.
         if state.wal_level.load(Ordering::Acquire) != crate::WAL_LEVEL_LOGICAL {
             return Err(std::io::Error::other(
                 "MAGIC_SUB rejected: effective_wal_level must be `logical`",
@@ -312,13 +310,10 @@ fn serve_follower(mut stream: TcpStream, state: &ServerState) -> std::io::Result
         // tail so the master can filter records before sending.
         //   [u16 num_publications]
         //   for each: [u16 name_len][name bytes]
-        // v6.1.6: subscriber appends its own 8-byte cluster_id
-        // after the publication list. Backwards-compat with
-        // v6.1.4: a subscriber that sent only the 16-byte magic +
-        // offset would block here on the publication list read,
-        // so v6.1.5-and-earlier masters are paired with v6.1.5+
-        // subscribers; legacy v6.1.4 subscribers need a v6.1.4
-        // master.
+        // v6.1.6: subscriber appends its own 8-byte cluster_id after the publication list.
+        // Backwards-compat with v6.1.4: a subscriber that sent only the 16-byte magic + offset
+        // would block here on the publication list read, so v6.1.5-and-earlier masters are paired
+        // with v6.1.5+ subscribers; legacy v6.1.4 subscribers need a v6.1.4 master.
         let publication_names = read_publication_list(&mut stream)?;
         let mut sub_cluster_buf = [0u8; 8];
         stream.read_exact(&mut sub_cluster_buf)?;
@@ -1854,6 +1849,11 @@ fn subscribe_once(
                 let lsn = u64::from_le_bytes(lsn.try_into().expect("eight bytes"));
                 let mut eng = crate::handles::write(state)
                     .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
+                // a worker told to stop applies nothing more: the worker that
+                // replaces it starts where this one's last batch left off
+                if shutdown.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 let logged = log.prepare(state, &mut eng, replay, unit)?;
                 if let Err(e) = crate::wal_session::apply_records(unit, &mut eng, replay) {
                     // Nothing of a unit that failed stays open.

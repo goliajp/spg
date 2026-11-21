@@ -150,3 +150,83 @@ fn a_subscription_created_over_pgwire_streams() {
         "the subscriber streams what the publisher writes"
     );
 }
+
+/// Polls `sql` until it answers `want` or ten seconds pass.
+fn eventually(s: &mut TcpStream, sql: &str, want: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = String::new();
+    while Instant::now() < deadline {
+        seen = ids(s, sql);
+        if seen == want {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    seen
+}
+
+/// ALTER SUBSCRIPTION takes effect on the worker: DISABLE stops it, ENABLE
+/// starts it where it left off, and SET PUBLICATION restarts it on the new
+/// publications.
+#[test]
+fn alter_subscription_reaches_its_worker() {
+    let dir = unique_dir("alter");
+    let (p_raw, p_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("p.db"))
+        .arg("-")
+        .arg_path(&dir.join("p.wal"))
+        .with_repl()
+        .with_logical_wal()
+        .with_pgwire()
+        .spawn();
+    let _p = common::ChildGuard(p_raw);
+    let (s_raw, s_addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("s.db"))
+        .arg("-")
+        .arg_path(&dir.join("s.wal"))
+        .with_pgwire()
+        .spawn();
+    let _s = common::ChildGuard(s_raw);
+    let mut p = connect(&p_addrs.pgwire.expect("publisher pgwire"), &[]);
+    let mut s = connect(&s_addrs.pgwire.expect("subscriber pgwire"), &[]);
+    for sql in [
+        "CREATE TABLE t (id INT)",
+        "CREATE TABLE u (id INT)",
+        "CREATE PUBLICATION pt FOR TABLE t",
+        "CREATE PUBLICATION pu FOR TABLE u",
+    ] {
+        ok(&mut p, sql);
+    }
+    ok(&mut s, "CREATE TABLE t (id INT)");
+    ok(&mut s, "CREATE TABLE u (id INT)");
+    let repl = p_addrs.repl.expect("repl");
+    let (host, port) = repl.split_once(':').expect("host:port");
+    ok(
+        &mut s,
+        &format!("CREATE SUBSCRIPTION sb CONNECTION 'host={host} port={port}' PUBLICATION pt"),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let (t, u) = (
+        "SELECT id FROM t ORDER BY id",
+        "SELECT id FROM u ORDER BY id",
+    );
+    ok(&mut p, "INSERT INTO t VALUES (1)");
+    assert_eq!(eventually(&mut s, t, "1"), "1");
+    ok(&mut s, "ALTER SUBSCRIPTION sb DISABLE");
+    ok(&mut p, "INSERT INTO t VALUES (2)");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(
+        ids(&mut s, t),
+        "1",
+        "a disabled subscription applies nothing"
+    );
+    ok(&mut s, "ALTER SUBSCRIPTION sb ENABLE");
+    assert_eq!(eventually(&mut s, t, "1 2"), "1 2");
+    ok(&mut s, "ALTER SUBSCRIPTION sb SET PUBLICATION pu");
+    std::thread::sleep(Duration::from_millis(500));
+    ok(&mut p, "INSERT INTO u VALUES (7)");
+    ok(&mut p, "INSERT INTO t VALUES (3)");
+    assert_eq!(eventually(&mut s, u, "7"), "7");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(ids(&mut s, t), "1 2", "t is no longer published to it");
+}

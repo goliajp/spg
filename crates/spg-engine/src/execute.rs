@@ -1192,11 +1192,9 @@ impl Engine {
                     // and `SHOW fsync` with it.
                     alloc::string::String::from(boot)
                 } else {
-                    // v7.39 — PG's wording. SPG's own sentence was more
-                    // helpful and matched nothing: a client that
-                    // recognises `unrecognized configuration parameter`
-                    // saw a stranger, and SHOW disagreed with SET about
-                    // the same name.
+                    // v7.39 — PG's wording. SPG's own sentence was more helpful and matched
+                    // nothing: a client that recognises `unrecognized configuration parameter` saw
+                    // a stranger, and SHOW disagreed with SET about the same name.
                     return Err(EngineError::Unsupported(alloc::format!(
                         "unrecognized configuration parameter \"{}\"",
                         name.to_ascii_lowercase()
@@ -2981,6 +2979,7 @@ impl Engine {
                 self.exec_drop_publication(&name, if_exists)
             }
             Statement::CreateSubscription(s) => self.exec_create_subscription(s),
+            Statement::AlterSubscription(s) => self.exec_alter_subscription(s),
             Statement::DropSubscription { name, if_exists } => {
                 self.exec_drop_subscription(&name, if_exists)
             }

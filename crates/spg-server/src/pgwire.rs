@@ -1,6 +1,5 @@
-// PG-wire is a hand-rolled binary protocol — casts between integer
-// widths (i32 lengths, u16 column counts, etc.) and verbose match
-// arms are inherent to the format. Allowlist scoped to this file.
+// PG-wire is a hand-rolled binary protocol — casts between integer widths (i32 lengths, u16 column
+// counts, etc.) and verbose match arms are inherent to the format. Allowlist scoped to this file.
 #![allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
@@ -4974,6 +4973,7 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         Statement::CreatePublication(_) => "CREATE PUBLICATION".to_string(),
         Statement::DropPublication { .. } => "DROP PUBLICATION".to_string(),
         Statement::CreateSubscription(_) => "CREATE SUBSCRIPTION".to_string(),
+        Statement::AlterSubscription(_) => "ALTER SUBSCRIPTION".to_string(),
         Statement::DropSubscription { .. } => "DROP SUBSCRIPTION".to_string(),
         // v7.40.11 — the utility statements, which every one of them
         // tagged `OK` over the extended protocol while the simple path
