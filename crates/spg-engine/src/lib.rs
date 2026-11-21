@@ -145,6 +145,7 @@ mod temp_numbers;
 mod transition_tables;
 mod trigger_when;
 mod type_acl;
+mod unread;
 mod update_of;
 mod user_casts;
 mod user_operators;
@@ -3485,8 +3486,7 @@ impl Engine {
     /// Record the collation this database is created with, once; an
     /// existing one answers `Ok(false)`.
     ///
-    /// # Errors
-    /// When the database already has tables under a different collation.
+    /// # Errors When the database already has tables under a different collation.
     pub fn set_database_collation(&mut self, name: &str) -> Result<bool, EngineError> {
         // v7.38.18 (G2) — a name PostgreSQL does not have is not a collation. Before this, ICU's
         // fallback to root made `zz_ZZ` a perfectly acceptable database collation.

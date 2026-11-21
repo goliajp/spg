@@ -526,6 +526,7 @@ impl Engine {
         // the constant parts of every predicate are evaluated once, here: a cast on
         // a literal cost an index seek (`WHERE id = 7::int` scanned, 23x slower)
         crate::row_stars::expand(self.active_catalog(), stmt);
+        crate::unread::simplify(self.active_catalog(), stmt);
         crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
         crate::constfold::fold_statement(stmt);
         crate::implicit_alias::bind_implicit_aliases(stmt);
@@ -1410,10 +1411,9 @@ impl Engine {
         }
         // v7.40.11 — PG runs parse analysis at PREPARE: `PREPARE p AS
         // SELECT * FROM no_such_table` is an error there (measured on
-        // 18.6), and so is a statement naming a column no source has.
-        // SPG accepted both and failed at EXECUTE instead. Same entry
-        // point the wire's Parse uses, so the two cannot disagree about
-        // which statements are preparable.
+        // 18.6), and so is a statement naming a column no source has. SPG accepted both and failed
+        // at EXECUTE instead. Same entry point the wire's Parse uses, so the two cannot disagree
+        // about which statements are preparable.
         self.describe_prepared_checked(&body)?;
         self.check_prepared(&body, &param_types)?;
         self.sess_mut().prepared_statements.insert(

@@ -1624,6 +1624,7 @@ mod e2e_unique_index;
 mod e2e_unique_nulls_not_distinct;
 mod e2e_unnest_multi;
 mod e2e_unnest_zip_element_types_v73913;
+mod e2e_unread_parts_920;
 mod e2e_unsigned;
 mod e2e_update_correlated;
 mod e2e_update_from_delete_using;

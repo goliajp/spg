@@ -13,7 +13,7 @@ use spg_sql::ast::{ColumnName, Expr, SelectStatement, Statement, TableRef};
 use spg_storage::Catalog;
 
 /// The columns each FROM item a statement reads is named by.
-type Scope = Vec<(String, Vec<String>)>;
+pub(crate) type Scope = Vec<(String, Vec<String>)>;
 
 /// Expand every row constructor's `t.*` in a SELECT, UPDATE or DELETE.
 pub(crate) fn expand(cat: &Catalog, stmt: &mut Statement) {
@@ -183,4 +183,52 @@ fn entry(a: Expr, scope: &[(String, Vec<String>)]) -> Vec<Expr> {
             .collect(),
         None => alloc::vec![whole],
     }
+}
+
+/// The read-only WITH queries of `s` whose outputs are all named (by its
+/// column list where it has one).
+pub(crate) fn ctes_of(s: &SelectStatement) -> Scope {
+    (s.ctes.iter())
+        .filter_map(|c| match &c.body {
+            spg_sql::ast::CteBody::Select(q) => {
+                let named = (!c.column_overrides.is_empty()).then(|| c.column_overrides.clone());
+                Some((c.name.clone(), named.or_else(|| outputs(q))?))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What `s`'s own FROM names, each item with its columns, a WITH query
+/// one of `ctes`; `None` when an item names nothing this can list (a
+/// missing table, a call, another query), which a caller takes as unknown.
+pub(crate) fn from_scope(cat: &Catalog, s: &SelectStatement, ctes: &Scope) -> Option<Scope> {
+    let Some(from) = &s.from else {
+        return Some(Vec::new());
+    };
+    let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
+    items.map(|t| item(cat, t, ctes)).collect()
+}
+
+/// Whether each column `e` reads is one the levels of `scopes` name, the
+/// nearest first: a qualified one of that item, a bare one of exactly one
+/// item at the first level that has it (two there are ambiguous), or a
+/// bare item name, the whole row.
+pub(crate) fn resolves(e: &Expr, scopes: &[&[(String, Vec<String>)]]) -> bool {
+    let mut ok = true;
+    crate::describe::walk_expr(e, &mut |n| {
+        let Expr::Column(c) = n else {
+            return;
+        };
+        let has = |cols: &Vec<String>| cols.iter().any(|k| k.eq_ignore_ascii_case(&c.name));
+        let items = || scopes.iter().flat_map(|s| s.iter());
+        ok &= match &c.qualifier {
+            Some(q) => items().any(|(n, cols)| n.eq_ignore_ascii_case(q) && has(cols)),
+            None => match scopes.iter().find(|s| s.iter().any(|(_, cols)| has(cols))) {
+                Some(level) => level.iter().filter(|(_, cols)| has(cols)).count() == 1,
+                None => items().any(|(n, _)| n.eq_ignore_ascii_case(&c.name)),
+            },
+        };
+    });
+    ok
 }

@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::Expr;
 use spg_storage::ColumnSchema;
 
-use crate::conversions::column_type_to_data_type as to_data;
+use crate::conversions::{column_type_to_data_type as to_data, pg_type_name_for_error};
 use crate::eval::EvalError;
 use crate::select::{static_arg_type, top_level_srf_kind};
 use crate::{Engine, EngineError};
@@ -111,7 +111,11 @@ impl Engine {
         }
         let mut types: Vec<alloc::string::String> = Vec::new();
         for a in args {
-            let Some(t) = static_arg_type(a, cols).or_else(|| crate::row_args::row_of(a, rows))
+            let Some(t) = static_arg_type(a, cols)
+                .or_else(|| crate::row_args::row_of(a, rows))
+                .or_else(|| {
+                    crate::describe::describe_expr_type(a, cols).map(pg_type_name_for_error)
+                })
             else {
                 types.clear();
                 break;
@@ -157,8 +161,7 @@ impl Engine {
             return Some(String::from(written));
         }
         let cat = self.active_catalog();
-        // a built-in written with a schema other than pg_catalog names
-        // that schema's type, which must exist
+        // a built-in written with a schema other than pg_catalog names that schema's type
         let schema = t.len().checked_sub(bare.len() + 1).map(|n| &t[..n]);
         let builtin = (crate::conversions::type_name_to_data_type(bare).is_some()
             || crate::system_catalog::builtin_type_oid(&bare.to_ascii_lowercase()).is_some()
@@ -176,9 +179,8 @@ impl Engine {
         (!known).then(|| String::from(written))
     }
 
-    /// `CREATE FUNCTION`'s argument and return types, in the order
-    /// PostgreSQL 18.6 reads them and with its two spellings (the argument
-    /// unquoted, the return type quoted).
+    /// `CREATE FUNCTION`'s argument and return types, in PostgreSQL 18.6's order and its two
+    /// spellings (the argument unquoted, the return type quoted).
     pub(crate) fn check_function_types(
         &self,
         s: &spg_sql::ast::CreateFunctionStatement,
@@ -215,8 +217,7 @@ impl Engine {
         crate::routine_pseudo::check(s)
     }
 
-    /// `check_expr_names` over the columns of `table`, when it exists; a
-    /// missing table is refused by the statement's own lookup.
+    /// `check_expr_names` over `table`'s columns when it exists (else its own lookup refuses).
     pub(crate) fn check_table_expr(
         &self,
         table: &str,
@@ -230,8 +231,7 @@ impl Engine {
         self.check_expr_names(e, &cols, place)
     }
 
-    /// Refuse a stored expression naming a column or a function that does
-    /// not exist, with PostgreSQL's sentences.
+    /// Refuse a stored expression naming a missing column or function, in PostgreSQL's words.
     pub(crate) fn check_expr_names(
         &self,
         e: &Expr,
