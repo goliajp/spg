@@ -861,6 +861,7 @@ mod e2e_pgstat_round24;
 mod e2e_pin_v738;
 mod e2e_pk_probe_visibility_920;
 mod e2e_plain_cast_round613;
+mod e2e_plan_errors_920;
 mod e2e_plpgsql_assert;
 mod e2e_plpgsql_continue;
 mod e2e_plpgsql_declare_infer;

@@ -226,6 +226,7 @@ pub(crate) mod partition_walks;
 mod pg_config_fn;
 mod pg_keywords;
 pub mod plan_cache;
+mod plan_errors;
 mod plpgsql;
 mod predefined_roles;
 mod prepared_params;
@@ -2295,8 +2296,7 @@ impl Engine {
         v
     }
 
-    /// Construct an engine restored from a previously-snapshotted catalog
-    /// (see `snapshot()`).
+    /// Construct an engine restored from a previously-snapshotted catalog (see `snapshot()`).
     pub fn restore(mut catalog: Catalog) -> Self {
         crate::system_catalog::complete_loaded_catalog(&mut catalog);
         Self {

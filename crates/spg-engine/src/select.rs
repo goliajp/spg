@@ -292,12 +292,11 @@ impl Engine {
                     }
                     Ok(true)
                 };
-                // v7.37.15 Phase B — scan_visible filters rows by the
-                // engine's current snapshot. Phase B's `current_snapshot()`
-                // returns `Snapshot::unbounded()` so every row is visible,
-                // matching pre-v7.37.15 byte-for-byte. Phase C will wire
-                // real per-tx snapshots through this same callsite — no
-                // code change needed here when that lands.
+                // v7.37.15 Phase B — scan_visible filters rows by the engine's current snapshot.
+                // Phase B's `current_snapshot()` returns `Snapshot::unbounded()` so every row is
+                // visible, matching pre-v7.37.15 byte-for-byte. Phase C will wire real per-tx
+                // snapshots through this same callsite — no code change needed here when that
+                // lands.
                 let snap = self.current_snapshot();
                 if table.has_cold_rows_fast() {
                     // v7.36 (cold-tier coverage) — a cold segment's rows
@@ -13087,7 +13086,8 @@ impl crate::Engine {
             self.sess().speaks_mysql,
         )?;
         self.validate_subquery_qualified_columns(stmt)?;
-        self.refuse_unknown_subquery_names(stmt)
+        self.refuse_unknown_subquery_names(stmt)?;
+        self.plan_errors(stmt).map_err(EngineError::Eval)
     }
 
     /// `oid` compares with the integer widths and the reg types only

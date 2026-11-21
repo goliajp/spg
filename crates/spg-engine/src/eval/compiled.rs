@@ -294,9 +294,8 @@ impl CompiledExpr {
                     depth -= 1;
                     if is_int_comparison(*op) {
                         comparisons += 1;
-                        // The comparison is the answer, so it ends the
-                        // program; a later step would consume a bool the
-                        // lane does not carry.
+                        // The comparison is the answer, so it ends the program; a later step would
+                        // consume a bool the lane does not carry.
                         if i + 1 != self.steps.len() {
                             return false;
                         }
@@ -1899,7 +1898,8 @@ pub(crate) fn constant_expr(e: &Expr) -> bool {
         Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => constant_expr(expr),
         Expr::Binary { lhs, rhs, .. } => constant_expr(lhs) && constant_expr(rhs),
         Expr::FunctionCall { name, args, .. } => {
-            crate::immutable_fn::is_immutable_builtin(name) && args.iter().all(constant_expr)
+            // the arguments first: a column among them answers without the name lookup
+            args.iter().all(constant_expr) && crate::immutable_fn::is_immutable_builtin(name)
         }
         _ => false,
     }
