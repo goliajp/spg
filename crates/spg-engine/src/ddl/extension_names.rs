@@ -85,3 +85,21 @@ pub(crate) fn type_shown(cat: &Catalog, ty: &str) -> Option<String> {
     let q = spg_sql::keywords::quote;
     Some(alloc::format!("{}.{bare}{rest}", q(schema)))
 }
+
+/// Whether `e` applies an extension's operator (a side of it is of an
+/// extension's type), whose constants the deparse types as that operator
+/// reads them (`h -> 'k'::text`).
+pub(crate) fn applies_extension_operator(e: &Expr, cols: &[spg_storage::ColumnSchema]) -> bool {
+    let extension_typed = |e: &Expr| {
+        crate::describe::describe_expr_type(e, cols)
+            .and_then(crate::system_catalog::extension_types::type_of)
+            .is_some()
+    };
+    let mut found = false;
+    crate::describe::walk_expr(e, &mut |n| match n {
+        Expr::Binary { lhs, rhs, .. } => found |= extension_typed(lhs) || extension_typed(rhs),
+        Expr::UserOperator { .. } => found = true,
+        _ => {}
+    });
+    found
+}

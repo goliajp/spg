@@ -42,11 +42,14 @@ fn overload_types_in(name: &str, n: usize, i: usize, listed: bool) -> Vec<u32> {
             .collect()
     };
     let exact = overloads(true);
-    if exact.is_empty() {
-        overloads(false)
-    } else {
-        exact
+    if !exact.is_empty() {
+        return exact;
     }
+    let fewer = overloads(false);
+    if fewer.is_empty() && listed {
+        return crate::system_catalog::extension_proc_list::parameter_types(name, n as usize, i);
+    }
+    fewer
 }
 
 type ProcRow = (i64, &'static str, &'static str, i32, i64);

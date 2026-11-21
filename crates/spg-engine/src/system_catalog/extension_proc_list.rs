@@ -197,3 +197,15 @@ pub(crate) const EXTENSION_PROCS: &[ExtensionProc] = &[
     ("vector", "vector_to_sparsevec", &["vector", "integer", "boolean"], "sparsevec", b'f', b'i', b's', true, false),
     ("vector", "vector_typmod_in", &["cstring[]"], "integer", b'f', b'i', b's', true, false),
 ];
+
+/// The built-in types the overloads of the extension function `name`
+/// (schema-qualified or not) with `n` arguments take at argument `i`: what
+/// an untyped constant there is read as (`hstore('a'::text, 'b'::text)`).
+pub(crate) fn parameter_types(name: &str, n: usize, i: usize) -> alloc::vec::Vec<u32> {
+    let bare = spg_sql::namespace::relname(name);
+    (EXTENSION_PROCS.iter())
+        .filter(|p| p.1 == bare && p.2.len() == n && !p.2.iter().any(|a| a.contains(' ')))
+        .filter_map(|p| crate::conversions::regtype_name_to_oid(p.2[i]))
+        .filter_map(|o| u32::try_from(o).ok())
+        .collect()
+}

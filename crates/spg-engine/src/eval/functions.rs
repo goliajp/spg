@@ -2644,13 +2644,11 @@ fn apply_builtin_arms(
                 Value::Bytes(b) => (b.len() as i32).saturating_add(4),
                 Value::Json(s) => (s.len() as i32).saturating_add(4),
                 other => {
-                    // Fallback: format the value to estimate byte size
-                    // (composite / array / range). Every type whose
-                    // width is FIXED is named above; anything reaching
-                    // here is variable-width and this is an estimate,
-                    // which is what the comment on this arm has always
-                    // said and what the arms above stopped it claiming
-                    // about types that have an exact answer.
+                    // Fallback: format the value to estimate byte size (composite / array / range).
+                    // Every type whose width is FIXED is named above; anything reaching here is
+                    // variable-width and this is an estimate, which is what the comment on this arm
+                    // has always said and what the arms above stopped it claiming about types that
+                    // have an exact answer.
                     let s = alloc::format!("{other:?}");
                     (s.len() as i32).saturating_add(4)
                 }
@@ -14965,7 +14963,8 @@ fn apply_builtin_arms(
                     } else {
                         crate::qualify::write_regclass_for_path(&mut e, cat)
                     };
-                    if changed || e != bound {
+                    let typed = crate::ddl::extension_names::applies_extension_operator(&e, &cols);
+                    if changed || e != bound || typed {
                         let text = crate::qualify::render_qualified_expr(&e);
                         // a relation's predicate as the deparse prints it, as it was before
                         let shown = (!cols.is_empty() && !matches!(e, Expr::FunctionCall { .. }))

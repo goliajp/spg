@@ -142,6 +142,8 @@ pub(super) fn render(
     match inner {
         Expr::Literal(spg_sql::ast::Literal::String(lit)) => return constant(lit, &ty),
         Expr::Literal(spg_sql::ast::Literal::Null) => return format!("NULL::{ty}"),
+        // an empty ARRAY[] takes its type from the cast, which it keeps bare
+        Expr::Array(items) if items.is_empty() => return format!("ARRAY[]::{ty}"),
         _ => {}
     }
     if super::domains::is_own_domain(inner, &ty, cx) {

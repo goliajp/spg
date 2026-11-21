@@ -856,11 +856,16 @@ pub(crate) fn describe_expr_in(
         }
         // the predicate shapes, each boolean; without an arm a top-level one
         // left Describe with no columns at all
+        // also an extension's distance operator its schema names (`OPERATOR(public.<->)`)
         Expr::UserOperator {
             name,
             left: Some(lhs),
             ..
-        } if matches!(name.as_str(), "<+>" | "<~>" | "<%>") => {
+        } if matches!(
+            spg_sql::namespace::bare_of(name),
+            "<+>" | "<~>" | "<%>" | "<->" | "<#>" | "<=>"
+        ) =>
+        {
             distances::over(lhs, schema_cols, cat)
         }
         Expr::IsNull { .. }
@@ -910,10 +915,9 @@ pub(crate) fn describe_expr_in(
                 // by its declared return type at any depth (`f() + 1`)
                 .or_else(|| routine_shape::user_function_shape(name, *syntax, args.len(), cat))
         }
-        // aggregate modifiers keep the inner call's type; of the ordered-set
-        // aggregates percentile_cont is double precision (an array of them
-        // for an array of fractions), percentile_disc and mode the type of
-        // the column ordered by, so the sort spec is read
+        // aggregate modifiers keep the inner call's type; of the ordered-set aggregates
+        // percentile_cont is double precision (an array of them for an array of fractions),
+        // percentile_disc and mode the type of the column ordered by, so the sort spec is read
         Expr::AggregateOrdered { call, order_by, .. }
             if matches!(call.as_ref(), Expr::FunctionCall { name, .. }
             if matches!(name.to_ascii_lowercase().as_str(),
@@ -1136,11 +1140,10 @@ pub(crate) fn describe_expr_in(
                 nullable: true,
             })
         }
-        // v7.37.43-T4 — a `$N` in the projection describes as a text column
-        // named `?column?`. Describing none sent NoData, then RowDescription and
-        // rows at Execute, which libpq, sqlx and JDBC refuse (sqlx overflowed its
-        // stack on the first parameterised SELECT). The bound value's type
-        // arrives at Execute; on the text format the column type is advisory.
+        // v7.37.43-T4 — a `$N` in the projection describes as a text column named `?column?`.
+        // Describing none sent NoData, then RowDescription and rows at Execute, which libpq, sqlx
+        // and JDBC refuse (sqlx overflowed its stack on the first parameterised SELECT). The bound
+        // value's type arrives at Execute; on the text format the column type is advisory.
         Expr::Placeholder(_) => Some(ExprShape {
             name: "?column?".to_string(),
             ty: DataType::Text,
@@ -1393,21 +1396,18 @@ fn function_return_shape(
         "to_tsquery" | "plainto_tsquery" | "phraseto_tsquery" | "websearch_to_tsquery" => {
             (DataType::TsQuery, true)
         }
-        // v7.17.0 — UUID generators. `gen_random_uuid()` is the
-        // PG built-in; `uuid_generate_v4()` is the historical
-        // uuid-ossp alias. Both return a NOT NULL UUID — non-
-        // nullable since neither takes args and neither can fail.
+        // v7.17.0 — UUID generators. `gen_random_uuid()` is the PG built-in; `uuid_generate_v4()`
+        // is the historical uuid-ossp alias. Both return a NOT NULL UUID — non- nullable since
+        // neither takes args and neither can fail.
         "gen_random_uuid" | "uuid_generate_v4" => (DataType::Uuid, false),
         // Interval.
         "age" => (DataType::Interval, true),
-        // Timestamp-returning. `from_unixtime` switches to TEXT
-        // when called with a format-string second arg — handled
-        // below via arity check.
+        // Timestamp-returning. `from_unixtime` switches to TEXT when called with a format-string
+        // second arg — handled below via arity check.
         "make_timestamp" => (DataType::Timestamp, true),
-        // date_trunc / date_bin answer the overload their timestamp picks:
-        // timestamptz for a timestamptz or a date (date's preferred cast);
-        // an untyped literal takes the other timestamp's type, or, with
-        // none typed, timestamptz, as PostgreSQL picks it
+        // date_trunc / date_bin answer the overload their timestamp picks: timestamptz for a
+        // timestamptz or a date (date's preferred cast); an untyped literal takes the other
+        // timestamp's type, or, with none typed, timestamptz, as PostgreSQL picks it
         "date_trunc" | "date_bin" => {
             let unknown = |e: &Expr| matches!(e, Expr::Literal(spg_sql::ast::Literal::String(_)));
             let src = match (args.get(1)?, args.get(2)) {

@@ -52,7 +52,7 @@ mod pg_ts_config;
 mod proc_args;
 pub(crate) use proc_args::{function_argument_list, function_result_type, shown_type_word};
 pub(crate) mod agg_support_procs;
-mod extension_proc_list;
+pub(crate) mod extension_proc_list;
 pub(crate) mod extension_procs;
 pub(crate) mod extension_types;
 mod pg_operators;
