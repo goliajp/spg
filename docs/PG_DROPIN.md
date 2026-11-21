@@ -156,26 +156,12 @@ permanent regression target in SPG CI.
 
 ## Carve-outs — what's NOT in the drop-in promise
 
-These are intentional out-of-scope and documented in
-[`PG_MIGRATION.md`](../PG_MIGRATION.md) § A7. If your app depends on any
-of them, ping the issue tracker and we'll discuss scope:
+These are out of scope, as [`PG_MIGRATION.md`](../PG_MIGRATION.md) § A7
+also records:
 
 - Multi-master / quorum replication
-- Multi-writer MVCC
-- `INTERSECT` / `EXCEPT`
-- Server-side cursor / partial `Execute`
-- Multi-dimensional arrays beyond the v7.17 `INT[][]` /
-  `BIGINT[][]` / `TEXT[][]` types
-- Row-Level Security
-- Full `pg_catalog.*` introspection (subset works for
-  Rails/ActiveRecord/sqlx; full coverage isn't promised)
-- Generated **expression** columns (`GENERATED … AS (expr) STORED`)
-  — rejected with a clear error. Identity columns
-  (`GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY`) ARE supported
-  (v7.22), with one leniency: ALWAYS doesn't reject explicit
-  values (SPG treats both flavours as BY DEFAULT).
-- `TIMESTAMP '…'` / typed-literal syntax (cast via `::timestamptz`
-  or use a plain string against a typed column instead)
+- Full `pg_catalog.*` introspection (the subset Rails/ActiveRecord, sqlx
+  and `pg_dump` read works; full coverage isn't promised)
 
 One difference is on purpose: pgvector's `vector` and `halfvec` and
 hstore's `hstore` are built in, and can be used without
@@ -185,8 +171,8 @@ hstore's `hstore` are built in, and can be used without
 and adds the extension's rows to `pg_extension`, `pg_type` and
 `pg_proc`, which `pg_dump` reads.
 
-If a feature isn't in the drop-in promise AND isn't in the
-carve-out list, that's a real gap — file it.
+A feature that is neither in the drop-in promise nor in this list is a
+gap.
 
 ## How regressions are caught
 
