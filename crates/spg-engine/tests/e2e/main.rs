@@ -55,6 +55,7 @@ mod e2e_array_agg_tz_identity_round327;
 mod e2e_array_append_cat_trim;
 mod e2e_array_bytea_bit_input_round325;
 mod e2e_array_concat_null;
+mod e2e_array_constants_shown_920;
 mod e2e_array_ctor_types_round236;
 mod e2e_array_deparse_920;
 mod e2e_array_dims;

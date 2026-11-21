@@ -47,9 +47,11 @@ pub(super) fn canonical(target: &CastTarget) -> String {
         "time" => zoned("time", false),
         // a `B'1'` literal keeps its length, which only the quoted name says
         "__bit_literal" => String::from("\"bit\""),
-        // a user type's array, which the parser spells `mood_array`
+        "text" => String::from("text"),
+        // an array the parser spells `mood_array`, its element named as alone
         _ if arrays.is_empty() && written.ends_with("_array") => {
-            return format!("{}[]", &written[..written.len() - "_array".len()]);
+            let elem = &written[..written.len() - "_array".len()];
+            return format!("{}[]", canonical(&CastTarget::Named(String::from(elem))));
         }
         // a type of its own spelling (`text`, `date`, a user type)
         _ => return written,
@@ -104,6 +106,12 @@ pub(super) fn constant(lit: &str, ty: &str) -> String {
         )
         .ok(),
         "tsvector" => read(DataType::TsVector),
+        // an array in the form its output gives (`'{ 1, "2"}'` is `'{1,2}'`)
+        // (an extension's type qualified as the path needs: `public.vector[]`)
+        t if t.ends_with("[]") => {
+            let bare = t.rsplit_once('.').map_or(t, |(_, b)| b);
+            crate::conversions::type_name_to_data_type(bare).and_then(read)
+        }
         // a qualified interval in the value its fields leave (`'00:05:00'::interval minute`)
         _ => crate::eval::cast::interval::typmod(ty).and_then(|t| {
             crate::eval::cast::interval::cast(Value::text(String::from(lit)), t).ok()
