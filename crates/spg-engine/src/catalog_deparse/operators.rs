@@ -12,6 +12,8 @@ use spg_storage::DataType;
 
 use super::{Ctx, Parent, render_at, typed_literal};
 
+mod user_operator;
+
 /// A call written as one of these operators.
 pub(crate) fn is_operator_call(e: &Expr) -> bool {
     matches!(e, Expr::FunctionCall { syntax, name, .. } if name == "__similar_to"
@@ -23,6 +25,9 @@ pub(crate) fn is_operator_call(e: &Expr) -> bool {
 /// the `NOT` it lowers onto; a written `NOT (a ~ b)` stays a `NOT`, and
 /// anything else is `None`.
 pub(super) fn render_node<'e>(e: &'e Expr, cx: &Ctx<'_>) -> Option<(String, &'e Expr)> {
+    if let Some(body) = user_operator::render_node(e, cx) {
+        return Some((body, e));
+    }
     match e {
         Expr::Unary {
             op: spg_sql::ast::UnOp::Not,

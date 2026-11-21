@@ -45,6 +45,7 @@ pub(crate) mod sequence_checks;
 mod sequence_drop;
 mod text_keys;
 pub(crate) use sequence_drop::shown_relation;
+pub(crate) mod extension_names;
 mod set_schema;
 mod shared_serials;
 mod statistics_ext;
@@ -2687,14 +2688,11 @@ impl Engine {
             && gin_expr_kind.is_none()
             && matches!(stmt.method, IndexMethod::Hnsw | IndexMethod::Gin)
         {
-            // 9.0.0 (S1) — BRIN is no longer here. PostgreSQL 18.6
-            // accepts `USING brin ((a+1))` and `USING brin (lower(b))`,
-            // and SPG refused both, so a schema that had one did not
-            // load. It is backed by the expression B-tree every other
-            // expression key uses — `declared_am` still reports `brin`,
-            // which is the contract A7 settled: the catalog names the
-            // access method the statement asked for, the structure
-            // underneath is SPG's own business.
+            // 9.0.0 (S1) — BRIN is no longer here. PostgreSQL 18.6 accepts `USING brin ((a+1))` and
+            // `USING brin (lower(b))`, and SPG refused both, so a schema that had one did not load.
+            // It is backed by the expression B-tree every other expression key uses — `declared_am`
+            // still reports `brin`, which is the contract A7 settled: the catalog names the access
+            // method the statement asked for, the structure underneath is SPG's own business.
             //
             // The old wording named HNSW and BRIN while also covering GIN,
             // so a refused GIN index reported two methods it was not.

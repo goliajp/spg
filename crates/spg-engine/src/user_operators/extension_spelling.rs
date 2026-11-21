@@ -135,13 +135,18 @@ fn bind_expr(cat: &Catalog, cols: &[ColumnSchema], e: &mut Expr) {
 
 /// The columns of the tables `s` reads, each as `t.c` under the name or
 /// alias the FROM gives its table, as a qualified reference is described.
-fn from_columns(cat: &Catalog, s: &SelectStatement) -> Vec<ColumnSchema> {
+pub(crate) fn from_columns(cat: &Catalog, s: &SelectStatement) -> Vec<ColumnSchema> {
     let Some(from) = &s.from else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-        let Some(table) = cat.get(&t.name) else {
+        // a name a definition's display wrote out with `public` too
+        let canonical = || {
+            use spg_sql::namespace::{bare_of, qualified_key, schema_of};
+            cat.get(&qualified_key(schema_of(&t.name), bare_of(&t.name)))
+        };
+        let Some(table) = cat.get(&t.name).or_else(canonical) else {
             continue;
         };
         let qualifier = t

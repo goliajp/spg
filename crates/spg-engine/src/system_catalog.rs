@@ -4356,9 +4356,8 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::BigInt(attr_collation(cat, col)),
                 crate::acl::render_acl_list(&col.acl)
                     .map_or(Value::Null, crate::acl::list::acl_value),
-                // v7.39 (round 543) — PG18's tail, measured on a plain
-                // table: attcompression empty, atthasmissing false,
-                // the rest NULL.
+                // v7.39 (round 543) — PG18's tail, measured on a plain table: attcompression empty,
+                // atthasmissing false, the rest NULL.
                 char1(""),          // attcompression
                 Value::Bool(false), // atthasmissing
                 Value::Null,        // attoptions
@@ -9129,7 +9128,8 @@ pub(crate) fn domain_constraint_def(
         return Some(alloc::string::String::from("NOT NULL"));
     }
     let check = d.checks.iter().find(|c| c.name == conname)?;
-    let shown = crate::ddl::stored_names::shown_for_path(&check.expr, cat);
+    let value = [ColumnSchema::new("VALUE", d.base_type, true)];
+    let shown = crate::ddl::stored_names::shown_for_path(&check.expr, cat, &value);
     let src = shown.as_deref().unwrap_or(&check.expr);
     let body = crate::catalog_deparse::domain_check_text(src, d.base_type, qualify.then_some(cat))
         .unwrap_or_else(|| alloc::format!("({})", check.expr));
@@ -10577,7 +10577,7 @@ pub(crate) fn render_index_part_in(
         crate::index_def::KeyPart::Expression(expr) => {
             let configs = crate::ddl::ts_config_binding::write_expr_configs_for_path(expr, cat);
             let expr = configs.as_deref().unwrap_or(expr);
-            let names = crate::ddl::stored_names::shown_for_path(expr, cat);
+            let names = crate::ddl::stored_names::shown_for_path(expr, cat, &t.schema().columns);
             let expr = names.as_deref().unwrap_or(expr);
             crate::index_def::expression_key_text(expr, &t.schema().columns, qualify_in, pretty)
         }
@@ -10713,7 +10713,7 @@ pub(crate) fn render_indexdef_in(
         Some(pred) => {
             // 8.0.3 — PG's catalog form (see `catalog_deparse`): a bare
             // boolean column is not parenthesised, a literal is typed.
-            let names = crate::ddl::stored_names::shown_for_path(pred, cat);
+            let names = crate::ddl::stored_names::shown_for_path(pred, cat, &t.schema().columns);
             let wrapped = crate::catalog_deparse::predicate_text_in(
                 names.as_deref().unwrap_or(pred),
                 &t.schema().columns,

@@ -29,8 +29,7 @@ mod subscript;
 
 use literals::{negative, typed_literal};
 
-/// The catalog form of a stored predicate; `None` when it does not parse.
-/// `qualify_in`: the path leaves `public` out, so user objects are qualified.
+/// The catalog form of a stored predicate (`None` unparsed); `qualify_in`: user objects qualified.
 pub(crate) fn predicate_text(
     src: &str,
     cols: &[ColumnSchema],
@@ -55,7 +54,7 @@ pub(crate) fn predicate_text_in(
     }
     let ctx = Ctx {
         cols,
-        qualify: qualify_in.is_some(),
+        cat: qualify_in,
         pretty,
         domain: false,
         case_depth: core::cell::Cell::new(0),
@@ -88,7 +87,7 @@ pub(crate) fn domain_check_text(
     );
     let ctx = Ctx {
         cols: &value,
-        qualify: qualify_in.is_some(),
+        cat: qualify_in,
         pretty: false,
         domain: true,
         case_depth: core::cell::Cell::new(0),
@@ -101,7 +100,8 @@ const VALUE: &str = "VALUE";
 /// What rendering needs besides the expression.
 struct Ctx<'a> {
     cols: &'a [ColumnSchema],
-    qualify: bool,
+    /// set when the path leaves `public` out, which qualifies user objects
+    cat: Option<&'a spg_storage::Catalog>,
     /// PG's pretty form (`pg_get_constraintdef(…, true)`): optional parens out, literals typed.
     pretty: bool,
     /// A domain's CHECK, whose `VALUE` is a keyword, not a column to quote.
@@ -117,8 +117,8 @@ fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
         Expr::Literal(Literal::String(_)) => return None,
         Expr::Column(c) => {
             let col = cx.cols.iter().find(|k| k.name == c.name)?;
-            if let Some(enum_name) = &col.user_enum_type {
-                return Some(crate::qualify::user_object_name(enum_name, cx.qualify));
+            if let Some(name) = &col.user_enum_type {
+                return Some(crate::qualify::user_object_name(name, cx.cat.is_some()));
             }
             col.ty
         }

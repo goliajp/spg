@@ -85,7 +85,7 @@ pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
             let enum_default;
             let txt = match &col.default_text {
                 Some(txt) => {
-                    enum_default = crate::column_type::default_for_path(cat, col, txt);
+                    enum_default = crate::ddl::stored_names::default_for_path(cat, col, txt);
                     &*enum_default
                 }
                 None if is_serial(col) => {

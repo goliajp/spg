@@ -9,7 +9,7 @@
 use spg_sql::ast::{
     AlterDomainAction, AlterTableTarget, ColumnDef, Expr, Statement, TableConstraint,
 };
-use spg_storage::Catalog;
+use spg_storage::{Catalog, ColumnSchema};
 
 use super::{view_operators, view_routines};
 
@@ -21,11 +21,14 @@ pub(crate) fn bind_expr(e: &mut Expr, cat: &Catalog) {
     });
 }
 
-/// Write each bound name of `e` bare where `cat`'s path reaches it.
-pub(crate) fn write_expr_for_path(e: &mut Expr, cat: &Catalog) {
+/// Write each bound name of `e` bare where `cat`'s path reaches it, and
+/// what an extension brings with its schema where the path does not;
+/// `cols` are the columns `e` reads.
+pub(crate) fn write_expr_for_path(e: &mut Expr, cat: &Catalog, cols: &[ColumnSchema]) {
     walk(e, &mut |n| {
         view_routines::write_node(n, cat);
         view_operators::write_node(n, cat);
+        super::extension_names::write_node(n, cat, cols);
     });
 }
 
@@ -129,9 +132,68 @@ fn constraint(t: &mut TableConstraint, bind: &mut dyn FnMut(&mut Expr)) {
 
 /// Stored text `src` with its bound names written for `cat`'s path, for a
 /// renderer that reads it again; `None` when that changes nothing.
-pub(crate) fn shown_for_path(src: &str, cat: &Catalog) -> Option<alloc::string::String> {
+pub(crate) fn shown_for_path(
+    src: &str,
+    cat: &Catalog,
+    cols: &[ColumnSchema],
+) -> Option<alloc::string::String> {
     let mut e = spg_sql::parser::parse_expression(src).ok()?;
     let bound = e.clone();
-    write_expr_for_path(&mut e, cat);
+    write_expr_for_path(&mut e, cat, cols);
     (e != bound).then(|| alloc::string::ToString::to_string(&e))
+}
+
+/// A default as `pg_get_expr` writes it under the session's search path:
+/// a cast to a type made here at its end names that type bare where the
+/// path finds that very type, else with its schema. Stored, the default
+/// names the type as it was found when the column was made.
+pub(crate) fn default_for_path<'t>(
+    cat: &spg_storage::Catalog,
+    col: &ColumnSchema,
+    txt: &'t str,
+) -> alloc::borrow::Cow<'t, str> {
+    // what it was bound to, bare where the path reaches it; once, as the
+    // deparse writes `public`'s objects bare again
+    if let Ok(mut e) = spg_sql::parser::parse_expression(txt) {
+        let bound = e.clone();
+        write_expr_for_path(&mut e, cat, &[]);
+        if e != bound
+            && let Some(t) = crate::default_text::deparse_default(&e, col.ty)
+        {
+            return alloc::borrow::Cow::Owned(trailing_cast_for_path(cat, &t).into_owned());
+        }
+    }
+    trailing_cast_for_path(cat, txt)
+}
+
+/// `txt` with a cast to a type made here at its end written for the path.
+fn trailing_cast_for_path<'t>(
+    cat: &spg_storage::Catalog,
+    txt: &'t str,
+) -> alloc::borrow::Cow<'t, str> {
+    use spg_sql::namespace::{bare_of, schema_of, written_key_from_text};
+    let Some((literal, named)) = txt.rsplit_once("::") else {
+        return alloc::borrow::Cow::Borrowed(txt);
+    };
+    let (base, array) = named.strip_suffix("[]").map_or((named, ""), |b| (b, "[]"));
+    if let Some(shown) = crate::system_catalog::extension_types::shown_for_written(cat, base) {
+        return alloc::borrow::Cow::Owned(alloc::format!("{literal}::{shown}{array}"));
+    }
+    let key = written_key_from_text(named);
+    let made = cat.enum_types().contains_key(&key)
+        || cat.domain_types().contains_key(&key)
+        || cat.composite_types().contains_key(&key);
+    if !made || named.contains(['(', ')', ' ', '[']) {
+        return alloc::borrow::Cow::Borrowed(txt);
+    }
+    let q = crate::eval::strings::pg_quote_ident;
+    let bare = bare_of(&key);
+    let reached = crate::conversions::regtype_name_to_oid(bare).is_none()
+        // the stored key is the type, in this database's own key form
+        && cat.user_type_key(bare).as_deref() == Some(cat.in_this_database(&key).as_ref());
+    alloc::borrow::Cow::Owned(if reached {
+        alloc::format!("{literal}::{}", q(bare))
+    } else {
+        alloc::format!("{literal}::{}.{}", q(schema_of(&key)), q(bare))
+    })
 }

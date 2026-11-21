@@ -37,8 +37,7 @@ pub(crate) fn synth_information_schema_columns(
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
         };
-        // A materialized view is not in information_schema (not SQL
-        // standard), here as in `information_schema.tables`.
+        // A materialized view is not in information_schema (not SQL standard), as in its `tables`.
         if cat.materialized_views().contains_key(&key) {
             continue;
         }
@@ -161,7 +160,7 @@ fn info_column_row_in(
     // column_default: the DEFAULT as pg_get_expr gives it, else a serial's nextval, else NULL
     let default_text: Value<'static> = if let Some(txt) = &col.default_text {
         Value::text(alloc::string::String::from(
-            crate::column_type::default_for_path(cat, col, txt),
+            crate::ddl::stored_names::default_for_path(cat, col, txt),
         ))
     } else if is_serial(col) {
         // 9.0.2 (C9) — in the table's own schema; see `synth_pg_attrdef`.
@@ -362,7 +361,8 @@ fn info_column_row_in(
         }),
         match &col.generated_stored_expr {
             Some(src) => Value::text(
-                crate::ddl::stored_names::shown_for_path(src, cat).unwrap_or_else(|| src.clone()),
+                crate::ddl::stored_names::shown_for_path(src, cat, &[])
+                    .unwrap_or_else(|| src.clone()),
             ),
             None => Value::Null,
         },

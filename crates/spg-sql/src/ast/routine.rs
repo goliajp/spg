@@ -149,6 +149,14 @@ pub(crate) fn grant_target(kind: RoutineKind, names: &[(String, Option<Vec<Strin
 /// `schema.name`; a bare name as it was.
 pub(crate) fn shown_call_name(name: &str) -> alloc::borrow::Cow<'_, str> {
     if crate::namespace::is_qualified(name) {
+        // a cast target's modifier or array (`s.halfvec(3)`, `s.vector[]`)
+        // stays outside the quoting
+        let (schema, bare) = crate::namespace::split_key(name);
+        if let Some(at) = bare.find(['(', '[']) {
+            let (base, rest) = bare.split_at(at);
+            let q = crate::keywords::quote;
+            return alloc::borrow::Cow::Owned(alloc::format!("{}.{}{rest}", q(schema), q(base)));
+        }
         alloc::borrow::Cow::Owned(super::quote_ident(name))
     } else {
         alloc::borrow::Cow::Borrowed(name)

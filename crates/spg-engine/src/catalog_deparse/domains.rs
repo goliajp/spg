@@ -16,7 +16,7 @@ fn base_of(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
     let col = cx.cols.iter().find(|k| k.name == c.name)?;
     col.user_domain_type.as_ref()?;
     Some(match &col.user_enum_type {
-        Some(name) => crate::qualify::user_object_name(name, cx.qualify),
+        Some(name) => crate::qualify::user_object_name(name, cx.cat.is_some()),
         None => crate::system_catalog::pg_data_type_text(col.ty),
     })
 }

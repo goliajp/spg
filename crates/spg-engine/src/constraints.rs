@@ -2608,12 +2608,10 @@ pub(crate) fn enforce_unique_index_inserts(
                 }
             }
         }
-        // 9.0.0 — a key that mixes columns and expressions (`(p, lower(e))`,
-        // `(lower(a), b)`). Its B-tree is keyed by the LEADING part only,
-        // which makes it a candidate filter: descend on the leading part's
-        // value, then compare each live candidate's whole key through the
-        // keyer. Without this such an index took the whole-table fold below
-        // on every statement.
+        // 9.0.0 — a key that mixes columns and expressions (`(p, lower(e))`, `(lower(a), b)`). Its
+        // B-tree is keyed by the LEADING part only, which makes it a candidate filter: descend on
+        // the leading part's value, then compare each live candidate's whole key through the keyer.
+        // Without this such an index took the whole-table fold below on every statement.
         if idx.has_expression_part()
             && keyer.expr_key.is_none()
             && idx.partial_predicate.is_none()
@@ -2805,7 +2803,9 @@ impl<'a> UniqueIndexKeyer<'a> {
                 KeyerPart::Expression(_, src) => {
                     // its functions bare where the path reaches them
                     let cat = self.ctx.catalog;
-                    let shown = cat.and_then(|c| crate::ddl::stored_names::shown_for_path(src, c));
+                    let shown = cat.and_then(|c| {
+                        crate::ddl::stored_names::shown_for_path(src, c, &self.schema.columns)
+                    });
                     let src = shown.as_deref().unwrap_or(src);
                     crate::index_def::expression_key_text(src, &self.schema.columns, None, true)
                 }

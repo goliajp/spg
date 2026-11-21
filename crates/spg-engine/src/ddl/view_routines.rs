@@ -112,6 +112,26 @@ pub(super) fn bind_node(n: &mut Expr, cat: &Catalog) {
 pub(crate) fn write_routines_for_path(s: &mut SelectStatement, cat: &Catalog) {
     each_node(s, &mut |n| write_node(n, cat));
     super::view_operators::write_operators_for_path(s, cat);
+    write_extension_names(s, cat);
+}
+
+/// What an extension brings, written for the path (see `extension_names`),
+/// each SELECT's operands typed by the tables it reads.
+fn write_extension_names(s: &mut SelectStatement, cat: &Catalog) {
+    let cols = crate::user_operators::extension_spelling::from_columns(cat, s);
+    let _ = crate::substitute::walk_select_exprs_mut(s, &mut |e| {
+        let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
+            &mut |n| {
+                super::extension_names::write_node(n, cat, &cols);
+                Ok(())
+            },
+            &mut |sub| {
+                write_extension_names(sub, cat);
+                Ok(())
+            },
+        );
+        Ok(())
+    });
 }
 
 /// Write `n` bare when it is a bound call or cast `cat`'s path reaches.

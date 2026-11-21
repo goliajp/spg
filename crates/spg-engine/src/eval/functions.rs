@@ -2266,9 +2266,8 @@ fn apply_builtin_arms(
             }
             match &args[0] {
                 Value::Null => Ok(Value::Null),
-                // Text accepted alongside Json so the FROM-position
-                // SRF rewrite (string literal argument, no jsonb cast
-                // context) reaches this arm.
+                // Text accepted alongside Json so the FROM-position SRF rewrite (string literal
+                // argument, no jsonb cast context) reaches this arm.
                 Value::Json(s) | Value::Text(s) => {
                     let parsed =
                         crate::json::parse(s).map_err(|e| EvalError::TypeMismatch {
@@ -2306,10 +2305,9 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.37.17 (17.6 siblings) — jsonb_strip_nulls(jsonb)
-        // removes null-valued keys from object members (recurses
-        // into nested objects + arrays). Array items are preserved
-        // even if null (matches PG semantics).
+        // v7.37.17 (17.6 siblings) — jsonb_strip_nulls(jsonb) removes null-valued keys from object
+        // members (recurses into nested objects + arrays). Array items are preserved even if null
+        // (matches PG semantics).
         ids::jsonb_strip_nulls | ids::json_strip_nulls => {
             if args.is_empty() || args.len() > 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
@@ -2422,11 +2420,9 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // v7.37.17 (17.6 siblings) — jsonb_pretty(jsonb) returns
-        // pretty-printed JSON text. Walks the parsed tree and
-        // re-emits with 2-space indent + newlines between object /
-        // array members.
-        // "json_pretty" is MySQL's spelling.
+        // v7.37.17 (17.6 siblings) — jsonb_pretty(jsonb) returns pretty-printed JSON text. Walks
+        // the parsed tree and re-emits with 2-space indent + newlines between object / array
+        // members. "json_pretty" is MySQL's spelling.
         ids::jsonb_pretty | ids::json_pretty => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
@@ -2439,11 +2435,9 @@ fn apply_builtin_arms(
                     let parsed = crate::json::parse(s).map_err(|e| EvalError::TypeMismatch {
                         detail: format!("jsonb_pretty(): JSON parse failed: {e}"),
                     })?;
-                    // v7.40.0 — the two spellings indent differently, and
-                    // the width is part of the output a test compares.
-                    // Measured: PostgreSQL 18.6's `jsonb_pretty` uses
-                    // four spaces, MySQL 9.7.2's `JSON_PRETTY` uses two.
-                    // SPG used four for both.
+                    // v7.40.0 — the two spellings indent differently, and the width is part of the
+                    // output a test compares. Measured: PostgreSQL 18.6's `jsonb_pretty` uses four
+                    // spaces, MySQL 9.7.2's `JSON_PRETTY` uses two. SPG used four for both.
                     let unit = if name == "json_pretty" { "  " } else { "    " };
                     fn pretty(
                         v: &crate::json::JsonValue,
@@ -14801,7 +14795,7 @@ fn apply_builtin_arms(
                     // `a <> 'q'::text`. One renderer answers both forms
                     // now, and `pretty` decides only the parentheses.
                     let qualify_in = ctx.catalog.filter(|_| public_hidden_in(ctx));
-                    let names = crate::ddl::stored_names::shown_for_path(inner, cat);
+                    let names = crate::ddl::stored_names::shown_for_path(inner, cat, &t.schema().columns);
                     let inner = names.as_deref().unwrap_or(inner);
                     let body = crate::catalog_deparse::predicate_text_in(inner, &t.schema().columns, qualify_in, pretty)
                         .unwrap_or_else(|| {
@@ -14968,7 +14962,12 @@ fn apply_builtin_arms(
                     // by ITS schema's visibility under every path, not only
                     // under `pg_dump`'s empty one.
                     let bound = e.clone();
-                    crate::ddl::stored_names::write_expr_for_path(&mut e, cat);
+                    // the relation's columns type what an operand reads
+                    let rel = oid_arg(args.get(1))
+                        .and_then(|o| crate::system_catalog::relation_key_for_oid(cat, o))
+                        .and_then(|k| cat.get(&k));
+                    let cols = rel.map(|t| t.schema().columns.clone()).unwrap_or_default();
+                    crate::ddl::stored_names::write_expr_for_path(&mut e, cat, &cols);
                     let changed = if public_hidden_in(ctx) {
                         crate::qualify::qualify_expr(&mut e, cat, &[])
                     } else {

@@ -124,7 +124,13 @@ pub(super) fn render(
     cx: &Ctx<'_>,
     parent: Parent,
 ) -> String {
-    let ty = canonical(target);
+    let mut ty = canonical(target);
+    if let Some(q) = cx
+        .cat
+        .and_then(|c| crate::ddl::extension_names::type_shown(c, &ty))
+    {
+        ty = q;
+    }
     match inner {
         Expr::Literal(spg_sql::ast::Literal::String(lit)) => return constant(lit, &ty),
         Expr::Literal(spg_sql::ast::Literal::Null) => return format!("NULL::{ty}"),

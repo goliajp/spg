@@ -50,7 +50,7 @@ pub(crate) fn trigger_def(
             .get(&t.table)
             .map(|tb| tb.schema().columns.clone())
             .unwrap_or_default();
-        let names = crate::ddl::stored_names::shown_for_path(&t.when_condition, cat);
+        let names = crate::ddl::stored_names::shown_for_path(&t.when_condition, cat, &cols);
         let pred = crate::catalog_deparse::predicate_text(
             names.as_deref().unwrap_or(&t.when_condition),
             &cols,
