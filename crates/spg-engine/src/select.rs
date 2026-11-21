@@ -299,11 +299,10 @@ impl Engine {
                 // lands.
                 let snap = self.current_snapshot();
                 if table.has_cold_rows_fast() {
-                    // v7.36 (cold-tier coverage) — a cold segment's rows
-                    // are produced on demand and live in a temporary this
-                    // walk cannot borrow from, so a table carrying any owns
-                    // its rows. Hot iter then cold iter, both through the
-                    // same WHERE, as before.
+                    // v7.36 (cold-tier coverage) — a cold segment's rows are produced on demand and
+                    // live in a temporary this walk cannot borrow from, so a table carrying any
+                    // owns its rows. Hot iter then cold iter, both through the same WHERE, as
+                    // before.
                     let mut owned: Vec<Row<'static>> = Vec::new();
                     for (i, row) in table.scan_visible(&snap) {
                         if i.is_multiple_of(256) {
@@ -332,6 +331,7 @@ impl Engine {
                         crate::index_access::try_index_seek_positions(
                             w,
                             &schema_cols_owned,
+                            self.active_catalog(),
                             table,
                             alias,
                             &snap,
@@ -390,10 +390,9 @@ impl Engine {
         let ctx = self.ev_ctx(schema_cols, alias_opt);
         let alias = alias_opt.unwrap_or("");
         let n_rows = filtered.len();
-        // The window pipeline reads `&[&Row<'static>]`, and `filtered`
-        // already is one whichever branch produced it — the separate
-        // `filtered_refs` this used to build was the collect that made
-        // owning the rows look necessary.
+        // The window pipeline reads `&[&Row<'static>]`, and `filtered` already is one whichever
+        // branch produced it — the separate `filtered_refs` this used to build was the collect that
+        // made owning the rows look necessary.
 
         // 2) Collect unique window function nodes from projection.
         let mut window_nodes: Vec<Expr> = Vec::new();
@@ -9316,6 +9315,7 @@ impl Engine {
             crate::index_access::try_index_seek_positions(
                 w,
                 &cols,
+                self.active_catalog(),
                 table,
                 alias,
                 &snapshot,

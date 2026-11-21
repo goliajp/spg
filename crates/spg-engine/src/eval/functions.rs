@@ -2175,14 +2175,12 @@ fn apply_builtin_arms(
             .map_or(Value::Null, |v| {
                 Value::BigInt(i64::try_from(v).unwrap_or(i64::MAX))
             })),
-        // txid_current_snapshot / pg_current_snapshot — full snapshot
-        // structure with xmin/xmax/xip_list. Return NULL for the
-        // scalar surface until we have a snapshot text type.
-        // v7.39 (round 518) — `txid_current_snapshot()` answered NULL, so a
-        // caller could not read the snapshot it was about to be compared
-        // against. The engine has one; this renders it in PG's
-        // `xmin:xmax:xip_list` form, which is exactly what
-        // `txid_visible_in_snapshot` (round 517) reads back.
+        // txid_current_snapshot / pg_current_snapshot — full snapshot structure with
+        // xmin/xmax/xip_list. Return NULL for the scalar surface until we have a snapshot text
+        // type. v7.39 (round 518) — `txid_current_snapshot()` answered NULL, so a caller could not
+        // read the snapshot it was about to be compared against. The engine has one; this renders
+        // it in PG's `xmin:xmax:xip_list` form, which is exactly what `txid_visible_in_snapshot`
+        // (round 517) reads back.
         ids::txid_current_snapshot | ids::pg_current_snapshot if args.is_empty() => {
             let Some(engine) = ctx.engine else {
                 return Ok(Value::Null);
@@ -2207,11 +2205,10 @@ fn apply_builtin_arms(
         | ids::txid_snapshot_xmin
         | ids::txid_snapshot_xmax
         | ids::txid_snapshot_xip => Ok(Value::Null),
-        // v7.38 (T24 / U22) — txid_status / pg_xact_status report the real
-        // three-state answer off the engine's version sets. Previously this
-        // always said "committed", which is wrong for an in-flight or
-        // rolled-back transaction. An id above the allocation cursor was never
-        // handed out; PG errors on it rather than guessing.
+        // v7.38 (T24 / U22) — txid_status / pg_xact_status report the real three-state answer off
+        // the engine's version sets. Previously this always said "committed", which is wrong for an
+        // in-flight or rolled-back transaction. An id above the allocation cursor was never handed
+        // out; PG errors on it rather than guessing.
         ids::txid_status | ids::pg_xact_status => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
@@ -2258,13 +2255,11 @@ fn apply_builtin_arms(
         // pg_notification_queue_usage — % of notification queue in
         // use. Return 0.0 (SPG has no notification queue yet).
         ids::pg_notification_queue_usage => Ok(Value::Float(0.0)),
-        // v7.37.17 (17.6 siblings) — jsonb_object_keys returns the
-        // top-level keys of a jsonb object. v7.39 (round 771 audit) —
-        // the FROM/SRF surface answers one row per key exactly as PG
-        // does now (measured; the old note described a scalar
-        // TextArray simplification). This scalar arm remains the
-        // projection-position building block. Errors on non-object
-        // input (matches PG).
+        // v7.37.17 (17.6 siblings) — jsonb_object_keys returns the top-level keys of a jsonb
+        // object. v7.39 (round 771 audit) — the FROM/SRF surface answers one row per key exactly as
+        // PG does now (measured; the old note described a scalar TextArray simplification). This
+        // scalar arm remains the projection-position building block. Errors on non-object input
+        // (matches PG).
         ids::jsonb_object_keys | ids::json_object_keys => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
@@ -14806,6 +14801,8 @@ fn apply_builtin_arms(
                     // `a <> 'q'::text`. One renderer answers both forms
                     // now, and `pretty` decides only the parentheses.
                     let qualify_in = ctx.catalog.filter(|_| public_hidden_in(ctx));
+                    let names = crate::ddl::stored_names::shown_for_path(inner, cat);
+                    let inner = names.as_deref().unwrap_or(inner);
                     let body = crate::catalog_deparse::predicate_text_in(inner, &t.schema().columns, qualify_in, pretty)
                         .unwrap_or_else(|| {
                             if inner.starts_with('(') && inner.ends_with(')') {
@@ -14970,12 +14967,14 @@ fn apply_builtin_arms(
                     // 9.0.2 (C9) — a relation in another schema is written
                     // by ITS schema's visibility under every path, not only
                     // under `pg_dump`'s empty one.
+                    let bound = e.clone();
+                    crate::ddl::stored_names::write_expr_for_path(&mut e, cat);
                     let changed = if public_hidden_in(ctx) {
                         crate::qualify::qualify_expr(&mut e, cat, &[])
                     } else {
                         crate::qualify::write_regclass_for_path(&mut e, cat)
                     };
-                    if changed {
+                    if changed || e != bound {
                         return Ok(Value::text(crate::qualify::render_qualified_expr(&e)));
                     }
                 }

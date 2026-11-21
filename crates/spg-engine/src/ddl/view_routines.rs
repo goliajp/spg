@@ -81,7 +81,13 @@ fn element_of<'t>(cat: &Catalog, ty: &'t str) -> (&'t str, &'static str) {
 /// a view body being stored.
 pub(crate) fn bind_routines(s: &mut SelectStatement, cat: &Catalog) {
     crate::default_text::user_call_args::convert_select(s, &[], cat);
-    each_node(s, &mut |n| match n {
+    each_node(s, &mut |n| bind_node(n, cat));
+    super::view_operators::bind_operators(s, cat);
+}
+
+/// Bind `n` when it is a bare call to a user function or a cast to a user type.
+pub(super) fn bind_node(n: &mut Expr, cat: &Catalog) {
+    match n {
         Expr::FunctionCall { name, args, .. } if !is_qualified(name) => {
             if let Some(f) = user_call(cat, name, args) {
                 *name = f.written_name();
@@ -98,14 +104,19 @@ pub(crate) fn bind_routines(s: &mut SelectStatement, cat: &Catalog) {
             }
         }
         _ => {}
-    });
-    super::view_operators::bind_operators(s, cat);
+    }
 }
 
 /// Write each bound call and cast of a view body bare where `cat`'s search
 /// path finds the same function or type by its bare name.
 pub(crate) fn write_routines_for_path(s: &mut SelectStatement, cat: &Catalog) {
-    each_node(s, &mut |n| match n {
+    each_node(s, &mut |n| write_node(n, cat));
+    super::view_operators::write_operators_for_path(s, cat);
+}
+
+/// Write `n` bare when it is a bound call or cast `cat`'s path reaches.
+pub(super) fn write_node(n: &mut Expr, cat: &Catalog) {
+    match n {
         Expr::FunctionCall { name, args, .. } if is_qualified(name) => {
             let (schema, bare) = (schema_of(name), bare_of(name));
             let reached = crate::default_text::user_call_args::reached_def(cat, bare, args)
@@ -131,8 +142,7 @@ pub(crate) fn write_routines_for_path(s: &mut SelectStatement, cat: &Catalog) {
             }
         }
         _ => {}
-    });
-    super::view_operators::write_operators_for_path(s, cat);
+    }
 }
 
 impl Engine {

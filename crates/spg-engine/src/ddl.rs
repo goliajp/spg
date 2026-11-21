@@ -48,6 +48,7 @@ pub(crate) use sequence_drop::shown_relation;
 mod set_schema;
 mod shared_serials;
 mod statistics_ext;
+pub(crate) mod stored_names;
 mod table_move;
 mod temp_names;
 mod trigger_enable;
@@ -2670,14 +2671,12 @@ impl Engine {
         // The index kind follows the EXPRESSION's result type, since
         // there is no column whose type could decide it.
         let gin_expr_kind = match (&stmt.expression, stmt.method) {
-            // Every GIN expression key, including `to_tsvector(col)`.
-            // That one used to route to the MySQL FULLTEXT posting list,
-            // which tokenises with the `simple` rule — so a query written
-            // `to_tsvector('english', body) @@ to_tsquery('english','lazy')`
-            // looked for the stem `lazi` in a list that held `lazy`, found
-            // nothing, and returned NO ROWS where the same query without
-            // the index returned one. Keying on the evaluated tsvector
-            // puts the query's own configuration in the index.
+            // Every GIN expression key, including `to_tsvector(col)`. That one used to route to the
+            // MySQL FULLTEXT posting list, which tokenises with the `simple` rule — so a query
+            // written `to_tsvector('english', body) @@ to_tsquery('english','lazy')` looked for the
+            // stem `lazi` in a list that held `lazy`, found nothing, and returned NO ROWS where the
+            // same query without the index returned one. Keying on the evaluated tsvector puts the
+            // query's own configuration in the index.
             (Some(e), IndexMethod::Gin) => {
                 crate::describe::describe_expr_type(e, &table.schema().columns)
             }

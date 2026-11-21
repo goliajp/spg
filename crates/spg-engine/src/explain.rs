@@ -26,9 +26,8 @@ pub(crate) fn build_index_suggestions(stmt: &SelectStatement, engine: &Engine) -
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     let mut out: Vec<String> = Vec::new();
     let cat = engine.active_catalog();
-    // Build a (table, qualifier-or-alias) list from the FROM clause
-    // so unqualified column refs in WHERE resolve to the correct
-    // table.
+    // Build a (table, qualifier-or-alias) list from the FROM clause so unqualified column refs in
+    // WHERE resolve to the correct table.
     let Some(from) = &stmt.from else {
         return out;
     };
@@ -96,12 +95,10 @@ pub(crate) fn build_index_suggestions(stmt: &SelectStatement, engine: &Engine) -
             ));
         }
     }
-    // v7.37.19 (19.21) — composite index opportunity detection.
-    // Walk the WHERE clause for AND-chained equality predicates on
-    // the same table. When ≥2 distinct columns of one table appear
-    // as `col = lit` inside a single AND chain, suggest a composite
-    // index covering them — PG's planner gains a real seek over
-    // separate single-column indices in this case.
+    // v7.37.19 (19.21) — composite index opportunity detection. Walk the WHERE clause for
+    // AND-chained equality predicates on the same table. When ≥2 distinct columns of one table
+    // appear as `col = lit` inside a single AND chain, suggest a composite index covering them —
+    // PG's planner gains a real seek over separate single-column indices in this case.
     let mut composite_eqs: alloc::collections::BTreeMap<
         String,
         alloc::collections::BTreeSet<String>,
@@ -569,7 +566,9 @@ fn index_name_for_cond(engine: &Engine, table: &str, alias: &str, cond: &Expr) -
     let t = engine.active_catalog().get(table)?;
     // an expression index whose expression is one side of the condition
     if let Expr::Binary { lhs, rhs, .. } = cond {
-        let keyed = |e: &Expr| crate::expr_index::index_for_expression(t, &unqualified(e));
+        let keyed = |e: &Expr| {
+            crate::expr_index::index_for_expression(engine.active_catalog(), t, &unqualified(e))
+        };
         if let Some(name) = keyed(lhs).or_else(|| keyed(rhs)) {
             return Some(name);
         }

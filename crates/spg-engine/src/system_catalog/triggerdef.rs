@@ -50,8 +50,9 @@ pub(crate) fn trigger_def(
             .get(&t.table)
             .map(|tb| tb.schema().columns.clone())
             .unwrap_or_default();
+        let names = crate::ddl::stored_names::shown_for_path(&t.when_condition, cat);
         let pred = crate::catalog_deparse::predicate_text(
-            &t.when_condition,
+            names.as_deref().unwrap_or(&t.when_condition),
             &cols,
             qualify.then_some(cat),
         )
@@ -65,9 +66,17 @@ pub(crate) fn trigger_def(
         events.join(" OR "),
         relation_shown(&t.table, qualify, !pretty),
         referencing(t),
+        // bare where the path reaches this very function by its name
         match spg_sql::namespace::split_key(&t.function) {
-            (schema, name) if qualify || schema != "public" => alloc::format!("{schema}.{name}"),
-            (_, name) => alloc::string::String::from(name),
+            (schema, name)
+                if cat
+                    .functions_on_path(name)
+                    .first()
+                    .is_some_and(|f| f.schema() == schema) =>
+            {
+                alloc::string::String::from(name)
+            }
+            (schema, name) => alloc::format!("{schema}.{name}"),
         },
     ))
 }

@@ -518,10 +518,8 @@ impl LockTable {
                 out.push((rel, row, version, mode, true));
             }
             for &version in &entry.waiters {
-                // A waiter's mode is not kept per row — the wait-for
-                // graph is keyed on the version — so report the
-                // strongest, which is what a waiter on a held row is
-                // blocked by.
+                // A waiter's mode is not kept per row — the wait-for graph is keyed on the version
+                // — so report the strongest, which is what a waiter on a held row is blocked by.
                 out.push((rel, row, version, LockMode::Exclusive, false));
             }
         }
@@ -665,6 +663,7 @@ impl crate::Engine {
             crate::index_access::try_index_seek_positions(
                 pred,
                 cols,
+                self.active_catalog(),
                 table,
                 alias_or_name,
                 &snap,

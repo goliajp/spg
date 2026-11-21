@@ -1265,10 +1265,9 @@ impl Engine {
         // v7.38 Epic P (panic isolation) — Slice 3: route the streaming
         // read-only SELECT hot path through the SAME `catch_unwind` firewall.
         //
-        // `exec_select_streaming` pushes every row through `emit` before it
-        // returns, so this one statement-level catch covers the whole
-        // stream at no per-row cost; a panic mid-stream leaves the same
-        // partial buffer plus `Err` the wire layer handles when `emit` fails
+        // `exec_select_streaming` pushes every row through `emit` before it returns, so this one
+        // statement-level catch covers the whole stream at no per-row cost; a panic mid-stream
+        // leaves the same partial buffer plus `Err` the wire layer handles when `emit` fails
         #[cfg(feature = "std")]
         let inner = self.catch_stmt_panic(|s| s.exec_select_streaming(stmt, cancel, &mut emit));
         #[cfg(not(feature = "std"))]
@@ -1294,12 +1293,10 @@ impl Engine {
     where
         F: FnMut(StreamItem<'_>) -> Result<(), EngineError>,
     {
-        // v7.37 — true-streaming fast path for joined-non-aggregate
-        // projection of bound columns. Skips `Vec<Row<'static>>` + per-cell
-        // `.cloned()` (about 4 ms saved on the 25 k-row PROJ shape).
-        // Unresolved subqueries / pull-up shapes / non-streamable
-        // structure (ORDER BY, DISTINCT, …) fall through to the
-        // materialising path.
+        // v7.37 — true-streaming fast path for joined-non-aggregate projection of bound columns.
+        // Skips `Vec<Row<'static>>` + per-cell `.cloned()` (about 4 ms saved on the 25 k-row PROJ
+        // shape). Unresolved subqueries / pull-up shapes / non-streamable structure (ORDER BY,
+        // DISTINCT, …) fall through to the materialising path.
         if !crate::subquery::expr_tree_has_subquery(stmt) {
             if let Some(n) = self.try_exec_joined_streaming(stmt, cancel, emit)? {
                 return Ok(n);
@@ -2188,6 +2185,8 @@ impl Engine {
         let in_own_tx = self.current_tx.is_some_and(|t| self.is_tx_open(t));
         if self.sess().speaks_mysql && in_own_tx && stmt.mysql_implicit_commit() {
             self.exec_commit()?;
+        } else if !self.sess().speaks_mysql {
+            crate::ddl::stored_names::bind_ddl(&mut stmt, self.active_catalog());
         }
         let result = match stmt {
             // `ALTER ROLE … SET/RESET` and `ALTER DATABASE … SET/RESET`

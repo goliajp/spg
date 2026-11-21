@@ -255,9 +255,19 @@ pub(crate) fn projected_user_type(
 /// names the type as it was found when the column was made.
 pub(crate) fn default_for_path<'t>(
     cat: &spg_storage::Catalog,
-    _col: &ColumnSchema,
+    col: &ColumnSchema,
     txt: &'t str,
 ) -> alloc::borrow::Cow<'t, str> {
+    // what it was bound to, bare where the path reaches it
+    if let Ok(mut e) = spg_sql::parser::parse_expression(txt) {
+        let bound = e.clone();
+        crate::ddl::stored_names::write_expr_for_path(&mut e, cat);
+        if e != bound
+            && let Some(t) = crate::default_text::deparse_default(&e, col.ty)
+        {
+            return alloc::borrow::Cow::Owned(String::from(default_for_path(cat, col, &t)));
+        }
+    }
     use spg_sql::namespace::{bare_of, schema_of, written_key_from_text};
     let Some((literal, named)) = txt.rsplit_once("::") else {
         return alloc::borrow::Cow::Borrowed(txt);

@@ -158,8 +158,7 @@ fn info_column_row_in(
     identity: Option<&spg_storage::SequenceDef>,
     array_of: Option<&str>,
 ) -> Row<'static> {
-    // column_default: the DEFAULT's deparsed text as pg_get_expr gives it,
-    // else the serial nextval spelling, else NULL.
+    // column_default: the DEFAULT as pg_get_expr gives it, else a serial's nextval, else NULL
     let default_text: Value<'static> = if let Some(txt) = &col.default_text {
         Value::text(alloc::string::String::from(
             crate::column_type::default_for_path(cat, col, txt),
@@ -310,8 +309,7 @@ fn info_column_row_in(
             .map_or(Value::Null, Value::Int)),
         octet_len,
         num_prec.clone(),
-        // NUMERIC states its precision in decimal digits; every
-        // other numeric type states it in bits.
+        // NUMERIC states its precision in decimal digits; every other numeric type in bits.
         match col.ty {
             DataType::Numeric { .. } => Value::Int(10),
             _ if matches!(num_prec, Value::Null) => Value::Null,
@@ -363,7 +361,9 @@ fn info_column_row_in(
             "NEVER"
         }),
         match &col.generated_stored_expr {
-            Some(src) => Value::text(src.clone()),
+            Some(src) => Value::text(
+                crate::ddl::stored_names::shown_for_path(src, cat).unwrap_or_else(|| src.clone()),
+            ),
             None => Value::Null,
         },
         Value::text::<&str>(match view_updatable {

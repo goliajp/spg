@@ -4292,20 +4292,17 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         let attnums = t.schema().attnums();
         for (i, col) in t.schema().columns.iter().enumerate() {
             let attnum = attnums[i];
-            // PG: typlen — fixed-width width in bytes; -1 for var-length.
-            // 8.0.3 — the length of the column's catalogued TYPE, a user
-            // type's included: an enum column stored as text read
-            // `attstorage 'x'` against its type's `'p'`, and `pg_dump` wrote
-            // `SET STORAGE EXTENDED` for it.
+            // PG: typlen — fixed-width width in bytes; -1 for var-length. 8.0.3 — the length of the
+            // column's catalogued TYPE, a user type's included: an enum column stored as text read
+            // `attstorage 'x'` against its type's `'p'`, and `pg_dump` wrote `SET STORAGE EXTENDED`
+            // for it.
             let atttypid = attr_type_oid(cat, col);
             let (typlen, byval, attalign, attstorage) = layout_of_oid(cat, atttypid);
-            // attndims — number of array dimensions. Most array
-            // types are 1-D in SPG; jagged / 2-D arrays report 2.
-            // v7.39.11 — `smallint`, which is what PostgreSQL declares
-            // it. Reported by sentori against 7.39.10, where it was
-            // `integer`: a client that binds the column by its declared
-            // width reads two bytes and gets the wrong number.
-            // A column of a domain over an array type has none, as on PG.
+            // attndims — number of array dimensions. Most array types are 1-D in SPG; jagged / 2-D
+            // arrays report 2. v7.39.11 — `smallint`, which is what PostgreSQL declares it.
+            // Reported by sentori against 7.39.10, where it was `integer`: a client that binds the
+            // column by its declared width reads two bytes and gets the wrong number. A column of a
+            // domain over an array type has none, as on PG.
             let attndims: i16 = match col.ty {
                 _ if matches!(
                     crate::user_type_arrays::column_user_type(cat, col),
@@ -4322,9 +4319,8 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 || col.default_text.is_some()
                 || is_serial(col)
                 || col.generated_stored_expr.is_some();
-            // attidentity — '' (none), 'a' ALWAYS, 'd' BY DEFAULT. A bare
-            // auto-increment flag is SERIAL (a default and an owned
-            // sequence), which is how `pg_dump` must write it back.
+            // attidentity — '' (none), 'a' ALWAYS, 'd' BY DEFAULT. A bare auto-increment flag is
+            // SERIAL (a default and an owned sequence), which is how `pg_dump` must write it back.
             let attidentity = match col.identity {
                 Some(k) if col.auto_increment => k.attidentity(),
                 _ => "",
@@ -9133,9 +9129,10 @@ pub(crate) fn domain_constraint_def(
         return Some(alloc::string::String::from("NOT NULL"));
     }
     let check = d.checks.iter().find(|c| c.name == conname)?;
-    let body =
-        crate::catalog_deparse::domain_check_text(&check.expr, d.base_type, qualify.then_some(cat))
-            .unwrap_or_else(|| alloc::format!("({})", check.expr));
+    let shown = crate::ddl::stored_names::shown_for_path(&check.expr, cat);
+    let src = shown.as_deref().unwrap_or(&check.expr);
+    let body = crate::catalog_deparse::domain_check_text(src, d.base_type, qualify.then_some(cat))
+        .unwrap_or_else(|| alloc::format!("({})", check.expr));
     Some(alloc::format!("CHECK ({body})"))
 }
 
@@ -10580,6 +10577,8 @@ pub(crate) fn render_index_part_in(
         crate::index_def::KeyPart::Expression(expr) => {
             let configs = crate::ddl::ts_config_binding::write_expr_configs_for_path(expr, cat);
             let expr = configs.as_deref().unwrap_or(expr);
+            let names = crate::ddl::stored_names::shown_for_path(expr, cat);
+            let expr = names.as_deref().unwrap_or(expr);
             crate::index_def::expression_key_text(expr, &t.schema().columns, qualify_in, pretty)
         }
     };
@@ -10714,8 +10713,9 @@ pub(crate) fn render_indexdef_in(
         Some(pred) => {
             // 8.0.3 — PG's catalog form (see `catalog_deparse`): a bare
             // boolean column is not parenthesised, a literal is typed.
+            let names = crate::ddl::stored_names::shown_for_path(pred, cat);
             let wrapped = crate::catalog_deparse::predicate_text_in(
-                pred,
+                names.as_deref().unwrap_or(pred),
                 &t.schema().columns,
                 qualify_in,
                 pretty,

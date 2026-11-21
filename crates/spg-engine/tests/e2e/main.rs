@@ -1070,6 +1070,7 @@ mod e2e_starts_ends_with;
 mod e2e_stat_repl_subscription;
 mod e2e_stat_snapshot_timestamp;
 mod e2e_stddev_exact_round615;
+mod e2e_stored_expressions_bind_920;
 mod e2e_str_to_date;
 mod e2e_stream_index_seek_round970;
 mod e2e_string_agg_per_row_sep_round762;

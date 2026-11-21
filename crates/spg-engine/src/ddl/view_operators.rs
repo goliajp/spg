@@ -32,27 +32,33 @@ fn key_of(name: &str) -> String {
 
 /// Bind each bare user operator of a view body being stored.
 pub(crate) fn bind_operators(s: &mut SelectStatement, cat: &Catalog) {
-    each_node(s, &mut |n| {
-        if let Expr::UserOperator { name, .. } = n
-            && !is_qualified(name)
-            && let Some(schema) = reached_schema(cat, name)
-        {
-            *name = written_key(&qualified_key(&schema, name));
-        }
-    });
+    each_node(s, &mut |n| bind_node(n, cat));
+}
+
+/// Bind `n` when it is a bare user operator.
+pub(super) fn bind_node(n: &mut Expr, cat: &Catalog) {
+    if let Expr::UserOperator { name, .. } = n
+        && !is_qualified(name)
+        && let Some(schema) = reached_schema(cat, name)
+    {
+        *name = written_key(&qualified_key(&schema, name));
+    }
 }
 
 /// Write each bound operator of a view body bare where `cat`'s search path
 /// reaches it by its symbol.
 pub(crate) fn write_operators_for_path(s: &mut SelectStatement, cat: &Catalog) {
-    each_node(s, &mut |n| {
-        if let Expr::UserOperator { name, .. } = n
-            && is_qualified(name)
-            && reached_schema(cat, bare_of(name)).as_deref() == Some(schema_of(name))
-        {
-            *name = String::from(bare_of(name));
-        }
-    });
+    each_node(s, &mut |n| write_node(n, cat));
+}
+
+/// Write `n` bare when it is a bound operator `cat`'s path reaches.
+pub(super) fn write_node(n: &mut Expr, cat: &Catalog) {
+    if let Expr::UserOperator { name, .. } = n
+        && is_qualified(name)
+        && reached_schema(cat, bare_of(name)).as_deref() == Some(schema_of(name))
+    {
+        *name = String::from(bare_of(name));
+    }
 }
 
 impl Engine {

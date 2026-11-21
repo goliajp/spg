@@ -30,8 +30,7 @@ pub(crate) use scope::{function_scope, new_index_scope};
 /// a supplied key.
 pub(crate) struct ExprKeyPlan {
     slots: Vec<KeySlot>,
-    // the database's, which a key's text comparisons are made under as a
-    // query's are
+    // the database's, which a key's text comparisons are made under as a query's are
     collation: String,
 }
 
@@ -59,9 +58,8 @@ impl ExprKeyPlan {
     /// `None` when the table has no expression index — the ordinary case,
     /// and the one that must stay free.
     pub(crate) fn for_table(table: &Table) -> Result<Option<Self>, EngineError> {
-        // A locale-collated column index and an expression are exclusive
-        // by construction: `Table::index_collation` answers `None` for an
-        // index that has an expression.
+        // A locale-collated column index and an expression are exclusive by construction:
+        // `Table::index_collation` answers `None` for an index that has an expression.
         if !table
             .indices()
             .iter()
@@ -119,8 +117,7 @@ impl ExprKeyPlan {
         self.keys_for(values, &ctx)
     }
 
-    /// The expression values for one row, slot-parallel to
-    /// `table.indices()`.
+    /// The expression values for one row, slot-parallel to `table.indices()`.
     ///
     /// A slot is `None` when the index keys on a column, and also when
     /// the expression evaluated to NULL — a NULL enters no entry, which
@@ -130,8 +127,7 @@ impl ExprKeyPlan {
         values: &[Value<'static>],
         ctx: &eval::EvalContext<'_>,
     ) -> Result<Vec<Option<Value<'static>>>, EngineError> {
-        // Only an expression reads the row as a `Row`; copy it once, and
-        // only when a slot needs it.
+        // Only an expression reads the row as a `Row`; copy it once, and only when a slot needs it.
         let mut row: Option<spg_storage::Row<'static>> = None;
         let mut out = Vec::with_capacity(self.slots.len());
         for slot in &self.slots {
@@ -324,28 +320,30 @@ pub(crate) fn refresh_seen(
     Ok(())
 }
 
-/// The name of a usable index on `table` whose key is exactly `expr`, if
-/// one exists.
+/// The name of a usable index on `table` whose key is exactly `expr`, if one exists.
 ///
 /// Matching is on the canonical Display form, which is what `CREATE INDEX`
-/// stored (with its text search configurations bound), so `lower(s)` finds
-/// an index written `LOWER(s)`.
-pub(crate) fn index_for_expression(table: &Table, expr: &spg_sql::ast::Expr) -> Option<String> {
+/// stored (with its text search configurations and the user functions it
+/// calls bound), so `lower(s)` finds an index written `LOWER(s)`, and
+/// `f(s)` one made with the `f` the path reaches now.
+pub(crate) fn index_for_expression(
+    cat: &spg_storage::Catalog,
+    table: &Table,
+    expr: &spg_sql::ast::Expr,
+) -> Option<String> {
     let wanted = alloc::format!("{expr}");
     let bound = crate::ddl::ts_config_binding::bound_on_path(expr).map(|e| alloc::format!("{e}"));
-    table
-        .indices()
-        .iter()
-        .find(|i| {
-            let key = i.expression.as_deref();
-            (key == Some(wanted.as_str()) || key.is_some_and(|k| bound.as_deref() == Some(k)))
-                && table.expr_index_is_complete(&i.name)
-        })
+    let mut named = expr.clone();
+    crate::ddl::stored_names::bind_expr(&mut named, cat);
+    let named = alloc::format!("{named}");
+    let fits = |k: &String| *k == wanted || *k == named || bound.as_ref() == Some(k);
+    let mut found = table.indices().iter();
+    found
+        .find(|i| i.expression.as_ref().is_some_and(fits) && table.expr_index_is_complete(&i.name))
         .map(|i| i.name.clone())
 }
 
-/// Bring back into service every expression index on `name`, if the
-/// relation exists and has one.
+/// Bring back into service every expression index on `name`, if the relation exists and has one.
 ///
 /// Called at the end of a write statement that could not maintain them
 /// incrementally: UPDATE and DELETE rewrite `rows` wholesale, which moves
@@ -361,9 +359,8 @@ pub(crate) fn refresh_named(
     let Some(table) = engine_catalog.get_mut(name) else {
         return Ok(());
     };
-    // v7.38.18 (S0) — a stale COLLATED index counts as stale too, or it
-    // stays empty after the UPDATE that retired it and every seek
-    // against it answers no rows.
+    // v7.38.18 (S0) — a stale COLLATED index counts as stale too, or it stays empty after the
+    // UPDATE that retired it and every seek against it answers no rows.
     if table.stale_expression_indices().is_empty() && table.stale_collated_indices().is_empty() {
         return Ok(());
     }
@@ -386,11 +383,10 @@ pub(crate) fn rebuild_all(cat: &mut spg_storage::Catalog) {
         .into_iter()
         .filter(|n| {
             cat.get(n).is_some_and(|t| {
-                // v7.38.18 (S0) — the collated column indexes rebuild at
-                // open for the same reason the expression ones do: the
-                // completeness flag is not persisted, deliberately,
-                // because a catalog written by any earlier version holds
-                // keys of the wrong kind under this name.
+                // v7.38.18 (S0) — the collated column indexes rebuild at open for the same reason
+                // the expression ones do: the completeness flag is not persisted, deliberately,
+                // because a catalog written by any earlier version holds keys of the wrong kind
+                // under this name.
                 !t.stale_expression_indices().is_empty() || !t.stale_collated_indices().is_empty()
             })
         })

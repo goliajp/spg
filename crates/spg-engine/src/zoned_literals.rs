@@ -155,7 +155,8 @@ impl Engine {
         Ok(())
     }
 
-    /// The CHECKs an ALTER TABLE adds, typed by the table's columns.
+    /// The CHECKs an ALTER TABLE adds, typed by the table's columns, and
+    /// the defaults it sets.
     pub(crate) fn fold_zoned_alter(&self, s: &mut AlterTableStatement) -> Result<(), EngineError> {
         let key = self.target_key(&s.name, true);
         let Some(t) = self.active_catalog().get(&key) else {
@@ -170,6 +171,15 @@ impl Engine {
             {
                 self.fold_zoned(expr, &cols)?;
                 convert_user_calls(expr, &cols, self.active_catalog());
+            }
+            // a default a column is added with or given, as CREATE TABLE's
+            let default = match target {
+                AlterTableTarget::AddColumn { column, .. } => column.default.as_mut(),
+                AlterTableTarget::AlterColumnSetDefault { default_expr, .. } => Some(default_expr),
+                _ => None,
+            };
+            if let Some(d) = default {
+                convert_user_calls(d, &[], self.active_catalog());
             }
         }
         Ok(())

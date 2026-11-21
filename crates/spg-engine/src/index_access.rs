@@ -75,10 +75,9 @@ pub(crate) fn try_pk_walk_top_n<'a>(
         .offset_literal()
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(0);
-    // Cap absolute walk cost: if OFFSET is huge, the walker would emit
-    // `offset + limit` candidates before returning anything, which can
-    // exceed the partial-sort fast path's complexity. The legacy path
-    // already handles large-OFFSET sweeps with select_nth_unstable.
+    // Cap absolute walk cost: if OFFSET is huge, the walker would emit `offset + limit` candidates
+    // before returning anything, which can exceed the partial-sort fast path's complexity. The
+    // legacy path already handles large-OFFSET sweeps with select_nth_unstable.
     const WALKER_OFFSET_CAP: usize = 65_536;
     if offset > WALKER_OFFSET_CAP {
         return None;
@@ -104,11 +103,10 @@ pub(crate) fn try_pk_walk_top_n<'a>(
     if !walk_gives_column_order(schema_cols.get(col_pos)?, table.db_collation(), mysql) {
         return None;
     }
-    // v7.38.1 (L12) — a composite B-tree leading on the ORDER BY column
-    // walks it too: keys sort by the whole tuple, so the leading
-    // component comes out in order (see `Index::iter_asc`). This keeps
-    // the walk on tables whose only index on the column IS the
-    // converted composite (a multi-column PK's leading column).
+    // v7.38.1 (L12) — a composite B-tree leading on the ORDER BY column walks it too: keys sort by
+    // the whole tuple, so the leading component comes out in order (see `Index::iter_asc`). This
+    // keeps the walk on tables whose only index on the column IS the converted composite (a
+    // multi-column PK's leading column).
     let index = table
         .index_on(col_pos)
         .filter(|i| matches!(i.kind, spg_storage::IndexKind::BTree(_)))
@@ -120,41 +118,35 @@ pub(crate) fn try_pk_walk_top_n<'a>(
                     && i.partial_predicate.is_none()
             })
         })?;
-    // r1020 — a NULL key is not in the btree, so walking the btree cannot
-    // see the rows that carry one. That is a silent wrong answer, in both
-    // directions, and it shipped:
+    // r1020 — a NULL key is not in the btree, so walking the btree cannot see the rows that carry
+    // one. That is a silent wrong answer, in both directions, and it shipped:
     //
     //   ORDER BY k DESC LIMIT 3   PG: NULL NULL 30    us: 30 20 10
     //   ORDER BY k ASC  LIMIT 5   PG: 10 20 30 NULL NULL
     //                             us: 10 20 30          (two rows dropped)
     //
-    // DESC returns the wrong rows because PG orders NULLS FIRST there;
-    // ASC returns too few because the walk runs out of indexed rows and
-    // has nothing to fall back on. The unbounded ORDER BY is unaffected —
-    // it sorts, and the sort sees every row.
+    // DESC returns the wrong rows because PG orders NULLS FIRST there; ASC returns too few because
+    // the walk runs out of indexed rows and has nothing to fall back on. The unbounded ORDER BY is
+    // unaffected — it sorts, and the sort sees every row.
     //
-    // A NOT NULL column cannot carry one, so the fast path is exact there
-    // and keeps its win. A nullable column falls back to the sort. That is
-    // conservative: most such queries have no NULLs at all, and reclaiming
-    // them means the walker learning to emit NULL-keyed rows at the right
-    // end, which is a change to what it walks rather than a guard on when.
-    // DESC is unrecoverable here: PG orders NULLS FIRST, so a NULL-keyed
-    // row belongs at the very front and the walk would have to know about
-    // it before emitting anything. ASC is recoverable, because NULLs belong
-    // last — see the short-walk check after the loop.
+    // A NOT NULL column cannot carry one, so the fast path is exact there and keeps its win. A
+    // nullable column falls back to the sort. That is conservative: most such queries have no NULLs
+    // at all, and reclaiming them means the walker learning to emit NULL-keyed rows at the right
+    // end, which is a change to what it walks rather than a guard on when. DESC is unrecoverable
+    // here: PG orders NULLS FIRST, so a NULL-keyed row belongs at the very front and the walk would
+    // have to know about it before emitting anything. ASC is recoverable, because NULLs belong last
+    // — see the short-walk check after the loop.
     //
     // v7.39.11 — on the null PLACEMENT, which is not the same question
     // as the direction.
     //
-    // r1020 wrote `order.desc` because DESC defaults to NULLS FIRST and
-    // ASC to NULLS LAST, and that is true of the DEFAULT. An explicit
-    // clause overrides it, and `ORDER BY a NULLS FIRST LIMIT 3` on an
-    // indexed nullable column took the walk and dropped every NULL row
-    // — the r1020 defect itself, still reachable through the one
-    // spelling the guard did not cover. Measured against PG 18.6 on
-    // `(1,2,3,4,5,NULL,6)`: PG answers `NULL 1 2`, every published SPG
-    // through 7.39.10 answered `1 2 3`. Without the index both answer
-    // `NULL 1 2`, which is why it took an index to see it.
+    // r1020 wrote `order.desc` because DESC defaults to NULLS FIRST and ASC to NULLS LAST, and that
+    // is true of the DEFAULT. An explicit clause overrides it, and `ORDER BY a NULLS FIRST LIMIT 3`
+    // on an indexed nullable column took the walk and dropped every NULL row — the r1020 defect
+    // itself, still reachable through the one spelling the guard did not cover. Measured against PG
+    // 18.6 on `(1,2,3,4,5,NULL,6)`: PG answers `NULL 1 2`, every published SPG through 7.39.10
+    // answered `1 2 3`. Without the index both answer `NULL 1 2`, which is why it took an index to
+    // see it.
     //
     // The same correction hands `DESC NULLS LAST` back to the walk: its
     // NULLs belong at the end, which is the recoverable side.
@@ -168,43 +160,36 @@ pub(crate) fn try_pk_walk_top_n<'a>(
     let ctx = EvalContext::new(schema_cols, Some(table_alias));
     let table_name = table.schema().name.as_str();
     let mut kept: Vec<Cow<'a, Row>> = Vec::with_capacity(want);
-    // v7.37.x (mailrs prod content_worker NOT EXISTS) — share one
-    // MemoizeCache across the walk so a materialised InList (from
-    // `subquery_replacement` of an uncorrelated InSubquery / the
-    // NOT EXISTS pullup) hits the in-set fast path instead of an
-    // O(N×M) linear scan per row. Without the memo, 25 k outer ×
-    // 25 k InList on the prod messages × attachment_content shape
-    // cost ~6 s.
+    // v7.37.x (mailrs prod content_worker NOT EXISTS) — share one MemoizeCache across the walk so a
+    // materialised InList (from `subquery_replacement` of an uncorrelated InSubquery / the NOT
+    // EXISTS pullup) hits the in-set fast path instead of an O(N×M) linear scan per row. Without
+    // the memo, 25 k outer × 25 k InList on the prod messages × attachment_content shape cost ~6 s.
     let mut memo = memoize::MemoizeCache::new();
-    // v7.37.5-A2b (profile-guided) — content_worker prod profile
-    // showed 24% self-time in `resolve_column` (linear scan of
-    // ctx.columns per cell access) because the per-row WHERE eval
-    // path went through `eval_with_in_sets` → `eval_expr(lhs, ...)`
-    // → `Expr::Column` → `resolve_column`. The same WHERE expression
-    // is fully-compilable (an `m.id NOT IN (literal_list)` after
-    // `subquery_replacement`) — pre-compile it once and run
-    // `eval_compiled` per row, pre-resolving the column position.
-    // Falls back to the eval path for non-compilable WHEREs.
+    // v7.37.5-A2b (profile-guided) — content_worker prod profile showed 24% self-time in
+    // `resolve_column` (linear scan of ctx.columns per cell access) because the per-row WHERE eval
+    // path went through `eval_with_in_sets` → `eval_expr(lhs, ...)` → `Expr::Column` →
+    // `resolve_column`. The same WHERE expression is fully-compilable (an `m.id NOT IN
+    // (literal_list)` after `subquery_replacement`) — pre-compile it once and run `eval_compiled`
+    // per row, pre-resolving the column position. Falls back to the eval path for non-compilable
+    // WHEREs.
     let compiled_where: Option<eval::CompiledExpr> = where_expr
         .filter(|w| eval::fully_compilable(w))
         .map(|w| eval::compile_expr(w, &ctx));
     let mut eval_stack: Vec<spg_storage::Value<'static>> = Vec::new();
-    // The walker yields `(IndexKey, &Vec<RowLocator>)` ordered by key
-    // in the requested direction; per-key locator order within the
-    // map preserves insertion order, which matches the legacy stable-
-    // sort tie-break for equal keys.
+    // The walker yields `(IndexKey, &Vec<RowLocator>)` ordered by key in the requested direction;
+    // per-key locator order within the map preserves insertion order, which matches the legacy
+    // stable- sort tie-break for equal keys.
     let walker: Box<dyn Iterator<Item = (&spg_storage::IndexKey, &spg_storage::PostingList)>> =
         if order.desc {
             Box::new(index.iter_desc())
         } else {
             Box::new(index.iter_asc())
         };
-    // Phase C.3 step 2b — MVCC read gate. Compute the reader's
-    // snapshot once; hot rows this snapshot cannot see are skipped so
-    // an in-place writer's dead/old version never surfaces on the
-    // BTree-walk fast path. Cold-tier locators are frozen segments =
-    // always visible, so they stay ungated. No-op today: every hot
-    // header is frozen/committed-alive, so `is_row_visible` is `true`.
+    // Phase C.3 step 2b — MVCC read gate. Compute the reader's snapshot once; hot rows this
+    // snapshot cannot see are skipped so an in-place writer's dead/old version never surfaces on
+    // the BTree-walk fast path. Cold-tier locators are frozen segments = always visible, so they
+    // stay ungated. No-op today: every hot header is frozen/committed-alive, so `is_row_visible` is
+    // `true`.
     let scan_snapshot = engine.current_snapshot();
     for (key, locators) in walker {
         for loc in locators {
@@ -212,9 +197,8 @@ pub(crate) fn try_pk_walk_top_n<'a>(
             // gains the same hot/cold dispatch the JOIN walker got in
             // 7.34.6. `mailrs_prod_plain_limit` (`SELECT ... FROM
             // messages WHERE ... ORDER BY id DESC LIMIT N`) was the
-            // remaining shape that bailed on the first cold locator
-            // and fell back to the legacy materialise + partial-sort
-            // path on the 803 MB prod catalog.
+            // remaining shape that bailed on the first cold locator and fell back to the legacy
+            // materialise + partial-sort path on the 803 MB prod catalog.
             let row_cow: Cow<'a, Row> = match *loc {
                 spg_storage::RowLocator::Hot(row_idx) => {
                     if !table.is_row_visible(row_idx, &scan_snapshot) {
@@ -233,9 +217,8 @@ pub(crate) fn try_pk_walk_top_n<'a>(
                 }
             };
             if let Some(cw) = &compiled_where {
-                // v7.37.5-A2b — compiled path: column positions resolved
-                // at compile time; `eval_compiled` is allocator-free per
-                // row (stack reused).
+                // v7.37.5-A2b — compiled path: column positions resolved at compile time;
+                // `eval_compiled` is allocator-free per row (stack reused).
                 let keep = eval::compiled::eval_compiled_pred(
                     cw,
                     row_cow.as_ref(),
@@ -262,10 +245,9 @@ pub(crate) fn try_pk_walk_top_n<'a>(
             }
         }
     }
-    // r1020 — the walk ran out of indexed rows. On a nullable key the
-    // NULL-keyed rows no btree holds would have completed it (PG places
-    // them last under ASC), so hand the query back to the sort rather
-    // than answer short. A NOT NULL key cannot be short for that reason.
+    // r1020 — the walk ran out of indexed rows. On a nullable key the NULL-keyed rows no btree
+    // holds would have completed it (PG places them last under ASC), so hand the query back to the
+    // sort rather than answer short. A NOT NULL key cannot be short for that reason.
     if key_nullable && kept.len() < want {
         return None;
     }
@@ -285,9 +267,8 @@ pub(crate) fn materialise_in_order(
 ) -> Result<QueryResult, EngineError> {
     let ctx = EvalContext::new(schema_cols, Some(table_alias));
     let projection = // A free function with no engine to ask, so a user function
-    // projected here still falls back to text. Reaching it needs both an
-    // indexed equality predicate and a UDF in the projection; that shape
-    // goes through the ordinary select path.
+    // projected here still falls back to text. Reaching it needs both an indexed equality predicate
+    // and a UDF in the projection; that shape goes through the ordinary select path.
     build_projection(&stmt.items, schema_cols, table_alias, mysql, None)?;
     let mut output_rows: Vec<Row<'static>> = Vec::with_capacity(ordered_rows.len());
     for row_cow in ordered_rows {
@@ -328,6 +309,7 @@ pub(crate) fn materialise_in_order(
 pub(crate) fn try_index_seek_positions(
     where_expr: &Expr,
     schema_cols: &[ColumnSchema],
+    catalog: &Catalog,
     table: &Table,
     table_alias: &str,
     snapshot: &spg_storage::snapshot::Snapshot,
@@ -336,30 +318,25 @@ pub(crate) fn try_index_seek_positions(
     // v7.38.18 (S2) — the collation an undeclared text column is
     // compared under, and so the one its index keys under.
     let db_coll = table.db_collation();
-    // v7.37.16 — two-sided range (BETWEEN) position seek, mirroring the
-    // SELECT path's try_range_seek (same parse, same rows/4 selectivity
-    // cap so a wide range still seq-scans). Must run BEFORE the AND
-    // recursion: a BETWEEN desugars to `col>=a AND col<=b`, whose halves
-    // alone are one-sided and would fall through to a full scan. The
-    // caller re-applies the full WHERE per candidate and sorts, exactly
-    // as for the equality seek. A cold locator falls through to the
-    // legacy paths (the mutation walk operates on hot rows only).
-    // v7.39 (round 461 / round 490) — the cap's budget is counted in rows a
-    // caller will actually look at.
+    // v7.37.16 — two-sided range (BETWEEN) position seek, mirroring the SELECT path's
+    // try_range_seek (same parse, same rows/4 selectivity cap so a wide range still seq-scans).
+    // Must run BEFORE the AND recursion: a BETWEEN desugars to `col>=a AND col<=b`, whose halves
+    // alone are one-sided and would fall through to a full scan. The caller re-applies the full
+    // WHERE per candidate and sorts, exactly as for the equality seek. A cold locator falls through
+    // to the legacy paths (the mutation walk operates on hot rows only). v7.39 (round 461 / round
+    // 490) — the cap's budget is counted in rows a caller will actually look at.
     //
-    // The cap exists so an index walk never costs more than the scan it
-    // replaces: return more than a quarter of the table and the seek is
-    // refused. But the index holds one locator per row VERSION, and a
-    // churned table's index still carries the dead ones — so the count being
+    // The cap exists so an index walk never costs more than the scan it replaces: return more than
+    // a quarter of the table and the seek is refused. But the index holds one locator per row
+    // VERSION, and a churned table's index still carries the dead ones — so the count being
     // compared was inflated by exactly the rows the caller then discards.
     //
-    // Measured (round 460): delete-and-reinsert 1000 rows on a 50k table
-    // with autovacuum off, and by cycle 20 a 1000-row range returns ~22000
-    // candidates against a cap of 17750, so the seek is refused and every
-    // DELETE becomes a 71000-row scan. Round 461 bought that back by adding
-    // `dead_rows()` to the budget, which stopped the refusal but still
-    // carried every dead version through a `Vec`, a sort, and a per-
-    // candidate visibility test — 61000 of them by cycle 60 (round 490).
+    // Measured (round 460): delete-and-reinsert 1000 rows on a 50k table with autovacuum off, and
+    // by cycle 20 a 1000-row range returns ~22000 candidates against a cap of 17750, so the seek is
+    // refused and every DELETE becomes a 71000-row scan. Round 461 bought that back by adding
+    // `dead_rows()` to the budget, which stopped the refusal but still carried every dead version
+    // through a `Vec`, a sort, and a per- candidate visibility test — 61000 of them by cycle 60
+    // (round 490).
     //
     // The dead versions are now dropped INSIDE the walk, by the same
     // `is_row_visible` test the caller applies, so the budget is back to its
@@ -676,14 +653,36 @@ pub(crate) fn try_index_seek_positions(
             }
         }
         if let Some((_, c)) = best {
-            return try_index_seek_positions(c, schema_cols, table, table_alias, snapshot, mysql);
+            return try_index_seek_positions(
+                c,
+                schema_cols,
+                catalog,
+                table,
+                table_alias,
+                snapshot,
+                mysql,
+            );
         }
-        if let Some(p) =
-            try_index_seek_positions(lhs, schema_cols, table, table_alias, snapshot, mysql)
-        {
+        if let Some(p) = try_index_seek_positions(
+            lhs,
+            schema_cols,
+            catalog,
+            table,
+            table_alias,
+            snapshot,
+            mysql,
+        ) {
             return Some(p);
         }
-        return try_index_seek_positions(rhs, schema_cols, table, table_alias, snapshot, mysql);
+        return try_index_seek_positions(
+            rhs,
+            schema_cols,
+            catalog,
+            table,
+            table_alias,
+            snapshot,
+            mysql,
+        );
     }
     let Expr::Binary {
         lhs,
@@ -698,8 +697,8 @@ pub(crate) fn try_index_seek_positions(
     // names exactly that expression held the leading column's values, so
     // its keys could not match, and every lookup path said
     // `expression.is_none()` to stay away from them.
-    if let Some(p) = try_expression_index_seek(lhs, rhs, table, snapshot, mysql)
-        .or_else(|| try_expression_index_seek(rhs, lhs, table, snapshot, mysql))
+    if let Some(p) = try_expression_index_seek(lhs, rhs, catalog, table, snapshot, mysql)
+        .or_else(|| try_expression_index_seek(rhs, lhs, catalog, table, snapshot, mysql))
     {
         return Some(p);
     }
@@ -2033,8 +2032,8 @@ pub(crate) fn try_index_seek<'a>(
     // names exactly that expression held the leading column's values, so
     // its keys could not match, and every lookup path said
     // `expression.is_none()` to stay away from them.
-    if let Some(positions) = try_expression_index_seek(lhs, rhs, table, snapshot, mysql)
-        .or_else(|| try_expression_index_seek(rhs, lhs, table, snapshot, mysql))
+    if let Some(positions) = try_expression_index_seek(lhs, rhs, catalog, table, snapshot, mysql)
+        .or_else(|| try_expression_index_seek(rhs, lhs, catalog, table, snapshot, mysql))
     {
         let mut out: Vec<Cow<'a, Row>> = Vec::with_capacity(positions.len());
         for i in positions {
@@ -2325,7 +2324,7 @@ pub(crate) fn try_gin_seek<'a>(
     // came to return NO ROWS with an index and one row without: the
     // index held `lazy` from the `simple` tokeniser and the query asked
     // for the English stem `lazi`.
-    let idx = crate::expr_index::index_for_expression(table, expr_key)
+    let idx = crate::expr_index::index_for_expression(catalog, table, expr_key)
         .and_then(|name| table.indices().iter().find(|i| i.name == name))
         .or_else(|| {
             let col_pos = col_pos?;
@@ -2848,6 +2847,7 @@ pub(crate) fn try_pk_predicate(
 fn try_expression_index_seek(
     expr_side: &Expr,
     lit_side: &Expr,
+    catalog: &Catalog,
     table: &Table,
     snapshot: &spg_storage::snapshot::Snapshot,
     mysql: bool,
@@ -2866,7 +2866,7 @@ fn try_expression_index_seek(
         return None;
     }
     let l = seek_literal::seek_literal(lit_side, None)?;
-    let name = crate::expr_index::index_for_expression(table, expr_side)?;
+    let name = crate::expr_index::index_for_expression(catalog, table, expr_side)?;
     let idx = table.indices().iter().find(|i| i.name == name)?;
     let key = IndexKey::from_value(&crate::eval::literal_to_value(l))?;
     if idx

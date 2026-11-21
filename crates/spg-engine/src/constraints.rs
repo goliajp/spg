@@ -245,7 +245,9 @@ impl Arbiter {
 /// 9.0.0 — one target element, resolved against the table.
 enum InferPart {
     Column(usize),
-    Expression(alloc::string::String),
+    /// as written, and with the user functions it calls bound as an index
+    /// made now stores them
+    Expression(alloc::string::String, alloc::string::String),
 }
 
 /// 9.0.0 — does target element `elem` (resolved to `part`) name key part
@@ -263,7 +265,9 @@ fn infer_part_matches(
 ) -> bool {
     let same_key = match (part, crate::index_def::key_parts(idx).swap_remove(i)) {
         (InferPart::Column(a), crate::index_def::KeyPart::Column(b)) => *a == b,
-        (InferPart::Expression(a), crate::index_def::KeyPart::Expression(b)) => a == b,
+        (InferPart::Expression(a, bound), crate::index_def::KeyPart::Expression(b)) => {
+            a == b || bound == b
+        }
         _ => false,
     };
     if !same_key {
@@ -395,7 +399,11 @@ pub(crate) fn on_conflict_arbiters(
                     })?;
                 InferPart::Column(pos)
             }
-            other => InferPart::Expression(other.to_string()),
+            other => {
+                let mut bound = other.clone();
+                crate::ddl::stored_names::bind_expr(&mut bound, catalog);
+                InferPart::Expression(other.to_string(), bound.to_string())
+            }
         });
     }
     let where_text = index_where.map(alloc::string::ToString::to_string);
@@ -1038,7 +1046,8 @@ pub(crate) fn row_satisfies_index_predicate(
     let Ok(expr) = spg_sql::parser::parse_expression(predicate) else {
         return false;
     };
-    let ctx = eval::EvalContext::new(&table.schema().columns, None);
+    // a user function the predicate calls is in the catalog
+    let ctx = eval::EvalContext::new(&table.schema().columns, None).with_catalog(catalog);
     eval::eval_expr(&expr, row, &ctx).is_ok_and(|v| predicate_truthy(&v))
 }
 
@@ -1913,10 +1922,9 @@ pub(crate) fn enforce_exclusion_inserts(
     })?;
     let conflicts = excl_rows_conflict;
     for ex in constraints {
-        // v7.39 (round 215) — the `&&` element with a range-overlap index, if
-        // one was built (single-`&&` / multi-col `=`+`&&` on an integer-keyable
-        // range column). Lets each candidate probe O(log n) instead of scanning
-        // every existing row (measured O(N²), r213).
+        // v7.39 (round 215) — the `&&` element with a range-overlap index, if one was built
+        // (single-`&&` / multi-col `=`+`&&` on an integer-keyable range column). Lets each
+        // candidate probe O(log n) instead of scanning every existing row (measured O(N²), r213).
         let idx_col = ex
             .elements
             .iter()
@@ -1955,19 +1963,16 @@ pub(crate) fn enforce_exclusion_inserts(
                 }
             }
         }
-        // Intra-batch: two incoming rows that overlap each other.
-        // v7.39 (round 214) — the naive pairwise scan is O(N²); a single
-        // multi-row INSERT / COPY of a booking table hits it hard (measured
-        // O(N²), r213). For the common single-`&&` form the sorted-adjacency
-        // test proves disjointness in O(N log N): sort the candidates by
-        // range lower bound and check only adjacent pairs (a non-adjacent
-        // overlap always implies an adjacent one). When that PROVES no
-        // overlap the O(N²) loop is skipped entirely. When it can't (an
-        // overlap exists, or a candidate is a kind the fast key doesn't
-        // cover), fall through to the exact loop so the error stays
-        // byte-identical to PG. This touches no cross-statement state, so it
-        // is MVCC-trivially correct — the per-write existing-row scan above
-        // (single-row INSERT streams) still needs the persistent index.
+        // Intra-batch: two incoming rows that overlap each other. v7.39 (round 214) — the naive
+        // pairwise scan is O(N²); a single multi-row INSERT / COPY of a booking table hits it hard
+        // (measured O(N²), r213). For the common single-`&&` form the sorted-adjacency test proves
+        // disjointness in O(N log N): sort the candidates by range lower bound and check only
+        // adjacent pairs (a non-adjacent overlap always implies an adjacent one). When that PROVES
+        // no overlap the O(N²) loop is skipped entirely. When it can't (an overlap exists, or a
+        // candidate is a kind the fast key doesn't cover), fall through to the exact loop so the
+        // error stays byte-identical to PG. This touches no cross-statement state, so it is
+        // MVCC-trivially correct — the per-write existing-row scan above (single-row INSERT
+        // streams) still needs the persistent index.
         if !(ex.elements.len() == 1
             && ex.elements[0].1 == "&&"
             && intra_batch_proven_disjoint(ex.elements[0].0, rows)?)
@@ -2342,12 +2347,11 @@ fn fk_restrict_message(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    // PG18 words RESTRICT and NO ACTION differently in both halves:
-    // `violates RESTRICT setting of …` / `is referenced from`, against
-    // `violates foreign key constraint …` / `is still referenced from`.
-    // The distinction is not cosmetic: the two differ in WHEN they fire (a
-    // deferred NO ACTION is checked at commit, RESTRICT immediately), so a
-    // reader who sees the wrong word draws the wrong conclusion about why.
+    // PG18 words RESTRICT and NO ACTION differently in both halves: `violates RESTRICT setting of
+    // …` / `is referenced from`, against `violates foreign key constraint …` / `is still referenced
+    // from`. The distinction is not cosmetic: the two differ in WHEN they fire (a deferred NO
+    // ACTION is checked at commit, RESTRICT immediately), so a reader who sees the wrong word draws
+    // the wrong conclusion about why.
     let (parent_name, child_name) = (shown_relname(parent_name), shown_relname(child_name));
     if matches!(action, spg_storage::FkAction::Restrict) {
         return alloc::format!(
@@ -2375,16 +2379,14 @@ fn collated_key_cell(
     schema: &spg_storage::TableSchema,
     mysql: bool,
 ) -> spg_storage::Value<'static> {
-    // v7.39 (round 364/365, M4 P2/P3) — the MySQL dialect's default
-    // collation folds case AND accent, so its UNIQUE / index keys must
-    // fold the same way the read path (P2) does, or a value the read
-    // path treats as a duplicate could still be inserted. A binary-typed
-    // column stores `Bytea`, not `Text`, so it naturally keeps both
-    // byte-distinct values — matching MariaDB's VARBINARY UNIQUE.
-    // v7.39 (round 370, M4 P4a) — an explicit `COLLATE utf8mb4_bin` text
-    // column (stored `Binary`) is byte-wise: its UNIQUE keeps both 'a' and
-    // 'A'. The folding default column stores `CaseInsensitive`, so only an
-    // explicit binary column is `Binary` here and skips the fold.
+    // v7.39 (round 364/365, M4 P2/P3) — the MySQL dialect's default collation folds case AND
+    // accent, so its UNIQUE / index keys must fold the same way the read path (P2) does, or a value
+    // the read path treats as a duplicate could still be inserted. A binary-typed column stores
+    // `Bytea`, not `Text`, so it naturally keeps both byte-distinct values — matching MariaDB's
+    // VARBINARY UNIQUE. v7.39 (round 370, M4 P4a) — an explicit `COLLATE utf8mb4_bin` text column
+    // (stored `Binary`) is byte-wise: its UNIQUE keeps both 'a' and 'A'. The folding default column
+    // stores `CaseInsensitive`, so only an explicit binary column is `Binary` here and skips the
+    // fold.
     let explicit_binary = schema
         .columns
         .get(column_position)
@@ -2472,10 +2474,9 @@ pub(crate) fn enforce_unique_index_inserts(
         let key_col_names = keyer.key_col_names();
         let key_of = |values: &[spg_storage::Value<'static>]| keyer.key_of(values);
         let participates = |values: &[spg_storage::Value<'static>]| keyer.participates(values);
-        // v7.38.16 — and so is an expression index, now that its B-tree
-        // holds the expression's own values. Same trade as the plain
-        // case below: one descent per batch row instead of one pass over
-        // the table per batch row.
+        // v7.38.16 — and so is an expression index, now that its B-tree holds the expression's own
+        // values. Same trade as the plain case below: one descent per batch row instead of one pass
+        // over the table per batch row.
         if let Some(expr) = expr_key
             && idx.partial_predicate.is_none()
             && !idx.nulls_not_distinct
@@ -2526,28 +2527,23 @@ pub(crate) fn enforce_unique_index_inserts(
                 continue;
             }
         }
-        // v7.39 (round 166, attack A2) — a plain (non-expression,
-        // non-partial) unique index IS its own probe btree: check each
-        // batch row via lookup_eq instead of folding the whole table.
-        // Same qualification rules as the constraint path (A1).
-        // v7.40.10 — and not a locale-collated index.
+        // v7.39 (round 166, attack A2) — a plain (non-expression, non-partial) unique index IS its
+        // own probe btree: check each batch row via lookup_eq instead of folding the whole table.
+        // Same qualification rules as the constraint path (A1). v7.40.10 — and not a
+        // locale-collated index.
         //
-        // Its B-tree is keyed by ICU sort keys the engine produces, so a
-        // probe built from the RAW value asks a question those keys
-        // cannot answer, and the empty answer reads as "no conflict".
-        // A single-column `CREATE UNIQUE INDEX` on a text column
-        // therefore accepted duplicates, silently and persistently, on
-        // the collation SPG ships — while `indisunique` read true, the
-        // creation-time duplicate check refused, and two duplicates in
-        // ONE statement were refused by the batch set beside this probe.
-        // Only rows already committed slipped through.
+        // Its B-tree is keyed by ICU sort keys the engine produces, so a probe built from the RAW
+        // value asks a question those keys cannot answer, and the empty answer reads as "no
+        // conflict". A single-column `CREATE UNIQUE INDEX` on a text column therefore accepted
+        // duplicates, silently and persistently, on the collation SPG ships — while `indisunique`
+        // read true, the creation-time duplicate check refused, and two duplicates in ONE statement
+        // were refused by the batch set beside this probe. Only rows already committed slipped
+        // through.
         //
-        // 9.0.3 — the question is now asked in the tree's own key space
-        // (`unique_probe_key`): the value's sort key, once the tree is
-        // filled. That answers it; declining the tree instead sent every
-        // text unique index on a shipped image down the O(table) fold
-        // below, one whole-table pass per inserted row. The fold remains
-        // for a tree that cannot be probed yet.
+        // 9.0.3 — the question is now asked in the tree's own key space (`unique_probe_key`): the
+        // value's sort key, once the tree is filled. That answers it; declining the tree instead
+        // sent every text unique index on a shipped image down the O(table) fold below, one
+        // whole-table pass per inserted row. The fold remains for a tree that cannot be probed yet.
         if !idx.has_expression_part()
             && idx.partial_predicate.is_none()
             && !idx.nulls_not_distinct
@@ -2807,6 +2803,10 @@ impl<'a> UniqueIndexKeyer<'a> {
                     .get(*p)
                     .map_or_else(|| alloc::format!("col{p}"), |c| c.name.clone()),
                 KeyerPart::Expression(_, src) => {
+                    // its functions bare where the path reaches them
+                    let cat = self.ctx.catalog;
+                    let shown = cat.and_then(|c| crate::ddl::stored_names::shown_for_path(src, c));
+                    let src = shown.as_deref().unwrap_or(src);
                     crate::index_def::expression_key_text(src, &self.schema.columns, None, true)
                 }
             })

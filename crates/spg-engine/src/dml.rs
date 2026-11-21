@@ -1567,10 +1567,9 @@ impl Engine {
             .session_params
             .get("default_text_search_config")
             .cloned();
-        // a PK-equality WHERE matching a cold row promotes it to the end of
-        // `rows` first, for the SET loop to find (the hot row lands before
-        // the cold locator retires, so no lookup sees a gap); only a table
-        // with cold rows asks, as asking takes the table's mutable borrow
+        // a PK-equality WHERE matching a cold row promotes it to the end of `rows` first, for the
+        // SET loop to find (the hot row lands before the cold locator retires, so no lookup sees a
+        // gap); only a table with cold rows asks, as asking takes the table's mutable borrow
         let has_cold_rows = self
             .active_catalog()
             .get_written(&stmt.table, stmt.table_qualified)
@@ -1601,9 +1600,8 @@ impl Engine {
                 .get_written(&stmt.table, stmt.table_qualified)
                 .and_then(|t| t.index_on(col_pos).map(|i| i.name.clone()))
             {
-                // Promote may be a no-op (key is hot-only or absent);
-                // we don't care about the return value here — the
-                // subsequent hot walk will either match or not.
+                // Promote may be a no-op (key is hot-only or absent); we don't care about the
+                // return value here — the subsequent hot walk will either match or not.
                 let _ = self
                     .active_catalog_mut()
                     .promote_cold_row(&stmt.table, &idx_name, &key);
@@ -1807,6 +1805,7 @@ impl Engine {
             try_index_seek_positions(
                 w,
                 schema_cols,
+                self.active_catalog(),
                 table,
                 stmt.table.as_str(),
                 &scan_snapshot,
@@ -4024,6 +4023,7 @@ impl Engine {
             try_index_seek_positions(
                 w,
                 &schema_cols,
+                self.active_catalog(),
                 table,
                 stmt.table.as_str(),
                 &scan_snapshot,
