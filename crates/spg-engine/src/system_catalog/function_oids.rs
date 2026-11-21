@@ -106,7 +106,9 @@ impl crate::Engine {
         let before = self.active_catalog().oid_numbers();
         self.sync_member_oids();
         let triggers = self.active_catalog().oid_numbers() != before;
-        arrays || row_types || renumbered || ext_numbered || triggers
+        // and an older release's matrix columns become plain array columns
+        let matrices = crate::legacy_matrices::convert(self.active_catalog_mut());
+        arrays || row_types || renumbered || ext_numbered || triggers || matrices
     }
 
     fn renumber_legacy_numbers(&mut self, numbered: bool) -> bool {

@@ -163,6 +163,7 @@ mod writing_calls;
 pub use handle::{Section, SectionToken};
 #[cfg(feature = "std")]
 mod latched_update;
+mod legacy_matrices;
 mod section_safety;
 mod shared;
 mod shared_comments;
@@ -3689,8 +3690,7 @@ impl Engine {
         .unwrap_or(0)
     }
 
-    /// v7.40.12 — the session default for DEFERRABLE, the sibling of
-    /// [`Self::default_read_only`].
+    /// v7.40.12 — the session default for DEFERRABLE, the sibling of [`Self::default_read_only`].
     #[must_use]
     pub fn default_deferrable(&self) -> bool {
         self.sess()
