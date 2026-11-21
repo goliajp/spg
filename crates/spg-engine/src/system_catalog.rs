@@ -892,6 +892,9 @@ pub(crate) fn udt_name_for(col: &ColumnSchema) -> &'static str {
             spg_storage::ArrayElem::Bit => "_bit",
             spg_storage::ArrayElem::Varbit => "_varbit",
             spg_storage::ArrayElem::Name => "_name",
+            spg_storage::ArrayElem::Vector => "_vector",
+            spg_storage::ArrayElem::Halfvec => "_halfvec",
+            spg_storage::ArrayElem::Hstore => "_hstore",
         },
         DataType::XmlArray => "_xml",
         DataType::UuidArray => "_uuid",
@@ -4157,11 +4160,10 @@ fn splice_pg_class_v18_row(
     );
     row.values
         .insert(PG_CLASS_RELISPARTITION + 1, Value::BigInt(minmxid));
-    // v7.39 (round 640) — relfrozenxid is an `xid`, and now says so.
-    // Typing the column was not enough: the cell has to carry the value
-    // identity too, or `age(relfrozenxid)` still reads a bigint and
-    // answers "age() needs DATE or TIMESTAMP" — which is exactly what
-    // it did, and why round 627's age guard had to be reverted.
+    // v7.39 (round 640) — relfrozenxid is an `xid`, and now says so. Typing the column was not
+    // enough: the cell has to carry the value identity too, or `age(relfrozenxid)` still reads a
+    // bigint and answers "age() needs DATE or TIMESTAMP" — which is exactly what it did, and why
+    // round 627's age guard had to be reverted.
     row.values.insert(
         PG_CLASS_RELISPARTITION + 1,
         Value::Xid(u32::try_from(frozen).unwrap_or(u32::MAX)),
@@ -4260,10 +4262,9 @@ fn pg_attribute_schema() -> Vec<ColumnSchema> {
         // v7.39 (read01 round 59) — column-level privileges. NULL until a
         // `GRANT SELECT (col)` lands; a column grant never touches relacl.
         ColumnSchema::new("attacl", DataType::AclItemArray, true),
-        // v7.39 (round 543) — PG18's tail. They land here rather than at
-        // PG's positions because SPG's pg_attribute order already
-        // differs from PG's (attstattarget sits fourth where PG keeps it
-        // twenty-first); reordering the whole thing is its own change.
+        // v7.39 (round 543) — PG18's tail. They land here rather than at PG's positions because
+        // SPG's pg_attribute order already differs from PG's (attstattarget sits fourth where PG
+        // keeps it twenty-first); reordering the whole thing is its own change.
         ColumnSchema::new("attcompression", DataType::Char1, false),
         ColumnSchema::new("atthasmissing", DataType::Bool, false),
         ColumnSchema::new("attoptions", DataType::TextArray, true),
@@ -4277,9 +4278,8 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
     let schema = pg_attribute_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
-        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
-        // reads and `nsp` the schema column it belongs in, while every
-        // catalog lookup below goes on `key`.
+        // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client reads and `nsp` the schema
+        // column it belongs in, while every catalog lookup below goes on `key`.
         let key = tname;
         let attrelid = table_oid(cat, &key);
         let nsp = alloc::string::String::from(cat.listed_schema(&key));

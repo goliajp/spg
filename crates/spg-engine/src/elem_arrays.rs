@@ -50,12 +50,23 @@ pub(crate) fn from_items(
 }
 
 /// Each element of a bit array as a `bit(n)` (`varying`: at most `n`),
-/// assigned (refused when it does not fit) or cast (cut or padded).
+/// assigned (refused when it does not fit) or cast (cut or padded); each of
+/// a vector array as a vector of `n` dimensions, refused when it has others.
 pub(crate) fn bits_of_length(
     v: Value<'static>,
     n: u32,
     cast: bool,
 ) -> Result<Value<'static>, EngineError> {
+    if let Value::ElemArray(e @ (ArrayElem::Vector | ArrayElem::Halfvec), items) = &v {
+        let DataType::Vector { encoding, .. } = e.scalar() else {
+            return Ok(v);
+        };
+        let ty = DataType::Vector { dim: n, encoding };
+        for s in items.iter().flatten() {
+            coerce_value(element(*e, s), ty, "", 0)?;
+        }
+        return Ok(v);
+    }
     let Value::ElemArray(e @ (ArrayElem::Bit | ArrayElem::Varbit), items) = v else {
         return Ok(v);
     };
@@ -92,7 +103,7 @@ pub(crate) fn as_static_type(v: Value<'static>, ty: Option<DataType>) -> Value<'
         (Value::TimestampArray(items), Some(DataType::TimestamptzArray)) => {
             Value::TimestamptzArray(items)
         }
-        (Value::TextArray(items), Some(DataType::ElemArray(e @ ArrayElem::Name))) => {
+        (Value::TextArray(items), Some(DataType::ElemArray(e))) => {
             let texts = items.iter().map(|x| x.as_ref().map(|s| String::from(&**s)));
             from_items(e, texts.collect()).unwrap_or(Value::TextArray(items))
         }

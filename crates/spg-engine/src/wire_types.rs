@@ -124,8 +124,21 @@ fn field(cat: &Catalog, ty: DataType, user: Option<&str>, depth: u8) -> Option<W
 /// A column's type; `None` at the top where its stored type stands (a
 /// domain there is its base type, as PostgreSQL names it).
 fn column(cat: &Catalog, col: &ColumnSchema, top: bool, depth: u8) -> Option<WireType> {
-    // an extension's type is named by the oid it has in this database
-    if let Some(oid) = crate::system_catalog::extension_types::data_type_oid(cat, col.ty) {
+    // an extension's type is named by the oid it has in this database, and
+    // an array of one holds elements in that type's own binary form
+    let ext_oid = |ty| crate::system_catalog::extension_types::data_type_oid(cat, ty);
+    if let DataType::ElemArray(e) = col.ty
+        && let (Some(oid), Some(elem)) = (ext_oid(col.ty), ext_oid(e.scalar()))
+    {
+        return Some(WireType::Array {
+            oid: u32::try_from(oid).ok()?,
+            elem: Box::new(WireType::Base {
+                oid: u32::try_from(elem).ok()?,
+                ty: e.scalar(),
+            }),
+        });
+    }
+    if let Some(oid) = ext_oid(col.ty) {
         return Some(WireType::Base {
             oid: u32::try_from(oid).ok()?,
             ty: col.ty,

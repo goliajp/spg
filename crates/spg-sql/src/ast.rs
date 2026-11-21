@@ -81,13 +81,11 @@ pub enum CopyFormat {
     #[default]
     Text,
     Csv,
-    /// SPG extension, `COPY … FROM STDIN` only: one JSON object per line,
-    /// keys naming columns.
+    /// SPG extension, `COPY … FROM STDIN` only: one JSON object per line, keys naming columns.
     Json,
 }
 
-/// `ON_ERROR` of `COPY … FROM`. PG's `stop` (the default) and `ignore`,
-/// plus SPG's own `set_null`.
+/// `ON_ERROR` of `COPY … FROM`. PG's `stop` (the default) and `ignore`, plus SPG's own `set_null`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum CopyOnError {
@@ -100,8 +98,7 @@ pub enum CopyOnError {
     SetNull,
 }
 
-/// `LOG_VERBOSITY` of `COPY … FROM`: how many notices `ON_ERROR ignore`
-/// sends.
+/// `LOG_VERBOSITY` of `COPY … FROM`: how many notices `ON_ERROR ignore` sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum CopyLogVerbosity {
@@ -120,8 +117,7 @@ pub enum CopyLogVerbosity {
 pub struct CopyOptions {
     pub format: CopyFormat,
     pub header: bool,
-    /// `HEADER match` (COPY FROM only): the header line must name the
-    /// target columns, in order.
+    /// `HEADER match` (COPY FROM only): the header line must name the target columns, in order.
     pub header_match: bool,
     pub delimiter: Option<char>,
     pub null_str: Option<String>,
@@ -146,8 +142,7 @@ pub struct CopyOptions {
     pub reject_limit: Option<u64>,
     /// `LOG_VERBOSITY`.
     pub log_verbosity: CopyLogVerbosity,
-    /// SPG extension `SKIP n` (COPY FROM only): drop the first `n` data
-    /// rows.
+    /// SPG extension `SKIP n` (COPY FROM only): drop the first `n` data rows.
     pub skip: u64,
     /// `FREEZE` (COPY FROM only): load the rows already frozen.
     pub freeze: bool,
@@ -342,8 +337,7 @@ pub enum AlterObjectKind {
     Subscription,
 }
 
-/// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE`
-/// names it; weakest first.
+/// 9.2.0 — a table-level lock mode, as `LOCK TABLE … IN <mode> MODE` names it; weakest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TableLockMode {
     AccessShare,
@@ -2982,8 +2976,7 @@ impl Collation {
     #[must_use]
     pub fn from_collation_name(name: &str) -> Self {
         let lc = name.trim().to_ascii_lowercase();
-        // Strip any quotes / schema-qualifier the parser left on
-        // (e.g. `pg_catalog.default`).
+        // Strip any quotes / schema-qualifier the parser left on (e.g. `pg_catalog.default`).
         let bare = lc
             .trim_matches(|c: char| c == '"' || c == '\'')
             .rsplit('.')
@@ -3283,6 +3276,10 @@ pub enum ColumnTypeName {
     VarbitArray,
     /// 9.2.0 — `name[]`
     NameArray,
+    /// 9.2.0 — `vector[]` / `halfvec[]`; a dimension is the element length.
+    VectorArray(VecEncoding),
+    /// 9.2.0 — `hstore[]`
+    HstoreArray,
     XmlArray,
     /// v7.37.5 δ — PG 14+ multirange types. Same wrapper pattern
     /// as `Range(RangeKindAst)` — one column type variant covers
@@ -3409,6 +3406,9 @@ impl fmt::Display for ColumnTypeName {
             Self::BitArray => f.write_str("BIT[]"),
             Self::VarbitArray => f.write_str("BIT VARYING[]"),
             Self::NameArray => f.write_str("NAME[]"),
+            Self::VectorArray(VecEncoding::F16) => f.write_str("HALFVEC[]"),
+            Self::VectorArray(_) => f.write_str("VECTOR[]"),
+            Self::HstoreArray => f.write_str("HSTORE[]"),
             Self::XmlArray => f.write_str("XML[]"),
             Self::Multirange(k) => f.write_str(match k {
                 RangeKindAst::Int4 => "INT4MULTIRANGE",
@@ -6758,8 +6758,7 @@ impl fmt::Display for Statement {
             Self::AlterIndex(a) => {
                 write!(f, "ALTER INDEX ")?;
                 match &a.target {
-                    // Parameters are consumed, not stored; the shortest
-                    // faithful spelling.
+                    // Parameters are consumed, not stored; the shortest faithful spelling.
                     AlterIndexTarget::StorageParams => {
                         write!(f, "{} SET ()", quote_ident(&a.name))
                     }
@@ -9067,8 +9066,7 @@ fn cast_target_typname(target: &CastTarget) -> String {
 fn figure_name_inner(expr: &Expr) -> (Option<String>, NameStrength) {
     let strong = |n: String| (Some(n), NameStrength::Strong);
     match expr {
-        // A column keeps its own name, qualifier and all discarded:
-        // `lbl.a` reports `a`.
+        // A column keeps its own name, qualifier and all discarded: `lbl.a` reports `a`.
         Expr::Column(c) => strong(c.name.clone()),
         // A call is named for its function (`extract`, `substring`), but an
         // operator the parser lowers onto a function is `?column?`.
@@ -9255,8 +9253,7 @@ fn write_pretty(out: &mut String, e: &Expr, parent: PrettyParent, is_rhs: bool, 
         },
         Expr::Cast { expr, target } => {
             if mysql {
-                // MySQL's own spelling, which is what its error messages
-                // quote back.
+                // MySQL's own spelling, which is what its error messages quote back.
                 out.push_str("cast(");
                 write_pretty(out, expr, PrettyParent::None, false, mysql);
                 out.push_str(&alloc::format!(
@@ -9504,9 +9501,8 @@ impl fmt::Display for Expr {
                 if let Some(cond) = filter {
                     write!(f, " FILTER (WHERE {cond})")?;
                 }
-                // v7.30.1 (mailrs round-24 class audit) — IGNORE
-                // NULLS sits between the arg list and OVER; dropping
-                // it reverted replayed queries to RESPECT NULLS.
+                // v7.30.1 (mailrs round-24 class audit) — IGNORE NULLS sits between the arg list
+                // and OVER; dropping it reverted replayed queries to RESPECT NULLS.
                 if matches!(null_treatment, NullTreatment::Ignore) {
                     f.write_str(" IGNORE NULLS")?;
                 }

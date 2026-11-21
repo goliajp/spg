@@ -1661,10 +1661,9 @@ pub fn parse_inet_text(s: &str) -> Option<(u8, u8, [u8; 16])> {
         None => (s, None),
     };
     if addr_s.contains(':') {
-        // IPv6 — colon-separated up to 8 × u16 hex with optional
-        // `::` zero-compression. v7.37.5 ship triage broadened the
-        // pre-7.37.10 8-group-only form to accept canonical PG
-        // IPv6 abbreviations like `2001:db8::/32`.
+        // IPv6 — colon-separated up to 8 × u16 hex with optional `::` zero-compression. v7.37.5
+        // ship triage broadened the pre-7.37.10 8-group-only form to accept canonical PG IPv6
+        // abbreviations like `2001:db8::/32`.
         let (head, tail) = match addr_s.find("::") {
             Some(idx) => (&addr_s[..idx], Some(&addr_s[idx + 2..])),
             None => (addr_s, None),
@@ -2064,9 +2063,8 @@ pub(crate) fn parse_money_str(s: &str) -> Option<i64> {
 /// internal limit.
 pub(crate) fn parse_timetz_str(s: &str) -> Option<(i64, i32)> {
     let s = s.trim();
-    // Find the offset sign — scan from right since the time part
-    // never contains '+' / '-' (after the optional fractional dot
-    // it's all digits and ':').
+    // Find the offset sign — scan from right since the time part never contains '+' / '-' (after
+    // the optional fractional dot it's all digits and ':').
     let bytes = s.as_bytes();
     let sign_pos = bytes
         .iter()
@@ -2279,6 +2277,12 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         owned.push_str("_array");
         return type_name_to_data_type_lower(&owned);
     }
+    // `vector(3)[]`: an array of vectors, each element's dimension checked where it is assigned
+    if let Some((head, _)) = n.strip_suffix("_array").and_then(|e| e.split_once('('))
+        && matches!(head.trim(), "vector" | "halfvec")
+    {
+        return type_name_to_data_type_lower(&alloc::format!("{}_array", head.trim()));
+    }
     if let Some(kind) = spg_storage::TextKind::from_type_name(n) {
         return Some(DataType::TextTyped(kind));
     }
@@ -2360,12 +2364,10 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         // the quoted spellings, `::"tsvector"`, that ORMs and pg_dump write
         "tsvector" => DataType::TsVector,
         "tsquery" => DataType::TsQuery,
-        // `regclass` / `regtype` are the other two PG18 accepts quoted and
-        // SPG does not, but they have no `DataType` of their own — they
-        // live as `Value::RegClass` / `Value::RegType` and their casts are
-        // special-cased at value level. Routing them here would need that
-        // path, not a name-to-DataType row, so they stay open rather than
-        // guessed at.
+        // `regclass` / `regtype` are the other two PG18 accepts quoted and SPG does not, but they
+        // have no `DataType` of their own — they live as `Value::RegClass` / `Value::RegType` and
+        // their casts are special-cased at value level. Routing them here would need that path, not
+        // a name-to-DataType row, so they stay open rather than guessed at.
         "money" => DataType::Money,
         "char1" => DataType::Char1,
         // Geometry (v7.37.5 ε).
@@ -2390,9 +2392,8 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "tsrange" => DataType::Range(spg_storage::RangeKind::Ts),
         "tstzrange" => DataType::Range(spg_storage::RangeKind::TsTz),
         "daterange" => DataType::Range(spg_storage::RangeKind::Date),
-        // Array forms — `::BOOL[]` etc. The parser canonicalises
-        // postfix `[]` into the `_array` suffix; mirror PG's
-        // builtin arrays so the cast lands on a typed array Value.
+        // Array forms — `::BOOL[]` etc. The parser canonicalises postfix `[]` into the `_array`
+        // suffix; mirror PG's builtin arrays so the cast lands on a typed array Value.
         "bool_array" | "boolean_array" => DataType::BoolArray,
         "smallint_array" | "int2_array" => DataType::SmallIntArray,
         "int_array" | "integer_array" | "int4_array" => DataType::IntArray,
@@ -2414,12 +2415,10 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         // carries Value::Time; the coerce path parses HH:MM:SS.
         "time" | "time without time zone" => DataType::Time,
         "timetz" | "time with time zone" => DataType::TimeTz,
-        // v7.39 (round 780, F31-D1) — `hstore` is a first-class SPG
-        // type (parser, storage variant, codec and both text
-        // conversions have existed since v7.17.0) but the type-NAME
-        // map never listed it, so every wire spelling — a column
-        // declared `hstore`, a `::hstore` cast — answered
-        // 'type "hstore" does not exist'.
+        // v7.39 (round 780, F31-D1) — `hstore` is a first-class SPG type (parser, storage variant,
+        // codec and both text conversions have existed since v7.17.0) but the type-NAME map never
+        // listed it, so every wire spelling — a column declared `hstore`, a `::hstore` cast —
+        // answered 'type "hstore" does not exist'.
         "hstore" => DataType::Hstore,
         "numeric_array" | "decimal_array" => DataType::NumericArray,
         "varchar_array" | "character varying_array" => DataType::VarcharArray,
@@ -2429,6 +2428,9 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "bit_array" => DataType::ElemArray(spg_storage::ArrayElem::Bit),
         "varbit_array" | "bit varying_array" => DataType::ElemArray(spg_storage::ArrayElem::Varbit),
         "name_array" => DataType::ElemArray(spg_storage::ArrayElem::Name),
+        "vector_array" => DataType::ElemArray(spg_storage::ArrayElem::Vector),
+        "halfvec_array" => DataType::ElemArray(spg_storage::ArrayElem::Halfvec),
+        "hstore_array" => DataType::ElemArray(spg_storage::ArrayElem::Hstore),
         "char_array" | "bpchar_array" | "character_array" => DataType::CharArray,
         "text_array" => DataType::TextArray,
         "date_array" => DataType::DateArray,
@@ -2456,9 +2458,8 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         // exist" to.
         "name" => DataType::Name,
         "varchar" | "character varying" => DataType::Varchar(0),
-        // v7.39 (bpchar epic) — bare `char` / `character` is char(1) (SQL
-        // standard, `'xyz'::char` = 'x'); bare `bpchar` is PG's unlimited
-        // blank-trimmed type.
+        // v7.39 (bpchar epic) — bare `char` / `character` is char(1) (SQL standard, `'xyz'::char` =
+        // 'x'); bare `bpchar` is PG's unlimited blank-trimmed type.
         "char" | "character" => DataType::Char(1),
         "bpchar" => DataType::Char(0),
         "bool" | "boolean" => DataType::Bool,
@@ -2562,6 +2563,11 @@ pub(crate) fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
         ColumnTypeName::BitArray => DataType::ElemArray(spg_storage::ArrayElem::Bit),
         ColumnTypeName::VarbitArray => DataType::ElemArray(spg_storage::ArrayElem::Varbit),
         ColumnTypeName::NameArray => DataType::ElemArray(spg_storage::ArrayElem::Name),
+        ColumnTypeName::VectorArray(SqlVecEncoding::F16) => {
+            DataType::ElemArray(spg_storage::ArrayElem::Halfvec)
+        }
+        ColumnTypeName::VectorArray(_) => DataType::ElemArray(spg_storage::ArrayElem::Vector),
+        ColumnTypeName::HstoreArray => DataType::ElemArray(spg_storage::ArrayElem::Hstore),
         ColumnTypeName::XmlArray => DataType::XmlArray,
         ColumnTypeName::Multirange(k) => DataType::Multirange(match k {
             spg_sql::ast::RangeKindAst::Int4 => spg_storage::RangeKind::Int4,
@@ -2653,11 +2659,10 @@ pub(crate) fn literal_expr_to_value_in(
                 };
                 Ok(big_literal_to_value(&flipped))
             }
-            // v7.37.5 ship triage — fold the unary minus through a
-            // `Cast { Literal, target }` wrapper (`-2::smallint`,
-            // `-3.14::numeric(10,2)`). We negate the inner literal,
-            // re-wrap with the same cast, and re-enter the literal
-            // resolver — the cast path handles the typed result.
+            // v7.37.5 ship triage — fold the unary minus through a `Cast { Literal, target }`
+            // wrapper (`-2::smallint`, `-3.14::numeric(10,2)`). We negate the inner literal,
+            // re-wrap with the same cast, and re-enter the literal resolver — the cast path handles
+            // the typed result.
             Expr::Cast {
                 expr: inner,
                 target,
@@ -2703,13 +2708,11 @@ pub(crate) fn literal_expr_to_value_in(
                 "unary minus over non-literal expression: {other:?}"
             ))),
         },
-        // v7.10.10 — `ARRAY[lit, lit, …]` constructor accepted at
-        // INSERT-time. Each element must reduce to a Value through
-        // `literal_expr_to_value`; NULL elements become `None`.
-        // v7.11.13 — deduce shape from element values: all Int →
-        // IntArray; any BigInt → BigIntArray (widening); any Text
-        // → TextArray. Cast targets (`ARRAY[]::INT[]`) flow through
-        // the outer Cast arm before reaching here and re-coerce.
+        // v7.10.10 — `ARRAY[lit, lit, …]` constructor accepted at INSERT-time. Each element must
+        // reduce to a Value through `literal_expr_to_value`; NULL elements become `None`. v7.11.13
+        // — deduce shape from element values: all Int → IntArray; any BigInt → BigIntArray
+        // (widening); any Text → TextArray. Cast targets (`ARRAY[]::INT[]`) flow through the outer
+        // Cast arm before reaching here and re-coerce.
         Expr::Array(items) => {
             let mut materialised: alloc::vec::Vec<Value<'static>> =
                 alloc::vec::Vec::with_capacity(items.len());
@@ -2833,19 +2836,16 @@ pub(crate) fn round_to_column_float_md(
             let f = x.floor();
             return if x - f == 0.5 { f } else { x.round() };
         }
-        // For d >= 1 the rule is round-half-to-even on the value's TRUE
-        // binary magnitude, which is what formatting to `d` places does.
-        // Scaling by `10^d` first does not: `2.3455 * 1000.0` lands just
-        // ABOVE the tie in f64 and rounded up to 2.346, where MySQL
-        // stores 2.345 because the value itself is just below it. The
-        // differential said so on the first run.
+        // For d >= 1 the rule is round-half-to-even on the value's TRUE binary magnitude, which is
+        // what formatting to `d` places does. Scaling by `10^d` first does not: `2.3455 * 1000.0`
+        // lands just ABOVE the tie in f64 and rounded up to 2.346, where MySQL stores 2.345 because
+        // the value itself is just below it. The differential said so on the first run.
         alloc::format!("{x:.*}", usize::from(d))
             .parse::<f64>()
             .unwrap_or(x)
     };
-    // `m` counts ALL digits, so the integral part may hold `m - d` of
-    // them. MySQL refuses a wider value outright (1264) rather than
-    // storing a number the schema does not describe.
+    // `m` counts ALL digits, so the integral part may hold `m - d` of them. MySQL refuses a wider
+    // value outright (1264) rather than storing a number the schema does not describe.
     let limit = 10f64.powi(i32::from(m.saturating_sub(d)));
     let checked = |x: f64| -> Result<f64, EvalError> {
         let r = round(x);

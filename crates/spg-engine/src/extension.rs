@@ -155,14 +155,22 @@ impl Engine {
         let mut uses: alloc::vec::Vec<(String, String, &'static str)> = alloc::vec::Vec::new();
         for t in self.active_catalog().iter_tables() {
             for c in t.schema().columns.iter().rev() {
-                if let Some(ty) = type_of(c.ty).filter(|ty| extension_of(ty) == Some(extension)) {
-                    uses.push((t.schema().name.clone(), c.name.clone(), ty));
+                // an array of the type depends on the type too
+                let (elem, shown) = match c.ty {
+                    spg_storage::DataType::ElemArray(e) => (e.scalar(), Some(e.array_pg_name())),
+                    other => (other, None),
+                };
+                if let Some(ty) = type_of(elem).filter(|ty| extension_of(ty) == Some(extension)) {
+                    uses.push((t.schema().name.clone(), c.name.clone(), shown.unwrap_or(ty)));
                 }
             }
         }
         if uses.is_empty() {
             return Ok(());
         }
+        // an array column reaches the type through its array type, which
+        // PostgreSQL reports ahead of the type's own columns
+        uses.sort_by_key(|(.., ty)| !ty.ends_with("[]"));
         let shown = |table: &str, column: &str| {
             format!(
                 "{column} of table {}",

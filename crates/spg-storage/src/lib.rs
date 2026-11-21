@@ -7352,9 +7352,8 @@ impl Catalog {
         table_name: &str,
         run: &[&RowChange],
     ) -> Result<(), StorageError> {
-        // Look up the table once; the unchecked unwrap is safe
-        // because the caller just resolved `table_name` for each
-        // change.
+        // Look up the table once; the unchecked unwrap is safe because the caller just resolved
+        // `table_name` for each change.
         let table = self.get_mut(table_name).ok_or_else(|| {
             StorageError::Corrupt(alloc::format!("redo: unknown table {table_name:?}"))
         })?;
@@ -9365,8 +9364,9 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// the parameters a routine runs with; v136 the datadir's own database's name; v137 a
 /// RANGE child's bound for each key column; v138 the distance an HNSW graph is built with;
 /// v139 a MySQL BINARY / VARBINARY column's length; v140 the fields an interval column keeps;
-/// v141 the temporary namespaces sessions have used; v142 the INCLUDE columns of a key.
-const FILE_VERSION: u8 = 142;
+/// v141 the temporary namespaces sessions have used; v142 the INCLUDE columns of a key;
+/// v143 arrays of vector, halfvec and hstore (element tags 6–8).
+const FILE_VERSION: u8 = 143;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {

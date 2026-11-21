@@ -13,17 +13,27 @@ pub enum ArrayElem {
     Bit,
     Varbit,
     Name,
+    /// pgvector's `vector[]` and `halfvec[]`, and hstore's `hstore[]`: an
+    /// element's dimension is the column's element length. On the wire
+    /// they are `text[]`, as their elements are `text`; the catalog gives
+    /// their own oids, an extension's, numbered where it is installed.
+    Vector,
+    Halfvec,
+    Hstore,
 }
 
 impl ArrayElem {
     /// Every element type, in tag order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Cidr,
         Self::Macaddr,
         Self::Macaddr8,
         Self::Bit,
         Self::Varbit,
         Self::Name,
+        Self::Vector,
+        Self::Halfvec,
+        Self::Hstore,
     ];
 
     /// The element's scalar type, unconstrained in length.
@@ -36,6 +46,15 @@ impl ArrayElem {
             Self::Bit => DataType::Bit(0),
             Self::Varbit => DataType::BitVarying(0),
             Self::Name => DataType::Name,
+            Self::Vector => DataType::Vector {
+                dim: 0,
+                encoding: crate::VecEncoding::F32,
+            },
+            Self::Halfvec => DataType::Vector {
+                dim: 0,
+                encoding: crate::VecEncoding::F16,
+            },
+            Self::Hstore => DataType::Hstore,
         }
     }
 
@@ -49,6 +68,12 @@ impl ArrayElem {
             DataType::Bit(_) => Self::Bit,
             DataType::BitVarying(_) => Self::Varbit,
             DataType::Name => Self::Name,
+            DataType::Vector {
+                encoding: crate::VecEncoding::F16,
+                ..
+            } => Self::Halfvec,
+            DataType::Vector { .. } => Self::Vector,
+            DataType::Hstore => Self::Hstore,
             _ => return None,
         })
     }
@@ -63,6 +88,9 @@ impl ArrayElem {
             Self::Bit => "bit",
             Self::Varbit => "bit varying",
             Self::Name => "name",
+            Self::Vector => "vector",
+            Self::Halfvec => "halfvec",
+            Self::Hstore => "hstore",
         }
     }
 
@@ -76,6 +104,9 @@ impl ArrayElem {
             Self::Bit => "bit[]",
             Self::Varbit => "bit varying[]",
             Self::Name => "name[]",
+            Self::Vector => "vector[]",
+            Self::Halfvec => "halfvec[]",
+            Self::Hstore => "hstore[]",
         }
     }
 
@@ -89,6 +120,7 @@ impl ArrayElem {
             Self::Bit => 1561,
             Self::Varbit => 1563,
             Self::Name => 1003,
+            Self::Vector | Self::Halfvec | Self::Hstore => 1009,
         }
     }
 
@@ -102,6 +134,7 @@ impl ArrayElem {
             Self::Bit => 1560,
             Self::Varbit => 1562,
             Self::Name => 19,
+            Self::Vector | Self::Halfvec | Self::Hstore => 25,
         }
     }
 
@@ -115,6 +148,9 @@ impl ArrayElem {
             Self::Bit => 3,
             Self::Varbit => 4,
             Self::Name => 5,
+            Self::Vector => 6,
+            Self::Halfvec => 7,
+            Self::Hstore => 8,
         }
     }
 

@@ -65,13 +65,18 @@ pub(crate) fn extension_of(ty: &str) -> Option<&'static str> {
         .map(|(e, ..)| *e)
 }
 
-/// The oid of the extension type a column of `ty` holds, when installed.
+/// The oid of the extension type a column of `ty` holds, or of its array, when installed.
 pub(crate) fn data_type_oid(cat: &Catalog, ty: DataType) -> Option<i64> {
-    let name = type_of(ty)?;
-    installed(cat)
-        .into_iter()
-        .find(|(_, t, ..)| *t == name)
-        .map(|(.., oid)| oid)
+    let (elem, array) = match ty {
+        DataType::ElemArray(e) => (e.scalar(), true),
+        other => (other, false),
+    };
+    let name = type_of(elem)?;
+    let (.., key, oid) = installed(cat).into_iter().find(|(_, t, ..)| *t == name)?;
+    if array {
+        return cat.array_type_oid(&key).map(i64::from);
+    }
+    Some(oid)
 }
 
 /// An extension type's name as the search path needs it: bare where its
@@ -135,9 +140,17 @@ pub(crate) fn name_of_oid(cat: &Catalog, oid: i64) -> Option<(&'static str, bool
 }
 
 /// The oid a written type name reads as: `vector`, `_vector`, with or
-/// without the extension's schema.
+/// without the extension's schema, a modifier (`vector(3)`) or `[]`.
 pub(crate) fn oid_of_name(cat: &Catalog, written: &str) -> Option<i64> {
     let written = written.trim().to_ascii_lowercase();
+    let (written, brackets) = match written.strip_suffix("[]") {
+        Some(w) => (w.trim_end(), true),
+        None => (written.as_str(), false),
+    };
+    let written = match written.strip_suffix(')').and_then(|w| w.rsplit_once('(')) {
+        Some((w, _)) => w.trim_end(),
+        None => written,
+    };
     let (schema, bare) = match written.rsplit_once('.') {
         Some((s, b)) => (
             Some(s.trim_matches('"').to_string()),
@@ -146,8 +159,8 @@ pub(crate) fn oid_of_name(cat: &Catalog, written: &str) -> Option<i64> {
         None => (None, written.trim_matches('"').to_string()),
     };
     let (bare, array) = match bare.strip_prefix('_') {
-        Some(b) => (String::from(b), true),
-        None => (bare, false),
+        Some(b) if !brackets => (String::from(b), true),
+        _ => (bare, brackets),
     };
     installed(cat).into_iter().find_map(|(ext, ty, key, oid)| {
         let ext_schema = cat.extensions().get(ext);
@@ -239,8 +252,7 @@ pub(crate) fn takes_dimensions(ty: &str) -> bool {
     matches!(ty, "vector" | "halfvec")
 }
 
-/// The array row of a type with dimensions takes its element's modifier
-/// input, as pgvector's.
+/// The array row of a type with dimensions takes its element's modifier input, as pgvector's.
 pub(super) fn fix_array_rows(cat: &Catalog, schema: &[ColumnSchema], rows: &mut [Row<'static>]) {
     let col = |name: &str| schema.iter().position(|c| c.name == name);
     let (Some(oid_col), Some(modin)) = (col("oid"), col("typmodin")) else {

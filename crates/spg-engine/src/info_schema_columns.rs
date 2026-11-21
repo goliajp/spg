@@ -13,11 +13,12 @@ use crate::system_catalog::{
 
 /// `information_schema.columns`: every table, view, system catalog and
 /// `information_schema` relation's columns.
+use crate::system_catalog::extension_types as ext;
+
 pub(crate) fn synth_information_schema_columns(
     cat: &Catalog,
     mysql: bool,
-    // a MySQL session's database name, which reflection filters
-    // `table_schema` by
+    // a MySQL session's database name, which reflection filters `table_schema` by
     schema_name: &str,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     if mysql {
@@ -68,8 +69,7 @@ pub(crate) fn synth_information_schema_columns(
     }
     // view columns; a body that does not fully resolve contributes nothing
     for (vkey, _) in cat.views_all() {
-        // another session's temporary view is not listed; a view has a
-        // schema of its own
+        // another session's temporary view is not listed; a view has a schema of its own
         if !cat.in_current_database(vkey) {
             continue;
         }
@@ -209,9 +209,8 @@ fn info_column_row_in(
         | DataType::Interval => Value::Int(col.time_precision.map_or(6, i32::from)),
         _ => Value::Null,
     };
-    // An enum or composite column is USER-DEFINED and names its own type;
-    // a domain column describes its base type and names the domain. A column
-    // of a user type's array is an ARRAY of `_<type>`.
+    // An enum or composite column is USER-DEFINED and names its own type; a domain column describes
+    // its base type and names the domain. A column of a user type's array is an ARRAY of `_<type>`.
     let user_type = col
         .user_enum_type
         .as_deref()
@@ -234,14 +233,13 @@ fn info_column_row_in(
                 Value::text(alloc::format!("_{}", crate::eval::value_to_text(&name))),
             )
         }
-        // an extension's type is named in the extension's schema
-        _ => match crate::system_catalog::extension_types::data_type_oid(cat, col.ty)
-            .and_then(|oid| crate::system_catalog::extension_types::name_of_oid(cat, oid))
-        {
-            Some((t, _)) => (
-                Value::text(cat.extensions().get(t).cloned().unwrap_or_default()),
-                Value::text(alloc::string::String::from(t)),
-            ),
+        // an extension's type (`halfvec` is vector's) is named in the extension's schema
+        _ => match ext::data_type_oid(cat, col.ty).and_then(|oid| ext::name_of_oid(cat, oid)) {
+            Some((t, array)) => {
+                let schema = ext::extension_of(t).and_then(|x| cat.extensions().get(x).cloned());
+                let name = alloc::format!("{}{t}", if array { "_" } else { "" });
+                (Value::text(schema.unwrap_or_default()), Value::text(name))
+            }
             None => (Value::text("pg_catalog"), Value::text::<&str>(udt)),
         },
     };
@@ -300,9 +298,8 @@ fn info_column_row_in(
         Value::text(col.name.clone()),
         Value::Int(ordinal),
         default_text,
-        // A view's columns are all nullable in PG, even over a NOT
-        // NULL base column: the rows are a query result and the base
-        // constraint is not carried through.
+        // A view's columns are all nullable in PG, even over a NOT NULL base column: the rows are a
+        // query result and the base constraint is not carried through.
         Value::text::<&str>(if view_updatable.is_some() || col.nullable {
             "YES"
         } else {

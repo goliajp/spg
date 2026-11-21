@@ -2141,12 +2141,10 @@ fn apply_builtin_arms(
         | ids::binary_upgrade_set_record_init_privs
         | ids::binary_upgrade_set_missing_value
         | ids::binary_upgrade_create_empty_extension => Ok(Value::Void),
-        // v7.37.17 (17.6 siblings) — pg_stat_reset* family. Returns
-        // void (NULL) — monitoring / admin dashboards call these on
-        // schedule to reset counters. SPG's counters are session-
-        // scoped and reset on Engine::new() today; a real reset arm
-        // that clears query_stats + storage counters queues with
-        // v7.38 observability epic.
+        // v7.37.17 (17.6 siblings) — pg_stat_reset* family. Returns void (NULL) — monitoring /
+        // admin dashboards call these on schedule to reset counters. SPG's counters are session-
+        // scoped and reset on Engine::new() today; a real reset arm that clears query_stats +
+        // storage counters queues with v7.38 observability epic.
         ids::pg_stat_reset
         | ids::pg_stat_reset_shared
         | ids::pg_stat_reset_single_table_counters
@@ -16089,7 +16087,9 @@ fn apply_builtin_arms(
                 .or_else(|| crate::system_catalog::row_types::row_type_name(ctx.catalog?, oid))
                 .or_else(|| crate::system_catalog::builtin_type_name(oid))
             else {
-                return Ok(Value::text::<String>("???".into()));
+                // no type at all (a dropped column's) is `-`; an oid nothing has, `???`
+                let shown = if oid == 0 { "-" } else { "???" };
+                return Ok(Value::text::<String>(shown.into()));
             };
             let rendered = if typmod >= 0 && matches!(oid, 1560 | 1562) {
                 // bit typmods are the bit count directly (no varlena

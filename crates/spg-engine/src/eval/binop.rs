@@ -855,17 +855,15 @@ fn apply_native(
         BinOp::Sub => arith(l, r, i64::checked_sub, |a, b| a - b, "-"),
         BinOp::Mul => arith(l, r, i64::checked_mul, |a, b| a * b, "*"),
         BinOp::Div => div_op(l, r),
-        // v7.39 (round 353, M9) — MySQL's `DIV`: integer division that
-        // truncates TOWARD ZERO (`-7 DIV 2` is -3, `7 DIV -2` is -3) and
-        // answers NULL on a zero divisor rather than raising. Measured on
-        // MariaDB 11; a fractional or string operand is read as a number
-        // first (`7.5 DIV 2` is 3, `'9' DIV 2` is 4).
+        // v7.39 (round 353, M9) — MySQL's `DIV`: integer division that truncates TOWARD ZERO (`-7
+        // DIV 2` is -3, `7 DIV -2` is -3) and answers NULL on a zero divisor rather than raising.
+        // Measured on MariaDB 11; a fractional or string operand is read as a number first (`7.5
+        // DIV 2` is 3, `'9' DIV 2` is 4).
         BinOp::IntDiv => int_div_op(&l, &r),
         BinOp::Mod => mod_op(l, r),
-        // 9.0.0 — pg_trgm's eight. They reach here only when the operands
-        // are not two texts, or the extension is not installed; the eval
-        // site routes the pg_trgm reading before this. PostgreSQL's answer
-        // in both those cases is that the operator does not exist.
+        // 9.0.0 — pg_trgm's eight. They reach here only when the operands are not two texts, or the
+        // extension is not installed; the eval site routes the pg_trgm reading before this.
+        // PostgreSQL's answer in both those cases is that the operator does not exist.
         BinOp::TrgmWordSimilar
         | BinOp::TrgmWordSimilarCommutator
         | BinOp::TrgmStrictWordSimilar
@@ -874,9 +872,8 @@ fn apply_native(
         | BinOp::TrgmWordDistanceCommutator
         | BinOp::TrgmStrictWordDistance
         | BinOp::TrgmStrictWordDistanceCommutator => Err(no_such_operator(op, &l, &r)),
-        // v7.39 (round 245) — `tsquery <-> tsquery` is PG's phrase
-        // concatenation (tsquery_phrase, distance 1), a different operator
-        // from the vector distance that shares the spelling.
+        // v7.39 (round 245) — `tsquery <-> tsquery` is PG's phrase concatenation (tsquery_phrase,
+        // distance 1), a different operator from the vector distance that shares the spelling.
         BinOp::L2Distance if matches!(l, Value::TsQuery(_)) && matches!(r, Value::TsQuery(_)) => {
             let (Value::TsQuery(a), Value::TsQuery(b)) = (&l, &r) else {
                 unreachable!()
@@ -974,10 +971,9 @@ fn apply_native(
             }
         }
         BinOp::BitXor => bitop(l, r, |a, b| a ^ b, "#"),
-        // v7.39 (read01 geo_ops.c part 2) — `##` closest point on the
-        // right-hand object to the left-hand point (PG close_ps /
-        // close_pb; the point is ITS OWN closest point when inside the
-        // box).
+        // v7.39 (read01 geo_ops.c part 2) — `##` closest point on the right-hand object to the
+        // left-hand point (PG close_ps / close_pb; the point is ITS OWN closest point when inside
+        // the box).
         BinOp::ClosestPoint => match (&l, &r) {
             (Value::Point(pt), Value::Lseg(a, b)) => {
                 Ok(Value::Point(lseg_closest_to_point(a, b, pt)))
@@ -1059,10 +1055,9 @@ fn apply_native(
         // box/box, line/box, line/line, lseg/box, lseg/line, lseg/lseg and
         // path/path; the shared reading is "do the two point sets meet".
         BinOp::Intersects => geom_intersects(&l, &r),
-        // v7.39 (round 508) — the `text_pattern_ops` comparisons. They
-        // compare BYTES and ignore collation, which is exactly what makes
-        // them usable for a LIKE-prefix index: measured on PG18,
-        // `'A' ~<~ 'a'` is true while `'A' < 'a'` is false.
+        // v7.39 (round 508) — the `text_pattern_ops` comparisons. They compare BYTES and ignore
+        // collation, which is exactly what makes them usable for a LIKE-prefix index: measured on
+        // PG18, `'A' ~<~ 'a'` is true while `'A' < 'a'` is false.
         BinOp::PatternLt | BinOp::PatternLtEq | BinOp::PatternGt | BinOp::PatternGtEq => {
             match (&l, &r) {
                 (Value::Text(a), Value::Text(b)) => {
@@ -1181,9 +1176,8 @@ fn apply_native(
         BinOp::JsonGetText => crate::json::path_get(&l, &r, true),
         BinOp::JsonGetPath => crate::json::path_walk(&l, &r, false),
         BinOp::JsonGetPathText => crate::json::path_walk(&l, &r, true),
-        // v7.37 — RANGE operands claim @> / <@ / && ahead of the array /
-        // JSON / inet interpretations. `range @> elem|range`, `<@` swapped,
-        // `&&` overlap. Verified vs PG18.
+        // v7.37 — RANGE operands claim @> / <@ / && ahead of the array / JSON / inet
+        // interpretations. `range @> elem|range`, `<@` swapped, `&&` overlap. Verified vs PG18.
         // v7.39 (read01 multirangetypes.c) — multirange containment.
         BinOp::JsonContains if matches!(l, Value::Multirange { .. }) => {
             let Value::Multirange { kind, ranges } = &l else {
@@ -1203,11 +1197,10 @@ fn apply_native(
                 None => Ok(Value::Null),
             }
         }
-        // v7.39 (round 256) — the POSITIONAL operators read a multirange
-        // as its outer hull (probed: `{[1,3),[9,11)} -|- {[3,5)}` is
-        // FALSE, so it is not an any-element rule). An empty multirange
-        // has no hull and answers false. Rewriting to the hull lets the
-        // existing range arms below do the work.
+        // v7.39 (round 256) — the POSITIONAL operators read a multirange as its outer hull (probed:
+        // `{[1,3),[9,11)} -|- {[3,5)}` is FALSE, so it is not an any-element rule). An empty
+        // multirange has no hull and answers false. Rewriting to the hull lets the existing range
+        // arms below do the work.
         BinOp::InetContainedBy | BinOp::InetContains | BinOp::OverLeft | BinOp::OverRight
             if matches!(l, Value::Multirange { .. }) && matches!(r, Value::Multirange { .. }) =>
         {
@@ -1390,10 +1383,9 @@ fn apply_native(
         BinOp::JsonContainedBy if geo_contains_box(&r, &l).is_some() => Ok(Value::Bool(
             geo_contains_box(&r, &l).expect("guard checked"),
         )),
-        // Array operands claim && / @> / <@ before the inet / JSON
-        // interpretations: ARRAY[1,2] && ARRAY[2,3] is the overlap
-        // test, ARRAY[1,2,3] @> ARRAY[2] the containment test.
-        // an array kept as element text, beside its kind or an array literal
+        // Array operands claim && / @> / <@ before the inet / JSON interpretations: ARRAY[1,2] &&
+        // ARRAY[2,3] is the overlap test, ARRAY[1,2,3] @> ARRAY[2] the containment test. an array
+        // kept as element text, beside its kind or an array literal
         BinOp::JsonContains | BinOp::JsonContainedBy | BinOp::InetOverlap
             if let Some((a, b)) = super::elem_array_calls::operands(&l, &r) =>
         {
@@ -1435,9 +1427,8 @@ fn apply_native(
         // v7.37.6-A `<@` reuses `@>` with swapped args.
         BinOp::JsonContainedBy => crate::json::contains(&r, &l),
         BinOp::JsonKeyExists => crate::json::key_exists(&l, &r),
-        // v7.39 (read01 geo_ops.c part 2) — `point ?| point`: vertically
-        // aligned (equal x under the geometric epsilon), ahead of the
-        // JSONB keys-any interpretation.
+        // v7.39 (read01 geo_ops.c part 2) — `point ?| point`: vertically aligned (equal x under the
+        // geometric epsilon), ahead of the JSONB keys-any interpretation.
         BinOp::JsonKeysAny if matches!(l, Value::Point(_)) && matches!(r, Value::Point(_)) => {
             let (Value::Point(a), Value::Point(b)) = (&l, &r) else {
                 unreachable!()
@@ -1474,9 +1465,8 @@ fn apply_native(
                 }
             ),
         }),
-        // range `<<` / `>>` — strictly left / right of. Claims the operator
-        // ahead of the bitstring / integer-shift / inet interpretations when
-        // both operands are ranges.
+        // range `<<` / `>>` — strictly left / right of. Claims the operator ahead of the bitstring
+        // / integer-shift / inet interpretations when both operands are ranges.
         BinOp::InetContainedBy | BinOp::InetContains
             if matches!(l, Value::Range { .. }) && matches!(r, Value::Range { .. }) =>
         {
@@ -1588,12 +1578,11 @@ fn apply_binary_calendar(
             _ => None,
         }
     };
-    // PG resolves `<temporal> - <unknown-type string literal>` to the
-    // same-type difference (date-date→int days, ts-ts/time-time/interval-
-    // interval→interval; `date - '5 days'` is a date-date parse error in PG,
-    // not date-interval). Coerce the Text operand to the temporal operand's
-    // type before the arms below. Only `-` is unambiguous this way — `+`
-    // stays a "not unique" error, matching PG.
+    // PG resolves `<temporal> - <unknown-type string literal>` to the same-type difference
+    // (date-date→int days, ts-ts/time-time/interval- interval→interval; `date - '5 days'` is a
+    // date-date parse error in PG, not date-interval). Coerce the Text operand to the temporal
+    // operand's type before the arms below. Only `-` is unambiguous this way — `+` stays a "not
+    // unique" error, matching PG.
     if op == BinOp::Sub {
         let temporal_dt = |v: &Value| match v.data_type() {
             Some(
@@ -6281,6 +6270,17 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
         }
         (Value::IntervalArray(a), Value::IntervalArray(b)) => {
             return cmp_result(op, array_value_cmp(a, b, interval_span_cmp));
+        }
+        // each element by its own type's order
+        (Value::ElemArray(e, a), Value::ElemArray(f, b)) if e == f => {
+            let by_type = |x: &alloc::string::String, y: &alloc::string::String| {
+                let (x, y) = (
+                    crate::elem_arrays::element(*e, x),
+                    crate::elem_arrays::element(*e, y),
+                );
+                crate::orderby::value_cmp(&x, &y)
+            };
+            return cmp_result(op, array_value_cmp(a, b, by_type));
         }
         // v7.37.17 — INET / CIDR comparison (=/<> and ordering). PG
         // `network_cmp`: family first (IPv4 < IPv6), then the common

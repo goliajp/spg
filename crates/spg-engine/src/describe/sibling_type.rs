@@ -214,11 +214,18 @@ pub(crate) fn upgrade_name_array(
         .filter(|e| !untyped(e))
         .filter_map(|e| super::describe_expr(e, cols).map(|s| s.ty))
         .collect();
-    if resolved(&types) != Some(DataType::Name) {
+    // the element types kept as text that a text array cannot tell apart
+    let elem = match resolved(&types) {
+        Some(t @ (DataType::Name | DataType::Vector { .. } | DataType::Hstore)) => {
+            spg_storage::ArrayElem::of_scalar(t)
+        }
+        _ => None,
+    };
+    let Some(elem) = elem else {
         return v;
-    }
+    };
     let items = xs
         .iter()
         .map(|x| x.as_ref().map(|s| alloc::string::String::from(&**s)));
-    crate::elem_arrays::from_items(spg_storage::ArrayElem::Name, items.collect()).unwrap_or(v)
+    crate::elem_arrays::from_items(elem, items.collect()).unwrap_or(v)
 }

@@ -29,6 +29,7 @@ fn has_user_type(c: &ColumnSchema) -> bool {
         || c.user_composite_type.is_some()
         || c.record_fields.is_some()
         || matches!(c.ty, DataType::Vector { .. } | DataType::Hstore)
+        || matches!(c.ty, DataType::ElemArray(e) if matches!(e.scalar(), DataType::Vector { .. } | DataType::Hstore))
 }
 
 /// Each column's type on the wire, where the catalog knows better than the

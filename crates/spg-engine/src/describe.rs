@@ -733,13 +733,11 @@ pub(crate) fn describe_output_expr(
         return described;
     };
     match described {
-        // The static answer stands when it names a type the value's own
-        // encoding also serves: several types share one value
-        // representation (`timestamp` / `timestamptz`, `json` / `jsonb`,
-        // `bit` / `varbit`), and there the value cannot tell them apart but
-        // the static rules can.
-        // a numeric keeps its precision only where a value passes through
-        // unchanged, which of the calls only the conditional family does
+        // The static answer stands when it names a type the value's own encoding also serves:
+        // several types share one value representation (`timestamp` / `timestamptz`, `json` /
+        // `jsonb`, `bit` / `varbit`), and there the value cannot tell them apart but the static
+        // rules can. a numeric keeps its precision only where a value passes through unchanged,
+        // which of the calls only the conditional family does
         Some(mut sh)
             if matches!(sh.ty, DataType::Numeric { .. }) && !sibling_type::passes_through(e) =>
         {
@@ -898,9 +896,8 @@ pub(crate) fn describe_expr_in(
                 nullable: inner.nullable,
             })
         }
-        // a function call's type, which the wire advertises, by its name
-        // an unaliased call is named after the function (`count`), as the
-        // executed RowDescription names it
+        // a function call's type, which the wire advertises, by its name an unaliased call is named
+        // after the function (`count`), as the executed RowDescription names it
         Expr::FunctionCall { name, args, syntax } => {
             function_return_shape(name, args, schema_cols)
                 .map(|mut sh| {
@@ -1496,6 +1493,9 @@ fn function_return_shape(
                 Some(DataType::Bytes) => DataType::BytesArray,
                 Some(DataType::Interval) => DataType::IntervalArray,
                 Some(DataType::Name) => DataType::ElemArray(spg_storage::ArrayElem::Name),
+                Some(t @ (DataType::Vector { .. } | DataType::Hstore)) => {
+                    spg_storage::ArrayElem::of_scalar(t).map_or(DataType::TextArray, DataType::ElemArray)
+                }
                 // arrays stack into one more dimension
                 Some(DataType::IntArray) => DataType::IntArray2D,
                 Some(DataType::BigIntArray) => DataType::BigIntArray2D,

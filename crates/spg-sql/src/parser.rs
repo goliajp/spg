@@ -2122,12 +2122,10 @@ impl Parser {
                         } else if opt.eq_ignore_ascii_case("verbose")
                             || opt.eq_ignore_ascii_case("format")
                         {
-                            // v7.37.22 — accept-but-no-op the remaining
-                            // PG options so EXPLAIN-using clients
-                            // (pgAdmin / DataGrip) don't see syntax
-                            // errors. FORMAT takes a value (text /
-                            // json / yaml / xml); skip the next token
-                            // if it's an ident.
+                            // v7.37.22 — accept-but-no-op the remaining PG options so EXPLAIN-using
+                            // clients (pgAdmin / DataGrip) don't see syntax errors. FORMAT takes a
+                            // value (text / json / yaml / xml); skip the next token if it's an
+                            // ident.
                             if opt.eq_ignore_ascii_case("format") {
                                 if let Token::Ident(v) | Token::QuotedIdent(v) = self.peek().clone()
                                 {
@@ -2183,10 +2181,9 @@ impl Parser {
                     self.advance();
                     analyze = true;
                 }
-                // v7.39 (round 224) — the body may open with WITH (CTEs);
-                // route through the same CTE-then-SELECT path the top-level
-                // WITH statement uses. v7.39 (round 225) — DML bodies parse
-                // too (PG explains INSERT / UPDATE / DELETE).
+                // v7.39 (round 224) — the body may open with WITH (CTEs); route through the same
+                // CTE-then-SELECT path the top-level WITH statement uses. v7.39 (round 225) — DML
+                // bodies parse too (PG explains INSERT / UPDATE / DELETE).
                 let inner = match self.peek().clone() {
                     Token::Ident(s) if s.eq_ignore_ascii_case("with") => {
                         self.advance();
@@ -2229,9 +2226,8 @@ impl Parser {
             }
             Token::Create => self.parse_create_stmt(),
             Token::Insert => self.parse_insert_stmt(false),
-            // MySQL `DESCRIBE t` / `DESC t` — the SHOW COLUMNS
-            // spelling; route to the same handler. DESC is the
-            // reserved ORDER BY token, so it gets its own arm.
+            // MySQL `DESCRIBE t` / `DESC t` — the SHOW COLUMNS spelling; route to the same handler.
+            // DESC is the reserved ORDER BY token, so it gets its own arm.
             Token::Ident(s)
                 if s.eq_ignore_ascii_case("describe")
                     && matches!(
@@ -2253,10 +2249,9 @@ impl Parser {
                 let table = self.expect_relation_name()?;
                 Ok(Statement::ShowColumns(table))
             }
-            // `COPY table [(cols)] TO STDOUT` — the export half of
-            // pg_dump's COPY pair (the FROM stdin half rides the
-            // embed import path). Options need a format design and
-            // error honestly.
+            // `COPY table [(cols)] TO STDOUT` — the export half of pg_dump's COPY pair (the FROM
+            // stdin half rides the embed import path). Options need a format design and error
+            // honestly.
             Token::Ident(s)
                 if s.eq_ignore_ascii_case("copy")
                     && matches!(
@@ -2423,10 +2418,9 @@ impl Parser {
                     options,
                 })
             }
-            // MySQL `REPLACE INTO t …` — delete-then-insert upsert.
-            // Shares the INSERT body; the replace flag lowers it
-            // onto ON CONFLICT DO UPDATE with an empty assignment
-            // list (engine: replace the whole row).
+            // MySQL `REPLACE INTO t …` — delete-then-insert upsert. Shares the INSERT body; the
+            // replace flag lowers it onto ON CONFLICT DO UPDATE with an empty assignment list
+            // (engine: replace the whole row).
             Token::Ident(s)
                 if s.eq_ignore_ascii_case("replace")
                     && matches!(self.tokens.get(self.pos + 1), Some(Token::Into)) =>
@@ -16173,6 +16167,11 @@ impl Parser {
                     ColumnTypeName::VarbitArray
                 }
                 ColumnTypeName::Name => ColumnTypeName::NameArray,
+                ColumnTypeName::Vector { dim, encoding } => {
+                    self.elem_len = (dim > 0).then_some(dim);
+                    ColumnTypeName::VectorArray(encoding)
+                }
+                ColumnTypeName::Hstore => ColumnTypeName::HstoreArray,
                 ColumnTypeName::Xml => ColumnTypeName::XmlArray,
                 ColumnTypeName::Money => ColumnTypeName::MoneyArray,
                 ColumnTypeName::Reg(name) => ColumnTypeName::RegArray(name),
@@ -20949,6 +20948,7 @@ impl Parser {
                 CastTarget::Bytea => Some(CastTarget::Named("bytea_array".to_string())),
                 CastTarget::Interval => Some(CastTarget::Named("interval_array".to_string())),
                 CastTarget::Float => Some(CastTarget::Named("float_array".to_string())),
+                CastTarget::Vector => Some(CastTarget::Named("vector_array".to_string())),
                 CastTarget::Named(name) => {
                     let mut a = name.clone();
                     a.push_str("_array");
