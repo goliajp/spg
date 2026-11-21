@@ -802,6 +802,36 @@ mod xml_calls;
 mod xml_table;
 pub use script::parse_statements;
 
+/// The array type a postfix `[]` makes of the cast target `target`, when
+/// the target's own arm has not already made it (`::bool[]`, `::numeric[]`).
+pub(super) fn array_of(target: &CastTarget) -> Option<CastTarget> {
+    match target {
+        CastTarget::Bool => Some(CastTarget::Named("bool_array".to_string())),
+        CastTarget::Date => Some(CastTarget::Named("date_array".to_string())),
+        // v7.39 (round 326, V43) — the two temporal types stay
+        // distinct. Both used to widen to `timestamptz_array`, so
+        // `::timestamp[]` named the wrong target in its own error
+        // message and lost the zone-less identity on the way.
+        CastTarget::Timestamp => Some(CastTarget::Named("timestamp_array".to_string())),
+        CastTarget::Timestamptz => Some(CastTarget::Named("timestamptz_array".to_string())),
+        CastTarget::Uuid => Some(CastTarget::Named("uuid_array".to_string())),
+        CastTarget::Json | CastTarget::Jsonb => Some(CastTarget::Named("jsonb_array".to_string())),
+        CastTarget::Bytea => Some(CastTarget::Named("bytea_array".to_string())),
+        CastTarget::Interval => Some(CastTarget::Named("interval_array".to_string())),
+        CastTarget::Float => Some(CastTarget::Named("float_array".to_string())),
+        CastTarget::Vector => Some(CastTarget::Named("vector_array".to_string())),
+        CastTarget::Named(name) => {
+            let mut a = name.clone();
+            a.push_str("_array");
+            Some(CastTarget::Named(a))
+        }
+        // Int / BigInt / Text / Vector / TsVector / TsQuery /
+        // RegType / RegClass / TextArray / IntArray /
+        // BigIntArray already finalised — leave as is.
+        _ => None,
+    }
+}
+
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
@@ -16115,14 +16145,7 @@ impl Parser {
         // postfix `[]` widens the base type to its array type
         if internal_array || matches!(self.peek(), Token::LBracket) {
             if !internal_array {
-                self.advance();
-                if !matches!(self.peek(), Token::RBracket) {
-                    return Err(self.err(alloc::format!(
-                        "TEXT[] takes no dimension; got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
+                self.array_bound()?;
             }
             ty = match ty {
                 ColumnTypeName::Text => ColumnTypeName::TextArray,
@@ -16178,29 +16201,10 @@ impl Parser {
                     return Err(self.err(alloc::format!("{other:?}[] not yet supported")));
                 }
             };
-            // a second `[]` widens a few element types to 2D
-            if matches!(self.peek(), Token::LBracket) {
-                self.advance();
-                if !matches!(self.peek(), Token::RBracket) {
-                    return Err(self.err(alloc::format!(
-                        "TYPE[][] second dimension takes no size; got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                ty = match ty {
-                    ColumnTypeName::IntArray => ColumnTypeName::IntArray2D,
-                    ColumnTypeName::BigIntArray => ColumnTypeName::BigIntArray2D,
-                    ColumnTypeName::TextArray => ColumnTypeName::TextArray2D,
-                    // v7.39 (read01 round 75) — bool[][].
-                    ColumnTypeName::BoolArray => ColumnTypeName::BoolArray2D,
-                    other => {
-                        return Err(self.err(alloc::format!(
-                            "v7.17 2D arrays support INT[][] / BIGINT[][] / \
-                             TEXT[][] only; got {other:?}"
-                        )));
-                    }
-                };
+            // a further dimension, or a size in any, is the same array type
+            // (`int[][]`, `numeric[3][3]`), as PostgreSQL ignores both
+            while matches!(self.peek(), Token::LBracket) {
+                self.array_bound()?;
             }
         }
         Ok((
@@ -20927,49 +20931,14 @@ impl Parser {
                 });
             }
         };
-        // v7.37.5 ship triage — postfix `[]` widens a scalar cast
-        // target to its array sibling. Closed-enum arms (Bool /
-        // SmallInt / Numeric / Float / Date / …) didn't carry the
-        // explicit widening that Text / Int / BigInt did, so
-        // `::BOOL[]` / `::NUMERIC[]` etc. surfaced as a parse
-        // error. The widening here mirrors the per-arm Text /
-        // Int / BigInt logic above + folds the new ζ-A first-class
-        // types through `CastTarget::Named("<ty>_array")`.
         if matches!(self.peek(), Token::LBracket)
             && matches!(self.tokens.get(self.pos + 1), Some(Token::RBracket))
+            && !schema::is_array(&target)
+            && let Some(w) = array_of(&target)
         {
-            let widened = match &target {
-                CastTarget::Bool => Some(CastTarget::Named("bool_array".to_string())),
-                CastTarget::Date => Some(CastTarget::Named("date_array".to_string())),
-                // v7.39 (round 326, V43) — the two temporal types stay
-                // distinct. Both used to widen to `timestamptz_array`, so
-                // `::timestamp[]` named the wrong target in its own error
-                // message and lost the zone-less identity on the way.
-                CastTarget::Timestamp => Some(CastTarget::Named("timestamp_array".to_string())),
-                CastTarget::Timestamptz => Some(CastTarget::Named("timestamptz_array".to_string())),
-                CastTarget::Uuid => Some(CastTarget::Named("uuid_array".to_string())),
-                CastTarget::Json | CastTarget::Jsonb => {
-                    Some(CastTarget::Named("jsonb_array".to_string()))
-                }
-                CastTarget::Bytea => Some(CastTarget::Named("bytea_array".to_string())),
-                CastTarget::Interval => Some(CastTarget::Named("interval_array".to_string())),
-                CastTarget::Float => Some(CastTarget::Named("float_array".to_string())),
-                CastTarget::Vector => Some(CastTarget::Named("vector_array".to_string())),
-                CastTarget::Named(name) => {
-                    let mut a = name.clone();
-                    a.push_str("_array");
-                    Some(CastTarget::Named(a))
-                }
-                // Int / BigInt / Text / Vector / TsVector / TsQuery /
-                // RegType / RegClass / TextArray / IntArray /
-                // BigIntArray already finalised — leave as is.
-                _ => None,
-            };
-            if let Some(w) = widened {
-                self.advance();
-                self.advance();
-                return Ok(w);
-            }
+            self.advance();
+            self.advance();
+            return Ok(w);
         }
         Ok(target)
     }

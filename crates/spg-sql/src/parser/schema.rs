@@ -34,6 +34,19 @@ impl Parser {
         }))
     }
 
+    /// `[]` or `[n]` after an array's element type: the size is ignored.
+    pub(super) fn array_bound(&mut self) -> Result<(), ParseError> {
+        self.advance();
+        if matches!(self.peek(), Token::Integer(_)) {
+            self.advance();
+        }
+        if !matches!(self.peek(), Token::RBracket) {
+            return Err(self.err(alloc::format!("expected `]`, got {:?}", self.peek())));
+        }
+        self.advance();
+        Ok(())
+    }
+
     /// A cast target, schema-qualified or not. `pg_catalog.X` is the
     /// built-in X (pg_dump qualifies every cast: `::pg_catalog.regproc`);
     /// a built-in otherwise matches on its bare name, as does `public.X`.
@@ -60,7 +73,24 @@ impl Parser {
             Token::Interval => Some(String::from("interval")),
             _ => None,
         };
-        let target = self.parse_cast_target_bare()?;
+        let mut target = self.parse_cast_target_bare()?;
+        // a further dimension, or a size in any, names the same array type (`::int[3][]`)
+        while matches!(self.peek(), Token::LBracket) {
+            let width = match (self.tokens.get(self.pos + 1), self.tokens.get(self.pos + 2)) {
+                (Some(Token::RBracket), _) => 2,
+                (Some(Token::Integer(_)), Some(Token::RBracket)) => 3,
+                _ => break,
+            };
+            if !is_array(&target) {
+                let Some(array) = array_of_target(&target) else {
+                    break;
+                };
+                target = array;
+            }
+            for _ in 0..width {
+                self.advance();
+            }
+        }
         Ok(match (schema, target) {
             (Some(s), target) if s.eq_ignore_ascii_case("pg_catalog") => target,
             // an extension's type is the built-in (`halfvec`, `vector(3)`)
@@ -92,5 +122,23 @@ impl Parser {
             }
             (_, target) => target,
         })
+    }
+}
+
+pub(super) fn is_array(t: &CastTarget) -> bool {
+    match t {
+        CastTarget::TextArray | CastTarget::IntArray | CastTarget::BigIntArray => true,
+        CastTarget::Named(n) => n.ends_with("_array"),
+        _ => false,
+    }
+}
+
+/// The array type of the scalar cast target `t`.
+fn array_of_target(t: &CastTarget) -> Option<CastTarget> {
+    match t {
+        CastTarget::Int => Some(CastTarget::IntArray),
+        CastTarget::BigInt => Some(CastTarget::BigIntArray),
+        CastTarget::Text => Some(CastTarget::TextArray),
+        other => super::array_of(other),
     }
 }

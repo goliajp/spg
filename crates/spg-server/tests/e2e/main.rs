@@ -39,6 +39,7 @@ mod e2e_analysis_time_errors_900;
     clippy::uninlined_format_args
 )]
 mod e2e_application_name;
+mod e2e_array_2d_upgrade_920;
 mod e2e_array_agg_of_arrays_920;
 mod e2e_array_bounds_920;
 mod e2e_array_columns_920;

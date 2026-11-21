@@ -1,22 +1,5 @@
-//! v7.39 (read01 round 75) — `bool[][]`: the one typed 2-D array SPG needs.
-//!
-//! Round 73 left this as a residual and called it "only the type NAME is wrong".
-//! **That was wrong, and measuring it is what showed it.** The value is wrong
-//! too:
-//!
-//!     SELECT (ARRAY[ARRAY[true,false]])::text;
-//!     PG:   {{t,f}}
-//!     SPG:  {{true,false}}
-//!
-//! And the two requirements CANNOT both be met by a text-backed 2-D array:
-//! rendering the whole array wants `t`, while subscripting a cell to text wants
-//! `false`. Whichever string you store, one of them is wrong. A typed variant is
-//! not decoration here — it is the only correct representation.
-//!
-//! BOOL is the ONLY element type with this problem: it is the one whose ARRAY
-//! rendering differs from its scalar rendering. Dates, uuids, numerics and text
-//! render the same either way — verified against PG before adding anything — so
-//! `bool[][]` is the only typed 2-D variant SPG has to carry.
+//! A `bool[][]` matrix: it renders `{{t,f}}` as a whole while a cell read
+//! to text is `false`, as in PostgreSQL 18.6, and it survives a snapshot.
 
 use spg_engine::{Engine, QueryResult};
 
@@ -93,10 +76,9 @@ fn a_bool_matrix_survives_a_snapshot() {
     );
     let bytes = e.snapshot();
     let cat = spg_storage::Catalog::deserialize(&bytes).unwrap();
-    let t = cat.get("m").unwrap();
-    let cell = &t.rows()[0].values[1];
-    assert!(
-        matches!(cell, spg_storage::Value::BoolArray2D(rows) if rows.len() == 2 && rows[0][1] == Some(false)),
-        "{cell:?}"
+    let mut restored = Engine::restore(cat);
+    assert_eq!(
+        crate::e2e_fk_internal_triggers_920::run(&mut restored, "SELECT g, g[1][2] FROM m"),
+        "{{t,f},{f,t}}|f"
     );
 }
