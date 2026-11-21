@@ -138,6 +138,7 @@ mod procedure;
 mod role_deps;
 mod routine_defaults;
 mod routine_pseudo;
+mod row_stars;
 mod schema_acl;
 mod session_scope;
 mod temp_numbers;
@@ -2385,8 +2386,7 @@ impl Engine {
     /// transactions, locks, cached plans) are replaced; sessions, counters
     /// and configuration stay.
     ///
-    /// # Errors
-    /// `buf` is not a snapshot [`Self::restore_envelope`] reads.
+    /// # Errors `buf` is not a snapshot [`Self::restore_envelope`] reads.
     pub fn install_snapshot(&mut self, buf: &[u8]) -> Result<(), EngineError> {
         let mut fresh = Self::restore_envelope(buf)?;
         let restored = &mut *fresh.world;
@@ -3465,8 +3465,7 @@ impl Engine {
         }
     }
 
-    /// v7.39 (round 598) — mutable access to the base catalog, for the
-    /// recursive-CTE loop.
+    /// v7.39 (round 598) — mutable access to the base catalog, for the recursive-CTE loop.
     ///
     /// It built a whole `Engine` per iteration to hold the working set:
     /// `Engine::restore` initialises 82 fields, and a counting allocator put

@@ -525,6 +525,7 @@ impl Engine {
         self.cast_zone_free_operands(stmt);
         // the constant parts of every predicate are evaluated once, here: a cast on
         // a literal cost an index seek (`WHERE id = 7::int` scanned, 23x slower)
+        crate::row_stars::expand(self.active_catalog(), stmt);
         crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
         crate::constfold::fold_statement(stmt);
         crate::implicit_alias::bind_implicit_aliases(stmt);
@@ -1396,10 +1397,9 @@ impl Engine {
                 "prepared statement \"{name}\" already exists"
             )));
         }
-        // PG refuses a PREPARE whose parameter is deduced as two types
-        // (`$4` in a bigint column and in `CASE WHEN $4 > 0`), but only
-        // when the type was not declared: sqlx always declares, and a
-        // declared parameter runs on PG.
+        // PG refuses a PREPARE whose parameter is deduced as two types (`$4` in a bigint column and
+        // in `CASE WHEN $4 > 0`), but only when the type was not declared: sqlx always declares,
+        // and a declared parameter runs on PG.
         if let Some((n, first, second)) =
             crate::describe::conflicting_parameter_deductions(&body, self.active_catalog())
             && param_types.get((n as usize).saturating_sub(1)).is_none()

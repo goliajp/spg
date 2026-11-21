@@ -209,8 +209,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
         Expr::Binary { lhs, op, rhs } if let Some(s) = promote::render(lhs, *op, rhs, cx) => {
             wrap(s, cx, e, parent)
         }
-        // `||` types its literal as a comparison does: an index key `(a || 'x')`
-        // is `((a || 'x'::text))` in both forms
+        // `||` types its literal as a comparison does: key `(a || 'x')` is `((a || 'x'::text))`
         Expr::Binary { lhs, op, rhs }
             if matches!(
                 op,
@@ -334,7 +333,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             )
         }
         // a call in SQL's own syntax; an argument is analysed like any
-        // operand (`COALESCE(a, 'z'::text)`); four calls PG writes in capitals
+        // operand (`COALESCE(a, 'z'::text)`); five calls PG writes in capitals
         Expr::FunctionCall { syntax, name, args }
             if let Some(s) = sql_syntax::render_sql(*syntax, name, args, cx) =>
         {
@@ -347,6 +346,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 "nullif" => "NULLIF",
                 "greatest" => "GREATEST",
                 "least" => "LEAST",
+                "row" => "ROW",
                 other if spg_sql::namespace::is_qualified(other) => &format!(
                     "{}.{}",
                     crate::eval::strings::pg_quote_ident(spg_sql::namespace::schema_of(other)),

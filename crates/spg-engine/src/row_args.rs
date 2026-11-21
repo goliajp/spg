@@ -52,7 +52,8 @@ impl Engine {
             "anycompatible",
             "anycompatiblenonarray",
         ];
-        if spg_sql::namespace::is_qualified(lowered) {
+        // a row constructor takes any value, a row too (`ROW(t)` is one field)
+        if spg_sql::namespace::is_qualified(lowered) || lowered == "row" {
             return None;
         }
         // a name a column takes is that column

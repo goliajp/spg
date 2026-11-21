@@ -2705,9 +2705,8 @@ impl Engine {
             )));
         }
         if let Some(ty) = gin_expr_kind {
-            // The expression's own type picks the posting-list shape.
-            // `column_position` still names the expression's leading
-            // column so the catalog stays well-formed; the ENTRIES come
+            // The expression's own type picks the posting-list shape. `column_position` still names
+            // the expression's leading column so the catalog stays well-formed; the ENTRIES come
             // from `expr_index::refresh` below, never from that column.
             let anchor = stmt.column.clone();
             match ty {
@@ -2738,10 +2737,8 @@ impl Engine {
             match stmt.method {
                 IndexMethod::BTree => {
                     table.add_index(stmt.name.clone(), &stmt.column)?;
-                    // v7.38 P0 元机制 A — index has been pushed onto
-                    // the table's index vector. Tests use this point
-                    // to race a sealed index against a concurrent
-                    // read.
+                    // v7.38 P0 元机制 A — index has been pushed onto the table's index vector. Tests
+                    // use this point to race a sealed index against a concurrent read.
                     crate::injection_point!("index_build_post_seal", &stmt.name);
                 }
                 IndexMethod::Hnsw => {
@@ -5110,6 +5107,7 @@ impl Engine {
         // configuration it names is bound.
         let mut body = s.body;
         self.expand_view_wildcards(&mut body)?;
+        crate::row_stars::expand_select(self.active_catalog(), &mut body);
         crate::qualify::bind_relations(&mut body, self.active_catalog());
         view_routines::bind_routines(&mut body, self.active_catalog());
         self.bind_ts_configs(&mut body);
@@ -5840,6 +5838,7 @@ impl Engine {
         // stored as PostgreSQL analyses it: `*` expanded, names bound
         let mut mat_body = s.body.clone();
         self.expand_view_wildcards(&mut mat_body)?;
+        crate::row_stars::expand_select(self.active_catalog(), &mut mat_body);
         self.bind_ts_configs(&mut mat_body);
         view_routines::bind_routines(&mut mat_body, self.active_catalog());
         let body_repr = alloc::format!("{}", spg_sql::ast::Statement::Select(mat_body));

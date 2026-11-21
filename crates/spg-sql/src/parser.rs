@@ -2432,10 +2432,9 @@ impl Parser {
                 // v7.38 轴 4 / v7.39 (read01 round 118, B3) — PG-standard
                 // `BEGIN [WORK|TRANSACTION] [ISOLATION LEVEL …] [READ ONLY|WRITE]
                 // [[NOT] DEFERRABLE]`. The optional WORK/TRANSACTION noise word
-                // is consumed first, then the trailing modes — including the
-                // case where `ISOLATION LEVEL …` follows BEGIN directly (no
-                // WORK/TRANSACTION). The explicit level, when present, rides the
-                // statement so `exec_begin` applies it for this transaction.
+                // is consumed first, then the trailing modes — including the case where `ISOLATION
+                // LEVEL …` follows BEGIN directly (no WORK/TRANSACTION). The explicit level, when
+                // present, rides the statement so `exec_begin` applies it for this transaction.
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("work") || s.eq_ignore_ascii_case("transaction"))
                 {
                     self.advance();
@@ -20493,7 +20492,14 @@ impl Parser {
                 if matches!(self.peek(), Token::Select) || is_with {
                     self.parse_paren_scalar_subquery(is_with)
                 } else {
-                    let e = self.parse_expr(0)?;
+                    let mut e = self.parse_row_item()?;
+                    // `(t.*)` alone is no row constructor but the whole row `t`
+                    if crate::ast::is_row_star(&e)
+                        && !matches!(self.peek(), Token::Comma)
+                        && let Expr::FunctionCall { args, .. } = &mut e
+                    {
+                        e = args.remove(0);
+                    }
                     // `(a, b, …)` — a row constructor. Valid only
                     // in front of a comparison operator or [NOT]
                     // IN; both expand at parse time (lexicographic
@@ -20502,7 +20508,7 @@ impl Parser {
                         let mut row = alloc::vec![e];
                         while matches!(self.peek(), Token::Comma) {
                             self.advance();
-                            row.push(self.parse_expr(0)?);
+                            row.push(self.parse_row_item()?);
                         }
                         if !matches!(self.peek(), Token::RParen) {
                             return Err(self.err(alloc::format!(
@@ -21244,6 +21250,34 @@ impl Parser {
             && matches!(self.tokens.get(self.pos + 1), Some(Token::RBracket))
     }
 
+    /// One entry of a row constructor: `t.*` there is every column of `t`
+    /// (marked `__record_expand(t)`, as a select item's `(x).*` is), any
+    /// other expression itself.
+    fn parse_row_item(&mut self) -> Result<Expr, ParseError> {
+        if let Token::Ident(q) | Token::QuotedIdent(q) = self.peek().clone()
+            && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
+            && matches!(self.tokens.get(self.pos + 2), Some(Token::Star))
+            && matches!(
+                self.tokens.get(self.pos + 3),
+                Some(Token::Comma | Token::RParen)
+            )
+        {
+            let token = crate::ast::SrcToken::at(self.pos);
+            (0..3).for_each(|_| _ = self.advance());
+            let whole = Expr::Column(ColumnName {
+                qualifier: None,
+                name: q,
+                token,
+            });
+            return Ok(Expr::FunctionCall {
+                syntax: CallSyntax::Written,
+                name: String::from(crate::ast::ROW_STAR),
+                args: alloc::vec![whole],
+            });
+        }
+        self.parse_expr(0)
+    }
+
     /// Parse the operator tail after a `(a, b, …)` row constructor
     /// and expand at parse time. `=` is the conjunction of element
     /// equalities; `<>` its negation; the order operators expand
@@ -21251,49 +21285,9 @@ impl Parser {
     /// equalities. Anything else (a bare row value, a subquery
     /// RHS) errors honestly — SPG has no composite runtime value.
     fn parse_row_comparison_tail(&mut self, row: Vec<Expr>) -> Result<Expr, ParseError> {
-        fn row_eq(lhs: &[Expr], rhs: &[Expr]) -> Expr {
-            let mut it = lhs.iter().zip(rhs.iter()).map(|(l, r)| Expr::Binary {
-                lhs: Box::new(l.clone()),
-                op: BinOp::Eq,
-                rhs: Box::new(r.clone()),
-            });
-            let first = it.next().expect("row has at least two elements");
-            it.fold(first, |acc, e| Expr::Binary {
-                lhs: Box::new(acc),
-                op: BinOp::And,
-                rhs: Box::new(e),
-            })
-        }
-        // Lexicographic (a,b) OP (c,d):
-        //   a STRICT c OR (a = c AND (b OP d))  — recursing right.
-        fn row_lex(lhs: &[Expr], rhs: &[Expr], strict: BinOp, last: BinOp) -> Expr {
-            if lhs.len() == 1 {
-                return Expr::Binary {
-                    lhs: Box::new(lhs[0].clone()),
-                    op: last,
-                    rhs: Box::new(rhs[0].clone()),
-                };
-            }
-            let head_strict = Expr::Binary {
-                lhs: Box::new(lhs[0].clone()),
-                op: strict,
-                rhs: Box::new(rhs[0].clone()),
-            };
-            let head_eq = Expr::Binary {
-                lhs: Box::new(lhs[0].clone()),
-                op: BinOp::Eq,
-                rhs: Box::new(rhs[0].clone()),
-            };
-            Expr::Binary {
-                lhs: Box::new(head_strict),
-                op: BinOp::Or,
-                rhs: Box::new(Expr::Binary {
-                    lhs: Box::new(head_eq),
-                    op: BinOp::And,
-                    rhs: Box::new(row_lex(&lhs[1..], &rhs[1..], strict, last)),
-                }),
-            }
-        }
+        let row_eq = |lhs: &[Expr], rhs: &[Expr]| {
+            crate::ast::row_comparison(lhs, BinOp::Eq, rhs).expect("rows of one length")
+        };
         let negated_in = if matches!(self.peek(), Token::Not)
             && matches!(self.tokens.get(self.pos + 1), Some(Token::In))
         {
@@ -21520,10 +21514,10 @@ impl Parser {
                 subquery: Box::new(s),
             });
         }
-        let mut rhs = alloc::vec![self.parse_expr(0)?];
+        let mut rhs = alloc::vec![self.parse_row_item()?];
         while matches!(self.peek(), Token::Comma) {
             self.advance();
-            rhs.push(self.parse_expr(0)?);
+            rhs.push(self.parse_row_item()?);
         }
         if !matches!(self.peek(), Token::RParen) {
             return Err(self.err(alloc::format!(
@@ -21532,19 +21526,25 @@ impl Parser {
             )));
         }
         self.advance();
+        // a `t.*` among them is expanded once its columns are known, and
+        // the comparison then (see `row_comparison`)
+        if row.iter().chain(&rhs).any(crate::ast::is_row_star) {
+            let call = |args| Expr::FunctionCall {
+                syntax: CallSyntax::Written,
+                name: String::from("row"),
+                args,
+            };
+            return Ok(Expr::Binary {
+                lhs: Box::new(call(row)),
+                op,
+                rhs: Box::new(call(rhs)),
+            });
+        }
         if rhs.len() != row.len() {
             // v7.39 (round 239) — PG's wording (42601).
             return Err(self.err("unequal number of entries in row expressions".to_string()));
         }
-        Ok(match op {
-            BinOp::Eq => row_eq(&row, &rhs),
-            BinOp::NotEq => maybe_not(row_eq(&row, &rhs), true),
-            BinOp::Lt => row_lex(&row, &rhs, BinOp::Lt, BinOp::Lt),
-            BinOp::LtEq => row_lex(&row, &rhs, BinOp::Lt, BinOp::LtEq),
-            BinOp::Gt => row_lex(&row, &rhs, BinOp::Gt, BinOp::Gt),
-            BinOp::GtEq => row_lex(&row, &rhs, BinOp::Gt, BinOp::GtEq),
-            _ => unreachable!("op restricted above"),
-        })
+        Ok(crate::ast::row_comparison(&row, op, &rhs).expect("op restricted above"))
     }
 
     /// `LIKE p ESCAPE 'c'` — rewrite the pattern so the custom
@@ -23664,7 +23664,7 @@ impl Parser {
                 let mut row_items = Vec::new();
                 if !matches!(self.peek(), Token::RParen) {
                     loop {
-                        row_items.push(self.parse_expr(0)?);
+                        row_items.push(self.parse_row_item()?);
                         match self.peek() {
                             Token::Comma => {
                                 self.advance();

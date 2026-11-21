@@ -22,6 +22,8 @@ mod dml_display;
 mod grant_scope;
 mod json_table;
 mod literal_display;
+mod row_compare;
+pub use row_compare::{ROW_STAR, is_row_star, row_comparison};
 mod sql_syntax_display;
 mod table_ref_display;
 mod xml_display;
@@ -479,8 +481,7 @@ pub enum Statement {
         if_exists: bool,
         force: bool,
     },
-    /// `CREATE DATABASE` / `DROP DATABASE`, which PG refuses inside a
-    /// transaction block.
+    /// `CREATE DATABASE` / `DROP DATABASE`, which PG refuses inside a transaction block.
     NoOpPreventedInTransaction {
         what: String,
         /// `LOCALE` / `LC_COLLATE`, which every text comparison follows.
@@ -490,8 +491,7 @@ pub enum Statement {
         /// `OWNER role`; `None` for the role running it.
         owner: Option<String>,
     },
-    /// `DROP AGGREGATE [IF EXISTS] name(argtypes)[, …] [CASCADE]`; `(*)`
-    /// is no argument types.
+    /// `DROP AGGREGATE [IF EXISTS] name(argtypes)[, …] [CASCADE]`; `(*)` is no argument types.
     DropAggregate {
         if_exists: bool,
         items: Vec<(String, Vec<String>)>,
