@@ -323,9 +323,7 @@ impl Table {
             }
             h.xmin = if h.xmin == from { to } else { h.xmin };
             h.xmax = if h.xmax == from { to } else { h.xmax };
-            if let Some(new_headers) = self.headers.set(pos, h) {
-                self.headers = new_headers;
-            }
+            self.set_header(pos, h);
         }
         let Some(at) = self.tx_write_tracks.iter().position(|t| t.version == from) else {
             return;
@@ -382,9 +380,7 @@ impl Table {
         let mut h = *self.headers.get(position).expect("marked above");
         if heap_only && h.xmax == xmax {
             h.flags |= crate::row_header::HEAP_HOT_UPDATED;
-            if let Some(new_headers) = self.headers.set(position, h) {
-                self.headers = new_headers;
-            }
+            self.set_header(position, h);
         }
         Ok(())
     }
@@ -429,6 +425,15 @@ impl Table {
         }
     }
 
+    /// Write the header of the row at `position`, in place where no other
+    /// handle shares that part of the headers: a statement writing many rows
+    /// copies each shared node once, not once per row.
+    fn set_header(&mut self, position: usize, h: crate::row_header::RowHeader) {
+        if let Some(cell) = self.headers.get_mut(position) {
+            *cell = h;
+        }
+    }
+
     /// Mark the row at `position` deleted by version `xmax`; it stays until
     /// vacuum reclaims it. Out of bounds is `Err(Corrupt)`; a row already
     /// tombstoned keeps its first deleter.
@@ -446,9 +451,7 @@ impl Table {
             return Ok(());
         }
         h.xmax = xmax;
-        if let Some(new_headers) = self.headers.set(position, h) {
-            self.headers = new_headers;
-        }
+        self.set_header(position, h);
         self.dead_rows += 1;
         // v7.38.2 (R2) — record the versioned tombstone (stable RowId).
         if xmax != 0 && xmax != crate::row_header::XMAX_ALIVE {
@@ -661,9 +664,7 @@ impl Table {
             if h.xmax == v {
                 h.xmax = crate::row_header::XMAX_ALIVE;
                 h.flags &= !crate::row_header::HEAP_HOT_UPDATED;
-                if let Some(new_headers) = self.headers.set(pos, h) {
-                    self.headers = new_headers;
-                }
+                self.set_header(pos, h);
                 self.dead_rows = self.dead_rows.saturating_sub(1);
             }
         }
@@ -674,9 +675,7 @@ impl Table {
             let mut h = *self.headers.get(pos).expect("rowid_at found the slot");
             if h.xmin == v {
                 h.xmax = crate::row_header::XMIN_FROZEN;
-                if let Some(new_headers) = self.headers.set(pos, h) {
-                    self.headers = new_headers;
-                }
+                self.set_header(pos, h);
                 self.dead_rows += 1;
             }
         }

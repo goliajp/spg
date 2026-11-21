@@ -70,6 +70,21 @@ pub(crate) fn table_is_row_expressible(t: &Table) -> bool {
         && !t.schema().name.starts_with(Catalog::INTERNAL_NAME_MARKER)
 }
 
+/// A row key as a map orders it: its values as index keys where each has
+/// one, else their printed form.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum KeyForm {
+    Keys(Vec<spg_storage::IndexKey>),
+    Printed(String),
+}
+
+impl KeyForm {
+    fn of(key: &[Value<'static>]) -> Self {
+        let keys: Option<Vec<_>> = key.iter().map(spg_storage::IndexKey::from_value).collect();
+        keys.map_or_else(|| Self::Printed(alloc::format!("{key:?}")), Self::Keys)
+    }
+}
+
 /// What transaction version `v` left behind in `tables` of `catalog`
 /// (its own catalog), as key-addressed changes.
 ///
@@ -125,11 +140,11 @@ fn net_changes<'a>(
             })?;
             deleted.push(project(&row.values));
         }
-        // the deleted keys by their printed form, so each new row finds its
-        // key in one look rather than a scan of them all
-        let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        // the deleted keys by an ordered form, so each new row finds its key
+        // in one look rather than a scan of them all; equality is checked after
+        let mut by_key: BTreeMap<KeyForm, Vec<usize>> = BTreeMap::new();
         for (i, d) in deleted.iter().enumerate() {
-            by_key.entry(alloc::format!("{d:?}")).or_default().push(i);
+            by_key.entry(KeyForm::of(d)).or_default().push(i);
         }
         let mut replaced = alloc::vec![false; deleted.len()];
         let mut changes = Vec::new();
@@ -139,7 +154,7 @@ fn net_changes<'a>(
                 continue;
             }
             let k = project(&row.values);
-            let found = by_key.get_mut(&alloc::format!("{k:?}")).and_then(|at| {
+            let found = by_key.get_mut(&KeyForm::of(&k)).and_then(|at| {
                 let j = at.iter().position(|&i| deleted[i] == k)?;
                 Some(at.swap_remove(j))
             });
