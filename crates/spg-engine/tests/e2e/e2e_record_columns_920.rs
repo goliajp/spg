@@ -1,0 +1,39 @@
+//! 9.2.0 — a view's, a materialized view's or a CREATE TABLE AS column of
+//! an anonymous row type is refused, as PostgreSQL 18.6 refuses it (42P16
+//! `column "r" has pseudo-type record`); a table's own row type is a type,
+//! and is taken. SPG made each relation. Expected values are PostgreSQL's.
+
+use crate::e2e_fk_internal_triggers_920::run;
+use spg_engine::Engine;
+
+fn pseudo(c: &str) -> String {
+    format!("ERROR:  42P16: column \"{c}\" has pseudo-type record")
+}
+
+#[test]
+fn a_relation_has_no_column_of_an_anonymous_row_type() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        ("CREATE TABLE u (a int, b text)", String::new()),
+        ("CREATE VIEW v1 AS SELECT row(1, 2) r", pseudo("r")),
+        ("CREATE VIEW v2 AS SELECT row(a, b) FROM u", pseudo("row")),
+        ("CREATE VIEW v3 AS SELECT (SELECT row(1, 2)) x", pseudo("x")),
+        ("CREATE TABLE t1 AS SELECT row(1, 2) r", pseudo("r")),
+        (
+            "CREATE MATERIALIZED VIEW m1 AS SELECT row(1, 2) r",
+            pseudo("r"),
+        ),
+        (
+            "CREATE VIEW v5 AS SELECT 1 a, row(1, 2) b UNION SELECT 2, row(3, 4)",
+            pseudo("b"),
+        ),
+        ("SELECT row(1, 2) r INTO t2", pseudo("r")),
+        ("CREATE VIEW v4 AS SELECT u FROM u", String::new()),
+        (
+            "SELECT count(*) FROM pg_class WHERE relname IN ('v1', 't1', 'm1', 't2')",
+            String::from("0"),
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}

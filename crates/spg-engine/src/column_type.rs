@@ -248,3 +248,19 @@ pub(crate) fn projected_user_type(
     }
     out
 }
+
+/// A relation's columns may not be of an anonymous row type: PostgreSQL
+/// 18.6 refuses a view's, a materialized view's or a CREATE TABLE AS
+/// column `ROW(1, 2)` makes (42P16 `column "r" has pseudo-type record`).
+pub(crate) fn refuse_record_columns(cols: &[ColumnSchema]) -> Result<(), EngineError> {
+    match cols
+        .iter()
+        .find(|c| c.record_fields.is_some() && c.user_composite_type.is_none())
+    {
+        Some(c) => Err(EngineError::Unsupported(alloc::format!(
+            "column \"{}\" has pseudo-type record",
+            c.name
+        ))),
+        None => Ok(()),
+    }
+}

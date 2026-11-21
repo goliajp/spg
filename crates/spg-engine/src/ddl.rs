@@ -2760,23 +2760,20 @@ impl Engine {
                             "access method \"brin\" does not support included columns"
                         )));
                     }
-                    // 9.0.0 (S1) — an expression key gets the B-tree the
-                    // other expression keys get; a BRIN summary is built
-                    // from a COLUMN's values and would answer a lookup
-                    // on `lower(b)` from the wrong ones.
+                    // 9.0.0 (S1) — an expression key gets the B-tree the other expression keys get;
+                    // a BRIN summary is built from a COLUMN's values and would answer a lookup on
+                    // `lower(b)` from the wrong ones.
                     if stmt.expression.is_some() {
                         table.add_index(stmt.name.clone(), &stmt.column)?;
                     } else {
                         table.add_brin_index(stmt.name.clone(), &stmt.column)?;
                     }
                 }
-                // v7.12.3 — GIN inverted index. Real posting-list-backed
-                // GIN when the indexed column is `tsvector`; falls back
-                // to a BTree on the leading column for any other column
-                // type so v7.9.26b's `pg_dump` compatibility (GIN on
-                // JSONB etc. silently loading as BTree) is preserved.
-                // Operators see the real GIN only where it matters; old
-                // schemas keep loading.
+                // v7.12.3 — GIN inverted index. Real posting-list-backed GIN when the indexed
+                // column is `tsvector`; falls back to a BTree on the leading column for any other
+                // column type so v7.9.26b's `pg_dump` compatibility (GIN on JSONB etc. silently
+                // loading as BTree) is preserved. Operators see the real GIN only where it matters;
+                // old schemas keep loading.
                 IndexMethod::Gin => {
                     if !included_positions.is_empty() {
                         return Err(EngineError::Unsupported(alloc::format!(
@@ -5244,6 +5241,7 @@ impl Engine {
                 c.name = ov.clone();
             }
         }
+        crate::column_type::refuse_record_columns(&columns)?;
         Ok(columns.into_iter().map(|c| (c.name, c.ty)).collect())
     }
 
@@ -5868,6 +5866,7 @@ impl Engine {
                 c.name.clone_from(name);
             }
         }
+        crate::column_type::refuse_record_columns(&cols)?;
         cols = infer_column_types(&cols, &rows); // synthetic Text takes the observed types
         // a result column's nullability is a fact about the query, not a constraint on the table
         // made from it: PG 18.6 gives `count(*) AS n` attnotnull f in a CTAS or materialized view
