@@ -43,6 +43,41 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
     let col = |n: &str, ty: DataType| ColumnSchema::new(n, ty, true);
     Some(match name {
         "ts_stat" => crate::ts_stat::columns(),
+        "pg_prepared_xact" => alloc::vec![
+            col("transaction", DataType::Xid),
+            col("gid", Text),
+            col("prepared", Timestamptz),
+            col("ownerid", DataType::Oid),
+            col("dbid", DataType::Oid),
+        ],
+        "pg_get_aios" => [
+            ("pid", Int),
+            ("io_id", Int),
+            ("io_generation", BigInt),
+            ("state", Text),
+            ("operation", Text),
+            ("off", BigInt),
+            ("length", BigInt),
+            ("target", Text),
+            ("handle_data_len", DataType::SmallInt),
+            ("raw_result", Int),
+            ("result", Text),
+            ("target_desc", Text),
+            ("f_sync", Bool),
+            ("f_localmem", Bool),
+            ("f_buffered", Bool),
+        ]
+        .into_iter()
+        .map(|(n, t)| col(n, t))
+        .collect(),
+        "pg_get_catalog_foreign_keys" => alloc::vec![
+            col("fktable", DataType::RegClass),
+            col("fkcols", DataType::TextArray),
+            col("pktable", DataType::RegClass),
+            col("pkcols", DataType::TextArray),
+            col("is_array", Bool),
+            col("is_opt", Bool),
+        ],
         "pg_timezone_abbrevs_zone" | "pg_timezone_abbrevs_abbrevs" => {
             crate::system_catalog::pg_timezone_abbrevs_schema()
         }
@@ -140,11 +175,67 @@ impl Engine {
                     ])
                 })
                 .collect(),
+            "pg_get_catalog_foreign_keys" => crate::catalog_fkeys::KEYS
+                .iter()
+                .map(|&(fo, f, fc, po, p, pc, array, opt)| {
+                    let cols = |s: &str| {
+                        Value::TextArray(s.split(' ').map(|c| Some(String::from(c))).collect())
+                    };
+                    Row::new(alloc::vec![
+                        Value::RegClass(fo, f.into()),
+                        cols(fc),
+                        Value::RegClass(po, p.into()),
+                        cols(pc),
+                        Value::Bool(array),
+                        Value::Bool(opt),
+                    ])
+                })
+                .collect(),
             "pg_cursor"
+            | "pg_prepared_xact"
+            | "pg_get_aios"
             | "pg_get_loaded_modules"
             | "pg_available_wal_summaries"
             | "pg_ls_summariesdir" => Vec::new(),
             _ => return None,
         })
+    }
+}
+
+/// The refusal PostgreSQL gives `name` here: NUMA it was not built for,
+/// a WAL summary that was never written. `None` for another function.
+pub(crate) fn refusal(
+    name: &str,
+    args: &[spg_sql::ast::Expr],
+    ctx: &crate::eval::EvalContext<'_>,
+) -> Option<crate::EngineError> {
+    let raised = |code: &'static str, message: String| crate::EngineError::Raised {
+        sqlstate: alloc::borrow::Cow::Borrowed(code),
+        message,
+    };
+    match name {
+        "pg_get_shmem_allocations_numa" => Some(raised(
+            "XX000",
+            String::from("libnuma initialization failed or NUMA is not supported on this platform"),
+        )),
+        "pg_wal_summary_contents" => {
+            let row = Row::new(Vec::new());
+            let n = |i: usize| match args.get(i).map(|e| crate::eval::eval_expr(e, &row, ctx)) {
+                Some(Ok(Value::BigInt(n))) => u64::try_from(n).ok(),
+                Some(Ok(Value::Int(n))) => u64::try_from(n).ok(),
+                Some(Ok(v @ (Value::Text(_) | Value::PgLsn(_)))) => crate::wal_names::lsn_of(&v),
+                _ => None,
+            };
+            let (Some(tli), Some(start), Some(end)) = (n(0), n(1), n(2)) else {
+                return None;
+            };
+            Some(raised(
+                "58P01",
+                alloc::format!(
+                    "could not open file \"pg_wal/summaries/{tli:08X}{start:016X}{end:016X}.summary\": No such file or directory"
+                ),
+            ))
+        }
+        _ => None,
     }
 }

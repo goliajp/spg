@@ -178,6 +178,7 @@ pub fn info_schema_relation_names_for_test() -> alloc::vec::Vec<&'static str> {
 }
 mod analyze;
 mod catalog_acl;
+mod catalog_fkeys;
 mod comment_on;
 mod control_fns;
 mod database_acls;
@@ -708,8 +709,7 @@ impl From<EvalError> for EngineError {
 }
 
 /// "Now" in microseconds since the Unix epoch, injected by the caller
-/// because the engine is `no_std`; without one `NOW()` / `CURRENT_*` raise
-/// `Unsupported`.
+/// because the engine is `no_std`; without one `NOW()` / `CURRENT_*` raise `Unsupported`.
 pub type ClockFn = fn() -> i64;
 
 /// Backing store for `SPG_TEST_FIXED_CLOCK_MICROS` (test-mode GUC).

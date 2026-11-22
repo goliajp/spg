@@ -183,8 +183,7 @@ impl Engine {
     /// v4.12 window executor. Implements `ROW_NUMBER` / `RANK` /
     /// `DENSE_RANK` and the partition-aware aggregates `SUM` /
     /// `AVG` / `COUNT` / `MIN` / `MAX`. The plan is:
-    /// 1. Apply the WHERE filter.
-    /// 2. For each unique `WindowFunction` node in the projection,
+    /// 1. Apply the WHERE filter. 2. For each unique `WindowFunction` node in the projection,
     ///    partition + sort, compute the per-row value.
     /// 3. Append the window values as synthetic columns (`__win_N`)
     ///    to the row schema.
@@ -4770,6 +4769,7 @@ impl Engine {
         }
         match fn_name.as_str() {
             "ts_stat" => Ok((crate::ts_stat::rows(self, args, &ctx)?, shape(fn_name))),
+            name if let Some(e) = crate::mirror_fns::refusal(name, args, &ctx) => Err(e),
             "pg_get_publication_tables" => {
                 let names = args
                     .iter()

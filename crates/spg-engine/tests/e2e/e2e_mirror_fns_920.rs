@@ -76,3 +76,38 @@ fn the_function_behind_the_slots_answers() {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
 }
+
+/// Two that list nothing on an idle server, the catalogs' own foreign keys,
+/// and the refusals of NUMA this server was not built for and of a WAL
+/// summary never written.
+#[test]
+fn the_rest_answer_or_refuse_as_postgresql_does() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        ("SELECT count(*) FROM pg_prepared_xact()", "0"),
+        ("SELECT count(*) FROM pg_get_aios()", "0"),
+        ("SELECT count(*) FROM pg_get_catalog_foreign_keys()", "219"),
+        (
+            "SELECT fktable, fkcols FROM pg_get_catalog_foreign_keys() WHERE cardinality(fkcols) > 1 ORDER BY 1::text LIMIT 1",
+            "pg_attrdef|{adrelid,adnum}",
+        ),
+        (
+            "SELECT * FROM pg_get_catalog_foreign_keys() LIMIT 2",
+            "pg_proc|{pronamespace}|pg_namespace|{oid}|f|f\npg_proc|{proowner}|pg_authid|{oid}|f|f",
+        ),
+        (
+            "SELECT count(*) FILTER (WHERE is_array), count(*) FILTER (WHERE is_opt) FROM pg_get_catalog_foreign_keys()",
+            "19|83",
+        ),
+        (
+            "SELECT count(*) FROM pg_get_shmem_allocations_numa()",
+            "ERROR:  XX000: libnuma initialization failed or NUMA is not supported on this platform",
+        ),
+        (
+            "SELECT * FROM pg_wal_summary_contents(1, '0/0', '0/10')",
+            "ERROR:  58P01: could not open file \"pg_wal/summaries/0000000100000000000000000000000000000010.summary\": No such file or directory",
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}
