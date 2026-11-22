@@ -3,7 +3,7 @@
 
 use alloc::boxed::Box;
 
-use super::{BinOp, Expr, UnOp};
+use super::{BinOp, Expr};
 
 /// The call a row constructor's `t.*` entry is marked as until `t`'s
 /// columns are known (the name a select item's `(x).*` is marked with).
@@ -24,9 +24,13 @@ pub fn row_comparison(lhs: &[Expr], op: BinOp, rhs: &[Expr]) -> Option<Expr> {
     }
     Some(match op {
         BinOp::Eq => row_eq(lhs, rhs),
-        BinOp::NotEq => Expr::Unary {
-            op: UnOp::Not,
-            expr: Box::new(row_eq(lhs, rhs)),
+        // any pair unequal, as PostgreSQL writes it: `((a <> 1) OR (c <> 2))`
+        BinOp::NotEq => chain(lhs, rhs, BinOp::NotEq, BinOp::Or),
+        BinOp::IsDistinctFrom => chain(lhs, rhs, BinOp::IsDistinctFrom, BinOp::Or),
+        // no pair distinct: `NOT ((a IS DISTINCT FROM 1) OR …)`, as PostgreSQL writes it
+        BinOp::IsNotDistinctFrom => Expr::Unary {
+            op: super::UnOp::Not,
+            expr: Box::new(chain(lhs, rhs, BinOp::IsDistinctFrom, BinOp::Or)),
         },
         BinOp::Lt => row_lex(lhs, rhs, BinOp::Lt, BinOp::Lt),
         BinOp::LtEq => row_lex(lhs, rhs, BinOp::Lt, BinOp::LtEq),
@@ -45,11 +49,16 @@ fn pair(l: &Expr, op: BinOp, r: &Expr) -> Expr {
 }
 
 fn row_eq(lhs: &[Expr], rhs: &[Expr]) -> Expr {
-    let mut it = lhs.iter().zip(rhs).map(|(l, r)| pair(l, BinOp::Eq, r));
+    chain(lhs, rhs, BinOp::Eq, BinOp::And)
+}
+
+/// Each pair compared by `op`, the comparisons joined by `join`.
+fn chain(lhs: &[Expr], rhs: &[Expr], op: BinOp, join: BinOp) -> Expr {
+    let mut it = lhs.iter().zip(rhs).map(|(l, r)| pair(l, op, r));
     let first = it.next().expect("rows are not empty");
     it.fold(first, |acc, e| Expr::Binary {
         lhs: Box::new(acc),
-        op: BinOp::And,
+        op: join,
         rhs: Box::new(e),
     })
 }

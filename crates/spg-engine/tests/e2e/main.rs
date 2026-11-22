@@ -1554,6 +1554,7 @@ mod e2e_round7_surfaces;
 mod e2e_row_cmp_subquery;
 mod e2e_row_comparison;
 mod e2e_row_constructor;
+mod e2e_row_distinct_920;
 mod e2e_row_in_subquery;
 mod e2e_row_is_null;
 mod e2e_row_redo_920;

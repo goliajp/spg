@@ -776,6 +776,7 @@ mod role_grant;
 mod routine;
 mod routine_actions;
 mod routine_body;
+mod row_distinct;
 mod schema;
 mod script;
 mod sequence_options;
@@ -824,9 +825,8 @@ pub(super) fn array_of(target: &CastTarget) -> Option<CastTarget> {
             a.push_str("_array");
             Some(CastTarget::Named(a))
         }
-        // Int / BigInt / Text / Vector / TsVector / TsQuery /
-        // RegType / RegClass / TextArray / IntArray /
-        // BigIntArray already finalised — leave as is.
+        // Int / BigInt / Text / Vector / TsVector / TsQuery / RegType / RegClass / TextArray /
+        // IntArray / BigIntArray already finalised — leave as is.
         _ => None,
     }
 }
@@ -2471,10 +2471,9 @@ impl Parser {
                 let iso = self.parse_isolation_level_clauses()?;
                 Ok(Statement::Begin(iso))
             }
-            // v7.38 轴 4 — PG-standard `START TRANSACTION …` synonym
-            // for BEGIN. START is contextual in PG too; pattern-match
-            // on the ident here. Iso clauses are parse-and-ignored,
-            // same as BEGIN above.
+            // v7.38 轴 4 — PG-standard `START TRANSACTION …` synonym for BEGIN. START is contextual
+            // in PG too; pattern-match on the ident here. Iso clauses are parse-and-ignored, same
+            // as BEGIN above.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("start") => {
                 self.advance();
                 if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("transaction"))
@@ -2498,11 +2497,10 @@ impl Parser {
                 }
                 Ok(Statement::Commit)
             }
-            // r1066 (7.38 S5.1) — `END [WORK | TRANSACTION]` is PG's
-            // COMMIT synonym; pgbench's builtin tpcb-like script closes
-            // every transaction with `END;` and the drop-in aborted on
-            // it. Only reachable at statement start (CASE … END lives
-            // inside expressions), so no ambiguity.
+            // r1066 (7.38 S5.1) — `END [WORK | TRANSACTION]` is PG's COMMIT synonym; pgbench's
+            // builtin tpcb-like script closes every transaction with `END;` and the drop-in aborted
+            // on it. Only reachable at statement start (CASE … END lives inside expressions), so no
+            // ambiguity.
             Token::Ident(s) if s.eq_ignore_ascii_case("end") => {
                 self.advance();
                 if let Token::Ident(w) = self.peek()
@@ -2514,9 +2512,8 @@ impl Parser {
             }
             Token::Rollback => {
                 self.advance();
-                // `ROLLBACK TO [SAVEPOINT] <name>` returns to that
-                // savepoint without ending the transaction. Bare
-                // `ROLLBACK` drops the whole TX.
+                // `ROLLBACK TO [SAVEPOINT] <name>` returns to that savepoint without ending the
+                // transaction. Bare `ROLLBACK` drops the whole TX.
                 if matches!(self.peek(), Token::To) {
                     self.advance();
                     if matches!(self.peek(), Token::Savepoint) {
@@ -21406,6 +21403,9 @@ impl Parser {
             } else {
                 false
             };
+            if matches!(self.peek(), Token::Distinct) {
+                return self.parse_row_distinct(row, negated);
+            }
             if !matches!(self.peek(), Token::Null) {
                 return Err(self.err(alloc::format!(
                     "expected NULL after row IS [NOT], got {:?}",
