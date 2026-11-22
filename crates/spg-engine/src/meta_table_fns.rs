@@ -32,6 +32,7 @@ impl Engine {
                 Vec::new()
             }
             "pg_show_all_settings" => crate::system_catalog::synth_pg_settings(self).1,
+            name if let Some(rows) = self.mirror_fn_rows(name) => rows,
             "pg_timezone_names" => crate::system_catalog::synth_pg_timezone_names(self).1,
             "pg_hba_file_rules" => crate::hba_rules::rows(),
             "pg_config" => crate::pg_config_fn::rows(),

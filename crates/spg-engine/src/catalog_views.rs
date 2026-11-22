@@ -8,7 +8,7 @@
 
 mod shapes;
 mod sources;
-mod wait_events;
+pub(crate) mod wait_events;
 
 use shapes::SHAPES;
 use sources::{RELATIONS, SOURCES, SYSTEM};

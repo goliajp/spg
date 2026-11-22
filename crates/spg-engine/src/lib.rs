@@ -207,6 +207,7 @@ mod maintenance;
 mod maintenance_path;
 pub mod memoize;
 mod meta_table_fns;
+mod mirror_fns;
 mod missing_names;
 mod mysql_having;
 mod mysql_labels;
@@ -546,8 +547,7 @@ pub enum EngineError {
     /// its partial work is discarded, and the client sees a timeout.
     Cancelled,
     /// v7.39 (round 318, V51) — MySQL `KILL <id>` naming an id no live
-    /// connection carries. MariaDB 11: `ERROR 1094 (HY000) Unknown thread
-    /// id: N`.
+    /// connection carries. MariaDB 11: `ERROR 1094 (HY000) Unknown thread id: N`.
     UnknownThreadId(u32),
     /// v7.39 (round 318, V51) — MySQL `KILL <own id>`. The connection
     /// really is killed; MariaDB reports it to the victim as

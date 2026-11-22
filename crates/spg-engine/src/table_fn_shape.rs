@@ -78,6 +78,7 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
             col("error", Text, true),
         ],
         "pg_show_all_settings" => crate::system_catalog::pg_settings_schema(),
+        name if let Some(cols) = crate::mirror_fns::columns(name) => cols,
         "pg_walfile_name_offset" => {
             alloc::vec![col("file_name", Text, true), col("file_offset", Int, true),]
         }

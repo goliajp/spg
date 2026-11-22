@@ -277,7 +277,7 @@ Timeout|VacuumTruncate|Waiting to acquire an exclusive lock to truncate off any 
 Timeout|WalSummarizerError|Waiting after a WAL summarizer error"#;
 
 /// Each event as `(type, name, description)`.
-pub(super) fn events() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+pub(crate) fn events() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
     EVENTS.lines().filter_map(|l| {
         let mut f = l.splitn(3, '|');
         Some((f.next()?, f.next()?, f.next()?))
