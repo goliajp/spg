@@ -105,3 +105,15 @@ pub(crate) fn pg_type_rows(
         })
         .collect()
 }
+
+/// The row type a cast `e` names (`ROW(…)::t`), as `pg_typeof` shows it.
+pub(crate) fn cast_type_name(cat: &Catalog, e: &spg_sql::ast::Expr) -> Option<String> {
+    let spg_sql::ast::Expr::Cast {
+        target: spg_sql::ast::CastTarget::Named(n),
+        ..
+    } = e
+    else {
+        return None;
+    };
+    row_type_name(cat, row_type_oid(cat, n)?)
+}

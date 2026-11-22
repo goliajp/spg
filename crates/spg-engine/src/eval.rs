@@ -3734,22 +3734,14 @@ fn eval_function_call_inner(
             return Ok(Value::text(en));
         }
         // a cast to a table's or view's row type has that type
-        if let (
-            Some(cat),
-            Expr::Cast {
-                target: CastTarget::Named(n),
-                ..
-            },
-        ) = (ctx.catalog, arg)
-            && let Some(oid) = crate::system_catalog::row_types::row_type_oid(cat, n)
-            && let Some(shown) = crate::system_catalog::row_types::row_type_name(cat, oid)
-        {
+        let row_cast = |e: &Expr| crate::system_catalog::row_types::cast_type_name(ctx.catalog?, e);
+        if let Some(shown) = row_cast(arg) {
             return Ok(Value::text(shown));
         }
-        // `ARRAY[<enum>, …]` reports the array form.
+        // `ARRAY[<enum>, …]` reports the array form, as does one of a row type's casts
         if let Expr::Array(items) = arg
             && let Some(first) = items.first()
-            && let Some(en) = is_enum(first)
+            && let Some(en) = is_enum(first).or_else(|| row_cast(first))
         {
             return Ok(Value::text(alloc::format!("{en}[]")));
         }
