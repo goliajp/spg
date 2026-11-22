@@ -1297,6 +1297,7 @@ mod e2e_dependency_messages_920;
 mod e2e_dml_row_locks_v7381;
 mod e2e_domain_cast_920;
 mod e2e_drop_sequence_deps_920;
+mod e2e_drop_table_dependents_920;
 mod e2e_empty_path_ddl_920;
 mod e2e_encode_bytea;
 mod e2e_env_cfg_disable_joinfold;

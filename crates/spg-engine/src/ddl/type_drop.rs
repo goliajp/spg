@@ -109,40 +109,69 @@ impl Engine {
     /// every use along: through domains built on it, whose own uses go
     /// too, and the functions taking or returning it. `kind` is what owns
     /// the type, a table's or view's row type being dropped with it.
+    /// The refusal's line for each use of the type `key`, as
+    /// [`Self::settle_type_uses`] words them.
+    pub(crate) fn type_use_lines(&self, key: &str) -> Vec<String> {
+        let mut uses: Vec<(Dependent, String)> = Vec::new();
+        self.collect_type_uses(key, &mut uses);
+        let cat = self.active_catalog();
+        uses.iter()
+            .map(|(u, on)| use_line(describe_use(cat, u), on))
+            .collect()
+    }
+
     pub(crate) fn settle_type_uses(
         &mut self,
         kind: &str,
         key: &str,
         cascade: bool,
     ) -> Result<(), EngineError> {
+        let told = self.settle_type_uses_told(kind, key, cascade)?;
+        self.notice_dropped(&told);
+        Ok(())
+    }
+
+    /// One cascade notice for the objects `told` names (`view tv`), as
+    /// PostgreSQL words it: the one, or how many and then each.
+    pub(crate) fn notice_dropped(&mut self, told: &[String]) {
+        match told {
+            [] => {}
+            [one] => self.notice(alloc::format!("drop cascades to {one}")),
+            many => {
+                let mut msg = alloc::format!("drop cascades to {} other objects", many.len());
+                for (i, what) in many.iter().enumerate() {
+                    let head = if i == 0 { "\nDETAIL:  " } else { "\n" };
+                    msg.push_str(&alloc::format!("{head}drop cascades to {what}"));
+                }
+                self.notice(msg);
+            }
+        }
+    }
+
+    /// [`Self::settle_type_uses`], the cascade's notice lines handed back
+    /// (`column r of table u`) for the caller to word with its own.
+    pub(crate) fn settle_type_uses_told(
+        &mut self,
+        kind: &str,
+        key: &str,
+        cascade: bool,
+    ) -> Result<Vec<String>, EngineError> {
         let mut uses: Vec<(Dependent, String)> = Vec::new();
         self.collect_type_uses(key, &mut uses);
         if uses.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let cat = self.active_catalog();
-        let described = |u: &Dependent| match u {
-            Dependent::Type(TypeUse::Column { table, column }) => (
-                "column",
-                alloc::format!("{column} of table {}", shown_relation(cat, table)),
-            ),
-            Dependent::Type(TypeUse::Field { composite, field }) => (
-                "column",
-                alloc::format!("{field} of composite type {}", visible_type(cat, composite)),
-            ),
-            Dependent::Type(TypeUse::Domain { domain }) => ("type", visible_type(cat, domain)),
-            Dependent::Function(k) => ("function", function_shown(cat, k)),
-            Dependent::Cast(s, t) => ("cast", crate::user_casts::cast_shown(cat, s, t)),
-            Dependent::Operator(k) => ("operator", crate::user_operators::signature(cat, k)),
-            Dependent::View(k, true) => ("materialized view", shown_relation(cat, k)),
-            Dependent::View(k, false) => ("view", shown_relation(cat, k)),
-        };
+        let described = |u: &Dependent| describe_use(cat, u);
         if !cascade {
             let mut detail = String::new();
-            for (i, (u, on)) in uses.iter().enumerate() {
+            for (i, line) in uses
+                .iter()
+                .map(|(u, on)| use_line(described(u), on))
+                .enumerate()
+            {
                 let head = if i == 0 { "DETAIL:  " } else { "" };
-                let (kind, what) = described(u);
-                detail.push_str(&alloc::format!("{head}{kind} {what} depends on {on}\n"));
+                detail.push_str(&alloc::format!("{head}{line}\n"));
             }
             return Err(EngineError::Unsupported(alloc::format!(
                 "cannot drop {kind} {} because other objects depend on it\n\
@@ -150,8 +179,10 @@ impl Engine {
                 visible_type(cat, key)
             )));
         }
-        let listed: Vec<(&'static str, String)> = uses.iter().map(|(u, _)| described(u)).collect();
-        self.notice_cascade(&listed);
+        let told: Vec<String> = (uses.iter())
+            .map(|(u, _)| described(u))
+            .map(|(k, w)| alloc::format!("{k} {w}"))
+            .collect();
         // a view reading a column goes before the column, as part of this drop
         let (views, rest): (Vec<_>, Vec<_>) = uses
             .into_iter()
@@ -183,7 +214,7 @@ impl Engine {
                 }
             }
         }
-        Ok(())
+        Ok(told)
     }
 
     /// `ALTER COLUMN … TYPE` is refused while a column holds the table's rows.
@@ -214,5 +245,30 @@ impl Engine {
         if cat.drop_domain_type(key) {
             cat.clear_object_owner(NonTableKind::DomainType, key);
         }
+    }
+}
+
+/// A use of a type as the refusal words it: `column r of table u depends on type t`.
+fn use_line((kind, what): (&str, String), on: &str) -> String {
+    alloc::format!("{kind} {what} depends on {on}")
+}
+
+/// What a use of a type is, and its name, as a refusal or a cascade notice words it.
+fn describe_use(cat: &spg_storage::Catalog, u: &Dependent) -> (&'static str, String) {
+    match u {
+        Dependent::Type(TypeUse::Column { table, column }) => (
+            "column",
+            alloc::format!("{column} of table {}", shown_relation(cat, table)),
+        ),
+        Dependent::Type(TypeUse::Field { composite, field }) => (
+            "column",
+            alloc::format!("{field} of composite type {}", visible_type(cat, composite)),
+        ),
+        Dependent::Type(TypeUse::Domain { domain }) => ("type", visible_type(cat, domain)),
+        Dependent::Function(k) => ("function", function_shown(cat, k)),
+        Dependent::Cast(s, t) => ("cast", crate::user_casts::cast_shown(cat, s, t)),
+        Dependent::Operator(k) => ("operator", crate::user_operators::signature(cat, k)),
+        Dependent::View(k, true) => ("materialized view", shown_relation(cat, k)),
+        Dependent::View(k, false) => ("view", shown_relation(cat, k)),
     }
 }

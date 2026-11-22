@@ -97,15 +97,27 @@ impl Engine {
         let key = cat
             .get(name)
             .map_or_else(|| cat.view_key(name), |t| t.schema().name.clone());
-        self.settle_type_uses(kind, &key, cascade)?;
+        // refused, every dependent is in the one refusal: the type's uses, then the rest
+        let type_uses = if cascade {
+            Vec::new()
+        } else {
+            self.type_use_lines(&key)
+        };
+        // taken with CASCADE, every dependent is in the one notice too
+        let mut dropped = Vec::new();
+        if cascade || type_uses.is_empty() {
+            dropped = self.settle_type_uses_told(kind, &key, cascade)?;
+        }
         let deps = self.dependent_views(&key);
-        if deps.is_empty() && fks.is_empty() {
+        if deps.is_empty() && fks.is_empty() && type_uses.is_empty() {
+            self.notice_dropped(&dropped);
             return Ok(());
         }
         let lines = self.dependent_lines(kind, &key, &deps, fks);
         if !cascade {
             let mut detail = String::new();
-            for (i, (line, _)) in lines.iter().enumerate() {
+            let all = type_uses.iter().chain(lines.iter().map(|(line, _)| line));
+            for (i, line) in all.enumerate() {
                 let head = if i == 0 { "DETAIL:  " } else { "" };
                 detail.push_str(&alloc::format!("{head}{line}\n"));
             }
@@ -115,15 +127,12 @@ impl Engine {
                  {detail}HINT:  Use DROP ... CASCADE to drop the dependent objects too."
             )));
         }
-        let mut msg = match lines.as_slice() {
-            [(_, only)] => only.clone(),
-            _ => alloc::format!("drop cascades to {} other objects", lines.len()),
-        };
-        for (i, (_, line)) in lines.iter().enumerate().filter(|_| lines.len() > 1) {
-            let head = if i == 0 { "\nDETAIL:  " } else { "\n" };
-            msg.push_str(&alloc::format!("{head}{line}"));
-        }
-        self.notice(msg);
+        dropped.extend(
+            lines.iter().map(|(_, line)| {
+                String::from(line.strip_prefix("drop cascades to ").unwrap_or(line))
+            }),
+        );
+        self.notice_dropped(&dropped);
         // deepest first: a view over a view goes before the view it reads
         for (v, _) in deps.into_iter().rev() {
             if self.active_catalog().materialized_views().contains_key(&v) {
