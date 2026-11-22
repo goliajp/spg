@@ -152,6 +152,19 @@ fn what_nothing_reads_is_not_computed() {
             r#"SELECT count(*) FROM (SELECT ctid, tableoid, xmin, a FROM mt) s"#,
             r#"2"#,
         ),
+        // an output with no name of its own is `?column?`, which reads it
+        (
+            r#"SELECT count(*) FROM generate_series(1, 3) g, LATERAL (SELECT 1/0) z WHERE false"#,
+            r#"0"#,
+        ),
+        (
+            r#"SELECT count(*) FROM generate_series(1, 3) g, LATERAL (SELECT 1/0) z"#,
+            r#"3"#,
+        ),
+        (
+            r#"SELECT "?column?", int4 FROM generate_series(1, 2) g, LATERAL (SELECT -5, (5)::int) z"#,
+            "-5|5\n-5|5",
+        ),
         (
             r#"SELECT count(*) FROM mt m, LATERAL (SELECT m.a, a q FROM mt) z"#,
             r#"4"#,

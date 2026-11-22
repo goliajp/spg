@@ -20563,15 +20563,12 @@ impl Parser {
             // token; we match on the bare ident. NOT is a token
             // (consumed in the comparison rung), but `EXISTS (...)`
             // at the top of an expression starts here.
-            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("exists") => {
-                self.parse_exists_atom(false)
-            }
+            Token::Ident(s) if s.eq_ignore_ascii_case("exists") => self.parse_exists_atom(false),
             // v7.13.0 — `CASE [<operand>] WHEN <cond> THEN <val>
             // [WHEN ...] [ELSE <val>] END` (mailrs round-5 G9).
-            // CASE is a bare ident; we dispatch on lowercase match.
-            Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("case") => {
-                self.parse_case_atom()
-            }
+            // CASE is a bare ident; we dispatch on lowercase match. A quoted
+            // `"case"` (or `"exists"`) is a column of that name.
+            Token::Ident(s) if s.eq_ignore_ascii_case("case") => self.parse_case_atom(),
             // v7.37.17 (17.6 siblings) — PG typed datetime literals:
             // `DATE '2003-01-02'` / `TIMESTAMP '…'` / `TIMESTAMPTZ
             // '…'`. Lower onto the ::cast node so the existing

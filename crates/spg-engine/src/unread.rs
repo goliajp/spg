@@ -196,7 +196,9 @@ pub(crate) fn drop_unread_outputs(cat: &Catalog, s: &mut SelectStatement) {
                 let name = (renamed.get(i).cloned())
                     .or_else(|| alias.clone())
                     .or_else(|| spg_sql::ast::figure_column_name(expr));
-                let read = name.is_none_or(|n| named.iter().any(|m| m.eq_ignore_ascii_case(&n)));
+                // an output with no name of its own is PostgreSQL's `?column?`
+                let n = name.unwrap_or_else(|| String::from("?column?"));
+                let read = named.iter().any(|m| m.eq_ignore_ascii_case(&n));
                 !read && plain_in_all(i)
             })
             .collect();
