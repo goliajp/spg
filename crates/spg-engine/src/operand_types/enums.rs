@@ -4,6 +4,7 @@
 //! SPG carried the label as text, named it `text`, and answered over an
 //! empty table or a NULL operand.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 
 use spg_sql::ast::{BinOp, Expr, Literal, UnOp};
@@ -69,6 +70,16 @@ pub(crate) fn check(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Result<()
                     | BinOp::BitOr
                     | BinOp::BitXor
             );
+            // a domain over an enum has no comparison: `dcol < dcol`, `dcol = unknown`
+            if let Some(sym) = comparison(*op)
+                && (domain_enum(lhs, cols, cat).is_some() || domain_enum(rhs, cols, cat).is_some())
+            {
+                let name = |e| domain_enum(e, cols, cat).unwrap_or_else(|| named(e, cols, cat));
+                return Err(missing(
+                    alloc::format!("{} {sym} {}", name(lhs), name(rhs)),
+                    true,
+                ));
+            }
             let sym = alloc::format!("{op}");
             if arithmetic
                 && cat.operators_named(&sym).is_empty()
@@ -94,8 +105,58 @@ pub(crate) fn check(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Result<()
                 _ => Ok(()),
             }
         }
+        Expr::InList {
+            expr,
+            list,
+            negated,
+        } => {
+            check(expr, cols, cat)?;
+            let op = if *negated { BinOp::NotEq } else { BinOp::Eq };
+            list.iter().try_for_each(|i| {
+                check(
+                    &Expr::Binary {
+                        lhs: expr.clone(),
+                        op,
+                        rhs: Box::new(i.clone()),
+                    },
+                    cols,
+                    cat,
+                )
+            })
+        }
         Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => check(expr, cols, cat),
         Expr::FunctionCall { args, .. } => args.iter().try_for_each(|a| check(a, cols, cat)),
         _ => Ok(()),
     }
+}
+
+/// The comparison `op` is, as a missing operator names it; IS DISTINCT FROM is `=`.
+fn comparison(op: BinOp) -> Option<&'static str> {
+    Some(match op {
+        BinOp::Eq | BinOp::IsDistinctFrom | BinOp::IsNotDistinctFrom => "=",
+        BinOp::NotEq => "<>",
+        BinOp::Lt => "<",
+        BinOp::LtEq => "<=",
+        BinOp::Gt => ">",
+        BinOp::GtEq => ">=",
+        _ => return None,
+    })
+}
+
+/// The domain over an enum `e` is of, a column of it or a cast to it, as
+/// messages name it.
+fn domain_enum(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<String> {
+    let key = match e {
+        Expr::Column(c) => {
+            let col = cols.iter().find(|k| k.name == c.name)?;
+            String::from(col.user_domain_type.as_deref()?)
+        }
+        Expr::Cast {
+            target: spg_sql::ast::CastTarget::Named(n),
+            ..
+        } => cat.user_type_key(n)?,
+        _ => return None,
+    };
+    cat.domain_enum_base(&key)?;
+    Some(crate::user_casts::shown(cat, &key))
 }

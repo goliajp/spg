@@ -128,7 +128,9 @@ pub(super) fn cast_elsewhere(sql: &str, at: usize, to: &str) -> bool {
         Some([Token::DoubleColon, Token::Ident(t), rest @ ..])
             if !matches!(rest.first(), Some(Token::Dot)) =>
         {
+            // a name no built-in has is a domain over `to`, cast where it is written
             !cast_spellings(to).iter().any(|s| s.eq_ignore_ascii_case(t))
+                && spg_engine::type_names::is_builtin(t)
         }
         _ => false,
     }

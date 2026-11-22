@@ -157,14 +157,14 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                             })
                     })
                 {
-                    // `x IN (…)` compares with an `=` nobody wrote: at the IN
-                    return spg_sql::element_position::operator_position(sql, PG, op).or_else(
-                        || {
-                            (op == "=")
-                                .then(|| spg_sql::element_position::in_position(sql, PG))
-                                .flatten()
-                        },
-                    );
+                    // `x IN (…)` and `x IS DISTINCT FROM y` compare with an `=` nobody
+                    // wrote: at the IN, at the IS
+                    let unwritten = || {
+                        let in_at = spg_sql::element_position::in_position(sql, PG);
+                        in_at.or_else(|| spg_sql::element_position::word_position(sql, PG, "is"))
+                    };
+                    return spg_sql::element_position::operator_position(sql, PG, op)
+                        .or_else(|| (op == "=").then(unwritten).flatten());
                 }
                 // a missing schema an operator is written with: at its OPERATOR
                 if let Some(schema) = bare
