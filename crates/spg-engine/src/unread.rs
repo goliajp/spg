@@ -15,7 +15,9 @@ use spg_sql::ast::{Expr, LimitExpr, Literal, SelectItem, SelectStatement, Statem
 use spg_storage::Catalog;
 
 mod ctes;
+mod names;
 use ctes::drop_unread_ctes;
+pub(crate) use names::refuse_missing_names;
 
 /// Simplify each EXISTS subquery of a SELECT, UPDATE or DELETE.
 pub(crate) fn simplify(cat: &Catalog, stmt: &mut Statement) {

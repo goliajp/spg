@@ -140,8 +140,7 @@ fn plan_recursive_term<'t>(
 /// table materialiser goes through here, so none of them sorts its whole
 /// input in memory.
 ///
-/// # Errors
-/// Whatever the inner SELECT reports.
+/// # Errors Whatever the inner SELECT reports.
 impl Engine {
     pub(crate) fn materialise_derived_rows(
         &self,
@@ -2838,6 +2837,7 @@ impl Engine {
         cancel: CancelToken<'_>,
         as_role: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
+        crate::unread::refuse_missing_names(self.active_catalog(), stmt)?;
         // v7.39 (round 763, F31-C1) — `SELECT *, count(*) … GROUP BY
         // <all columns>` is legal PG (the wildcard expands to grouped
         // columns); SPG refused the whole shape. Expand the wildcard

@@ -127,6 +127,39 @@ fn what_nothing_reads_is_not_computed() {
             r#"WITH c AS (SELECT * FROM nosuchtable) SELECT 1"#,
             r#"ERROR:  42P01: relation "nosuchtable" does not exist"#,
         ),
+        // and an unread FROM subquery output naming what no FROM item in reach has
+        (
+            r#"SELECT count(*) FROM (SELECT a, nosuch b FROM mt) s"#,
+            r#"ERROR:  42703: column "nosuch" does not exist"#,
+        ),
+        (
+            r#"SELECT a FROM (SELECT a, mt.nosuch b FROM mt) s"#,
+            r#"ERROR:  42703: column mt.nosuch does not exist"#,
+        ),
+        (
+            r#"SELECT count(*) FROM mt m, LATERAL (SELECT m.nosuch FROM mt) z"#,
+            r#"ERROR:  42703: column m.nosuch does not exist"#,
+        ),
+        (
+            r#"WITH c AS (SELECT 1 x) SELECT count(*) FROM (SELECT y FROM c) s"#,
+            r#"ERROR:  42703: column "y" does not exist"#,
+        ),
+        (
+            r#"SELECT count(*) FROM (SELECT a, current_user u, session_user s, user x, current_schema c, current_role r, current_catalog k FROM mt) s"#,
+            r#"2"#,
+        ),
+        (
+            r#"SELECT count(*) FROM (SELECT ctid, tableoid, xmin, a FROM mt) s"#,
+            r#"2"#,
+        ),
+        (
+            r#"SELECT count(*) FROM mt m, LATERAL (SELECT m.a, a q FROM mt) z"#,
+            r#"4"#,
+        ),
+        (
+            r#"WITH c AS (SELECT 1 x) SELECT count(*) FROM (SELECT x, mt FROM c, mt) s"#,
+            r#"2"#,
+        ),
         (r#"SELECT exists (SELECT 1/0, a FROM mt)"#, r#"t"#),
         (r#"WITH c AS (SELECT a/0 FROM mt) SELECT 1"#, r#"1"#),
         // a volatile call stays, as does an output a DISTINCT or GROUP BY
