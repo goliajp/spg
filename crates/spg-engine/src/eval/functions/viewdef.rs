@@ -108,23 +108,7 @@ fn select_text(
     }
     // a body with no FROM is laid out the same way, without it
     let from = stmt.from.as_ref();
-    // 9.0.0 — a join is laid out. It used to send the whole definition
-    // to the fallback, which is the STORED text on one line: `INNER
-    // JOIN`, `AS` aliases and an untyped constant, where PostgreSQL
-    // writes the join tree over several lines and analyses the ON.
-    let laid_out = from.is_none_or(|from| {
-        from.joins.iter().all(|j| {
-            (j.table.lateral_subquery.is_none() || j.table.wrapped_xml_table().is_some())
-                && j.table.unnest_expr.is_none()
-                && j.table.generate_series_args.is_none()
-                && j.table.jsonb_each_text_arg.is_none()
-                && j.table.table_fn_call.is_none()
-        }) && (from.primary.lateral_subquery.is_none()
-            || from.primary.wrapped_xml_table().is_some())
-            && from.primary.rows_from.is_none()
-            && from.primary.unnest_expr.is_none()
-            && from.primary.generate_series_args.is_none()
-    });
+    let laid_out = from::lays_out(stmt);
     if !laid_out {
         return None;
     }

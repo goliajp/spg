@@ -44,7 +44,9 @@ impl fmt::Display for TableRef {
             return write!(f, "{xt}");
         }
         if let Some(inner) = &self.lateral_subquery {
-            write!(f, "LATERAL ({inner})")?;
+            // LATERAL only where it was written: a stored view body keeps the distinction
+            f.write_str(if self.lateral { "LATERAL (" } else { "(" })?;
+            write!(f, "{inner})")?;
             if let Some(a) = &self.alias {
                 write!(f, " AS {}", quote_ident(a))?;
                 // v7.37 D.28 — a derived table on the lateral_subquery channel
@@ -87,6 +89,15 @@ impl fmt::Display for TableRef {
                     }
                     f.write_str(")")?;
                 }
+            }
+            return Ok(());
+        }
+        // `jsonb_each(…)` alone in FROM, held apart from the other calls
+        if let Some((fn_name, arg)) = &self.jsonb_each_text_arg {
+            write!(f, "{fn_name}({arg})")?;
+            if let Some(a) = &self.alias {
+                write!(f, " AS {}", quote_ident(a))?;
+                write_column_aliases(f, &self.unnest_column_aliases)?;
             }
             return Ok(());
         }

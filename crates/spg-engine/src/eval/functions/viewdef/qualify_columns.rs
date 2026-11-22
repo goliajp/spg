@@ -124,6 +124,7 @@ pub(super) fn resolve_output_names(stmt: &mut SelectStatement, cat: &Catalog) {
 pub(super) fn qualify_subqueries(stmt: &mut SelectStatement, cat: &Catalog) {
     let own = crate::row_stars::from_scope(cat, stmt, &crate::row_stars::ctes_of(stmt))
         .unwrap_or_default();
+    derived_tables(stmt, cat, &[]);
     each_own_expr(stmt, &mut |e| {
         let _: Result<(), ()> = e.for_each_node_mut(&mut |_| Ok(()), &mut |sub| {
             sub_level(sub, cat, core::slice::from_ref(&own));
@@ -133,6 +134,7 @@ pub(super) fn qualify_subqueries(stmt: &mut SelectStatement, cat: &Catalog) {
 }
 
 fn sub_level(s: &mut SelectStatement, cat: &Catalog, enclosing: &[crate::row_stars::Scope]) {
+    derived_tables(s, cat, enclosing);
     let Some(own) = crate::row_stars::from_scope(cat, s, &crate::row_stars::ctes_of(s)) else {
         return;
     };
@@ -166,6 +168,44 @@ fn sub_level(s: &mut SelectStatement, cat: &Catalog, enclosing: &[crate::row_sta
             },
         );
     });
+}
+
+/// The FROM subqueries of `s`, each a level of its own: a LATERAL one also
+/// reads the items before it, as each reads the queries enclosing `s`.
+fn derived_tables(s: &mut SelectStatement, cat: &Catalog, enclosing: &[crate::row_stars::Scope]) {
+    let Some(from) = &mut s.from else {
+        return;
+    };
+    let items =
+        core::iter::once(&mut from.primary).chain(from.joins.iter_mut().map(|j| &mut j.table));
+    let mut before: crate::row_stars::Scope = Vec::new();
+    for t in items {
+        let xml = t.wrapped_xml_table().is_some();
+        let lateral = t.lateral;
+        if let Some(q) = t.lateral_subquery.as_deref_mut()
+            && !xml
+        {
+            let mut outer: Vec<crate::row_stars::Scope> = Vec::new();
+            if lateral {
+                outer.push(before.clone());
+            }
+            outer.extend(enclosing.iter().cloned());
+            sub_level(q, cat, &outer);
+        }
+        if let Some(item) = crate::row_stars::from_scope(
+            cat,
+            &SelectStatement {
+                from: Some(spg_sql::ast::FromClause {
+                    primary: t.clone(),
+                    joins: Vec::new(),
+                }),
+                ..Default::default()
+            },
+            &Vec::new(),
+        ) {
+            before.extend(item);
+        }
+    }
 }
 
 /// Each expression `s` holds in its own clauses.

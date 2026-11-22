@@ -84,7 +84,49 @@ fn item_text(
     (cat, qualify_in): (Option<&spg_storage::Catalog>, Option<&spg_storage::Catalog>),
     pretty: bool,
 ) -> String {
-    xml_table_text(r, from, cat, qualify_in, pretty).unwrap_or_else(|| viewdef_relation_text(r))
+    if let Some(text) = xml_table_text(r, from, cat, qualify_in, pretty) {
+        return text;
+    }
+    // a derived table, laid out as a query of its own eight columns further in
+    if let (Some(q), Some(cat)) = (r.lateral_subquery.as_deref(), cat)
+        && let Some(body) = super::sub_select_text(q, cat, qualify_in, pretty, false)
+    {
+        let lateral = if r.lateral { "LATERAL " } else { "" };
+        let mut text = alloc::format!("{lateral}({})", body.replace('\n', "\n        "));
+        if let Some(a) = &r.alias {
+            text.push(' ');
+            text.push_str(&spg_sql::keywords::quote(a));
+        }
+        if !r.unnest_column_aliases.is_empty() {
+            let cols: Vec<String> = (r.unnest_column_aliases.iter())
+                .map(|c| spg_sql::keywords::quote(c))
+                .collect();
+            text.push_str(&alloc::format!("({})", cols.join(", ")));
+        }
+        return text;
+    }
+    viewdef_relation_text(r)
+}
+
+/// Whether `stmt` is a shape the layout writes: no CTE, each FROM item a
+/// relation, an XMLTABLE or a derived table of such a shape.
+pub(super) fn lays_out(stmt: &spg_sql::ast::SelectStatement) -> bool {
+    let item_ok = |t: &spg_sql::ast::TableRef| {
+        let derived = t.lateral_subquery.as_deref().is_none_or(|q| {
+            t.wrapped_xml_table().is_some() || (q.unions.is_empty() && lays_out(q))
+        });
+        derived
+            && t.rows_from.is_none()
+            && t.unnest_expr.is_none()
+            && t.generate_series_args.is_none()
+            && t.jsonb_each_text_arg.is_none()
+            && t.table_fn_call.is_none()
+    };
+    stmt.ctes.is_empty()
+        && stmt
+            .from
+            .as_ref()
+            .is_none_or(|f| item_ok(&f.primary) && f.joins.iter().all(|j| item_ok(&j.table)))
 }
 
 /// `t alias`, the spelling PostgreSQL's deparse uses — no `AS`.

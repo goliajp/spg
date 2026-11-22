@@ -14,7 +14,7 @@ use super::{Ctx, Parent, render_at};
 pub(super) fn render(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> Option<String> {
     let cat = cx.view?;
     let body = |s: &SelectStatement| {
-        crate::eval::functions::viewdef::sub_select_text(s, cat, cx.cat, cx.pretty)
+        crate::eval::functions::viewdef::sub_select_text(s, cat, cx.cat, cx.pretty, true)
             .map(|t| t.replace('\n', "\n        "))
     };
     let operand = |text: String| match (cx.pretty, parent) {
