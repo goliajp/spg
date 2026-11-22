@@ -12,7 +12,9 @@ use spg_storage::{DataType, Value};
 
 mod call_casts;
 mod calls;
+pub(crate) mod domain_casts;
 mod resolve;
+pub(crate) mod row_default;
 mod unlisted_casts;
 mod unlisted_operators;
 pub(crate) mod user_call_args;
@@ -232,6 +234,7 @@ pub(super) fn nested(e: &Expr) -> String {
                 | Literal::Numeric { .. },
             )
             | Expr::FunctionCall { .. } => cast(e, expr, target),
+            Expr::Cast { .. } => domain_casts::cast_of_cast(e, expr, target),
             Expr::Literal(Literal::Null) => crate::describe::describe_expr_type(e, &[])
                 .map_or_else(
                     || alloc::format!("{e}"),

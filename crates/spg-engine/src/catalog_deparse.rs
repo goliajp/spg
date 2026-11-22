@@ -15,7 +15,7 @@ use spg_storage::{ColumnSchema, DataType};
 mod arrays;
 pub(crate) use arrays::element_type;
 mod case;
-mod casts;
+pub(crate) mod casts;
 mod domains;
 mod literals;
 mod operators;
@@ -183,7 +183,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                         || matches!(&***s, Expr::ArraySubscript { .. } | Expr::ArraySlice { .. })
                         || matches!(&***s, Expr::Literal(Literal::Interval { .. }))
                         || matches!(&***s, Expr::Cast { expr, .. }
-                        if matches!(**expr, Expr::Literal(Literal::String(_))))
+                        if matches!(**expr, Expr::Literal(Literal::String(_)) | Expr::Cast { .. }))
                 }) =>
         {
             wrap(

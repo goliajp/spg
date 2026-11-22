@@ -13,7 +13,7 @@ use spg_storage::{DataType, Value};
 use super::{Ctx, Parent, render_at, wrap};
 
 /// `target` by the name PostgreSQL's deparse gives it.
-pub(super) fn canonical(target: &CastTarget) -> String {
+pub(crate) fn canonical(target: &CastTarget) -> String {
     let written = format!("{target}");
     let lower = written.to_ascii_lowercase();
     let (base, arrays) = match lower.find("[]") {

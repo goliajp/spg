@@ -54,6 +54,7 @@ impl Engine {
             } else {
                 DataType::Jsonb
             };
+            crate::default_text::row_default::retype(col, cat, &key);
             col.user_composite_type = Some(key);
             return Ok(());
         };
@@ -118,6 +119,7 @@ impl Engine {
             } else {
                 DataType::Jsonb
             };
+            crate::default_text::row_default::retype(col, cat, &name);
             col.user_composite_type = Some(name.clone());
             return Ok(());
         }

@@ -173,6 +173,7 @@ impl crate::Engine {
         // the catalog shows the default as written
         if let Some(e) = written.filter(|_| col.default_text.is_some()) {
             col.default_text = crate::default_text::deparse_default(&e, col.ty);
+            crate::default_text::domain_casts::retype(&mut col, self.active_catalog());
         }
         if let Some((v, text)) = reg_default {
             col.default_text = Some(text);

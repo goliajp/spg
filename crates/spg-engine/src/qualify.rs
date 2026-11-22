@@ -11,6 +11,8 @@ use spg_sql::ast::{CastTarget, CteBody, Expr, Literal, SelectItem, SelectStateme
 use spg_storage::Catalog;
 
 mod public_names;
+mod rendered;
+pub(crate) use rendered::render_qualified_expr;
 
 use crate::ddl::collations::written_collation;
 
@@ -377,32 +379,4 @@ fn is_relation(cat: &Catalog, name: &str) -> bool {
         || crate::sequence::implicit_sequences(cat)
             .iter()
             .any(|d| d.name == name)
-}
-
-/// A call argument as PostgreSQL prints it: a typed string literal is
-/// `'x'::regclass`, where SPG's Display writes `('x')::regclass`.
-pub(crate) fn render_call_argument(a: &Expr) -> String {
-    match a {
-        Expr::Cast { expr, target } => match expr.as_ref() {
-            Expr::Literal(Literal::String(lit)) => {
-                alloc::format!("'{}'::{target}", lit.replace('\'', "''"))
-            }
-            _ => alloc::format!("{a}"),
-        },
-        other => alloc::format!("{other}"),
-    }
-}
-
-/// A stored expression re-rendered after qualification: a call's typed
-/// literal arguments keep PostgreSQL's spelling (the form `pg_get_expr`
-/// printed before qualifying), everything else is Display.
-pub(crate) fn render_qualified_expr(e: &Expr) -> String {
-    match e {
-        Expr::FunctionCall { name, args, .. } => {
-            let rendered: Vec<String> = args.iter().map(render_call_argument).collect();
-            let name = spg_sql::keywords::quote_key(name);
-            alloc::format!("{name}({})", rendered.join(", "))
-        }
-        other => render_call_argument(other),
-    }
 }
