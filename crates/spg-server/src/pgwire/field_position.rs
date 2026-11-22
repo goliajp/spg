@@ -141,3 +141,38 @@ fn set_target_position(sql: &str, column: &str) -> Option<usize> {
         .find(|&i| word_at(&chars, i, &col))
         .map(|i| i + 1)
 }
+
+/// A FROM item a query names but does not have is pointed at where it
+/// qualifies something (`c.*`, `c.a`), not where the same word stands alone
+/// (`(c).*` reads a column `c`).
+pub(super) fn qualifier_position(sql: &str, name: &str, msg: &str) -> Option<usize> {
+    if !msg.contains("FROM-clause entry for table") {
+        return None;
+    }
+    let (tokens, offsets) =
+        spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
+    let at = tokens.windows(2).position(|w| {
+        matches!(&w[0], spg_sql::lexer::Token::Ident(s) | spg_sql::lexer::Token::QuotedIdent(s)
+            if s.eq_ignore_ascii_case(name))
+            && matches!(w[1], spg_sql::lexer::Token::Dot)
+    })?;
+    Some(sql[..offsets[at]].chars().count() + 1)
+}
+
+/// Whether token `at` is an attribute's type: `ADD ATTRIBUTE e mood`,
+/// `ALTER ATTRIBUTE a TYPE mood`.
+pub(super) fn attribute_type(tokens: &[spg_sql::lexer::Token], at: Option<usize>) -> bool {
+    let word = |k: usize| matches!(tokens.get(k), Some(spg_sql::lexer::Token::Ident(w)) if w.eq_ignore_ascii_case("attribute"));
+    at.is_some_and(|i| (i >= 2 && word(i - 2)) || (i >= 3 && word(i - 3)))
+}
+
+/// Whether token `at` comes right after the keyword `word` (`RETURNS t`).
+pub(super) fn follows_word(
+    tokens: &[spg_sql::lexer::Token],
+    at: Option<usize>,
+    word: &str,
+) -> bool {
+    at.is_some_and(|i| {
+        i > 0 && matches!(&tokens[i - 1], spg_sql::lexer::Token::Ident(w) if w.eq_ignore_ascii_case(word))
+    })
+}

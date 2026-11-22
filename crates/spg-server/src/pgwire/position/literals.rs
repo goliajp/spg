@@ -11,7 +11,9 @@ pub(super) fn reg_cast_literal_position(sql: &str, named: &str) -> Option<usize>
 pub(super) fn array_literal_holding(sql: &str, v: &str) -> Option<usize> {
     let holds = |l: &str| {
         let inner = l.strip_prefix('{').and_then(|l| l.strip_suffix('}'));
-        inner.is_some_and(|i| i.split(',').any(|e| e.trim().trim_matches('"') == v))
+        // an element, or a field of a record element (`'{"(x,y)"}'`)
+        let part = |e: &str| e.trim().trim_matches('"').trim_matches(['(', ')']) == v;
+        inner.is_some_and(|i| i.split(',').any(part))
     };
     spg_sql::parser::string_literal_position_where(sql, spg_sql::lexer::Dialect::PG, holds)
 }

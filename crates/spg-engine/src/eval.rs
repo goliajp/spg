@@ -1659,14 +1659,9 @@ fn apply_composite_cast_typed(
                     comp.name
                 ),
             };
-            if fields.len() != comp.fields.len() {
-                let many = if fields.len() > comp.fields.len() {
-                    "many"
-                } else {
-                    "few"
-                };
-                return Err(refused(alloc::format!("Input has too {many} columns.")));
-            }
+            // field by field, a count that does not match refused after the fields both have
+            let many = ["few", "many"][usize::from(fields.len() > comp.fields.len())];
+            let mismatch = (fields.len() != comp.fields.len()).then_some(many);
             // each field is coerced, so a value its field cannot hold is refused
             let mut out: alloc::vec::Vec<(alloc::string::String, Value<'static>)> =
                 alloc::vec::Vec::with_capacity(comp.fields.len());
@@ -1690,6 +1685,9 @@ fn apply_composite_cast_typed(
                     r => r?,
                 };
                 out.push((name.clone(), coerced));
+            }
+            if let Some(many) = mismatch {
+                return Err(refused(alloc::format!("Input has too {many} columns.")));
             }
             Ok(Value::Composite(out))
         }

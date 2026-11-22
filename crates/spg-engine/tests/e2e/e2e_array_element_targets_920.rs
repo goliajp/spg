@@ -51,3 +51,32 @@ fn an_element_and_its_fields_are_targets() {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
 }
+
+/// A row of too few fields with a bad one is refused for the bad field
+/// first, as PostgreSQL converts field by field; an attribute of an array
+/// of a missing type is named with its brackets.
+#[test]
+fn a_bad_field_is_refused_before_a_short_row() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        ("CREATE TYPE t1 AS (a int, b text, c date, d text)", ""),
+        ("CREATE TYPE t2 AS (i int, r t1)", ""),
+        (
+            "SELECT row(5, row(1, 'q', NULL, 'z'))::t2",
+            "(5,\"(1,q,,z)\")",
+        ),
+        ("CREATE TYPE ty AS (a int)", ""),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+    // the engine's own message carries its class prefix, which the wire drops
+    let got = run(&mut e, "SELECT row(5, row('bad', 'q', NULL))::t2");
+    assert!(got.starts_with("ERROR:  22P02: "), "{got}");
+    assert!(
+        got.ends_with("invalid input syntax for type integer: \"bad\""),
+        "{got}"
+    );
+    let got = run(&mut e, "ALTER TYPE ty ADD ATTRIBUTE e mood[]");
+    assert!(got.starts_with("ERROR:  42704: "), "{got}");
+    assert!(got.ends_with("type \"mood[]\" does not exist"), "{got}");
+}

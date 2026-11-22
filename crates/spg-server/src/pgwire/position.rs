@@ -269,6 +269,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .contains("must appear in the GROUP BY clause")
                     .then(|| ungrouped_column_position(sql, PG, quoted, is_aggregate_name))
                     .flatten()
+                    .or_else(|| super::field_position::qualifier_position(sql, quoted, &msg))
                     .or_else(|| spg_sql::parser::identifier_position(sql, PG, quoted))?;
                 // a name a COLLATE clause gives is pointed at the COLLATE
                 let before: String = sql.chars().take(at - 1).collect();

@@ -142,8 +142,14 @@ impl Engine {
             self.require_data_type_usage(ty)?;
             return Ok((ty, None));
         };
+        // an array of it is named as written, `mood[]`
+        let brackets = if ty == spg_storage::DataType::TextArray {
+            "[]"
+        } else {
+            ""
+        };
         let key = cat.user_type_key(n).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!("type \"{n}\" does not exist"))
+            EngineError::Unsupported(alloc::format!("type \"{n}{brackets}\" does not exist"))
         })?;
         self.require_type_usage(&key)?;
         let stored = cat.domain_types().get(&key).map_or(ty, |d| d.base_type);

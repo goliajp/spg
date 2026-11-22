@@ -72,15 +72,14 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
     if query.contains(&first.as_str()) {
         return Some(found);
     }
-    // a column's or an argument's type, not one acted on, an attribute's or a cast's
+    // a column's, an argument's or an attribute's type, not one acted on or a cast's
     let at = offsets.iter().position(|&o| o == found - 1);
     if msg.starts_with("type ") {
         // a routine's return type is not pointed at
-        let returned = at.is_some_and(|i| {
-            i > 0 && matches!(&tokens[i - 1], Token::Ident(w) if w.eq_ignore_ascii_case("returns"))
-        });
+        let returned = super::field_position::follows_word(&tokens, at, "returns");
+        let attribute = super::field_position::attribute_type(&tokens, at);
         let used = (first == "create" && !matches!(second.as_str(), "type" | "cast"))
-            || (first == "alter" && second == "table");
+            || (first == "alter" && (second == "table" || (second == "type" && attribute)));
         return (used && !returned).then_some(found);
     }
     if msg.starts_with("schema ") {
