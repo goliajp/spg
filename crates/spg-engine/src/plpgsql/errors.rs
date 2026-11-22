@@ -1,6 +1,8 @@
 //! How a failure inside a plpgsql body reaches its caller: as the error
 //! itself, with its own SQLSTATE and message and no wrapping around them.
 
+mod reg_literal;
+
 use alloc::borrow::Cow;
 
 use crate::EngineError;
@@ -223,6 +225,8 @@ fn internal_position(code: &str, main: &str, query: &str) -> Option<usize> {
         "22P02" if main.starts_with("invalid input syntax for type ") => {
             string_literal_position(query, PG, quoted?)
         }
+        // a reg* name that does not parse: `'a b'::regclass`, `'a.b.c.d'::regclass`
+        "42602" | "42601" if reg_literal::refused(main) => reg_literal::position(query),
         _ => None,
     }
 }

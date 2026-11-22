@@ -729,6 +729,7 @@ mod e2e_plpgsql_query_errors_920;
 mod e2e_plpgsql_record_fields_920;
 mod e2e_plpgsql_record_targets_920;
 mod e2e_plpgsql_record_value_920;
+mod e2e_plpgsql_reg_name_query_920;
 mod e2e_plpgsql_return_cast_920;
 mod e2e_plpgsql_return_next_out_920;
 mod e2e_plpgsql_routine_frames_920;
