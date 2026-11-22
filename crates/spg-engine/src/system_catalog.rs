@@ -913,56 +913,9 @@ pub(crate) fn is_serial(col: &ColumnSchema) -> bool {
     col.auto_increment && col.identity.is_none() && col.default_text.is_none()
 }
 
-/// v7.39 (round 277) — synthesise `pg_catalog.pg_prepared_statements`.
-/// One row per SQL-level prepared statement in THIS session. PG reports
-/// the whole `PREPARE …` text as `statement` and the declared parameter
-/// types as a text array.
-/// 9.0.0 — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. See `CATALOG_RELATIONS`.
-pub(crate) fn pg_prepared_statements_schema() -> Vec<ColumnSchema> {
-    alloc::vec![
-        ColumnSchema::new("name", DataType::Text, false),
-        ColumnSchema::new("statement", DataType::Text, false),
-        // 9.0.0 — PostgreSQL 18.6 declares it `regtype[]`.
-        ColumnSchema::new(
-            "parameter_types",
-            DataType::RegArray(spg_storage::RegElem::Type),
-            false,
-        ),
-        ColumnSchema::new("from_sql", DataType::Bool, false),
-    ]
-}
-
-pub(crate) fn synth_pg_prepared_statements(
-    prepared: &alloc::collections::BTreeMap<String, crate::PreparedSqlStatement>,
-) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = pg_prepared_statements_schema();
-    let rows: Vec<Row<'static>> = prepared
-        .iter()
-        .map(|(name, p)| {
-            Row::new(alloc::vec![
-                Value::text(name.clone()),
-                Value::text(p.source.clone()),
-                Value::RegArray(
-                    spg_storage::RegElem::Type,
-                    p.param_types
-                        .iter()
-                        // the CANONICAL name (`int` is `integer`), as on PG
-                        .map(|t| {
-                            let name = crate::conversions::type_name_to_data_type(t)
-                                .map_or_else(|| t.clone(), pg_data_type_text);
-                            let oid = crate::conversions::regtype_name_to_oid(&name).unwrap_or(0);
-                            Some((oid, name.into_boxed_str()))
-                        })
-                        .collect(),
-                ),
-                // every entry here arrived through SQL PREPARE
-                Value::Bool(true),
-            ])
-        })
-        .collect();
-    (schema, rows)
-}
+pub(crate) use crate::prepared_stats::{
+    pg_prepared_statements_schema, synth_pg_prepared_statements,
+};
 
 /// v7.16.2 — synthesise `information_schema.tables`.
 pub(crate) fn synth_information_schema_tables(

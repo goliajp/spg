@@ -139,20 +139,20 @@ fn handle_pg_simple_query(
     settings: &mut std::collections::HashMap<String, String>,
     wbuf: &mut Vec<u8>,
 ) -> std::io::Result<()> {
-    // Null-terminated SQL string (typically — psql appends \0).
     let sql_bytes = body.strip_suffix(b"\0").unwrap_or(body);
-    // multi-statement Q dispatch. `sqlx::migrate!()` and `psql -f script.sql` submit migration
-    // files as one Q frame with N statements separated by top-level `;`. The single-stmt path below
-    // can only handle one statement, so we detect N > 1 here and route through a
-    // capture-and-strip-RFQ loop. Statements that the splitter sees only one of (every probe / pool
-    // keepalive / SQL string from sqlx extended protocol Parse, plus simple-query psql REPL lines)
-    // fall through unchanged.
+    // `sqlx::migrate!()` and `psql -f` send a script as one Q frame of statements separated by
+    // top-level `;`; the path below runs one, so a script goes through a loop that strips each
+    // statement's ReadyForQuery, and a PREPARE among them records the whole message, as PG's does.
     {
         let stmts = split_top_level_statements(sql_bytes);
         if stmts.len() > 1 {
-            return dispatch_pg_simple_query_multi(
+            let text = |t| crate::handles::local(state).map(|mut e| e.set_script_text(t));
+            let _ = text(Some(String::from_utf8_lossy(sql_bytes).into_owned()));
+            let ran = dispatch_pg_simple_query_multi(
                 stream, &stmts, state, conn_state, role, tx_state, settings, wbuf,
             );
+            let _ = text(None);
+            return ran;
         }
     }
     // 9.0.0 — the statement starts HERE, and its clock reading with it.

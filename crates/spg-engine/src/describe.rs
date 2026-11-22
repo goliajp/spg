@@ -1839,7 +1839,7 @@ fn walk_placeholder_type_contexts(
     }
 }
 
-fn max_placeholder(stmt: &Statement) -> u16 {
+pub(crate) fn max_placeholder(stmt: &Statement) -> u16 {
     let mut max: u16 = 0;
     walk_statement(stmt, &mut |e| {
         if let Expr::Placeholder(n) = e {

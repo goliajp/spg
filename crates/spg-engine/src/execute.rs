@@ -1339,128 +1339,6 @@ pub enum StreamItem<'a> {
 }
 
 impl Engine {
-    /// v7.39 (round 277) — `PREPARE`. Session-scoped, and a duplicate
-    /// name is an error in PG rather than a silent replace.
-    fn exec_prepare(
-        &mut self,
-        name: String,
-        param_types: alloc::vec::Vec<String>,
-        body: Statement,
-        source: String,
-    ) -> Result<QueryResult, EngineError> {
-        if self.sess().prepared_statements.contains_key(&name) {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "prepared statement \"{name}\" already exists"
-            )));
-        }
-        // PG refuses a PREPARE whose parameter is deduced as two types (`$4` in a bigint column and
-        // in `CASE WHEN $4 > 0`), but only when the type was not declared: sqlx always declares,
-        // and a declared parameter runs on PG.
-        if let Some((n, first, second)) =
-            crate::describe::conflicting_parameter_deductions(&body, self.active_catalog())
-            && param_types.get((n as usize).saturating_sub(1)).is_none()
-        {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "inconsistent types deduced for parameter ${n} DETAIL: {first} versus {second}"
-            )));
-        }
-        // v7.40.11 — PG runs parse analysis at PREPARE: `PREPARE p AS
-        // SELECT * FROM no_such_table` is an error there (measured on
-        // 18.6), and so is a statement naming a column no source has. SPG accepted both and failed
-        // at EXECUTE instead. Same entry point the wire's Parse uses, so the two cannot disagree
-        // about which statements are preparable.
-        self.describe_prepared_checked(&body)?;
-        self.check_prepared(&body, &param_types)?;
-        self.sess_mut().prepared_statements.insert(
-            name,
-            crate::PreparedSqlStatement {
-                body,
-                param_types,
-                source,
-            },
-        );
-        Ok(QueryResult::CommandOk {
-            affected: 0,
-            modified_catalog: false,
-        })
-    }
-
-    /// The tag verb of the statement prepared under `name`, for the
-    /// wire's `CommandComplete`: `EXECUTE p` answers with the prepared
-    /// statement's own tag, as PostgreSQL 18.6 does (`INSERT 0 1`, not
-    /// `EXECUTE`), which is where a driver reads its row count. The verb
-    /// only; the count belongs to the caller.
-    #[must_use]
-    pub fn prepared_statement_verb(&self, name: &str) -> Option<&'static str> {
-        use spg_sql::ast::Statement as S;
-        let entry = self.sess().prepared_statements.get(name)?;
-        Some(match &entry.body {
-            S::Insert(_) => "INSERT",
-            S::Update(_) => "UPDATE",
-            S::Delete(_) => "DELETE",
-            S::Merge(_) => "MERGE",
-            S::Select(_) => "SELECT",
-            _ => return None,
-        })
-    }
-
-    fn exec_execute(
-        &mut self,
-        name: &str,
-        args: &[spg_sql::ast::Expr],
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        let Some(entry) = self.sess().prepared_statements.get(name) else {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "prepared statement \"{name}\" does not exist"
-            )));
-        };
-        let mut body = entry.body.clone();
-        let declared = entry.param_types.clone();
-        // the body was stored as parsed, before the pre-passes; the clock
-        // fold among them reads the instant of each EXECUTE, as on PG 18.6
-        self.preprocess(&mut body);
-        let empty: alloc::vec::Vec<spg_storage::ColumnSchema> = alloc::vec::Vec::new();
-        let ctx = self.ev_ctx(&empty, None);
-        let blank = spg_storage::Row::new(alloc::vec::Vec::new());
-        let mut params: alloc::vec::Vec<spg_storage::Value<'static>> =
-            alloc::vec::Vec::with_capacity(args.len());
-        for (i, a) in args.iter().enumerate() {
-            let v = crate::eval::eval_expr(a, &blank, &ctx).map_err(EngineError::Eval)?;
-            params.push(match declared.get(i) {
-                Some(ty) => self.as_declared(v, ty)?,
-                None => v,
-            });
-        }
-        self.execute_prepared_with_cancel(body, &params, cancel)
-    }
-
-    /// v7.39 (round 277) — `DEALLOCATE <name>` / `DEALLOCATE ALL`.
-    /// Dropping a name that does not exist is an error in PG; ALL is
-    /// unconditional.
-    fn exec_deallocate(&mut self, name: Option<&str>) -> Result<QueryResult, EngineError> {
-        match name {
-            None => {
-                self.sess_mut().prepared_statements.clear();
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: false,
-                })
-            }
-            Some(n) => {
-                if self.sess_mut().prepared_statements.remove(n).is_none() {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "prepared statement \"{n}\" does not exist"
-                    )));
-                }
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: false,
-                })
-            }
-        }
-    }
-
     pub fn execute_prepared_with_cancel(
         &mut self,
         stmt: Statement,
@@ -1716,10 +1594,18 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
         // 9.2.0 (N3) — the parse `row_section_targets` already did.
-        let (stmt, notices) = match self.preparsed.take() {
+        let (mut stmt, notices) = match self.preparsed.take() {
             Some((text, stmt, notices)) if text == sql => (stmt, notices),
             _ => self.prepare_noting(sql)?,
         };
+        // PREPARE's statement is the text the client sent, all of it
+        if let Statement::Prepare { source, .. } = &mut stmt {
+            *source = self
+                .sess()
+                .script_text
+                .clone()
+                .unwrap_or_else(|| String::from(sql));
+        }
         self.queue_parse_notices(notices);
         // v6.5.1 — wrap the executor with a wall-clock window so we
         // can record into spg_stat_query. Skip when the engine has

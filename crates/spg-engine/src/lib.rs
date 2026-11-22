@@ -235,6 +235,7 @@ mod plan_errors;
 mod plpgsql;
 mod predefined_roles;
 mod prepared_params;
+mod prepared_stats;
 mod publication_catalog;
 mod publication_owner;
 pub mod publications;
@@ -1096,6 +1097,8 @@ pub(crate) struct SessionBag {
     /// statement that can warn; reading it does not clear it.
     pub(crate) mysql_warnings: Vec<MysqlWarning>,
     pub(crate) prepared_statements: BTreeMap<String, PreparedSqlStatement>,
+    /// The whole message a statement of a multi-statement script came in.
+    pub(crate) script_text: Option<String>,
     /// The value `nextval` last returned in this session, per sequence, and
     /// which sequence that was: `currval` and `lastval` answer the number
     /// this session was given, not the sequence's current value, and 55000
@@ -1265,6 +1268,7 @@ impl Default for SessionBag {
             backslash_escapes: false,
             mysql_warnings: Vec::new(),
             prepared_statements: BTreeMap::new(),
+            script_text: None,
             seq_currvals: BTreeMap::new(),
             last_sequence_used: None,
             current_isolation_level: spg_sql::ast::IsolationLevel::ReadCommitted,
@@ -1316,16 +1320,7 @@ pub(crate) struct LargeObjectDescriptor {
     pub(crate) writable: bool,
 }
 
-/// v7.39 (round 277) — one SQL-level prepared statement.
-#[derive(Debug, Clone)]
-pub(crate) struct PreparedSqlStatement {
-    /// The body with its `$N` placeholders still in place.
-    pub(crate) body: spg_sql::ast::Statement,
-    /// Declared parameter type names, in order; empty when PG would have inferred them.
-    pub(crate) param_types: alloc::vec::Vec<String>,
-    /// The whole `PREPARE …` text, which `pg_prepared_statements` reports verbatim.
-    pub(crate) source: String,
-}
+pub(crate) use prepared_stats::PreparedSqlStatement;
 
 /// `Clone` is O(1) on the catalog (Arc bump) and cheap typed-clones
 /// on the trailers. Decouples "capture state" from "serialize bytes"
