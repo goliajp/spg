@@ -84,22 +84,48 @@ pub(crate) fn refuse_unknown_equality(
     ) {
         return Ok(());
     }
+    // an untyped string and a NULL in a ROW are both `unknown`
+    let untyped = |e: &spg_sql::ast::Expr| {
+        crate::eval::is_unknown_string_literal(e)
+            || matches!(e, spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::Null))
+    };
     let unknown_at = |rows: &[&[spg_sql::ast::Expr]]| -> Vec<usize> {
         (rows.iter())
             .flat_map(|r| r.iter().enumerate())
-            .filter(|(_, e)| crate::eval::is_unknown_string_literal(e))
+            .filter(|(_, e)| untyped(e))
             .map(|(i, _)| i)
             .collect()
     };
     let (Some(l), Some(r)) = (anonymous_rows(lhs), anonymous_rows(rhs)) else {
         return Ok(());
     };
+    let (first_l, first_r) = (l[0], r[0]);
     let (l, r) = (unknown_at(&l), unknown_at(&r));
     if l.iter().any(|i| r.contains(i)) {
         return Err(crate::eval::EvalError::Raised {
             sqlstate: "42883".into(),
             message: String::from("could not identify an equality operator for type unknown"),
         });
+    }
+    // the first records' fields, compared column by column, must be of one type
+    let type_of = |e: &spg_sql::ast::Expr| {
+        if untyped(e) {
+            return Some(String::from("unknown"));
+        }
+        crate::describe::describe_expr_type(e, &[]).map(crate::conversions::pg_type_name_for_error)
+    };
+    for (i, (a, b)) in first_l.iter().zip(first_r).enumerate() {
+        if let (Some(ta), Some(tb)) = (type_of(a), type_of(b))
+            && ta != tb
+        {
+            return Err(crate::eval::EvalError::Raised {
+                sqlstate: "42804".into(),
+                message: alloc::format!(
+                    "cannot compare dissimilar column types {ta} and {tb} at record column {}",
+                    i + 1
+                ),
+            });
+        }
     }
     Ok(())
 }

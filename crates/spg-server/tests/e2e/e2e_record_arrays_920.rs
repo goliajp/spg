@@ -107,7 +107,8 @@ fn a_sql_function_reads_its_parameters_as_their_declared_user_types() {
 
 /// An element of an anonymous `record[]` has no field a query can name, and
 /// its untyped strings stay `unknown`, which has no equality; an element of
-/// an array of a table's rows is that row type. Expected values are
+/// an array of a table's rows is that row type. Two records compare only
+/// where each column is of one type in both. Expected values are
 /// PostgreSQL 18.6's, positions 1-based.
 #[test]
 fn an_anonymous_record_has_no_field_names_and_unknown_has_no_equality() {
@@ -124,6 +125,7 @@ fn an_anonymous_record_has_no_field_names_and_unknown_has_no_equality() {
     }
     let unnamed = |at: usize| Some((String::from("42703"), Some(at)));
     let no_eq = Some((String::from("42883"), None));
+    let dissimilar = Some((String::from("42804"), None));
     for (sql, want) in [
         ("select ((array[row(1,'x')])[1]).f1", unnamed(10)),
         ("select ((array[row(1,'x'::text)])[1]).f2", unnamed(10)),
@@ -144,6 +146,28 @@ fn an_anonymous_record_has_no_field_names_and_unknown_has_no_equality() {
         (
             "select array[row(1,'x')] is distinct from array[row(1,'x')]",
             no_eq.clone(),
+        ),
+        // a NULL in a ROW is as untyped, and fields of two types do not compare
+        (
+            "select array[row(1, null)] = array[row(1, null)]",
+            no_eq.clone(),
+        ),
+        ("select array[row(null)] = array[row('x')]", no_eq.clone()),
+        (
+            "select array[row(1,2)] = array[row(1,'2'::text)]",
+            dissimilar.clone(),
+        ),
+        (
+            "select array[row(1,'x')] = array[row(1,'x'::text)]",
+            dissimilar.clone(),
+        ),
+        (
+            "select array[row(1)] = array[row(1::bigint)]",
+            dissimilar.clone(),
+        ),
+        (
+            "select array[row(1, null)] = array[row(1, 'x'::text)]",
+            dissimilar.clone(),
         ),
     ] {
         assert_eq!(simple(&mut s, sql), want, "{sql}");
