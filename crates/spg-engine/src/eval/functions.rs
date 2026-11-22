@@ -9,6 +9,7 @@ use crate::eval::NO_FUNCTION_HINT;
 mod agg_support;
 mod array_assign;
 mod body_engine;
+mod builtin_def;
 pub(crate) mod dt_template;
 mod function_privilege_fns;
 mod function_text;
@@ -1690,14 +1691,8 @@ fn apply_builtin_arms(
         ids::pg_index_has_property
         | ids::pg_indexam_has_property
         | ids::pg_index_column_has_property => Ok(Value::Bool(true)),
-        // v7.37.17 (17.6 siblings) — schema-visibility probes. SPG uses a single `public`
-        // namespace, so anything the caller can reference is visible. psql \d + ORMs check these.
-        //
-        // v7.39 (round 518) — but "anything the caller can reference" is the point, and these
-        // answered TRUE for an oid that references NOTHING. PG answers NULL there — it looks the
-        // object up first — so a tool asking about a dropped relation was told it was visible.
-        // Found by the constant-answer sweep: `pg_table_is_visible('pg_class')` and
-        // `pg_table_is_visible(999999)` gave the same answer where PG's differ.
+        // schema-visibility probes, which psql's \d and ORMs ask; NULL for an oid that names
+        // nothing, as PG looks the object up first
         ids::pg_type_is_visible
         | ids::pg_table_is_visible
         | ids::pg_function_is_visible
@@ -1722,9 +1717,6 @@ fn apply_builtin_arms(
                 Ok(visibility::is_visible(name, oid, ctx).map_or(Value::Null, Value::Bool))
             }
         },
-        // pg_get_serial_sequence is already handled above; keep
-        // this location as the anchor for the visibility family.
-        //
         ids::pg_relation_is_publishable => Ok(match (ctx.catalog, oid_arg(args.first())) {
             (Some(cat), Some(oid)) => crate::publication_catalog::is_publishable(cat, oid)
                 .map_or(Value::Null, Value::Bool),
@@ -14875,10 +14867,10 @@ fn apply_builtin_arms(
             if let Some(Value::RegProc(oid, _)) = args.first()
                 && crate::system_catalog::aggregate_for_oid(cat, *oid).is_none()
             {
-                return Ok(crate::system_catalog::user_function_for_oid(cat, *oid)
-                    .map_or(Value::Null, |def| {
-                        Value::text(crate::system_catalog::render_function_def(cat, def))
-                    }));
+                if let Some(def) = crate::system_catalog::user_function_for_oid(cat, *oid) {
+                    return Ok(Value::text(crate::system_catalog::render_function_def(cat, def)));
+                }
+                return builtin_def::definition(*oid, ctx).transpose().map(|d| d.map_or(Value::Null, Value::text));
             }
             if let Some(Value::Text(nm)) = args.first() {
                 return Err(EvalError::TypeMismatch {
@@ -14895,15 +14887,18 @@ fn apply_builtin_arms(
                 });
             }
             let Some(def) = crate::system_catalog::user_function_for_oid(cat, oid) else {
-                return Ok(Value::Null);
+                return builtin_def::definition(oid, ctx).transpose().map(|d| d.map_or(Value::Null, Value::text));
             };
             Ok(Value::text(crate::system_catalog::render_function_def(cat, def)))
         }
         ids::pg_get_function_arguments
         | ids::pg_get_function_identity_arguments
         | ids::pg_get_function_result => Ok(function_text::answer(name, args, ctx)),
-        // NULL unless the body is `BEGIN ATOMIC`, which SPG does not parse.
-        ids::pg_get_function_sqlbody => Ok(Value::Null),
+        // a built-in's stored SQL body; SPG keeps no other parsed
+        ids::pg_get_function_sqlbody => Ok(oid_arg(args.first())
+            .and_then(crate::system_catalog::proc_extra::of)
+            .and_then(|e| e.7)
+            .map_or(Value::Null, |b| Value::text(String::from(b)))),
         ids::pg_get_ruledef => {
             let (Some(cat), Some(oid)) = (ctx.catalog, oid_arg(args.first())) else {
                 return Ok(Value::Null);
@@ -16324,12 +16319,8 @@ fn apply_builtin_arms(
             Some(Value::Text(s)) => {
                 let bare = s.strip_prefix("pg_catalog.").unwrap_or(s.as_ref());
                 let written = spg_sql::namespace::key_from_text(bare);
-                // v7.39 (round 339, V63) — a USER function resolves too.
-                // Only the static pg_proc table was consulted, so
-                // to_regproc named its own functions NULL.
-                // v7.39 (round 342, V65) — and it answers the regproc
-                // shape, not a bare string: PG's `pg_typeof(to_regproc(…))`
-                // is `regproc`, so `pg_proc.oid = to_regproc('f')` joins.
+                // a user function resolves too, as a regproc so that
+                // `pg_proc.oid = to_regproc('f')` joins
                 if let Some(cat) = ctx.catalog
                     && let [f] = cat.functions_on_path(&written).as_slice()
                 {
@@ -16339,8 +16330,15 @@ fn apply_builtin_arms(
                         spg_sql::namespace::display_key(&f.name).into(),
                     ));
                 }
+                // unquoted, the name folds to lower case
+                let bare = match bare.strip_prefix('"').and_then(|b| b.strip_suffix('"')) {
+                    Some(quoted) => String::from(quoted),
+                    None => bare.to_ascii_lowercase(),
+                };
+                let bare = bare.as_str();
                 let mut hits = crate::system_catalog::builtin_procs().filter(|(_, n)| *n == bare);
-                Ok(match (hits.next(), hits.next()) {
+                let first = hits.next();
+                Ok(match (first, hits.find(|h| Some(*h) != first)) {
                     (Some((oid, _)), None) => Value::RegProc(oid, bare.into()),
                     _ => Value::Null,
                 })

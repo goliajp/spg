@@ -22,17 +22,13 @@ pub(crate) fn conversion_routines()
     (CONVERSION_PROCS.iter()).map(|(oid, name, _)| (*oid, *name, "f", CONVERSION_ARGTYPES))
 }
 
-/// Every built-in function as `(oid, name)`: the ones SPG performs, the
-/// conversion functions, then the selectivity estimators.
+/// Every built-in function `pg_proc` lists, as `(oid, name)`; an oid in
+/// two of the lists comes twice.
 pub(crate) fn builtin_procs() -> impl Iterator<Item = (i64, &'static str)> {
-    super::PG_PROC_FUNCS
-        .iter()
+    super::function_oids::listed_procs()
         .map(|(oid, name, ..)| (*oid, *name))
+        .chain(super::srf_procs::SRFS.iter().map(|s| (s.oid, s.name)))
         .chain(CONVERSION_PROCS.iter().map(|(oid, name, _)| (*oid, *name)))
-        .chain(super::selectivity_procs::FUNCS.iter().map(|f| (f.0, f.1)))
-        .chain(super::ri_triggers::FUNCS.iter().map(|f| (f.0, f.1)))
-        .chain(super::unique_triggers::FUNCS.iter().map(|f| (f.0, f.1)))
-        .chain(super::implemented_procs::FUNCS.iter().map(|f| (f.0, f.1)))
 }
 
 /// A built-in function's argument types.

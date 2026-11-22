@@ -97,33 +97,35 @@ fn pg_proc_provolatile_i_for_pure_scalars() {
 }
 
 #[test]
-fn pg_proc_prolang_is_12_for_internal_builtins() {
+fn pg_proc_prolang_is_postgresqls() {
     let mut e = Engine::new();
-    let rs = rows(&mut e, "SELECT * FROM pg_catalog.pg_proc");
-    // Position 4 = prolang: 12 (internal) for every built-in but the
-    // encoding conversion functions, which PG 18.6 lists as C (13) in a
-    // library of their own (probin, position 26).
-    for row in &rs {
-        let c_library = matches!(&row[26], Value::Text(s) if s.starts_with("$libdir/"));
-        assert!(
-            matches!(row[4], Value::BigInt(12))
-                || (c_library && matches!(row[4], Value::BigInt(13))),
-            "prolang for {:?} should be 12",
-            row[1]
-        );
-    }
+    // internal (12) for most, SQL (14) for one written in SQL, C (13) for an
+    // encoding conversion in a library of its own; PostgreSQL 18.6's values
+    let rs = rows(
+        &mut e,
+        "SELECT oid, prolang FROM pg_catalog.pg_proc WHERE oid IN (1707, 1708, 4302) ORDER BY oid",
+    );
+    let langs: Vec<&Value> = rs.iter().map(|r| &r[1]).collect();
+    assert_eq!(
+        langs,
+        [&Value::BigInt(12), &Value::BigInt(14), &Value::BigInt(13)]
+    );
 }
 
 #[test]
-fn pg_proc_prosrc_carries_function_name() {
+fn pg_proc_prosrc_is_postgresqls() {
     let mut e = Engine::new();
-    let rs = rows(&mut e, "SELECT * FROM pg_catalog.pg_proc");
-    // Position 1 = proname, 25 = prosrc. SPG synthesises prosrc
-    // as the function name itself (the engine's dispatch key).
-    for row in &rs {
-        match (&row[1], &row[25]) {
-            (Value::Text(a), Value::Text(b)) => assert_eq!(a, b, "prosrc == proname"),
-            _ => panic!("proname / prosrc wrong type"),
-        }
-    }
+    // the internal name, which is not always the function's; empty for a
+    // body stored parsed
+    let rs = rows(
+        &mut e,
+        "SELECT prosrc FROM pg_catalog.pg_proc WHERE oid IN (1299, 1317, 1707, 1708) ORDER BY oid",
+    );
+    let srcs: Vec<String> = (rs.iter())
+        .map(|r| match &r[0] {
+            Value::Text(s) => s.to_string(),
+            other => panic!("prosrc {other:?}"),
+        })
+        .collect();
+    assert_eq!(srcs, ["now", "textlen", "numeric_round", ""]);
 }

@@ -60,8 +60,7 @@ const PASSING: [&str; 5] = [
     "unknown",
 ];
 
-/// The pseudotypes and the statistics / GiST internals: a NULL is NULL, a
-/// value is "cannot accept a value of type X".
+/// The pseudotypes and GiST internals: NULL is NULL, a value cannot be accepted.
 pub(crate) const OPAQUE_TYPES: &[&str] = &[
     "anyarray",
     "anyelement",
@@ -116,10 +115,12 @@ fn cast_regproc(s: &str) -> Result<Value<'static>, EvalError> {
         None => bare.to_ascii_lowercase(),
     };
     let bare = bare.as_str();
-    let hits: Vec<i64> = crate::system_catalog::builtin_procs()
+    let mut hits: Vec<i64> = crate::system_catalog::builtin_procs()
         .filter(|(_, n)| *n == bare)
         .map(|(oid, _)| oid)
         .collect();
+    hits.sort_unstable();
+    hits.dedup();
     match hits.as_slice() {
         [oid] => Ok(Value::RegProc(*oid, bare.into())),
         [] => Err(EvalError::TypeMismatch {
@@ -134,9 +135,8 @@ fn cast_regproc(s: &str) -> Result<Value<'static>, EvalError> {
     }
 }
 
-/// A regproc for an oid: the built-in's name (qualified when it is
-/// overloaded, so it would not come back to this one), `-` for 0, else
-/// the number.
+/// A regproc for an oid: the built-in's name, qualified when overloaded so it
+/// would not come back to another, `-` for 0, else the number.
 fn regproc_of_oid(oid: i64) -> Value<'static> {
     let funcs = crate::system_catalog::builtin_procs;
     let name = match funcs().find(|(o, _)| *o == oid) {
