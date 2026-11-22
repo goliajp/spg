@@ -1777,8 +1777,7 @@ impl Engine {
         }
     }
 
-    /// v7.37.43-T4.4 — execute an UPDATE CTE body, same semantics
-    /// as INSERT above.
+    /// v7.37.43-T4.4 — execute an UPDATE CTE body, same semantics as INSERT above.
     fn exec_modifying_cte_update(
         &mut self,
         cte_name: &str,
@@ -2837,6 +2836,7 @@ impl Engine {
         cancel: CancelToken<'_>,
         as_role: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
+        crate::unread::refuse_bad_using(self.active_catalog(), stmt)?;
         crate::unread::refuse_missing_names(self.active_catalog(), stmt)?;
         // v7.39 (round 763, F31-C1) — `SELECT *, count(*) … GROUP BY
         // <all columns>` is legal PG (the wildcard expands to grouped

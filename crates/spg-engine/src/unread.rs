@@ -16,8 +16,10 @@ use spg_storage::Catalog;
 
 mod ctes;
 mod names;
+mod using;
 use ctes::drop_unread_ctes;
 pub(crate) use names::refuse_missing_names;
+pub(crate) use using::refuse_bad_using;
 
 /// Simplify each EXISTS subquery of a SELECT, UPDATE or DELETE.
 pub(crate) fn simplify(cat: &Catalog, stmt: &mut Statement) {

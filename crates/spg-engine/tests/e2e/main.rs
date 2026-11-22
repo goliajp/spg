@@ -1206,6 +1206,7 @@ mod e2e_use_database_v7392;
 mod e2e_user_function_resolution_920;
 mod e2e_user_types_in_pg_type_round621;
 mod e2e_using_over_derived_920;
+mod e2e_using_refusals_920;
 mod e2e_using_values_sources_round778;
 mod e2e_uuid_v5_v3;
 mod e2e_uuid_xml_round35;
