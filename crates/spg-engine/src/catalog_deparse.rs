@@ -23,77 +23,17 @@ mod parens;
 pub(crate) use operators::is_operator_call;
 use parens::{Parent, wrap};
 mod call_args;
+mod entries;
 mod promote;
 mod sql_syntax;
+mod subqueries;
 mod subscript;
 
 use literals::{negative, typed_literal};
 
-/// The catalog form of a stored predicate (`None` unparsed); `qualify_in`: user objects qualified.
-pub(crate) fn predicate_text(
-    src: &str,
-    cols: &[ColumnSchema],
-    qualify_in: Option<&spg_storage::Catalog>,
-) -> Option<String> {
-    predicate_text_in(src, cols, qualify_in, false)
-}
-
-/// [`predicate_text`], in PostgreSQL's pretty form when `pretty`.
-pub(crate) fn predicate_text_in(
-    src: &str,
-    cols: &[ColumnSchema],
-    qualify_in: Option<&spg_storage::Catalog>,
-    pretty: bool,
-) -> Option<String> {
-    let mut e = spg_sql::parser::parse_expression(src.trim()).ok()?;
-    if let Some(cat) = qualify_in {
-        crate::qualify::qualify_expr(&mut e, cat, &[]);
-    }
-    if matches!(e, Expr::Column(_)) {
-        return Some(format!("{e}"));
-    }
-    let ctx = Ctx {
-        cols,
-        cat: qualify_in,
-        pretty,
-        domain: false,
-        case_depth: core::cell::Cell::new(0),
-    };
-    Some(render(&e, &ctx))
-}
-
-/// [`predicate_text`] for a domain's CHECK, its column the keyword `VALUE`.
-pub(crate) fn domain_check_text(
-    src: &str,
-    base: DataType,
-    qualify_in: Option<&spg_storage::Catalog>,
-) -> Option<String> {
-    let value = [ColumnSchema::new(VALUE, base, true)];
-    let mut e = spg_sql::parser::parse_expression(src.trim()).ok()?;
-    if let Some(cat) = qualify_in {
-        crate::qualify::qualify_expr(&mut e, cat, &[]);
-    }
-    let Ok(()) = e.for_each_node_mut::<core::convert::Infallible>(
-        &mut |node| {
-            if let Expr::Column(c) = node
-                && c.qualifier.is_none()
-                && c.name.eq_ignore_ascii_case(VALUE)
-            {
-                c.name = String::from(VALUE);
-            }
-            Ok(())
-        },
-        &mut |_| Ok(()),
-    );
-    let ctx = Ctx {
-        cols: &value,
-        cat: qualify_in,
-        pretty: false,
-        domain: true,
-        case_depth: core::cell::Cell::new(0),
-    };
-    Some(render(&e, &ctx))
-}
+pub(crate) use entries::{
+    domain_check_text, predicate_text, predicate_text_in, predicate_text_view,
+};
 
 const VALUE: &str = "VALUE";
 
@@ -108,6 +48,8 @@ struct Ctx<'a> {
     domain: bool,
     /// How many `CASE`s enclose the node, which sets its indentation.
     case_depth: core::cell::Cell<usize>,
+    /// a view's catalog, which lays its subqueries out (see `subqueries`)
+    view: Option<&'a spg_storage::Catalog>,
 }
 
 /// The type a literal compared with `e` is printed as (numbers are `promote`'s).
@@ -408,6 +350,11 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                         None => render(array, cx),
                     }
                 }
+                // a subquery brings its own pair
+                Expr::ScalarSubquery(_) if cx.view.is_some() => {
+                    let laid = render(array, cx);
+                    String::from(&laid[1..laid.len().saturating_sub(1)])
+                }
                 other => render(other, cx),
             };
             wrap(
@@ -426,6 +373,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             branches,
             else_branch,
         } => case::render(operand.as_deref(), branches, else_branch.as_deref(), cx),
+        other if let Some(laid_out) = subqueries::render(other, cx, parent) => laid_out,
         other if cx.pretty => wrap(spg_sql::ast::pretty_expr(other), cx, other, parent),
         other => format!("{other}"),
     }

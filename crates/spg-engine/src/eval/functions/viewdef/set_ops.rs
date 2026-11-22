@@ -92,7 +92,8 @@ impl Arm<'_> {
                 cast_string_constants(&mut arm);
                 let names = (self.seen > 0).then_some(self.names);
                 self.seen += 1;
-                let text = select_text(&arm, self.cat, self.qualify_in, self.pretty, names)?;
+                let text =
+                    select_text(&arm, self.cat, self.qualify_in, self.pretty, (names, false))?;
                 return Some(
                     text.lines()
                         .map(|l| alloc::format!("{pad}{l}"))

@@ -4,9 +4,12 @@
 use super::*;
 
 mod from;
+pub(crate) use subquery::sub_select_text;
 mod qualify_columns;
 mod set_ops;
+mod subquery;
 mod tail;
+mod unique_aliases;
 mod xml_table;
 use from::{viewdef_columns, viewdef_from_text};
 use set_ops::{output_name, set_operation_text};
@@ -15,33 +18,6 @@ use tail::{locking_text, row_count_text};
 /// A body this renderer does not lay out, in PG's frame: a leading space
 /// and a closing `;`, which pg_dump cuts off as the definition's last
 /// character.
-/// Drop every column's qualifier in `stmt`'s own clauses (a subquery's
-/// are its own business).
-fn viewdef_unqualify(stmt: &mut spg_sql::ast::SelectStatement) {
-    let mut exprs: Vec<&mut spg_sql::ast::Expr> = stmt
-        .items
-        .iter_mut()
-        .filter_map(|i| match i {
-            spg_sql::ast::SelectItem::Expr { expr, .. } => Some(expr),
-            _ => None,
-        })
-        .collect();
-    exprs.extend(stmt.where_.iter_mut().chain(stmt.having.iter_mut()));
-    exprs.extend(stmt.group_by.iter_mut().flatten());
-    exprs.extend(stmt.order_by.iter_mut().map(|o| &mut o.expr));
-    for e in exprs {
-        let _: Result<(), ()> = e.for_each_node_mut(
-            &mut |n| {
-                if let spg_sql::ast::Expr::Column(c) = n {
-                    c.qualifier = None;
-                }
-                Ok(())
-            },
-            &mut |_| Ok(()),
-        );
-    }
-}
-
 fn viewdef_fallback(body: &str) -> String {
     alloc::format!(" {};", body.trim().trim_end_matches(';'))
 }
@@ -60,6 +36,11 @@ pub(crate) fn pg_viewdef_render_in(
     else {
         return viewdef_fallback(body);
     };
+    // a subquery's relations and columns are named before the path qualifies anything
+    unique_aliases::unique_aliases(&mut stmt);
+    if let Some(cat) = cat {
+        qualify_columns::qualify_subqueries(&mut stmt, cat);
+    }
     let qualified_body;
     let body = match (qualify_in, cat) {
         (Some(cat), _) => {
@@ -87,11 +68,11 @@ pub(crate) fn pg_viewdef_render_in(
             qualify_columns::resolve_output_names(&mut stmt, cat);
         }
         if stmt.from.as_ref().is_some_and(|f| f.joins.is_empty()) {
-            viewdef_unqualify(&mut stmt);
+            qualify_columns::viewdef_unqualify(&mut stmt);
         } else if let Some(cat) = cat {
             qualify_columns::qualify_columns(&mut stmt, cat);
         }
-        select_text(&stmt, cat, qualify_in, pretty, None)
+        select_text(&stmt, cat, qualify_in, pretty, (None, false))
     } else {
         set_operation_text(&stmt, cat, qualify_in, pretty)
     };
@@ -116,7 +97,7 @@ fn select_text(
     cat: Option<&spg_storage::Catalog>,
     qualify_in: Option<&spg_storage::Catalog>,
     pretty: bool,
-    names: Option<&[String]>,
+    (names, in_subquery): (Option<&[String]>, bool),
 ) -> Option<String> {
     // v7.39 (round 336, V58) — GROUP BY / HAVING are laid out, each on its
     // own line at PG's own indent (measured on 18.4: two spaces for GROUP
@@ -167,12 +148,14 @@ fn select_text(
         .iter()
         .enumerate()
         .map(|(n, i)| {
-            let text = viewdef_item_text(i, &cols, qualify_in, pretty);
+            let text = viewdef_item_text(i, &cols, (qualify_in, cat), pretty);
             // an item without an alias is named as PG names it; a bare column
             // already is, by its own name
             let implicit = match i {
+                // a subquery's `?column?` goes unwritten
                 spg_sql::ast::SelectItem::Expr { expr, alias: None } => {
                     Some(crate::select::default_output_name(expr, false))
+                        .filter(|n| !(in_subquery && n == "?column?"))
                 }
                 _ => None,
             };
@@ -183,7 +166,7 @@ fn select_text(
                 Some(name) if own.as_deref() != Some(name.as_str()) => {
                     let bare = match i {
                         spg_sql::ast::SelectItem::Expr { expr, .. } => {
-                            viewdef_predicate_text(expr, &cols, qualify_in, pretty)
+                            viewdef_predicate_text(expr, &cols, (qualify_in, cat), pretty)
                         }
                         _ => text,
                     };
@@ -199,7 +182,7 @@ fn select_text(
     }
     if let Some(w) = &stmt.where_ {
         out.push_str("\n  WHERE ");
-        out.push_str(&viewdef_predicate_text(w, &cols, qualify_in, pretty));
+        out.push_str(&viewdef_predicate_text(w, &cols, (qualify_in, cat), pretty));
     }
     // Measured on PG 18.4: `  GROUP BY v`, ` HAVING (count(*) > 1)` —
     // HAVING sits one space in, GROUP BY two.
@@ -211,7 +194,7 @@ fn select_text(
     }
     if let Some(h) = &stmt.having {
         out.push_str("\n HAVING ");
-        out.push_str(&viewdef_predicate_text(h, &cols, qualify_in, pretty));
+        out.push_str(&viewdef_predicate_text(h, &cols, (qualify_in, cat), pretty));
     }
     Some(out)
 }
@@ -255,11 +238,11 @@ fn order_by_text(stmt: &spg_sql::ast::SelectStatement) -> String {
 fn viewdef_predicate_text(
     e: &spg_sql::ast::Expr,
     cols: &[spg_storage::ColumnSchema],
-    qualify_in: Option<&spg_storage::Catalog>,
+    (qualify_in, view): (Option<&spg_storage::Catalog>, Option<&spg_storage::Catalog>),
     pretty: bool,
 ) -> String {
     let src = alloc::format!("{e}");
-    crate::catalog_deparse::predicate_text_in(&src, cols, qualify_in, pretty)
+    crate::catalog_deparse::predicate_text_view(&src, cols, qualify_in, pretty, view)
         .map_or_else(|| viewdef_expr_text(e), |s| viewdef_detokenize(&s))
 }
 
@@ -270,7 +253,7 @@ fn viewdef_predicate_text(
 fn viewdef_item_text(
     item: &spg_sql::ast::SelectItem,
     cols: &[spg_storage::ColumnSchema],
-    qualify_in: Option<&spg_storage::Catalog>,
+    (qualify_in, view): (Option<&spg_storage::Catalog>, Option<&spg_storage::Catalog>),
     pretty: bool,
 ) -> String {
     let whole = alloc::format!("{item}");
@@ -279,7 +262,7 @@ fn viewdef_item_text(
     if let spg_sql::ast::SelectItem::Expr { expr, .. } = item
         && let Some(alias) = whole.strip_prefix(&alloc::format!("{expr}"))
     {
-        return viewdef_predicate_text(expr, cols, qualify_in, pretty) + alias;
+        return viewdef_predicate_text(expr, cols, (qualify_in, view), pretty) + alias;
     }
     viewdef_detokenize(&whole)
 }

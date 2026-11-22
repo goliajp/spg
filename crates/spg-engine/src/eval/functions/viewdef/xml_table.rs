@@ -15,7 +15,7 @@ struct Style<'a> {
 }
 
 fn deparse(e: &Expr, st: &Style<'_>) -> String {
-    viewdef_predicate_text(e, st.cols, st.qualify_in, st.pretty)
+    viewdef_predicate_text(e, st.cols, (st.qualify_in, None), st.pretty)
 }
 
 /// `e`, a literal of no type taken as `ty`.

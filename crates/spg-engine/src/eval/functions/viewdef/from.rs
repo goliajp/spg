@@ -60,7 +60,12 @@ pub(super) fn viewdef_from_text(
                             // top of the one the predicate carries.
                             s.push_str(" ON ");
                             s.push_str(open);
-                            s.push_str(&viewdef_predicate_text(on, &cols, qualify_in, pretty));
+                            s.push_str(&viewdef_predicate_text(
+                                on,
+                                &cols,
+                                (qualify_in, cat),
+                                pretty,
+                            ));
                             s.push_str(close);
                         }
                     }

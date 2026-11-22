@@ -117,3 +117,105 @@ pub(super) fn resolve_output_names(stmt: &mut SelectStatement, cat: &Catalog) {
         }
     }
 }
+
+/// Qualify the bare columns of every subquery of `stmt` by the nearest
+/// FROM that has them, its own first, then each enclosing query's, as
+/// PostgreSQL writes every column of a subquery (`WHERE (b1.y = a1.x)`).
+pub(super) fn qualify_subqueries(stmt: &mut SelectStatement, cat: &Catalog) {
+    let own = crate::row_stars::from_scope(cat, stmt, &crate::row_stars::ctes_of(stmt))
+        .unwrap_or_default();
+    each_own_expr(stmt, &mut |e| {
+        let _: Result<(), ()> = e.for_each_node_mut(&mut |_| Ok(()), &mut |sub| {
+            sub_level(sub, cat, core::slice::from_ref(&own));
+            Ok(())
+        });
+    });
+}
+
+fn sub_level(s: &mut SelectStatement, cat: &Catalog, enclosing: &[crate::row_stars::Scope]) {
+    let Some(own) = crate::row_stars::from_scope(cat, s, &crate::row_stars::ctes_of(s)) else {
+        return;
+    };
+    let mut levels: Vec<crate::row_stars::Scope> = alloc::vec![own];
+    levels.extend(enclosing.iter().cloned());
+    let owner = |name: &str| -> Option<String> {
+        let level = levels.iter().find(|l| {
+            l.iter()
+                .any(|(_, cols)| cols.iter().any(|c| c.eq_ignore_ascii_case(name)))
+        })?;
+        let mut has = level
+            .iter()
+            .filter(|(_, cols)| cols.iter().any(|c| c.eq_ignore_ascii_case(name)));
+        let first = has.next()?;
+        has.next().is_none().then(|| first.0.clone())
+    };
+    each_own_expr(s, &mut |e| {
+        let _: Result<(), ()> = e.for_each_node_mut(
+            &mut |n| {
+                if let Expr::Column(c) = n
+                    && c.qualifier.is_none()
+                    && let Some(q) = owner(&c.name)
+                {
+                    c.qualifier = Some(q);
+                }
+                Ok(())
+            },
+            &mut |sub| {
+                sub_level(sub, cat, &levels);
+                Ok(())
+            },
+        );
+    });
+}
+
+/// Each expression `s` holds in its own clauses.
+fn each_own_expr(s: &mut SelectStatement, f: &mut impl FnMut(&mut Expr)) {
+    for item in &mut s.items {
+        if let SelectItem::Expr { expr, .. } = item {
+            f(expr);
+        }
+    }
+    if let Some(from) = &mut s.from {
+        for j in &mut from.joins {
+            if let Some(on) = &mut j.on {
+                f(on);
+            }
+        }
+    }
+    for e in (s.where_.iter_mut()).chain(s.having.iter_mut()) {
+        f(e);
+    }
+    for g in s.group_by.iter_mut().flatten() {
+        f(g);
+    }
+    for o in &mut s.order_by {
+        f(&mut o.expr);
+    }
+}
+
+/// Drop every column's qualifier in `stmt`'s own clauses (a subquery's
+/// are its own business).
+pub(super) fn viewdef_unqualify(stmt: &mut spg_sql::ast::SelectStatement) {
+    let mut exprs: Vec<&mut spg_sql::ast::Expr> = stmt
+        .items
+        .iter_mut()
+        .filter_map(|i| match i {
+            spg_sql::ast::SelectItem::Expr { expr, .. } => Some(expr),
+            _ => None,
+        })
+        .collect();
+    exprs.extend(stmt.where_.iter_mut().chain(stmt.having.iter_mut()));
+    exprs.extend(stmt.group_by.iter_mut().flatten());
+    exprs.extend(stmt.order_by.iter_mut().map(|o| &mut o.expr));
+    for e in exprs {
+        let _: Result<(), ()> = e.for_each_node_mut(
+            &mut |n| {
+                if let spg_sql::ast::Expr::Column(c) = n {
+                    c.qualifier = None;
+                }
+                Ok(())
+            },
+            &mut |_| Ok(()),
+        );
+    }
+}

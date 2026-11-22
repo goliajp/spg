@@ -25,7 +25,7 @@ mod user_typed_call;
 pub(crate) use user_call::user_variadic;
 mod text_case;
 pub(crate) mod user_first;
-mod viewdef;
+pub(crate) mod viewdef;
 mod visibility;
 pub(crate) use viewdef::pg_viewdef_render_in;
 
