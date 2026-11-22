@@ -59,6 +59,7 @@ pub(crate) mod extension_procs;
 pub(crate) mod extension_types;
 mod namespace_deps;
 mod pg_operators;
+pub(crate) mod proc_argmeta;
 pub(crate) mod proc_argtypes;
 mod rule_text;
 use pg_operators::PG_OPERATORS;
@@ -5701,11 +5702,8 @@ pub(crate) fn synth_pg_proc(
         ColumnSchema::new("procost", DataType::Real, false),
         ColumnSchema::new("prorows", DataType::Real, false),
         ColumnSchema::new("provariadic", DataType::Oid, false),
-        // v7.39 (round 543) — a planner-support function; SPG has none.
-        // 8.0.3 — a `regproc`, which prints `-` for "none" (measured on
-        // 18.6). It read the number 0, and `pg_dump` — which tests the text
-        // against "-" — wrote `SUPPORT 0` into every CREATE FUNCTION, a
-        // syntax error on restore into PostgreSQL and into SPG alike.
+        // a planner-support function, a `regproc` printing `-` for none: pg_dump tests the text
+        // against "-", and the number 0 it read once became `SUPPORT 0`, which no restore accepts
         ColumnSchema::new("prosupport", DataType::RegProc, false),
         ColumnSchema::new("prokind", DataType::Char1, false),
         ColumnSchema::new("prosecdef", DataType::Bool, false),
@@ -5721,9 +5719,7 @@ pub(crate) fn synth_pg_proc(
         ColumnSchema::new("proargtypes", DataType::OidVector, false),
         ColumnSchema::new("proallargtypes", DataType::OidArray, true),
         ColumnSchema::new("proargmodes", DataType::Char1Array, true),
-        // The one of these five SPG really has: CREATE FUNCTION names
-        // its parameters, and every client that offers named-argument
-        // calls reads them from here.
+        // clients that offer named-argument calls read the names here
         ColumnSchema::new("proargnames", DataType::TextArray, true),
         ColumnSchema::new("proargdefaults", DataType::PgNodeTree, true),
         ColumnSchema::new("protrftypes", DataType::OidArray, true),
@@ -5796,6 +5792,8 @@ pub(crate) fn synth_pg_proc(
         let prorows: f64 = srf.map_or(0.0, |s| f64::from(s.rows));
         // PostgreSQL's own volatility, parallel safety and strictness, where they are known
         let known = implemented_procs::attrs(oid);
+        let meta = proc_argmeta::of(oid);
+        let [all_types, modes, names, defaults] = proc_args::builtin_meta(meta);
         let pg = proc_attrs::of(oid).or(known.map(|k| (k.0, k.1)));
         // proargtypes — PG 18.6's own list for a built-in; SPG's own
         // functions (pg_spg) have none measured and keep N zeros.
@@ -5819,27 +5817,27 @@ pub(crate) fn synth_pg_proc(
                 None if SPG_ONLY_PROCS.contains(&name) => 13500,
                 None => 11,
             }),
-            Value::BigInt(10),             // proowner
-            Value::BigInt(12),             // prolang = internal
-            Value::Real(1.0),              // procost
-            Value::Real(prorows as f32),   // prorows
-            Value::BigInt(0),              // provariadic
-            Value::RegProc(0, "-".into()), // prosupport
-            char1(kind),                   // prokind
-            Value::Bool(false),            // prosecdef
-            Value::Bool(false),            // proleakproof
+            Value::BigInt(10),                      // proowner
+            Value::BigInt(12),                      // prolang = internal
+            Value::Real(1.0),                       // procost
+            Value::Real(prorows as f32),            // prorows
+            Value::BigInt(meta.map_or(0, |m| m.1)), // provariadic
+            Value::RegProc(0, "-".into()),          // prosupport
+            char1(kind),                            // prokind
+            Value::Bool(false),                     // prosecdef
+            Value::Bool(false),                     // proleakproof
             Value::Bool(known.map_or_else(|| proc_strict::builtin_is_strict(oid), |k| k.2)),
             Value::Bool(srf.is_some()), // proretset
             pg.map_or_else(|| char1(provolatile), |k| Value::Char1(k.0)),
             pg.map_or_else(|| char1("s"), |k| Value::Char1(k.1)), // proparallel
             Value::SmallInt(i16::try_from(nargs.max(0)).unwrap_or(i16::MAX)),
-            Value::SmallInt(0), // pronargdefaults
+            Value::SmallInt(meta.map_or(0, |m| m.2)), // pronargdefaults
             Value::BigInt(rettype),
             Value::OidVector(argtypes),
-            Value::Null,                        // proallargtypes
-            Value::Null,                        // proargmodes
-            Value::Null,                        // proargnames — a builtin's are not catalogued
-            Value::Null,                        // proargdefaults
+            all_types,
+            modes,
+            names,
+            defaults,
             Value::Null,                        // protrftypes
             Value::text::<String>(name.into()), // prosrc
             Value::Null,                        // probin

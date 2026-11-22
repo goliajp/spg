@@ -910,6 +910,7 @@ mod e2e_prepared_search_path_920;
 mod e2e_prepared_sql_round277;
 mod e2e_preprocess_routes_r1043;
 mod e2e_privilege_by_oid_920;
+mod e2e_proc_argmeta_920;
 mod e2e_prosrc_verbatim_900;
 mod e2e_pseudo_types;
 mod e2e_psql_describe_920;

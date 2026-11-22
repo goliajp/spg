@@ -179,3 +179,24 @@ pub(crate) fn shown_type_word(cat: &Catalog, word: &str) -> alloc::string::Strin
         }
     }
 }
+
+/// A built-in's `proallargtypes`, `proargmodes`, `proargnames` and
+/// `proargdefaults`, in the forms a user function's take above.
+pub(super) fn builtin_meta(meta: Option<&super::proc_argmeta::ArgMeta>) -> [Value<'static>; 4] {
+    let Some(&(_, _, _, all, modes, names, defaults)) = meta else {
+        return [Value::Null, Value::Null, Value::Null, Value::Null];
+    };
+    [
+        all.map_or(Value::Null, |a| {
+            Value::BigIntArray(a.iter().map(|&o| Some(o)).collect())
+        }),
+        modes.map_or(Value::Null, |m| {
+            let each: Vec<String> = m.chars().map(String::from).collect();
+            Value::text(alloc::format!("{{{}}}", each.join(",")))
+        }),
+        names.map_or(Value::Null, |n| {
+            Value::TextArray(n.iter().map(|s| Some(String::from(*s))).collect())
+        }),
+        defaults.map_or(Value::Null, |d| Value::text(String::from(d))),
+    ]
+}
