@@ -730,6 +730,7 @@ mod e2e_named_cast_round607;
 mod e2e_named_constraints_round48;
 mod e2e_named_timezones;
 mod e2e_named_zone_wall_cast_round309;
+mod e2e_namespace_depends_920;
 mod e2e_namespaces_900;
 mod e2e_nested_composite_round264;
 mod e2e_nested_order_distinct_round529;

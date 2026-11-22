@@ -56,6 +56,7 @@ pub(crate) mod extension_operators;
 pub(crate) mod extension_proc_list;
 pub(crate) mod extension_procs;
 pub(crate) mod extension_types;
+mod namespace_deps;
 mod pg_operators;
 pub(crate) mod proc_argtypes;
 use pg_operators::PG_OPERATORS;
@@ -1940,6 +1941,7 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
         .chain(call_dependencies::call_dependencies(cat))
         .chain(pg_statistic_ext::statistics_dependencies(cat))
         .chain(type_uses::type_use_dependencies(cat))
+        .chain(namespace_deps::namespace_dependencies(cat))
     {
         rows.push(dep_row(obj, referenced, deptype));
     }
@@ -4624,9 +4626,8 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (3802, "jsonb", -1, "b", "U", 0, 3807),
     (3614, "tsvector", -1, "b", "U", 0, 3643),
     (3615, "tsquery", -1, "b", "U", 0, 3645),
-    // hstore + range types — typcategory 'U' (user) / 'R' (range).
-    // v7.39 (pg_type reconcile) — these two were transposed; PG18:
-    // 3908 = tsrange, 3910 = tstzrange (the wire layer already
+    // hstore + range types — typcategory 'U' (user) / 'R' (range). v7.39 (pg_type reconcile) —
+    // these two were transposed; PG18: 3908 = tsrange, 3910 = tstzrange (the wire layer already
     // encoded them correctly, so only the catalog disagreed).
     (3908, "tsrange", -1, "r", "R", 0, 0),
     (3910, "tstzrange", -1, "r", "R", 0, 0),
@@ -4634,9 +4635,8 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
     (3926, "int8range", -1, "r", "R", 0, 0),
     (3906, "numrange", -1, "r", "R", 0, 0),
     (3912, "daterange", -1, "r", "R", 0, 0),
-    // Types pg_proc's rows return, each one the engine produces. Metadata
-    // is PG18's own, except that `typarray` is 0 where SPG carries no
-    // array type (`_point`, `_macaddr8`, `_pg_lsn`).
+    // Types pg_proc's rows return, each one the engine produces. Metadata is PG18's own, except
+    // that `typarray` is 0 where SPG carries no array type (`_point`, `_macaddr8`, `_pg_lsn`).
     (600, "point", 16, "b", "G", 701, 0),
     (774, "macaddr8", 8, "b", "U", 0, 0),
     (1033, "aclitem", 16, "b", "U", 0, 1034),
