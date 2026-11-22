@@ -7,6 +7,8 @@ mod fn_items;
 mod from;
 pub(crate) use subquery::sub_select_text;
 mod qualify_columns;
+mod rule_select;
+pub(crate) use rule_select::rule_select_text;
 mod set_ops;
 mod subquery;
 mod tail;

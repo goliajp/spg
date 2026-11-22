@@ -46,7 +46,7 @@ fn pg_rules_lists_every_form() {
     .unwrap();
     let rows = texts(
         &mut e,
-        "SELECT schemaname, tablename, rulename, definition FROM pg_rules ORDER BY rulename",
+        "SELECT schemaname, tablename, rulename, definition FROM pg_rules WHERE schemaname <> 'pg_catalog' ORDER BY rulename",
     );
     assert_eq!(rows.len(), 3, "{rows:?}");
     assert_eq!(rows[0][..3], ["public", "rt", "r_also"].map(String::from));
@@ -87,7 +87,7 @@ fn or_replace_swaps_rule_in_place() {
     // Still one catalogued rule, with the new definition.
     let rows = texts(
         &mut e,
-        "SELECT rulename, definition FROM pg_rules ORDER BY rulename",
+        "SELECT rulename, definition FROM pg_rules WHERE schemaname <> 'pg_catalog' ORDER BY rulename",
     );
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0][1].contains("WHERE (old.v > 15)"), "{}", rows[0][1]);
@@ -121,7 +121,21 @@ fn drop_rule_removes_pg_rules_row() {
     e.execute("CREATE TABLE t(id int)").unwrap();
     e.execute("CREATE RULE r AS ON DELETE TO t DO INSTEAD NOTHING")
         .unwrap();
-    assert_eq!(texts(&mut e, "SELECT rulename FROM pg_rules").len(), 1);
+    assert_eq!(
+        texts(
+            &mut e,
+            "SELECT rulename FROM pg_rules WHERE schemaname <> 'pg_catalog'"
+        )
+        .len(),
+        1
+    );
     e.execute("DROP RULE r ON t").unwrap();
-    assert_eq!(texts(&mut e, "SELECT rulename FROM pg_rules").len(), 0);
+    assert_eq!(
+        texts(
+            &mut e,
+            "SELECT rulename FROM pg_rules WHERE schemaname <> 'pg_catalog'"
+        )
+        .len(),
+        0
+    );
 }

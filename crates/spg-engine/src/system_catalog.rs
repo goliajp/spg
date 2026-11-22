@@ -52,6 +52,7 @@ mod pg_ts_config;
 mod proc_args;
 pub(crate) use proc_args::{function_argument_list, function_result_type, shown_type_word};
 pub(crate) mod agg_support_procs;
+pub(crate) mod builtin_rules;
 pub(crate) mod extension_operators;
 pub(crate) mod extension_proc_list;
 pub(crate) mod extension_procs;
@@ -4739,9 +4740,8 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::AclItemArray => 1034,
         DataType::Char1Array => 1002,
         DataType::RegArray(e) => i64::from(e.array_oid()),
-        // 9.0.0 — PG's internal single-byte type. Without it every
-        // catalog column declared `"char"` reported atttypid 0, so 28
-        // pg_attribute rows pointed at no pg_type row at all.
+        // 9.0.0 — PG's internal single-byte type. Without it every catalog column declared `"char"`
+        // reported atttypid 0, so 28 pg_attribute rows pointed at no pg_type row at all.
         DataType::Char1 => 18,
         // v7.39.11 — PG's own OIDs for the catalog vectors.
         DataType::Int2Vector => 22,
@@ -4750,13 +4750,11 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::Int => 23,
         DataType::BigInt => 20,
         DataType::Text => 25,
-        // v7.39 (round 620) — a declared `varchar(n)` / `char(n)` reported
-        // itself as plain text HERE while `information_schema.columns` (fixed
-        // in round 248) reported it correctly two queries away. Both OIDs have
-        // been in `pg_type` all along. SPG stores these as text with a length
-        // limit, but the column WAS declared as what it was declared as, and
-        // that is what introspection — and anything that regenerates DDL from
-        // it — has to be told.
+        // v7.39 (round 620) — a declared `varchar(n)` / `char(n)` reported itself as plain text
+        // HERE while `information_schema.columns` (fixed in round 248) reported it correctly two
+        // queries away. Both OIDs have been in `pg_type` all along. SPG stores these as text with a
+        // length limit, but the column WAS declared as what it was declared as, and that is what
+        // introspection — and anything that regenerates DDL from it — has to be told.
         DataType::Varchar(_) => 1043,
         DataType::Char(_) => 1042,
         DataType::Float => 701,
@@ -9289,6 +9287,7 @@ pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
             ])
         })
         .chain(view_rules::view_rule_rows(cat))
+        .chain(builtin_rules::pg_rewrite_rows())
         .collect();
     (schema, rows)
 }
@@ -9307,7 +9306,7 @@ pub(crate) fn synth_pg_rules(
         ColumnSchema::new("rulename", DataType::Name, false),
         ColumnSchema::new("definition", DataType::Text, false),
     ];
-    let mut rows: Vec<Row<'static>> = Vec::new();
+    let mut rows: Vec<Row<'static>> = builtin_rules::pg_rules_rows().collect();
     let here = |r: &&spg_storage::RuleDef| cat.in_current_database(&r.table);
     for r in cat.rules().iter().filter(here) {
         let def = render_rule_def(r, true, Some((cat, hidden)));

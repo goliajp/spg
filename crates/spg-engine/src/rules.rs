@@ -124,14 +124,15 @@ fn rewrite_rule_pred_to_base(expr: &mut Expr, assignments: &[(String, Expr)]) {
     }
 }
 
-/// PG's error when a RETURNING statement is suppressed by a `DO INSTEAD
-/// NOTHING` rule — the RETURNING rows can never be produced. `op` is the
-/// uppercase command keyword (`INSERT` / `UPDATE` / `DELETE`).
+/// PG's 0A000 for RETURNING under a `DO INSTEAD NOTHING` rule; `op` is `INSERT` / `UPDATE` / `DELETE`.
 pub(crate) fn rule_returning_error(op: &str, table: &str) -> EngineError {
-    EngineError::Unsupported(alloc::format!(
-        "cannot perform {op} RETURNING on relation \"{table}\"\n\
-         HINT:  You need an unconditional ON {op} DO INSTEAD rule with a RETURNING clause."
-    ))
+    EngineError::Raised {
+        sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
+        message: alloc::format!(
+            "cannot perform {op} RETURNING on relation \"{table}\"\n\
+             HINT:  You need an unconditional ON {op} DO INSTEAD rule with a RETURNING clause."
+        ),
+    }
 }
 
 impl Engine {
@@ -168,10 +169,9 @@ impl Engine {
     ) -> Result<Option<Expr>, EngineError> {
         let mut acc: Option<Expr> = None;
         for r in self.snapshot_rules(table, event) {
-            // v7.39 (round 333, V59) — a conditional INSTEAD rule takes the
-            // matching rows away from the original statement whether it
-            // substitutes NOTHING or a command; only the unconditional
-            // command form (handled separately) replaces the whole thing.
+            // v7.39 (round 333, V59) — a conditional INSTEAD rule takes the matching rows away from
+            // the original statement whether it substitutes NOTHING or a command; only the
+            // unconditional command form (handled separately) replaces the whole thing.
             if !r.instead || r.when_condition.is_empty() {
                 continue;
             }
@@ -213,10 +213,9 @@ impl Engine {
     ) -> Vec<RuleDef> {
         self.snapshot_rules(table, event)
             .into_iter()
-            // v7.39 (round 333, V59) — with OR without a command body: a
-            // conditional INSTEAD rule takes its matching rows away from
-            // the original either way. The command-carrying ones have
-            // their action run separately, over the same rows.
+            // v7.39 (round 333, V59) — with OR without a command body: a conditional INSTEAD rule
+            // takes its matching rows away from the original either way. The command-carrying ones
+            // have their action run separately, over the same rows.
             .filter(|r| r.instead && !r.when_condition.is_empty())
             .collect()
     }

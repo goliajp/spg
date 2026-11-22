@@ -1004,6 +1004,7 @@ mod e2e_rule_do_instead_command_round142;
 mod e2e_rule_firing_920;
 mod e2e_rule_instead_nothing_round139;
 mod e2e_rule_pg_rules_round143;
+mod e2e_rule_select_and_settings_920;
 mod e2e_ruledef_deparse_round329;
 mod e2e_ruleutils_round29;
 mod e2e_scalar_subquery_null_key_round620;

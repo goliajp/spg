@@ -2655,11 +2655,9 @@ fn apply_builtin_arms(
             };
             Ok(Value::Int(size))
         }
-        // v7.37.17 (17.6 siblings) — pg_column_compression(v) — was
-        // added in PG 14. SPG doesn't yet run per-column compression;
-        // pg_dump / monitoring queries commonly emit this alongside
-        // pg_column_size. Returns 'p' (plain) for text-like values,
-        // NULL for others.
+        // v7.37.17 (17.6 siblings) — pg_column_compression(v) — was added in PG 14. SPG doesn't yet
+        // run per-column compression; pg_dump / monitoring queries commonly emit this alongside
+        // pg_column_size. Returns 'p' (plain) for text-like values, NULL for others.
         ids::pg_column_compression => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_column_compression"), types: arg_type_list(args) });
@@ -2669,13 +2667,11 @@ fn apply_builtin_arms(
                 _ => Ok(Value::Null),
             }
         }
-        // v7.37.17 (17.6 siblings) — pg_relation_filepath /
-        // pg_relation_filenode probes used by monitoring exporters.
-        // SPG uses a segment-id + tier scheme, not PG's on-disk
-        // filepath — the returned value is a virtual "spg://<name>"
-        // marker so exporters can display something (real filepath
-        // would leak the segment store to callers, which is not
-        // meaningful outside the engine).
+        // v7.37.17 (17.6 siblings) — pg_relation_filepath / pg_relation_filenode probes used by
+        // monitoring exporters. SPG uses a segment-id + tier scheme, not PG's on-disk filepath —
+        // the returned value is a virtual "spg://<name>" marker so exporters can display something
+        // (real filepath would leak the segment store to callers, which is not meaningful outside
+        // the engine).
         ids::pg_relation_filepath => Ok(Value::text::<String>("spg://storage".into())),
         // v7.39 (round 518) — was a constant 0, so a dropped relation's oid
         // reported a filenode. PG answers NULL when the oid names nothing.
@@ -15025,6 +15021,9 @@ fn apply_builtin_arms(
             let pretty = matches!(args.get(1), Some(Value::Bool(true)));
             if let Some(view) = crate::system_catalog::view_of_rule(oid) {
                 return crate::system_catalog::view_rule_def(view, pretty, ctx);
+            }
+            if let Some(def) = crate::system_catalog::builtin_rules::ruledef(oid, pretty) {
+                return Ok(Value::text(def));
             }
             let idx = usize::try_from(oid - crate::system_catalog::RULE_OID_BASE).ok();
             let Some(rule) = idx.and_then(|i| cat.rules().get(i)) else {

@@ -171,7 +171,8 @@ fn pg_rules_definition_is_the_default_deparse() {
             "SELECT count(*) FROM pg_rules v JOIN pg_rewrite r ON r.rulename = v.rulename \
              WHERE v.definition = pg_get_ruledef(r.oid)"
         ),
-        "2"
+        // the fixture's two, and pg_settings' own two
+        "4"
     );
     // And it is the multi-line form, not the old single-line one.
     assert!(

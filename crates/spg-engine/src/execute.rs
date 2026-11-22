@@ -109,52 +109,7 @@ impl Engine {
             _ => return Ok(None),
         };
         let is_local = matches!(local_v, Value::Bool(true));
-        // A NULL value resets the GUC to its default (PG), returning NULL.
-        let pval = match value_v {
-            Value::Text(s) => s.into_owned(),
-            Value::Null => {
-                self.clear_param_in_session(&pname);
-                return Ok(Some(single(Value::Null)));
-            }
-            _ => return Ok(None),
-        };
-        // `SET` in function form: it refuses what `SET` refuses, and answers
-        // the value as `SHOW` now reads it (`8192kB` reads `8MB`)
-        self.check_parameter_change(&pname, crate::parameter_acls::Via::Set)?;
-        crate::guc_values::validate(&pname, &pval)?;
-        let tz = pname.eq_ignore_ascii_case("timezone");
-        let pval = if tz {
-            self.canonicalize_timezone(&pval)?
-        } else {
-            pval
-        };
-        // outside a transaction a local change lasts no longer than the
-        // routine making it, and the call when none is
-        let passing =
-            is_local && self.own_open_tx().is_none() && !crate::routine_settings::in_frame();
-        let before = self.session_param(&pname).map(String::from);
-        if is_local && !passing {
-            self.set_local_param(pname.clone(), spg_sql::ast::SetValue::String(pval));
-        } else {
-            self.set_param_in_session(pname.clone(), spg_sql::ast::SetValue::String(pval));
-        }
-        let shown = match self.exec_show_parameter(pname.clone())? {
-            QueryResult::Rows { mut rows, .. } if rows.len() == 1 => {
-                rows.remove(0).values.remove(0)
-            }
-            _ => {
-                return Err(EngineError::Internal(alloc::format!(
-                    "SHOW {pname} is not one value"
-                )));
-            }
-        };
-        if passing {
-            match before {
-                Some(v) => self.set_session_param(pname, spg_sql::ast::SetValue::String(v)),
-                None => self.clear_session_param(&pname),
-            }
-        }
-        Ok(Some(single(shown)))
+        Ok(self.apply_set_config(pname, value_v, is_local)?.map(single))
     }
 
     /// `execute_in_with_cancel(sql, IMPLICIT_TX, cancel)`.
@@ -2698,6 +2653,11 @@ impl Engine {
                     self.note_table_write(&stat_table, *affected as u64, 0, 0);
                 }
                 Ok(r)
+            }
+            Statement::Update(s)
+                if crate::settings_update::targets_pg_settings(&s, self.active_catalog()) =>
+            {
+                self.exec_update_pg_settings(&s)
             }
             Statement::Update(mut s) => {
                 crate::insert_fields::check_update(&s, self.active_catalog())?;

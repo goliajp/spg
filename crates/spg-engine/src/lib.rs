@@ -269,6 +269,7 @@ mod sequence;
 mod sequence_def;
 mod session;
 mod session_auth;
+mod settings_update;
 mod show;
 mod spg_admin;
 pub mod sqlstate;
@@ -308,8 +309,7 @@ mod window;
 mod zone_casts;
 mod zoned_literals;
 
-/// The PostgreSQL version SPG reports: the startup packet, `pg_settings`,
-/// SHOW and `current_setting` agree on it.
+/// The PostgreSQL version SPG reports: startup packet, pg_settings, SHOW, current_setting.
 pub const PG_SERVER_VERSION: &str = "18.6 (spg)";
 
 /// `server_version_num` for [`PG_SERVER_VERSION`], in step: `18.6` is `180006`.

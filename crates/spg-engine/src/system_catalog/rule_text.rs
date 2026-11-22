@@ -119,8 +119,11 @@ fn statement_text(
             };
             let head = alloc::format!("INSERT INTO {} ({})", shown(&ins.table), cols.join(", "));
             if let Some(sel) = &ins.select_source {
-                // PG's pretty-printer takes the SELECT over lines; SPG keeps one
-                return alloc::format!("{head}  {sel}");
+                // laid out as a view's, eight further in
+                let sel = alloc::format!("{sel}");
+                let text = cat.and_then(|c| select_layout(&sel, c, quals, true));
+                let text = text.unwrap_or_else(|| alloc::format!(" {sel}"));
+                return alloc::format!("{head} {}", text.replace('\n', "\n        "));
             }
             if ins.on_conflict.is_some() || ins.returning.is_some() {
                 let rendered = alloc::format!("{ins}");
@@ -168,8 +171,23 @@ fn statement_text(
             }
             out
         }
+        Statement::Select(sel) => {
+            let sel = alloc::format!("{sel}");
+            let text = cat.and_then(|c| select_layout(&sel, c, quals, false));
+            text.map_or(sel, |t| String::from(t.strip_prefix(' ').unwrap_or(&t)))
+        }
         other => alloc::format!("{other}"),
     }
+}
+
+/// A SELECT as a view's is laid out (` SELECT t.a,\n    t.b\n   FROM t`).
+fn select_layout(
+    sel: &str,
+    cat: &Catalog,
+    quals: Option<&Catalog>,
+    in_subquery: bool,
+) -> Option<String> {
+    crate::eval::functions::viewdef::rule_select_text(sel, cat, quals, in_subquery)
 }
 
 /// `e` as PostgreSQL deparses an expression over `cols`.
