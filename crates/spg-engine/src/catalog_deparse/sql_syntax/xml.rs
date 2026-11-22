@@ -48,7 +48,8 @@ pub(super) fn render_xml(name: &str, args: &[Expr], cx: &Ctx<'_>) -> Option<Stri
             format!(
                 "XMLPARSE({} {} {} WHITESPACE)",
                 word(mode),
-                plain(src),
+                // the text it parses, typed as its parameter
+                side(src, Some("text"), cx, Parent::Top),
                 word(ws)
             )
         }

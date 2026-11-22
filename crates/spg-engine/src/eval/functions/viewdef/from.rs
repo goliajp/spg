@@ -39,7 +39,9 @@ pub(super) fn viewdef_from_text(
     let rendered: Vec<String> = items
         .iter()
         .map(|(primary, joins)| {
-            let mut s = "(".repeat(joins.len());
+            // the pretty form drops the parentheses the grammar puts back
+            let (open, close) = if pretty { ("", "") } else { ("(", ")") };
+            let mut s = open.repeat(joins.len());
             s.push_str(&item_text(primary, from, (cat, qualify_in), pretty));
             for j in joins {
                 s.push_str("\n     ");
@@ -56,13 +58,14 @@ pub(super) fn viewdef_from_text(
                         if let Some(on) = &j.on {
                             // PG wraps the ON in a pair of its own, on
                             // top of the one the predicate carries.
-                            s.push_str(" ON (");
+                            s.push_str(" ON ");
+                            s.push_str(open);
                             s.push_str(&viewdef_predicate_text(on, &cols, qualify_in, pretty));
-                            s.push(')');
+                            s.push_str(close);
                         }
                     }
                 }
-                s.push(')');
+                s.push_str(close);
             }
             s
         })

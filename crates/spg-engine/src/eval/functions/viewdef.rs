@@ -4,6 +4,7 @@
 use super::*;
 
 mod from;
+mod qualify_columns;
 mod set_ops;
 mod tail;
 mod xml_table;
@@ -82,8 +83,13 @@ pub(crate) fn pg_viewdef_render_in(
     };
     let text = if stmt.unions.is_empty() {
         // one relation: its columns print bare, as PostgreSQL writes them
+        if let Some(cat) = cat {
+            qualify_columns::resolve_output_names(&mut stmt, cat);
+        }
         if stmt.from.as_ref().is_some_and(|f| f.joins.is_empty()) {
             viewdef_unqualify(&mut stmt);
+        } else if let Some(cat) = cat {
+            qualify_columns::qualify_columns(&mut stmt, cat);
         }
         select_text(&stmt, cat, qualify_in, pretty, None)
     } else {

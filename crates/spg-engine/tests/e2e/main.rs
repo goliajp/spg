@@ -1224,6 +1224,7 @@ mod e2e_vector_literal_920;
 mod e2e_view_check_option_round132;
 mod e2e_view_columns_round268;
 mod e2e_view_deparse_layout_900;
+mod e2e_view_layout_920;
 mod e2e_view_replace_round81;
 mod e2e_view_star_expansion_900;
 mod e2e_view_updatable_round267;

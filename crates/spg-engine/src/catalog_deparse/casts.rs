@@ -41,6 +41,7 @@ pub(super) fn canonical(target: &CastTarget) -> String {
         "char" | "character" if mods.is_empty() => String::from("character(1)"),
         "char" | "character" => format!("character{mods}"),
         "decimal" | "numeric" => format!("numeric{mods}"),
+        "varbit" | "bit varying" => format!("bit varying{mods}"),
         "timestamptz" => zoned("timestamp", true),
         "timestamp" => zoned("timestamp", false),
         "timetz" => zoned("time", true),
@@ -165,6 +166,10 @@ pub(super) fn render(
             parent,
         )
     } else {
-        format!("({inner})::{ty}")
+        // a column is cast from itself, a domain one too; anything else as the deparse writes it
+        match inner {
+            Expr::Column(_) => format!("({inner})::{ty}"),
+            _ => format!("({})::{ty}", super::render(inner, cx)),
+        }
     }
 }
