@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "series_times.rs"]
+mod series_times;
+
 /// The rows of `generate_series(args)`, its outer references already
 /// substituted; `ctx` carries the session, whose zone a timestamptz series
 /// is walked in.
@@ -58,7 +61,19 @@ pub(crate) fn generate_series_from_values(
     // for it (the preferred type of the category), as for a timestamptz
     // bound; only timestamp bounds keep the zone-naive result
     let empty_cols: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
-    let tz = arg_values.iter().any(|v| matches!(v, Value::Date(_)))
+    // a fourth argument is the zone a timestamptz series steps its calendar in
+    let named = match arg_values.len() {
+        4 => match arg_values.pop() {
+            Some(Value::Text(z)) => Some(String::from(z.trim())),
+            other => return Err(series_times::zone_not_text(other)),
+        },
+        _ => None,
+    };
+    if let Some(z) = &named {
+        series_times::check_zone(z, ctx)?;
+    }
+    let tz = named.is_some()
+        || arg_values.iter().any(|v| matches!(v, Value::Date(_)))
         || args.iter().any(|a| {
             crate::describe::describe_expr(a, &empty_cols)
                 .is_some_and(|s| matches!(s.ty, DataType::Timestamptz))
@@ -123,8 +138,8 @@ pub(crate) fn generate_series_from_values(
                     )));
                 }
             };
-            let zone = tz.then_some(ctx);
-            let rows = generate_series_timestamps(*start, *stop, interval_step, zone, cancel)?;
+            let zone = tz.then_some((ctx, named.as_deref()));
+            let rows = series_times::timestamps(*start, *stop, interval_step, zone, cancel)?;
             Ok((
                 if tz {
                     DataType::Timestamptz
@@ -296,76 +311,6 @@ fn generate_series_integers(
         }
         cur = match cur.checked_add(step) {
             Some(n) => n,
-            None => break,
-        };
-    }
-    Ok(out)
-}
-
-/// v7.17.0 Phase 3.10 — timestamp-mode generate_series. step is a
-/// `Value::Interval { months, micros }` per the caller's guard;
-/// each iteration adds the interval via `apply_binary_interval`
-/// so month-shifting handles short-month rollover (PG semantics).
-fn generate_series_timestamps(
-    start: i64,
-    stop: i64,
-    step: Value,
-    zone: Option<&EvalContext<'_>>,
-    cancel: &CancelToken<'_>,
-) -> Result<alloc::vec::Vec<Row<'static>>, EngineError> {
-    let (months, days, micros) = match &step {
-        Value::Interval {
-            months,
-            days,
-            micros,
-            kind,
-        } => (*months, *days, *micros),
-        _ => unreachable!("caller guards step.is_interval"),
-    };
-    if months == 0 && days == 0 && micros == 0 {
-        return Err(EngineError::Unsupported(
-            "generate_series(): INTERVAL step cannot be zero".into(),
-        ));
-    }
-    let ascending = months > 0 || days > 0 || micros > 0;
-    let mut out = alloc::vec::Vec::new();
-    let mut cur = Value::Timestamp(start);
-    const MAX_ROWS: usize = 10_000_000;
-    loop {
-        cancel.check()?;
-        let cur_t = match cur {
-            Value::Timestamp(t) => t,
-            _ => unreachable!("loop invariant: cur is Timestamp"),
-        };
-        if (ascending && cur_t > stop) || (!ascending && cur_t < stop) {
-            break;
-        }
-        out.push(Row::new(alloc::vec![Value::Timestamp(cur_t)]));
-        if out.len() > MAX_ROWS {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "generate_series(): exceeded {MAX_ROWS} rows; \
-                 narrow start/stop or use a larger step"
-            )));
-        }
-        // a timestamptz series steps its calendar part on the session's clock
-        if let Some(ctx) = zone.filter(|_| months != 0 || days != 0) {
-            let step = (i64::from(months), i64::from(days), micros);
-            cur = Value::Timestamp(eval::step_in_session_zone(cur_t, step, ctx)?);
-            continue;
-        }
-        let next = eval::apply_binary_interval(
-            spg_sql::ast::BinOp::Add,
-            &cur,
-            &Value::Interval {
-                months,
-                days,
-                micros,
-                kind: spg_storage::IntervalKind::Finite,
-            },
-        )
-        .map_err(EngineError::Eval)?;
-        cur = match next {
-            Some(v) => v,
             None => break,
         };
     }

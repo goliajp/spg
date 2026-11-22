@@ -75,8 +75,9 @@ fn round638_pg_proc_lists_what_the_engine_has() {
     // large-object functions libpq calls by number; then 1558, unique_key_recheck; then 1522,
     // the 36 `pg_stat_get_*` names PostgreSQL never had gone; then 1934, the 412 overloads a
     // call already reached; then 2592, the 658 functions behind operators; then 2595, lo_import
-    // and lo_export; then 2598, the functions behind pg_lsn ± numeric.
-    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["2598"]);
+    // and lo_export; then 2598, the functions behind pg_lsn ± numeric; then 2599,
+    // generate_series' four-argument overload.
+    assert_eq!(vals(&mut e, "SELECT count(*) FROM pg_proc"), vec!["2599"]);
     assert_eq!(
         vals(&mut e, "SELECT count(DISTINCT proname) FROM pg_proc"),
         // 9.0.0 — 574 to 807: the 233 I/O and access-method-handler
@@ -127,7 +128,7 @@ fn round638_no_row_is_orphaned_by_the_join() {
             &mut e,
             "SELECT count(*) FROM pg_proc p JOIN pg_type t ON t.oid = p.prorettype"
         ),
-        vec!["2598"],
+        vec!["2599"],
         "as many as pg_proc has — nothing points at a type pg_type omits"
     );
 }

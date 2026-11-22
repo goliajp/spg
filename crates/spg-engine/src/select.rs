@@ -12146,7 +12146,7 @@ pub(crate) fn top_level_srf_kind(expr: &spg_sql::ast::Expr) -> Option<SrfKind> {
     if n == 1 && name.eq_ignore_ascii_case("unnest") {
         return Some(SrfKind::Unnest);
     }
-    if (2..=3).contains(&n) && name.eq_ignore_ascii_case("generate_series") {
+    if (2..=4).contains(&n) && name.eq_ignore_ascii_case("generate_series") {
         return Some(SrfKind::GenerateSeries);
     }
     if n == 2 && name.eq_ignore_ascii_case("generate_subscripts") {

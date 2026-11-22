@@ -51,6 +51,7 @@ pub(crate) const SRFS: &[Srf] = &[
     Srf { oid: 3219, name: "jsonb_array_elements", nargs: 1, rettype: 3802, rows: 100.0, volatile: "i", args: &[3802] },
     Srf { oid: 3259, name: "generate_series", nargs: 3, rettype: 1700, rows: 1000.0, volatile: "i", args: &[1700, 1700, 1700] },
     Srf { oid: 3260, name: "generate_series", nargs: 2, rettype: 1700, rows: 1000.0, volatile: "i", args: &[1700, 1700] },
+    Srf { oid: 6274, name: "generate_series", nargs: 4, rettype: 1184, rows: 1000.0, volatile: "i", args: &[1184, 1184, 1186, 25] },
     Srf { oid: 3297, name: "pg_ls_dir", nargs: 3, rettype: 25, rows: 1000.0, volatile: "v", args: &[25, 16, 16] },
     Srf { oid: 3318, name: "pg_stat_get_progress_info", nargs: 1, rettype: 2249, rows: 100.0, volatile: "s", args: &[25] },
     Srf { oid: 3322, name: "unnest", nargs: 1, rettype: 2249, rows: 10.0, volatile: "i", args: &[3614] },

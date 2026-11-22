@@ -18182,9 +18182,9 @@ impl Parser {
                 )));
             }
             self.advance();
-            if args.len() < 2 || args.len() > 3 {
+            if args.len() < 2 || args.len() > 4 {
                 return Err(self.err(alloc::format!(
-                    "generate_series() expects 2 or 3 arguments (start, stop [, step]); got {}",
+                    "generate_series() expects 2 to 4 arguments (start, stop [, step [, zone]]); got {}",
                     args.len()
                 )));
             }
