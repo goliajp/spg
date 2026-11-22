@@ -15034,7 +15034,7 @@ fn apply_builtin_arms(
             Ok(Value::text(crate::system_catalog::render_rule_def(
                 rule,
                 !pretty,
-                Some(cat),
+                Some((cat, public_hidden_in(ctx))),
             )))
         }
         ids::pg_get_triggerdef => {

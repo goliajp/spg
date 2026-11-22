@@ -400,10 +400,9 @@ impl Engine {
                 collect_window_nodes(expr, &mut window_nodes);
             }
         }
-        // v7.39 (round 592) — and from ORDER BY, which may name a window the
-        // select list never mentions. The order-key builder below rewrites
-        // window calls to `__win_N` columns, and a call that was never
-        // collected has no column to become.
+        // v7.39 (round 592) — and from ORDER BY, which may name a window the select list never
+        // mentions. The order-key builder below rewrites window calls to `__win_N` columns, and a
+        // call that was never collected has no column to become.
         for o in &stmt.order_by {
             collect_window_nodes(&o.expr, &mut window_nodes);
         }
@@ -493,10 +492,9 @@ impl Engine {
                         )
                     )
                 });
-            // Set when a cell in that column turns out not to be an
-            // integer after all. The declared type says it should be, but
-            // "should" is not a thing to sort 400k rows on, so the general
-            // path takes over and this build is discarded.
+            // Set when a cell in that column turns out not to be an integer after all. The declared
+            // type says it should be, but "should" is not a thing to sort 400k rows on, so the
+            // general path takes over and this build is discarded.
             let mut int_okey_bailed = false;
             if int_okey_fast {
                 let pos = o_bound[0].expect("gated bound");
@@ -518,9 +516,8 @@ impl Engine {
                     }
                 }
                 if !int_okey_bailed {
-                    // `null_rank` puts NULLs on the side the query asked
-                    // for; the row's original index breaks every tie, so
-                    // equal keys keep the order the scan produced — what
+                    // `null_rank` puts NULLs on the side the query asked for; the row's original
+                    // index breaks every tie, so equal keys keep the order the scan produced — what
                     // the stable sort below would have given them.
                     let null_rank = |is_null: bool| -> u8 { u8::from(is_null != nulls_first) };
                     keyed.sort_unstable_by(|a, b| {
@@ -565,9 +562,8 @@ impl Engine {
                         }
                     }
                 }
-                // The downstream partition-boundary scan compares pkeys
-                // of ADJACENT entries, so the key must ride along — one
-                // single-element Vec per row (half the generic build's
+                // The downstream partition-boundary scan compares pkeys of ADJACENT entries, so the
+                // key must ride along — one single-element Vec per row (half the generic build's
                 // allocations, no string encode).
                 for g in groups {
                     for i in g {
@@ -1262,8 +1258,12 @@ impl Engine {
                 // v7.39 (round 143) — pg_catalog.pg_rules: one row per
                 // catalogued query-rewrite RULE.
                 "__spg_pg_rules" => {
+                    let hidden = crate::qualify::public_hidden(
+                        self.session_param("search_path"),
+                        self.session_user(),
+                    );
                     let (schema, rows) =
-                        crate::system_catalog::synth_pg_rules(self.active_catalog());
+                        crate::system_catalog::synth_pg_rules(self.active_catalog(), hidden);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.39 (round 312) — pg_catalog.pg_rewrite: the rule

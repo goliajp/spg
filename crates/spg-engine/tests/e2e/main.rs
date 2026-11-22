@@ -996,6 +996,7 @@ mod e2e_row_is_null_round962;
 mod e2e_row_star_920;
 mod e2e_rows_from_round74;
 mod e2e_rowtypes_round28;
+mod e2e_rule_action_text_920;
 mod e2e_rule_conditional_instead_nothing_round141;
 mod e2e_rule_do_also_round140;
 mod e2e_rule_do_instead_command_round142;

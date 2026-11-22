@@ -59,6 +59,7 @@ pub(crate) mod extension_types;
 mod namespace_deps;
 mod pg_operators;
 pub(crate) mod proc_argtypes;
+mod rule_text;
 use pg_operators::PG_OPERATORS;
 pub(crate) mod implemented_procs;
 mod proc_attrs;
@@ -9234,151 +9235,7 @@ fn pg_type_word(t: DataType) -> alloc::string::String {
         .map_or_else(|| alloc::format!("{t}").to_ascii_lowercase(), Into::into)
 }
 
-/// v7.39 (round 312, V33) — one `CREATE RULE` text, shared by
-/// `pg_rules.definition` and `pg_get_ruledef`.
-///
-/// PG's layout is two lines, and the spacing carries meaning: `DO ` is
-/// followed by `INSTEAD ` or by a second space, so a DO ALSO rule reads
-/// `DO  INSERT …` with the gap where INSTEAD would have gone. Measured
-/// against PG 18.4, which is also where the `qualify` split comes from —
-/// the default form writes `public.<table>`, the pretty one bare.
-/// v7.39 (round 328/V47) — one rule action re-deparsed from its parse tree,
-/// as PG does: an INSERT always with its column list, VALUES / WHERE on a
-/// new line indented by two, a bare WHERE column qualified by the target
-/// table. A shape not modelled (`INSERT … SELECT`) keeps the stored text.
-fn render_rule_action(cmd: &str, cat: Option<&Catalog>) -> alloc::string::String {
-    use spg_sql::ast::Statement;
-    let Ok(stmt) = spg_sql::parser::parse_statement(cmd) else {
-        return alloc::string::String::from(cmd);
-    };
-    // a target as its regclass prints, so under pg_dump's empty path qualified
-    let shown = |t: &str| {
-        cat.map_or_else(
-            || t.into(),
-            |c| crate::partition_walks::shown(c, &c.stored_relation_key(t)),
-        )
-    };
-    let bare = spg_sql::namespace::bare_of;
-    match stmt {
-        Statement::Insert(ins) if ins.ctes.is_empty() => {
-            let cols = ins.columns.clone().or_else(|| {
-                cat.and_then(|c| c.get(&ins.table))
-                    .map(|t| t.schema().columns.iter().map(|c| c.name.clone()).collect())
-            });
-            let Some(cols) = cols else {
-                return alloc::string::String::from(cmd);
-            };
-            let head = alloc::format!("INSERT INTO {} ({})", shown(&ins.table), cols.join(", "));
-            if let Some(sel) = &ins.select_source {
-                // PG's pretty-printer takes the SELECT over lines; SPG keeps one
-                return alloc::format!("{head}  {sel}");
-            }
-            let rendered = alloc::format!("{ins}");
-            let Some(vpos) = rendered.find(" VALUES ") else {
-                return rendered;
-            };
-            alloc::format!("{head}\n  VALUES {}", &rendered[vpos + " VALUES ".len()..])
-        }
-        Statement::Update(upd) if upd.ctes.is_empty() => {
-            let sets: alloc::vec::Vec<alloc::string::String> = upd
-                .assignments
-                .iter()
-                .map(|(c, e)| alloc::format!("{c} = {e}"))
-                .collect();
-            let mut out = alloc::format!("UPDATE {} SET {}", shown(&upd.table), sets.join(", "));
-            if let Some(w) = &upd.where_ {
-                let w = qualify_bare_columns(w, bare(&upd.table));
-                out.push_str(&alloc::format!("\n  WHERE {w}"));
-            }
-            out
-        }
-        Statement::Delete(del) if del.ctes.is_empty() => {
-            let mut out = alloc::format!("DELETE FROM {}", shown(&del.table));
-            if let Some(w) = &del.where_ {
-                let w = qualify_bare_columns(w, bare(&del.table));
-                out.push_str(&alloc::format!("\n  WHERE {w}"));
-            }
-            out
-        }
-        other => alloc::format!("{other}"),
-    }
-}
-
-/// Render `e` with every unqualified column reference qualified by
-/// `table`, as PG's deparser does once the range table is resolved
-/// (`WHERE (r33.id = old.id)`). `new` / `old` keep their own qualifier.
-fn qualify_bare_columns(e: &spg_sql::ast::Expr, table: &str) -> alloc::string::String {
-    let mut cloned = e.clone();
-    qualify_in_place(&mut cloned, table);
-    alloc::format!("{cloned}")
-}
-
-fn qualify_in_place(e: &mut spg_sql::ast::Expr, table: &str) {
-    use spg_sql::ast::Expr;
-    let mut stack = alloc::vec![e];
-    while let Some(node) = stack.pop() {
-        if let Expr::Column(c) = node {
-            if c.qualifier.is_none() {
-                c.qualifier = Some(alloc::string::String::from(table));
-            }
-            continue;
-        }
-        match node {
-            Expr::Binary { lhs, rhs, .. } => {
-                stack.push(lhs);
-                stack.push(rhs);
-            }
-            Expr::Unary { expr, .. }
-            | Expr::IsNull { expr, .. }
-            | Expr::BoolTest { expr, .. }
-            | Expr::Cast { expr, .. } => stack.push(expr),
-            Expr::FunctionCall { args, .. } => stack.extend(args.iter_mut()),
-            _ => {}
-        }
-    }
-}
-
-pub(crate) fn render_rule_def(
-    r: &spg_storage::RuleDef,
-    qualify: bool,
-    cat: Option<&Catalog>,
-) -> alloc::string::String {
-    let table = crate::qualify::user_object_name(&r.table, qualify);
-    let mut def = alloc::format!("CREATE RULE {} AS\n    ON {} TO {table}", r.name, r.event);
-    if !r.when_condition.is_empty() {
-        // PG gives the qualification its own line, indented by three.
-        def.push_str("\n   WHERE ");
-        def.push_str(&r.when_condition);
-    }
-    def.push_str(" DO ");
-    if r.instead {
-        def.push_str("INSTEAD ");
-    }
-    // Measured on PG 18.4: a deparsed ACTION is preceded by one further
-    // space (`DO  INSERT …`, `DO INSTEAD  UPDATE …`) while `NOTHING` is
-    // not (`DO INSTEAD NOTHING`).
-    if !r.commands.is_empty() {
-        def.push(' ');
-    } else if !r.instead {
-        def.push(' ');
-    }
-    match r.commands.len() {
-        0 => def.push_str("NOTHING"),
-        1 => def.push_str(&render_rule_action(&r.commands[0], cat)),
-        _ => {
-            def.push('(');
-            let rendered: alloc::vec::Vec<alloc::string::String> = r
-                .commands
-                .iter()
-                .map(|c| render_rule_action(c, cat))
-                .collect();
-            def.push_str(&rendered.join("; "));
-            def.push(')');
-        }
-    }
-    def.push(';');
-    def
-}
+pub(crate) use rule_text::render_rule_def;
 
 /// v7.39 (round 312, V33) — `pg_catalog.pg_rewrite`. The rule catalogue
 /// itself, which `pg_get_ruledef(oid)` resolves against; without it there
@@ -9440,7 +9297,10 @@ pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
 pub(crate) const RULE_OID_BASE: i64 = 500_000;
 
 /// `pg_rules`, a row per rule, its CREATE RULE text rebuilt on one line.
-pub(crate) fn synth_pg_rules(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+pub(crate) fn synth_pg_rules(
+    cat: &Catalog,
+    hidden: bool,
+) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("schemaname", DataType::Name, false),
         ColumnSchema::new("tablename", DataType::Name, false),
@@ -9450,7 +9310,7 @@ pub(crate) fn synth_pg_rules(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'stat
     let mut rows: Vec<Row<'static>> = Vec::new();
     let here = |r: &&spg_storage::RuleDef| cat.in_current_database(&r.table);
     for r in cat.rules().iter().filter(here) {
-        let def = render_rule_def(r, true, Some(cat));
+        let def = render_rule_def(r, true, Some((cat, hidden)));
         rows.push(Row::new(alloc::vec![
             Value::text(spg_sql::namespace::schema_of(&r.table)),
             Value::text(spg_sql::namespace::bare_of(&r.table)),
@@ -11305,7 +11165,7 @@ fn catalog_relation_columns_built(name: &str, cat: &Catalog) -> Option<Vec<Colum
             synth_pg_sequences(cat, &crate::role_directory::RoleDirectory::for_shape_only()).0
         }
         "pg_indexes" => synth_pg_indexes(cat).0,
-        "pg_rules" => synth_pg_rules(cat).0,
+        "pg_rules" => synth_pg_rules(cat, false).0,
         "pg_roles" => pg_roles_schema(),
         "pg_user" => pg_user_schema(),
         "pg_settings" => pg_settings_schema(),
