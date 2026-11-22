@@ -425,8 +425,7 @@ pub struct ParseError {
     /// 1-based char position is recovered on the cold error path by
     /// [`syntax_error_position`], which re-tokenizes to map this token index.
     pub token_pos: usize,
-    /// 9.0.0 (N17) — the byte offset INSIDE a PL/pgSQL body, when the
-    /// error came from parsing one.
+    /// 9.0.0 (N17) — the byte offset INSIDE a PL/pgSQL body, when the error came from parsing one.
     ///
     /// `token_pos` is then the body token's index; the wire adds the two.
     pub body_pos: Option<u32>,
@@ -757,6 +756,7 @@ mod interval_qualifier;
 mod json_table;
 mod language;
 mod large_objects;
+mod nested_joins;
 mod not_null;
 mod object_grants;
 mod partition_bounds;
@@ -19059,12 +19059,10 @@ impl Parser {
     /// v1.10 keeps the join list flat (left-associative nested-loop
     /// semantics).
     fn parse_from_clause(&mut self) -> Result<FromClause, ParseError> {
-        let mut primary = self.parse_table_ref()?;
-        let primary_qual = primary
-            .alias
-            .clone()
-            .unwrap_or_else(|| primary.name.clone());
-        let mut joins = self.parse_from_joins(&primary_qual)?;
+        let (mut primary, mut joins) = self.parse_first_from_item()?;
+        let last = joins.last().map_or(&primary, |j: &FromJoin| &j.table);
+        let primary_qual = last.alias.clone().unwrap_or_else(|| last.name.clone());
+        joins.extend(self.parse_from_joins(&primary_qual)?);
         // in a join, an `each` call takes the table-function path, which
         // joins and reads the rows before it, as a function in FROM may
         if !joins.is_empty() {
@@ -19192,7 +19190,9 @@ impl Parser {
                     }
                     _ => break,
                 };
-            let table = self.parse_table_ref()?;
+            let Some(table) = self.parse_join_right(kind, natural, &mut joins)? else {
+                continue;
+            };
             // v7.37.7 C.1 — USING (col_list) sugar. Desugars to
             // `prev_table.col1 = table.col1 AND prev_table.col2 = table.col2 …`
             // where prev_table is the most-recent left-side table
