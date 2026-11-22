@@ -68,26 +68,7 @@ fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
         // a call or a cast typed by its own signature (`lower(s)`, `(i)::numeric`)
         other => crate::describe::describe_expr(other, cx.cols)?.ty,
     };
-    pg_literal_type_name(ty)
-}
-
-/// The type PostgreSQL's deparse names a constant of this type with, if any.
-fn pg_literal_type_name(ty: DataType) -> Option<String> {
-    let name = match ty {
-        DataType::Text | DataType::Varchar(_) => "text",
-        DataType::Numeric { .. } => "numeric",
-        DataType::Float | DataType::Real => "double precision",
-        DataType::Date => "date",
-        DataType::Timestamp => "timestamp without time zone",
-        DataType::Timestamptz => "timestamp with time zone",
-        DataType::Interval => "interval",
-        DataType::Uuid => "uuid",
-        DataType::Jsonb => "jsonb",
-        DataType::Name => "name",
-        ty if spg_storage::shapeable(ty) => crate::eval::pg_typeof_name_for_datatype(ty)?,
-        _ => return None,
-    };
-    Some(String::from(name))
+    literals::pg_literal_type_name(ty)
 }
 
 fn is_varchar_column(e: &Expr, cx: &Ctx<'_>) -> bool {
@@ -121,6 +102,9 @@ fn render(e: &Expr, cx: &Ctx<'_>) -> String {
 }
 
 fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
+    if let Some(text) = operators::catalog_spelling(e, cx, parent) {
+        return text;
+    }
     if let Some((body, node)) = operators::render_node(e, cx) {
         return wrap(body, cx, node, parent);
     }

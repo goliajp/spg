@@ -156,3 +156,22 @@ pub(super) fn constant(e: &Expr, lit: &Literal) -> Option<String> {
 pub(super) fn pattern_type(operand: Option<String>) -> Option<String> {
     operand.map(|t| if t == "name" { String::from("text") } else { t })
 }
+
+/// The type PostgreSQL's deparse names a constant of this type with, if any.
+pub(super) fn pg_literal_type_name(ty: DataType) -> Option<String> {
+    let name = match ty {
+        DataType::Text | DataType::Varchar(_) => "text",
+        DataType::Numeric { .. } => "numeric",
+        DataType::Float | DataType::Real => "double precision",
+        DataType::Date => "date",
+        DataType::Timestamp => "timestamp without time zone",
+        DataType::Timestamptz => "timestamp with time zone",
+        DataType::Interval => "interval",
+        DataType::Uuid => "uuid",
+        DataType::Jsonb => "jsonb",
+        DataType::Name => "name",
+        ty if spg_storage::shapeable(ty) => crate::eval::pg_typeof_name_for_datatype(ty)?,
+        _ => return None,
+    };
+    Some(String::from(name))
+}

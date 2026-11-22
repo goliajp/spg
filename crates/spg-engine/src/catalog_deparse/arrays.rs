@@ -50,7 +50,7 @@ pub(crate) fn element_type(items: &[Expr], cols: &[ColumnSchema]) -> Option<Data
 pub(super) fn render_array(items: &[Expr], cx: &Ctx<'_>) -> String {
     let ty = element_type(items, cx.cols);
     let name = ty.map(|t| {
-        super::pg_literal_type_name(t)
+        super::literals::pg_literal_type_name(t)
             .unwrap_or_else(|| crate::system_catalog::pg_data_type_text(t))
     });
     let parts: Vec<String> = (items.iter())

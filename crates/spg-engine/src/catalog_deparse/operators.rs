@@ -24,6 +24,16 @@ pub(crate) fn is_operator_call(e: &Expr) -> bool {
 /// The operator text of `e` and the call it prints, a `!~` folded back from
 /// the `NOT` it lowers onto; a written `NOT (a ~ b)` stays a `NOT`, and
 /// anything else is `None`.
+/// `OPERATOR(pg_catalog.op)` shown as the built-in it names (`(j -> 'a'::text)`).
+pub(super) fn catalog_spelling(e: &Expr, cx: &Ctx<'_>, parent: super::Parent) -> Option<String> {
+    let Expr::UserOperator { name, left, right } = e else {
+        return None;
+    };
+    let b =
+        crate::user_operators::extension_spelling::catalog_builtin(name, left.as_deref(), right)?;
+    Some(super::render_at(&b, cx, parent))
+}
+
 pub(super) fn render_node<'e>(e: &'e Expr, cx: &Ctx<'_>) -> Option<(String, &'e Expr)> {
     if let Some(body) = user_operator::render_node(e, cx) {
         return Some((body, e));

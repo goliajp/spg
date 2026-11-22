@@ -27,7 +27,16 @@ impl Parser {
             return Some((s.clone(), self.pos + 1));
         }
         let (name, end, builtin) = self.peek_operator_name()?;
-        (!builtin).then_some((name, end))
+        // `OPERATOR(pg_catalog.op)` keeps its schema for the engine, which refuses an
+        // extension's operand; before ANY / ALL it is the built-in's own form
+        let quantified = matches!(self.tokens.get(end + 1), Some(Token::LParen))
+            && match self.tokens.get(end) {
+                Some(Token::All) => true,
+                Some(Token::Ident(w)) => matches!(w.to_ascii_lowercase().as_str(), "any" | "some"),
+                _ => false,
+            };
+        let catalog = name.starts_with("pg_catalog\0") && !quantified;
+        (!builtin || catalog).then_some((name, end))
     }
 
     /// `OPERATOR([schema.]op)` ahead: its key, the position past it, and
@@ -83,8 +92,7 @@ impl Parser {
         })
     }
 
-    /// An operator's name as `CREATE` / `DROP OPERATOR` write it:
-    /// `[schema.]op`, as a key.
+    /// An operator's name as `CREATE` / `DROP OPERATOR` write it: `[schema.]op`, as a key.
     fn parse_operator_name(&mut self) -> Result<String, ParseError> {
         let schema = match (self.peek().clone(), self.tokens.get(self.pos + 1)) {
             (Token::Ident(s) | Token::QuotedIdent(s), Some(Token::Dot)) => {
@@ -128,8 +136,7 @@ impl Parser {
         self.parse_operator_name()
     }
 
-    /// `CREATE OPERATOR`, at OPERATOR. `CLASS` and `FAMILY` stay accepted
-    /// and ignored, as before.
+    /// `CREATE OPERATOR`, at OPERATOR. `CLASS` and `FAMILY` stay accepted and ignored, as before.
     pub(super) fn parse_create_operator(&mut self) -> Result<Statement, ParseError> {
         self.advance(); // OPERATOR
         if self.at_operator_class_or_family() {
@@ -212,8 +219,7 @@ impl Parser {
         Ok((name, left, right))
     }
 
-    /// `ALTER OPERATOR …`, past OPERATOR. `CLASS` and `FAMILY` stay
-    /// accepted and ignored.
+    /// `ALTER OPERATOR …`, past OPERATOR. `CLASS` and `FAMILY` stay accepted and ignored.
     pub(super) fn parse_alter_operator(&mut self) -> Result<Statement, ParseError> {
         if self.at_operator_class_or_family() {
             self.consume_until_statement_boundary();

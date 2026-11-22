@@ -14,8 +14,9 @@ use crate::user_casts::shown;
 /// untyped string literal or NULL, which takes the operator's type.
 fn operand_type(e: &Expr, v: &Value<'_>, ctx: &EvalContext<'_>) -> Option<String> {
     let cat = ctx.catalog?;
-    if let Some(n) = super::declared_user_type(e, ctx) {
-        return cat.user_type_key(n);
+    // a user type's key; an extension's type is named by its value below
+    if let Some(key) = super::declared_user_type(e, ctx).and_then(|n| cat.user_type_key(n)) {
+        return Some(key);
     }
     if matches!(
         e,
@@ -39,10 +40,13 @@ pub(crate) fn eval(
 ) -> Result<Value<'static>, EvalError> {
     // a statement bound before it ran has these already (see `extension_spelling`)
     let typed = |e: &Expr| crate::describe::describe_expr_type(e, ctx.columns);
-    if let Some(builtin) = ctx
-        .catalog
-        .and_then(|cat| super::extension_spelling::builtin_for(cat, name, left, right, &typed))
-    {
+    // with no catalog at hand (a default, a generated column) no operand
+    // can be of an extension's type, and `pg_catalog.op` is the built-in
+    let builtin = match ctx.catalog {
+        Some(cat) => super::extension_spelling::builtin_for(cat, name, left, right, &typed),
+        None => super::extension_spelling::catalog_builtin(name, left, right),
+    };
+    if let Some(builtin) = builtin {
         return crate::eval::eval_expr(&builtin, row, ctx);
     }
     let lv = left

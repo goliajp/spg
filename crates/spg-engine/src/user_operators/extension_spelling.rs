@@ -27,18 +27,71 @@ pub(crate) fn builtin_for(
         return None;
     }
     let schema = spg_sql::namespace::schema_of(name);
-    let of_extension = |e: &Expr| {
+    // the extension an operand's type is of; its types work uninstalled too
+    let extension = |e: &Expr| {
         let elem = match typed(e)? {
             DataType::ElemArray(a) => a.scalar(),
             other => other,
         };
-        let ext = extension_of(type_of(elem)?)?;
+        extension_of(type_of(elem)?)
+    };
+    let sym = symbol(name);
+    if schema == "pg_catalog" {
+        return catalog_operator(sym, left, right, &|e| extension(e).is_some(), typed);
+    }
+    let of_extension = |e: &Expr| {
+        let ext = extension(e)?;
         cat.extensions().get(ext).filter(|s| *s == schema)
     };
     if left.and_then(of_extension).is_none() && of_extension(right).is_none() {
         return None;
     }
-    let sym = symbol(name);
+    template(sym, left, right)
+}
+
+/// `OPERATOR(pg_catalog.op)`: the built-in, which no operand of an
+/// extension's type reaches (`hstore pg_catalog.-> unknown` does not exist),
+/// save `||`, whose `anynonarray || text` reads such a value as text beside
+/// an untyped or text operand.
+fn catalog_operator(
+    sym: &str,
+    left: Option<&Expr>,
+    right: &Expr,
+    extension: &dyn Fn(&Expr) -> bool,
+    typed: &dyn Fn(&Expr) -> Option<DataType>,
+) -> Option<Expr> {
+    let (l_ext, r_ext) = (left.is_some_and(extension), extension(right));
+    if !l_ext && !r_ext {
+        return template(sym, left, right);
+    }
+    let left = left?;
+    let textual = |e: &Expr| {
+        matches!(e, Expr::Literal(spg_sql::ast::Literal::String(_)))
+            || matches!(typed(e), Some(DataType::Text))
+    };
+    let as_text = |e: &Expr| Expr::Cast {
+        expr: alloc::boxed::Box::new(e.clone()),
+        target: spg_sql::ast::CastTarget::Text,
+    };
+    match (sym, l_ext, r_ext) {
+        ("||", true, false) if textual(right) => template(sym, Some(&as_text(left)), right),
+        ("||", false, true) if textual(left) => template(sym, Some(left), &as_text(right)),
+        _ => None,
+    }
+}
+
+/// `OPERATOR(pg_catalog.op)` as the built-in it names, as a catalog shows it
+/// (`(j -> 'a'::text)`): over an extension's operand it was refused.
+pub(crate) fn catalog_builtin(name: &str, left: Option<&Expr>, right: &Expr) -> Option<Expr> {
+    let catalog = spg_sql::namespace::is_qualified(name)
+        && spg_sql::namespace::schema_of(name) == "pg_catalog";
+    catalog
+        .then(|| template(symbol(name), left, right))
+        .flatten()
+}
+
+/// `left sym right` (or `sym right`) as the parser reads the built-in.
+fn template(sym: &str, left: Option<&Expr>, right: &Expr) -> Option<Expr> {
     let text = match left {
         Some(_) => alloc::format!("l {sym} r"),
         None => alloc::format!("{sym} r"),

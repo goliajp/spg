@@ -398,8 +398,7 @@ pub(crate) fn relation_columns(
     None
 }
 
-/// The type a set-returning function's single column carries, for the
-/// names this build knows.
+/// The type a set-returning function's single column carries, for the names this build knows.
 ///
 /// v7.40.10 — one place, because Describe and the executor disagreeing
 /// about it is the failure being fixed, pointed the other way. Anything
@@ -522,8 +521,7 @@ fn describe_select_items(
     out
 }
 
-/// A view's output columns, resolved from its stored body, by the name
-/// a statement writes.
+/// A view's output columns, resolved from its stored body, by the name a statement writes.
 ///
 /// A view's columns, its FROM resolved through views and joins; empty when
 /// an item cannot be resolved, which the caller reports as unknown.
@@ -767,6 +765,16 @@ pub(crate) fn describe_expr_in(
     cat: Option<&Catalog>,
 ) -> Option<ExprShape> {
     match e {
+        // `OPERATOR(pg_catalog.op)` is typed as the built-in it names
+        Expr::UserOperator { name, left, right }
+            if let Some(b) = crate::user_operators::extension_spelling::catalog_builtin(
+                name,
+                left.as_deref(),
+                right,
+            ) =>
+        {
+            describe_expr_in(&b, schema_cols, cat)
+        }
         // a field of a composite column takes the field's type
         Expr::FieldAccess { base, field }
             if let Some(ty) = whole_row::field_type(base, field, schema_cols, cat) =>
@@ -1424,11 +1432,10 @@ fn function_return_shape(
             });
             (ty, true)
         }
-        // v7.39 (round 522) — PG's `date_add` / `date_subtract` are
-        // declared over timestamptz and answer timestamptz; the parser
-        // writes the coercion PG performs, so the first argument carries
-        // the answer. MySQL's DATE_ADD gets no such cast and keeps its
-        // own DATE / DATETIME result.
+        // v7.39 (round 522) — PG's `date_add` / `date_subtract` are declared over timestamptz and
+        // answer timestamptz; the parser writes the coercion PG performs, so the first argument
+        // carries the answer. MySQL's DATE_ADD gets no such cast and keeps its own DATE / DATETIME
+        // result.
         "date_add" | "date_subtract" => {
             // Only the PG-dialect form is typed here — the one whose
             // first argument the parser lifted to timestamptz. MySQL's
@@ -1458,10 +1465,9 @@ fn function_return_shape(
         // v7.39 (read01 uuid.c) — uuid_extract_timestamp returns tstz.
         "uuid_extract_timestamp" => (DataType::Timestamptz, true),
         "date_part" | "extract" => (DataType::Float, true),
-        // v7.26 (round-20 C) — remaining aggregate signatures
-        // (count / ts_rank were already mapped above). PG types
-        // these from the aggregate's declaration; SPG used to
-        // default them to TEXT, breaking sqlx typed decodes.
+        // v7.26 (round-20 C) — remaining aggregate signatures (count / ts_rank were already mapped
+        // above). PG types these from the aggregate's declaration; SPG used to default them to
+        // TEXT, breaking sqlx typed decodes.
         "bool_and" | "bool_or" | "every" => (DataType::Bool, true),
         "string_agg" => (DataType::Text, true),
         "array_agg" => {
@@ -1530,10 +1536,9 @@ fn function_return_shape(
                 nullable: true,
             });
         }
-        // 8.0.3 — the statistical aggregates, and the JSON ones. Their
-        // shape comes from the aggregate path, not the per-row evaluator,
-        // so it has to be stated. Measured on PG 18.6 and against SPG's own
-        // values: an integer or numeric argument gives numeric, a float one
+        // 8.0.3 — the statistical aggregates, and the JSON ones. Their shape comes from the
+        // aggregate path, not the per-row evaluator, so it has to be stated. Measured on PG 18.6
+        // and against SPG's own values: an integer or numeric argument gives numeric, a float one
         // double precision; json_agg is json and jsonb_agg jsonb.
         "stddev" | "stddev_samp" | "stddev_pop" | "variance" | "var_samp" | "var_pop" => {
             let inner = describe_expr(args.first()?, schema_cols)?;
@@ -1585,10 +1590,9 @@ fn function_return_shape(
         // Pass-through math: derive the type from the first arg.
         "max" | "min" | "abs" | "floor" | "ceil" | "ceiling" | "round" | "trunc" | "mod"
         | "power" | "pow" | "sqrt" | "sign" => {
-            // Use the first arg's shape; fall back to Float for math
-            // that can promote (e.g. mod(2, 3) → Float? No — keep
-            // Int. The caller's coerce_value handles promotion at
-            // INSERT time.)
+            // Use the first arg's shape; fall back to Float for math that can promote (e.g. mod(2,
+            // 3) → Float? No — keep Int. The caller's coerce_value handles promotion at INSERT
+            // time.)
             let first = args.first()?;
             let inner = describe_expr(first, schema_cols)?;
             return Some(ExprShape {
@@ -1611,9 +1615,8 @@ fn collect_parameter_oids(stmt: &Statement, catalog: &Catalog) -> Vec<u32> {
     if max == 0 {
         return Vec::new();
     }
-    // A placeholder nothing types is TEXT, never 0: sqlx answers oid 0
-    // with a pg_type query whose own placeholder is oid 0, recursing until
-    // the stack overflows.
+    // A placeholder nothing types is TEXT, never 0: sqlx answers oid 0 with a pg_type query whose
+    // own placeholder is oid 0, recursing until the stack overflows.
     let mut oids = params::deduce(stmt, catalog, usize::from(max));
     for o in &mut oids {
         if *o == 0 {
@@ -1788,12 +1791,10 @@ fn walk_placeholder_type_contexts(
                     {
                         mark(*n, Some(wire_oid_for(c.ty)));
                     }
-                    // v7.38.4 (sentori 6a) — a placeholder can also take
-                    // its type from a comparison INSIDE a value
-                    // expression: `CASE WHEN $4 > 0 THEN now() END` types
-                    // `$4` from the literal, which is where PG's
-                    // "integer versus bigint" comes from. Only the walk
-                    // that sees both contexts can notice they disagree.
+                    // v7.38.4 (sentori 6a) — a placeholder can also take its type from a comparison
+                    // INSIDE a value expression: `CASE WHEN $4 > 0 THEN now() END` types `$4` from
+                    // the literal, which is where PG's "integer versus bigint" comes from. Only the
+                    // walk that sees both contexts can notice they disagree.
                     walk_expr(e, &mut |inner| {
                         if let Expr::Binary { lhs, rhs, .. } = inner {
                             match (lhs.as_ref(), rhs.as_ref()) {
@@ -2089,11 +2090,10 @@ mod tests {
 
     #[test]
     fn describe_resolves_a_join_namespace() {
-        // v7.39 (round 462) — this used to assert the opposite: a JOIN
-        // fell through to NoData "which drivers tolerate". They do not.
-        // Execute owes no RowDescription, so NoData here left every
-        // extended-protocol client holding rows with no column metadata.
-        // PG18 describes the same statement as four columns.
+        // v7.39 (round 462) — this used to assert the opposite: a JOIN fell through to NoData
+        // "which drivers tolerate". They do not. Execute owes no RowDescription, so NoData here
+        // left every extended-protocol client holding rows with no column metadata. PG18 describes
+        // the same statement as four columns.
         let mut eng = Engine::new();
         eng.execute("CREATE TABLE a (id INT)").unwrap();
         eng.execute("CREATE TABLE b (id INT)").unwrap();
