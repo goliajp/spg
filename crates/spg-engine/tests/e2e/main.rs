@@ -1240,6 +1240,7 @@ mod e2e_visibility_and_property_probes;
 mod e2e_wal_utility_probes;
 mod e2e_walk_gate_agrees_v73911;
 mod e2e_websearch_edges_round756;
+mod e2e_whole_row_missing_entry_920;
 mod e2e_win1252_encoding;
 mod e2e_win125x_encoding;
 mod e2e_window_bound_keys_round593;

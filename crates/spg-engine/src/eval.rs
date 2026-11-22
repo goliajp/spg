@@ -851,6 +851,10 @@ impl core::fmt::Display for EvalError {
                     "function {name}({types}) does not exist{NO_FUNCTION_HINT}"
                 )
             }
+            // `q.*` names a FROM item, not a column
+            Self::ColumnNotFound { name, token } if token.is_whole_row() => {
+                write!(f, "missing FROM-clause entry for table \"{name}\"")
+            }
             Self::ColumnNotFound { name, .. } => write!(f, "column \"{name}\" does not exist"),
             // a qualified reference prints unquoted and dotted, by the
             // relation's own name: `column t.no_such does not exist`
@@ -2292,8 +2296,7 @@ fn apply_one_subscript(
     }
 }
 
-/// `arr[i][j]` on a 2-D array, both 1-based; one subscript or one out of
-/// range is NULL.
+/// `arr[i][j]` on a 2-D array, both 1-based; one subscript or one out of range is NULL.
 fn eval_matrix_subscript(
     base: &Value<'static>,
     idx_exprs: &[&Expr],
@@ -6317,8 +6320,7 @@ impl crate::Engine {
     }
 }
 
-/// A plpgsql function's body, inside a block declaring its arguments with
-/// their types.
+/// A plpgsql function's body, inside a block declaring its arguments with their types.
 fn plpgsql_block(
     engine: &crate::Engine,
     def: &spg_storage::FunctionDef,
@@ -6332,8 +6334,7 @@ fn plpgsql_block(
     Ok(block)
 }
 
-/// `stmt` from a plpgsql body with `$n` read as the function's n-th
-/// argument.
+/// `stmt` from a plpgsql body with `$n` read as the function's n-th argument.
 fn with_positional(
     def: &spg_storage::FunctionDef,
     stmt: &spg_sql::ast::Statement,
@@ -6663,8 +6664,7 @@ fn json_timestamptz_text(us: i64, ctx: &EvalContext<'_>) -> alloc::string::Strin
 /// `timestamp` has no zone and keeps the naive sum, and the value is the
 /// same for both types, so the expression's declared type decides.
 ///
-/// # Errors
-/// Whatever the calendar arithmetic reports (overflow).
+/// # Errors Whatever the calendar arithmetic reports (overflow).
 #[inline(never)]
 fn tstz_interval_hook(
     op: BinOp,

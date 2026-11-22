@@ -44,6 +44,8 @@ fn a_table_held_under_an_alias_is_suggested() {
             "public.lj.id",
         ),
         ("SELECT p.id FROM s.p AS x", missing("p"), "p.id"),
+        // a qualified star is pointed at where its qualified name starts
+        ("SELECT nosuch.lj.* FROM lj m", missing("lj"), "nosuch.lj.*"),
         (
             "SELECT m.id FROM lj m WHERE lj.id = 1",
             invalid("lj"),

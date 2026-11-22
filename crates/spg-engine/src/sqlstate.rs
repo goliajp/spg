@@ -128,7 +128,10 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         if msg.contains("missing FROM-clause entry for table")
             || msg.contains("invalid reference to FROM-clause entry")
         {
-            return (alloc::borrow::Cow::Borrowed("42P01"), msg);
+            return (
+                alloc::borrow::Cow::Borrowed("42P01"),
+                strip_error_class(&msg),
+            );
         }
         if msg.contains("table reference \"") && msg.contains("\" is ambiguous") {
             return (alloc::borrow::Cow::Borrowed("42P09"), msg);

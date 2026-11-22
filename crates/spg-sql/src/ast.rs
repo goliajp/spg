@@ -1259,11 +1259,9 @@ pub struct CreateTypeStatement {
 /// a composite, `CREATE TYPE name AS (field_name field_type, …)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeKind {
-    /// `AS ENUM ('a', 'b', …)`. Order is preserved (PG enum
-    /// labels are ordered).
+    /// `AS ENUM ('a', 'b', …)`. Order is preserved (PG enum labels are ordered).
     Enum { labels: Vec<String> },
-    /// `AS (field_name field_type, …)`. Order matters; PG
-    /// composite literals are positional.
+    /// `AS (field_name field_type, …)`. Order matters; PG composite literals are positional.
     Composite {
         fields: Vec<(String, ColumnTypeName)>,
         /// v7.39 (round 264) — parallel to `fields`: the raw type NAME
@@ -1385,11 +1383,9 @@ pub struct CreateMaterializedViewStatement {
     /// public.t2` under `search_path = sa, public` made `sa.t2`).
     pub name_qualified: bool,
     pub if_not_exists: bool,
-    /// Optional `(col, col, …)` rename list. Applies to the
-    /// backing table at CREATE / REFRESH time.
+    /// Optional `(col, col, …)` rename list. Applies to the backing table at CREATE / REFRESH time.
     pub columns: Vec<String>,
-    /// Underlying SELECT. Re-parsed at REFRESH time to rebuild
-    /// the cached rows.
+    /// Underlying SELECT. Re-parsed at REFRESH time to rebuild the cached rows.
     pub body: SelectStatement,
     /// `WITH DATA` (default) = materialise the rows at CREATE
     /// time. `WITH NO DATA` = create an empty backing table;
@@ -1497,8 +1493,7 @@ pub struct AlterTableStatement {
     /// Written `ALTER VIEW`, which reaches only a view.
     pub view: bool,
 }
-/// v7.39.9 — the `FIRST` / `AFTER c` trailer, written back the way it
-/// was read.
+/// v7.39.9 — the `FIRST` / `AFTER c` trailer, written back the way it was read.
 fn write_column_position(
     f: &mut core::fmt::Formatter<'_>,
     pos: Option<&ColumnPosition>,
@@ -1994,8 +1989,7 @@ pub struct PlPgSqlBlock {
     /// requires the `END <label>` that names one to agree with it, and
     /// refuses an end label on a block that has none.
     pub label: Option<String>,
-    /// the DECLARE section, run in order: an initial value may read the
-    /// locals declared before it
+    /// the DECLARE section, run in order: an initial value may read the locals declared before it
     pub declarations: Vec<PlPgSqlDeclare>,
     pub statements: Vec<PlPgSqlStmt>,
     /// `EXCEPTION WHEN <cond> [OR <cond>...] THEN <body>` handlers, tried
@@ -2016,8 +2010,7 @@ pub struct ExceptionHandler {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlPgSqlDeclare {
     pub name: String,
-    /// Declared SQL type (mapped to [`ColumnTypeName`] where SPG
-    /// knows it; raw text otherwise).
+    /// Declared SQL type (mapped to [`ColumnTypeName`] where SPG knows it; raw text otherwise).
     pub ty: FunctionArgType,
     pub default: Option<Expr>,
     /// 9.2.0 — `CONSTANT`: nothing may assign it after its initialiser
@@ -2046,8 +2039,7 @@ pub struct PlPgSqlStmt {
 }
 
 impl PlPgSqlStmt {
-    /// A statement with no line recorded — for a body built by hand
-    /// rather than parsed.
+    /// A statement with no line recorded — for a body built by hand rather than parsed.
     #[must_use]
     pub const fn new(kind: PlPgSqlStmtKind) -> Self {
         Self {
@@ -2122,8 +2114,7 @@ pub enum PlPgSqlStmtKind {
         /// written twice, which PostgreSQL refuses when the statement runs
         options: Vec<(String, Expr)>,
     },
-    /// an SQL statement in the body, NEW / OLD / locals substituted before
-    /// it runs
+    /// an SQL statement in the body, NEW / OLD / locals substituted before it runs
     EmbeddedSql(Box<Statement>),
     /// 9.2.0 — `GET [CURRENT | STACKED] DIAGNOSTICS var = ITEM [, …]`: each
     /// variable takes the named item, upper-cased (`ROW_COUNT`)
@@ -2143,8 +2134,7 @@ pub enum PlPgSqlStmtKind {
         /// the `<<label>>` EXIT, CONTINUE and END LOOP may name
         label: Option<String>,
     },
-    /// `FOR <var> IN [REVERSE] <start>..<end> LOOP <body> END LOOP`, both
-    /// bounds inclusive
+    /// `FOR <var> IN [REVERSE] <start>..<end> LOOP <body> END LOOP`, both bounds inclusive
     ForRange {
         var: String,
         start: Expr,
@@ -2191,8 +2181,7 @@ pub enum PlPgSqlStmtKind {
         strict: bool,
         using: Vec<Expr>,
     },
-    /// `FOR <var> IN <select> LOOP <body> END LOOP`: each row binds `var`
-    /// as SELECT … INTO does
+    /// `FOR <var> IN <select> LOOP <body> END LOOP`: each row binds `var` as SELECT … INTO does
     ForQuery {
         var: String,
         query: Box<SelectStatement>,
@@ -2217,8 +2206,7 @@ pub enum PlPgSqlStmtKind {
 /// 9.0.0 — how a `RAISE` names its SQLSTATE.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RaiseErrcode {
-    /// A five-character code, written as `SQLSTATE '22012'` or
-    /// `USING ERRCODE = '22012'`.
+    /// A five-character code, written as `SQLSTATE '22012'` or `USING ERRCODE = '22012'`.
     State(String),
     /// A condition name, written as `RAISE division_by_zero`. The
     /// engine resolves it, because the name-to-code table is the
@@ -2290,8 +2278,7 @@ pub struct CreateTriggerStatement {
     pub name: String,
     pub or_replace: bool,
     pub timing: TriggerTiming,
-    /// At least one event; `INSERT OR UPDATE OR DELETE` parses to
-    /// three entries in order.
+    /// At least one event; `INSERT OR UPDATE OR DELETE` parses to three entries in order.
     pub events: Vec<TriggerEvent>,
     pub table: String,
     /// `FOR EACH ROW` vs `FOR EACH STATEMENT`. v7.12.4 ships
@@ -2340,8 +2327,7 @@ pub enum TriggerTiming {
     /// return value (NEW or NULL) decides the row content and
     /// whether the write proceeds at all.
     Before,
-    /// Fires after the row is written; the return value is
-    /// ignored.
+    /// Fires after the row is written; the return value is ignored.
     After,
     /// `INSTEAD OF` is PG-VIEW-trigger-only and out of scope for
     /// v7.12.4 (SPG has no updatable-view surface).
@@ -2353,8 +2339,7 @@ pub enum TriggerEvent {
     Insert,
     Update,
     Delete,
-    /// `TRUNCATE` event parses; SPG has no TRUNCATE statement
-    /// so the trigger never fires.
+    /// `TRUNCATE` event parses; SPG has no TRUNCATE statement so the trigger never fires.
     Truncate,
 }
 
@@ -5525,13 +5510,28 @@ impl SrcToken {
     /// The name that starts at token `index`.
     #[must_use]
     pub fn at(index: usize) -> Self {
-        Self(u32::try_from(index).unwrap_or(u32::MAX))
+        Self(u32::try_from(index).unwrap_or(u32::MAX) & !Self::WHOLE_ROW)
     }
+
+    /// A `name.*` in an expression at token `index`: the whole row of the
+    /// FROM item `name`, which no column answers to.
+    #[must_use]
+    pub fn whole_row_at(index: usize) -> Self {
+        Self(Self::at(index).0 | Self::WHOLE_ROW)
+    }
+
+    /// Written `name.*`, see [`Self::whole_row_at`].
+    #[must_use]
+    pub fn is_whole_row(self) -> bool {
+        self.0 != u32::MAX && self.0 & Self::WHOLE_ROW != 0
+    }
+
+    const WHOLE_ROW: u32 = 1 << 31;
 
     /// The token index, or `None` when there is no place to point at.
     #[must_use]
     pub fn index(self) -> Option<usize> {
-        (self.0 != u32::MAX).then_some(self.0 as usize)
+        (self.0 != u32::MAX).then_some((self.0 & !Self::WHOLE_ROW) as usize)
     }
 }
 

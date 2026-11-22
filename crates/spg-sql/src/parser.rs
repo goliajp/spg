@@ -20441,7 +20441,7 @@ impl Parser {
             && matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
             && matches!(self.tokens.get(self.pos + 2), Some(Token::Star))
         {
-            let token = crate::ast::SrcToken::at(self.pos);
+            let token = crate::ast::SrcToken::whole_row_at(self.pos);
             self.advance();
             self.advance();
             self.advance();
@@ -21225,7 +21225,7 @@ impl Parser {
                 Some(Token::Comma | Token::RParen)
             )
         {
-            let token = crate::ast::SrcToken::at(self.pos);
+            let token = crate::ast::SrcToken::whole_row_at(self.pos);
             (0..3).for_each(|_| _ = self.advance());
             let whole = Expr::Column(ColumnName {
                 qualifier: None,

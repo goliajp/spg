@@ -274,7 +274,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 let before: String = sql.chars().take(at - 1).collect();
                 // `public.u.*` is pointed at where the qualified name starts
                 if let Some(head) = before.strip_suffix('.')
-                    && msg.contains("invalid reference to FROM-clause entry")
+                    && msg.contains("FROM-clause entry")
                 {
                     let schema = head
                         .chars()
