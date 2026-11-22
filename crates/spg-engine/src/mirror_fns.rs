@@ -41,6 +41,7 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
     use DataType::{BigInt, Bool, Int, PgLsn, Text, Timestamptz};
     let col = |n: &str, ty: DataType| ColumnSchema::new(n, ty, true);
     Some(match name {
+        "ts_stat" => crate::ts_stat::columns(),
         "pg_cursor" => alloc::vec![
             col("name", Text),
             col("statement", Text),

@@ -52,6 +52,8 @@ pub(crate) const SRFS: &[Srf] = &[
     Srf { oid: 3259, name: "generate_series", nargs: 3, rettype: 1700, rows: 1000.0, volatile: "i", args: &[1700, 1700, 1700] },
     Srf { oid: 3260, name: "generate_series", nargs: 2, rettype: 1700, rows: 1000.0, volatile: "i", args: &[1700, 1700] },
     Srf { oid: 6274, name: "generate_series", nargs: 4, rettype: 1184, rows: 1000.0, volatile: "i", args: &[1184, 1184, 1186, 25] },
+    Srf { oid: 3689, name: "ts_stat", nargs: 1, rettype: 2249, rows: 10000.0, volatile: "v", args: &[25] },
+    Srf { oid: 3690, name: "ts_stat", nargs: 2, rettype: 2249, rows: 10000.0, volatile: "v", args: &[25, 25] },
     Srf { oid: 2511, name: "pg_cursor", nargs: 0, rettype: 2249, rows: 1000.0, volatile: "s", args: &[] },
     Srf { oid: 2510, name: "pg_prepared_statement", nargs: 0, rettype: 2249, rows: 1000.0, volatile: "s", args: &[] },
     Srf { oid: 6318, name: "pg_get_wait_events", nargs: 0, rettype: 2249, rows: 250.0, volatile: "v", args: &[] },

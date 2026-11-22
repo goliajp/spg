@@ -284,6 +284,7 @@ pub mod subscriptions;
 mod substitute;
 mod system_catalog;
 mod system_columns;
+mod ts_stat;
 mod tz_abbrev_default;
 mod tz_abbrevs;
 pub use bind_params::param_from_text;
@@ -560,8 +561,7 @@ pub enum EngineError {
     /// 9.2.0 — the statement writes the committed database (a sequence, a
     /// trigger, a user function, DDL…) and was started in a read section,
     /// where it may not. It did nothing; run it again in a write section
-    /// (`Engine::enter_write`). A host that never detaches its engine's
-    /// world never sees this.
+    /// (`Engine::enter_write`). A host that never detaches its engine's world never sees this.
     NeedsWriteSection,
     /// 9.2.0 (N4) — the statement writes only rows of these tables
     /// (catalog keys), stamped with its transaction's version, and was

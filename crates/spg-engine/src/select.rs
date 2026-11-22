@@ -137,8 +137,7 @@ fn plan_recursive_term<'t>(
 /// v7.40.11 — the rows of a derived table (`FROM ( SELECT … ) alias`),
 /// through the entry that reads `work_mem`: a sorted inner spills within
 /// the budget, as the same statement does standing alone. Every derived
-/// table materialiser goes through here, so none of them sorts its whole
-/// input in memory.
+/// table materialiser goes through here, so none of them sorts its whole input in memory.
 ///
 /// # Errors Whatever the inner SELECT reports.
 impl Engine {
@@ -4770,6 +4769,7 @@ impl Engine {
             return Ok((rows?, shape(fn_name)));
         }
         match fn_name.as_str() {
+            "ts_stat" => Ok((crate::ts_stat::rows(self, args, &ctx)?, shape(fn_name))),
             "pg_get_publication_tables" => {
                 let names = args
                     .iter()

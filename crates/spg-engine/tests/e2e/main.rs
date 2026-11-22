@@ -1167,6 +1167,7 @@ mod e2e_ts_delete_filter;
 mod e2e_ts_headline;
 mod e2e_ts_rank;
 mod e2e_ts_rewrite;
+mod e2e_ts_stat_920;
 mod e2e_tsquery_bool;
 mod e2e_tsquery_eq;
 mod e2e_tsquery_order;
