@@ -112,8 +112,13 @@ fn rows(s: &mut TcpStream, sql: &str) -> Vec<String> {
 }
 
 fn seeded() -> (std::process::Child, TcpStream) {
+    let db = unique_db();
     let (raw, addrs) = common::ServerBuilder::new()
-        .arg_path(&unique_db())
+        .arg_path(&db)
+        // with a WAL, as the image runs: without one every commit rewrites the
+        // whole snapshot, and seeding grows with the square of the rows
+        .arg("-")
+        .arg_path(&db.with_extension("wal"))
         .with_pgwire()
         .spawn();
     let mut s = pg_connect(addrs.pgwire.as_ref().unwrap());

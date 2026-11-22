@@ -167,6 +167,10 @@ fn spawn(label: &str) -> (common::ChildGuard, common::ServerAddrs) {
     std::fs::create_dir_all(&dir).unwrap();
     let (raw, addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("spg.db"))
+        // with a WAL, as the image runs: without one every commit rewrites the
+        // whole snapshot, and seeding grows with the square of the rows
+        .arg("-")
+        .arg_path(&dir.join("wal.log"))
         .with_pgwire()
         .spawn();
     (common::ChildGuard(raw), addrs)
