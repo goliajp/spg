@@ -4,6 +4,7 @@
 //! they do on a server that has no open cursor, loaded module or WAL
 //! summary.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_storage::{ColumnSchema, DataType, Row, Value};
@@ -42,6 +43,15 @@ pub(crate) fn columns(name: &str) -> Option<Vec<ColumnSchema>> {
     let col = |n: &str, ty: DataType| ColumnSchema::new(n, ty, true);
     Some(match name {
         "ts_stat" => crate::ts_stat::columns(),
+        "pg_timezone_abbrevs_zone" | "pg_timezone_abbrevs_abbrevs" => {
+            crate::system_catalog::pg_timezone_abbrevs_schema()
+        }
+        // the view's columns but its joined `database`
+        "pg_get_replication_slots" => {
+            let mut cols = crate::system_catalog::monitoring_views::pg_replication_slots_schema();
+            cols.retain(|c| c.name != "database");
+            cols
+        }
         "pg_cursor" => alloc::vec![
             col("name", Text),
             col("statement", Text),
@@ -92,6 +102,23 @@ impl Engine {
     /// `name`'s rows, or `None` for another function.
     pub(crate) fn mirror_fn_rows(&self, name: &str) -> Option<Vec<Row<'static>>> {
         Some(match name {
+            "pg_timezone_abbrevs_zone" | "pg_timezone_abbrevs_abbrevs" => {
+                let now = self.clock.map_or(0, |f| f());
+                let session = self
+                    .sess()
+                    .session_params
+                    .get("timezone")
+                    .map(String::as_str);
+                let zone = name == "pg_timezone_abbrevs_zone";
+                crate::tz_abbrevs::part_rows(now, session, !zone, zone)
+            }
+            "pg_get_replication_slots" => {
+                let (cols, mut rows) =
+                    crate::system_catalog::monitoring_views::synth_pg_replication_slots(self);
+                let at = cols.iter().position(|c| c.name == "database")?;
+                rows.iter_mut().for_each(|r| _ = r.values.remove(at));
+                rows
+            }
             "pg_prepared_statement" => {
                 crate::system_catalog::synth_pg_prepared_statements(
                     &self.sess().prepared_statements,

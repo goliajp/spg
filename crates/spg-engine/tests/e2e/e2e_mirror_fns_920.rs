@@ -46,3 +46,33 @@ fn the_functions_behind_the_views_answer() {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
 }
+
+/// The replication slots the pg_replication_slots view joins to
+/// pg_database (pg_timezone_abbrevs' two halves need the host's zone
+/// database, which the server test reads).
+#[test]
+fn the_function_behind_the_slots_answers() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        (
+            "SELECT pg_create_logical_replication_slot('s1', 'pgoutput')",
+            "s1",
+        ),
+        (
+            "SELECT slot_name, plugin, slot_type, temporary, active FROM pg_get_replication_slots()",
+            "s1|pgoutput|logical|f|f",
+        ),
+        // the view is the function joined to pg_database, its datoid named
+        (
+            "SELECT count(*) FROM pg_get_replication_slots() g JOIN pg_database d ON d.oid = g.datoid \
+             JOIN pg_replication_slots v ON v.slot_name = g.slot_name AND v.database = d.datname",
+            "1",
+        ),
+        (
+            "SELECT string_agg(proname, ',' ORDER BY proname) FROM pg_proc WHERE oid IN (6401, 2599, 3781)",
+            "pg_get_replication_slots,pg_timezone_abbrevs_abbrevs,pg_timezone_abbrevs_zone",
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}

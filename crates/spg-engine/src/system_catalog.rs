@@ -15,7 +15,7 @@ pub(crate) use empty_catalogs::synth_empty_pg_catalog;
 mod builtin_relations;
 pub(crate) mod builtin_types;
 mod databases;
-mod monitoring_views;
+pub(crate) mod monitoring_views;
 pub(crate) mod object_address;
 mod partition_bounds;
 mod partition_constraint;

@@ -955,6 +955,7 @@ mod e2e_type_casts_on_read_920;
 mod e2e_type_drop_readers_920;
 mod e2e_type_layout_920;
 mod e2e_type_precision_920;
+mod e2e_tz_abbrevs_zone_920;
 mod e2e_uncorrelated_once_920;
 mod e2e_ungrouped_caret_920;
 mod e2e_uninstalled_calls_920;

@@ -70,15 +70,27 @@ pub(crate) fn session_meaning(
 /// The rows of `pg_timezone_abbrevs` at `now_micros`: the `Default` set and
 /// the session zone's designations, the zone's meaning winning.
 pub(crate) fn view_rows(now_micros: i64, session_zone: Option<&str>) -> Vec<Row<'static>> {
+    part_rows(now_micros, session_zone, true, true)
+}
+
+/// The abbreviations the session zone has used (`pg_timezone_abbrevs_zone()`),
+/// the default list (`pg_timezone_abbrevs_abbrevs()`), or both, the zone's
+/// meaning winning, as `pg_timezone_abbrevs` shows them.
+pub(crate) fn part_rows(
+    now_micros: i64,
+    session_zone: Option<&str>,
+    defaults: bool,
+    zone: bool,
+) -> Vec<Row<'static>> {
     let mut rows: BTreeMap<String, (i64, bool)> = BTreeMap::new();
-    for &(abbr, m) in DEFAULT {
+    for &(abbr, m) in DEFAULT.iter().filter(|_| defaults) {
         if let Some(v) = meaning_at(abbr, m, now_micros) {
             rows.insert(String::from(abbr), v);
         }
     }
-    if let Some(zone) = session_zone {
-        for abbr in crate::host::tz_zone_abbrevs(zone) {
-            if let Some(v) = crate::host::tz_abbrev_meaning(zone, &abbr, now_micros, false) {
+    if let Some(z) = session_zone.filter(|_| zone) {
+        for abbr in crate::host::tz_zone_abbrevs(z) {
+            if let Some(v) = crate::host::tz_abbrev_meaning(z, &abbr, now_micros, false) {
                 rows.insert(abbr, v);
             }
         }
