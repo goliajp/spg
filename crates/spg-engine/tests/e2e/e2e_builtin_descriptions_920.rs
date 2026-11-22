@@ -19,13 +19,15 @@ fn built_ins_carry_postgresqls_descriptions() {
         "get the prepared statements for this session|configuration for english language|\
          simple dictionary: just lower case and check for stopword"
     );
-    // the functions PostgreSQL leaves undescribed are the only ones left
+    // every function SPG lists in pg_catalog has one: the five PostgreSQL
+    // leaves undescribed there (snowball's and plpgsql's handlers) SPG does
+    // not list
     assert_eq!(
         run(
             &mut e,
             "SELECT count(*) FROM pg_proc WHERE pronamespace = 11 \
              AND obj_description(oid, 'pg_proc') IS NULL"
         ),
-        "5"
+        "0"
     );
 }

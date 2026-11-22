@@ -1,4 +1,4 @@
-// CODEGEN: PostgreSQL 18.6's pg_proc, the built-ins whose attributes differ from the plain internal function's
+// CODEGEN: PostgreSQL 18.6's pg_proc (pg_catalog and information_schema), the built-ins whose attributes differ from the plain internal function's
 //! What sets a built-in apart from a plain internal function, as
 //! PostgreSQL 18.6's pg_proc holds it: `(oid, prosrc, procost,
 //! proleakproof, prolang, prosupport, proparallel, SQL body)`, by oid. The
@@ -1530,6 +1530,17 @@ const EXTRA: &[Extra] = &[
     (6430, "uuidv7_interval", 1.0, false, 12, (0, "-"), 's', None),
     (13232, "dsnowball_init", 1.0, false, 13, (0, "-"), 'u', None),
     (13233, "dsnowball_lexize", 1.0, false, 13, (0, "-"), 'u', None),
+    (13294, "SELECT * FROM pg_catalog.unnest($1) WITH ORDINALITY", 100.0, false, 14, (3996, "array_unnest_support"), 's', None),
+    (13295, "", 100.0, false, 14, (0, "-"), 'u', Some("BEGIN ATOMIC\n SELECT (ss.a).n AS n\n    FROM ( SELECT information_schema._pg_expandarray(pg_index.indkey) AS a\n            FROM pg_index\n           WHERE (pg_index.indexrelid = $1)) ss\n   WHERE ((ss.a).x = $2);\nEND")),
+    (13296, "", 100.0, false, 14, (0, "-"), 's', Some("RETURN CASE WHEN (($2).typtype = 'd'::\"char\") THEN ($2).typbasetype ELSE ($1).atttypid END")),
+    (13297, "", 100.0, false, 14, (0, "-"), 's', Some("RETURN CASE WHEN (($2).typtype = 'd'::\"char\") THEN ($2).typtypmod ELSE ($1).atttypmod END")),
+    (13298, "", 100.0, false, 14, (0, "-"), 's', Some("RETURN CASE WHEN (typmod = '-1'::integer) THEN NULL::integer WHEN (typid = ANY (ARRAY[(1042)::oid, (1043)::oid])) THEN (typmod - 4) WHEN (typid = ANY (ARRAY[(1560)::oid, (1562)::oid])) THEN typmod ELSE NULL::integer END")),
+    (13299, "", 100.0, false, 14, (0, "-"), 's', Some("RETURN CASE WHEN (typid = ANY (ARRAY[(25)::oid, (1042)::oid, (1043)::oid])) THEN CASE WHEN (typmod = '-1'::integer) THEN (((2)::double precision ^ (30)::double precision))::integer ELSE (information_schema._pg_char_max_length(typid, typmod) * pg_encoding_max_length((SELECT pg_database.encoding FROM pg_database WHERE (pg_database.datname = current_database())))) END ELSE NULL::integer END")),
+    (13301, "", 100.0, false, 14, (0, "-"), 's', Some("RETURN CASE typid WHEN 21 THEN 16 WHEN 23 THEN 32 WHEN 20 THEN 64 WHEN 1700 THEN CASE WHEN (typmod = '-1'::integer) THEN NULL::integer ELSE (((typmod - 4) >> 16) & 65535) END WHEN 700 THEN 24 WHEN 701 THEN 53 ELSE NULL::integer END")),
+    (13302, "", 100.0, false, 14, (0, "-"), 's', Some("RETURN CASE WHEN (typid = ANY (ARRAY[(21)::oid, (23)::oid, (20)::oid, (700)::oid, (701)::oid])) THEN 2 WHEN (typid = (1700)::oid) THEN 10 ELSE NULL::integer END")),
+    (13303, "", 100.0, false, 14, (0, "-"), 's', Some("RETURN CASE WHEN (typid = ANY (ARRAY[(21)::oid, (23)::oid, (20)::oid])) THEN 0 WHEN (typid = (1700)::oid) THEN CASE WHEN (typmod = '-1'::integer) THEN NULL::integer ELSE ((typmod - 4) & 65535) END ELSE NULL::integer END")),
+    (13304, "", 100.0, false, 14, (0, "-"), 's', Some("RETURN CASE WHEN (typid = (1082)::oid) THEN 0 WHEN (typid = ANY (ARRAY[(1083)::oid, (1114)::oid, (1184)::oid, (1266)::oid])) THEN CASE WHEN (typmod < 0) THEN 6 ELSE typmod END WHEN (typid = (1186)::oid) THEN CASE WHEN ((typmod < 0) OR ((typmod & 65535) = 65535)) THEN 6 ELSE (typmod & 65535) END ELSE NULL::integer END")),
+    (13305, "", 100.0, false, 14, (0, "-"), 's', Some("RETURN CASE WHEN (typid = (1186)::oid) THEN upper(SUBSTRING(format_type(typid, mod) SIMILAR 'interval[()0-9]* #\"%#\"'::text ESCAPE '#'::text)) ELSE NULL::text END")),
     (13644, "plpgsql_call_handler", 1.0, false, 13, (0, "-"), 'u', None),
     (13645, "plpgsql_inline_handler", 1.0, false, 13, (0, "-"), 'u', None),
     (13646, "plpgsql_validator", 1.0, false, 13, (0, "-"), 'u', None),

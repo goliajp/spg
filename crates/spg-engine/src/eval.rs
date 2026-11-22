@@ -29,6 +29,7 @@ pub(crate) use dml_session::DmlSession;
 pub(crate) mod binop;
 pub(crate) mod cast;
 pub mod compiled;
+pub(crate) mod regproc;
 mod user_typed_args;
 mod user_types;
 pub(crate) use user_types::{apply_domain_constraints, apply_enum_cast};
@@ -226,8 +227,7 @@ pub struct EvalContext<'a> {
     /// function that calls itself before it blows the stack.
     pub fn_depth: u16,
     /// The engine, for a user-function body with its own FROM, which runs
-    /// through the executor so it sees only visible rows; with none, such a
-    /// body errors.
+    /// through the executor so it sees only visible rows; with none, such a body errors.
     pub engine: Option<&'a crate::Engine>,
     /// With no engine, the roles a reg* value written by a statement names.
     pub(crate) roles: Option<&'a crate::role_directory::RoleDirectory>,

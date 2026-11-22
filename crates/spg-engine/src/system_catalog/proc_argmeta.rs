@@ -1,4 +1,4 @@
-// CODEGEN: PostgreSQL 18.6's pg_proc, the built-ins with argument metadata
+// CODEGEN: PostgreSQL 18.6's pg_proc, the built-ins of pg_catalog and information_schema with argument metadata
 //! The argument metadata of the built-in functions that have any, as
 //! PostgreSQL 18.6's pg_proc holds it: `(oid, provariadic, pronargdefaults,
 //! proallargtypes, proargmodes, proargnames, the defaults' text)`, by oid.
@@ -266,4 +266,12 @@ const META: &[ArgMeta] = &[
     (6401, 0, 0, Some(&[25, 1186, 16]), Some("ooo"), Some(&["abbrev", "utc_offset", "is_dst"]), None),
     (6427, 0, 0, Some(&[2205, 20, 16]), Some("ioo"), Some(&["sequence_oid", "last_value", "is_called"]), None),
     (6430, 0, 0, None, None, Some(&["shift"]), None),
+    (13294, 0, 0, Some(&[2277, 2283, 23]), Some("ioo"), Some(&["", "x", "n"]), None),
+    (13298, 0, 0, None, None, Some(&["typid", "typmod"]), None),
+    (13299, 0, 0, None, None, Some(&["typid", "typmod"]), None),
+    (13301, 0, 0, None, None, Some(&["typid", "typmod"]), None),
+    (13302, 0, 0, None, None, Some(&["typid", "typmod"]), None),
+    (13303, 0, 0, None, None, Some(&["typid", "typmod"]), None),
+    (13304, 0, 0, None, None, Some(&["typid", "typmod"]), None),
+    (13305, 0, 0, None, None, Some(&["typid", "mod"]), None),
 ];

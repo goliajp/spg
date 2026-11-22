@@ -98,58 +98,6 @@ fn zero_reg(target: &CastTarget) -> Value<'static> {
     }
 }
 
-/// `'…'::regproc` without a catalog: a built-in function by name, or an
-/// oid written as digits; `-` is oid 0.
-fn cast_regproc(s: &str) -> Result<Value<'static>, EvalError> {
-    let t = s.trim();
-    if t == "-" {
-        return Ok(Value::RegProc(0, "-".into()));
-    }
-    if let Ok(oid) = t.parse::<i64>() {
-        return Ok(regproc_of_oid(oid));
-    }
-    let bare = t.strip_prefix("pg_catalog.").unwrap_or(t);
-    // a quoted name is taken as written, an unquoted one folds to lower case
-    let bare = match bare.strip_prefix('"').and_then(|b| b.strip_suffix('"')) {
-        Some(quoted) => String::from(quoted),
-        None => bare.to_ascii_lowercase(),
-    };
-    let bare = bare.as_str();
-    let mut hits: Vec<i64> = crate::system_catalog::builtin_procs()
-        .filter(|(_, n)| *n == bare)
-        .map(|(oid, _)| oid)
-        .collect();
-    hits.sort_unstable();
-    hits.dedup();
-    match hits.as_slice() {
-        [oid] => Ok(Value::RegProc(*oid, bare.into())),
-        [] => Err(EvalError::TypeMismatch {
-            detail: alloc::format!("function \"{t}\" does not exist"),
-        }),
-        _ => Err(EvalError::TypeMismatch {
-            detail: alloc::format!(
-                "more than one function named \"{}\"",
-                t.strip_prefix("pg_catalog.").unwrap_or(t)
-            ),
-        }),
-    }
-}
-
-/// A regproc for an oid: the built-in's name, qualified when overloaded so it
-/// would not come back to another, `-` for 0, else the number.
-fn regproc_of_oid(oid: i64) -> Value<'static> {
-    let funcs = crate::system_catalog::builtin_procs;
-    let name = match funcs().find(|(o, _)| *o == oid) {
-        _ if oid == 0 => String::from("-"),
-        None => oid.to_string(),
-        Some((_, n)) if funcs().filter(|f| f.1 == n).count() > 1 => {
-            alloc::format!("pg_catalog.{}", super::strings::pg_quote_ident(n))
-        }
-        Some((_, n)) => super::strings::pg_quote_ident(n),
-    };
-    Value::RegProc(oid, name.into())
-}
-
 /// v7.39 (round 355, M13) — `BINARY expr` / `CAST(expr AS BINARY[(n)])`.
 fn cast_mysql_binary(v: Value<'static>, name: &str) -> Result<Value<'static>, EvalError> {
     let limit: Option<usize> = name
@@ -909,9 +857,9 @@ pub fn cast_value_ref_in(
                     // number itself: `1::INT::REGPROC` is `1`, and
                     // `1247::OID::REGPROC` is `1247`. SPG refused the whole
                     // integer family with "accepts TEXT".
-                    Value::SmallInt(n) => return Ok(regproc_of_oid(i64::from(*n))),
-                    Value::Int(n) => return Ok(regproc_of_oid(i64::from(*n))),
-                    Value::BigInt(n) => return Ok(regproc_of_oid(*n)),
+                    Value::SmallInt(n) => return Ok(super::regproc::regproc_of_oid(i64::from(*n))),
+                    Value::Int(n) => return Ok(super::regproc::regproc_of_oid(i64::from(*n))),
+                    Value::BigInt(n) => return Ok(super::regproc::regproc_of_oid(*n)),
                     // 9.0.0 — a reg value cast to its OWN type is itself.
                     // PostgreSQL 18.6: `'int4in'::regproc::regproc` is
                     // `int4in`. Once the catalog's `regproc` columns stopped
@@ -942,7 +890,7 @@ pub fn cast_value_ref_in(
                         });
                     }
                 };
-                return cast_regproc(&s);
+                return super::regproc::cast_regproc(&s);
             }
             // v7.39 (round 514) — the remaining catalog-shaped types. Each
             // validates its own text form and keeps it, which is what PG's

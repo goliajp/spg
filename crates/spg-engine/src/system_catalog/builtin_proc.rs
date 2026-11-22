@@ -145,6 +145,7 @@ pub(crate) fn row(
         Value::BigInt(match extension_schema {
             Some(ns) => ns,
             None if SPG_ONLY_PROCS.contains(&name) => 13500,
+            None if in_information_schema(oid) => spg_sql::catalog_registry::INFORMATION_SCHEMA_OID,
             None => 11,
         }),
         Value::BigInt(10),                        // proowner
@@ -182,4 +183,20 @@ pub(crate) fn row(
         crate::acl::list::render(builtin_acl(oid, name).as_deref())
             .map_or(Value::Null, crate::acl::list::acl_value),
     ]))
+}
+
+/// The helpers PostgreSQL keeps in `information_schema`, not on the search
+/// path, which it numbers in one run.
+pub(crate) fn in_information_schema(oid: i64) -> bool {
+    (13_294..=13_305).contains(&oid)
+}
+
+/// The name a regproc shows for the built-in `name`: qualified when the
+/// search path does not reach it.
+pub(crate) fn shown(oid: i64, name: &str) -> String {
+    if in_information_schema(oid) {
+        alloc::format!("information_schema.{name}")
+    } else {
+        String::from(name)
+    }
 }

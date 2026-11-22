@@ -272,6 +272,17 @@ const SIGNATURES: &[(i64, &str, &str, &str)] = &[
     (6401, "OUT abbrev text, OUT utc_offset interval, OUT is_dst boolean", "OUT abbrev text, OUT utc_offset interval, OUT is_dst boolean", "SETOF record"),
     (6427, "sequence_oid regclass, OUT last_value bigint, OUT is_called boolean", "sequence_oid regclass, OUT last_value bigint, OUT is_called boolean", "record"),
     (6430, "shift interval", "shift interval", "uuid"),
+    (13294, "anyarray, OUT x anyelement, OUT n integer", "anyarray, OUT x anyelement, OUT n integer", "SETOF record"),
+    (13295, "oid, smallint", "oid, smallint", "integer"),
+    (13296, "pg_attribute, pg_type", "pg_attribute, pg_type", "oid"),
+    (13297, "pg_attribute, pg_type", "pg_attribute, pg_type", "integer"),
+    (13298, "typid oid, typmod integer", "typid oid, typmod integer", "integer"),
+    (13299, "typid oid, typmod integer", "typid oid, typmod integer", "integer"),
+    (13301, "typid oid, typmod integer", "typid oid, typmod integer", "integer"),
+    (13302, "typid oid, typmod integer", "typid oid, typmod integer", "integer"),
+    (13303, "typid oid, typmod integer", "typid oid, typmod integer", "integer"),
+    (13304, "typid oid, typmod integer", "typid oid, typmod integer", "integer"),
+    (13305, "typid oid, mod integer", "typid oid, mod integer", "text"),
 ];
 
 /// The text `part` of built-in `oid`; `None` for an oid SPG lists no

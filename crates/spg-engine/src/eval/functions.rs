@@ -1698,6 +1698,8 @@ fn apply_builtin_arms(
         | ids::pg_function_is_visible
         | ids::pg_operator_is_visible
         | ids::pg_opclass_is_visible
+        | ids::pg_opfamily_is_visible
+        | ids::pg_statistics_obj_is_visible
         | ids::pg_ts_config_is_visible
         | ids::pg_ts_dict_is_visible
         | ids::pg_ts_parser_is_visible
@@ -3533,11 +3535,6 @@ fn apply_builtin_arms(
                 ctx.engine?.collation_is_visible(oid)
             })
             .map_or(Value::Null, Value::Bool)),
-        ids::pg_opfamily_is_visible | ids::pg_statistics_obj_is_visible
-            if args.len() == 1 =>
-        {
-            Ok(Value::Null)
-        }
         // v7.39 (round 517) — `to_regtypemod('varchar(32)')` is 36. PG packs
         // the modifier into an int32: a length becomes `len + 4`, and a
         // numeric's precision/scale become `(p << 16) | s`, then `+ 4`.
@@ -16330,18 +16327,8 @@ fn apply_builtin_arms(
                         spg_sql::namespace::display_key(&f.name).into(),
                     ));
                 }
-                // unquoted, the name folds to lower case
-                let bare = match bare.strip_prefix('"').and_then(|b| b.strip_suffix('"')) {
-                    Some(quoted) => String::from(quoted),
-                    None => bare.to_ascii_lowercase(),
-                };
-                let bare = bare.as_str();
-                let mut hits = crate::system_catalog::builtin_procs().filter(|(_, n)| *n == bare);
-                let first = hits.next();
-                Ok(match (first, hits.find(|h| Some(*h) != first)) {
-                    (Some((oid, _)), None) => Value::RegProc(oid, bare.into()),
-                    _ => Value::Null,
-                })
+                // a built-in as the cast reads it, NULL where the cast raises
+                Ok(crate::eval::regproc::cast_regproc(s).unwrap_or(Value::Null))
             }
             Some(_) => Ok(Value::Null),
         },

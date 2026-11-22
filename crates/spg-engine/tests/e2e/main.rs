@@ -120,6 +120,7 @@ mod e2e_builtin_function_acls_920;
 mod e2e_builtin_function_privileges_920;
 mod e2e_builtin_functiondef_920;
 mod e2e_builtin_namesakes_920;
+mod e2e_builtin_visibility_920;
 mod e2e_by_is_an_identifier_round621;
 mod e2e_bytea;
 mod e2e_bytea_bitops;
