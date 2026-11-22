@@ -43,6 +43,14 @@ impl fmt::Display for TableRef {
         if let Some(xt) = self.wrapped_xml_table() {
             return write!(f, "{xt}");
         }
+        // the parser's wrapper reads back as the function it wraps
+        if self.srf_wrapper
+            && let Some(wrapped) = self.lateral_subquery.as_ref().and_then(|q| q.from.as_ref())
+        {
+            // bare: in a join the parser wraps it again, where LATERAL would take
+            // the json_each family down another path
+            return write!(f, "{}", wrapped.primary);
+        }
         if let Some(inner) = &self.lateral_subquery {
             // LATERAL only where it was written: a stored view body keeps the distinction
             f.write_str(if self.lateral { "LATERAL (" } else { "(" })?;

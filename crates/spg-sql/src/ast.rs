@@ -945,8 +945,7 @@ pub enum Statement {
     /// `ALTER INDEX <name> REBUILD [WITH (encoding = ...)]`: rebuilds an
     /// NSW index, re-encoding the indexed cells first when asked.
     AlterIndex(AlterIndexStatement),
-    /// `ALTER TABLE <name> SET hot_tier_bytes = <value>` and the rest of
-    /// ALTER TABLE.
+    /// `ALTER TABLE <name> SET hot_tier_bytes = <value>` and the rest of ALTER TABLE.
     AlterTable(AlterTableStatement),
     CreatePublication(CreatePublicationStatement),
     /// `ALTER PUBLICATION … ADD | DROP | SET`.
@@ -971,8 +970,7 @@ pub enum Statement {
     /// associated worker thread before removing the row.
     DropSubscription {
         name: String,
-        /// v7.39 (round 754, F31-B4) — same contract as
-        /// [`Statement::DropPublication`].
+        /// v7.39 (round 754, F31-B4) — same contract as [`Statement::DropPublication`].
         if_exists: bool,
     },
     /// v6.1.4 — `SHOW SUBSCRIPTIONS`. Returns one row per
@@ -988,8 +986,7 @@ pub enum Statement {
         /// milliseconds even if the target isn't reached.
         timeout_ms: Option<u64>,
     },
-    /// `ANALYZE [table [(cols)], …]`; none names every table the role may
-    /// maintain.
+    /// `ANALYZE [table [(cols)], …]`; none names every table the role may maintain.
     Analyze(Vec<MaintainedRelation>),
     /// v7.39.9 — MySQL's top-level `RENAME TABLE a TO b [, c TO d]`.
     /// PostgreSQL has only `ALTER TABLE … RENAME TO`, so this spelling
@@ -1009,8 +1006,7 @@ pub enum Statement {
         /// `None` for the whole-database forms, which name nothing.
         target: Option<String>,
     },
-    /// `TRUNCATE [TABLE] [ONLY] <name> [, …] [RESTART | CONTINUE IDENTITY]
-    /// [CASCADE | RESTRICT]`
+    /// `TRUNCATE [TABLE] [ONLY] <name> [, …] [RESTART | CONTINUE IDENTITY] [CASCADE | RESTRICT]`
     Truncate {
         tables: Vec<String>,
         restart_identity: bool,
@@ -1090,8 +1086,7 @@ pub enum Statement {
         table: String,
         if_exists: bool,
     },
-    /// v7.12.4 — `DROP {FUNCTION | PROCEDURE | ROUTINE} [IF EXISTS] name
-    /// [(types)] [, …]`.
+    /// v7.12.4 — `DROP {FUNCTION | PROCEDURE | ROUTINE} [IF EXISTS] name [(types)] [, …]`.
     DropFunction {
         kind: RoutineKind,
         /// Each name with the argument TYPES, when the statement gave them:
@@ -1229,8 +1224,7 @@ pub enum AlterDomainAction {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateDomainStatement {
     pub name: String,
-    /// Base type for the domain (one of the built-in
-    /// `ColumnTypeName` variants).
+    /// Base type for the domain (one of the built-in `ColumnTypeName` variants).
     pub base_type: ColumnTypeName,
     /// `CREATE DOMAIN child AS parent …` where `parent` is itself a DOMAIN. The parser already
     /// captured the unknown type name; it just was not carried here, so the parent's CHECK
@@ -4543,6 +4537,9 @@ pub struct TableRef {
     /// The item may read the FROM items before it: it was written
     /// `LATERAL`, or it is a function call, which is so without the word.
     pub lateral: bool,
+    /// The parser's wrapper around a function that reads an earlier item,
+    /// written back as the function, `LATERAL f(…) AS e`.
+    pub srf_wrapper: bool,
     /// `jsonb_each_text(<expr>)` as a FROM item: one (key, value) text row per
     /// member, evaluated per outer row under LATERAL.
     ///
@@ -4659,6 +4656,7 @@ impl TableRef {
             generate_series_args,
             lateral_subquery,
             lateral: _,
+            srf_wrapper: _,
             jsonb_each_text_arg,
             table_fn_call,
             rows_from,
@@ -4718,6 +4716,7 @@ impl TableRef {
             generate_series_args,
             lateral_subquery,
             lateral: _,
+            srf_wrapper: _,
             jsonb_each_text_arg,
             table_fn_call,
             rows_from,
@@ -4794,6 +4793,7 @@ impl TableRef {
             generate_series_args,
             lateral_subquery,
             lateral: _,
+            srf_wrapper: _,
             jsonb_each_text_arg,
             table_fn_call,
             rows_from,

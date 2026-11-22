@@ -1,7 +1,8 @@
-//! A relation a subquery reads under a name an enclosing query already
-//! uses is written under a name of its own, as PostgreSQL 18.6's deparse
-//! writes it (`FROM a1 a1_1` in a subquery of a query over `a1`), its
-//! columns qualified with that name.
+//! A relation or function a subquery reads under a name an enclosing query
+//! already uses is written under a name of its own, as PostgreSQL 18.6's
+//! deparse writes it (`FROM a1 a1_1` in a subquery of a query over `a1`,
+//! `jsonb_each(…) e_1` under `LATERAL (…) e`), its columns qualified with
+//! that name.
 
 use alloc::format;
 use alloc::string::String;
@@ -35,7 +36,9 @@ fn level(
             core::iter::once(&mut from.primary).chain(from.joins.iter_mut().map(|j| &mut j.table));
         for t in items {
             let name = item_name(t);
-            if t.alias.is_none() && t.lateral_subquery.is_none() && enclosing.contains(&name) {
+            // an item written with an alias an enclosing query uses is renamed too
+            let derived = t.lateral_subquery.is_some() && !t.srf_wrapper;
+            if !derived && enclosing.contains(&name) {
                 let fresh = (1..=used.len() + 1)
                     .map(|k| format!("{name}_{k}"))
                     .find(|n| !used.contains(n))
@@ -58,6 +61,16 @@ fn level(
     applied.extend(renames);
     let mut inner_enclosing: Vec<String> = enclosing.to_vec();
     inner_enclosing.extend(own);
+    // a FROM subquery is a level of its own under this one's names
+    if let Some(from) = &mut s.from {
+        let items =
+            core::iter::once(&mut from.primary).chain(from.joins.iter_mut().map(|j| &mut j.table));
+        for t in items {
+            if let Some(q) = t.lateral_subquery.as_deref_mut().filter(|_| !t.srf_wrapper) {
+                level(q, &inner_enclosing, &applied, used);
+            }
+        }
+    }
     let mut exprs: Vec<&mut Expr> = (s.items.iter_mut())
         .filter_map(|i| match i {
             SelectItem::Expr { expr, .. } => Some(expr),

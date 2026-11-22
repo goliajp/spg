@@ -2814,24 +2814,19 @@ impl Engine {
                         col_ty,
                         spg_storage::DataType::Json | spg_storage::DataType::Jsonb
                     ) {
-                        // v7.37.8(sentori Epic 5 P2)— real JSONB-GIN
-                        // posting list. Pre-7.37.8 the same DDL loaded
-                        // as a BTree fallback so `pg_dump` scripts that
-                        // named GIN on JSONB stayed loadable but the
-                        // posting-list acceleration was missing; the
-                        // sentori dashboard's `labels @> '...'` queries
-                        // fell back to full scan. The planner picks
-                        // this index up via the `@>` seek in
+                        // v7.37.8(sentori Epic 5 P2)— real JSONB-GIN posting list. Pre-7.37.8 the
+                        // same DDL loaded as a BTree fallback so `pg_dump` scripts that named GIN
+                        // on JSONB stayed loadable but the posting-list acceleration was missing;
+                        // the sentori dashboard's `labels @> '...'` queries fell back to full scan.
+                        // The planner picks this index up via the `@>` seek in
                         // `index_access::try_gin_jsonb_seek`.
                         table
                             .add_gin_jsonb_index(stmt.name.clone(), &stmt.column)
                             .map_err(EngineError::Storage)?;
                     } else {
-                        // v7.9.26b BTree fallback — the catalog still
-                        // gets an index entry on the leading column so
-                        // pg_dump scripts that name GIN on other column
-                        // types load clean; query-time gain stays opt-in
-                        // for tsvector / JSONB callers.
+                        // v7.9.26b BTree fallback — the catalog still gets an index entry on the
+                        // leading column so pg_dump scripts that name GIN on other column types
+                        // load clean; query-time gain stays opt-in for tsvector / JSONB callers.
                         table.add_index(stmt.name.clone(), &stmt.column)?;
                     }
                 }
@@ -2842,13 +2837,11 @@ impl Engine {
         {
             idx.included_columns = included_positions;
         }
-        // v6.8.1 — persist partial-index predicate. Stored as the
-        // expression's Display form so the catalog snapshot stays
-        // pure (storage has no spg-sql dependency). The runtime
-        // maintenance path treats partial indexes identically to
-        // full indexes for v6.8.1 (over-maintenance is safe; the
-        // planner-side "use partial when query WHERE implies the
-        // predicate" pass is STABILITY carve-out).
+        // v6.8.1 — persist partial-index predicate. Stored as the expression's Display form so the
+        // catalog snapshot stays pure (storage has no spg-sql dependency). The runtime maintenance
+        // path treats partial indexes identically to full indexes for v6.8.1 (over-maintenance is
+        // safe; the planner-side "use partial when query WHERE implies the predicate" pass is
+        // STABILITY carve-out).
         if let Some(pred_expr) = &stmt.partial_predicate {
             let canonical = pred_expr.to_string();
             // a GIN / BRIN / HNSW predicate is kept as a BTree's is (over-
@@ -2858,13 +2851,10 @@ impl Engine {
                 idx.partial_predicate = Some(canonical);
             }
         }
-        // v6.8.2 — persist expression index key. Same Display-form
-        // storage; the runtime maintenance pass evaluates each
-        // row's expression to derive the index key, but for v6.8.2
-        // the engine falls through to the bare-column-reference
-        // path and the expression is preserved for format-layer
-        // round-trip + future planner work. Carved-out in
-        // STABILITY § "Out of v6.8".
+        // v6.8.2 — persist expression index key. Same Display-form storage; the runtime maintenance
+        // pass evaluates each row's expression to derive the index key, but for v6.8.2 the engine
+        // falls through to the bare-column-reference path and the expression is preserved for
+        // format-layer round-trip + future planner work. Carved-out in STABILITY § "Out of v6.8".
         if let Some(key_expr) = &stmt.expression {
             // v7.39 (round 475) — the method check moved above, before
             // anything is built.
@@ -2877,12 +2867,10 @@ impl Engine {
             // for a GIN full-text index, whose own maintenance reads its column.
             crate::expr_index::refresh_seen(table, functions.as_ref(), Some(&seen))?;
         }
-        // v7.38.18 (S0) — and a locale-collated column index, for the
-        // same reason: `Table::add_index` deliberately leaves its tree
-        // EMPTY because only this crate can encode ICU sort keys, so
-        // without this the index would exist, be skipped by every seek
-        // (`Table::index_on` declines an incomplete one), and cost
-        // maintenance for nothing.
+        // v7.38.18 (S0) — and a locale-collated column index, for the same reason:
+        // `Table::add_index` deliberately leaves its tree EMPTY because only this crate can encode
+        // ICU sort keys, so without this the index would exist, be skipped by every seek
+        // (`Table::index_on` declines an incomplete one), and cost maintenance for nothing.
         crate::expr_index::refresh(table, functions.as_ref())?;
         // `is_unique` with the predicate drives INSERT enforcement (a BTree:
         // the parser refuses UNIQUE on HNSW / BRIN); every index keeps all
@@ -2906,22 +2894,19 @@ impl Engine {
             }
             if let Some(idx) = table.indices_mut().iter_mut().find(|i| i.name == stmt.name) {
                 idx.extra_column_positions = extra_positions;
-                // 9.0.0 — each extra part's expression and collation. The
-                // expression is stored in its canonical Display form, as the
-                // leading part's is.
+                // 9.0.0 — each extra part's expression and collation. The expression is stored in
+                // its canonical Display form, as the leading part's is.
                 idx.extra_expressions = stmt
                     .extra_expressions
                     .iter()
                     .map(|e| e.as_ref().map(alloc::string::ToString::to_string))
                     .collect();
                 idx.extra_collations.clone_from(&stmt.extra_collations);
-                // 9.0.0 — the access method the statement ASKED for, when
-                // SPG backs it with another. `USING gist / spgist / hash`
-                // load as a B-tree, and reporting `btree` made a dump
-                // write `USING btree` where the source said `USING gist`:
-                // restoring into PostgreSQL then silently changed the
-                // index type. Every query those AMs exist for is answered
-                // by scan either way, so the name is all that was lost.
+                // 9.0.0 — the access method the statement ASKED for, when SPG backs it with
+                // another. `USING gist / spgist / hash` load as a B-tree, and reporting `btree`
+                // made a dump write `USING btree` where the source said `USING gist`: restoring
+                // into PostgreSQL then silently changed the index type. Every query those AMs exist
+                // for is answered by scan either way, so the name is all that was lost.
                 //
                 // `gin` and `brin` too: SPG builds a B-tree for the shapes
                 // its own kinds do not cover (`USING gin (int_array)`).
@@ -5142,6 +5127,14 @@ impl Engine {
         body: &mut spg_sql::ast::SelectStatement,
     ) -> Result<(), EngineError> {
         use spg_sql::ast::SelectItem;
+        // a FROM subquery's `*` too, as PostgreSQL stores every one expanded
+        for t in (body.from.iter_mut()).flat_map(|f| {
+            core::iter::once(&mut f.primary).chain(f.joins.iter_mut().map(|j| &mut j.table))
+        }) {
+            if let Some(q) = t.lateral_subquery.as_deref_mut().filter(|_| !t.srf_wrapper) {
+                self.expand_view_wildcards(q)?;
+            }
+        }
         let Some(from) = &body.from else {
             return Ok(());
         };
@@ -5157,6 +5150,12 @@ impl Engine {
             if let Some(x) = r.wrapped_xml_table() {
                 let cols = crate::select::xml_table::schema(x, Some(self.active_catalog()))?;
                 rels.push((label, cols.into_iter().map(|c| c.name).collect()));
+                continue;
+            }
+            if let Some(cols) = crate::table_fn_shape::function_item(r)
+                .and_then(|(f, _)| crate::table_fn_shape::item_columns(f))
+            {
+                rels.push((label, cols));
                 continue;
             }
             if !r.names_a_relation() {

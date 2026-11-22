@@ -2,7 +2,10 @@
 //! every place that needs it before a row exists: the FROM path, a LATERAL
 //! probe, a Describe, and `(f(x)).*`.
 
+use alloc::string::String;
 use alloc::vec::Vec;
+
+use spg_sql::ast::{Expr, SelectItem, TableRef};
 
 use spg_storage::{ColumnSchema, DataType};
 
@@ -149,4 +152,61 @@ fn composite_columns(ty: &str, cat: &spg_storage::Catalog) -> Option<Vec<ColumnS
     let key = cat.user_type_key(ty).unwrap_or_else(|| ty.into());
     let def = crate::plpgsql::row_types::composite_def(cat, &key)?;
     Some(def.fields.iter().map(|(f, t)| col(f, *t, true)).collect())
+}
+
+/// The call a function item makes, by name and arguments.
+pub(crate) fn call(r: &TableRef) -> Option<(String, Vec<Expr>)> {
+    if let Some(args) = &r.generate_series_args {
+        return Some((String::from("generate_series"), args.clone()));
+    }
+    if let Some(e) = &r.unnest_expr {
+        return match e.as_ref() {
+            Expr::FunctionCall { name, .. } if name == "__unnest_zip" => None,
+            e => Some((String::from("unnest"), alloc::vec![e.clone()])),
+        };
+    }
+    if let Some((name, arg)) = &r.jsonb_each_text_arg {
+        return Some((name.clone(), alloc::vec![(**arg).clone()]));
+    }
+    r.table_fn_call.as_deref().cloned()
+}
+
+/// A function item, or the wrapper the parser puts around one that reads an
+/// earlier item (`LATERAL (SELECT * FROM f(…) AS e) AS e`), as the item.
+pub(crate) fn function_item(r: &TableRef) -> Option<(&TableRef, bool)> {
+    if let Some(q) = r.lateral_subquery.as_deref() {
+        let inner = q.from.as_ref().filter(|f| f.joins.is_empty())?;
+        let plain = matches!(q.items.as_slice(), [SelectItem::Wildcard])
+            && q.where_.is_none()
+            && inner.primary.alias == r.alias;
+        return plain
+            .then(|| function_item(&inner.primary))
+            .flatten()
+            .map(|(t, _)| (t, true));
+    }
+    call(r).map(|_| (r, r.lateral))
+}
+
+/// The names of a function item's columns: its column alias list, else
+/// the function's own columns where it has several, else one named after
+/// the item's alias; WITH ORDINALITY adds `ordinality`. `None` for a
+/// function whose shape this table does not know.
+pub(crate) fn item_columns(item: &TableRef) -> Option<Vec<String>> {
+    let (name, _) = call(item)?;
+    if !item.unnest_column_aliases.is_empty() {
+        return Some(item.unnest_column_aliases.clone());
+    }
+    let alias = item.alias.clone().unwrap_or_else(|| name.clone());
+    let one_column = item.generate_series_args.is_some() || item.unnest_expr.is_some();
+    // a function whose shape is not listed here (the user's) has no names to give
+    let mut out = match columns(&name.to_ascii_lowercase()) {
+        Some(cols) if cols.len() > 1 => cols.into_iter().map(|c| c.name).collect(),
+        Some(_) => alloc::vec![alias],
+        None if one_column => alloc::vec![alias],
+        None => return None,
+    };
+    if item.with_ordinality {
+        out.push(String::from("ordinality"));
+    }
+    Some(out)
 }

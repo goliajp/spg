@@ -87,6 +87,9 @@ fn item_text(
     if let Some(text) = xml_table_text(r, from, cat, qualify_in, pretty) {
         return text;
     }
+    if let Some(text) = cat.and_then(|c| super::fn_items::text(r, c, qualify_in, pretty)) {
+        return text;
+    }
     // a derived table, laid out as a query of its own eight columns further in
     if let (Some(q), Some(cat)) = (r.lateral_subquery.as_deref(), cat)
         && let Some(body) = super::sub_select_text(q, cat, qualify_in, pretty, false)
@@ -112,6 +115,9 @@ fn item_text(
 /// relation, an XMLTABLE or a derived table of such a shape.
 pub(super) fn lays_out(stmt: &spg_sql::ast::SelectStatement) -> bool {
     let item_ok = |t: &spg_sql::ast::TableRef| {
+        if super::fn_items::is_function_item(t) {
+            return true;
+        }
         let derived = t.lateral_subquery.as_deref().is_none_or(|q| {
             t.wrapped_xml_table().is_some() || (q.unions.is_empty() && lays_out(q))
         });

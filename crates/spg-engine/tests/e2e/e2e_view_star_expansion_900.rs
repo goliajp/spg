@@ -126,16 +126,14 @@ fn a_materialized_view_expands_too() {
 }
 
 #[test]
-fn a_body_whose_columns_are_not_the_catalogs_keeps_its_star() {
-    // A subquery's or a table function's columns are not the catalog's
-    // to read, and a WRONG expansion is worse than a late-bound one.
+fn a_set_returning_functions_star_expands() {
+    // Measured on PG 18.6: a set-returning function's `*` reads back as its
+    // columns, `SELECT g FROM generate_series(1, 3) g(g)`.
     let mut e = Engine::new();
-    e.execute("CREATE TABLE st (a int)").expect("table");
     e.execute("CREATE VIEW sv AS SELECT * FROM generate_series(1, 3) g")
         .expect("view over a set-returning function");
-    assert!(
-        viewdef(&mut e, "sv").contains('*'),
-        "{}",
-        viewdef(&mut e, "sv")
+    assert_eq!(
+        viewdef(&mut e, "sv"),
+        " SELECT g\n   FROM generate_series(1, 3) g(g);"
     );
 }

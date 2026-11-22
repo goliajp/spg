@@ -3,6 +3,7 @@
 
 use super::*;
 
+mod fn_items;
 mod from;
 pub(crate) use subquery::sub_select_text;
 mod qualify_columns;
