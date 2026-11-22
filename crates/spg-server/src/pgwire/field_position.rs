@@ -63,6 +63,13 @@ pub(super) fn field_target_position(sql: &str, column: &str, field: &str) -> Opt
                 while chars.get(j).is_some_and(|c| c.is_whitespace()) {
                     j += 1;
                 }
+                // an element's field, `d[1].f`
+                if chars.get(j) == Some(&'[') {
+                    j += chars[j..]
+                        .iter()
+                        .position(|c| *c == ']')
+                        .map_or(0, |k| k + 1);
+                }
                 chars.get(j) == Some(&'.') && word_at(&chars, j + 1, &f)
             }
         })

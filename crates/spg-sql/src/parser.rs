@@ -747,7 +747,7 @@ mod create_database;
 mod default_privileges;
 mod event_trigger;
 mod field_assign;
-pub use field_assign::FIELD_SEP;
+pub use field_assign::{FIELD_SEP, SUBSCRIPT_SEP};
 mod fn_column_defs;
 mod grant_routines;
 mod grant_tail;
@@ -2542,22 +2542,19 @@ impl Parser {
             }
             Token::Show => {
                 self.advance();
-                // 9.0.0 — the token the target starts at, so a target
-                // this parser will not take points AT it. `SHOW $1`
-                // answered `syntax error at end of input` with the caret
-                // on the semicolon, where PG 18.6 says
-                // `syntax error at or near "$1"` (sentori's §3.27).
+                // 9.0.0 — the token the target starts at, so a target this parser will not take
+                // points AT it. `SHOW $1` answered `syntax error at end of input` with the caret on
+                // the semicolon, where PG 18.6 says `syntax error at or near "$1"` (sentori's
+                // §3.27).
                 let target_pos = self.pos;
-                // `SHOW TABLES` / `SHOW USERS` / `SHOW COLUMNS FROM <table>`.
-                // v6.1.2 promoted TABLES to a reserved keyword (for
-                // `CREATE PUBLICATION … FOR ALL TABLES`), so it now
-                // arrives as `Token::Tables` rather than a bare ident.
-                // USERS / COLUMNS remain bare idents.
+                // `SHOW TABLES` / `SHOW USERS` / `SHOW COLUMNS FROM <table>`. v6.1.2 promoted
+                // TABLES to a reserved keyword (for `CREATE PUBLICATION … FOR ALL TABLES`), so it
+                // now arrives as `Token::Tables` rather than a bare ident. USERS / COLUMNS remain
+                // bare idents.
                 let target = match self.advance() {
                     Token::Tables => "tables".to_string(),
-                    // v7.17.0 Phase 3.P0-59 — CREATE is a reserved
-                    // keyword token; recognise it as the SHOW CREATE
-                    // dispatch keyword too.
+                    // v7.17.0 Phase 3.P0-59 — CREATE is a reserved keyword token; recognise it as
+                    // the SHOW CREATE dispatch keyword too.
                     Token::Create => "create".to_string(),
                     // v7.17.0 Phase 3.P0-60 — INDEX is a reserved
                     // keyword too; let SHOW INDEX FROM parse.
@@ -8350,6 +8347,8 @@ impl Parser {
                     )));
                 }
                 self.advance();
+                // `SET d[i].f = v`, a field of an element: the element rebuilt
+                let field = self.subscript_field_target();
                 if !matches!(self.peek(), Token::Eq) {
                     return Err(self.err(format!(
                         "expected `=` after array subscript in UPDATE SET, got {:?}",
@@ -8370,6 +8369,7 @@ impl Parser {
                         name: col.clone(),
                     }),
                 };
+                let (base, value) = self.element_field_value(&col, &index, field, base, value);
                 let assigned = match slice_hi {
                     None => Expr::FunctionCall {
                         syntax: CallSyntax::Written,

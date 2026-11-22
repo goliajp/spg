@@ -53,6 +53,17 @@ fn a_composite_columns_fields_are_assigned_and_read() {
         let (_, got, _) = refused(&mut s, sql);
         assert_eq!(got, message, "{sql}");
     }
+    // a field of an element in an INSERT's column list is pointed at where it is named
+    let sql = "INSERT INTO w (id, d[1].nosuch) VALUES (5, 1)";
+    let (_, got, position) = refused(&mut s, sql);
+    assert_eq!(
+        got,
+        "cannot assign to field \"nosuch\" of column \"d\" because there is no such column in data type ty"
+    );
+    assert_eq!(
+        position,
+        Some(crate::e2e_error_position_900::at(sql, "d[1]"))
+    );
     child.kill().unwrap();
     child.wait().unwrap();
 }

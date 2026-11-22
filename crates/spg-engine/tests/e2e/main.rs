@@ -61,6 +61,7 @@ mod e2e_array_deparse_920;
 mod e2e_array_dims;
 mod e2e_array_dims_spelling_920;
 mod e2e_array_element_assign_920;
+mod e2e_array_element_targets_920;
 mod e2e_array_family;
 mod e2e_array_family_round72;
 mod e2e_array_insert_select_round621;

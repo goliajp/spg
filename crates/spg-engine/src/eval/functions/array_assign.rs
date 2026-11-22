@@ -37,6 +37,23 @@ pub(super) fn assign(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
             });
         }
     };
+    // an earlier assignment's array text (an array of a composite type)
+    let pending = matches!(base, Value::Text(_));
+    let parsed;
+    let base = if let Value::Text(t) = base {
+        parsed = crate::conversions::coerce_value(
+            Value::text(String::from(t.as_ref())),
+            spg_storage::DataType::TextArray,
+            "",
+            0,
+        )
+        .map_err(|e| EvalError::TypeMismatch {
+            detail: crate::sqlstate::error_to_wire(&e).1,
+        })?;
+        &parsed
+    } else {
+        base
+    };
     // the elements as text, a NULL as none, from the lower bound
     let (lower, mut items): (i64, Vec<Option<String>>) = match base {
         Value::Null => (idx, Vec::new()),
@@ -83,7 +100,7 @@ pub(super) fn assign(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
             .data_type()
             .and_then(crate::user_type_arrays::array_of)
     });
-    let Some(ty) = ty else {
+    let Some(ty) = ty.filter(|_| !pending) else {
         return Ok(Value::text(literal));
     };
     crate::conversions::coerce_value(Value::text(literal), ty, "", 0).map_err(|e| {

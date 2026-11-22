@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{CallSyntax, ColumnName, Expr, InsertStatement, Literal, SrcToken};
-use spg_sql::parser::FIELD_SEP;
+use spg_sql::parser::{FIELD_SEP, SUBSCRIPT_SEP};
 
 use crate::EngineError;
 
@@ -15,25 +15,24 @@ pub(crate) fn fold(s: &mut InsertStatement, cat: &spg_storage::Catalog) -> Resul
     let Some(cols) = &s.columns else {
         return Ok(());
     };
-    if !cols.iter().any(|c| c.contains(FIELD_SEP)) {
+    if !cols.iter().any(|c| c.contains([FIELD_SEP, SUBSCRIPT_SEP])) {
         return Ok(());
     }
     let table = cat.get_written(&s.table, s.table_qualified);
     let s_table = table.map(|t| t.schema());
-    // each entry's column in the new list, and the field it names
+    // each entry's column in the new list, and what part of it the entry names
     let mut columns: Vec<String> = Vec::new();
-    let mut plan: Vec<(usize, Option<String>)> = Vec::new();
+    let mut plan: Vec<(usize, Target)> = Vec::new();
     for c in cols {
-        let (base, field) = match c.split_once(FIELD_SEP) {
-            Some((b, f)) => (b, Some(String::from(f))),
-            None => (c.as_str(), None),
-        };
-        if let (Some(t), Some(f)) = (s_table, &field) {
-            check_field(cat, t, base, f)?;
+        let (base, target) = target_of(c);
+        match (s_table, &target) {
+            (Some(t), Target::Field(f)) => check_field(cat, t, base, f, false)?,
+            (Some(t), Target::Elem(_, Some(f))) => check_field(cat, t, base, f, true)?,
+            _ => {}
         }
-        // a whole column beside a field of it is the column twice
-        let whole = |(at, f): &(usize, Option<String>)| {
-            columns[*at] == base && (f.is_none() || field.is_none())
+        // a whole column beside a part of it is the column twice
+        let whole = |(at, t): &(usize, Target)| {
+            columns[*at] == base && (matches!(t, Target::Whole) || matches!(target, Target::Whole))
         };
         if plan.iter().any(whole) {
             return Err(EngineError::Unsupported(alloc::format!(
@@ -47,7 +46,7 @@ pub(crate) fn fold(s: &mut InsertStatement, cat: &spg_storage::Catalog) -> Resul
                 columns.len() - 1
             }
         };
-        plan.push((at, field));
+        plan.push((at, target));
     }
     // a SELECT's rows are folded once read, when the INSERT runs again with them as values; a
     // row of another length is refused as it was written
@@ -56,21 +55,42 @@ pub(crate) fn fold(s: &mut InsertStatement, cat: &spg_storage::Catalog) -> Resul
     }
     for row in &mut s.rows {
         let mut out: Vec<Option<Expr>> = alloc::vec![None; columns.len()];
-        for (value, (at, field)) in row.drain(..).zip(&plan) {
-            out[*at] = Some(match field {
-                None => value,
-                Some(f) => {
+        // an element's fields, built into one value of the element's type
+        let mut elements: Vec<(usize, i64, Expr)> = Vec::new();
+        for (value, (at, target)) in row.drain(..).zip(&plan) {
+            match target {
+                Target::Whole => out[*at] = Some(value),
+                Target::Field(f) => {
                     // the first field starts from a NULL of the column's type
                     let base = out[*at]
                         .take()
                         .unwrap_or_else(|| typed_null(s_table, &columns[*at]));
-                    Expr::FunctionCall {
-                        syntax: CallSyntax::Written,
-                        name: String::from("__field_assign"),
-                        args: alloc::vec![base, Expr::Literal(Literal::String(f.clone())), value],
+                    out[*at] = Some(field_assign(base, f, value));
+                }
+                Target::Elem(n, None) => {
+                    let base = out[*at].take().unwrap_or(Expr::Literal(Literal::Null));
+                    out[*at] = Some(array_assign(base, *n, value));
+                }
+                Target::Elem(n, Some(f)) => {
+                    match elements.iter_mut().find(|e| e.0 == *at && e.1 == *n) {
+                        Some(e) => {
+                            e.2 = field_assign(
+                                core::mem::replace(&mut e.2, Expr::Literal(Literal::Null)),
+                                f,
+                                value,
+                            )
+                        }
+                        None => {
+                            let start = typed_null(s_table, &columns[*at]);
+                            elements.push((*at, *n, field_assign(start, f, value)));
+                        }
                     }
                 }
-            });
+            }
+        }
+        for (at, n, element) in elements {
+            let base = out[at].take().unwrap_or(Expr::Literal(Literal::Null));
+            out[at] = Some(array_assign(base, n, element));
         }
         *row = out
             .into_iter()
@@ -79,6 +99,49 @@ pub(crate) fn fold(s: &mut InsertStatement, cat: &spg_storage::Catalog) -> Resul
     }
     s.columns = Some(columns);
     Ok(())
+}
+
+/// What an INSERT column list entry names of its column.
+enum Target {
+    Whole,
+    Field(String),
+    /// an element at a constant subscript, or a field of one
+    Elem(i64, Option<String>),
+}
+
+/// An entry's column and the part of it the entry names.
+fn target_of(c: &str) -> (&str, Target) {
+    if let Some((base, rest)) = c.split_once(SUBSCRIPT_SEP) {
+        let (n, field) = match rest.split_once(FIELD_SEP) {
+            Some((n, f)) => (n, Some(String::from(f))),
+            None => (rest, None),
+        };
+        return (base, Target::Elem(n.parse().unwrap_or(0), field));
+    }
+    match c.split_once(FIELD_SEP) {
+        Some((b, f)) => (b, Target::Field(String::from(f))),
+        None => (c, Target::Whole),
+    }
+}
+
+fn field_assign(base: Expr, field: &str, value: Expr) -> Expr {
+    Expr::FunctionCall {
+        syntax: CallSyntax::Written,
+        name: String::from("__field_assign"),
+        args: alloc::vec![
+            base,
+            Expr::Literal(Literal::String(String::from(field))),
+            value
+        ],
+    }
+}
+
+fn array_assign(base: Expr, n: i64, value: Expr) -> Expr {
+    Expr::FunctionCall {
+        syntax: CallSyntax::Written,
+        name: String::from("__array_assign"),
+        args: alloc::vec![base, Expr::Literal(Literal::Integer(n)), value],
+    }
 }
 
 /// `NULL::<type of column>`, which a field assignment starts from; a column of no composite
@@ -107,6 +170,7 @@ fn check_field(
     table: &spg_storage::TableSchema,
     column: &str,
     field: &str,
+    element: bool,
 ) -> Result<(), EngineError> {
     let Some(col) = table.columns.iter().find(|c| c.name == column) else {
         return Err(EngineError::Unsupported(alloc::format!(
@@ -115,7 +179,7 @@ fn check_field(
         )));
     };
     let def = (col.user_composite_type.as_deref())
-        .filter(|_| col.ty != spg_storage::DataType::TextArray)
+        .filter(|_| (col.ty == spg_storage::DataType::TextArray) == element)
         .and_then(|k| Some((k, crate::plpgsql::row_types::composite_def(cat, k)?)));
     let Some((key, def)) = def else {
         let ty = crate::eval::pg_typeof_name_for_datatype(col.ty).unwrap_or("unknown");
@@ -159,7 +223,7 @@ pub(crate) fn check_update(
         let missing = !t.schema().columns.iter().any(|c| &c.name == column);
         // in the order written, the innermost first
         for field in fields.iter().rev() {
-            match check_field(cat, t.schema(), column, field) {
+            match check_field(cat, t.schema(), column, field, false) {
                 Err(e) if missing && target => {
                     return Err(EngineError::Hinted {
                         hint: String::from(

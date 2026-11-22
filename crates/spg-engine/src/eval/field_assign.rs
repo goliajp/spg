@@ -53,18 +53,22 @@ pub(super) fn eval(
     {
         root = first;
     }
-    // an INSERT's first field starts from `NULL::<type>`, an UPDATE's from the column
-    let (c, cast) = match root {
-        Expr::Column(c) => (c.name.as_str(), None),
+    // an INSERT's first field starts from `NULL::<type>`, an UPDATE's from
+    // the column, or from an element of a composite array column (`d[i]`)
+    let (c, cast, element) = match root {
+        Expr::Column(c) => (c.name.as_str(), None, false),
+        Expr::ArraySubscript { target, .. } if let Expr::Column(c) = target.as_ref() => {
+            (c.name.as_str(), None, true)
+        }
         Expr::Cast {
             target: spg_sql::ast::CastTarget::Named(k),
             ..
-        } => ("", Some(k.as_str())),
+        } => ("", Some(k.as_str()), false),
         _ => return Err(mismatch(String::from("malformed field assignment"))),
     };
     let col = ctx.columns.iter().find(|col| col.name == c);
     let key = cast.or_else(|| {
-        col.filter(|col| col.ty != DataType::TextArray)
+        col.filter(|col| (col.ty == DataType::TextArray) == element)
             .and_then(|col| col.user_composite_type.as_deref())
     });
     let cat = ctx.catalog;
@@ -86,6 +90,10 @@ pub(super) fn eval(
         )));
     };
     let current = eval_expr(base, row, ctx)?;
+    let current = match (&current, element && core::ptr::eq(base, root)) {
+        (Value::Text(t), true) => element_record(root, t, ctx)?.unwrap_or(current),
+        _ => current,
+    };
     let current = super::resolve::json_to_composite(&current, key, ctx).unwrap_or(current);
     let mut fields: Vec<(String, Value<'static>)> = match current {
         Value::Composite(f) if f.len() == def.fields.len() => f,

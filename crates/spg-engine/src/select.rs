@@ -611,9 +611,8 @@ impl Engine {
                     indexed.push((pkey, okey, i));
                 }
             }
-            // sort by (partition_key, order_key); with no window ORDER BY the
-            // rows are grouped by encoded key instead, keeping their order in
-            // each group as the stable sort did
+            // sort by (partition_key, order_key); with no window ORDER BY the rows are grouped by
+            // encoded key instead, keeping their order in each group as the stable sort did
             if int_okey_fast && !int_okey_bailed {
                 // Already ordered by the i64 key above.
             } else if int_pkey_fast {
@@ -683,9 +682,8 @@ impl Engine {
         // 4) Build extended schema: original columns + synthetic.
         let mut ext_cols = schema_cols.clone();
         for (i, wnode) in window_nodes.iter().enumerate() {
-            // the synthetic column carries the window call's type, which the
-            // RowDescription reports (psql aligns by it); text where this
-            // build cannot name it
+            // the synthetic column carries the window call's type, which the RowDescription reports
+            // (psql aligns by it); text where this build cannot name it
             let ty =
                 crate::describe::describe_expr_type(wnode, schema_cols).unwrap_or(DataType::Text);
             ext_cols.push(ColumnSchema::new(alloc::format!("__win_{i}"), ty, true));
@@ -13437,9 +13435,11 @@ impl crate::Engine {
                 cat,
                 &ins.table,
                 ins.table_qualified,
-                // a field target (`c.f`) by its column
-                cols.iter()
-                    .map(|c| c.split(spg_sql::parser::FIELD_SEP).next().unwrap_or(c)),
+                // a field target (`c.f`) or an element (`d[1]`) by its column
+                cols.iter().map(|c| {
+                    let seps = [spg_sql::parser::FIELD_SEP, spg_sql::parser::SUBSCRIPT_SEP];
+                    c.split(seps).next().unwrap_or(c)
+                }),
             )?;
         }
         Ok(())
