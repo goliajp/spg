@@ -30,9 +30,50 @@ fn key_of(name: &str) -> String {
     qualified_key(schema_of(name), bare_of(name))
 }
 
-/// Bind each bare user operator of a view body being stored.
+/// Bind each bare user operator of a view body being stored, and each
+/// built-in spelling (`r -> 7`) a user operator answers over the columns
+/// of the body's FROM tables.
 pub(crate) fn bind_operators(s: &mut SelectStatement, cat: &Catalog) {
-    each_node(s, &mut |n| bind_node(n, cat));
+    let cols = from_table_columns(s, cat);
+    let ctx = crate::eval::EvalContext::new(&cols, None).with_catalog(cat);
+    each_node(s, &mut |n| {
+        claimed_spelling(n, cat, &ctx);
+        bind_node(n, cat);
+    });
+}
+
+/// The columns of the tables `s`'s FROM names directly.
+fn from_table_columns(s: &SelectStatement, cat: &Catalog) -> Vec<spg_storage::ColumnSchema> {
+    let Some(from) = &s.from else {
+        return Vec::new();
+    };
+    let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
+    items
+        .filter(|t| t.lateral_subquery.is_none())
+        .filter_map(|t| cat.get(&t.name))
+        .flat_map(|t| t.schema().columns.clone())
+        .collect()
+}
+
+/// A built-in operator's spelling a user operator answers, as that operator.
+fn claimed_spelling(n: &mut Expr, cat: &Catalog, ctx: &crate::eval::EvalContext<'_>) {
+    let Expr::Binary { lhs, op, rhs } = n else {
+        return;
+    };
+    if !crate::user_operators::builtin_named::binary_claimed(*op, lhs, rhs, ctx) {
+        return;
+    }
+    let Some(sym) = crate::user_operators::builtin_named::binary_symbol(*op) else {
+        return;
+    };
+    let Some(schema) = reached_schema(cat, &sym) else {
+        return;
+    };
+    *n = Expr::UserOperator {
+        name: written_key(&qualified_key(&schema, &sym)),
+        left: Some(lhs.clone()),
+        right: rhs.clone(),
+    };
 }
 
 /// Bind `n` when it is a bare user operator.

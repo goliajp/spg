@@ -3,7 +3,8 @@
 //! its operand types reach it: `r -> 7` is the user's `->` over hstore and
 //! integer, while `r -> 'a'` is still hstore's own, an untyped constant
 //! beside an hstore reading as hstore's operator does, as PostgreSQL 18.6
-//! resolves both. SPG refused the operand type (`type "hstore" does not
+//! resolves both, and a view using it holds the operator off DROP OPERATOR.
+//! SPG refused the operand type (`type "hstore" does not
 //! exist`) and answered `r -> 7` as a JSON path. Expected values are
 //! PostgreSQL's with pgvector and hstore.
 
@@ -50,6 +51,21 @@ fn an_operator_may_take_an_extensions_type() {
     (r -> 'a'::text) AS y
    FROM r6;",
         ),
+        // the view holds off the operator it uses, by its built-in spelling too
+        (
+            "DROP OPERATOR -> (hstore, integer)",
+            "ERROR:  2BP01: cannot drop operator ->(hstore,integer) because other objects depend on it
+DETAIL:  view r6v depends on operator ->(hstore,integer)
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+        ),
+        ("SET search_path = ''", ""),
+        (
+            "SELECT pg_catalog.pg_get_viewdef('public.r6v')",
+            " SELECT (r OPERATOR(public.->) 7) AS x,
+    (r OPERATOR(public.->) 'a'::text) AS y
+   FROM public.r6;",
+        ),
+        ("RESET search_path", ""),
         ("DROP VIEW r6v", ""),
         ("DROP OPERATOR -> (hstore, integer)", ""),
         ("SELECT r -> 'a' FROM r6", "b"),
