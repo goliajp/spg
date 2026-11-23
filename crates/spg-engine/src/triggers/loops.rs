@@ -4,7 +4,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, PlPgSqlStmt};
+use spg_sql::ast::{Expr, PlPgSqlStmt, PlPgSqlStmtKind};
 use spg_storage::{Row, Value};
 
 use crate::plpgsql::labels;
@@ -118,15 +118,48 @@ fn range(
     Ok(BodyOutcome::FellThrough)
 }
 
-/// A FOR loop over a query's rows: each binds `var` and runs the body.
+/// `FOR target [, …] IN query | EXECUTE text [USING …] LOOP`: the query
+/// runs once, and each of its rows binds the target and runs the body.
 /// FOUND says, once the loop is done, whether there was a row.
-pub(super) fn for_rows(
-    loop_: (&str, Option<&str>, &[PlPgSqlStmt]),
-    rows: (Vec<String>, Vec<Vec<Value<'static>>>),
+pub(super) fn for_query(
+    stmt: &PlPgSqlStmtKind,
     (current_new, old_row, locals, ctx): At<'_, '_>,
     deferred: &mut Vec<DeferredEmbeddedStmt>,
 ) -> Result<BodyOutcome, TriggerError> {
-    let scope = labels::enter(locals, loop_.1, &[loop_.0.into()], false);
+    let (var, body, label, query) = match stmt {
+        PlPgSqlStmtKind::ForQuery {
+            var,
+            query,
+            body,
+            label,
+        } => {
+            let mut query = (**query).clone();
+            super::substitute_trigger_context_in_statement(
+                &mut query,
+                current_new.as_ref(),
+                old_row,
+                locals,
+                ctx.columns,
+            )
+            .map_err(|c| ctx.failed(c))?;
+            (var, body, label, query)
+        }
+        PlPgSqlStmtKind::ForExecute {
+            var,
+            sql_expr,
+            using,
+            body,
+            label,
+        } => {
+            let at = (current_new.as_ref(), old_row, &*locals);
+            let query = super::dynamic::statement(ctx, at, sql_expr, using)?;
+            (var, body, label, query)
+        }
+        _ => return Ok(BodyOutcome::FellThrough),
+    };
+    let rows = super::into::rows_of(ctx, &query)?;
+    let scope = labels::enter(locals, label.as_deref(), &[], false);
+    let loop_ = (var.as_str(), label.as_deref(), body.as_slice());
     let r = each_row(
         loop_,
         rows,
@@ -145,8 +178,7 @@ fn each_row(
 ) -> Result<BodyOutcome, TriggerError> {
     let any = !rows.is_empty();
     for row in rows {
-        crate::plpgsql::records::bind_row(locals, var, &col_names, row)
-            .map_err(|c| ctx.failed(c))?;
+        super::into::bind_row(ctx, locals, var, &col_names, row)?;
         match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
             BodyOutcome::FellThrough => {}
             BodyOutcome::Continue(t) if jump_is_mine(label, t.as_deref()) => {}

@@ -282,6 +282,7 @@ pub(crate) mod context_text;
 mod cursor_stmt;
 mod declare_init;
 mod diagnostics;
+mod dynamic;
 mod fire;
 mod foreach_stmt;
 mod into;
@@ -926,94 +927,9 @@ fn run_stmts<'s>(
                     early => return Ok(early),
                 }
             }
-            PlPgSqlStmtKind::ForExecute {
-                var,
-                sql_expr,
-                body,
-                label,
-            } => {
-                // FOR <var> IN EXECUTE <expr> LOOP: the text is parsed and run once
-                let resolver =
-                    ctx.for_query_resolver
-                        .ok_or_else(|| TriggerError::UnsupportedConstruct {
-                            function: ctx.function.into(),
-                            detail: alloc::format!(
-                                "FOR <var> IN EXECUTE <expr> LOOP: only supported inside DO blocks"
-                            ),
-                        })?;
-                let v = eval_with_new_old_and_locals(
-                    sql_expr,
-                    current_new.as_ref(),
-                    old_row,
-                    locals,
-                    ctx.columns,
-                    ctx.table_name,
-                    ctx.params,
-                    ctx.default_text_search_config,
-                    ctx.select_into_resolver,
-                )
-                .map_err(|cause| TriggerError::EvalFailed {
-                    function: ctx.function.into(),
-                    cause,
-                })?;
-                let sql_text = match v {
-                    spg_storage::Value::Text(s) => s.into_owned(),
-                    other => {
-                        return Err(TriggerError::UnsupportedConstruct {
-                            function: ctx.function.into(),
-                            detail: alloc::format!(
-                                "FOR IN EXECUTE: expression must evaluate to TEXT, got {}",
-                                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                            ),
-                        });
-                    }
-                };
-                let stmt = spg_sql::parser::parse_statement(&sql_text).map_err(|e| {
-                    TriggerError::UnparseableBody {
-                        function: ctx.function.into(),
-                        detail: alloc::format!(
-                            "FOR IN EXECUTE {sql_text:?}: parse failed: {}",
-                            e.message
-                        ),
-                    }
-                })?;
-                let each = (var.as_str(), label.as_deref(), body.as_slice());
+            kind @ (PlPgSqlStmtKind::ForQuery { .. } | PlPgSqlStmtKind::ForExecute { .. }) => {
                 let at = (&mut *current_new, old_row, &mut *locals, ctx);
-                match loops::for_rows(each, resolver(&stmt)?, at, deferred)? {
-                    BodyOutcome::FellThrough => {}
-                    early => return Ok(early),
-                }
-            }
-            PlPgSqlStmtKind::ForQuery {
-                var,
-                query,
-                body,
-                label,
-            } => {
-                // FOR <var> IN <SELECT> LOOP: the SELECT runs once
-                let resolver = ctx.for_query_resolver.ok_or_else(|| {
-                    TriggerError::UnsupportedConstruct {
-                        function: ctx.function.into(),
-                        detail: alloc::format!(
-                            "FOR <var> IN <SELECT> LOOP: only supported inside DO blocks in v7.37.20 (trigger paths queue with v7.40)"
-                        ),
-                    }
-                })?;
-                let mut stmt = spg_sql::ast::Statement::Select((**query).clone());
-                substitute_trigger_context_in_statement(
-                    &mut stmt,
-                    current_new.as_ref(),
-                    old_row,
-                    locals,
-                    ctx.columns,
-                )
-                .map_err(|cause| TriggerError::EvalFailed {
-                    function: ctx.function.into(),
-                    cause,
-                })?;
-                let each = (var.as_str(), label.as_deref(), body.as_slice());
-                let at = (&mut *current_new, old_row, &mut *locals, ctx);
-                match loops::for_rows(each, resolver(&stmt)?, at, deferred)? {
+                match loops::for_query(kind, at, deferred)? {
                     BodyOutcome::FellThrough => {}
                     early => return Ok(early),
                 }
@@ -1883,7 +1799,15 @@ fn substitute_locals_visiting(
         if let Some(q) = &c.qualifier {
             let key = alloc::format!("{}.{}", q.to_ascii_lowercase(), c.name.to_ascii_lowercase());
             // a label's variable: `blk.x`, `lp.i`, a function's `f.arg`
-            let key = labels::resolve(locals, q, &c.name).unwrap_or(key);
+            let key = labels::resolve(locals, q, &c.name)
+                .or_else(|| {
+                    // `blk.rec.f`
+                    use spg_sql::namespace::{bare_of, is_qualified, schema_of};
+                    let label = is_qualified(q).then(|| schema_of(q))?;
+                    let rec = labels::resolve(locals, label, bare_of(q))?;
+                    Some(alloc::format!("{rec}.{}", c.name.to_ascii_lowercase()))
+                })
+                .unwrap_or(key);
             if let Some(v) = locals.get(&key) {
                 *expr = value_to_literal_expr(&[], 0, v.clone());
                 return;

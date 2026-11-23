@@ -64,6 +64,17 @@ pub(super) fn bind(
         return Err(refused(ctx, "P0002", "query returned no rows"));
     }
     let row = rows.into_iter().next().unwrap_or_default();
+    bind_row(ctx, locals, var, cols, row)
+}
+
+/// One row bound to `var`, or to each of `x, y` in turn.
+pub(super) fn bind_row(
+    ctx: &BodyCtx<'_>,
+    locals: &mut BTreeMap<String, Value<'static>>,
+    var: &str,
+    cols: &[String],
+    row: Vec<Value<'static>>,
+) -> Result<(), TriggerError> {
     if !var.contains(',') {
         return records::bind_row(locals, var, cols, row).map_err(|c| ctx.failed(c));
     }

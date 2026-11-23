@@ -14,7 +14,11 @@ pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
             k,
             PlPgSqlStmtKind::Cursor(_) | PlPgSqlStmtKind::ForCursor { .. }
         );
+        let written = matches!(k, PlPgSqlStmtKind::ForQuery { query, .. }
+            if !matches!(&**query, Statement::Select(s) if s.ctes.iter().all(|c| !c.body.is_modifying())))
+            || matches!(k, PlPgSqlStmtKind::ForExecute { .. });
         into || cursor
+            || written
             || matches!(k, PlPgSqlStmtKind::ExecuteDynamic { .. })
             || matches!(k, PlPgSqlStmtKind::EmbeddedSql(st) if matches!(
                 **st,

@@ -19,7 +19,8 @@ fn queries_of(stmt: &spg_sql::ast::PlPgSqlStmt) -> Vec<spg_sql::ast::Statement> 
     match &stmt.kind {
         K::EmbeddedSql(s) | K::DmlInto { stmt: s, .. } => alloc::vec![(**s).clone()],
         K::SelectInto { body, .. } => alloc::vec![select(body)],
-        K::ForQuery { query, .. } | K::ReturnQuery(query) => alloc::vec![select(query)],
+        K::ForQuery { query, .. } => alloc::vec![(**query).clone()],
+        K::ReturnQuery(query) => alloc::vec![select(query)],
         _ => super::context_text::expressions(stmt, stmt.text.as_deref().unwrap_or(""))
             .into_iter()
             .map(|(e, _)| e)

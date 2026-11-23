@@ -121,6 +121,14 @@ pub(super) fn write_args(f: &mut fmt::Formatter<'_>, args: &[Expr]) -> fmt::Resu
     f.write_str(")")
 }
 
+pub(super) fn write_using(f: &mut fmt::Formatter<'_>, using: &[Expr]) -> fmt::Result {
+    if using.is_empty() {
+        return Ok(());
+    }
+    f.write_str(" USING ")?;
+    commas(f, using)
+}
+
 impl fmt::Display for CursorStmt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -133,11 +141,7 @@ impl fmt::Display for CursorStmt {
                     }
                     CursorSource::Execute { scroll, sql, using } => {
                         write!(f, " {}FOR EXECUTE {sql}", scroll_word(*scroll))?;
-                        if !using.is_empty() {
-                            f.write_str(" USING ")?;
-                            commas(f, using)?;
-                        }
-                        Ok(())
+                        write_using(f, using)
                     }
                 }
             }

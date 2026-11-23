@@ -722,6 +722,7 @@ mod e2e_plpgsql_declare_collate_920;
 mod e2e_plpgsql_declare_context_920;
 mod e2e_plpgsql_do_variables_920;
 mod e2e_plpgsql_expression_context_920;
+mod e2e_plpgsql_for_920;
 mod e2e_plpgsql_foreach_920;
 mod e2e_plpgsql_foreach_targets_920;
 mod e2e_plpgsql_found_920;

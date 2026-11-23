@@ -2165,7 +2165,7 @@ pub enum PlPgSqlStmtKind {
     /// `FOR <var> IN <select> LOOP <body> END LOOP`: each row binds `var` as SELECT … INTO does
     ForQuery {
         var: String,
-        query: Box<SelectStatement>,
+        query: Box<Statement>,
         body: Vec<PlPgSqlStmt>,
         /// the `<<label>>` EXIT, CONTINUE and END LOOP may name
         label: Option<String>,
@@ -2189,6 +2189,7 @@ pub enum PlPgSqlStmtKind {
     ForExecute {
         var: String,
         sql_expr: Expr,
+        using: Vec<Expr>,
         body: Vec<PlPgSqlStmt>,
         /// the `<<label>>` EXIT, CONTINUE and END LOOP may name
         label: Option<String>,
@@ -3096,8 +3097,7 @@ pub enum ColumnTypeName {
     /// `chrono::DateTime<Utc>` instead of `NaiveDateTime`.
     Timestamptz,
     /// v4.9 `JSON` — text-backed JSON document. No parse-time
-    /// validation; the engine round-trips the literal verbatim.
-    /// PG OID 114 on the wire.
+    /// validation; the engine round-trips the literal verbatim. PG OID 114 on the wire.
     Json,
     /// v7.9.0 `JSONB` — same storage shape as Json, advertised as
     /// PG OID 3802 on the wire so sqlx-style binary-typed clients
@@ -3115,20 +3115,16 @@ pub enum ColumnTypeName {
     ///     form at coerce time)
     TextArray,
     /// v7.11.13 `INT[]` — single-dimension i32 array. PG wire OID
-    /// 1007. Same literal forms as TEXT[] (substituting integer
-    /// elements).
+    /// 1007. Same literal forms as TEXT[] (substituting integer elements).
     IntArray,
-    /// v7.11.13 `BIGINT[]` — single-dimension i64 array. PG wire
-    /// OID 1016.
+    /// v7.11.13 `BIGINT[]` — single-dimension i64 array. PG wire OID 1016.
     BigIntArray,
     /// `OID[]` (wire OID 1028).
     OidArray,
     /// v7.12.0 `tsvector` — PG full-text search lexeme set. PG
-    /// wire OID 3614. Literal: `'foo:1 bar:2'::tsvector` (PG
-    /// external form). G-CRIT-3.
+    /// wire OID 3614. Literal: `'foo:1 bar:2'::tsvector` (PG external form). G-CRIT-3.
     TsVector,
-    /// v7.12.0 `tsquery` — PG full-text search parse tree. PG
-    /// wire OID 3615.
+    /// v7.12.0 `tsquery` — PG full-text search parse tree. PG wire OID 3615.
     TsQuery,
     /// v7.17.0 `UUID` — 128-bit identifier. PG wire OID 2950.
     /// Literal input accepts canonical hyphenated, unhyphenated,
@@ -7692,7 +7688,7 @@ impl fmt::Display for PlPgSqlStmtKind {
                 label,
             } => {
                 write_loop_label(f, label.as_deref())?;
-                writeln!(f, "FOR {var} IN ({query}) LOOP")?;
+                writeln!(f, "FOR {var} IN {query} LOOP")?;
                 for s in body {
                     writeln!(f, "  {s};")?;
                 }
@@ -7719,11 +7715,14 @@ impl fmt::Display for PlPgSqlStmtKind {
             Self::ForExecute {
                 var,
                 sql_expr,
+                using,
                 body,
                 label,
             } => {
                 write_loop_label(f, label.as_deref())?;
-                writeln!(f, "FOR {var} IN EXECUTE {sql_expr} LOOP")?;
+                write!(f, "FOR {var} IN EXECUTE {sql_expr}")?;
+                plpgsql_cursor::write_using(f, using)?;
+                f.write_str(" LOOP\n")?;
                 for s in body {
                     writeln!(f, "  {s};")?;
                 }

@@ -760,6 +760,7 @@ mod plpgsql_case;
 mod plpgsql_cursor;
 mod plpgsql_declare;
 mod plpgsql_diagnostics;
+mod plpgsql_for;
 mod plpgsql_foreach;
 mod plpgsql_into;
 mod plpgsql_return_query;
@@ -2957,8 +2958,7 @@ impl Parser {
                             cascade,
                         })
                     }
-                    // v7.17.0 Phase 1.4 — DROP TYPE [IF EXISTS]
-                    // name [, name…] [CASCADE|RESTRICT].
+                    // v7.17.0 Phase 1.4 — DROP TYPE [IF EXISTS] name [, name…] [CASCADE|RESTRICT].
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("type") =>
                     {
@@ -3044,8 +3044,7 @@ impl Parser {
                         }
                         Ok(Statement::DropMaterializedView { names, if_exists })
                     }
-                    // v7.17.0 Phase 1.2 — DROP VIEW [IF EXISTS]
-                    // name [, name…] [CASCADE|RESTRICT].
+                    // v7.17.0 Phase 1.2 — DROP VIEW [IF EXISTS] name [, name…] [CASCADE|RESTRICT].
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("view") => {
                         self.advance();
                         let if_exists = self.consume_if_exists();
@@ -3172,8 +3171,7 @@ impl Parser {
                         self.consume_until_statement_boundary();
                         // 8.0.3 — `IF EXISTS` still drops what IS installed;
                         // it used to become a no-op statement, so the
-                        // extension stayed listed. Marked as the variant's
-                        // doc describes.
+                        // extension stayed listed. Marked as the variant's doc describes.
                         if if_exists {
                             names.insert(0, String::new());
                         }
@@ -3199,8 +3197,7 @@ impl Parser {
             // views re-evaluate on read (always-fresh semantics), so
             // the CONCURRENTLY-vs-serial distinction has no runtime
             // effect — the refresh body does not block readers either
-            // way. Same accept-and-no-op pattern as DETACH PARTITION
-            // CONCURRENTLY (16.5).
+            // way. Same accept-and-no-op pattern as DETACH PARTITION CONCURRENTLY (16.5).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("refresh") => {
                 self.advance();
                 let nxt = self.peek().clone();
@@ -3219,8 +3216,7 @@ impl Parser {
                     )));
                 }
                 self.advance();
-                // Optional CONCURRENTLY noise word — consumed without
-                // changing semantics.
+                // Optional CONCURRENTLY noise word — consumed without changing semantics.
                 if matches!(self.peek(), Token::Ident(s2) | Token::QuotedIdent(s2) if s2.eq_ignore_ascii_case("concurrently"))
                 {
                     self.advance();
@@ -6490,206 +6486,8 @@ impl Parser {
         if let Some(stmt) = self.try_parse_cursor_stmt()? {
             return Ok(stmt);
         }
-        if let Some(stmt) = self.try_parse_for_cursor(label.as_deref())? {
+        if let Some(stmt) = self.try_parse_for(label.clone())? {
             return Ok(stmt);
-        }
-        // FOR <var> IN EXECUTE <string_expr> LOOP
-        if matches!(self.peek(), Token::For)
-            && matches!(
-                self.tokens.get(self.pos + 1),
-                Some(Token::Ident(_) | Token::QuotedIdent(_))
-            )
-            && matches!(self.tokens.get(self.pos + 2), Some(Token::In))
-            && matches!(
-                self.tokens.get(self.pos + 3),
-                Some(Token::Ident(s) | Token::QuotedIdent(s)) if s.eq_ignore_ascii_case("execute")
-            )
-        {
-            self.advance(); // FOR
-            let var = self.expect_ident_like()?;
-            self.advance(); // IN
-            self.advance(); // EXECUTE
-            // Prescan for LOOP at paren depth 0 so parse_expr stops
-            // before the LOOP keyword (same trick as the bare-SELECT
-            // ForQuery arm).
-            let mut depth: i32 = 0;
-            let mut loop_pos: Option<usize> = None;
-            let mut scan = self.pos;
-            while scan < self.tokens.len() {
-                match self.tokens.get(scan) {
-                    Some(Token::LParen) => depth += 1,
-                    Some(Token::RParen) => depth -= 1,
-                    Some(Token::Ident(s) | Token::QuotedIdent(s))
-                        if depth == 0 && s.eq_ignore_ascii_case("loop") =>
-                    {
-                        loop_pos = Some(scan);
-                        break;
-                    }
-                    _ => {}
-                }
-                scan += 1;
-            }
-            let loop_pos = loop_pos.ok_or_else(|| {
-                self.err(alloc::format!(
-                    "FOR <var> IN EXECUTE <expr> ... LOOP: no LOOP keyword found"
-                ))
-            })?;
-            let saved_loop = self.tokens[loop_pos].clone();
-            self.tokens[loop_pos] = Token::Semicolon;
-            let expr_result = self.parse_expr(0);
-            self.tokens[loop_pos] = saved_loop;
-            let sql_expr = expr_result?;
-            let loop_kw = self.expect_ident_like()?;
-            if !loop_kw.eq_ignore_ascii_case("loop") {
-                return Err(self.err(alloc::format!(
-                    "expected LOOP after FOR <var> IN EXECUTE <expr>, got {loop_kw:?}"
-                )));
-            }
-            let body = self.parse_plpgsql_stmt_list_until_end()?;
-            self.expect_end_loop(label.as_deref(), "FOR IN EXECUTE")?;
-            return Ok(PlPgSqlStmtKind::ForExecute {
-                var,
-                sql_expr,
-                body,
-                label,
-            });
-        }
-        // FOR <var> IN SELECT … LOOP, or IN (SELECT …) LOOP. The bare form is
-        // cut at the LOOP at paren depth 0, which SELECT would read as an alias
-        if matches!(self.peek(), Token::For)
-            && matches!(
-                self.tokens.get(self.pos + 1),
-                Some(Token::Ident(_) | Token::QuotedIdent(_))
-            )
-            && matches!(self.tokens.get(self.pos + 2), Some(Token::In))
-            && (matches!(self.tokens.get(self.pos + 3), Some(Token::Select))
-                || matches!(self.tokens.get(self.pos + 3), Some(Token::LParen)))
-        {
-            self.advance(); // FOR
-            let var = self.expect_ident_like()?;
-            // IN
-            self.advance();
-            let query = if matches!(self.peek(), Token::LParen) {
-                // Paren-wrapped SELECT.
-                self.advance();
-                let inner = self.parse_select_stmt()?;
-                let Statement::Select(q) = inner else {
-                    return Err(self.err(alloc::format!(
-                        "expected SELECT inside (…), got {:?}",
-                        self.peek()
-                    )));
-                };
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(alloc::format!(
-                        "expected ')' after FOR-IN-SELECT body, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                q
-            } else {
-                // Bare SELECT: prescan to find the LOOP boundary.
-                let mut depth: i32 = 0;
-                let mut loop_pos: Option<usize> = None;
-                let mut scan = self.pos;
-                while scan < self.tokens.len() {
-                    match self.tokens.get(scan) {
-                        Some(Token::LParen) => depth += 1,
-                        Some(Token::RParen) => depth -= 1,
-                        Some(Token::Ident(s) | Token::QuotedIdent(s))
-                            if depth == 0 && s.eq_ignore_ascii_case("loop") =>
-                        {
-                            loop_pos = Some(scan);
-                            break;
-                        }
-                        _ => {}
-                    }
-                    scan += 1;
-                }
-                let loop_pos = loop_pos.ok_or_else(|| {
-                    self.err(alloc::format!(
-                        "FOR <var> IN <SELECT> ... LOOP: no LOOP keyword found"
-                    ))
-                })?;
-                // Swap the LOOP token with a synthetic Semicolon so
-                // parse_select_stmt stops there, then restore afterward.
-                let saved_loop = self.tokens[loop_pos].clone();
-                self.tokens[loop_pos] = Token::Semicolon;
-                let parse_result = self.parse_select_stmt();
-                self.tokens[loop_pos] = saved_loop;
-                let inner = parse_result?;
-                let Statement::Select(q) = inner else {
-                    return Err(self.err(alloc::format!(
-                        "expected SELECT after FOR <var> IN, got {:?}",
-                        self.peek()
-                    )));
-                };
-                q
-            };
-            let loop_kw = self.expect_ident_like()?;
-            if !loop_kw.eq_ignore_ascii_case("loop") {
-                return Err(self.err(alloc::format!(
-                    "expected LOOP after FOR <var> IN <SELECT>, got {loop_kw:?}"
-                )));
-            }
-            let body = self.parse_plpgsql_stmt_list_until_end()?;
-            self.expect_end_loop(label.as_deref(), "FOR IN SELECT")?;
-            return Ok(PlPgSqlStmtKind::ForQuery {
-                var,
-                query: Box::new(query),
-                body,
-                label,
-            });
-        }
-        // `FOR <var> IN [REVERSE] <start>..<end> LOOP`
-        if matches!(self.peek(), Token::For)
-            && matches!(
-                self.tokens.get(self.pos + 1),
-                Some(Token::Ident(_) | Token::QuotedIdent(_))
-            )
-            && matches!(self.tokens.get(self.pos + 2), Some(Token::In))
-        {
-            self.advance(); // FOR
-            let var = self.expect_ident_like()?;
-            if !matches!(self.peek(), Token::In) {
-                return Err(self.err(alloc::format!(
-                    "expected IN after FOR <var>, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let reverse = matches!(
-                self.peek(),
-                Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("reverse")
-            );
-            if reverse {
-                self.advance();
-            }
-            let start = self.parse_expr(0)?;
-            if !matches!(self.peek(), Token::DotDot) {
-                return Err(self.err(alloc::format!(
-                    "expected '..' between FOR loop bounds, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let end = self.parse_expr(0)?;
-            let loop_kw = self.expect_ident_like()?;
-            if !loop_kw.eq_ignore_ascii_case("loop") {
-                return Err(self.err(alloc::format!(
-                    "expected LOOP after FOR <var> IN start..end, got {loop_kw:?}"
-                )));
-            }
-            let body = self.parse_plpgsql_stmt_list_until_end()?;
-            self.expect_end_loop(label.as_deref(), "FOR")?;
-            return Ok(PlPgSqlStmtKind::ForRange {
-                var,
-                start,
-                end,
-                reverse,
-                body,
-                label,
-            });
         }
         // v7.37.20 (20.2) — bare `LOOP <body> END LOOP;`.
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("loop"))
@@ -16668,7 +16466,7 @@ impl Parser {
         // — a WITH-headed source query (`INSERT INTO t WITH c AS (…)
         // SELECT …`) heads the SOURCE select, as in PG (the statement's
         // own WITH comes before INSERT).
-        if matches!(self.peek(), Token::Select) || self.peek_is_with_kw() {
+        if matches!(self.peek(), Token::Select | Token::Table) || self.peek_is_with_kw() {
             let select_stmt = if self.peek_is_with_kw() {
                 self.advance();
                 self.parse_nested_with_select()?
@@ -18603,7 +18401,25 @@ impl Parser {
     fn parse_table_shorthand(&mut self) -> Result<SelectStatement, ParseError> {
         debug_assert!(matches!(self.peek(), Token::Table));
         self.advance(); // TABLE
-        let (tname, qualified) = self.expect_relation_ref()?;
+        let only = matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("only"))
+            && matches!(
+                self.tokens.get(self.pos + 1),
+                Some(Token::Ident(_) | Token::QuotedIdent(_))
+            );
+        if only {
+            self.advance();
+        }
+        let meta = self.try_peek_meta_qualified();
+        let (tname, qualified, alias) = match meta.or_else(|| self.try_peek_meta_bare()) {
+            Some((name, shown)) => (name, false, Some(shown)),
+            None => {
+                let (name, qualified) = self.expect_relation_ref()?;
+                (name, qualified, None)
+            }
+        };
+        if matches!(self.peek(), Token::Star) {
+            self.advance();
+        }
         Ok(SelectStatement {
             where_token: SrcToken::NONE,
             having_token: SrcToken::NONE,
@@ -18616,6 +18432,8 @@ impl Parser {
                 primary: TableRef {
                     name: tname,
                     qualified,
+                    alias,
+                    only,
                     ..Default::default()
                 },
                 joins: Vec::new(),
@@ -22174,7 +21992,7 @@ impl Parser {
         let outer_is_delete = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("delete"));
         let outer_is_merge = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("merge"));
         match self.peek() {
-            Token::Select => {
+            Token::Select | Token::Table => {
                 let body_stmt = self.parse_select_stmt()?;
                 let Statement::Select(mut body) = body_stmt else {
                     unreachable!()

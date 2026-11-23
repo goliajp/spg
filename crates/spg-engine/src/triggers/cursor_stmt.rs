@@ -36,7 +36,7 @@ pub(super) const fn kind_name(c: &CursorStmt) -> &'static str {
     }
 }
 
-fn refused(ctx: &BodyCtx<'_>, sqlstate: &'static str, message: String) -> TriggerError {
+pub(super) fn refused(ctx: &BodyCtx<'_>, sqlstate: &'static str, message: String) -> TriggerError {
     if let Some(t) = ctx.trace {
         *t.text.borrow_mut() = None;
     }
@@ -47,7 +47,7 @@ fn refused(ctx: &BodyCtx<'_>, sqlstate: &'static str, message: String) -> Trigge
     }
 }
 
-fn eval(
+pub(super) fn eval(
     ctx: &BodyCtx<'_>,
     (new, old, locals): (Option<&Row<'static>>, Option<&Row<'static>>, &Locals),
     e: &Expr,
@@ -177,19 +177,7 @@ fn open(
             (*scroll, query)
         }
         CursorSource::Execute { scroll, sql, using } => {
-            let text = match eval(ctx, (new, old, locals), sql)? {
-                Value::Null => {
-                    let msg = String::from("query string argument of EXECUTE is null");
-                    return Err(refused(ctx, "22004", msg));
-                }
-                Value::Text(t) => t.into_owned(),
-                other => crate::eval::value_to_text(&other),
-            };
-            let mut query = spg_sql::parser::parse_statement(&text).map_err(|e| {
-                crate::plpgsql::errors::sql_error(ctx.function, &crate::EngineError::Parse(e))
-            })?;
-            let values = into::using_values(ctx, (new, old, locals), using)?;
-            into::bind_using(ctx, &mut query, &values)?;
+            let query = super::dynamic::statement(ctx, (new, old, locals), sql, using)?;
             (*scroll, query)
         }
     };

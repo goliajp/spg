@@ -122,6 +122,11 @@ impl Parser {
                 {
                     CursorVar::Refcursor
                 }
+                (None, FunctionArgType::Raw(t))
+                    if t.eq_ignore_ascii_case("record") || t.ends_with("%ROWTYPE") =>
+                {
+                    CursorVar::Record
+                }
                 _ => CursorVar::Other,
             };
             self.plpgsql_vars.push((name.clone(), var));

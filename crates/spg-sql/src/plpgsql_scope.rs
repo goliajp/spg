@@ -17,6 +17,9 @@ enum Via {
     /// one of a FOREACH's list of variables
     ForEachList,
     Diagnostics,
+    /// a FOR loop's over rows, alone or one of a list
+    ForRow,
+    ForRowList,
 }
 
 /// A label in scope, and `label.x` for each name its scope declares.
@@ -55,6 +58,14 @@ fn unknown_variable(
                 | K::ExecuteDynamic {
                     into: Some(var), ..
                 } => targets.extend(var.split(',').map(|v| (v.into(), Via::Assign))),
+                K::ForQuery { var, .. } | K::ForExecute { var, .. } => {
+                    let via = if var.contains(',') {
+                        Via::ForRowList
+                    } else {
+                        Via::ForRow
+                    };
+                    targets.extend(var.split(',').map(|v| (v.into(), via)));
+                }
                 K::ForEach { var, .. } if var.contains(',') => {
                     targets.extend(var.split(',').map(|v| (v.into(), Via::ForEachList)))
                 }
@@ -102,6 +113,10 @@ fn unknown_variable(
                     .iter()
                     .find_map(|(_, b)| walk(b, scope, seen))
                     .or_else(|| walk(else_branch.as_deref()?, scope, seen)),
+                K::ForQuery { body, label, .. } | K::ForExecute { body, label, .. } => {
+                    labelled(scope, label.as_deref(), &[]);
+                    walk(body, scope, seen)
+                }
                 K::While { body, label, .. }
                 | K::Loop { body, label }
                 | K::ForEach { body, label, .. } => {
@@ -109,12 +124,6 @@ fn unknown_variable(
                     walk(body, scope, seen)
                 }
                 K::ForRange {
-                    var, body, label, ..
-                }
-                | K::ForQuery {
-                    var, body, label, ..
-                }
-                | K::ForExecute {
                     var, body, label, ..
                 }
                 | K::ForCursor {
@@ -180,6 +189,12 @@ fn unknown_variable(
             };
             let assigned = |k: usize| match via {
                 Via::ForEach => after(k, "foreach"),
+                Via::ForRow => k > 0 && matches!(&t[k - 1], Token::For),
+                Via::ForRowList => {
+                    k > 0
+                        && matches!(&t[k - 1], Token::For | Token::Comma)
+                        && matches!(t.get(k + 1), Some(Token::Comma | Token::In | Token::Dot))
+                }
                 Via::ForEachList => {
                     (after(k, "foreach") || k > 0 && matches!(&t[k - 1], Token::Comma))
                         && matches!(t.get(k + 1), Some(Token::Comma | Token::In))
@@ -203,6 +218,9 @@ fn unknown_variable(
             alloc::format!("variable \"{name}\" is declared CONSTANT")
         } else if via == Via::ForEach {
             "loop variable of FOREACH must be a known variable or list of variables".into()
+        } else if via == Via::ForRow {
+            "loop variable of loop over rows must be a record variable or list of scalar variables"
+                .into()
         } else {
             alloc::format!("\"{full}\" is not a known variable")
         },

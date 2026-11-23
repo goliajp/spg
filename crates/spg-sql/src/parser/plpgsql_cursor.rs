@@ -19,6 +19,7 @@ use crate::lexer::Token;
 pub(super) enum CursorVar {
     Bound(Box<CursorDecl>),
     Refcursor,
+    Record,
     Other,
 }
 
@@ -105,6 +106,10 @@ impl Parser {
         self.plpgsql_vars.iter().rev().find(mine).map(|v| &v.1)
     }
 
+    pub(super) fn is_record(&self, name: &str) -> bool {
+        matches!(self.cursor_var(name), Some(CursorVar::Record))
+    }
+
     /// The variable a cursor statement names; `$n` names an argument.
     fn parse_cursor_name(&mut self) -> Result<String, ParseError> {
         let at = self.pos;
@@ -116,7 +121,10 @@ impl Parser {
             }
             _ => self.expect_ident_like()?,
         };
-        if matches!(self.cursor_var(&name), Some(CursorVar::Other)) {
+        if matches!(
+            self.cursor_var(&name),
+            Some(CursorVar::Other | CursorVar::Record)
+        ) {
             let msg = format!("variable \"{name}\" must be of type cursor or refcursor");
             return Err(self.err_at(at, msg));
         }
@@ -246,15 +254,7 @@ impl Parser {
         }
         self.advance();
         let sql = self.parse_expr(0)?;
-        let mut using = Vec::new();
-        if self.word("using") {
-            self.advance();
-            using.push(self.parse_expr(0)?);
-            while matches!(self.peek(), Token::Comma) {
-                self.advance();
-                using.push(self.parse_expr(0)?);
-            }
-        }
+        let using = self.parse_using()?;
         let source = Box::new(CursorSource::Execute { scroll, sql, using });
         Ok(CursorStmt::Open { cursor, source })
     }
