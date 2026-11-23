@@ -16,7 +16,7 @@ fn built_ins_are_visible_where_postgresql_finds_them() {
             "SELECT pg_type_is_visible(13307), pg_type_is_visible('int4'::regtype), \
              pg_table_is_visible('pg_class'::regclass), \
              pg_operator_is_visible('+(int4,int4)'::regoperator), pg_opclass_is_visible(1978), \
-             pg_opfamily_is_visible(1978), pg_ts_config_is_visible('english'::regconfig), \
+             pg_opfamily_is_visible(1976), pg_ts_config_is_visible('english'::regconfig), \
              pg_ts_dict_is_visible('simple'::regdictionary), pg_ts_parser_is_visible(3722), \
              pg_ts_template_is_visible(3727), pg_function_is_visible(13298)",
             "f|t|t|t|t|t|t|t|t|t|f",

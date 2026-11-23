@@ -59,10 +59,15 @@ pub(crate) mod extension_proc_list;
 pub(crate) mod extension_procs;
 pub(crate) mod extension_types;
 mod namespace_deps;
+pub(crate) mod opclass_data;
+pub(crate) mod opclass_rows;
 mod pg_operators;
 pub(crate) mod proc_argmeta;
 pub(crate) mod proc_argtypes;
 pub(crate) mod proc_extra;
+pub(crate) use opclass_rows::{
+    synth_pg_amop, synth_pg_amproc, synth_pg_opclass, synth_pg_opfamily,
+};
 mod rule_text;
 use pg_operators::PG_OPERATORS;
 pub(crate) mod implemented_procs;
@@ -1692,7 +1697,7 @@ const PG_DEFAULT_OPCLASS_FOR_TYPE: &[(&str, i64, i64)] = &[
 
 /// The oid PostgreSQL gives this operator class, or `None` when it is one
 /// SPG has and PostgreSQL does not.
-fn pg_opclass_oid(am: &str, name: &str) -> Option<i64> {
+pub(crate) fn pg_opclass_oid(am: &str, name: &str) -> Option<i64> {
     PG_OPCLASS_OIDS
         .iter()
         .find(|(a, n, _)| *a == am && *n == name)
@@ -1708,112 +1713,6 @@ fn pg_default_opclass_oid(am: &str, type_oid: i64) -> Option<i64> {
         .iter()
         .find(|(a, t, _)| *a == am && *t == type_oid)
         .map(|(_, _, oid)| *oid)
-}
-
-pub(crate) fn synth_pg_opclass(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("opcmethod", DataType::Oid, false),
-        ColumnSchema::new("opcname", DataType::Name, false),
-        ColumnSchema::new("opcnamespace", DataType::Oid, false),
-        ColumnSchema::new("opcowner", DataType::Oid, false),
-        ColumnSchema::new("opcfamily", DataType::Oid, false),
-        ColumnSchema::new("opcintype", DataType::Oid, false),
-        ColumnSchema::new("opcdefault", DataType::Bool, false),
-        ColumnSchema::new("opckeytype", DataType::Oid, false),
-    ];
-    let am_oid = |am: &str| -> i64 {
-        match am {
-            "btree" => 403,
-            "hash" => 405,
-            "gist" => 783,
-            "gin" => 2742,
-            "spgist" => 4000,
-            "brin" => 3580,
-            // pgvector AMs carry extension-local oids in PG; a stable
-            // synthetic pair keeps the join surface consistent.
-            "hnsw" => 20403,
-            "ivfflat" => 20404,
-            _ => 0,
-        }
-    };
-    let mut rows: Vec<Row<'static>> = Vec::new();
-    for (i, (am, name)) in crate::opclass::all_opclasses().enumerate() {
-        // 9.0.0 — PostgreSQL's oid when it has this class, so `pg_index.indclass` joins; the
-        // synthetic one only for a class PostgreSQL does not carry.
-        let oid = pg_opclass_oid(am, name).unwrap_or(20000 + i as i64);
-        rows.push(Row::new(alloc::vec![
-            Value::BigInt(oid),
-            Value::BigInt(am_oid(am)),
-            Value::text(name),
-            Value::BigInt(11),
-            Value::BigInt(10),
-            Value::BigInt(oid),
-            Value::BigInt(0),
-            Value::Bool(false),
-            Value::BigInt(0),
-        ]));
-    }
-    (schema, rows)
-}
-
-/// 7.38.1 S5.1 (pg_dump wall #2) — `pg_catalog.pg_opfamily`. Paired
-/// 1:1 with the pg_opclass synthesis above (`opcfamily == oid`), same
-/// oid band, so pg_dump's family cache joins cleanly against the
-/// classes.
-pub(crate) fn synth_pg_opfamily(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("opfmethod", DataType::Oid, false),
-        ColumnSchema::new("opfname", DataType::Name, false),
-        ColumnSchema::new("opfnamespace", DataType::Oid, false),
-        ColumnSchema::new("opfowner", DataType::Oid, false),
-    ];
-    let (oc_schema, oc_rows) = synth_pg_opclass(cat);
-    let _ = oc_schema;
-    let mut rows: Vec<Row<'static>> = Vec::new();
-    for r in oc_rows {
-        // oid, opcmethod, opcname mirror into the family row.
-        rows.push(Row::new(alloc::vec![
-            r.values[0].clone(),
-            r.values[1].clone(),
-            r.values[2].clone(),
-            Value::BigInt(11),
-            Value::BigInt(10),
-        ]));
-    }
-    (schema, rows)
-}
-
-/// 7.38.1 S5.1 (pg_dump walls) — `pg_amop` / `pg_amproc`: the
-/// operator-class member catalogs. Shape-stable EMPTY: SPG's operator
-/// resolution is engine-internal, and pg_dump only joins these against
-/// pg_depend (also empty) to find extension-owned members.
-pub(crate) fn synth_pg_amop(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("amopfamily", DataType::Oid, false),
-        ColumnSchema::new("amoplefttype", DataType::Oid, false),
-        ColumnSchema::new("amoprighttype", DataType::Oid, false),
-        ColumnSchema::new("amopstrategy", DataType::SmallInt, false),
-        ColumnSchema::new("amoppurpose", DataType::Char1, false),
-        ColumnSchema::new("amopopr", DataType::Oid, false),
-        ColumnSchema::new("amopmethod", DataType::Oid, false),
-        ColumnSchema::new("amopsortfamily", DataType::Oid, false),
-    ];
-    (schema, Vec::new())
-}
-
-pub(crate) fn synth_pg_amproc(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("oid", DataType::Oid, false),
-        ColumnSchema::new("amprocfamily", DataType::Oid, false),
-        ColumnSchema::new("amproclefttype", DataType::Oid, false),
-        ColumnSchema::new("amprocrighttype", DataType::Oid, false),
-        ColumnSchema::new("amprocnum", DataType::SmallInt, false),
-        ColumnSchema::new("amproc", DataType::RegProc, false),
-    ];
-    (schema, Vec::new())
 }
 
 pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
