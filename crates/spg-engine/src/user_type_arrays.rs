@@ -197,7 +197,13 @@ pub(crate) fn typeof_name(e: &Expr, columns: &[ColumnSchema], cat: &Catalog) -> 
         // a user function declared to return the type or its array
         Expr::FunctionCall { name, .. } => match cat.functions_on_path(name).as_slice() {
             [f] => {
-                let (key, array) = resolve_stored_type(cat, f.returns.trim())?;
+                let r = f.returns.trim();
+                // a table's row type, the relation's key
+                let relation = || {
+                    let rel = crate::system_catalog::proc_args::stored_relation(cat, r)?;
+                    Some((rel, false))
+                };
+                let (key, array) = resolve_stored_type(cat, r).or_else(relation)?;
                 let shown = typeof_shown(cat, &key);
                 return Some(if array {
                     alloc::format!("{shown}[]")

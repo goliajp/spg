@@ -434,12 +434,10 @@ impl Engine {
         })
     }
 
-    /// r1043 — every pre-pass a parsed statement gets before execution,
-    /// in one place.
+    /// r1043 — every pre-pass a parsed statement gets before execution, in one place.
     ///
     /// The one pre-pass list for `prepare` and the read-only wire path: two
-    /// copies once drifted, and EXPLAIN described a plan the wire did not
-    /// run.
+    /// copies once drifted, and EXPLAIN described a plan the wire did not run.
     ///
     /// Returns whether it folded a clock call — a statement that did
     /// now holds an instant, which is why the plan cache may not keep
@@ -3089,6 +3087,8 @@ impl Engine {
             Statement::CreateMaterializedView(mut s) => {
                 if s.as_plain_table {
                     s.temporary |= self.take_temp_schema(&mut s.name, &mut s.name_qualified);
+                    // CREATE TABLE AS and SELECT INTO run on the session's path
+                    return self.exec_create_materialized_view(s);
                 }
                 crate::maintenance_path::during(|| self.exec_create_materialized_view(s))
             }

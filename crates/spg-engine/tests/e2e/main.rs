@@ -1006,6 +1006,7 @@ mod e2e_roles_without_tier_920;
 mod e2e_rollup;
 mod e2e_rollup_nested_group_col;
 mod e2e_round_negative_ndigits_round98;
+mod e2e_routine_row_shapes_920;
 mod e2e_row_argument_920;
 mod e2e_row_is_null_920;
 mod e2e_row_is_null_round962;

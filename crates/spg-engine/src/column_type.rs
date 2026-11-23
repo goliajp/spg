@@ -3,6 +3,7 @@
 
 mod alter;
 pub(crate) mod anon_record;
+mod routine_rows;
 pub(crate) mod type_names;
 mod vector_literals;
 
@@ -200,6 +201,18 @@ pub(crate) fn projected_user_type(
         out.stored_as = Some(col.ty);
         out.composite_type = Some(key);
         return out;
+    }
+    match cat.and_then(|c| routine_rows::row_of(c, expr)) {
+        Some(routine_rows::RowOf::Typed(key)) => {
+            out.stored_as = Some(DataType::Jsonb);
+            out.composite_type = Some(key);
+            return out;
+        }
+        Some(routine_rows::RowOf::Record(fields)) => {
+            out.record_fields = Some(fields);
+            return out;
+        }
+        None => {}
     }
     // `ARRAY[m]` of an enum's values is an array of the enum
     let element = match expr {

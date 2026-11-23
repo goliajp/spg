@@ -5,12 +5,12 @@
 //! cannot resolve reaches an extended-protocol client as rows with no
 //! column metadata. The FROM namespace — table, view, CTE, derived table,
 //! every joined relation — is resolved and each item described against
-//! it; [`crate::tests`] pins Describe and execution against each other
-//! over a shape corpus.
+//! it; [`crate::tests`] pins Describe and execution against each other over a shape corpus.
 
 mod bits;
 pub(crate) mod columns;
 mod concat;
+mod declared_items;
 mod distances;
 mod lateral;
 mod outer_scope;
@@ -212,8 +212,7 @@ pub(crate) fn relation_columns(
     ctes: &[&spg_sql::ast::Cte],
     depth: usize,
 ) -> Option<Vec<ColumnSchema>> {
-    // A derived table (`FROM (SELECT …) x`, LATERAL or not) rides the
-    // lateral_subquery channel.
+    // A derived table (`FROM (SELECT …) x`, LATERAL or not) rides the lateral_subquery channel.
     if let Some(sub) = &t.lateral_subquery {
         let mut cols = describe_select_columns(sub, catalog, typing, &[], depth + 1);
         // `AS v(a, b)` renames positionally
@@ -332,8 +331,7 @@ pub(crate) fn relation_columns(
     // Every row-producing FROM slot describes its columns (a Describe with none while Execute sends
     // rows breaks every preparing driver); types come from `srf_column_type`.
     if let Some((fname, _)) = &t.jsonb_each_text_arg {
-        // The executor's own pair. PG 18.6 agrees on
-        // the names and on `text`/`jsonb` for the value.
+        // The executor's own pair. PG 18.6 agrees on the names and on `text`/`jsonb` for the value.
         let value = crate::each_table::value_type(fname).unwrap_or(DataType::Json);
         return Some(crate::each_table::columns(value));
     }
@@ -372,6 +370,9 @@ pub(crate) fn relation_columns(
         if let Some(cols) = declared.and_then(crate::select::returns_table_columns) {
             return Some(cols);
         }
+        if let Some(cols) = declared.and_then(|d| declared_items::columns(catalog, t, &call.0, d)) {
+            return Some(cols);
+        }
         let name = t
             .unnest_column_aliases
             .first()
@@ -384,8 +385,7 @@ pub(crate) fn relation_columns(
             true
         )]);
     }
-    // the COLUMNS list of JSON_TABLE and XMLTABLE is the shape, declared
-    // in the statement
+    // the COLUMNS list of JSON_TABLE and XMLTABLE is the shape, declared in the statement
     if let Some(jt) = &t.json_table {
         let cols = crate::select::json_table_schema_pub(&jt.columns);
         return (!cols.is_empty()).then_some(cols);
