@@ -67,20 +67,7 @@ pub(crate) fn check(
         collatable(&o.expr, cols)?;
     }
     if !mysql {
-        for o in &stmt.order_by {
-            no_operators::order_key(&o.expr, cols)?;
-        }
-        // every set operation but UNION ALL compares whole rows
-        let deduped = stmt.distinct
-            || (stmt.unions.iter()).any(|(k, _)| !matches!(k, spg_sql::ast::UnionKind::All));
-        let distinct = stmt.items.iter().filter(|_| deduped);
-        let distinct = distinct.filter_map(|i| match i {
-            SelectItem::Expr { expr, .. } => Some(expr),
-            _ => None,
-        });
-        for e in stmt.group_by.iter().flatten().chain(distinct) {
-            no_operators::equality_key(e, cols)?;
-        }
+        no_operators::keys(stmt, cols)?;
     }
     Ok(())
 }

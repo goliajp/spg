@@ -409,6 +409,7 @@ mod e2e_join_filters_920;
 mod e2e_json;
 mod e2e_json_arg_types_920;
 mod e2e_json_input_errors_920;
+mod e2e_json_key_position_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_json_path;
 mod e2e_json_timestamptz_wire_v7409;
@@ -944,10 +945,10 @@ mod e2e_trigger_when_functions_920;
 mod e2e_ts_blank_tokens_920;
 mod e2e_ts_config_binding_920;
 mod e2e_ts_configs_920;
-#[allow(unused_mut, unused_variables)]
 mod e2e_ts_dictionaries_920;
 mod e2e_ts_hyphen_numbers_920;
 mod e2e_ts_rewrite_order_920;
+#[allow(unused_mut, unused_variables)]
 mod e2e_two_tier_server;
 #[allow(unused_mut, unused_variables)]
 mod e2e_tx;
@@ -965,9 +966,9 @@ mod e2e_unique_build_duplicate_920;
 mod e2e_unique_index_existing_rows_920;
 mod e2e_unknown_column_empty_v7392;
 mod e2e_unknown_literal_calls_920;
-#[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_unnamed_keys_920;
 mod e2e_untyped_operand_920;
+#[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_update_delete;
 mod e2e_update_of_920;
 mod e2e_update_set_columns_920;

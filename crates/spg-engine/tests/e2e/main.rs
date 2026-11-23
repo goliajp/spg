@@ -534,6 +534,7 @@ mod e2e_json_extract_path;
 mod e2e_json_family_round14;
 mod e2e_json_family_round76;
 mod e2e_json_field_fns;
+mod e2e_json_no_ordering_920;
 mod e2e_json_object;
 mod e2e_json_object_text;
 mod e2e_json_table_format_round206;

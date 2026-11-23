@@ -20,6 +20,21 @@ fn refused(detail: alloc::string::String) -> EngineError {
     EngineError::Eval(EvalError::TypeMismatch { detail })
 }
 
+/// A refusal of the key `key`, under the column it is.
+fn at_key(e: EngineError, key: &Expr) -> EngineError {
+    match key {
+        Expr::Column(c) if let Some(from) = c.token.index() => EngineError::Located {
+            at: spg_sql::element_position::Element::Word {
+                from,
+                word: c.name.clone(),
+                nth: 0,
+            },
+            inner: alloc::boxed::Box::new(e),
+        },
+        _ => e,
+    }
+}
+
 /// A comparison with a text-typed operand.
 pub(super) fn comparison(
     lhs: &Expr,
@@ -63,27 +78,81 @@ pub(super) fn comparison(
     )))
 }
 
-/// An ORDER BY key of a text-typed kind.
+/// The type of `e` when it is one PostgreSQL has no ordering for: a
+/// text-typed kind, json, xml.
+fn unordered(e: &Expr, cols: &[ColumnSchema]) -> Option<&'static str> {
+    match super::typed(e, cols)? {
+        DataType::TextTyped(kind) => Some(kind.type_name()),
+        DataType::Json => Some("json"),
+        DataType::Xml => Some("xml"),
+        _ => None,
+    }
+}
+
+/// An ORDER BY key of a type with no ordering.
 pub(super) fn order_key(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
-    match kind_of(e, cols) {
-        Some(k) => Err(refused(alloc::format!(
-            "could not identify an ordering operator for type {}\nHINT:  Use an explicit \
-             ordering operator or modify the query.",
-            k.type_name()
-        ))),
+    match unordered(e, cols) {
+        Some(name) => Err(at_key(
+            refused(alloc::format!(
+                "could not identify an ordering operator for type {name}\nHINT:  Use an \
+                 explicit ordering operator or modify the query."
+            )),
+            e,
+        )),
         None => Ok(()),
     }
 }
 
-/// A GROUP BY or DISTINCT key of a text-typed kind other than aclitem.
+/// A GROUP BY or DISTINCT key of a type with no equality: aclitem has one.
 pub(super) fn equality_key(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
-    match kind_of(e, cols) {
-        Some(k) if k != TextKind::AclItem => Err(refused(alloc::format!(
-            "could not identify an equality operator for type {}",
-            k.type_name()
-        ))),
+    match unordered(e, cols) {
+        Some(name) if name != TextKind::AclItem.type_name() => Err(at_key(
+            refused(alloc::format!(
+                "could not identify an equality operator for type {name}"
+            )),
+            e,
+        )),
         _ => Ok(()),
     }
+}
+
+/// The keys inside `e`: an aggregate's DISTINCT arguments and ORDER BY,
+/// a window's PARTITION BY and ORDER BY.
+pub(super) fn inner_keys(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
+    let mut found = Ok(());
+    let _: Result<(), ()> = e.clone().for_each_node_mut(
+        &mut |n| {
+            let r = match n {
+                Expr::AggregateOrdered {
+                    call,
+                    order_by,
+                    distinct,
+                    ..
+                } => {
+                    let args = match call.as_ref() {
+                        Expr::FunctionCall { args, .. } if *distinct => args.as_slice(),
+                        _ => &[],
+                    };
+                    (args.iter().try_for_each(|a| equality_key(a, cols)))
+                        .and_then(|()| order_by.iter().try_for_each(|o| order_key(&o.expr, cols)))
+                }
+                Expr::WindowFunction {
+                    partition_by,
+                    order_by,
+                    ..
+                } => (partition_by.iter())
+                    .try_for_each(|p| equality_key(p, cols))
+                    .and_then(|()| order_by.iter().try_for_each(|o| order_key(&o.0, cols))),
+                _ => Ok(()),
+            };
+            if found.is_ok() {
+                found = r;
+            }
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    );
+    found
 }
 
 /// An error about the operator of `<lhs> op <rhs>`, located at that operator:
@@ -113,4 +182,38 @@ pub(super) fn at_operator(e: EngineError, rhs: &Expr) -> EngineError {
         at: spg_sql::element_position::Element::OperatorBefore { before, op },
         inner: alloc::boxed::Box::new(e),
     }
+}
+
+/// Every sort and grouping key of `stmt`, the ones inside its expressions
+/// among them.
+pub(super) fn keys(
+    stmt: &spg_sql::ast::SelectStatement,
+    cols: &[ColumnSchema],
+) -> Result<(), EngineError> {
+    use spg_sql::ast::SelectItem;
+    for o in &stmt.order_by {
+        order_key(&o.expr, cols)?;
+    }
+    // every set operation but UNION ALL compares whole rows
+    let deduped = stmt.distinct
+        || (stmt.unions.iter()).any(|(k, _)| !matches!(k, spg_sql::ast::UnionKind::All));
+    let distinct = stmt.items.iter().filter(|_| deduped);
+    let distinct = distinct.filter_map(|i| match i {
+        SelectItem::Expr { expr, .. } => Some(expr),
+        _ => None,
+    });
+    for e in stmt.group_by.iter().flatten().chain(distinct) {
+        equality_key(e, cols)?;
+    }
+    let exprs = stmt.items.iter().filter_map(|i| match i {
+        SelectItem::Expr { expr, .. } => Some(expr),
+        _ => None,
+    });
+    for e in exprs
+        .chain(&stmt.having)
+        .chain(stmt.order_by.iter().map(|o| &o.expr))
+    {
+        inner_keys(e, cols)?;
+    }
+    Ok(())
 }
