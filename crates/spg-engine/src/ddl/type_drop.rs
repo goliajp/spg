@@ -21,6 +21,11 @@ enum Dependent {
     View(String, bool),
 }
 
+/// A column of a table that goes too.
+fn within(u: &Dependent, gone: &[String]) -> bool {
+    matches!(u, Dependent::Type(TypeUse::Column { table, .. }) if gone.contains(table))
+}
+
 /// `f(mood2[])`: a function by its name and its key's argument types.
 fn function_shown(cat: &spg_storage::Catalog, key: &str) -> String {
     let name = cat
@@ -121,9 +126,10 @@ impl Engine {
     /// the type, a table's or view's row type being dropped with it.
     /// The refusal's line for each use of the type `key`, as
     /// [`Self::settle_type_uses`] words them.
-    pub(crate) fn type_use_lines(&self, key: &str) -> Vec<String> {
+    pub(crate) fn type_use_lines(&self, key: &str, gone: &[String]) -> Vec<String> {
         let mut uses: Vec<(Dependent, String)> = Vec::new();
         self.collect_type_uses(key, &mut uses);
+        uses.retain(|(u, _)| !within(u, gone));
         let cat = self.active_catalog();
         uses.iter()
             .map(|(u, on)| use_line(describe_use(cat, u), on))
@@ -136,7 +142,7 @@ impl Engine {
         key: &str,
         cascade: bool,
     ) -> Result<(), EngineError> {
-        let told = self.settle_type_uses_told(kind, key, cascade)?;
+        let told = self.settle_type_uses_told(kind, key, &[], cascade)?;
         self.notice_dropped(&told);
         Ok(())
     }
@@ -164,10 +170,12 @@ impl Engine {
         &mut self,
         kind: &str,
         key: &str,
+        gone: &[String],
         cascade: bool,
     ) -> Result<Vec<String>, EngineError> {
         let mut uses: Vec<(Dependent, String)> = Vec::new();
         self.collect_type_uses(key, &mut uses);
+        uses.retain(|(u, _)| !within(u, gone));
         if uses.is_empty() {
             return Ok(Vec::new());
         }

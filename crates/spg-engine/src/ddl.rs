@@ -50,6 +50,7 @@ mod set_schema;
 mod shared_serials;
 mod statistics_ext;
 pub(crate) mod stored_names;
+mod table_drop;
 mod table_move;
 mod temp_names;
 mod trigger_enable;
@@ -3154,132 +3155,6 @@ impl Engine {
                 .get_mut(&table_name)
                 .expect("checked above");
             table.schema_mut().foreign_keys.push(storage_fk);
-        }
-        Ok(QueryResult::CommandOk {
-            affected: 0,
-            modified_catalog: self.catalog_change_is_committed(),
-        })
-    }
-
-    /// v7.14.0 — DROP TABLE handler (pg_dump / mysqldump preamble).
-    pub(crate) fn exec_drop_table(
-        &mut self,
-        names: Vec<String>,
-        if_exists: bool,
-        cascade: bool,
-    ) -> Result<QueryResult, EngineError> {
-        // dependents are matched by the stored key: a written `public.t`
-        // binds to a spelling no dependent's reference has
-        let stored =
-            |e: &Self, n: &String| e.active_catalog().get(n).map(|t| t.schema().name.clone());
-        let all_named: Vec<String> = names
-            .iter()
-            .map(|n| stored(self, n).unwrap_or_default())
-            .collect();
-        for name in names {
-            let key = stored(self, &name).unwrap_or_else(|| name.clone());
-            // 9.0.0 — the views reading this table, and 9.0.4 the foreign
-            // keys pointing at it, hold it back unless CASCADE takes them
-            // (the child tables stay). A referencing table named in the
-            // same statement is not a dependency: both sides go together.
-            if self.active_catalog().get(&name).is_some() {
-                let refs: Vec<_> = self
-                    .referencing_foreign_keys(&key)
-                    .into_iter()
-                    .filter(|(child, _)| !all_named.iter().any(|n| n.eq_ignore_ascii_case(child)))
-                    .collect();
-                self.settle_view_dependents("table", &name, &refs, cascade)?;
-                for (child, _) in &refs {
-                    if let Some(t) = self.active_catalog_mut().get_mut(child) {
-                        t.schema_mut()
-                            .foreign_keys
-                            .retain(|fk| !fk.parent_table.eq_ignore_ascii_case(&key));
-                    }
-                }
-            }
-            // A partition parent's DROP takes its partitions (with or
-            // without CASCADE); an inheritance parent with a child is
-            // refused and the child survives, as on PG18.
-            if crate::partition::has_inheritance_children(self.active_catalog(), &key) {
-                let cat = self.active_catalog();
-                let kids = crate::partition::children_of_parent(cat, &key);
-                let (name, kid) = (shown_relation(cat, &key), shown_relation(cat, &kids[0]));
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "cannot drop table {name} because other objects depend on it\n\
-                     DETAIL:  table {kid} depends on table {name}\n\
-                     HINT:  Use DROP ... CASCADE to drop the dependent objects too."
-                )));
-            }
-            // Depth-first: a partition may itself be partitioned, and
-            // its children have to go before it does.
-            let mut to_drop = alloc::vec::Vec::new();
-            let mut frontier = alloc::vec![key.clone()];
-            while let Some(cur) = frontier.pop() {
-                for kid in crate::partition::children_of_parent(self.active_catalog(), &cur) {
-                    frontier.push(kid.clone());
-                    to_drop.push(kid);
-                }
-            }
-            // Deepest first, so no parent is removed while a child of it is still listed.
-            for kid in to_drop.into_iter().rev() {
-                let kid_was_temp = self.sess().temp_tables.contains(&kid);
-                if self.active_catalog_mut().drop_table(&kid) {
-                    if kid_was_temp {
-                        self.sess_mut().temp_tables.remove(&kid);
-                        self.refresh_temp_prefix();
-                    }
-                    self.shared.forget_table_stats(&kid);
-                }
-            }
-            // v7.39 (round 436) — if this was one of the session's TEMPORARY
-            // tables, forget it too, so a permanent namesake becomes visible
-            // again and `end_session` does not chase a gone table.
-            let was_temp = self.sess().temp_tables.contains(&name);
-            let dropped_key = self
-                .active_catalog()
-                .get(&name)
-                .map(|t| t.schema().name.clone());
-            let dropped = self.active_catalog_mut().drop_table(&name);
-            // 9.0.2 — a sequence a column OWNS goes with its table, as it
-            // does in PostgreSQL. A `serial` column's sequence is created
-            // at the first insert that needs it, and nothing removed it:
-            // after `DROP TABLE t` it stayed in `pg_class`, a dump wrote
-            // it out, and a new `t` of the same shape carried on numbering
-            // from where the old one stopped (found while re-measuring
-            // sentori's 9.0.1 repros).
-            if dropped && let Some(key) = &dropped_key {
-                let owned: Vec<String> = self
-                    .active_catalog()
-                    .sequences_all()
-                    .iter()
-                    .filter(|(_, d)| {
-                        d.owned_by.as_ref().is_some_and(|(tbl, _)| {
-                            // The owner is recorded as a key, or — from a
-                            // written `OWNED BY t.col` — as the bare name
-                            // of a relation in `public`.
-                            tbl == key
-                                || (!spg_sql::namespace::is_qualified(tbl)
-                                    && spg_sql::namespace::bare_of(key) == tbl.as_str()
-                                    && spg_sql::namespace::schema_of(key)
-                                        == spg_sql::namespace::PUBLIC)
-                        })
-                    })
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for s in owned {
-                    self.active_catalog_mut().drop_sequence(&s);
-                }
-            }
-            if dropped && was_temp {
-                self.sess_mut().temp_tables.remove(&name);
-                self.refresh_temp_prefix();
-            }
-            if dropped && let Some(key) = &dropped_key {
-                self.shared.forget_table_stats(key);
-            }
-            if !dropped {
-                self.drop_target_missing("table", &name, if_exists)?;
-            }
         }
         Ok(QueryResult::CommandOk {
             affected: 0,

@@ -101,12 +101,12 @@ impl Engine {
         let type_uses = if cascade {
             Vec::new()
         } else {
-            self.type_use_lines(&key)
+            self.type_use_lines(&key, &[])
         };
         // taken with CASCADE, every dependent is in the one notice too
         let mut dropped = Vec::new();
         if cascade || type_uses.is_empty() {
-            dropped = self.settle_type_uses_told(kind, &key, cascade)?;
+            dropped = self.settle_type_uses_told(kind, &key, &[], cascade)?;
         }
         let deps = self.dependent_views(&key);
         if deps.is_empty() && fks.is_empty() && type_uses.is_empty() {

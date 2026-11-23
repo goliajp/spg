@@ -1,0 +1,238 @@
+//! DROP TABLE of one table or several, with what depends on them: their
+//! partitions, which go along; their inheritance children, the views over
+//! them, the foreign keys that point at them and the uses of their row
+//! types, which hold them back unless CASCADE takes them.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::shown_relation;
+use crate::{Engine, EngineError, QueryResult};
+
+/// An object that depends on a table being dropped.
+enum Dependent {
+    Table(String),
+    View(String),
+    /// the child table and the constraint
+    Key(String, String),
+}
+
+/// What a DROP TABLE finds.
+#[derive(Default)]
+struct Found {
+    /// the tables that go
+    tables: Vec<String>,
+    /// the views that go, one over a view before it
+    views: Vec<String>,
+    walked: Vec<String>,
+    /// the child tables of the keys that go, and the parents
+    keys: Vec<(String, String)>,
+    /// each dependent, and the object it depends on
+    told: Vec<(String, String)>,
+}
+
+impl Engine {
+    /// v7.14.0 — DROP TABLE handler (pg_dump / mysqldump preamble).
+    pub(crate) fn exec_drop_table(
+        &mut self,
+        names: Vec<String>,
+        if_exists: bool,
+        cascade: bool,
+    ) -> Result<QueryResult, EngineError> {
+        // every name is looked up before anything is refused or dropped
+        let mut named: Vec<String> = Vec::new();
+        for name in &names {
+            match self
+                .active_catalog()
+                .get(name)
+                .map(|t| t.schema().name.clone())
+            {
+                Some(key) => named.push(key),
+                None => self.drop_target_missing("table", name, if_exists)?,
+            }
+        }
+        if named.is_empty() {
+            return Ok(self.dropped());
+        }
+        let found = self.drop_closure(&named);
+        let mut type_uses = Vec::new();
+        for key in &found.tables {
+            type_uses.extend(self.type_use_lines(key, &found.tables));
+        }
+        let held_back = !found.told.is_empty() || !type_uses.is_empty();
+        if held_back && !cascade {
+            let what = match named.as_slice() {
+                [one] => format!("table {}", shown_relation(self.active_catalog(), one)),
+                _ => String::from("desired object(s)"),
+            };
+            let them = if named.len() == 1 { "it" } else { "them" };
+            let told = found
+                .told
+                .iter()
+                .map(|(d, on)| format!("{d} depends on {on}"));
+            let lines: Vec<String> = type_uses.into_iter().chain(told).collect();
+            return Err(EngineError::Unsupported(format!(
+                "cannot drop {what} because other objects depend on {them}\nDETAIL:  {}\n\
+                 HINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+                lines.join("\n")
+            )));
+        }
+        let mut told = Vec::new();
+        for key in &found.tables {
+            told.extend(self.settle_type_uses_told("table", key, &found.tables, true)?);
+        }
+        told.extend(found.told.into_iter().map(|(d, _)| d));
+        self.notice_dropped(&told);
+        for v in &found.views {
+            if self.active_catalog().materialized_views().contains_key(v) {
+                self.active_catalog_mut().drop_materialized_view_source(v);
+                self.active_catalog_mut().drop_table(v);
+            } else {
+                self.active_catalog_mut().drop_view(v);
+            }
+        }
+        for (child, parent) in &found.keys {
+            if let Some(t) = self.active_catalog_mut().get_mut(child) {
+                let keys = &mut t.schema_mut().foreign_keys;
+                keys.retain(|fk| !fk.parent_table.eq_ignore_ascii_case(parent));
+            }
+        }
+        for key in found.tables.iter().rev() {
+            self.drop_one_table(key);
+        }
+        Ok(self.dropped())
+    }
+
+    fn dropped(&self) -> QueryResult {
+        QueryResult::CommandOk {
+            affected: 0,
+            modified_catalog: self.catalog_change_is_committed(),
+        }
+    }
+
+    /// What dropping `named` takes or is held back by.
+    fn drop_closure(&self, named: &[String]) -> Found {
+        // the tables first: a key between two that go holds neither back
+        let mut tables: Vec<String> = Vec::new();
+        let mut next: Vec<String> = named.iter().rev().cloned().collect();
+        while let Some(key) = next.pop() {
+            if tables.contains(&key) {
+                continue;
+            }
+            let children = crate::partition::children_of_parent(self.active_catalog(), &key);
+            next.extend(children.into_iter().rev());
+            tables.push(key);
+        }
+        let mut found = Found {
+            tables,
+            ..Found::default()
+        };
+        for key in named {
+            self.walk_dependents(key, named, &mut found);
+        }
+        found.told.reverse();
+        found
+    }
+
+    /// The dependents of relation `key`, the last made first, each after
+    /// its own.
+    fn walk_dependents(&self, key: &str, named: &[String], found: &mut Found) {
+        let cat = self.active_catalog();
+        let on = match cat.get_by_key(key) {
+            Some(_) if cat.materialized_views().contains_key(key) => "materialized view",
+            Some(_) => "table",
+            None => "view",
+        };
+        let on = format!("{on} {}", shown_relation(cat, key));
+        let is_table = cat.get_by_key(key).is_some();
+        let mut direct: Vec<(Option<i64>, Dependent)> = Vec::new();
+        let oid = |k: &str| crate::system_catalog::relation_oid(cat, k);
+        for (view, of) in self.dependent_views(key) {
+            if of.eq_ignore_ascii_case(key) {
+                direct.push((oid(&view), Dependent::View(view)));
+            }
+        }
+        if is_table {
+            for child in crate::partition::children_of_parent(cat, key) {
+                direct.push((oid(&child), Dependent::Table(child)));
+            }
+            for (child, con) in self.referencing_foreign_keys(key) {
+                let at =
+                    crate::system_catalog::constraint_oids::table_constraint_oid(cat, &child, &con);
+                direct.push((at, Dependent::Key(child, con)));
+            }
+        }
+        direct.sort_by_key(|(at, _)| core::cmp::Reverse(*at));
+        let partitioned = crate::partition::is_partition_parent(cat, key);
+        for (_, dependent) in direct {
+            match dependent {
+                Dependent::Table(child) => {
+                    if named.contains(&child) || found.walked.contains(&child) {
+                        continue;
+                    }
+                    found.walked.push(child.clone());
+                    self.walk_dependents(&child, named, found);
+                    if !partitioned {
+                        let shown = format!("table {}", shown_relation(cat, &child));
+                        found.told.push((shown, on.clone()));
+                    }
+                }
+                Dependent::View(view) => {
+                    if found.walked.contains(&view) {
+                        continue;
+                    }
+                    found.walked.push(view.clone());
+                    self.walk_dependents(&view, named, found);
+                    let kind = if cat.materialized_views().contains_key(&view) {
+                        "materialized view"
+                    } else {
+                        "view"
+                    };
+                    let shown = format!("{kind} {}", shown_relation(cat, &view));
+                    found.told.push((shown, on.clone()));
+                    found.views.push(view);
+                }
+                Dependent::Key(child, con) => {
+                    if found.tables.contains(&child) {
+                        continue;
+                    }
+                    let table = shown_relation(cat, &child);
+                    let shown = format!("constraint {con} on table {table}");
+                    found.told.push((shown, on.clone()));
+                    found.keys.push((child, String::from(key)));
+                }
+            }
+        }
+    }
+
+    /// Drop table `key` alone, with the sequences its columns own.
+    fn drop_one_table(&mut self, key: &str) {
+        let was_temp = self.sess().temp_tables.contains(key);
+        if !self.active_catalog_mut().drop_table(key) {
+            return;
+        }
+        // the owner is recorded as a key, or — from a written `OWNED BY
+        // t.col` — as the bare name of a relation in `public`
+        let owns = |table: &String| {
+            table == key
+                || (!spg_sql::namespace::is_qualified(table)
+                    && spg_sql::namespace::bare_of(key) == table.as_str()
+                    && spg_sql::namespace::schema_of(key) == spg_sql::namespace::PUBLIC)
+        };
+        let sequences = self.active_catalog().sequences_all();
+        let owned: Vec<String> = (sequences.iter())
+            .filter(|(_, d)| d.owned_by.as_ref().is_some_and(|(table, _)| owns(table)))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for s in owned {
+            self.active_catalog_mut().drop_sequence(&s);
+        }
+        // a permanent namesake of a TEMPORARY one becomes visible again
+        if was_temp {
+            self.sess_mut().temp_tables.remove(key);
+            self.refresh_temp_prefix();
+        }
+        self.shared.forget_table_stats(key);
+    }
+}
