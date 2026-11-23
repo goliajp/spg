@@ -37,6 +37,10 @@ pub(crate) struct Shared {
     pub(crate) temp_numbers: Lock<alloc::collections::BTreeMap<u32, usize>>,
     /// advisory locks, held across sessions (`crate::advisory`)
     pub(crate) advisory_locks: Lock<crate::advisory::Holds>,
+    /// snapshots `pg_export_snapshot()` registered, by identifier
+    pub(crate) exported_snapshots:
+        Lock<alloc::collections::BTreeMap<String, crate::exported_snapshots::Exported>>,
+    pub(crate) exported_seq: core::sync::atomic::AtomicU32,
     /// Monotonic counter for `alloc_tx_id`. Starts at 1 — slot 0 is
     /// reserved for `IMPLICIT_TX`.
     pub(crate) next_tx_id: AtomicU64,

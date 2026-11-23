@@ -139,7 +139,8 @@ fn plan_recursive_term<'t>(
 /// the budget, as the same statement does standing alone. Every derived
 /// table materialiser goes through here, so none of them sorts its whole input in memory.
 ///
-/// # Errors Whatever the inner SELECT reports.
+/// # Errors
+/// Whatever the inner SELECT reports.
 impl Engine {
     pub(crate) fn materialise_derived_rows(
         &self,
@@ -185,8 +186,7 @@ impl Engine {
     /// `AVG` / `COUNT` / `MIN` / `MAX`. The plan is:
     /// 1. Apply the WHERE filter. 2. For each unique `WindowFunction` node in the projection,
     ///    partition + sort, compute the per-row value.
-    /// 3. Append the window values as synthetic columns (`__win_N`)
-    ///    to the row schema.
+    /// 3. Append the window values as synthetic columns (`__win_N`) to the row schema.
     /// 4. Rewrite the projection to read those columns.
     /// 5. Hand off to the regular project / ORDER BY / LIMIT pipe.
     #[allow(

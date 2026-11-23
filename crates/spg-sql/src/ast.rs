@@ -987,14 +987,12 @@ pub enum Statement {
     RenameTables(Vec<(String, String)>),
     /// `REINDEX { INDEX | TABLE | SCHEMA | DATABASE | SYSTEM } [CONCURRENTLY]
     /// <name>` and `CLUSTER [VERBOSE] [<table> [USING <index>]]`: SPG has
-    /// nothing to rebuild, but the name is carried so the engine validates
-    /// the target as PG does.
+    /// nothing to rebuild, but the name is carried so the engine validates the target as PG does.
     Maintain {
         kind: MaintainKind,
         /// `REINDEX … CONCURRENTLY`. Carried for the same reason as
         /// [`CreateIndexStatement::concurrently`]: PG bars the
-        /// CONCURRENTLY form inside a transaction block and allows the
-        /// plain one.
+        /// CONCURRENTLY form inside a transaction block and allows the plain one.
         concurrently: bool,
         /// `None` for the whole-database forms, which name nothing.
         target: Option<String>,
@@ -1033,6 +1031,9 @@ pub enum Statement {
     SetTransaction {
         modes: TransactionModes,
     },
+    /// `SET TRANSACTION SNAPSHOT 'id'`: this transaction reads the snapshot
+    /// another one exported with `pg_export_snapshot()`.
+    SetTransactionSnapshot(String),
     /// v7.38 轴 4 — `SHOW <param>` returns a 1-column 1-row result
     /// with the parameter's current value as TEXT. Today the only
     /// recognised param is `transaction_isolation`; further
@@ -1097,16 +1098,14 @@ pub enum Statement {
     /// `RESTART [WITH n]` and `OWNED BY ...` re-attach.
     AlterSequence(AlterSequenceStatement),
     /// v7.17.0 — `DROP SEQUENCE [IF EXISTS] name [, name…]
-    /// [CASCADE | RESTRICT]`. CASCADE / RESTRICT trailers parsed
-    /// silently (no FK on sequences).
+    /// [CASCADE | RESTRICT]`. CASCADE / RESTRICT trailers parsed silently (no FK on sequences).
     DropSequence {
         names: Vec<String>,
         if_exists: bool,
         cascade: bool,
     },
     /// `CREATE [OR REPLACE] [TEMPORARY] VIEW [IF NOT EXISTS] name [(col, …)]
-    /// AS <SELECT …>`; the body is stored verbatim and a SELECT from the view
-    /// runs it as a CTE.
+    /// AS <SELECT …>`; the body is stored verbatim and a SELECT from the view runs it as a CTE.
     CreateView(CreateViewStatement),
     /// v7.17.0 Phase 1.2 — `DROP VIEW [IF EXISTS] name [, name…]
     /// [CASCADE | RESTRICT]`. Removes the matching view from the
@@ -1120,10 +1119,8 @@ pub enum Statement {
     /// v7.17.0 Phase 1.3 — `CREATE MATERIALIZED VIEW [IF NOT
     /// EXISTS] name [(col, …)] AS <SELECT …> [WITH [NO] DATA]`.
     /// Closes the silent-no-op MATERIALIZED VIEW story. Storage
-    /// model: the materialised result lives as a regular table
-    /// with the matching name + a parallel
-    /// `materialized_views` registry mapping name → body source
-    /// (used by REFRESH).
+    /// model: the materialised result lives as a regular table with the matching name + a parallel
+    /// `materialized_views` registry mapping name → body source (used by REFRESH).
     CreateMaterializedView(CreateMaterializedViewStatement),
     /// v7.17.0 Phase 1.3 — `REFRESH MATERIALIZED VIEW name [WITH
     /// [NO] DATA]`. Re-runs the stored body and replaces the
@@ -1229,8 +1226,7 @@ pub struct CreateDomainStatement {
     pub default: Option<Expr>,
     /// `NOT NULL` from the domain definition. Engine ORs this
     /// with the column-level nullability so the strictest of the
-    /// two wins (i.e. the column is non-nullable if either side
-    /// says so).
+    /// two wins (i.e. the column is non-nullable if either side says so).
     pub not_null: bool,
     /// Zero-or-more `CHECK (expr)` predicates. Each one is
     /// enforced as part of the column's CHECK list at INSERT /
@@ -3876,6 +3872,7 @@ impl Statement {
             | Self::ReleaseSavepoint { .. }
             | Self::PrepareTransaction { .. }
             | Self::SetTransaction { .. }
+            | Self::SetTransactionSnapshot(_)
             | Self::SetConstraints { .. }
             | Self::SetParameter { .. }
             | Self::SetParameterList { .. }
@@ -5833,7 +5830,7 @@ impl Statement {
             Statement::RenameTables(_) => false,
             // v7.39 (round 288) — SET CONSTRAINTS changes transaction state, and IMMEDIATE can run
             // the deferred checks there and then; writer-path.
-            Statement::SetConstraints { .. } => false,
+            Statement::SetConstraints { .. } | Statement::SetTransactionSnapshot(_) => false,
             Statement::CreateCast(_) | Statement::DropCast(_) => false,
             Statement::CreateOperator(_)
             | Statement::DropOperator(_)
@@ -6812,6 +6809,9 @@ impl fmt::Display for Statement {
                     SetValue::Default => f.write_str("DEFAULT"),
                     SetValue::Null => f.write_str("NULL"),
                 }
+            }
+            Self::SetTransactionSnapshot(id) => {
+                write!(f, "SET TRANSACTION SNAPSHOT '{}'", id.replace('\'', "''"))
             }
             Self::SetTransaction { modes } => {
                 f.write_str("SET TRANSACTION")?;

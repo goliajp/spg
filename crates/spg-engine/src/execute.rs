@@ -295,8 +295,7 @@ impl Engine {
     }
 
     /// The statement just run called a function that writes: its text, which
-    /// answered rows, is what a host that logs statements must log, as it
-    /// logs a write's.
+    /// answered rows, is what a host that logs statements must log, as it logs a write's.
     #[must_use]
     pub const fn statement_ran_writing_call(&self) -> bool {
         self.ran_writing_call
@@ -3008,6 +3007,7 @@ impl Engine {
             // `Engine::current_isolation_level` and read by SHOW; REPEATABLE
             // READ and SERIALIZABLE keep the BEGIN snapshot, as on PG 18.6
             Statement::SetTransaction { modes } => self.apply_set_transaction(modes),
+            Statement::SetTransactionSnapshot(id) => self.exec_set_transaction_snapshot(&id),
             // `SHOW <parameter>`: one TEXT cell, as psql expects; a SET
             // override wins over the preset that pg_settings reports
             Statement::ShowParameter(name) => self.exec_show_parameter(name),

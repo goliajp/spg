@@ -313,6 +313,7 @@ mod e2e_explain_scan_quals_920;
 mod e2e_explain_sort_spilled_wire_v7405;
 mod e2e_explain_typed_filters_920;
 mod e2e_explicit_operator_920;
+mod e2e_exported_snapshot_920;
 mod e2e_extension_arrays_920;
 mod e2e_extension_type_wire_920;
 mod e2e_failing_dml_keeps_the_session_900;

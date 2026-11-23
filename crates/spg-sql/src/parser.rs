@@ -1,9 +1,7 @@
-//! Recursive-descent parser with a Pratt (precedence-climbing) sub-parser for
-//! expressions.
+//! Recursive-descent parser with a Pratt (precedence-climbing) sub-parser for expressions.
 //!
 //! Precedence (lowest → highest binding):
-//! `OR` (1) `<` `AND` (2) `<` `NOT` unary (3) `<`
-//! comparisons `=` `<>` `<` `<=` `>` `>=` (4) `<`
+//! `OR` (1) `<` `AND` (2) `<` `NOT` unary (3) `<` comparisons `=` `<>` `<` `<=` `>` `>=` (4) `<`
 //! `+` `-` (5) `<` `*` `/` (6) `<` unary `-` (7) `<` parens / atom.
 //!
 //! This matches PG's behaviour for the operators we support — e.g. `NOT a = b`
@@ -52,8 +50,7 @@ fn finish_grant(grant: bool, g: GrantStatement) -> Statement {
 fn is_dump_noise_statement(lc: &str) -> bool {
     matches!(
         lc,
-        // COMMENT, GRANT and REVOKE are real statements, not noise
-        // MySQL bulk-load brackets.
+        // COMMENT, GRANT and REVOKE are real statements, not noise MySQL bulk-load brackets.
         "unlock"
             // MySQL OPTIMIZE / ANALYZE TABLE / CHECK TABLE diagnostics that pg_dump-style tools
             // also emit post-restore.
@@ -452,8 +449,7 @@ impl From<LexError> for ParseError {
 /// v7.9.30 — parse a single expression (no trailing junk). Used by
 /// the engine to re-hydrate stored partial-index / unique-index
 /// predicates from their canonical Display form. The same Pratt
-/// parser the statement path uses; this entry point just skips the
-/// statement dispatch.
+/// parser the statement path uses; this entry point just skips the statement dispatch.
 pub fn parse_expression(input: &str) -> Result<Expr, ParseError> {
     let (tokens, offsets) = lexer::tokenize_with_offsets(input, lexer::Dialect::PG)
         .map_err(|e| shape_lex_error(&e, input, false))?;
@@ -473,8 +469,7 @@ pub fn parse_statement(input: &str) -> Result<Statement, ParseError> {
 
 /// 9.0.3 — the option trailer of a COPY statement, alone: whatever
 /// follows the endpoint (`STDIN` / `STDOUT` / the file name). Hosts that
-/// take a COPY apart themselves read the options with the same grammar
-/// the statement parser uses.
+/// take a COPY apart themselves read the options with the same grammar the statement parser uses.
 ///
 /// # Errors
 /// PG's wording for a malformed or conflicting option list.
@@ -626,8 +621,7 @@ fn offending_lexeme<'a>(input: &'a str, offsets: &[usize], token_pos: usize) -> 
 
 /// Where the statement names relation `name`, for the position of
 /// `relation "x" does not exist`: the identifier after `FROM`, `JOIN`,
-/// `INTO`, `UPDATE`, `TABLE`, `ONLY` or a FROM list's comma, else the
-/// first identifier spelling it.
+/// `INTO`, `UPDATE`, `TABLE`, `ONLY` or a FROM list's comma, else the first identifier spelling it.
 #[must_use]
 pub fn relation_name_position(input: &str, dialect: lexer::Dialect, name: &str) -> Option<usize> {
     let (tokens, offsets) = lexer::tokenize_with_offsets(input, dialect).ok()?;
@@ -688,8 +682,7 @@ pub fn identifier_position(input: &str, dialect: lexer::Dialect, name: &str) -> 
 /// 9.0.0 — the 1-based character position of a STRING LITERAL spelling
 /// `value`, for the errors PostgreSQL points at the literal rather than
 /// at the call: measured on 18.6, `SELECT abs('x')` draws its caret under
-/// `'x'` and `SELECT 1 + 'x'` likewise, both reporting
-/// `invalid input syntax for type …: "x"`.
+/// `'x'` and `SELECT 1 + 'x'` likewise, both reporting `invalid input syntax for type …: "x"`.
 #[must_use]
 pub fn string_literal_position(input: &str, dialect: lexer::Dialect, value: &str) -> Option<usize> {
     string_literal_position_where(input, dialect, |s| s == value)
@@ -834,8 +827,7 @@ pub(super) fn array_of(target: &CastTarget) -> Option<CastTarget> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
-    /// Reading a view's body, a derived table or a WITH query: its aliases
-    /// keep their written case.
+    /// Reading a view's body, a derived table or a WITH query: its aliases keep their written case.
     written_aliases: bool,
     /// The WITH queries the statement being read can name here: a bare
     /// catalog name (`pg_am`) is the catalog's only when none of them is it.
@@ -857,8 +849,7 @@ struct Parser {
     /// v7.30.2 (mailrs round-25 ask 2) — live nesting depth of the
     /// mutually recursive expr/select parsers. Bounded so a deeply
     /// nested input returns a parse error instead of overflowing
-    /// the stack (embed hosts die on overflow — it is an abort,
-    /// not a catchable error).
+    /// the stack (embed hosts die on overflow — it is an abort, not a catchable error).
     nest_depth: usize,
     /// TABLESAMPLE lowering channel: the table-ref parser pushes a
     /// `random() < p/100` predicate here; the enclosing SELECT
@@ -1035,8 +1026,7 @@ impl Parser {
     }
 
     /// v7.39.3 — the implicit-concatenation log from the lexer, so a
-    /// merged literal can still be LABELLED by its first segment the way
-    /// MySQL 9.7.2 labels it.
+    /// merged literal can still be LABELLED by its first segment the way MySQL 9.7.2 labels it.
     fn with_merges(mut self, merges: Vec<(usize, usize)>) -> Self {
         if self.mysql_dialect {
             self.merges = merges;
@@ -1329,8 +1319,7 @@ impl Parser {
         Ok(cols)
     }
 
-    /// `TO <roles>` (grant) / `FROM <roles>` (revoke). An empty-string entry is
-    /// PUBLIC.
+    /// `TO <roles>` (grant) / `FROM <roles>` (revoke). An empty-string entry is PUBLIC.
     fn parse_grantee_list(&mut self, grant: bool) -> Result<Vec<crate::ast::RoleSpec>, ParseError> {
         if grant {
             if matches!(self.peek(), Token::To) {
@@ -3843,6 +3832,17 @@ impl Parser {
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("transaction"))
                 {
                     self.advance(); // TRANSACTION
+                    if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("snapshot")) {
+                        self.advance();
+                        let Token::String(id) = self.peek().clone() else {
+                            return Err(self.err(alloc::format!(
+                                "expected a snapshot identifier, got {:?}",
+                                self.peek()
+                            )));
+                        };
+                        self.advance();
+                        return Ok(Statement::SetTransactionSnapshot(id));
+                    }
                     let modes = self.parse_isolation_level_clauses()?;
                     return Ok(Statement::SetTransaction { modes });
                 }

@@ -184,6 +184,7 @@ mod database_acls;
 mod database_owner;
 mod epq;
 pub mod eval_notices;
+mod exported_snapshots;
 mod hba_rules;
 mod host;
 mod host_tz;
@@ -726,8 +727,7 @@ pub(crate) fn fixed_clock_from_env() -> i64 {
 pub type BackendCountFn = fn() -> u32;
 
 /// The calling connection's identity, for `pg_backend_pid()` and the
-/// pg_stat_activity self-join; read from a connection-thread-local the host
-/// sets at session start.
+/// pg_stat_activity self-join; read from a connection-thread-local the host sets at session start.
 pub type BackendPidFn = fn() -> u32;
 
 /// The WAL's current byte position, as a PG LSN: the file's length, which is
@@ -856,8 +856,7 @@ pub const IMPLICIT_TX: TxId = TxId(0);
 /// v6.7.3 — default segment-size threshold used by `COMPACT COLD
 /// SEGMENTS` when no explicit target is supplied. Segments whose
 /// `OwnedSegment::bytes().len()` is **strictly** less than this
-/// value are eligible to merge. spg-server reads
-/// `SPG_COMPACTION_TARGET_SEGMENT_BYTES` to override.
+/// value are eligible to merge. spg-server reads `SPG_COMPACTION_TARGET_SEGMENT_BYTES` to override.
 pub const COMPACTION_TARGET_DEFAULT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Per-slot transaction state. Held inside `tx_catalogs[tx_id]` for the
@@ -878,8 +877,7 @@ struct TxState {
     /// v7.37 (round 828) — the TX's shadow copy of the user store, made by
     /// its first role DDL and merged in at COMMIT, so `BEGIN; CREATE ROLE
     /// r; ROLLBACK` leaves no role. Other sessions and the auth path read
-    /// the committed store: an uncommitted role can neither log in nor be
-    /// seen elsewhere.
+    /// the committed store: an uncommitted role can neither log in nor be seen elsewhere.
     users: Option<crate::users::UserStore>,
     /// Per-TX savepoint stack: each name with a clone of `catalog` (and of
     /// the role shadow, which subtransactions roll back too) as it was.
@@ -931,8 +929,7 @@ struct TxState {
     /// engine, not part of the per-session bag, so with two connections
     /// open one transaction's COMMIT resets it under the other's feet —
     /// the shared-engine leak rounds 279 and 283 chased through session
-    /// state and advisory locks. The level a transaction runs at has to
-    /// live on the transaction.
+    /// state and advisory locks. The level a transaction runs at has to live on the transaction.
     serializable: bool,
     /// The engine's commit sequence when this tx began.
     begin_commit_seq: u64,
@@ -2383,7 +2380,8 @@ impl Engine {
     /// transactions, locks, cached plans) are replaced; sessions, counters
     /// and configuration stay.
     ///
-    /// # Errors `buf` is not a snapshot [`Self::restore_envelope`] reads.
+    /// # Errors
+    /// `buf` is not a snapshot [`Self::restore_envelope`] reads.
     pub fn install_snapshot(&mut self, buf: &[u8]) -> Result<(), EngineError> {
         let mut fresh = Self::restore_envelope(buf)?;
         let restored = &mut *fresh.world;
@@ -3278,6 +3276,7 @@ impl Engine {
     /// transaction goes through here.
     pub(crate) fn remove_tx_state(&mut self, tx_id: TxId) -> Option<TxState> {
         self.shared.open_txs.lock().remove(&tx_id);
+        self.forget_exported_snapshots(tx_id);
         self.tx_catalogs.remove(&tx_id)
     }
 
@@ -3482,7 +3481,8 @@ impl Engine {
     /// Record the collation this database is created with, once; an
     /// existing one answers `Ok(false)`.
     ///
-    /// # Errors When the database already has tables under a different collation.
+    /// # Errors
+    /// When the database already has tables under a different collation.
     pub fn set_database_collation(&mut self, name: &str) -> Result<bool, EngineError> {
         // v7.38.18 (G2) — a name PostgreSQL does not have is not a collation. Before this, ICU's
         // fallback to root made `zz_ZZ` a perfectly acceptable database collation.

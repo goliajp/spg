@@ -278,8 +278,7 @@ pub struct EvalContext<'a> {
 
 /// v7.38 (T24) — the transaction-id surface PG's `txid_*` family exposes.
 /// SPG's writer versions ARE its transaction ids (`row_header::next_version`),
-/// so no separate xid counter is needed — this is the bridge U22 was waiting
-/// on.
+/// so no separate xid counter is needed — this is the bridge U22 was waiting on.
 #[derive(Clone, Copy, Debug)]
 pub struct XactView<'a> {
     /// The id assigned to the current transaction (allocated at BEGIN) or, in
@@ -6662,7 +6661,8 @@ fn json_timestamptz_text(us: i64, ctx: &EvalContext<'_>) -> alloc::string::Strin
 /// `timestamp` has no zone and keeps the naive sum, and the value is the
 /// same for both types, so the expression's declared type decides.
 ///
-/// # Errors Whatever the calendar arithmetic reports (overflow).
+/// # Errors
+/// Whatever the calendar arithmetic reports (overflow).
 #[inline(never)]
 fn tstz_interval_hook(
     op: BinOp,

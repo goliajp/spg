@@ -1997,7 +1997,7 @@ fn apply_builtin_arms(
         }
         // SPG cannot import a snapshot (no SET TRANSACTION SNAPSHOT), so it
         // exports none
-        ids::pg_export_snapshot => Ok(Value::Null),
+        ids::pg_export_snapshot => Ok(ctx.engine.map_or(Value::Null, |e| Value::text(e.export_snapshot()))),
         // v7.39 (round 517) — `pg_visible_in_snapshot` used to answer TRUE for everything, with a
         // comment reading "no MVCC-yet model". SPG has had MVCC since v7.37.15, and the stub
         // outlived it: a caller probing a snapshot got "visible" for an id the snapshot excludes.

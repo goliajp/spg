@@ -1,8 +1,7 @@
 //! Transaction-control execution — BEGIN / COMMIT / ROLLBACK and
 //! SAVEPOINT / ROLLBACK TO / RELEASE. Lifted out of `lib.rs` (v7.32
 //! engine modularisation). These `impl Engine` methods are dispatched
-//! from `Engine::execute` (hence pub(crate)) and drive the engine's
-//! transaction + savepoint stack.
+//! from `Engine::execute` (hence pub(crate)) and drive the engine's transaction + savepoint stack.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -1580,6 +1579,7 @@ pub(crate) fn takes_a_snapshot(stmt: &spg_sql::ast::Statement) -> bool {
             | S::RollbackToSavepoint(_)
             | S::ReleaseSavepoint(_)
             | S::SetTransaction { .. }
+            | S::SetTransactionSnapshot(_)
             | S::SetParameter { .. }
             | S::SetParameterList(_)
             | S::SetUserVars(..)
