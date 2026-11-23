@@ -2256,8 +2256,7 @@ impl Engine {
             Expr::AnyAll { expr, array, .. } => {
                 self.resolve_expr_subqueries(expr, cancel)?;
                 // Quantified subquery — an uncorrelated one
-                // materialises up front; a correlated one stays for
-                // the per-row resolver.
+                // materialises up front; a correlated one stays for the per-row resolver.
                 if let Expr::ScalarSubquery(inner) = array.as_mut() {
                     if !crate::subquery::select_is_correlated(inner) {
                         let s = (**inner).clone();
@@ -2320,8 +2319,7 @@ impl Engine {
 
     /// v6.10.2 — derive the output `ColumnSchema` list for an
     /// AS OF SEGMENT projection. Wildcards take the full schema;
-    /// expressions take the alias if present or a synthetic
-    /// `?column?` (PG convention) otherwise.
+    /// expressions take the alias if present or a synthetic `?column?` (PG convention) otherwise.
     pub(crate) fn derive_output_columns(
         &self,
         items: &[SelectItem],
@@ -2550,8 +2548,7 @@ impl Engine {
         Some((table, alias_name, pos, out))
     }
 
-    /// v7.39 (round 565) — would this statement be answered out of the
-    /// index alone?
+    /// v7.39 (round 565) — would this statement be answered out of the index alone?
     ///
     /// EXPLAIN has to name the node the executor will actually run, and
     /// the only honest way to know is to ask the same two questions the
@@ -13299,9 +13296,6 @@ impl crate::Engine {
         stmt: &SelectStatement,
         outer: &[(alloc::string::String, alloc::string::String)],
     ) -> Result<(), EngineError> {
-        let mut rows = crate::row_typeof::from_row_types(stmt, self.active_catalog());
-        rows.extend(outer.iter().cloned());
-        subquery_calls::check(self, stmt, &rows)?;
         let mut calls: Vec<(alloc::string::String, Vec<Expr>)> = Vec::new();
         for it in &stmt.items {
             if let spg_sql::ast::SelectItem::Expr { expr, .. } = it {
@@ -13314,8 +13308,14 @@ impl crate::Engine {
         }
         let (cat, mysql) = (self.active_catalog(), self.sess().speaks_mysql);
         crate::json_args::refuse_from(cat, stmt, mysql)?;
-        if calls.is_empty() {
+        let subs = subquery_calls::subqueries(stmt);
+        if calls.is_empty() && subs.is_empty() {
             return Ok(());
+        }
+        let mut rows = crate::row_typeof::from_row_types(stmt, cat);
+        rows.extend(outer.iter().cloned());
+        for sub in subs {
+            self.validate_function_names_over(sub, &rows)?;
         }
         let cols = from_columns(cat, stmt);
         for (name, args) in calls {

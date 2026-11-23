@@ -3,20 +3,13 @@
 //! over `FROM fa b` names `fa` as PostgreSQL 18.6 does, where the row,
 //! once substituted, has no type left to name.
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{SelectItem, SelectStatement};
 
-use crate::{Engine, EngineError};
-
 /// Each subquery of `stmt`'s list, WHERE and HAVING, and each LATERAL one
-/// of its FROM, judged with `rows` reachable.
-pub(super) fn check(
-    engine: &Engine,
-    stmt: &SelectStatement,
-    rows: &[(String, String)],
-) -> Result<(), EngineError> {
+/// of its FROM.
+pub(super) fn subqueries(stmt: &SelectStatement) -> Vec<&SelectStatement> {
     let mut subs: Vec<&SelectStatement> = Vec::new();
     let items = stmt.items.iter().filter_map(|i| match i {
         SelectItem::Expr { expr, .. } => Some(expr),
@@ -32,8 +25,5 @@ pub(super) fn check(
                 .filter_map(|t| t.lateral_subquery.as_deref()),
         );
     }
-    for sub in subs {
-        engine.validate_function_names_over(sub, rows)?;
-    }
-    Ok(())
+    subs
 }

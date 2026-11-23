@@ -1,5 +1,6 @@
 //! A FROM item's whole row in a grouped query.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -7,26 +8,60 @@ use alloc::vec::Vec;
 use spg_sql::ast::{CastTarget, ColumnName, Expr, SelectItem, SelectStatement};
 use spg_storage::ColumnSchema;
 
-/// The names FROM items of `stmt` are read whole by (`to_json(b)`), none
-/// a column of the input also has: listed as input columns, so a whole
-/// row outside an aggregate is refused as ungrouped, as `b.*`.
-pub(super) fn whole_rows(
-    stmt: &spg_sql::ast::SelectStatement,
-    columns: &[ColumnSchema],
-) -> Vec<ColumnSchema> {
+/// Each expression of `stmt` a group's row answers.
+fn outputs(stmt: &SelectStatement) -> impl Iterator<Item = &Expr> {
+    let items = stmt.items.iter().filter_map(|i| match i {
+        SelectItem::Expr { expr, .. } => Some(expr),
+        _ => None,
+    });
+    items
+        .chain(&stmt.having)
+        .chain(stmt.order_by.iter().map(|o| &o.expr))
+}
+
+/// The FROM items of `stmt` an output reads whole (`to_json(b)`), each a
+/// name no column of the input has.
+pub(super) fn read_whole(stmt: &SelectStatement, columns: &[ColumnSchema]) -> Vec<String> {
     let Some(from) = &stmt.from else {
         return Vec::new();
     };
     let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
-    items
-        .map(|t| {
-            t.alias.clone().unwrap_or_else(|| {
-                alloc::string::String::from(spg_sql::namespace::relname(&t.name))
-            })
-        })
-        .filter(|n| !columns.iter().any(|c| c.name.eq_ignore_ascii_case(n)))
-        .map(|n| ColumnSchema::new(n, spg_storage::DataType::Text, true))
-        .collect()
+    let names: Vec<&str> = items
+        .map(|t| (t.alias.as_deref()).unwrap_or_else(|| spg_sql::namespace::relname(&t.name)))
+        .collect();
+    let mut read: Vec<String> = Vec::new();
+    for e in outputs(stmt) {
+        crate::describe::walk_expr(e, &mut |n| {
+            if let Expr::Column(c) = n
+                && c.qualifier.is_none()
+                && names.iter().any(|t| t.eq_ignore_ascii_case(&c.name))
+                && !columns.iter().any(|s| s.name.eq_ignore_ascii_case(&c.name))
+                && !read.iter().any(|r| r.eq_ignore_ascii_case(&c.name))
+            {
+                read.push(c.name.clone());
+            }
+        });
+    }
+    read
+}
+
+/// `columns` with the rows `whole` among them, so that one outside an
+/// aggregate is refused as ungrouped, as `b.*`.
+pub(super) fn as_inputs<'c>(
+    columns: &'c [ColumnSchema],
+    whole: &[String],
+) -> Cow<'c, [ColumnSchema]> {
+    if whole.is_empty() {
+        return Cow::Borrowed(columns);
+    }
+    let row = |n: &String| ColumnSchema::new(n.clone(), spg_storage::DataType::Text, true);
+    Cow::Owned(
+        columns
+            .iter()
+            .cloned()
+            .chain(whole.iter().map(row))
+            .collect(),
+    )
 }
 
 /// `stmt` with each whole row read outside an aggregate spelled as its
@@ -84,34 +119,32 @@ pub(super) fn spell_whole_rows(
             changed |= spell(expr, &spelled);
         }
     }
+    if let Some(h) = &mut out.having {
+        changed |= spell(h, &spelled);
+    }
+    for o in &mut out.order_by {
+        changed |= spell(&mut o.expr, &spelled);
+    }
     changed.then_some(out)
 }
 
 /// `e` with its whole rows outside aggregates spelled; whether there was one.
 fn spell(e: &mut Expr, spelled: &dyn Fn(&str) -> Option<Expr>) -> bool {
-    match e {
-        Expr::Column(c) if c.qualifier.is_none() => match spelled(&c.name) {
-            Some(row) => {
-                *e = row;
-                true
+    let mut changed = false;
+    crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| match n {
+        Expr::Column(c) if c.qualifier.is_none() => {
+            if let Some(row) = spelled(&c.name) {
+                *n = row;
+                changed = true;
             }
-            None => false,
-        },
-        Expr::FunctionCall { name, .. } if super::is_aggregate_name(&name.to_ascii_lowercase()) => {
-            false
+            true
         }
+        Expr::FunctionCall { name, .. } => super::is_aggregate_name(&name.to_ascii_lowercase()),
         Expr::AggregateOrdered { .. }
         | Expr::ScalarSubquery(_)
         | Expr::Exists { .. }
-        | Expr::InSubquery { .. } => false,
-        Expr::FunctionCall { args, .. } => {
-            args.iter_mut().fold(false, |a, x| spell(x, spelled) | a)
-        }
-        Expr::Binary { lhs, rhs, .. } => spell(lhs, spelled) | spell(rhs, spelled),
-        Expr::Unary { expr, .. }
-        | Expr::Cast { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::FieldAccess { base: expr, .. } => spell(expr, spelled),
+        | Expr::InSubquery { .. } => true,
         _ => false,
-    }
+    });
+    changed
 }

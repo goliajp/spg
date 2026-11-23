@@ -853,8 +853,12 @@ pub(crate) fn run(
     let (aligned, group_exprs) = crate::group_refs::align(stmt, group_exprs, schema_cols);
     let stmt = aligned.as_ref().unwrap_or(stmt);
     // a whole row a grouped primary key determines, spelled as its columns
-    let keyed = qualifiers_grouped_by_primary_key(stmt, &group_exprs, schema_cols, catalog);
-    let spelled = whole_rows::spell_whole_rows(stmt, &keyed, schema_cols, catalog);
+    let read_whole = whole_rows::read_whole(stmt, schema_cols);
+    let spelled = (!read_whole.is_empty()).then(|| {
+        let keyed = qualifiers_grouped_by_primary_key(stmt, &group_exprs, schema_cols, catalog);
+        whole_rows::spell_whole_rows(stmt, &keyed, schema_cols, catalog)
+    });
+    let spelled = spelled.flatten();
     let stmt = spelled.as_ref().unwrap_or(stmt);
 
     // PG's strict rule, checked before the pipeline so the diagnosis names what
@@ -880,8 +884,8 @@ pub(crate) fn run(
         // both ("Expression #2 of SELECT list", "Expression #1 of ORDER
         // BY clause"), so the search has to keep what it used to throw
         // away the moment it found a column.
-        let rows = whole_rows::whole_rows(stmt, schema_cols);
-        let inputs: Vec<ColumnSchema> = schema_cols.iter().chain(&rows).cloned().collect();
+        let rows = &read_whole;
+        let inputs = whole_rows::as_inputs(schema_cols, rows);
         let outside =
             |e: &Expr| first_ungrouped_column(e, &group_exprs, &inputs, &licensed).cloned();
         // the column itself, or one a subquery reads from the grouped row;
@@ -970,7 +974,7 @@ pub(crate) fn run(
             }
             // a whole row is `b.*`
             let whole =
-                c.qualifier.is_none() && rows.iter().any(|r| r.name.eq_ignore_ascii_case(&c.name));
+                c.qualifier.is_none() && rows.iter().any(|r| r.eq_ignore_ascii_case(&c.name));
             let (qual, name) = if whole {
                 (c.name.as_str(), "*")
             } else {
@@ -1073,8 +1077,7 @@ pub(crate) fn run(
     }
     validate_within_group(&agg_specs, schema_cols, stmt.group_by.as_deref())?;
 
-    // the database's collation, for the columns that declare none; `None`
-    // when it is byte order
+    // the database's collation, for the columns that declare none; `None` when it is byte order
     let db_collation: Option<&str> = catalog
         .map(spg_storage::Catalog::db_collation)
         .filter(|d| !crate::collate::is_byte_wise(d));
@@ -1083,8 +1086,7 @@ pub(crate) fn run(
         if matches!(spec.kind, AggKind::Min | AggKind::Max)
             && let Some(arg) = &spec.arg
         {
-            // derived, as an ORDER BY key's is: `min(x || '')` compares
-            // under `x`'s collation too
+            // derived, as an ORDER BY key's is: `min(x || '')` compares under `x`'s collation too
             let derived = crate::collate_derive::derive(arg, &|c| {
                 schema_col(schema_cols, c).and_then(crate::collate::column_implicit_collation)
             });
@@ -1118,8 +1120,7 @@ pub(crate) fn run(
             .order_by
             .iter()
             .map(|o| {
-                // the key's own COLLATE first: an explicit collation beats
-                // the column's
+                // the key's own COLLATE first: an explicit collation beats the column's
                 if let Some(written) = o.collation.as_deref() {
                     return crate::collate::is_supported(written)
                         .then(|| alloc::string::String::from(written));
@@ -1255,8 +1256,7 @@ pub(crate) fn run(
     // sink and never sort the discarded majority. Matches PG /
     // MySQL / MariaDB's standard "LIMIT k under ORDER BY agg"
     // optimisation; SPG previously implemented it only on the
-    // streamed inner-join path (`try_streamed_inner_join_topn`)
-    // and not on the aggregate output.
+    // streamed inner-join path (`try_streamed_inner_join_topn`) and not on the aggregate output.
     //
     // Gate: needs a literal LIMIT (placeholder LIMIT we can't bound
     // statically here), no DISTINCT (would need post-dedup, can't
