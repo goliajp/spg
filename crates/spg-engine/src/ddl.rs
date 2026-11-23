@@ -2341,8 +2341,7 @@ impl Engine {
                 table.set_partial_predicate(i, Some(rewritten));
             }
         }
-        // Walk catalog triggers; patch `update_columns` on
-        // triggers attached to this table.
+        // Walk catalog triggers; patch `update_columns` on triggers attached to this table.
         let table_name = tbl.to_string();
         for trig in self.active_catalog_mut().triggers_mut() {
             if !trig.table.eq_ignore_ascii_case(&table_name) {
@@ -2575,6 +2574,11 @@ impl Engine {
         let written = (stmt.expression.iter())
             .chain(stmt.extra_expressions.iter().flatten())
             .chain(stmt.partial_predicate.iter());
+        crate::expr_index::refuse_reading_its_table(
+            self.active_catalog(),
+            &stmt.table,
+            written.clone(),
+        )?;
         let functions =
             crate::expr_index::new_index_scope(self.active_catalog(), &stmt.table, written);
         let (horizon, seen) = (self.version_prune_horizon(), self.current_snapshot());
@@ -2841,8 +2845,7 @@ impl Engine {
         // falls through to the bare-column-reference path and the expression is preserved for
         // format-layer round-trip + future planner work. Carved-out in STABILITY § "Out of v6.8".
         if let Some(key_expr) = &stmt.expression {
-            // v7.39 (round 475) — the method check moved above, before
-            // anything is built.
+            // v7.39 (round 475) — the method check moved above, before anything is built.
             let canonical = key_expr.to_string();
             if let Some(idx) = table.indices_mut().iter_mut().find(|i| i.name == stmt.name) {
                 idx.expression = Some(canonical);
@@ -2994,8 +2997,7 @@ impl Engine {
         //
         // 9.0.0 — the template describes what a CHILD gets, so it is
         // stored without the `ONLY` that may have declared it: a child
-        // is not a partitioned table and the keyword would mean nothing
-        // there.
+        // is not a partitioned table and the keyword would mean nothing there.
         let template_source = {
             let mut child_form = stmt.clone();
             child_form.only = false;
@@ -3004,8 +3006,7 @@ impl Engine {
         // 9.0.0 — `ON ONLY` declares the index on the parent and does
         // NOT build it on the partitions, which is what `pg_dump` writes
         // (the partitions carry their own `CREATE INDEX` lines beside
-        // it). Fanning out there would try to create each child's index
-        // twice on restore.
+        // it). Fanning out there would try to create each child's index twice on restore.
         let children = if stmt.only {
             Vec::new()
         } else {
@@ -3219,8 +3220,7 @@ impl Engine {
                     to_drop.push(kid);
                 }
             }
-            // Deepest first, so no parent is removed while a child of it
-            // is still listed.
+            // Deepest first, so no parent is removed while a child of it is still listed.
             for kid in to_drop.into_iter().rev() {
                 let kid_was_temp = self.sess().temp_tables.contains(&kid);
                 if self.active_catalog_mut().drop_table(&kid) {

@@ -23,7 +23,7 @@ use spg_storage::{Table, Value};
 mod hot;
 mod scope;
 pub(crate) use hot::{heap_only, indexed_columns};
-pub(crate) use scope::{function_scope, new_index_scope};
+pub(crate) use scope::{function_scope, new_index_scope, refuse_reading_its_table};
 
 /// What a new row version must carry for each entry of `table.indices()`,
 /// slot by slot. `None` from [`ExprKeyPlan::for_table`] when no slot needs

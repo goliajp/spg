@@ -51,19 +51,11 @@ pub(crate) fn new_index_scope<'e>(
 /// call one. When a function they reach reads relations, `cat` itself less
 /// `writing`, the table borrowed mutably while the scope lives: sharing it
 /// would copy it whole.
-fn scope_for(
-    cat: &spg_storage::Catalog,
-    writing: &str,
-    mut sources: Vec<String>,
-) -> Option<spg_storage::Catalog> {
+/// The functions `sources` call, and those their bodies call in turn.
+fn reached(cat: &spg_storage::Catalog, mut sources: Vec<String>) -> Vec<&spg_storage::FunctionDef> {
     let calls = |src: &str, f: &spg_storage::FunctionDef| {
         src.contains(&alloc::format!("{}(", spg_sql::namespace::bare_of(&f.name)))
     };
-    let reads = |body: &str| {
-        body.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|w| w.eq_ignore_ascii_case("from"))
-    };
-    // the functions the sources call, and those their bodies call in turn
     let mut reached: Vec<&spg_storage::FunctionDef> = Vec::new();
     while let Some(src) = sources.pop() {
         for f in cat.functions().values() {
@@ -73,6 +65,62 @@ fn scope_for(
             }
         }
     }
+    reached
+}
+
+/// A function an index on `table` about to be made from `written` calls
+/// whose body reads `table` itself: the keys would be counted from the
+/// table as each write found it, and the index would answer what the
+/// function no longer does, so the index is refused.
+/// An index whose function reads the table being indexed is refused: its
+/// keys would be counted from the table as each write found it, and the
+/// index would answer what the function no longer does.
+pub(crate) fn refuse_reading_its_table<'e>(
+    cat: &spg_storage::Catalog,
+    table: &str,
+    written: impl Iterator<Item = &'e spg_sql::ast::Expr>,
+) -> Result<(), crate::EngineError> {
+    match reads_its_table(cat, table, written) {
+        Some(f) => Err(crate::EngineError::Eval(crate::eval::EvalError::Raised {
+            sqlstate: alloc::borrow::Cow::Borrowed("0A000"),
+            message: alloc::format!(
+                "cannot index \"{}\" on {f}(), which reads the table being indexed",
+                spg_sql::namespace::relname(table)
+            ),
+        })),
+        None => Ok(()),
+    }
+}
+
+fn reads_its_table<'e>(
+    cat: &spg_storage::Catalog,
+    table: &str,
+    written: impl Iterator<Item = &'e spg_sql::ast::Expr>,
+) -> Option<String> {
+    let key = cat.get(table).map(|t| t.schema().name.clone())?;
+    let sources = written.map(|e| alloc::format!("{e}")).collect();
+    reached(cat, sources).into_iter().find_map(|f| {
+        let stmts = spg_sql::parser::parse_statements(&f.body).ok()?;
+        let reads = stmts.into_iter().any(|s| match s {
+            spg_sql::ast::Statement::Select(mut q) => {
+                crate::substitute::select_reads_relation(&mut q, &key)
+            }
+            _ => false,
+        });
+        reads.then(|| String::from(f.bare_name()))
+    })
+}
+
+fn scope_for(
+    cat: &spg_storage::Catalog,
+    writing: &str,
+    sources: Vec<String>,
+) -> Option<spg_storage::Catalog> {
+    let reads = |body: &str| {
+        body.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|w| w.eq_ignore_ascii_case("from"))
+    };
+    let reached = reached(cat, sources);
     if reached.is_empty() {
         return None;
     }

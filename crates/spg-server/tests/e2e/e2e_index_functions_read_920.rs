@@ -79,7 +79,10 @@ fn an_index_function_may_run_queries() {
          'select count(*) from public.t'",
     );
     let e = err(&mut s, "create index tc on t (cf(a))");
-    assert!(e.starts_with("42P01"), "{e}");
+    assert_eq!(
+        e,
+        "0A000 cannot index \"t\" on cf(), which reads the table being indexed"
+    );
     ok(&mut s, "insert into t values (4)");
     assert_eq!(
         q(&mut s, "select a from t where lf(a) is null").unwrap(),

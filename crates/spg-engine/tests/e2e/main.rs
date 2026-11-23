@@ -461,6 +461,7 @@ mod e2e_index_order_plan_r1044;
 mod e2e_index_order_range_920;
 mod e2e_index_order_round537;
 mod e2e_index_prune_round493;
+mod e2e_index_reads_own_table_920;
 mod e2e_index_round52;
 mod e2e_index_usage_920;
 mod e2e_index_walk_limit_v73911;
