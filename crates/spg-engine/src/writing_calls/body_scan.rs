@@ -10,7 +10,12 @@ pub(crate) fn body_writes(block: &spg_sql::ast::PlPgSqlBlock) -> bool {
         let returned = matches!(k, PlPgSqlStmtKind::ReturnQuery(q)
             if q.ctes.iter().any(|c| c.body.is_modifying()));
         let into = returned || matches!(k, PlPgSqlStmtKind::DmlInto { .. });
-        into || matches!(k, PlPgSqlStmtKind::ExecuteDynamic { .. })
+        let cursor = matches!(
+            k,
+            PlPgSqlStmtKind::Cursor(_) | PlPgSqlStmtKind::ForCursor { .. }
+        );
+        into || cursor
+            || matches!(k, PlPgSqlStmtKind::ExecuteDynamic { .. })
             || matches!(k, PlPgSqlStmtKind::EmbeddedSql(st) if matches!(
                 **st,
                 Statement::Insert(_)
@@ -64,6 +69,7 @@ pub(crate) fn block_any(
                     | PlPgSqlStmtKind::Loop { body, .. }
                     | PlPgSqlStmtKind::ForEach { body, .. }
                     | PlPgSqlStmtKind::ForQuery { body, .. }
+                    | PlPgSqlStmtKind::ForCursor { body, .. }
                     | PlPgSqlStmtKind::ForExecute { body, .. } => any(body, f),
                     _ => false,
                 }

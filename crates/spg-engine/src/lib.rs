@@ -1068,8 +1068,7 @@ pub(crate) struct SessionBag {
     /// applied to a MySQL session: `SELECT "abc"` answered
     /// `column "abc" does not exist` where MySQL 9.7.2 answers `abc`.
     /// MySQL's default `sql_mode` does not carry it, so this starts
-    /// false — and unlike [`SessionBag::mysql_strict`], false IS the
-    /// zero value.
+    /// false — and unlike [`SessionBag::mysql_strict`], false IS the zero value.
     pub(crate) mysql_ansi_quotes: bool,
     /// Whether this session speaks MySQL, set by the mysql-wire on connect
     /// and by `SET sql_mode`. Every dialect question reads this, not
@@ -1084,8 +1083,7 @@ pub(crate) struct SessionBag {
     /// the PG side and switched off wholesale for the dialect.
     ///
     /// Starts TRUE, because MySQL's default has it. `SET sql_mode` to a
-    /// list without it restores the loose behaviour, which is also
-    /// MySQL's.
+    /// list without it restores the loose behaviour, which is also MySQL's.
     pub(crate) mysql_only_full_group_by: bool,
     /// v7.38.18 (C12) — the MySQL diagnostics area: what the last
     /// warning-generating statement bent (`Warning 1265 Data truncated`),
@@ -1135,8 +1133,7 @@ pub(crate) struct SessionBag {
     pub(crate) user_vars: BTreeMap<String, spg_storage::Value<'static>>,
     /// v7.39 (round 436) — the logical names of this session's TEMPORARY
     /// tables. Each is stored in the catalog under a per-session prefix; this
-    /// set is what says "resolve `t` to my temp one" and what `end_session`
-    /// walks to drop them.
+    /// set is what says "resolve `t` to my temp one" and what `end_session` walks to drop them.
     pub(crate) temp_tables: alloc::collections::BTreeSet<String>,
     /// v7.39 (round 469) — the session's TEMPORARY sequences and views, by
     /// logical name. Separate sets because dropping one at session end has
@@ -1182,6 +1179,8 @@ pub(crate) struct SessionBag {
     pub(crate) pending_error_context: Option<String>,
     /// How many PL/pgSQL bodies are running: their statements are not top-level.
     pub(crate) routine_depth: u32,
+    /// how many cursors the session has named itself
+    pub(crate) unnamed_portals: u64,
     /// The prepared statements by text, in memory only.
     pub(crate) plan_cache: plan_cache::PlanCache,
     /// The NOTICEs a cached statement's parse raised (a name cut to 63 bytes), by its text.
@@ -1287,6 +1286,7 @@ impl Default for SessionBag {
             pending_notices: Vec::new(),
             pending_error_context: None,
             routine_depth: 0,
+            unnamed_portals: 0,
             plan_cache: plan_cache::PlanCache::new(),
             plan_notices: BTreeMap::new(),
             listen_channels: BTreeSet::new(),

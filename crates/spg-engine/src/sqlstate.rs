@@ -215,15 +215,16 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             } else if msg.contains("\" is declared CONSTANT") {
                 "22005"
             } else if msg.contains("invalid input syntax for type integer: ") {
-                // a type modifier written as no integer
                 "22P02"
             } else if msg.contains("since it's declared NOT NULL") {
                 "22004"
             } else if msg.contains("cannot have a parameter in function")
+                || msg.ends_with("must be of type cursor or refcursor")
                 || msg.contains("RETURN NEXT in a non-SETOF function")
             {
                 "42804"
             } else if msg.ends_with("materialized views cannot be unlogged")
+                || msg.ends_with("FETCH statement cannot return multiple rows")
                 || msg.ends_with("partitioned tables cannot be unlogged")
             {
                 "0A000"
@@ -231,7 +232,6 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 "42P01"
             } else if msg.contains("type \"") && msg.ends_with("\" does not exist") {
                 "42704"
-            // a hash partition's modulus or remainder written twice
             } else if msg.ends_with(" for hash partition provided more than once") {
                 "42710"
             } else {

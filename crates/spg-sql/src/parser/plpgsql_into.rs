@@ -22,7 +22,10 @@ fn ends_statement(t: &Token) -> bool {
 impl Parser {
     /// The targets from token `at` on: `[STRICT] v [, w …]`, as the names
     /// joined by `, `, whether STRICT, and the index past them.
-    fn targets_after_into(&self, at: usize) -> Result<(String, bool, usize), ParseError> {
+    pub(super) fn targets_after_into(
+        &self,
+        at: usize,
+    ) -> Result<(String, bool, usize), ParseError> {
         let mut i = at;
         let strict =
             matches!(self.tokens.get(i), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("strict"));

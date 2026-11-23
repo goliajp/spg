@@ -269,6 +269,8 @@ fn plpgsql_stmt_kind_name(kind: &PlPgSqlStmtKind) -> &'static str {
         PlPgSqlStmtKind::GetDiagnostics { stacked: false, .. } => "GET DIAGNOSTICS",
         PlPgSqlStmtKind::GetDiagnostics { stacked: true, .. } => "GET STACKED DIAGNOSTICS",
         PlPgSqlStmtKind::ExecuteDynamic { .. } => "EXECUTE",
+        PlPgSqlStmtKind::Cursor(c) => cursor_stmt::kind_name(c),
+        PlPgSqlStmtKind::ForCursor { .. } => "FOR over cursor",
         _ => "statement",
     }
 }
@@ -277,6 +279,7 @@ mod ambiguity;
 mod call_stmt;
 mod case_stmt;
 pub(crate) mod context_text;
+mod cursor_stmt;
 mod declare_init;
 mod diagnostics;
 mod fire;
@@ -908,29 +911,19 @@ fn run_stmts<'s>(
                 }
             }
             PlPgSqlStmtKind::Exit { when, label } => {
-                let should_break = match when {
-                    None => true,
-                    Some(cond) => {
-                        let v = eval_with_new_old_and_locals(
-                            cond,
-                            current_new.as_ref(),
-                            old_row,
-                            locals,
-                            ctx.columns,
-                            ctx.table_name,
-                            ctx.params,
-                            ctx.default_text_search_config,
-                            ctx.select_into_resolver,
-                        )
-                        .map_err(|cause| TriggerError::EvalFailed {
-                            function: ctx.function.into(),
-                            cause,
-                        })?;
-                        matches!(v, spg_storage::Value::Bool(true))
-                    }
-                };
-                if should_break {
+                let at = (current_new.as_ref(), old_row, &*locals);
+                if loops::jump_taken(ctx, at, when.as_ref())? {
                     return Ok(BodyOutcome::Break(label.clone()));
+                }
+            }
+            PlPgSqlStmtKind::Cursor(c) => {
+                cursor_stmt::execute(ctx, (current_new.as_ref(), old_row, &mut *locals), c)?;
+            }
+            kind @ PlPgSqlStmtKind::ForCursor { .. } => {
+                let at = (&mut *current_new, old_row, &mut *locals, ctx);
+                match cursor_stmt::for_cursor(kind, at, deferred)? {
+                    BodyOutcome::FellThrough => {}
+                    early => return Ok(early),
                 }
             }
             PlPgSqlStmtKind::ForExecute {
@@ -1140,28 +1133,8 @@ fn run_stmts<'s>(
                 }
             }
             PlPgSqlStmtKind::Continue { when, label } => {
-                let should_continue = match when {
-                    None => true,
-                    Some(cond) => {
-                        let v = eval_with_new_old_and_locals(
-                            cond,
-                            current_new.as_ref(),
-                            old_row,
-                            locals,
-                            ctx.columns,
-                            ctx.table_name,
-                            ctx.params,
-                            ctx.default_text_search_config,
-                            ctx.select_into_resolver,
-                        )
-                        .map_err(|cause| TriggerError::EvalFailed {
-                            function: ctx.function.into(),
-                            cause,
-                        })?;
-                        matches!(v, spg_storage::Value::Bool(true))
-                    }
-                };
-                if should_continue {
+                let at = (current_new.as_ref(), old_row, &*locals);
+                if loops::jump_taken(ctx, at, when.as_ref())? {
                     return Ok(BodyOutcome::Continue(label.clone()));
                 }
             }

@@ -22,6 +22,7 @@ mod dml_display;
 mod grant_scope;
 mod json_table;
 mod literal_display;
+pub mod plpgsql_cursor;
 mod row_compare;
 pub use row_compare::{ROW_STAR, is_row_star, row_comparison};
 mod sql_syntax_display;
@@ -1924,8 +1925,7 @@ impl FunctionParallel {
 
 /// v7.39 (round 322, V46) — the attribute clauses `CREATE FUNCTION` accepts
 /// on either side of its body. Defaults are PG's: VOLATILE, called on null
-/// input, SECURITY INVOKER, not leakproof, PARALLEL UNSAFE, and the
-/// language's default cost / rows.
+/// input, SECURITY INVOKER, not leakproof, PARALLEL UNSAFE, and the language's default cost / rows.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FunctionAttrs {
     pub volatility: FunctionVolatility,
@@ -1945,8 +1945,7 @@ pub struct FunctionAttrs {
 /// `RETURNS TRIGGER LANGUAGE plpgsql` as the primary use case
 /// (the row-level trigger body the CREATE TRIGGER below references).
 /// Non-trigger user-defined functions parse but error at execution
-/// time with a clear unsupported message; that surface lands in
-/// v7.12.5+.
+/// time with a clear unsupported message; that surface lands in v7.12.5+.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateFunctionStatement {
     pub name: String,
@@ -2003,8 +2002,7 @@ pub struct PlPgSqlDeclare {
     /// 9.2.0 — `COLLATE`: the collation its value compares under
     pub collation: Option<String>,
     /// 9.2.0 — the line its name is on and its initial value as written,
-    /// for the CONTEXT of an error that value raises; 0 and `None` for a
-    /// declaration built by hand
+    /// for the CONTEXT of an error that value raises; 0 and `None` for a declaration built by hand
     pub line: u32,
     pub default_text: Option<String>,
 }
@@ -2172,6 +2170,17 @@ pub enum PlPgSqlStmtKind {
         /// the `<<label>>` EXIT, CONTINUE and END LOOP may name
         label: Option<String>,
     },
+    /// OPEN, FETCH, MOVE or CLOSE
+    Cursor(Box<plpgsql_cursor::CursorStmt>),
+    /// `FOR var IN cursor [(args)] LOOP`
+    ForCursor {
+        var: String,
+        cursor: String,
+        decl: Box<plpgsql_cursor::CursorDecl>,
+        args: Vec<Expr>,
+        body: Vec<PlPgSqlStmt>,
+        label: Option<String>,
+    },
     /// v7.37.20 (20.6) — `FOR <var> IN EXECUTE <string_expr> LOOP
     /// <body> END LOOP;`. Same shape as ForQuery but the SELECT is
     /// computed at runtime from a text expression, parsed on the
@@ -2192,8 +2201,7 @@ pub enum RaiseErrcode {
     /// A five-character code, written as `SQLSTATE '22012'` or `USING ERRCODE = '22012'`.
     State(String),
     /// A condition name, written as `RAISE division_by_zero`. The
-    /// engine resolves it, because the name-to-code table is the
-    /// engine's.
+    /// engine resolves it, because the name-to-code table is the engine's.
     Condition(String),
     /// `USING ERRCODE = <expr>`. PostgreSQL evaluates the expression
     /// and reads its text either way: five characters of digits and
@@ -2219,8 +2227,7 @@ pub enum RaiseLevel {
     /// `RAISE DEBUG` — like NOTICE, lowest priority.
     Debug,
     /// `RAISE EXCEPTION` — aborts the trigger function with the
-    /// given message, propagating up to the caller as a query-
-    /// level error.
+    /// given message, propagating up to the caller as a query- level error.
     Exception,
 }
 
@@ -2239,15 +2246,13 @@ pub enum ReturnTarget {
     /// applied). For AFTER triggers, the return value is ignored.
     New,
     /// `RETURN OLD;` — pass-through. For BEFORE DELETE this lets
-    /// the delete proceed; for BEFORE UPDATE / INSERT it's
-    /// equivalent to dropping the write.
+    /// the delete proceed; for BEFORE UPDATE / INSERT it's equivalent to dropping the write.
     Old,
     /// `RETURN NULL;` — for BEFORE triggers, skips the write
     /// entirely. For AFTER, the return value is ignored.
     Null,
     /// `RETURN <expr>;` — non-row return shape; reserved for the
-    /// scalar UDF surface in v7.12.5+. Executor errors when used
-    /// inside a trigger function.
+    /// scalar UDF surface in v7.12.5+. Executor errors when used inside a trigger function.
     Expr(Expr),
 }
 
@@ -2270,8 +2275,7 @@ pub struct CreateTriggerStatement {
     /// Name of the function to invoke. The function must exist at
     /// CREATE TRIGGER time — PG18-measured (round 753): PG refuses a
     /// forward reference (`function no_such_fn() does not exist`), so
-    /// requiring it IS the PG behaviour (the old note claimed the
-    /// opposite).
+    /// requiring it IS the PG behaviour (the old note claimed the opposite).
     pub function: String,
     /// `UPDATE OF col, col, …` column-list filter (mailrs round-5 G7). Non-empty only when the
     /// events list contains UPDATE and the user wrote the column-list filter. PG fires the trigger
@@ -2307,8 +2311,7 @@ pub struct CreateRuleStatement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerTiming {
     /// Fires before the row is written; the trigger function's
-    /// return value (NEW or NULL) decides the row content and
-    /// whether the write proceeds at all.
+    /// return value (NEW or NULL) decides the row content and whether the write proceeds at all.
     Before,
     /// Fires after the row is written; the return value is ignored.
     After,
@@ -2428,8 +2431,7 @@ pub struct CreateIndexStatement {
     /// enforces uniqueness on the indexed key (combined with the
     /// `partial_predicate` filter — only rows where the predicate
     /// evaluates truthy enter the uniqueness check). Standard SQL
-    /// and PG's canonical way to express conditional uniqueness.
-    /// mailrs K1.
+    /// and PG's canonical way to express conditional uniqueness. mailrs K1.
     pub is_unique: bool,
     /// Operator class on the leading column, when the CREATE INDEX named one (`(col
     /// vector_cosine_ops)` shape). Lower-cased. Most opclasses are still informational; the engine
@@ -2440,15 +2442,13 @@ pub struct CreateIndexStatement {
     /// `method` maps an AM SPG lacks onto BTree, so the operator-class check
     /// reads the name from here to look the class up and name it as PG does.
     pub method_name: Option<String>,
-    /// MySQL's column prefix length per key part, `s(5)`; empty when no
-    /// part has one.
+    /// MySQL's column prefix length per key part, `s(5)`; empty when no part has one.
     pub prefix_lengths: Vec<Option<u32>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexMethod {
-    /// Default — B-tree over `IndexKey`. Used for equality / range
-    /// lookups on scalar columns.
+    /// Default — B-tree over `IndexKey`. Used for equality / range lookups on scalar columns.
     BTree,
     /// `USING hnsw` — NSW graph for kNN over a vector column.
     Hnsw,
@@ -2490,8 +2490,7 @@ pub struct LikeSpec {
 
 /// Which properties `LIKE` carries over. A bare `LIKE` copies names,
 /// types and NOT NULL and nothing else — measured on PG18, where a
-/// copied generated column becomes a plain one and a copied identity
-/// column loses its identity.
+/// copied generated column becomes a plain one and a copied identity column loses its identity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LikeOptions {
     pub defaults: bool,
@@ -2522,8 +2521,7 @@ pub struct CreateTableStatement {
     pub name_qualified: bool,
     /// v7.39 — the `ENGINE=` a MySQL dump names. Consumed and discarded
     /// before, so `ENGINE=NONSUCH` built a table where MySQL 9.7.2
-    /// answers `ERROR 1286`, and `sql_mode` claimed
-    /// `NO_ENGINE_SUBSTITUTION` while doing it.
+    /// answers `ERROR 1286`, and `sql_mode` claimed `NO_ENGINE_SUBSTITUTION` while doing it.
     pub engine: Option<String>,
     /// v7.40.0 — the `AUTO_INCREMENT=N` table option: the next value
     /// the table hands out. It was consumed and dropped, so the first
@@ -2545,15 +2543,13 @@ pub struct CreateTableStatement {
     pub if_not_exists: bool,
     /// v7.6.0 — table-level `FOREIGN KEY (...) REFERENCES ...`
     /// constraints. Column-level `REFERENCES` (single-column inline
-    /// form) is normalised into this vec at parse time so the engine
-    /// sees one uniform list.
+    /// form) is normalised into this vec at parse time so the engine sees one uniform list.
     pub foreign_keys: Vec<ForeignKeyConstraint>,
     /// v7.9.18 — table-level constraints: `PRIMARY KEY (a, b)` and
     /// `UNIQUE (a, b, ...)`. mailrs migration follow-up G1 + G6.
     /// Engine resolves each into a BTree index named after the
     /// constraint's leading column at CREATE TABLE time; INSERT
-    /// path enforces composite uniqueness via row scan on the
-    /// leading column index.
+    /// path enforces composite uniqueness via row scan on the leading column index.
     pub table_constraints: Vec<TableConstraint>,
     /// v7.37.6-B(sentori Epic 2 P0)— `PARTITION BY <strategy>
     /// (key_col)` declarative partition-parent suffix. `Some` ⇒
@@ -2579,8 +2575,7 @@ pub struct PartitionBySpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartitionKindAst {
     Range,
-    /// v7.37.16 (16.1) — `PARTITION BY LIST (key)`. Child uses
-    /// `FOR VALUES IN (lit, lit, …)`.
+    /// v7.37.16 (16.1) — `PARTITION BY LIST (key)`. Child uses `FOR VALUES IN (lit, lit, …)`.
     List,
     /// v7.37.16 (16.2) — `PARTITION BY HASH (key)`. Child uses
     /// `FOR VALUES WITH (MODULUS m, REMAINDER r)`.
@@ -2598,8 +2593,7 @@ pub struct PartitionOfSpec {
 /// `DEFAULT`), where PostgreSQL points an error about the whole bound.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PartitionOfBoundsAst {
-    /// `FOR VALUES FROM (lower, …) TO (upper, …)`, each value with the
-    /// token it starts at.
+    /// `FOR VALUES FROM (lower, …) TO (upper, …)`, each value with the token it starts at.
     Range {
         lower: Vec<(Expr, SrcToken)>,
         upper: Vec<(Expr, SrcToken)>,
@@ -2657,8 +2651,7 @@ impl fmt::Display for PartitionOfBoundsAst {
 }
 
 /// v7.9.18 — table-level constraint at the end of a CREATE TABLE
-/// column list. Either a composite PRIMARY KEY or a UNIQUE
-/// (single- or multi-column).
+/// column list. Either a composite PRIMARY KEY or a UNIQUE (single- or multi-column).
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableConstraint {
     /// `PRIMARY KEY (col1, col2, ...)`. Implies NOT NULL on each
@@ -2673,16 +2666,14 @@ pub enum TableConstraint {
         initially_deferred: bool,
         /// 9.0.0 — `ADD CONSTRAINT … PRIMARY KEY USING INDEX <name>`:
         /// the constraint takes an index that already exists rather
-        /// than building one, and `columns` is empty until the engine
-        /// reads them off that index.
+        /// than building one, and `columns` is empty until the engine reads them off that index.
         using_index: Option<String>,
         /// 9.2.0 — `INCLUDE (…)`: columns the key's index carries, not part of the key.
         include: Vec<String>,
     },
     /// `UNIQUE (col1, col2, ...)`. Engine builds a BTree index
     /// named `<table>_<leading_col>_key` (single-column) or
-    /// `<table>_<leading_col>_<…>_key` (composite) and enforces
-    /// uniqueness on INSERT.
+    /// `<table>_<leading_col>_<…>_key` (composite) and enforces uniqueness on INSERT.
     Unique {
         name: Option<String>,
         columns: Vec<String>,
@@ -2700,8 +2691,7 @@ pub enum TableConstraint {
         /// MySQL rejects two rows sharing the first four characters.
         /// Empty for every PostgreSQL spelling.
         prefix_lengths: Vec<Option<u32>>,
-        /// 9.0.0 — `ADD CONSTRAINT … UNIQUE USING INDEX <name>`; see
-        /// `PrimaryKey::using_index`.
+        /// 9.0.0 — `ADD CONSTRAINT … UNIQUE USING INDEX <name>`; see `PrimaryKey::using_index`.
         using_index: Option<String>,
         /// 9.2.0 — `INCLUDE (…)`; see `PrimaryKey::include`.
         include: Vec<String>,
@@ -2807,8 +2797,7 @@ pub struct ColumnDef {
     /// per such column and fills the slot when INSERT leaves it
     /// unbound (omitted from a column-list INSERT or explicitly NULL).
     pub auto_increment: bool,
-    /// An inline `PRIMARY KEY`; implies `NOT NULL`, and its index is
-    /// `<table>_pkey` unless named.
+    /// An inline `PRIMARY KEY`; implies `NOT NULL`, and its index is `<table>_pkey` unless named.
     pub is_primary_key: bool,
     /// An inline `UNIQUE`, folded into a table-level one.
     pub is_unique: bool,
@@ -2822,16 +2811,14 @@ pub struct ColumnDef {
     /// since this round so the fold into the table-level constraint keeps it.
     pub constraint_deferrable: bool,
     pub constraint_initially_deferred: bool,
-    /// The column's `CHECK`s ANDed together (each one, named, is in
-    /// `constraint_names.checks`).
+    /// The column's `CHECK`s ANDed together (each one, named, is in `constraint_names.checks`).
     pub check: Option<Expr>,
     /// A column `CHECK` written `NO INHERIT`.
     pub check_no_inherit: bool,
     /// The names `CONSTRAINT name` gives the column's constraints.
     pub constraint_names: ColumnConstraintNames,
     /// A type name the parser does not know (`ty` is then `Text`); the
-    /// engine binds it to an enum, domain or composite type, or refuses
-    /// the definition.
+    /// engine binds it to an enum, domain or composite type, or refuses the definition.
     pub user_type_ref: Option<String>,
     /// MySQL's `ON UPDATE CURRENT_TIMESTAMP`: an UPDATE that does not
     /// set this column sets it to the statement's clock.
@@ -2845,16 +2832,14 @@ pub struct ColumnDef {
     /// The collation name as written, which `collation` (two variants)
     /// cannot carry and `pg_attribute.attcollation` needs.
     pub collation_name: Option<String>,
-    /// MySQL's `UNSIGNED`: a negative value is refused; the upper bound
-    /// stays the signed type's.
+    /// MySQL's `UNSIGNED`: a negative value is refused; the upper bound stays the signed type's.
     pub is_unsigned: bool,
     /// v7.17.0 Phase 3.P0-36 — MySQL inline `ENUM('a','b','c')`
     /// value list captured at parse time. When `Some`, the parser
     /// recognised `ENUM(...)` in the type slot; the engine
     /// validates INSERT cells against this list at
     /// column_def_to_schema time and persists the variants on
-    /// `ColumnSchema.inline_enum_variants`. None for all
-    /// non-ENUM columns.
+    /// `ColumnSchema.inline_enum_variants`. None for all non-ENUM columns.
     pub inline_enum_variants: Option<Vec<String>>,
     /// v7.17.0 Phase 3.P0-37 — MySQL inline `SET('a','b','c')`
     /// value list. Distinct from ENUM (subset semantics rather
@@ -2930,8 +2915,7 @@ impl Collation {
     /// Classify a `COLLATE <name>` ident into one of the supported
     /// variants. Empty / unknown names fall back to `Binary` —
     /// matches the pre-2.5 silent-accept behaviour for snapshots
-    /// that load through but don't actually depend on the
-    /// collation semantics.
+    /// that load through but don't actually depend on the collation semantics.
     #[must_use]
     pub fn from_collation_name(name: &str) -> Self {
         let lc = name.trim().to_ascii_lowercase();
@@ -2958,8 +2942,7 @@ impl Collation {
 
 /// v7.6.0 — A single FOREIGN KEY constraint. Both column-level
 /// `REFERENCES` and table-level `FOREIGN KEY (...) REFERENCES ...`
-/// parse into this shape — the column-level form has a single-entry
-/// `columns` / `parent_columns`.
+/// parse into this shape — the column-level form has a single-entry `columns` / `parent_columns`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForeignKeyConstraint {
     /// Optional `CONSTRAINT <name>` prefix. Engine ignores the name
@@ -3008,11 +2991,9 @@ pub enum FkAction {
     /// Reject the parent mutation if any child row references it.
     /// SQL spec default; SPG default when no clause is given.
     Restrict,
-    /// Recursively propagate the parent's delete / update to the
-    /// child rows. Same TX.
+    /// Recursively propagate the parent's delete / update to the child rows. Same TX.
     Cascade,
-    /// Set the child FK column(s) to NULL. Requires the FK columns
-    /// to be NULL-able.
+    /// Set the child FK column(s) to NULL. Requires the FK columns to be NULL-able.
     SetNull,
     /// Set the child FK column(s) to their declared DEFAULT.
     /// Requires the child column(s) to have DEFAULT.
@@ -3037,13 +3018,11 @@ pub enum VecEncoding {
     F32,
     /// v6.0.1 SQ8 — per-vector affine 8-bit quantisation. See
     /// `spg_storage::quantize::Sq8Vector` for the math + recall
-    /// envelope (≥ 0.95 on Gaussian / unit-sphere corpora at
-    /// dim ≥ 32).
+    /// envelope (≥ 0.95 on Gaussian / unit-sphere corpora at dim ≥ 32).
     Sq8,
     /// v6.0.3 halfvec — IEEE-754 binary16 (half-precision)
     /// per-element. DDL keyword `HALF` (pgvector convention).
-    /// Bit-exact dequantise to f32 at the storage layer; no
-    /// rerank pass needed for kNN search.
+    /// Bit-exact dequantise to f32 at the storage layer; no rerank pass needed for kNN search.
     F16,
 }
 
@@ -3102,13 +3081,11 @@ pub enum ColumnTypeName {
     /// v7.39 (round 271) — scale widened to u16 alongside the value's.
     /// v7.39 (round 272) — precision too: PG's runs to 1000.
     /// v7.39 (round 273) — the DECLARED scale is signed (-1000..=1000);
-    /// a negative one rounds to tens / hundreds. A VALUE's display scale
-    /// stays unsigned.
+    /// a negative one rounds to tens / hundreds. A VALUE's display scale stays unsigned.
     Numeric(u16, i16),
     /// `DATE` — calendar day, no time-of-day component.
     Date,
-    /// `TIMESTAMP` / `MySQL` `DATETIME` — instant with microsecond
-    /// precision.
+    /// `TIMESTAMP` / `MySQL` `DATETIME` — instant with microsecond precision.
     Timestamp,
     /// v7.9.2 `TIMESTAMPTZ` / `TIMESTAMP WITH TIME ZONE`. SPG
     /// stores all timestamps as UTC microseconds-since-epoch and
@@ -7716,6 +7693,24 @@ impl fmt::Display for PlPgSqlStmtKind {
             } => {
                 write_loop_label(f, label.as_deref())?;
                 writeln!(f, "FOR {var} IN ({query}) LOOP")?;
+                for s in body {
+                    writeln!(f, "  {s};")?;
+                }
+                write_end_loop(f, label.as_deref())
+            }
+            Self::Cursor(c) => write!(f, "{c}"),
+            Self::ForCursor {
+                var,
+                cursor,
+                args,
+                body,
+                label,
+                ..
+            } => {
+                write_loop_label(f, label.as_deref())?;
+                write!(f, "FOR {var} IN {cursor}")?;
+                plpgsql_cursor::write_args(f, args)?;
+                f.write_str(" LOOP\n")?;
                 for s in body {
                     writeln!(f, "  {s};")?;
                 }

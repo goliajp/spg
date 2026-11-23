@@ -2,6 +2,7 @@
 
 use alloc::vec::Vec;
 
+use super::plpgsql_cursor::CursorVar;
 use super::{ParseError, Parser, map_type_ident_to_column_type_name};
 use crate::ast::{FunctionArgType, PlPgSqlDeclare};
 use crate::lexer::Token;
@@ -25,7 +26,13 @@ impl Parser {
             }
             // no type (`x := …`) or `t.col%TYPE`: the local takes the type
             // of the value it is given; `t%ROWTYPE` is the table's row type
-            let ty = if matches!(self.peek(), Token::ColonEq | Token::Eq) {
+            let mut bound = None;
+            let ty = if self.at_cursor_decl() {
+                let decl = self.parse_cursor_decl()?;
+                let ty = FunctionArgType::Raw(alloc::format!("{decl}"));
+                bound = Some(decl);
+                ty
+            } else if matches!(self.peek(), Token::ColonEq | Token::Eq) {
                 // Sentinel: `FunctionArgType::Raw("_infer_")` tells the
                 // downstream declaration walker to type the local by
                 // the runtime type of the default expression.
@@ -108,6 +115,16 @@ impl Parser {
                 )));
             }
             self.advance();
+            let var = match (bound, &ty) {
+                (Some(decl), _) => CursorVar::Bound(alloc::boxed::Box::new(decl)),
+                (None, FunctionArgType::Raw(t))
+                    if t == "_infer_" || t.eq_ignore_ascii_case("refcursor") =>
+                {
+                    CursorVar::Refcursor
+                }
+                _ => CursorVar::Other,
+            };
+            self.plpgsql_vars.push((name.clone(), var));
             out.push(PlPgSqlDeclare {
                 name,
                 ty,

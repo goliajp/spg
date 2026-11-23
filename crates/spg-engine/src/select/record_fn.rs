@@ -164,6 +164,7 @@ fn first_return_next(stmts: &[spg_sql::ast::PlPgSqlStmt]) -> Option<u32> {
         | K::Loop { body, .. }
         | K::ForEach { body, .. }
         | K::ForQuery { body, .. }
+        | K::ForCursor { body, .. }
         | K::ForExecute { body, .. } => first_return_next(body),
         _ => None,
     })

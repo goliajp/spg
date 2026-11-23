@@ -116,6 +116,9 @@ fn unknown_variable(
                 }
                 | K::ForExecute {
                     var, body, label, ..
+                }
+                | K::ForCursor {
+                    var, body, label, ..
                 } => {
                     scope.push((var.to_ascii_lowercase(), false));
                     labelled(

@@ -22,6 +22,26 @@ type At<'a, 'c> = (
     &'a BodyCtx<'c>,
 );
 
+/// Whether an EXIT or CONTINUE jumps: its WHEN is true, or it has none.
+pub(super) fn jump_taken(
+    ctx: &BodyCtx<'_>,
+    (new, old, locals): (
+        Option<&Row<'static>>,
+        Option<&Row<'static>>,
+        &BTreeMap<String, Value<'static>>,
+    ),
+    when: Option<&Expr>,
+) -> Result<bool, TriggerError> {
+    let Some(cond) = when else {
+        return Ok(true);
+    };
+    let (cols, table, params) = (ctx.columns, ctx.table_name, ctx.params);
+    let (dts, into) = (ctx.default_text_search_config, ctx.select_into_resolver);
+    let v = eval_with_new_old_and_locals(cond, new, old, locals, cols, table, params, dts, into)
+        .map_err(|c| ctx.failed(c))?;
+    Ok(matches!(v, Value::Bool(true)))
+}
+
 type Range<'a> = (
     (&'a str, &'a Expr, &'a Expr, bool),
     &'a [PlPgSqlStmt],

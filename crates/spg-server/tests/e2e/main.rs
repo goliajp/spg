@@ -713,6 +713,7 @@ mod e2e_plpgsql_assignment_types_920;
 mod e2e_plpgsql_body_lex_error_920;
 mod e2e_plpgsql_case_920;
 mod e2e_plpgsql_constant_920;
+mod e2e_plpgsql_cursors_920;
 mod e2e_plpgsql_declare_collate_920;
 mod e2e_plpgsql_declare_context_920;
 mod e2e_plpgsql_do_variables_920;

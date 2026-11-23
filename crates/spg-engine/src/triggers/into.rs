@@ -44,7 +44,7 @@ fn refused(ctx: &BodyCtx<'_>, sqlstate: &'static str, message: &str) -> TriggerE
 /// `var` (`x, y` binds each in turn) takes the first of `rows`; with
 /// none, NULL. STRICT wants exactly one row, and a DML statement at most
 /// one.
-fn bind(
+pub(super) fn bind(
     ctx: &BodyCtx<'_>,
     locals: &mut BTreeMap<String, Value<'static>>,
     (var, strict, from): (&str, bool, From),
@@ -76,7 +76,7 @@ fn bind(
 }
 
 /// The rows `stmt` gives, run through the body's query callback.
-fn rows_of(
+pub(super) fn rows_of(
     ctx: &BodyCtx<'_>,
     stmt: &Statement,
 ) -> Result<(Vec<String>, Vec<Vec<Value<'static>>>), TriggerError> {

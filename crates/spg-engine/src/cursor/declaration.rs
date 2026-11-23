@@ -13,11 +13,24 @@ use spg_storage::{Row, Value};
 use super::OpenCursor;
 use crate::{Engine, EngineError};
 
-fn refused(sqlstate: &'static str, message: String) -> EngineError {
+/// What a PL/pgSQL block's savepoint keeps: the catalog, and the names of
+/// the cursors open.
+pub(crate) type BlockSaved = (spg_storage::Catalog, alloc::collections::BTreeSet<String>);
+
+pub(super) fn refused(sqlstate: &'static str, message: String) -> EngineError {
     EngineError::Raised {
         sqlstate: Cow::Borrowed(sqlstate),
         message,
     }
+}
+
+/// The name PostgreSQL gives the `n`th cursor it must name itself.
+pub(crate) fn unnamed_portal(n: u64) -> String {
+    format!("<unnamed portal {n}>")
+}
+
+pub(super) fn in_use(name: &str) -> EngineError {
+    refused("42P03", format!("cursor \"{name}\" already in use"))
 }
 
 /// `Some(false)` for NO SCROLL, which a backward FETCH is refused from; a
@@ -106,6 +119,24 @@ fn writes_in_with(s: &SelectStatement) -> bool {
 }
 
 impl Engine {
+    pub(crate) fn block_savepoint(&self) -> BlockSaved {
+        let open = self.sess().cursors.keys().cloned().collect();
+        (self.active_catalog().clone(), open)
+    }
+
+    pub(crate) fn roll_block_back(&mut self, (catalog, open): BlockSaved) {
+        *self.active_catalog_mut() = catalog;
+        self.sess_mut().cursors.retain(|n, _| open.contains(n));
+    }
+
+    /// A statement that ran a routine is over: outside a block, the
+    /// cursors the routine left open go with it.
+    pub(crate) fn close_routine_cursors(&mut self) {
+        if self.sess().routine_depth == 0 && self.own_open_tx().is_none() {
+            self.sess_mut().cursors.retain(|_, c| c.hold);
+        }
+    }
+
     /// COMMIT boundary: non-HOLD cursors close; WITH HOLD ones become held
     /// (they now survive later ROLLBACKs too).
     pub(crate) fn cursors_on_commit(&mut self) {

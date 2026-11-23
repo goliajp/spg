@@ -755,6 +755,7 @@ mod not_null;
 mod object_grants;
 mod partition_bounds;
 mod plpgsql_case;
+mod plpgsql_cursor;
 mod plpgsql_declare;
 mod plpgsql_diagnostics;
 mod plpgsql_foreach;
@@ -842,6 +843,8 @@ struct Parser {
     /// a PL/pgSQL body's text and its tokens' offsets, for a statement's
     /// source (`PlPgSqlStmt::text`)
     body_src: Option<(String, Vec<usize>)>,
+    /// the PL/pgSQL variables in scope, as a cursor statement sees them
+    plpgsql_vars: Vec<(String, plpgsql_cursor::CursorVar)>,
     /// v7.39 (round 274) — the session's dialect, carried by the same
     /// signal that drives string-literal escaping: `SET sql_mode` (only
     /// MySQL clients and mysqldump preambles emit it) turns it on,
@@ -998,6 +1001,7 @@ impl Parser {
             mysql_binary: None,
             body_lines: Vec::new(),
             body_src: None,
+            plpgsql_vars: Vec::new(),
         }
     }
 
@@ -1760,8 +1764,7 @@ impl Parser {
     /// 9.0.1 (C9) — the relation's key AND whether the client wrote a
     /// schema: `t` and `public.t` have one key, and only the second names
     /// `public`'s relation when another schema on the path holds a `t`. A
-    /// written catalog schema stays in the key (`pg_catalog\0t`): it is
-    /// not `public`.
+    /// written catalog schema stays in the key (`pg_catalog\0t`): it is not `public`.
     fn expect_relation_ref(&mut self) -> Result<(String, bool), ParseError> {
         Ok(match self.relation_parts()? {
             (None, name) => (name, false),
@@ -1801,8 +1804,7 @@ impl Parser {
     }
 
     /// One identifier, keyword-or-not, with no qualifier handling. The
-    /// inner half of [`Parser::expect_ident_like`], so the two agree on
-    /// what an identifier is.
+    /// inner half of [`Parser::expect_ident_like`], so the two agree on what an identifier is.
     fn expect_one_ident(&mut self) -> Result<String, ParseError> {
         match self.advance() {
             Token::Ident(s) | Token::QuotedIdent(s) => Ok(s),
@@ -1821,8 +1823,7 @@ impl Parser {
     fn parse_one_statement(&mut self) -> Result<Statement, ParseError> {
         // v7.14.0 — empty / comment-only / semicolon-only input (after the lexer strips line +
         // block + MySQL conditional comments) lands as Statement::Empty. pg_dump and mysqldump emit
-        // several wrappers that
-        // collapse to nothing after stripping (`/*!40101 SET …
+        // several wrappers that collapse to nothing after stripping (`/*!40101 SET …
         // */;`, blank lines between statements); the engine
         // returns CommandOk no-op so the dump loads cleanly.
         if matches!(self.peek(), Token::Eof | Token::Semicolon) {
@@ -1924,8 +1925,7 @@ impl Parser {
             // v7.37.17 (17.6 siblings) — a statement opening with a
             // parenthesized query group: `(SELECT … UNION …)
             // INTERSECT …`. parse_bare_select's group arm consumes
-            // the parens; the select parser handles the outer chain
-            // and tail.
+            // the parens; the select parser handles the outer chain and tail.
             Token::LParen
                 if matches!(
                     self.tokens.get(self.pos + 1),
@@ -2165,8 +2165,7 @@ impl Parser {
                                     };
                                 }
                             } else {
-                                // VERBOSE / SUMMARY take optional ON/OFF;
-                                // consume if present.
+                                // VERBOSE / SUMMARY take optional ON/OFF; consume if present.
                                 if matches!(self.peek(), Token::On) {
                                     self.advance();
                                 } else if let Token::Ident(v) | Token::QuotedIdent(v) =
@@ -2320,8 +2319,7 @@ impl Parser {
                         before,
                     });
                 }
-                // `COPY t FROM '<path>'`: the file endpoint; FROM STDIN's data
-                // arrives out of band
+                // `COPY t FROM '<path>'`: the file endpoint; FROM STDIN's data arrives out of band
                 if matches!(self.peek(), Token::From)
                     && matches!(self.tokens.get(self.pos + 1), Some(Token::String(_)))
                 {
@@ -2547,8 +2545,7 @@ impl Parser {
                     // v7.37.17 (17.6 sibling) — SHOW ALL. ALL is
                     // reserved (used in aggregate function calls);
                     // recognise it here so the parser dispatches
-                    // to ShowParameter("all") — the engine returns
-                    // the curated parameter inventory.
+                    // to ShowParameter("all") — the engine returns the curated parameter inventory.
                     Token::All => "all".to_string(),
                     // v7.38.18 (C12) — `SHOW COUNT(*) WARNINGS`, MySQL's
                     // spelling for the size of the diagnostics area.
@@ -2602,12 +2599,10 @@ impl Parser {
                     // v7.17.0 Phase 3.P0-59 — MySQL `SHOW CREATE
                     // TABLE <t>` returns a 2-column row: (Table,
                     // Create Table). mysqldump emits this for every
-                    // table at scrape time; without it the dump
-                    // round-trip stalls.
+                    // table at scrape time; without it the dump round-trip stalls.
                     // v7.17.0 Phase 3.P0-60 — MySQL `SHOW INDEXES
                     // FROM <t>` (also spelled `SHOW INDEX` and
-                    // `SHOW KEYS`). admin / mysqldump probes use
-                    // it to list per-table indexes.
+                    // `SHOW KEYS`). admin / mysqldump probes use it to list per-table indexes.
                     "indexes" | "index" | "keys" => {
                         if !matches!(self.peek(), Token::From) {
                             return Err(self.err(format!(
@@ -2621,8 +2616,7 @@ impl Parser {
                     }
                     // v7.17.0 Phase 3.P0-61 — MySQL `SHOW STATUS` /
                     // `SHOW VARIABLES`. Both return a 2-column row
-                    // set listing server-side state; clients probe
-                    // them at connect time.
+                    // set listing server-side state; clients probe them at connect time.
                     "status" => Ok(Statement::ShowStatus),
                     "variables" => {
                         // r1067 — `SHOW VARIABLES LIKE 'pat'`.
@@ -2643,8 +2637,7 @@ impl Parser {
                     // v7.17.0 Phase 3.P0-62 — MySQL `SHOW PROCESSLIST`.
                     "processlist" => Ok(Statement::ShowProcesslist),
                     "create" => {
-                        // SHOW CREATE TABLE / VIEW / DATABASE — only
-                        // TABLE is supported in v7.17.
+                        // SHOW CREATE TABLE / VIEW / DATABASE — only TABLE is supported in v7.17.
                         let kind = match self.advance() {
                             Token::Ident(s) | Token::QuotedIdent(s) => s,
                             Token::Table => "table".to_string(),
@@ -2665,13 +2658,11 @@ impl Parser {
                     // v7.17.0 Phase 3.P0-58 — MySQL `SHOW DATABASES`
                     // (and `SHOW SCHEMAS` alias). The mysql client uses
                     // it to populate the database selector at connect
-                    // time; without it `mysql -p` errors before the
-                    // first user query.
+                    // time; without it `mysql -p` errors before the first user query.
                     "databases" | "schemas" => Ok(Statement::ShowDatabases),
                     // v6.1.3 — PUBLICATIONS plural is NOT a reserved
                     // keyword on its own; it lands here as a bare
-                    // ident. Returning all publications + their
-                    // scope summary.
+                    // ident. Returning all publications + their scope summary.
                     "publications" => Ok(Statement::ShowPublications),
                     // v6.1.4 — same shape for SUBSCRIPTIONS plural.
                     "subscriptions" => Ok(Statement::ShowSubscriptions),
@@ -2710,8 +2701,7 @@ impl Parser {
                     // spelling of the login identity. `session` is a bare
                     // ident, so the statement ended there and `AUTHORIZATION`
                     // was a syntax error; the engine already knows the
-                    // answer, as `SELECT session_user` on the same
-                    // connection shows.
+                    // answer, as `SELECT session_user` on the same connection shows.
                     "session"
                         if matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("authorization")) =>
                     {
@@ -6242,6 +6232,7 @@ impl Parser {
         label: Option<String>,
     ) -> Result<PlPgSqlBlock, ParseError> {
         // v7.12.6 — optional DECLARE prelude.
+        let vars = self.plpgsql_vars.len();
         let declarations = if matches!(
             self.peek(),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("declare")
@@ -6289,6 +6280,7 @@ impl Parser {
                 self.peek()
             )));
         }
+        self.plpgsql_vars.truncate(vars);
         self.advance();
         if let Token::Ident(end_label) | Token::QuotedIdent(end_label) = self.peek().clone() {
             self.advance();
@@ -6496,6 +6488,12 @@ impl Parser {
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("case")) {
             self.advance();
             return self.parse_plpgsql_case();
+        }
+        if let Some(stmt) = self.try_parse_cursor_stmt()? {
+            return Ok(stmt);
+        }
+        if let Some(stmt) = self.try_parse_for_cursor(label.as_deref())? {
+            return Ok(stmt);
         }
         // FOR <var> IN EXECUTE <string_expr> LOOP
         if matches!(self.peek(), Token::For)

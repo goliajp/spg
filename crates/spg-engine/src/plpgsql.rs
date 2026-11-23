@@ -141,8 +141,7 @@ impl Engine {
         let trace = triggers::Trace::checked(routine, &find);
         // the engine error a statement failed with: an error no handler
         // caught leaves the DO with the SQLSTATE and message the statement
-        // itself would have had, and a wait (`LockWouldBlock`) reaches the
-        // host as a wait
+        // itself would have had, and a wait (`LockWouldBlock`) reaches the host as a wait
         let failed_with: core::cell::RefCell<Option<EngineError>> = core::cell::RefCell::new(None);
         let failed = |e: EngineError| {
             let out = errors::sql_error("DO", &e);
@@ -214,11 +213,11 @@ impl Engine {
             let mut eng = engine_cell.borrow_mut();
             match step {
                 triggers::BlockSavepoint::Take => {
-                    block_saved.borrow_mut().push(eng.active_catalog().clone());
+                    block_saved.borrow_mut().push(eng.block_savepoint());
                 }
                 triggers::BlockSavepoint::RollBack => {
-                    if let Some(c) = block_saved.borrow_mut().pop() {
-                        *eng.active_catalog_mut() = c;
+                    if let Some(saved) = block_saved.borrow_mut().pop() {
+                        eng.roll_block_back(saved);
                     }
                     *failed_with.borrow_mut() = None;
                 }
@@ -243,6 +242,7 @@ impl Engine {
         engine_cell.borrow_mut().sess_mut().routine_depth += 1;
         let outcome = run(&hooks);
         engine_cell.borrow_mut().sess_mut().routine_depth -= 1;
+        engine_cell.borrow_mut().close_routine_cursors();
         // the notices the body raised come before its error, as PG sends them
         engine_cell.borrow_mut().drain_raise_sink(raise_sink);
         let e = match outcome {

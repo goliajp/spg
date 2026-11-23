@@ -79,6 +79,7 @@ pub(crate) fn misplaced_jump(
                 | K::ForEach { body, label, .. }
                 | K::ForRange { body, label, .. }
                 | K::ForQuery { body, label, .. }
+                | K::ForCursor { body, label, .. }
                 | K::ForExecute { body, label, .. } => {
                     let was = core::mem::replace(&mut at.in_loop, true);
                     let mark = at.labels.len();
