@@ -73,6 +73,7 @@ pub mod copy_from;
 mod copy_triggers;
 pub mod cost_counters;
 mod cte_namesakes;
+mod cumulative;
 mod cursor;
 mod database_size;
 mod ddl;
@@ -1410,8 +1411,8 @@ pub(crate) struct MaintenanceStats {
     pub(crate) total_autovacuum_us: u64,
     pub(crate) total_analyze_us: u64,
     pub(crate) total_autoanalyze_us: u64,
-    /// An operator's VACUUM; the daemon's stamp lives on the table.
     pub(crate) last_vacuum_us: Option<i64>,
+    pub(crate) last_autovacuum_us: Option<i64>,
     pub(crate) last_analyze_us: Option<i64>,
     pub(crate) mod_since_analyze: u64,
     pub(crate) ins_since_vacuum: u64,
@@ -1796,8 +1797,7 @@ pub struct AuditRow {
 
 /// v6.5.3 — chain-table provider + verifier. spg-server registers
 /// fn pointers that snapshot / verify the audit log. `verify`
-/// returns `(verified_count, broken_at_seq)` — `broken_at_seq` is
-/// `-1` on a clean chain.
+/// returns `(verified_count, broken_at_seq)` — `broken_at_seq` is `-1` on a clean chain.
 pub type AuditChainProvider = fn() -> Vec<AuditRow>;
 pub type AuditVerifier = fn() -> (i64, i64);
 
@@ -1931,8 +1931,7 @@ impl Engine {
     /// The current per-row visibility snapshot for in-engine scans: the
     /// live writer-version cursor and active-writer set; readers built from this
     /// Snapshot see committed state through the moment of capture
-    /// and DO NOT observe uncommitted writes still inside
-    /// `active_writer_versions`.
+    /// and DO NOT observe uncommitted writes still inside `active_writer_versions`.
     ///
     /// Under REPEATABLE READ or SERIALIZABLE, the snapshot the transaction
     /// took at BEGIN; under READ COMMITTED, a fresh one per call.

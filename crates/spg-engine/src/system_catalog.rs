@@ -2801,10 +2801,9 @@ pub(crate) fn synth_pg_stat_user_tables(
             big(m.ins_since_vacuum),
             // v7.39 (pg_stat knife C) — PG's four maintenance stamps. 9.0.5 — `last_vacuum` is an
             // operator's `VACUUM <table>`, which used to stamp `last_autovacuum` instead, so a
-            // manual vacuum was reported as the daemon's work and this column was NULL whatever
-            // anyone did. SPG runs no autoanalyze daemon, so that one stays NULL.
+            // manual vacuum was reported as the daemon's. SPG runs no autoanalyze daemon: NULL.
             m.last_vacuum_us.map_or(Value::Null, Value::Timestamp),
-            t.last_autovacuum().map_or(Value::Null, Value::Timestamp),
+            m.last_autovacuum_us.map_or(Value::Null, Value::Timestamp),
             m.last_analyze_us.map_or(Value::Null, Value::Timestamp),
             Value::Null, // last_autoanalyze
             big(m.vacuum_count),
@@ -2964,7 +2963,8 @@ pub(crate) fn synth_pg_stat_database(
         Value::BigInt(0), // sessions_killed
         Value::BigInt(0), // parallel_workers_to_launch
         Value::BigInt(0), // parallel_workers_launched
-        Value::Null,      // stats_reset (never reset)
+        eng.statistics_reset_at()
+            .map_or(Value::Null, Value::Timestamp),
     ])];
     (schema, rows)
 }

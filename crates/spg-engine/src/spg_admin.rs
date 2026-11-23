@@ -1381,9 +1381,6 @@ impl Engine {
             if let Some(t) = self.world.catalog.get_by_key_mut(&name) {
                 let report = t.vacuum(oldest_active, false);
                 crate::rel_estimates::measure_vacuumed(t, report.rows_reclaimed > 0);
-                if let Some(us) = now_us {
-                    t.stamp_autovacuum(us);
-                }
                 crate::bump_counter!(AUTOVACUUM_FIRE_COUNT);
                 vacuumed += 1;
             }
@@ -1448,9 +1445,6 @@ impl Engine {
         if let Some(t) = self.world.catalog.get_mut(table_name) {
             let report = t.vacuum(oldest_active, false);
             crate::rel_estimates::measure_vacuumed(t, report.rows_reclaimed > 0);
-            if let Some(us) = now_us {
-                t.stamp_autovacuum(us);
-            }
             crate::bump_counter!(AUTOVACUUM_FIRE_COUNT);
         }
         self.note_the_base_was_vacuumed(1);

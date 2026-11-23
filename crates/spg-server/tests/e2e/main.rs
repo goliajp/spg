@@ -223,6 +223,7 @@ mod e2e_cte_qualified_namesakes_920;
 mod e2e_cte_session_920;
 mod e2e_cte_write_copy_tx_920;
 mod e2e_cte_write_visibility_920;
+mod e2e_cumulative_stats_920;
 mod e2e_current_of_920;
 mod e2e_cursor_as_its_query_920;
 mod e2e_cursor_isolation_round321;

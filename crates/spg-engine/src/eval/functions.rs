@@ -2123,13 +2123,19 @@ fn apply_builtin_arms(
         | ids::binary_upgrade_set_record_init_privs
         | ids::binary_upgrade_set_missing_value
         | ids::binary_upgrade_create_empty_extension => Ok(Value::Void),
-        // v7.37.17 (17.6 siblings) — pg_stat_reset* family. Returns void (NULL) — monitoring /
-        // admin dashboards call these on schedule to reset counters. SPG's counters are session-
-        // scoped and reset on Engine::new() today; a real reset arm that clears query_stats +
-        // storage counters queues with v7.38 observability epic.
-        ids::pg_stat_reset
-        | ids::pg_stat_reset_shared
-        | ids::pg_stat_reset_single_table_counters
+        ids::pg_stat_reset | ids::pg_stat_reset_single_table_counters => {
+            match (ctx.engine, args) {
+                (Some(e), []) => e.reset_cumulative_statistics(),
+                (Some(e), [oid]) => {
+                    if let Some(oid) = oid_arg(Some(oid)) {
+                        e.reset_relation_statistics(oid);
+                    }
+                }
+                _ => {}
+            }
+            Ok(Value::Void)
+        }
+        ids::pg_stat_reset_shared
         | ids::pg_stat_reset_single_function_counters
         | ids::pg_stat_reset_slru
         | ids::pg_stat_reset_replication_slot
@@ -5020,8 +5026,7 @@ fn apply_builtin_arms(
             }
         }
         // v7.37.17 (17.6 siblings) — PG 16+ array_shuffle(arr)
-        // returns a randomly-permuted copy. Fisher-Yates using the
-        // internal prng_next_u64 splitter.
+        // returns a randomly-permuted copy. Fisher-Yates using the internal prng_next_u64 splitter.
         ids::array_shuffle => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_shuffle"), types: arg_type_list(args) });
@@ -5191,8 +5196,7 @@ fn apply_builtin_arms(
         }
         // v7.37.17 (17.6 siblings) — array_replace(arr, from, to)
         // returns the array with every occurrence of `from` replaced
-        // with `to`. NULL passthrough on NULL array. NULL from
-        // replaces NULL items with to.
+        // with `to`. NULL passthrough on NULL array. NULL from replaces NULL items with to.
         ids::array_replace => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("array_replace"), types: arg_type_list(args) });
@@ -5241,8 +5245,7 @@ fn apply_builtin_arms(
             };
             // Same IS NOT DISTINCT FROM element match as array_position,
             // across every element type — a NULL search value collects the
-            // positions of NULL elements (PG allows it here, unlike some
-            // array functions).
+            // positions of NULL elements (PG allows it here, unlike some array functions).
             let mut hits: alloc::vec::Vec<Option<i32>> = alloc::vec::Vec::new();
             for i in 0..len {
                 let elem = array_element_at(&args[0], i).unwrap_or(Value::Null);
@@ -5287,8 +5290,7 @@ fn apply_builtin_arms(
                 });
             };
             // An absent upper bound runs to the end of the SOURCE, which
-            // is what PG's `arr[2:] = ARRAY[9,9]` does (probed: `{1,2,3}`
-            // becomes `{1,9,9}`).
+            // is what PG's `arr[2:] = ARRAY[9,9]` does (probed: `{1,2,3}` becomes `{1,9,9}`).
             let hi = match bound(&args[2])? {
                 Some(h) => h,
                 None => lo + i64::try_from(src_len).unwrap_or(0) - 1,
@@ -5483,8 +5485,7 @@ fn apply_builtin_arms(
         // text casts; these are the PG constructor forms
         // int4range(lo, hi [, bounds]) etc. NULL bounds are
         // unbounded; equal bounds without '[]' inclusivity collapse
-        // to the empty range (PG canonical). Element coercion
-        // matches parse_range_element's shapes.
+        // to the empty range (PG canonical). Element coercion matches parse_range_element's shapes.
         ids::int4range | ids::int8range | ids::numrange | ids::daterange | ids::tsrange | ids::tstzrange => {
             if !matches!(args.len(), 2 | 3) {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
@@ -5550,8 +5551,7 @@ fn apply_builtin_arms(
                         scale: 0,
                      kind: spg_storage::NumericKind::Finite }),
                     // Float literals (numrange(1.1, 2.2)) route
-                    // through the range-element text parse so the
-                    // Numeric scale matches the lexeme.
+                    // through the range-element text parse so the Numeric scale matches the lexeme.
                     (K::Num, Value::Float(f)) => Some(
                         crate::conversions::parse_range_element(
                             &alloc::format!("{f}"),
@@ -5755,8 +5755,7 @@ fn apply_builtin_arms(
             Ok(Value::IntArray(subs))
         }
         // v7.37.17 (17.6 siblings) — PG 14+ trim_array(arr, n) removes
-        // the last n elements. Errors like PG when n is negative or
-        // exceeds the array length.
+        // the last n elements. Errors like PG when n is negative or exceeds the array length.
         ids::trim_array => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("trim_array"), types: arg_type_list(args) });
@@ -5814,8 +5813,7 @@ fn apply_builtin_arms(
         // values ≤ 0 clamp into the string (i.e. effective start is
         // adjusted so the window still begins at index 1 — but
         // `length` is reduced by the clipped prefix). A NULL arg
-        // makes the result NULL. Out-of-range windows return an
-        // empty value, not NULL.
+        // makes the result NULL. Out-of-range windows return an empty value, not NULL.
         // "mid" is the MySQL alias for 3-arg substring.
         ids::substring | ids::substr | ids::mid => {
             if !matches!(args.len(), 2 | 3) {
@@ -6203,8 +6201,7 @@ fn apply_builtin_arms(
                 // `utf8mb4_uca1400_ai_ci`, which is MARIADB's default:
                 // SPG reports itself as MySQL and answered a name MySQL
                 // does not have. Measured against 9.7.2, which answers
-                // its own default here and in `@@collation_connection`
-                // — one value, from one place.
+                // its own default here and in `@@collation_connection` — one value, from one place.
                 crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION
             } else {
                 "binary"
@@ -6372,8 +6369,7 @@ fn apply_builtin_arms(
         // v7.37.17 (17.6 siblings) — PG 14+ date_bin(stride, ts, origin)
         // "bins" ts to the nearest lower multiple of stride from
         // origin. Real implementation: compute integer micros
-        // between ts and origin, divide by stride, multiply back,
-        // add to origin.
+        // between ts and origin, divide by stride, multiply back, add to origin.
         ids::date_bin => {
             if args.len() != 3 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("date_bin"), types: arg_type_list(args) });
@@ -6702,8 +6698,7 @@ fn apply_builtin_arms(
                     Ok(Value::Int((i64::from(days) + 3).rem_euclid(7) as i32))
                 }
                 // v7.39 (round 378) — WEEK(date [, mode]) honours the full
-                // 0..7 mode set; SPG previously ignored the mode and always
-                // computed mode 0.
+                // 0..7 mode set; SPG previously ignored the mode and always computed mode 0.
                 "week" => {
                     let mode = match args.get(1) {
                         Some(Value::Int(n)) => *n as u32,
@@ -6718,8 +6713,7 @@ fn apply_builtin_arms(
                 _ => unreachable!(),
             }
         }
-        // MySQL bare time-component accessors — hour / minute /
-        // second on time text or timestamps.
+        // MySQL bare time-component accessors — hour / minute / second on time text or timestamps.
         ids::hour | ids::minute | ids::second => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });

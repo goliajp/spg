@@ -526,8 +526,7 @@ impl Engine {
         m.ins_since_vacuum = m.ins_since_vacuum.saturating_add(ins);
     }
 
-    /// 9.0.5 — one VACUUM over `table` finished. `auto` separates the
-    /// daemon's from an operator's, which PostgreSQL counts apart.
+    /// 9.0.5 — a VACUUM over `table` finished, `auto` the daemon's, counted apart as on PG.
     pub(crate) fn note_vacuum(&mut self, table: &str, at_us: i64, took_us: u64, auto: bool) {
         let mut maintenance = self.shared.table_maintenance_stats.lock();
         let m = maintenance
@@ -537,6 +536,7 @@ impl Engine {
         if auto {
             m.autovacuum_count = m.autovacuum_count.saturating_add(1);
             m.total_autovacuum_us = m.total_autovacuum_us.saturating_add(took_us);
+            m.last_autovacuum_us = Some(at_us);
         } else {
             m.vacuum_count = m.vacuum_count.saturating_add(1);
             m.total_vacuum_us = m.total_vacuum_us.saturating_add(took_us);

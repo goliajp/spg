@@ -67,6 +67,8 @@ pub(crate) struct Shared {
     pub(crate) stat_tup_inserted: AtomicU64,
     pub(crate) stat_tup_updated: AtomicU64,
     pub(crate) stat_tup_deleted: AtomicU64,
+    /// When these were last reset; 0 when they never were.
+    pub(crate) stats_reset: core::sync::atomic::AtomicI64,
     /// v7.39 (round 192) — per-table DML counters for
     /// `pg_stat_user_tables` (n_tup_ins / n_tup_upd / n_tup_del).
     /// Non-transactional, like PostgreSQL's stats collector: a

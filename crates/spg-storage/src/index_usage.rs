@@ -27,6 +27,23 @@ impl IndexUsage {
             .store(crate::statement_micros(), Ordering::Relaxed);
     }
 
+    /// Scans, rows and the last time, to be read back by [`Self::set`].
+    #[must_use]
+    pub fn values(&self) -> [i64; 3] {
+        let n = |c: &AtomicU64| i64::try_from(c.load(Ordering::Relaxed)).unwrap_or(i64::MAX);
+        let last = self.last_scan_us.load(Ordering::Relaxed);
+        [n(&self.scans), n(&self.tuples), last]
+    }
+
+    /// What is missing is 0.
+    pub fn set(&self, v: &[i64]) {
+        let at = |i: usize| v.get(i).copied().unwrap_or(0);
+        let n = |i| u64::try_from(at(i)).unwrap_or(0);
+        self.scans.store(n(0), Ordering::Relaxed);
+        self.tuples.store(n(1), Ordering::Relaxed);
+        self.last_scan_us.store(at(2), Ordering::Relaxed);
+    }
+
     #[must_use]
     pub fn scans(&self) -> u64 {
         self.scans.load(Ordering::Relaxed)

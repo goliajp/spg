@@ -53,16 +53,6 @@ impl Table {
         &mut self.estimates
     }
 
-    /// When the daemon last vacuumed this table, in Unix microseconds.
-    #[must_use]
-    pub fn last_autovacuum(&self) -> Option<i64> {
-        self.last_autovacuum_us
-    }
-
-    pub fn stamp_autovacuum(&mut self, unix_us: i64) {
-        self.last_autovacuum_us = Some(unix_us);
-    }
-
     /// Rows no committed deletion has removed.
     #[must_use]
     pub fn live_row_count(&self) -> u64 {

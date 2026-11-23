@@ -360,8 +360,7 @@ pub enum DataType {
     /// `IntervalSpan { months, days, micros }`. PG wire OID 1187
     /// (`_interval`). Catalog tag 35 + per-cell body
     /// `[u16 count][per elem: u8 null + (if non-null) 16-byte
-    /// interval body in LE PG-byte-equal field order]`.
-    /// FILE_VERSION 48+.
+    /// interval body in LE PG-byte-equal field order]`. FILE_VERSION 48+.
     IntervalArray,
     /// v7.37.5 γ — full PG array-of-scalar family. Catalog tags
     /// 36..48; wire OIDs from PG `pg_type.dat`. Per-element body
@@ -391,8 +390,7 @@ pub enum DataType {
     /// kind, `RangeKind` naming which. Wire OIDs: int4multirange=4451, int8multirange=4537,
     /// nummultirange=4536, tsmultirange=4533, tstzmultirange=4534,
     /// datemultirange=4535. Catalog tag 49 + 1-byte RangeKind on
-    /// the dense type-tag side. FILE_VERSION 48+ (same window as
-    /// β/γ, no separate bump).
+    /// the dense type-tag side. FILE_VERSION 48+ (same window as β/γ, no separate bump).
     Multirange(RangeKind),
     /// v7.37.5 ε — PG geometry scalar family. Mirrors PG's seven
     /// builtin geometric types one-for-one. Body shapes (LE):
@@ -418,8 +416,7 @@ pub enum DataType {
     ///   Macaddr  = 6 B fixed                                      OID 829
     ///   Macaddr8 = 8 B fixed (EUI-64)                             OID 774
     /// Catalog tags 57-60. FILE_VERSION 48+. `family = 4` is IPv4
-    /// (uses the first 4 bytes of the 16-B addr slot, rest 0);
-    /// `family = 6` is IPv6 (full 16 B).
+    /// (uses the first 4 bytes of the 16-B addr slot, rest 0); `family = 6` is IPv6 (full 16 B).
     Inet,
     Cidr,
     Macaddr,
@@ -432,8 +429,7 @@ pub enum DataType {
     ///   Bit         OID 1560 (fixed-length, but SPG carries the
     ///                         length per cell — column declaration
     ///                         `BIT(n)` constrains at coerce time)
-    ///   BitVarying  OID 1562 (variable-length, declared as `VARBIT`)
-    /// Catalog tags 61-62.
+    ///   BitVarying  OID 1562 (variable-length, declared as `VARBIT`) Catalog tags 61-62.
     /// v7.39 (round 281) — `BIT(n)`: a FIXED-length bit string. `0`
     /// means the type was written without a typmod, which PG treats as
     /// `bit(1)`. Column assignment requires the length to match
@@ -447,8 +443,7 @@ pub enum DataType {
     /// the wire OID (142) differs. Catalog tag 63.
     Xml,
     /// v7.37.5 ζ-A — PG `"char"` (the internal single-byte type,
-    /// distinct from `CHAR(n)` / `BPCHAR`). Body = 1 byte raw.
-    /// OID 18. Catalog tag 64.
+    /// distinct from `CHAR(n)` / `BPCHAR`). Body = 1 byte raw. OID 18. Catalog tag 64.
     Char1,
     /// v7.37.5 ζ-A — `MONEY[]`. Body = `[u16 count][per elem: u8 null
     /// + (non-null) i64 LE cents]`. OID 791. Catalog tag 65.
@@ -458,12 +453,10 @@ pub enum DataType {
     /// Catalog FILE_VERSION 20+. Storage shape is row-codec
     /// tag 22; the schema-agnostic `write_value` path emits tag
     /// 18. Literal: `'foo:1 bar:2,3'::tsvector` (PG external
-    /// form). G-CRIT-3 entry — v7.12.0 only ships the type +
-    /// codec; matching `@@` lands in v7.12.2.
+    /// form). G-CRIT-3 entry — v7.12.0 only ships the type + codec; matching `@@` lands in v7.12.2.
     TsVector,
     /// v7.12.0: PG `tsquery` — parse tree of lexemes joined by
-    /// `&` `|` `!` and phrase operators. PG wire OID 3615.
-    /// Catalog FILE_VERSION 20+.
+    /// `&` `|` `!` and phrase operators. PG wire OID 3615. Catalog FILE_VERSION 20+.
     TsQuery,
     /// v7.17.0: PG `uuid` — 128-bit identifier stored as
     /// `Value::Uuid([u8; 16])`. PG wire OID 2950. Canonical
@@ -472,8 +465,7 @@ pub enum DataType {
     /// forms (`{xxxx…}`). Catalog FILE_VERSION 36+; tag 24 on
     /// the dense type-tag side, tag 20 on the schema-agnostic
     /// value side. The drop-in PG/MySQL surface for Django /
-    /// Rails / Hibernate "id UUID PRIMARY KEY DEFAULT
-    /// gen_random_uuid()" default-PK pattern.
+    /// Rails / Hibernate "id UUID PRIMARY KEY DEFAULT gen_random_uuid()" default-PK pattern.
     Uuid,
     /// v7.17.0 Phase 3.P0-32: PG `time` (without time zone) — i64
     /// microseconds since 00:00:00. PG wire OID 1083. Display:
@@ -522,24 +514,20 @@ pub enum DataType {
     /// 26 on the schema-agnostic value side. The contrib OID is
     /// installation-dependent in real PG; SPG advertises it via
     /// dynamic lookup, falling back to TEXT (OID 25) on the wire
-    /// when the installed `hstore` extension hasn't claimed an
-    /// OID yet.
+    /// when the installed `hstore` extension hasn't claimed an OID yet.
     Hstore,
     /// v7.17.0 Phase 3.P0-40: PG `int[][]` — 2-dimensional INT
     /// matrix. Storage: row-major Vec<Vec<Option<i32>>>. All
     /// rows must share the same column count. Wire OID 1007
     /// (same as INT[]; the dimension count travels in the data
     /// header, not the OID). Catalog FILE_VERSION 45+; tag 31
-    /// on the dense type-tag side, tag 27 on the schema-agnostic
-    /// value side.
+    /// on the dense type-tag side, tag 27 on the schema-agnostic value side.
     IntArray2D,
     /// v7.17.0 Phase 3.P0-40: PG `bigint[][]` — 2-dimensional
-    /// BIGINT matrix. Storage / OID / tags mirror IntArray2D.
-    /// Tag 32 dense, tag 28 schema-agnostic.
+    /// BIGINT matrix. Storage / OID / tags mirror IntArray2D. Tag 32 dense, tag 28 schema-agnostic.
     BigIntArray2D,
     /// v7.17.0 Phase 3.P0-40: PG `text[][]` — 2-dimensional TEXT
-    /// matrix. Storage: row-major Vec<Vec<Option<String>>>.
-    /// Tag 33 dense, tag 29 schema-agnostic.
+    /// matrix. Storage: row-major Vec<Vec<Option<String>>>. Tag 33 dense, tag 29 schema-agnostic.
     TextArray2D,
     /// v7.39 (read01 round 75) — `bool[][]`. BOOL is the ONE element type whose
     /// ARRAY rendering differs from its scalar one (`t` vs `true`), so a
@@ -551,8 +539,7 @@ pub enum DataType {
 }
 
 /// v7.17.0 Phase 3.P0-38 — pins the element type of a range value
-/// or column. Wire OIDs: Int4=3904, Int8=3926, Num=3906,
-/// Ts=3908, TsTz=3910, Date=3912.
+/// or column. Wire OIDs: Int4=3904, Int8=3926, Num=3906, Ts=3908, TsTz=3910, Date=3912.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RangeKind {
     Int4,
@@ -784,8 +771,7 @@ impl IntervalKind {
     /// that has to decide what infinity means there -- and still write
     /// sixteen bytes on disk and on the wire. No finite interval reaches
     /// the triple: PostgreSQL reserves it, so no value PostgreSQL ever
-    /// produced holds it either, and a file written before this version
-    /// cannot contain one.
+    /// produced holds it either, and a file written before this version cannot contain one.
     #[must_use]
     pub const fn from_fields(months: i32, days: i32, micros: i64) -> Self {
         if micros == i64::MAX && days == i32::MAX && months == i32::MAX {
@@ -797,8 +783,7 @@ impl IntervalKind {
         }
     }
 
-    /// The three fields this kind is written as. `Finite` hands back
-    /// what it was given.
+    /// The three fields this kind is written as. `Finite` hands back what it was given.
     #[must_use]
     pub const fn to_fields(self, months: i32, days: i32, micros: i64) -> (i32, i32, i64) {
         match self {
@@ -921,8 +906,7 @@ pub enum Value<'arena> {
         ///
         /// PostgreSQL 17 gave `interval` an infinite value and SPG had
         /// none, so `'infinity'::interval` was refused outright and the
-        /// subtraction error the ledger described was one symptom of
-        /// that, not the defect.
+        /// subtraction error the ledger described was one symptom of that, not the defect.
         ///
         /// A field beside the numbers rather than a sentinel inside
         /// them, which is the shape `Value::Numeric` already uses for
@@ -940,21 +924,18 @@ pub enum Value<'arena> {
     /// v7.10.4 `BYTEA` — raw binary blob. Equality is byte-wise.
     /// Layout matches `Text`'s length-prefixed shape (`[u32 LE
     /// len][bytes]`) under tag 18; the engine accepts PG hex
-    /// literals (`'\xDEADBEEF'`) and escape literals at the
-    /// coercion boundary.
+    /// literals (`'\xDEADBEEF'`) and escape literals at the coercion boundary.
     Bytes(Cow<'arena, [u8]>),
     /// v7.10.9 `TEXT[]` — single-dimension TEXT array with
     /// optional NULL elements. Equality is element-wise. PG's
     /// NULL-element comparison semantics: NULL ≠ NULL inside
-    /// arrays under `=`, so `[NULL] != [NULL]` (the engine
-    /// honours this).
+    /// arrays under `=`, so `[NULL] != [NULL]` (the engine honours this).
     TextArray(Vec<Option<String>>),
     /// v7.11.12 `INT[]` — single-dimension i32 array with optional
     /// NULL elements. Codec mirrors TextArray with i32 LE per
     /// element instead of length-prefixed UTF-8.
     IntArray(Vec<Option<i32>>),
-    /// v7.11.12 `BIGINT[]` — single-dimension i64 array with optional
-    /// NULL elements.
+    /// v7.11.12 `BIGINT[]` — single-dimension i64 array with optional NULL elements.
     BigIntArray(Vec<Option<i64>>),
     /// v7.37.5 β-P4 `INTERVAL[]` — single-dimension array of
     /// `IntervalSpan { months, days, micros }` with optional NULL
@@ -991,8 +972,7 @@ pub enum Value<'arena> {
     /// twenty-four spellings accepted, eighteen reachable here,
     /// `oid[]` needing only routing, and these five needing a type.
     ///
-    /// PG wire OIDs `_float4` 1021, `_time` 1183, `_timetz` 1270,
-    /// `_inet` 1041, `_xml` 143.
+    /// PG wire OIDs `_float4` 1021, `_time` 1183, `_timetz` 1270, `_inet` 1041, `_xml` 143.
     RealArray(Vec<Option<f32>>),
     TimeArray(Vec<Option<i64>>),
     /// `(us, offset_secs)` per element — the pair [`Value::TimeTz`]
@@ -1010,15 +990,13 @@ pub enum Value<'arena> {
     /// constructor enforces no overlap/coalescing — for now the
     /// engine trusts the caller (mirrors PG's `_construct_array`
     /// pattern). Catalog tag 49 + 1-byte RangeKind on the dense
-    /// type-tag side; schema-less path is unreachable (multirange
-    /// is column-typed only).
+    /// type-tag side; schema-less path is unreachable (multirange is column-typed only).
     Multirange {
         kind: RangeKind,
         ranges: Vec<RangeSpan>,
     },
     /// v7.37.5 ε — PG geometry scalars. Per-type Vec/struct shape;
-    /// codec body shape is described on the matching DataType
-    /// variant. PG canonical text forms:
+    /// codec body shape is described on the matching DataType variant. PG canonical text forms:
     ///   Point   `(x,y)`
     ///   Lseg    `[(x1,y1),(x2,y2)]`
     ///   Path    open `[(x,y),(x,y),...]` / closed `((x,y),(x,y),...)`
@@ -1049,8 +1027,7 @@ pub enum Value<'arena> {
     },
     /// v7.37.5 ζ-A — PG `inet`. `family = 4` (IPv4) or `6` (IPv6).
     /// `bits` is the netmask bit count (0..=32 for IPv4, 0..=128
-    /// for IPv6). `addr` is right-padded with zeros when family=4
-    /// (first 4 bytes are the address).
+    /// for IPv6). `addr` is right-padded with zeros when family=4 (first 4 bytes are the address).
     Inet {
         family: u8,
         bits: u8,
@@ -1109,8 +1086,7 @@ pub enum Value<'arena> {
     Xid(u32),
     Cid(u32),
     /// v7.39 (round 511) — PG `tid`, the physical row identity `ctid`
-    /// carries: a block number and a one-based offset inside it, rendered
-    /// `(block,offset)`.
+    /// carries: a block number and a one-based offset inside it, rendered `(block,offset)`.
     ///
     /// It is a real type rather than a two-field record because the idiom
     /// that makes `ctid` worth having — `DELETE … WHERE ctid NOT IN (SELECT
@@ -1123,8 +1099,7 @@ pub enum Value<'arena> {
     Tid(u32, u32),
     /// v7.37.5 ζ-A — PG `bit` / `bit varying`. `nbits` is the
     /// actual bit count; `bytes` is the packed representation
-    /// (big-endian within each byte; final byte right-padded
-    /// with 0s if `nbits % 8 != 0`).
+    /// (big-endian within each byte; final byte right-padded with 0s if `nbits % 8 != 0`).
     BitString {
         nbits: u32,
         bytes: Cow<'arena, [u8]>,
@@ -1132,8 +1107,7 @@ pub enum Value<'arena> {
     /// v7.37.5 ζ-A — PG `xml`. Stored verbatim as a string; no
     /// parse-time validation (matches the SPG JSON convention).
     Xml(Cow<'arena, str>),
-    /// v7.37.5 ζ-A — PG `"char"` (internal single-byte type,
-    /// distinct from CHAR(n)).
+    /// v7.37.5 ζ-A — PG `"char"` (internal single-byte type, distinct from CHAR(n)).
     Char1(u8),
     /// v7.38 (read01, T11) — PG `bpchar` / CHAR(n): blank-padded fixed-length
     /// string. Stored space-padded to the declared width (as PG does + for wire
@@ -1144,45 +1118,38 @@ pub enum Value<'arena> {
     MoneyArray(Vec<Option<i64>>),
     /// v7.12.0 `tsvector` — sorted-by-word, deduped lexeme set with
     /// positions + weights. The engine enforces sort/dedup on
-    /// construction; consumers can rely on `lexemes.windows(2)`
-    /// being strictly ascending by `word`.
+    /// construction; consumers can rely on `lexemes.windows(2)` being strictly ascending by `word`.
     TsVector(Vec<TsLexeme>),
     /// v7.12.0 `tsquery` — boolean / phrase parse tree over
     /// lexemes. Engine builds via `to_tsquery` family.
     TsQuery(TsQueryAst),
     /// v7.17.0 `uuid` — 128-bit identifier. Stored as 16 bytes
     /// (big-endian / network-byte order, same as RFC 4122).
-    /// Display normalises to canonical lowercase 8-4-4-4-12
-    /// hyphenated form. Equality is byte-wise.
+    /// Display normalises to canonical lowercase 8-4-4-4-12 hyphenated form. Equality is byte-wise.
     Uuid([u8; 16]),
     /// v7.17.0 Phase 3.P0-32 — PG `time` (without time zone) —
     /// i64 microseconds since 00:00:00. Range 0..86_400_000_000.
-    /// Display: `HH:MM:SS` zero-padded, with optional `.ffffff`
-    /// suffix when fractional is non-zero.
+    /// Display: `HH:MM:SS` zero-padded, with optional `.ffffff` suffix when fractional is non-zero.
     Time(i64),
     /// v7.17.0 Phase 3.P0-33 — MySQL `YEAR` — u16 in range
     /// 1901..=2155 plus the special zero-year sentinel 0.
-    /// Display always 4 digits zero-padded (`0000` for the
-    /// sentinel; `1985`/`2007` otherwise).
+    /// Display always 4 digits zero-padded (`0000` for the sentinel; `1985`/`2007` otherwise).
     Year(u16),
     /// v7.17.0 Phase 3.P0-34 — PG `time with time zone` — i64
     /// microseconds since 00:00:00 in the LOCAL wall clock PLUS
     /// an i32 offset-from-UTC in seconds. PG preserves the
     /// offset on output, so the wall-clock value is NOT shifted
-    /// to UTC at storage time. Offset range: ±50400 seconds
-    /// (±14 hours).
+    /// to UTC at storage time. Offset range: ±50400 seconds (±14 hours).
     TimeTz {
         us: i64,
         offset_secs: i32,
     },
     /// v7.17.0 Phase 3.P0-35 — PG `money` — i64 cents
-    /// (locale-independent storage; the en_US locale renders on
-    /// display via `$N,NNN.CC`).
+    /// (locale-independent storage; the en_US locale renders on display via `$N,NNN.CC`).
     Money(i64),
     /// v7.17.0 Phase 3.P0-39 — PG `hstore` value: flat
     /// `text => text` map with NULL value support. Insertion
-    /// order preserved on input; duplicate keys take last-write-
-    /// wins at parse time.
+    /// order preserved on input; duplicate keys take last-write- wins at parse time.
     Hstore(Vec<(String, Option<String>)>),
     /// v7.17.0 Phase 3.P0-40 — 2D INT matrix (row-major).
     IntArray2D(Vec<Vec<Option<i32>>>),
@@ -1198,8 +1165,7 @@ pub enum Value<'arena> {
     /// `lower` / `upper` are `None` for the unbounded sides;
     /// `lower_inc` / `upper_inc` mirror the canonical PG
     /// `[` / `(` / `]` / `)` bracket inclusivity. `empty=true`
-    /// supersedes all other fields (the empty range has no
-    /// bounds).
+    /// supersedes all other fields (the empty range has no bounds).
     Range {
         kind: RangeKind,
         // v7.37.42-arena Phase 1: Range bounds stay owned ('static). Recursive arena lifetimes are
@@ -1223,8 +1189,7 @@ pub enum Value<'arena> {
 }
 
 /// Owned `Value` — heap-bearing variants are `Cow::Owned`. Used everywhere
-/// a Value must outlive a query-scoped arena (catalog defaults, persistent
-/// storage, public APIs).
+/// a Value must outlive a query-scoped arena (catalog defaults, persistent storage, public APIs).
 pub type ValueOwned = Value<'static>;
 
 /// v7.37.5 ε — PG `point` building block. Shared by every other
@@ -4888,6 +4853,36 @@ pub struct ScanStats {
     pub last_idx_scan_us: core::sync::atomic::AtomicI64,
 }
 
+impl ScanStats {
+    /// Every count in order, to be read back by [`Self::set`].
+    #[must_use]
+    pub fn values(&self) -> [i64; 6] {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        let n = |c: &AtomicU64| i64::try_from(c.load(Ordering::Relaxed)).unwrap_or(i64::MAX);
+        [
+            n(&self.seq_scan),
+            n(&self.seq_tup_read),
+            n(&self.idx_scan),
+            n(&self.idx_tup_fetch),
+            self.last_seq_scan_us.load(Ordering::Relaxed),
+            self.last_idx_scan_us.load(Ordering::Relaxed),
+        ]
+    }
+
+    /// What is missing is 0.
+    pub fn set(&self, v: &[i64]) {
+        use core::sync::atomic::Ordering;
+        let at = |i: usize| v.get(i).copied().unwrap_or(0);
+        let n = |i| u64::try_from(at(i)).unwrap_or(0);
+        self.seq_scan.store(n(0), Ordering::Relaxed);
+        self.seq_tup_read.store(n(1), Ordering::Relaxed);
+        self.idx_scan.store(n(2), Ordering::Relaxed);
+        self.idx_tup_fetch.store(n(3), Ordering::Relaxed);
+        self.last_seq_scan_us.store(at(4), Ordering::Relaxed);
+        self.last_idx_scan_us.store(at(5), Ordering::Relaxed);
+    }
+}
+
 impl Clone for ScanStats {
     fn clone(&self) -> Self {
         use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -5137,8 +5132,6 @@ pub struct Table {
     /// (`seq_scan/seq_tup_read/idx_scan/idx_tup_fetch`). Atomics: the
     /// read paths that bump them hold only `&Table`.
     scan_stats: ScanStats,
-    /// when the daemon last vacuumed it (unix µs, from the host's clock)
-    last_autovacuum_us: Option<i64>,
     indices: Vec<Index>,
     hot_bytes: u64,
     /// v6.7.0 — cached count of rows currently materialised in the

@@ -20,6 +20,7 @@ mod numbering;
 mod observability;
 mod prefetch;
 mod pubsub;
+mod statfile;
 mod tempstore;
 
 thread_local! {
@@ -111,8 +112,7 @@ static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
 #[derive(Debug, Default, Clone, Copy)]
 struct Limits {
     /// Maximum concurrent client connections. New accepts beyond
-    /// this number get a clear error and the socket closes
-    /// immediately. None = unlimited.
+    /// this number get a clear error and the socket closes immediately. None = unlimited.
     max_connections: Option<usize>,
     /// Maximum rows a single SELECT may return. Enforced inside the
     /// engine so a runaway full-scan can't blow the server's heap
@@ -127,8 +127,7 @@ struct Limits {
     /// v4.5: per-query wall-clock budget (milliseconds). When set, a
     /// watchdog thread starts on each `Query` frame, flips a
     /// `CancelToken` after the budget, and shuts down the TCP stream
-    /// so a stuck server thread can't hold the connection open
-    /// past the budget either.
+    /// so a stuck server thread can't hold the connection open past the budget either.
     query_timeout_ms: Option<u64>,
     /// v6.10.1 — `SPG_MAX_QUERY_NS` per-query CPU/wall budget in
     /// nanoseconds. Finer-grained than `query_timeout_ms` (1ms
@@ -155,8 +154,7 @@ struct Limits {
     /// v4.33: bound the time SIGTERM/SIGINT waits for active
     /// connections to drain before `process::exit(0)`. None means
     /// "use `DEFAULT_SHUTDOWN_DEADLINE_SEC`" — there is no
-    /// "wait forever" mode (operators wanting that don't need a
-    /// signal handler at all).
+    /// "wait forever" mode (operators wanting that don't need a signal handler at all).
     shutdown_deadline_sec: Option<u64>,
 }
 
@@ -173,27 +171,23 @@ struct ChaosKnobs {
     /// pre-r190 the group's already-appended bytes stayed in the WAL
     /// file after the in-memory rollback, so the NEXT successful
     /// fsync made them durable and replay resurrected the rolled-
-    /// back statements (silent-wrong; caught by the r190 chaos pin).
-    /// Test-only.
+    /// back statements (silent-wrong; caught by the r190 chaos pin). Test-only.
     fail_fsync_at: Option<u64>,
     /// 9.2.0 — `SPG_CHAOS_FSYNC_DELAY_US=N`: every client-path WAL fsync
     /// takes N µs longer, as it does on a real disk. The group-commit pin
     /// needs commits to arrive while an fsync is running, which a
-    /// tmpfs-backed test directory (where fsync costs nothing) never
-    /// produces. Test-only.
+    /// tmpfs-backed test directory (where fsync costs nothing) never produces. Test-only.
     fsync_delay_us: Option<u64>,
     /// 9.2.0 — `SPG_CHAOS_CHECKPOINT_EXIT_AFTER=N`: a checkpoint ends the
     /// process right after its step N (1 manifest, 2 snapshot, 3 new WAL
-    /// file), with nothing flushed or unwound — a crash at that point.
-    /// Test-only.
+    /// file), with nothing flushed or unwound — a crash at that point. Test-only.
     checkpoint_exit_after: Option<u64>,
     /// v4.34: when true, the dispatch-time preflight check that
     /// rejects oversize writes before any engine mutation is
     /// skipped. The append still fails inside `append_wal*`, which
     /// is exactly what exercises the implicit-BEGIN..COMMIT
     /// rollback path end-to-end (chaos test asserts no phantom
-    /// row survives). Test-only — production deployments leave
-    /// this false.
+    /// row survives). Test-only — production deployments leave this false.
     disable_wal_preflight: bool,
 }
 
@@ -292,8 +286,7 @@ pub(crate) fn commit_queue_execute(
             waits += 1;
             continue;
         }
-        // 9.2.0 — the statement's record carried this connection's
-        // SESSION_OPEN in front of it.
+        // 9.2.0 — the statement's record carried this connection's SESSION_OPEN in front of it.
         if let Some(c) = conn
             && wal_outcome.is_ok()
             && logged
@@ -2321,6 +2314,8 @@ fn run(
         write_collation_sidecar(wal_path.as_deref(), db_path.as_deref(), &effective);
     }
 
+    statfile::load(&engine, wal_path.as_deref(), db_path.as_deref());
+
     // POSTGRES_DB names the datadir's own database once, as the PostgreSQL
     // image's does only at initdb
     let pg_db = env::var("POSTGRES_DB").unwrap_or_default();
@@ -2546,6 +2541,9 @@ fn run(
         });
     }
     drain_connections(&state);
+    if let Ok(engine) = handles::read(&state) {
+        statfile::store(&engine, state.wal_path.as_deref(), state.db_path.as_deref());
+    }
     Ok(())
 }
 
