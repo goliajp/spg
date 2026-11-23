@@ -89,3 +89,88 @@ pub(super) fn star_columns(
     }
     out
 }
+
+/// A view over a parenthesised join on the right of an outer join: its `*`
+/// and the `a.*` of a relation inside the join, each column qualified and
+/// a merged one bare, as PostgreSQL stores them. Whether the FROM has one
+/// (with a join USING or NATURAL beside it, its `*` is left as written).
+pub(super) fn nested_join_stars(
+    cat: &spg_storage::Catalog,
+    body: &mut spg_sql::ast::SelectStatement,
+) -> bool {
+    use spg_sql::ast::{ColumnName, Expr, SelectItem, SrcToken};
+    let Some(from) = &body.from else {
+        return false;
+    };
+    let tables: Vec<&spg_sql::ast::TableRef> = core::iter::once(&from.primary)
+        .chain(from.joins.iter().map(|j| &j.table))
+        .collect();
+    if !tables.iter().any(|t| t.nested_join) {
+        return false;
+    }
+    if from
+        .joins
+        .iter()
+        .any(|j| j.natural || j.using_cols.is_some())
+    {
+        return true;
+    }
+    let label = |t: &spg_sql::ast::TableRef| t.alias.clone().unwrap_or_else(|| t.name.clone());
+    // each FROM item's columns: (qualifier, name, shown by `*`)
+    let per_item: Vec<(String, Vec<(Option<String>, String, bool)>)> = (tables.iter())
+        .map(|t| {
+            let cols = if t.nested_join {
+                crate::nested_joins::columns_for_star(cat, t)
+            } else {
+                let typing = crate::describe::Typing::Static;
+                (crate::describe::relation_columns(t, cat, typing, &[], 0).unwrap_or_default())
+                    .into_iter()
+                    .map(|c| (Some(label(t)), c.name, true))
+                    .collect()
+            };
+            (label(t), cols)
+        })
+        .collect();
+    let column = |qualifier: Option<String>, name: String| SelectItem::Expr {
+        expr: Expr::Column(ColumnName {
+            qualifier,
+            name,
+            token: SrcToken::default(),
+        }),
+        alias: None,
+    };
+    let mut out = Vec::with_capacity(body.items.len());
+    for item in core::mem::take(&mut body.items) {
+        match item {
+            SelectItem::Wildcard => {
+                for (_, cols) in &per_item {
+                    out.extend(
+                        (cols.iter().filter(|c| c.2)).map(|(q, n, _)| column(q.clone(), n.clone())),
+                    );
+                }
+            }
+            SelectItem::QualifiedWildcard(q) => {
+                // a merged column read from `q` is `q`'s own once
+                let mut seen: Vec<&String> = Vec::new();
+                let own: Vec<SelectItem> = (per_item.iter().flat_map(|(_, cols)| cols))
+                    .filter(|(r, _, _)| r.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(&q)))
+                    .filter(|(_, n, _)| {
+                        !seen.contains(&n) && {
+                            seen.push(n);
+                            true
+                        }
+                    })
+                    .map(|(r, n, _)| column(r.clone(), n.clone()))
+                    .collect();
+                if own.is_empty() {
+                    out.push(SelectItem::QualifiedWildcard(q));
+                } else {
+                    out.extend(own);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    body.items = out;
+    true
+}

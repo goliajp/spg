@@ -128,11 +128,30 @@ impl Parser {
             Ok(_) if natural => Err(self.err(String::from(
                 "a parenthesised join after NATURAL is not supported",
             ))),
-            Ok(inner) => {
+            Ok(inner) if flattens(kind, &inner) => {
                 joins.extend(self.nested_right_joins(kind, inner)?);
                 Ok(None)
             }
+            Ok(inner) => self.nested_join_table(inner).map(Some),
         }
+    }
+
+    /// A parenthesised join that does not flatten into the join list: a
+    /// derived table the engine names the columns of.
+    fn nested_join_table(&mut self, inner: FromClause) -> Result<TableRef, ParseError> {
+        let name = alloc::format!("__spg_nested_join_{}", self.pos);
+        let body = SelectStatement {
+            items: alloc::vec![SelectItem::Wildcard],
+            from: Some(inner),
+            ..Default::default()
+        };
+        Ok(TableRef {
+            name: name.clone(),
+            alias: Some(name),
+            lateral_subquery: Some(Box::new(body)),
+            nested_join: true,
+            ..Default::default()
+        })
     }
 
     /// The joins a parenthesised join on the right of `kind` adds, its ON
@@ -142,16 +161,6 @@ impl Parser {
         kind: JoinKind,
         inner: FromClause,
     ) -> Result<Vec<FromJoin>, ParseError> {
-        let inner_ok = inner.joins.iter().all(|j| {
-            matches!(j.kind, JoinKind::Inner | JoinKind::Cross)
-                && !j.natural
-                && j.using_cols.is_none()
-        });
-        if !matches!(kind, JoinKind::Inner | JoinKind::Cross) || !inner_ok {
-            return Err(self.err(String::from(
-                "a parenthesised join on the right of an outer join is not supported",
-            )));
-        }
         let on = if matches!(self.peek(), Token::On) {
             self.advance();
             Some(self.parse_expr(0)?)
@@ -184,4 +193,15 @@ impl Parser {
         }
         Ok(joins)
     }
+}
+
+/// Whether a parenthesised join on the right of a `kind` join is the same
+/// join list: both inner or cross, nothing inside merging columns.
+fn flattens(kind: JoinKind, inner: &FromClause) -> bool {
+    matches!(kind, JoinKind::Inner | JoinKind::Cross)
+        && inner.joins.iter().all(|j| {
+            matches!(j.kind, JoinKind::Inner | JoinKind::Cross)
+                && !j.natural
+                && j.using_cols.is_none()
+        })
 }

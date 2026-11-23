@@ -742,6 +742,7 @@ mod e2e_namespace_depends_920;
 mod e2e_namespaces_900;
 mod e2e_nested_composite_round264;
 mod e2e_nested_order_distinct_round529;
+mod e2e_nested_outer_join_920;
 mod e2e_nested_over_computed_view_round155;
 mod e2e_nested_view_dml_round136;
 mod e2e_nested_with_round151;

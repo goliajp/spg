@@ -861,8 +861,7 @@ impl Engine {
                 }
             }
         };
-        // Child gate: must exist + be standalone + share parent's
-        // column layout.
+        // Child gate: must exist + be standalone + share parent's column layout.
         {
             let child = self.active_catalog().get(&child_name).ok_or_else(|| {
                 EngineError::Storage(StorageError::TableNotFound {
@@ -987,8 +986,7 @@ impl Engine {
     /// Demotes a partition back to a standalone table by clearing
     /// `partition_role`. CONCURRENTLY + FINALIZE are accepted at the
     /// parser; semantically SPG's single-engine model lets us detach
-    /// atomically (PG's two-phase split addresses replication lag,
-    /// which doesn't apply here).
+    /// atomically (PG's two-phase split addresses replication lag, which doesn't apply here).
     fn alter_detach_partition(
         &mut self,
         parent_name: &str,
@@ -1036,8 +1034,7 @@ impl Engine {
                 )));
             }
         }
-        // Clear role; the NOT NULL names the partition had from its parent
-        // stay.
+        // Clear role; the NOT NULL names the partition had from its parent stay.
         if let Some(key) = self
             .active_catalog()
             .get(&child_name)
@@ -1061,8 +1058,7 @@ impl Engine {
     ///
     /// A child of several parents keeps the others; the parent list is
     /// ordered, and dropping one from the middle leaves the rest in
-    /// place — which is also what makes `pg_inherits.inhseqno` keep
-    /// meaning what it means.
+    /// place — which is also what makes `pg_inherits.inhseqno` keep meaning what it means.
     fn alter_inherit(
         &mut self,
         child: &str,
@@ -1155,8 +1151,7 @@ impl Engine {
         let mysql = self.sess().speaks_mysql;
         let storage_fk =
             resolve_foreign_key(tbl, &cols_snapshot, fk, self.active_catalog(), None, mysql)?;
-        // 9.2.0 — `NOT VALID`: the rows already there wait for `VALIDATE
-        // CONSTRAINT`.
+        // 9.2.0 — `NOT VALID`: the rows already there wait for `VALIDATE CONSTRAINT`.
         if storage_fk.validated {
             self.check_existing_rows_against_fk(tbl, &storage_fk)?;
         }
@@ -5131,9 +5126,14 @@ impl Engine {
         for t in (body.from.iter_mut()).flat_map(|f| {
             core::iter::once(&mut f.primary).chain(f.joins.iter_mut().map(|j| &mut j.table))
         }) {
-            if let Some(q) = t.lateral_subquery.as_deref_mut().filter(|_| !t.srf_wrapper) {
+            if let Some(q) =
+                (t.lateral_subquery.as_deref_mut()).filter(|_| !t.srf_wrapper && !t.nested_join)
+            {
                 self.expand_view_wildcards(q)?;
             }
+        }
+        if view_columns::nested_join_stars(self.active_catalog(), body) {
+            return Ok(());
         }
         let Some(from) = &body.from else {
             return Ok(());

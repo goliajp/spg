@@ -288,8 +288,7 @@ impl Engine {
     /// aborted transaction turned into a ROLLBACK. A host that logs
     /// statements must log it as ROLLBACK: the statement that failed was
     /// never logged, so a replay of `COMMIT` would commit the transaction
-    /// the live server rolled back (measured: 0 rows live, 1 after a
-    /// restart).
+    /// the live server rolled back (measured: 0 rows live, 1 after a restart).
     #[must_use]
     pub const fn statement_ran_as_rollback(&self) -> bool {
         self.ran_as_rollback
@@ -485,6 +484,7 @@ impl Engine {
         crate::user_operators::extension_spelling::bind_statement(self.active_catalog(), stmt);
         crate::constfold::fold_statement(stmt);
         crate::implicit_alias::bind_implicit_aliases(stmt);
+        crate::nested_joins::rewrite(self.active_catalog(), stmt);
         if let Statement::Select(s) = stmt {
             crate::bind_names::user_information_schema_relations(self.active_catalog(), s);
             self.expand_row_fields(s);

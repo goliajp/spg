@@ -35,47 +35,56 @@ pub(super) fn viewdef_from_text(
             last.1.push(j);
         }
     }
-    let cols = viewdef_columns(from, cat);
     let rendered: Vec<String> = items
         .iter()
-        .map(|(primary, joins)| {
-            // the pretty form drops the parentheses the grammar puts back
-            let (open, close) = if pretty { ("", "") } else { ("(", ")") };
-            let mut s = open.repeat(joins.len());
-            s.push_str(&item_text(primary, from, (cat, qualify_in), pretty));
-            for j in joins {
-                s.push_str("\n     ");
-                s.push_str(viewdef_join_keyword(j.kind));
-                s.push(' ');
-                s.push_str(&item_text(&j.table, from, (cat, qualify_in), pretty));
-                match viewdef_join_using(j, from, cat) {
-                    Some(using) => {
-                        s.push_str(" USING (");
-                        s.push_str(&using.join(", "));
-                        s.push(')');
-                    }
-                    None => {
-                        if let Some(on) = &j.on {
-                            // PG wraps the ON in a pair of its own, on
-                            // top of the one the predicate carries.
-                            s.push_str(" ON ");
-                            s.push_str(open);
-                            s.push_str(&viewdef_predicate_text(
-                                on,
-                                &cols,
-                                (qualify_in, cat),
-                                pretty,
-                            ));
-                            s.push_str(close);
-                        }
-                    }
-                }
-                s.push_str(close);
-            }
-            s
-        })
+        .map(|(primary, joins)| tree_text(primary, joins, from, (cat, qualify_in), pretty))
         .collect();
     alloc::format!("\n   FROM {}", rendered.join(",\n    "))
+}
+
+/// One join tree of `from`: `primary` and the joins on it.
+fn tree_text(
+    primary: &spg_sql::ast::TableRef,
+    joins: &[&spg_sql::ast::FromJoin],
+    from: &spg_sql::ast::FromClause,
+    (cat, qualify_in): (Option<&spg_storage::Catalog>, Option<&spg_storage::Catalog>),
+    pretty: bool,
+) -> String {
+    let cols = viewdef_columns(from, cat);
+    // the pretty form drops the parentheses the grammar puts back
+    let (open, close) = if pretty { ("", "") } else { ("(", ")") };
+    let mut s = open.repeat(joins.len());
+    s.push_str(&item_text(primary, from, (cat, qualify_in), pretty));
+    for j in joins {
+        s.push_str("\n     ");
+        s.push_str(viewdef_join_keyword(j.kind));
+        s.push(' ');
+        s.push_str(&item_text(&j.table, from, (cat, qualify_in), pretty));
+        match viewdef_join_using(j, from, cat) {
+            Some(using) => {
+                s.push_str(" USING (");
+                s.push_str(&using.join(", "));
+                s.push(')');
+            }
+            None => {
+                if let Some(on) = &j.on {
+                    // PG wraps the ON in a pair of its own, on
+                    // top of the one the predicate carries.
+                    s.push_str(" ON ");
+                    s.push_str(open);
+                    s.push_str(&viewdef_predicate_text(
+                        on,
+                        &cols,
+                        (qualify_in, cat),
+                        pretty,
+                    ));
+                    s.push_str(close);
+                }
+            }
+        }
+        s.push_str(close);
+    }
+    s
 }
 
 fn item_text(
@@ -89,6 +98,19 @@ fn item_text(
     }
     if let Some(text) = cat.and_then(|c| super::fn_items::text(r, c, qualify_in, pretty)) {
         return text;
+    }
+    // a parenthesised join on the right of an outer join: the tree's own
+    // parentheses, or the one pair the pretty form keeps
+    if let Some(inner) = r.lateral_subquery.as_deref().and_then(|q| q.from.as_ref())
+        && r.nested_join
+    {
+        let joins: Vec<&spg_sql::ast::FromJoin> = inner.joins.iter().collect();
+        let tree = tree_text(&inner.primary, &joins, inner, (cat, qualify_in), pretty);
+        return if pretty {
+            alloc::format!("({tree})")
+        } else {
+            tree
+        };
     }
     // a derived table, laid out as a query of its own eight columns further in
     if let (Some(q), Some(cat)) = (r.lateral_subquery.as_deref(), cat)

@@ -75,8 +75,7 @@ pub use views::{AlterViewOptions, RelOption};
 pub use xml_table::{XmlTable, XmlTableColumn};
 
 /// `COPY … TO STDOUT` output format. `text` is PG's default
-/// (tab-separated, `\N` nulls, backslash escapes); `csv` follows
-/// RFC-4180-style quoting.
+/// (tab-separated, `\N` nulls, backslash escapes); `csv` follows RFC-4180-style quoting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum CopyFormat {
@@ -445,8 +444,7 @@ pub enum ValidateOnlyKind {
     LargeObjectOid,
     /// `CREATE SERVER` / `CREATE FOREIGN TABLE` / `CREATE FOREIGN DATA
     /// WRAPPER`: there is no foreign-data infrastructure, so these are
-    /// accepted with a WARNING rather than refused, which would stop a dump
-    /// that restores today.
+    /// accepted with a WARNING rather than refused, which would stop a dump that restores today.
     ForeignInfra,
     /// `DROP EXTENSION <e>`: it must be installed. `names` is preceded by
     /// an empty name for `IF EXISTS`, as for `ExtensionAvailable`, and
@@ -654,8 +652,7 @@ pub enum Statement {
         /// The keyword was parsed and thrown away, and nothing depended
         /// on a table anyway: `DROP TABLE t` succeeded while a view read
         /// it, leaving the view broken, where PostgreSQL 18.6 refuses
-        /// with `cannot drop table t because other objects depend on
-        /// it`.
+        /// with `cannot drop table t because other objects depend on it`.
         cascade: bool,
     },
     /// v7.14.0 — `DROP INDEX [IF EXISTS] name`. Removes the
@@ -668,8 +665,7 @@ pub enum Statement {
         /// MySQL keys an index name inside its table and its statement
         /// says so; PostgreSQL keys it in the schema and has no `ON`
         /// clause at all. `None` is the PostgreSQL form, which searches
-        /// every table for the name, and is what the MySQL dialect
-        /// refuses — as MySQL does.
+        /// every table for the name, and is what the MySQL dialect refuses — as MySQL does.
         table: Option<String>,
     },
     /// `PREPARE <name> [(type, …)] AS <stmt>`, for the session; the body
@@ -856,12 +852,10 @@ pub enum Statement {
     Commit,
     Rollback,
     /// `SAVEPOINT <name>` — push a named savepoint onto the active TX's
-    /// stack so a later `ROLLBACK TO <name>` can undo just the work
-    /// since this point.
+    /// stack so a later `ROLLBACK TO <name>` can undo just the work since this point.
     Savepoint(String),
     /// `ROLLBACK TO [SAVEPOINT] <name>` — restore catalog state to the
-    /// named savepoint and discard later savepoints. Does not end the
-    /// transaction.
+    /// named savepoint and discard later savepoints. Does not end the transaction.
     RollbackToSavepoint(String),
     /// `RELEASE [SAVEPOINT] <name>` — discard a savepoint without
     /// rolling back. Keeps the work done since then.
@@ -878,8 +872,7 @@ pub enum Statement {
     UseDatabase(String),
     /// v7.17.0 Phase 3.P0-59 — MySQL `SHOW CREATE TABLE <t>`
     /// returns a 2-column row `(Table, "Create Table")` carrying
-    /// the synthesized DDL. mysqldump emits this for every
-    /// table at scrape time.
+    /// the synthesized DDL. mysqldump emits this for every table at scrape time.
     ShowCreateTable(String),
     /// v7.17.0 Phase 3.P0-60 — MySQL `SHOW INDEXES FROM <t>` (also `SHOW INDEX`, `SHOW KEYS`).
     ShowIndexes(String),
@@ -4559,6 +4552,10 @@ pub struct TableRef {
     pub json_table: Option<Box<JsonTable>>,
     /// `XMLTABLE(…)`, which reads the items to its left like JSON_TABLE
     pub xml_table: Option<Box<XmlTable>>,
+    /// A parenthesised join on the right of an outer join, `x LEFT JOIN (a
+    /// JOIN b ON …) ON …`, carried as the derived table `lateral_subquery`
+    /// until the engine names its columns after `a` and `b`.
+    pub nested_join: bool,
 }
 
 /// What a FROM item IS: an enum, so every consumer matching it without a
@@ -4642,6 +4639,7 @@ impl TableRef {
             lateral_subquery,
             lateral: _,
             srf_wrapper: _,
+            nested_join: _,
             jsonb_each_text_arg,
             table_fn_call,
             rows_from,
@@ -4702,6 +4700,7 @@ impl TableRef {
             lateral_subquery,
             lateral: _,
             srf_wrapper: _,
+            nested_join: _,
             jsonb_each_text_arg,
             table_fn_call,
             rows_from,
@@ -4779,6 +4778,7 @@ impl TableRef {
             lateral_subquery,
             lateral: _,
             srf_wrapper: _,
+            nested_join: _,
             jsonb_each_text_arg,
             table_fn_call,
             rows_from,

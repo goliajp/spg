@@ -12,6 +12,11 @@ impl fmt::Display for TableRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // the dynamic table-ref shapes (LATERAL, table functions,
         // JSON_TABLE) render whole, so a view body or WAL replay re-parses
+        if let Some(inner) = self.lateral_subquery.as_ref().and_then(|q| q.from.as_ref())
+            && self.nested_join
+        {
+            return write!(f, "({inner})");
+        }
         if let Some(jt) = &self.json_table {
             write!(f, "JSON_TABLE({}, '{}'", jt.doc, jt.row_path)?;
             if !jt.passing.is_empty() {

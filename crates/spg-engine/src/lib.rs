@@ -1,5 +1,4 @@
-//! SPG execution engine: runs the statements the SQL front-end parses
-//! against the storage layer.
+//! SPG execution engine: runs the statements the SQL front-end parses against the storage layer.
 #![no_std]
 
 extern crate alloc;
@@ -214,6 +213,7 @@ mod mysql_having;
 mod mysql_labels;
 mod mysql_names;
 mod mysql_vars;
+mod nested_joins;
 mod notify;
 mod numeric;
 mod object_stubs;

@@ -10,9 +10,11 @@ use spg_sql::ast::{
 };
 use spg_sql::namespace::{bare_of, is_qualified};
 
+mod dml;
 mod refused;
 mod scalar_item;
 mod whole_row;
+use dml::{delete, insert, update};
 use refused::{ALIASED_REFERENCE, AMBIGUOUS_REFERENCE, INVALID_REFERENCE};
 pub(crate) use refused::{first_refused, refused_reference};
 pub(crate) use whole_row::whole_row_item;
@@ -61,6 +63,10 @@ fn add_alias(scope: &mut Scope, alias: &str, relation: &str) {
 }
 
 fn add_item(scope: &mut Scope, t: &mut TableRef) {
+    // a parenthesised join on the right of an outer join names its relations here
+    if let Some(from) = crate::nested_joins::inner_from(t) {
+        add_from(scope, from);
+    }
     match &t.alias.clone() {
         Some(a) if t.names_a_relation() => add_alias(scope, a, &t.name),
         Some(a) => {
@@ -236,53 +242,6 @@ fn select(s: &mut SelectStatement, scopes: &mut Vec<Scope>) {
     for (_, peer) in &mut s.unions {
         select(peer, scopes);
     }
-}
-
-fn insert(i: &mut spg_sql::ast::InsertStatement, scopes: &mut Vec<Scope>) {
-    ctes(&mut i.ctes, scopes);
-    if let Some(src) = &mut i.select_source {
-        select(src, scopes);
-    }
-}
-
-fn update(u: &mut spg_sql::ast::UpdateStatement, scopes: &mut Vec<Scope>) {
-    ctes(&mut u.ctes, scopes);
-    let mut level = Scope::new();
-    add_target(&mut level, &u.table, u.alias.as_ref());
-    if let Some(f) = &mut u.from_sources {
-        add_from(&mut level, &mut f.from);
-    }
-    scopes.push(level);
-    if let Some(f) = &mut u.from_sources {
-        from_slots(&mut f.from, scopes);
-        if let Some(w) = &mut f.sub_where {
-            expr(w, scopes);
-        }
-    }
-    for (_, e) in &mut u.assignments {
-        expr(e, scopes);
-    }
-    if let Some(w) = &mut u.where_ {
-        expr(w, scopes);
-    }
-    if let Some(r) = &mut u.returning {
-        items(r, scopes);
-    }
-    scopes.pop();
-}
-
-fn delete(d: &mut spg_sql::ast::DeleteStatement, scopes: &mut Vec<Scope>) {
-    ctes(&mut d.ctes, scopes);
-    let mut level = Scope::new();
-    add_target(&mut level, &d.table, d.alias.as_ref());
-    scopes.push(level);
-    if let Some(w) = &mut d.where_ {
-        expr(w, scopes);
-    }
-    if let Some(r) = &mut d.returning {
-        items(r, scopes);
-    }
-    scopes.pop();
 }
 
 /// Write each bare-name qualifier of an unaliased `schema.table` item as its key.

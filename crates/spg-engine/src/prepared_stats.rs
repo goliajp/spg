@@ -99,9 +99,10 @@ impl Engine {
         &mut self,
         name: String,
         param_types: alloc::vec::Vec<String>,
-        body: Statement,
+        mut body: Statement,
         source: String,
     ) -> Result<QueryResult, EngineError> {
+        crate::nested_joins::rewrite(self.active_catalog(), &mut body);
         if self.sess().prepared_statements.contains_key(&name) {
             return Err(EngineError::Unsupported(alloc::format!(
                 "prepared statement \"{name}\" already exists"
