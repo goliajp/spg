@@ -38,6 +38,11 @@ fn a_public_row_type_stays_public_under_a_temporary_table() {
                 "",
             ),
             ("SELECT f(t) FROM public.a t", "1"),
+            (
+                "SELECT f(t) FROM a t",
+                "ERROR:  42883: function f(a) does not exist\nHINT:  No function matches the \
+                 given name and argument types. You might need to add explicit type casts.",
+            ),
             ("SELECT * FROM g()", "1|p"),
             (
                 "SELECT (NULL::public.a).x IS NULL, (row(1, 'p')::public.a).y, pg_typeof(NULL::public.a)",
@@ -160,6 +165,43 @@ fn discard_temp_drops_the_sessions_temporary_objects() {
             ("ROLLBACK", ""),
             ("DISCARD ALL", ""),
             (temp, "0"),
+        ],
+    );
+}
+
+#[test]
+fn a_bare_row_type_is_the_temporary_table_that_hides_public() {
+    let mut e = Engine::new();
+    let drop = "DROP TABLE a";
+    all(
+        &mut e,
+        &[
+            ("CREATE TABLE a (x int)", ""),
+            ("INSERT INTO a VALUES (7)", ""),
+            ("CREATE TEMP TABLE a (z text)", ""),
+            ("INSERT INTO a VALUES ('tmp')", ""),
+            (
+                "CREATE FUNCTION f(r a) RETURNS text LANGUAGE sql AS 'SELECT r.z'",
+                "",
+            ),
+            ("SELECT pg_get_function_arguments('f'::regproc)", "r a"),
+            (
+                "SELECT (SELECT relpersistence FROM pg_class WHERE reltype = p.proargtypes[0]) \
+             FROM pg_proc p WHERE proname = 'f'",
+                "t",
+            ),
+            ("SELECT f(t) FROM a t", "tmp"),
+            (
+                "SELECT f(t) FROM public.a t",
+                "ERROR:  42883: function f(public.a) does not exist\nHINT:  No function matches \
+             the given name and argument types. You might need to add explicit type casts.",
+            ),
+            (
+                drop,
+                "ERROR:  2BP01: cannot drop table a because other objects depend on it\nDETAIL:  \
+             function f(a) depends on type a\nHINT:  Use DROP ... CASCADE to drop the dependent \
+             objects too.",
+            ),
         ],
     );
 }

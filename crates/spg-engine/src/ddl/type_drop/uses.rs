@@ -101,20 +101,29 @@ impl Engine {
                 let returns = returns.strip_prefix("SETOF ").unwrap_or(returns);
                 types.split(',').chain([returns]).any(|t| {
                     let t = t.trim().trim_end_matches("[]");
-                    t.eq_ignore_ascii_case(bare)
+                    t.strip_prefix("pg_temp.")
+                        .unwrap_or(t)
+                        .eq_ignore_ascii_case(bare)
                         && crate::system_catalog::proc_args::stored_relation(cat, t).as_deref()
                             == Some(on)
                 })
             };
+            let written = alloc::format!("pg_temp.{bare}");
             let bare_uses = cat.functions_using_type(bare).into_iter();
+            let bare_uses = bare_uses.chain(cat.functions_using_type(&written));
             let more: Vec<_> = bare_uses
                 .filter(|(k, _)| reaches(k) && !functions.iter().any(|(f, _)| f == k))
                 .collect();
             functions.extend(more);
         }
+        // a temporary table's row type by the name that reaches it
+        let named = if on.starts_with("__spg_temp_") {
+            crate::user_type_arrays::typeof_shown(cat, on)
+        } else {
+            visible_type(cat, on)
+        };
         for (function, array) in functions {
-            let shown =
-                alloc::format!("{}{}", visible_type(cat, on), if array { "[]" } else { "" });
+            let shown = alloc::format!("{named}{}", if array { "[]" } else { "" });
             uses.push((
                 Dependent::Function(function),
                 alloc::format!("type {shown}"),

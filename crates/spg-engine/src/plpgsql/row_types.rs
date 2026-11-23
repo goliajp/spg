@@ -58,6 +58,15 @@ pub(crate) fn stored_row_type(
     keyed_row_type(cat, ty)
 }
 
+/// Whether bare `name` reaches a temporary table that hides public's of
+/// its name: a signature keeps that one as `pg_temp.name`, since a bare
+/// name there is read as public's.
+pub(crate) fn hides_public(cat: &spg_storage::Catalog, name: &str) -> bool {
+    !name.contains('.')
+        && cat.get_written(name, true).is_some()
+        && (cat.get(name)).is_some_and(|t| t.schema().name.starts_with("__spg_temp_"))
+}
+
 /// A relation's row type by its key, which no search path redirects.
 fn keyed_row_type(cat: &spg_storage::Catalog, key: &str) -> Option<spg_storage::CompositeDef> {
     match cat.get_written(key, true) {

@@ -31,7 +31,17 @@ fn function_shown(cat: &spg_storage::Catalog, key: &str) -> String {
         .split_once('(')
         .map_or("", |(_, a)| a)
         .trim_end_matches(')');
-    alloc::format!("{name}({args})")
+    // a temporary table's row type, kept as `pg_temp.t`, is shown as it is reached
+    let args: Vec<String> = (args.split(',').filter(|a| !a.is_empty()))
+        .map(|a| {
+            if a.trim().starts_with("pg_temp.") {
+                crate::system_catalog::proc_args::shown_type_word(cat, a.trim())
+            } else {
+                String::from(a)
+            }
+        })
+        .collect();
+    alloc::format!("{name}({})", args.join(","))
 }
 
 impl Engine {

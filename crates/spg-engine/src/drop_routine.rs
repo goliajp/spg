@@ -28,8 +28,7 @@ pub(crate) fn shown_type(raw: &str) -> String {
 }
 
 /// PostgreSQL's words for a function a statement names that is not there:
-/// with a signature, the signature in canonical type names; without one,
-/// the name.
+/// with a signature, the signature in canonical type names; without one, the name.
 pub(crate) fn function_missing(name: &str, args: Option<&[String]>) -> EngineError {
     let shown = spg_sql::namespace::display_key(name);
     EngineError::Unsupported(match args {
@@ -49,8 +48,7 @@ impl Engine {
         if_exists: bool,
         cascade: bool,
     ) -> Result<QueryResult, EngineError> {
-        // Every name is found before any is dropped: PostgreSQL drops all
-        // of a list or none.
+        // Every name is found before any is dropped: PostgreSQL drops all of a list or none.
         let mut doomed: Vec<String> = Vec::new();
         // a built-in is refused only once every name is found
         let mut pinned: Option<String> = None;
@@ -192,14 +190,16 @@ impl Engine {
         };
         // a schema-qualified table or view stands for its row type, held by its key
         let key = key.or_else(|| crate::plpgsql::row_types::qualified_relation_key(cat, base));
+        if key.is_none() && crate::plpgsql::row_types::hides_public(cat, base) {
+            return Ok(alloc::format!("pg_temp.{base}{dims}"));
+        }
         Ok(match key {
             Some(k) => alloc::format!("{}{dims}", spg_sql::namespace::display_key(&k)),
             None => String::from(t),
         })
     }
 
-    /// The first type in a signature that names no type at all, as
-    /// written (`notype[]`).
+    /// The first type in a signature that names no type at all, as written (`notype[]`).
     fn unknown_arg_type(&self, args: Option<&[String]>) -> Option<String> {
         let cat = self.active_catalog();
         args?

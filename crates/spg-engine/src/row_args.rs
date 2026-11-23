@@ -75,7 +75,14 @@ impl Engine {
             return None;
         }
         let takes = |declared: &str, row: &str| {
-            let bare = spg_sql::namespace::bare_of(crate::plpgsql::row_type_name(declared));
+            let ty = crate::plpgsql::row_type_name(declared);
+            // a table's row type is that table's, named as the row's is
+            if row != "record"
+                && crate::system_catalog::proc_args::stored_relation(cat, ty).is_some()
+            {
+                return crate::system_catalog::proc_args::shown_type_word(cat, ty) == row;
+            }
+            let bare = spg_sql::namespace::bare_of(ty);
             ANY_ROW
                 .iter()
                 .any(|p| declared.trim().eq_ignore_ascii_case(p))
