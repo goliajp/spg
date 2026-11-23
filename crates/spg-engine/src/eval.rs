@@ -33,6 +33,7 @@ pub(crate) mod regproc;
 mod user_typed_args;
 mod user_types;
 pub(crate) use user_types::{apply_domain_constraints, apply_enum_cast};
+mod before_dispatch;
 mod case_rules;
 mod collation_use;
 mod collations;
@@ -48,6 +49,7 @@ mod pseudo_typeof;
 mod replica_identity;
 mod xml_syntax;
 pub mod xpath;
+pub(crate) use before_dispatch::answered_before_dispatch;
 pub(crate) use fixed_zones::session_fixed_zone;
 pub(crate) use xml_syntax::is_syntax_call as xml_syntax_call;
 
@@ -932,8 +934,7 @@ const fn mysql_arith(op: BinOp) -> bool {
 
 /// Does this comparison need the owned path — because a value's type
 /// wants it, because a CI collation folds it, or (MySQL) because a mixed
-/// string/number pair compares NUMERICALLY there while two strings
-/// compare as strings.
+/// string/number pair compares NUMERICALLY there while two strings compare as strings.
 #[inline(never)]
 fn needs_owned_compare(
     lc: &Value<'_>,
@@ -1004,8 +1005,7 @@ fn mysql_bytes_as_number(b: &[u8]) -> Value<'static> {
 }
 
 /// MySQL's `/`: a real division, and NULL on a zero divisor. `None`
-/// when this pairing is not the integer/integer case PG and MySQL
-/// disagree about.
+/// when this pairing is not the integer/integer case PG and MySQL disagree about.
 #[inline(never)]
 pub(crate) fn mysql_true_division(
     op: BinOp,
@@ -1269,8 +1269,7 @@ fn mysql_negate_text(
 /// The MySQL reading of a unary operator, or None to let `apply_unary` (the
 /// PG path) run. Kept out of `eval_expr`'s recursive frame — see the
 /// round-383 frame cliff. Covers `NOT` on any truth value (round 346),
-/// `-'str'` numeric negation (round 351), and the unsigned `~` complement
-/// (round 383).
+/// `-'str'` numeric negation (round 351), and the unsigned `~` complement (round 383).
 #[inline(never)]
 fn mysql_unary_arm(
     op: spg_sql::ast::UnOp,
@@ -1326,8 +1325,7 @@ fn coerce_unknown_literal_to_bool(e: &Expr) -> Result<Value<'static>, EvalError>
 
 /// v7.39 (round 621) — a literal that is plainly not a boolean, and the PG
 /// type name for it. `NULL` and a bare string literal are deliberately absent:
-/// neither carries a type of its own, and a boolean connective is a context
-/// that gives them one.
+/// neither carries a type of its own, and a boolean connective is a context that gives them one.
 fn non_boolean_literal_type(e: &Expr) -> Option<&'static str> {
     use spg_sql::ast::Literal as L;
     match e {
@@ -1719,8 +1717,7 @@ fn apply_composite_cast_typed(
 
 /// Split PG's record text `(f1,f2,...)` into per-field raw strings
 /// (None = empty field = NULL). Double quotes wrap fields containing
-/// metacharacters; `""` inside is a literal quote; a backslash escapes
-/// the next character.
+/// metacharacters; `""` inside is a literal quote; a backslash escapes the next character.
 pub(crate) fn parse_record_text(s: &str) -> Option<alloc::vec::Vec<Option<alloc::string::String>>> {
     let t = s.trim();
     let inner = t.strip_prefix('(')?.strip_suffix(')')?;
@@ -3247,8 +3244,7 @@ fn pg_typeof_as_regtype(
 
 /// The arguments of `concat`, `concat_ws` and `format` with each
 /// timestamptz one cast to text, which carries its offset; none when no
-/// argument is a timestamptz. Out of line: the evaluator's frame is what
-/// bounds expression depth.
+/// argument is a timestamptz. Out of line: the evaluator's frame is what bounds expression depth.
 #[inline(never)]
 fn timestamptz_args_as_text(name: &str, args: &[Expr], ctx: &EvalContext<'_>) -> Option<Vec<Expr>> {
     if !matches!(
@@ -3466,8 +3462,7 @@ fn eval_function_call_arm(
 
 /// A call no overload accepts is `function <name>(<argtypes>) does not
 /// exist` on PostgreSQL, a bare string literal typed `unknown`; a
-/// built-in's `needs` sentence with one literal keeps PG's input error
-/// for it (`abs('x')`).
+/// built-in's `needs` sentence with one literal keeps PG's input error for it (`abs('x')`).
 #[cold]
 #[inline(never)]
 pub(crate) fn name_the_call_pg_s_way(
@@ -3574,13 +3569,19 @@ fn populate_record_as_composite(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Option<Value<'static>>, EvalError> {
-    let Some(Expr::Cast {
-        target: spg_sql::ast::CastTarget::Named(type_name),
-        ..
-    }) = args.first()
-    else {
-        return Ok(None);
+    // the type a cast names, or a FROM item's whole row's relation
+    let type_name = match args.first() {
+        Some(Expr::Cast {
+            target: spg_sql::ast::CastTarget::Named(n),
+            ..
+        }) => n.clone(),
+        Some(Expr::Column(c)) => match crate::row_typeof::whole_row(c, ctx) {
+            Some(written) => spg_sql::namespace::key_from_text(&written),
+            None => return Ok(None),
+        },
+        _ => return Ok(None),
     };
+    let type_name = &type_name;
     let Some(cat) = ctx.catalog else {
         return Ok(None);
     };
@@ -3814,8 +3815,7 @@ fn declared_param_names(fname: &str, ctx: &EvalContext<'_>) -> Option<alloc::vec
 }
 
 /// A call's arguments in positional order: a named one goes to its declared
-/// slot, and an empty slot takes the user function's default (or 0 for the
-/// `make_*` builtins).
+/// slot, and an empty slot takes the user function's default (or 0 for the `make_*` builtins).
 fn resolve_named_args(
     fname: &str,
     args: &[Expr],
@@ -4913,8 +4913,7 @@ fn user_call_type(e: &Expr, ctx: &EvalContext<'_>) -> Option<alloc::string::Stri
 /// PG's three wordings of a missing composite field, chosen by the base's
 /// static type: a named composite (`column "nosuch" not found in data type
 /// rc9`), a whole-row table reference (`column rt8.nosuch does not exist`),
-/// an anonymous row (`could not identify column "nosuch" in record data
-/// type`).
+/// an anonymous row (`could not identify column "nosuch" in record data type`).
 fn missing_field_error(base: &Expr, field: &str, ctx: &EvalContext<'_>) -> EvalError {
     // the named type may arrive by cast OR from the schema of a column that a projection produced,
     // so ask once and let the catalog say whether it is a composite. Before this only the cast
@@ -6634,8 +6633,7 @@ fn is_json_builder(name: &str) -> bool {
 
 /// PG's JSON spelling of a `timestamptz`: ISO 8601 in the SESSION zone,
 /// with that zone's offset. Measured against PG 18.6 — the same instant
-/// is "2026-01-01T00:00:00+00:00" under `UTC` and
-/// "2026-01-01T09:00:00+09:00" under `Asia/Tokyo`.
+/// is "2026-01-01T00:00:00+00:00" under `UTC` and "2026-01-01T09:00:00+09:00" under `Asia/Tokyo`.
 fn json_timestamptz_text(us: i64, ctx: &EvalContext<'_>) -> alloc::string::String {
     let off = ctx.session_tz_offset_at(us);
     let local = us + off;

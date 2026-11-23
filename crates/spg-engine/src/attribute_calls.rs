@@ -235,34 +235,48 @@ impl Engine {
 /// Whether a built-in `name` can be called on one row of a table: an overload
 /// whose single argument is `record` or a pseudo-type taking any value. A
 /// row casts implicitly to nothing else, so `upper(t)` takes no row.
-/// Whether a built-in `name` of `rows.len()` arguments takes a row at each
-/// position `rows` marks: one overload taking a row type there, a
-/// parameter past the last read as the last (a VARIADIC one). A name with
-/// no overload of that many arguments is left to the call's own checks.
-pub(crate) fn builtin_takes_rows(name: &str, rows: &[bool]) -> bool {
+/// Whether a built-in `name` takes arguments `given`: a row (`None`) where
+/// it takes a row type, and a value of a known type (`Some(oid)`, 0 for an
+/// unknown literal) where it takes that type, any type, or one the value
+/// casts to implicitly. A parameter past the last is read as the last (a
+/// VARIADIC one). A name with no overload of that many arguments is left
+/// to the call's own checks.
+pub(crate) fn builtin_takes_args(name: &str, given: &[Option<i64>]) -> bool {
     const TAKES_A_ROW: [u32; 6] = [2249, 2276, 2283, 2776, 5077, 5079];
+    // any, anyelement, anyarray, anynonarray, anyenum, anyrange, anymultirange,
+    // and the anycompatible family
+    const ANY: [u32; 11] = [
+        2276, 2283, 2277, 2776, 3500, 3831, 4537, 5077, 5078, 5079, 5080,
+    ];
+    let fits = |want: u32, got: &Option<i64>| match got {
+        None => TAKES_A_ROW.contains(&want),
+        Some(0) => true,
+        Some(oid) => {
+            i64::from(want) == *oid
+                || ANY.contains(&want)
+                || (crate::casts::CASTS.iter())
+                    .any(|(s, t, ctx, _)| s == oid && *t == i64::from(want) && *ctx == "i")
+        }
+    };
     let overloads = (crate::system_catalog::PG_PROC_FUNCS.iter())
         .filter(|(_, n, ..)| n.eq_ignore_ascii_case(name))
         .filter_map(|(oid, ..)| crate::system_catalog::proc_argtypes::proc_argtypes(*oid));
-    let mut fits = false;
+    let mut fits_any_arity = false;
     for types in overloads {
         let at = |i: usize| {
             types
                 .get(i)
                 .or_else(|| types.last().filter(|_| i >= types.len()))
         };
-        if types.len() > rows.len() || types.len() < rows.len() && at(rows.len()).is_none() {
+        if types.len() > given.len() || types.len() < given.len() && at(given.len()).is_none() {
             continue;
         }
-        fits = true;
-        let takes = (rows.iter().enumerate())
-            .filter(|(_, r)| **r)
-            .all(|(i, _)| at(i).is_some_and(|t| TAKES_A_ROW.contains(t)));
-        if takes {
+        fits_any_arity = true;
+        if (given.iter().enumerate()).all(|(i, g)| at(i).is_some_and(|t| fits(*t, g))) {
             return true;
         }
     }
-    !fits
+    !fits_any_arity
 }
 
 pub(crate) fn builtin_takes_a_row(name: &str) -> bool {

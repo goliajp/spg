@@ -1983,8 +1983,7 @@ fn apply_builtin_arms(
                 }),
             }
         }
-        // SPG cannot import a snapshot (no SET TRANSACTION SNAPSHOT), so it
-        // exports none
+        // SPG cannot import a snapshot (no SET TRANSACTION SNAPSHOT), so it exports none
         ids::pg_export_snapshot => Ok(ctx.engine.map_or(Value::Null, |e| Value::text(e.export_snapshot()))),
         // v7.39 (round 517) — `pg_visible_in_snapshot` used to answer TRUE for everything, with a
         // comment reading "no MVCC-yet model". SPG has had MVCC since v7.37.15, and the stub
@@ -2547,8 +2546,7 @@ fn apply_builtin_arms(
                         crate::json::JsonValue::Array(arr) => {
                             Ok(Value::Int(arr.len() as i32))
                         }
-                        // v7.39 (read01 jsonfuncs.c) — PG: scalar vs
-                        // non-array wording (22023).
+                        // v7.39 (read01 jsonfuncs.c) — PG: scalar vs non-array wording (22023).
                         crate::json::JsonValue::Object(_) => Err(EvalError::TypeMismatch {
                             detail: alloc::string::String::from(
                                 "cannot get array length of a non-array",
@@ -2664,8 +2662,7 @@ fn apply_builtin_arms(
                 let oid = match v {
                     Value::Int(n) => i64::from(*n),
                     Value::BigInt(n) => *n,
-                    // A resolved regclass names a real relation — see the
-                    // visibility probes above.
+                    // A resolved regclass names a real relation — see the visibility probes above.
                     Value::RegClass(o, _) => return Ok(Value::BigInt(*o)),
                     _ => return Ok(Value::Null),
                 };
@@ -2678,8 +2675,7 @@ fn apply_builtin_arms(
         },
         // v7.37.17 (17.6 siblings) — pg_get_backend_memory_contexts()
         // / pg_backend_memory_contexts() — return NULL (no memory
-        // context tree exposed today). Monitoring queries typically
-        // fall back gracefully.
+        // context tree exposed today). Monitoring queries typically fall back gracefully.
         ids::pg_get_backend_memory_contexts | ids::pg_backend_memory_contexts => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — pg_ls_dir / pg_ls_waldir /
         // pg_read_file / pg_read_binary_file — filesystem probes.
@@ -2703,8 +2699,7 @@ fn apply_builtin_arms(
             _ => Ok(Value::text::<String>(String::new())),
         },
         // pg_tablespace_databases(oid) — SRF of database oids in a
-        // tablespace; pg_filenode_relation — filenode → regclass.
-        // NULL for the scalar surface.
+        // tablespace; pg_filenode_relation — filenode → regclass. NULL for the scalar surface.
         ids::pg_tablespace_databases | ids::pg_filenode_relation => Ok(Value::Null),
         // pageinspect extension surface — raw page readers used in
         // corruption forensics. SPG's storage is not page-organized
@@ -2739,8 +2734,7 @@ fn apply_builtin_arms(
         | ids::hash_metapage_info => Ok(Value::Null),
         // pgstattuple / pg_prewarm / pg_buffercache extension
         // probes. pgstattuple's record surface → NULL; pg_relpages
-        // and pg_prewarm return counts → 0 (SPG has no PG-shaped
-        // page cache to report or warm).
+        // and pg_prewarm return counts → 0 (SPG has no PG-shaped page cache to report or warm).
         ids::pgstattuple
         | ids::pgstattuple_approx
         | ids::pgstatindex
@@ -2750,8 +2744,7 @@ fn apply_builtin_arms(
         | ids::pg_buffercache_usage_counts
         | ids::pg_buffercache_evict => Ok(Value::Null),
         ids::pg_prewarm => Ok(Value::BigInt(0)),
-        // pg_relpages — same 8 KiB-page meter pg_class.relpages
-        // reports (hot_bytes / 8192).
+        // pg_relpages — same 8 KiB-page meter pg_class.relpages reports (hot_bytes / 8192).
         ids::pg_relpages => {
             let name_arg = match args.first() {
                 None | Some(Value::Null) => return Ok(Value::Null),
@@ -2951,8 +2944,7 @@ fn apply_builtin_arms(
             }
             // v7.39 (read01 oracle_compat.c) — PG's chr errors: chr(0) is
             // "null character not permitted" (54000-adjacent 22P02-shaped);
-            // beyond U+10FFFF is "requested character too large for
-            // encoding: %d".
+            // beyond U+10FFFF is "requested character too large for encoding: %d".
             let n = match &args[0] {
                 Value::Null => return Ok(Value::Null),
                 Value::Int(n) => i64::from(*n),
@@ -3013,8 +3005,7 @@ fn apply_builtin_arms(
                 Value::Null => Ok(Value::Null),
                 Value::Text(s) => {
                     // PG semantics: capitalize first char of every
-                    // word, lowercase the rest. Word boundary = any
-                    // non-alphanumeric transition.
+                    // word, lowercase the rest. Word boundary = any non-alphanumeric transition.
                     let mut out = alloc::string::String::with_capacity(s.len());
                     let mut at_word_start = true;
                     for ch in s.chars() {
@@ -3209,8 +3200,7 @@ fn apply_builtin_arms(
         }
         // point(x, y) — the geometric-point constructor.
         // v7.39 (read01 geo) — point(box) is the box centre; point(circle)
-        // is its centre; point(lseg) the midpoint. The 2-arg form is
-        // point(x, y).
+        // is its centre; point(lseg) the midpoint. The 2-arg form is point(x, y).
         ids::point if args.len() == 1 => match &args[0] {
             Value::Null => Ok(Value::Null),
             Value::PgBox(ur, ll) => Ok(Value::Point(spg_storage::Point2D {
@@ -3546,8 +3536,7 @@ fn apply_builtin_arms(
         // v7.39 (round 517) — is a transaction id visible in a snapshot?
         // `xmin:xmax:xip_list`: below xmin is visible, at or above xmax is
         // not, and in between it is visible unless it is in the in-progress
-        // list. Measured: (5,'10:20:') true, (15,'10:20:') true,
-        // (15,'10:20:15') false.
+        // list. Measured: (5,'10:20:') true, (15,'10:20:') true, (15,'10:20:15') false.
         ids::txid_visible_in_snapshot | ids::pg_visible_in_snapshot if args.len() == 2 => {
             match (&args[0], &args[1]) {
                 (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
@@ -3600,8 +3589,7 @@ fn apply_builtin_arms(
                 let t = crate::eval::value_to_text(v);
                 Ok(Value::Bool(t.chars().all(|c| {
                     let n = c as u32;
-                    // Noncharacters: U+FDD0..U+FDEF and the last two of
-                    // every plane.
+                    // Noncharacters: U+FDD0..U+FDEF and the last two of every plane.
                     !(0xFDD0..=0xFDEF).contains(&n) && (n & 0xFFFE) != 0xFFFE
                 })))
             }
@@ -3880,8 +3868,7 @@ fn apply_builtin_arms(
         // pgcrypto gen_salt(algo [, iter]) returns a random salt
         // for the crypt() function. SPG doesn't yet ship crypt()
         // (bcrypt/blowfish support queues with the crypto epic);
-        // return a stub-shape 22-char text so ORMs that call it
-        // don't error at parse time.
+        // return a stub-shape 22-char text so ORMs that call it don't error at parse time.
         // gen_salt(type[, iter]) — random salt for crypt(). The
         // 'md5' scheme is real (matching the real md5crypt in
         // crypt() below); bf/des/xdes error honestly — their
@@ -4270,8 +4257,7 @@ fn apply_builtin_arms(
             h.update(input);
             let digest = h.finalize();
             // v7.39 (round 730) — nibble table, not write!(): the fmt
-            // machinery cost more than the hash's own finalisation on
-            // the 500k panel scan.
+            // machinery cost more than the hash's own finalisation on the 500k panel scan.
             const HEX: &[u8; 16] = b"0123456789abcdef";
             let mut hex = alloc::vec::Vec::with_capacity(32);
             for b in digest.iter() {
@@ -4424,15 +4410,13 @@ fn apply_builtin_arms(
         }
         // MySQL LOAD_FILE: NULL without the FILE privilege /
         // secure_file_priv access — the shape unprivileged clients
-        // always see. SPG does not expose host-filesystem reads
-        // through SQL.
+        // always see. SPG does not expose host-filesystem reads through SQL.
         ids::load_file => Ok(Value::Null),
         // v7.37.17 (17.6 siblings) — PG cryptographic hash functions.
         // sha1 is already in the dep graph (users.rs MySQL auth);
         // sha2 provides sha224/sha256/sha384/sha512. v7.39 (round
         // 771 audit) — the sha* builtins return BYTEA exactly as
-        // PG's do (measured `\xca97…|bytea`; the old note described
-        // a hex-text shape).
+        // PG's do (measured `\xca97…|bytea`; the old note described a hex-text shape).
         ids::sha1 => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("sha1"), types: arg_type_list(args) });
@@ -4739,8 +4723,7 @@ fn apply_builtin_arms(
         }
         // v7.37.17 (17.6 siblings) — array_upper / array_lower /
         // array_ndims / array_dims. PG models multi-dim arrays with
-        // per-dim lower/upper bounds; SPG v7.11 only models 1-D
-        // arrays so:
+        // per-dim lower/upper bounds; SPG v7.11 only models 1-D arrays so:
         //   array_ndims(arr) → 1 if non-empty, NULL if empty
         //   array_lower(arr, 1) → 1 (PG default), NULL for other dims
         //   array_upper(arr, 1) → length, NULL for other dims
@@ -5458,6 +5441,9 @@ fn apply_builtin_arms(
                     let mut out = a.clone();
                     out.extend(b.iter().copied());
                     Ok(Value::BigIntArray(out))
+                }
+                (Value::RecordArray(a), Value::RecordArray(b)) => {
+                    Ok(Value::RecordArray(a.iter().chain(b).cloned().collect()))
                 }
                 // v7.39 (read01 round 108) — 2-D matrices append their rows,
                 // like PG (and like the `||` operator). Without these arms two
@@ -12142,9 +12128,23 @@ fn apply_builtin_arms(
             };
             // v7.39 (read01 json.c) — row_to_json(record, true): PG's
             // pretty flag joins fields with ",\n " instead of ",".
-            let out = if is_row
-                && matches!(args.get(1), Some(Value::Bool(true)))
-            {
+            // an unknown literal is read as the boolean the parameter is
+            let pretty = match args.get(1) {
+                Some(Value::Text(t)) => {
+                    let flag = Value::text(t.to_string());
+                    match crate::conversions::coerce_value(flag, spg_storage::DataType::Bool, "", 0) {
+                        Ok(v) => matches!(v, Value::Bool(true)),
+                        Err(_) => {
+                            return Err(EvalError::TypeMismatch {
+                                detail: format!("invalid input syntax for type boolean: \"{t}\""),
+                            });
+                        }
+                    }
+                }
+                Some(v) => matches!(v, Value::Bool(true)),
+                None => false,
+            };
+            let out = if is_row && pretty {
                 if let Value::Composite(fields) = &args[0] {
                     let mut pretty = String::from("{");
                     for (i, (fname, fv)) in fields.iter().enumerate() {

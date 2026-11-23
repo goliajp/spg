@@ -90,6 +90,15 @@ pub(crate) fn with_element(
             el.clone()
         ]));
     }
+    // an array of rows takes a row
+    if let Value::RecordArray(items) = arr
+        && matches!(el, Value::Composite(_) | Value::Null)
+    {
+        let mut items = items.clone();
+        let at = if prepend { 0 } else { items.len() };
+        items.insert(at, el.clone());
+        return Some(Value::RecordArray(items));
+    }
     if matches!(arr, Value::ElemArray(..)) && array_len(el).is_none() {
         return if prepend {
             elem_concat(el, arr)

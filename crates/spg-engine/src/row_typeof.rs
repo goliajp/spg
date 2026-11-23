@@ -218,7 +218,7 @@ fn same_rows(items: &[Expr], ctx: &EvalContext<'_>) -> Option<String> {
 
 /// The relation `c` names as a whole row, as written: an unqualified name
 /// no column takes (an outer query's item, or one written `s.t`, is none).
-fn whole_row(c: &spg_sql::ast::ColumnName, ctx: &EvalContext<'_>) -> Option<String> {
+pub(crate) fn whole_row(c: &spg_sql::ast::ColumnName, ctx: &EvalContext<'_>) -> Option<String> {
     if c.qualifier.is_some() {
         return None;
     }

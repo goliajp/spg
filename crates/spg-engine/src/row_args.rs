@@ -66,8 +66,19 @@ impl Engine {
         let builtin = crate::system_catalog::PG_PROC_FUNCS
             .iter()
             .any(|(_, n, ..)| n.eq_ignore_ascii_case(lowered));
-        let rows: Vec<bool> = row_args.iter().map(Option::is_some).collect();
-        if builtin && crate::attribute_calls::builtin_takes_rows(lowered, &rows) {
+        // each argument a row, or its type's oid where its type is known
+        let given: Vec<Option<i64>> = (args.iter().zip(&row_args))
+            .map(|(a, r)| match r {
+                Some(_) => None,
+                None => Some(
+                    static_arg_type(a, cols)
+                        .filter(|t| t != "unknown")
+                        .and_then(|t| crate::conversions::regtype_name_to_oid(&t))
+                        .unwrap_or(0),
+                ),
+            })
+            .collect();
+        if builtin && crate::attribute_calls::builtin_takes_args(lowered, &given) {
             return None;
         }
         let cat = self.active_catalog();

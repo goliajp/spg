@@ -49,7 +49,7 @@ impl Engine {
             .binary_search(&lowered)
             .is_ok()
             || crate::writing_calls::large_objects::returns(lowered, args.len()).is_some()
-            || crate::eval::xml_syntax_call(lowered)
+            || crate::eval::answered_before_dispatch(lowered)
         {
             return None;
         }
