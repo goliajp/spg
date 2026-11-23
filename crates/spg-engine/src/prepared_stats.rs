@@ -194,7 +194,9 @@ impl Engine {
                 None => v,
             });
         }
-        self.execute_prepared_with_cancel(body, &params, cancel)
+        // in the transaction the EXECUTE runs in
+        let tx = self.current_tx.unwrap_or(crate::IMPLICIT_TX);
+        self.execute_prepared_in_with_cancel(body, &params, tx, cancel)
     }
 
     /// `DEALLOCATE <name>`, an error for a name not prepared, or `ALL`.
