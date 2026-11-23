@@ -103,3 +103,26 @@ fn create_table_as_reads_a_function_body_on_the_sessions_path() {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
 }
+
+#[test]
+fn create_table_as_keeps_a_whole_rows_type() {
+    let mut e = Engine::new();
+    let types = "SELECT string_agg(format_type(atttypid, atttypmod), ',' ORDER BY attrelid::regclass::text) \
+                 FROM pg_attribute WHERE attrelid IN ('c1'::regclass, 'c2'::regclass) AND attnum > 0";
+    for (sql, want) in [
+        ("CREATE TABLE gd (x int, y text)", ""),
+        ("INSERT INTO gd VALUES (1, 'p')", ""),
+        ("CREATE TABLE c1 AS SELECT t FROM gd t", ""),
+        ("CREATE TEMP TABLE gd (z text)", ""),
+        (
+            "CREATE FUNCTION gr() RETURNS public.gd LANGUAGE sql AS 'SELECT * FROM public.gd'",
+            "",
+        ),
+        ("CREATE TABLE c2 AS SELECT gr() r, t FROM public.gd t", ""),
+        (types, "public.gd,public.gd,public.gd"),
+        ("SELECT (t).x FROM c1", "1"),
+        ("SELECT (r).y, (t).x FROM c2", "p|1"),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}

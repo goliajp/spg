@@ -1181,8 +1181,7 @@ impl Engine {
     /// `ADD FOREIGN KEY` makes, and `VALIDATE CONSTRAINT` makes later for
     /// one added `NOT VALID`. The rows are checked as an INSERT of them
     /// would be. 9.2.0 — the rows that are there: every version used to be
-    /// checked, so a row deleted but not yet vacuumed could refuse the
-    /// constraint.
+    /// checked, so a row deleted but not yet vacuumed could refuse the constraint.
     fn check_existing_rows_against_fk(
         &mut self,
         tbl: &str,
@@ -1284,16 +1283,14 @@ impl Engine {
         )))
     }
 
-    /// v7.39.9 — MySQL's `MODIFY COLUMN c <def>` and `CHANGE COLUMN old
-    /// new <def>`.
+    /// v7.39.9 — MySQL's `MODIFY COLUMN c <def>` and `CHANGE COLUMN old new <def>`.
     ///
     /// Both REPLACE the definition, and that is the whole difficulty:
     /// measured on MySQL 9.7.2, a column declared `INT NOT NULL DEFAULT
     /// 5` is `bigint`, NULLABLE, with NO default after `MODIFY COLUMN b
     /// BIGINT`. Restating them keeps them; omitting them drops them. A
     /// version that only changed the type would silently keep a NOT
-    /// NULL the statement removed, which is a constraint the migration
-    /// asked to lift.
+    /// NULL the statement removed, which is a constraint the migration asked to lift.
     fn alter_modify_column(
         &mut self,
         tbl: &str,
@@ -1420,8 +1417,7 @@ impl Engine {
     }
 
     /// v7.39.9 — MySQL's `ALTER TABLE t AUTO_INCREMENT = n`: the value
-    /// the NEXT insert takes. Measured on 9.7.2: after `= 100`, the
-    /// next row's id is 100.
+    /// the NEXT insert takes. Measured on 9.7.2: after `= 100`, the next row's id is 100.
     fn alter_set_table_auto_increment(&mut self, tbl: &str, n: i64) -> Result<(), EngineError> {
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
@@ -1787,8 +1783,7 @@ impl Engine {
                             }
                         }
                     }
-                    // Add a BTree index on the leading
-                    // column for INSERT-side enforcement.
+                    // Add a BTree index on the leading column for INSERT-side enforcement.
                     let leading = &columns[0];
                     // 9.0.0 — an adopted index is already the one.
                     let already_idx = adopted.is_some()
@@ -1873,8 +1868,7 @@ impl Engine {
                 table
                     .add_index(idx_name.clone(), leading)
                     .map_err(EngineError::Storage)?;
-                // v7.40.0 — record the declared prefix so the index
-                // reads back as it was written.
+                // v7.40.0 — record the declared prefix so the index reads back as it was written.
                 if let Some(p) = prefix_lengths.first().copied().flatten()
                     && let Some(ix) = table.indices_mut().iter_mut().find(|i| i.name == idx_name)
                 {
@@ -2089,8 +2083,7 @@ impl Engine {
         table.drop_indices_named(&doomed);
         let table_key = table.schema().name.clone();
         let dropped = table.schema().columns[col_pos].name.clone();
-        // Drop the column. New helper on Table does the
-        // row + schema + index shift atomically.
+        // Drop the column. New helper on Table does the row + schema + index shift atomically.
         table.drop_column(col_pos);
         let cat = self.active_catalog_mut();
         cat.forget_serial(&table_key, &dropped);
@@ -2119,8 +2112,7 @@ impl Engine {
             })?;
         }
         // v7.22 (round-13 T2) — pg_dump's serial/identity
-        // spellings (`SET DEFAULT nextval(…)` / `ADD
-        // GENERATED … AS IDENTITY`) lower here: flip the
+        // spellings (`SET DEFAULT nextval(…)` / `ADD GENERATED … AS IDENTITY`) lower here: flip the
         // column's auto-increment flag so post-import INSERTs without an explicit value keep
         // numbering (max+1 semantics; the dump's setval() calls are no-ops by construction).
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
@@ -2166,8 +2158,7 @@ impl Engine {
     /// inline constraint, `ALTER TABLE … ADD CONSTRAINT` and
     /// `CREATE UNIQUE INDEX` — which refuse the same way. SPG accepted
     /// all three and then enforced the constraint PER PARTITION, which
-    /// is not what the declaration says: two partitions could each hold
-    /// the same `e`.
+    /// is not what the declaration says: two partitions could each hold the same `e`.
     fn check_partition_unique_covers_key(
         schema: &spg_storage::TableSchema,
         table: &str,
@@ -2197,8 +2188,7 @@ impl Engine {
     }
 
     /// A relation rename carried into every stored view body, which is
-    /// text here where PostgreSQL holds oids; the body is re-rendered as
-    /// `CREATE VIEW` renders it.
+    /// text here where PostgreSQL holds oids; the body is re-rendered as `CREATE VIEW` renders it.
     fn rewrite_view_bodies_for_rename(&mut self, old: &str, new: &str) {
         use spg_sql::ast::Statement;
         let rewritten = |body: &str| -> Option<alloc::string::String> {
@@ -5864,6 +5854,16 @@ impl Engine {
             }
         }
         crate::column_type::refuse_record_columns(&cols)?;
+        // a row type by its key, as the statement describes it: the run marks
+        // a whole row with the alias it was read by
+        let typing = crate::describe_sample::Typing::Static;
+        let described =
+            crate::describe::describe_select_columns(&body, self.active_catalog(), typing, &[], 0);
+        for (c, d) in cols.iter_mut().zip(&described) {
+            if c.user_composite_type.is_some() && d.user_composite_type.is_some() {
+                c.user_composite_type.clone_from(&d.user_composite_type);
+            }
+        }
         cols = infer_column_types(&cols, &rows); // synthetic Text takes the observed types
         // a result column's nullability is a fact about the query, not a constraint on the table
         // made from it: PG 18.6 gives `count(*) AS n` attnotnull f in a CTAS or materialized view
