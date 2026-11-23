@@ -90,7 +90,11 @@ fn add_target(scope: &mut Scope, table: &str, alias: Option<&String>) {
                 relation,
             );
         }
-        None => add(scope, String::from(table), None, relation),
+        // a temporary relation a view body stores by its session name is read by its own
+        None => match spg_storage::shown_relname(table) {
+            shown if shown != table => add(scope, String::from(shown), relation.clone(), relation),
+            _ => add(scope, String::from(table), None, relation),
+        },
     }
 }
 
