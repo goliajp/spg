@@ -39,6 +39,7 @@ mod int_key;
 pub(crate) mod outer_aggregates;
 mod result_type;
 mod ungrouped;
+mod whole_rows;
 use ungrouped::first_ungrouped_column;
 pub(crate) mod user;
 mod user_first;
@@ -605,39 +606,33 @@ struct AggSpec {
     direct_arg: Option<Expr>,
     /// v7.39 (read01 orderedsetaggs.c) — the remaining direct arguments
     /// of a multi-key hypothetical-set call (`rank(5, 'x') WITHIN GROUP
-    /// (ORDER BY a, b)`); one per sort key past the first. Empty
-    /// everywhere else.
+    /// (ORDER BY a, b)`); one per sort key past the first. Empty everywhere else.
     direct_args_extra: Vec<Expr>,
     /// v7.33 (array_agg argmax) — set when this spec came from
     /// `(array_agg(x ORDER BY y))[1]`: accumulate only the first-by-order
     /// element (a running argmax/argmin) and finalise to that scalar
     /// value, instead of collecting + sorting + materialising the whole
-    /// per-group array just to take element 1. Returns the element type,
-    /// not the array type.
+    /// per-group array just to take element 1. Returns the element type, not the array type.
     first_ordered: bool,
     /// v7.37.4 (R34) — derived from `name` at spec build time so the
     /// per-row inner loop dispatches via a `match` on `Copy` enum
-    /// instead of a string compare for every (row × aggregate)
-    /// iteration.
+    /// instead of a string compare for every (row × aggregate) iteration.
     kind: AggKind,
     /// v7.39 (enum order knife) — member labels when the aggregate's
     /// argument is enum-typed and the aggregate orders its input
     /// (min/max): extreme comparisons use member order, not label text.
-    /// Enriched once per query in `run` (spec collection is AST-only and
-    /// has no catalog).
+    /// Enriched once per query in `run` (spec collection is AST-only and has no catalog).
     enum_labels: Option<Vec<String>>,
     /// v7.39 (round 690) — the argument column's declared collation, for
     /// `min`/`max`. Resolved beside `enum_labels` and for the same reason:
-    /// both are facts about the ARGUMENT that the comparison needs and
-    /// cannot look up for itself.
+    /// both are facts about the ARGUMENT that the comparison needs and cannot look up for itself.
     arg_collation: Option<alloc::string::String>,
     /// v7.39 (enum order knife) — per-ORDER-BY-key member labels for the
     /// ordered collection aggregates (`array_agg(x ORDER BY enum_col)`).
     /// Parallel to `order_by`; all-None when no key is enum-typed.
     order_enum_labels: Vec<Option<Vec<String>>>,
     /// Per-ORDER-BY-key declared collation, parallel to `order_by`: the
-    /// sort inside an aggregate orders a column as the statement's own
-    /// ORDER BY does.
+    /// sort inside an aggregate orders a column as the statement's own ORDER BY does.
     order_collations: Vec<Option<alloc::string::String>>,
     /// A user aggregate's arguments, all of them, and what it resolved to
     /// (in `run`, which has the catalog).
@@ -659,8 +654,7 @@ pub struct AggResult {
     /// surviving rows (PG runs the same shape with SubPlan loops=50
     /// instead of loops=24000). `(output_col, rewritten_expr)`.
     pub deferred: Vec<(usize, Expr)>,
-    /// Synthetic group rows aligned 1:1 with `rows`; populated only
-    /// when `deferred` is non-empty.
+    /// Synthetic group rows aligned 1:1 with `rows`; populated only when `deferred` is non-empty.
     pub synth_rows: Vec<Row<'static>>,
     /// Schema the deferred exprs evaluate against.
     pub synth_schema: Vec<ColumnSchema>,
@@ -704,8 +698,7 @@ struct DeferredProject {
 /// (single item, no GROUP BY / HAVING / ORDER BY / DISTINCT /
 /// LIMIT WITH TIES / FILTER / window). For this shape the answer
 /// is exactly `rows.len()` as `BigInt`, no group state needed.
-/// Returns `None` for any deviation so the caller's full pipeline
-/// runs verbatim.
+/// Returns `None` for any deviation so the caller's full pipeline runs verbatim.
 ///
 /// v7.35.2 — also short-circuit `COUNT(<literal>)` (e.g.
 /// `COUNT(1)`) and `COUNT(<column>)` when the column is declared
@@ -744,8 +737,7 @@ fn try_pure_count_star_short_circuit(
         // `COUNT(*)` parses to `count_star` with no args.
         [] if name.eq_ignore_ascii_case("count_star") => true,
         // `COUNT(<literal>)` — the per-row test is "is this literal
-        // non-null?" which is constant, so it's COUNT(*) when the
-        // literal is non-null.
+        // non-null?" which is constant, so it's COUNT(*) when the literal is non-null.
         [Expr::Literal(lit)] => !matches!(lit, spg_sql::ast::Literal::Null),
         // `COUNT(<column>)` — same answer as COUNT(*) when the
         // column is statically declared NOT NULL on the input
@@ -860,6 +852,10 @@ pub(crate) fn run(
     let group_exprs = resolve_group_by_aliases(group_exprs, stmt, schema_cols)?;
     let (aligned, group_exprs) = crate::group_refs::align(stmt, group_exprs, schema_cols);
     let stmt = aligned.as_ref().unwrap_or(stmt);
+    // a whole row a grouped primary key determines, spelled as its columns
+    let keyed = qualifiers_grouped_by_primary_key(stmt, &group_exprs, schema_cols, catalog);
+    let spelled = whole_rows::spell_whole_rows(stmt, &keyed, schema_cols, catalog);
+    let stmt = spelled.as_ref().unwrap_or(stmt);
 
     // PG's strict rule, checked before the pipeline so the diagnosis names what
     // is wrong; MySQL's loose dialect and a grouped primary key license columns
@@ -884,7 +880,7 @@ pub(crate) fn run(
         // both ("Expression #2 of SELECT list", "Expression #1 of ORDER
         // BY clause"), so the search has to keep what it used to throw
         // away the moment it found a column.
-        let rows = ungrouped::whole_rows(stmt, schema_cols);
+        let rows = whole_rows::whole_rows(stmt, schema_cols);
         let inputs: Vec<ColumnSchema> = schema_cols.iter().chain(&rows).cloned().collect();
         let outside =
             |e: &Expr| first_ungrouped_column(e, &group_exprs, &inputs, &licensed).cloned();
@@ -6904,6 +6900,10 @@ fn wrap_loose_group_columns(
         Expr::Cast { expr, target } => Expr::Cast {
             expr: Box::new(wrap(*expr)),
             target,
+        },
+        Expr::FieldAccess { base, field } => Expr::FieldAccess {
+            base: Box::new(wrap(*base)),
+            field,
         },
         Expr::IsNull { expr, negated } => Expr::IsNull {
             expr: Box::new(wrap(*expr)),
