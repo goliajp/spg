@@ -147,6 +147,9 @@ pub(super) fn render(
         Expr::Array(items) if items.is_empty() => return format!("ARRAY[]::{ty}"),
         _ => {}
     }
+    if let Some(row) = row_of_type(inner, target, cx) {
+        return format!("{row}::{ty}");
+    }
     if super::domains::is_own_domain(inner, &ty, cx) {
         return format!("{inner}");
     }
@@ -172,4 +175,34 @@ pub(super) fn render(
             _ => format!("({})::{ty}", super::render(inner, cx)),
         }
     }
+}
+
+/// `ROW(…)` cast to a composite or a table's row type, as the analysis
+/// leaves it: each field taken to its field's type, written bare where it
+/// already is that type, and the row itself unparenthesised.
+fn row_of_type(inner: &Expr, target: &CastTarget, cx: &Ctx<'_>) -> Option<String> {
+    let Expr::FunctionCall { name, args, .. } = inner else {
+        return None;
+    };
+    let CastTarget::Named(written) = target else {
+        return None;
+    };
+    let comp = crate::plpgsql::row_type(cx.cat.or(cx.view)?, written)?;
+    if !name.eq_ignore_ascii_case("row") || comp.fields.len() != args.len() {
+        return None;
+    }
+    let field = |(a, (_, t)): (&Expr, &(String, DataType))| {
+        let tn = crate::conversions::pg_type_name_for_error(*t);
+        match a {
+            Expr::Literal(spg_sql::ast::Literal::String(lit)) => constant(lit, &tn),
+            Expr::Literal(spg_sql::ast::Literal::Null) => format!("NULL::{tn}"),
+            _ if crate::describe::describe_expr_type(a, cx.cols) == Some(*t) => {
+                super::render(a, cx)
+            }
+            _ if cx.pretty => format!("{}::{tn}", render_at(a, cx, Parent::Compare)),
+            _ => format!("({})::{tn}", super::render(a, cx)),
+        }
+    };
+    let fields: alloc::vec::Vec<String> = args.iter().zip(&comp.fields).map(field).collect();
+    Some(format!("ROW({})", fields.join(", ")))
 }

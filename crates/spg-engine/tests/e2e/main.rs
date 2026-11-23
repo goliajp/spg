@@ -1008,6 +1008,7 @@ mod e2e_rollup_nested_group_col;
 mod e2e_round_negative_ndigits_round98;
 mod e2e_routine_row_shapes_920;
 mod e2e_row_argument_920;
+mod e2e_row_cast_viewdef_920;
 mod e2e_row_is_null_920;
 mod e2e_row_is_null_round962;
 mod e2e_row_star_920;
