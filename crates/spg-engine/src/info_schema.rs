@@ -5,8 +5,7 @@
 //! `data_type_privileges` (which `element_types` depends on),
 //! `collations`, `user_defined_types`, `routine_privileges` and the
 //! whole `role_*_grants` family. A tool that reflects through
-//! `information_schema` — every ORM does — got an error rather than an
-//! empty set.
+//! `information_schema` — every ORM does — got an error rather than an empty set.
 //!
 //! The columns below are read off PostgreSQL 18.6's own
 //! `information_schema.columns` (696 rows over 69 relations), in its
@@ -22,8 +21,7 @@ use alloc::vec::Vec;
 use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 /// 9.0.0 (N23) — every `information_schema` relation and its columns,
-/// read off PostgreSQL 18.6 (`information_schema.columns`, 696 rows
-/// over 69 relations).
+/// read off PostgreSQL 18.6 (`information_schema.columns`, 696 rows over 69 relations).
 ///
 /// Fifty-two of the sixty-nine answered `meta view … is not yet
 /// materialisable`. A relation here has a SHAPE; whether it has rows
@@ -1072,8 +1070,7 @@ pub(crate) const INFO_SCHEMA_COLUMNS: &[(&str, &[(&str, DataType)])] = &[
 /// The relations SPG is genuinely empty of: there are no foreign data
 /// wrappers, no foreign servers, no user mappings, no transforms and no
 /// per-column foreign-table options, so PostgreSQL answers zero rows
-/// for these on an ordinary database too. Measured on 18.6 — every one
-/// of them is 0 there.
+/// for these on an ordinary database too. Measured on 18.6 — every one of them is 0 there.
 const EMPTY_INFO_SCHEMA: &[&str] = &[
     "_pg_foreign_data_wrappers",
     "_pg_foreign_servers",
@@ -6626,7 +6623,10 @@ fn view_usage(
         };
         let Some(from) = &sel.from else { continue };
         for r in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
-            let Some(tb) = cat.get(&r.name) else { continue };
+            // the relation the body names, a temporary namesake notwithstanding
+            let Some(tb) = cat.get_written(&r.name, r.qualified) else {
+                continue;
+            };
             if with_columns {
                 let label = r.alias.as_ref().unwrap_or(&r.name);
                 for col in &tb.schema().columns {
