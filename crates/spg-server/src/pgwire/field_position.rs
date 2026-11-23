@@ -105,6 +105,10 @@ pub(super) fn insert_column_position(sql: &str, column: &str, nth: usize) -> Opt
 pub(super) fn message_position(sql: &str, msg: &str) -> Option<usize> {
     // the first line: a HINT may follow
     let msg = msg.lines().next()?;
+    // set operation branches of different widths: the first that differs
+    if msg.starts_with("each ") && msg.ends_with(" query must have the same number of columns") {
+        return spg_sql::element_position::set_operation_position(sql, spg_sql::lexer::Dialect::PG);
+    }
     if let Some(f) = msg.strip_prefix("could not identify column \"") {
         return record_field_position(sql, f.split('"').next()?);
     }

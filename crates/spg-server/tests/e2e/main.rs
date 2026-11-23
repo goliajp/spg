@@ -853,6 +853,7 @@ mod e2e_session_zone_calls_920;
 mod e2e_session_zone_render_920;
 mod e2e_set_limit_over_the_wire_900;
 mod e2e_set_list_values_920;
+mod e2e_set_op_position_920;
 mod e2e_set_schema_920;
 mod e2e_setof_row_type_920;
 mod e2e_setop_orderby_wire_round233;
