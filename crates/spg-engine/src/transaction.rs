@@ -476,6 +476,7 @@ impl Engine {
         if new_pairs.is_empty() {
             return;
         }
+        self.note_moved_rows(table, &new_pairs);
         let Some(tx_id) = self.current_tx else { return };
         if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
             st.update_pairs
@@ -1219,8 +1220,7 @@ impl Engine {
     /// claimed keys released. An in-place transaction's rows are in the
     /// committed tables, so taking them back writes there: where that
     /// cannot happen now (a read section), the transaction is marked failed
-    /// instead, and the ROLLBACK or COMMIT that ends it — which runs alone —
-    /// takes them back.
+    /// instead, and the ROLLBACK or COMMIT that ends it — which runs alone — takes them back.
     pub(crate) fn abandon_tx(&mut self, tx_id: TxId) {
         let in_place = self
             .tx_catalogs
@@ -1276,8 +1276,7 @@ impl Engine {
         // the true terminal state is what Phase C.3's in-place write
         // path needs (a rolled-back version's xmin/xmax stamps stay in
         // place until vacuum, and the abort-aware visibility oracle
-        // must hide them). Fixes the long-standing "rollback treated as
-        // commit" shortcut here.
+        // must hide them). Fixes the long-standing "rollback treated as commit" shortcut here.
         // v7.37.15 Phase C.4 — and release its row locks, so a rolled-back
         // FOR UPDATE never leaves a row locked. 9.2.0 (N4) — an in-place
         // transaction's rows are taken back here too.

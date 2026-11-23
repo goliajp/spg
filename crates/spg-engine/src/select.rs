@@ -12841,7 +12841,7 @@ pub(crate) fn extract_key_eq_value(
     None
 }
 
-fn quote_ident_for_sql(name: &str) -> alloc::string::String {
+pub(crate) fn quote_ident_for_sql(name: &str) -> alloc::string::String {
     // Match spg-sql's quoting rule(unquoted when ASCII-lowercase
     // identifier, otherwise quoted). Conservative: always quote so
     // children with reserved names round-trip safely through the

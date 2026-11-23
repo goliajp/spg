@@ -737,6 +737,8 @@ mod column_def;
 mod comment_on;
 mod conversion;
 mod create_database;
+mod current_of;
+pub use current_of::{CURRENT_OF, current_of};
 mod declare_cursor;
 mod default_privileges;
 mod event_trigger;
@@ -2729,8 +2731,7 @@ impl Parser {
             // v6.1.2: `DROP` is now a reserved keyword (it dispatches
             // to DROP USER and DROP PUBLICATION today; DROP TABLE /
             // DROP INDEX are still SHOW-shaped admin ops). Pre-6.1.2
-            // arrived as a bare ident; tokenising it dedicatedly
-            // keeps the dispatch tree small.
+            // arrived as a bare ident; tokenising it dedicatedly keeps the dispatch tree small.
             Token::Drop => {
                 self.advance();
                 match self.peek() {
@@ -2771,8 +2772,7 @@ impl Parser {
                     Token::Publication => {
                         self.advance();
                         // v7.39 (round 754, F31-B4) — the round-753
-                        // audit probe tripped over the missing
-                        // `IF EXISTS` here (syntax error).
+                        // audit probe tripped over the missing `IF EXISTS` here (syntax error).
                         let if_exists = self.consume_if_exists();
                         let name = self.expect_ident_or_string()?;
                         Ok(Statement::DropPublication { name, if_exists })
@@ -2874,8 +2874,7 @@ impl Parser {
                     // emit DROP TABLE IF EXISTS at the head of every
                     // CREATE TABLE block so re-importing a dump
                     // overwrites prior state. SPG accepts and removes
-                    // matching tables; CASCADE/RESTRICT trailers
-                    // accepted silently.
+                    // matching tables; CASCADE/RESTRICT trailers accepted silently.
                     Token::Table => self.parse_drop_table_after_keyword(),
                     // v7.14.0 — DROP INDEX [IF EXISTS] name
                     // [CASCADE|RESTRICT]. PG / mysqldump emit this
@@ -2887,8 +2886,7 @@ impl Parser {
                         let if_exists_at = self.pos;
                         let if_exists = self.consume_if_exists();
                         let name = self.expect_relation_name()?;
-                        // v7.39.7 — MySQL's own spelling, which SPG
-                        // refused.
+                        // v7.39.7 — MySQL's own spelling, which SPG refused.
                         //
                         // `DROP INDEX i ON t` is how MySQL drops an
                         // index; its names live inside a table, so the
@@ -8354,7 +8352,7 @@ impl Parser {
         };
         let where_ = if matches!(self.peek(), Token::Where) {
             self.advance();
-            Some(self.parse_expr(0)?)
+            Some(self.parse_dml_condition()?)
         } else {
             None
         };
@@ -8685,7 +8683,7 @@ impl Parser {
         };
         let where_ = if matches!(self.peek(), Token::Where) {
             self.advance();
-            Some(self.parse_expr(0)?)
+            Some(self.parse_dml_condition()?)
         } else {
             None
         };

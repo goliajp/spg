@@ -815,8 +815,7 @@ fn handle_pg_simple_query(
             // rows × ~100 B/row = 2.5 MB the doubling sequence from
             // 1.6 MB reserved costs ~1.6 MB extra memcpy). Encode one
             // row first to learn its byte size, then `reserve` enough
-            // headroom for the remaining (n - 1) rows + the
-            // CommandComplete tail.
+            // headroom for the remaining (n - 1) rows + the CommandComplete tail.
             // v7.37.42-arena Phase 3 — fallback materialised path
             // also gets a per-SELECT arena for the cell text-format
             // fallback payloads. Dropped at end of branch.
@@ -857,8 +856,7 @@ fn handle_pg_simple_query(
                 };
         }
         Err(e) => {
-            // v7.17.0 Phase 2.3 — map `Cancelled` to
-            // SQLSTATE `57014` so PG client libraries
+            // v7.17.0 Phase 2.3 — map `Cancelled` to SQLSTATE `57014` so PG client libraries
             // surface it as a statement-timeout, not a
             // generic `42000` syntax / access error.
             let (sqlstate, msg) = engine_error_to_wire_conn(&e, conn_state);
@@ -2940,10 +2938,11 @@ pub(crate) fn log_wire_statement(
 ) -> std::io::Result<Logged> {
     use std::sync::atomic::Ordering::Relaxed;
     // 9.2.0 — what ran, not what was asked for.
+    let logged_as = engine.statement_logged_as().map(String::from);
     let sql = if engine.statement_ran_as_rollback() {
         "ROLLBACK"
     } else {
-        sql
+        logged_as.as_deref().unwrap_or(sql)
     };
     let tx_id = conn_state.tx_id;
     let edge = crate::wal_tx_edge(sql);

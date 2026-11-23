@@ -20,6 +20,9 @@ pub(super) fn write(f: &mut fmt::Formatter<'_>, name: &str, args: &[Expr]) -> fm
         return done;
     }
     match (name, args) {
+        (crate::parser::CURRENT_OF, [Expr::Literal(Literal::String(cursor))]) => {
+            write!(f, "CURRENT OF {}", super::quote_ident(cursor))
+        }
         ("timezone", [z, x]) => write!(f, "({x} AT TIME ZONE {z})"),
         ("position", [t, s]) => write!(f, "POSITION(({s}) IN ({t}))"),
         ("pg_collation_for", [x]) => write!(f, "COLLATION FOR ({x})"),

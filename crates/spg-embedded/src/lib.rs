@@ -6,8 +6,7 @@
 //!
 //! Ergonomic embedded-mode entry point for SPG. Wraps the
 //! `spg-engine` execution layer for in-process applications
-//! that don't want to spin up a TCP listener / fork to the
-//! `spg-server` binary.
+//! that don't want to spin up a TCP listener / fork to the `spg-server` binary.
 //!
 //! ## Quick start
 //!
@@ -73,8 +72,7 @@
 //!
 //! `spg-engine` is `no_std`-compatible (vendored alloc-only).
 //! The embedded-mode entry point uses `std` (filesystem,
-//! threading), so it lives in its own crate to keep the
-//! `no_std` boundary clean.
+//! threading), so it lives in its own crate to keep the `no_std` boundary clean.
 
 pub use spg_engine::{CatalogSnapshot, Engine, EngineError, ParsedStatement, QueryResult};
 // v7.38 P0 元机制 A — re-export the macro so downstream crates that
@@ -3823,6 +3821,8 @@ impl Database {
             return Ok(None);
         }
         let mut record = None;
+        let logged_as = self.engine.statement_logged_as().map(String::from);
+        let canonical = logged_as.as_deref().unwrap_or(canonical);
         let control = tx_log::control(canonical);
         if self.engine.statement_ran_as_rollback() {
             self.tx_wal = None;

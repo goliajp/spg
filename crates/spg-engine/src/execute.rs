@@ -1663,6 +1663,7 @@ impl Engine {
             return self.end_and_chain(chained, cancel);
         }
         self.ran_as_rollback = false;
+        self.forget_logged_as();
         // v7.39 (round 298) — ask THIS transaction, not "is any transaction anywhere aborted".
         if self.current_tx_aborted() {
             match stmt {
@@ -1682,6 +1683,7 @@ impl Engine {
             }
         }
         let mut stmt = stmt;
+        self.place_current_of(&mut stmt)?;
         if self.sess().speaks_mysql {
             crate::mysql_names::refuse_long_names(&stmt)?;
             crate::mysql_having::lower_having(&mut stmt)?;
@@ -1891,8 +1893,7 @@ impl Engine {
         // that belonged to somebody else.
         let mine_open = self.current_tx.is_some_and(|tx| self.is_tx_open(tx));
         if !mine_open {
-            // The tx ended (COMMIT / ROLLBACK) or we were in autocommit;
-            // either way there is no aborted block to remember.
+            // ended (COMMIT / ROLLBACK) or autocommit: no aborted block to remember
             self.set_current_tx_aborted(false);
         } else if result.is_ok() && is_rollback_to_savepoint {
             // Rolling back to a savepoint recovers the transaction.
@@ -1948,9 +1949,8 @@ impl Engine {
         stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        // MySQL's warnings belong to one statement and are published when
-        // it ends, so a read sees the previous statement's; SHOW WARNINGS
-        // publishes nothing. Here, the point both query paths pass.
+        // MySQL's warnings belong to one statement and are published when it ends, so a read sees
+        // the previous statement's; SHOW WARNINGS publishes nothing.
         let publishes_warnings = !matches!(&stmt, Statement::ShowParameter(n)
             if n.eq_ignore_ascii_case("warnings")
                 || n.eq_ignore_ascii_case("count(*) warnings"));

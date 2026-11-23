@@ -2,8 +2,7 @@
 //!
 //! The WAL records SQL text, and recovery ran it on ONE session in file
 //! order. That is the original execution only when there was one
-//! connection. Measured on the published 9.1.0, each with a `kill -9`
-//! and a restart:
+//! connection. Measured on the published 9.1.0, each with a `kill -9` and a restart:
 //!
 //! ```text
 //!   A: BEGIN; INSERT 1   B: BEGIN; INSERT 2; ROLLBACK   A: COMMIT
@@ -54,8 +53,7 @@ pub(crate) const WAL_V3_TYPE_TARGET: u8 = 0x0B;
 /// under the lock it applied the unit under. Recovery applies the unit
 /// the same way and moves the subscription to the LSN — one record, so
 /// both happen or neither. A subscriber applied units to memory only:
-/// a restart came back without every row it had received, and resumed
-/// past them.
+/// a restart came back without every row it had received, and resumed past them.
 pub(crate) const WAL_V3_TYPE_SUBSCRIPTION_UNIT: u8 = 0x0C;
 /// 9.2.0 (S1) — rows a transaction wrote, addressed by key: a
 /// `spg_storage::keyed_redo` payload, always behind a `SESSION` prefix
@@ -722,7 +720,7 @@ pub(crate) fn log_native_statement(
     let sql = if engine.statement_ran_as_rollback() {
         "ROLLBACK"
     } else {
-        sql
+        engine.statement_logged_as().unwrap_or(sql)
     };
     let edge = crate::wal_tx_edge(sql);
     let open_now = engine.is_tx_open(conn.tx_id);

@@ -1181,14 +1181,19 @@ pub(crate) struct SessionBag {
     pub(crate) routine_depth: u32,
     /// how many cursors the session has named itself
     pub(crate) unnamed_portals: u64,
+    /// the rows updates moved while a cursor was open: the table's key, the old row, the new
+    pub(crate) moved_rows: Vec<(
+        String,
+        spg_storage::row_header::RowId,
+        spg_storage::row_header::RowId,
+    )>,
     /// The prepared statements by text, in memory only.
     pub(crate) plan_cache: plan_cache::PlanCache,
     /// The NOTICEs a cached statement's parse raised (a name cut to 63 bytes), by its text.
     pub(crate) plan_notices: BTreeMap<String, Vec<String>>,
     /// 9.2.0 — what this session's unqualified names resolve against,
     /// kept in lockstep with the settings it is derived from and installed
-    /// on the thread whenever the thread acts for this session. See
-    /// `spg_storage::name_context`.
+    /// on the thread whenever the thread acts for this session. See `spg_storage::name_context`.
     pub(crate) names: alloc::sync::Arc<spg_storage::name_context::NameContext>,
     /// The role `$user` in `names`' search path was read as.
     pub(crate) path_role: String,
@@ -1287,6 +1292,7 @@ impl Default for SessionBag {
             pending_error_context: None,
             routine_depth: 0,
             unnamed_portals: 0,
+            moved_rows: Vec::new(),
             plan_cache: plan_cache::PlanCache::new(),
             plan_notices: BTreeMap::new(),
             listen_channels: BTreeSet::new(),
@@ -1421,8 +1427,7 @@ pub struct Engine {
     pub(crate) eval_notices: crate::eval_notices::Raised,
     pub(crate) row_marks: crate::sync::Lock<crate::row_marks::RowMarks>,
     /// 9.2.0 — the committed database every connection reads: the base
-    /// catalog, its version bookkeeping, roles, publications, statistics.
-    /// See [`crate::world`].
+    /// catalog, its version bookkeeping, roles, publications, statistics. See [`crate::world`].
     pub(crate) world: crate::world::WorldRef,
     /// Active TX slots, keyed by `TxId`. Empty when no TX is in flight.
     /// v4.41.1 runtime invariant: at most one entry (single-writer
@@ -1446,8 +1451,7 @@ pub struct Engine {
     /// spg-embedded) reads `SPG_MVCC_INPLACE` and calls [`Self::set_mvcc_inplace`]. Off until the
     /// write path + PG18 differential tests are proven.
     mvcc_inplace: bool,
-    /// v7.37.16 — threshold-triggered synchronous vacuum at DML statement
-    /// exit (autovacuum-lite).
+    /// v7.37.16 — threshold-triggered synchronous vacuum at DML statement exit (autovacuum-lite).
     /// Default ON; hosts may disable via `SPG_AUTOVACUUM=0`.
     autovacuum: bool,
     /// v7.39 (round 173) — whether the statement-exit trigger runs the
@@ -1489,6 +1493,9 @@ pub struct Engine {
     /// 9.2.0 — the statement just run was a COMMIT an aborted transaction
     /// turned into a ROLLBACK ([`Engine::statement_ran_as_rollback`]).
     ran_as_rollback: bool,
+    /// the text a host that logs statements logs the one just run as, when
+    /// it names a row by a cursor
+    logged_as: Option<String>,
     /// The statement just run called a function that writes ([`Engine::statement_ran_writing_call`]).
     pub(crate) ran_writing_call: bool,
     tx_writer_versions: BTreeMap<TxId, u64>,
@@ -1517,18 +1524,15 @@ pub struct Engine {
     /// so sleeping here would stall every writer for the duration, and
     /// PG's `pg_sleep` stalls nobody. The pre-pass records the request
     /// and the HOST sleeps after the guard drops. Cleared at the start
-    /// of every statement so an undrained request cannot leak into the
-    /// next one.
+    /// of every statement so an undrained request cannot leak into the next one.
     booked_sleep_us: core::sync::atomic::AtomicU64,
     /// v4.1 cryptographic RNG for per-user password salt. Set by the
-    /// host. `None` means SQL-driven `CREATE USER` uses a
-    /// deterministic fallback — see `SaltFn`.
+    /// host. `None` means SQL-driven `CREATE USER` uses a deterministic fallback — see `SaltFn`.
     salt_fn: Option<SaltFn>,
     /// v4.2 per-query row cap. `None` = unlimited. When set, a
     /// SELECT that materialises more than `n` rows returns
     /// `EngineError::RowLimitExceeded`. Enforced before the result
-    /// is shaped into wire frames so a runaway scan can't blow the
-    /// server's heap.
+    /// is shaped into wire frames so a runaway scan can't blow the server's heap.
     max_query_rows: Option<usize>,
     /// v7.30.3 (mailrs round-26) per-query byte cap on join/filter
     /// materialisation. `None` = unlimited. Approximate net
@@ -1537,8 +1541,7 @@ pub struct Engine {
     /// crossing the cap raises `EngineError::QueryBytesExceeded`
     /// instead of pressuring the host into reclaim livelock. The
     /// host wires this to `SPG_MAX_QUERY_BYTES` (embed defaults it
-    /// ON; the server keeps its allocator-precise budget as the
-    /// outer layer).
+    /// ON; the server keeps its allocator-precise budget as the outer layer).
     pub(crate) max_query_bytes: Option<usize>,
     /// v7.39 (round 786, T35 Phase A) — host factory for spill runs.
     /// `None` (the default, and every embedded caller that has not opted
@@ -1561,8 +1564,7 @@ pub struct Engine {
     /// v6.5.6 — slow-query log threshold in microseconds. When set,
     /// every successful execute whose elapsed exceeds the threshold
     /// gets fed to the registered slow-query log callback (so
-    /// spg-server can emit a structured log line). Default `None`
-    /// = no slow-query logging.
+    /// spg-server can emit a structured log line). Default `None` = no slow-query logging.
     slow_query_threshold_us: Option<u64>,
     slow_query_logger: Option<SlowQueryLogger>,
     /// What this statement put in an AUTO_INCREMENT column, generated or
@@ -1612,8 +1614,7 @@ pub struct Engine {
     /// `injection-points` feature; release builds carry no field.
     /// Pushed onto the thread-local stack by
     /// `enter_injection_scope()` so the `injection_point!()` macro
-    /// can find it from anywhere in the executor without rewiring
-    /// every signature. See
+    /// can find it from anywhere in the executor without rewiring every signature. See
     /// `crates/spg-engine/src/testkit/injection.rs`.
     #[cfg(feature = "injection-points")]
     injection_store: alloc::sync::Arc<crate::testkit::injection::InjectionStore>,
@@ -1636,8 +1637,7 @@ pub struct Engine {
     row_redo_requested: bool,
     /// 9.2.0 (N4c) — the host asked that the next statement, if it is an
     /// in-place transaction's COMMIT, stop before ending the transaction
-    /// (`request_split_commit`); taken when it starts, into
-    /// `commit_may_split` for its run.
+    /// (`request_split_commit`); taken when it starts, into `commit_may_split` for its run.
     split_commit_requested: bool,
     commit_may_split: bool,
     /// 9.2.0 (N4c) — a COMMIT that ran next to readers and stopped before
@@ -1645,8 +1645,7 @@ pub struct Engine {
     /// the rows (`finish_prepared_commit`).
     prepared_commit: Option<TxId>,
     /// 9.2.0 (N1) — how to take back the last autocommit write if its
-    /// log record cannot be written or made durable
-    /// (`take_statement_undo`).
+    /// log record cannot be written or made durable (`take_statement_undo`).
     statement_undo: Option<StatementUndo>,
     /// 9.2.0 (N3) — a statement parsed by `row_section_targets`, and the
     /// NOTICEs its parse raised, reused by the run of the same text.
@@ -1665,13 +1664,11 @@ pub struct Engine {
 const MAX_TRIGGER_RECURSION: u32 = 16;
 
 /// v6.5.6 — callback signature for slow-query log emission. Called
-/// with `(sql, elapsed_us)` once per successful execute that crosses
-/// the threshold.
+/// with `(sql, elapsed_us)` once per successful execute that crosses the threshold.
 pub type SlowQueryLogger = fn(&str, u64);
 
 /// v6.5.2 — one row of `spg_stat_activity`. Engine-public so
-/// spg-server can construct rows without re-exporting internal
-/// dispatch types.
+/// spg-server can construct rows without re-exporting internal dispatch types.
 #[derive(Debug, Clone)]
 pub struct ActivityRow {
     pub pid: u32,
@@ -1842,6 +1839,7 @@ impl Engine {
             epq: hashbrown::HashMap::new(),
             observed: None,
             ran_as_rollback: false,
+            logged_as: None,
             ran_writing_call: false,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
@@ -2306,6 +2304,7 @@ impl Engine {
             epq: hashbrown::HashMap::new(),
             observed: None,
             ran_as_rollback: false,
+            logged_as: None,
             ran_writing_call: false,
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
@@ -2494,6 +2493,7 @@ impl Engine {
                     epq: hashbrown::HashMap::new(),
                     observed: None,
                     ran_as_rollback: false,
+                    logged_as: None,
                     ran_writing_call: false,
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),

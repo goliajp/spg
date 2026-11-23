@@ -4,7 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{CursorDirection, Expr, SelectItem, SelectStatement, Statement};
-use spg_storage::Row;
+use spg_storage::{OidClass, Row};
 
 use super::LazyScan;
 use crate::{ColumnSchema, EngineError};
@@ -35,6 +35,30 @@ fn reads_its_row_alone(s: &SelectStatement, columns: &[ColumnSchema]) -> bool {
 }
 
 impl crate::Engine {
+    /// The columns a lazy cursor answers.
+    pub(super) fn lazy_columns(
+        &self,
+        sel: &SelectStatement,
+        scols: &[ColumnSchema],
+        alias: &str,
+    ) -> Result<Vec<ColumnSchema>, EngineError> {
+        let projection = crate::select::build_projection(
+            &sel.items,
+            scols,
+            alias,
+            self.sess().speaks_mysql,
+            Some(self.active_catalog()),
+        )?;
+        let shown = |pi: crate::select::ProjectedItem| {
+            let mut c = ColumnSchema::new(pi.output_name, pi.ty, pi.nullable);
+            c.user_enum_type = pi.user_enum_type;
+            c.collation_name = pi.collation_name;
+            c.mysql_fsp = pi.mysql_fsp;
+            c
+        };
+        Ok(projection.into_iter().map(shown).collect())
+    }
+
     /// What a lazy cursor's query is refused for, as the statement itself
     /// would be, before a row is read.
     pub(super) fn check_lazy(&mut self, s: &SelectStatement) -> Result<(), EngineError> {
@@ -157,6 +181,9 @@ impl crate::Engine {
         let mut budget = crate::bytebudget::ByteBudget::new(self.max_query_bytes);
         let mut produced = 0usize;
         let mut hit_end = true;
+        let key = &table.schema().name;
+        let oid = self.active_catalog().oid_of(OidClass::Table, key);
+        let oid = oid.unwrap_or(0);
         let start = match lz.last_rowid {
             None => 0,
             Some(last) => table.resume_slot_after(last, lz.slot_hint),
@@ -188,6 +215,8 @@ impl crate::Engine {
                     .push(crate::eval::eval_expr(&pi.expr, row, &ctx).map_err(EngineError::Eval)?);
             }
             budget.charge(crate::bytebudget::approx_values_bytes(&values))?;
+            let id = table.rowids().get(i).map_or(0, |r| r.0);
+            values.extend(super::current_of::hidden(oid, id));
             rows.push(Row::new(values));
             produced += 1;
         }

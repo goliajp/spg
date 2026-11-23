@@ -17,8 +17,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+mod current_of;
 pub(crate) mod declaration;
 mod lazy;
+pub(crate) mod placing;
 pub(crate) use declaration::unnamed_portal;
 
 use spg_sql::ast::{CursorDirection, SelectStatement};
@@ -91,6 +93,8 @@ pub(crate) struct OpenCursor {
     pub lazy: Option<LazyScan>,
     /// A writing statement a routine opened it for, run by the first motion.
     pub pending: Option<alloc::boxed::Box<spg_sql::ast::Statement>>,
+    /// The tables its rows stand for rows of; see `current_of`.
+    pub sources: Vec<current_of::Source>,
     /// What `pg_cursors` reports besides.
     pub source: String,
     pub binary: bool,
@@ -267,6 +271,9 @@ impl crate::Engine {
         declaration::check(options, hold, &query)?;
         let scroll = declaration::scroll(options, &query);
         let created = self.clock.map(|f| f());
+        if self.sess().cursors.is_empty() {
+            self.sess_mut().moved_rows.clear();
+        }
         // PG: DECLARE requires a transaction block (25P01), WITH HOLD aside:
         // it is held from the start when the statement is its transaction.
         //
@@ -310,7 +317,7 @@ impl crate::Engine {
         // whole result set: a cursor over 300k rows that the client
         // drains 1000 at a time used to cost 144 MB before the first
         // row arrived (measured, round 792).
-        let (columns, rows, lazy) =
+        let (columns, rows, lazy, sources) =
             if let Some((sel, table, alias)) = self.lazy_scan_shape(&query, hold) {
                 self.check_lazy(sel)?;
                 let Some(t) = self.active_catalog().get(&table) else {
@@ -319,23 +326,7 @@ impl crate::Engine {
                     )));
                 };
                 let scols = t.schema().columns.clone();
-                let projection = crate::select::build_projection(
-                    &sel.items,
-                    &scols,
-                    alias.as_str(),
-                    self.sess().speaks_mysql,
-                    Some(self.active_catalog()),
-                )?;
-                let columns: Vec<ColumnSchema> = projection
-                    .into_iter()
-                    .map(|pi| {
-                        let mut c = ColumnSchema::new(pi.output_name, pi.ty, pi.nullable);
-                        c.user_enum_type = pi.user_enum_type;
-                        c.collation_name = pi.collation_name;
-                        c.mysql_fsp = pi.mysql_fsp;
-                        c
-                    })
-                    .collect();
+                let columns = self.lazy_columns(sel, &scols, &alias)?;
                 let lz = LazyScan {
                     stmt: sel.clone(),
                     table,
@@ -345,12 +336,13 @@ impl crate::Engine {
                     slot_hint: 0,
                     done: false,
                 };
-                (columns, Vec::new(), Some(lz))
+                let source = current_of::Source::scanned(self.active_catalog(), &lz.table);
+                (columns, Vec::new(), Some(lz), source)
             } else if pending.is_some() {
-                (Vec::new(), Vec::new(), None)
+                (Vec::new(), Vec::new(), None, Vec::new())
             } else {
-                let (columns, rows) = self.cursor_rows(query)?;
-                (columns, rows, None)
+                let (columns, rows, sources) = self.positioned_rows(query)?;
+                (columns, rows, None, sources)
             };
         self.sess_mut().cursors.insert(
             name,
@@ -363,6 +355,7 @@ impl crate::Engine {
                 held: !in_block,
                 lazy,
                 pending,
+                sources,
                 source,
                 binary: options.contains(&CursorOption::Binary),
                 created,
@@ -390,7 +383,7 @@ impl crate::Engine {
         let slice = cur.fetch(direction, name)?;
         Ok(crate::QueryResult::Rows {
             columns: cur.columns.clone(),
-            rows: slice.rows,
+            rows: slice.rows.into_iter().map(|r| cur.shown(r)).collect(),
         })
     }
 

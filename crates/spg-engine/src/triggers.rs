@@ -2180,11 +2180,11 @@ pub(crate) fn substitute_trigger_context_in_statement(
 ) -> Result<(), EvalError> {
     use crate::substitute as sub;
     use spg_sql::ast::Statement;
+    crate::cursor::placing::name_portal(stmt, locals);
     let mut walk = |e: &mut Expr| {
         whole_row::statement_expr(e, (new_row, old_row), locals, columns).map_err(EngineError::Eval)
     };
-    // every part of the statement: its WITH queries, FROM items' calls, the
-    // sources of an UPDATE … FROM, what a write returns
+    // every part: its WITH queries, FROM items' calls, an UPDATE … FROM's sources, what it returns
     let walked = match stmt {
         Statement::Insert(s) => sub::walk_insert_exprs_mut(s, &mut walk),
         Statement::Update(s) => sub::walk_update_exprs_mut(s, &mut walk),

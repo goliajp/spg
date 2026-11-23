@@ -174,3 +174,36 @@ fn a_commit_that_fails_keeps_nothing() {
     Database::force_unlock(&path).unwrap();
     assert_eq!(ints(&mut Database::open_path(&path).unwrap()), [2]);
 }
+
+/// A row named by a cursor is the one replayed, though the cursor's own
+/// rows may come in another order then.
+#[test]
+fn a_row_named_by_a_cursor_is_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut db = Database::open_path(&path).unwrap();
+    for sql in [
+        "CREATE TABLE t (a int PRIMARY KEY, b int)",
+        "INSERT INTO t VALUES (1, 1), (2, 2), (3, 3)",
+        "BEGIN",
+        "DECLARE c CURSOR FOR SELECT * FROM t ORDER BY a DESC",
+        "FETCH c",
+        "/* c */ DELETE FROM t WHERE CURRENT OF c",
+        "FETCH c",
+        "PREPARE p AS UPDATE t SET a = 20 WHERE CURRENT OF c",
+        "EXECUTE p",
+        "COMMIT",
+        "BEGIN",
+        "DECLARE c CURSOR FOR SELECT count(*) FROM t",
+        "FETCH c",
+    ] {
+        db.execute(sql).unwrap();
+    }
+    db.execute("DELETE FROM t WHERE CURRENT OF c").unwrap_err();
+    db.execute("SELECT 1").unwrap_err();
+    db.execute("ROLLBACK").unwrap();
+    assert_eq!(ints(&mut db), [1, 20]);
+    std::mem::forget(db);
+    Database::force_unlock(&path).unwrap();
+    assert_eq!(ints(&mut Database::open_path(&path).unwrap()), [1, 20]);
+}
