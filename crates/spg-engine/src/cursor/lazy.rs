@@ -3,13 +3,46 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{CursorDirection, SelectStatement};
+use spg_sql::ast::{CursorDirection, Expr, SelectItem, SelectStatement, Statement};
 use spg_storage::Row;
 
 use super::LazyScan;
-use crate::EngineError;
+use crate::{ColumnSchema, EngineError};
+
+/// Whether the query's list and WHERE are made of the row's own columns
+/// and operators on them, which need nothing of the executor.
+fn reads_its_row_alone(s: &SelectStatement, columns: &[ColumnSchema]) -> bool {
+    let mut alone = true;
+    let mut look = |e: &Expr| {
+        crate::describe::walk_expr(e, &mut |n| {
+            alone &= match n {
+                Expr::Literal(_)
+                | Expr::Binary { .. }
+                | Expr::Unary { .. }
+                | Expr::IsNull { .. } => true,
+                Expr::Column(c) => columns.iter().any(|s| s.name.eq_ignore_ascii_case(&c.name)),
+                _ => false,
+            };
+        });
+    };
+    for item in &s.items {
+        if let SelectItem::Expr { expr, .. } = item {
+            look(expr);
+        }
+    }
+    s.where_.iter().for_each(look);
+    alone
+}
 
 impl crate::Engine {
+    /// What a lazy cursor's query is refused for, as the statement itself
+    /// would be, before a row is read.
+    pub(super) fn check_lazy(&mut self, s: &SelectStatement) -> Result<(), EngineError> {
+        let mut probe = s.clone();
+        probe.limit = Some(spg_sql::ast::LimitExpr::Literal(0));
+        self.cursor_rows(Statement::Select(probe)).map(|_| ())
+    }
+
     /// The scan shape a [`LazyScan`] cursor can serve, or `None` when the
     /// query needs its whole input before it can answer the first row.
     ///
@@ -50,7 +83,7 @@ impl crate::Engine {
         {
             return None;
         }
-        if crate::aggregate::uses_aggregate(s) || crate::subquery::expr_tree_has_subquery(s) {
+        if s.locking.is_some() || !s.distinct_on.is_empty() {
             return None;
         }
         let from = s.from.as_ref()?;
@@ -70,7 +103,12 @@ impl crate::Engine {
             return None;
         }
         let table = self.active_catalog().get(&p.name)?;
-        if table.cold_row_count() > 0 {
+        let schema = table.schema();
+        if table.cold_row_count() > 0
+            || schema.row_security
+            || crate::partition::has_children(self.active_catalog(), &schema.name)
+            || !reads_its_row_alone(s, &schema.columns)
+        {
             return None;
         }
         let alias = p.alias.as_deref().unwrap_or(p.name.as_str());

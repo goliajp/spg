@@ -312,6 +312,7 @@ impl crate::Engine {
         // row arrived (measured, round 792).
         let (columns, rows, lazy) =
             if let Some((sel, table, alias)) = self.lazy_scan_shape(&query, hold) {
+                self.check_lazy(sel)?;
                 let Some(t) = self.active_catalog().get(&table) else {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "relation \"{table}\" does not exist"
@@ -393,7 +394,7 @@ impl crate::Engine {
         })
     }
 
-    fn cursor_rows(
+    pub(super) fn cursor_rows(
         &mut self,
         query: spg_sql::ast::Statement,
     ) -> Result<(Vec<ColumnSchema>, Vec<Row<'static>>), EngineError> {
