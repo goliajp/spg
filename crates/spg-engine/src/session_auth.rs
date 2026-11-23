@@ -31,7 +31,8 @@ impl Engine {
     /// A `SET LOCAL` statement outside a transaction block sets nothing,
     /// and says so.
     pub(crate) fn warn_local_outside_block(&mut self, local: bool) {
-        if local && self.own_open_tx().is_none() {
+        // a routine's runs in the statement's implicit transaction
+        if local && self.own_open_tx().is_none() && !crate::routine_settings::in_frame() {
             self.warning(String::from(
                 "SET LOCAL can only be used in transaction blocks",
             ));

@@ -24,6 +24,11 @@ struct Frame {
 #[cfg(feature = "std")]
 std::thread_local! {
     static FRAMES: core::cell::RefCell<Vec<Frame>> = const { core::cell::RefCell::new(Vec::new()) };
+    /// SET LOCALs routines with no SET clause of their own made outside a
+    /// transaction block: they last until the statement ends, as its
+    /// implicit transaction does in PostgreSQL.
+    static STATEMENT_LOCALS: core::cell::RefCell<Vec<(String, Option<String>)>> =
+        const { core::cell::RefCell::new(Vec::new()) };
 }
 
 /// Whether a routine is running writable on this thread.
@@ -91,6 +96,22 @@ impl Engine {
         let frame = FRAMES.with(|f| f.borrow_mut().pop()).unwrap_or_default();
         #[cfg(not(feature = "std"))]
         let frame = Frame::default();
+        // with no settings of its own a routine shares its caller's
+        // transaction: its SET LOCALs go to the caller, or last the statement
+        #[cfg(feature = "std")]
+        let frame = if def.config.is_empty() {
+            let locals = frame.locals;
+            FRAMES.with(|f| match f.borrow_mut().last_mut() {
+                Some(up) => up.locals.extend(locals),
+                None => STATEMENT_LOCALS.with(|s| s.borrow_mut().extend(locals)),
+            });
+            Frame {
+                plain: frame.plain,
+                locals: Vec::new(),
+            }
+        } else {
+            frame
+        };
         before.extend(frame.locals);
         let params = &mut self.sess_settings_mut().session_params;
         for (name, old) in before.into_iter().rev() {
@@ -104,5 +125,27 @@ impl Engine {
         }
         self.refresh_render_style();
         out
+    }
+}
+
+impl Engine {
+    /// Put back the settings the statement's routines changed with SET
+    /// LOCAL outside a transaction block, now that the statement is over.
+    pub(crate) fn end_statement_locals(&mut self) {
+        #[cfg(feature = "std")]
+        {
+            let locals = STATEMENT_LOCALS.with(|s| core::mem::take(&mut *s.borrow_mut()));
+            if locals.is_empty() {
+                return;
+            }
+            let params = &mut self.sess_settings_mut().session_params;
+            for (name, old) in locals.into_iter().rev() {
+                match old {
+                    Some(v) => params.insert(name, v),
+                    None => params.remove(&name),
+                };
+            }
+            self.refresh_render_style();
+        }
     }
 }

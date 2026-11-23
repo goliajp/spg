@@ -449,8 +449,7 @@ impl Engine {
     }
 
     /// 9.2.0 — replace `now()` and its family with this statement's
-    /// readings (the transaction's start, the statement's, the wall
-    /// clock); whether any was there.
+    /// readings (the transaction's start, the statement's, the wall clock); whether any was there.
     pub(crate) fn fold_clock_calls(&self, stmt: &mut Statement) -> bool {
         let Some(at) = self.clock_at() else {
             return false;
@@ -1552,6 +1551,7 @@ impl Engine {
         crate::stmt_sequences::clear();
         crate::stmt_large_objects::clear();
         let result = self.execute_stmt_with_cancel(stmt, cancel);
+        self.end_statement_locals();
         self.take_back_large_objects(result.is_err());
         self.stmt_table_wants.lock().clear();
         self.finish_draws();

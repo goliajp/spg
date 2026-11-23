@@ -18,7 +18,9 @@ mod nested;
 mod per_row;
 mod per_row_dml;
 mod per_row_join;
+mod results;
 mod returning;
+mod setting_reads;
 pub(crate) mod sql_bodies;
 
 pub(crate) use body_scan::{block_any, body_writes, names_set_config};
@@ -26,6 +28,8 @@ pub(crate) use nested::{as_callers, is_writing_call_error, writes_in};
 mod subqueries;
 mod undo;
 mod values;
+
+pub(crate) use results::scalar_result;
 
 /// A function that moves a sequence, or a PL/pgSQL one that writes: only a statement
 /// that can write those back may run it.
@@ -98,8 +102,7 @@ impl Engine {
         if s.from.is_some() {
             return self.resolve_writing_calls_per_row(s);
         }
-        // a call run on its own sees the WITH queries a subquery of the list
-        // may read
+        // a call run on its own sees the WITH queries a subquery of the list may read
         let reads_ctes = !s.ctes.is_empty()
             && (s.items.iter())
                 .filter_map(|i| match i {
@@ -144,6 +147,15 @@ impl Engine {
             let Expr::FunctionCall { name, .. } = n else {
                 return false;
             };
+            // a setting read in its turn, before the calls after it change it
+            if failed.is_none() && name.eq_ignore_ascii_case("current_setting") {
+                match self.setting_read_now(n) {
+                    Ok(Some(e)) => *n = e,
+                    Ok(None) => {}
+                    Err(e) => failed = Some(e),
+                }
+                return true;
+            }
             // only a name a writing body answers to is probed: the probe
             // runs any other call once more
             let cat = self.active_catalog();
@@ -244,41 +256,6 @@ impl Engine {
         })?;
         scalar_result(self.active_catalog(), def, out).map_err(EngineError::Eval)
     }
-}
-
-/// A scalar plpgsql call's value: a void value, not NULL, for a VOID
-/// function (PostgreSQL 18.6's; a SQL function's is NULL), an error for a
-/// body that fell out of the bottom, else the declared return type's.
-pub(crate) fn scalar_result(
-    cat: &spg_storage::Catalog,
-    def: &spg_storage::FunctionDef,
-    out: Option<Value<'static>>,
-) -> Result<Value<'static>, EvalError> {
-    let declared = def.returns.trim();
-    let Some(v) = out else {
-        if declared.eq_ignore_ascii_case("VOID") {
-            return Ok(Value::Void);
-        }
-        return Err(EvalError::InContext {
-            inner: alloc::boxed::Box::new(EvalError::Raised {
-                sqlstate: "2F005".into(),
-                message: "control reached end of function without RETURN".into(),
-            }),
-            context: alloc::format!("PL/pgSQL function {}", crate::plpgsql::routine_label(def)),
-        });
-    };
-    // a row of OUT parameters is already the result
-    if declared.eq_ignore_ascii_case("record") {
-        return Ok(v);
-    }
-    if let Some(row) = crate::plpgsql::as_composite(cat, declared, v.clone()) {
-        return row;
-    }
-    crate::eval::cast::cast_value(
-        v.into_owned(),
-        spg_sql::ast::CastTarget::Named(alloc::string::String::from(declared)),
-    )
-    .map_err(|e| crate::plpgsql::errors::casting_return(def, e))
 }
 
 /// A value as an expression that reads it back. A literal cannot be void,
