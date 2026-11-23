@@ -140,6 +140,7 @@ fn handle_pg_simple_query(
     settings: &mut std::collections::HashMap<String, String>,
     wbuf: &mut Vec<u8>,
 ) -> std::io::Result<()> {
+    ERROR_SENT.with(|e| e.set(false));
     let sql_bytes = body.strip_suffix(b"\0").unwrap_or(body);
     // `sqlx::migrate!()` and `psql -f` send a script as one Q frame of statements separated by
     // top-level `;`; the path below runs one, so a script goes through a loop that strips each
@@ -180,7 +181,7 @@ fn handle_pg_simple_query(
                 "25P02",
                 "current transaction is aborted, commands ignored until end of transaction block",
             )?;
-            send_ready_for_query(wbuf, *tx_state)?;
+            send_ready(wbuf, state, conn_state, tx_state)?;
             stream.write_all(wbuf)?;
             wbuf.clear();
             return Ok(());
@@ -234,7 +235,7 @@ fn handle_pg_simple_query(
     let scope = crate::StatementScope::begin(conn_state, &String::from_utf8_lossy(sql_bytes));
     let Ok(sql_str) = std::str::from_utf8(sql_bytes) else {
         send_error(wbuf, "22021", "invalid UTF-8 in query")?;
-        send_ready_for_query(wbuf, *tx_state)?;
+        send_ready(wbuf, state, conn_state, tx_state)?;
         scope.finish();
         stream.write_all(wbuf)?;
         wbuf.clear();
@@ -265,7 +266,7 @@ fn handle_pg_simple_query(
             Ok(()) => send_command_complete(wbuf, "CHECKPOINT")?,
             Err(msg) => send_error(wbuf, crate::commands::checkpoint_sqlstate(&msg), &msg)?,
         }
-        send_ready_for_query(wbuf, *tx_state)?;
+        send_ready(wbuf, state, conn_state, tx_state)?;
         scope.finish();
         stream.write_all(wbuf)?;
         wbuf.clear();
@@ -329,7 +330,7 @@ fn handle_pg_simple_query(
     // the engine owns the shape and every message, as for COPY from a file
     if let Some(call) = spg_engine::largeobject::parse_lo_file_call(sql) {
         handle_lo_file_call(wbuf, state, role, &call)?;
-        send_ready_for_query(wbuf, *tx_state)?;
+        send_ready(wbuf, state, conn_state, tx_state)?;
         scope.finish();
         stream.write_all(wbuf)?;
         wbuf.clear();
@@ -386,7 +387,7 @@ fn handle_pg_simple_query(
                 )?;
             }
         }
-        send_ready_for_query(wbuf, *tx_state)?;
+        send_ready(wbuf, state, conn_state, tx_state)?;
         scope.finish();
         stream.write_all(wbuf)?;
         wbuf.clear();
@@ -397,7 +398,7 @@ fn handle_pg_simple_query(
     // canned answers so the client doesn't error out.
     if let Some(canned) = canned_response(sql, state, *tx_state) {
         send_canned(wbuf, &canned)?;
-        send_ready_for_query(wbuf, *tx_state)?;
+        send_ready(wbuf, state, conn_state, tx_state)?;
         scope.finish();
         stream.write_all(wbuf)?;
         wbuf.clear();
@@ -732,7 +733,7 @@ fn handle_pg_simple_query(
                 // dropped above, so the drain's write lock is safe).
                 drain_notifications(state, wbuf, conn_state)?;
                 send_command_complete_select_count(wbuf, n)?;
-                send_ready_for_query(wbuf, *tx_state)?;
+                send_ready(wbuf, state, conn_state, tx_state)?;
                 scope.finish();
                 stream.write_all(wbuf)?;
                 wbuf.clear();
@@ -755,7 +756,7 @@ fn handle_pg_simple_query(
                     parse_error_position(&e, sql),
                     engine_error_context(state).as_deref(),
                 )?;
-                send_ready_for_query(wbuf, *tx_state)?;
+                send_ready(wbuf, state, conn_state, tx_state)?;
                 scope.finish();
                 stream.write_all(wbuf)?;
                 wbuf.clear();
@@ -857,8 +858,7 @@ fn handle_pg_simple_query(
         }
         Err(e) => {
             // v7.17.0 Phase 2.3 — map `Cancelled` to SQLSTATE `57014` so PG client libraries
-            // surface it as a statement-timeout, not a
-            // generic `42000` syntax / access error.
+            // surface it as a statement-timeout, not a generic `42000` syntax / access error.
             let (sqlstate, msg) = engine_error_to_wire_conn(&e, conn_state);
             send_error_full(
                 wbuf,
@@ -867,10 +867,8 @@ fn handle_pg_simple_query(
                 parse_error_position(&e, sql),
                 engine_error_context(state).as_deref(),
             )?;
-            // After an error inside a TX, PG goes to 'E'
-            // and stays there until ROLLBACK. We track
-            // best-effort: if engine still in TX, mark
-            // 'E'; otherwise 'I'.
+            // After an error inside a TX, PG goes to 'E' and stays there until ROLLBACK. We track
+            // best-effort: if engine still in TX, mark 'E'; otherwise 'I'.
             *tx_state = after_error(state, conn_state);
         }
         // v7.5.0 — QueryResult is #[non_exhaustive].
@@ -878,7 +876,7 @@ fn handle_pg_simple_query(
             send_error(wbuf, "XX000", "unexpected QueryResult variant")?;
         }
     }
-    send_ready_for_query(wbuf, *tx_state)?;
+    send_ready(wbuf, state, conn_state, tx_state)?;
     scope.finish();
     stream.write_all(wbuf)?;
     wbuf.clear();
@@ -957,8 +955,7 @@ fn handle_pg_simple_query_one_into_wbuf(
     }
     // RESET — keep the wire cache in sync and fall through (engine
     // ResetParameter clears session_params). Same shape as the
-    // single-stmt path, including the startup application_name
-    // restore.
+    // single-stmt path, including the startup application_name restore.
     {
         let t = spg_sql::tx_control::statement_text(sql).trim();
         let b = t.as_bytes();
@@ -1085,8 +1082,7 @@ fn handle_pg_simple_query_one_into_wbuf(
 
 /// v7.37.43-T4 — drive a multi-statement `sqlx::migrate!()` script
 /// through `handle_pg_simple_query_one_into_wbuf` per statement,
-/// then emit exactly one ReadyForQuery + one TCP flush per PG
-/// protocol §53.2.2.
+/// then emit exactly one ReadyForQuery + one TCP flush per PG protocol §53.2.2.
 ///
 /// PG's behavior on error in a mid-script statement (when the
 /// client did NOT wrap the script in BEGIN…COMMIT itself) is to
@@ -1109,8 +1105,7 @@ fn dispatch_pg_simple_query_multi(
     // so a script failing halfway leaves nothing behind. It is a real
     // transaction, opened through the ordinary handler with its frames
     // dropped, and it re-opens whenever the script hands the connection
-    // back idle: `INSERT 2; COMMIT; INSERT 3; INSERT 4; SELECT 1/0;`
-    // leaves two rows, as in PG.
+    // back idle: `INSERT 2; COMMIT; INSERT 3; INSERT 4; SELECT 1/0;` leaves two rows, as in PG.
     let script = stmts.len() > 1;
     let mut implicit_tx = false;
     // 9.2.0 — the moment the message arrived, every statement's clock
@@ -1118,8 +1113,7 @@ fn dispatch_pg_simple_query_multi(
     // takes its own before it gets here), so their records carried no
     // readings and a restart ran `now()`, `random()` and
     // `gen_random_uuid()` again: measured, `BEGIN; INSERT …; COMMIT;` in
-    // one message came back with `now()` half a second later and every
-    // random value different.
+    // one message came back with `now()` half a second later and every random value different.
     let arrived = crate::wall_clock_micros();
     for (i, stmt) in stmts.iter().enumerate() {
         if script && !implicit_tx && *tx_state == b'I' && i + 1 < stmts.len() {
@@ -1157,8 +1151,7 @@ fn dispatch_pg_simple_query_multi(
         // left open after the script — note this AFTER running the
         // statement, so the next iteration sees an idle connection and
         // opens a fresh wrap. Clearing it before the statement instead
-        // left the flag set for the rest of the script and the tail ran
-        // in autocommit.
+        // left the flag set for the rest of the script and the tail ran in autocommit.
         if implicit_tx
             && (*tx_state == b'I'
                 || crate::handles::local(state).is_ok_and(|e| !e.tx_is_implicit(conn_state.tx_id)))
@@ -1205,7 +1198,7 @@ fn dispatch_pg_simple_query_multi(
             &mut discard,
         )?;
     }
-    send_ready_for_query(wbuf, *tx_state)?;
+    send_ready(wbuf, state, conn_state, tx_state)?;
     stream.write_all(wbuf)?;
     wbuf.clear();
     Ok(())
@@ -1317,8 +1310,7 @@ fn run_pg_session(
         .map(|a| a.ip());
     // ---- Startup phase ----
     let (user, params) = read_startup(stream)?;
-    // 9.0.4 — PostgreSQL 18.6 answers the startup message of a
-    // connection it has no room for with
+    // 9.0.4 — PostgreSQL 18.6 answers the startup message of a connection it has no room for with
     // `FATAL: sorry, too many clients already` (53300) and closes.
     if over_capacity {
         send_fatal(stream, "53300", "sorry, too many clients already")?;
@@ -1390,8 +1382,7 @@ fn run_pg_session(
         // v7.39 (round 317, V36) — from the process-wide allocator. The
         // old `process::id() + active_connections` repeated an id as soon
         // as one connection left and another arrived, so two LIVE backends
-        // could answer the same `pg_backend_pid()` and a CancelRequest
-        // could not name one of them.
+        // could answer the same `pg_backend_pid()` and a CancelRequest could not name one of them.
         pid: crate::alloc_conn_id(),
         user: user.clone(),
         started_at_us: std::time::SystemTime::now()
@@ -1445,8 +1436,7 @@ fn run_pg_session(
     }
     // A setting the server cannot apply refuses the CONNECTION, which
     // is what PostgreSQL does and what the reporter asked for:
-    // "applied, or the connection is refused with an error naming what
-    // was not applied".
+    // "applied, or the connection is refused with an error naming what was not applied".
     // The engine's own sentence and SQLSTATE, not a second diagnosis
     // written here. PostgreSQL says `unrecognized configuration
     // parameter "x"` for a name it does not know and `invalid value for
@@ -1564,8 +1554,7 @@ fn run_pg_session(
         // secrets. Fall back to CleartextPassword for legacy users
         // (loaded from a pre-v4.8 snapshot, no SCRAM verifier on
         // file). Modern PG drivers (JDBC, asyncpg, psycopg3) refuse
-        // cleartext over plain TCP unless explicitly opted in;
-        // SCRAM keeps them happy.
+        // cleartext over plain TCP unless explicitly opted in; SCRAM keeps them happy.
         let user_has_scram = crate::handles::read(state)
             .ok()
             .and_then(|e| {
@@ -1629,8 +1618,7 @@ fn run_pg_session(
     send_parameter_status(stream, "default_transaction_read_only", "off")?;
     send_parameter_status(stream, "scram_iterations", "4096")?;
     {
-        // The session's own values, read once under one lock rather than
-        // five times under five.
+        // The session's own values, read once under one lock rather than five times under five.
         let (tz, search_path, app_name) = crate::handles::read(state).map_or_else(
             |_| {
                 (
@@ -1708,8 +1696,7 @@ fn run_pg_session(
     // v7.17 Phase 2.4 — seed the per-session SHOW map with whatever
     // the client declared in the startup `application_name` param so
     // `SHOW application_name` returns the right value without a
-    // prior SET. Empty string is fine; that matches PG's behaviour
-    // for unset GUCs.
+    // prior SET. Empty string is fine; that matches PG's behaviour for unset GUCs.
     if !startup_app_name.is_empty() {
         settings.insert("application_name".to_string(), startup_app_name.clone());
     }
@@ -1759,8 +1746,7 @@ fn run_pg_session(
         }
         // Ensure we have at least 5 bytes for the header. The
         // speculative read pulls up to peek_buf.len() bytes; refills
-        // from the socket only when the buffer doesn't already hold
-        // a full header.
+        // from the socket only when the buffer doesn't already hold a full header.
         while peek_have < 5 {
             let n = match stream.read(&mut peek_buf[peek_have..]) {
                 Ok(n) => n,
@@ -1780,8 +1766,7 @@ fn run_pg_session(
                     // 18.6 says what it did: `FATAL: terminating
                     // connection due to idle-session timeout` (57P05).
                     // Only at a message boundary — a timeout with a
-                    // partial header is a truncated message, not an idle
-                    // session.
+                    // partial header is a truncated message, not an idle session.
                     if peek_have == 0
                         && matches!(
                             e.kind(),
@@ -1815,8 +1800,7 @@ fn run_pg_session(
             // Body fully present in the speculative read. Copy out
             // for downstream borrow (rbuf needs stable lifetime
             // across the dispatch arms below) and shift any
-            // remaining bytes to the front of peek_buf for the next
-            // iteration.
+            // remaining bytes to the front of peek_buf for the next iteration.
             rbuf.resize(body_len, 0);
             rbuf[..body_len].copy_from_slice(&peek_buf[5..5 + body_len]);
             let leftover = peek_have - 5 - body_len;
@@ -1837,8 +1821,7 @@ fn run_pg_session(
         let timing_start = timing_enabled().then(std::time::Instant::now);
 
         // 9.2.0 — any message but the Execute of the described portal
-        // settles a pending Describe first, so its answer keeps its
-        // place in the stream.
+        // settles a pending Describe first, so its answer keeps its place in the stream.
         if let Some(p) = pending_describe.take_if(|p| {
             msg_type != b'E' || cstring_at(body, 0).as_deref() != Some(p.portal.as_str())
         }) {
@@ -1885,8 +1868,7 @@ fn run_pg_session(
             }
             // ---- v4.7: extended-query protocol ----
             // Parse (P): name + SQL + parameter type OIDs. Store the
-            // statement; reply ParseComplete (no ReadyForQuery — that
-            // waits for Sync).
+            // statement; reply ParseComplete (no ReadyForQuery — that waits for Sync).
             b'P' => {
                 let mut error_position = None;
                 match handle_parse(
@@ -1905,8 +1887,7 @@ fn run_pg_session(
                     // Parse now raises the analysis errors PG raises here
                     // — `relation "x" does not exist` is 42P01, an unknown
                     // column 42703 — and reporting all of them as 42601
-                    // (syntax error) would tell a driver the statement
-                    // could never be valid.
+                    // (syntax error) would tell a driver the statement could never be valid.
                     Err((sqlstate, msg)) => {
                         send_error_pos(&mut wbuf, &sqlstate, &msg, error_position)?;
                         ext_error = true;
@@ -1978,15 +1959,13 @@ fn run_pg_session(
                         // the result formats, so this RowDescription
                         // is the one that can and must say which they
                         // are. Describe on a STATEMENT below keeps
-                        // all-text, as PostgreSQL does, because there
-                        // the formats do not exist yet.
+                        // all-text, as PostgreSQL does, because there the formats do not exist yet.
                         //
                         // 9.2.0 — answered by the Execute that follows
                         // (or by whatever message comes first), in the
                         // section that statement takes anyway: a
                         // section of its own was one more wait behind
-                        // every writer, nine times per sentori
-                        // transaction.
+                        // every writer, nine times per sentori transaction.
                         if let Some(portal) = portals.get(&name)
                             && prepared.contains_key(&portal.stmt_name)
                         {
@@ -2067,8 +2046,7 @@ fn run_pg_session(
                     ext_error = true;
                 }
             }
-            // Close (C): drop the named statement or portal. Reply
-            // CloseComplete.
+            // Close (C): drop the named statement or portal. Reply CloseComplete.
             b'C' => {
                 if body.len() >= 2 {
                     let kind = body[0];
@@ -2092,8 +2070,7 @@ fn run_pg_session(
             }
             // Sync (S): boundary marker — reply with ReadyForQuery
             // reflecting the current transaction state, then drain
-            // every accumulated response in one syscall (the v6.3.2
-            // pipelining win).
+            // every accumulated response in one syscall (the v6.3.2 pipelining win).
             b'S' => {
                 send_ready_for_query(&mut wbuf, tx_state)?;
                 stream.write_all(&wbuf)?;
@@ -2141,13 +2118,32 @@ fn run_pg_session(
         timing_record(timing_start);
         // Defensive backstop: if a client piles up many P/B/E without
         // ever sending Sync, drain the buffer once it crosses the
-        // 4 KiB threshold so the client receiving these responses
-        // can make forward progress.
+        // 4 KiB threshold so the client receiving these responses can make forward progress.
         if wbuf.len() >= PIPELINE_FLUSH_BYTES {
             stream.write_all(&wbuf)?;
             wbuf.clear();
         }
     }
+}
+
+std::thread_local! {
+    /// An ErrorResponse went out since the last ReadyForQuery. Each
+    /// connection is served by a thread of its own.
+    static ERROR_SENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// ReadyForQuery, once what went out since the last has failed the block
+/// it ran in, whichever way the statement took: a COPY, a script.
+fn send_ready(
+    wbuf: &mut Vec<u8>,
+    state: &ServerState,
+    conn_state: &crate::ConnState,
+    tx_state: &mut u8,
+) -> std::io::Result<()> {
+    if ERROR_SENT.with(|e| e.replace(false)) {
+        *tx_state = after_error(state, conn_state);
+    }
+    send_ready_for_query(wbuf, *tx_state)
 }
 
 /// The ReadyForQuery state after a statement failed, which fails the block
@@ -7468,6 +7464,7 @@ fn send_error_full(
         body.push(0);
     }
     body.push(0);
+    ERROR_SENT.with(|e| e.set(true));
     send_msg(stream, b'E', &body)
 }
 

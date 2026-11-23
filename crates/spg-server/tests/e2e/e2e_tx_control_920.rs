@@ -203,6 +203,41 @@ fn the_tag_says_what_ran() {
     }
 }
 
+/// However the statement is run: a COPY, a script. An error of the
+/// extended protocol is none of the next simple query's.
+#[test]
+fn any_error_fails_the_block() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "CREATE TABLE tt (a int)");
+    for sql in [
+        "COPY nosuch FROM stdin",
+        "COPY tt (nosuch) TO stdout",
+        "COPY nosuch TO stdout",
+        "COPY (SELECT 1/0) TO stdout",
+        "COPY tt FROM '/nosuch/file'",
+        "COPY tt TO '/nosuch/file'",
+        "SELECT 1; COPY tt TO stdout",
+        "SELECT lo_import('/nosuch/file')",
+        "SELECT 1/(a - 1) FROM tt",
+        "EXECUTE nosuch",
+        "FETCH nosuch",
+    ] {
+        ok(&mut s, "BEGIN");
+        ok(&mut s, "INSERT INTO tt VALUES (1)");
+        err(&mut s, sql);
+        assert!(err(&mut s, "SELECT 1").contains("aborted"), "{sql}");
+        ok(&mut s, "COMMIT");
+        assert_eq!(one(&mut s, "SELECT count(*) FROM tt"), "0", "{sql}");
+    }
+    assert!(parse_describe_execute(&mut s, "selct").error.is_some());
+    ok(&mut s, "BEGIN");
+    ok(&mut s, "INSERT INTO tt VALUES (2)");
+    ok(&mut s, "COMMIT");
+    assert_eq!(one(&mut s, "SELECT count(*) FROM tt"), "1");
+}
+
 /// The settings the connection keeps beside the engine.
 #[test]
 fn a_setting_after_a_comment_is_enforced() {
