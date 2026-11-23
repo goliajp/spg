@@ -155,6 +155,14 @@ pub(crate) fn default_for_path<'t>(
     // what it was bound to, bare where the path reaches it; once, as the
     // deparse writes `public`'s objects bare again
     if let Ok(mut e) = spg_sql::parser::parse_expression(txt) {
+        // a row cast's fields take their types from the row type
+        if let spg_sql::ast::Expr::Cast { expr, .. } = &e
+            && matches!(&**expr, spg_sql::ast::Expr::FunctionCall { name, .. } if name.eq_ignore_ascii_case("row"))
+            && let Some(t) =
+                crate::catalog_deparse::predicate_text_view(txt, &[], None, false, Some(cat))
+        {
+            return alloc::borrow::Cow::Owned(t);
+        }
         let bound = e.clone();
         write_expr_for_path(&mut e, cat, &[]);
         if e != bound

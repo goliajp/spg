@@ -55,3 +55,48 @@ fn a_row_cast_reads_back_as_postgresql_writes_it() {
     e.execute(&format!("CREATE VIEW rv6 AS {def}")).unwrap();
     assert_eq!(run(&mut e, "SELECT pg_get_viewdef('rv6')"), def);
 }
+
+/// The same in a CHECK and a column default, and where no search path is
+/// set, as pg_dump reads them: the type with its schema, so the dump
+/// restores.
+#[test]
+fn a_row_cast_in_a_constraint_or_default_and_under_an_empty_path() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE gd (x int, y text)",
+        "CREATE TYPE gdc AS (a int, b numeric)",
+        "CREATE TABLE ck (r gd CHECK (r <> row(0, 'z')::gd) DEFAULT row(5, 'q')::gd, \
+         c gdc DEFAULT row(1, 2)::gdc)",
+        "CREATE VIEW vk AS SELECT row(1, 'p')::gd d",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    let def = "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'ck'::regclass";
+    let defaults = "SELECT string_agg(pg_get_expr(adbin, adrelid), ' | ' ORDER BY adnum) \
+                    FROM pg_attrdef WHERE adrelid = 'ck'::regclass";
+    for (sql, want) in [
+        (def, "CHECK ((r <> ROW(0, 'z'::text)::gd))"),
+        (
+            defaults,
+            "ROW(5, 'q'::text)::gd | ROW(1, (2)::numeric)::gdc",
+        ),
+        ("CREATE TEMP TABLE gd (z text)", ""),
+        (
+            "SELECT pg_get_viewdef('vk')",
+            " SELECT ROW(1, 'p'::text)::public.gd AS d;",
+        ),
+        ("DROP TABLE pg_temp.gd", ""),
+        ("SET search_path = ''", ""),
+        (
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint \
+             WHERE conrelid = 'public.ck'::regclass",
+            "CHECK ((r <> ROW(0, 'z'::text)::public.gd))",
+        ),
+        (
+            "SELECT pg_get_viewdef('public.vk')",
+            " SELECT ROW(1, 'p'::text)::public.gd AS d;",
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}

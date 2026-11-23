@@ -1,7 +1,6 @@
 //! SQL scalar-function dispatch (`apply_function`): the lowercased-name →
 //! builtin match `eval_expr` routes `Expr::Function` through. The builtins
-//! live in the sibling `eval` submodules and `eval.rs`, all reached through
-//! one `use super::*`.
+//! live in the sibling `eval` submodules and `eval.rs`, all reached through one `use super::*`.
 
 use super::*;
 use crate::eval::NO_FUNCTION_HINT;
@@ -14662,7 +14661,8 @@ fn apply_builtin_arms(
                     let qualify_in = ctx.catalog.filter(|_| public_hidden_in(ctx));
                     let names = crate::ddl::stored_names::shown_for_path(inner, cat, &t.schema().columns);
                     let inner = names.as_deref().unwrap_or(inner);
-                    let body = crate::catalog_deparse::predicate_text_in(inner, &t.schema().columns, qualify_in, pretty)
+                    // the catalog types a row cast's fields; a CHECK holds no subquery to lay out
+                    let body = crate::catalog_deparse::predicate_text_view(inner, &t.schema().columns, qualify_in, pretty, Some(cat))
                         .unwrap_or_else(|| {
                             if inner.starts_with('(') && inner.ends_with(')') {
                                 inner.to_string()

@@ -148,7 +148,7 @@ pub(super) fn render(
         _ => {}
     }
     if let Some(row) = row_of_type(inner, target, cx) {
-        return format!("{row}::{ty}");
+        return row;
     }
     if super::domains::is_own_domain(inner, &ty, cx) {
         return format!("{inner}");
@@ -178,7 +178,7 @@ pub(super) fn render(
 }
 
 /// `ROW(…)` cast to a composite or a table's row type, as the analysis
-/// leaves it: each field taken to its field's type, written bare where it
+/// leaves it, with the cast: each field taken to its field's type, written bare where it
 /// already is that type, and the row itself unparenthesised.
 fn row_of_type(inner: &Expr, target: &CastTarget, cx: &Ctx<'_>) -> Option<String> {
     let Expr::FunctionCall { name, args, .. } = inner else {
@@ -187,7 +187,15 @@ fn row_of_type(inner: &Expr, target: &CastTarget, cx: &Ctx<'_>) -> Option<String
     let CastTarget::Named(written) = target else {
         return None;
     };
-    let comp = crate::plpgsql::row_type(cx.cat.or(cx.view)?, written)?;
+    let cat = cx.cat.or(cx.view)?;
+    // a stored expression names the type by its key, `public`'s bare
+    let comp = crate::plpgsql::row_types::stored_row_type(cat, written)?;
+    let key = crate::system_catalog::proc_args::stored_relation(cat, written).or_else(|| {
+        let (key, _) = crate::user_type_arrays::resolve_stored_type(cat, written)?;
+        Some(key)
+    })?;
+    // the type as the path reaches it: `public.gd` where no path is set
+    let shown = crate::user_type_arrays::typeof_shown(cat, &key);
     if !name.eq_ignore_ascii_case("row") || comp.fields.len() != args.len() {
         return None;
     }
@@ -204,5 +212,5 @@ fn row_of_type(inner: &Expr, target: &CastTarget, cx: &Ctx<'_>) -> Option<String
         }
     };
     let fields: alloc::vec::Vec<String> = args.iter().zip(&comp.fields).map(field).collect();
-    Some(format!("ROW({})", fields.join(", ")))
+    Some(format!("ROW({})::{shown}", fields.join(", ")))
 }
