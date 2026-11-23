@@ -139,5 +139,11 @@ pub(crate) fn eval(
         .function_by_key(&def.function)
         .ok_or_else(|| missing(Some(cat)))?;
     let args: Vec<Value<'static>> = lv.into_iter().chain([rv]).collect();
-    crate::eval::functions::call_user_function(f, &args, ctx)
+    let constant = left
+        .into_iter()
+        .chain([right])
+        .all(crate::eval::functions::sql_frame::is_constant_arg);
+    crate::eval::functions::sql_frame::with_constant_args(constant, || {
+        crate::eval::functions::call_user_function(f, &args, ctx)
+    })
 }

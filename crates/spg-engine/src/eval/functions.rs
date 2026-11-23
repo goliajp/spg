@@ -17895,7 +17895,7 @@ pub(crate) fn call_user_function<'v>(
     args: &[Value<'v>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    sql_frame::framed(def, args, call_user_function_body(def, args, ctx))
+    sql_frame::framed(def, args, || call_user_function_body(def, args, ctx))
 }
 
 /// [`call_user_function`] without the frame its failure is given once, by

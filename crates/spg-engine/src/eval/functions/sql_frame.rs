@@ -5,6 +5,9 @@
 //! FROM is folded for constant arguments; once inlined over a column it
 //! names no function at all. Any other function fails at "statement N".
 
+#[cfg(feature = "std")]
+extern crate std;
+
 use alloc::string::String;
 
 use spg_storage::{FunctionDef, Value};
@@ -12,18 +15,49 @@ use spg_storage::{FunctionDef, Value};
 use crate::EngineError;
 use crate::eval::EvalError;
 
-/// `r`, the result of calling `def` with `args`, its error framed.
+#[cfg(feature = "std")]
+std::thread_local! {
+    static CONSTANT_ARGS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Run `f`, the call of a function whose arguments are all constants when
+/// `constant`: inlining folds such a call while planning.
+pub(crate) fn with_constant_args<R>(constant: bool, f: impl FnOnce() -> R) -> R {
+    #[cfg(feature = "std")]
+    {
+        CONSTANT_ARGS.with(|c| c.set(constant));
+        let r = f();
+        CONSTANT_ARGS.with(|c| c.set(false));
+        r
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = constant;
+        f()
+    }
+}
+
+/// Whether the call now starting was given constants only; asked once.
+fn take_constant_args() -> bool {
+    #[cfg(feature = "std")]
+    return CONSTANT_ARGS.with(|c| c.replace(false));
+    #[cfg(not(feature = "std"))]
+    false
+}
+
+/// The result of calling `def`, `run`, its error framed.
 pub(crate) fn framed(
     def: &FunctionDef,
     args: &[Value<'_>],
-    r: Result<Value<'static>, EvalError>,
+    run: impl FnOnce() -> Result<Value<'static>, EvalError>,
 ) -> Result<Value<'static>, EvalError> {
-    r.map_err(|e| frame(def, args.is_empty(), e))
+    let constant = take_constant_args() || args.is_empty();
+    run().map_err(|e| frame(def, constant, e))
 }
 
-/// `e`, raised by `def`'s body (called with no arguments when `no_args`),
-/// with PostgreSQL's QUERY and CONTEXT.
-pub(crate) fn frame(def: &FunctionDef, no_args: bool, e: EvalError) -> EvalError {
+/// `e`, raised by `def`'s body (called with constants only when
+/// `constant`), with PostgreSQL's QUERY and CONTEXT.
+pub(crate) fn frame(def: &FunctionDef, constant: bool, e: EvalError) -> EvalError {
     if !def.language.eq_ignore_ascii_case("sql") || matches!(e, EvalError::WritingCall { .. }) {
         return e;
     }
@@ -68,7 +102,7 @@ pub(crate) fn frame(def: &FunctionDef, no_args: bool, e: EvalError) -> EvalError
             .is_some_and(|s| matches!(s, spg_sql::ast::Statement::Select(q) if q.from.is_some()));
         // inlining analyses the body, and folds one with no FROM for its
         // constant arguments; over a column it leaves no function behind
-        if inlined && (analysed || !from && no_args) {
+        if inlined && (analysed || !from && constant) {
             Some(alloc::format!("{own} during inlining"))
         } else if inlined && !from {
             None
@@ -86,5 +120,21 @@ pub(crate) fn frame(def: &FunctionDef, no_args: bool, e: EvalError) -> EvalError
             context,
         },
         None => inner,
+    }
+}
+
+/// A constant argument, as planning folds one: a literal, one cast or
+/// negated, arithmetic on them, or an immutable built-in of them.
+pub(crate) fn is_constant_arg(e: &spg_sql::ast::Expr) -> bool {
+    match e {
+        spg_sql::ast::Expr::Literal(_) => true,
+        spg_sql::ast::Expr::Cast { expr, .. } | spg_sql::ast::Expr::Unary { expr, .. } => {
+            is_constant_arg(expr)
+        }
+        spg_sql::ast::Expr::Binary { lhs, rhs, .. } => is_constant_arg(lhs) && is_constant_arg(rhs),
+        spg_sql::ast::Expr::FunctionCall { name, args, .. } => {
+            crate::immutable_fn::is_immutable_builtin(name) && args.iter().all(is_constant_arg)
+        }
+        _ => false,
     }
 }

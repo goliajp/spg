@@ -166,7 +166,13 @@ pub(super) fn call(
     for a in args {
         vals.push(crate::eval::eval_expr(a, row, ctx)?);
     }
-    let result = user_call::call_def(def, name, &vals, ctx, false).map(Some);
+    let constant = args
+        .iter()
+        .all(crate::eval::functions::sql_frame::is_constant_arg);
+    let result = super::sql_frame::with_constant_args(constant, || {
+        user_call::call_def(def, name, &vals, ctx, false)
+    })
+    .map(Some);
     // a procedure's refusal names an untyped literal as PG does
     if crate::procedure::is_procedure(def) {
         return result.map_err(|e| crate::eval::name_the_call_pg_s_way(e, name, args, ctx));
