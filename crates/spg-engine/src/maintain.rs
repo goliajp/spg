@@ -109,11 +109,21 @@ impl Engine {
         self.require_no_transaction_block("VACUUM")?;
         let named = self.maintained_tables(tables, "vacuum")?;
         let keys: Vec<String> = if !tables.is_empty() {
-            let keys: Vec<String> = named.iter().map(|(k, _)| k.clone()).collect();
-            for key in &keys {
-                self.vacuum_one_table(key);
+            // each in turn, vacuumed and then analysed: one whose column list
+            // is refused leaves the rest alone
+            for one in &named {
+                self.vacuum_one_table(&one.0);
+                if full {
+                    self.measure_rebuilt(&one.0, None, true);
+                }
+                if analyze {
+                    self.analyze_tables(core::slice::from_ref(one), false)?;
+                }
             }
-            keys
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
         } else if self.is_superuser() {
             let _ = self.vacuum_pass(false);
             self.active_catalog().table_names()
@@ -131,20 +141,11 @@ impl Engine {
         }
         // only what was vacuumed is analysed, so a skipped table warns once
         if analyze {
-            let analysed: Vec<(String, Vec<String>)> = if tables.is_empty() {
-                let users = self.user_relations();
-                users
-                    .into_iter()
-                    .filter(|k| keys.contains(k))
-                    .map(|k| (k, Vec::new()))
-                    .collect()
-            } else {
-                named
-                    .into_iter()
-                    .filter(|(k, _)| keys.contains(k))
-                    .collect()
-            };
-            self.analyze_tables(&analysed, tables.is_empty())?;
+            let analysed: Vec<(String, Vec<String>)> = (self.user_relations().into_iter())
+                .filter(|k| keys.contains(k))
+                .map(|k| (k, Vec::new()))
+                .collect();
+            self.analyze_tables(&analysed, true)?;
         }
         Ok(QueryResult::CommandOk {
             affected: 0,

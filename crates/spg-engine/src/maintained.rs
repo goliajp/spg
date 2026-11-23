@@ -81,7 +81,7 @@ impl Engine {
         let now_us = self.clock.map(|f| f());
         for (key, columns) in tables {
             self.check_analyzed_columns(key, columns)?;
-            self.analyze_one_table(key)?;
+            self.analyze_one_table(key, columns)?;
             if let Some(us) = now_us
                 && let Some(t) = self.active_catalog_mut().get_by_key_mut(key)
             {
@@ -89,7 +89,7 @@ impl Engine {
             }
             // the count PostgreSQL 18 reports beside the stamp, and the
             // reset of `n_mod_since_analyze` that gives it meaning
-            self.note_analyze(key, 0, false);
+            self.note_analyze(key, 0, false, columns.is_empty());
         }
         // new statistics: the plans over these tables are made again, every
         // plan after a bare ANALYZE

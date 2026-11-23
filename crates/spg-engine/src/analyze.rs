@@ -21,7 +21,13 @@ const DEFAULT_STATISTICS_TARGET: usize = 100;
 impl Engine {
     /// (Re-)populate the per-column stats of `table_name`, dropping its
     /// previous ones first so a column dropped since leaves nothing stale.
-    pub(crate) fn analyze_one_table(&mut self, table_name: &str) -> Result<(), EngineError> {
+    /// `columns` are the only ones measured, the others keeping what they
+    /// had; none names them all.
+    pub(crate) fn analyze_one_table(
+        &mut self,
+        table_name: &str,
+        columns: &[String],
+    ) -> Result<(), EngineError> {
         let target = self
             .session_param("default_statistics_target")
             .and_then(|v| v.trim().parse::<usize>().ok())
@@ -61,7 +67,8 @@ impl Engine {
             let mut out = Vec::new();
             for (col_pos, col_schema) in table.schema().columns.iter().enumerate() {
                 // v6.2.0 — vector columns have their own stats shape.
-                if matches!(col_schema.ty, DataType::Vector { .. }) {
+                let left_out = !columns.is_empty() && !columns.contains(&col_schema.name);
+                if left_out || matches!(col_schema.ty, DataType::Vector { .. }) {
                     continue;
                 }
                 let mut non_null_values: Vec<&Value<'static>> = Vec::with_capacity(sampled);
@@ -109,11 +116,13 @@ impl Engine {
         let Some(key) = statistics::stat_key(self.active_catalog(), table_name) else {
             return Ok(());
         };
-        self.world.statistics.clear_table(&key);
+        if columns.is_empty() {
+            self.world.statistics.clear_table(&key);
+            self.world.statistics.reset_modified(&key);
+        }
         for (column, stats) in computed {
             self.world.statistics.set(key.clone(), column, stats);
         }
-        self.world.statistics.reset_modified(&key);
         // v6.7.0 — refresh the per-table cold_rows cache (the MAX count of
         // cold locators across the BTree indices), surfaced through
         // `spg_statistic.cold_row_count`.

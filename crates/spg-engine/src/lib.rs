@@ -206,6 +206,7 @@ pub mod locks;
 mod lru_map;
 mod maintain;
 mod maintained;
+mod maintained_before;
 mod maintenance;
 mod maintenance_path;
 pub mod memoize;
@@ -971,8 +972,7 @@ struct TxState {
     /// of `SET CONSTRAINTS`. Consulted before `constraints_deferred`, so
     /// `ALL DEFERRED` followed by `fk_a IMMEDIATE` leaves fk_a immediate
     /// and everything else deferred. An `ALL` form clears this map,
-    /// which is what makes a later blanket setting win — PG resets the
-    /// whole set the same way.
+    /// which is what makes a later blanket setting win — PG resets the whole set the same way.
     constraints_deferred_by_name: BTreeMap<String, bool>,
     /// v7.37.17 — the tx executed a statement whose effect on the
     /// shadow catalog can't be expressed as a versioned row write-set

@@ -545,12 +545,15 @@ impl Engine {
     }
 
     /// 9.0.5 — one ANALYZE over `table` finished.
-    pub(crate) fn note_analyze(&mut self, table: &str, took_us: u64, auto: bool) {
+    pub(crate) fn note_analyze(&mut self, table: &str, took_us: u64, auto: bool, whole: bool) {
         let mut maintenance = self.shared.table_maintenance_stats.lock();
         let m = maintenance
             .entry(alloc::string::String::from(table))
             .or_default();
-        m.mod_since_analyze = 0;
+        // a column list leaves the count for the next ANALYZE of the whole
+        if whole {
+            m.mod_since_analyze = 0;
+        }
         if auto {
             m.autoanalyze_count = m.autoanalyze_count.saturating_add(1);
             m.total_autoanalyze_us = m.total_autoanalyze_us.saturating_add(took_us);
@@ -630,8 +633,7 @@ impl Engine {
 
     /// Boot-time plan cache warm-up: each of `sqls` prepared once, so the
     /// first request for that shape skips parse and JOIN reorder (a host's
-    /// busiest shapes, which otherwise paid seconds on a cold pool). Returns
-    /// how many were cached.
+    /// busiest shapes, which otherwise paid seconds on a cold pool). Returns how many were cached.
     pub fn warm_up_plan_cache(&mut self, sqls: &[&str]) -> usize {
         let mut warmed = 0;
         for sql in sqls {
@@ -651,8 +653,7 @@ impl Engine {
     /// serves subsequent queries without disk I/O.
     ///
     /// Returns the total cold rows touched across all tables.
-    /// On a hot-only catalog (no `cold_segments` populated) the
-    /// call is a near-no-op.
+    /// On a hot-only catalog (no `cold_segments` populated) the call is a near-no-op.
     pub fn warm_up_cold_tier(&self) -> usize {
         let catalog = self.active_catalog();
         let mut total = 0;
@@ -713,8 +714,7 @@ impl Engine {
 
     /// 9.2.0 — `f` seeing what `tx_id`'s statements see, for a host asking
     /// between statements (Parse, Describe, a result's types): what the
-    /// connection's open transaction made is there, as PostgreSQL's parse
-    /// analysis sees it.
+    /// connection's open transaction made is there, as PostgreSQL's parse analysis sees it.
     pub fn seeing_tx<R>(&mut self, tx_id: TxId, f: impl FnOnce(&Self) -> R) -> R {
         let saved = self.current_tx.replace(tx_id);
         let r = f(self);

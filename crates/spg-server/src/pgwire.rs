@@ -22,6 +22,7 @@ mod copy_context;
 mod copy_freeze;
 mod fastpath;
 mod field_position;
+mod maintained;
 mod missing;
 mod position;
 mod split;
@@ -126,8 +127,7 @@ pub fn spawn_listener(
 /// The simple-query ('Q') handler: SET / SHOW / COPY intercepts, the canned
 /// probe answers, then execute, persist and emit. A message of several
 /// statements runs them in order with one ReadyForQuery and one flush at
-/// the end; COPY in the middle of one is refused (0A000), its
-/// sub-protocol needing the socket.
+/// the end; COPY in the middle of one is refused (0A000), its sub-protocol needing the socket.
 #[allow(clippy::too_many_arguments)]
 fn handle_pg_simple_query(
     stream: &mut dyn ReadWrite,
@@ -284,10 +284,8 @@ fn handle_pg_simple_query(
     if let Some((name, value)) = parse_set_statement(sql) {
         let name_lc = name.to_ascii_lowercase();
         settings.insert(name_lc.clone(), value.clone());
-        // v7.17 Phase 2.4 — `application_name` is a
-        // session GUC; mirror it onto ConnState so
-        // `spg_stat_activity.application_name` reflects
-        // the live value. PG's own `application_name`
+        // v7.17 Phase 2.4 — `application_name` is a session GUC; mirror it onto ConnState so
+        // `spg_stat_activity.application_name` reflects the live value. PG's own `application_name`
         // is session-scoped — `SET LOCAL` does NOT scope
         // it to a tx (its GUC context is U / S, not L),
         // so we don't special-case SET LOCAL here either.
@@ -348,8 +346,7 @@ fn handle_pg_simple_query(
     }
     if let Some(copy) = parse_copy_intent(sql) {
         // COPY mode handles its own protocol roundtrips —
-        // flush any pending output so the COPY handler
-        // starts from a clean wire state.
+        // flush any pending output so the COPY handler starts from a clean wire state.
         if !wbuf.is_empty() {
             scope.finish();
             stream.write_all(wbuf)?;
@@ -451,8 +448,7 @@ fn handle_pg_simple_query(
             //
             // Without it the parser's new `SELECT … INTO` support
             // reached the read-only path and answered `statement
-            // requires a write lock`, which is at least loud; the
-            // sequence case was silent.
+            // requires a write lock`, which is at least loud; the sequence case was silent.
             let writes_into = ci_contains(b, b" into ");
             // a name cut to 63 bytes raises a NOTICE this path cannot send
             if !sql_has_sequence_mutator(b)
@@ -499,8 +495,7 @@ fn handle_pg_simple_query(
         // clock. This scan used to guess it from six names of the
         // sixteen the folder knows, so `SELECT localtimestamp`,
         // `SELECT localtime` and `SELECT statement_timestamp()` were
-        // cached with an instant in them and answered that instant for
-        // the life of the connection.
+        // cached with an instant in them and answered that instant for the life of the connection.
         let prepared_stmt = if let Some(s) = pgwire_parse_cache_get(sql) {
             Some(s)
         } else if let Ok(p) = engine_lock.prepare_select_streaming(sql) {
@@ -577,8 +572,7 @@ fn handle_pg_simple_query(
         // for aggregate-bearing shapes whose engine path
         // (`try_exec_joined_streaming`) rejects on aggregate and falls
         // back to a materialised `Vec<Row>` anyway. Take the
-        // materialised path directly for aggregates too — same wire
-        // bytes, no closure indirection.
+        // materialised path directly for aggregates too — same wire bytes, no closure indirection.
         let take_materialised_path = !take_scalarsq_streaming
             && prepared_stmt.as_ref().is_some_and(|s| {
                 spg_engine::expr_tree_has_subquery(s.as_ref())
@@ -806,6 +800,9 @@ fn handle_pg_simple_query(
     // the write is durable before it is acked: a durability failure is the
     // query's error, never a false CommandComplete
     let result = settle(state, result, logged);
+    maintained::keep_done(
+        state, sql, &result, role, cancel, *tx_state, conn_state, settings,
+    );
     // a row result's notices follow its RowDescription, as on PG
     let rows_first = matches!(result, Ok(QueryResult::Rows { .. }));
     if !rows_first {
@@ -4797,6 +4794,9 @@ fn handle_execute(
     // BEFORE it is acked. Pre-7.33 `handle_execute` persisted nothing, so
     // server-mode prepared writes were lost on crash.
     let result = settle(state, result, logged);
+    maintained::keep_done(
+        state, &stmt.sql, &result, role, cancel, *tx_state, conn_state, settings,
+    );
     let (wire_style, wire_tz) = crate::handles::local(state)
         .map(|e| (e.render_style(), e.session_tz()))
         .unwrap_or((Default::default(), spg_engine::SessionTz::Utc));

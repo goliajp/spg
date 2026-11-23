@@ -31,6 +31,7 @@ mod e2e_ambiguous_columns_920;
     unused_variables
 )]
 mod e2e_analysis_time_errors_900;
+mod e2e_analyze_list_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,
