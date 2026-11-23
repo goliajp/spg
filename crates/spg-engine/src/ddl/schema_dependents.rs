@@ -29,6 +29,7 @@ enum Removal {
     Column(String, String),
     Field(String, String),
     Default(String, String),
+    Function(String),
 }
 
 impl Engine {
@@ -137,6 +138,19 @@ impl Engine {
                 }
             } else if *kind != "statistics object" {
                 views(self.dependent_views(key), root.clone());
+                // a function taking or returning the relation's row type
+                for (fkey, fshown) in self.functions_using_row_type(key) {
+                    if inside(&fkey) {
+                        continue;
+                    }
+                    let o = Outside {
+                        kind: "function",
+                        shown: fshown,
+                        on: ("type", display_key(key)),
+                        removal: Removal::Function(fkey.clone()),
+                    };
+                    add(o, fkey);
+                }
                 for (child, con) in self.referencing_foreign_keys(key) {
                     if inside(&child) {
                         continue;
@@ -178,10 +192,36 @@ impl Engine {
                 Removal::Default(table, column) => {
                     self.alter_column_drop_default(table, column.clone())?;
                 }
+                Removal::Function(key) => {
+                    self.active_catalog_mut().drop_function_by_key(key);
+                }
                 Removal::Relation(_) => {}
             }
         }
         Ok(())
+    }
+
+    /// The functions whose signature names the row type of relation `key`:
+    /// each one's key, and its name as a message shows it.
+    fn functions_using_row_type(&self, key: &str) -> Vec<(String, String)> {
+        let names = |t: &str| {
+            let t = t.trim();
+            let t = t.strip_prefix("SETOF ").unwrap_or(t).trim_end_matches("[]");
+            spg_sql::namespace::key_from_text(t) == key
+        };
+        (self.active_catalog().functions().iter())
+            .filter(|(_, f)| {
+                let args = crate::system_catalog::canonical_arg_types(&f.args_repr);
+                names(&f.returns) || args.split(',').any(names)
+            })
+            .map(|(fkey, f)| {
+                let args = crate::system_catalog::canonical_arg_types(&f.args_repr);
+                (
+                    fkey.clone(),
+                    alloc::format!("{}({args})", display_key(&f.name)),
+                )
+            })
+            .collect()
     }
 
     /// The columns whose default draws from sequence `seq`.

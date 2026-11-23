@@ -1,10 +1,8 @@
-//! `DROP {FUNCTION | PROCEDURE | ROUTINE}`, answered as PostgreSQL 18.6
-//! answers it.
+//! `DROP {FUNCTION | PROCEDURE | ROUTINE}`, answered as PostgreSQL 18.6 answers it.
 //!
 //! It took one name, so a list was a syntax error; PROCEDURE and ROUTINE
 //! were accepted and did nothing, so `DROP ROUTINE f(int)` left `f` in
-//! place. A missing function said `function "f" does not exist` whatever
-//! the statement named.
+//! place. A missing function said `function "f" does not exist` whatever the statement named.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -192,6 +190,8 @@ impl Engine {
             }
             None => cat.user_type_key(base),
         };
+        // a schema-qualified table or view stands for its row type, held by its key
+        let key = key.or_else(|| crate::plpgsql::row_types::qualified_relation_key(cat, base));
         Ok(match key {
             Some(k) => alloc::format!("{}{dims}", spg_sql::namespace::display_key(&k)),
             None => String::from(t),

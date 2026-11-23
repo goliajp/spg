@@ -51,8 +51,23 @@ pub(crate) fn composite_def<'c>(
     }
 }
 
+/// The key of the table or view a signature names `schema.name`, whose row
+/// type it stands for.
+pub(crate) fn qualified_relation_key(cat: &spg_storage::Catalog, written: &str) -> Option<String> {
+    let key = spg_sql::namespace::key_from_text(written);
+    (written.contains('.') && (cat.get_written(&key, true).is_some() || cat.view(&key).is_some()))
+        .then_some(key)
+}
+
 fn relation_row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_storage::CompositeDef> {
-    let Some(t) = cat.get(ty) else {
+    // a signature names a relation outside the search path `schema.name`
+    let keyed = spg_sql::namespace::key_from_text(ty);
+    let (ty, found) = if ty.contains('.') {
+        (keyed.as_str(), cat.get_written(&keyed, true))
+    } else {
+        (ty, cat.get(ty))
+    };
+    let Some(t) = found else {
         // a view's row type is its output columns
         cat.view(ty)?;
         let cols = crate::describe::describe_view_columns(cat, ty);
