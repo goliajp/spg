@@ -1218,6 +1218,7 @@ mod e2e_unconstrained_numeric;
 mod e2e_ungrouped_in_arrays_920;
 mod e2e_unicode_encoding_probes;
 mod e2e_unicode_string;
+mod e2e_union_arm_parents_920;
 mod e2e_unique_index_collated_v7410;
 mod e2e_unique_recheck_triggers_920;
 mod e2e_unistr;

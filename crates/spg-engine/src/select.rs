@@ -17,6 +17,7 @@ pub(crate) use json_table::json_table_schema_pub;
 mod row_fields;
 mod series;
 mod setof;
+mod union_arm;
 use agg_window::rewrite_agg_before_window;
 pub(crate) use series::{generate_series_from_values, generate_series_rows};
 
@@ -3015,15 +3016,7 @@ impl Engine {
             if chained {
                 self.chain_arm(peer);
             }
-            // v7.37.17 (17.6 siblings) — a peer carrying its own
-            // unions is a nested INTERSECT group (the parser's
-            // precedence regrouping); recurse through the
-            // union-aware wrapper for it.
-            let peer_result = if peer.unions.is_empty() {
-                self.exec_bare_select_cancel(peer, cancel)?
-            } else {
-                self.exec_select_cancel(peer, cancel)?
-            };
+            let peer_result = self.exec_arm(peer, cancel)?;
             let QueryResult::Rows {
                 columns: peer_cols,
                 rows: mut peer_rows,
