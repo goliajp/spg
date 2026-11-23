@@ -140,8 +140,7 @@ pub use self::nsw::{
 pub use self::posting::PostingList;
 
 /// The list handed back for an absent key, so callers cannot tell an
-/// absent key from an empty posting list — the property the old
-/// `&[][..]` return had, kept.
+/// absent key from an empty posting list — the property the old `&[][..]` return had, kept.
 static EMPTY_POSTINGS: crate::posting::PostingList = crate::posting::PostingList::new();
 pub use self::row_locator::{RowLocator, RowLocatorError};
 pub use self::segment::{
@@ -165,8 +164,7 @@ use self::persistent_btree::PersistentBTreeMap;
 
 /// In-cell encoding for `DataType::Vector`. Mirrors
 /// `spg_sql::ast::VecEncoding` — kept here so storage stays
-/// dep-free of `spg-sql`. The engine bridges between the two
-/// at DDL-execution time.
+/// dep-free of `spg-sql`. The engine bridges between the two at DDL-execution time.
 ///
 /// `F32` is the pre-v6 default: each cell holds a raw `Vec<f32>`.
 /// `Sq8` (v6.0.1) stores `Sq8Vector { min, max, bytes: Vec<u8> }`
@@ -210,15 +208,13 @@ pub enum DataType {
     /// rejects values longer than `n` Unicode characters.
     Varchar(u32),
     /// `CHAR(n)` — same representation as `Text`, but INSERT right-pads
-    /// with U+0020 to exactly `n` Unicode characters (or rejects when
-    /// the input is already longer).
+    /// with U+0020 to exactly `n` Unicode characters (or rejects when the input is already longer).
     Char(u32),
     Bool,
     /// pgvector-style fixed-dimension vector. `encoding` selects
     /// the in-cell representation (`F32` = pre-v6 raw f32 buffer;
     /// `Sq8` = v6.0.1 8-bit scalar-quantised). The DDL grammar
-    /// surfaces encoding via the optional `USING <encoding>`
-    /// clause: `VECTOR(128) USING SQ8`.
+    /// surfaces encoding via the optional `USING <encoding>` clause: `VECTOR(128) USING SQ8`.
     Vector {
         dim: u32,
         encoding: VecEncoding,
@@ -284,11 +280,9 @@ pub enum DataType {
     Xid8,
     /// v7.39 (round 667) — PG's `oid`: an unsigned 32-bit object
     /// identifier. Modelled exactly like [`DataType::Xid8`] above: it has
-    /// no value of its own, a cell is a `Value::BigInt`, and only the
-    /// declared type witnesses it.
+    /// no value of its own, a cell is a `Value::BigInt`, and only the declared type witnesses it.
     ///
-    /// A cell cannot tell it from a bigint, so `sum(oid)` still answers
-    /// where PG refuses it.
+    /// A cell cannot tell it from a bigint, so `sum(oid)` still answers where PG refuses it.
     Oid,
     /// 9.0.0 — PG's `tid`: a physical row locator, `(block, offset)`.
     ///
@@ -342,8 +336,7 @@ pub enum DataType {
     /// forms accepted by parser/engine: PG hex form `'\xDEADBEEF'`
     /// (case-insensitive hex pairs) and escape form
     /// `'foo\\000bar'` (the latter decoded at coercion time when
-    /// the target column is BYTEA — TEXT columns leave the
-    /// backslash sequence verbatim).
+    /// the target column is BYTEA — TEXT columns leave the backslash sequence verbatim).
     Bytes,
     /// `TEXT[]`, OID 1009; elements may be NULL.
     TextArray,
@@ -2387,7 +2380,7 @@ pub enum PartitionKind {
 
 /// One key column's partition bound value; `MinValue` and `MaxValue` are
 /// RANGE's `MINVALUE` and `MAXVALUE`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PartitionBound {
     MinValue,
     MaxValue,
@@ -2401,7 +2394,13 @@ pub enum PartitionBound {
     Text(alloc::string::String),
     /// a LIST partition's `IN (NULL)`, which takes the rows whose key is NULL
     Null,
+    /// a bound of any other key type (numeric, uuid, boolean, float, char),
+    /// as the key column holds it; the engine orders it as the type does
+    Value(Value<'static>),
 }
+
+// a bound written in a catalog is never a NaN compared with itself
+impl Eq for PartitionBound {}
 
 impl PartitionBound {
     /// v7.37.16 (16.6) — true iff this bound's underlying value
@@ -2418,6 +2417,7 @@ impl PartitionBound {
             (PartitionBound::Date(a), Value::Date(b)) => a == b,
             (PartitionBound::Text(a), Value::Text(b)) => a.as_str() == b.as_ref(),
             (PartitionBound::Null, Value::Null) => true,
+            (PartitionBound::Value(a), b) => a == b,
             _ => false,
         }
     }

@@ -37,6 +37,7 @@ pub(crate) fn key_bound(key: &Value<'_>, like: &PartitionBound) -> Option<Partit
         (PartitionBound::Text(_), Value::Text(s)) => {
             Some(PartitionBound::Text(String::from(s.as_ref())))
         }
+        (PartitionBound::Value(_), k) => Some(PartitionBound::Value(k.clone().into_owned())),
         _ => super::value_to_bound(key),
     }
 }

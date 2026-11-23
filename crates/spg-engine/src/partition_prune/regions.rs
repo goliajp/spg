@@ -223,12 +223,13 @@ impl Layout {
             spg_storage::Value::Text(s) if self.textual[i] => PartitionBound::Text(s.into_owned()),
             v => crate::partition::value_to_bound(&v)?,
         };
-        // a bound of another kind (an older image's timestamp on a text
-        // key) does not order against the value: no pruning on this column
+        // a bound of another kind (an older image's timestamp on a text key, a value-held
+        // bound a literal may not order against) does not order against it: no pruning
         let text = matches!(b, PartitionBound::Text(_));
         let other_kind = (self.bounds.iter()).any(|bd| {
-            !crate::partition::range_bounds::is_infinite(&bd[i])
-                && matches!(bd[i], PartitionBound::Text(_)) != text
+            matches!(bd[i], PartitionBound::Value(_))
+                || !crate::partition::range_bounds::is_infinite(&bd[i])
+                    && matches!(bd[i], PartitionBound::Text(_)) != text
         });
         (!other_kind).then_some((i, op, b))
     }
@@ -270,8 +271,7 @@ impl Layout {
     }
 }
 
-/// `bound` against `values` on the first `values.len()` columns; an
-/// infinity there decides.
+/// `bound` against `values` on the first `values.len()` columns; an infinity there decides.
 fn prefix_cmp(bound: &[PartitionBound], values: &[PartitionBound]) -> Ordering {
     cmp_bounds(&bound[..values.len()], values).0
 }

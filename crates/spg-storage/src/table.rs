@@ -50,8 +50,7 @@ impl Table {
         // unique across concurrent shadows — which since 9.2.0 insert on
         // different threads at once. Relaxed suffices: uniqueness needs
         // only the atomicity of the add, not an ordering with other
-        // memory. Take the id from here; never predict it by reading the
-        // counter.
+        // memory. Take the id from here; never predict it by reading the counter.
         let id = crate::row_header::RowId(
             self.next_rowid
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed),
@@ -4769,8 +4768,9 @@ fn column_accepts(actual: DataType, declared: DataType) -> bool {
         return true;
     }
     // NUMERIC carries its own scale in the value while the column
-    // declares the expected one. An unconstrained `numeric` (the
-    // precision-0/scale-0 sentinel) takes any scale; a declared
+    // declares the expected one. An unconstrained `numeric` (precision 0,
+    // which no declaration has, whatever scale a value it was read from
+    // carried) takes any scale; a declared
     // `numeric(p,s)` needs the rescaled value; and a NEGATIVE declared
     // scale stores at display scale 0, having been rounded to a
     // multiple of 10^|s|.
@@ -4782,7 +4782,7 @@ fn column_accepts(actual: DataType, declared: DataType) -> bool {
                 precision: bp,
                 scale: b,
             },
-        ) if a == b || (bp == 0 && b == 0) || (b < 0 && a == 0)
+        ) if a == b || bp == 0 || (b < 0 && a == 0)
     )
 }
 

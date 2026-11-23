@@ -53,6 +53,25 @@ pub(crate) fn partition_bound_sql(
         B::Date(d) => alloc::format!("'{}'", crate::eval::format_date(*d)),
         B::Text(s) => alloc::format!("'{}'", s.replace('\'', "''")),
         B::Null => String::from("NULL"),
+        B::Value(v) => value_bound_sql(v),
+    }
+}
+
+/// A value-held bound as PostgreSQL writes the constant: a numeric that
+/// cannot be read as an integer and a boolean bare, every other quoted.
+pub(crate) fn value_bound_sql(v: &spg_storage::Value<'_>) -> String {
+    let text = crate::eval::value_to_text(v);
+    let bare = match v {
+        spg_storage::Value::Bool(_) => true,
+        spg_storage::Value::Numeric { .. } | spg_storage::Value::NumericBig(_) => {
+            text.starts_with(|c: char| c.is_ascii_digit()) && text.contains(['e', 'E', '.'])
+        }
+        _ => false,
+    };
+    if bare {
+        text
+    } else {
+        alloc::format!("'{}'", text.replace('\'', "''"))
     }
 }
 

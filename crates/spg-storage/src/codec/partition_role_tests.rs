@@ -33,6 +33,8 @@ fn round_trip(role: &PartitionRole, version: u8) -> (u8, Option<PartitionRole>) 
     let mut out = Vec::new();
     write_partition_role(&mut out, Some(role), version);
     let mut cur = Cursor::new(&out);
+    // a value inside reads as the file it is in was written
+    cur.codec_version = FILE_VERSION;
     let back = read_partition_role(&mut cur).unwrap();
     assert_eq!(cur.pos, out.len(), "the role is read to its last byte");
     (out[0], back)
@@ -117,4 +119,30 @@ fn a_catalog_keeps_every_key_columns_bounds_across_versions() {
     assert_eq!(image(vec![0, 1], two.clone(), FILE_VERSION), Some(two));
     let one = range_child(vec![PartitionBound::Int(1)], vec![PartitionBound::Int(9)]);
     assert_eq!(image(vec![0], one.clone(), 136), Some(one));
+}
+
+/// A bound held as a value (numeric, uuid, boolean, float, char) keeps its
+/// type and its exact value through the round trip.
+#[test]
+fn a_value_held_bound_round_trips() {
+    use crate::Value;
+    let numeric = Value::Numeric {
+        scaled: 1050,
+        scale: 2,
+        kind: crate::NumericKind::Finite,
+    };
+    let role = range_child(
+        vec![
+            PartitionBound::Value(numeric),
+            PartitionBound::Value(Value::Bool(true)),
+            PartitionBound::MinValue,
+        ],
+        vec![
+            PartitionBound::Value(Value::Uuid([7; 16])),
+            PartitionBound::Value(Value::Float(0.5)),
+            PartitionBound::Value(Value::Text("ab ".into())),
+        ],
+    );
+    let (_, back) = round_trip(&role, FILE_VERSION);
+    assert_eq!(back, Some(role));
 }

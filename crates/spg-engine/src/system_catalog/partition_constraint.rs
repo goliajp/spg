@@ -82,6 +82,19 @@ fn keys_of<'a>(cat: &Catalog, parent: &str, at: Instant<'a>) -> Vec<Key<'a>> {
 /// other value quoted and labelled with its type.
 fn constant(b: &PartitionBound, key: &Key) -> String {
     let ty = key.ty;
+    // a value-held bound bare where PostgreSQL writes it so, else labelled
+    if let PartitionBound::Value(v) = b {
+        let shown = super::value_bound_sql(v);
+        let name = match ty {
+            DataType::Char(n) => alloc::format!("character({n})"),
+            ty => super::pg_data_type_text(ty),
+        };
+        return if shown.starts_with('\'') {
+            alloc::format!("{shown}::{name}")
+        } else {
+            shown
+        };
+    }
     let label = match (b, ty) {
         (PartitionBound::Int(n), _) if *n >= 0 => return alloc::format!("{n}"),
         (_, DataType::Int) => String::from("integer"),

@@ -74,7 +74,7 @@ fn kept_children(cat: &Catalog, parent: &str, where_: Option<&Expr>) -> Option<V
         let keep = match role(name) {
             Some(PartitionRole::List { values, .. }) => eq
                 .as_ref()
-                .is_none_or(|v| values.iter().any(|b| b.equals_value(v))),
+                .is_none_or(|v| values.iter().any(|b| crate::partition::list_holds(b, v))),
             Some(PartitionRole::Hash {
                 modulus,
                 remainder,

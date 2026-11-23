@@ -60,9 +60,11 @@ impl Router {
             (self.ranges.iter()).find(|(_, lo, hi)| range_holds(lo, hi, keys))
         {
             Some(n)
-        } else if let Some((n, _)) =
-            (self.lists.iter()).find(|(_, values)| values.iter().any(|b| b.equals_value(&keys[0])))
-        {
+        } else if let Some((n, _)) = (self.lists.iter()).find(|(_, values)| {
+            values
+                .iter()
+                .any(|b| crate::partition::list_holds(b, &keys[0]))
+        }) {
             Some(n)
         } else {
             (self.hashes.iter())

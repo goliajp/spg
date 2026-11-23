@@ -67,7 +67,9 @@ pub(crate) fn role_holds(role: &PartitionRole, keys: &[Value<'_>]) -> bool {
         PartitionRole::Range { lower, upper, .. } => {
             super::range_bounds::range_holds(lower, upper, keys)
         }
-        PartitionRole::List { values, .. } => values.iter().any(|b| b.equals_value(&keys[0])),
+        PartitionRole::List { values, .. } => values
+            .iter()
+            .any(|b| crate::partition::list_holds(b, &keys[0])),
         PartitionRole::Hash {
             modulus,
             remainder,

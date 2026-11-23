@@ -8,6 +8,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::bound_values::column_bound;
 use spg_sql::ast::{Expr, Literal, PartitionOfBoundsAst, SrcToken};
 use spg_sql::namespace::relname;
 use spg_storage::{ColumnSchema, DataType, PartitionBound, PartitionKind, PartitionRole, Value};
@@ -243,45 +244,29 @@ impl Engine {
         Ok(column_bound(v, col.ty))
     }
 
-    /// A bound's value as its key column holds it: a timestamptz literal is
-    /// a wall clock in the session's zone, any other value is converted to
-    /// the column's type.
-    pub(crate) fn bound_value(
-        &self,
-        e: &Expr,
-        col: &ColumnSchema,
-    ) -> Result<Value<'static>, EngineError> {
-        let sess = self.dml_session();
-        let ctx = crate::eval::EvalContext::new(&[], None).with_session(&sess);
-        let row = spg_storage::Row::new(Vec::new());
-        if col.ty == DataType::Timestamptz && crate::eval::is_unknown_string_literal(e) {
-            let cast = Expr::Cast {
-                expr: Box::new(e.clone()),
-                target: spg_sql::ast::CastTarget::Timestamptz,
-            };
-            return crate::eval::eval_expr(&cast, &row, &ctx).map_err(EngineError::Eval);
-        }
-        let v = crate::eval::eval_expr(e, &row, &ctx).map_err(EngineError::Eval)?;
-        match (&v, col.ty) {
-            (Value::Text(_), DataType::Text | DataType::Varchar(_) | DataType::Char(_)) => Ok(v),
-            (_, DataType::Text | DataType::Varchar(_) | DataType::Char(_)) if !v.is_null() => {
-                Ok(Value::Text(crate::eval::value_to_text(&v).into()))
-            }
-            _ => crate::conversions::coerce_value(v, col.ty, &col.name, 0),
-        }
-    }
-
     fn list_role(
         &self,
         p: &Parent,
         child: &str,
         values: Vec<(Expr, SrcToken)>,
     ) -> Result<PartitionRole, EngineError> {
-        let textual = super::bound_text_kind(p.key_columns[0].ty);
+        let key = &p.key_columns[0];
+        let textual = super::bound_text_kind(key.ty);
         let mut bounds: Vec<(PartitionBound, SrcToken)> = Vec::with_capacity(values.len());
         for (v, tok) in values {
-            let b = super::evaluate_partition_bound(v, textual)?;
-            if !bounds.iter().any(|(x, _)| *x == b) {
+            let b = if super::valued_kind(key.ty) {
+                match self.bound_value(&v, key)? {
+                    Value::Null => PartitionBound::Null,
+                    value => PartitionBound::Value(value),
+                }
+            } else {
+                super::evaluate_partition_bound(v, textual)?
+            };
+            if !bounds.iter().any(|(x, _)| {
+                *x == b
+                    || super::valued_kind(key.ty)
+                        && super::bound_cmp(x, &b) == core::cmp::Ordering::Equal
+            }) {
                 bounds.push((b, tok));
             }
         }
@@ -295,8 +280,17 @@ impl Engine {
                 _ => None,
             })
             .collect();
+        // a value a sibling holds by its type's equality (1 and 1.0)
+        let same = |x: &PartitionBound, y: &PartitionBound| {
+            x == y
+                || super::bound_cmp(x, y) == core::cmp::Ordering::Equal
+                    && super::valued_kind(key.ty)
+        };
         for (b, tok) in &bounds {
-            if let Some((sib, _)) = siblings.iter().find(|(_, theirs)| theirs.contains(b)) {
+            if let Some((sib, _)) = siblings
+                .iter()
+                .find(|(_, theirs)| theirs.iter().any(|t| same(t, b)))
+            {
                 return Err(at(*tok, overlap(child, sib)));
             }
         }
@@ -386,23 +380,4 @@ fn overlap(child: &str, with: &str) -> EngineError {
         relname(with)
     );
     raised("42P17", msg)
-}
-
-/// A key column's value as the bound its type compares by.
-fn column_bound(v: Value<'static>, ty: DataType) -> PartitionBound {
-    match v {
-        Value::Int(n) => PartitionBound::Int(n),
-        Value::BigInt(n) => PartitionBound::BigInt(n),
-        Value::SmallInt(n) => PartitionBound::SmallInt(n),
-        Value::Date(d) => PartitionBound::Date(d),
-        Value::Timestamp(m) => PartitionBound::TimestampTz(m),
-        other => {
-            let text = match other {
-                Value::Text(s) => String::from(s.as_ref()),
-                o => crate::eval::value_to_text(&o),
-            };
-            debug_assert!(super::bound_text_kind(ty));
-            PartitionBound::Text(text)
-        }
-    }
 }

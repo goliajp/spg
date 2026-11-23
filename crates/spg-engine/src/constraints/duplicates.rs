@@ -12,7 +12,7 @@ use hashbrown::hash_map::Entry;
 use spg_storage::{Catalog, Value};
 
 use super::{UniqueIndexKeyer, collated_key_cell, unique_violation};
-use crate::{EngineError, aggregate, eval};
+use crate::{EngineError, aggregate};
 
 /// The position and key of the row a repeated key among `keys`, given in
 /// scan order, is reported by: the earlier row of PostgreSQL's first
@@ -73,16 +73,7 @@ fn in_primary_key_order(
 
 /// PostgreSQL's refusal to build a unique index over a repeated key.
 fn could_not_create(name: &str, columns: &[String], key: &[Value<'_>]) -> EngineError {
-    let shown: Vec<String> = key
-        .iter()
-        .map(|v| {
-            if v.is_null() {
-                "null".into()
-            } else {
-                eval::value_to_text(v)
-            }
-        })
-        .collect();
+    let shown: Vec<String> = key.iter().map(crate::constraints::key_text).collect();
     EngineError::Unsupported(alloc::format!(
         "could not create unique index {name:?} DETAIL: Key ({})=({}) is duplicated.",
         columns.join(", "),

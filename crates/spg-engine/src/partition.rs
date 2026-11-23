@@ -17,6 +17,7 @@ use crate::EngineError;
 use crate::conversions::literal_expr_to_value;
 
 mod bound_spec;
+mod bound_values;
 mod hash_moduli;
 mod keys;
 mod pg_hash;
@@ -160,6 +161,15 @@ pub(crate) fn evaluate_partition_bound(
 }
 
 /// Whether a key column of type `ty` holds text bounds.
+/// A key type whose bounds are held as values and ordered as the type orders.
+pub(crate) fn valued_kind(ty: spg_storage::DataType) -> bool {
+    use spg_storage::DataType as D;
+    matches!(
+        ty,
+        D::Numeric { .. } | D::Uuid | D::Bool | D::Float | D::Real | D::Char(_)
+    )
+}
+
 pub(crate) fn bound_text_kind(ty: spg_storage::DataType) -> bool {
     use spg_storage::DataType as D;
     matches!(ty, D::Text | D::Varchar(_) | D::Char(_))
@@ -177,7 +187,8 @@ fn bound_i64(b: &PartitionBound) -> Option<i64> {
         PartitionBound::MinValue
         | PartitionBound::MaxValue
         | PartitionBound::Text(_)
-        | PartitionBound::Null => None,
+        | PartitionBound::Null
+        | PartitionBound::Value(_) => None,
     }
 }
 
@@ -194,7 +205,33 @@ pub(crate) fn value_to_bound(v: &spg_storage::Value) -> Option<PartitionBound> {
             Some(m) => Some(PartitionBound::TimestampTz(m)),
             None => Some(PartitionBound::Text(s.clone().into_owned())),
         },
+        Value::Numeric { .. }
+        | Value::NumericBig(_)
+        | Value::Uuid(_)
+        | Value::Bool(_)
+        | Value::Float(_)
+        | Value::Real(_) => Some(PartitionBound::Value(v.clone().into_owned())),
         _ => None,
+    }
+}
+
+/// Two key values as their type orders them; a char(n) value without the
+/// blanks that pad it, as a constant compared with it is written unpadded.
+fn valued_cmp(a: &spg_storage::Value<'_>, b: &spg_storage::Value<'_>) -> core::cmp::Ordering {
+    use spg_storage::Value::{BpChar, Text};
+    match (a, b) {
+        (BpChar(x) | Text(x), BpChar(y) | Text(y)) => {
+            x.trim_end_matches(' ').cmp(y.trim_end_matches(' '))
+        }
+        _ => crate::orderby::value_cmp(a, b),
+    }
+}
+
+/// Whether a LIST bound takes the key `v`: a value bound by its type's equality.
+pub(crate) fn list_holds(b: &PartitionBound, v: &spg_storage::Value<'_>) -> bool {
+    match b {
+        PartitionBound::Value(x) if !v.is_null() => valued_cmp(x, v) == core::cmp::Ordering::Equal,
+        _ => b.equals_value(v),
     }
 }
 
@@ -211,6 +248,7 @@ pub(crate) fn bound_cmp(a: &PartitionBound, b: &PartitionBound) -> core::cmp::Or
         // ordered variant (int-family / DATE / TIMESTAMPTZ) shares the i64
         // space via `bound_i64`.
         (Text(x), Text(y)) => x.cmp(y),
+        (PartitionBound::Value(x), PartitionBound::Value(y)) => valued_cmp(x, y),
         _ => match (bound_i64(a), bound_i64(b)) {
             (Some(x), Some(y)) => x.cmp(&y),
             // Genuinely incomparable (e.g. TEXT vs numeric) — conservative

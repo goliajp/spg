@@ -26,8 +26,7 @@ pub(crate) use view_shapes::{
 /// v7.37.16 (16.11) — render a PartitionBound for the
 /// `spg_partition_health.bound_desc` column. Mirrors
 /// the engine-side diagnostics but lives here so this
-/// crate's `spg_admin` module doesn't need to depend on the
-/// engine-private partition helpers.
+/// crate's `spg_admin` module doesn't need to depend on the engine-private partition helpers.
 fn partition_bound_diag(b: &spg_storage::PartitionBound) -> String {
     use spg_storage::PartitionBound;
     match b {
@@ -40,6 +39,7 @@ fn partition_bound_diag(b: &spg_storage::PartitionBound) -> String {
         PartitionBound::Date(d) => alloc::format!("{d}::date"),
         PartitionBound::Text(s) => alloc::format!("'{}'", s.replace('\'', "''")),
         PartitionBound::Null => "NULL".into(),
+        PartitionBound::Value(v) => crate::system_catalog::value_bound_sql(v),
     }
 }
 

@@ -43,7 +43,7 @@ impl Engine {
                     | DataType::SmallInt
                     | DataType::Text
                     | DataType::Varchar(_)
-            );
+            ) || crate::partition::valued_kind(*key_ty);
             if !key_ok {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "PARTITION BY {kind:?}: key column {col_name:?} type {key_ty:?} \

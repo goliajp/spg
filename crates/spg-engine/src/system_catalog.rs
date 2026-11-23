@@ -29,7 +29,7 @@ pub(crate) use monitoring_views::{
 };
 pub(crate) use partition_bounds::{
     Instant, partition_constraint_shown, partkey_def_text, relpartbound_shown, relpartbound_text,
-    shown_at,
+    shown_at, value_bound_sql,
 };
 pub(crate) use partition_constraint::partition_constraint_def;
 pub(crate) use partitioned::{pg_partitioned_table_schema, synth_pg_partitioned_table};

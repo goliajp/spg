@@ -2177,13 +2177,7 @@ fn exclusion_violation(
         let rendered = ex
             .elements
             .iter()
-            .map(|(p, _)| {
-                let v = vals.get(*p).cloned().unwrap_or(Value::Null);
-                match v {
-                    Value::Text(s) => s.to_string(),
-                    other => crate::eval::value_to_text(&other),
-                }
-            })
+            .map(|(p, _)| key_text(&vals.get(*p).cloned().unwrap_or(Value::Null)))
             .collect::<Vec<_>>()
             .join(", ");
         (cols, rendered)
@@ -2253,17 +2247,8 @@ fn unique_violation(
 /// message (the engine error is a single string; psql-style separate
 /// DETAIL packets are a wire-layer follow-up).
 fn unique_key_detail(cols: &[String], key: &[Value<'_>]) -> String {
-    let vals = key
-        .iter()
-        .map(|v| match v {
-            Value::Text(s) => s.to_string(),
-            // v7.39 (round 473) — PG writes a NULL key part lowercase here:
-            // `Key (a, b)=(1, null) already exists.` Measured on PG18.
-            Value::Null => alloc::string::String::from("null"),
-            other => crate::eval::value_to_text(other),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    // PG writes a NULL key part lowercase here: `Key (a, b)=(1, null) already exists.`
+    let vals = key.iter().map(key_text).collect::<Vec<_>>().join(", ");
     alloc::format!(
         " DETAIL: Key ({})=({vals}) already exists.",
         cols.join(", ")
@@ -2293,10 +2278,7 @@ fn fk_violation_message(
         .join(", ");
     let vals = key_vals
         .iter()
-        .map(|v| match v {
-            Value::Text(s) => s.to_string(),
-            other => crate::eval::value_to_text(other),
-        })
+        .map(|v| key_text(v))
         .collect::<Vec<_>>()
         .join(", ");
     // PostgreSQL names both tables without their schemas
@@ -2341,10 +2323,7 @@ fn fk_restrict_message(
     };
     let vals = parent_key
         .iter()
-        .map(|v| match v {
-            Value::Text(s) => s.to_string(),
-            other => crate::eval::value_to_text(other),
-        })
+        .map(|v| key_text(v))
         .collect::<Vec<_>>()
         .join(", ");
     // PG18 words RESTRICT and NO ACTION differently in both halves: `violates RESTRICT setting of
@@ -3270,13 +3249,20 @@ pub(crate) fn enforce_unique_updates(
 pub(crate) fn format_failing_row(row_values: &[Value<'static>]) -> String {
     row_values
         .iter()
-        .map(|v| match v {
-            Value::Null => "null".to_string(),
-            Value::Text(s) => s.to_string(),
-            other => crate::eval::value_to_text(other),
-        })
+        .map(key_text)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// A value in a constraint's DETAIL, as its type's output writes it: NULL
+/// as `null`, a boolean as `t` / `f`.
+pub(crate) fn key_text(v: &Value<'_>) -> String {
+    match v {
+        Value::Null => "null".to_string(),
+        Value::Text(s) => s.to_string(),
+        Value::Bool(b) => (if *b { "t" } else { "f" }).to_string(),
+        other => crate::eval::value_to_text(other),
+    }
 }
 
 /// v7.39 (read01 round 117) — PG's 23502 NOT NULL check over a batch of
