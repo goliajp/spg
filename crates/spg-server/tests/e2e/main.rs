@@ -781,6 +781,7 @@ mod e2e_reg_names_920;
 mod e2e_reg_types_920;
 mod e2e_regclass_quoting_920;
 mod e2e_regex_operands_920;
+mod e2e_regproc_dotted_920;
 mod e2e_regproc_names_920;
 mod e2e_regtype_caret_920;
 mod e2e_regtype_in_aggregates_920;

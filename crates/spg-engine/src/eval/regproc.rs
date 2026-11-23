@@ -18,17 +18,25 @@ pub(crate) fn cast_regproc(s: &str) -> Result<Value<'static>, EvalError> {
     if let Ok(oid) = t.parse::<i64>() {
         return Ok(regproc_of_oid(oid));
     }
+    let missing = || EvalError::TypeMismatch {
+        detail: alloc::format!("function \"{t}\" does not exist"),
+    };
+    let parts = dotted_parts(t);
+    let (schema, bare) = match parts.as_slice() {
+        [name] => (None, name.as_str()),
+        [schema, name] => (Some(schema.as_str()), name.as_str()),
+        _ => {
+            return Err(EvalError::TypeMismatch {
+                detail: alloc::format!("cross-database references are not implemented: {t}"),
+            });
+        }
+    };
     // information_schema's helpers are reached only through their schema
-    let (bare, helpers) = match t.strip_prefix("information_schema.") {
-        Some(rest) => (rest, true),
-        None => (t.strip_prefix("pg_catalog.").unwrap_or(t), false),
+    let helpers = match schema {
+        None | Some("pg_catalog") => false,
+        Some("information_schema") => true,
+        Some(_) => return Err(missing()),
     };
-    // a quoted name is taken as written, an unquoted one folds to lower case
-    let bare = match bare.strip_prefix('"').and_then(|b| b.strip_suffix('"')) {
-        Some(quoted) => String::from(quoted),
-        None => bare.to_ascii_lowercase(),
-    };
-    let bare = bare.as_str();
     let in_schema = crate::system_catalog::builtin_proc::in_information_schema;
     let mut hits: Vec<i64> = crate::system_catalog::builtin_procs()
         .filter(|(oid, n)| *n == bare && in_schema(*oid) == helpers)
@@ -41,16 +49,34 @@ pub(crate) fn cast_regproc(s: &str) -> Result<Value<'static>, EvalError> {
             *oid,
             crate::system_catalog::builtin_proc::shown(*oid, bare).into(),
         )),
-        [] => Err(EvalError::TypeMismatch {
-            detail: alloc::format!("function \"{t}\" does not exist"),
-        }),
+        [] => Err(missing()),
         _ => Err(EvalError::TypeMismatch {
-            detail: alloc::format!(
-                "more than one function named \"{}\"",
-                t.strip_prefix("pg_catalog.").unwrap_or(t)
-            ),
+            detail: alloc::format!("more than one function named \"{t}\""),
         }),
     }
+}
+
+/// The parts of a dotted name: split at each dot outside double quotes, a
+/// quoted part taken as written (`""` a quote), an unquoted one folded to
+/// lower case, the spaces around each dropped.
+fn dotted_parts(t: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let (mut part, mut quoted, mut chars) = (String::new(), false, t.chars().peekable());
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                part.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '.' if !quoted => parts.push(core::mem::take(&mut part)),
+            c if quoted => part.push(c),
+            c if c.is_whitespace() => {}
+            c => part.push(c.to_ascii_lowercase()),
+        }
+    }
+    parts.push(part);
+    parts
 }
 
 /// A regproc for an oid: the built-in's name, qualified when overloaded so it

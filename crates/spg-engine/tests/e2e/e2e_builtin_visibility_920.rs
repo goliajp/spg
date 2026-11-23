@@ -49,6 +49,12 @@ fn built_ins_are_visible_where_postgresql_finds_them() {
             "information_schema._pg_char_max_length|\
              information_schema._pg_char_max_length(oid,integer)|13298||boolin|-",
         ),
+        // and its domains likewise
+        (
+            "SELECT 'information_schema.cardinal_number'::regtype::oid, \
+             to_regtype('INFORMATION_SCHEMA.YES_OR_NO'), to_regtype('cardinal_number')",
+            "13307|information_schema.yes_or_no|",
+        ),
         (
             "SELECT pronamespace, pg_get_function_arguments(oid) FROM pg_proc WHERE oid = 13298",
             "13293|typid oid, typmod integer",

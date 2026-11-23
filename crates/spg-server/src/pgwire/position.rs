@@ -128,6 +128,11 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .strip_prefix("more than one function named ")
                     .or_else(|| msg.strip_prefix("more than one operator named "))
                     .or_else(|| msg.strip_prefix("operator does not exist: "))
+                    // a cast's literal; `to_regproc`'s argument has no caret
+                    .or_else(|| {
+                        msg.strip_prefix("cross-database references are not implemented: ")
+                            .filter(|n| sql.contains(&format!("'{n}'::")))
+                    })
                     .map(|n| n.trim_matches('"'));
                 if let Some(pos) =
                     reg_name.and_then(|n| spg_sql::parser::string_literal_position(sql, PG, n))

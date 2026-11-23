@@ -53,6 +53,17 @@ fn built_in_definitions_read_as_postgresql_writes_them() {
             "SELECT prosupport FROM pg_proc WHERE proname = 'array_append'",
             "array_append_support",
         ),
+        // a dotted name: a quoted part as written, an unquoted one folded
+        (
+            "SELECT '\"pg_catalog\".now'::regproc, 'PG_CATALOG.NOW'::regproc, \
+             ' pg_catalog . now '::regproc, to_regproc('nosuch.now'), \
+             to_regproc('\"pg_catalog\".\"now\"')",
+            "now|now|now||now",
+        ),
+        (
+            "SELECT 'pg_catalog.generate_series'::regproc",
+            "ERROR: more than one function named \"pg_catalog.generate_series\"",
+        ),
         (
             "SELECT pg_get_function_sqlbody(879)",
             "RETURN lpad($1, $2, ' '::text)",

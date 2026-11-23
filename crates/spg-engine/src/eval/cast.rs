@@ -513,9 +513,7 @@ pub fn cast_value_ref_in(
                             .zip(builtin(&bare).and_then(crate::system_catalog::builtin_type_name))
                         {
                             Some((oid, name)) => Ok(Value::RegType(oid, name.into_boxed_str())),
-                            None => Err(EvalError::TypeMismatch {
-                                detail: alloc::format!("type \"{s}\" does not exist"),
-                            }),
+                            None => super::regtype_input::information_schema_domain(&s),
                         },
                     };
                 }

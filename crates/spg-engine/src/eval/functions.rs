@@ -16305,12 +16305,7 @@ fn apply_builtin_arms(
             }
             _ => Ok(Value::Null),
         },
-        // to_regnamespace — 'public' and 'pg_catalog' exist.
-        // v7.39 (read01 regproc.c) — to_regnamespace returns a
-        // regnamespace, rendering as the schema NAME.
-        // v7.39 (read01 regproc.c) — to_regproc resolves against the
-        // static pg_proc table; ambiguous / unknown names are NULL
-        // (unlike the ::regproc cast, which errors).
+        // to_regproc: NULL where the ::regproc cast raises, as a regproc
         ids::to_regproc => match args.first() {
             None | Some(Value::Null) => Ok(Value::Null),
             Some(Value::Text(s)) => {
@@ -16327,8 +16322,12 @@ fn apply_builtin_arms(
                         spg_sql::namespace::display_key(&f.name).into(),
                     ));
                 }
-                // a built-in as the cast reads it, NULL where the cast raises
-                Ok(crate::eval::regproc::cast_regproc(s).unwrap_or(Value::Null))
+                // a built-in as the cast reads it, NULL where the cast raises, but
+                // for a name of three parts, which PG raises here too
+                match crate::eval::regproc::cast_regproc(s) {
+                    Err(e) if e.to_string().contains("cross-database references") => Err(e),
+                    found => Ok(found.unwrap_or(Value::Null)),
+                }
             }
             Some(_) => Ok(Value::Null),
         },

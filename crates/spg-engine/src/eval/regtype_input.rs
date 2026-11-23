@@ -42,3 +42,16 @@ pub(crate) fn without_typmods(name: &str) -> String {
     out.push_str(rest);
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+
+/// One of information_schema's domains, which only their schema reaches;
+/// any other name is a type that does not exist.
+pub(crate) fn information_schema_domain(s: &str) -> Result<Value<'static>, EvalError> {
+    match (crate::system_catalog::INFORMATION_SCHEMA_DOMAINS.iter())
+        .find(|(n, ..)| n.eq_ignore_ascii_case(s.trim()))
+    {
+        Some((n, _, oid)) => Ok(Value::RegType(*oid, (*n).into())),
+        None => Err(EvalError::TypeMismatch {
+            detail: alloc::format!("type \"{s}\" does not exist"),
+        }),
+    }
+}
