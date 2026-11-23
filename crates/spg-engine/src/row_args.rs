@@ -66,7 +66,8 @@ impl Engine {
         let builtin = crate::system_catalog::PG_PROC_FUNCS
             .iter()
             .any(|(_, n, ..)| n.eq_ignore_ascii_case(lowered));
-        if builtin && (args.len() != 1 || crate::attribute_calls::builtin_takes_a_row(lowered)) {
+        let rows: Vec<bool> = row_args.iter().map(Option::is_some).collect();
+        if builtin && crate::attribute_calls::builtin_takes_rows(lowered, &rows) {
             return None;
         }
         let cat = self.active_catalog();

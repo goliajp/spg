@@ -21,6 +21,11 @@ pub fn ungrouped_column_position(
     let (qual, col) = name
         .split_once('.')
         .map_or((None, name), |(q, c)| (Some(q), c));
+    // a whole row, `b.*`, is written as the bare name
+    let (qual, col) = match (qual, col) {
+        (Some(q), "*") => (None, q),
+        other => other,
+    };
     let select = (0..toks.len())
         .filter(|&i| matches!(toks[i], Token::Select))
         .min_by_key(|&i| text.depth[i])?;

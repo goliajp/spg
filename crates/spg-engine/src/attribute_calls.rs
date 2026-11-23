@@ -235,6 +235,36 @@ impl Engine {
 /// Whether a built-in `name` can be called on one row of a table: an overload
 /// whose single argument is `record` or a pseudo-type taking any value. A
 /// row casts implicitly to nothing else, so `upper(t)` takes no row.
+/// Whether a built-in `name` of `rows.len()` arguments takes a row at each
+/// position `rows` marks: one overload taking a row type there, a
+/// parameter past the last read as the last (a VARIADIC one). A name with
+/// no overload of that many arguments is left to the call's own checks.
+pub(crate) fn builtin_takes_rows(name: &str, rows: &[bool]) -> bool {
+    const TAKES_A_ROW: [u32; 6] = [2249, 2276, 2283, 2776, 5077, 5079];
+    let overloads = (crate::system_catalog::PG_PROC_FUNCS.iter())
+        .filter(|(_, n, ..)| n.eq_ignore_ascii_case(name))
+        .filter_map(|(oid, ..)| crate::system_catalog::proc_argtypes::proc_argtypes(*oid));
+    let mut fits = false;
+    for types in overloads {
+        let at = |i: usize| {
+            types
+                .get(i)
+                .or_else(|| types.last().filter(|_| i >= types.len()))
+        };
+        if types.len() > rows.len() || types.len() < rows.len() && at(rows.len()).is_none() {
+            continue;
+        }
+        fits = true;
+        let takes = (rows.iter().enumerate())
+            .filter(|(_, r)| **r)
+            .all(|(i, _)| at(i).is_some_and(|t| TAKES_A_ROW.contains(t)));
+        if takes {
+            return true;
+        }
+    }
+    !fits
+}
+
 pub(crate) fn builtin_takes_a_row(name: &str) -> bool {
     // record, "any", anyelement, anynonarray, anycompatible, anycompatiblenonarray
     const TAKES_A_ROW: [u32; 6] = [2249, 2276, 2283, 2776, 5077, 5079];

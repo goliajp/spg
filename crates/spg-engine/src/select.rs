@@ -7,6 +7,7 @@ mod literal_coercions;
 mod order_walk;
 mod record_fn;
 mod row_caps;
+mod subquery_calls;
 use row_caps::{fuses_where, limit_expr, projection_cap, union_all_cap};
 mod agg_window;
 mod dml_shape;
@@ -337,8 +338,7 @@ impl Engine {
                     });
                     match seek_positions {
                         Some(mut positions) => {
-                            // Table order, which is the order the scan
-                            // would have produced.
+                            // Table order, which is the order the scan would have produced.
                             positions.sort_unstable();
                             for (n, pos) in positions.into_iter().enumerate() {
                                 if n.is_multiple_of(256) {
@@ -614,8 +614,7 @@ impl Engine {
             if int_okey_fast && !int_okey_bailed {
                 // Already ordered by the i64 key above.
             } else if int_pkey_fast {
-                // Already grouped above; same-partition rows are adjacent
-                // in original row order.
+                // Already grouped above; same-partition rows are adjacent in original row order.
             } else if order_by.is_empty() && !partition_by.is_empty() {
                 let mut slot: hashbrown::HashMap<String, usize> = hashbrown::HashMap::new();
                 let mut groups: Vec<
@@ -787,8 +786,7 @@ impl Engine {
         // ORDER BY (duplicates share sort keys) and before LIMIT
         if stmt.distinct {
             // v7.38.14 — see the synthetic-source sites below: the mask was
-            // always available here, from the same projection this function
-            // already built.
+            // always available here, from the same projection this function already built.
             out_rows = dedup_rows(
                 out_rows,
                 FoldSpec::of_masks(
@@ -961,8 +959,7 @@ impl Engine {
                 }
                 "__spg_pg_stat_user_tables" => {
                     // r192 — DML counters come from the engine-side
-                    // non-transactional map, not the (tx-shadowed)
-                    // catalog tables.
+                    // non-transactional map, not the (tx-shadowed) catalog tables.
                     let (schema, rows) = crate::system_catalog::synth_pg_stat_user_tables(
                         self.active_catalog(),
                         &self.shared.table_write_stats.lock(),
@@ -1476,8 +1473,7 @@ impl Engine {
                 // is genuinely empty of get the right columns and no
                 // rows (which is what PostgreSQL answers for them too),
                 // and the ones whose content is FIXED — the SQL
-                // standard's feature and sizing tables — get PG 18.6's
-                // own rows.
+                // standard's feature and sizing tables — get PG 18.6's own rows.
                 other if crate::info_schema::synth_empty_info_schema(other).is_some() => {
                     let (schema, rows) =
                         crate::info_schema::synth_empty_info_schema(other).expect("just checked");
@@ -1498,8 +1494,7 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // 9.0.0 (N23) — the ones derived from the catalog SPG
-                // already has: its collations, roles, domains and
-                // columns.
+                // already has: its collations, roles, domains and columns.
                 other
                     if crate::info_schema::synth_derived_info_schema(
                         other,
@@ -1592,8 +1587,7 @@ impl Engine {
         let mut body = stmt.clone();
         let kept = self.mark_select_namesakes(&mut body);
         let catalog = self.materialise_ctes_readonly(&body.ctes, &kept, cancel, as_role)?;
-        // Strip CTEs from the body before running on the temp engine
-        // so we don't recurse forever.
+        // Strip CTEs from the body before running on the temp engine so we don't recurse forever.
         body.ctes = Vec::new();
         self.cte_engine(catalog, as_role)
             .exec_select_cancel(&body, cancel)
@@ -1653,8 +1647,7 @@ impl Engine {
     }
 
     /// v7.37.43-T4.4 — read-only CTE materialiser used by the
-    /// `&self` SELECT path. Caller guarantees no modifying CTE
-    /// bodies are present.
+    /// `&self` SELECT path. Caller guarantees no modifying CTE bodies are present.
     pub(crate) fn materialise_ctes_readonly(
         &self,
         ctes: &[spg_sql::ast::Cte],
@@ -1739,8 +1732,7 @@ impl Engine {
     /// CTE alias's table. An INSERT without RETURNING produces a
     /// 0-row table with a synthetic single-column placeholder
     /// (matches PG: the CTE alias is still defined, but referencing
-    /// it from the outer query without RETURNING raises a
-    /// column-resolution error at scan time).
+    /// it from the outer query without RETURNING raises a column-resolution error at scan time).
     fn exec_modifying_cte_insert(
         &mut self,
         cte_name: &str,
@@ -1877,8 +1869,7 @@ impl Engine {
         const MAX_ITERATIONS: usize = 100_000;
         cancel.check()?;
         // v7.37.43-T4.4 — RECURSIVE only supports SELECT bodies;
-        // a modifying recursive CTE is parser-rejectable but we
-        // guard here defensively.
+        // a modifying recursive CTE is parser-rejectable but we guard here defensively.
         let body_select = cte.body.as_select().ok_or_else(|| {
             EngineError::Unsupported(alloc::format!(
                 "WITH RECURSIVE {:?} body must be a SELECT, not a data-modifying statement",
@@ -2039,8 +2030,7 @@ impl Engine {
             }
             {
                 // Truncated rather than dropped and recreated: the table's
-                // own structure is what dropping it throws away, and it is
-                // identical every round.
+                // own structure is what dropping it throws away, and it is identical every round.
                 let cat = iter_engine.base_catalog_mut();
                 let table = cat.get_mut(&cte.name).expect("created above");
                 table.truncate();
@@ -2228,8 +2218,7 @@ impl Engine {
                 }
             }
             // Subquery nodes are handled in subquery_replacement
-            // (which returned None — defensive no-op); Literal /
-            // Column are leaves.
+            // (which returned None — defensive no-op); Literal / Column are leaves.
             Expr::ScalarSubquery(_)
             | Expr::Exists { .. }
             | Expr::InSubquery { .. }
@@ -2238,8 +2227,7 @@ impl Engine {
             | Expr::Literal(_)
             | Expr::Placeholder(_)
             | Expr::Column(_) => {}
-            // v7.30.2 — list elements can carry scalar subqueries
-            // (`x IN (1, (SELECT …))`).
+            // v7.30.2 — list elements can carry scalar subqueries (`x IN (1, (SELECT …))`).
             Expr::InList { expr, list, .. } => {
                 self.resolve_expr_subqueries(expr, cancel)?;
                 for item in list {
@@ -13301,6 +13289,19 @@ impl crate::Engine {
         &self,
         stmt: &SelectStatement,
     ) -> Result<(), EngineError> {
+        self.validate_function_names_over(stmt, &[])
+    }
+
+    /// [`Self::validate_function_names`] of a subquery, whose bare names
+    /// may stand for the whole rows `outer` of the queries around it.
+    pub(crate) fn validate_function_names_over(
+        &self,
+        stmt: &SelectStatement,
+        outer: &[(alloc::string::String, alloc::string::String)],
+    ) -> Result<(), EngineError> {
+        let mut rows = crate::row_typeof::from_row_types(stmt, self.active_catalog());
+        rows.extend(outer.iter().cloned());
+        subquery_calls::check(self, stmt, &rows)?;
         let mut calls: Vec<(alloc::string::String, Vec<Expr>)> = Vec::new();
         for it in &stmt.items {
             if let spg_sql::ast::SelectItem::Expr { expr, .. } = it {
@@ -13317,7 +13318,6 @@ impl crate::Engine {
             return Ok(());
         }
         let cols = from_columns(cat, stmt);
-        let rows = crate::row_typeof::from_row_types(stmt, cat);
         for (name, args) in calls {
             // a `(x).*` left unexpanded is of no record type
             if name == "__record_expand" {

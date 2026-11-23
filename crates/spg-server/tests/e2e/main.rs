@@ -1056,6 +1056,7 @@ mod e2e_wal_sessions_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]
 mod e2e_wal_tee;
 mod e2e_wbuf_flush_round798;
+mod e2e_whole_row_calls_920;
 mod e2e_wildcard_order_positions_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_window;

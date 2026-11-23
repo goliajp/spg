@@ -239,3 +239,25 @@ pub(super) fn with_subquery_columns(
     group_exprs.extend(read.into_inner());
     group_exprs
 }
+
+/// The names FROM items of `stmt` are read whole by (`to_json(b)`), none
+/// a column of the input also has: listed as input columns, so a whole
+/// row outside an aggregate is refused as ungrouped, as `b.*`.
+pub(super) fn whole_rows(
+    stmt: &spg_sql::ast::SelectStatement,
+    columns: &[ColumnSchema],
+) -> Vec<ColumnSchema> {
+    let Some(from) = &stmt.from else {
+        return Vec::new();
+    };
+    let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
+    items
+        .map(|t| {
+            t.alias.clone().unwrap_or_else(|| {
+                alloc::string::String::from(spg_sql::namespace::relname(&t.name))
+            })
+        })
+        .filter(|n| !columns.iter().any(|c| c.name.eq_ignore_ascii_case(n)))
+        .map(|n| ColumnSchema::new(n, spg_storage::DataType::Text, true))
+        .collect()
+}

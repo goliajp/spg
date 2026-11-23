@@ -1,7 +1,6 @@
 //! Aggregate executor.
 //!
-//! Handles `SELECT … <aggs> … [GROUP BY …]` queries. The planning strategy
-//! is straightforward:
+//! Handles `SELECT … <aggs> … [GROUP BY …]` queries. The planning strategy is straightforward:
 //!
 //! 1. Walk the SELECT (and ORDER BY) expressions to find every aggregate
 //!    function call. Dedupe by AST equality and assign each `__agg_<i>`.
@@ -99,8 +98,7 @@ impl crate::Engine {
                     }
                     // Bare names: the single-table qualifier is
                     // redundant, and the group-expr matcher unifies
-                    // bare-to-bare (a qualified ref would miss a bare
-                    // GROUP BY id).
+                    // bare-to-bare (a qualified ref would miss a bare GROUP BY id).
                     for c in &table.schema().columns {
                         items.push(SelectItem::Expr {
                             expr: Expr::Column(spg_sql::ast::ColumnName {
@@ -141,8 +139,7 @@ pub fn uses_aggregate_in(stmt: &SelectStatement, mysql: bool) -> bool {
     uses_aggregate_ignoring_group_by(stmt)
 }
 
-/// Every aggregate call in the statement is `any_value`, and there is at
-/// least one.
+/// Every aggregate call in the statement is `any_value`, and there is at least one.
 fn only_aggregate_is_any_value(stmt: &SelectStatement) -> bool {
     fn walk(e: &Expr, seen: &mut bool, other: &mut bool) {
         match e {
@@ -335,8 +332,7 @@ fn is_regression_name(name: &str) -> bool {
 fn agg_uses_second_arg(name: &str) -> bool {
     // v7.39 (round 354, M12) — group_concat's SEPARATOR is lowered onto the
     // same second argument string_agg takes; without this the separator was
-    // parsed and then dropped, so `SEPARATOR '|'` silently kept the default
-    // comma.
+    // parsed and then dropped, so `SEPARATOR '|'` silently kept the default comma.
     name == "group_concat"
         || name == "string_agg"
         || name.starts_with("json_object_agg")
@@ -378,8 +374,7 @@ pub fn is_within_group_name(name: &str) -> bool {
 
 /// An aggregate's kind, classified once from `AggSpec::name` by
 /// [`classify_agg_name`] so `update_state` matches a `Copy` enum per row
-/// instead of comparing strings, the dominant per-row cost with many
-/// aggregates over many rows.
+/// instead of comparing strings, the dominant per-row cost with many aggregates over many rows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AggKind {
     CountStar,
@@ -512,8 +507,7 @@ pub(crate) struct AggState {
     // separator's bytes. A text separator stores its own UTF-8.
     separator: Option<alloc::vec::Vec<u8>>,
     /// v7.17.0 — running boolean accumulator for bool_and /
-    /// bool_or / every. `None` until the first non-NULL input;
-    /// at finalize None → SQL NULL.
+    /// bool_or / every. `None` until the first non-NULL input; at finalize None → SQL NULL.
     bool_acc: Option<bool>,
     /// v7.32 (round-29) — sum of squares for the variance / stddev
     /// family (`sum_float` carries the running sum; `count` the n).
@@ -555,8 +549,7 @@ pub(crate) struct AggState {
     /// but PG's hypothetical-set fractions divide by the full input
     /// size: with one extra NULL row, `percent_rank(3)` moves from 2/6
     /// to 2/7 (probed live). rank / dense_rank are unaffected either
-    /// way, since they only count values sorting before the
-    /// hypothetical row.
+    /// way, since they only count values sorting before the hypothetical row.
     within_group_rows: usize,
     /// v7.32 (round-29) — two-argument regression family
     /// (`covar_*` / `corr` / `regr_*`), PG arg order `f(Y, X)`. Only
@@ -590,8 +583,7 @@ struct AggSpec {
     /// v7.17.0 — second argument. Only `string_agg(value, sep)`
     /// uses it today. `None` for every other aggregate (or for
     /// `array_agg`, which is single-arg). Carried in the spec so
-    /// per-row evaluation can re-use the same separator
-    /// expression across calls.
+    /// per-row evaluation can re-use the same separator expression across calls.
     arg2: Option<Expr>,
     /// v7.25 (round-17) — `COUNT(DISTINCT x)` & friends: dedupe
     /// the input stream per group before accumulation.
@@ -599,8 +591,7 @@ struct AggSpec {
     /// v7.24 (round-16 A) — aggregate-internal ORDER BY keys
     /// (`array_agg(x ORDER BY y DESC NULLS LAST)`). Empty for the
     /// plain form. Only the collection aggregates honour it;
-    /// other aggregates are order-insensitive and ignore it (PG
-    /// accepts the syntax everywhere too).
+    /// other aggregates are order-insensitive and ignore it (PG accepts the syntax everywhere too).
     order_by: Vec<spg_sql::ast::OrderBy>,
     /// v7.32 (round-29) — `FILTER (WHERE cond)`: a per-row predicate
     /// evaluated against the source row before accumulation. A row
@@ -893,8 +884,10 @@ pub(crate) fn run(
         // both ("Expression #2 of SELECT list", "Expression #1 of ORDER
         // BY clause"), so the search has to keep what it used to throw
         // away the moment it found a column.
+        let rows = ungrouped::whole_rows(stmt, schema_cols);
+        let inputs: Vec<ColumnSchema> = schema_cols.iter().chain(&rows).cloned().collect();
         let outside =
-            |e: &Expr| first_ungrouped_column(e, &group_exprs, schema_cols, &licensed).cloned();
+            |e: &Expr| first_ungrouped_column(e, &group_exprs, &inputs, &licensed).cloned();
         // the column itself, or one a subquery reads from the grouped row;
         // nothing when the whole expression is a key (`GROUP BY 1` over it)
         let check = |e: &Expr| {
@@ -979,10 +972,17 @@ pub(crate) fn run(
                     token: c.token,
                 });
             }
+            // a whole row is `b.*`
+            let whole =
+                c.qualifier.is_none() && rows.iter().any(|r| r.name.eq_ignore_ascii_case(&c.name));
+            let (qual, name) = if whole {
+                (c.name.as_str(), "*")
+            } else {
+                (qual, c.name.as_str())
+            };
             return Err(EvalError::TypeMismatch {
                 detail: alloc::format!(
-                    "column \"{qual}.{}\" must appear in the GROUP BY clause or be used in an aggregate function",
-                    c.name
+                    "column \"{qual}.{name}\" must appear in the GROUP BY clause or be used in an aggregate function"
                 ),
             });
         }
