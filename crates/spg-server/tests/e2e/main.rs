@@ -536,6 +536,7 @@ mod e2e_native_sections_920;
 mod e2e_native_sessions_920;
 mod e2e_negated_regex_920;
 mod e2e_negative_constant_deparse_920;
+mod e2e_nested_exception_920;
 mod e2e_nested_outer_refs_920;
 mod e2e_nested_writing_call_920;
 mod e2e_network_bit_arrays_920;

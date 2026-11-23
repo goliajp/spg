@@ -61,8 +61,7 @@ pub enum TriggerError {
         table: String,
     },
     /// Sub-expression eval inside the trigger body failed. The
-    /// wrapped [`EvalError`] explains the underlying cause
-    /// (`ColumnNotFound`, `TypeMismatch`, …).
+    /// wrapped [`EvalError`] explains the underlying cause (`ColumnNotFound`, `TypeMismatch`, …).
     EvalFailed { function: String, cause: EvalError },
     /// `RAISE EXCEPTION`, its `%` arguments filled in; `sqlstate` is the code
     /// it named (`SQLSTATE '…'`, a condition name, `USING ERRCODE`), if any
@@ -169,8 +168,7 @@ pub(crate) use fire::fire_row_trigger_reading;
 enum BodyOutcome {
     Return(ReturnTarget),
     FellThrough,
-    /// `EXIT [<label>] [WHEN …]`, up to the loop or block it names; `None`
-    /// is the innermost loop.
+    /// `EXIT [<label>] [WHEN …]`, up to the loop or block it names; `None` is the innermost loop.
     Break(Option<String>),
     /// `CONTINUE [<label>] [WHEN …]`, to the next iteration of its loop.
     Continue(Option<String>),
@@ -196,8 +194,7 @@ struct BodyCtx<'a> {
     notice_sink: Option<&'a NoticeSink>,
     /// runs a query once for its columns and every row: FOR … IN, the INTOs
     for_query_resolver: Option<&'a ForQueryResolver<'a>>,
-    /// where `RETURN NEXT` / `RETURN QUERY` append their rows; `None`
-    /// outside a SETOF function
+    /// where `RETURN NEXT` / `RETURN QUERY` append their rows; `None` outside a SETOF function
     set_sink: Option<&'a core::cell::RefCell<Vec<Vec<Value<'static>>>>>,
     /// 8.0.3 — runs an embedded write against the engine as the walker
     /// reaches it. Present only for a DO block; a trigger fires inside a
@@ -213,8 +210,7 @@ struct BodyCtx<'a> {
 }
 
 /// Where a live body is: the statement it is on (the innermost wins, so an
-/// error's CONTEXT names it), the rows its last write processed, and its
-/// name in a CONTEXT line.
+/// error's CONTEXT names it), the rows its last write processed, and its name in a CONTEXT line.
 pub(crate) struct Trace<'a> {
     pub(crate) at: core::cell::Cell<(u32, &'static str)>,
     /// what the statement there ran, for the CONTEXT line it starts with
@@ -305,6 +301,8 @@ pub(crate) enum BlockSavepoint {
     Take,
     /// A handler matched: undo what the block wrote before the error.
     RollBack,
+    /// The block is left with what it wrote, or with its error.
+    Release,
 }
 
 /// Runs a SELECT against the engine for its first row's first column.
@@ -414,9 +412,13 @@ fn run_nested_block_body(
     // Where this block's own embedded writes start, so a handler can
     // drop exactly them and leave the ones the enclosing block queued.
     let deferred_mark = deferred.len();
-    if protected && let Some(sp) = ctx.savepoint {
-        sp(BlockSavepoint::Take);
-    }
+    let step = |s| {
+        ctx.savepoint
+            .filter(|_| protected)
+            .into_iter()
+            .for_each(|sp| sp(s))
+    };
+    step(BlockSavepoint::Take);
     let body = execute_stmts(
         &block.statements,
         current_new,
@@ -426,6 +428,7 @@ fn run_nested_block_body(
         deferred,
     );
     if let Ok(outcome) = body {
+        step(BlockSavepoint::Release);
         // `EXIT <label>` naming THIS block leaves it, the one jump a block answers
         if let BodyOutcome::Break(Some(t)) = &outcome
             && block
@@ -446,11 +449,10 @@ fn run_nested_block_body(
         .iter()
         .find(|h| h.conditions.iter().any(|c| condition_matches(c, &sqlstate)))
     else {
+        step(BlockSavepoint::Release);
         return Err(err);
     };
-    if let Some(sp) = ctx.savepoint {
-        sp(BlockSavepoint::RollBack);
-    }
+    step(BlockSavepoint::RollBack);
     deferred.truncate(deferred_mark);
     let saved = diagnostics::enter_handler(locals, &err, ctx.trace);
     let r = execute_stmts(&handler.body, current_new, old_row, locals, ctx, deferred);
@@ -753,8 +755,7 @@ fn run_stmts<'s>(
                 }
                 let mut resolved = raise_options::format_raise_message(message, &rendered_args);
                 // 9.0.0 — `USING DETAIL = …` / `HINT = …` ride in the
-                // message, which is the shape the wire already splits
-                // into the `D` and `H` fields.
+                // message, which is the shape the wire already splits into the `D` and `H` fields.
                 let mut eval_opt = |e: &Option<Expr>| -> Result<Option<String>, TriggerError> {
                     let Some(e) = e else { return Ok(None) };
                     let v = eval_with_new_old_and_locals(
@@ -814,8 +815,7 @@ fn run_stmts<'s>(
                         None => None,
                         Some(text) => {
                             // Five characters of digits and upper-case
-                            // letters is a code; anything else is a
-                            // condition name.
+                            // letters is a code; anything else is a condition name.
                             if text.len() == 5
                                 && text
                                     .bytes()
@@ -1085,8 +1085,7 @@ fn run_stmts<'s>(
                 strict,
                 using,
             } => {
-                // EXECUTE <string_expr>: the text is parsed and run like an embedded
-                // statement
+                // EXECUTE <string_expr>: the text is parsed and run like an embedded statement
                 let v = eval_with_new_old_and_locals(
                     sql,
                     current_new.as_ref(),
@@ -1320,8 +1319,7 @@ fn run_stmts<'s>(
     Ok(BodyOutcome::FellThrough)
 }
 
-/// The SQLSTATE of an error a PL/pgSQL block raised, from the same
-/// classification the wire uses.
+/// The SQLSTATE of an error a PL/pgSQL block raised, from the same classification the wire uses.
 pub(crate) fn error_state(err: &TriggerError) -> alloc::borrow::Cow<'static, str> {
     diagnostics::full_error(err).0
 }
@@ -1345,8 +1343,7 @@ pub(crate) fn check_exception_conditions(
                 });
             }
         }
-        // 9.0.0 — a nested block inside a handler body carries handlers
-        // of its own.
+        // 9.0.0 — a nested block inside a handler body carries handlers of its own.
         check_nested_exception_conditions(function, &h.body)?;
     }
     check_nested_exception_conditions(function, &block.statements)
@@ -1776,6 +1773,9 @@ fn do_block<'a>(
             .iter()
             .find(|h| h.conditions.iter().any(|c| condition_matches(c, &sqlstate)));
         let Some(handler) = handler else {
+            if protected && let Some(sp) = savepoint {
+                sp(BlockSavepoint::Release);
+            }
             return Err(err);
         };
         if let Some(sp) = savepoint {
@@ -1792,6 +1792,8 @@ fn do_block<'a>(
             &ctx,
             &mut deferred,
         )?;
+    } else if protected && let Some(sp) = savepoint {
+        sp(BlockSavepoint::Release);
     }
     Ok(deferred.into_iter().map(|d| d.stmt).collect())
 }
@@ -1881,8 +1883,7 @@ fn substitute_locals(expr: &mut Expr, locals: &BTreeMap<String, Value>) {
     substitute_locals_visiting(expr, locals, &mut |_| {});
 }
 
-/// The same walk, calling `visit` on every node, so a subquery is replaced
-/// wherever it sits.
+/// The same walk, calling `visit` on every node, so a subquery is replaced wherever it sits.
 fn substitute_locals_visiting(
     expr: &mut Expr,
     locals: &BTreeMap<String, Value>,

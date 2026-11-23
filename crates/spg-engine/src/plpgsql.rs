@@ -24,8 +24,7 @@ pub(crate) use routine::{
 };
 pub(crate) use row_types::{as_composite, row_type, row_type_name};
 
-/// The local naming the database's collation, which a body's comparisons
-/// of text use.
+/// The local naming the database's collation, which a body's comparisons of text use.
 pub(crate) const DB_COLLATION: &str = "\0db collation";
 
 /// The local holding the running routine's oid, 0 for a DO block.
@@ -125,8 +124,7 @@ impl Engine {
     }
 
     /// Run a PL/pgSQL body with the engine writable, through `run`: its
-    /// SQL goes through the regular execute path, and an error leaves
-    /// nothing behind.
+    /// SQL goes through the regular execute path, and an error leaves nothing behind.
     pub(crate) fn run_plpgsql_live<R>(
         &mut self,
         routine: &str,
@@ -208,22 +206,24 @@ impl Engine {
             trace.rows.set(rows as u64);
             Ok(())
         };
-        // The block savepoint. The catalog is persistent, so the snapshot is
+        // The savepoints of the blocks being run, innermost last. The catalog is persistent, so the snapshot is
         // O(1), and putting it back puts the tables' redo buffers back with
         // it — the model `ROLLBACK TO SAVEPOINT` uses.
-        let block_saved: core::cell::RefCell<Option<spg_storage::Catalog>> =
-            core::cell::RefCell::new(None);
+        let block_saved = core::cell::RefCell::new(alloc::vec::Vec::new());
         let savepoint_fn = |step: triggers::BlockSavepoint| {
             let mut eng = engine_cell.borrow_mut();
             match step {
                 triggers::BlockSavepoint::Take => {
-                    *block_saved.borrow_mut() = Some(eng.active_catalog().clone());
+                    block_saved.borrow_mut().push(eng.active_catalog().clone());
                 }
                 triggers::BlockSavepoint::RollBack => {
-                    if let Some(c) = block_saved.borrow_mut().take() {
+                    if let Some(c) = block_saved.borrow_mut().pop() {
                         *eng.active_catalog_mut() = c;
                     }
                     *failed_with.borrow_mut() = None;
+                }
+                triggers::BlockSavepoint::Release => {
+                    block_saved.borrow_mut().pop();
                 }
             }
         };
