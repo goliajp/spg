@@ -13,6 +13,7 @@ keywords     = ["spg", "database", "embedded", "sql", "vector"]
 [dependencies]
 spg-engine   = { workspace = true }
 spg-storage  = { workspace = true }
+spg-sql      = { workspace = true }
 # v7.1 — WAL record CRC32 (same algo + same on-disk format as
 # `spg-server`, so an embedded-written DB boots cleanly on the
 # server and vice versa).

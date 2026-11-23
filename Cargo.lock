@@ -1859,6 +1859,7 @@ dependencies = [
  "spg-crypto",
  "spg-engine",
  "spg-manifest",
+ "spg-sql",
  "spg-storage",
  "spg-tzif",
  "tempfile",

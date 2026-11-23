@@ -838,8 +838,7 @@ impl Engine {
         result
     }
 
-    /// `SHOW <name>` / `SHOW ALL`, which the read-only dispatcher serves
-    /// too.
+    /// `SHOW <name>` / `SHOW ALL`, which the read-only dispatcher serves too.
     /// v7.40.12 — the whole of `SET TRANSACTION <modes>`, extracted so
     /// a nested `BEGIN <modes>` can run exactly the same thing.
     ///
@@ -1321,8 +1320,7 @@ impl<'a> RowCells<'a> {
 
 /// v7.37 — one item in the streaming SELECT emit channel. The
 /// engine yields exactly one `Header` (before any row) then zero
-/// or more `Row`s. Pgwire (or any other consumer) decides how to
-/// turn those into wire bytes.
+/// or more `Row`s. Pgwire (or any other consumer) decides how to turn those into wire bytes.
 #[derive(Debug)]
 pub enum StreamItem<'a> {
     Header(&'a [ColumnSchema]),
@@ -1392,8 +1390,7 @@ impl Engine {
         };
         substitute_placeholders_typed(&mut stmt, params, oids)?;
         // with the parameters in place their constant parts fold, so
-        // `fingerprint = 'fp' || $1` is `fingerprint = 'fp42'`, which an
-        // index seeks
+        // `fingerprint = 'fp' || $1` is `fingerprint = 'fp42'`, which an index seeks
         crate::constfold::fold_statement(&mut stmt);
         // the dispatch runs in this transaction's slot, as the simple path's does
         let saved = self.current_tx;
@@ -1530,8 +1527,7 @@ impl Engine {
         // An autocommit statement's writer version is its own: the
         // extended protocol's entry kept the last statement's, so every
         // autocommit statement a connection sent that way wrote under one
-        // version — and a failed one aborted it under rows already
-        // committed.
+        // version — and a failed one aborted it under rows already committed.
         self.release_statement_fk_claims();
         self.stmt_writer_version = None;
         self.rel_lock_waiting
@@ -1569,8 +1565,7 @@ impl Engine {
     /// infallibly. Drops the shadow catalog, marks the tx's writer version
     /// aborted, and releases its row locks. Leaves the committed
     /// `self.world.catalog` untouched (the COW model kept every uncommitted change
-    /// inside the shadow), so this is a full rollback of the panicked
-    /// statement's work.
+    /// inside the shadow), so this is a full rollback of the panicked statement's work.
     #[cfg(feature = "std")]
     fn discard_tx_on_panic(&mut self, tx_id: TxId) {
         self.abandon_tx(tx_id);
@@ -1588,7 +1583,15 @@ impl Engine {
         // 9.2.0 (N3) — the parse `row_section_targets` already did.
         let (mut stmt, notices) = match self.preparsed.take() {
             Some((text, stmt, notices)) if text == sql => (stmt, notices),
-            _ => self.prepare_noting(sql)?,
+            _ => match self.prepare_noting(sql) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    self.current_tx
+                        .into_iter()
+                        .for_each(|t| self.fail_transaction(t));
+                    return Err(e.into());
+                }
+            },
         };
         // PREPARE's statement is the text the client sent, all of it
         if let Statement::Prepare { source, .. } = &mut stmt {
@@ -1634,8 +1637,7 @@ impl Engine {
     /// transaction PG aborts the whole block: every later statement except
     /// COMMIT / ROLLBACK / ROLLBACK TO SAVEPOINT is rejected, and a COMMIT
     /// is downgraded to a ROLLBACK so no partial work slips through. We
-    /// mirror that here so both the embedded engine and the wire server
-    /// enforce it uniformly.
+    /// mirror that here so both the embedded engine and the wire server enforce it uniformly.
     pub(crate) fn execute_stmt_with_cancel(
         &mut self,
         stmt: Statement,
@@ -1648,11 +1650,15 @@ impl Engine {
         r
     }
 
-    fn execute_stmt_unsurfaced(
+    pub(crate) fn execute_stmt_unsurfaced(
         &mut self,
         stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        let chained = matches!(stmt, Statement::CommitAndChain);
+        if chained || matches!(stmt, Statement::RollbackAndChain) {
+            return self.end_and_chain(chained, cancel);
+        }
         self.ran_as_rollback = false;
         // v7.39 (round 298) — ask THIS transaction, not "is any transaction anywhere aborted".
         if self.current_tx_aborted() {
@@ -1738,13 +1744,17 @@ impl Engine {
         }
         self.take_locked_tables_as_committed(&strongly_locked)?;
         // 9.2.0 — the clock, read now, in the transaction this statement
-        // runs in (a prepared statement keeps its clock calls; see
-        // `prepare`).
+        // runs in (a prepared statement keeps its clock calls; see `prepare`).
         if self.fold_clock_calls(&mut stmt) {
             crate::constfold::fold_statement(&mut stmt);
         }
         self.rewrite_for_run(&mut stmt);
         let is_rollback_to_savepoint = matches!(stmt, Statement::RollbackToSavepoint(_));
+        let savepoint_command = is_rollback_to_savepoint
+            || matches!(
+                stmt,
+                Statement::Savepoint(_) | Statement::ReleaseSavepoint(_)
+            );
         // 9.2.0 — MySQL undoes a failed statement and keeps the
         // transaction (measured on 9.7: `BEGIN; INSERT 1; INSERT 1
         // (duplicate); INSERT 2; COMMIT` commits 1 and 2). SPG aborted the
@@ -1768,8 +1778,7 @@ impl Engine {
         // the statement is consumed, recorded after it succeeds.
         let read_tables = crate::transaction::read_tables_of(&stmt);
         // v7.40.12 — taken before the statement is consumed; see
-        // `takes_a_snapshot` for the measured list and why the counter
-        // needs it.
+        // `takes_a_snapshot` for the measured list and why the counter needs it.
         let takes_snapshot = crate::transaction::takes_a_snapshot(&stmt);
         // v7.40.12 — a `SERIALIZABLE READ ONLY DEFERRABLE` transaction
         // waits for a snapshot it can run against safely, and this is
@@ -1824,8 +1833,7 @@ impl Engine {
         .then(|| self.world.catalog.clone());
         // 9.2.0 — the locking clauses inside subqueries; see
         // `lock_nested_subqueries`. Inside the statement, so a NOWAIT
-        // refusal or a lock wait is this statement's outcome like the top
-        // level's.
+        // refusal or a lock wait is this statement's outcome like the top level's.
         let result = match self.lock_nested_subqueries(&mut stmt, cancel) {
             Ok(()) => self.dispatch_with_event_triggers(stmt, cancel),
             Err(e) => Err(e),
@@ -1896,8 +1904,7 @@ impl Engine {
         ) {
             // 9.2.0 (L1) — nor this: a write worked out next to readers
             // that must be made in a row section after all wrote nothing,
-            // and runs again there; (N4c) nor a COMMIT that must fail
-            // alone.
+            // and runs again there; (N4c) nor a COMMIT that must fail alone.
         } else if result.is_err() {
             match statement_image {
                 // MySQL rolls the whole transaction back on a deadlock;
@@ -1906,6 +1913,8 @@ impl Engine {
                 Some(image) if !matches!(result, Err(EngineError::LockDeadlock)) => {
                     self.restore_statement_image(image);
                 }
+                // a savepoint command that fails changed nothing
+                _ if savepoint_command && self.sess().speaks_mysql => {}
                 // A failure inside an open transaction aborts the whole block.
                 _ => self.set_current_tx_aborted(true),
             }
@@ -2084,8 +2093,7 @@ impl Engine {
                 for (name, mut expr) in assigns {
                     // `SET @total = (SELECT SUM(v) FROM t)` is ordinary MySQL,
                     // so the scalar subqueries have to be materialised the way
-                    // every other statement's do — eval_expr itself refuses to
-                    // meet one.
+                    // every other statement's do — eval_expr itself refuses to meet one.
                     self.resolve_expr_subqueries(&mut expr, cancel)?;
                     let cols: Vec<ColumnSchema> = Vec::new();
                     let value = {
@@ -2101,8 +2109,7 @@ impl Engine {
                 // v7.39 (round 554) — the session settings written in
                 // the same statement, applied after the saves. Routed
                 // through the ordinary SET path so `SQL_MODE` still
-                // flips strictness and the rest land where a plain
-                // `SET x = y` puts them.
+                // flips strictness and the rest land where a plain `SET x = y` puts them.
                 for (name, value) in settings {
                     let rendered = match crate::conversions::literal_expr_to_value_in(
                         value.clone(),
@@ -2191,8 +2198,7 @@ impl Engine {
             // (NEW=None, OLD=None — DO blocks have no row context).
             Statement::DoBlock(body) => self.exec_do_block(body, "inline_code_block"),
             // v7.14.0 — empty-statement no-op for pg_dump /
-            // mysqldump preamble lines that collapse to nothing
-            // after comment-stripping.
+            // mysqldump preamble lines that collapse to nothing after comment-stripping.
             Statement::Empty => Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: false,
@@ -2549,8 +2555,7 @@ impl Engine {
                 // temps aren't installed yet here, so a subquery reading
                 // a CTE either failed ("relation does not exist") or —
                 // when a same-named real table existed — silently read
-                // THAT. exec_update_with_ctes resolves after the temps
-                // install instead.
+                // THAT. exec_update_with_ctes resolves after the temps install instead.
                 if s.ctes.is_empty() {
                     for (_, e) in &mut s.assignments {
                         self.resolve_expr_subqueries(e, cancel)?;
@@ -2593,8 +2598,7 @@ impl Engine {
             }
             // v7.39 (round 295, E3 Phase 1b) — a locking SELECT takes its
             // locks in a `&mut self` pre-pass that respects LIMIT, then
-            // runs the ordinary read path with the rows another
-            // transaction holds excluded.
+            // runs the ordinary read path with the rows another transaction holds excluded.
             Statement::Select(ref sel) if sel.locking.is_some() => {
                 let sel = sel.clone();
                 self.lock_skip_rows.clear();
@@ -2692,11 +2696,12 @@ impl Engine {
             // succeeds silently. SPG answered "no active transaction" as an
             // ERROR to both dialects — a divergence from each of them.
             // It moved onto the hot path with the implicit-commit rule
-            // above, which leaves a client's trailing ROLLBACK with nothing
-            // to roll back.
+            // above, which leaves a client's trailing ROLLBACK with nothing to roll back.
             // 9.2.0 — THIS connection's transaction: asked of any, another
             // connection's open transaction turned a trailing COMMIT into
             // an error ("no active transaction").
+            Statement::CommitAndChain => self.end_and_chain(true, cancel),
+            Statement::RollbackAndChain => self.end_and_chain(false, cancel),
             Statement::Commit | Statement::Rollback if self.own_open_tx().is_none() => {
                 if !self.sess().speaks_mysql {
                     self.warning(alloc::string::String::from(
@@ -2859,8 +2864,7 @@ impl Engine {
             // [RESTART IDENTITY] [CASCADE]. Clears every row from
             // each named table. CASCADE currently accepts the syntax
             // + records the flag; the FK-referring cascade walk lands
-            // when FK-cascade delete surface gets extended to
-            // multi-relation batching (v7.38).
+            // when FK-cascade delete surface gets extended to multi-relation batching (v7.38).
             Statement::Truncate {
                 tables,
                 restart_identity,
@@ -2927,8 +2931,7 @@ impl Engine {
                     // A client that sets an encoding and reads it back
                     // to check — which is the only way to tell
                     // "applied" from "silently ignored" — cannot tell
-                    // those two apart when the readback is the string
-                    // it sent.
+                    // those two apart when the readback is the string it sent.
                     let canon = spg_sql::ast::SetValue::String("UTF8".into());
                     if local {
                         self.set_local_param("client_encoding".into(), canon);
@@ -2950,8 +2953,7 @@ impl Engine {
                     // offsets / abbreviations (resolve_zone_offset) and
                     // IANA names (host tzdb); anything else is PG's
                     // invalid-parameter error. Named zones store their
-                    // canonical spelling (SHOW returns 'Asia/Tokyo'
-                    // after SET 'asia/tokyo').
+                    // canonical spelling (SHOW returns 'Asia/Tokyo' after SET 'asia/tokyo').
                     if name.eq_ignore_ascii_case("timezone")
                         || name.eq_ignore_ascii_case("time zone")
                     {
@@ -3198,8 +3200,7 @@ impl Engine {
     /// 9.0.3 — the relation a COPY FROM fills and the columns each row
     /// carries, checked in PostgreSQL's order before a data row is looked
     /// at: the relation exists, every written column exists on it, and no
-    /// column is written twice. A written schema is final
-    /// ([`spg_storage::Catalog::get_written`]).
+    /// column is written twice. A written schema is final ([`spg_storage::Catalog::get_written`]).
     ///
     /// # Errors
     /// `relation "t" does not exist`, `column "x" of relation "t" does
@@ -3260,8 +3261,7 @@ impl Engine {
     /// fails; a row that converts but breaks a constraint still ends the
     /// COPY. So under `ignore` each cell is read as its column's type
     /// first — the same conversion the INSERT's string literal goes
-    /// through — and the first cell that fails names the column and value
-    /// the notice reports.
+    /// through — and the first cell that fails names the column and value the notice reports.
     ///
     /// # Errors
     /// A row with the wrong number of values; more rows skipped than

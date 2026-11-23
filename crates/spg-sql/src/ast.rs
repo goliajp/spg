@@ -851,6 +851,9 @@ pub enum Statement {
     Begin(TransactionModes),
     Commit,
     Rollback,
+    /// `COMMIT AND CHAIN`: another transaction with its characteristics begins at once.
+    CommitAndChain,
+    RollbackAndChain,
     /// `SAVEPOINT <name>` — push a named savepoint onto the active TX's
     /// stack so a later `ROLLBACK TO <name>` can undo just the work since this point.
     Savepoint(String),
@@ -1230,8 +1233,7 @@ pub struct CreateDomainStatement {
     pub not_null: bool,
     /// Zero-or-more `CHECK (expr)` predicates. Each one is
     /// enforced as part of the column's CHECK list at INSERT /
-    /// UPDATE time, with `VALUE` substituted for the column's
-    /// current cell value.
+    /// UPDATE time, with `VALUE` substituted for the column's current cell value.
     pub checks: Vec<Expr>,
     /// Each check's `CONSTRAINT <name>`, when it was given one.
     pub check_names: Vec<Option<String>>,
@@ -1394,8 +1396,7 @@ pub struct CreateMaterializedViewStatement {
 }
 
 /// v7.39 (read01 round 132) — `WITH [LOCAL | CASCADED] CHECK OPTION` on an
-/// auto-updatable view. `Cascaded` is PG's default when the bare
-/// `WITH CHECK OPTION` is written.
+/// auto-updatable view. `Cascaded` is PG's default when the bare `WITH CHECK OPTION` is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewCheckOption {
     Local,
@@ -1416,8 +1417,7 @@ pub struct CreateViewStatement {
     pub if_not_exists: bool,
     pub temporary: bool,
     /// Optional `(col, col, …)` rename list. When non-empty,
-    /// these override the body's projected column names per-
-    /// position at SELECT-from-view time.
+    /// these override the body's projected column names per- position at SELECT-from-view time.
     pub columns: Vec<String>,
     /// Underlying SELECT. Re-parsed lazily at SELECT-from-view
     /// time to materialise the view as a synthetic CTE.
@@ -1549,8 +1549,7 @@ pub enum AlterTableTarget {
     /// v7.39.9 — MySQL's `RENAME {INDEX|KEY} old TO new`.
     RenameIndex { old: String, new: String },
     /// v7.39.9 — MySQL's `ALTER TABLE t AUTO_INCREMENT = n`, which sets
-    /// the value the NEXT insert takes. Measured on 9.7.2: after
-    /// `= 100`, the next row's id is 100.
+    /// the value the NEXT insert takes. Measured on 9.7.2: after `= 100`, the next row's id is 100.
     SetTableAutoIncrement(i64),
     /// MySQL's `ENGINE = <name>`. SPG has one storage engine and substitutes for every name MySQL
     /// knows, exactly as `CREATE TABLE` already does; a name MySQL does not know is refused with
@@ -1603,8 +1602,7 @@ pub enum AlterTableTarget {
         /// 9.0.0 — where the constraint element starts: the `CONSTRAINT`
         /// keyword, or `PRIMARY` / `UNIQUE` / `CHECK` when the name is
         /// omitted. PostgreSQL's caret for a refused `USING INDEX` sits
-        /// there and not on the index, so the name in the message cannot
-        /// answer it.
+        /// there and not on the index, so the name in the message cannot answer it.
         token: SrcToken,
     },
     /// v7.39 (round 652) — `OWNER TO <role>`. SPG is single-owner, so
@@ -1752,15 +1750,13 @@ pub struct ExplainStatement {
     /// v6.8.3 — `EXPLAIN (SUGGEST) <SELECT>` enables the index
     /// advisor pass: after the regular plan tree, the engine
     /// emits one suggestion line per column referenced in the
-    /// query's WHERE / JOIN that has no covering index on the
-    /// owning table.
+    /// query's WHERE / JOIN that has no covering index on the owning table.
     pub suggest: bool,
     /// v7.37.7 — `EXPLAIN (COSTS OFF) <SELECT>` strips wall-clock
     /// `elapsed=…us` annotations from the Total line (and any
     /// future cost-bearing lines). PG-standard option used by
     /// regression suites and diff-friendly EXPLAIN output. When
-    /// `true`, takes precedence over the per-session
-    /// `SPG_TEST_EXPLAIN_NO_COSTS` GUC.
+    /// `true`, takes precedence over the per-session `SPG_TEST_EXPLAIN_NO_COSTS` GUC.
     pub costs_off: bool,
     /// v7.37.22 (22.7) — `EXPLAIN (BUFFERS) <SELECT>`. PG-standard
     /// option that surfaces hot/cold/shared block counters. SPG's
@@ -1774,8 +1770,7 @@ pub struct ExplainStatement {
     pub timing_off: bool,
     /// v7.37.22 (22.7) — `EXPLAIN (SETTINGS) <SELECT>`. PG appends
     /// modified GUC values to the plan output. SPG emits the
-    /// session params that diverge from default after the main
-    /// plan body.
+    /// session params that diverge from default after the main plan body.
     pub settings: bool,
     /// v7.37.22 (22.7) — `EXPLAIN (WAL) <SELECT>`. PG counts WAL
     /// bytes / records / FPI emitted by the query. SPG's
@@ -1784,8 +1779,7 @@ pub struct ExplainStatement {
     pub wal: bool,
     /// v7.39 (round 227) — `EXPLAIN (SUMMARY OFF)` suppresses the trailing
     /// `Planning Time:` / `Execution Time:` lines. PG defaults SUMMARY on
-    /// for ANALYZE and off otherwise; SPG emits them for ANALYZE unless
-    /// this is set.
+    /// for ANALYZE and off otherwise; SPG emits them for ANALYZE unless this is set.
     pub summary_off: bool,
     /// v7.37.23 (23.5) — `EXPLAIN (FORMAT text|json|xml|yaml)`.
     /// PG's standard format selector. Default is text. JSON / XML
@@ -3867,6 +3861,8 @@ impl Statement {
             | Self::Begin { .. }
             | Self::Commit
             | Self::Rollback
+            | Self::CommitAndChain
+            | Self::RollbackAndChain
             | Self::Savepoint { .. }
             | Self::RollbackToSavepoint { .. }
             | Self::ReleaseSavepoint { .. }
@@ -5926,6 +5922,8 @@ impl Statement {
             | Statement::Begin(_)
             | Statement::Commit
             | Statement::Rollback
+            | Statement::CommitAndChain
+            | Statement::RollbackAndChain
             | Statement::Savepoint(_)
             | Statement::RollbackToSavepoint(_)
             | Statement::ReleaseSavepoint(_)
@@ -6583,6 +6581,8 @@ impl fmt::Display for Statement {
                 Ok(())
             }
             Self::Commit => f.write_str("COMMIT"),
+            Self::CommitAndChain => f.write_str("COMMIT AND CHAIN"),
+            Self::RollbackAndChain => f.write_str("ROLLBACK AND CHAIN"),
             Self::Rollback => f.write_str("ROLLBACK"),
             Self::Savepoint(n) => write!(f, "SAVEPOINT {}", quote_ident(n)),
             Self::RollbackToSavepoint(n) => write!(f, "ROLLBACK TO SAVEPOINT {}", quote_ident(n)),

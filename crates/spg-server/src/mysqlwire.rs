@@ -20,8 +20,7 @@
 //! host:port) and the server starts a third TCP listener (after
 //! native + pgwire) that talks the MySQL `Protocol::HandshakeV10`
 //! handshake. Goal of the full Segment G is "mysql CLI / DBeaver
-//! / MySQL Workbench / sqlx-mysql can connect against the same
-//! Engine instance".
+//! / MySQL Workbench / sqlx-mysql can connect against the same Engine instance".
 //!
 //! Packet framing is fixed (every MySQL packet on the wire):
 //!   bytes 0..3 — payload length, little-endian u24
@@ -53,16 +52,13 @@ impl<T: Read + Write + ?Sized> ReadWrite for T {}
 
 /// CLIENT_LONG_PASSWORD — historical (use ≥ 4.1 password).
 pub(crate) const CLIENT_LONG_PASSWORD: u32 = 0x0000_0001;
-/// CLIENT_FOUND_ROWS — affected-rows reports matched rather than
-/// changed.
+/// CLIENT_FOUND_ROWS — affected-rows reports matched rather than changed.
 pub(crate) const CLIENT_FOUND_ROWS: u32 = 0x0000_0002;
 /// CLIENT_LONG_FLAG — full column flag mask.
 pub(crate) const CLIENT_LONG_FLAG: u32 = 0x0000_0004;
-/// CLIENT_CONNECT_WITH_DB — schema name follows in
-/// HandshakeResponse.
+/// CLIENT_CONNECT_WITH_DB — schema name follows in HandshakeResponse.
 pub(crate) const CLIENT_CONNECT_WITH_DB: u32 = 0x0000_0008;
-/// CLIENT_PROTOCOL_41 — modern protocol shape (we always
-/// advertise this).
+/// CLIENT_PROTOCOL_41 — modern protocol shape (we always advertise this).
 pub(crate) const CLIENT_PROTOCOL_41: u32 = 0x0000_0200;
 /// CLIENT_TRANSACTIONS — server reports transaction status flags.
 pub(crate) const CLIENT_TRANSACTIONS: u32 = 0x0000_2000;
@@ -73,8 +69,7 @@ pub(crate) const CLIENT_SECURE_CONNECTION: u32 = 0x0000_8000;
 pub(crate) const CLIENT_PLUGIN_AUTH: u32 = 0x0008_0000;
 /// CLIENT_CONNECT_ATTRS — k=v attrs follow auth response.
 pub(crate) const CLIENT_CONNECT_ATTRS: u32 = 0x0010_0000;
-/// CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA — auth response length
-/// is length-encoded, not 1-byte.
+/// CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA — auth response length is length-encoded, not 1-byte.
 pub(crate) const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x0020_0000;
 /// CLIENT_DEPRECATE_EOF — replace EOF packets with OK packets.
 pub(crate) const CLIENT_DEPRECATE_EOF: u32 = 0x0100_0000;
@@ -84,8 +79,7 @@ pub(crate) const CLIENT_DEPRECATE_EOF: u32 = 0x0100_0000;
 pub(crate) const CLIENT_SSL: u32 = 0x0000_0800;
 
 /// Server-advertised capability mask for P0-70. Each follow-on
-/// P0 ORs additional bits in as it implements the feature
-/// (SSL, multi-result, etc.).
+/// P0 ORs additional bits in as it implements the feature (SSL, multi-result, etc.).
 pub(crate) const SERVER_CAPABILITIES: u32 = CLIENT_LONG_PASSWORD
     | CLIENT_FOUND_ROWS
     | CLIENT_LONG_FLAG
@@ -115,12 +109,10 @@ impl ClientCaps {
     }
 }
 
-/// utf8mb4 collation id — what MySQL 8.0+ servers advertise by
-/// default.
+/// utf8mb4 collation id — what MySQL 8.0+ servers advertise by default.
 const CHARSET_UTF8MB4: u8 = 0xff;
 
-/// SERVER_STATUS_AUTOCOMMIT (we always run autocommit until
-/// BEGIN is wired in a later P0).
+/// SERVER_STATUS_AUTOCOMMIT (we always run autocommit until BEGIN is wired in a later P0).
 const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002;
 /// v7.39 (round 316, V37) — set from `BEGIN` until the COMMIT or
 /// ROLLBACK that closes the block. Measured against MariaDB 11: the bit
@@ -324,8 +316,7 @@ fn handle_conn(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Resu
         // rustls::Stream owns the bridge between the connection
         // state and the TCP socket. complete_io drives both
         // halves of the handshake bytes through the socket. Then
-        // we read the post-handshake HandshakeResponse41 packet
-        // off the encrypted stream.
+        // we read the post-handshake HandshakeResponse41 packet off the encrypted stream.
         let mut tls_stream = rustls::Stream::new(&mut tls_conn, &mut stream);
         let (seqno_in, payload) = read_packet(&mut tls_stream)?;
         let parsed = match parse_handshake_response_41(&payload) {
@@ -444,8 +435,7 @@ fn complete_auth_and_command(
 /// packet shape: exactly 32 bytes (cap flags 4 + max packet 4 +
 /// charset 1 + 23-byte reserved filler) AND the CLIENT_SSL bit
 /// is set in the cap flags. HandshakeResponse41 always has more
-/// than 32 bytes (at least a username + auth bytes), so the
-/// disambiguation is unambiguous.
+/// than 32 bytes (at least a username + auth bytes), so the disambiguation is unambiguous.
 fn looks_like_ssl_request(payload: &[u8]) -> bool {
     if payload.len() != 32 {
         return false;
@@ -458,8 +448,7 @@ fn looks_like_ssl_request(payload: &[u8]) -> bool {
 /// against the process-global self-signed cert. The cert is
 /// minted lazily on first connection so the listener startup
 /// cost stays zero when nothing's connected yet. Operator
-/// deployments that need a real cert hook `SPG_MYSQLWIRE_TLS_*`
-/// env vars in a follow-on commit.
+/// deployments that need a real cert hook `SPG_MYSQLWIRE_TLS_*` env vars in a follow-on commit.
 pub(crate) fn build_server_connection() -> Result<rustls::ServerConnection, String> {
     let cfg = tls_server_config()?;
     rustls::ServerConnection::new(cfg).map_err(|e| format!("rustls accept: {e}"))
@@ -475,15 +464,13 @@ fn tls_state() -> Result<TlsState, String> {
     STATE
         .get_or_init(|| {
             // Install the ring crypto provider if no provider has
-            // been registered yet. rustls 0.23 demands an explicit
-            // pick; ring is what we depend on.
+            // been registered yet. rustls 0.23 demands an explicit pick; ring is what we depend on.
             let _ = rustls::crypto::ring::default_provider().install_default();
 
             // v7.39 (TLS Phase 2) — an operator can supply a real cert chain +
             // private key (PEM) via SPG_TLS_CERT / SPG_TLS_KEY; production
             // clients reject the self-signed default. Both must be set to opt
-            // in; otherwise fall back to the lazily-minted self-signed
-            // `localhost` cert.
+            // in; otherwise fall back to the lazily-minted self-signed `localhost` cert.
             let cert_env = std::env::var("SPG_TLS_CERT").ok().filter(|s| !s.is_empty());
             let key_env = std::env::var("SPG_TLS_KEY").ok().filter(|s| !s.is_empty());
             let (cert_chain, key_der) = match (cert_env, key_env) {
@@ -689,8 +676,7 @@ fn command_loop(
     // transaction slot. The mysql-wire path used to run every statement
     // through `engine.execute()` (= IMPLICIT_TX, slot 0), so a second
     // mysql client's `BEGIN` collided with `a transaction is already
-    // open`. pgwire has kept per-connection slots since r283; mysql-wire
-    // now matches.
+    // open`. pgwire has kept per-connection slots since r283; mysql-wire now matches.
     let conn_tx_id = match crate::handles::write(state) {
         Ok(mut engine) => {
             engine.set_current_session(session_id);
@@ -705,8 +691,7 @@ fn command_loop(
                 engine.set_session_database(&database);
             }
             // v7.40.11 — the server's own `-c name=value` and the
-            // recorded `ALTER DATABASE/ROLE SET`, in PostgreSQL's order
-            // of specificity.
+            // recorded `ALTER DATABASE/ROLE SET`, in PostgreSQL's order of specificity.
             //
             // This host had NEITHER. The db/role defaults have been
             // applied on the pgwire side since v7.39 round 547 and were
@@ -858,8 +843,7 @@ fn run_command_loop(
             CMD_PING => {
                 // Single OK packet, no body — what mysqladmin
                 // ping expects. It carries the transaction bit too;
-                // measured against MariaDB, a PING inside a block
-                // answers IN_TRANS.
+                // measured against MariaDB, a PING inside a block answers IN_TRANS.
                 write_packet(
                     stream,
                     reply_seqno,
@@ -942,8 +926,7 @@ fn run_command_loop(
             CMD_STMT_RESET => {
                 // COM_STMT_RESET: clear long-data buffers. SPG
                 // doesn't support COM_STMT_SEND_LONG_DATA yet, so
-                // this is effectively a no-op — but we still
-                // reply OK so the client doesn't error.
+                // this is effectively a no-op — but we still reply OK so the client doesn't error.
                 write_packet(
                     stream,
                     reply_seqno,
@@ -953,8 +936,7 @@ fn run_command_loop(
             _ => {
                 // Unknown command. P0-74 / P0-75 add binary-protocol
                 // commands (STMT_PREPARE / EXECUTE / RESET / CLOSE,
-                // PING / INIT_DB / FIELD_LIST). Until then surface
-                // a structured error.
+                // PING / INIT_DB / FIELD_LIST). Until then surface a structured error.
                 write_packet(
                     stream,
                     reply_seqno,
@@ -1007,8 +989,7 @@ fn now_micros() -> i64 {
 /// v7.39.2 — `db` is the session's current database, which MySQL puts
 /// in its unknown-function sentence: `FUNCTION testdb.nosuchfn does not
 /// exist` (measured on 9.7.2, and it qualifies an explicitly-qualified
-/// call with the schema written).
-/// v7.39.3 — MySQL's own sentence for a syntax error.
+/// call with the schema written). v7.39.3 — MySQL's own sentence for a syntax error.
 ///
 /// Measured on 9.7.2, and it is one sentence with two variables:
 ///
@@ -1021,8 +1002,7 @@ fn now_micros() -> i64 {
 /// 1-based line the token sits on within the statement. SPG answered its
 /// own `syntax error at or near "x"` here, which is PostgreSQL's shape
 /// with MySQL's errno on it: a client or a test matching what MySQL says
-/// found nothing, and every MySQL syntax error looked like a different
-/// product's.
+/// found nothing, and every MySQL syntax error looked like a different product's.
 fn mysql_syntax_error_text(sql: &str, token_pos: usize) -> String {
     // The lexer has to be asked in the dialect the statement was parsed
     // in, or the token index maps to the wrong byte.
@@ -1158,8 +1138,7 @@ fn mysql_error_parts_inner(
         }
         // v7.40.11 — a write inside a read-only transaction. MySQL
         // 9.7.2: `ERROR 1792 (25006) Cannot execute statement in a READ
-        // ONLY transaction.` (measured); the engine words it
-        // PostgreSQL's way, naming the verb.
+        // ONLY transaction.` (measured); the engine words it PostgreSQL's way, naming the verb.
         spg_engine::EngineError::Unsupported(m)
             if m.starts_with("cannot execute ") && m.ends_with(" in a read-only transaction") =>
         {
@@ -1200,8 +1179,7 @@ fn mysql_error_parts_inner(
         // v7.40.0 — a set operation whose arms have different column
         // counts. MySQL 9.7.2: `ERROR 1222 (21000) The used SELECT
         // statements have a different number of columns`. SPG answered
-        // 1064 — a PARSE error, which is not what happened — carrying
-        // PostgreSQL's sentence.
+        // 1064 — a PARSE error, which is not what happened — carrying PostgreSQL's sentence.
         spg_engine::EngineError::Unsupported(m)
             if m.ends_with("query must have the same number of columns") =>
         {
@@ -1231,8 +1209,7 @@ fn mysql_error_parts_inner(
         // v7.39 — the one place the rule above cannot apply. A storage
         // engine is a MySQL-only concept and PostgreSQL has no SQLSTATE to
         // sort it into, so there is no single answer to derive this from.
-        // Measured on MySQL 9.7.2: `ERROR 1286 (42000) Unknown storage
-        // engine 'NONSUCH'`.
+        // Measured on MySQL 9.7.2: `ERROR 1286 (42000) Unknown storage engine 'NONSUCH'`.
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Unknown storage engine") => {
             (1286, "42000", m.clone())
         }
@@ -1261,6 +1238,11 @@ fn mysql_error_parts_inner(
             if detail.starts_with("Unknown system variable ") =>
         {
             (1193, "HY000", detail.clone())
+        }
+        spg_engine::EngineError::Raised { message, .. }
+            if message.starts_with("SAVEPOINT ") && message.ends_with(" does not exist") =>
+        {
+            (1305, "42000", message.clone())
         }
         // v7.39.2 — a function that does not resolve. MySQL 9.7.2 numbers
         // it 1305 (`FUNCTION bench.nosuchfunc does not exist`); SPG keeps
@@ -1590,7 +1572,8 @@ fn mysql_code_for_sqlstate(pg_state: &str) -> (u16, &'static str) {
 /// `TRUE` / `FALSE`, which MariaDB accepts). `None` when the statement is
 /// something else.
 fn parse_set_autocommit(sql: &str) -> Option<bool> {
-    let t = sql.trim().trim_end_matches(';').trim();
+    let t = spg_sql::tx_control::statement_text(sql);
+    let t = t.trim().trim_end_matches(';').trim();
     let rest = t.strip_prefix("SET ").or_else(|| t.strip_prefix("set "))?;
     let rest = rest.trim();
     let rest = rest
@@ -1621,16 +1604,11 @@ fn parse_set_autocommit(sql: &str) -> Option<bool> {
 /// reply to `SET autocommit=0`, i.e. AUTOCOMMIT cleared and NO
 /// transaction bit. A statement that touches data starts it.
 fn is_tx_control(sql: &str) -> bool {
-    let verb = sql
-        .trim_start()
-        .split([' ', ';', '\t', '\n'])
-        .next()
-        .unwrap_or("");
-    verb.eq_ignore_ascii_case("begin")
-        || verb.eq_ignore_ascii_case("start")
-        || verb.eq_ignore_ascii_case("commit")
-        || verb.eq_ignore_ascii_case("rollback")
-        || verb.eq_ignore_ascii_case("set")
+    use spg_sql::tx_control::{TxControl, head_word, tx_control};
+    match tx_control(sql) {
+        Some(c) => c == TxControl::Begin || c.ends(),
+        None => head_word(sql).eq_ignore_ascii_case("set"),
+    }
 }
 
 fn handle_com_query(
@@ -1645,6 +1623,20 @@ fn handle_com_query(
     caps: ClientCaps,
 ) -> std::io::Result<()> {
     let _scope = StatementScope::begin(conn_state, sql);
+    // `COMMIT AND CHAIN`: the COMMIT, then a BEGIN logged with the first
+    // statement of the new transaction
+    let mut chained = None;
+    let sql = match crate::pgwire::chained::commits(sql) {
+        Some(commit) => {
+            let modes = crate::handles::local(state)
+                .ok()
+                .and_then(|mut e| e.seeing_tx(conn_tx_id, |e| e.chained_modes(commit)).ok());
+            let (end, begin) = crate::pgwire::chained::halves(commit, modes.unwrap_or_default());
+            chained = Some(begin);
+            end
+        }
+        None => sql,
+    };
     // v7.39 (round 331, V50) — `SET autocommit=0|1`. The engine stores it
     // as a session GUC too (that is what `@@autocommit` reads); the wire
     // needs its own copy to drive the implicit transaction and the status
@@ -1748,6 +1740,13 @@ fn handle_com_query(
     // a COM_QUERY write was lost on crash. A durability failure turns
     // the write into an error, never a silent OK.
     let outcome = crate::pgwire::settle(state, outcome, logged);
+    if let Some(begin) = chained
+        && outcome.is_ok()
+        && let Ok(mut engine) = crate::handles::write(state)
+        && engine.execute_in(&begin, conn_tx_id).is_ok()
+    {
+        (conn_state.tx_unlogged).store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     // v7.39 (round 316, V37) — read the transaction state AFTER the
     // statement ran: a BEGIN reports IN_TRANS on its own reply, and a
     // COMMIT reports it cleared on its.

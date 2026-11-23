@@ -780,6 +780,8 @@ mod signature;
 mod sql_syntax_calls;
 mod statistics;
 mod time_zone_value;
+mod transaction_end;
+use transaction_end::is_work;
 mod trigger_referencing;
 mod truncate;
 mod ts_dict;
@@ -2478,41 +2480,34 @@ impl Parser {
             }
             Token::Commit => {
                 self.advance();
-                // PG: `COMMIT [WORK | TRANSACTION]`.
-                if let Token::Ident(w) = self.peek()
-                    && (w.eq_ignore_ascii_case("work") || w.eq_ignore_ascii_case("transaction"))
-                {
-                    self.advance();
-                }
-                Ok(Statement::Commit)
+                self.parse_transaction_end(true)
             }
-            // r1066 (7.38 S5.1) — `END [WORK | TRANSACTION]` is PG's COMMIT synonym; pgbench's
-            // builtin tpcb-like script closes every transaction with `END;` and the drop-in aborted
-            // on it. Only reachable at statement start (CASE … END lives inside expressions), so no
-            // ambiguity.
+            // r1066 (7.38 S5.1) — `END [WORK | TRANSACTION]` is PG's COMMIT synonym; only reachable
+            // at statement start (CASE … END lives inside expressions), so no ambiguity.
             Token::Ident(s) if s.eq_ignore_ascii_case("end") => {
                 self.advance();
-                if let Token::Ident(w) = self.peek()
-                    && (w.eq_ignore_ascii_case("work") || w.eq_ignore_ascii_case("transaction"))
-                {
-                    self.advance();
-                }
-                Ok(Statement::Commit)
+                self.parse_transaction_end(true)
+            }
+            Token::Ident(s) if s.eq_ignore_ascii_case("abort") => {
+                self.advance();
+                self.parse_transaction_end(false)
             }
             Token::Rollback => {
                 self.advance();
-                // `ROLLBACK TO [SAVEPOINT] <name>` returns to that savepoint without ending the
-                // transaction. Bare `ROLLBACK` drops the whole TX.
-                if matches!(self.peek(), Token::To) {
+                // `ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] <name>` returns to that savepoint
+                // without ending the transaction
+                let to = match self.peek() {
+                    Token::To => 0,
+                    t if is_work(t) && self.tokens.get(self.pos + 1) == Some(&Token::To) => 1,
+                    _ => return self.parse_transaction_end(false),
+                };
+                for _ in 0..=to {
                     self.advance();
-                    if matches!(self.peek(), Token::Savepoint) {
-                        self.advance();
-                    }
-                    let name = self.expect_ident_like()?;
-                    Ok(Statement::RollbackToSavepoint(name))
-                } else {
-                    Ok(Statement::Rollback)
                 }
+                if matches!(self.peek(), Token::Savepoint) {
+                    self.advance();
+                }
+                Ok(Statement::RollbackToSavepoint(self.expect_ident_like()?))
             }
             Token::Savepoint => {
                 self.advance();

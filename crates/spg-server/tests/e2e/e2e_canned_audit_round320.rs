@@ -123,7 +123,7 @@ fn scalar(s: &mut TcpStream, sql: &str) -> Option<String> {
         .unwrap_or_else(|| panic!("no row for `{sql}`"))
 }
 
-fn tag(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn tag(s: &mut TcpStream, sql: &str) -> String {
     let msgs = exchange(s, sql);
     let c = msgs
         .iter()

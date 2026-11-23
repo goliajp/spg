@@ -79,7 +79,7 @@ pub(super) fn field_target_position(sql: &str, column: &str, field: &str) -> Opt
 /// The `nth` (1-based) entry naming `column` in an INSERT's column list.
 pub(super) fn insert_column_position(sql: &str, column: &str, nth: usize) -> Option<usize> {
     let lower = sql.to_ascii_lowercase();
-    if !lower.trim_start().starts_with("insert") {
+    if !spg_sql::tx_control::head_word(sql).eq_ignore_ascii_case("insert") {
         return None;
     }
     let chars: Vec<char> = sql.chars().collect();
@@ -134,7 +134,7 @@ pub(super) fn message_position(sql: &str, msg: &str) -> Option<usize> {
 /// An UPDATE's SET target named `column`, after the SET.
 fn set_target_position(sql: &str, column: &str) -> Option<usize> {
     let lower = sql.to_ascii_lowercase();
-    if !lower.trim_start().starts_with("update") {
+    if !spg_sql::tx_control::head_word(sql).eq_ignore_ascii_case("update") {
         return None;
     }
     let chars: Vec<char> = sql.chars().collect();

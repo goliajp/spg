@@ -827,7 +827,7 @@ fn key_and_spelling(key: &str) -> [String; 2] {
 ///
 /// Its budget is 200 ns a record.
 pub(crate) fn extract_owner_from_sql(sql: &str) -> OwnerKind {
-    let s = sql.trim_start();
+    let s = spg_sql::tx_control::statement_text(sql);
     let mut chars = s.bytes().enumerate();
     // Read the leading verb token without allocating: scan to the
     // first whitespace, then ASCII-fold to upper for comparison.

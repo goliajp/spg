@@ -61,7 +61,7 @@ pub fn parse_copy_from_stdin(sql: &str) -> Result<Option<CopyFromStdinSpec>, cra
 /// `COPY … FROM STDIN` by its words alone, so a malformed option list is
 /// reported as such.
 fn head_is_copy_from_stdin(sql: &str) -> bool {
-    let lower = sql.trim_start().to_ascii_lowercase();
+    let lower = spg_sql::tx_control::statement_text(sql).to_ascii_lowercase();
     lower.starts_with("copy")
         && lower
             .split_ascii_whitespace()

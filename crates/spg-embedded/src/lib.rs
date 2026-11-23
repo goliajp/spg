@@ -141,8 +141,10 @@ use std::thread::{self, JoinHandle};
 
 mod checkpoint_worker;
 mod control;
+mod tx_log;
 use checkpoint_worker::CheckpointWorker;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tx_log::{TxLogEvent, TxWalBuffer};
 
 /// v7.11.3 — wall-clock provider injected into every embedded
 /// `Engine`. Microseconds since the Unix epoch; clamps to
@@ -2431,7 +2433,7 @@ pub fn parse_wal_records(wal_bytes: &[u8]) -> Result<Vec<WalRecord<'_>>, String>
 /// COMPACT). Conservative: anything we don't explicitly know is
 /// read-only falls through to "write a WAL record".
 fn sql_is_read_only(sql: &str) -> bool {
-    let t = sql.trim_start();
+    let t = spg_sql::tx_control::statement_text(sql);
     let head = t
         .split(|c: char| c.is_whitespace() || c == ';' || c == '(')
         .next()
@@ -2462,12 +2464,7 @@ fn sql_is_read_only(sql: &str) -> bool {
 /// conservative substring probe — a false positive only adds a
 /// harmless replayed statement to the WAL.
 fn sql_is_dmlish(sql: &str) -> bool {
-    let head = sql
-        .trim_start()
-        .split(|c: char| c.is_whitespace() || c == ';' || c == '(')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let head = spg_sql::tx_control::head_word(sql).to_ascii_lowercase();
     match head.as_str() {
         "insert" | "update" | "delete" | "merge" => true,
         "with" => {
@@ -2505,17 +2502,13 @@ fn wal_worthy(result: &QueryResult, sql: &str) -> bool {
 /// v7.39 (round 249) — cheap head-word sniff so only `COPY …`
 /// statements pay the extra host-side parse in [`Database::execute`].
 fn sql_head_is_copy(sql: &str) -> bool {
-    sql.trim_start()
+    spg_sql::tx_control::statement_text(sql)
         .get(..4)
         .is_some_and(|h| h.eq_ignore_ascii_case("copy"))
 }
 
 fn sql_is_checkpoint(sql: &str) -> bool {
-    let head = sql
-        .trim_start()
-        .split(|c: char| c.is_whitespace() || c == ';' || c == '(')
-        .next()
-        .unwrap_or("");
+    let head = spg_sql::tx_control::head_word(sql);
     head.eq_ignore_ascii_case("checkpoint")
 }
 
@@ -2564,59 +2557,6 @@ pub struct Database {
     /// on exit via an RAII guard so panics don't leak the
     /// counter.
     pub(crate) active_query_count: Arc<core::sync::atomic::AtomicU32>,
-}
-
-/// See [`Database::tx_wal`].
-#[derive(Debug, Default)]
-struct TxWalBuffer {
-    /// Bind-final SQL of every non-read-only statement the engine
-    /// accepted inside the open transaction, in execution order.
-    statements: Vec<String>,
-    /// `(savepoint_name, statements.len() at SAVEPOINT time)` —
-    /// `ROLLBACK TO SAVEPOINT` truncates `statements` back to the
-    /// recorded mark so the WAL record matches what the engine
-    /// keeps. PG name-reuse semantics (latest wins).
-    savepoints: Vec<(String, usize)>,
-}
-
-/// Statement-level transaction-control classification for the WAL
-/// buffer. Runs AFTER the engine accepted the statement, so the
-/// engine stays the single validator — this only mirrors state.
-enum TxControl {
-    Begin,
-    Commit,
-    Rollback,
-    RollbackToSavepoint(String),
-    Savepoint(String),
-    ReleaseSavepoint,
-}
-
-fn tx_control_kind(sql: &str) -> Option<TxControl> {
-    let mut words = sql
-        .split(|c: char| c.is_whitespace() || c == ';')
-        .filter(|w| !w.is_empty())
-        .map(str::to_ascii_lowercase);
-    let head = words.next()?;
-    match head.as_str() {
-        "begin" | "start" => Some(TxControl::Begin),
-        "commit" | "end" => Some(TxControl::Commit),
-        "savepoint" => words.next().map(TxControl::Savepoint),
-        "release" => Some(TxControl::ReleaseSavepoint),
-        "rollback" => match words.next().as_deref() {
-            // ROLLBACK TO [SAVEPOINT] <name>
-            Some("to") => {
-                let next = words.next()?;
-                let name = if next == "savepoint" {
-                    words.next()?
-                } else {
-                    next
-                };
-                Some(TxControl::RollbackToSavepoint(name))
-            }
-            _ => Some(TxControl::Rollback),
-        },
-        _ => None,
-    }
 }
 
 #[derive(Debug)]
@@ -3806,7 +3746,8 @@ impl Database {
         &mut self,
         sql: &str,
     ) -> Result<(QueryResult, Option<WalTicket>), EngineError> {
-        let result = self.engine.execute(sql)?;
+        let result = self.engine.execute(sql);
+        let result = result.inspect_err(|_| self.forget_ended_tx())?;
         // v7.37 Epic Du — a bare `CHECKPOINT` forces an immediate,
         // synchronous checkpoint, matching PG where CHECKPOINT flushes
         // a durability barrier now instead of waiting for the auto
@@ -3828,6 +3769,29 @@ impl Database {
         let modified = wal_worthy(&result, sql);
         let ticket = self.wal_after_ok(sql, modified)?;
         Ok((result, ticket))
+    }
+
+    /// What the open transaction kept, as its commit record; the buffer
+    /// is closed.
+    fn tx_commit_record(&mut self) -> Option<Vec<u8>> {
+        let statements = self.tx_wal.take()?.into_statements();
+        if statements.is_empty() {
+            return None;
+        }
+        let lsn = self.commit_lsn.fetch_add(1, Ordering::SeqCst) + 1;
+        Some(encode_v6_tx_commit(
+            &statements.join(";\n"),
+            lsn.saturating_sub(1),
+            lsn,
+            wall_clock_micros(),
+        ))
+    }
+
+    /// A statement that failed may have ended the transaction: a COMMIT.
+    fn forget_ended_tx(&mut self) {
+        if !self.engine.in_transaction() {
+            self.tx_wal = None;
+        }
     }
 
     /// v7.21 (round-12 polish) — post-engine WAL bookkeeping shared
@@ -3859,53 +3823,41 @@ impl Database {
             return Ok(None);
         }
         let mut record = None;
-        match tx_control_kind(canonical) {
-            Some(TxControl::Begin) => {
+        let control = tx_log::control(canonical);
+        if self.engine.statement_ran_as_rollback() {
+            self.tx_wal = None;
+        }
+        match control {
+            // inside an open block it changes modes alone; MySQL commits
+            // the block and begins another
+            Some(TxLogEvent::Begin) if !self.engine.in_mysql_dialect() => {
+                self.tx_wal.get_or_insert_default();
+            }
+            Some(TxLogEvent::Begin) => {
+                record = self.tx_commit_record();
                 self.tx_wal = Some(TxWalBuffer::default());
             }
-            Some(TxControl::Commit) => {
-                if let Some(buf) = self.tx_wal.take()
-                    && !buf.statements.is_empty()
-                {
-                    let script = buf.statements.join(";\n");
-                    let lsn = self.commit_lsn.fetch_add(1, Ordering::SeqCst) + 1;
-                    record = Some(encode_v6_tx_commit(
-                        &script,
-                        lsn.saturating_sub(1),
-                        lsn,
-                        wall_clock_micros(),
-                    ));
-                }
+            Some(TxLogEvent::Commit { chain }) => {
+                record = self.tx_commit_record();
+                self.tx_wal = chain.then(TxWalBuffer::default);
             }
-            Some(TxControl::Rollback) => {
-                self.tx_wal = None;
+            Some(TxLogEvent::Rollback { chain }) => {
+                self.tx_wal = chain.then(TxWalBuffer::default);
             }
-            Some(TxControl::Savepoint(name)) => {
+            Some(TxLogEvent::Savepoint(name)) => {
                 if let Some(buf) = &mut self.tx_wal {
-                    // PG name-reuse semantics: latest mark wins.
-                    buf.savepoints.retain(|(n, _)| n != &name);
-                    let mark = buf.statements.len();
-                    buf.savepoints.push((name, mark));
+                    buf.savepoint(name);
                 }
             }
-            Some(TxControl::RollbackToSavepoint(name)) => {
-                if let Some(buf) = &mut self.tx_wal
-                    && let Some(pos) = buf.savepoints.iter().position(|(n, _)| n == &name)
-                {
-                    let mark = buf.savepoints[pos].1;
-                    buf.statements.truncate(mark);
-                    // Later savepoints die with the rollback; the
-                    // target itself survives (PG keeps it
-                    // re-rollbackable).
-                    buf.savepoints.truncate(pos + 1);
+            Some(TxLogEvent::RollbackTo(name)) => {
+                if let Some(buf) = &mut self.tx_wal {
+                    buf.rollback_to(&name);
                 }
             }
-            Some(TxControl::ReleaseSavepoint) => {
-                // RELEASE folds the savepoint into the enclosing tx —
-                // buffered statements stay. The mark also stays:
-                // marks are only consulted by ROLLBACK TO, which the
-                // engine validates first, so a dangling mark is
-                // unreachable.
+            Some(TxLogEvent::Release(name)) => {
+                if let Some(buf) = &mut self.tx_wal {
+                    buf.release(&name);
+                }
             }
             None => {
                 // r180 — `sql_is_read_only` head-words `with` as a
@@ -3915,7 +3867,11 @@ impl Database {
                 let persistable = |sql: &str| !sql_is_read_only(sql) || sql_is_dmlish(sql);
                 if let Some(buf) = &mut self.tx_wal {
                     if persistable(canonical) {
-                        buf.statements.push(canonical.to_string());
+                        buf.push(canonical.to_string());
+                    }
+                    // it committed the block, as MySQL's DDL does
+                    if !self.engine.in_transaction() {
+                        record = self.tx_commit_record();
                     }
                 } else if modified_catalog && persistable(canonical) {
                     let lsn = self.commit_lsn.fetch_add(1, Ordering::SeqCst) + 1;
@@ -4245,7 +4201,8 @@ impl Database {
         stmt: &Statement,
         params: &[Value<'static>],
     ) -> Result<(QueryResult, Option<WalTicket>), EngineError> {
-        let result = self.engine.execute_prepared(stmt.stmt.clone(), params)?;
+        let result = self.engine.execute_prepared(stmt.stmt.clone(), params);
+        let result = result.inspect_err(|_| self.forget_ended_tx())?;
         // r180 — same wal_worthy shape as execute_buffered: RETURNING
         // DML answers Rows and must still persist.
         let modified = wal_worthy(&result, &stmt.sql);
@@ -4262,7 +4219,7 @@ impl Database {
             && (modified
                 || (self.tx_wal.is_some()
                     && (!sql_is_read_only(&stmt.sql) || sql_is_dmlish(&stmt.sql)))
-                || tx_control_kind(&stmt.sql).is_some())
+                || tx_log::control(&stmt.sql).is_some())
         {
             let mut wal_stmt = stmt.stmt.clone();
             crate::wal_render_with_params(&mut wal_stmt, params);
@@ -4419,7 +4376,7 @@ impl Database {
     /// implicit ROLLBACK; nothing from the script remains applied.
     pub fn execute_script(&mut self, sql: &str) -> Result<Vec<QueryResult>, EngineError> {
         let stmts = split_statements(sql);
-        let script_owns_tx = stmts.iter().any(|s| tx_control_kind(s).is_some());
+        let script_owns_tx = stmts.iter().any(|s| tx_log::control(s).is_some());
         let wrap = stmts.len() > 1 && !script_owns_tx && !self.engine.in_transaction();
         if !wrap {
             let mut out = Vec::with_capacity(stmts.len());

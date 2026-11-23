@@ -18,6 +18,7 @@
 //! and extended query protocols, COPY, and notifications.
 
 mod bind_error;
+pub(crate) mod chained;
 mod copy_context;
 mod copy_freeze;
 mod fastpath;
@@ -169,20 +170,10 @@ fn handle_pg_simple_query(
     // refused with 25P02, ahead of every short-circuit below; transaction
     // control goes on to the engine, which ends the block
     if *tx_state == b'E' {
-        // Strip a trailing `;` before reading the verb — `COMMIT;` must still be
-        // recognised as transaction control, or the block would never end.
-        let mut vb = trim_ascii(sql_bytes);
-        if vb.last() == Some(&b';') {
-            vb = trim_ascii(&vb[..vb.len() - 1]);
-        }
-        let verb = vb
-            .split(|&b| b == b' ' || b == b'\t' || b == b'\n' || b == b'\r')
-            .next()
-            .unwrap_or(b"");
-        let is_tx_control = ci_eq(verb, b"commit")
-            || ci_eq(verb, b"rollback")
-            || ci_eq(verb, b"end")
-            || ci_eq(verb, b"abort");
+        // a ROLLBACK TO too
+        let text = std::str::from_utf8(sql_bytes).unwrap_or_default();
+        let is_tx_control = spg_sql::tx_control::tx_control(text)
+            .is_some_and(|c| c.ends() || c == spg_sql::tx_control::TxControl::RollbackTo);
         if !is_tx_control {
             send_error(
                 wbuf,
@@ -301,7 +292,7 @@ fn handle_pg_simple_query(
     // entry so SHOW stops serving the stale override, then fall
     // through — the engine's ResetParameter clears session_params.
     {
-        let t = sql.trim();
+        let t = spg_sql::tx_control::statement_text(sql).trim();
         let b = t.as_bytes();
         let restore_app_name = |settings: &mut std::collections::HashMap<String, String>| {
             if !conn_state.startup_app_name.is_empty() {
@@ -420,7 +411,7 @@ fn handle_pg_simple_query(
     // a plain SELECT streams its rows into `wbuf` without collecting them
     // first; a shape that cannot stream falls back to the collecting path
     let streaming_select_attempt = {
-        let trimmed_start = sql.trim_start();
+        let trimmed_start = spg_sql::tx_control::statement_text(sql);
         let first = trimmed_start.split_ascii_whitespace().next().unwrap_or("");
         // SELECT only; CTE / SHOW / EXPLAIN keep the materialising
         // path. setval / nextval / currval mutate sequence state and
@@ -695,8 +686,7 @@ fn handle_pg_simple_query(
             engine_lock.execute_readonly_select_streaming(sql, cancel, &mut emit)
         };
         drop(prepared_stmt);
-        // 9.0.4 — read while the lock is held; the arm below needs it
-        // after the lock is gone.
+        // 9.0.4 — read while the lock is held; the arm below needs it after the lock is gone.
         let slow_floor_us = engine_lock.slow_query_threshold_us();
         // an error reads as the canonical path words it
         let stream_result = stream_result.map_err(|e| engine_lock.as_written(e, sql));
@@ -735,8 +725,7 @@ fn handle_pg_simple_query(
                         crate::log_slow_query(sql, elapsed);
                     }
                 }
-                // the statement's notices, after its rows and before
-                // CommandComplete
+                // the statement's notices, after its rows and before CommandComplete
                 drain_notices(state, wbuf)?;
                 // v7.39 (round 222) — the streaming fast path also flushes
                 // pending LISTEN/NOTIFY deliveries (the engine read lock is
@@ -853,10 +842,7 @@ fn handle_pg_simple_query(
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
             // A COMMIT/END that ran in an aborted tx was rolled back — tag it so.
-            let verb = sql.split_ascii_whitespace().next().unwrap_or("");
-            let tag = if was_aborted
-                && (verb.eq_ignore_ascii_case("commit") || verb.eq_ignore_ascii_case("end"))
-            {
+            let tag = if was_aborted && crate::statement_commits(sql) {
                 "ROLLBACK".to_string()
             } else {
                 command_tag_with_execute_verb(sql, affected, execute_verb_for(state, sql))
@@ -887,12 +873,7 @@ fn handle_pg_simple_query(
             // and stays there until ROLLBACK. We track
             // best-effort: if engine still in TX, mark
             // 'E'; otherwise 'I'.
-            *tx_state =
-                if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id)) {
-                    b'E'
-                } else {
-                    b'I'
-                };
+            *tx_state = after_error(state, conn_state);
         }
         // v7.5.0 — QueryResult is #[non_exhaustive].
         Ok(_) => {
@@ -981,7 +962,7 @@ fn handle_pg_simple_query_one_into_wbuf(
     // single-stmt path, including the startup application_name
     // restore.
     {
-        let t = sql.trim();
+        let t = spg_sql::tx_control::statement_text(sql).trim();
         let b = t.as_bytes();
         let restore_app_name = |settings: &mut std::collections::HashMap<String, String>| {
             if !conn_state.startup_app_name.is_empty() {
@@ -1095,12 +1076,7 @@ fn handle_pg_simple_query_one_into_wbuf(
                 parse_error_position(&e, sql),
                 engine_error_context(state).as_deref(),
             )?;
-            *tx_state =
-                if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id)) {
-                    b'E'
-                } else {
-                    b'I'
-                };
+            *tx_state = after_error(state, conn_state);
         }
         Ok(_) => {
             send_error(wbuf, "XX000", "unexpected QueryResult variant")?;
@@ -1884,6 +1860,9 @@ fn run_pg_session(
             continue;
         }
         if matches!(msg_type, b'S' | b'Q') {
+            if ext_error {
+                tx_state = after_error(state, &conn_state);
+            }
             ext_error = false;
         }
         match msg_type {
@@ -2173,6 +2152,18 @@ fn run_pg_session(
     }
 }
 
+/// The ReadyForQuery state after a statement failed, which fails the block
+/// it ran in.
+pub(crate) fn after_error(state: &ServerState, conn_state: &crate::ConnState) -> u8 {
+    match crate::handles::local(state) {
+        Ok(mut e) if e.is_tx_open(conn_state.tx_id) => {
+            e.fail_transaction(conn_state.tx_id);
+            b'E'
+        }
+        _ => b'I',
+    }
+}
+
 /// v7.39 (round 178) — route a plain autocommit DML through the commit
 /// barrier so pgwire writes share the native wrap path's group fsync
 /// (concurrent writers coalesce into one `sync_data`). Returns `None`
@@ -2197,12 +2188,7 @@ fn try_queue_plain_dml(
     if tx_state != b'I' || state.wal.is_none() {
         return None;
     }
-    let verb = sql
-        .trim_start()
-        .split_ascii_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let verb = spg_sql::tx_control::head_word(sql).to_ascii_lowercase();
     if !matches!(verb.as_str(), "insert" | "update" | "delete" | "merge") {
         return None;
     }
@@ -2293,6 +2279,11 @@ fn execute_and_log(
     conn_state: &crate::ConnState,
     settings: &std::collections::HashMap<String, String>,
 ) -> (Result<QueryResult, EngineError>, std::io::Result<Logged>) {
+    if let Some(commit) = chained::commits(sql_exec) {
+        return chained::execute(
+            state, commit, role, cancel, conn_in_tx, conn_state, settings,
+        );
+    }
     let mut logged: std::io::Result<Logged> = Ok(Logged::default());
     let result = execute_with_role(
         state,
@@ -2382,12 +2373,7 @@ fn execute_with_role(
     // SELECT / SHOW take the read lock; everything else takes the
     // write lock. Role enforcement lives in this helper so the
     // PG-wire shim doesn't have to peek SQL twice.
-    let lower_first = sql
-        .trim_start()
-        .split_ascii_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let lower_first = spg_sql::tx_control::head_word(sql).to_ascii_lowercase();
     let mut is_read = matches!(lower_first.as_str(), "select" | "show");
     // v7.17 dump-compat — `SELECT setval(...)` /
     // `SELECT nextval(...)` mutate sequence state. The
@@ -2442,7 +2428,7 @@ fn execute_with_role(
     }
     // CREATE/DROP USER need admin.
     let is_user_mgmt = (lower_first == "create" || lower_first == "drop")
-        && sql
+        && spg_sql::tx_control::statement_text(sql)
             .split_ascii_whitespace()
             .nth(1)
             .is_some_and(|w| w.eq_ignore_ascii_case("user"));
@@ -3138,7 +3124,7 @@ pub(crate) fn log_wire_statement(
 /// trim. A name this connection has not prepared answers `None`, and
 /// the tag falls back to what it was.
 fn execute_verb_for(state: &ServerState, sql: &str) -> Option<&'static str> {
-    let mut words = sql.trim_start().split_ascii_whitespace();
+    let mut words = spg_sql::tx_control::statement_text(sql).split_ascii_whitespace();
     if !words.next()?.eq_ignore_ascii_case("execute") {
         return None;
     }
@@ -3168,12 +3154,8 @@ fn command_tag(sql: &str, affected: usize) -> String {
 /// `None` keeps the old behaviour, which is what the unit tests below
 /// and every non-EXECUTE caller want.
 fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Option<&str>) -> String {
-    let raw_first = sql
-        .trim_start()
-        .split_ascii_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_uppercase();
+    let sql = spg_sql::tx_control::statement_text(sql);
+    let raw_first = spg_sql::tx_control::head_word(sql).to_ascii_uppercase();
     let first = match (raw_first.as_str(), execute_verb) {
         ("EXECUTE", Some(v)) => v.to_ascii_uppercase(),
         _ => raw_first,
@@ -3193,8 +3175,7 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
         // v7.39 (round 320, V53) — PG tags DISCARD with the target it
         // named: `DISCARD ALL` / `DISCARD PLANS` / …
         "DISCARD" => {
-            let target = sql
-                .trim_start()
+            let target = spg_sql::tx_control::statement_text(sql)
                 .split_ascii_whitespace()
                 .nth(1)
                 .unwrap_or("")
@@ -3206,15 +3187,14 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
                 format!("DISCARD {target}")
             }
         }
-        "COMMIT" => "COMMIT".to_string(),
-        "ROLLBACK" => "ROLLBACK".to_string(),
+        "COMMIT" | "END" => "COMMIT".to_string(),
+        "ROLLBACK" | "ABORT" => "ROLLBACK".to_string(),
         // v7.39 (round 219) — cursor command tags. MOVE reports the moved
         // count; CLOSE ALL tags `CLOSE CURSOR ALL` (PG's spelling).
         "DECLARE" => "DECLARE CURSOR".to_string(),
         "MOVE" => format!("MOVE {affected}"),
         "CLOSE" => {
-            let second = sql
-                .trim_start()
+            let second = spg_sql::tx_control::statement_text(sql)
                 .split_ascii_whitespace()
                 .nth(1)
                 .unwrap_or("");
@@ -4696,6 +4676,16 @@ fn handle_execute(
         );
         // Queue-routed statements were logged and flushed by the leader.
         (result, Ok(Logged::default()))
+    } else if let Some(commit) = chained::commits(&stmt.sql) {
+        chained::execute(
+            state,
+            commit,
+            role,
+            cancel,
+            ext_conn_in_tx,
+            conn_state,
+            settings,
+        )
     } else {
         // Role gate — same shape as `execute_with_role`.
         if needs_write && matches!(role, Role::ReadOnly) {
@@ -4863,7 +4853,12 @@ fn handle_execute(
             // simple-query path's per-SQL synthesis. We re-derive
             // the tag from the AST root, not the original SQL
             // text — text is owned by Parse, not Execute.
-            let tag = command_tag_for_ast(&stmt.ast, affected);
+            let rolled_back = *tx_state == b'E' && crate::statement_commits(&stmt.sql);
+            let tag = if rolled_back {
+                "ROLLBACK".to_string()
+            } else {
+                command_tag_for_ast(&stmt.ast, affected)
+            };
             send_command_complete(stream, &tag).map_err(|e| proto(e.to_string()))?;
             *tx_state =
                 if crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id)) {
@@ -4909,12 +4904,7 @@ fn command_tag_for_rows_ast(stmt: &spg_sql::ast::Statement, n: usize) -> String 
 /// RETURNING clause. A data-modifying `WITH … RETURNING` is tagged by its
 /// top-level statement (recovered by parsing).
 fn command_tag_for_rows_sql(sql: &str, n: usize) -> String {
-    let first = sql
-        .trim_start()
-        .split_ascii_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_uppercase();
+    let first = spg_sql::tx_control::head_word(sql).to_ascii_uppercase();
     match first.as_str() {
         "INSERT" => format!("INSERT 0 {n}"),
         "UPDATE" => format!("UPDATE {n}"),
@@ -4956,8 +4946,8 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
         Statement::CreateSequence(_) => "CREATE SEQUENCE".to_string(),
         Statement::Truncate { .. } => "TRUNCATE TABLE".to_string(),
         Statement::Begin(_) => "BEGIN".to_string(),
-        Statement::Commit => "COMMIT".to_string(),
-        Statement::Rollback => "ROLLBACK".to_string(),
+        Statement::Commit | Statement::CommitAndChain => "COMMIT".to_string(),
+        Statement::Rollback | Statement::RollbackAndChain => "ROLLBACK".to_string(),
         Statement::Savepoint(_) => "SAVEPOINT".to_string(),
         Statement::RollbackToSavepoint(_) => "ROLLBACK".to_string(),
         Statement::ReleaseSavepoint(_) => "RELEASE".to_string(),
@@ -5021,7 +5011,7 @@ fn command_tag_for_ast(stmt: &spg_sql::ast::Statement, affected: usize) -> Strin
 /// `SESSION` or `LOCAL` keyword). Returns the (name, value) pair
 /// or None if the SQL isn't a SET we handle.
 fn parse_set_statement(sql: &str) -> Option<(String, String)> {
-    let trimmed = sql.trim();
+    let trimmed = spg_sql::tx_control::statement_text(sql).trim();
     // v7.34.3 — prefix-gate WITHOUT lowercasing the whole SQL. Most
     // queries are not SET statements; bail on the cheap byte-CI check
     // before paying a `to_ascii_lowercase()` String allocation.
@@ -5495,7 +5485,7 @@ enum CopyIntent {
 /// A COPY that does not parse is `None`: it falls through to the normal
 /// statement path, which reports the syntax error with its position.
 fn parse_copy_intent(sql: &str) -> Option<CopyIntent> {
-    if !ci_starts_with(sql.trim_start().as_bytes(), b"copy") {
+    if !ci_starts_with(spg_sql::tx_control::statement_text(sql).as_bytes(), b"copy") {
         return None;
     }
     match spg_sql::parser::parse_statement(sql).ok()? {

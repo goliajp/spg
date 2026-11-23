@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use crate::{Engine, EngineError, QueryResult, TxId, TxState};
 
+mod control;
 mod copy_refresh;
 mod place_savepoints;
 mod replay;
@@ -1075,15 +1076,13 @@ impl Engine {
         // The test is `shadow_dirty`, set wherever a `&mut Catalog` is
         // handed out. The statement classification cannot answer this:
         // `SELECT lo_write(…)` classifies read-only and mutates, which the
-        // large-object pins caught when this was first written against
-        // `touched_tables`.
+        // large-object pins caught when this was first written against `touched_tables`.
         // v7.39 (round 497) — a sequence's counter is shared state that
         // `nextval` advanced on the committed catalog, so the install must
         // not put the transaction's BEGIN-time copy back over it. Saved
         // before the install and restored after, for the sequences that
         // still exist; one the transaction CREATED is absent from the save
-        // and keeps the value it was given.
-        // v7.37 (round 828) — the role shadow installs on its own
+        // and keeps the value it was given. v7.37 (round 828) — the role shadow installs on its own
         // terms, not behind `shadow_dirty`: that flag means "a &mut
         // Catalog was handed out", and a transaction whose only DDL
         // was CREATE/ALTER/DROP ROLE or GRANT membership never dirties
@@ -1105,8 +1104,7 @@ impl Engine {
         let live_counters = self.world.catalog.sequence_counters();
         if state.shadow_dirty {
             // v7.39 (round 496) — a frozen-view tx that could NOT use the
-            // row-level merge installs only the tables it changed, not the
-            // whole catalog.
+            // row-level merge installs only the tables it changed, not the whole catalog.
             //
             // Phase E3 merges the write-set for RR/SERIALIZABLE, but it is
             // gated on the tx being un-poisoned, and DDL poisons — a
@@ -1179,8 +1177,7 @@ impl Engine {
         // 9.2.0 — and its table locks.
         self.release_session_table_locks();
         // All savepoints become permanent at COMMIT and the stack
-        // resets for the next TX (`state.savepoints` is discarded with
-        // `state`).
+        // resets for the next TX (`state.savepoints` is discarded with `state`).
         // v7.38 (read01 P3.19) — SET LOCAL settings expire at the
         // transaction boundary; 9.2.0 — plain SETs stay (see `TxGucs`).
         self.commit_tx_gucs(tx_id);
@@ -1311,9 +1308,13 @@ impl Engine {
     }
 
     pub(crate) fn exec_savepoint(&mut self, name: String) -> Result<QueryResult, EngineError> {
-        let tx_id = self
-            .current_tx
-            .ok_or_else(|| EngineError::NoActiveTransaction)?;
+        let mysql = self.in_mysql_dialect();
+        let Some(tx_id) = self.savepoint_block("SAVEPOINT", &name)? else {
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        };
         self.with_tx_marks(|f, s| {
             f.savepoint(&name);
             s.savepoint(&name);
@@ -1330,7 +1331,6 @@ impl Engine {
             }
             let settings = self.sess().session_params.clone();
             if let Some(g) = self.tx_gucs() {
-                g.savepoints.retain(|(n, ..)| n != &name);
                 let kept = g.kept.clone();
                 g.savepoints.push((name, settings, kept));
             }
@@ -1343,10 +1343,11 @@ impl Engine {
             .tx_catalogs
             .get_mut(&tx_id)
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        // PG re-uses an existing savepoint name by dropping the older
-        // entry and pushing a fresh one — match that behaviour so
-        // application code can `SAVEPOINT sp; ...; SAVEPOINT sp` freely.
-        state.savepoints.retain(|(n, ..)| n != &name);
+        // MySQL replaces the older savepoint of the name; PostgreSQL keeps
+        // it behind the new one
+        if mysql {
+            state.savepoints.retain(|(n, ..)| n != &name);
+        }
         let snapshot = state.catalog.clone();
         // v7.37 (round 828) — the role shadow rolls back with the
         // subtransaction too, so it is part of the bookmark.
@@ -1358,7 +1359,6 @@ impl Engine {
         // for `ROLLBACK TO` (see `TxGucs`).
         let settings = self.sess().session_params.clone();
         if let Some(g) = self.tx_gucs() {
-            g.savepoints.retain(|(n, ..)| n != &name);
             let kept = g.kept.clone();
             g.savepoints.push((name, settings, kept));
         }
@@ -1386,9 +1386,12 @@ impl Engine {
         &mut self,
         name: &str,
     ) -> Result<QueryResult, EngineError> {
-        let tx_id = self
-            .current_tx
-            .ok_or_else(|| EngineError::NoActiveTransaction)?;
+        let Some(tx_id) = self.savepoint_block("ROLLBACK TO SAVEPOINT", name)? else {
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        };
         self.with_tx_marks(|f, s| {
             f.rollback_to(name);
             s.rollback_to(name);
@@ -1412,13 +1415,10 @@ impl Engine {
             .tx_catalogs
             .get_mut(&tx_id)
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        let pos = state
-            .savepoints
-            .iter()
-            .rposition(|(n, ..)| n == name)
-            .ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!("savepoint not found: {name}"))
-            })?;
+        let pos = state.savepoints.iter().rposition(|(n, ..)| n == name);
+        let Some(pos) = pos else {
+            return Err(self.no_savepoint(name));
+        };
         // The savepoint stays on the stack (PG semantics): a later
         // `RELEASE` or further `ROLLBACK TO` is still allowed. Everything
         // after it is discarded.
@@ -1455,9 +1455,12 @@ impl Engine {
         &mut self,
         name: &str,
     ) -> Result<QueryResult, EngineError> {
-        let tx_id = self
-            .current_tx
-            .ok_or_else(|| EngineError::NoActiveTransaction)?;
+        let Some(tx_id) = self.savepoint_block("RELEASE SAVEPOINT", name)? else {
+            return Ok(QueryResult::CommandOk {
+                affected: 0,
+                modified_catalog: false,
+            });
+        };
         self.with_tx_marks(|f, s| {
             f.release(name);
             s.release(name);
@@ -1476,13 +1479,10 @@ impl Engine {
             .tx_catalogs
             .get_mut(&tx_id)
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        let pos = state
-            .savepoints
-            .iter()
-            .rposition(|(n, ..)| n == name)
-            .ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!("savepoint not found: {name}"))
-            })?;
+        let pos = state.savepoints.iter().rposition(|(n, ..)| n == name);
+        let Some(pos) = pos else {
+            return Err(self.no_savepoint(name));
+        };
         // RELEASE keeps the work since the savepoint, just discards the
         // bookmark plus everything nested under it.
         state.savepoints.truncate(pos);
@@ -1533,12 +1533,7 @@ impl crate::Engine {
         self.withdraw_session_table_locks(in_tx);
         self.clear_epq_after_failed_wait(in_tx.then_some(tx));
         self.end_waiting_statement();
-        if self.sess().speaks_mysql {
-            return;
-        }
-        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
-            st.aborted = true;
-        }
+        self.fail_transaction(tx);
     }
 }
 

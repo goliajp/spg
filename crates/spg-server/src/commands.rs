@@ -98,10 +98,12 @@ pub(crate) fn render_stats(state: &ServerState) -> std::io::Result<String> {
 /// v4.25: parse `BACKUP TO '<path>'` and
 /// `BACKUP TO '<path>' INCREMENTAL SINCE <n>` from the raw SQL
 /// text. Returns None if the statement isn't a backup. Preserves
-/// the path's original case (the lowercased form is only used to
-/// recognise keywords).
+/// the path's original case (the lowercased form is only used to recognise keywords).
 pub(crate) fn parse_backup_intent(sql: &str) -> Option<BackupIntent> {
-    let trimmed = sql.trim().trim_end_matches(';').trim();
+    let trimmed = spg_sql::tx_control::statement_text(sql)
+        .trim()
+        .trim_end_matches(';')
+        .trim();
     let lower = trimmed.to_ascii_lowercase();
     let after_prefix = lower
         .strip_prefix("backup ")?
@@ -139,7 +141,10 @@ pub(crate) enum BackupIntent {
 /// operation always means the same thing: snapshot the engine,
 /// write the manifest, truncate the WAL.
 pub(crate) fn parse_checkpoint_intent(sql: &str) -> bool {
-    let trimmed = sql.trim().trim_end_matches(';').trim();
+    let trimmed = spg_sql::tx_control::statement_text(sql)
+        .trim()
+        .trim_end_matches(';')
+        .trim();
     trimmed.eq_ignore_ascii_case("checkpoint")
 }
 
@@ -147,16 +152,14 @@ pub(crate) fn parse_checkpoint_intent(sql: &str) -> bool {
 /// `db_path`, an updated manifest to the sibling
 /// `<db>.spg/manifest.v10`, and truncates the WAL file to 0 bytes.
 /// The next boot loads the manifest, preloads every cold segment,
-/// and starts WAL replay from byte 0 (which is now empty until the
-/// next post-checkpoint write).
+/// and starts WAL replay from byte 0 (which is now empty until the next post-checkpoint write).
 ///
 /// Single-fsync semantics: snapshot → manifest → WAL truncate is a
 /// strict order. A crash between any two of those leaves the
 /// system in a state the boot path can detect (snapshot CRC vs
 /// manifest's `catalog_crc32`) and falls back to legacy
 /// snapshot+WAL-from-0 replay. v5.3.x intentionally doesn't add a
-/// CHECKPOINT WAL record; v5.4 manifest-with-WAL-coordination is
-/// a separate trigger.
+/// CHECKPOINT WAL record; v5.4 manifest-with-WAL-coordination is a separate trigger.
 pub(crate) fn run_checkpoint_command(
     stream: &mut TcpStream,
     state: &ServerState,
@@ -235,8 +238,7 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     //   4. the manifest pairs the snapshot with the new file from its start.
     //
     // The two WAL locks are taken in the order `wal_flush_to` takes them;
-    // the engine lock keeps statements out, the WAL mutex the flusher's
-    // durability markers.
+    // the engine lock keeps statements out, the WAL mutex the flusher's durability markers.
     let mut durable = state
         .wal_durable
         .lock()
@@ -307,7 +309,10 @@ fn crash_here(state: &ServerState, step: u64) {
 /// SQL form takes no arguments; a future v6.7.x can extend with
 /// `WHERE` predicates (currently STABILITY carve-out).
 pub(crate) fn parse_compact_cold_segments_intent(sql: &str) -> bool {
-    let trimmed = sql.trim().trim_end_matches(';').trim();
+    let trimmed = spg_sql::tx_control::statement_text(sql)
+        .trim()
+        .trim_end_matches(';')
+        .trim();
     let mut parts = trimmed.split_whitespace();
     matches!(parts.next(), Some(w) if w.eq_ignore_ascii_case("compact"))
         && matches!(parts.next(), Some(w) if w.eq_ignore_ascii_case("cold"))
@@ -328,13 +333,11 @@ pub(crate) fn compaction_target_bytes() -> u64 {
 }
 
 /// v6.7.3 — `COMPACT COLD SEGMENTS` handler. Takes the engine
-/// write lock, runs `Engine::compact_cold_segments_with_target`,
-/// persists each merged segment to
+/// write lock, runs `Engine::compact_cold_segments_with_target`, persists each merged segment to
 /// `<db>.spg/segments/seg_<merged_id>.spg`, and updates
 /// `cold_segment_paths` (remove sources, add merged) so the next
 /// CHECKPOINT writes a manifest that no longer lists the retired
-/// sources. Returns one `CommandComplete` carrying the count of
-/// merges that ran.
+/// sources. Returns one `CommandComplete` carrying the count of merges that ran.
 pub(crate) fn run_compact_cold_segments_command(
     stream: &mut TcpStream,
     state: &ServerState,
@@ -367,8 +370,7 @@ pub(crate) fn run_compact_cold_segments_command(
     // path map. A persist failure is logged + reported but doesn't
     // roll back the in-memory swap — the in-memory state is the
     // source of truth until the next CHECKPOINT writes a manifest,
-    // and the legacy SPG_PRELOAD_COLD_SEGMENT path can pick up
-    // anything the manifest path missed.
+    // and the legacy SPG_PRELOAD_COLD_SEGMENT path can pick up anything the manifest path missed.
     if let Some(db_path) = state.db_path.as_deref() {
         for (_tname, _iname, report) in &reports {
             let Some(merged_id) = report.merged_segment_id else {
@@ -404,8 +406,7 @@ pub(crate) fn run_compact_cold_segments_command(
 /// v6.7.3 — write a compaction-merged segment to
 /// `<parent>/<db_stem>.spg/segments/seg_<merged_id>.spg` via the
 /// same tmp+rename atomicity that `freezer::persist_segment` uses.
-/// Honours the v6.6.2 segment v2-envelope compression knob
-/// (`SPG_SEGMENT_COMPRESSION`).
+/// Honours the v6.6.2 segment v2-envelope compression knob (`SPG_SEGMENT_COMPRESSION`).
 pub(crate) fn persist_compact_merged_segment(
     db_path: &Path,
     merged_id: u32,

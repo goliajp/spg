@@ -51,6 +51,7 @@ mod wal_file;
 mod wal_session;
 mod wire;
 
+use spg_sql::tx_control::{TxControl, tx_control};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -218,17 +219,8 @@ pub(crate) fn lock_wait_backoff(attempt: u32) {
 /// not try them in a read section first. Everything else is tried there,
 /// and the engine sends back what it cannot run there.
 pub(crate) fn statement_ends_a_transaction(sql: &str) -> bool {
-    let mut words = sql
-        .split(|c: char| c.is_ascii_whitespace() || c == ';' || c == '(')
-        .filter(|w| !w.is_empty());
-    let first = words.next().unwrap_or("");
-    if first.eq_ignore_ascii_case("rollback") {
-        // `ROLLBACK [WORK | TRANSACTION] TO [SAVEPOINT] name`
-        return !words.take(2).any(|w| w.eq_ignore_ascii_case("to"));
-    }
-    ["commit", "end", "abort", "prepare"]
-        .iter()
-        .any(|w| first.eq_ignore_ascii_case(w))
+    tx_control(sql).is_some_and(TxControl::ends)
+        || spg_sql::tx_control::head_word(sql).eq_ignore_ascii_case("prepare")
 }
 
 /// 9.2.0 (N4c) — `COMMIT` / `END`: under a host that splits it, an
@@ -236,11 +228,7 @@ pub(crate) fn statement_ends_a_transaction(sql: &str) -> bool {
 /// statement of the transaction (`Engine::request_split_commit`); the
 /// engine sends back one that must run alone.
 pub(crate) fn statement_commits(sql: &str) -> bool {
-    let first = sql
-        .split(|c: char| c.is_ascii_whitespace() || c == ';')
-        .find(|w| !w.is_empty())
-        .unwrap_or("");
-    first.eq_ignore_ascii_case("commit") || first.eq_ignore_ascii_case("end")
+    matches!(tx_control(sql), Some(TxControl::Commit { .. }))
 }
 
 /// 9.2.0 — a statement failed while this host waited to run it again (a
@@ -589,10 +577,7 @@ pub(crate) struct ConnState {
 /// 9.0.5 — which end of a transaction a statement is, for the WAL.
 ///
 /// Text, not the AST: this runs per statement on the connection's
-/// thread, and the parse has already happened upstream. The first word
-/// is what PostgreSQL's own `BEGIN` / `COMMIT` / `END` / `ROLLBACK`
-/// spellings differ in; `ROLLBACK TO SAVEPOINT` is deliberately NOT a
-/// close, because the transaction it names is still open.
+/// thread, and recovery has only the text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TxEdge {
     Opens,
@@ -601,21 +586,9 @@ pub(crate) enum TxEdge {
 }
 
 pub(crate) fn wal_tx_edge(sql: &str) -> TxEdge {
-    let lower = sql.trim_start().to_ascii_lowercase();
-    let mut words = lower.split(|c: char| c.is_whitespace() || c == ';' || c == '(');
-    let first = words.next().unwrap_or("");
-    match first {
-        "begin" | "start" => TxEdge::Opens,
-        "commit" | "end" | "abort" => TxEdge::Closes,
-        "rollback" => {
-            // `ROLLBACK TO [SAVEPOINT] x` unwinds to a savepoint and
-            // leaves the transaction open.
-            if words.find(|w| !w.is_empty()) == Some("to") {
-                TxEdge::Neither
-            } else {
-                TxEdge::Closes
-            }
-        }
+    match tx_control(sql) {
+        Some(TxControl::Begin) => TxEdge::Opens,
+        Some(c) if c.ends() => TxEdge::Closes,
         _ => TxEdge::Neither,
     }
 }
@@ -642,7 +615,7 @@ mod tx_edge_tests {
         ] {
             assert!(opens(s), "{s:?} opens a transaction");
         }
-        for s in ["COMMIT", "commit;", "END", "END WORK", "ROLLBACK", "ABORT"] {
+        for s in ["COMMIT", "commit;", "END WORK", "/* c */ ROLLBACK", "ABORT"] {
             assert!(closes(s), "{s:?} closes one");
         }
         // These leave the transaction open, so the deferred BEGIN must
@@ -3564,7 +3537,7 @@ fn current_role(role: Option<Role>) -> Role {
 /// would have been allowed to run, so we're conservative: only
 /// match when both keywords are present in the expected order.
 fn sql_is_user_mgmt(sql: &str) -> bool {
-    let lower = sql.trim_start().to_ascii_lowercase();
+    let lower = spg_sql::tx_control::statement_text(sql).to_ascii_lowercase();
     (lower.starts_with("create ") && lower["create ".len()..].trim_start().starts_with("user"))
         || (lower.starts_with("drop ") && lower["drop ".len()..].trim_start().starts_with("user"))
 }
@@ -3602,12 +3575,7 @@ pub(crate) fn rows_are_logged(sql: &str) -> bool {
 }
 
 pub(crate) fn sql_is_dmlish(sql: &str) -> bool {
-    let verb = sql
-        .trim_start()
-        .split_ascii_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let verb = spg_sql::tx_control::head_word(sql).to_ascii_lowercase();
     match verb.as_str() {
         "insert" | "update" | "delete" | "merge" => true,
         "with" => {
@@ -3621,15 +3589,7 @@ pub(crate) fn sql_is_dmlish(sql: &str) -> bool {
 }
 
 fn sql_is_tx_control(sql: &str) -> bool {
-    let lower = sql.trim_start().to_ascii_lowercase();
-    let first_word = lower
-        .split(|c: char| c.is_whitespace() || c == ';')
-        .next()
-        .unwrap_or("");
-    matches!(
-        first_word,
-        "begin" | "start" | "commit" | "rollback" | "savepoint" | "release" | "end"
-    )
+    tx_control(sql).is_some()
 }
 
 /// True for statements that mutate no engine state — exactly the set
@@ -3639,26 +3599,9 @@ fn sql_is_tx_control(sql: &str) -> bool {
 /// path and engine returns `WriteRequired` if wrong — caller falls
 /// back. False negatives are fine (cost: one extra write lock).
 fn sql_is_read_only(sql: &str) -> bool {
-    let bytes = sql.as_bytes();
-    let mut i = 0;
-    while i < bytes.len()
-        && (bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n' || bytes[i] == b'\r')
-    {
-        i += 1;
-    }
-    let start = i;
-    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
-        i += 1;
-    }
-    let kw = &bytes[start..i];
-    matches!(kw.len(), 4 | 6) && {
-        let mut lower = [0u8; 6];
-        for (k, b) in kw.iter().enumerate() {
-            lower[k] = b.to_ascii_lowercase();
-        }
-        let s = &lower[..kw.len()];
-        (s == b"select" || s == b"show") && !select_writes_into(bytes)
-    }
+    let head = spg_sql::tx_control::head_word(sql);
+    (head.eq_ignore_ascii_case("select") || head.eq_ignore_ascii_case("show"))
+        && !select_writes_into(sql.as_bytes())
 }
 
 /// v7.38.19 — `SELECT … INTO t` starts with `SELECT` and creates a
@@ -3729,13 +3672,13 @@ pub(crate) fn wal_level_label(v: u8) -> &'static str {
 
 /// v6.1.8 — cheap prefix-match for `SET effective_wal_level`.
 fn sql_looks_like_set_wal_level(sql: &str) -> bool {
-    let trimmed = sql.trim_start().to_ascii_lowercase();
+    let trimmed = spg_sql::tx_control::statement_text(sql).to_ascii_lowercase();
     trimmed.starts_with("set effective_wal_level")
 }
 
 /// v6.1.8 — cheap prefix-match for `SHOW effective_wal_level`.
 fn sql_looks_like_show_wal_level(sql: &str) -> bool {
-    let trimmed = sql.trim_start().to_ascii_lowercase();
+    let trimmed = spg_sql::tx_control::statement_text(sql).to_ascii_lowercase();
     trimmed == "show effective_wal_level"
         || trimmed.starts_with("show effective_wal_level ")
         || trimmed.starts_with("show effective_wal_level;")
@@ -3812,7 +3755,7 @@ fn handle_show_wal_level(stream: &mut TcpStream, state: &Arc<ServerState>) -> st
 /// intercept only re-parses the SQL when this returns true, so
 /// the cost on every non-WAIT query is a tiny first-word scan.
 fn sql_looks_like_wait_for(sql: &str) -> bool {
-    let trimmed = sql.trim_start();
+    let trimmed = spg_sql::tx_control::statement_text(sql);
     if trimmed.len() < 4 {
         return false;
     }

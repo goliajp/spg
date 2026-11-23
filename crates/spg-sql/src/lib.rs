@@ -23,6 +23,7 @@ pub mod namespace;
 pub mod parser;
 mod plpgsql_jumps;
 pub mod plpgsql_scope;
+pub mod tx_control;
 
 /// v7.12.4 — convenience re-export of the PL/pgSQL body parser.
 /// Used by the engine-side trigger executor to lazy-re-parse the

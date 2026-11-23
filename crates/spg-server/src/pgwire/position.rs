@@ -235,8 +235,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 }
                 // a CALL that names no procedure: at the procedure's name (a
                 // DROP, a utility statement, has no position)
-                let call = sql
-                    .trim_start()
+                let call = spg_sql::tx_control::statement_text(sql)
                     .get(..4)
                     .is_some_and(|w| w.eq_ignore_ascii_case("call"));
                 if call

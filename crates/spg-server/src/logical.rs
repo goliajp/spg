@@ -345,7 +345,7 @@ fn outside_tx(s: u32, raw: &[u8]) -> std::io::Result<Vec<u8>> {
 
 /// `SET` / `RESET` — a statement that changes its session and no data.
 fn is_session_setting(sql: &str) -> bool {
-    let first = sql.split_ascii_whitespace().next().unwrap_or("");
+    let first = spg_sql::tx_control::head_word(sql);
     first.eq_ignore_ascii_case("set")
         || first.eq_ignore_ascii_case("reset")
         || set_config_args(sql).is_some()
@@ -365,10 +365,6 @@ fn set_config_args(sql: &str) -> Option<Vec<String>> {
 }
 
 fn is_rollback(sql: &str) -> bool {
-    let first = sql
-        .trim_start()
-        .split(|c: char| c.is_ascii_whitespace() || c == ';')
-        .next()
-        .unwrap_or("");
-    first.eq_ignore_ascii_case("rollback") || first.eq_ignore_ascii_case("abort")
+    let c = spg_sql::tx_control::tx_control(sql);
+    matches!(c, Some(spg_sql::tx_control::TxControl::Rollback { .. }))
 }

@@ -1,0 +1,108 @@
+//! Transaction control outside the block it needs, and `AND CHAIN`.
+
+use alloc::borrow::Cow;
+use alloc::format;
+use alloc::string::String;
+
+use spg_sql::ast::{Statement, TransactionModes};
+
+use crate::{CancelToken, Engine, EngineError, QueryResult, TxId};
+
+fn raised(sqlstate: &'static str, message: String) -> EngineError {
+    EngineError::Raised {
+        sqlstate: Cow::Borrowed(sqlstate),
+        message,
+    }
+}
+
+impl Engine {
+    /// The transaction block `command` runs in; refused outside one, the
+    /// block a host opened around a script included.
+    pub(crate) fn block_for(&self, command: &str) -> Result<TxId, EngineError> {
+        self.own_open_tx()
+            .filter(|tx| !self.tx_is_implicit(*tx))
+            .ok_or_else(|| {
+                raised(
+                    "25P01",
+                    format!("{command} can only be used in transaction blocks"),
+                )
+            })
+    }
+
+    /// The transaction block a savepoint command about `name` runs in.
+    /// `None` when there is nothing to do: MySQL takes a SAVEPOINT outside
+    /// a transaction, and forgets it at once.
+    pub(super) fn savepoint_block(
+        &self,
+        command: &str,
+        name: &str,
+    ) -> Result<Option<TxId>, EngineError> {
+        if !self.in_mysql_dialect() {
+            return self.block_for(command).map(Some);
+        }
+        match self.own_open_tx() {
+            None if command != "SAVEPOINT" => Err(self.no_savepoint(name)),
+            tx => Ok(tx),
+        }
+    }
+
+    pub(super) fn no_savepoint(&self, name: &str) -> EngineError {
+        if self.in_mysql_dialect() {
+            return raised("42000", format!("SAVEPOINT {name} does not exist"));
+        }
+        raised("3B001", format!("savepoint \"{name}\" does not exist"))
+    }
+
+    /// The modes the transaction `AND CHAIN` begins takes over.
+    ///
+    /// # Errors
+    /// Outside a transaction block, as PostgreSQL; MySQL begins one there.
+    pub fn chained_modes(&self, commit: bool) -> Result<TransactionModes, EngineError> {
+        if self.in_mysql_dialect() && self.own_open_tx().is_none() {
+            return Ok(TransactionModes::default());
+        }
+        let command = if commit {
+            "COMMIT AND CHAIN"
+        } else {
+            "ROLLBACK AND CHAIN"
+        };
+        self.block_for(command)?;
+        let s = self.sess();
+        Ok(TransactionModes {
+            isolation: Some(s.current_isolation_level),
+            read_only: Some(s.current_tx_read_only),
+            deferrable: Some(s.current_tx_deferrable),
+        })
+    }
+
+    /// `COMMIT AND CHAIN` / `ROLLBACK AND CHAIN`, for a host that runs it
+    /// as one statement.
+    pub(crate) fn end_and_chain(
+        &mut self,
+        commit: bool,
+        cancel: CancelToken<'_>,
+    ) -> Result<QueryResult, EngineError> {
+        let modes = self.chained_modes(commit)?;
+        let end = if commit {
+            Statement::Commit
+        } else {
+            Statement::Rollback
+        };
+        let done = self.execute_stmt_unsurfaced(end, cancel)?;
+        let ran_as_rollback = self.ran_as_rollback;
+        self.execute_stmt_unsurfaced(Statement::Begin(modes), cancel)?;
+        self.ran_as_rollback = ran_as_rollback;
+        Ok(done)
+    }
+
+    /// A statement of the block `tx`, if one is open, failed before the
+    /// engine ran it: it did not parse, or its values did not. PostgreSQL
+    /// aborts the block; MySQL fails the statement alone.
+    pub fn fail_transaction(&mut self, tx: TxId) {
+        if !self.in_mysql_dialect()
+            && let Some(st) = self.tx_catalogs.get_mut(&tx)
+        {
+            st.aborted = true;
+        }
+    }
+}
