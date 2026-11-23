@@ -1048,14 +1048,14 @@ impl Engine {
                 "__spg_pg_stats" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_stats(
                         self.active_catalog(),
-                        &self.world.statistics,
+                        &self.seen_statistics(),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_statistic" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_statistic(
                         self.active_catalog(),
-                        &self.world.statistics,
+                        &self.seen_statistics(),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }

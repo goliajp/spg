@@ -58,6 +58,7 @@ fn pg_statistic_lists_one_row_per_column() {
         "un-analysed columns must not appear in pg_statistic, got {}",
         before_rows.len()
     );
+    e.execute("INSERT INTO t DEFAULT VALUES").unwrap();
     e.execute("ANALYZE t").unwrap();
     let r = e.execute("SELECT * FROM pg_catalog.pg_statistic").unwrap();
     let QueryResult::Rows { columns, rows } = r else {

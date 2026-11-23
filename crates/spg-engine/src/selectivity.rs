@@ -1,6 +1,5 @@
 // pedantic doc_markdown flags every bare ident in the comment-as-spec
-// block + several proper nouns; allowing at the module level keeps
-// the spec readable.
+// block + several proper nouns; allowing at the module level keeps the spec readable.
 #![allow(clippy::doc_markdown)]
 
 //! v6.2.2 — selectivity estimation over per-column statistics.
@@ -25,8 +24,7 @@
 //! `O(log n_buckets)` per call. Equality keys off `n_distinct`
 //! when the value lands inside the histogram range; out-of-range
 //! values get an extrapolation cap so OUT-OF-RANGE predicates
-//! don't collapse to zero (which would make the planner pick
-//! degenerate plans like cross-products).
+//! don't collapse to zero (which would make the planner pick degenerate plans like cross-products).
 
 use alloc::string::ToString;
 
@@ -315,6 +313,7 @@ mod tests {
             null_frac: nulls,
             n_distinct: distinct,
             histogram_bounds: bounds,
+            rows: 0,
         }
     }
 
@@ -442,6 +441,7 @@ mod tests {
             null_frac: 0.0,
             n_distinct: 1000,
             histogram_bounds: bounds,
+            rows: 0,
         };
         let est_a = like_prefix(Some(&s), "a");
         let est_z = like_prefix(Some(&s), "z");

@@ -37,7 +37,7 @@ impl Engine {
         // Computed under the catalog borrow, one column at a time from the
         // table's own rows: the sample is positions, not copies, so what
         // is held at once is one column's text forms.
-        let computed: Vec<(String, statistics::ColumnStats)> = {
+        let computed: Option<Vec<(String, statistics::ColumnStats)>> = {
             let table = self
                 .active_catalog()
                 .get_by_key(table_name)
@@ -108,20 +108,28 @@ impl Engine {
                             sampled < row_count,
                         ),
                         histogram_bounds: statistics::build_histogram(&non_null),
+                        rows: row_count as u64,
                     },
                 ));
             }
-            out
+            // an empty table keeps the statistics it had
+            (row_count > 0).then_some(out)
         };
         let Some(key) = statistics::stat_key(self.active_catalog(), table_name) else {
             return Ok(());
         };
         if columns.is_empty() {
-            self.world.statistics.clear_table(&key);
             self.world.statistics.reset_modified(&key);
         }
-        for (column, stats) in computed {
-            self.world.statistics.set(key.clone(), column, stats);
+        if let Some(computed) = computed {
+            self.change_table_statistics(&key, |all| {
+                if columns.is_empty() {
+                    all.clear_table(&key);
+                }
+                for (column, stats) in computed {
+                    all.set(key.clone(), column, stats);
+                }
+            });
         }
         // v6.7.0 — refresh the per-table cold_rows cache (the MAX count of
         // cold locators across the BTree indices), surfaced through

@@ -99,6 +99,8 @@ fn analyze_by_a_bare_name_takes_the_table_the_path_reaches() {
         "CREATE SCHEMA sa",
         "CREATE TABLE public.t (a int)",
         "CREATE TABLE sa.t (b text)",
+        "INSERT INTO public.t VALUES (1)",
+        "INSERT INTO sa.t VALUES ('x')",
         "SET search_path = sa, public",
         "ANALYZE t",
     ] {

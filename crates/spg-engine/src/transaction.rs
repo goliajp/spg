@@ -22,11 +22,9 @@ pub(crate) enum TxStmtClass {
     /// BEGIN / COMMIT / ROLLBACK / savepoints / SET TRANSACTION —
     /// transaction plumbing; neither rebases nor records.
     TxControl,
-    /// Reads and session-local settings: safe to rebase before, no
-    /// write-set impact.
+    /// Reads and session-local settings: safe to rebase before, no write-set impact.
     ReadOnly,
-    /// Row DML against one named table (writable CTEs surface every
-    /// CTE target too).
+    /// Row DML against one named table (writable CTEs surface every CTE target too).
     Dml(Vec<String>),
     /// Everything else (DDL, COPY, unclassified) — poisons the rebase.
     Other,
@@ -167,12 +165,10 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
             None => TxStmtClass::Other,
         },
         // v7.39 (round 495) — the SET family is SESSION state, not catalog
-        // data, so it cannot invalidate a write-set replay and must not
-        // poison the rebase.
+        // data, so it cannot invalidate a write-set replay and must not poison the rebase.
         //
         // Falling to the catch-all made a REPEATABLE READ transaction with a
-        // SET install its shadow wholesale, deleting another session's
-        // commits (`iso_matrix` M5).
+        // SET install its shadow wholesale, deleting another session's commits (`iso_matrix` M5).
         S::SetParameter { .. }
         | S::SetParameterList(_)
         | S::SetUserVars(..)
@@ -215,17 +211,14 @@ pub(crate) struct StatementImage {
 /// rolled back"; the same for `ROLLBACK TO SAVEPOINT`), and keeps it when
 /// the transaction commits. SPG kept it either way: after `SET search_path
 /// = s1; BEGIN; SET search_path = s2; ROLLBACK` it answered `s2` where
-/// PostgreSQL answers `s1`, and the session's later writes went to the
-/// other schema.
+/// PostgreSQL answers `s1`, and the session's later writes went to the other schema.
 ///
 /// Created at the transaction's first change of a setting (or its first
 /// savepoint), so a transaction that changes nothing copies nothing.
-/// MySQL's variables are not transactional, and a MySQL session's changes
-/// are not recorded.
+/// MySQL's variables are not transactional, and a MySQL session's changes are not recorded.
 #[derive(Debug, Clone)]
 pub(crate) struct TxGucs {
-    /// The settings before the transaction changed any: what ROLLBACK
-    /// restores.
+    /// The settings before the transaction changed any: what ROLLBACK restores.
     before: BTreeMap<String, String>,
     /// The settings the transaction's plain `SET`s leave, without its
     /// `SET LOCAL`s: what COMMIT keeps.
@@ -250,8 +243,7 @@ impl Engine {
     }
 
     /// This session's transaction's record of its settings, made now if
-    /// it has none; `None` outside a transaction block and on the MySQL
-    /// dialect.
+    /// it has none; `None` outside a transaction block and on the MySQL dialect.
     fn tx_gucs(&mut self) -> Option<&mut TxGucs> {
         let tx = self.own_open_tx()?;
         if self.in_mysql_dialect() {
@@ -336,8 +328,7 @@ impl Engine {
         }
     }
 
-    /// ROLLBACK (and a COMMIT that fails): the settings before the
-    /// transaction changed any.
+    /// ROLLBACK (and a COMMIT that fails): the settings before the transaction changed any.
     pub(crate) fn rollback_tx_gucs(&mut self, tx_id: TxId) {
         if let Some(g) = self.tx_gucs.remove(&tx_id) {
             self.sess_settings_mut();
@@ -670,6 +661,7 @@ impl Engine {
                 // r196 — the BEGIN-time clone IS the current base.
                 rebased_at_epoch: self.world.commit_epoch,
                 fresh_tables: crate::copy_freeze::FreshTables::default(),
+                statistics: Default::default(),
             },
         );
         self.publish_tx(tx_id);
@@ -723,11 +715,9 @@ impl Engine {
         // SERIALIZABLE was Snapshot Isolation: the write-write check
         // below caught two transactions touching the same row, and
         // nothing caught write skew, where each reads what the other
-        // writes and both commit. A failed COMMIT ends the tx, as PG's
-        // does.
+        // writes and both commit. A failed COMMIT ends the tx, as PG's does.
         if let Some(msg) = self.serializable_read_conflict(tx_id) {
-            // 9.2.0 (N4c) — failing ends the transaction, which takes its
-            // rows back: alone.
+            // 9.2.0 (N4c) — failing ends the transaction, which takes its rows back: alone.
             if self.world.is_shared() {
                 return Err(EngineError::NeedsWriteSection);
             }
@@ -1066,16 +1056,14 @@ impl Engine {
         // `tx_catalogs` map; from the WAL group commit point of
         // view, this thread is now the leader.
         crate::injection_point!("wal_group_commit_leader_chosen", &tx_id);
-        // v7.39 (round 494) — a transaction that changed nothing installs
-        // nothing.
+        // v7.39 (round 494) — a transaction that changed nothing installs nothing.
         //
         // COMMIT replaces the committed catalog with this tx's shadow, and
         // the shadow is a clone taken at BEGIN. Phase E2 folds concurrent
         // commits back in for READ COMMITTED, and Phase E3 merges the
         // write-set for RR/SERIALIZABLE — but E3 is gated on the tx having
         // touched a table, so a READ-ONLY repeatable-read transaction
-        // reached this line and installed its stale clone over everything
-        // committed since it began.
+        // reached this line and installed its stale clone over everything committed since it began.
         //
         // Measured against PG18 over pgwire: session A opens REPEATABLE
         // READ and reads; session B commits an UPDATE; A commits. PG has
@@ -1110,6 +1098,9 @@ impl Engine {
                 None => shadow,
             };
             self.world.users = alloc::sync::Arc::new(merged);
+        }
+        if !state.statistics.is_empty() {
+            state.statistics.apply_to(&mut self.world.statistics);
         }
         let live_counters = self.world.catalog.sequence_counters();
         if state.shadow_dirty {
@@ -1323,7 +1314,10 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        self.with_fresh_tables(|f| f.savepoint(&name));
+        self.with_tx_marks(|f, s| {
+            f.savepoint(&name);
+            s.savepoint(&name);
+        });
         // 9.2.0 (N4) — an in-place transaction marks a savepoint with a
         // writer version of its own: what is written after it carries that
         // version, so ROLLBACK TO takes back exactly that. A name already
@@ -1395,7 +1389,10 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        self.with_fresh_tables(|f| f.rollback_to(name));
+        self.with_tx_marks(|f, s| {
+            f.rollback_to(name);
+            s.rollback_to(name);
+        });
         // one made while the transaction wrote in place, unless a later one
         // on its copy has the name
         let on_copy = self
@@ -1461,7 +1458,10 @@ impl Engine {
         let tx_id = self
             .current_tx
             .ok_or_else(|| EngineError::NoActiveTransaction)?;
-        self.with_fresh_tables(|f| f.release(name));
+        self.with_tx_marks(|f, s| {
+            f.release(name);
+            s.release(name);
+        });
         let on_copy = self
             .tx_catalogs
             .get(&tx_id)

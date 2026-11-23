@@ -82,6 +82,7 @@ mod tests {
             null_frac: 0.0,
             n_distinct: 1,
             histogram_bounds: alloc::vec::Vec::new(),
+            rows: 0,
         };
         stats.set("t".into(), "a".into(), one.clone());
         stats.set("gone".into(), "a".into(), one);

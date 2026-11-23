@@ -22,7 +22,7 @@ impl Engine {
             self.follow_row_type_change(row_type, old, &Change::Drop(col))?;
         }
         if let Some(key) = key {
-            self.world.statistics.drop_column(&key, &name);
+            self.change_table_statistics(&key, |s| s.drop_column(&key, &name));
         }
         if let Some((table, col)) = noted {
             self.active_catalog_mut().drop_column_comment(table, &col);
@@ -54,7 +54,7 @@ impl Engine {
             self.follow_row_type_change(row_type, def, &Change::Rename(col, &renamed))?;
         }
         if let Some(key) = key {
-            self.world.statistics.rename_column(&key, &from, &to);
+            self.change_table_statistics(&key, |s| s.rename_column(&key, &from, &to));
         }
         if let Some((table, col)) = noted {
             let renamed = self.column_of(tbl, &to).map_or(to, |(_, c)| c);

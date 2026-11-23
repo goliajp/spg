@@ -29,13 +29,13 @@ fn what_came_before_a_refused_list_stays_done() {
     ] {
         ok(&mut s, sql);
     }
-    // a missing name fails before any work, and a block goes whole
+    // a missing name fails before any work; a block reports what it analysed, rolled back or not
     err(&mut s, "ANALYZE vd, nosuch, va (nope)");
     err(&mut s, "ANALYZE va (nope), vd");
     ok(&mut s, "BEGIN");
     err(&mut s, "ANALYZE vg, va (nope)");
     ok(&mut s, "ROLLBACK");
-    assert_eq!(one(&mut s, ANALYZED), "NULL");
+    assert_eq!(one(&mut s, ANALYZED), "vg");
     ok(&mut s, "DROP TABLE vg");
     let e = err(&mut s, "/* c */ ANALYZE \"V c\" (b), va (nope), vd");
     assert!(

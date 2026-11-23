@@ -1003,8 +1003,7 @@ struct TxState {
     row_redo: bool,
     /// 9.2.0 (N4) — the transaction writes its row versions into the
     /// committed tables, hidden from others by its writer versions being in
-    /// flight, instead of into a copy of the database (`catalog` is then
-    /// empty). See `in_place`.
+    /// flight, instead of into a copy of the database (`catalog` is then empty). See `in_place`.
     in_place: bool,
     /// 9.2.0 (N4) — for an in-place transaction, its open savepoints, each
     /// with the writer version its writes carry, innermost last.
@@ -1024,6 +1023,7 @@ struct TxState {
         alloc::collections::BTreeMap<(String, Vec<usize>), alloc::collections::BTreeSet<String>>,
     /// the tables COPY FREEZE may load (see `copy_freeze`)
     fresh_tables: copy_freeze::FreshTables,
+    statistics: statistics::in_transaction::TxStatistics,
 }
 
 /// A frozen read-only view of the engine's committed state, from
@@ -1039,8 +1039,7 @@ pub struct CatalogSnapshot {
 }
 
 /// One row of MySQL's diagnostics area, as `SHOW WARNINGS` returns it, with
-/// MySQL 9.7.2's own errnos (`1265` a truncated value, `1366` a non-integer
-/// for an integer column).
+/// MySQL 9.7.2's own errnos (`1265` a truncated value, `1366` a non-integer for an integer column).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MysqlWarning {
     /// `Warning`, `Error` or `Note` — the `Level` column.
@@ -1407,6 +1406,7 @@ pub(crate) struct MaintenanceStats {
     pub(crate) total_autoanalyze_us: u64,
     /// An operator's VACUUM; the daemon's stamp lives on the table.
     pub(crate) last_vacuum_us: Option<i64>,
+    pub(crate) last_analyze_us: Option<i64>,
     pub(crate) mod_since_analyze: u64,
     pub(crate) ins_since_vacuum: u64,
 }

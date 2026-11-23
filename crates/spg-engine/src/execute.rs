@@ -493,7 +493,7 @@ impl Engine {
             reorder::reorder_joins_with(
                 s,
                 &self.world.catalog,
-                &self.world.statistics,
+                &self.seen_statistics(),
                 self.env_cfg.plan_deterministic,
             );
         }
@@ -544,8 +544,8 @@ impl Engine {
         }
     }
 
-    /// 9.0.5 — one ANALYZE over `table` finished.
-    pub(crate) fn note_analyze(&mut self, table: &str, took_us: u64, auto: bool, whole: bool) {
+    /// 9.0.5 — an ANALYZE over `table` finished, rolled back or not later.
+    pub(crate) fn note_analyze(&mut self, table: &str, at_us: Option<i64>, whole: bool) {
         let mut maintenance = self.shared.table_maintenance_stats.lock();
         let m = maintenance
             .entry(alloc::string::String::from(table))
@@ -554,13 +554,8 @@ impl Engine {
         if whole {
             m.mod_since_analyze = 0;
         }
-        if auto {
-            m.autoanalyze_count = m.autoanalyze_count.saturating_add(1);
-            m.total_autoanalyze_us = m.total_autoanalyze_us.saturating_add(took_us);
-        } else {
-            m.analyze_count = m.analyze_count.saturating_add(1);
-            m.total_analyze_us = m.total_analyze_us.saturating_add(took_us);
-        }
+        m.analyze_count = m.analyze_count.saturating_add(1);
+        m.last_analyze_us = at_us.or(m.last_analyze_us);
     }
 
     /// v6.3.0 — `prepare`, through the plan cache: a hit skips the parse and the join

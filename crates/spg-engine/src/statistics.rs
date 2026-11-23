@@ -28,8 +28,13 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+mod codec;
+use codec::{read_bytes, read_str, read_u16, read_u64, write_str};
+pub(crate) mod in_transaction;
 mod keys;
+mod shown;
 pub use keys::{stat_key, table_of};
+pub(crate) use shown::shown_n_distinct;
 
 /// Per-column statistics computed by ANALYZE. See module docs.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +54,8 @@ pub struct ColumnStats {
     /// shortest-round-trip, DATE/TIMESTAMP ISO. Empty for an
     /// all-NULL column.
     pub histogram_bounds: Vec<String>,
+    /// The rows the table had; 0 when an image written before 9.2 says.
+    pub rows: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -173,6 +180,7 @@ impl Statistics {
     ///     for each bound: [u16 b_len][b bytes]
     ///   [u16 num_modified_entries]
     ///   for each: [u16 t_len][t bytes][u64 modified_count]
+    ///   for each column, in order: [u64 rows], absent before 9.2
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(2 + self.inner.len() * 32);
         let n = u16::try_from(self.inner.len()).expect("≤ 65,535 column-stats rows");
@@ -194,6 +202,9 @@ impl Statistics {
         for (table, count) in &self.modified_since {
             write_str(&mut out, table);
             out.extend_from_slice(&count.to_le_bytes());
+        }
+        for stats in self.inner.values() {
+            out.extend_from_slice(&stats.rows.to_le_bytes());
         }
         out
     }
@@ -224,6 +235,7 @@ impl Statistics {
                         null_frac,
                         n_distinct,
                         histogram_bounds: bounds,
+                        rows: 0,
                     },
                 )
                 .is_some()
@@ -239,6 +251,11 @@ impl Statistics {
             let table = read_str(buf, &mut p)?;
             let count = read_u64(buf, &mut p)?;
             modified_since.insert(table, count);
+        }
+        if p != buf.len() {
+            for stats in inner.values_mut() {
+                stats.rows = read_u64(buf, &mut p)?;
+            }
         }
         if p != buf.len() {
             return Err(StatisticsError::Corrupt(alloc::format!(
@@ -309,44 +326,6 @@ pub fn estimate_n_distinct(sorted_values: &[String]) -> u64 {
     count
 }
 
-// ── byte-codec helpers ──────────────────────────────────────────
-
-fn write_str(out: &mut Vec<u8>, s: &str) {
-    let n = u16::try_from(s.len()).expect("table / column / bound names ≤ 65,535 bytes");
-    out.extend_from_slice(&n.to_le_bytes());
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn read_bytes<'a>(buf: &'a [u8], p: &mut usize, n: usize) -> Result<&'a [u8], StatisticsError> {
-    let slice = buf
-        .get(*p..*p + n)
-        .ok_or_else(|| StatisticsError::Corrupt(alloc::format!("short read ({n} bytes)")))?;
-    *p += n;
-    Ok(slice)
-}
-
-fn read_u16(buf: &[u8], p: &mut usize) -> Result<u16, StatisticsError> {
-    let bytes = read_bytes(buf, p, 2)?;
-    Ok(u16::from_le_bytes(bytes.try_into().map_err(|_| {
-        StatisticsError::Corrupt("u16 slice".to_string())
-    })?))
-}
-
-fn read_u64(buf: &[u8], p: &mut usize) -> Result<u64, StatisticsError> {
-    let bytes = read_bytes(buf, p, 8)?;
-    Ok(u64::from_le_bytes(bytes.try_into().map_err(|_| {
-        StatisticsError::Corrupt("u64 slice".to_string())
-    })?))
-}
-
-fn read_str(buf: &[u8], p: &mut usize) -> Result<String, StatisticsError> {
-    let n = read_u16(buf, p)? as usize;
-    let slice = read_bytes(buf, p, n)?;
-    core::str::from_utf8(slice)
-        .map(ToString::to_string)
-        .map_err(|e| StatisticsError::Corrupt(alloc::format!("non-UTF-8 str: {e}")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,6 +335,7 @@ mod tests {
             null_frac,
             n_distinct,
             histogram_bounds: bounds.iter().map(|s| s.to_string()).collect(),
+            rows: 0,
         }
     }
 

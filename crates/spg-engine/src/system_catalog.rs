@@ -2069,18 +2069,13 @@ pub(crate) fn synth_pg_stats(
         let Some(t) = cat.get_by_key(&key) else {
             continue;
         };
-        let row_count = t.live_row_count() as usize;
         let sk = crate::statistics::stat_key(cat, &key).expect("a table has an OID");
         #[allow(clippy::cast_precision_loss)]
         for col in &t.schema().columns {
             let Some(cs) = stats.get(&sk, &col.name) else {
                 continue;
             };
-            let distinct = if row_count > 0 && cs.n_distinct as usize == row_count {
-                -1.0
-            } else {
-                cs.n_distinct as f64
-            };
+            let distinct = crate::statistics::shown_n_distinct(cs);
             // The histogram SPG really has, rendered as PG renders it.
             let bounds = if cs.histogram_bounds.is_empty() {
                 Value::Null
@@ -2094,7 +2089,7 @@ pub(crate) fn synth_pg_stats(
                 Value::Bool(false),
                 Value::Real(cs.null_frac), // null_frac
                 Value::Int(0),
-                Value::Real(distinct as f32), // n_distinct
+                Value::Real(distinct), // n_distinct
                 Value::Null,
                 Value::Null,
                 bounds,
@@ -2156,19 +2151,14 @@ pub(crate) fn synth_pg_statistic(
                 continue;
             };
             let attnum = t.schema().attnum_of(i);
-            let row_count = t.live_row_count() as usize;
-            let distinct = if row_count > 0 && cs.n_distinct as usize == row_count {
-                -1.0
-            } else {
-                cs.n_distinct as f64
-            };
+            let distinct = crate::statistics::shown_n_distinct(cs);
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(starelid),
                 Value::SmallInt(attnum),
                 Value::Bool(false),
                 Value::Real(cs.null_frac), // stanullfrac
                 Value::Int(0),
-                Value::Real(distinct as f32), // stadistinct
+                Value::Real(distinct), // stadistinct
             ]));
         }
     }
@@ -2814,12 +2804,8 @@ pub(crate) fn synth_pg_stat_user_tables(
             // manual vacuum was reported as the daemon's work and this column was NULL whatever
             // anyone did. SPG runs no autoanalyze daemon, so that one stays NULL.
             m.last_vacuum_us.map_or(Value::Null, Value::Timestamp),
-            t.maintenance_stamps()
-                .0
-                .map_or(Value::Null, Value::Timestamp),
-            t.maintenance_stamps()
-                .1
-                .map_or(Value::Null, Value::Timestamp),
+            t.last_autovacuum().map_or(Value::Null, Value::Timestamp),
+            m.last_analyze_us.map_or(Value::Null, Value::Timestamp),
             Value::Null, // last_autoanalyze
             big(m.vacuum_count),
             big(m.autovacuum_count),

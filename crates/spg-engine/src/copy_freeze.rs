@@ -9,6 +9,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::statistics::in_transaction::TxStatistics;
 use crate::{Engine, EngineError};
 
 /// Which subtransaction made each table new, by OID. Subtransactions are
@@ -76,10 +77,10 @@ fn refused(sqlstate: &'static str, message: &str) -> EngineError {
 }
 
 impl Engine {
-    /// Apply a savepoint command to this transaction's record.
-    pub(crate) fn with_fresh_tables(&mut self, f: impl FnOnce(&mut FreshTables)) {
+    /// Apply a savepoint command to this transaction's records.
+    pub(crate) fn with_tx_marks(&mut self, f: impl FnOnce(&mut FreshTables, &mut TxStatistics)) {
         if let Some(st) = self.current_tx.and_then(|tx| self.tx_catalogs.get_mut(&tx)) {
-            f(&mut st.fresh_tables);
+            f(&mut st.fresh_tables, &mut st.statistics);
         }
     }
 
@@ -91,7 +92,7 @@ impl Engine {
         let Some(oid) = oid.and_then(|k| cat.oid_of(spg_storage::OidClass::Table, k)) else {
             return;
         };
-        self.with_fresh_tables(|f| {
+        self.with_tx_marks(|f, _| {
             let now = Some(f.current());
             let (c, r) = f.marks.entry(oid).or_default();
             *(if created { c } else { r }) = now;

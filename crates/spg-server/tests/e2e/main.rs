@@ -957,6 +957,7 @@ mod e2e_two_tier_server;
 #[allow(unused_mut, unused_variables)]
 mod e2e_tx;
 mod e2e_tx_single_fsync_round177;
+mod e2e_tx_statistics_920;
 mod e2e_type_acls_920;
 mod e2e_type_casts_on_read_920;
 mod e2e_type_drop_readers_920;

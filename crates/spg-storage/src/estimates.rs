@@ -53,19 +53,14 @@ impl Table {
         &mut self.estimates
     }
 
-    /// When this table was last analyzed and vacuumed by the daemon, for
-    /// pg_stat_user_tables (`(last_autovacuum_us, last_analyze_us)`).
+    /// When the daemon last vacuumed this table, in Unix microseconds.
     #[must_use]
-    pub fn maintenance_stamps(&self) -> (Option<i64>, Option<i64>) {
-        (self.last_autovacuum_us, self.last_analyze_us)
+    pub fn last_autovacuum(&self) -> Option<i64> {
+        self.last_autovacuum_us
     }
 
     pub fn stamp_autovacuum(&mut self, unix_us: i64) {
         self.last_autovacuum_us = Some(unix_us);
-    }
-
-    pub fn stamp_analyze(&mut self, unix_us: i64) {
-        self.last_analyze_us = Some(unix_us);
     }
 
     /// Rows no committed deletion has removed.

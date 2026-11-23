@@ -26,7 +26,6 @@ impl Table {
             stat_tup_del: 0,
             scan_stats: crate::ScanStats::default(),
             last_autovacuum_us: None,
-            last_analyze_us: None,
             indices: Vec::new(),
             hot_bytes: 0,
             cold_row_count: 0,
