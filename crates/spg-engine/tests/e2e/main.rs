@@ -235,6 +235,7 @@ mod e2e_correlated_bare_name_round545;
 mod e2e_correlated_derived_round530;
 mod e2e_correlated_exists_round596;
 mod e2e_correlated_subquery_batch;
+mod e2e_correlated_vectors_920;
 mod e2e_correlation_into_from_round532;
 mod e2e_cot_log2;
 mod e2e_count_short_circuit;

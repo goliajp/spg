@@ -6,8 +6,7 @@
 //! plus the timestamp / numeric rendering helpers used to make values
 //! round-trip through `Literal`), and column-reference rewriting
 //! (rewrite_column_in_source / rewrite_column_in_expr). Free functions;
-//! the prepare/bind and view-expansion paths in the crate root and
-//! `dml.rs` / `ddl.rs` drive them.
+//! the prepare/bind and view-expansion paths in the crate root and `dml.rs` / `ddl.rs` drive them.
 
 use alloc::string::{String, ToString};
 
@@ -73,6 +72,9 @@ pub(crate) fn value_to_literal_expr_typed(
         }
     };
     match (&v, declared) {
+        // a catalog vector subscripts from 0, which an `oid[]` would not
+        (Value::OidVector(_), _) => return Ok(cast_to(&v, "oidvector", None)),
+        (Value::Int2Vector(_), _) => return Ok(cast_to(&v, "int2vector", None)),
         // The zone. `Value::Timestamp` is what both types hold.
         (Value::Timestamp(_), Some(D::Timestamptz)) => {
             return Ok(cast_to(&v, "timestamptz", Some(D::Timestamptz)));
@@ -86,8 +88,7 @@ pub(crate) fn value_to_literal_expr_typed(
         (Value::Text(_), Some(D::Text)) => return Ok(cast_to(&v, "text", None)),
         (Value::Text(_), Some(D::Name)) => return Ok(cast_to(&v, "name", None)),
         (Value::Int(_) | Value::BigInt(_), Some(D::Oid)) => return Ok(cast_to(&v, "oid", None)),
-        // An array of small integers rebuilds as `integer[]` unless the
-        // declaration says otherwise.
+        // An array of small integers rebuilds as `integer[]` unless the declaration says otherwise.
         (
             Value::IntArray(_) | Value::SmallIntArray(_) | Value::BigIntArray(_),
             Some(D::BigIntArray),
@@ -104,8 +105,7 @@ pub(crate) fn value_to_literal_expr_typed(
         // 9.0.0 — a NULL carries no type, and the subquery's does not
         // survive the round-trip through a literal. PostgreSQL's scalar
         // subquery node keeps the column's type whether or not a row
-        // came back, so it answers `integer` here where SPG answered
-        // `unknown` (sentori §3.9):
+        // came back, so it answers `integer` here where SPG answered `unknown` (sentori §3.9):
         //
         //   CREATE TABLE t(id int);
         //   SELECT pg_typeof((SELECT id FROM t WHERE id = 1));
