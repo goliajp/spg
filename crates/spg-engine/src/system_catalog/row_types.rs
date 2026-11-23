@@ -37,8 +37,14 @@ pub(crate) fn row_type_oid(cat: &Catalog, written: &str) -> Option<i64> {
 
 /// The catalog key of the relation whose row type `written` names.
 pub(crate) fn row_type_key(cat: &Catalog, written: &str) -> Option<String> {
-    let key = spg_sql::namespace::key_from_text(written);
-    let oid = crate::eval::regclass_oid_for(cat, &key, written.contains('.'))?;
+    use spg_sql::namespace::{bare_of, is_qualified, key_from_text, qualified_key, schema_of};
+    // a cast target arrives as a key that keeps its written schema (`public\0t`)
+    let (key, qualified) = if is_qualified(written) {
+        (qualified_key(schema_of(written), bare_of(written)), true)
+    } else {
+        (key_from_text(written), written.contains('.'))
+    };
+    let oid = crate::eval::regclass_oid_for(cat, &key, qualified)?;
     let oid = u32::try_from(oid).ok()?;
     [OidClass::Table, OidClass::View]
         .into_iter()

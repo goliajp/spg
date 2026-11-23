@@ -44,7 +44,7 @@ impl Engine {
         target: spg_sql::ast::DiscardTarget,
     ) -> Result<QueryResult, EngineError> {
         use spg_sql::ast::DiscardTarget;
-        if matches!(target, DiscardTarget::All | DiscardTarget::Temp)
+        if matches!(target, DiscardTarget::All)
             && self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
         {
             return Err(EngineError::Unsupported(alloc::format!(
@@ -53,6 +53,7 @@ impl Engine {
         }
         match target {
             DiscardTarget::All => {
+                self.discard_temp()?;
                 self.reset_session_authorization();
                 self.reset_all_gucs();
                 self.sess_mut().prepared_statements.clear();
@@ -65,11 +66,9 @@ impl Engine {
                 self.refresh_render_style();
             }
             DiscardTarget::Plans => self.sess_mut().plan_cache.clear(),
-            // SPG has neither temp tables nor per-session sequence state
-            // (`currval` reads the catalog), so there is nothing of either
-            // kind to throw away. Accepted so a client's sequence of
-            // DISCARDs runs, and tagged with the target it named.
-            DiscardTarget::Sequences | DiscardTarget::Temp => {}
+            DiscardTarget::Temp => self.discard_temp()?,
+            // `currval` reads the catalog: no per-session sequence state to drop
+            DiscardTarget::Sequences => {}
         }
         Ok(QueryResult::CommandOk {
             affected: 0,

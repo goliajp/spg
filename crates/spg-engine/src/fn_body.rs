@@ -120,7 +120,12 @@ impl Engine {
         let answering = stmts.last().is_some_and(answers);
         let count = stmts.len();
         let mut last_cols = None;
+        let params: Vec<String> = s.args.iter().filter_map(|a| a.name.clone()).collect();
+        let routine = spg_sql::namespace::relname(&s.name);
         for (i, mut stmt) in stmts.into_iter().enumerate() {
+            let fields =
+                crate::routine_qualified::unqualify_parameters(&mut stmt, routine, &params);
+            self.refuse_missing_fields(s, body, &fields)?;
             let scope = self.statement_columns(&stmt);
             let mut bind = |e: &mut Expr| bind_args(e, &args, &scope);
             let walked = match &mut stmt {

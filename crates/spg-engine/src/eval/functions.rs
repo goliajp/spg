@@ -18051,18 +18051,16 @@ pub(crate) fn call_user_function<'v>(
                 .map_err(crate::plpgsql::errors::engine_to_eval)
                 .map_err(framed)?
         } else {
-            // a row argument's field (`r.b`) is no column the row evaluator has
+            // a row argument's field (`r.b`, `f.r.b`) is no column the row
+            // evaluator has, `(r).b` is
             let mut body_expr = body_expr;
-            let mut field = false;
+            let mut qualified = false;
             crate::describe::walk_expr(&body_expr, &mut |n| {
-                if let Expr::Column(c) = n
-                    && let Some(q) = &c.qualifier
-                {
-                    field |= names.iter().any(|a| a.eq_ignore_ascii_case(q));
-                }
+                qualified |= matches!(n, Expr::Column(c) if c.qualifier.is_some());
             });
-            if let (true, Some(cat)) = (field, ctx.catalog) {
-                crate::eval::bind_user_fn_args_expr(cat, &mut body_expr, def, &names, &row.values)?;
+            if qualified {
+                let routine = spg_sql::namespace::relname(&def.name);
+                crate::routine_qualified::unqualify_in_expr(&mut body_expr, routine, &names);
             }
             crate::eval::eval_expr(&body_expr, &row, &child).map_err(framed)?
         })

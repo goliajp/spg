@@ -12,7 +12,7 @@ pub(crate) fn as_composite(
     declared: &str,
     v: Value<'static>,
 ) -> Option<Result<Value<'static>, crate::eval::EvalError>> {
-    let comp = row_type(cat, declared)?;
+    let comp = stored_row_type(cat, declared)?;
     Some(crate::eval::apply_composite_cast_pub(v, &comp, Some(cat)))
 }
 
@@ -40,6 +40,40 @@ pub(crate) fn row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_stora
     relation_row_type(cat, ty)
 }
 
+/// The row type a signature keeps as `stored`: its key, a bare name being
+/// public's relation even where a temporary one of that name is on the path.
+pub(crate) fn stored_row_type(
+    cat: &spg_storage::Catalog,
+    stored: &str,
+) -> Option<spg_storage::CompositeDef> {
+    let ty = row_type_name(stored);
+    if let Some((key, false)) = crate::user_type_arrays::resolve_stored_type(cat, ty)
+        && let Some(comp) = cat.composite_types().get(&key)
+    {
+        return Some(comp.clone());
+    }
+    if crate::conversions::type_name_to_data_type(ty).is_some() {
+        return None;
+    }
+    keyed_row_type(cat, ty)
+}
+
+/// A relation's row type by its key, which no search path redirects.
+fn keyed_row_type(cat: &spg_storage::Catalog, key: &str) -> Option<spg_storage::CompositeDef> {
+    match cat.get_written(key, true) {
+        Some(t) => Some(of_columns(key, &t.schema().columns)),
+        None => relation_row_type(cat, key),
+    }
+}
+
+fn of_columns(name: &str, cols: &[spg_storage::ColumnSchema]) -> spg_storage::CompositeDef {
+    spg_storage::CompositeDef {
+        name: String::from(name),
+        fields: cols.iter().map(|c| (c.name.clone(), c.ty)).collect(),
+        field_user_types: cols.iter().map(|c| c.user_composite_type.clone()).collect(),
+    }
+}
+
 /// The fields of the composite type or relation row type with key `key`.
 pub(crate) fn composite_def<'c>(
     cat: &'c spg_storage::Catalog,
@@ -61,8 +95,14 @@ pub(crate) fn qualified_relation_key(cat: &spg_storage::Catalog, written: &str) 
 
 fn relation_row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_storage::CompositeDef> {
     // a signature names a relation outside the search path `schema.name`
-    let keyed = spg_sql::namespace::key_from_text(ty);
-    let (ty, found) = if ty.contains('.') {
+    use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of};
+    // a key written with its schema (`public\0t`), held under the stored key
+    let keyed = if is_qualified(ty) {
+        qualified_key(schema_of(ty), bare_of(ty))
+    } else {
+        spg_sql::namespace::key_from_text(ty)
+    };
+    let (ty, found) = if ty.contains('.') || is_qualified(ty) {
         (keyed.as_str(), cat.get_written(&keyed, true))
     } else {
         (ty, cat.get(ty))
@@ -71,18 +111,14 @@ fn relation_row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_storage
         // a view's row type is its output columns
         cat.view(ty)?;
         let cols = crate::describe::describe_view_columns(cat, ty);
-        return Some(spg_storage::CompositeDef {
+        let def = spg_storage::CompositeDef {
             name: String::from(ty),
             fields: cols.iter().map(|c| (c.name.clone(), c.ty)).collect(),
             field_user_types: cols.iter().map(|c| c.user_composite_type.clone()).collect(),
-        });
+        };
+        return Some(def);
     };
-    let cols = &t.schema().columns;
-    Some(spg_storage::CompositeDef {
-        name: String::from(ty),
-        fields: cols.iter().map(|c| (c.name.clone(), c.ty)).collect(),
-        field_user_types: cols.iter().map(|c| c.user_composite_type.clone()).collect(),
-    })
+    Some(of_columns(ty, &t.schema().columns))
 }
 
 /// Hidden declarations naming the fields of each composite type or table

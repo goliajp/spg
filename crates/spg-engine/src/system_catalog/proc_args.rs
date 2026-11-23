@@ -171,6 +171,10 @@ pub(crate) fn shown_type_word(cat: &Catalog, word: &str) -> alloc::string::Strin
         // an extension's type, qualified when the path does not reach its schema
         None => {
             let w = word.trim();
+            // a table's row type, `public.t` where a temporary `t` hides it
+            if let Some(rel) = stored_relation(cat, w) {
+                return crate::user_type_arrays::typeof_shown(cat, &rel);
+            }
             let (base, array) = w.strip_suffix("[]").map_or((w, ""), |b| (b, "[]"));
             match super::extension_types::shown_for_written(cat, base) {
                 Some(shown) => alloc::format!("{shown}{array}"),
@@ -199,4 +203,14 @@ pub(super) fn builtin_meta(meta: Option<&super::proc_argmeta::ArgMeta>) -> [Valu
         }),
         defaults.map_or(Value::Null, |d| Value::text(String::from(d))),
     ]
+}
+
+/// The relation whose row type a signature keeps as `word`: by its key, a
+/// bare name being public's.
+pub(crate) fn stored_relation(cat: &Catalog, word: &str) -> Option<alloc::string::String> {
+    use super::row_types::row_type_key;
+    let public = (!word.contains('.'))
+        .then(|| row_type_key(cat, &alloc::format!("public.{word}")))
+        .flatten();
+    public.or_else(|| row_type_key(cat, word))
 }

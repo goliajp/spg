@@ -51,7 +51,8 @@ impl Engine {
         }
         // `SETOF t` of a row type: the set's columns are t's fields
         let row_type = upper.starts_with("SETOF ").then(|| declared[6..].trim());
-        let row_type = row_type.and_then(|ty| Some((ty, crate::plpgsql::row_type(cat, ty)?)));
+        let row_type = row_type
+            .and_then(|ty| Some((ty, crate::plpgsql::row_types::stored_row_type(cat, ty)?)));
         let fields = |comp: &spg_storage::CompositeDef| -> alloc::vec::Vec<ColumnSchema> {
             let field = |(n, t): &(String, DataType)| ColumnSchema::new(n.clone(), *t, true);
             comp.fields.iter().map(field).collect()

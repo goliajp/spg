@@ -49,7 +49,7 @@ mod pg_aggregate;
 mod pg_conversion;
 pub(crate) mod pg_statistic_ext;
 mod pg_ts_config;
-mod proc_args;
+pub(crate) mod proc_args;
 pub(crate) use proc_args::{function_argument_list, function_result_type, shown_type_word};
 pub(crate) mod agg_support_procs;
 pub(crate) mod builtin_proc;

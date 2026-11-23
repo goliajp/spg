@@ -16,8 +16,13 @@ pub(crate) fn declared(cat: &Catalog, def: &FunctionDef) -> Vec<String> {
         spg_storage::function_arg_types(&spg_storage::signature::input_args(&def.args_repr));
     types
         .into_iter()
-        .map(
-            |t| match crate::user_type_arrays::resolve_stored_type(cat, &t) {
+        .map(|t| {
+            let stored = crate::user_type_arrays::resolve_stored_type(cat, &t).or_else(|| {
+                // a table's row type, the relation's key
+                let rel = crate::system_catalog::proc_args::stored_relation(cat, &t)?;
+                Some((rel, false))
+            });
+            match stored {
                 // by its key, a public one written with its schema, so the search path does not
                 // decide which type it is
                 Some((key, array)) => {
@@ -30,8 +35,8 @@ pub(crate) fn declared(cat: &Catalog, def: &FunctionDef) -> Vec<String> {
                     alloc::format!("{qualified}{}", if array { "_array" } else { "" })
                 }
                 None => String::new(),
-            },
-        )
+            }
+        })
         .collect()
 }
 

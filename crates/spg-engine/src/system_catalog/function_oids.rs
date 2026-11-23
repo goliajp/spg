@@ -44,7 +44,11 @@ pub(crate) fn declared_arg_oids(cat: &Catalog, args_repr: &str) -> alloc::vec::V
                     let (key, array) = crate::user_type_arrays::resolve_stored_type(cat, t)?;
                     Some(crate::user_type_arrays::type_identity(cat, &key, array)?.0)
                 })
-                .or_else(|| super::row_types::row_type_oid(cat, t))
+                // a bare row type is public's, as the signature keeps it
+                .or_else(|| {
+                    cat.row_type_oid(&super::proc_args::stored_relation(cat, t)?)
+                        .map(i64::from)
+                })
                 .or_else(|| super::extension_procs::oid_by_name(cat, t))
                 .and_then(|o| u32::try_from(o).ok())
                 .unwrap_or(0)

@@ -137,6 +137,7 @@ mod procedure;
 mod role_deps;
 mod routine_defaults;
 mod routine_pseudo;
+mod routine_qualified;
 mod row_stars;
 mod schema_acl;
 mod session_scope;
@@ -182,6 +183,7 @@ mod comment_on;
 mod control_fns;
 mod database_acls;
 mod database_owner;
+mod discard_temp;
 mod epq;
 pub mod eval_notices;
 mod exported_snapshots;
@@ -944,13 +946,11 @@ struct TxState {
     /// mutably since BEGIN? COMMIT installs the shadow over the committed catalog, so a
     /// transaction that changed nothing must install nothing — otherwise
     /// it reverts whatever other sessions committed while it was open.
-    /// (`touched_tables` cannot say: a `SELECT lo_write(…)` mutates while
-    /// classed read-only.)
+    /// (`touched_tables` cannot say: a `SELECT lo_write(…)` mutates while classed read-only.)
     ///
     /// Set in `active_catalog_mut`, the single place a `&mut Catalog` is
     /// handed out. A caller that takes the mutable handle without writing
-    /// merely keeps the old install behaviour, so the flag errs toward
-    /// installing.
+    /// merely keeps the old install behaviour, so the flag errs toward installing.
     shadow_dirty: bool,
     /// v7.39 (round 298) — this transaction is in the aborted state.
     ///

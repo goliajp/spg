@@ -603,8 +603,7 @@ impl<'a> EvalContext<'a> {
     }
 
     /// v7.17.0 — attach a sequence resolver. The engine wraps a
-    /// `&mut Catalog` in a closure that performs the requested
-    /// SequenceOp.
+    /// `&mut Catalog` in a closure that performs the requested SequenceOp.
     #[must_use]
     pub const fn with_sequence_resolver(mut self, resolver: &'a SequenceResolver<'a>) -> Self {
         self.sequence_resolver = Some(resolver);
@@ -620,8 +619,7 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// v7.12.1 — attach the session's
-    /// `default_text_search_config`. Used by the FTS function
+    /// v7.12.1 — attach the session's `default_text_search_config`. Used by the FTS function
     /// dispatcher when no explicit config arg is given.
     #[must_use]
     pub const fn with_default_text_search_config(mut self, cfg: Option<&'a str>) -> Self {
@@ -669,8 +667,7 @@ pub(crate) fn zone_local_to_utc_with(
 }
 
 /// v7.39 (round 523) — the session zone an assignment to a timestamptz
-/// column is read in, or `None` when the session is on UTC and no shift
-/// applies.
+/// column is read in, or `None` when the session is on UTC and no shift applies.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionCoercion {
     /// The session zone, when it is not UTC. `None` leaves an instant where it was.
@@ -764,8 +761,7 @@ pub enum EvalError {
         context: String,
     },
     /// v7.39.2 — a qualified reference whose QUALIFIER resolves but
-    /// whose column does not. PostgreSQL prints it unquoted and dotted;
-    /// see the Display impl.
+    /// whose column does not. PostgreSQL prints it unquoted and dotted; see the Display impl.
     QualifiedColumnNotFound {
         qualifier: String,
         column: String,
@@ -2548,7 +2544,16 @@ fn eval_cast_arm(
         }
         // every table names a row type: a row or a record's text casts to it
         // field by field, a scalar does not (`1::mytable` is PG's error)
-        if cat.get(name.as_str()).is_some() || cat.view(name.as_str()).is_some() {
+        // `public.t` is held under the bare key, and names public's table
+        // even where a temporary one of that name is on the path
+        let relation = if spg_sql::namespace::is_qualified(written) {
+            use spg_sql::namespace::{bare_of, qualified_key, schema_of};
+            let k = qualified_key(schema_of(written), bare_of(written));
+            cat.get_written(&k, true).is_some() || cat.view(&k).is_some()
+        } else {
+            cat.get(name.as_str()).is_some() || cat.view(name.as_str()).is_some()
+        };
+        if relation {
             return match v {
                 Value::Null => Ok(Value::Null),
                 Value::Composite(_) | Value::Text(_)
@@ -5973,7 +5978,15 @@ pub(crate) fn bind_user_fn_args(
     arg_names: &[alloc::string::String],
     args: &[Value<'static>],
 ) -> Result<spg_sql::ast::SelectStatement, EvalError> {
-    let mut bound = stmt.clone();
+    // `r.x` and `f.r` are the parameter's, unless a relation has the name
+    let mut whole = spg_sql::ast::Statement::Select(stmt.clone());
+    let routine = spg_sql::namespace::relname(&def.name);
+    crate::routine_qualified::unqualify_parameters(&mut whole, routine, arg_names);
+    let spg_sql::ast::Statement::Select(mut bound) = whole else {
+        return Err(EvalError::TypeMismatch {
+            detail: "not a SELECT".into(),
+        });
+    };
     let declared = user_typed_args::declared(cat, def);
     let binds = arg_binds(arg_names, args, &declared)?;
     substitute_arg_refs_in_select(cat, &mut bound, &binds);
@@ -6014,21 +6027,6 @@ fn arg_binds(
                 detail: alloc::format!("argument {name} cannot be bound into the body: {e}"),
             }
         })?;
-        // a row's fields read as `arg.field`
-        if let Value::Composite(fields) = v {
-            for (f, fv) in fields {
-                let key =
-                    alloc::format!("{}.{}", name.to_ascii_lowercase(), f.to_ascii_lowercase());
-                binds.insert(
-                    key,
-                    crate::substitute::value_to_literal_expr_permissive(fv.clone()).map_err(
-                        |e| EvalError::TypeMismatch {
-                            detail: alloc::format!("{e}"),
-                        },
-                    )?,
-                );
-            }
-        }
         binds.insert(
             name.to_ascii_lowercase(),
             user_typed_args::typed(lit, declared.get(i)),
@@ -6047,6 +6045,8 @@ pub(crate) fn bind_user_fn_args_expr(
     args: &[Value<'static>],
 ) -> Result<(), EvalError> {
     let declared = user_typed_args::declared(cat, def);
+    let routine = spg_sql::namespace::relname(&def.name);
+    crate::routine_qualified::unqualify_in_expr(e, routine, arg_names);
     substitute_arg_refs(cat, e, &arg_binds(arg_names, args, &declared)?);
     Ok(())
 }

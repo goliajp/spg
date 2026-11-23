@@ -86,7 +86,33 @@ impl Engine {
                 self.collect_type_uses(&d, uses);
             }
         }
-        for (function, array) in cat.functions_using_type(on) {
+        // a signature names a temporary relation's row type by its bare name
+        let mut functions = cat.functions_using_type(on);
+        if let Some((_, bare)) = on
+            .strip_prefix("__spg_temp_")
+            .and_then(|r| r.split_once("__"))
+        {
+            let reaches = |k: &String| {
+                let Some(f) = cat.functions().get(k) else {
+                    return false;
+                };
+                let types = crate::system_catalog::canonical_arg_types(&f.args_repr);
+                let returns = f.returns.trim();
+                let returns = returns.strip_prefix("SETOF ").unwrap_or(returns);
+                types.split(',').chain([returns]).any(|t| {
+                    let t = t.trim().trim_end_matches("[]");
+                    t.eq_ignore_ascii_case(bare)
+                        && crate::system_catalog::proc_args::stored_relation(cat, t).as_deref()
+                            == Some(on)
+                })
+            };
+            let bare_uses = cat.functions_using_type(bare).into_iter();
+            let more: Vec<_> = bare_uses
+                .filter(|(k, _)| reaches(k) && !functions.iter().any(|(f, _)| f == k))
+                .collect();
+            functions.extend(more);
+        }
+        for (function, array) in functions {
             let shown =
                 alloc::format!("{}{}", visible_type(cat, on), if array { "[]" } else { "" });
             uses.push((
