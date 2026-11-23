@@ -241,7 +241,7 @@ pub(crate) fn call_with_settings(
     let role = ctx.engine.map_or("", Engine::current_role);
     // a call that writes comes back to run writable, settings and all
     on_path(&def.config, role, || {
-        crate::eval::functions::call_user_function(&bare, args, &inner)
+        crate::eval::functions::call_user_function_body(&bare, args, &inner)
     })
     .map_err(|e| match e {
         EvalError::WritingCall { mut def, args } if def.config.is_empty() => {

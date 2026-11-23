@@ -99,13 +99,16 @@ impl Engine {
         }
         // an error of the last of several statements says which it was
         let whole = def;
-        let last_of = |e: EngineError| match &several {
-            Some((earlier, _)) => EngineError::Eval(crate::fn_body::several::in_statement(
-                crate::plpgsql::errors::engine_to_eval(e),
-                whole,
-                earlier.len() + 1,
-            )),
-            None => e,
+        let last_of = |e: EngineError| {
+            let e = crate::plpgsql::errors::engine_to_eval(e);
+            let e = match &several {
+                Some((earlier, _)) => {
+                    crate::fn_body::several::in_statement(e, whole, earlier.len() + 1)
+                }
+                None => e,
+            };
+            let no_args = arg_values.is_empty();
+            EngineError::Eval(crate::eval::functions::sql_frame::frame(whole, no_args, e))
         };
         let def: &spg_storage::FunctionDef = several.as_ref().map_or(def, |(_, last)| last);
         let body = def.body.trim().trim_end_matches(';');

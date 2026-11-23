@@ -20,6 +20,7 @@ mod operator_call;
 mod positional_args;
 mod privilege_roles;
 mod relation_stats;
+pub(crate) mod sql_frame;
 mod type_privilege_fns;
 mod user_call;
 mod user_typed_call;
@@ -41,8 +42,7 @@ pub(crate) use viewdef::pg_viewdef_render_in;
 /// ```
 ///
 /// The groups are counted on each side of the point separately, because
-/// that is how the alignment falls: `1.5` is `1` and `5000` — two
-/// groups, not one.
+/// that is how the alignment falls: `1.5` is `1` and `5000` — two groups, not one.
 fn numeric_column_size(scaled: i128, scale: u16) -> i32 {
     const HEADER: i32 = 6;
     if scaled == 0 {
@@ -188,8 +188,7 @@ use crate::array_shape::lower_bound as array_lower_bound;
 ///
 /// Measured on PG18: `pg_typeof(random(1,1))` is integer, bigint for bigint
 /// operands and numeric for numeric ones; `random(1,1)` is 1, so both ends
-/// are included; and `random(10,1)` is "lower bound must be less than or
-/// equal to upper bound".
+/// are included; and `random(10,1)` is "lower bound must be less than or equal to upper bound".
 fn random_in_range(lo: &Value<'_>, hi: &Value<'_>) -> Result<Value<'static>, EvalError> {
     if matches!(lo, Value::Null) || matches!(hi, Value::Null) {
         return Ok(Value::Null);
@@ -281,8 +280,7 @@ fn random_in_range(lo: &Value<'_>, hi: &Value<'_>) -> Result<Value<'static>, Eva
 /// ACCEPTED, so a function whose guard is not arity-first, and a
 /// variadic one that never raises `WrongArity` at all, are both
 /// recorded as accepting everything. The table can under-refuse; it
-/// cannot over-refuse, and that is the property that makes it safe to
-/// consult before a scan.
+/// cannot over-refuse, and that is the property that makes it safe to consult before a scan.
 ///
 /// It is called from the generator test, never at run time — some of
 /// these functions have side effects (`nextval`), which is exactly why
@@ -502,8 +500,7 @@ const BPCHAR_PADDED_FNS: &[&str] = &[
     // format('%s', …) renders via the output function, keeping the pad
     // (differential-verified; quote_literal/replace/lpad/md5/… strip).
     "format",
-    // Type introspection must see the bpchar value itself, not its
-    // text-cast image.
+    // Type introspection must see the bpchar value itself, not its text-cast image.
     "pg_typeof",
 ];
 
@@ -519,8 +516,7 @@ const BPCHAR_PADDED_FNS: &[&str] = &[
 /// MySQL never raises here: it reads the longest LEADING integer and treats
 /// the rest as zero, so `SUBSTR('abcdef','x')` is position 0 (the empty
 /// string) and `SUBSTR('abcdef','2.7')` is position 2 — note that a numeric
-/// `2.7` rounds to 3 there while the STRING '2.7' truncates to 2. Both
-/// measured on MariaDB 11.
+/// `2.7` rounds to 3 there while the STRING '2.7' truncates to 2. Both measured on MariaDB 11.
 fn substring_position_arg(v: &Value<'_>, mysql: bool, what: &str) -> Result<i64, EvalError> {
     match v {
         Value::SmallInt(n) => return Ok(i64::from(*n)),
@@ -678,8 +674,7 @@ fn mysql_int_as_temporal(n: i64) -> Option<Value<'static>> {
 /// v7.39 (round 418) — read a value as a DATETIME (epoch micros), or None
 /// when it is not one. A bare TIME string (`'10:00:00'`) is deliberately NOT
 /// a datetime — MySQL's ADDTIME / TIMEDIFF branch on exactly this
-/// distinction. Requires a `-` in a text operand so a time never reaches the
-/// timestamp parser.
+/// distinction. Requires a `-` in a text operand so a time never reaches the timestamp parser.
 fn mysql_datetime_us(v: &Value<'_>) -> Option<i64> {
     match v {
         Value::Timestamp(us) => Some(*us),
@@ -821,19 +816,16 @@ fn oid_names_something(oid: i64, ctx: &EvalContext<'_>) -> bool {
         .is_some_and(|c| crate::system_catalog::relation_name_for_oid(c, oid).is_some())
 }
 
-/// v7.39 (round 625, S05b/F29) — the string functions that took ANY value
-/// and stringified it.
+/// v7.39 (round 625, S05b/F29) — the string functions that took ANY value and stringified it.
 ///
 /// PG has no `btrim(integer)` (SPG answered `btrim(1)` with `1`).
 ///
 /// Only the FIRST argument is checked, which is where the string goes in
 /// every one of them, and only in PG dialect: MariaDB accepts every one of
-/// these (`LTRIM(1)` -> `1`, `LPAD(1,5,0)` -> `00001`, measured), and SPG is
-/// a drop-in for both.
+/// these (`LTRIM(1)` -> `1`, `LPAD(1,5,0)` -> `00001`, measured), and SPG is a drop-in for both.
 ///
 /// The other half of the family — upper, lower, md5, initcap, reverse,
-/// ascii, length — already refused, which is why this list is not simply
-/// "the string functions".
+/// ascii, length — already refused, which is why this list is not simply "the string functions".
 const TEXT_FIRST_ARG_FNS: &[&str] = &[
     "btrim",
     "left",
@@ -894,8 +886,7 @@ fn reject_non_text_first_arg(name: &str, args: &[Value<'_>]) -> Result<(), EvalE
     if matches!(first, Value::Text(_) | Value::Null) {
         return Ok(());
     }
-    // PG has a two-argument bytea form of btrim, ltrim, rtrim and trim only;
-    // the rest refuse bytea.
+    // PG has a two-argument bytea form of btrim, ltrim, rtrim and trim only; the rest refuse bytea.
     const BYTEA_TWO_ARG: &[&str] = &["btrim", "ltrim", "rtrim", "trim"];
     if matches!(first, Value::Bytes(_)) && args.len() == 2 && BYTEA_TWO_ARG.contains(&name) {
         return Ok(());
@@ -929,15 +920,13 @@ fn reject_non_text_first_arg(name: &str, args: &[Value<'_>]) -> Result<(), EvalE
 /// SPG wrote its own arithmetic at every wrong-arity site — `lower()
 /// takes 1 arg, got 0`, 339 of them across ten files — and neither
 /// engine says that. What each says is in `EvalError::WrongArity`.
-/// v7.39.3 — the error for a call whose ARGUMENT COUNT no overload
-/// accepts.
+/// v7.39.3 — the error for a call whose ARGUMENT COUNT no overload accepts.
 ///
 /// PostgreSQL 18.6 answers `function lower(integer) does not exist`
 /// whether the count or the types are wrong — both measured — but the
 /// MySQL wire numbers the two apart (1582 `Incorrect parameter count`
 /// against 1305 for a name it does not know), so only a COUNT raises
-/// this. A right-count call with wrong types keeps whatever error its
-/// own guard gives.
+/// this. A right-count call with wrong types keeps whatever error its own guard gives.
 pub(crate) fn wrong_arity(name: &str, args: &[Value<'_>]) -> EvalError {
     EvalError::WrongArity {
         name: alloc::string::String::from(name),
@@ -17906,6 +17895,17 @@ pub(crate) fn call_user_function<'v>(
     args: &[Value<'v>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
+    sql_frame::framed(def, args, call_user_function_body(def, args, ctx))
+}
+
+/// [`call_user_function`] without the frame its failure is given once, by
+/// the outermost call: a call with the routine's settings applied and the
+/// last of several statements come back here.
+pub(crate) fn call_user_function_body<'v>(
+    def: &spg_storage::FunctionDef,
+    args: &[Value<'v>],
+    ctx: &EvalContext<'_>,
+) -> Result<Value<'static>, EvalError> {
     // the stand-in for a built-in function (an aggregate's support function)
     if def.language == "internal" {
         let runs = if def.body.is_empty() {
@@ -17980,7 +17980,7 @@ pub(crate) fn call_user_function<'v>(
         engines
             .get(def)?
             .run_earlier_queries(def, &earlier, &names, &positional)?;
-        return call_user_function(&last, &positional, ctx)
+        return call_user_function_body(&last, &positional, ctx)
             .map_err(|e| crate::fn_body::several::in_statement(e, def, earlier.len() + 1));
     }
     if let Some(stmt) = user_fn_body_query(def)? {

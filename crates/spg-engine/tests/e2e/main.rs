@@ -1087,6 +1087,7 @@ mod e2e_sort_without_keys;
 mod e2e_soundex;
 mod e2e_spg_catalog_round661;
 mod e2e_spg_version;
+mod e2e_sql_function_context_920;
 mod e2e_srf_metadata_probes;
 mod e2e_srf_nesting_round78;
 mod e2e_srf_order_by_round600;

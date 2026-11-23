@@ -97,7 +97,8 @@ fn create_table_as_reads_a_function_body_on_the_sessions_path() {
         ("SELECT (r).x + 1 FROM t4", "2"),
         (
             "CREATE MATERIALIZED VIEW m1 AS SELECT gi() v",
-            "ERROR:  42P01: relation \"gd\" does not exist",
+            "ERROR:  42P01: relation \"gd\" does not exist\nQUERY:  15\u{1f}SELECT x FROM gd\n\
+             CONTEXT:  SQL function \"gi\" during inlining",
         ),
     ] {
         assert_eq!(run(&mut e, sql), want, "{sql}");
