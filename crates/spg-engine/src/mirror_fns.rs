@@ -191,8 +191,8 @@ impl Engine {
                     ])
                 })
                 .collect(),
-            "pg_cursor"
-            | "pg_prepared_xact"
+            "pg_cursor" => self.pg_cursor_rows(),
+            "pg_prepared_xact"
             | "pg_get_aios"
             | "pg_get_loaded_modules"
             | "pg_available_wal_summaries"

@@ -13,6 +13,7 @@ extern crate alloc;
 pub mod ast;
 pub mod catalog_registry;
 pub mod charset;
+pub mod cursor_option;
 pub mod element_position;
 mod expr_walk;
 pub mod interval_typmod;

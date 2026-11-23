@@ -10,7 +10,11 @@ const NONE: &str = "SELECT 1 AS x WHERE false";
 pub(super) const SOURCES: &[(&str, &str, &str)] = &[
     ("pg_aios", "", NONE),
     ("pg_backend_memory_contexts", "", NONE),
-    ("pg_cursors", "", NONE),
+    (
+        "pg_cursors",
+        "name,statement,is_holdable,is_binary,is_scrollable,creation_time",
+        "SELECT name, statement, is_holdable, is_binary, is_scrollable, creation_time FROM pg_cursor()",
+    ),
     ("pg_stat_progress_basebackup", "", NONE),
     ("pg_stat_progress_cluster", "", NONE),
     ("pg_stat_progress_copy", "", NONE),

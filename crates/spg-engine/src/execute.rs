@@ -1389,6 +1389,7 @@ impl Engine {
             &[]
         };
         substitute_placeholders_typed(&mut stmt, params, oids)?;
+        crate::cursor::declaration::note_source(&mut stmt, sql);
         // with the parameters in place their constant parts fold, so
         // `fingerprint = 'fp' || $1` is `fingerprint = 'fp42'`, which an index seeks
         crate::constfold::fold_statement(&mut stmt);
@@ -1593,8 +1594,10 @@ impl Engine {
                 }
             },
         };
-        // PREPARE's statement is the text the client sent, all of it
-        if let Statement::Prepare { source, .. } = &mut stmt {
+        // what PREPARE and DECLARE report is the text the client sent, all of it
+        if let Statement::Prepare { source, .. } | Statement::DeclareCursor { source, .. } =
+            &mut stmt
+        {
             *source = self
                 .sess()
                 .script_text
@@ -2173,10 +2176,11 @@ impl Engine {
             // v7.39 (round 218) — server-side cursors.
             Statement::DeclareCursor {
                 name,
-                scroll,
+                options,
                 hold,
                 query,
-            } => self.exec_declare_cursor(name, scroll, hold, *query),
+                source,
+            } => self.exec_declare_cursor(name, &options, hold, *query, source),
             Statement::FetchCursor { name, direction } => self.exec_fetch_cursor(&name, direction),
             Statement::MoveCursor { name, direction } => self.exec_move_cursor(&name, direction),
             Statement::CloseCursor { name } => self.exec_close_cursor(name.as_deref()),
@@ -3264,8 +3268,7 @@ impl Engine {
     /// through — and the first cell that fails names the column and value the notice reports.
     ///
     /// # Errors
-    /// A row with the wrong number of values; more rows skipped than
-    /// `REJECT_LIMIT` allows.
+    /// A row with the wrong number of values; more rows skipped than `REJECT_LIMIT` allows.
     pub fn copy_row(
         &self,
         tx_id: TxId,
@@ -3400,8 +3403,7 @@ impl Engine {
     /// present, is part of the payload but not of the count.
     ///
     /// # Errors
-    /// Same surface as `COPY … TO STDOUT` (missing relation / column,
-    /// CSV-mode option refusals).
+    /// Same surface as `COPY … TO STDOUT` (missing relation / column, CSV-mode option refusals).
     pub fn copy_to_buffer(
         &mut self,
         tx_id: TxId,
@@ -3444,8 +3446,7 @@ impl Engine {
     /// `COPY table [(cols)] TO STDOUT` — render the visible rows
     /// in COPY text format (tab-separated, `\N` nulls, backslash
     /// escapes) as a single-text-column result set. Embedded
-    /// consumers read the lines directly; the wire layer streams
-    /// CopyData frames from them.
+    /// consumers read the lines directly; the wire layer streams CopyData frames from them.
     fn exec_copy_to(
         &mut self,
         table_name: &str,

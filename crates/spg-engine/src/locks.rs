@@ -845,7 +845,7 @@ impl crate::Engine {
 }
 
 /// How PG spells the clause in diagnostics.
-const fn lock_verb(s: spg_sql::ast::LockStrength) -> &'static str {
+pub(crate) const fn lock_verb(s: spg_sql::ast::LockStrength) -> &'static str {
     use spg_sql::ast::LockStrength as LS;
     match s {
         LS::Update => "FOR UPDATE",

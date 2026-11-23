@@ -2,8 +2,7 @@
 //! CLOSE`), the canonical driver path for streaming large result sets
 //! (psycopg2 named cursors, JDBC `setFetchSize`). SPG materializes the
 //! query at DECLARE (INSENSITIVE semantics — the only behaviour PG
-//! actually provides) and serves FETCH / MOVE slices off the stored
-//! rows with a PG-position model:
+//! actually provides) and serves FETCH / MOVE slices off the stored rows with a PG-position model:
 //!
 //!   pos ∈ 0..=n+1 — 0 = before first row, i = on row i (1-based),
 //!   n+1 = after last row.
@@ -18,7 +17,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+pub(crate) mod declaration;
+
 use spg_sql::ast::{CursorDirection, SelectStatement};
+use spg_sql::cursor_option::CursorOption;
 use spg_storage::Row;
 
 use crate::{ColumnSchema, EngineError};
@@ -29,13 +31,11 @@ use crate::{ColumnSchema, EngineError};
 /// projection, and nothing that needs the whole input before the first
 /// output row (no ORDER BY, GROUP BY, DISTINCT, join, aggregate,
 /// subquery, set operation, or LIMIT). For that shape the resumable
-/// state is one hot-tier index, so a FETCH walks forward from where the
-/// previous one stopped.
+/// state is one hot-tier index, so a FETCH walks forward from where the previous one stopped.
 ///
 /// The statement is kept rather than a prepared plan: rebuilding the
 /// projection per batch is per-statement setup, not per-row work, and
-/// keeping it avoids a second lifetime-bound plan representation inside
-/// the cursor.
+/// keeping it avoids a second lifetime-bound plan representation inside the cursor.
 #[derive(Debug, Clone)]
 pub(crate) struct LazyScan {
     pub stmt: SelectStatement,
@@ -87,6 +87,10 @@ pub(crate) struct OpenCursor {
     /// for an eagerly materialized cursor, and for a lazy one whose
     /// scan has run out (at which point the two are indistinguishable).
     pub lazy: Option<LazyScan>,
+    /// What `pg_cursors` reports besides.
+    pub source: String,
+    pub binary: bool,
+    pub created: Option<i64>,
 }
 
 /// Rows a FETCH returns plus the count a MOVE reports. FETCH streams
@@ -117,8 +121,7 @@ impl OpenCursor {
     }
 
     /// Execute a FETCH (or MOVE — identical motion, caller discards rows).
-    /// Returns the fetched rows in emission order; `self.pos` advances the
-    /// way PG's cursor does.
+    /// Returns the fetched rows in emission order; `self.pos` advances the way PG's cursor does.
     pub fn fetch(&mut self, d: CursorDirection, name: &str) -> Result<FetchSlice, EngineError> {
         if self.scroll == Some(false) && self.is_backward(d) {
             // PG's main message carries no cursor name; the HINT rides a
@@ -245,21 +248,6 @@ pub(crate) fn moved_count(slice: &FetchSlice) -> usize {
 }
 
 impl crate::Engine {
-    /// COMMIT boundary: non-HOLD cursors close; WITH HOLD ones become held
-    /// (they now survive later ROLLBACKs too).
-    pub(crate) fn cursors_on_commit(&mut self) {
-        self.sess_mut().cursors.retain(|_, c| c.hold);
-        for c in self.sess_mut().cursors.values_mut() {
-            c.held = true;
-        }
-    }
-
-    /// ROLLBACK boundary: everything created in the aborted transaction
-    /// closes — only cursors already held by an earlier COMMIT survive.
-    pub(crate) fn cursors_on_rollback(&mut self) {
-        self.sess_mut().cursors.retain(|_, c| c.held);
-    }
-
     /// The scan shape a [`LazyScan`] cursor can serve, or `None` when the
     /// query needs its whole input before it can answer the first row.
     ///
@@ -435,19 +423,24 @@ impl crate::Engine {
     pub(crate) fn exec_declare_cursor(
         &mut self,
         name: String,
-        scroll: Option<bool>,
+        options: &[CursorOption],
         hold: bool,
         query: spg_sql::ast::Statement,
+        source: String,
     ) -> Result<crate::QueryResult, EngineError> {
-        // PG: DECLARE requires a transaction block (25P01).
+        declaration::check(options, hold, &query)?;
+        let scroll = declaration::scroll(options, &query);
+        let created = self.clock.map(|f| f());
+        // PG: DECLARE requires a transaction block (25P01), WITH HOLD aside:
+        // it is held from the start when the statement is its transaction.
         //
         // v7.39 (round 321, V54) — THIS connection's block, per slot. The
         // global flag is true whenever ANY connection has one open, so a
         // client in autocommit was allowed to declare a cursor because
         // some other client happened to be inside a transaction (the same
-        // global-vs-slot trap rounds 298 / 304 / 316 each fixed
-        // elsewhere).
-        if !self.current_tx.is_some_and(|tx| self.is_tx_open(tx)) {
+        // global-vs-slot trap rounds 298 / 304 / 316 each fixed elsewhere).
+        let in_block = self.own_open_tx().is_some();
+        if !in_block && !hold {
             return Err(EngineError::Unsupported(String::from(
                 "DECLARE CURSOR can only be used in transaction blocks",
             )));
@@ -514,8 +507,11 @@ impl crate::Engine {
                 pos: 0,
                 scroll,
                 hold,
-                held: false,
+                held: !in_block,
                 lazy,
+                source,
+                binary: options.contains(&CursorOption::Binary),
+                created,
             },
         );
         Ok(crate::QueryResult::CommandOk {
@@ -550,8 +546,7 @@ impl crate::Engine {
     /// The cursor is taken out of the map for the duration: producing
     /// rows reads the catalog through `&self`, which cannot be borrowed
     /// while a `&mut` into `self.sess().cursors` is live. It goes back
-    /// unconditionally — a cursor whose batch raised an error stays open,
-    /// as it does in PG.
+    /// unconditionally — a cursor whose batch raised an error stays open, as it does in PG.
     fn cursor_produce_for(
         &mut self,
         name: &str,

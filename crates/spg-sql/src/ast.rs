@@ -714,12 +714,12 @@ pub enum Statement {
     /// [{WITH|WITHOUT} HOLD] FOR <select>`, how drivers stream large results.
     DeclareCursor {
         name: String,
-        /// `None`: neither keyword (backward allowed, SPG's cursors being
-        /// materialized); `Some(false)`: NO SCROLL, backward fetch is 55000.
-        scroll: Option<bool>,
+        options: Vec<crate::cursor_option::CursorOption>,
         /// `WITH HOLD` — survives the creating transaction's COMMIT.
         hold: bool,
         query: Box<Statement>,
+        /// The whole text, which `pg_cursors.statement` reports.
+        source: String,
     },
     /// v7.39 (round 218) — `FETCH [<direction>] [FROM|IN] <name>`.
     FetchCursor {
@@ -6365,15 +6365,14 @@ impl fmt::Display for Statement {
             Self::Deallocate(Some(n)) => write!(f, "DEALLOCATE {}", quote_ident(n)),
             Self::DeclareCursor {
                 name,
-                scroll,
+                options,
                 hold,
                 query,
+                source: _,
             } => {
                 write!(f, "DECLARE {} ", quote_ident(name))?;
-                match scroll {
-                    Some(true) => f.write_str("SCROLL ")?,
-                    Some(false) => f.write_str("NO SCROLL ")?,
-                    None => {}
+                for o in options {
+                    write!(f, "{o} ")?;
                 }
                 f.write_str("CURSOR ")?;
                 if *hold {

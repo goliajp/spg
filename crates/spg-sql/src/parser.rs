@@ -737,6 +737,7 @@ mod column_def;
 mod comment_on;
 mod conversion;
 mod create_database;
+mod declare_cursor;
 mod default_privileges;
 mod event_trigger;
 mod field_assign;
@@ -4012,88 +4013,6 @@ impl Parser {
                  ROLLBACK / SAVEPOINT / RELEASE / SHOW at start of statement, got {other:?}"
             ))),
         }
-    }
-
-    /// v7.39 (round 218) — `DECLARE <name> [BINARY] [INSENSITIVE] [ASENSITIVE]
-    /// [[NO] SCROLL] CURSOR [{WITH|WITHOUT} HOLD] FOR <select>`. BINARY /
-    /// (IN|A)SENSITIVE are accepted and ignored (SPG cursors materialize at
-    /// DECLARE, which is INSENSITIVE — PG's only actual behaviour too).
-    fn parse_declare_cursor(&mut self) -> Result<Statement, ParseError> {
-        self.advance(); // DECLARE
-        let name = match self.advance() {
-            Token::Ident(n) | Token::QuotedIdent(n) => n,
-            other => {
-                return Err(self.err(format!("expected cursor name after DECLARE, got {other:?}")));
-            }
-        };
-        let mut scroll: Option<bool> = None;
-        loop {
-            match self.peek() {
-                Token::Ident(s)
-                    if s.eq_ignore_ascii_case("binary")
-                        || s.eq_ignore_ascii_case("insensitive")
-                        || s.eq_ignore_ascii_case("asensitive") =>
-                {
-                    self.advance();
-                }
-                Token::Ident(s) if s.eq_ignore_ascii_case("scroll") => {
-                    self.advance();
-                    scroll = Some(true);
-                }
-                Token::Not | Token::Ident(_) if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("no")) =>
-                {
-                    self.advance(); // NO
-                    if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("scroll")) {
-                        return Err(self.err(format!(
-                            "expected SCROLL after NO in DECLARE, got {:?}",
-                            self.peek()
-                        )));
-                    }
-                    self.advance();
-                    scroll = Some(false);
-                }
-                _ => break,
-            }
-        }
-        if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("cursor")) {
-            return Err(self.err(format!("expected CURSOR in DECLARE, got {:?}", self.peek())));
-        }
-        self.advance();
-        let mut hold = false;
-        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("with")) {
-            self.advance();
-            if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("hold")) {
-                return Err(self.err(format!(
-                    "expected HOLD after WITH in DECLARE, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            hold = true;
-        } else if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("without")) {
-            self.advance();
-            if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("hold")) {
-                return Err(self.err(format!(
-                    "expected HOLD after WITHOUT in DECLARE, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-        }
-        if !matches!(self.peek(), Token::For) {
-            return Err(self.err(format!(
-                "expected FOR before the cursor query, got {:?}",
-                self.peek()
-            )));
-        }
-        self.advance();
-        let query = self.parse_one_statement()?;
-        Ok(Statement::DeclareCursor {
-            name,
-            scroll,
-            hold,
-            query: alloc::boxed::Box::new(query),
-        })
     }
 
     /// v7.39 (round 218) — `FETCH`/`MOVE` `[<direction>] [FROM|IN] <name>`.
