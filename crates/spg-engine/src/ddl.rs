@@ -881,26 +881,12 @@ impl Engine {
                 return Err(crate::partition::raised("42809", msg));
             }
             let child_cols = &child.schema().columns;
-            if child_cols.len() != parent_columns.len() {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "ALTER TABLE … ATTACH PARTITION: column-count mismatch \
-                     ({child_name:?} has {}, {parent_name:?} has {})",
-                    child_cols.len(),
-                    parent_columns.len()
-                )));
-            }
-            for (c, p) in child_cols.iter().zip(parent_columns.iter()) {
-                if !c.name.eq_ignore_ascii_case(&p.name) || c.ty != p.ty {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "ALTER TABLE … ATTACH PARTITION: column {:?} of {child_name:?} \
-                         (type {:?}) doesn't match column {:?} of {parent_name:?} (type {:?})",
-                        c.name,
-                        c.ty,
-                        p.name,
-                        p.ty
-                    )));
-                }
-            }
+            crate::partition::attach_columns::check(
+                &child_name,
+                parent_name,
+                child_cols,
+                &parent_columns,
+            )?;
         }
         let role = self.partition_role_for(parent_name, &child_name, bounds)?;
         // every visible row of the child must fit the bound, refused in PG's

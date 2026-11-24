@@ -16,6 +16,7 @@ use spg_storage::{Catalog, PartitionBound, PartitionRole, Value};
 use crate::EngineError;
 use crate::conversions::literal_expr_to_value;
 
+pub(crate) mod attach_columns;
 mod bound_spec;
 mod bound_values;
 mod hash_moduli;
