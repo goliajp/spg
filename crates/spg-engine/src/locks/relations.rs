@@ -99,7 +99,7 @@ impl Engine {
                     let n = exposed.fresh;
                     exposed.fresh += 1;
                     let inner = alloc::format!(
-                        "SELECT *, ctid AS {ROW_ID}{n} FROM {}",
+                        "SELECT *, ctid AS {ROW_ID}{n}, ctid, xmin, xmax, cmin, cmax, tableoid FROM {}",
                         spg_sql::namespace::written_sql(&t.name, t.qualified)
                     );
                     exposed.keys.push(t.name.clone());

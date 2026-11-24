@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{ColumnName, Expr, Literal, SelectItem, SelectStatement, Statement};
+use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement, Statement};
 use spg_storage::row_header::RowId;
 use spg_storage::{OidClass, Row, Table, Value};
 
@@ -18,9 +18,9 @@ use crate::{ColumnSchema, Engine, EngineError};
 #[derive(Debug, Clone)]
 pub(crate) struct Source {
     /// its catalog key
-    table: String,
+    pub(super) table: String,
     /// the query locks its rows
-    locked: bool,
+    pub(super) locked: bool,
 }
 
 impl Source {
@@ -33,37 +33,6 @@ impl Source {
         };
         key.map(source).into_iter().collect()
     }
-}
-
-/// The tables whose rows each row of `s` stands for one of: the one it
-/// scans, or those its FOR UPDATE names.
-fn updatable(cat: &spg_storage::Catalog, s: &SelectStatement) -> Vec<(String, Source)> {
-    let Some(from) = &s.from else {
-        return Vec::new();
-    };
-    let folds = s.distinct
-        || !s.distinct_on.is_empty()
-        || s.group_by.is_some()
-        || s.group_by_all
-        || s.having.is_some()
-        || !s.unions.is_empty()
-        || !s.ctes.is_empty()
-        || crate::aggregate::uses_aggregate(s);
-    if folds || (s.locking.is_none() && !from.joins.is_empty()) || needs_the_plain_query(cat, s) {
-        return Vec::new();
-    }
-    let refs = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
-    refs.filter(|t| t.names_a_relation())
-        .filter_map(|t| {
-            let shown = (t.alias.clone())
-                .unwrap_or_else(|| String::from(spg_sql::namespace::relname(&t.name)));
-            let locked = s.locking.as_ref().is_some_and(|l| {
-                l.of_tables.is_empty() || l.of_tables.iter().any(|n| n.eq_ignore_ascii_case(&shown))
-            });
-            let table = cat.get_written(&t.name, t.qualified)?.schema().name.clone();
-            (locked || s.locking.is_none()).then_some((shown, Source { table, locked }))
-        })
-        .collect()
 }
 
 /// Whether the query reads a row whole or calls a function of the
@@ -104,19 +73,20 @@ fn with_positions(
     cat: &spg_storage::Catalog,
     s: &SelectStatement,
 ) -> (SelectStatement, Vec<Source>) {
+    if needs_the_plain_query(cat, s) {
+        return (s.clone(), Vec::new());
+    }
     let mut out = s.clone();
+    let found = super::exposed::expose(cat, &mut out, &mut 0);
+    if found.is_empty() {
+        return (s.clone(), Vec::new());
+    }
     let mut sources = Vec::new();
-    for (shown, source) in updatable(cat, s) {
-        for column in ["tableoid", "ctid"] {
-            out.items.push(SelectItem::Expr {
-                expr: Expr::Column(ColumnName {
-                    qualifier: Some(shown.clone()),
-                    ..ColumnName::bare(String::from(column))
-                }),
-                alias: None,
-            });
+    for e in found {
+        for expr in [e.oid, e.tid] {
+            out.items.push(SelectItem::Expr { expr, alias: None });
         }
-        sources.push(source);
+        sources.push(e.source);
     }
     (out, sources)
 }

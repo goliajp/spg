@@ -19,8 +19,7 @@ use crate::{
 /// Walks the SELECT's FROM clauses + WHERE expression tree;
 /// returns one line per missing index. Deterministic order:
 /// FROM-clause iteration order, then column-reference walk
-/// order inside each WHERE. Each suggestion is a copy-pastable
-/// DDL string.
+/// order inside each WHERE. Each suggestion is a copy-pastable DDL string.
 pub(crate) fn build_index_suggestions(stmt: &SelectStatement, engine: &Engine) -> Vec<String> {
     use alloc::collections::BTreeSet;
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
@@ -36,8 +35,7 @@ pub(crate) fn build_index_suggestions(stmt: &SelectStatement, engine: &Engine) -
     for j in &from.joins {
         tables.push(j.table.name.clone());
     }
-    // Collect column refs from the WHERE expression. JOIN ON
-    // predicates also feed in.
+    // Collect column refs from the WHERE expression. JOIN ON predicates also feed in.
     let mut col_refs: Vec<spg_sql::ast::ColumnName> = Vec::new();
     if let Some(w) = &stmt.where_ {
         collect_column_refs(w, &mut col_refs);
@@ -72,8 +70,7 @@ pub(crate) fn build_index_suggestions(stmt: &SelectStatement, engine: &Engine) -
         let Some(col_pos) = tbl.schema().column_position(&cn.name) else {
             continue;
         };
-        // Skip if any BTree index already covers this column as
-        // its key.
+        // Skip if any BTree index already covers this column as its key.
         let already_indexed = tbl.indices().iter().any(|i| {
             matches!(
                 i.kind,
@@ -119,8 +116,7 @@ pub(crate) fn build_index_suggestions(stmt: &SelectStatement, engine: &Engine) -
         // Skip if an index or UNIQUE constraint already covers
         // this column set (set-membership, not order — PG's
         // planner uses any index whose key columns equal the
-        // predicate columns regardless of order for equality-only
-        // filters).
+        // predicate columns regardless of order for equality-only filters).
         if let Some(tbl) = cat.get(&owner) {
             let pos_to_name = |pos: usize| tbl.schema().columns.get(pos).map(|c| c.name.clone());
             let already_in_index = tbl.indices().iter().any(|i| {
@@ -307,8 +303,7 @@ fn est_width(cols: &[ColumnSchema]) -> u64 {
 /// they cannot: mailrs measured a 200-fold change in selectivity moving
 /// the estimate not at all, because [`est_scan_rows`] answers `n / 3` to
 /// everything that is not equality. `None` here means the range was too
-/// wide to count cheaply — and a wide range is where the old fraction was
-/// closest to right.
+/// wide to count cheaply — and a wide range is where the old fraction was closest to right.
 fn real_range_rows(
     engine: &Engine,
     name: &str,
@@ -637,6 +632,20 @@ fn conjoined(parts: &[String]) -> String {
 
 /// The scan node for one table reference: `Index Scan using <idx> on <t>`
 /// when the executor's own index seek fires (the WHERE in `Index Cond:`),
+/// `WHERE CURRENT OF` reads the one row the cursor is on.
+fn current_of_scan(n: &mut PlanNode, w: Option<&Expr>) {
+    let Some(w @ Expr::FunctionCall { name, .. }) = w else {
+        return;
+    };
+    if let (true, Some(rest)) = (
+        name == spg_sql::parser::CURRENT_OF,
+        n.head.strip_prefix("Seq Scan on "),
+    ) {
+        n.head = alloc::format!("Tid Scan on {rest}");
+        n.attrs = alloc::vec![alloc::format!("TID Cond: {w}")];
+    }
+}
+
 /// else `Seq Scan on <t>` with the WHERE in `Filter:`. SPG's real access
 /// decision, in PostgreSQL's vocabulary.
 fn scan_node(
@@ -881,8 +890,7 @@ fn annotate_sort_method(
         && let Some(pos) = node.attrs.iter().position(|a| a.starts_with("Sort Key:"))
     {
         // PG's wording, from PG 18.6 on this testbed: `Sort Method:
-        // external merge  Disk: 13504kB` — two spaces before `Disk`, and
-        // the volume in whole kB.
+        // external merge  Disk: 13504kB` — two spaces before `Disk`, and the volume in whole kB.
         let line = match spilled_bytes {
             Some(bytes) => alloc::format!(
                 "Sort Method: external merge  Disk: {}kB",
@@ -892,8 +900,7 @@ fn annotate_sort_method(
             // (`Sort Method: quicksort  Memory: 25kB`), and the sorter
             // records its own high-water mark. Left off when nothing
             // reported one — a sort that never reached the instrumented
-            // path has no measurement to print, and 0kB would be a
-            // claim rather than a gap.
+            // path has no measurement to print, and 0kB would be a claim rather than a gap.
             None => {
                 let method = if has_limit {
                     "top-N heapsort"
@@ -953,8 +960,7 @@ fn fill_actuals(
     // v7.39 (round 565) — PG prints this under ANALYZE and not under a
     // plain EXPLAIN, because it is a counter, not a plan property. Zero
     // is the measured truth here rather than a placeholder: the path
-    // this node names never reads a row, which is the whole reason the
-    // node has a different name.
+    // this node names never reads a row, which is the whole reason the node has a different name.
     if head.starts_with("Index Only Scan using ")
         && !node.attrs.iter().any(|a| a.starts_with("Heap Fetches:"))
     {
@@ -983,8 +989,7 @@ fn fill_actuals(
         // the catalog count. A filtered one's output is not derivable
         // without per-node instrumentation, so it is left un-annotated
         // rather than labelled with a number that means something else.
-        // Index scans report the executor's real fetch counter when the
-        // path bumped it.
+        // Index scans report the executor's real fetch counter when the path bumped it.
         if !filtered {
             if is_seq {
                 if let Some(n) = live_rows(table) {
@@ -1016,8 +1021,7 @@ fn fill_actuals(
     // outer row. The TIME is not derivable without per-node
     // instrumentation and is left off rather than filled with the only
     // number in reach, which would be a different measurement wearing
-    // this node's name — the same rule the filtered-scan arm above
-    // already follows.
+    // this node's name — the same rule the filtered-scan arm above already follows.
     //
     // Not under a LIMIT: a top-N sort emits fewer rows than it reads,
     // and the count that would be printed is the one it did not emit.
@@ -1033,8 +1037,7 @@ fn fill_actuals(
     // leaves alone because a top-N sort does not emit what it reads. It
     // emits what the Limit took, which the Limit node has already
     // counted — so the number is in hand, from the right side of the
-    // node. PG prints it (`Sort (actual rows=10.00 loops=1)`) and SPG
-    // printed a bare `-> Sort`.
+    // node. PG prints it (`Sort (actual rows=10.00 loops=1)`) and SPG printed a bare `-> Sort`.
     if node.head == "Limit"
         && let Some((_, taken)) = node.actual
         && let [child] = node.children.as_mut_slice()
@@ -1420,15 +1423,13 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                 ),
             };
             // Fold joins left-deep: equality ON -> Hash Join (right side
-            // wrapped in a Hash node, like PG); anything else ->
-            // Nested Loop with a Join Filter.
+            // wrapped in a Hash node, like PG); anything else -> Nested Loop with a Join Filter.
             for (jidx, j) in from.joins.iter().enumerate() {
                 // v7.40.6 — the joined side is a sub-plan too when it is
                 // a derived table. v7.40.5 fixed the FROM position and
                 // left this one, on the reasoning that a join folds into
                 // the left-deep chain below; it does, and the chain takes
-                // whatever node it is handed. Measured against PG 18.6,
-                // before:
+                // whatever node it is handed. Measured against PG 18.6, before:
                 //
                 //     ->  Hash  (rows=0)
                 //           ->  Seq Scan on z  (rows=0)
@@ -1444,8 +1445,7 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                     spg_sql::ast::JoinKind::Left => (" Left", true),
                     spg_sql::ast::JoinKind::Right => (" Right", true),
                     spg_sql::ast::JoinKind::FullOuter => (" Full", true),
-                    // v7.39 (round 725) — PG's plan node name for the
-                    // EXISTS pull-up's join.
+                    // v7.39 (round 725) — PG's plan node name for the EXISTS pull-up's join.
                     spg_sql::ast::JoinKind::Semi => (" Semi", true),
                     spg_sql::ast::JoinKind::Cross => ("", true),
                 };
@@ -1569,8 +1569,7 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
     }
     // The index walk that replaces the sort, asked exactly as the executor
     // asks it (the prefix walk first, then `index_order_walk_target`):
-    // `EXPLAIN` used to print `Sort` over `Seq Scan` for a query served by
-    // walking the index.
+    // `EXPLAIN` used to print `Sort` over `Seq Scan` for a query served by walking the index.
     let walk = stmt.from.as_ref().and_then(|from| {
         engine
             .index_prefix_walk_target(stmt, from)
@@ -1805,14 +1804,18 @@ impl Engine {
             }
             spg_sql::ast::Statement::Update(u) => {
                 let mut root = PlanNode::new(alloc::format!("Update on {}", u.table));
-                let child = scan_node(self, &u.table, None, u.where_.as_ref(), &[], false, true);
+                let mut child =
+                    scan_node(self, &u.table, None, u.where_.as_ref(), &[], false, true);
+                current_of_scan(&mut child, u.where_.as_ref());
                 root.cost = child.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
                 root.children.push(child);
                 Some(root)
             }
             spg_sql::ast::Statement::Delete(d) => {
                 let mut root = PlanNode::new(alloc::format!("Delete on {}", d.table));
-                let child = scan_node(self, &d.table, None, d.where_.as_ref(), &[], false, true);
+                let mut child =
+                    scan_node(self, &d.table, None, d.where_.as_ref(), &[], false, true);
+                current_of_scan(&mut child, d.where_.as_ref());
                 root.cost = child.cost.map(|(cs, ct, _, _)| (cs, ct, 0, 0));
                 root.children.push(child);
                 Some(root)
@@ -1846,7 +1849,9 @@ impl Engine {
             )));
         };
         let started = self.clock.map(|f| f());
-        let res = self.dispatch_stmt_inner((*e.inner).clone(), cancel)?;
+        let mut inner = (*e.inner).clone();
+        self.place_current_of(&mut inner)?;
+        let res = self.dispatch_stmt_inner(inner, cancel)?;
         let elapsed_micros = match (self.clock, started) {
             (Some(f), Some(s)) => Some(f().saturating_sub(s)),
             _ => None,
@@ -1861,8 +1866,7 @@ impl Engine {
         } else {
             None
         };
-        // The ModifyTable node returns nothing; its source produced the
-        // rows it modified.
+        // The ModifyTable node returns nothing; its source produced the rows it modified.
         tree.actual = Some((elapsed_ms, 0));
         for child in &mut tree.children {
             child.actual = Some((None, affected));
@@ -1936,8 +1940,7 @@ impl Engine {
             // a copy-pastable `CREATE INDEX` statement. This is a
             // pure-syntax heuristic — no cardinality estimation —
             // matching the v6.8.3 design intent of "tell the
-            // operator where indexes are missing", not "give the
-            // mathematically optimal index set".
+            // operator where indexes are missing", not "give the mathematically optimal index set".
             if let Some(sel) = sel {
                 let suggestions = build_index_suggestions(sel, self);
                 for s in suggestions {
@@ -1977,8 +1980,7 @@ impl Engine {
             );
             // 9.0.0 — and the sort's high-water memory, for
             // `Sort Method: … Memory: NkB`. Reset rather than
-            // subtracted: a maximum is not a counter, and the delta of
-            // two maxima is not one.
+            // subtracted: a maximum is not a counter, and the delta of two maxima is not one.
             self.shared
                 .spill_stats
                 .peak_bytes
@@ -2073,13 +2075,11 @@ impl Engine {
             // count does not exist to report; what it printed instead
             // was its own vocabulary on a PostgreSQL surface — the
             // hot_rows figure was the RESULT row count and cold_rows
-            // was the literal 0, so every query answered
-            // `cache_hit_ratio=100.00`.
+            // was the literal 0, so every query answered `cache_hit_ratio=100.00`.
             //
             // Nothing is printed now. A client asking for BUFFERS gets
             // no buffer lines, which is a gap; it used to get a line no
-            // PostgreSQL tool can read carrying a number that meant
-            // something else.
+            // PostgreSQL tool can read carrying a number that meant something else.
         }
         // v7.37.22 (22.7) — SETTINGS appends GUCs that diverge from
         // default. Independent of ANALYZE — `EXPLAIN (SETTINGS) S`
@@ -2190,8 +2190,7 @@ impl Engine {
     }
 }
 
-/// JSON-encode a string scalar with proper escaping for the
-/// EXPLAIN FORMAT JSON output.
+/// JSON-encode a string scalar with proper escaping for the EXPLAIN FORMAT JSON output.
 fn json_string_lit(s: &str) -> alloc::string::String {
     let mut out = alloc::string::String::with_capacity(s.len() + 2);
     out.push('"');
@@ -2230,8 +2229,7 @@ fn xml_escape(s: &str) -> alloc::string::String {
 }
 
 /// YAML-quote a scalar that may contain `:` or other YAML-special
-/// characters. The simplest safe form is double-quoting with the
-/// same escapes JSON uses.
+/// characters. The simplest safe form is double-quoting with the same escapes JSON uses.
 fn yaml_scalar(s: &str) -> alloc::string::String {
     json_string_lit(s)
 }

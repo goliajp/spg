@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 
 mod current_of;
 pub(crate) mod declaration;
+mod exposed;
 mod lazy;
 pub(crate) mod placing;
 pub(crate) use declaration::unnamed_portal;
@@ -56,8 +57,7 @@ pub(crate) struct LazyScan {
     pub snapshot: spg_storage::snapshot::Snapshot,
     /// The last row the cursor consumed, and the slot it sat in.
     ///
-    /// The id is the authority and the slot is a hint: `vacuum` rebuilds
-    /// the row vector when it reclaims tombstones, so a bare index would
+    /// The id is the authority and the slot is a hint: `vacuum` rebuilds the row vector when it reclaims tombstones, so a bare index would
     /// point somewhere else afterwards and the drain would skip or
     /// repeat rows. `None` before the first batch.
     pub last_rowid: Option<spg_storage::row_header::RowId>,
