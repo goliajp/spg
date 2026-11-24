@@ -20,6 +20,8 @@ pub(crate) mod returning;
 mod source_leaves;
 mod source_rows;
 mod view_instead;
+mod view_over_base;
+mod view_refs;
 mod view_shape;
 
 pub(crate) use view_shape::ViewNotUpdatable;
@@ -311,7 +313,7 @@ fn view_redirect_checked(
             slot.0 = name;
         }
     }
-    let computed: Vec<ComputedViewCol> = out_cols
+    let mut computed: Vec<ComputedViewCol> = out_cols
         .iter()
         .filter_map(|(n, _, e)| {
             e.clone().map(|def| ComputedViewCol {
@@ -329,7 +331,21 @@ fn view_redirect_checked(
         .iter()
         .filter_map(|(n, b, _)| b.clone().map(|b| (n.clone(), b)))
         .collect();
-    let identity = computed.is_empty() && all_simple.iter().all(|(v, b)| v.eq_ignore_ascii_case(b));
+    // what the primary has, in its own order
+    let primary_cols: Vec<String> = if is_leaf {
+        let base = catalog.get(&primary_name);
+        base.map(|t| t.schema().columns.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default()
+    } else {
+        let cols = crate::describe::describe_view_key_columns(catalog, &primary_name);
+        cols.into_iter().map(|c| c.name).collect()
+    };
+    let adopts = out_cols.is_empty();
+    let identity = adopts
+        || computed.is_empty()
+            && out_cols.len() == primary_cols.len()
+            && (out_cols.iter().zip(&primary_cols))
+                .all(|((v, b, _), p)| v == p && b.as_ref() == Some(p));
     let this_map: Vec<(String, String)> = if identity { Vec::new() } else { all_simple };
     let view_cols: Vec<(String, Option<String>)> = if computed.is_empty() {
         Vec::new()
@@ -339,10 +355,16 @@ fn view_redirect_checked(
             .map(|(n, b, _)| (n.clone(), b.clone()))
             .collect()
     };
-    let this_where = select.where_;
+    let mut this_where = select.where_;
+    let known = (from.primary.alias.clone())
+        .unwrap_or_else(|| spg_sql::namespace::bare_of(&primary_name).into());
 
     // Leaf: the primary is a real base table.
     if catalog.get(&primary_name).is_some() {
+        let refs = view_refs::ViewRefs::of_base(catalog, &primary_name, &known);
+        for e in (this_where.iter_mut()).chain(computed.iter_mut().map(|c| &mut c.def)) {
+            refs.mark(e).map_err(|_| ViewNotUpdatable::Unsupported)?;
+        }
         let mut chain = Vec::new();
         if let Some(w) = &this_where {
             chain.push((
@@ -363,22 +385,12 @@ fn view_redirect_checked(
     // Nested: the primary is itself an auto-updatable view — recurse and compose.
     if catalog.has_view(&primary_name) {
         let inner = view_redirect_checked(catalog, &primary_name)?;
-        let inner_map: alloc::collections::BTreeMap<String, String> =
-            inner.col_map.iter().cloned().collect();
-        let inner_cmap: alloc::collections::BTreeMap<String, spg_sql::ast::Expr> = inner
-            .computed
-            .iter()
-            .map(|c| (c.name.clone(), c.def.clone()))
-            .collect();
-        // This view's WHERE references the inner view's columns; translate them
-        // to base columns through the inner map (round 155 — a computed
-        // reference substitutes its defining expression).
-        let this_where_at_base = this_where.map(|mut w| {
-            if !inner_map.is_empty() || !inner_cmap.is_empty() {
-                rewrite_view_refs_to_base(&mut w, &inner_map, &inner_cmap, None);
-            }
-            w
-        });
+        // this view's WHERE names the inner view's columns
+        let refs = view_refs::ViewRefs::of_view(catalog, &primary_name, &inner, &known);
+        if let Some(w) = &mut this_where {
+            refs.mark(w).map_err(|_| ViewNotUpdatable::Unsupported)?;
+        }
+        let this_where_at_base = this_where;
         let mut chain = Vec::new();
         if let Some(w) = &this_where_at_base {
             chain.push((
@@ -470,199 +482,6 @@ fn view_computed_col_write_err(verb: &str, col: &str, view: &str) -> EngineError
     ))
 }
 
-/// v7.39 (round 154) — the round-133 ref rewriter extended for computed
-/// view columns: a simple column renames to its base column, a computed
-/// column substitutes its defining expression. `target_alias` selects
-/// the context: `Some(alias)` (MERGE) rewrites only bare / alias-
-/// qualified refs — source-alias refs must survive — and stamps the
-/// alias onto every rewritten ref (the combined-row context resolves
-/// target columns through it); `None` (single-table UPDATE / DELETE /
-/// INSERT context) rewrites every ref and leaves them bare.
-/// A column an UPDATE qualifies with the view's own name is the base
-/// table's column of that name once the write is redirected.
-fn unqualify_view_refs(expr: &mut spg_sql::ast::Expr, view: &str) {
-    let view = spg_sql::namespace::bare_of(view);
-    crate::expr_analysis::rewrite_nodes_mut(expr, &mut |n| {
-        let spg_sql::ast::Expr::Column(c) = n else {
-            return false;
-        };
-        if c.qualifier.as_deref() == Some(view) {
-            c.qualifier = None;
-        }
-        true
-    });
-}
-
-fn rewrite_view_refs_to_base(
-    expr: &mut spg_sql::ast::Expr,
-    map: &alloc::collections::BTreeMap<String, String>,
-    computed: &alloc::collections::BTreeMap<String, spg_sql::ast::Expr>,
-    target_alias: Option<&str>,
-) {
-    use spg_sql::ast::Expr;
-    crate::expr_analysis::rewrite_nodes_mut(expr, &mut |n| {
-        if let Expr::Column(c) = n {
-            let eligible = match target_alias {
-                None => true,
-                Some(a) => {
-                    c.qualifier.is_none()
-                        || c.qualifier
-                            .as_deref()
-                            .is_some_and(|q| q.eq_ignore_ascii_case(a))
-                }
-            };
-            if eligible {
-                if let Some(base) = map.get(&c.name) {
-                    c.name = base.clone();
-                    c.qualifier = target_alias.map(Into::into);
-                } else if let Some(def) = computed.get(&c.name) {
-                    let mut sub = def.clone();
-                    if let Some(q) = target_alias {
-                        crate::expr_analysis::rewrite_nodes_mut(&mut sub, &mut |m| {
-                            if let Expr::Column(mc) = m {
-                                if mc.qualifier.is_none() {
-                                    mc.qualifier = Some(q.into());
-                                }
-                                return true;
-                            }
-                            false
-                        });
-                    }
-                    *n = sub;
-                }
-            }
-            return true;
-        }
-        false
-    });
-}
-
-/// v7.39 (round 133) — rewrite an auto-updatable view's column references in a
-/// write predicate / assignment to the base table's columns (the view rename
-/// map is view-col → base-col). Bare and view-qualified refs both remap; the
-/// qualifier is dropped since the base is a single table.
-fn rewrite_view_col_refs(
-    expr: &mut spg_sql::ast::Expr,
-    map: &alloc::collections::BTreeMap<String, String>,
-) {
-    use spg_sql::ast::Expr;
-    match expr {
-        Expr::Column(c) => {
-            if let Some(base) = map.get(&c.name) {
-                c.name = base.clone();
-                c.qualifier = None;
-            }
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            rewrite_view_col_refs(lhs, map);
-            rewrite_view_col_refs(rhs, map);
-        }
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => {
-            rewrite_view_col_refs(expr, map)
-        }
-        Expr::FunctionCall { args, .. } => {
-            for a in args {
-                rewrite_view_col_refs(a, map);
-            }
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_branch,
-        } => {
-            if let Some(o) = operand {
-                rewrite_view_col_refs(o, map);
-            }
-            for (c, v) in branches {
-                rewrite_view_col_refs(c, map);
-                rewrite_view_col_refs(v, map);
-            }
-            if let Some(x) = else_branch {
-                rewrite_view_col_refs(x, map);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// v7.39 (round 134) — rewrite a RETURNING projection on a column-renamed view:
-/// each item's column refs map from view columns to base columns, but the
-/// OUTPUT name stays the view column (PG labels `RETURNING a` "a", not the base
-/// "id"). A bare `*` expands to `base AS view` for every mapped column.
-fn rewrite_view_returning_items(
-    items: &[spg_sql::ast::SelectItem],
-    col_map: &[(String, String)],
-    computed: &[ComputedViewCol],
-    view_cols: &[(String, Option<String>)],
-) -> Vec<spg_sql::ast::SelectItem> {
-    use spg_sql::ast::{Expr, SelectItem};
-    let map: alloc::collections::BTreeMap<String, String> = col_map.iter().cloned().collect();
-    let cmap: alloc::collections::BTreeMap<String, Expr> = computed
-        .iter()
-        .map(|c| (c.name.clone(), c.def.clone()))
-        .collect();
-    let mut out: Vec<SelectItem> = Vec::new();
-    for it in items {
-        match it {
-            // `RETURNING *` / `v.*` → the view's columns (base value, view name). v7.39 (round 154)
-            // — a computed column projects its defining expression (evaluated on the post-write
-            // row, as PG); `view_cols` carries the declaration order when one exists.
-            SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => {
-                if view_cols.is_empty() {
-                    for (view_col, base_col) in col_map {
-                        out.push(SelectItem::Expr {
-                            expr: Expr::Column(spg_sql::ast::ColumnName {
-                                token: spg_sql::ast::SrcToken::NONE,
-                                qualifier: None,
-                                name: base_col.clone(),
-                            }),
-                            alias: Some(view_col.clone()),
-                        });
-                    }
-                } else {
-                    for (view_col, base_col) in view_cols {
-                        let expr = match base_col {
-                            Some(b) => Expr::Column(spg_sql::ast::ColumnName {
-                                token: spg_sql::ast::SrcToken::NONE,
-                                qualifier: None,
-                                name: b.clone(),
-                            }),
-                            None => cmap
-                                .get(view_col)
-                                .cloned()
-                                .expect("view_cols and computed come from the same projection"),
-                        };
-                        out.push(SelectItem::Expr {
-                            expr,
-                            alias: Some(view_col.clone()),
-                        });
-                    }
-                }
-            }
-            SelectItem::Expr { expr, alias } => {
-                // Preserve the view column name as the output name before the
-                // ref rewrite renames it to the base column.
-                let out_alias = if alias.is_some() {
-                    alias.clone()
-                } else if let Expr::Column(c) = expr
-                    && (map.contains_key(&c.name) || cmap.contains_key(&c.name))
-                {
-                    Some(c.name.clone())
-                } else {
-                    alias.clone()
-                };
-                let mut e = expr.clone();
-                rewrite_view_refs_to_base(&mut e, &map, &cmap, None);
-                out.push(SelectItem::Expr {
-                    expr: e,
-                    alias: out_alias,
-                });
-            }
-        }
-    }
-    out
-}
-
 /// v7.39 (round 132/136) — a pending `WITH CHECK OPTION` to enforce on the base
 /// rows a write through an auto-updatable view produces. `chain` is the per-view
 /// `(name, qual_at_base, own_check_option)` list (outermost first) down the
@@ -739,20 +558,25 @@ impl Engine {
         for vals in rows {
             let row = Row::new(vals.clone());
             let mut cascade = check.written_opt == 2;
+            let mut due = Vec::new();
             for (view_name, qual, opt) in &check.chain {
                 if cascade || *opt != 0 {
-                    let v = self.eval_expr_with_correlated(qual, &row, &ctx, cancel, None)?;
-                    if !matches!(v, Value::Bool(true)) {
-                        let failing = crate::constraints::format_failing_row(vals);
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "new row violates check option for view \"{}\" \
-                             DETAIL: Failing row contains ({failing}).",
-                            spg_sql::namespace::bare_of(view_name)
-                        )));
-                    }
+                    due.push((view_name, qual));
                 }
-                if *opt == 2 {
-                    cascade = true;
+                cascade |= *opt == 2;
+            }
+            // the view nearest the table is checked first
+            for (view_name, qual) in due.into_iter().rev() {
+                let mut qual = qual.clone();
+                view_refs::name_base(&mut qual, base_table);
+                let v = self.eval_expr_with_correlated(&qual, &row, &ctx, cancel, None)?;
+                if !matches!(v, Value::Bool(true)) {
+                    let failing = crate::constraints::format_failing_row(vals);
+                    return Err(EngineError::Unsupported(alloc::format!(
+                        "new row violates check option for view \"{}\" \
+                         DETAIL: Failing row contains ({failing}).",
+                        spg_sql::namespace::bare_of(view_name)
+                    )));
                 }
             }
         }
@@ -1173,18 +997,10 @@ impl Engine {
             }
         }
         if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.table) {
-            let ViewRedirect {
-                base,
-                where_at_base,
-                col_map,
-                computed,
-                view_cols,
-                check_chain,
-            } = vr;
             // v7.39 (round 154) — a computed view column is never a write
             // target (PG: the view stays updatable, the column doesn't).
             for (target, _) in &stmt.assignments {
-                if let Some(cc) = computed.iter().find(|c| c.name == *target) {
+                if let Some(cc) = vr.computed.iter().find(|c| c.name == *target) {
                     return Err(view_computed_col_write_err(
                         "update",
                         &cc.origin_col,
@@ -1202,49 +1018,18 @@ impl Engine {
             // v7.39 (round 152) — a lower view carrying its OWN check option enforces even when the
             // written view has none (PG, r152 probe P6; enforce_view_check already walks the chain
             // that way — the gate here just failed to arm it).
-            let check = if written_opt != 0 || check_chain.iter().any(|(_, _, o)| *o != 0) {
+            let check = if written_opt != 0 || vr.check_chain.iter().any(|(_, _, o)| *o != 0) {
                 Some(ViewCheck {
                     written_opt,
-                    chain: check_chain,
+                    chain: vr.check_chain.clone(),
                 })
             } else {
                 None
             };
-            let mut rewritten = stmt.clone();
-            // v7.39 (round 133) — a column-renamed view: rewrite SET targets and WHERE / assignment
-            // expressions from view columns to base columns before AND-ing the (base-column) view
-            // WHERE. Round 154 — a computed column READ substitutes its defining expression.
-            if !col_map.is_empty() || !computed.is_empty() {
-                let map: alloc::collections::BTreeMap<String, String> =
-                    col_map.iter().cloned().collect();
-                let cmap: alloc::collections::BTreeMap<String, Expr> = computed
-                    .iter()
-                    .map(|c| (c.name.clone(), c.def.clone()))
-                    .collect();
-                for (target, e) in &mut rewritten.assignments {
-                    if let Some(b) = map.get(target) {
-                        *target = b.clone();
-                    }
-                    rewrite_view_refs_to_base(e, &map, &cmap, None);
-                }
-                if let Some(w) = &mut rewritten.where_ {
-                    rewrite_view_refs_to_base(w, &map, &cmap, None);
-                }
-                // v7.39 (round 134) — rewrite RETURNING view cols → base cols.
-                if let Some(ret) = &rewritten.returning {
-                    rewritten.returning = Some(rewrite_view_returning_items(
-                        ret, &col_map, &computed, &view_cols,
-                    ));
-                }
-            }
-            if rewritten.alias.is_none() {
-                let exprs = rewritten.assignments.iter_mut().map(|(_, e)| e);
-                exprs
-                    .chain(&mut rewritten.where_)
-                    .for_each(|e| unqualify_view_refs(e, &stmt.table));
-            }
-            rewritten.table = base;
-            rewritten.where_ = and_optional_predicates(where_at_base, rewritten.where_);
+            let name = stmt.alias.as_deref().unwrap_or(&stmt.table);
+            let view_where = vr.where_named(spg_sql::namespace::bare_of(name));
+            let mut rewritten = self.update_over_base(stmt, &vr)?;
+            rewritten.where_ = and_optional_predicates(view_where, rewritten.where_);
             return self.exec_update_cancel_inner(&rewritten, check, cancel);
         }
         // a partition parent fans out to its children; an inheritance parent to them and itself
@@ -2215,258 +2000,8 @@ impl Engine {
             }
         }
         if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.target) {
-            let mut s = stmt.clone();
-            let alias = (s.target_alias.clone())
-                .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&s.target)));
-            // Keep resolving `<view>.col` references: the view name stays the
-            // target's alias while the storage target becomes the base table.
-            s.target_alias = Some(alias.clone());
-            s.target = vr.base.clone();
-            if !vr.col_map.is_empty() || !vr.computed.is_empty() {
-                let map: alloc::collections::BTreeMap<String, String> =
-                    vr.col_map.iter().cloned().collect();
-                let cmap: alloc::collections::BTreeMap<String, Expr> = vr
-                    .computed
-                    .iter()
-                    .map(|c| (c.name.clone(), c.def.clone()))
-                    .collect();
-                let rw = |e: &mut Expr| {
-                    rewrite_view_refs_to_base(e, &map, &cmap, Some(&alias));
-                };
-                rw(&mut s.on);
-                for cl in &mut s.clauses {
-                    if let Some(cond) = &mut cl.condition {
-                        rw(cond);
-                    }
-                    match &mut cl.action {
-                        spg_sql::ast::MergeAction::Update { assignments } => {
-                            for (col, e) in assignments {
-                                // v7.39 (round 154) — a computed view column
-                                // is never a write target.
-                                if let Some(cc) = vr.computed.iter().find(|cc| cc.name == *col) {
-                                    return Err(view_computed_col_write_err(
-                                        "merge into",
-                                        &cc.origin_col,
-                                        &cc.origin_view,
-                                    ));
-                                }
-                                if let Some(b) = map.get(col) {
-                                    *col = b.clone();
-                                }
-                                rw(e);
-                            }
-                        }
-                        spg_sql::ast::MergeAction::Insert { columns, values } => {
-                            if columns.is_empty() {
-                                // Positional tuples follow the VIEW's column
-                                // order; make that explicit as base columns.
-                                // Round 154 — with computed columns present
-                                // the order comes from `view_cols`; a tuple
-                                // value landing on a computed slot errors.
-                                if vr.computed.is_empty() {
-                                    *columns = vr.col_map.iter().map(|(_, b)| b.clone()).collect();
-                                } else {
-                                    let n = values.len();
-                                    let mut cols: Vec<String> = Vec::with_capacity(n);
-                                    for (view_col, base_col) in vr.view_cols.iter().take(n) {
-                                        match base_col {
-                                            Some(b) => cols.push(b.clone()),
-                                            None => {
-                                                let cc = vr
-                                                    .computed
-                                                    .iter()
-                                                    .find(|cc| cc.name == *view_col)
-                                                    .expect("computed slot has an entry");
-                                                return Err(view_computed_col_write_err(
-                                                    "merge into",
-                                                    &cc.origin_col,
-                                                    &cc.origin_view,
-                                                ));
-                                            }
-                                        }
-                                    }
-                                    *columns = cols;
-                                }
-                            } else {
-                                for c in columns.iter_mut() {
-                                    if let Some(cc) = vr.computed.iter().find(|cc| cc.name == *c) {
-                                        return Err(view_computed_col_write_err(
-                                            "merge into",
-                                            &cc.origin_col,
-                                            &cc.origin_view,
-                                        ));
-                                    }
-                                    if let Some(b) = map.get(c) {
-                                        *c = b.clone();
-                                    }
-                                }
-                            }
-                            for e in values {
-                                rw(e);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                // v7.39 (round 152) — RETURNING through a column-renamed
-                // view: rewrite view-column references to base columns
-                // while keeping the VIEW name as the output name (PG).
-                // Qualifier-aware: bare refs and refs qualified by the
-                // view alias / OLD / NEW remap; source-alias refs don't.
-                if let Some(items) = &mut s.returning {
-                    // Round 154 — an OLD./NEW.-qualified reference to a
-                    // COMPUTED view column would need the expression
-                    // evaluated on the pre-/post-image specifically; the
-                    // substitution below is post-image only. Honest error
-                    // instead of a silently-wrong value.
-                    for it in items.iter() {
-                        if let spg_sql::ast::SelectItem::Expr { expr, .. } = it {
-                            let mut bad = false;
-                            crate::expr_analysis::rewrite_nodes_mut(&mut expr.clone(), &mut |n| {
-                                if let Expr::Column(c) = n {
-                                    if c.qualifier.as_deref().is_some_and(|q| {
-                                        q.eq_ignore_ascii_case("old")
-                                            || q.eq_ignore_ascii_case("new")
-                                    }) && vr.computed.iter().any(|cc| cc.name == c.name)
-                                    {
-                                        bad = true;
-                                    }
-                                    return true;
-                                }
-                                false
-                            });
-                            if bad {
-                                return Err(EngineError::Unsupported(alloc::format!(
-                                    "OLD/NEW references to computed view column of view \"{}\" in MERGE RETURNING are not supported",
-                                    stmt.target
-                                )));
-                            }
-                        }
-                    }
-                    let is_target_q = |q: &Option<String>| match q.as_deref() {
-                        None => true,
-                        Some(x) => {
-                            x.eq_ignore_ascii_case(&alias)
-                                || x.eq_ignore_ascii_case("old")
-                                || x.eq_ignore_ascii_case("new")
-                        }
-                    };
-                    let mut out: alloc::vec::Vec<spg_sql::ast::SelectItem> =
-                        alloc::vec::Vec::with_capacity(items.len());
-                    let push_view_cols = |out: &mut alloc::vec::Vec<spg_sql::ast::SelectItem>| {
-                        // Round 154 — `view_cols` carries the order when
-                        // computed columns exist; a computed column
-                        // projects its (target-qualified) expression.
-                        if vr.view_cols.is_empty() {
-                            for (view_col, base_col) in &vr.col_map {
-                                out.push(spg_sql::ast::SelectItem::Expr {
-                                    expr: Expr::Column(spg_sql::ast::ColumnName {
-                                        token: spg_sql::ast::SrcToken::NONE,
-                                        qualifier: Some(alias.clone()),
-                                        name: base_col.clone(),
-                                    }),
-                                    alias: Some(view_col.clone()),
-                                });
-                            }
-                        } else {
-                            for (view_col, base_col) in &vr.view_cols {
-                                let expr = match base_col {
-                                    Some(b) => Expr::Column(spg_sql::ast::ColumnName {
-                                        token: spg_sql::ast::SrcToken::NONE,
-                                        qualifier: Some(alias.clone()),
-                                        name: b.clone(),
-                                    }),
-                                    None => {
-                                        let mut e = Expr::Column(spg_sql::ast::ColumnName {
-                                            token: spg_sql::ast::SrcToken::NONE,
-                                            qualifier: None,
-                                            name: view_col.clone(),
-                                        });
-                                        rewrite_view_refs_to_base(
-                                            &mut e,
-                                            &map,
-                                            &cmap,
-                                            Some(&alias),
-                                        );
-                                        e
-                                    }
-                                };
-                                out.push(spg_sql::ast::SelectItem::Expr {
-                                    expr,
-                                    alias: Some(view_col.clone()),
-                                });
-                            }
-                        }
-                    };
-                    for it in items.iter() {
-                        match it {
-                            spg_sql::ast::SelectItem::QualifiedWildcard(q)
-                                if q.eq_ignore_ascii_case(&alias) =>
-                            {
-                                // `v.*` → the view's columns: base value,
-                                // view-name output.
-                                push_view_cols(&mut out);
-                            }
-                            // Bare `*` keeps PG's MERGE range-table order —
-                            // source columns first, then the view's columns
-                            // under their VIEW names.
-                            spg_sql::ast::SelectItem::Wildcard => {
-                                let src =
-                                    s.source_alias.clone().unwrap_or_else(|| s.source.clone());
-                                out.push(spg_sql::ast::SelectItem::QualifiedWildcard(src));
-                                push_view_cols(&mut out);
-                            }
-                            spg_sql::ast::SelectItem::Expr { expr, alias: a } => {
-                                let out_alias = if a.is_some() {
-                                    a.clone()
-                                } else if let Expr::Column(c) = expr
-                                    && is_target_q(&c.qualifier)
-                                    && (map.contains_key(&c.name) || cmap.contains_key(&c.name))
-                                {
-                                    Some(c.name.clone())
-                                } else {
-                                    a.clone()
-                                };
-                                let mut e = expr.clone();
-                                crate::expr_analysis::rewrite_nodes_mut(&mut e, &mut |n| {
-                                    if let Expr::Column(c) = n {
-                                        if is_target_q(&c.qualifier) {
-                                            if let Some(b) = map.get(&c.name) {
-                                                c.name = b.clone();
-                                            } else if cmap.contains_key(&c.name) {
-                                                // Substitute the computed
-                                                // column's expression,
-                                                // target-qualified.
-                                                let mut sub =
-                                                    Expr::Column(spg_sql::ast::ColumnName {
-                                                        token: spg_sql::ast::SrcToken::NONE,
-                                                        qualifier: None,
-                                                        name: c.name.clone(),
-                                                    });
-                                                rewrite_view_refs_to_base(
-                                                    &mut sub,
-                                                    &map,
-                                                    &cmap,
-                                                    Some(&alias),
-                                                );
-                                                *n = sub;
-                                            }
-                                        }
-                                        return true;
-                                    }
-                                    false
-                                });
-                                out.push(spg_sql::ast::SelectItem::Expr {
-                                    expr: e,
-                                    alias: out_alias,
-                                });
-                            }
-                            other => out.push(other.clone()),
-                        }
-                    }
-                    *items = out;
-                }
-            }
+            let s = self.merge_over_base(stmt, &vr)?;
+            let alias = s.target_alias.clone().unwrap_or_default();
             // v7.39 (round 152) — WITH CHECK OPTION rides the merge: the
             // outermost (written) view's own option drives the cascade,
             // and any lower view carrying its OWN option enforces
@@ -2476,6 +2011,7 @@ impl Engine {
                 .views_all()
                 .get(&stmt.target)
                 .map_or(0, |v| v.check_option);
+            let filter = vr.where_named(&alias);
             let check = if written_opt != 0 || vr.check_chain.iter().any(|(_, _, o)| *o != 0) {
                 Some(ViewCheck {
                     written_opt,
@@ -2484,13 +2020,12 @@ impl Engine {
             } else {
                 None
             };
-            return self.exec_merge_filtered(&s, vr.where_at_base, check, cancel);
+            return self.exec_merge_filtered(&s, filter, check, cancel);
         }
         self.exec_merge_filtered(stmt, None, None, cancel)
     }
 
-    /// The MERGE executor proper. `target_filter` (the view's WHERE, over bare
-    /// base columns) narrows which target rows the merge can see — rows outside
+    /// The MERGE executor proper. `target_filter` (the view's WHERE) narrows which target rows the merge can see — rows outside
     /// it are neither matched nor eligible for a BY SOURCE clause, as in PG.
     fn exec_merge_filtered(
         &mut self,
@@ -2543,15 +2078,14 @@ impl Engine {
             // update/delete) preceded a target row.
             let snap = self.current_snapshot();
             let cols = t.schema().columns.clone();
-            // v7.39 (round 148) — a view-redirected merge only sees the target
-            // rows satisfying the view's WHERE (bare base-column predicate).
-            let filter_ctx = EvalContext::new(&cols, None).with_session(&merge_sess);
+            let filter_ctx = self.ev_ctx(&cols, Some(&target_alias));
             let mut rows: Vec<(usize, Row<'static>)> = Vec::new();
             for (pos, r) in t.scan_visible(&snap) {
-                if let Some(f) = &target_filter
-                    && !matches!(eval::eval_expr(f, r, &filter_ctx), Ok(Value::Bool(true)))
-                {
-                    continue;
+                if let Some(f) = &target_filter {
+                    let seen = self.eval_expr_with_correlated(f, r, &filter_ctx, cancel, None)?;
+                    if !crate::eval::predicate_is_true(&seen, "WHERE", false)? {
+                        continue;
+                    }
                 }
                 rows.push((pos, r.clone()));
             }
@@ -3470,31 +3004,10 @@ impl Engine {
             // DELETE removes rows; there is no post-image to check, so
             // WITH CHECK OPTION does not apply. The composed WHERE (all nested
             // levels AND-ed) still restricts which base rows are visible.
-            let mut rewritten = stmt.clone();
-            // a renamed or computed view column reads as its base expression
-            if !vr.col_map.is_empty() || !vr.computed.is_empty() {
-                let map: alloc::collections::BTreeMap<String, String> =
-                    vr.col_map.iter().cloned().collect();
-                let cmap: alloc::collections::BTreeMap<String, Expr> = vr
-                    .computed
-                    .iter()
-                    .map(|c| (c.name.clone(), c.def.clone()))
-                    .collect();
-                if let Some(w) = &mut rewritten.where_ {
-                    rewrite_view_refs_to_base(w, &map, &cmap, None);
-                }
-                // v7.39 (round 134) — rewrite RETURNING view cols → base cols.
-                if let Some(ret) = &rewritten.returning {
-                    rewritten.returning = Some(rewrite_view_returning_items(
-                        ret,
-                        &vr.col_map,
-                        &vr.computed,
-                        &vr.view_cols,
-                    ));
-                }
-            }
-            rewritten.table = vr.base;
-            rewritten.where_ = and_optional_predicates(vr.where_at_base, rewritten.where_);
+            let mut rewritten = self.delete_over_base(stmt, &vr)?;
+            let name = stmt.alias.as_deref().unwrap_or(&stmt.table);
+            let view_where = vr.where_named(spg_sql::namespace::bare_of(name));
+            rewritten.where_ = and_optional_predicates(view_where, rewritten.where_);
             return self.exec_delete_cancel(&rewritten, cancel);
         }
         // v7.37 D.46 — DELETE on a partition parent fans out to every child;
@@ -4785,27 +4298,6 @@ impl Engine {
             }
         }
         if let Some(vr) = view_redirect_to_simple_base(self.active_catalog(), &stmt.table) {
-            let ViewRedirect {
-                base,
-                where_at_base: _,
-                col_map,
-                computed,
-                view_cols,
-                check_chain,
-            } = vr;
-            // v7.39 (round 154) — a computed view column is never a write
-            // target (PG: "cannot insert into column … of view …").
-            if let Some(cols) = &stmt.columns {
-                for c in cols {
-                    if let Some(cc) = computed.iter().find(|cc| cc.name == *c) {
-                        return Err(view_computed_col_write_err(
-                            "insert into",
-                            &cc.origin_col,
-                            &cc.origin_view,
-                        ));
-                    }
-                }
-            }
             let written_opt = self
                 .active_catalog()
                 .views_all()
@@ -4813,64 +4305,13 @@ impl Engine {
                 .map_or(0, |v| v.check_option);
             // v7.39 (round 152) — arm the check whenever any level of the
             // chain carries its own option too (PG, r152 probe P6).
-            if written_opt != 0 || check_chain.iter().any(|(_, _, o)| *o != 0) {
+            if written_opt != 0 || vr.check_chain.iter().any(|(_, _, o)| *o != 0) {
                 view_check = Some(ViewCheck {
                     written_opt,
-                    chain: check_chain,
+                    chain: vr.check_chain.clone(),
                 });
             }
-            // v7.39 (round 133) — column-renamed view: translate the target
-            // column list to base columns. An explicit `(a, b)` list maps each
-            // name; a positional insert becomes an explicit base-column list in
-            // view-column order (so a subset / reordered view lands correctly).
-            // Round 154 — with computed columns present the order comes from
-            // `view_cols`: the first N view columns cover N positional values
-            // (PG takes a short tuple, probe P12) and hitting a computed slot
-            // errors.
-            if !col_map.is_empty() || !computed.is_empty() {
-                let map: alloc::collections::BTreeMap<String, String> =
-                    col_map.iter().cloned().collect();
-                match &mut stmt.columns {
-                    Some(cols) => {
-                        for c in cols.iter_mut() {
-                            if let Some(b) = map.get(c) {
-                                *c = b.clone();
-                            }
-                        }
-                    }
-                    None if computed.is_empty() => {
-                        stmt.columns = Some(col_map.iter().map(|(_, b)| b.clone()).collect());
-                    }
-                    None => {
-                        let n = stmt.rows.iter().map(Vec::len).max().unwrap_or(0);
-                        let mut cols: Vec<String> = Vec::with_capacity(n);
-                        for (view_col, base_col) in view_cols.iter().take(n) {
-                            match base_col {
-                                Some(b) => cols.push(b.clone()),
-                                None => {
-                                    let cc = computed
-                                        .iter()
-                                        .find(|cc| cc.name == *view_col)
-                                        .expect("computed slot has an entry");
-                                    return Err(view_computed_col_write_err(
-                                        "insert into",
-                                        &cc.origin_col,
-                                        &cc.origin_view,
-                                    ));
-                                }
-                            }
-                        }
-                        stmt.columns = Some(cols);
-                    }
-                }
-                // v7.39 (round 134) — rewrite RETURNING view cols → base cols.
-                if let Some(ret) = &stmt.returning {
-                    stmt.returning = Some(rewrite_view_returning_items(
-                        ret, &col_map, &computed, &view_cols,
-                    ));
-                }
-            }
-            stmt.table = base;
+            self.insert_over_base(&mut stmt, &vr)?;
         }
         // v7.37.6-B(sentori Epic 2 P0)— route INSERTs that target
         // a partition parent down to the matching child(`Range`

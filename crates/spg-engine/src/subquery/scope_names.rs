@@ -32,6 +32,18 @@ impl Scope {
         }
     }
 
+    /// The scope of one item known by `item`, with the columns `names`.
+    pub(crate) fn of_item(item: String, names: BTreeSet<String>) -> Self {
+        Self {
+            names: Some(names),
+            items: alloc::vec![item],
+        }
+    }
+
+    pub(crate) fn items(&self) -> impl Iterator<Item = &String> {
+        self.items.iter()
+    }
+
     pub(crate) fn hides(&self, qualifier: &str) -> bool {
         let q = bare_of(qualifier);
         self.items.iter().any(|i| i.eq_ignore_ascii_case(q))

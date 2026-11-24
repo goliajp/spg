@@ -86,15 +86,14 @@ impl Engine {
         if calls.is_empty() || !plain {
             return Ok(None);
         }
-        let Some(target) = self.active_catalog().get_written(&table, qualified) else {
-            return Ok(None);
+        // an updatable view is written by its own columns
+        let names: Vec<String> = match self.active_catalog().get_written(&table, qualified) {
+            Some(t) => t.schema().columns.iter().map(|c| c.name.clone()).collect(),
+            None => self.view_column_names(&table),
         };
-        let names: Vec<String> = target
-            .schema()
-            .columns
-            .iter()
-            .map(|c| c.name.clone())
-            .collect();
+        if names.is_empty() {
+            return Ok(None);
+        }
         *list = names
             .iter()
             .map(|n| SelectItem::Expr {

@@ -1263,6 +1263,7 @@ mod e2e_view_deparse_layout_900;
 mod e2e_view_derived_tables_920;
 mod e2e_view_from_functions_920;
 mod e2e_view_layout_920;
+mod e2e_view_over_base_920;
 mod e2e_view_replace_round81;
 mod e2e_view_star_expansion_900;
 mod e2e_view_subqueries_920;

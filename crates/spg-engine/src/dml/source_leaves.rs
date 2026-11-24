@@ -96,6 +96,20 @@ impl Engine {
             src,
             cat: self.active_catalog(),
         };
+        // the condition reads both, each by its own names
+        let mut both = Ok(());
+        if let Some(w) = &src.sub_where {
+            crate::expr_analysis::visit_expr_columns_and_subqueries(
+                w,
+                &mut |c| {
+                    if both.is_ok() && c.qualifier.is_none() {
+                        both = names.reads_source(c, &[]).map(|_| ());
+                    }
+                },
+                &mut |_| {},
+            );
+        }
+        both?;
         for expr in exprs.chain(items) {
             names.resolve(expr, &[])?;
         }
@@ -105,7 +119,7 @@ impl Engine {
 
 impl Engine {
     /// The columns of one source, a function's those its call describes.
-    fn one_source_columns(&self, t: &spg_sql::ast::TableRef) -> Vec<String> {
+    pub(super) fn one_source_columns(&self, t: &spg_sql::ast::TableRef) -> Vec<String> {
         if let (_, Some(cols)) = self.table_qual_and_columns(t) {
             return cols;
         }
@@ -178,10 +192,11 @@ impl Names<'_> {
         let mut all = self.sources.iter().flat_map(|(_, cols)| cols);
         let in_source = all.any(|s| s.eq_ignore_ascii_case(&c.name));
         if in_target && in_source {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "column reference \"{}\" is ambiguous",
-                c.name
-            )));
+            let msg = alloc::format!("column reference \"{}\" is ambiguous", c.name);
+            return Err(EngineError::At {
+                token: c.token,
+                inner: alloc::boxed::Box::new(EngineError::Unsupported(msg)),
+            });
         }
         // a source's own name is its whole row
         Ok(in_source || !in_target && named(&c.name))
