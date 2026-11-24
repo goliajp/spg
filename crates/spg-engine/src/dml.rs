@@ -13,6 +13,7 @@ mod conflict_scope;
 mod fk_cascade;
 pub(crate) mod fk_row_triggers;
 mod instant_source;
+pub(crate) mod merge_hierarchy;
 pub(crate) mod merge_returning;
 pub(crate) mod misplaced_calls;
 mod mysql_assign;
@@ -2014,6 +2015,9 @@ impl Engine {
             };
             return self.exec_merge_filtered(&s, filter, check, cancel);
         }
+        if let Some(done) = self.merge_into_hierarchy(stmt, cancel)? {
+            return Ok(done);
+        }
         self.exec_merge_filtered(stmt, None, None, cancel)
     }
 
@@ -2268,6 +2272,7 @@ impl Engine {
                                     old_pos: Some(pos),
                                     old_version: None,
                                     new_version: None,
+                                    table_oid: None,
                                 });
                             }
                         }
@@ -2316,6 +2321,7 @@ impl Engine {
                                 old_pos: Some(*t_pos),
                                 old_version: None,
                                 new_version: None,
+                                table_oid: None,
                             });
                         }
                         updates.push((*t_pos, new_values));
@@ -2384,6 +2390,7 @@ impl Engine {
                             old_pos: None,
                             old_version: None,
                             new_version: None,
+                            table_oid: None,
                         });
                     }
                     let ret_slot = want_returning.then(|| ret_records.len() - 1);
@@ -2461,6 +2468,7 @@ impl Engine {
                                     old_pos: Some(*t_pos),
                                     old_version: None,
                                     new_version: None,
+                                    table_oid: None,
                                 });
                             }
                         }
@@ -2495,6 +2503,7 @@ impl Engine {
                                 old_pos: Some(*t_pos),
                                 old_version: None,
                                 new_version: None,
+                                table_oid: None,
                             });
                         }
                         updates.push((*t_pos, new_values));
@@ -2781,10 +2790,11 @@ impl Engine {
                 .iter()
                 .filter_map(|&p| target_cols.get(p).map(|c| c.name.clone()))
                 .collect();
+            let typed = |p: usize| merge_hierarchy::literal(vals[p].clone(), target_cols.get(p));
             let row: Vec<Expr> = written_cols
                 .iter()
-                .map(|&p| Expr::Literal(crate::clock::value_to_literal(vals[p].clone())))
-                .collect();
+                .map(|&p| typed(p))
+                .collect::<Result<_, _>>()?;
             let insert = spg_sql::ast::InsertStatement {
                 ctes: Vec::new(),
                 table: stmt.target.clone(),
@@ -2805,7 +2815,10 @@ impl Engine {
                         }),
                         alias: None,
                     };
-                    alloc::vec![spg_sql::ast::SelectItem::Wildcard, sys("ctid"), sys("xmin")]
+                    let at = [sys("ctid"), sys("xmin"), sys("tableoid")];
+                    core::iter::once(spg_sql::ast::SelectItem::Wildcard)
+                        .chain(at)
+                        .collect()
                 }),
                 overriding: spg_sql::ast::Overriding::None,
                 mysql_ignore: false,
@@ -2818,7 +2831,7 @@ impl Engine {
             let wrote = match done? {
                 QueryResult::CommandOk { affected: n, .. } => n > 0,
                 QueryResult::Rows { rows, .. } => match rows.first().map(|r| r.values.as_slice()) {
-                    Some([stored @ .., Value::Tid(_, off), Value::Xid(xmin)]) => {
+                    Some([stored @ .., Value::Tid(_, off), Value::Xid(xmin), oid]) => {
                         written.inserts.insert(i, stored.to_vec());
                         // MERGE … RETURNING shows the row as stored
                         if let Some(slot) = ret_slot {
@@ -2826,6 +2839,12 @@ impl Engine {
                             ret_records[slot].new = Some(stored.to_vec());
                             let at = returning::Version::from_cells(*off, *xmin);
                             ret_records[slot].new_version = Some(at);
+                            // the partition it was routed to
+                            ret_records[slot].table_oid = match oid {
+                                Value::BigInt(o) => Some(*o),
+                                Value::Int(o) => Some(i64::from(*o)),
+                                _ => None,
+                            };
                         }
                         true
                     }
@@ -4401,11 +4420,9 @@ impl Engine {
         // v7.6.2 — snapshot this table's FK list before the
         // mutable-borrow window so we can run parent lookups
         // against the immutable catalog after parsing. Empty vec is
-        // the no-FK fast path; clone cost is O(fks * arity) which
-        // is < 100 ns for typical schemas.
+        // the no-FK fast path; clone cost is O(fks * arity) which is < 100 ns for typical schemas.
         let fks = table.schema().foreign_keys.clone();
-        // Stage 1 — parse + AUTO_INC + coerce all rows under the
-        // (immutable) table borrow.
+        // Stage 1 — parse + AUTO_INC + coerce all rows under the (immutable) table borrow.
         let overriding = stmt.overriding;
         let mut first_auto: Option<i64> = None;
         // v7.40.11 — the OK packet's key, which includes an explicit one;
@@ -4538,8 +4555,7 @@ impl Engine {
                     return Err(crate::rules::rule_returning_error("INSERT", &stmt.table));
                 }
                 // `build_also_rule_stmts` applies each rule's own WHERE per
-                // row, so handing it every proposed row fires only the
-                // claimed ones.
+                // row, so handing it every proposed row fires only the claimed ones.
                 let pairs: Vec<(Option<Row<'static>>, Option<Row<'static>>)> = all_values
                     .iter()
                     .map(|v| (Some(Row::new(v.clone())), None))
@@ -4752,8 +4768,7 @@ impl Engine {
         // v7.37.15 Phase C — pre-fetch the writer version BEFORE
         // the table mut borrow; otherwise the call below would
         // need &mut self while `table` already holds it. Shared
-        // across every row this statement inserts (atomic commit
-        // at the tx boundary).
+        // across every row this statement inserts (atomic commit at the tx boundary).
         let xmin_for_stmt = self.writer_version_for_current_stmt();
         // v7.37.15 (Phase C.3, step 4b) — in-place kill switch for the
         // ON CONFLICT DO UPDATE tombstone+insert path, read before the
@@ -5207,15 +5222,13 @@ impl Engine {
                     // caught above, on the arbiter that produced the hit.
                     seen_keys[hit_arbiter].push(key_tuple_owned);
                     // Snapshot the pre-update row: PG's `RETURNING OLD.*` on a
-                    // DO UPDATE returns the conflicting row as it was BEFORE the
-                    // update applied.
+                    // DO UPDATE returns the conflicting row as it was BEFORE the update applied.
                     let old_row_vals: Vec<Value<'static>> = table
                         .rows()
                         .get(target_pos)
                         .map(|r| r.values.clone())
                         .unwrap_or_default();
-                    // v7.39 (round 525) — with the session, like every
-                    // other write path.
+                    // v7.39 (round 525) — with the session, like every other write path.
                     let oc_sess = self.dml_session();
                     let updated = apply_on_conflict_assignments(
                         catalog,
@@ -5240,8 +5253,7 @@ impl Engine {
 
     /// Route an INSERT into a partitioned table to the children the rows'
     /// keys pick (a `Range` child, else the `Default` one), re-issued per
-    /// child; the parent receives no rows. The key column must be among
-    /// the columns written.
+    /// child; the parent receives no rows. The key column must be among the columns written.
     pub(crate) fn exec_insert_route_partition_parent(
         &mut self,
         mut stmt: InsertStatement,
@@ -5445,8 +5457,7 @@ impl Engine {
         collect_insert_reads(&stmt, &mut outer_reads);
         Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
         let mut cte_defs = cte_defs;
-        // a CTE sharing a relation's name is renamed, and the statement's
-        // references to it with it
+        // a CTE sharing a relation's name is renamed, and the statement's references to it with it
         self.shadow_ctes(
             &mut cte_defs,
             &mut stmt,
@@ -5591,8 +5602,7 @@ impl Engine {
         collect_update_reads(&stmt, &mut outer_reads);
         Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
         let mut cte_defs = cte_defs;
-        // a CTE sharing a relation's name is renamed, and the statement's
-        // references to it with it
+        // a CTE sharing a relation's name is renamed, and the statement's references to it with it
         self.shadow_ctes(
             &mut cte_defs,
             &mut stmt,
@@ -5625,8 +5635,7 @@ impl Engine {
         crate::acl::collect_read_tables(&stmt, &mut outer_reads);
         Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
         let mut cte_defs = cte_defs;
-        // a CTE sharing a relation's name is renamed, and the statement's
-        // references to it with it
+        // a CTE sharing a relation's name is renamed, and the statement's references to it with it
         self.shadow_ctes(
             &mut cte_defs,
             &mut stmt,
@@ -5652,8 +5661,7 @@ impl Engine {
         collect_merge_reads(&stmt, &mut outer_reads);
         Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
         let mut cte_defs = cte_defs;
-        // a CTE sharing a relation's name is renamed, and the statement's
-        // references to it with it
+        // a CTE sharing a relation's name is renamed, and the statement's references to it with it
         self.shadow_ctes(
             &mut cte_defs,
             &mut stmt,
@@ -5675,8 +5683,7 @@ impl Engine {
         collect_delete_reads(&stmt, &mut outer_reads);
         Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
         let mut cte_defs = cte_defs;
-        // a CTE sharing a relation's name is renamed, and the statement's
-        // references to it with it
+        // a CTE sharing a relation's name is renamed, and the statement's references to it with it
         self.shadow_ctes(
             &mut cte_defs,
             &mut stmt,
@@ -5705,9 +5712,8 @@ impl Engine {
     }
 
     /// Each CTE as a temp table on the active catalog (a modifying body run
-    /// through `self`), then `body`, then the temp tables dropped whatever
-    /// `body` returned.
-    fn install_cte_temps_then<F>(
+    /// through `self`), then `body`, then the temp tables dropped whatever `body` returned.
+    pub(super) fn install_cte_temps_then<F>(
         &mut self,
         ctes: &[spg_sql::ast::Cte],
         body: F,
@@ -5794,8 +5800,7 @@ impl Engine {
     }
 
     /// v7.37.43-T4.4 — materialise one CTE body, running any
-    /// modifying statement against the active catalog and
-    /// capturing the RETURNING projection.
+    /// modifying statement against the active catalog and capturing the RETURNING projection.
     fn materialise_one_cte_to_temp(
         &mut self,
         cte: &spg_sql::ast::Cte,
@@ -6059,8 +6064,7 @@ fn build_tuple_pos(
 /// user has no say in the cell's value, the expression always wins.
 ///
 /// Called from the INSERT and UPDATE row-assembly paths after the
-/// regular column-value coercion runs, so the expression sees
-/// fully-typed sibling cells.
+/// regular column-value coercion runs, so the expression sees fully-typed sibling cells.
 pub(crate) fn apply_generated_stored_columns(
     engine: &Engine,
     column_meta: &[ColumnSchema],
@@ -6112,8 +6116,7 @@ pub(crate) fn apply_generated_stored_columns(
 /// large for the borrow checker" complaint about reusing a parsed
 /// expression across the per-row loop above without cloning each
 /// iteration(Expr is `Clone` and we already pay one clone per
-/// `apply` call to materialise the row view; the per-row inner
-/// loop borrows the parsed Expr).
+/// `apply` call to materialise the row view; the per-row inner loop borrows the parsed Expr).
 mod spg_engine_no_alias {
     use spg_sql::ast::Expr;
     use spg_storage::DataType;
@@ -6124,16 +6127,14 @@ mod spg_engine_no_alias {
     }
 }
 
-/// v7.39 — a STRICT MySQL session refuses a value that would not fit,
-/// in MySQL's own words.
+/// v7.39 — a STRICT MySQL session refuses a value that would not fit, in MySQL's own words.
 ///
 /// The bend path has spoken MySQL since round 470 — `Out of range value
 /// for column 'n' at row 1`, errno 1264 — while the refusal path spoke
 /// PostgreSQL's: `integer out of range`, `value too long for type
 /// character varying(3)`, and a numeric overflow that leaked its
 /// `DETAIL:` clause into the message. The same failure, described two
-/// ways, and the client had asked for one of them by connecting to a
-/// MySQL port.
+/// ways, and the client had asked for one of them by connecting to a MySQL port.
 ///
 /// One function because `parse_insert_rows` asks this twice — once on
 /// the named-column path and once on the positional one. Guarding only
@@ -6162,8 +6163,7 @@ fn mysql_strict_refuse(
     // clippy is right that four bare bools in a row is a hazard: swapping
     // `non_strict` and `ignore` at a call site compiles and quietly
     // changes which values a session accepts. That is the shape of defect
-    // this release exists to remove, so silencing the lint would have
-    // been the wrong reading of it.
+    // this release exists to remove, so silencing the lint would have been the wrong reading of it.
     if !mode.mysql || mode.non_strict || mode.ignore || raw.is_null() {
         return Ok(());
     }
@@ -6173,8 +6173,7 @@ fn mysql_strict_refuse(
         // The MESSAGE carries the classification: each wording belongs to
         // exactly one MySQL errno and `mysqlwire` maps it there. No
         // internal marker travels in the text — this repository has twice
-        // shipped a layer prefix to a client because a path forgot to
-        // strip it.
+        // shipped a layer prefix to a client because a path forgot to strip it.
         return Err(EngineError::Unsupported(msg));
     }
     Ok(())
@@ -6238,8 +6237,7 @@ fn parse_insert_rows(
     // TimeZone = 'Asia/Tokyo'` followed by an INSERT of a naive timestamp
     // stored an instant nine hours from the one PG stores.
     session_zone: Option<&crate::eval::SessionCoercion>,
-    // v7.39 (round 525) — and the session itself, for a column DEFAULT
-    // that names one.
+    // v7.39 (round 525) — and the session itself, for a column DEFAULT that names one.
     insert_sess: Option<&crate::eval::DmlSession>,
     // v7.38.18 (C12) — where the diagnostics go. MySQL bends a value
     // in non-strict mode AND records what it bent; this function does

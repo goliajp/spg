@@ -30,6 +30,8 @@ pub(super) struct MergeRetRecord {
     /// what the system columns read.
     pub(super) old_version: Option<(returning::Version, u64)>,
     pub(super) new_version: Option<returning::Version>,
+    /// The table an inserted row went to, where it is not the target.
+    pub(super) table_oid: Option<i64>,
 }
 
 impl Engine {
@@ -78,6 +80,7 @@ impl Engine {
                 (_, _, Some(new)) => Some((new, 0)),
                 _ => None,
             };
+            let table_oid = rec.table_oid.unwrap_or(table_oid);
             let sys = match left {
                 Some((v, xmax)) => returning::version_cells(v, xmax, table_oid),
                 None => core::array::from_fn(|_| Value::Null),

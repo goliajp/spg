@@ -1,0 +1,265 @@
+//! MERGE into a partitioned table or an inheritance parent: its rows are
+//! its partitions' and children's. A target row is matched in the table it
+//! lives in, and a source row that matched none of them takes the NOT
+//! MATCHED clauses through the parent, all read as of the statement's
+//! start. The rows a partition held were never matched before.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use spg_sql::ast::{MergeMatched, MergeStatement};
+
+use crate::{CancelToken, Engine, EngineError, QueryResult};
+
+/// The source rows no target row matched, as they were read.
+const HELD: &str = "__spg_merge_unmatched";
+
+/// The tables whose own rows are the target's: the parent itself, which
+/// a partitioned table holds none in, and its children.
+fn holders(cat: &spg_storage::Catalog, target: &str) -> Vec<String> {
+    if crate::partition::is_partition_parent(cat, target) {
+        return crate::partition::children_of_parent(cat, target);
+    }
+    let mut out = alloc::vec![String::from(target)];
+    out.extend(crate::partition::inheritance_descendants(cat, target));
+    out
+}
+
+impl Engine {
+    /// `None` when the target has no children to read.
+    pub(super) fn merge_into_hierarchy(
+        &mut self,
+        stmt: &MergeStatement,
+        cancel: CancelToken<'_>,
+    ) -> Result<Option<QueryResult>, EngineError> {
+        let cat = self.active_catalog();
+        let parent = crate::partition::is_partition_parent(cat, &stmt.target);
+        if !parent && !crate::partition::has_inheritance_children(cat, &stmt.target) {
+            return Ok(None);
+        }
+        let shown = (stmt.target_alias.clone())
+            .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&stmt.target)));
+        let (matched, unmatched): (Vec<_>, Vec<_>) = (stmt.clauses.iter().cloned())
+            .partition(|c| !matches!(c.matched, MergeMatched::NotMatched));
+        let tables = holders(cat, &stmt.target);
+        let unmatched_source = self.unmatched_source(stmt, &shown)?;
+        // read before any of the statement's writes, kept as it was read
+        let held = spg_sql::ast::Cte {
+            name: String::from(HELD),
+            body: spg_sql::ast::CteBody::Select(unmatched_source),
+            recursive: false,
+            column_overrides: Vec::new(),
+            search: None,
+            cycle: None,
+            view: None,
+        };
+        let ctes = if unmatched.is_empty() {
+            Vec::new()
+        } else {
+            alloc::vec![held]
+        };
+        self.reading_as_of_now(true, |e| {
+            e.install_cte_temps_then(&ctes, |e| {
+                let mut out = Merged::default();
+                if !matched.is_empty() {
+                    for table in tables {
+                        // a partition partitioned in turn reads its own partitions
+                        let nested = table != stmt.target
+                            && crate::partition::is_partition_parent(e.active_catalog(), &table);
+                        let mut one = stmt.clone();
+                        one.target = table;
+                        one.target_alias = Some(shown.clone());
+                        one.clauses = matched.clone();
+                        let part = if nested {
+                            e.merge_into_hierarchy(&one, cancel)?
+                        } else {
+                            None
+                        };
+                        let r = match part {
+                            Some(r) => r,
+                            None => e.merge_into_partition(&one, parent, cancel)?,
+                        };
+                        out.add(r);
+                    }
+                }
+                if !unmatched.is_empty() {
+                    let mut rest = stmt.clone();
+                    rest.target_alias = Some(shown.clone());
+                    rest.clauses = unmatched;
+                    rest.source_select = None;
+                    rest.source = String::from(HELD);
+                    rest.source_alias = Some(source_name(stmt));
+                    rest.source_column_aliases = Vec::new();
+                    out.add(e.exec_merge_filtered(&rest, None, None, cancel)?);
+                }
+                Ok(out.finish())
+            })
+        })
+        .map(Some)
+    }
+
+    /// The MERGE into one of the target's tables; a partition's rows an
+    /// UPDATE gave another partition's key move there afterwards.
+    fn merge_into_partition(
+        &mut self,
+        one: &MergeStatement,
+        partitioned: bool,
+        cancel: CancelToken<'_>,
+    ) -> Result<QueryResult, EngineError> {
+        if !partitioned {
+            return self.exec_merge_filtered(one, None, None, cancel);
+        }
+        let outer = self.sess_mut().merge_moves_from.replace(one.target.clone());
+        let r = self.exec_merge_filtered(one, None, None, cancel);
+        self.sess_mut().merge_moves_from = outer;
+        let r = r?;
+        // what this statement wrote is read, not its start
+        self.reading_latest(|e| e.move_misplaced_rows(&one.target))?;
+        Ok(r)
+    }
+
+    /// Move the rows of partition `table` its bound no longer takes to the
+    /// partition of its root that does.
+    fn move_misplaced_rows(&mut self, table: &str) -> Result<(), EngineError> {
+        let cat = self.active_catalog();
+        let Some(t) = cat.get(table) else {
+            return Ok(());
+        };
+        let snap = self.current_snapshot();
+        let misplaced: Vec<usize> = (t.scan_visible(&snap))
+            .filter(|(_, r)| {
+                crate::partition::refuse_misplaced_rows(
+                    cat,
+                    table,
+                    core::slice::from_ref(&r.values),
+                )
+                .is_err()
+            })
+            .map(|(p, _)| p)
+            .collect();
+        if misplaced.is_empty() {
+            return Ok(());
+        }
+        let Some(root) = crate::partition_walks::root_of(cat, table) else {
+            return Ok(());
+        };
+        let tids: Vec<String> = misplaced
+            .iter()
+            .map(|p| alloc::format!("'(0,{})'", p + 1))
+            .collect();
+        let key = crate::bind_names::key_sql(table);
+        let sql = alloc::format!(
+            "WITH moved AS (DELETE FROM ONLY {key} WHERE ctid IN ({}) RETURNING *) \
+             INSERT INTO {} SELECT * FROM moved",
+            tids.join(", "),
+            crate::bind_names::key_sql(&root)
+        );
+        let stmt = spg_sql::parser::parse_statement(&sql).map_err(EngineError::Parse)?;
+        self.dispatch_stmt_inner(stmt, CancelToken::none())
+            .map(|_| ())
+    }
+
+    /// The source rows no row of the target matches.
+    fn unmatched_source(
+        &self,
+        stmt: &MergeStatement,
+        shown: &str,
+    ) -> Result<spg_sql::ast::SelectStatement, EngineError> {
+        let name = source_name(stmt);
+        let source = match &stmt.source_select {
+            Some(q) => {
+                let cols = if stmt.source_column_aliases.is_empty() {
+                    String::new()
+                } else {
+                    let quoted: Vec<_> = (stmt.source_column_aliases.iter())
+                        .map(|c| crate::select::quote_ident_for_sql(c))
+                        .collect();
+                    alloc::format!("({})", quoted.join(", "))
+                };
+                alloc::format!(
+                    "({q}) AS {}{cols}",
+                    crate::select::quote_ident_for_sql(&name)
+                )
+            }
+            None => alloc::format!(
+                "{} AS {}",
+                crate::bind_names::relation_sql(self.active_catalog(), &stmt.source),
+                crate::select::quote_ident_for_sql(&name)
+            ),
+        };
+        let sql = alloc::format!(
+            "SELECT {n}.* FROM {source} WHERE NOT EXISTS (SELECT 1 FROM {} AS {} WHERE {})",
+            crate::bind_names::relation_sql(self.active_catalog(), &stmt.target),
+            crate::select::quote_ident_for_sql(shown),
+            stmt.on,
+            n = crate::select::quote_ident_for_sql(&name),
+        );
+        crate::select::parse_select_or_corrupt(&sql)
+    }
+}
+
+fn source_name(stmt: &MergeStatement) -> String {
+    (stmt.source_alias.clone())
+        .unwrap_or_else(|| String::from(spg_sql::namespace::bare_of(&stmt.source)))
+}
+
+/// The answers of the parts, as one.
+#[derive(Default)]
+struct Merged {
+    rows: Option<(Vec<crate::ColumnSchema>, Vec<spg_storage::Row<'static>>)>,
+    affected: usize,
+}
+
+impl Merged {
+    fn add(&mut self, r: QueryResult) {
+        match r {
+            QueryResult::CommandOk { affected, .. } => self.affected += affected,
+            QueryResult::Rows { columns, rows } => {
+                self.rows
+                    .get_or_insert((columns, Vec::new()))
+                    .1
+                    .extend(rows);
+            }
+        }
+    }
+
+    fn finish(self) -> QueryResult {
+        match self.rows {
+            Some((columns, rows)) => QueryResult::Rows { columns, rows },
+            None => QueryResult::CommandOk {
+                affected: self.affected,
+                modified_catalog: self.affected > 0,
+            },
+        }
+    }
+}
+
+/// The literal a MERGE's INSERT action writes `v` with: an instant stays
+/// one, where a bare literal is read in the session's zone.
+pub(super) fn literal(
+    v: spg_storage::Value<'static>,
+    col: Option<&crate::ColumnSchema>,
+) -> Result<spg_sql::ast::Expr, EngineError> {
+    use spg_storage::DataType as D;
+    let zoned = col
+        .map(|c| c.ty)
+        .filter(|t| matches!(t, D::Timestamptz | D::TimestamptzArray));
+    match zoned {
+        Some(_) => crate::substitute::value_to_literal_expr_typed(v, zoned),
+        None => Ok(spg_sql::ast::Expr::Literal(crate::clock::value_to_literal(
+            v,
+        ))),
+    }
+}
+
+/// A row that belongs in another partition, unless a MERGE moves it there.
+pub(crate) fn refuse_misplaced(
+    engine: &Engine,
+    table: &str,
+    rows: &[Vec<spg_storage::Value<'static>>],
+) -> Result<(), EngineError> {
+    if engine.sess().merge_moves_from.as_deref() == Some(table) {
+        return Ok(());
+    }
+    crate::partition::refuse_misplaced_rows(engine.active_catalog(), table, rows)
+}

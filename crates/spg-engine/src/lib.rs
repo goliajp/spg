@@ -1209,6 +1209,9 @@ pub(crate) struct SessionBag {
     pub(crate) fk_written: crate::transition_tables::FkWritten,
     /// The next INSERT leaves its AFTER row triggers to its MERGE.
     pub(crate) defer_after_insert: bool,
+    /// A MERGE through a partitioned table updates this partition, whose
+    /// rows may then belong to another, where they move.
+    pub(crate) merge_moves_from: Option<String>,
     /// What each statement under way changed, for transition tables.
     pub(crate) transitions: Vec<crate::transition_tables::Frame>,
     /// The shared plan epoch this session's plan cache is current with.
@@ -1302,6 +1305,7 @@ impl Default for SessionBag {
             copy_hold: None,
             fk_written: Default::default(),
             defer_after_insert: false,
+            merge_moves_from: None,
             transitions: Vec::new(),
             plan_epoch_seen: 0,
             settings_gen: 1,
@@ -2152,8 +2156,7 @@ impl Engine {
     }
 
     /// v7.39 (read01 pgstatfuncs.c) — inject the host's calling-connection
-    /// identity for pg_backend_pid().
-    /// v7.39 (round 476) — register the WAL byte-position provider.
+    /// identity for pg_backend_pid(). v7.39 (round 476) — register the WAL byte-position provider.
     /// 9.2.0 — for the process, not this handle (see `host`).
     pub fn set_wal_lsn_fn(&mut self, f: WalLsnFn) {
         crate::host::set_wal_lsn(f);
@@ -2234,8 +2237,7 @@ impl Engine {
     }
 
     /// v7.39 (round 502) — the zone enumerator behind `pg_timezone_names`.
-    /// Separate from `set_tz_fns` so an embedder that already calls that
-    /// one keeps compiling.
+    /// Separate from `set_tz_fns` so an embedder that already calls that one keeps compiling.
     pub fn set_tz_all_fn(&mut self, all: TzAllFn) {
         self.tz_all_fn = Some(all);
     }
@@ -2374,8 +2376,7 @@ impl Engine {
     /// Make this engine hold what the snapshot `buf` holds and keep what the
     /// process set up on it: the data (catalog, users, publications,
     /// subscriptions, statistics) and all that referred to it (open
-    /// transactions, locks, cached plans) are replaced; sessions, counters
-    /// and configuration stay.
+    /// transactions, locks, cached plans) are replaced; sessions, counters and configuration stay.
     ///
     /// # Errors
     /// `buf` is not a snapshot [`Self::restore_envelope`] reads.
@@ -2436,8 +2437,7 @@ impl Engine {
     /// by `snapshot_with_users()`. Falls back to plain catalog-only
     /// restore if the envelope magic isn't present (so v3.x snapshot
     /// files still load). v6.1.2 adds the optional publications
-    /// trailer (envelope v3); a v1/v2 envelope deserialises to an
-    /// empty publication table.
+    /// trailer (envelope v3); a v1/v2 envelope deserialises to an empty publication table.
     pub fn restore_envelope(buf: &[u8]) -> Result<Self, EngineError> {
         match split_envelope(buf) {
             EnvelopeParse::Pair {
@@ -2581,8 +2581,7 @@ impl Engine {
     /// v7.39 (round 279) / 9.2.0 — the calling THREAD acts for session
     /// `id` from here on: every read and write of session state it makes
     /// goes to `id`'s entry, created on first sight. The server calls this
-    /// before every statement; embedded hosts never do and stay on
-    /// session 0.
+    /// before every statement; embedded hosts never do and stay on session 0.
     ///
     /// Each session keeps its own state and plan cache (see
     /// `session_scope`), so a switch throws nothing away.

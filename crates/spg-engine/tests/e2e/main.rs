@@ -622,6 +622,7 @@ mod e2e_math_funcs;
 mod e2e_matview_watermark_round735;
 mod e2e_merge_after_triggers_920;
 mod e2e_merge_by_source_round146;
+mod e2e_merge_hierarchy_920;
 mod e2e_merge_insert_no_collist_round123;
 mod e2e_merge_into_view_round148;
 mod e2e_merge_returning_round130;

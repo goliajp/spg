@@ -3412,7 +3412,7 @@ pub(crate) fn enforce_check_constraints(
         })
         .collect();
     if schema.checks.is_empty() && domain_checks_per_col.is_empty() && domain_enums.is_empty() {
-        return crate::partition::refuse_misplaced_rows(catalog, table_name, rows);
+        return crate::dml::merge_hierarchy::refuse_misplaced(engine, table_name, rows);
     }
     let ctx = eval::EvalContext::new(&schema.columns, None).with_catalog(catalog);
     let mut ctx = ctx.with_engine_session(engine);
@@ -3486,7 +3486,7 @@ pub(crate) fn enforce_check_constraints(
             }
         }
     }
-    crate::partition::refuse_misplaced_rows(catalog, table_name, rows) // after CHECKs, as PG does
+    crate::dml::merge_hierarchy::refuse_misplaced(engine, table_name, rows) // after CHECKs, as PG does
 }
 
 /// v7.36 — enumerate cold-tier rows of `parent` for FK / UNIQUE
