@@ -995,6 +995,7 @@ mod e2e_replica_identity_920;
 mod e2e_replication_slots_round550;
 mod e2e_return_next_round66;
 mod e2e_returning_old_new_round126;
+mod e2e_returning_snapshot_920;
 mod e2e_returning_xmax_is_new_v7382;
 mod e2e_reverse;
 mod e2e_revoke_by_grantor_920;

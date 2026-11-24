@@ -1,5 +1,4 @@
-//! The SQLSTATEs of a few families of errors, each listed as PostgreSQL 18.6
-//! gives them.
+//! The SQLSTATEs of a few families of errors, as PostgreSQL 18.6 gives them.
 
 /// The window-clause errors: 42P20, but 42704 for a missing window name.
 pub(super) fn window_sqlstate(msg: &str) -> Option<&'static str> {
@@ -20,6 +19,7 @@ pub(super) fn window_sqlstate(msg: &str) -> Option<&'static str> {
     }
     // a windowed call's modifiers, and OVER on an ordered-set aggregate: 0A000
     if msg.contains("is not implemented for window functions")
+        || msg.contains("set-returning functions are not allowed in ")
         || msg.contains("OVER is not supported for ordered-set aggregate")
         || msg.contains("cannot move an owned sequence into another schema")
     {

@@ -531,7 +531,7 @@ pub(crate) fn describe_view_columns(catalog: &Catalog, view_name: &str) -> Vec<C
 
 /// The same for a stored key, which the search path does not decide.
 pub(crate) fn describe_view_key_columns(catalog: &Catalog, key: &str) -> Vec<ColumnSchema> {
-    let view = catalog.views_all().get(key);
+    let view = (catalog.views_all()).get(catalog.in_this_database(key).as_ref());
     view.map_or_else(Vec::new, |v| describe_view(catalog, v, 0))
 }
 

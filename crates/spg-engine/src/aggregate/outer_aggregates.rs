@@ -181,7 +181,7 @@ fn subqueries<'e>(exprs: impl Iterator<Item = &'e Expr>) -> Vec<SelectStatement>
     subs
 }
 
-pub(super) fn is_aggregate_call(e: &Expr) -> bool {
+pub(crate) fn is_aggregate_call(e: &Expr) -> bool {
     match e {
         Expr::FunctionCall { name, .. } => is_aggregate_name(&name.to_ascii_lowercase()),
         Expr::AggregateOrdered { .. } => true,

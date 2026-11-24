@@ -2033,6 +2033,7 @@ impl Engine {
         } else if !self.sess().speaks_mysql {
             crate::ddl::stored_names::bind_ddl(&mut stmt, self.active_catalog());
         }
+        self.refuse_misplaced_calls(&stmt)?;
         let result = match stmt {
             // `ALTER ROLE … SET/RESET` and `ALTER DATABASE … SET/RESET`
             Statement::SetDbRoleSetting(st) => {
@@ -2526,21 +2527,9 @@ impl Engine {
                 if s.ctes.is_empty() {
                     self.resolve_insert_subqueries(&mut s, cancel)?;
                 }
-                // n_tup_ins goes to the statement's target (a routed insert
-                // charges the parent, and ON CONFLICT updates count here)
-                let stat_table = s.table.clone();
                 self.check_published_upsert(&s)?;
-                let r = self.exec_insert(s)?;
-                if let QueryResult::CommandOk { affected, .. } = &r {
-                    self.shared
-                        .stat_tup_inserted
-                        .fetch_add(*affected as u64, core::sync::atomic::Ordering::Relaxed);
-                    // r192 — engine-side, non-transactional (see
-                    // table_write_stats): in-tx bumps used to land on
-                    // the shadow table and vanish in the RC rebase.
-                    self.note_table_write(&stat_table, *affected as u64, 0, 0);
-                }
-                Ok(r)
+                let pin = crate::dml::misplaced_calls::queries(s.returning.as_ref());
+                self.reading_as_of_now(pin, |e| e.exec_insert(s))
             }
             Statement::Update(s)
                 if crate::settings_update::targets_pg_settings(&s, self.active_catalog()) =>
@@ -2568,14 +2557,8 @@ impl Engine {
                         self.resolve_expr_subqueries(w, cancel)?;
                     }
                 }
-                let r = self.exec_update_cancel(&s, cancel)?;
-                if let QueryResult::CommandOk { affected, .. } = &r {
-                    self.shared
-                        .stat_tup_updated
-                        .fetch_add(*affected as u64, core::sync::atomic::Ordering::Relaxed);
-                    self.note_table_write(&s.table, 0, *affected as u64, 0);
-                }
-                Ok(r)
+                let pin = crate::dml::misplaced_calls::queries(s.returning.as_ref());
+                self.reading_as_of_now(pin, |e| e.exec_update_cancel(&s, cancel))
             }
             Statement::Delete(mut s) => {
                 self.validate_delete(&s, self.active_catalog())?;
@@ -2586,18 +2569,13 @@ impl Engine {
                 {
                     self.resolve_expr_subqueries(w, cancel)?;
                 }
-                let r = self.exec_delete_cancel(&s, cancel)?;
-                if let QueryResult::CommandOk { affected, .. } = &r {
-                    self.shared
-                        .stat_tup_deleted
-                        .fetch_add(*affected as u64, core::sync::atomic::Ordering::Relaxed);
-                    self.note_table_write(&s.table, 0, 0, *affected as u64);
-                }
-                Ok(r)
+                let pin = crate::dml::misplaced_calls::queries(s.returning.as_ref());
+                self.reading_as_of_now(pin, |e| e.exec_delete_cancel(&s, cancel))
             }
             Statement::Merge(s) => {
                 let key = self.target_key(&s.target, true);
-                self.exec_merge_cancel(&s, cancel)
+                let pin = crate::dml::misplaced_calls::queries(s.returning.as_ref());
+                self.reading_as_of_now(pin, |e| e.exec_merge_cancel(&s, cancel))
                     .map_err(|e| e.on_table(&key))
             }
             // v7.39 (round 295, E3 Phase 1b) — a locking SELECT takes its

@@ -140,9 +140,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         if msg.contains("must appear in the GROUP BY clause")
             || msg.contains("from outer query")
             || msg.contains("arguments to GROUPING must be grouping expressions")
-            || msg.contains("aggregate functions are not allowed in GROUP BY")
-            || msg.contains("aggregate functions are not allowed in WHERE")
-            || msg.contains("aggregate functions are not allowed in FROM clause")
+            || msg.contains("aggregate functions are not allowed in ") && !msg.contains("recursive")
         {
             return (alloc::borrow::Cow::Borrowed("42803"), msg);
         }
@@ -509,6 +507,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("of jsonpath input")
         || msg.contains("INSERT has more expressions than target columns")
         || msg.contains("INSERT has more target columns than expressions")
+        || msg.contains("VALUES lists must all be the same length")
     {
         "42601"
     // 0A000 FEATURE_NOT_SUPPORTED

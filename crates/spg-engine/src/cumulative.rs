@@ -177,6 +177,19 @@ impl Engine {
         true
     }
 
+    /// Rows a statement wrote to `table`, whether or not it returned them.
+    pub(crate) fn count_writes(&mut self, table: &str, ins: usize, upd: usize, del: usize) {
+        if ins + upd + del == 0 {
+            return;
+        }
+        let (ins, upd, del) = (ins as u64, upd as u64, del as u64);
+        self.note_table_write(table, ins, upd, del);
+        let s = &self.shared;
+        s.stat_tup_inserted.fetch_add(ins, Ordering::Relaxed);
+        s.stat_tup_updated.fetch_add(upd, Ordering::Relaxed);
+        s.stat_tup_deleted.fetch_add(del, Ordering::Relaxed);
+    }
+
     fn reset_table(&self, t: &Table) {
         let key = &t.schema().name;
         self.shared.forget_table_stats(key);

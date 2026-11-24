@@ -14,6 +14,7 @@ mod fk_cascade;
 pub(crate) mod fk_row_triggers;
 mod instant_source;
 pub(crate) mod merge_returning;
+pub(crate) mod misplaced_calls;
 mod mysql_assign;
 mod partition_move;
 pub(crate) mod returning;
@@ -32,8 +33,7 @@ use instant_source::{
 };
 use merge_returning::MergeRetRecord;
 
-/// One computed (expression) column of a view,
-/// as seen from the OUTERMOST redirected view.
+/// One computed (expression) column of a view, as seen from the OUTERMOST redirected view.
 #[derive(Clone)]
 struct ComputedViewCol {
     /// The column's name at the outermost view.
@@ -124,8 +124,7 @@ const DELETE_VERB: WriteVerb = WriteVerb {
 };
 
 /// Build PG's full "cannot <verb> view" error for a non-updatable view.
-/// MERGE names itself in the HINT and offers only the trigger, not the
-/// rule — measured on PG 18.4.
+/// MERGE names itself in the HINT and offers only the trigger, not the rule — measured on PG 18.4.
 fn view_not_updatable_error(
     view_name: &str,
     verb: &WriteVerb,
@@ -190,8 +189,7 @@ pub(crate) fn view_simple_column_names(
         return Vec::new();
     };
     if !vr.view_cols.is_empty() {
-        // Filled only when the view has computed columns; the pairing
-        // says which is which.
+        // Filled only when the view has computed columns; the pairing says which is which.
         return vr
             .view_cols
             .iter()
@@ -473,8 +471,7 @@ fn view_redirect_checked(
 /// are checked separately via `contains_aggregate`).
 /// v7.39 (round 154) — PG's error for a write that targets a computed
 /// (expression) view column; the view stays auto-updatable otherwise.
-/// `verb` is "insert into" / "update" / "merge into" (PG varies it by
-/// statement kind).
+/// `verb` is "insert into" / "update" / "merge into" (PG varies it by statement kind).
 fn view_computed_col_write_err(verb: &str, col: &str, view: &str) -> EngineError {
     EngineError::Unsupported(alloc::format!(
         "cannot {verb} column \"{col}\" of view \"{view}\" \
@@ -614,8 +611,7 @@ impl Engine {
     /// scalar subquery the parser builds for a qualified one. A name
     /// that is in BOTH is refused with PG's wording. A name that is only
     /// the target's, or neither, is left exactly as it was — so a
-    /// statement with nothing to resolve is returned untouched and pays
-    /// no clone.
+    /// statement with nothing to resolve is returned untouched and pays no clone.
     fn resolve_update_from_leaves(
         &self,
         stmt: &spg_sql::ast::UpdateStatement,
@@ -630,8 +626,7 @@ impl Engine {
         Ok(changed.then_some(out))
     }
 
-    /// The same for `DELETE … USING`, whose RETURNING may name a USING
-    /// column bare.
+    /// The same for `DELETE … USING`, whose RETURNING may name a USING column bare.
     fn resolve_delete_using_leaves(
         &self,
         stmt: &spg_sql::ast::DeleteStatement,
@@ -775,8 +770,7 @@ impl Engine {
                 .collect();
             (with_old, table.schema().foreign_keys.clone())
         };
-        // The post-update rows, once for every check below (each used to
-        // copy them for itself).
+        // The post-update rows, once for every check below (each used to copy them for itself).
         let new_rows: Vec<Vec<Value<'static>>> = planned
             .iter()
             .map(|(_pos, new_vals)| new_vals.clone())
@@ -887,8 +881,7 @@ impl Engine {
     /// 9.1.1 — the floor below which a deleted row version is invisible to
     /// every reader that exists or can yet begin, for a statement about to
     /// append row versions. `0` (prune nothing) with in-place MVCC off,
-    /// where a delete removes the row physically and no dead versions
-    /// exist.
+    /// where a delete removes the row physically and no dead versions exist.
     ///
     /// UPDATE and MERGE publish it as INSERT does, or a row updated over and
     /// over keeps one dead index entry per version under its key. It is
@@ -1176,8 +1169,7 @@ impl Engine {
                 // each cold row, eval WHERE against it, and promote
                 // every match to the hot tier so the regular SET
                 // loop below picks it up. Costs one segment-page
-                // read + decode per cold row scanned — bounded by
-                // the table's cold-row count.
+                // read + decode per cold row scanned — bounded by the table's cold-row count.
                 let pre_promote_keys: Vec<spg_storage::IndexKey> = {
                     let mut keys = Vec::new();
                     // the O(1) `has_cold_rows_fast` first: counting the cold
@@ -1190,8 +1182,7 @@ impl Engine {
                         && t.count_cold_locators() > 0
                     {
                         // v7.39 (round 524) — the cold-row scan evaluates the
-                        // same predicate as the hot path and must read the
-                        // same session.
+                        // same predicate as the hot path and must read the same session.
                         let cold_sess = self.dml_session();
                         let ctx = eval::EvalContext::new(
                             &schema_cols,
@@ -1232,8 +1223,7 @@ impl Engine {
             .session_param("default_text_search_config")
             .map(String::from);
         // v7.17.0 Phase 2.1 — snapshot the clock pointer before
-        // we hold the catalog mutably so ON UPDATE runtime
-        // overrides see the engine wall clock.
+        // we hold the catalog mutably so ON UPDATE runtime overrides see the engine wall clock.
         let clock_for_on_update = self.default_now_micros();
         // v7.31 (mailrs round-28) — the candidate-gathering phase
         // below is READ-ONLY (it builds `planned`; the mutation
@@ -1268,8 +1258,7 @@ impl Engine {
                 })
             })?;
         // Resolve each SET target to a column position once, validate
-        // up front so a typo'd column doesn't leave a partial mutation
-        // behind.
+        // up front so a typo'd column doesn't leave a partial mutation behind.
         let mut sources = source_rows::SourceRows::of(
             stmt.from_sources.as_deref(),
             &stmt.assignments,
@@ -1719,6 +1708,7 @@ impl Engine {
             };
             self.record_update_pairs(&stmt.table, pairs);
             let affected = plan_with_old.len();
+            self.count_writes(&stmt.table, 0, affected, 0);
             if let Some(items) = &stmt.returning {
                 let (old, new): (Vec<_>, Vec<_>) = plan_with_old
                     .into_iter()
@@ -1803,6 +1793,7 @@ impl Engine {
         // every matched row (each gets a new row version), so this is
         // dialect-gated. The comparison is against the pre-image the apply
         // loop already carries — no extra read.
+        let written = applied_after_before.len();
         let affected = if mysql_changed_count {
             applied_after_before
                 .iter()
@@ -1917,6 +1908,7 @@ impl Engine {
         if self.catalog_change_is_committed() && affected > 0 {
             self.count_modified_rows(&stmt.table, affected as u64);
         }
+        self.count_writes(&stmt.table, 0, written, 0);
         // v7.37.16 — autovacuum trigger: an in-place UPDATE tombstones
         // the pre-update versions; reclaim when the dead-row meter
         // crosses the threshold (no-op gate-off / in-tx / below it).
@@ -2658,6 +2650,7 @@ impl Engine {
             deleted_old_rows = olds;
         }
         self.note_merge_rows(&stmt.target, &updates, &delete_indices);
+        self.count_writes(&stmt.target, 0, updates.len(), delete_indices.len());
         // 9.0.3 — see `ExprKeyPlan::row_keys`: every row MERGE writes
         // carries the keys of the indexes storage cannot key itself.
         let key_functions = crate::expr_index::function_scope(self.active_catalog(), &stmt.target);
@@ -3689,6 +3682,7 @@ impl Engine {
         if self.catalog_change_is_committed() && affected > 0 {
             self.count_modified_rows(&stmt.table, affected as u64);
         }
+        self.count_writes(&stmt.table, 0, 0, affected);
         // v7.37.16 — autovacuum trigger (no-op gate-off / in-tx /
         // below the dead-row threshold).
         if affected > 0 {
@@ -4327,6 +4321,7 @@ impl Engine {
         // round-5 G4). Execute the inner SELECT first, then route
         // back through the regular VALUES code path with the
         // materialised rows.
+        self.values_of_sets(&mut stmt);
         if let Some(select) = stmt.select_source.clone() {
             let select_result = self.exec_select_cancel(&select, CancelToken::none())?;
             let (rows, src_cols) = match select_result {
@@ -4921,7 +4916,9 @@ impl Engine {
             oc_old_images,
             oc_xmax,
             written,
+            (ins, upd),
         ) = applied;
+        self.count_writes(stmt.table, ins, upd, 0);
         let (versions, old_versions) = written.into_iter().unzip();
         self.note_written(stmt.table, &returning_rows, &oc_xmax, &oc_old_images);
         // ON CONFLICT's update pairs go on the transaction once the table is free
@@ -4937,6 +4934,16 @@ impl Engine {
                 .collect();
             self.run_also_rules(also_ins, column_meta, &rows, CancelToken::none())?;
         }
+        // v6.2.1 — auto-analyze: track per-table modified-row
+        // counter so the background sweep can decide when to
+        // re-ANALYZE. Cheap path on the autocommit-wrap hot loop
+        // — one BTreeMap entry update per INSERT batch.
+        // This connection's slot, not the engine-wide predicate: with a
+        // shared engine the global one is true while ANY connection has a
+        // transaction open, and an autocommit write then went uncounted.
+        if self.catalog_change_is_committed() && affected > 0 {
+            self.count_modified_rows(stmt.table, affected as u64);
+        }
         // the row written (inserted, or updated on conflict) is the
         // default; OLD is the conflicting row, or NULL for a plain insert
         if let Some(items) = stmt.returning {
@@ -4949,19 +4956,6 @@ impl Engine {
                 sources: None,
             };
             return self.build_returning(stmt.table, stmt.alias, items, returning_rows, images);
-        }
-        // v6.2.1 — auto-analyze: track per-table modified-row
-        // counter so the background sweep can decide when to
-        // re-ANALYZE. Cheap path on the autocommit-wrap hot loop
-        // — one BTreeMap entry update per INSERT batch.
-        // This connection's slot, not the engine-wide predicate: with a
-        // shared engine the global one is true while ANY connection has a
-        // transaction open, and an autocommit write then went uncounted.
-        // The table never crosses the analyze threshold, its statistics
-        // stay stale, and the planner keeps choosing from them — measured
-        // in round 796, 200 autocommit inserts counted as none.
-        if self.catalog_change_is_committed() && affected > 0 {
-            self.count_modified_rows(stmt.table, affected as u64);
         }
         Ok(QueryResult::CommandOk {
             affected,
@@ -6383,7 +6377,7 @@ fn parse_insert_rows(
             // matches. (More values → "more expressions than target columns";
             // a column list with fewer values → "more target columns than
             // expressions".)
-            let msg = if tuple.len() > expected_tuple_len {
+            let msg = if too_many {
                 "INSERT has more expressions than target columns"
             } else {
                 "INSERT has more target columns than expressions"
@@ -6691,6 +6685,8 @@ type InsertApplied = (
     Vec<Vec<Value<'static>>>,
     Vec<i64>,
     Vec<(returning::Version, Option<(returning::Version, u64)>)>,
+    // rows inserted, and updated on conflict
+    (usize, usize),
 );
 
 /// 9.2.0 (L1c) — what an INSERT worked out next to readers takes into the
@@ -6859,6 +6855,7 @@ fn insert_parsed_rows(
     crate::expr_index::refresh(table, functions)?;
     let expr_plan = crate::expr_index::ExprKeyPlan::for_table(table)?;
     let mut affected = 0usize;
+    let rows_in = (all_values.len(), pending_updates.len());
     let mut oc_pairs: Vec<(
         spg_storage::row_header::RowId,
         spg_storage::row_header::RowId,
@@ -6997,6 +6994,7 @@ fn insert_parsed_rows(
         old_images,
         ret_xmax,
         ret_versions,
+        rows_in,
     ))
 }
 

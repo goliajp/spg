@@ -2626,8 +2626,7 @@ impl Engine {
     /// on dropping it — a fifth of the query, spent allocating and
     /// freeing one single-element `Vec` per output row so that the wire
     /// encoder could borrow each value for a few nanoseconds. The
-    /// streaming interface it then hands them to takes `&[Value]`
-    /// already.
+    /// streaming interface it then hands them to takes `&[Value]` already.
     ///
     /// Returns `None` when the shape does not apply, so the caller falls
     /// back before anything has been emitted.
@@ -2693,8 +2692,7 @@ impl Engine {
         }
     }
 
-    /// `DISTINCT ON`'s de-duplication, which runs after the inner
-    /// SELECT has produced its rows.
+    /// `DISTINCT ON`'s de-duplication, which runs after the inner SELECT has produced its rows.
     ///
     /// `#[inline(never)]` and out of `exec_select_cancel_as` for the
     /// reason round 848 established: a debug build gives every branch's
@@ -12079,7 +12077,7 @@ fn check_with_ties_requires_order_by(stmt: &SelectStatement) -> Result<(), Engin
 /// projection's perspective; it would surface as an "unknown
 /// function" mismatch downstream, which is what we want
 /// (multi-SRF / nested SRF is documented carve-out for v7.19).
-fn is_top_level_unnest(expr: &spg_sql::ast::Expr) -> bool {
+pub(crate) fn is_top_level_unnest(expr: &spg_sql::ast::Expr) -> bool {
     top_level_srf_kind(expr).is_some()
 }
 
@@ -14776,7 +14774,7 @@ impl Engine {
 
     /// Is THIS node a set-returning call: one of the builtin kinds, or a user
     /// function declared `RETURNS SETOF` / `RETURNS TABLE`.
-    fn is_srf_node(&self, e: &spg_sql::ast::Expr) -> bool {
+    pub(crate) fn is_srf_node(&self, e: &spg_sql::ast::Expr) -> bool {
         if is_top_level_unnest(e) {
             return true;
         }

@@ -304,6 +304,7 @@ pub use wire_types::{WireNode, WireType, wire_node};
 mod routine_settings;
 mod table_access;
 mod table_fn_shape;
+pub use table_fn_shape::is_set_call;
 mod table_locks;
 pub mod tempstore;
 pub mod testkit;
@@ -1937,8 +1938,7 @@ impl Engine {
     /// took at BEGIN; under READ COMMITTED, a fresh one per call.
     ///
     /// `oldest_active = version` when no writer is in flight (== no
-    /// dead row could still be observed); else == min of active
-    /// versions (vacuum-floor).
+    /// dead row could still be observed); else == min of active versions (vacuum-floor).
     #[must_use]
     pub fn current_snapshot(&self) -> spg_storage::snapshot::Snapshot {
         // the SKIP LOCKED exclusions ride the snapshot, which every row
@@ -1994,8 +1994,7 @@ impl Engine {
     }
 
     /// 9.2.0 (N4) — the writer versions of the calling thread's
-    /// transaction's open savepoints, sorted: rows they stamped are the
-    /// transaction's own.
+    /// transaction's open savepoints, sorted: rows they stamped are the transaction's own.
     pub(crate) fn own_savepoint_versions(&self) -> spg_storage::snapshot::InProgressSet {
         let mut subs: alloc::vec::Vec<u64> = self
             .current_tx

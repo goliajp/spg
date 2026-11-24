@@ -80,3 +80,50 @@ fn a_reset_starts_them_again() {
     ok(&mut s, "SELECT pg_stat_reset()");
     assert_eq!(one(&mut s, database), "false 0");
 }
+
+#[test]
+fn every_write_is_counted_on_the_table_it_reached() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    let _guard = crate::common::ChildGuard(child);
+    for sql in [
+        "CREATE TABLE st (a int PRIMARY KEY)",
+        "CREATE TABLE sc (a int REFERENCES st ON DELETE CASCADE)",
+        "CREATE TABLE sp (k int) PARTITION BY LIST (k)",
+        "CREATE TABLE sp1 PARTITION OF sp FOR VALUES IN (1)",
+        "CREATE TABLE sp2 PARTITION OF sp FOR VALUES IN (2)",
+        "INSERT INTO st VALUES (1), (2), (3) RETURNING a",
+        "UPDATE st SET a = a + 10 RETURNING a",
+        "DELETE FROM st WHERE a = 11 RETURNING a",
+        "MERGE INTO st USING (VALUES (12), (50)) s(k) ON a = k WHEN MATCHED THEN DELETE \
+         WHEN NOT MATCHED THEN INSERT VALUES (k) RETURNING a",
+        "MERGE INTO st USING (VALUES (51), (50)) s(k) ON a = k \
+         WHEN NOT MATCHED THEN INSERT VALUES (k) WHEN MATCHED THEN UPDATE SET a = 52",
+        "WITH w AS (INSERT INTO st VALUES (60) RETURNING a) SELECT * FROM w",
+        "INSERT INTO st VALUES (60), (63) ON CONFLICT (a) DO UPDATE SET a = 61",
+        "INSERT INTO st VALUES (63) ON CONFLICT DO NOTHING",
+        "INSERT INTO sc VALUES (61), (63)",
+        "DELETE FROM st WHERE a = 61",
+        "INSERT INTO sp VALUES (1), (2)",
+        "UPDATE sp SET k = 2 WHERE k = 1",
+        "DELETE FROM sp",
+        "CREATE FUNCTION wf() RETURNS int LANGUAGE plpgsql AS 'BEGIN UPDATE st SET a = a WHERE a = 63; \
+         INSERT INTO st VALUES (200); RETURN 1; END'",
+        "SELECT wf()",
+        "INSERT INTO st SELECT g FROM generate_series(300, 304) g",
+        "BEGIN",
+        "INSERT INTO st VALUES (400)",
+        "ROLLBACK",
+        "BEGIN",
+        "UPDATE st SET a = a WHERE a = 200",
+        "COMMIT",
+    ] {
+        ok(&mut s, sql);
+    }
+    let counts = "SELECT string_agg(relname || ' ' || n_tup_ins || ' ' || n_tup_upd || ' ' || \
+                  n_tup_del, ', ' ORDER BY relname) FROM pg_stat_user_tables";
+    assert_eq!(
+        one(&mut s, counts),
+        "sc 2 0 1, sp 0 0 0, sp1 1 0 1, sp2 2 0 2, st 14 7 3"
+    );
+}

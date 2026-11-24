@@ -113,6 +113,18 @@ pub(crate) fn returns_set(name: &str) -> bool {
     columns(name).is_some()
 }
 
+/// Whether a call written `name` is a set in a target list.
+#[must_use]
+pub fn is_set_call(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let call = |n| spg_sql::ast::Expr::FunctionCall {
+        syntax: spg_sql::ast::CallSyntax::Written,
+        name: name.clone(),
+        args: alloc::vec![spg_sql::ast::Expr::Literal(spg_sql::ast::Literal::Null); n],
+    };
+    returns_set(&name) || (1..=2).any(|n| crate::select::is_top_level_unnest(&call(n)))
+}
+
 /// The columns of the record `name(args)` returns: a built-in table
 /// function's, the type a populate function's first argument is cast to, a
 /// user function's `RETURNS TABLE`, or the composite type it returns (or a

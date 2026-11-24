@@ -1,0 +1,186 @@
+//! The calls a clause of INSERT, UPDATE, DELETE or MERGE may not make, in
+//! PostgreSQL 18.6's words: an aggregate, a window function, and, but for
+//! a single row of VALUES, a set-returning one.
+
+use spg_sql::ast::{Expr, InsertStatement, MergeAction, MergeStatement, SelectItem, Statement};
+
+use spg_sql::element_position::Element;
+
+use crate::{Engine, EngineError};
+
+impl Engine {
+    /// Refuse `stmt` for such a call.
+    pub(crate) fn refuse_misplaced_calls(&self, stmt: &Statement) -> Result<(), EngineError> {
+        if self.sess().speaks_mysql {
+            return Ok(());
+        }
+        // a relation that is not there is refused first
+        if let Some((name, qualified)) = target(stmt)
+            && self.active_catalog().get_written(name, qualified).is_none()
+            && !self.active_catalog().has_view(name)
+        {
+            return Ok(());
+        }
+        let returning = match stmt {
+            Statement::Insert(s) => {
+                self.refuse_arity(s)?;
+                let many = s.rows.len() > 1;
+                for e in s.rows.iter().flatten() {
+                    self.refuse_calls(e, "VALUES", many)?;
+                }
+                &s.returning
+            }
+            Statement::Update(s) => {
+                for (_, e) in &s.assignments {
+                    self.refuse_calls(e, "UPDATE", true)?;
+                }
+                &s.returning
+            }
+            Statement::Delete(s) => &s.returning,
+            Statement::Merge(s) => {
+                self.refuse_merge_calls(s)?;
+                &s.returning
+            }
+            _ => return Ok(()),
+        };
+        for it in returning.iter().flatten() {
+            if let SelectItem::Expr { expr, .. } = it {
+                self.refuse_calls(expr, "RETURNING", true)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn refuse_merge_calls(&self, s: &MergeStatement) -> Result<(), EngineError> {
+        self.refuse_calls(&s.on, "JOIN conditions", true)?;
+        for cl in &s.clauses {
+            if let Some(c) = &cl.condition {
+                self.refuse_calls(c, "MERGE WHEN conditions", true)?;
+            }
+            match &cl.action {
+                MergeAction::Update { assignments } => {
+                    for (_, e) in assignments {
+                        self.refuse_calls(e, "UPDATE", true)?;
+                    }
+                }
+                MergeAction::Insert { values, .. } => {
+                    for e in values {
+                        self.refuse_calls(e, "VALUES", true)?;
+                    }
+                }
+                MergeAction::Delete | MergeAction::DoNothing => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn refuse_calls(&self, e: &Expr, clause: &str, sets: bool) -> Result<(), EngineError> {
+        let mut refused = None;
+        crate::expr_analysis::rewrite_nodes_mut(&mut e.clone(), &mut |n| {
+            refused = match n {
+                _ if refused.is_some() => return true,
+                Expr::WindowFunction { .. } => Some("window"),
+                n if crate::aggregate::outer_aggregates::is_aggregate_call(n) => Some("aggregate"),
+                n if sets && self.is_srf_node(n) => Some("set-returning"),
+                _ => None,
+            };
+            refused.is_some()
+        });
+        match refused {
+            Some(kind) => Err(EngineError::Unsupported(alloc::format!(
+                "{kind} functions are not allowed in {clause}"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// As many expressions as columns to take them.
+    fn refuse_arity(&self, s: &InsertStatement) -> Result<(), EngineError> {
+        let want = match &s.columns {
+            Some(c) => c.len(),
+            None => match (self.active_catalog()).get_written(&s.table, s.table_qualified) {
+                Some(t) => t.schema().columns.len(),
+                None => self.view_column_names(&s.table).len(),
+            },
+        };
+        let width = s.rows.first().map_or(0, alloc::vec::Vec::len);
+        for (row, r) in s.rows.iter().enumerate().skip(1) {
+            if r.len() != width {
+                let at = Element::Value { row, col: 0 };
+                return Err(arity(at, "VALUES lists must all be the same length"));
+            }
+        }
+        let items = s.select_source.as_ref().map(|q| &q.items);
+        let listed = items
+            .filter(|i| !i.is_empty() && i.iter().all(|i| matches!(i, SelectItem::Expr { .. })));
+        let got = match listed {
+            Some(i) => i.len(),
+            None if s.rows.is_empty() => return Ok(()),
+            None => width,
+        };
+        if got > want {
+            let at = match listed {
+                Some(_) => Element::Item(want),
+                None => Element::Value { row: 0, col: want },
+            };
+            return Err(arity(at, "INSERT has more expressions than target columns"));
+        }
+        match &s.columns {
+            // past INSERT INTO and the table's name
+            Some(c) if got < want => {
+                let at = Element::Word {
+                    from: 3,
+                    word: c[got].clone(),
+                    nth: 0,
+                };
+                let msg = "INSERT has more target columns than expressions";
+                Err(arity(at, msg))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A row of VALUES that calls a set-returning function is as many rows
+    /// as it returns: the SELECT of it.
+    pub(super) fn values_of_sets(&self, stmt: &mut InsertStatement) {
+        let [row] = stmt.rows.as_slice() else {
+            return;
+        };
+        if !row.iter().any(|e| self.expr_contains_srf(e)) {
+            return;
+        }
+        let items = stmt.rows.remove(0).into_iter();
+        stmt.select_source = Some(alloc::boxed::Box::new(spg_sql::ast::SelectStatement {
+            items: items
+                .map(|expr| SelectItem::Expr { expr, alias: None })
+                .collect(),
+            ..spg_sql::ast::SelectStatement::default()
+        }));
+    }
+}
+
+fn target(stmt: &Statement) -> Option<(&str, bool)> {
+    Some(match stmt {
+        Statement::Insert(s) => (s.table.as_str(), s.table_qualified),
+        Statement::Update(s) => (s.table.as_str(), s.table_qualified),
+        Statement::Delete(s) => (s.table.as_str(), s.table_qualified),
+        Statement::Merge(s) => (s.target.as_str(), true),
+        _ => return None,
+    })
+}
+
+/// Does RETURNING run a query of its own? It reads as of the statement's
+/// start.
+pub(crate) fn queries(returning: Option<&alloc::vec::Vec<SelectItem>>) -> bool {
+    returning.into_iter().flatten().any(
+        |i| matches!(i, SelectItem::Expr { expr, .. } if crate::subquery::expr_has_subquery(expr)),
+    )
+}
+
+/// The refusal of an INSERT at what PostgreSQL points at.
+fn arity(at: Element, msg: &str) -> EngineError {
+    EngineError::Located {
+        at,
+        inner: alloc::boxed::Box::new(EngineError::Unsupported(msg.into())),
+    }
+}

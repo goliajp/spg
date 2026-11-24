@@ -57,6 +57,7 @@ impl Engine {
         } else {
             self.write_fk_rows(step, before, after)?
         };
+        self.count_writes(table, 0, images.len(), gone.len());
         if keeps {
             let frames = &mut self.sess_mut().fk_written.frames;
             let i = match frames.iter().position(|f| f.table == table) {

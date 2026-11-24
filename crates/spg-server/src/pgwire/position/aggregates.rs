@@ -32,7 +32,8 @@ pub(super) enum Site {
     Around(usize),
     // an argument of a function in FROM: the first call from where it starts
     From(usize),
-    After { where_: bool },
+    // the first call after the clause begins
+    After { clause: &'static str, sets: bool },
 }
 
 /// `None` when `e` refuses no aggregate or window function for its clause.
@@ -54,9 +55,20 @@ pub(super) fn misplaced_call(e: &EngineError) -> Option<Site> {
     let clause = bare
         .strip_prefix("aggregate functions are not allowed in ")
         .or_else(|| bare.strip_prefix("window functions are not allowed in "))
-        .filter(|c| matches!(*c, "WHERE" | "HAVING"))?;
+        .or_else(|| bare.strip_prefix("set-returning functions are not allowed in "))?;
+    let known = [
+        "WHERE",
+        "HAVING",
+        "RETURNING",
+        "UPDATE",
+        "VALUES",
+        "JOIN conditions",
+        "MERGE WHEN conditions",
+    ];
+    let clause = known.into_iter().find(|k| *k == clause)?;
     Some(Site::After {
-        where_: clause == "WHERE",
+        clause,
+        sets: bare.starts_with("set-returning"),
     })
 }
 
@@ -66,18 +78,31 @@ impl Site {
             Site::GroupBy => call_position_preferring_group_by(sql, PG, is_aggregate_name),
             Site::Around(t) => enclosing_call_position(sql, PG, t, is_aggregate_name),
             Site::From(t) => call_position_from(sql, PG, t, is_aggregate_name),
-            Site::After { where_ } => call_position_after(
+            Site::After { clause, sets } => call_position_after(
                 sql,
                 PG,
-                |t| {
-                    if where_ {
-                        matches!(t, Token::Where)
+                |t| begins(clause, t),
+                |n| {
+                    if sets {
+                        spg_engine::is_set_call(n)
                     } else {
-                        matches!(t, Token::Having)
+                        is_aggregate_name(n) || WINDOW.iter().any(|w| n.eq_ignore_ascii_case(w))
                     }
                 },
-                |n| is_aggregate_name(n) || WINDOW.iter().any(|w| n.eq_ignore_ascii_case(w)),
             ),
         }
+    }
+}
+
+fn begins(clause: &str, t: &Token) -> bool {
+    let word = |w: &str| matches!(t, Token::Ident(n) if n.eq_ignore_ascii_case(w));
+    match clause {
+        "WHERE" => matches!(t, Token::Where),
+        "HAVING" => matches!(t, Token::Having),
+        "UPDATE" => word("set"),
+        "VALUES" => matches!(t, Token::Values) || word("values"),
+        "JOIN conditions" => matches!(t, Token::On),
+        "MERGE WHEN conditions" => word("when"),
+        _ => word("returning"),
     }
 }

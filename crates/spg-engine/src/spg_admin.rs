@@ -91,8 +91,7 @@ impl Engine {
     /// per subscription with `(name, conn_str, publications,
     /// last_received_pos, enabled)`. Surface mirrors
     /// `SHOW SUBSCRIPTIONS` but follows the virtual-table dispatch
-    /// shape so it composes with SELECT clauses (WHERE, projection
-    /// onto specific columns, etc).
+    /// shape so it composes with SELECT clauses (WHERE, projection onto specific columns, etc).
     pub(crate) fn exec_spg_stat_replication(&self) -> QueryResult {
         let columns = alloc::vec![
             ColumnSchema::new("name", DataType::Text, false),
@@ -119,8 +118,7 @@ impl Engine {
     }
 
     /// v6.5.0 — materialise `spg_stat_segment` rows. One row per
-    /// cold-tier segment with `(segment_id, num_rows, num_pages,
-    /// total_bytes)`.
+    /// cold-tier segment with `(segment_id, num_rows, num_pages, total_bytes)`.
     ///
     /// v6.7.0 — appended `table_name` column resolves the v6.5.0
     /// carve-out. Walks every user table's BTree indices to find
@@ -146,8 +144,7 @@ impl Engine {
             // v7.31 C2 — each index variant accounts for its own
             // resident bytes by walking its real structure (NSW layer
             // adjacency, GIN posting lists), replacing the old inline
-            // parametric estimate that mis-sized NSW and flat-tokened
-            // every GIN family index.
+            // parametric estimate that mis-sized NSW and flat-tokened every GIN family index.
             let mut idx_bytes: u64 = 0;
             for idx in t.indices() {
                 idx_bytes += idx.kind.approx_resident_bytes();
@@ -221,8 +218,7 @@ impl Engine {
         // v6.7.0 — build a segment_id → table_name map by walking
         // every user table's BTree indices once. O(tables × indices
         // × keys) for the v6.5.0 carve-out resolution; acceptable
-        // because spg_stat_segment is operator-facing (not on a
-        // hot-loop path).
+        // because spg_stat_segment is operator-facing (not on a hot-loop path).
         let mut segment_owners: alloc::collections::BTreeMap<u32, String> = BTreeMap::new();
         for tname in self.world.catalog.table_names() {
             if is_internal_table_name(&tname) {
@@ -339,8 +335,7 @@ impl Engine {
     }
 
     /// 9.0.4 — install the destination without a floor: nothing is
-    /// logged until a session asks for it with
-    /// `SET log_min_duration_statement`.
+    /// logged until a session asks for it with `SET log_min_duration_statement`.
     ///
     /// A host that starts with the log off used to clear the callback
     /// too, and then no session could turn it on — the documented knob
@@ -1486,6 +1481,10 @@ impl Engine {
             .map(|(v, _)| *v);
         if let Some(min_writer) = min_writer {
             floor = floor.min(min_writer);
+        }
+        // what the statement running reads by
+        if let Some(view) = &self.stmt_read_view {
+            floor = floor.min(view.version);
         }
         // Held REPEATABLE READ / SERIALIZABLE reader snapshots.
         for st in self.shared.open_txs.lock().values() {

@@ -32,6 +32,31 @@ fn ok(db: &mut Database, database: &str, sql: &str) {
 }
 
 #[test]
+fn a_view_keeps_its_own_columns_in_either_database() {
+    for database in ["postgres", "x1"] {
+        let mut db = in_database(database);
+        for sql in [
+            "CREATE TABLE b (id int, c int, hid int)",
+            "CREATE VIEW v AS SELECT c, id FROM b",
+            "CREATE VIEW v2 AS SELECT id, c FROM v",
+            "CREATE TABLE s (k int, n int)",
+            "INSERT INTO s VALUES (1, 70)",
+            "INSERT INTO v VALUES (10, 1)",
+            "INSERT INTO v2 VALUES (2, 20)",
+            "UPDATE v2 SET c = c + n FROM s WHERE id = k",
+        ] {
+            ok(&mut db, database, sql);
+        }
+        let all = "SELECT string_agg(id || ':' || c, ',' ORDER BY id) FROM b";
+        assert_eq!(one(&mut db, all), "1:80,2:20", "{database}");
+        let hidden = db.query("SELECT 1 FROM v WHERE hid IS NULL");
+        assert!(hidden.is_err(), "{database}");
+        assert!(db.execute("UPDATE v SET id = 3 WHERE hid IS NULL").is_err());
+        assert!(db.execute("INSERT INTO v VALUES (1, 2, 3)").is_err());
+    }
+}
+
+#[test]
 fn a_view_is_written_through_in_either_database() {
     for database in ["postgres", "x1"] {
         let mut db = in_database(database);
