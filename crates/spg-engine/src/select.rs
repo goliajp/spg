@@ -2764,8 +2764,7 @@ impl Engine {
                     }
                 }
             }
-            // Survivors sort with the FULL original spec (keys are still
-            // aboard as hidden columns).
+            // Survivors sort with the FULL original spec (keys are still aboard as hidden columns).
             let full_dirs: alloc::vec::Vec<(bool, Option<bool>)> = orig_order_by
                 .iter()
                 .map(|o| (o.desc, o.nulls_first))
@@ -2898,8 +2897,7 @@ impl Engine {
                 0
             };
             // Only a folded literal is deferred; a placeholder or an
-            // expression keeps the path it has today rather than being
-            // resolved a second way here.
+            // expression keeps the path it has today rather than being resolved a second way here.
             let deferrable = matches!(
                 (&s.limit, &s.offset),
                 (
@@ -3217,8 +3215,7 @@ impl Engine {
             let mut tagged: Vec<(Vec<OrderKey>, Row)> = Vec::with_capacity(rows.len());
             for r in rows {
                 // v7.39.12 — a correlated subquery in ORDER BY is resolved
-                // for this row before the key is built; see
-                // `Engine::order_by_resolved_for_row`.
+                // for this row before the key is built; see `Engine::order_by_resolved_for_row`.
                 let per_row =
                     self.order_by_resolved_for_row(&resolved_order, &r, &synth_ctx, cancel)?;
                 let keys = build_order_keys(
@@ -3327,8 +3324,7 @@ impl Engine {
         // to CTE names via the regular FROM-clause resolution.
         // Uncorrelated only: each CTE body runs once against the
         // current catalog, not against later CTEs' results (left-
-        // to-right materialisation would relax this, but we keep
-        // it simple for v4.11 MVP).
+        // to-right materialisation would relax this, but we keep it simple for v4.11 MVP).
         if !stmt.ctes.is_empty() {
             return self.exec_with_ctes(stmt, cancel, as_role);
         }
@@ -3336,8 +3332,7 @@ impl Engine {
         // the executor sees the row loop. We clone the statement so
         // we can mutate without disturbing the caller's AST — most
         // queries pass through with no subquery nodes and the clone
-        // is cheap; with subqueries the materialisation cost
-        // dominates anyway.
+        // is cheap; with subqueries the materialisation cost dominates anyway.
         let mut stmt_owned;
         let stmt_ref: &SelectStatement = if expr_tree_has_subquery(stmt) {
             stmt_owned = stmt.clone();
@@ -3358,8 +3353,7 @@ impl Engine {
             // Phase 1 (this commit) is skeleton only — no-op pass.
             self.pull_up_correlated_limit_one_subqueries(&mut stmt_owned);
             // v7.34.2 (mailrs prod NOT EXISTS) — plan-time `[NOT] EXISTS`
-            // sublink pull-up to semi/anti-join, before the resolver gets
-            // a chance to walk per-row.
+            // sublink pull-up to semi/anti-join, before the resolver gets a chance to walk per-row.
             self.pull_up_exists_sublinks(&mut stmt_owned);
             // CTEs the LIMIT 1 pull-up added materialise once, before the body
             if !stmt_owned.ctes.is_empty() {
@@ -3393,8 +3387,7 @@ impl Engine {
     /// Synthesises a single-column virtual table whose column type
     /// is TEXT and whose rows are the array elements. Routes
     /// through the regular projection / WHERE / ORDER BY / LIMIT
-    /// machinery so set-returning UNNEST composes naturally with
-    /// the rest of the SELECT surface.
+    /// machinery so set-returning UNNEST composes naturally with the rest of the SELECT surface.
     fn exec_select_unnest(
         &self,
         stmt: &SelectStatement,
@@ -3407,8 +3400,7 @@ impl Engine {
             .expect("caller guards unnest_expr.is_some()");
         // Multi-arg unnest(a, b, …) — parallel zip, NULL-padded.
         // N value columns instead of one; the shared builder does
-        // the work and the tail below (WHERE / agg / projection)
-        // runs against the wider schema.
+        // the work and the tail below (WHERE / agg / projection) runs against the wider schema.
         let multi: Option<(alloc::vec::Vec<DataType>, alloc::vec::Vec<Row<'static>>)> =
             match unnest_zip_args(expr) {
                 Some(args) => Some(unnest_zip_rows(args)?),
@@ -12674,7 +12666,14 @@ impl Engine {
             if i > 0 {
                 body.push_str(" UNION ALL ");
             }
-            body.push_str("SELECT *");
+            // a partition listing its columns in its own order is read in the parent's
+            match crate::partition::attach_columns::reordered(cat, child_name) {
+                Some(pc) => {
+                    let cols: Vec<_> = pc.iter().map(|c| quote_ident_for_sql(&c.name)).collect();
+                    body.push_str(&alloc::format!("SELECT {}", cols.join(", ")));
+                }
+                None => body.push_str("SELECT *"),
+            }
             if carry_sys {
                 for sys in SYSTEM_COLUMNS {
                     body.push_str(", ");

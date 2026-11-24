@@ -130,7 +130,15 @@ impl Engine {
         if uses_system || uses_old_new {
             name_system_outputs(items, &schema_cols, qualifier, &system, &mut columns);
         }
-        if !uses_old_new && !uses_system && sources.is_none() {
+        // a partition listing its columns in its own order shows the parent's
+        let shown = crate::partition::attach_columns::reordered(self.active_catalog(), table_name);
+        let mut whole = false;
+        for it in items_rw.iter_mut().filter(|_| shown.is_some()) {
+            if let SelectItem::Expr { expr, .. } = it {
+                whole |= cells::rename_own_row(expr, &schema_cols, qualifier);
+            }
+        }
+        if !uses_old_new && !uses_system && sources.is_none() && !whole {
             let mut out_rows: Vec<Row<'static>> = Vec::with_capacity(default_rows.len());
             for values in default_rows {
                 let row = Row::new(values);
@@ -144,7 +152,6 @@ impl Engine {
         }
 
         let arity = schema_cols.len();
-        let mut whole = false;
         for it in &mut items_rw {
             if let SelectItem::Expr { expr, .. } = it {
                 whole |= cells::rename_own_row(expr, &schema_cols, qualifier);
@@ -213,7 +220,7 @@ impl Engine {
                 syn_vals.extend(src.row(v.pos));
             }
             if whole {
-                syn_vals.push(cells::row_value(&schema_cols, &default_rows[i]));
+                syn_vals.push(cells::row_value(&schema_cols, &default_rows[i], shown));
             }
             let syn_row = Row::new(syn_vals);
             let mut vals: Vec<Value<'static>> = Vec::with_capacity(items_rw.len());

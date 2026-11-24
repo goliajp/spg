@@ -832,6 +832,7 @@ mod e2e_pairwise_catalog_fns;
 mod e2e_parse_error_shape_round323;
 mod e2e_parse_ident;
 mod e2e_partition_bound_zone_920;
+mod e2e_partition_column_order_920;
 mod e2e_partition_key_types_920;
 mod e2e_partition_row_movement_round621;
 mod e2e_pg_backend_start_time;

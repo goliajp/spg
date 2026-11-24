@@ -87,9 +87,18 @@ pub(super) fn rename_own_row(expr: &mut Expr, cols: &[ColumnSchema], table: &str
     found
 }
 
-pub(super) fn row_value(cols: &[ColumnSchema], row: &[Value<'static>]) -> Value<'static> {
+pub(super) fn row_value(
+    cols: &[ColumnSchema],
+    row: &[Value<'static>],
+    order: Option<&[ColumnSchema]>,
+) -> Value<'static> {
     let fields = cols.iter().map(|c| c.name.clone()).zip(row.iter().cloned());
-    Value::Composite(fields.collect())
+    let mut fields: Vec<_> = fields.collect();
+    if let Some(order) = order {
+        let at = |n: &String| order.iter().position(|c| c.name == *n);
+        fields.sort_by_key(|(n, _)| at(n));
+    }
+    Value::Composite(fields)
 }
 
 /// One side's system columns and whole row, or NULLs when it has no row.
@@ -103,7 +112,7 @@ pub(crate) fn image_cells(
         return core::array::from_fn(|_| Value::Null);
     };
     let [a, b, c, d, e, f] = version_cells(v, xmax, table_oid);
-    [a, b, c, d, e, f, row_value(cols, row)]
+    [a, b, c, d, e, f, row_value(cols, row, None)]
 }
 
 /// A bare system column in the list is named and typed as PG describes

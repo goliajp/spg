@@ -900,6 +900,19 @@ impl Engine {
             }) => key_column_positions.clone(),
             _ => alloc::vec![0],
         };
+        let child_cols = (self.active_catalog().get(&child_name))
+            .map(|t| t.schema().columns.clone())
+            .unwrap_or_default();
+        let in_child = |p: &[usize]| {
+            crate::partition::attach_columns::in_child(&parent_columns, &child_cols, p)
+        };
+        let key_positions = in_child(&key_positions);
+        let parent_uniqueness: Vec<_> = (parent_uniqueness.into_iter())
+            .map(|mut uc| {
+                uc.columns = in_child(&uc.columns);
+                uc
+            })
+            .collect();
         let snap = self.current_snapshot();
         if let Some(t) = self.active_catalog().get(&child_name) {
             for (_, row) in t.scan_visible(&snap) {
@@ -3229,8 +3242,7 @@ impl Engine {
         Ok(self.qualified_creation_key(&key))
     }
 
-    /// 9.0.0 (C8) — a key that names its schema, inside the database this
-    /// session is on.
+    /// 9.0.0 (C8) — a key that names its schema, inside the database this session is on.
     pub(crate) fn qualified_creation_key(&self, key: &str) -> String {
         match self.active_catalog().effective_database() {
             None => String::from(key),
@@ -3287,8 +3299,7 @@ impl Engine {
         }
         // The same name twice inside one PRIMARY KEY or UNIQUE list.
         // PostgreSQL has its own sentence for this one — measured,
-        // `column "a" appears twice in primary key constraint` — and
-        // MySQL reuses 1060.
+        // `column "a" appears twice in primary key constraint` — and MySQL reuses 1060.
         for tc in &stmt.table_constraints {
             let (cols, kind) = match tc {
                 spg_sql::ast::TableConstraint::PrimaryKey { columns, .. } => {
@@ -3311,8 +3322,7 @@ impl Engine {
         // a TEMPORARY table is created under the session's namespace prefix,
         // so it shadows a permanent namesake, stays invisible to other
         // sessions and goes with the session; downstream it is an ordinary
-        // table, resolved where every name becomes an index
-        // (`Catalog::resolve_index`)
+        // table, resolved where every name becomes an index (`Catalog::resolve_index`)
         if stmt.temporary {
             let logical = self.temp_logical(&stmt.name, stmt.name_qualified)?;
             let mangled = self.session_temp_name(&logical);
@@ -3434,8 +3444,7 @@ impl Engine {
         // counter, round-tripped a different number than the dump named.
         //
         // Applied as the identity RESTART floor, which is the same thing
-        // `ALTER … RESTART WITH n` sets and which `next_auto_value`
-        // already reads.
+        // `ALTER … RESTART WITH n` sets and which `next_auto_value` already reads.
         if let Some(n) = stmt.auto_increment
             && let Some(t) = self.active_catalog_mut().get_mut(&table_name)
             && let Some(col) = t.schema_mut().columns.iter_mut().find(|c| c.auto_increment)
@@ -3531,8 +3540,7 @@ impl Engine {
     /// v7.37.6-B — parse a stored `CREATE INDEX ON parent (…)`
     /// template and re-execute it against `child_name`(by rewriting
     /// the table reference on the AST before dispatch). Used both
-    /// at child-create time and after `CREATE INDEX ON parent` for
-    /// existing children.
+    /// at child-create time and after `CREATE INDEX ON parent` for existing children.
     fn execute_partition_index_template(
         &mut self,
         child_name: &str,
@@ -3551,8 +3559,7 @@ impl Engine {
         ci.name = String::new();
         // IF NOT EXISTS to make replay idempotent — when this is
         // called from the CREATE INDEX ON parent fan-out we want to
-        // tolerate the case where a child already has the index
-        // from an earlier CREATE INDEX run.
+        // tolerate the case where a child already has the index from an earlier CREATE INDEX run.
         ci.if_not_exists = true;
         self.exec_create_index(ci)?;
         Ok(())
@@ -3632,8 +3639,7 @@ impl Engine {
                 // MySQL 9.7.2 each give the copy the source's PRIMARY
                 // KEY. SPG copied the plain indexes and left the key
                 // behind, so the copy of a keyed table had no key —
-                // which is the shape that looks right until a duplicate
-                // goes in.
+                // which is the shape that looks right until a duplicate goes in.
                 for uc in &src_schema.uniqueness_constraints {
                     let mut copy = uc.clone();
                     if !spec.keep_index_names {
@@ -3920,12 +3926,10 @@ impl Engine {
                 // v7.15.0 — plain `KEY (cols)` from MySQL inline
                 // is NOT a uniqueness constraint; skip the UC
                 // build path entirely. The BTree index lands in
-                // the post-create loop below alongside the PK/UQ
-                // implicit indexes.
+                // the post-create loop below alongside the PK/UQ implicit indexes.
                 spg_sql::ast::TableConstraint::Index { .. } => continue,
                 // v7.17.0 Phase 2.2 — MySQL FULLTEXT KEY is not
-                // a uniqueness constraint either; its GIN gets
-                // built in the post-create loop below.
+                // a uniqueness constraint either; its GIN gets built in the post-create loop below.
                 spg_sql::ast::TableConstraint::FulltextIndex { .. } => continue,
             };
             let mut positions = Vec::with_capacity(names.len());
@@ -3994,8 +3998,7 @@ impl Engine {
     /// (int4/int8/date/ts/tstz range). Turns the O(n) enforcement scan into an
     /// O(log n) predecessor+successor probe. Idempotent — safe to call again
     /// after ALTER or on catalog load. Constraints the index can't cover
-    /// (numrange, `@>`/`<@`/geometry operators) simply get no index and keep
-    /// the correct O(n) scan.
+    /// (numrange, `@>`/`<@`/geometry operators) simply get no index and keep the correct O(n) scan.
     pub(crate) fn install_excl_range_indexes(&mut self, table_name: &str) {
         let Some(table) = self.active_catalog_mut().get_mut(table_name) else {
             return;
@@ -4189,8 +4192,7 @@ impl Engine {
                 // Handled by the early-branch above.
                 spg_sql::ast::TableConstraint::FulltextIndex { .. } => continue,
                 // v7.39 (round 210) — EXCLUDE builds no implicit index in
-                // Phase 0 (O(n)-scan enforcement); a real GiST index is a
-                // later perf phase.
+                // Phase 0 (O(n)-scan enforcement); a real GiST index is a later perf phase.
                 spg_sql::ast::TableConstraint::Exclude { .. } => continue,
             };
             // a composite key builds one BTree per key column, as the inline
@@ -4242,8 +4244,7 @@ impl Engine {
                     lead_added = Some(idx_name);
                 } else if names.len() >= 2 {
                     // v7.39.13 — see the inline-PK loop above: a probe
-                    // index for a non-leading key column, not the
-                    // constraint's own.
+                    // index for a non-leading key column, not the constraint's own.
                     if let Some(ix) = table.indices_mut().iter_mut().find(|i| i.name == idx_name) {
                         ix.constraint_internal = true;
                     }
@@ -4320,8 +4321,7 @@ impl Engine {
         })
     }
 
-    /// v7.39 (RLS) — `ALTER POLICY … { RENAME TO | [TO roles] [USING] [WITH
-    /// CHECK] }`.
+    /// v7.39 (RLS) — `ALTER POLICY … { RENAME TO | [TO roles] [USING] [WITH CHECK] }`.
     pub(crate) fn exec_alter_policy(
         &mut self,
         s: spg_sql::ast::AlterPolicyStatement,
@@ -4766,8 +4766,7 @@ impl Engine {
         })
     }
 
-    /// v7.17.0 — `ALTER SEQUENCE` engine path. Re-uses the catalog
-    /// `alter_sequence` merge helper.
+    /// v7.17.0 — `ALTER SEQUENCE` engine path. Re-uses the catalog `alter_sequence` merge helper.
     pub(crate) fn exec_alter_sequence(
         &mut self,
         mut s: spg_sql::ast::AlterSequenceStatement,

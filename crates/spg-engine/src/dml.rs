@@ -1091,6 +1091,14 @@ impl Engine {
                 // and its rows are still the named table's
                 let named = || spg_sql::namespace::bare_of(&stmt.table).into();
                 child_stmt.alias.get_or_insert_with(named);
+                let cat = self.active_catalog();
+                if let Some(pc) = crate::partition::attach_columns::reordered(cat, &child) {
+                    child_stmt.returning = crate::partition::attach_columns::in_parent_order(
+                        child_stmt.returning.as_ref(),
+                        pc,
+                        true,
+                    );
+                }
                 child_stmt.table = child;
                 match self.exec_update_cancel(&child_stmt, cancel)? {
                     QueryResult::CommandOk { affected, .. } => total_affected += affected,
@@ -1284,8 +1292,7 @@ impl Engine {
         // did NOT explicitly set, schedule an automatic override.
         // Reuses `eval_runtime_default_free` so the same
         // canonical runtime-expression whitelist (now /
-        // current_timestamp / current_date / …) governs both
-        // DEFAULT and ON UPDATE.
+        // current_timestamp / current_date / …) governs both DEFAULT and ON UPDATE.
         let mut on_update_overrides: Vec<(usize, String)> = Vec::new();
         for (i, col) in schema_cols.iter().enumerate() {
             if targets.iter().any(|(p, _)| *p == i) {
@@ -1323,8 +1330,7 @@ impl Engine {
         //   UPDATE a SET v = v + d FROM b WHERE a.id = b.id
         //   PG18  110, 20      SPG  column "d" does not exist
         //
-        // And where the name is in BOTH, PG refuses it while SPG quietly
-        // took the target's:
+        // And where the name is in BOTH, PG refuses it while SPG quietly took the target's:
         //
         //   UPDATE a SET v = shared FROM b …
         //   PG18  ERROR: column reference "shared" is ambiguous
@@ -1408,8 +1414,7 @@ impl Engine {
             if let Some(w) = &stmt.where_ {
                 // v7.31 (round-28) — correlated subqueries in the
                 // UPDATE WHERE bind to the candidate row, like the
-                // SELECT path; plain predicates keep the cheap
-                // interpreter.
+                // SELECT path; plain predicates keep the cheap interpreter.
                 let cond = if expr_has_subquery(w) {
                     self.eval_expr_with_correlated(w, where_row, &ctx, cancel, None)?
                 } else {
@@ -1553,8 +1558,7 @@ impl Engine {
         }
         // planned must stay position-sorted: downstream passes
         // (FK pairing, trigger walks, the apply loop) iterate it
-        // assuming ascending row order, which the full-scan path
-        // guaranteed implicitly.
+        // assuming ascending row order, which the full-scan path guaranteed implicitly.
         planned.sort_by_key(|(i, _)| *i);
         // 9.2.0 — a run after a wait keeps only the rows its first run
         // matched, at their newest version (`epq`).
@@ -1606,8 +1610,7 @@ impl Engine {
         // here; a conflict surfaces as LockWouldBlock and the server
         // retries outside the engine guard, so no partial apply ever
         // happens. Skip-gate: an autocommit writer with an empty lock
-        // table has nobody to conflict with — zero cost on the
-        // uncontended hot path.
+        // table has nobody to conflict with — zero cost on the uncontended hot path.
         let dml_in_tx = self
             .current_tx
             .is_some_and(|tx| self.tx_catalogs.contains_key(&tx));
@@ -1675,8 +1678,7 @@ impl Engine {
         let prune_horizon = self.version_prune_horizon();
         // 9.2.0 (L1) — run next to readers (an in-place transaction's
         // update of rows it can stamp): everything above read under the
-        // snapshot; only the write below takes the table, briefly. See
-        // `latched_update`.
+        // snapshot; only the write below takes the table, briefly. See `latched_update`.
         #[cfg(feature = "std")]
         if self.world.is_shared() && self.own_tx_in_place() {
             let table = self
@@ -1940,8 +1942,7 @@ impl Engine {
     }
 
     /// v4.4 `DELETE FROM <table> [WHERE cond]`. Collects matching
-    /// positions then delegates to `Table::delete_rows` (single index
-    /// rebuild for the batch).
+    /// positions then delegates to `Table::delete_rows` (single index rebuild for the batch).
     /// v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ `MERGE` execution.
     ///
     /// Pass 1 evaluates ON over a combined `(target, source)` schema for
@@ -1996,8 +1997,7 @@ impl Engine {
             let alias = s.target_alias.clone().unwrap_or_default();
             // v7.39 (round 152) — WITH CHECK OPTION rides the merge: the
             // outermost (written) view's own option drives the cascade,
-            // and any lower view carrying its OWN option enforces
-            // regardless of it (PG, probe P6).
+            // and any lower view carrying its OWN option enforces regardless of it (PG, probe P6).
             let written_opt = self
                 .active_catalog()
                 .views_all()
@@ -2061,8 +2061,7 @@ impl Engine {
             // v7.37.15 Phase B — MERGE target snapshot consults
             // visibility so an in-flight delete on the target table
             // is not merged against. Phase B's `current_snapshot()`
-            // returns unbounded (every row visible) — behaviour
-            // matches pre-v7.37.15 exactly.
+            // returns unbounded (every row visible) — behaviour matches pre-v7.37.15 exactly.
             // v7.39 (round 146) — keep each visible row's TRUE storage
             // position. The apply phase feeds update_row / delete_rows
             // storage positions; using the snapshot ordinal instead
@@ -2141,8 +2140,7 @@ impl Engine {
         // `WHEN MATCHED THEN UPDATE SET v = current_setting(…)` failed.
         let combined_ctx = EvalContext::new(&combined_schema, None).with_session(&merge_sess);
         // Source-only context for WHEN NOT MATCHED actions (no
-        // matched target row exists — the source-side qualified
-        // columns must still resolve).
+        // matched target row exists — the source-side qualified columns must still resolve).
         let mut source_only_schema: Vec<ColumnSchema> = Vec::new();
         for col in &target_cols {
             source_only_schema.push(ColumnSchema::new(
@@ -2863,14 +2861,12 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let r = self.exec_delete_cancel_inner(stmt, cancel);
         // v7.38.16 — see the UPDATE path: a DELETE compacts `rows`, so
-        // every position an expression index holds is stale and only an
-        // evaluator can rebuild it.
+        // every position an expression index holds is stale and only an evaluator can rebuild it.
         if r.is_ok() {
             let name = stmt.table.clone();
             crate::expr_index::refresh_named(self.active_catalog_mut(), &name)?;
         }
-        // 7.38.1 S2.1 — see exec_update_cancel: autocommit tuple locks
-        // end with their statement.
+        // 7.38.1 S2.1 — see exec_update_cancel: autocommit tuple locks end with their statement.
         self.release_autocommit_stmt_locks();
         r
     }
@@ -2969,20 +2965,17 @@ impl Engine {
             }
         }
         // v7.39 (round 137, Phase 2) — INSTEAD OF DELETE trigger on the target
-        // view fires per matching view row instead of the auto-updatable
-        // redirect.
+        // view fires per matching view row instead of the auto-updatable redirect.
         let iof_del = self.snapshot_row_triggers(&stmt.table, "DELETE", "INSTEAD OF");
         if !iof_del.is_empty() {
             return self.exec_delete_view_instead_of(stmt, iof_del, cancel);
         }
         // v7.37.19 (19.13) — auto-updatable view redirect. v7.38 (P6.46) — a
-        // view WHERE is AND-ed onto the caller's so only rows visible through
-        // the view are deleted.
+        // view WHERE is AND-ed onto the caller's so only rows visible through the view are deleted.
         // v7.39 (round 267) — the view exists but is not auto-updatable.
         // Without this the write fell through to the base-table lookup and
         // reported `relation "<view>" does not exist`, which is not merely
-        // the wrong wording — it denies the existence of an object the
-        // catalog plainly has.
+        // the wrong wording — it denies the existence of an object the catalog plainly has.
         if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.table) {
             if self.active_catalog().has_view(&stmt.table) {
                 return Err(view_not_updatable_error(
@@ -3040,6 +3033,14 @@ impl Engine {
                 // and its rows are still the named table's
                 let named = || spg_sql::namespace::bare_of(&stmt.table).into();
                 child_stmt.alias.get_or_insert_with(named);
+                let cat = self.active_catalog();
+                if let Some(pc) = crate::partition::attach_columns::reordered(cat, &child) {
+                    child_stmt.returning = crate::partition::attach_columns::in_parent_order(
+                        child_stmt.returning.as_ref(),
+                        pc,
+                        true,
+                    );
+                }
                 child_stmt.table = child;
                 match self.exec_delete_cancel(&child_stmt, cancel)? {
                     QueryResult::CommandOk { affected, .. } => total_affected += affected,
@@ -3064,8 +3065,7 @@ impl Engine {
         }
         self.check_published_leaves(&stmt.table, crate::publications::Change::Delete)?;
         // v7.12.5 — snapshot BEFORE/AFTER DELETE row triggers + the
-        // session FTS config before the mut borrow (same shape as
-        // INSERT / UPDATE).
+        // session FTS config before the mut borrow (same shape as INSERT / UPDATE).
         let before_delete_triggers = self.snapshot_row_triggers(&stmt.table, "DELETE", "BEFORE");
         let after_delete_triggers = self.snapshot_row_triggers(&stmt.table, "DELETE", "AFTER");
         let trigger_session_cfg: Option<String> = self
@@ -3078,8 +3078,7 @@ impl Engine {
         // segment (becoming shadowed garbage that a future
         // compaction pass reclaims) but the index no longer
         // resolves it. The shadow count contributes to the
-        // affected total; the subsequent hot walk handles any hot
-        // rows for the same key.
+        // affected total; the subsequent hot walk handles any hot rows for the same key.
         let mut cold_shadow_count: usize = 0;
         if let Some(w) = &stmt.where_ {
             let schema_cols = self
@@ -3117,8 +3116,7 @@ impl Engine {
                 // cold-tier matching rows. Walk each cold row, eval
                 // WHERE against it, and shadow the matching PK keys
                 // (retiring the cold-tier index entries; the row
-                // body becomes shadowed garbage that compaction
-                // reclaims).
+                // body becomes shadowed garbage that compaction reclaims).
                 let pre_shadow_keys: Vec<spg_storage::IndexKey> = {
                     let mut keys = Vec::new();
                     // the O(1) `has_cold_rows_fast` first: counting the cold
@@ -3131,8 +3129,7 @@ impl Engine {
                         && t.count_cold_locators() > 0
                     {
                         // v7.39 (round 524) — the cold-row scan evaluates the
-                        // same predicate as the hot path and must read the
-                        // same session.
+                        // same predicate as the hot path and must read the same session.
                         let cold_sess = self.dml_session();
                         let ctx = eval::EvalContext::new(
                             &schema_cols,
@@ -3176,8 +3173,7 @@ impl Engine {
         // v7.12.1 — cache the session FTS config as an owned
         // String before the mutable table borrow below; the
         // ctx-builder then references it via `as_deref` so the
-        // immutable read of `session_params` doesn't conflict
-        // with the mut borrow chain.
+        // immutable read of `session_params` doesn't conflict with the mut borrow chain.
         let ts_cfg: Option<String> = self
             .session_param("default_text_search_config")
             .map(String::from);
@@ -3316,8 +3312,7 @@ impl Engine {
         ctx.engine = Some(&*self);
         let mut positions: Vec<usize> = Vec::new();
         // v7.6.3 — collect every to-delete row's full Value tuple
-        // alongside its position, so the FK enforcement pass can
-        // run after the mut borrow drops.
+        // alongside its position, so the FK enforcement pass can run after the mut borrow drops.
         // v7.37.16 — only when `need_old_rows` (see above): a plain
         // DELETE on an unreferenced, trigger-free table skips ~1 ms of
         // per-row clones on a 10k-row delete; plan_fk_parent_deletions
@@ -3381,8 +3376,7 @@ impl Engine {
                 continue;
             };
             // The extended row is for the PREDICATE only — `to_delete_rows`
-            // below feeds RETURNING and the trigger walks, which expect the
-            // table's own arity.
+            // below feeds RETURNING and the trigger walks, which expect the table's own arity.
             let with_ctid;
             let where_row = if wants_ctid {
                 with_ctid =
@@ -3683,8 +3677,7 @@ impl Engine {
             self.count_modified_rows(&stmt.table, affected as u64);
         }
         self.count_writes(&stmt.table, 0, 0, affected);
-        // v7.37.16 — autovacuum trigger (no-op gate-off / in-tx /
-        // below the dead-row threshold).
+        // v7.37.16 — autovacuum trigger (no-op gate-off / in-tx / below the dead-row threshold).
         if affected > 0 {
             self.maybe_autovacuum(&stmt.table);
         }
@@ -3729,14 +3722,12 @@ impl Engine {
         // The column counters below read their sequences from the catalog.
         self.write_out_draws();
         // v7.9.21 — snapshot the clock reading before the mut borrow on
-        // the catalog opens; runtime DEFAULT eval needs it inside the
-        // row hot loop.
+        // the catalog opens; runtime DEFAULT eval needs it inside the row hot loop.
         let clock = self.default_now_micros();
         // v7.12.4 — snapshot row-level triggers + their referenced
         // functions before the mut borrow on the catalog opens.
         // Cloned out so the row hot loop can fire them without
-        // re-borrowing the catalog (which would conflict with
-        // table.insert's mutable borrow).
+        // re-borrowing the catalog (which would conflict with table.insert's mutable borrow).
         let before_insert_triggers = self.snapshot_row_triggers(table_name, "INSERT", "BEFORE");
         let after_insert_triggers = self.snapshot_row_triggers(table_name, "INSERT", "AFTER");
         let trigger_session_cfg: Option<alloc::string::String> = self
@@ -3747,8 +3738,7 @@ impl Engine {
         // v7.17.0 Phase 1.4 — the column lookups are read BEFORE the
         // mutable borrow on the table opens: enum_types lives at the
         // catalog level, not the table. 9.2.0 — read from the table in
-        // place: every INSERT cloned the whole column list to read these
-        // three things from it.
+        // place: every INSERT cloned the whole column list to read these three things from it.
         let (enum_label_lookup, set_variant_lookup, auto_sequences) = {
             let cat = self.active_catalog();
             let table = cat.get(table_name).ok_or_else(|| {
@@ -3762,8 +3752,7 @@ impl Engine {
                 .enumerate()
                 .filter_map(|(i, col)| {
                     // v7.17.0 Phase 3.P0-36 — MySQL inline ENUM
-                    // variant lists take priority over the PG
-                    // catalog enum_types lookup (they're
+                    // variant lists take priority over the PG catalog enum_types lookup (they're
                     // column-local and authoritative when set).
                     if let Some(inline) = &col.inline_enum_variants {
                         return Some((i, inline.clone()));
@@ -4279,8 +4268,7 @@ impl Engine {
         // v7.39 (round 267) — the view exists but is not auto-updatable.
         // Without this the write fell through to the base-table lookup and
         // reported `relation "<view>" does not exist`, which is not merely
-        // the wrong wording — it denies the existence of an object the
-        // catalog plainly has.
+        // the wrong wording — it denies the existence of an object the catalog plainly has.
         if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.table) {
             if self.active_catalog().has_view(&stmt.table) {
                 return Err(view_not_updatable_error(
@@ -4319,8 +4307,7 @@ impl Engine {
         }
         // v7.13.0 — `INSERT INTO t [(cols)] SELECT …` (mailrs
         // round-5 G4). Execute the inner SELECT first, then route
-        // back through the regular VALUES code path with the
-        // materialised rows.
+        // back through the regular VALUES code path with the materialised rows.
         self.values_of_sets(&mut stmt);
         if let Some(select) = stmt.select_source.clone() {
             let select_result = self.exec_select_cancel(&select, CancelToken::none())?;
@@ -4384,8 +4371,7 @@ impl Engine {
         // v7.39 (read01 round 55) — the catalog for user-named casts in VALUES.
         let cat_for_insert = self.active_catalog();
         let insert_mysql = self.sess().speaks_mysql;
-        // v7.39 (round 470) — read before the &mut borrow below, same
-        // reason `cat_for_insert` is.
+        // v7.39 (round 470) — read before the &mut borrow below, same reason `cat_for_insert` is.
         let insert_non_strict = insert_mysql && !self.sess().mysql_strict;
         // v7.39 (round 523) — read BEFORE the table borrow: the zone lives
         // in the session params, and `table` borrows self mutably.
@@ -5297,6 +5283,7 @@ impl Engine {
             (cols, key_positions)
         };
         self.number_before_routing(&mut stmt, &parent_name, &parent_columns)?;
+        self.default_before_routing(&mut stmt, &parent_columns)?;
         // where each key column stands in a tuple; one the list leaves out
         // is its default, NULL without one
         let mut key_tuple_indexes: Vec<Option<usize>> = Vec::with_capacity(key_positions.len());
@@ -5399,16 +5386,27 @@ impl Engine {
             buckets.into_iter().collect()
         };
         for (child_name, rows) in batches {
+            let reordered =
+                crate::partition::attach_columns::reordered(self.active_catalog(), &child_name)
+                    .is_some();
             let child_stmt = InsertStatement {
                 table_qualified: true,
                 ctes: Vec::new(),
                 table: child_name,
-                alias: stmt.alias.clone(),
+                // the rows are the parent's, and named by it
+                alias: stmt
+                    .alias
+                    .clone()
+                    .or_else(|| Some(spg_sql::namespace::bare_of(&parent_name).into())),
                 columns: stmt.columns.clone(),
                 rows,
                 select_source: None,
                 on_conflict: stmt.on_conflict.clone(),
-                returning: stmt.returning.clone(),
+                returning: crate::partition::attach_columns::in_parent_order(
+                    stmt.returning.as_ref(),
+                    &parent_columns,
+                    reordered,
+                ),
                 overriding: stmt.overriding,
                 // Routing a row to its partition keeps the statement's IGNORE.
                 mysql_ignore: stmt.mysql_ignore,

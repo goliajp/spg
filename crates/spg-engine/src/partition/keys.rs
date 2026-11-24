@@ -108,6 +108,16 @@ pub(crate) fn refuse_misplaced_rows(
         }) => key_column_positions.clone(),
         _ => return Ok(()),
     };
+    let positions = match super::attach_columns::reordered(cat, table) {
+        Some(pc) => super::attach_columns::in_child(
+            pc,
+            &cat.get(table)
+                .map(|t| t.schema().columns.clone())
+                .unwrap_or_default(),
+            &positions,
+        ),
+        None => positions,
+    };
     let siblings: Vec<PartitionRole> = (children_of_parent(cat, parent).iter())
         .filter(|c| c.as_str() != table)
         .filter_map(|c| cat.get(c).and_then(|t| t.schema().partition_role.clone()))
