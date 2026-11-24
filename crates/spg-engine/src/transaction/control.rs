@@ -29,6 +29,20 @@ impl Engine {
             })
     }
 
+    /// A COMMIT or ROLLBACK in a script with no block of its own ends the
+    /// one the host opened around it, and PostgreSQL says so.
+    pub(crate) fn end_block(&mut self, commit: bool) -> Result<QueryResult, EngineError> {
+        if self.own_open_tx().is_some_and(|tx| self.tx_is_implicit(tx)) {
+            self.warning("there is no transaction in progress".into());
+        }
+        self.end_copy_hold(commit)?;
+        if commit {
+            self.exec_commit()
+        } else {
+            self.exec_rollback()
+        }
+    }
+
     /// The transaction block a savepoint command about `name` runs in.
     /// `None` when there is nothing to do: MySQL takes a SAVEPOINT outside
     /// a transaction, and forgets it at once.

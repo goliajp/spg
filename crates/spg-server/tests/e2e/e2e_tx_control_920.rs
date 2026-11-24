@@ -218,7 +218,7 @@ fn any_error_fails_the_block() {
         "COPY (SELECT 1/0) TO stdout",
         "COPY tt FROM '/nosuch/file'",
         "COPY tt TO '/nosuch/file'",
-        "SELECT 1; COPY tt TO stdout",
+        "SELECT 1; COPY nosuch TO stdout",
         "SELECT lo_import('/nosuch/file')",
         "SELECT 1/(a - 1) FROM tt",
         "EXECUTE nosuch",

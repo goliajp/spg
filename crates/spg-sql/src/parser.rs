@@ -565,7 +565,8 @@ fn shape_lex_error(e: &lexer::LexError, input: &str, whole: bool) -> ParseError 
     let from_here = if whole { rest } else { rest.trim_end() };
     let message = match &e.kind {
         K::UnterminatedString => {
-            alloc::format!("unterminated quoted string at or near \"{from_here}\"")
+            let dollar = if rest.starts_with('$') { "dollar-" } else { "" };
+            alloc::format!("unterminated {dollar}quoted string at or near \"{from_here}\"")
         }
         K::UnterminatedQuotedIdent => {
             alloc::format!("unterminated quoted identifier at or near \"{from_here}\"")
@@ -3232,8 +3233,7 @@ impl Parser {
             // v7.37.17 (17.6 sibling) — TRUNCATE [TABLE] [ONLY]
             // <name> [, ...] [RESTART IDENTITY | CONTINUE IDENTITY]
             // [CASCADE | RESTRICT]. Clears every row from each named
-            // table. Parses at the top level; the engine dispatcher
-            // walks Statement::Truncate.
+            // table. Parses at the top level; the engine dispatcher walks Statement::Truncate.
             // v7.39.9 — MySQL's top-level `RENAME TABLE a TO b [, c TO d]`.
             //
             // PostgreSQL renames a table through `ALTER TABLE … RENAME

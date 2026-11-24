@@ -302,6 +302,7 @@ pub use hstore::hstore_input_error;
 pub use system_catalog::{column_atttypmod, pg_atttypmod};
 pub use wire_types::{WireNode, WireType, wire_node};
 mod routine_settings;
+mod syntax_check;
 mod table_access;
 mod table_fn_shape;
 pub use table_fn_shape::is_set_call;
@@ -2020,8 +2021,7 @@ impl Engine {
 
     /// v7.37.15 (Phase C) — mark a previously-allocated writer
     /// version as committed. Subsequent snapshots stop including
-    /// it in `in_progress`, so the writes the version stamped
-    /// become visible to new readers.
+    /// it in `in_progress`, so the writes the version stamped become visible to new readers.
     ///
     /// No-op if the version was never allocated; matches PG's
     /// idempotent `TransactionIdCommitTree` semantics.

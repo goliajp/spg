@@ -137,6 +137,14 @@ pub(crate) fn split_top_level_statements(body: &[u8]) -> Vec<&[u8]> {
                 }
                 last_word = w;
                 i = end;
+                // `E'…'`, where a backslash escapes a quote
+                if w.eq_ignore_ascii_case(b"e") && body.get(i) == Some(&b'\'') {
+                    i += 1;
+                    while i < n && body[i] != b'\'' {
+                        i += if body[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i += 1;
+                }
             }
             b'(' => {
                 parens += 1;

@@ -849,6 +849,7 @@ mod e2e_scalar_fn_in_from_920;
 mod e2e_schema_catalog_surfaces_901;
 mod e2e_schema_rename_920;
 mod e2e_script_begin_920;
+mod e2e_script_syntax_920;
 mod e2e_search_path_920;
 mod e2e_segment_forward;
 mod e2e_select_write_undo_920;

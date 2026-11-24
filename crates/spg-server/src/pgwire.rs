@@ -26,6 +26,7 @@ mod field_position;
 mod maintained;
 mod missing;
 mod position;
+mod script;
 mod split;
 mod tags;
 mod user_types;
@@ -146,12 +147,28 @@ fn handle_pg_simple_query(
     // top-level `;`; the path below runs one, so a script goes through a loop that strips each
     // statement's ReadyForQuery, and a PREPARE among them records the whole message, as PG's does.
     {
-        let stmts = split_top_level_statements(sql_bytes);
+        let stmts = script::statements(sql_bytes);
+        let refused = (stmts.len() > 1 || *tx_state == b'E')
+            && script::refuse_syntax(sql_bytes, &stmts, state, conn_state, wbuf)?;
+        if refused {
+            send_ready(wbuf, state, conn_state, tx_state)?;
+            stream.write_all(wbuf)?;
+            wbuf.clear();
+            return Ok(());
+        }
+        script::begin(sql_bytes, sql_bytes);
+        if stmts.is_empty() {
+            send_command_complete(wbuf, "")?;
+            send_ready(wbuf, state, conn_state, tx_state)?;
+            stream.write_all(wbuf)?;
+            wbuf.clear();
+            return Ok(());
+        }
         if stmts.len() > 1 {
             let text = |t| crate::handles::local(state).map(|mut e| e.set_script_text(t));
             let _ = text(Some(String::from_utf8_lossy(sql_bytes).into_owned()));
             let ran = dispatch_pg_simple_query_multi(
-                stream, &stmts, state, conn_state, role, tx_state, settings, wbuf,
+                stream, sql_bytes, &stmts, state, conn_state, role, tx_state, settings, wbuf,
             );
             let _ = text(None);
             return ran;
@@ -344,49 +361,7 @@ fn handle_pg_simple_query(
             stream.write_all(wbuf)?;
             wbuf.clear();
         }
-        match copy {
-            CopyIntent::From(spec) => {
-                handle_copy_from_stdin(stream, state, role, &spec, tx_state, conn_state)?;
-            }
-            CopyIntent::FromFile(spec) => {
-                handle_copy_from_file(stream, state, role, &spec, tx_state, conn_state)?;
-            }
-            CopyIntent::ToFile(spec) => {
-                handle_copy_to_file(stream, state, role, &spec, conn_state.tx_id)?;
-            }
-            CopyIntent::To {
-                table,
-                table_qualified,
-                columns,
-                options,
-            } => {
-                let source = CopyToSource::Table {
-                    table: &table,
-                    qualified: table_qualified,
-                    columns: columns.as_deref(),
-                };
-                handle_copy_to_stdout(
-                    stream,
-                    state,
-                    role,
-                    &source,
-                    &options,
-                    tx_state,
-                    conn_state.tx_id,
-                )?;
-            }
-            CopyIntent::ToQuery(query, options) => {
-                handle_copy_to_stdout(
-                    stream,
-                    state,
-                    role,
-                    &CopyToSource::Query(&query, sql),
-                    &options,
-                    tx_state,
-                    conn_state.tx_id,
-                )?;
-            }
-        }
+        script::run_copy(stream, state, conn_state, role, tx_state, copy, sql)?;
         send_ready(wbuf, state, conn_state, tx_state)?;
         scope.finish();
         stream.write_all(wbuf)?;
@@ -989,15 +964,6 @@ fn handle_pg_simple_query_one_into_wbuf(
     }
     // v7.40.12 — SHOW goes to the engine here too; see the
     // single-statement path for the four answers this used to get wrong.
-    if parse_copy_intent(sql).is_some() {
-        send_error(
-            wbuf,
-            "0A000",
-            "COPY is not supported within a multi-statement simple-query script; \
-             send COPY as its own Query message",
-        )?;
-        return Ok(());
-    }
     if let Some(canned) = canned_response(sql, state, *tx_state) {
         send_canned(wbuf, &canned)?;
         return Ok(());
@@ -1093,6 +1059,7 @@ fn handle_pg_simple_query_one_into_wbuf(
 #[allow(clippy::too_many_arguments)]
 fn dispatch_pg_simple_query_multi(
     stream: &mut dyn ReadWrite,
+    sql_bytes: &[u8],
     stmts: &[&[u8]],
     state: &Arc<ServerState>,
     conn_state: &Arc<crate::ConnState>,
@@ -1116,7 +1083,7 @@ fn dispatch_pg_simple_query_multi(
     // one message came back with `now()` half a second later and every random value different.
     let arrived = crate::wall_clock_micros();
     for (i, stmt) in stmts.iter().enumerate() {
-        if script && !implicit_tx && *tx_state == b'I' && i + 1 < stmts.len() {
+        if script && !implicit_tx && *tx_state == b'I' {
             let mut discard = Vec::new();
             handle_pg_simple_query_one_into_wbuf(
                 b"BEGIN",
@@ -1142,9 +1109,23 @@ fn dispatch_pg_simple_query_multi(
         let clock = crate::handles::local(state)
             .ok()
             .map(|e| e.begin_statement_at(arrived));
-        handle_pg_simple_query_one_into_wbuf(
-            stmt, state, conn_state, role, tx_state, settings, wbuf,
-        )?;
+        script::begin(sql_bytes, stmt);
+        let sql = std::str::from_utf8(stmt).unwrap_or_default();
+        let sql = sql.trim_end_matches(';').trim();
+        match parse_copy_intent(sql).filter(|_| *tx_state != b'E') {
+            Some(copy) => {
+                stream.write_all(wbuf)?;
+                wbuf.clear();
+                script::run_copy(stream, state, conn_state, role, tx_state, copy, sql)?;
+                if ERROR_SENT.with(std::cell::Cell::get) {
+                    *tx_state = after_error(state, conn_state);
+                    break;
+                }
+            }
+            None => handle_pg_simple_query_one_into_wbuf(
+                stmt, state, conn_state, role, tx_state, settings, wbuf,
+            )?,
+        }
         drop(clock);
         // An explicit COMMIT/ROLLBACK inside the script closes whatever
         // was open, ours included, and a BEGIN makes ours the client's,
@@ -2140,6 +2121,7 @@ fn send_ready(
     conn_state: &crate::ConnState,
     tx_state: &mut u8,
 ) -> std::io::Result<()> {
+    script::end();
     if ERROR_SENT.with(|e| e.replace(false)) {
         *tx_state = after_error(state, conn_state);
     }
@@ -7450,7 +7432,7 @@ fn send_error_full(
     // this offset.
     if let Some(p) = position {
         body.push(b'P');
-        body.extend_from_slice(p.to_string().as_bytes());
+        body.extend_from_slice(script::in_message(p).to_string().as_bytes());
         body.push(0);
     }
     for (code, value) in w.internal.iter().flat_map(|(p, q)| [(b'p', p), (b'q', q)]) {

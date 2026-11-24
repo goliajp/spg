@@ -370,7 +370,7 @@ fn a_using_index_refusal_points_at_the_constraint_not_the_index() {
 }
 
 /// 9.0.2 — the extended protocol's Parse, refused: `(SQLSTATE, position)`.
-fn refused_at_parse(s: &mut TcpStream, sql: &str) -> (String, Option<String>) {
+pub(crate) fn refused_at_parse(s: &mut TcpStream, sql: &str) -> (String, Option<String>) {
     let mut body = Vec::new();
     body.push(0); // unnamed statement
     body.extend_from_slice(sql.as_bytes());

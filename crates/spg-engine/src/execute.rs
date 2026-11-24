@@ -2677,8 +2677,6 @@ impl Engine {
             // progress` and still reports COMMIT / ROLLBACK; MariaDB 11
             // succeeds silently. SPG answered "no active transaction" as an
             // ERROR to both dialects — a divergence from each of them.
-            // It moved onto the hot path with the implicit-commit rule
-            // above, which leaves a client's trailing ROLLBACK with nothing to roll back.
             // 9.2.0 — THIS connection's transaction: asked of any, another
             // connection's open transaction turned a trailing COMMIT into
             // an error ("no active transaction").
@@ -2695,10 +2693,8 @@ impl Engine {
                     modified_catalog: false,
                 })
             }
-            Statement::Commit => self.end_copy_hold(true).and_then(|()| self.exec_commit()),
-            Statement::Rollback => self
-                .end_copy_hold(false)
-                .and_then(|()| self.exec_rollback()),
+            Statement::Commit => self.end_block(true),
+            Statement::Rollback => self.end_block(false),
             Statement::Savepoint(name) => self.exec_savepoint(name),
             Statement::RollbackToSavepoint(name) => self.exec_rollback_to_savepoint(&name),
             Statement::ReleaseSavepoint(name) => self.exec_release_savepoint(&name),
