@@ -42,8 +42,7 @@ pub static BATCHED_SCALAR_FALL_THROUGH_COUNT: core::sync::atomic::AtomicU64 =
 /// probe) or the slow `pull_up_exists_sublinks` rewrite (rejects
 /// multi-column correlation today). Ablation finding 2026-06-19:
 /// the NOT EXISTS conjunct in `/api/conversations` costs ~165 ms
-/// per 100k bench iteration — figure out which path is actually
-/// being taken.
+/// per 100k bench iteration — figure out which path is actually being taken.
 /// v7.37.7 round-2 — counts every entry into `try_pull_up_exists_sublink`.
 /// Paired with `EXISTS_PULLUP_FIRE_COUNT` (which only fires on successful
 /// rewrite) and `EXISTS_PULLUP_BAIL_*` (per-guard rejection) so we can
@@ -318,8 +317,7 @@ impl Engine {
             // planned EXISTS set, or both — anything that lets us skip
             // the per-row `expr.clone()` + `resolve_correlated_in_expr`
             // dispatch for the corresponding subquery class.
-            // v7.39 (round 616) — the predicate that IS a single EXISTS needs
-            // no tree at all.
+            // v7.39 (round 616) — the predicate that IS a single EXISTS needs no tree at all.
             //
             // The splice below replaces the EXISTS node with a boolean, and to
             // do that it CLONES the whole expression for every outer row —
@@ -357,8 +355,7 @@ impl Engine {
                 // splice map values, eval. EXISTS bodies are NOT
                 // hollowed (we don't traverse into them during splice —
                 // `splice_planned_exists` consumes the EXISTS node
-                // wholesale), so cloning the original `expr` works for
-                // the EXISTS-only path.
+                // wholesale), so cloning the original `expr` works for the EXISTS-only path.
                 let scalar_plan = m
                     .expr_plans
                     .get(&key)
@@ -2641,31 +2638,20 @@ impl Engine {
         let mut where_expr = where_expr;
         if !collision_names.is_empty() {
             let from = stmt.from.as_ref().expect("from present");
-            let outer_tables: Vec<(String, String)> = {
-                let mut v = Vec::new();
-                let collect = |v: &mut Vec<(String, String)>, t: &TableRef| {
-                    let alias = t.alias.clone().unwrap_or_else(|| t.name.clone());
-                    v.push((alias, t.name.clone()));
-                };
-                collect(&mut v, &from.primary);
-                for j in &from.joins {
-                    collect(&mut v, &j.table);
-                }
-                v
-            };
+            // each outer item's columns, a derived table's too
+            let outer_tables: Vec<(String, Vec<String>)> = core::iter::once(&from.primary)
+                .chain(from.joins.iter().map(|j| &j.table))
+                .filter_map(|t| match self.table_qual_and_columns(t) {
+                    (alias, Some(cols)) => Some((alias, cols)),
+                    _ => None,
+                })
+                .collect();
             let mut owner: alloc::collections::BTreeMap<String, String> =
                 alloc::collections::BTreeMap::new();
             for col_lc in &collision_names {
                 let mut matches: Vec<String> = Vec::new();
-                for (alias, tname) in &outer_tables {
-                    let Some(t) = self.active_catalog().get(tname) else {
-                        continue;
-                    };
-                    if t.schema()
-                        .columns
-                        .iter()
-                        .any(|c| c.name.eq_ignore_ascii_case(col_lc))
-                    {
+                for (alias, cols) in &outer_tables {
+                    if cols.iter().any(|c| c.eq_ignore_ascii_case(col_lc)) {
                         matches.push(alias.clone());
                     }
                 }
@@ -2716,6 +2702,9 @@ impl Engine {
             }
             m
         };
+        // a `*` reads the query's own tables, not the ones joined here
+        let joins_allowed = !stmt.items.iter().any(|i| matches!(i, SelectItem::Wildcard))
+            || crate::cursor::exposed::spell_out_stars(self.active_catalog(), stmt);
         let conjuncts = reorder::split_and_conjunctions(&where_expr);
         let mut survivors: Vec<Expr> = Vec::new();
         let mut new_joins: Vec<FromJoin> = Vec::new();
@@ -2765,6 +2754,7 @@ impl Engine {
                     consumed = true;
                 }
                 if !consumed
+                    && joins_allowed
                     && let Some((join, residual)) = self.try_pull_up_exists_sublink(
                         subquery,
                         neg,
@@ -2963,6 +2953,15 @@ impl Engine {
         }
         let inner_table = from.primary.name.clone();
         let inner_qualified = from.primary.qualified;
+        // only a table's own rows are a join's: a view, a partitioned
+        // table and an inheritance parent are read through the query
+        let cat = self.active_catalog();
+        if cat.get_written(&inner_table, inner_qualified).is_none()
+            || crate::partition::is_partition_parent(cat, &inner_table)
+            || crate::partition::has_inheritance_children(cat, &inner_table)
+        {
+            return None;
+        }
         let inner_alias = from
             .primary
             .alias

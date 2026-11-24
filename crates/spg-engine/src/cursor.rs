@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 
 mod current_of;
 pub(crate) mod declaration;
-mod exposed;
+pub(crate) mod exposed;
 mod lazy;
 pub(crate) mod placing;
 pub(crate) use declaration::unnamed_portal;

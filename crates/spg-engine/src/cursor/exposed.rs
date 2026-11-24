@@ -65,8 +65,16 @@ fn as_query(cat: &spg_storage::Catalog, t: &mut TableRef) -> bool {
 
 /// `s`'s `*` as the columns it reads, which the hidden columns of a
 /// derived table would otherwise join; `false` when they are not known.
-fn spell_out_stars(cat: &spg_storage::Catalog, s: &mut SelectStatement) -> bool {
+pub(crate) fn spell_out_stars(cat: &spg_storage::Catalog, s: &mut SelectStatement) -> bool {
     let Some(from) = &s.from else { return true };
+    // a join that merges columns has a `*` of its own
+    if from
+        .joins
+        .iter()
+        .any(|j| j.natural || j.using_cols.is_some())
+    {
+        return false;
+    }
     let refs: Vec<&TableRef> = core::iter::once(&from.primary)
         .chain(from.joins.iter().map(|j| &j.table))
         .collect();

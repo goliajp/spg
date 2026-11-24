@@ -360,6 +360,7 @@ mod e2e_exclude_multicol_round212;
 mod e2e_exclude_update_index_round216;
 mod e2e_executor_3vl_verify_round188;
 mod e2e_exists_noclone_round616;
+mod e2e_exists_pullup_rows_920;
 mod e2e_exists_reverse_pullup_round752;
 mod e2e_expectation_audit_round521;
 mod e2e_explain_analyze_dml_round286;
