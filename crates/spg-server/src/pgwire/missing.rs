@@ -78,7 +78,8 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
         // a routine's return type is not pointed at
         let returned = super::field_position::follows_word(&tokens, at, "returns");
         let attribute = super::field_position::attribute_type(&tokens, at);
-        let used = (first == "create" && !matches!(second.as_str(), "type" | "cast"))
+        let used = first == "declare"
+            || (first == "create" && !matches!(second.as_str(), "type" | "cast"))
             || (first == "alter" && (second == "table" || (second == "type" && attribute)));
         return (used && !returned).then_some(found);
     }
@@ -114,14 +115,14 @@ pub(crate) fn parse_error_position(e: &EngineError, sql: &str) -> Option<usize> 
             return Some(found);
         }
     }
-    // a utility statement's own target has none; a query inside it does
-    // (`CREATE VIEW v AS SELECT`, `COPY (SELECT`), not a privilege's name
-    let query_starts = (1..tokens.len())
-        .find(|&i| {
-            matches!(tokens[i], Token::Select)
-                && matches!(&tokens[i - 1], Token::As | Token::LParen)
-        })
-        .and_then(|i| offsets.get(i).copied());
+    // a utility statement's own target has none; a query inside it does (`CREATE VIEW v AS
+    // SELECT`, `COPY (SELECT`, a cursor's after its FOR), not a privilege's name
+    let declared = |i: usize| first == "declare" && matches!(&tokens[i - 1], Token::For);
+    let select = |i: usize| {
+        matches!(tokens[i], Token::Select) && matches!(&tokens[i - 1], Token::As | Token::LParen)
+    };
+    let query_starts = (1..tokens.len()).find(|&i| declared(i) || select(i));
+    let query_starts = query_starts.and_then(|i| offsets.get(i).copied());
     query_starts.is_some_and(|at| found >= at).then_some(found)
 }
 
