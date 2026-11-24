@@ -12,6 +12,7 @@ use spg_sql::namespace::bare_of;
 /// A statement's own scope: the column names it supplies, when they are
 /// known, and the names of its FROM items, which hide an outer item of
 /// the same name (`(select t.v from u t)` reads `u`'s `v`).
+#[derive(Clone)]
 pub(crate) struct Scope {
     pub(crate) names: Option<BTreeSet<String>>,
     items: Vec<String>,

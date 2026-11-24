@@ -61,6 +61,37 @@ pub(crate) fn rename_whole_rows(expr: &mut Expr, cols: &[ColumnSchema]) -> bool 
     found
 }
 
+/// The synthetic column the row itself is read from.
+pub(super) const OWN_ROW: &str = "__ret_own_row";
+
+/// Point a bare `t` at the whole row of `t`, unless it has a column of
+/// that name. Whether one was found.
+pub(super) fn rename_own_row(expr: &mut Expr, cols: &[ColumnSchema], table: &str) -> bool {
+    if cols.iter().any(|c| c.name.eq_ignore_ascii_case(table)) {
+        return false;
+    }
+    let mut found = false;
+    let _ = expr.for_each_node_mut::<()>(
+        &mut |e| {
+            if let Expr::Column(c) = e
+                && c.qualifier.is_none()
+                && c.name.eq_ignore_ascii_case(table)
+            {
+                c.name = OWN_ROW.into();
+                found = true;
+            }
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    );
+    found
+}
+
+pub(super) fn row_value(cols: &[ColumnSchema], row: &[Value<'static>]) -> Value<'static> {
+    let fields = cols.iter().map(|c| c.name.clone()).zip(row.iter().cloned());
+    Value::Composite(fields.collect())
+}
+
 /// One side's system columns and whole row, or NULLs when it has no row.
 pub(crate) fn image_cells(
     v: Option<(Version, u64)>,
@@ -71,9 +102,8 @@ pub(crate) fn image_cells(
     let Some((v, xmax)) = v else {
         return core::array::from_fn(|_| Value::Null);
     };
-    let fields = cols.iter().map(|c| c.name.clone()).zip(row.iter().cloned());
     let [a, b, c, d, e, f] = version_cells(v, xmax, table_oid);
-    [a, b, c, d, e, f, Value::Composite(fields.collect())]
+    [a, b, c, d, e, f, row_value(cols, row)]
 }
 
 /// A bare system column in the list is named and typed as PG describes

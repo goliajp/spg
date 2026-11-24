@@ -39,6 +39,11 @@ impl Version {
         }
     }
 
+    /// Any version, where no system column is read of it.
+    pub(super) const fn unread(pos: usize) -> Self {
+        Self { pos, xmin: 0 }
+    }
+
     /// The version an insert just appended.
     pub(crate) fn last(table: &spg_storage::Table) -> Self {
         Self::at(table, table.rows().len() - 1)
@@ -63,6 +68,8 @@ pub(super) struct Images {
     /// (its xmax), `None` for a row that had none (a plain insert): what
     /// `OLD` and its system columns read.
     pub(super) old_versions: Vec<Option<(Version, u64)>>,
+    /// The rows of FROM or USING the rows joined.
+    pub(super) sources: Option<super::source_rows::SourceRows>,
 }
 
 impl Engine {
@@ -96,7 +103,9 @@ impl Engine {
         let mut columns = self.derive_output_columns(items, &schema_cols, qualifier);
         cells::name_as_postgres(items, schema_cols.len(), &mut columns);
 
-        let mut items_rw = items.to_vec();
+        let sources = images.sources;
+        let read = sources.as_ref().and_then(|s| s.returning.clone());
+        let mut items_rw = read.unwrap_or_else(|| items.to_vec());
         let mut uses_old_new = false;
         for it in &mut items_rw {
             match it {
@@ -121,7 +130,7 @@ impl Engine {
         if uses_system || uses_old_new {
             name_system_outputs(items, &schema_cols, qualifier, &system, &mut columns);
         }
-        if !uses_old_new && !uses_system {
+        if !uses_old_new && !uses_system && sources.is_none() {
             let mut out_rows: Vec<Row<'static>> = Vec::with_capacity(default_rows.len());
             for values in default_rows {
                 let row = Row::new(values);
@@ -135,6 +144,12 @@ impl Engine {
         }
 
         let arity = schema_cols.len();
+        let mut whole = false;
+        for it in &mut items_rw {
+            if let SelectItem::Expr { expr, .. } = it {
+                whole |= cells::rename_own_row(expr, &schema_cols, qualifier);
+            }
+        }
         let mut syn_schema = schema_cols.clone();
         for c in &schema_cols {
             let mut oc = c.clone();
@@ -160,6 +175,10 @@ impl Engine {
         }
         if uses_old_new {
             image_columns(&mut syn_schema);
+        }
+        syn_schema.extend(sources.iter().flat_map(|s| s.columns.iter().cloned()));
+        if whole {
+            syn_schema.push(crate::select::whole_row_projection_schema(cells::OWN_ROW));
         }
         let n = default_rows.len();
         let null_block = || alloc::vec![alloc::vec![Value::Null; arity]; n];
@@ -188,6 +207,13 @@ impl Engine {
                 for (v, row) in [(old, &old_rows[i]), (new, &new_rows[i])] {
                     syn_vals.extend(image_cells(v, table_oid, &schema_cols, row));
                 }
+            }
+            let was = images.old_versions.get(i).copied().flatten();
+            if let (Some(src), Some((v, _))) = (&sources, was) {
+                syn_vals.extend(src.row(v.pos));
+            }
+            if whole {
+                syn_vals.push(cells::row_value(&schema_cols, &default_rows[i]));
             }
             let syn_row = Row::new(syn_vals);
             let mut vals: Vec<Value<'static>> = Vec::with_capacity(items_rw.len());

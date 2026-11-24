@@ -1234,6 +1234,7 @@ mod e2e_unnest_tsvector_round758;
 mod e2e_unsigned_cast_round527;
 mod e2e_updatability_probes;
 mod e2e_update_from_alias_round241;
+mod e2e_update_from_rows_920;
 mod e2e_update_from_unqualified_round533;
 mod e2e_upsert_update_arm_unique;
 mod e2e_use_database_v7392;

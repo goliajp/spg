@@ -15,8 +15,10 @@ pub(crate) mod fk_row_triggers;
 mod instant_source;
 pub(crate) mod merge_returning;
 mod mysql_assign;
+mod partition_move;
 pub(crate) mod returning;
 mod source_leaves;
+mod source_rows;
 mod view_instead;
 mod view_shape;
 
@@ -820,233 +822,6 @@ impl Engine {
         Ok(changed.then_some(out))
     }
 
-    /// v7.39 (round 621) — a partition-parent UPDATE that touches the key
-    /// column, done as PG does it: the row moves to the partition its new key
-    /// belongs to. See the call site for the shape and the failure contract.
-    fn exec_partition_key_update(
-        &mut self,
-        stmt: &spg_sql::ast::UpdateStatement,
-        _key_cols: &[String],
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        use spg_sql::ast::{DeleteStatement, InsertStatement, Overriding, SelectItem};
-        let parent = stmt.table.clone();
-        let children = crate::partition::children_of_parent(self.active_catalog(), &parent);
-        // capture every child's victims before reinserting any: interleaved, a later child deleted
-        // rows an earlier one had just routed into it, and RETURNING reported them twice
-        let mut captured: Vec<(String, Vec<ColumnSchema>, Vec<Row<'static>>)> = Vec::new();
-        let mut total: usize = 0;
-        for child in children {
-            let del = DeleteStatement {
-                table_qualified: true,
-                ctes: Vec::new(),
-                table: child.clone(),
-                only: false,
-                alias: None,
-                where_: stmt.where_.clone(),
-                order_limit: None,
-                returning: Some(alloc::vec![SelectItem::Wildcard]),
-                using: None,
-            };
-            let (pre_cols, pre_rows) = match self.exec_delete_cancel(&del, cancel)? {
-                QueryResult::Rows { columns, rows } => (columns, rows),
-                _ => continue,
-            };
-            if pre_rows.is_empty() {
-                continue;
-            }
-            total += pre_rows.len();
-            captured.push((child, pre_cols, pre_rows));
-        }
-        // Phase 2 — post-images from the PRE-image (PG's rule: `SET v = v +
-        // 100` reads the old v), then one reinsert through the parent's
-        // routing. On any failure every child's pre-images go back first.
-        let mut moved_rows: Vec<Row<'static>> = Vec::new();
-        let mut columns_seen: Option<Vec<ColumnSchema>> = None;
-        let mut all_pre: Vec<(String, Vec<String>, Vec<Vec<Expr>>)> = Vec::new();
-        let mut all_post: Vec<Vec<Expr>> = Vec::new();
-        let mut post_col_names: Vec<String> = Vec::new();
-        let mut result = Ok(());
-        'children: for (child, pre_cols, pre_rows) in &captured {
-            let ctx = self.ev_ctx(pre_cols, Some(child));
-            let mut corr_memo = crate::memoize::MemoizeCache::default();
-            let mut pre_tuples: Vec<Vec<Expr>> = Vec::with_capacity(pre_rows.len());
-            for row in pre_rows {
-                let mut pre_t = Vec::with_capacity(pre_cols.len());
-                let mut post_t = Vec::with_capacity(pre_cols.len());
-                for (i, col) in pre_cols.iter().enumerate() {
-                    let old = row.values.get(i).cloned().unwrap_or(Value::Null);
-                    match crate::substitute::value_to_literal_expr_permissive(old.clone()) {
-                        Ok(e) => pre_t.push(e),
-                        Err(e) => {
-                            result = Err(e);
-                            pre_tuples.push(pre_t);
-                            all_pre.push((
-                                child.clone(),
-                                pre_cols.iter().map(|c| c.name.clone()).collect(),
-                                pre_tuples,
-                            ));
-                            break 'children;
-                        }
-                    }
-                    let assigned = stmt
-                        .assignments
-                        .iter()
-                        .find(|(c, _)| c.eq_ignore_ascii_case(&col.name));
-                    let new_v = match assigned {
-                        Some((_, expr)) => match self.eval_expr_with_correlated(
-                            expr,
-                            row,
-                            &ctx,
-                            cancel,
-                            Some(&mut corr_memo),
-                        ) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                result = Err(e);
-                                pre_tuples.push(pre_t);
-                                all_pre.push((
-                                    child.clone(),
-                                    pre_cols.iter().map(|c| c.name.clone()).collect(),
-                                    pre_tuples,
-                                ));
-                                break 'children;
-                            }
-                        },
-                        None => old,
-                    };
-                    match crate::substitute::value_to_literal_expr_permissive(new_v) {
-                        Ok(e) => post_t.push(e),
-                        Err(e) => {
-                            result = Err(e);
-                            pre_tuples.push(pre_t);
-                            all_pre.push((
-                                child.clone(),
-                                pre_cols.iter().map(|c| c.name.clone()).collect(),
-                                pre_tuples,
-                            ));
-                            break 'children;
-                        }
-                    }
-                }
-                if stmt.returning.is_some() {
-                    let vals: Vec<Value<'static>> = post_t
-                        .iter()
-                        .map(|e| literal_expr_to_value(e.clone()).unwrap_or(Value::Null))
-                        .collect();
-                    moved_rows.push(Row::new(vals));
-                }
-                pre_tuples.push(pre_t);
-                all_post.push(post_t);
-            }
-            if post_col_names.is_empty() {
-                post_col_names = pre_cols.iter().map(|c| c.name.clone()).collect();
-            }
-            all_pre.push((
-                child.clone(),
-                pre_cols.iter().map(|c| c.name.clone()).collect(),
-                pre_tuples,
-            ));
-            if columns_seen.is_none() {
-                columns_seen = Some(pre_cols.clone());
-            }
-        }
-        // A system column is the new version's, which only the reinsert
-        // that writes it can answer, in the partition it lands in.
-        let sys_returning = stmt.returning.as_ref().filter(|r| {
-            r.iter().any(|i| {
-                matches!(i, SelectItem::Expr { expr, .. } if crate::select::expr_references_ctid(expr))
-            })
-        });
-        let outcome = match result {
-            Ok(()) if !all_post.is_empty() => self
-                .exec_insert(InsertStatement {
-                    table_qualified: false,
-                    ctes: Vec::new(),
-                    table: parent.clone(),
-                    alias: sys_returning
-                        .map(|_| stmt.alias.clone().unwrap_or_else(|| parent.clone())),
-                    columns: Some(post_col_names),
-                    rows: all_post,
-                    select_source: None,
-                    on_conflict: None,
-                    returning: sys_returning.cloned(),
-                    overriding: Overriding::None,
-                    mysql_ignore: false,
-                })
-                .map(Some),
-            other => other.map(|()| None),
-        };
-        if let Err(e) = outcome {
-            for (child, names, tuples) in all_pre {
-                if tuples.is_empty() {
-                    continue;
-                }
-                let _ = self.exec_insert(InsertStatement {
-                    table_qualified: false,
-                    ctes: Vec::new(),
-                    table: child,
-                    alias: None,
-                    columns: Some(names),
-                    rows: tuples,
-                    select_source: None,
-                    on_conflict: None,
-                    returning: None,
-                    overriding: Overriding::None,
-                    mysql_ignore: false,
-                });
-            }
-            return Err(e);
-        }
-        if let Ok(Some(rows @ QueryResult::Rows { .. })) = outcome {
-            return Ok(rows);
-        }
-        if let (Some(ret), Some(cols)) = (&stmt.returning, columns_seen) {
-            let ctx = self.ev_ctx(&cols, Some(&parent));
-            let mut out_rows = Vec::with_capacity(moved_rows.len());
-            let mut out_cols: Vec<ColumnSchema> = Vec::new();
-            for row in &moved_rows {
-                let mut vals = Vec::new();
-                let mut names: Vec<ColumnSchema> = Vec::new();
-                for item in ret {
-                    match item {
-                        SelectItem::Wildcard | SelectItem::QualifiedWildcard(_) => {
-                            for (i, c) in cols.iter().enumerate() {
-                                vals.push(row.values.get(i).cloned().unwrap_or(Value::Null));
-                                names.push(c.clone());
-                            }
-                        }
-                        SelectItem::Expr { expr, alias } => {
-                            let v = eval::eval_expr(expr, row, &ctx).map_err(EngineError::Eval)?;
-                            let name = match alias {
-                                Some(a) => a.clone(),
-                                None => crate::select::default_output_name(expr, false),
-                            };
-                            names.push(ColumnSchema::new(
-                                name,
-                                v.data_type().unwrap_or(spg_storage::DataType::Text),
-                                true,
-                            ));
-                            vals.push(v);
-                        }
-                    }
-                }
-                if out_cols.is_empty() {
-                    out_cols = names;
-                }
-                out_rows.push(Row::new(vals));
-            }
-            return Ok(QueryResult::Rows {
-                columns: out_cols,
-                rows: out_rows,
-            });
-        }
-        Ok(QueryResult::CommandOk {
-            affected: total,
-            modified_catalog: false,
-        })
-    }
-
     /// 9.0.3 — one row through one list of row triggers.
     ///
     /// The `UPDATE OF (cols)` and `WHEN` filters, the firing, the notices
@@ -1520,7 +1295,7 @@ impl Engine {
                 // PG's error. If that insert fails, the pre-images are put back into the child they
                 // came from before the error propagates, so a failed statement does not eat rows.
                 self.check_published_leaves(&stmt.table, crate::publications::Change::Update)?;
-                return self.exec_partition_key_update(stmt, &key_cols, cancel);
+                return self.exec_partition_key_update(stmt, cancel);
             }
             let children = crate::partition::fanout_members(
                 self.active_catalog(),
@@ -1535,6 +1310,9 @@ impl Engine {
                 child_stmt.only = inherit_fanout || child == stmt.table;
                 // a member is its stored key, read as exactly that
                 child_stmt.table_qualified |= child != stmt.table;
+                // and its rows are still the named table's
+                let named = || spg_sql::namespace::bare_of(&stmt.table).into();
+                child_stmt.alias.get_or_insert_with(named);
                 child_stmt.table = child;
                 match self.exec_update_cancel(&child_stmt, cancel)? {
                     QueryResult::CommandOk { affected, .. } => total_affected += affected,
@@ -1707,8 +1485,15 @@ impl Engine {
         // Resolve each SET target to a column position once, validate
         // up front so a typo'd column doesn't leave a partial mutation
         // behind.
+        let mut sources = source_rows::SourceRows::of(
+            stmt.from_sources.as_deref(),
+            &stmt.assignments,
+            stmt.returning.as_ref(),
+        );
+        let slotted = sources.as_mut().map(|s| core::mem::take(&mut s.set));
         let mut targets: Vec<(usize, &Expr)> = Vec::with_capacity(stmt.assignments.len());
-        for (col, expr) in &stmt.assignments {
+        for (n, (col, expr)) in stmt.assignments.iter().enumerate() {
+            let expr = slotted.as_ref().map_or(expr, |s| &s[n]);
             let pos = schema_cols
                 .iter()
                 .position(|c| c.name == *col)
@@ -1745,10 +1530,9 @@ impl Engine {
         let cat_for_ctx = self.active_catalog().clone();
         // the system columns join the schema only when the predicate, or a
         // subquery in it, names one
-        let wants_ctid = stmt
-            .where_
-            .as_ref()
-            .is_some_and(crate::system_columns::mentions_system_column);
+        let wants_ctid = (stmt.where_.iter())
+            .chain(stmt.assignments.iter().map(|(_, e)| e))
+            .any(crate::system_columns::mentions_system_column);
         let table_oid = crate::system_catalog::relation_oid(&cat_for_ctx, &stmt.table).unwrap_or(0);
         let with_ctid: Vec<ColumnSchema>;
         let schema_cols: &[ColumnSchema] = if wants_ctid {
@@ -1838,8 +1622,7 @@ impl Engine {
             let Some(row) = table.rows().get(i) else {
                 continue;
             };
-            // the extended row is for the predicate only: SET and the new row
-            // are built at the table's own arity
+            // the new row is built at the table's own arity
             let with_ctid;
             let where_row = if wants_ctid {
                 with_ctid =
@@ -1864,6 +1647,21 @@ impl Engine {
             }
             matched += 1;
             let mut new_vals = row.values.clone();
+            // SET reads the source row beside the target's
+            let (joined_cols, joined_row);
+            let mut set_ctx = ctx.clone();
+            let set_row = if let Some(src) = sources.as_mut() {
+                self.read_source_row(src, i, where_row, &ctx, cancel)?;
+                joined_cols = [schema_cols, &src.columns].concat();
+                set_ctx.columns = &joined_cols;
+                let mut values = where_row.values.clone();
+                values.extend(src.row(i));
+                joined_row = Row::new(values);
+                &joined_row
+            } else {
+                where_row
+            };
+            let ctx = &set_ctx;
             for (pos, expr) in &targets {
                 // `SET col = DEFAULT` — the parser's marker call;
                 // resolve the column's declared default here.
@@ -1884,9 +1682,9 @@ impl Engine {
                 // non-correlated case was materialised up front by
                 // resolve_expr_subqueries at the UPDATE entry.
                 let v = if expr_has_subquery(expr) {
-                    self.eval_expr_with_correlated(expr, row, &ctx, cancel, None)?
+                    self.eval_expr_with_correlated(expr, set_row, ctx, cancel, None)?
                 } else {
-                    eval::eval_expr(expr, row, &ctx)?
+                    eval::eval_expr(expr, set_row, ctx)?
                 };
                 let v = crate::conversions::normalize_composite_for_column(
                     v,
@@ -1895,7 +1693,7 @@ impl Engine {
                 )?;
                 // an UPDATE assigns under the session rules an INSERT does:
                 // the session's date order, and its zone for timestamptz
-                let sc = crate::eval::SessionCoercion::from_ctx(&ctx);
+                let sc = crate::eval::SessionCoercion::from_ctx(ctx);
                 let col = &schema_cols[*pos];
                 let v = crate::eval::session_read_temporal_text(v, col.ty, sc.as_ref());
                 let v = if mysql {
@@ -2147,6 +1945,7 @@ impl Engine {
                     xmax: alloc::vec![0i64; affected],
                     old_versions: versions.iter().map(|(was, _)| Some((*was, v))).collect(),
                     versions: versions.into_iter().map(|(_, now)| now).collect(),
+                    sources,
                 };
                 return self.build_returning(
                     &stmt.table,
@@ -2347,6 +2146,7 @@ impl Engine {
                 xmax: alloc::vec![0i64; updated_for_returning.len()],
                 versions,
                 old_versions,
+                sources,
             };
             return self.build_returning(
                 &stmt.table,
@@ -3731,6 +3531,9 @@ impl Engine {
                 child_stmt.only = inherit_fanout || child == stmt.table;
                 // a member is its stored key, read as exactly that
                 child_stmt.table_qualified |= child != stmt.table;
+                // and its rows are still the named table's
+                let named = || spg_sql::namespace::bare_of(&stmt.table).into();
+                child_stmt.alias.get_or_insert_with(named);
                 child_stmt.table = child;
                 match self.exec_delete_cancel(&child_stmt, cancel)? {
                     QueryResult::CommandOk { affected, .. } => total_affected += affected,
@@ -4211,6 +4014,15 @@ impl Engine {
             let ran = core::mem::take(&mut deferred_embedded);
             self.execute_deferred_trigger_stmts(ran, CancelToken::none())?;
         }
+        let mut sources =
+            source_rows::SourceRows::of(stmt.using.as_deref(), &[], stmt.returning.as_ref());
+        if let (Some(src), Some(t)) = (
+            sources.as_mut(),
+            (self.active_catalog()).get_written(&stmt.table, stmt.table_qualified),
+        ) {
+            let alias = stmt.alias.as_deref().unwrap_or(stmt.table.as_str());
+            self.read_source_rows((t, alias), table_oid, src, &positions, cancel)?;
+        }
         // where each victim is, before the delete can move anything
         let versions: Vec<returning::Version> = match &stmt.returning {
             Some(_) => self
@@ -4382,6 +4194,7 @@ impl Engine {
                     .map(|w| Some((*w, del_xmax as u64)))
                     .collect(),
                 versions,
+                sources,
             };
             return self.build_returning(
                 &stmt.table,
@@ -5692,6 +5505,7 @@ impl Engine {
                 xmax: oc_xmax,
                 versions,
                 old_versions,
+                sources: None,
             };
             return self.build_returning(stmt.table, stmt.alias, items, returning_rows, images);
         }

@@ -181,7 +181,7 @@ fn build_row_comparison(row: &[Expr], op: spg_sql::ast::BinOp, rhs: &[Expr]) -> 
 mod array_literal;
 mod no_outer_row;
 mod pk_probe;
-mod scope_names;
+pub(crate) mod scope_names;
 mod unknown_names;
 use array_literal::scalar_literal;
 pub(crate) use scope_names::inner_scope_column_names;
