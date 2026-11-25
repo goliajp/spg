@@ -5,6 +5,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use spg_sql::ast::CreateDomainStatement;
 use spg_sql::element_position::Element;
@@ -31,6 +32,7 @@ impl Engine {
             name: String::new(),
             base_type,
             nullable: true,
+            not_null_name: None,
             default: default.or_else(|| parent?.default.clone()),
             checks: alloc::vec::Vec::new(),
             collation,
@@ -41,8 +43,7 @@ impl Engine {
         })
     }
 
-    /// The collation a new domain keeps; a COLLATE on a base type that takes
-    /// none is refused there.
+    /// The collation a new domain keeps; a COLLATE on a base type that takes none is refused there.
     pub(super) fn domain_collation(
         &mut self,
         s: &CreateDomainStatement,
@@ -230,4 +231,62 @@ pub(crate) fn column_refuses_null(cat: &Catalog, col: &ColumnSchema) -> bool {
         .get(key)
         .is_some_and(|d| d.base_type == col.ty);
     of_domain && refuses_null(cat, key)
+}
+
+/// The name of a domain's NOT NULL: the one it was given, else `<domain>_not_null`.
+pub(crate) fn not_null_name(d: &spg_storage::DomainDef) -> String {
+    (d.not_null_name.clone())
+        .unwrap_or_else(|| alloc::format!("{}_not_null", spg_sql::namespace::bare_of(&d.name)))
+}
+
+/// A column holding domain `key` or one over it: its table, its position,
+/// the domain it was declared with, and whether it holds an array of it.
+pub(crate) struct Use {
+    pub(crate) table: String,
+    pub(crate) pos: usize,
+    pub(crate) domain: String,
+    pub(crate) array: bool,
+}
+
+fn is_over(cat: &Catalog, at: &str, key: &str) -> bool {
+    let parent = |d: &str| cat.domain_types().get(d)?.base_domain.as_deref();
+    core::iter::successors(Some(at), |d| parent(d)).any(|d| d == key)
+}
+
+pub(crate) fn uses(cat: &Catalog, key: &str) -> Vec<Use> {
+    let mut out = Vec::new();
+    for table in cat.table_names() {
+        let Some(t) = cat.get_by_key(&table) else {
+            continue;
+        };
+        for (pos, c) in t.schema().columns.iter().enumerate() {
+            let Some(d) = c
+                .user_domain_type
+                .as_deref()
+                .filter(|d| is_over(cat, d, key))
+            else {
+                continue;
+            };
+            let base = cat.domain_types().get(d).map(|dd| dd.base_type);
+            let (table, domain) = (table.clone(), d.to_string());
+            out.push(Use {
+                table,
+                pos,
+                domain,
+                array: base != Some(c.ty),
+            });
+        }
+    }
+    out
+}
+
+pub(crate) fn shown_column(cat: &Catalog, u: &Use) -> String {
+    let col = cat
+        .get_by_key(&u.table)
+        .map(|t| t.schema().columns[u.pos].name.clone());
+    alloc::format!(
+        "{}.{}",
+        spg_storage::shown_relname(&u.table),
+        col.unwrap_or_default()
+    )
 }

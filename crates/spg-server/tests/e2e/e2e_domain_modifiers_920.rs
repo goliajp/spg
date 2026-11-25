@@ -10,7 +10,7 @@ use crate::e2e_drop_column_920::start;
 use crate::e2e_error_position_900::refused;
 use crate::e2e_table_locks_920::{ok, unique_dir};
 
-fn check(s: &mut std::net::TcpStream, cases: &[(&str, &str)]) {
+pub(crate) fn check(s: &mut std::net::TcpStream, cases: &[(&str, &str)]) {
     for (sql, want) in cases {
         match want.strip_prefix("ERROR:  ") {
             Some(msg) => {

@@ -1205,8 +1205,21 @@ pub enum Statement {
 /// v7.39 (round 260) — the `ALTER DOMAIN` actions SPG implements.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AlterDomainAction {
-    AddConstraint { name: Option<String>, check: Expr },
-    DropConstraint { name: String, if_exists: bool },
+    AddConstraint {
+        name: Option<String>,
+        check: Expr,
+        not_valid: bool,
+    },
+    AddNotNull(Option<String>),
+    ValidateConstraint(String),
+    RenameConstraint {
+        from: String,
+        to: String,
+    },
+    DropConstraint {
+        name: String,
+        if_exists: bool,
+    },
     SetDefault(Expr),
     DropDefault,
     SetNotNull,
@@ -1241,6 +1254,10 @@ pub struct CreateDomainStatement {
     /// with the column-level nullability so the strictest of the
     /// two wins (i.e. the column is non-nullable if either side says so).
     pub not_null: bool,
+    /// The NOT NULL's `CONSTRAINT <name>`, when it was given one.
+    pub not_null_name: Option<String>,
+    /// A second NOT NULL, refused (42P17): the word it starts with and that word's earlier count.
+    pub redundant_not_null: Option<(String, usize)>,
     /// Zero-or-more `CHECK (expr)` predicates. Each one is
     /// enforced as part of the column's CHECK list at INSERT /
     /// UPDATE time, with `VALUE` substituted for the column's current cell value.
@@ -4317,8 +4334,7 @@ pub struct CycleClause {
     /// The new boolean-ish column set to `mark_value` on a cycle.
     pub mark_column: String,
     /// Value written to `mark_column` when a cycle is detected (default
-    /// `true`); `default_value` otherwise. PG allows any type; SPG carries
-    /// them as literals.
+    /// `true`); `default_value` otherwise. PG allows any type; SPG carries them as literals.
     pub mark_value: Option<Literal>,
     pub default_value: Option<Literal>,
     /// The new column accumulating the visited-row path array.
@@ -4329,8 +4345,7 @@ pub struct CycleClause {
 /// (Insert / Update / Delete with optional RETURNING). The
 /// data-modifying variants must carry a RETURNING projection for the
 /// outer query to reference the CTE alias by; an empty RETURNING is
-/// only valid if no outer reference materialises (rare — typically
-/// caught at planning).
+/// only valid if no outer reference materialises (rare — typically caught at planning).
 #[allow(clippy::large_enum_variant)] // CteBody::Select dominates; Boxing would touch every match site
 #[derive(Debug, Clone, PartialEq)]
 pub enum CteBody {
@@ -4414,8 +4429,7 @@ pub enum CallSyntax {
     NegatedOperator,
     /// `pg_catalog.lower(a)` — the built-in, whatever the search path holds.
     Catalog,
-    /// `a AT TIME ZONE z` — a built-in written in SQL's own syntax, and
-    /// shown back in it.
+    /// `a AT TIME ZONE z` — a built-in written in SQL's own syntax, and shown back in it.
     Sql,
 }
 
@@ -4453,8 +4467,7 @@ pub struct TableRef {
     /// as the FROM primary; v7.13.2 (mailrs round-6 S5) widens to UNNEST in any FROM-list position
     /// (cross-join with regular tables).
     pub unnest_expr: Option<Box<Expr>>,
-    /// `f(…) AS alias(col, …)`: the names the item's columns take; empty
-    /// for none
+    /// `f(…) AS alias(col, …)`: the names the item's columns take; empty for none
     pub unnest_column_aliases: Vec<String>,
     /// 9.2.0 — `f(…) AS [alias](col type, …)`: the column definition list a
     /// function returning `record` takes
@@ -4486,8 +4499,7 @@ pub struct TableRef {
     pub jsonb_each_text_arg: Option<(String, Box<Expr>)>,
     /// v7.39 (read01 partitionfuncs.c) — generic FROM-position table
     /// function channel: `(lowercase fn name, args)`. Carries
-    /// `pg_partition_tree` / `pg_partition_ancestors`; the executor
-    /// dispatches by name.
+    /// `pg_partition_tree` / `pg_partition_ancestors`; the executor dispatches by name.
     pub table_fn_call: Option<Box<(String, Vec<Expr>)>>,
     /// v7.39 (read01 round 78) — this FROM item is a call to a function that
     /// returns a BASE type, so the item's row type IS that scalar: a whole-row
@@ -4502,11 +4514,9 @@ pub struct TableRef {
     /// FROM, which PostgreSQL tells apart (a locking clause over it is
     /// refused as over a target-list SRF).
     pub from_target_list: bool,
-    /// `ROWS FROM (f(a), g(b))`: table functions zipped row by row, the
-    /// shorter padded with NULLs
+    /// `ROWS FROM (f(a), g(b))`: table functions zipped row by row, the shorter padded with NULLs
     pub rows_from: Option<Vec<(String, Vec<Expr>)>>,
-    /// `JSON_TABLE(doc, '$path' COLUMNS (...))`, whose doc may read the
-    /// items to its left
+    /// `JSON_TABLE(doc, '$path' COLUMNS (...))`, whose doc may read the items to its left
     pub json_table: Option<Box<JsonTable>>,
     /// `XMLTABLE(…)`, which reads the items to its left like JSON_TABLE
     pub xml_table: Option<Box<XmlTable>>,
@@ -4971,8 +4981,7 @@ pub enum Expr {
         expr: Box<Expr>,
         pattern: Box<Expr>,
         negated: bool,
-        /// v7.25 (mailrs round-17) — `ILIKE`: case-insensitive
-        /// match. PG folds both operands.
+        /// v7.25 (mailrs round-17) — `ILIKE`: case-insensitive match. PG folds both operands.
         case_insensitive: bool,
     },
     /// v4.12 window function call: `name(args) OVER (PARTITION BY
@@ -4980,8 +4989,7 @@ pub enum Expr {
     /// `DENSE_RANK` and the partition-aware aggregates `SUM` /
     /// `AVG` / `COUNT` / `MIN` / `MAX`. The window frame defaults to "entire partition" for
     /// unordered windows and "from start of partition through
-    /// current row" for ordered windows — no explicit ROWS /
-    /// RANGE clause in v4.12 MVP.
+    /// current row" for ordered windows — no explicit ROWS / RANGE clause in v4.12 MVP.
     WindowFunction {
         name: String,
         args: Vec<Expr>,
@@ -5062,8 +5070,7 @@ pub enum Expr {
     },
     /// `EXTRACT(<field> FROM <source>)` — pull an integer component
     /// out of a `DATE` or `TIMESTAMP`. Parsed as its own AST node
-    /// because the `FROM` keyword is what separates the two halves,
-    /// not a comma.
+    /// because the `FROM` keyword is what separates the two halves, not a comma.
     Extract {
         field: ExtractField,
         source: Box<Expr>,
@@ -5072,8 +5079,7 @@ pub enum Expr {
     /// element is evaluated independently; NULLs are allowed.
     /// v7.10 supports only single-dimension TEXT[] semantically;
     /// non-text elements coerce at engine evaluation time when
-    /// the surrounding context (column type / cast) makes the
-    /// target clear.
+    /// the surrounding context (column type / cast) makes the target clear.
     Array(Vec<Expr>),
     /// v7.10.10 — array subscript `arr[i]`. PG 1-based; the
     /// engine returns NULL for out-of-range indices.
@@ -5083,8 +5089,7 @@ pub enum Expr {
     },
     /// Array slice `arr[lo:hi]` — PG 1-based, both ends
     /// inclusive; a missing bound extends to that end of the
-    /// array and out-of-range bounds clamp. Returns an array of
-    /// the same element type.
+    /// array and out-of-range bounds clamp. Returns an array of the same element type.
     ArraySlice {
         target: Box<Expr>,
         lo: Option<Box<Expr>>,
@@ -5127,8 +5132,7 @@ pub enum NullTreatment {
 }
 
 /// v4.20 explicit window frame: `ROWS|RANGE BETWEEN <bound> AND
-/// <bound>`. `end` is `None` for the shorthand "ROWS <bound>"
-/// where end implicitly = CURRENT ROW.
+/// <bound>`. `end` is `None` for the shorthand "ROWS <bound>" where end implicitly = CURRENT ROW.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowFrame {
     pub kind: FrameKind,
@@ -5161,8 +5165,7 @@ pub enum FrameKind {
     /// FOLLOWING` peer-group frame mode. With UNBOUNDED / CURRENT ROW
     /// bounds (no explicit integer offsets) GROUPS behaves identically
     /// to RANGE — both consult the peer-group of the current row.
-    /// Integer offsets are not yet supported; the executor rejects
-    /// them at run time.
+    /// Integer offsets are not yet supported; the executor rejects them at run time.
     Groups,
 }
 
@@ -5175,8 +5178,7 @@ pub enum FrameBound {
     UnboundedFollowing,
     /// `RANGE BETWEEN <interval> PRECEDING …` — value-based offset over a
     /// DATE / TIMESTAMP ORDER BY column (PG time-series windows). The
-    /// interval is folded to its (months, days, micros) components at
-    /// parse time.
+    /// interval is folded to its (months, days, micros) components at parse time.
     IntervalPreceding {
         months: i32,
         days: i32,
@@ -5262,8 +5264,7 @@ pub enum ExtractField {
     /// v7.39 (round 253) — a field name the parser does not know. PG
     /// resolves EXTRACT fields at RUNTIME and reports them with the
     /// source type (`unit "nosuch" not recognized for type timestamp
-    /// without time zone`, 22023), so the parser carries the raw name
-    /// instead of rejecting.
+    /// without time zone`, 22023), so the parser carries the raw name instead of rejecting.
     Other(String),
 }
 
@@ -5313,8 +5314,7 @@ pub enum CastTarget {
     Interval,
     Timestamptz,
     /// v7.9.25 — `::JSON` and `::JSONB`. SPG already has both
-    /// types (v7.9.0); the cast just routes Text→Json with the
-    /// requested OID for the wire layer.
+    /// types (v7.9.0); the cast just routes Text→Json with the requested OID for the wire layer.
     Json,
     Jsonb,
     /// v7.9.26 — `::regtype` / `::regclass`. Parsed for PG dump
@@ -5326,8 +5326,7 @@ pub enum CastTarget {
     /// the PG external array form `{a,b,NULL}`.
     TextArray,
     /// v7.11.13 — `::INT[]` / `::BIGINT[]`. Decodes PG external
-    /// `{1,2,3}` or widens a `TextArray` whose elements are
-    /// integer-shaped.
+    /// `{1,2,3}` or widens a `TextArray` whose elements are integer-shaped.
     IntArray,
     BigIntArray,
     /// v7.12.0 — `::tsvector` / `::tsquery`. Decodes the PG
@@ -5337,14 +5336,12 @@ pub enum CastTarget {
     TsQuery,
     /// v7.17.0 — `::uuid`. Decodes the LHS Text via
     /// `spg_storage::parse_uuid_str` (accepts canonical hyphenated,
-    /// unhyphenated, uppercase, and brace-wrapped forms); malformed
-    /// input is a SQL error.
+    /// unhyphenated, uppercase, and brace-wrapped forms); malformed input is a SQL error.
     Uuid,
     /// v7.18 — `::bytea`. Decodes the LHS Text via PG's hex form
     /// (`'\xdeadbeef'`) or escape form (`'\x05\x00'`); Bytes
     /// inputs pass through unchanged. Closes the mailrs D-pre #3
-    /// reverse-acceptance gap — anywhere a PG schema writes
-    /// `expr::bytea`, SPG now matches.
+    /// reverse-acceptance gap — anywhere a PG schema writes `expr::bytea`, SPG now matches.
     Bytea,
     /// Any other type name, in lower case (`"point"`); the engine resolves it.
     Named(String),
@@ -5387,8 +5384,7 @@ pub enum Literal {
     /// Exact decimal literal — a bare `12.34`-style token, kept as
     /// `unscaled / 10^scale` so no precision or trailing-zero scale is lost
     /// before it becomes a `Value::Numeric`. PG parses such literals as
-    /// `numeric`, not `double precision`. (Scientific/huge literals stay
-    /// `Float`.)
+    /// `numeric`, not `double precision`. (Scientific/huge literals stay `Float`.)
     Numeric {
         unscaled: i128,
         /// v7.39 (round 271) — widened to u16. At u8 a literal with more
@@ -5575,8 +5571,7 @@ pub enum BinOp {
     L2Distance,
     /// 9.0.0 — pg_trgm's word-similarity operators. The `Commutator`
     /// ones score their arguments the other way round, and the
-    /// `Distance` ones answer one minus the score rather than a boolean.
-    /// `<%`
+    /// `Distance` ones answer one minus the score rather than a boolean. `<%`
     TrgmWordSimilar,
     /// `%>`
     TrgmWordSimilarCommutator,
@@ -5601,8 +5596,7 @@ pub enum BinOp {
     GeomPerp,
     /// v7.39 (read01 geo_ops.c) — `~=` geometric "same as".
     GeomSameAs,
-    /// v7.39 (read01 geo_ops.c) — `##` closest point on the right-hand
-    /// object to the left-hand one.
+    /// v7.39 (read01 geo_ops.c) — `##` closest point on the right-hand object to the left-hand one.
     ClosestPoint,
     /// v7.39 (read01 geo_ops.c) — `?-` points horizontally aligned.
     GeomHoriz,
@@ -5629,8 +5623,7 @@ pub enum BinOp {
     /// or integer index (array). Returns a JSON value.
     JsonGet,
     /// v4.14 `json ->> key` — same access, returns the result as
-    /// TEXT (unwraps a top-level JSON string; renders other scalars
-    /// as their canonical text).
+    /// TEXT (unwraps a top-level JSON string; renders other scalars as their canonical text).
     JsonGetText,
     /// v6.4.5 `json #> path_text` — walk the path encoded as a PG
     /// text array literal like `'{a,0,b}'`. Returns JSON.
@@ -5649,14 +5642,11 @@ pub enum BinOp {
     JsonContainedBy,
     /// v7.37.6-A `json ? key` — key-exists. RHS is TEXT;
     /// returns BOOL. For an object, true if `key` is an existing
-    /// member name; for an array, true if any element is the string
-    /// `key` (PG semantics).
+    /// member name; for an array, true if any element is the string `key` (PG semantics).
     JsonKeyExists,
-    /// v7.37.6-A `json ?| keys` — any-key-exists. RHS is TEXT[];
-    /// returns BOOL.
+    /// v7.37.6-A `json ?| keys` — any-key-exists. RHS is TEXT[]; returns BOOL.
     JsonKeysAny,
-    /// v7.37.6-A `json ?& keys` — all-keys-exist. RHS is TEXT[];
-    /// returns BOOL.
+    /// v7.37.6-A `json ?& keys` — all-keys-exist. RHS is TEXT[]; returns BOOL.
     JsonKeysAll,
     /// `jsonb #- path_text[]` — delete the value at a nested path.
     /// RHS is a PG text-array literal like `'{a,b}'`; returns JSONB.
@@ -5674,8 +5664,7 @@ pub enum BinOp {
     /// v7.17.0 Phase 3.P0-47 — PG INET / CIDR strict contains `>>`.
     /// LHS network strictly contains RHS network.
     InetContains,
-    /// v7.17.0 Phase 3.P0-47 — PG INET / CIDR contains-or-equal `>>=`.
-    /// LHS network ⊇ RHS network.
+    /// v7.17.0 Phase 3.P0-47 — PG INET / CIDR contains-or-equal `>>=`. LHS network ⊇ RHS network.
     InetContainsEq,
     /// v7.17.0 Phase 3.P0-47 — PG INET / CIDR network overlap `&&`.
     /// True iff either network contains any address of the other.
@@ -5683,8 +5672,7 @@ pub enum BinOp {
     /// v7.39 (round 508) — `?#`, "do these intersect": box/box, line/box,
     /// line/line, lseg/box, lseg/line, lseg/lseg, path/path.
     Intersects,
-    /// v7.39 (round 508) — `<^` / `>^`, strictly below / strictly above
-    /// (point, box).
+    /// v7.39 (round 508) — `<^` / `>^`, strictly below / strictly above (point, box).
     IsBelow,
     IsAbove,
     /// v7.39 (round 508) — the `text_pattern_ops` comparisons `~<~`, `~<=~`,
@@ -6433,26 +6421,36 @@ impl fmt::Display for Statement {
             }
             Self::AlterDomain { name, action } => {
                 write!(f, "ALTER DOMAIN {name} ")?;
+                use AlterDomainAction as D;
                 match action {
-                    AlterDomainAction::AddConstraint { name: cn, check } => match cn {
-                        Some(cn) => write!(f, "ADD CONSTRAINT {cn} CHECK ({check})"),
-                        None => write!(f, "ADD CHECK ({check})"),
-                    },
-                    AlterDomainAction::DropConstraint {
+                    D::AddConstraint {
                         name: cn,
-                        if_exists,
+                        check,
+                        not_valid,
                     } => {
-                        if *if_exists {
-                            write!(f, "DROP CONSTRAINT IF EXISTS {cn}")
-                        } else {
-                            write!(f, "DROP CONSTRAINT {cn}")
+                        let tail = if *not_valid { " NOT VALID" } else { "" };
+                        match cn {
+                            Some(cn) => write!(f, "ADD CONSTRAINT {cn} CHECK ({check}){tail}"),
+                            None => write!(f, "ADD CHECK ({check}){tail}"),
                         }
                     }
-                    AlterDomainAction::SetDefault(e) => write!(f, "SET DEFAULT {e}"),
-                    AlterDomainAction::DropDefault => f.write_str("DROP DEFAULT"),
-                    AlterDomainAction::SetNotNull => f.write_str("SET NOT NULL"),
-                    AlterDomainAction::DropNotNull => f.write_str("DROP NOT NULL"),
-                    AlterDomainAction::RenameTo(n) => write!(f, "RENAME TO {n}"),
+                    D::AddNotNull(cn) => match cn {
+                        Some(cn) => write!(f, "ADD CONSTRAINT {cn} NOT NULL"),
+                        None => f.write_str("ADD NOT NULL"),
+                    },
+                    D::ValidateConstraint(cn) => write!(f, "VALIDATE CONSTRAINT {cn}"),
+                    D::RenameConstraint { from, to } => {
+                        write!(f, "RENAME CONSTRAINT {from} TO {to}")
+                    }
+                    D::DropConstraint { name, if_exists } => {
+                        let if_exists = if *if_exists { "IF EXISTS " } else { "" };
+                        write!(f, "DROP CONSTRAINT {if_exists}{name}")
+                    }
+                    D::SetDefault(e) => write!(f, "SET DEFAULT {e}"),
+                    D::DropDefault => f.write_str("DROP DEFAULT"),
+                    D::SetNotNull => f.write_str("SET NOT NULL"),
+                    D::DropNotNull => f.write_str("DROP NOT NULL"),
+                    D::RenameTo(n) => write!(f, "RENAME TO {n}"),
                 }
             }
             Self::Truncate {
@@ -8966,8 +8964,7 @@ pub fn pretty_expr(e: &Expr) -> String {
     out
 }
 
-/// v7.39 (round 527) — the same deparse, spelling a cast the way MySQL
-/// writes it.
+/// v7.39 (round 527) — the same deparse, spelling a cast the way MySQL writes it.
 ///
 /// MariaDB names the offending expression in its out-of-range message
 /// and quotes the user's own syntax: `cast(1 as unsigned) - 2`. SPG
@@ -9026,8 +9023,7 @@ pub fn canonical_function_name(name: &str) -> String {
 
 /// v7.38.7 — a cast target's `pg_type.typname`, for the name a cast
 /// reports when its operand has none of its own. Only the spellings that
-/// differ from what the user writes need an entry; everything else is
-/// already its own typname.
+/// differ from what the user writes need an entry; everything else is already its own typname.
 fn cast_target_typname(target: &CastTarget) -> String {
     let written = target.to_string().to_ascii_lowercase();
     let base = written.strip_suffix("[]").unwrap_or(&written);
@@ -9149,8 +9145,7 @@ fn pretty_prec(e: &Expr) -> u8 {
 }
 
 /// Is this node an operator expression — the thing an arithmetic or
-/// comparison parent keeps parentheses around? A cast inherits the
-/// answer from what it casts.
+/// comparison parent keeps parentheses around? A cast inherits the answer from what it casts.
 fn pretty_is_compound(e: &Expr) -> bool {
     match e {
         Expr::Binary { .. } | Expr::Unary { .. } => true,

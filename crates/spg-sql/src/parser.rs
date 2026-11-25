@@ -728,6 +728,7 @@ pub fn syntax_error_position(
 }
 
 mod aggregate;
+mod alter_domain;
 mod alter_other;
 mod alter_relation;
 mod array_names;
@@ -4863,9 +4864,16 @@ impl Parser {
             .map(|t| match t {
                 Token::Ident(w) => (Some(w.clone()), w.eq_ignore_ascii_case("collate")),
                 Token::QuotedIdent(w) => (Some(w.clone()), false),
+                Token::Not => (Some(String::from("not")), false),
                 _ => (None, false),
             })
             .collect();
+        // where a constraint starts, as an error about it points there
+        let at = |i: usize| {
+            let word = words[i].0.clone().unwrap_or_default();
+            let same = |(w, _): &&(Option<String>, bool)| w.as_deref() == Some(word.as_str());
+            (word.clone(), words[..i].iter().filter(same).count())
+        };
         let name = self.expect_routine_name()?;
         // Optional `AS`.
         if matches!(self.peek(), Token::As) {
@@ -4896,7 +4904,8 @@ impl Parser {
         let mut default: Option<Expr> = None;
         let mut check_names: Vec<Option<String>> = Vec::new();
         let mut pending_name: Option<String> = None;
-        let mut not_null = false;
+        let (mut not_null, mut not_null_name) = (false, None);
+        let (mut pending_at, mut redundant_not_null) = (0, None);
         let mut checks: Vec<Expr> = Vec::new();
         loop {
             match self.peek() {
@@ -4908,15 +4917,16 @@ impl Parser {
                     default = Some(self.parse_expr(0)?);
                 }
                 Token::Not => {
-                    self.advance();
-                    if !matches!(self.peek(), Token::Null) {
-                        return Err(self.err(alloc::format!(
-                            "expected NULL after NOT in DOMAIN, got {:?}",
-                            self.peek()
-                        )));
+                    if not_null && redundant_not_null.is_none() {
+                        let from = if pending_name.is_some() {
+                            pending_at
+                        } else {
+                            self.pos - start
+                        };
+                        redundant_not_null = Some(at(from));
                     }
-                    self.advance();
-                    not_null = true;
+                    self.not_null()?;
+                    (not_null, not_null_name) = (true, pending_name.take());
                 }
                 Token::Null => {
                     self.advance();
@@ -4960,6 +4970,7 @@ impl Parser {
                 }
                 // CONSTRAINT <name>: the name of the constraint that follows
                 Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("constraint") => {
+                    pending_at = self.pos - start;
                     self.advance();
                     pending_name = Some(self.expect_ident_like()?);
                 }
@@ -4977,6 +4988,8 @@ impl Parser {
             collation,
             default,
             not_null,
+            not_null_name,
+            redundant_not_null,
             checks,
             check_names,
         }))
@@ -5350,142 +5363,6 @@ impl Parser {
 
     /// v7.17.0 — body of `ALTER SEQUENCE`. The `ALTER` keyword has
     /// already been consumed; this is reached after `SEQUENCE`.
-    /// v7.39 (round 260) — `ALTER DOMAIN name <action>`.
-    fn parse_alter_domain_after_keyword(&mut self) -> Result<Statement, ParseError> {
-        use crate::ast::AlterDomainAction as A;
-        let name = self.expect_routine_name()?;
-        // DROP / SET / ADD lex as reserved keyword tokens, not idents.
-        let kw = match self.peek() {
-            Token::Ident(s) | Token::QuotedIdent(s) => s.to_ascii_lowercase(),
-            Token::Drop => alloc::string::String::from("drop"),
-            Token::Default => alloc::string::String::from("default"),
-            other => {
-                return Err(self.err(alloc::format!(
-                    "expected an ALTER DOMAIN action, got {other:?}"
-                )));
-            }
-        };
-        // 8.0.3 — `OWNER TO <role>`, which `pg_dump` writes for every
-        // domain; it was refused as an unsupported action, so such a dump
-        // did not restore. The role must exist; the owner is not recorded,
-        // as for SPG's other `ALTER … OWNER TO` forms.
-        if kw == "owner" {
-            let role = self.parse_owner_to_role()?;
-            return Ok(Statement::AlterObjectOwner {
-                if_exists: false,
-                kind: crate::ast::AlterObjectKind::Type,
-                name,
-                args: None,
-                role,
-            });
-        }
-        let action = match kw.as_str() {
-            "add" => {
-                self.advance();
-                let cname = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint"))
-                {
-                    self.advance();
-                    Some(self.expect_ident_like()?)
-                } else {
-                    None
-                };
-                if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("check")) {
-                    return Err(self.err(alloc::format!(
-                        "ALTER DOMAIN ADD supports CHECK only, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                if !matches!(self.peek(), Token::LParen) {
-                    return Err(self.err("expected '(' after CHECK".into()));
-                }
-                self.advance();
-                let check = self.parse_expr(0)?;
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err("expected ')' after CHECK expression".into()));
-                }
-                self.advance();
-                A::AddConstraint { name: cname, check }
-            }
-            "drop" => {
-                self.advance();
-                match self.peek() {
-                    Token::Ident(s) if s.eq_ignore_ascii_case("constraint") => {
-                        self.advance();
-                        let if_exists = if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("if"))
-                        {
-                            self.advance();
-                            if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("exists"))
-                            {
-                                return Err(self.err("expected EXISTS after IF".into()));
-                            }
-                            self.advance();
-                            true
-                        } else {
-                            false
-                        };
-                        let cn = self.expect_ident_like()?;
-                        A::DropConstraint {
-                            name: cn,
-                            if_exists,
-                        }
-                    }
-                    Token::Default => {
-                        self.advance();
-                        A::DropDefault
-                    }
-                    Token::Not => {
-                        self.advance();
-                        if !matches!(self.peek(), Token::Null) {
-                            return Err(self.err("expected NULL after NOT".into()));
-                        }
-                        self.advance();
-                        A::DropNotNull
-                    }
-                    other => {
-                        return Err(self.err(alloc::format!(
-                            "ALTER DOMAIN DROP expects CONSTRAINT / DEFAULT / NOT NULL, got {other:?}"
-                        )));
-                    }
-                }
-            }
-            "set" => {
-                self.advance();
-                match self.peek() {
-                    Token::Default => {
-                        self.advance();
-                        A::SetDefault(self.parse_expr(0)?)
-                    }
-                    Token::Not => {
-                        self.advance();
-                        if !matches!(self.peek(), Token::Null) {
-                            return Err(self.err("expected NULL after NOT".into()));
-                        }
-                        self.advance();
-                        A::SetNotNull
-                    }
-                    other => {
-                        return Err(self.err(alloc::format!(
-                            "ALTER DOMAIN SET expects DEFAULT / NOT NULL, got {other:?}"
-                        )));
-                    }
-                }
-            }
-            "rename" => {
-                self.advance();
-                if !matches!(self.peek(), Token::To) {
-                    return Err(self.err("expected TO after RENAME".into()));
-                }
-                self.advance();
-                A::RenameTo(self.expect_ident_like()?)
-            }
-            other => {
-                return Err(self.err(alloc::format!("unsupported ALTER DOMAIN action {other:?}")));
-            }
-        };
-        Ok(Statement::AlterDomain { name, action })
-    }
-
     /// 9.2.0 — a role name, or the unquoted CURRENT_USER / CURRENT_ROLE /
     /// SESSION_USER that stand for the session's. They were read as role
     /// names, so `ALTER TABLE t OWNER TO CURRENT_USER` said role "current_user" does not exist.

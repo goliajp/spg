@@ -1904,8 +1904,7 @@ pub enum MysqlIntWidth {
 /// is built as a `String` rather than mapped char-for-char. Every mapping
 /// below was measured on MariaDB 11 (`'Bär'='bar'` is 1, `'straße'=
 /// 'strasse'` is 1, `'a'='æ'` is 0, `'s'='ß'` is 0). Characters with no
-/// entry keep their lower-cased self, so ASCII and unknown scripts pass
-/// through unchanged.
+/// entry keep their lower-cased self, so ASCII and unknown scripts pass through unchanged.
 #[must_use]
 pub fn mysql_ci_fold(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -1965,8 +1964,7 @@ pub fn collation_is_byte_wise(collation: &str) -> bool {
 ///
 /// One owner for the same reason the byte-wise question has one: the
 /// engine builds the PROBE and this crate builds the ENTRIES, and a
-/// probe built in another space finds nothing — which reads exactly
-/// like "no matching rows".
+/// probe built in another space finds nothing — which reads exactly like "no matching rows".
 pub fn collation_uses_sort_key(collation: &str) -> bool {
     if collation_is_byte_wise(collation) {
         return false;
@@ -2003,8 +2001,7 @@ pub fn mysql_fold_value(v: &Value<'_>) -> Option<String> {
     }
 }
 
-/// [`mysql_compare_fold`] for a `CHAR(n)` cell, whose trailing spaces
-/// are padding rather than data.
+/// [`mysql_compare_fold`] for a `CHAR(n)` cell, whose trailing spaces are padding rather than data.
 ///
 /// Measured on both engines: over `'alpha'` and `'alpha  '` in a
 /// `CHAR(8)`, `WHERE s = 'alpha'` returns both rows and
@@ -2015,8 +2012,7 @@ pub fn mysql_compare_fold_char(s: &str) -> String {
 }
 
 /// The base letter(s) a lower-cased Latin character folds to, or `None`
-/// when it is already a base / has no fold. Expansions (`ß` → `ss`) are
-/// why this returns a string.
+/// when it is already a base / has no fold. Expansions (`ß` → `ss`) are why this returns a string.
 fn fold_latin_base(c: char) -> Option<&'static str> {
     Some(match c {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
@@ -2053,8 +2049,7 @@ impl Default for Collation {
 impl Collation {
     /// Wire tag persisted in the FILE_VERSION 34+ catalog appendix.
     /// Stable: future variants append above the recognised range
-    /// and unknown tags read back as `Binary` for forward-compat
-    /// on rollback.
+    /// and unknown tags read back as `Binary` for forward-compat on rollback.
     pub const TAG_BINARY: u8 = 0;
     pub const TAG_CASE_INSENSITIVE: u8 = 1;
 }
@@ -2129,8 +2124,7 @@ impl PolicyCmd {
 pub struct PolicyDef {
     pub name: String,
     pub cmd: PolicyCmd,
-    /// `true` = PERMISSIVE (default, OR-combined), `false` = RESTRICTIVE
-    /// (AND-combined).
+    /// `true` = PERMISSIVE (default, OR-combined), `false` = RESTRICTIVE (AND-combined).
     pub permissive: bool,
     pub roles: Vec<String>,
     pub using_expr: Option<String>,
@@ -2144,15 +2138,13 @@ pub struct TableSchema {
     /// v6.7.2 — per-table hot-tier byte budget override. `None`
     /// falls through to the global `SPG_HOT_TIER_BYTES` setting;
     /// `Some(n)` overrides it for this specific table. Set via
-    /// `ALTER TABLE t SET hot_tier_bytes = X`. Persisted in
-    /// catalog FILE_VERSION 11+.
+    /// `ALTER TABLE t SET hot_tier_bytes = X`. Persisted in catalog FILE_VERSION 11+.
     pub hot_tier_bytes: Option<u64>,
     /// v7.6.1 — FOREIGN KEY constraints declared on this table.
     /// Engine maintains this in lock-step with `spg-sql`'s parser
     /// AST; the storage layer carries the on-disk shape so a
     /// catalog snapshot round-trips without external mapping.
-    /// Persisted in catalog FILE_VERSION 13+. Older catalogs
-    /// deserialise with an empty vec.
+    /// Persisted in catalog FILE_VERSION 13+. Older catalogs deserialise with an empty vec.
     pub foreign_keys: Vec<ForeignKeyConstraint>,
     /// v7.9.19 — composite UNIQUE / PRIMARY KEY constraints
     /// declared at the table level. Each entry's leading column
@@ -2164,8 +2156,7 @@ pub struct TableSchema {
     /// v7.39 (round 210) — `EXCLUDE` constraints declared at the table level.
     /// Enforced on INSERT/UPDATE by a full live-row scan re-checking each
     /// element's operator (no equality index can answer overlap). Persisted
-    /// in catalog FILE_VERSION 72+; older catalogs deserialise with an empty
-    /// vec.
+    /// in catalog FILE_VERSION 72+; older catalogs deserialise with an empty vec.
     pub exclusion_constraints: Vec<ExclusionConstraint>,
     /// `CHECK (<expr>)` predicates declared on this table. Both column-level inline `CHECK (…)` and
     /// table-level `CHECK (…)` fold into this list. Each entry is the AST Expr's `Display` form,
@@ -5866,6 +5857,8 @@ pub struct DomainCheck {
     pub name: String,
     /// The predicate source, referencing the pseudo-column `VALUE`.
     pub expr: String,
+    /// Whether every stored value was checked: false after `ADD … NOT VALID` until VALIDATE.
+    pub validated: bool,
 }
 
 /// `default` / `checks` are stored as Display-form source so
@@ -5876,6 +5869,8 @@ pub struct DomainDef {
     pub name: String,
     pub base_type: DataType,
     pub nullable: bool,
+    /// The NOT NULL constraint's name when one was given (`CONSTRAINT n NOT NULL`).
+    pub not_null_name: Option<String>,
     pub default: Option<String>,
     /// v7.39 (round 260) — each CHECK carries its constraint NAME, so
     /// `ALTER DOMAIN … DROP CONSTRAINT <name>` can find it and the
@@ -11283,7 +11278,11 @@ impl Catalog {
                     } else {
                         alloc::format!("{name}_check{i}")
                     };
-                    checks.push(DomainCheck { name: cname, expr });
+                    checks.push(DomainCheck {
+                        name: cname,
+                        expr,
+                        validated: true,
+                    });
                 }
                 // v7.39 (round 259) — the parent domain. Absent before
                 // FILE_VERSION 74; an older catalog reads as a domain over
@@ -11307,6 +11306,7 @@ impl Catalog {
                         name,
                         base_type,
                         nullable,
+                        not_null_name: None,
                         default,
                         checks,
                         base_domain,

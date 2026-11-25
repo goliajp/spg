@@ -22,6 +22,7 @@ fn information_schemas_own() -> [DomainDef; 5] {
         name: alloc::format!("information_schema{}{name}", spg_sql::namespace::SEP),
         base_type,
         nullable: true,
+        not_null_name: None,
         default: None,
         checks: Vec::new(),
         base_domain: None,

@@ -349,8 +349,7 @@ pub(crate) fn information_schema_data_type(ty: DataType) -> alloc::string::Strin
 }
 
 pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
-    // a range by its name (`int4range`), a multirange by its range's; the
-    // keyword is upper-case
+    // a range by its name (`int4range`), a multirange by its range's; the keyword is upper-case
     match ty {
         DataType::Range(k) => return k.keyword().to_ascii_lowercase(),
         DataType::Multirange(k) => {
@@ -415,8 +414,7 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
         DataType::Circle => "circle",
         DataType::TsVector => "tsvector",
         DataType::TsQuery => "tsquery",
-        // an array spells its element type (`integer[]`); information_schema
-        // has its own `ARRAY`
+        // an array spells its element type (`integer[]`); information_schema has its own `ARRAY`
         DataType::TextArray => "text[]",
         DataType::IntArray => "integer[]",
         DataType::BigIntArray => "bigint[]",
@@ -594,8 +592,7 @@ fn mysql_char_lengths(col: &ColumnSchema) -> (Value<'static>, Value<'static>) {
 
 /// `NUMERIC_PRECISION` / `NUMERIC_SCALE` in MySQL's terms. MySQL states
 /// an integer's precision in DECIMAL DIGITS (int → 10) where PG states
-/// it in bits (int → 32), so the same column has two right answers and
-/// each dialect gets its own.
+/// it in bits (int → 32), so the same column has two right answers and each dialect gets its own.
 fn mysql_numeric_precision(col: &ColumnSchema) -> (Value<'static>, Value<'static>) {
     use spg_storage::MysqlIntWidth as W;
     let int_digits = |w: Option<W>| -> Option<i64> {
@@ -604,8 +601,7 @@ fn mysql_numeric_precision(col: &ColumnSchema) -> (Value<'static>, Value<'static
             W::Small => 5,
             W::Medium => 7,
             W::Int => 10,
-            // Measured: signed BIGINT reports 19, unsigned 20 — the
-            // sign costs a digit.
+            // Measured: signed BIGINT reports 19, unsigned 20 — the sign costs a digit.
             W::Big => {
                 if col.is_unsigned {
                     20
@@ -791,10 +787,8 @@ fn mysql_info_tables(cat: &Catalog, schema_name: &str) -> (Vec<ColumnSchema>, Ve
     (schema, rows)
 }
 
-/// One `information_schema.columns` row, of a table (`view_updatable` None)
-/// or a view.
-/// What MySQL's `information_schema.COLUMNS` reports for a column's
-/// charset and collation.
+/// One `information_schema.columns` row, of a table (`view_updatable` None) or a view.
+/// What MySQL's `information_schema.COLUMNS` reports for a column's charset and collation.
 ///
 /// v7.39 — character types carry the pair, everything else carries
 /// NULL for both (measured on MySQL 9.7.2 across int, decimal, date,
@@ -7880,18 +7874,23 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         let Some(d) = cat.domain_types().get(&name) else {
             continue;
         };
-        let mut cons: Vec<(String, &'static str, Option<String>)> = d
+        let mut cons: Vec<(String, &'static str, Option<String>, bool)> = d
             .checks
             .iter()
             .map(|c| {
                 let bin = crate::catalog_deparse::domain_check_text(&c.expr, d.base_type, None);
-                (c.name.clone(), "c", bin.or_else(|| Some(c.expr.clone())))
+                (
+                    c.name.clone(),
+                    "c",
+                    bin.or_else(|| Some(c.expr.clone())),
+                    c.validated,
+                )
             })
             .collect();
         if !d.nullable {
-            cons.push((alloc::format!("{name}_not_null"), "n", None));
+            cons.push((crate::ddl::domain_type::not_null_name(d), "n", None, true));
         }
-        for (conname, kind, bin) in cons {
+        for (conname, kind, bin, validated) in cons {
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(0), // oid, from the register below
                 Value::text(conname),
@@ -7900,8 +7899,8 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::Bool(false),
                 Value::Bool(false),
                 Value::Bool(true), /* conenforced */
-                Value::Bool(true), /* convalidated */
-                Value::BigInt(0),  /* conrelid — no relation */
+                Value::Bool(validated),
+                Value::BigInt(0), /* conrelid — no relation */
                 Value::BigInt(typid),
                 Value::BigInt(0),
                 Value::BigInt(0),
@@ -8770,7 +8769,7 @@ pub(crate) fn domain_constraint_def(
     let (_, _, domains) = user_type_oids(cat);
     let (name, _) = domains.into_iter().find(|(_, o)| *o == typid)?;
     let d = cat.domain_types().get(&name)?;
-    if conname == alloc::format!("{name}_not_null") && !d.nullable {
+    if !d.nullable && conname == crate::ddl::domain_type::not_null_name(d) {
         return Some(alloc::string::String::from("NOT NULL"));
     }
     let check = d.checks.iter().find(|c| c.name == conname)?;
@@ -8779,7 +8778,8 @@ pub(crate) fn domain_constraint_def(
     let src = shown.as_deref().unwrap_or(&check.expr);
     let body = crate::catalog_deparse::domain_check_text(src, d.base_type, qualify.then_some(cat))
         .unwrap_or_else(|| alloc::format!("({})", check.expr));
-    Some(alloc::format!("CHECK ({body})"))
+    let not_valid = if check.validated { "" } else { " NOT VALID" };
+    Some(alloc::format!("CHECK ({body}){not_valid}"))
 }
 
 /// The declared attribute words in PG's print order; empty at the defaults.

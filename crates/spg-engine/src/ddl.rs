@@ -4,6 +4,7 @@ mod add_column;
 mod aggregate_attrs;
 mod aggregate_deps;
 pub(crate) mod aggregates;
+mod alter_domain;
 mod alter_hierarchy;
 pub(crate) mod alter_privileges;
 mod builtin_functions;
@@ -5324,187 +5325,20 @@ impl Engine {
         Ok(())
     }
 
-    /// `ALTER DOMAIN`, with PostgreSQL's constraint names and wordings.
-    pub(crate) fn exec_alter_domain(
-        &mut self,
-        name: &str,
-        action: spg_sql::ast::AlterDomainAction,
-    ) -> Result<QueryResult, EngineError> {
-        use spg_sql::ast::AlterDomainAction as A;
-        let key = self.active_catalog().user_type_key(name);
-        let unreached = spg_sql::namespace::unreached_key(name);
-        let (written, name) = (name, key.as_deref().unwrap_or(&unreached));
-        let msg = alloc::format!("type \"{}\" does not exist", display_key(written));
-        let not_found = || EngineError::Storage(spg_storage::StorageError::Corrupt(msg.clone()));
-        if !self.active_catalog().domain_types().contains_key(name) {
-            self.check_type_exists(written, true)?;
-            return Err(not_found());
-        }
-        self.require_type_owner(name, written)?;
-        match action {
-            A::AddConstraint { name: cname, check } => {
-                let dom = self
-                    .active_catalog()
-                    .domain_types()
-                    .get(name)
-                    .ok_or_else(not_found)?;
-                // PG's auto-name for an unnamed ALTER-added check follows
-                // the same `<domain>_check{n}` sequence as CREATE DOMAIN.
-                let cname = match cname {
-                    Some(c) => c,
-                    None => {
-                        let mut i = dom.checks.len();
-                        loop {
-                            let cand = if i == 0 {
-                                alloc::format!("{}_check", bare_of(name))
-                            } else {
-                                alloc::format!("{}_check{i}", bare_of(name))
-                            };
-                            if !dom.checks.iter().any(|c| c.name == cand) {
-                                break cand;
-                            }
-                            i += 1;
-                        }
-                    }
-                };
-                if dom.checks.iter().any(|c| c.name == cname) {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "constraint \"{cname}\" for domain \"{name}\" already exists"
-                    )));
-                }
-                let expr = alloc::format!("{check}");
-                let mut def = dom.clone();
-                def.checks
-                    .push(spg_storage::DomainCheck { name: cname, expr });
-                self.replace_domain(name, def)?;
-            }
-            A::DropConstraint {
-                name: cname,
-                if_exists,
-            } => {
-                let mut def = self
-                    .active_catalog()
-                    .domain_types()
-                    .get(name)
-                    .ok_or_else(not_found)?
-                    .clone();
-                let before = def.checks.len();
-                def.checks.retain(|c| c.name != cname);
-                if def.checks.len() == before {
-                    if if_exists {
-                        return Ok(QueryResult::CommandOk {
-                            affected: 0,
-                            modified_catalog: false,
-                        });
-                    }
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "constraint \"{cname}\" of domain \"{name}\" does not exist"
-                    )));
-                }
-                self.replace_domain(name, def)?;
-            }
-            A::SetDefault(e) => {
-                let mut def = self
-                    .active_catalog()
-                    .domain_types()
-                    .get(name)
-                    .ok_or_else(not_found)?
-                    .clone();
-                def.default = crate::default_text::deparse_default(&e, def.base_type);
-                self.replace_domain(name, def)?;
-                self.domain_default_changed(name)?;
-            }
-            A::DropDefault => {
-                let mut def = self
-                    .active_catalog()
-                    .domain_types()
-                    .get(name)
-                    .ok_or_else(not_found)?
-                    .clone();
-                def.default = None;
-                self.replace_domain(name, def)?;
-                self.domain_default_changed(name)?;
-            }
-            A::SetNotNull | A::DropNotNull => {
-                // v7.39 (round 260) — SET NOT NULL must reject when an
-                // existing column of this domain already holds NULLs (PG:
-                // `column "v" of table "adt" contains null values`).
-                if matches!(action, A::SetNotNull) {
-                    let snap = self.current_snapshot();
-                    let cat = self.active_catalog();
-                    let mut offender: Option<(alloc::string::String, alloc::string::String)> = None;
-                    'outer: for tname in cat.table_names() {
-                        let Some(table) = cat.get_by_key(&tname) else {
-                            continue;
-                        };
-                        let cols = table.schema().columns.clone();
-                        let idxs: alloc::vec::Vec<usize> = cols
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, c)| c.user_domain_type.as_deref() == Some(name))
-                            .map(|(i, _)| i)
-                            .collect();
-                        if idxs.is_empty() {
-                            continue;
-                        }
-                        for (_, row) in table.scan_visible(&snap) {
-                            for &i in &idxs {
-                                if row.values.get(i).is_none_or(spg_storage::Value::is_null) {
-                                    offender = Some((tname.clone(), cols[i].name.clone()));
-                                    break 'outer;
-                                }
-                            }
-                        }
-                    }
-                    if let Some((t, c)) = offender {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "column \"{c}\" of table \"{t}\" contains null values"
-                        )));
-                    }
-                }
-                let mut def = self
-                    .active_catalog()
-                    .domain_types()
-                    .get(name)
-                    .ok_or_else(not_found)?
-                    .clone();
-                def.nullable = matches!(action, A::DropNotNull);
-                self.replace_domain(name, def)?;
-            }
-            A::RenameTo(new_name) => {
-                if !self.active_catalog().domain_types().contains_key(name) {
-                    return Err(not_found());
-                }
-                self.exec_alter_object_rename(
-                    spg_sql::ast::AlterObjectKind::Type,
-                    name,
-                    None,
-                    &new_name,
-                )?;
-            }
-        }
-        Ok(QueryResult::CommandOk {
-            affected: 0,
-            modified_catalog: self.catalog_change_is_committed(),
-        })
-    }
-
-    /// Swap a domain definition in place.
-    fn replace_domain(
-        &mut self,
-        name: &str,
-        def: spg_storage::DomainDef,
-    ) -> Result<(), EngineError> {
-        debug_assert_eq!(def.name, name);
-        self.active_catalog_mut().replace_domain_type(def);
-        Ok(())
-    }
-
     /// `CREATE DOMAIN`: the base type, and the CHECK / DEFAULT sources writes re-evaluate.
     pub(crate) fn exec_create_domain(
         &mut self,
         mut s: spg_sql::ast::CreateDomainStatement,
     ) -> Result<QueryResult, EngineError> {
+        if let Some((word, nth)) = s.redundant_not_null.take() {
+            let message = String::from("redundant NOT NULL constraint definition");
+            let inner = alloc::boxed::Box::new(EngineError::Raised {
+                sqlstate: "42P17".into(),
+                message,
+            });
+            let at = spg_sql::element_position::Element::Word { from: 0, word, nth };
+            return Err(EngineError::Located { at, inner });
+        }
         s.name = self.object_create_key(&s.name)?;
         {
             let value = [ColumnSchema::new(
@@ -5565,11 +5399,13 @@ impl Engine {
                     }
                 }),
                 expr: alloc::format!("{e}"),
+                validated: true,
             })
             .collect::<Vec<_>>();
         let def = spg_storage::DomainDef {
             name: s.name.clone(),
             nullable: !s.not_null,
+            not_null_name: s.not_null_name.clone(),
             checks,
             ..self.declared_beside_type(&s, base_type, base_domain, default)?
         };
