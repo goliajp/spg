@@ -2966,24 +2966,24 @@ pub(crate) fn synth_pg_stat_database(
 /// both take, so the two cannot describe it differently.
 pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
     alloc::vec![
+        // in PostgreSQL 18.6's order, which a whole row and `*` keep
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("subdbid", DataType::Oid, false),
+        ColumnSchema::new("subskiplsn", DataType::PgLsn, false),
         ColumnSchema::new("subname", DataType::Name, false),
         ColumnSchema::new("subowner", DataType::Oid, false),
         ColumnSchema::new("subenabled", DataType::Bool, false),
-        ColumnSchema::new("subconninfo", DataType::Text, false),
-        ColumnSchema::new("subslotname", DataType::Name, true),
-        ColumnSchema::new("subpublications", DataType::TextArray, false),
         ColumnSchema::new("subbinary", DataType::Bool, false),
         ColumnSchema::new("substream", DataType::Char1, false),
-        // the columns pg_dump asks for by name, with PG's defaults
-        ColumnSchema::new("subskiplsn", DataType::PgLsn, false),
         ColumnSchema::new("subtwophasestate", DataType::Char1, false),
         ColumnSchema::new("subdisableonerr", DataType::Bool, false),
         ColumnSchema::new("subpasswordrequired", DataType::Bool, false),
         ColumnSchema::new("subrunasowner", DataType::Bool, false),
         ColumnSchema::new("subfailover", DataType::Bool, false),
+        ColumnSchema::new("subconninfo", DataType::Text, false),
+        ColumnSchema::new("subslotname", DataType::Name, true),
         ColumnSchema::new("subsynccommit", DataType::Text, false),
+        ColumnSchema::new("subpublications", DataType::TextArray, false),
         ColumnSchema::new("suborigin", DataType::Text, false),
     ]
 }

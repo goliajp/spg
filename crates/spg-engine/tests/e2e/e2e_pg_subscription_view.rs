@@ -79,11 +79,10 @@ fn pg_subscription_subconninfo_is_the_connection_string_for_a_superuser() {
          PUBLICATION p_all",
     )
     .unwrap_or_else(|err| panic!("CREATE SUBSCRIPTION: {err:?}"));
-    let rs = rows(&mut e, "SELECT * FROM pg_catalog.pg_subscription");
+    let rs = rows(&mut e, "SELECT subconninfo FROM pg_catalog.pg_subscription");
     assert_eq!(rs.len(), 1);
-    // Position 5 = subconninfo.
     assert_eq!(
-        rs[0][5],
+        rs[0][0],
         Value::text("host=upstream port=5432 user=postgres password=secret123")
     );
 }

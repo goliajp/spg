@@ -26,23 +26,23 @@ pub(crate) fn synth_pg_subscription(eng: &Engine) -> (Vec<ColumnSchema>, Vec<Row
                 eng,
                 sub.database.as_deref()
             )),
+            // PostgreSQL's defaults for a subscription just created, where SPG keeps none
+            Value::PgLsn(0), // subskiplsn
             Value::text(name.clone()),
             Value::BigInt(roles.owner_oid(eng.active_catalog().object_owner(kind, name))),
             Value::Bool(sub.enabled),
-            // what only a superuser may read, as on PostgreSQL: the column is refused to others
-            Value::text(sub.conn_str.clone()),
-            sub.slot_name.clone().map_or(Value::Null, Value::text),
-            Value::TextArray(pubs),
             Value::Bool(false), // subbinary
             char1("p"),         // substream
-            // PostgreSQL's defaults for a subscription just created.
-            Value::PgLsn(0),    // subskiplsn
             char1("d"),         // subtwophasestate — disabled
             Value::Bool(false), // subdisableonerr
             Value::Bool(true),  // subpasswordrequired
             Value::Bool(false), // subrunasowner
             Value::Bool(false), // subfailover
+            // what only a superuser may read, as on PostgreSQL: the column is refused to others
+            Value::text(sub.conn_str.clone()),
+            sub.slot_name.clone().map_or(Value::Null, Value::text),
             Value::text("off"), // subsynccommit
+            Value::TextArray(pubs),
             Value::text("any"), // suborigin
         ]));
     }

@@ -115,3 +115,39 @@ fn a_whole_rows_fields_expand() {
         ],
     );
 }
+
+/// `pg_subscription` lists its columns in PostgreSQL's order.
+#[test]
+fn pg_subscription_keeps_pgs_column_order() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    check(
+        &mut s,
+        &[
+            (
+                "select string_agg(attname, ',' order by attnum) from pg_attribute where attrelid = 'pg_subscription'::regclass and attnum > 0",
+                "oid,subdbid,subskiplsn,subname,subowner,subenabled,subbinary,substream,subtwophasestate,subdisableonerr,subpasswordrequired,subrunasowner,subfailover,subconninfo,subslotname,subsynccommit,subpublications,suborigin",
+            ),
+            (
+                "select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_name = 'pg_subscription'",
+                "oid,subdbid,subskiplsn,subname,subowner,subenabled,subbinary,substream,subtwophasestate,subdisableonerr,subpasswordrequired,subrunasowner,subfailover,subconninfo,subslotname,subsynccommit,subpublications,suborigin",
+            ),
+            (
+                "select count(*) from (select * from pg_subscription) s",
+                "0",
+            ),
+            (
+                "create subscription sb2 connection 'host=nowhere dbname=x' publication p1, p2 with (connect = false)",
+                "",
+            ),
+            (
+                "select subname, subenabled, subbinary, substream, subtwophasestate, subdisableonerr, subpasswordrequired, subrunasowner, subfailover, subconninfo, subslotname, subsynccommit, subpublications, suborigin, subskiplsn from pg_subscription",
+                "sb2|f|f|p|d|f|t|f|f|host=nowhere dbname=x|sb2|off|{p1,p2}|any|0/0",
+            ),
+            (
+                "select (s).subname, (s).subconninfo, (s).subpublications from pg_subscription s",
+                "sb2|host=nowhere dbname=x|{p1,p2}",
+            ),
+        ],
+    );
+}
