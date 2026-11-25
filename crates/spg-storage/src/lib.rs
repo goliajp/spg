@@ -39,7 +39,7 @@ pub mod jsonb_gin;
 mod key_include;
 mod range_sub;
 mod range_types;
-pub use range_sub::RangeSub;
+pub use range_sub::{RangeSub, range_array_typname};
 pub use range_types::RangeTypeDef;
 pub mod keyed_redo;
 mod merge;

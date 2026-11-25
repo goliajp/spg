@@ -265,6 +265,11 @@ pub(crate) fn projected_user_type(
             Some(own.map_or(d.base_type, |c| c.ty))
         };
         out.domain_type = Some(key);
+    } else if let Some((_, ty)) = crate::range_user::stored(cat, &key) {
+        let listed = array
+            .then(|| spg_storage::ArrayElem::of_scalar(ty).map(spg_storage::DataType::ElemArray));
+        out.stored_as = Some(own.map_or(listed.flatten().unwrap_or(ty), |c| c.ty));
+        out.range_type = Some(key);
     } else {
         out.stored_as = text_array.or(Some(spg_storage::DataType::Jsonb));
         out.composite_type = Some(key);

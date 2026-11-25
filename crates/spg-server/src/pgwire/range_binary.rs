@@ -72,6 +72,46 @@ pub(super) fn send(v: &Value<'_>) -> Result<Vec<u8>, String> {
             }
             Ok(out)
         }
+        Value::ElemArray(e, _) => {
+            let items = spg_engine::range_user::array_items(v).ok_or("not a range array")?;
+            let mut out = Vec::new();
+            let has_null = items.iter().any(Option::is_none);
+            for n in [i32::from(!items.is_empty()), i32::from(has_null)] {
+                out.extend_from_slice(&n.to_be_bytes());
+            }
+            out.extend_from_slice(&e.elem_oid().to_be_bytes());
+            if !items.is_empty() {
+                let len = i32::try_from(items.len()).map_err(|_| "too many elements")?;
+                out.extend_from_slice(&len.to_be_bytes());
+                out.extend_from_slice(&1i32.to_be_bytes());
+            }
+            for item in &items {
+                match item {
+                    None => out.extend_from_slice(&(-1i32).to_be_bytes()),
+                    Some(r) => {
+                        let bytes = send(r)?;
+                        out.extend_from_slice(
+                            &i32::try_from(bytes.len())
+                                .map_err(|_| "too long")?
+                                .to_be_bytes(),
+                        );
+                        out.extend_from_slice(&bytes);
+                    }
+                }
+            }
+            Ok(out)
+        }
         _ => Err(String::from("not a range")),
     }
+}
+
+/// Whether `v` is written by [`send`]: a range, a multirange, or an array of either.
+pub(super) fn sends(v: &Value<'_>) -> bool {
+    use spg_storage::ArrayElem as E;
+    matches!(
+        v,
+        Value::Range { .. }
+            | Value::Multirange { .. }
+            | Value::ElemArray(E::Range(_) | E::Multirange(_), _)
+    )
 }

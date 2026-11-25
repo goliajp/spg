@@ -134,3 +134,73 @@ impl RangeKind {
         }
     }
 }
+
+/// A range kind's PostgreSQL names: the range, the multirange and their
+/// arrays; a user's range type is named by what holds it.
+#[must_use]
+pub const fn range_names(k: RangeKind) -> (&'static str, &'static str, &'static str, &'static str) {
+    match k {
+        RangeKind::Int4 => (
+            "int4range",
+            "int4multirange",
+            "int4range[]",
+            "int4multirange[]",
+        ),
+        RangeKind::Int8 => (
+            "int8range",
+            "int8multirange",
+            "int8range[]",
+            "int8multirange[]",
+        ),
+        RangeKind::Num => ("numrange", "nummultirange", "numrange[]", "nummultirange[]"),
+        RangeKind::Ts => ("tsrange", "tsmultirange", "tsrange[]", "tsmultirange[]"),
+        RangeKind::TsTz => (
+            "tstzrange",
+            "tstzmultirange",
+            "tstzrange[]",
+            "tstzmultirange[]",
+        ),
+        RangeKind::Date => (
+            "daterange",
+            "datemultirange",
+            "daterange[]",
+            "datemultirange[]",
+        ),
+        RangeKind::Sub(_) => ("anyrange", "anymultirange", "anyarray", "anyarray"),
+    }
+}
+
+/// A range kind's type oids, as [`range_names`] names them.
+#[must_use]
+pub const fn range_oids(k: RangeKind) -> (u32, u32, u32, u32) {
+    match k {
+        RangeKind::Int4 => (3904, 4451, 3905, 6150),
+        RangeKind::Int8 => (3926, 4536, 3927, 6157),
+        RangeKind::Num => (3906, 4532, 3907, 6151),
+        RangeKind::Ts => (3908, 4533, 3909, 6152),
+        RangeKind::TsTz => (3910, 4534, 3911, 6153),
+        RangeKind::Date => (3912, 4535, 3913, 6155),
+        RangeKind::Sub(_) => (3831, 4537, 2277, 2277),
+    }
+}
+
+/// The `typname` of an array of ranges or multiranges: its element's with a
+/// leading underscore; `_text` for any other element type.
+#[must_use]
+pub fn range_array_typname(e: crate::ArrayElem) -> &'static str {
+    let (k, multi) = match e {
+        crate::ArrayElem::Range(k) => (k, false),
+        crate::ArrayElem::Multirange(k) => (k, true),
+        _ => return "_text",
+    };
+    let names: (&str, &str) = match k {
+        RangeKind::Int4 => ("_int4range", "_int4multirange"),
+        RangeKind::Int8 => ("_int8range", "_int8multirange"),
+        RangeKind::Num => ("_numrange", "_nummultirange"),
+        RangeKind::Ts => ("_tsrange", "_tsmultirange"),
+        RangeKind::TsTz => ("_tstzrange", "_tstzmultirange"),
+        RangeKind::Date => ("_daterange", "_datemultirange"),
+        RangeKind::Sub(_) => ("_anyrange", "_anymultirange"),
+    };
+    if multi { names.1 } else { names.0 }
+}

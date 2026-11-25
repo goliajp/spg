@@ -153,6 +153,8 @@ pub(crate) fn type_of(
             .map(|(d, _)| (d.name.clone(), d.multirange.clone()))
     };
     match e {
+        // a column of an array of the type is no value of it
+        Expr::Column(_) if array_column(e, columns) => None,
         Expr::Column(_) => {
             let key = crate::eval::user_type_key_of(e, columns, cat)?;
             cat.range_type_of(&key).map(|_| key)
@@ -232,4 +234,33 @@ pub(crate) fn shown(e: &spg_sql::ast::Expr, ctx: &crate::eval::EvalContext<'_>) 
 pub(crate) fn constructs(cat: &spg_storage::Catalog, name: &str) -> bool {
     cat.user_type_key(name)
         .is_some_and(|k| cat.range_type_of(&k).is_some())
+}
+
+/// Each element of an array of ranges or multiranges as its value; `None`
+/// for any other value.
+#[must_use]
+pub fn array_items(v: &Value<'_>) -> Option<alloc::vec::Vec<Option<Value<'static>>>> {
+    let Value::ElemArray(
+        e @ (spg_storage::ArrayElem::Range(_) | spg_storage::ArrayElem::Multirange(_)),
+        items,
+    ) = v
+    else {
+        return None;
+    };
+    let read = |s: &String| {
+        crate::conversions::coerce_value(Value::text(s.clone()), e.scalar(), "", 0).ok()
+    };
+    items
+        .iter()
+        .map(|i| i.as_ref().map(read).map_or(Some(None), |r| r.map(Some)))
+        .collect()
+}
+
+/// Whether `e` is a column holding an array (of a user's range type).
+fn array_column(e: &spg_sql::ast::Expr, columns: &[spg_storage::ColumnSchema]) -> bool {
+    let spg_sql::ast::Expr::Column(c) = e else {
+        return false;
+    };
+    (columns.iter().find(|col| col.name == c.name))
+        .is_some_and(|col| matches!(col.ty, spg_storage::DataType::ElemArray(_)))
 }

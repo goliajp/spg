@@ -904,6 +904,7 @@ pub(crate) fn udt_name_for(col: &ColumnSchema) -> &'static str {
             spg_storage::ArrayElem::Halfvec => "_halfvec",
             spg_storage::ArrayElem::Hstore => "_hstore",
             spg_storage::ArrayElem::Char => "_char",
+            e => spg_storage::range_array_typname(e),
         },
         DataType::XmlArray => "_xml",
         DataType::UuidArray => "_uuid",
@@ -3244,8 +3245,7 @@ pub(crate) fn builtin_type_oid_exists(oid: i64) -> bool {
 }
 
 /// v7.39 (round 526) — the schema an oid names, for `::regnamespace`.
-/// The same three `pg_namespace` publishes, so a join on `relnamespace`
-/// and the cast agree.
+/// The same three `pg_namespace` publishes, so a join on `relnamespace` and the cast agree.
 #[must_use]
 pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::string::String> {
     // 9.0.0 (C9) — a schema `CREATE SCHEMA` made.

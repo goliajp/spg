@@ -824,8 +824,7 @@ pub(crate) fn canonicalize_range_bounds(
 }
 
 /// v7.39 (read01 rangetypes.c) — the two failure classes of range text
-/// input, mapping to PG's distinct errors (22P02 malformed vs 22000
-/// misordered bounds).
+/// input, mapping to PG's distinct errors (22P02 malformed vs 22000 misordered bounds).
 pub(crate) enum RangeParseError {
     /// with the DETAIL PostgreSQL gives
     Malformed(&'static str),
@@ -987,8 +986,7 @@ fn parse_hhmm_offset_secs(off: &str) -> Option<i32> {
 }
 
 /// v7.39 (read01 regproc.c) — builtin type name (or alias) → OID, the
-/// resolve half of regtype input. Mirrors the scalar map format_type
-/// renders; extend both together.
+/// resolve half of regtype input. Mirrors the scalar map format_type renders; extend both together.
 pub(crate) fn regtype_name_to_oid(name: &str) -> Option<i64> {
     // `integer[]` is its array type's OID
     if let Some(base) = name.trim().strip_suffix("[]") {
@@ -1051,8 +1049,7 @@ pub(crate) fn regtype_name_to_oid(name: &str) -> Option<i64> {
 }
 
 /// Type name (or alias) → PG's canonical spelling ('int4' → 'integer'),
-/// via the two builtin OID maps; `None` when unknown. Handles a `[]`
-/// array suffix.
+/// via the two builtin OID maps; `None` when unknown. Handles a `[]` array suffix.
 pub(crate) fn regtype_canonical_name(name: &str) -> Option<alloc::string::String> {
     let t = name.trim();
     if let Some(base) = t.strip_suffix("[]") {
@@ -1080,8 +1077,7 @@ pub(crate) fn parse_range_element(
         K::Int4 => text.parse::<i32>().ok().map(Value::Int),
         K::Int8 => text.parse::<i64>().ok().map(Value::BigInt),
         K::Num => {
-            // Reuse the Numeric parse via the engine's text-coercion
-            // path; bail to None on failure.
+            // Reuse the Numeric parse via the engine's text-coercion path; bail to None on failure.
             let dot = text.find('.');
             let scale: u16 = dot.map_or(0, |p| (text.len() - p - 1) as u16);
             let digits: alloc::string::String = text
@@ -1120,8 +1116,7 @@ pub(crate) fn parse_range_element(
 }
 
 /// v7.17.0 Phase 3.P0-38 — render a Range value as its canonical
-/// PG text form. Re-exported via [`format_range_text`] for use
-/// from spg-server's pgwire layer.
+/// PG text form. Re-exported via [`format_range_text`] for use from spg-server's pgwire layer.
 pub fn format_range_text(v: &Value) -> alloc::string::String {
     format_range_str(v)
 }
@@ -1222,8 +1217,7 @@ pub fn format_circle(center: spg_storage::Point2D, radius: f64) -> alloc::string
     alloc::format!("<({},{}),{}>", center.x, center.y, radius)
 }
 
-/// v7.37.5 ε — render a Path as PG canonical `[(x,y),...]` open
-/// or `((x,y),...)` closed.
+/// v7.37.5 ε — render a Path as PG canonical `[(x,y),...]` open or `((x,y),...)` closed.
 pub fn format_path(points: &[spg_storage::Point2D], closed: bool) -> alloc::string::String {
     let (open, close) = if closed { ('(', ')') } else { ('[', ']') };
     let mut out = alloc::string::String::new();
@@ -1268,8 +1262,7 @@ fn parse_point(s: &str) -> Option<spg_storage::Point2D> {
 
 /// v7.37.5 ε — parse N points from a comma-separated PG point
 /// list (`(x1,y1),(x2,y2),...`). Depth-aware split so the commas
-/// inside each `(...)` aren't taken as separators. Returns `None`
-/// on malformed input.
+/// inside each `(...)` aren't taken as separators. Returns `None` on malformed input.
 fn parse_point_list(s: &str) -> Option<Vec<spg_storage::Point2D>> {
     let bytes = s.as_bytes();
     let mut out: Vec<spg_storage::Point2D> = Vec::new();
@@ -1316,8 +1309,7 @@ pub fn parse_lseg_text(s: &str) -> Option<(spg_storage::Point2D, spg_storage::Po
 }
 
 /// v7.37.5 ε — parse Box text `(ux,uy),(lx,ly)`. PG normalises
-/// any two-corner input into upper-right + lower-left; we do
-/// the same.
+/// any two-corner input into upper-right + lower-left; we do the same.
 pub fn parse_box_text(s: &str) -> Option<(spg_storage::Point2D, spg_storage::Point2D)> {
     // PG box input: `(x1,y1),(x2,y2)`, the fully-wrapped `((x1,y1),(x2,y2))`,
     // or the bare `x1,y1,x2,y2` (four raw numbers). Try the point-list form,
@@ -1471,8 +1463,7 @@ pub fn parse_polygon_text(s: &str) -> Option<Vec<spg_storage::Point2D>> {
 
 /// v7.37.5 ζ-A — render an INET/CIDR address as canonical PG text:
 /// IPv4: `a.b.c.d/bits`; IPv6: `xxxx:xxxx:.../bits`. The mask is
-/// elided when it equals the family default (32 for IPv4, 128 for
-/// IPv6), per PG convention.
+/// elided when it equals the family default (32 for IPv4, 128 for IPv6), per PG convention.
 /// v7.38 (read01) — inet text with the mask ALWAYS shown (`192.168.1.0/32`),
 /// as PG's `inet::text` / `::varchar` cast renders it (the default display and
 /// concat omit `/32` and `/128`; this is the cast-path form).
@@ -1591,8 +1582,7 @@ pub fn format_macaddr8(m: &[u8; 8]) -> alloc::string::String {
 
 /// v7.37.5 ζ-A — render a BIT / BIT VARYING as a binary string of
 /// `'0'` and `'1'` chars (PG canonical text form). Bytes are packed
-/// big-endian within each byte: the most-significant bit of byte 0
-/// is bit 0 of the bit string.
+/// big-endian within each byte: the most-significant bit of byte 0 is bit 0 of the bit string.
 pub fn format_bit_string(nbits: u32, bytes: &[u8]) -> alloc::string::String {
     let mut out = alloc::string::String::with_capacity(nbits as usize);
     for i in 0..nbits as usize {
@@ -1930,23 +1920,20 @@ pub(crate) fn format_range_element(v: &Value) -> alloc::string::String {
     }
 }
 
-/// v7.17.0 Phase 3.P0-35 — parse a PG `money` literal into i64
-/// cents. Accepts:
+/// v7.17.0 Phase 3.P0-35 — parse a PG `money` literal into i64 cents. Accepts:
 ///   * Optional leading `-` (negative)
 ///   * Optional `$` prefix
 ///   * Integer portion with optional `,` thousands separators
 ///   * Optional `.` followed by 1-2 digits (cents); 1 digit
 ///     auto-pads to 2 (`.5` → 50 cents).
 ///
-/// Returns None on any parse failure — caller surfaces as hard
-/// SQL error.
+/// Returns None on any parse failure — caller surfaces as hard SQL error.
 pub(crate) fn parse_money_str(s: &str) -> Option<i64> {
     // PG's cash_in takes the sign and currency symbol before or after the digits, parentheses for
     // negative, and rounds past the cent (C locale: fpoint 2, '$', ',')
     let mut rest = s.trim();
     let mut neg = false;
-    // Leading currency symbol / sign / accounting paren, in any order
-    // with whitespace.
+    // Leading currency symbol / sign / accounting paren, in any order with whitespace.
     loop {
         let before = rest;
         rest = rest.trim_start();
@@ -2041,8 +2028,7 @@ pub(crate) fn parse_money_str(s: &str) -> Option<i64> {
 /// ambiguous. Returns None for any parse failure or out-of-range
 /// component — caller surfaces as a hard SQL error.
 ///
-/// Offset range: ±14 hours (±50400 seconds), matching PG's
-/// internal limit.
+/// Offset range: ±14 hours (±50400 seconds), matching PG's internal limit.
 pub(crate) fn parse_timetz_str(s: &str) -> Option<(i64, i32)> {
     let s = s.trim();
     // Find the offset sign — scan from right since the time part never contains '+' / '-' (after
@@ -2088,8 +2074,7 @@ pub(crate) fn parse_timetz_str(s: &str) -> Option<(i64, i32)> {
 /// `time_in` / `uuid_in` discipline).
 pub(crate) fn coerce_int_to_year(n: i64, col_name: &str) -> Result<Value<'static>, EngineError> {
     if n == 0 || (1901..=2155).contains(&n) {
-        // u16::try_from cannot fail in this range; the cast also
-        // covers the 0 sentinel.
+        // u16::try_from cannot fail in this range; the cast also covers the 0 sentinel.
         return Ok(Value::Year(n as u16));
     }
     Err(EngineError::Eval(EvalError::TypeMismatch {
@@ -2183,8 +2168,7 @@ pub(crate) fn numeric_typmod_in_range(precision: u16, scale: i16) -> bool {
 }
 
 /// PG's wording for a typmod outside those bounds, given the text
-/// between the parentheses. `None` when the typmod is fine or the text
-/// is not a numeric one.
+/// between the parentheses. `None` when the typmod is fine or the text is not a numeric one.
 pub(crate) fn numeric_typmod_error(name: &str) -> Option<alloc::string::String> {
     let lower = name.trim().to_ascii_lowercase();
     let (head, rest) = lower.split_once('(')?;
@@ -2385,8 +2369,7 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         // v7.40.0 — `real[]` used to land on `double precision[]` here;
         // PG 18.6 answers `real[]` for `'{1.5}'::_float4` (measured).
         "real_array" | "float4_array" => DataType::RealArray,
-        // Width-suffixed float spellings — SPG has one float
-        // representation.
+        // Width-suffixed float spellings — SPG has one float representation.
         "float4" | "real" => DataType::Real,
         "float8" | "double precision" | "float" => DataType::Float,
         // the value is a bigint; the declared type is kept (`DataType::Oid`)
@@ -2438,8 +2421,7 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "bigint" | "int8" => DataType::BigInt,
         "text" => DataType::Text,
         // v7.39 (round 291) — PG's identifier type. `CREATE TABLE t (a
-        // name)` is legal SQL that SPG answered "type \"name\" does not
-        // exist" to.
+        // name)` is legal SQL that SPG answered "type \"name\" does not exist" to.
         "name" => DataType::Name,
         "varchar" | "character varying" => DataType::Varchar(0),
         // v7.39 (bpchar epic) — bare `char` / `character` is char(1) (SQL standard, `'xyz'::char` =
@@ -2455,8 +2437,21 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "jsonb" => DataType::Jsonb,
         "bytea" => DataType::Bytes,
         "interval" => DataType::Interval,
-        _ => return None,
+        // an array of a range or multirange type
+        other => {
+            let elem = type_name_to_data_type_lower(other.strip_suffix("_array")?)?;
+            if !matches!(elem, DataType::Range(_) | DataType::Multirange(_)) {
+                return None;
+            }
+            DataType::ElemArray(spg_storage::ArrayElem::of_scalar(elem)?)
+        }
     })
+}
+
+/// An array of a range or multirange type, kept as its elements' text.
+fn range_array(elem: ColumnTypeName) -> DataType {
+    spg_storage::ArrayElem::of_scalar(column_type_to_data_type(elem))
+        .map_or(DataType::TextArray, DataType::ElemArray)
 }
 
 pub(crate) fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
@@ -2562,6 +2557,8 @@ pub(crate) fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
             spg_sql::ast::RangeKindAst::TsTz => spg_storage::RangeKind::TsTz,
             spg_sql::ast::RangeKindAst::Date => spg_storage::RangeKind::Date,
         }),
+        ColumnTypeName::RangeArray(k) => range_array(ColumnTypeName::Range(k)),
+        ColumnTypeName::MultirangeArray(k) => range_array(ColumnTypeName::Multirange(k)),
         ColumnTypeName::Point => DataType::Point,
         ColumnTypeName::Lseg => DataType::Lseg,
         ColumnTypeName::Path => DataType::Path,
@@ -3568,9 +3565,12 @@ pub(crate) fn regtype_oid_to_name_owned(oid: i64) -> Option<alloc::string::Strin
     {
         return Some(alloc::string::String::from(*name));
     }
-    let (_, _, elem) = crate::system_catalog::ARRAY_TYPE_OIDS
-        .iter()
-        .find(|(arr, _, _)| *arr == oid)?;
+    let Some((_, _, elem)) =
+        (crate::system_catalog::ARRAY_TYPE_OIDS.iter()).find(|(arr, ..)| *arr == oid)
+    else {
+        // any other built-in type, a range's array among them
+        return crate::system_catalog::builtin_types::name(oid);
+    };
     Some(alloc::format!("{}[]", regtype_oid_to_name(*elem)?))
 }
 

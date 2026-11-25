@@ -33,7 +33,8 @@ pub(crate) fn column_user_type<'c>(
         return cat.enum_types().contains_key(k).then_some((k, is_array));
     }
     if let Some(k) = col.user_range_type.as_deref() {
-        return cat.range_type_of(k).map(|_| (k, false));
+        let array = matches!(col.ty, DataType::ElemArray(_));
+        return cat.range_type_of(k).map(|_| (k, array));
     }
     let k = col.user_domain_type.as_deref()?;
     let base = cat.domain_types().get(k)?.base_type;

@@ -9302,8 +9302,7 @@ impl Parser {
         loop {
             let subaction = self.parse_alter_table_subaction()?;
             // ADD COLUMN with inline REFERENCES emits both an
-            // AddColumn and an AddForeignKey subaction; the
-            // helper returns 1 or 2 items.
+            // AddColumn and an AddForeignKey subaction; the helper returns 1 or 2 items.
             targets.extend(subaction);
             if matches!(self.peek(), Token::Comma) {
                 self.advance();
@@ -9324,8 +9323,7 @@ impl Parser {
     /// inline `REFERENCES` on `ADD COLUMN` produces both an
     /// AddColumn and an AddForeignKey entry (mailrs round-6 S3).
     /// v7.39.9 — MySQL's `FIRST` / `AFTER <col>` trailer on ADD /
-    /// MODIFY / CHANGE COLUMN. Absent is the PostgreSQL form, which
-    /// appends.
+    /// MODIFY / CHANGE COLUMN. Absent is the PostgreSQL form, which appends.
     fn parse_column_position(&mut self) -> Option<crate::ast::ColumnPosition> {
         match self.peek() {
             Token::Ident(s) if s.eq_ignore_ascii_case("first") => {
@@ -15667,6 +15665,8 @@ impl Parser {
                 ColumnTypeName::Xml => ColumnTypeName::XmlArray,
                 ColumnTypeName::Money => ColumnTypeName::MoneyArray,
                 ColumnTypeName::Reg(name) => ColumnTypeName::RegArray(name),
+                ColumnTypeName::Range(k) => ColumnTypeName::RangeArray(k),
+                ColumnTypeName::Multirange(k) => ColumnTypeName::MultirangeArray(k),
                 other => {
                     return Err(self.err(alloc::format!("{other:?}[] not yet supported")));
                 }

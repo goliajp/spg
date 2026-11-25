@@ -27,6 +27,7 @@ fn has_user_type(c: &ColumnSchema) -> bool {
     c.user_enum_type.is_some()
         || c.user_domain_type.is_some()
         || c.user_composite_type.is_some()
+        || c.user_range_type.is_some()
         || c.record_fields.is_some()
         || matches!(c.ty, DataType::Vector { .. } | DataType::Hstore)
         || matches!(c.ty, DataType::ElemArray(e) if matches!(e.scalar(), DataType::Vector { .. } | DataType::Hstore))

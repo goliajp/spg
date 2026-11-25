@@ -2351,8 +2351,7 @@ fn execute_with_role(
     // v7.17 dump-compat — `SELECT setval(...)` / `SELECT nextval(...)` mutate sequence state. The
     // readonly path takes `&self` so its pre-resolve hook
     // can't fire — drop the read fast-path when those calls
-    // are present so the write path runs them in
-    // pre_resolve_sequence_calls_in_statement.
+    // are present so the write path runs them in pre_resolve_sequence_calls_in_statement.
     // v7.34.5 — byte-level case-insensitive substring probe instead
     // of `sql.to_ascii_lowercase()` + three `.contains()` walks.
     // Every SELECT on the hot path paid one whole-SQL String alloc
@@ -2378,8 +2377,7 @@ fn execute_with_role(
             // locks MUTATES the lock table, so it is not a read. Without
             // this it went to the read-only executor, the locking
             // pre-pass never ran, and `FOR UPDATE` was silently ignored
-            // in autocommit — which is exactly where a queue worker
-            // runs it.
+            // in autocommit — which is exactly where a queue worker runs it.
             || ci_contains(b, b" for update")
             || ci_contains(b, b" for share")
             || ci_contains(b, b" for no key update")
@@ -2467,8 +2465,7 @@ fn execute_with_role(
     // block inside the engine write lock: that would stop every
     // connection, including the one whose COMMIT releases the row —
     // the wait would deadlock the server against itself. So the
-    // engine reports `LockWouldBlock` and the retry happens after
-    // the guard drops.
+    // engine reports `LockWouldBlock` and the retry happens after the guard drops.
     //
     // Re-attempting also re-registers the wait edge, which is what
     // lets the lock manager's cycle detector fire: two transactions
@@ -2526,8 +2523,7 @@ fn execute_with_role(
         // stalls nobody, so this must not hold the engine lock;
         // measured, PG takes 2,082 ms for `pg_sleep(2)` and answers
         // `canceling statement due to statement timeout` at 579 ms
-        // when `statement_timeout` is 500 ms, while `lock_timeout`
-        // does not touch it.
+        // when `statement_timeout` is 500 ms, while `lock_timeout` does not touch it.
         // served before an error too, as PostgreSQL sleeps before it
         // raises; a wait that is retried books its sleeps again
         if sleep_us > 0
@@ -7755,7 +7751,11 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
             b.extend_from_slice(&v.days.to_be_bytes());
             b.extend_from_slice(&v.months.to_be_bytes());
         })),
-        Value::Range { .. } | Value::Multirange { .. } => put(&range_binary::send(v)?),
+        Value::Range { .. } | Value::Multirange { .. } | Value::ElemArray(..)
+            if range_binary::sends(v) =>
+        {
+            put(&range_binary::send(v)?);
+        }
         other => {
             return Err(format!(
                 "binary result format not implemented for {:?}",

@@ -138,7 +138,7 @@ mod merge_after;
 mod mutable_builtins;
 mod mutable_expr;
 mod procedure;
-mod range_user;
+pub mod range_user;
 mod role_deps;
 mod routine_defaults;
 mod routine_pseudo;

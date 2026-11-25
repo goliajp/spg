@@ -22,6 +22,10 @@ pub enum ArrayElem {
     Hstore,
     /// The one-byte `"char"`.
     Char,
+    /// A range of this kind, or a multirange; a user's range type is named
+    /// by the column holding the array.
+    Range(crate::RangeKind),
+    Multirange(crate::RangeKind),
 }
 
 impl ArrayElem {
@@ -59,6 +63,8 @@ impl ArrayElem {
             },
             Self::Hstore => DataType::Hstore,
             Self::Char => DataType::Char1,
+            Self::Range(k) => DataType::Range(k),
+            Self::Multirange(k) => DataType::Multirange(k),
         }
     }
 
@@ -79,6 +85,8 @@ impl ArrayElem {
             DataType::Vector { .. } => Self::Vector,
             DataType::Hstore => Self::Hstore,
             DataType::Char1 => Self::Char,
+            DataType::Range(k) => Self::Range(k),
+            DataType::Multirange(k) => Self::Multirange(k),
             _ => return None,
         })
     }
@@ -97,6 +105,8 @@ impl ArrayElem {
             Self::Halfvec => "halfvec",
             Self::Hstore => "hstore",
             Self::Char => "\"char\"",
+            Self::Range(k) => crate::range_sub::range_names(k).0,
+            Self::Multirange(k) => crate::range_sub::range_names(k).1,
         }
     }
 
@@ -114,6 +124,8 @@ impl ArrayElem {
             Self::Halfvec => "halfvec[]",
             Self::Hstore => "hstore[]",
             Self::Char => "\"char\"[]",
+            Self::Range(k) => crate::range_sub::range_names(k).2,
+            Self::Multirange(k) => crate::range_sub::range_names(k).3,
         }
     }
 
@@ -129,6 +141,8 @@ impl ArrayElem {
             Self::Name => 1003,
             Self::Vector | Self::Halfvec | Self::Hstore => 1009,
             Self::Char => 1002,
+            Self::Range(k) => crate::range_sub::range_oids(k).2,
+            Self::Multirange(k) => crate::range_sub::range_oids(k).3,
         }
     }
 
@@ -144,12 +158,15 @@ impl ArrayElem {
             Self::Name => 19,
             Self::Vector | Self::Halfvec | Self::Hstore => 25,
             Self::Char => 18,
+            Self::Range(k) => crate::range_sub::range_oids(k).0,
+            Self::Multirange(k) => crate::range_sub::range_oids(k).1,
         }
     }
 
-    /// The byte the image writes for it.
+    /// The byte the image writes for it: a range's 16 past its kind's, a
+    /// multirange's 128 past it.
     #[must_use]
-    pub const fn tag(self) -> u8 {
+    pub fn tag(self) -> u8 {
         match self {
             Self::Cidr => 0,
             Self::Macaddr => 1,
@@ -161,12 +178,18 @@ impl ArrayElem {
             Self::Halfvec => 7,
             Self::Hstore => 8,
             Self::Char => 9,
+            Self::Range(k) => 16 + k.tag(),
+            Self::Multirange(k) => 128 + k.tag(),
         }
     }
 
     /// The element type a tag names.
     #[must_use]
     pub fn from_tag(tag: u8) -> Option<Self> {
-        Self::ALL.get(usize::from(tag)).copied()
+        match tag {
+            128.. => crate::RangeKind::from_tag(tag - 128).map(Self::Multirange),
+            16.. => crate::RangeKind::from_tag(tag - 16).map(Self::Range),
+            _ => Self::ALL.get(usize::from(tag)).copied(),
+        }
     }
 }

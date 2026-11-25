@@ -737,9 +737,8 @@ pub enum Statement {
     /// v7.39 (round 222) — `LISTEN <channel>`: subscribe this session to
     /// async notifications on the channel.
     Listen(String),
-    /// v7.39 (round 222) — `NOTIFY <channel> [, '<payload>']`. Delivered at
-    /// COMMIT (PG semantics: transactional, deduplicated within the tx);
-    /// immediately under autocommit.
+    /// v7.39 (round 222) — `NOTIFY <channel> [, '<payload>']`. Delivered at COMMIT (PG semantics:
+    /// transactional, deduplicated within the tx); immediately under autocommit.
     Notify {
         channel: String,
         payload: Option<String>,
@@ -747,9 +746,8 @@ pub enum Statement {
     /// v7.39 (round 222) — `UNLISTEN <channel>` / `UNLISTEN *` (`None` = *).
     Unlisten(Option<String>),
     /// `COPY table [(cols)] TO STDOUT` — the engine renders the
-    /// visible rows in COPY text format (tab-separated, `\N`
-    /// nulls, backslash escapes) as a single-text-column result
-    /// set; the wire layer streams CopyData from it.
+    /// visible rows in COPY text format (tab-separated, `\N` nulls, backslash escapes) as a
+    /// single-text-column result set; the wire layer streams CopyData from it.
     CopyTo {
         table: String,
         /// 9.0.3 — whether the client wrote a schema in front of the
@@ -757,15 +755,13 @@ pub enum Statement {
         /// says, `t` is looked for along it.
         table_qualified: bool,
         columns: Option<Vec<String>>,
-        /// v7.39 (read01 round 94) — `COPY (<query>) TO STDOUT`: an
-        /// arbitrary SELECT/VALUES/CTE (a whole [`Statement`], so set-ops and
-        /// VALUES ride through unchanged) whose result set is streamed in COPY
-        /// format. `Some` overrides `table`/`columns` (which are empty then);
+        /// v7.39 (read01 round 94) — `COPY (<query>) TO STDOUT`: an arbitrary SELECT/VALUES/CTE (a
+        /// whole [`Statement`], so set-ops and VALUES ride through unchanged) whose result set is
+        /// streamed in COPY format. `Some` overrides `table`/`columns` (which are empty then);
         /// `None` is the classic `COPY <table> …` shape.
         query: Option<Box<Statement>>,
-        /// v7.37.x — `WITH (FORMAT csv, HEADER, DELIMITER, NULL, QUOTE)`
-        /// and the legacy `WITH CSV HEADER …` spelling. Default =
-        /// text format, no header (bare `COPY … TO STDOUT`).
+        /// v7.37.x — `WITH (FORMAT csv, HEADER, DELIMITER, NULL, QUOTE)` and the legacy `WITH CSV
+        /// HEADER …` spelling. Default = text format, no header (bare `COPY … TO STDOUT`).
         options: CopyOptions,
     },
     /// v7.39 (round 249) — `COPY table [(cols)] FROM '<path>' [(opts)]`.
@@ -784,11 +780,10 @@ pub enum Statement {
         options: CopyOptions,
     },
     /// 9.0.3 — `COPY table [(cols)] FROM STDIN [options]`. The rows arrive
-    /// out of band (CopyData frames on the wire, the lines after the
-    /// statement in a dump), so a host streams them; dispatching this
-    /// statement to the engine reports that contract. Parsed here so every
-    /// host reads the head — the table's case, its schema, the column
-    /// list, the options — with one grammar.
+    /// out of band (CopyData frames on the wire, the lines after the statement in a dump), so a
+    /// host streams them; dispatching this statement to the engine reports that contract. Parsed
+    /// here so every host reads the head — the table's case, its schema, the column list, the
+    /// options — with one grammar.
     CopyFromStdin {
         table: String,
         /// 9.0.3 — whether the client wrote a schema in front of the
@@ -3237,6 +3232,9 @@ pub enum ColumnTypeName {
     /// as `Range(RangeKindAst)` — one column type variant covers
     /// all six builtin multiranges, kind pins the element type. Wire OIDs in pgwire.
     Multirange(RangeKindAst),
+    /// An array of a range or a multirange.
+    RangeArray(RangeKindAst),
+    MultirangeArray(RangeKindAst),
     /// v7.37.5 ε — PG geometry scalar family. Each maps one-to-
     /// one to a PG type: point/lseg/path/box/polygon/line/circle. Wire OIDs in pgwire.
     Point,
@@ -3369,6 +3367,8 @@ impl fmt::Display for ColumnTypeName {
                 RangeKindAst::TsTz => "TSTZMULTIRANGE",
                 RangeKindAst::Date => "DATEMULTIRANGE",
             }),
+            Self::RangeArray(k) => write!(f, "{}[]", Self::Range(*k)),
+            Self::MultirangeArray(k) => write!(f, "{}[]", Self::Multirange(*k)),
             Self::Point => f.write_str("POINT"),
             Self::Lseg => f.write_str("LSEG"),
             Self::Path => f.write_str("PATH"),

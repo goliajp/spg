@@ -47,18 +47,11 @@ pub(crate) fn declare_column(
     name: &str,
     array: bool,
 ) -> Option<Result<(), EngineError>> {
-    let (def, multi) = cat.range_type_of(name)?;
-    let shown = spg_sql::namespace::display_key(name);
-    let Some(sub) = range_sub(def).filter(|_| !array) else {
-        return Some(Err(EngineError::Unsupported(alloc::format!(
-            "{shown}[] not yet supported"
-        ))));
-    };
-    let kind = spg_storage::RangeKind::Sub(sub);
-    col.ty = if multi {
-        DataType::Multirange(kind)
-    } else {
-        DataType::Range(kind)
+    let (_, ty) = crate::range_user::stored(cat, name)?;
+    // an array of it keeps each element as its text
+    col.ty = match spg_storage::ArrayElem::of_scalar(ty) {
+        Some(e) if array => DataType::ElemArray(e),
+        _ => ty,
     };
     col.user_range_type = Some(String::from(name));
     Some(Ok(()))
