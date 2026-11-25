@@ -13,6 +13,7 @@ pub(super) struct Parsed {
     pub(super) rows: Vec<Vec<&'static str>>,
     by_oid: BTreeMap<i64, usize>,
     by_name: BTreeMap<&'static str, usize>,
+    by_relid: BTreeMap<i64, i64>,
 }
 
 static PARSED: spin::Once<Parsed> = spin::Once::new();
@@ -24,10 +25,14 @@ pub(super) fn parsed() -> &'static Parsed {
             .filter_map(|(i, f)| Some((f[0].parse().ok()?, i)))
             .collect();
         let by_name = rows.iter().enumerate().map(|(i, f)| (f[1], i)).collect();
+        let by_relid = (rows.iter())
+            .filter_map(|f| Some((f[8].parse().ok().filter(|r| *r != 0)?, f[0].parse().ok()?)))
+            .collect();
         Parsed {
             rows,
             by_oid,
             by_name,
+            by_relid,
         }
     })
 }
@@ -84,4 +89,9 @@ pub(crate) fn category(oid: i64) -> Option<(u8, bool, i64)> {
 /// pseudo and so on.
 pub(crate) fn typtype(oid: i64) -> Option<u8> {
     fields(oid).map(|f| f[4].as_bytes()[0])
+}
+
+/// The row type of the built-in relation whose oid is `relid`.
+pub(crate) fn row_type_of(relid: i64) -> Option<i64> {
+    parsed().by_relid.get(&relid).copied()
 }

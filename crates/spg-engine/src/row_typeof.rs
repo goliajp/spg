@@ -49,6 +49,10 @@ fn from_items(
         .filter(|t| !t.name.starts_with("__spg_view_"))
         .map(|t| {
             let bare = spg_sql::namespace::bare_of(&t.name);
+            // a system catalog, read under the name it is materialised as
+            let bare = (bare.strip_prefix("__spg_"))
+                .filter(|b| crate::system_catalog::builtin_relations::catalog_row_type(b).is_some())
+                .unwrap_or(bare);
             let cte = s.ctes.iter().any(|c| c.name == t.name);
             let written = (t.names_a_relation() && !cte).then(|| {
                 if t.qualified && !spg_sql::namespace::is_qualified(&t.name) {
@@ -177,33 +181,36 @@ pub(crate) fn relation_of(name: &str) -> Option<String> {
 pub(crate) fn answer(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Value<'static>> {
     let cat = ctx.catalog?;
     match args {
-        [Expr::Column(c)] => {
-            let oid = crate::system_catalog::row_types::row_type_oid(cat, &whole_row(c, ctx)?)?;
-            let name = crate::system_catalog::row_types::row_type_name(cat, oid)?;
-            Some(Value::RegType(oid, name.into()))
-        }
-        [Expr::Array(items)] => {
-            let first = same_rows(items, ctx)?;
-            let row = crate::system_catalog::row_types::row_type_oid(cat, &first)?;
-            let key = crate::system_catalog::row_types::row_type_key(cat, &first)?;
-            let name = crate::system_catalog::row_types::row_type_name(cat, row)?;
-            let oid = cat.array_type_oid(&key)?;
-            Some(Value::RegType(
-                i64::from(oid),
-                alloc::format!("{name}[]").into(),
-            ))
-        }
+        [Expr::Column(c)] => row_type(cat, &whole_row(c, ctx)?, false),
+        [Expr::Array(items)] => row_type(cat, &same_rows(items, ctx)?, true),
         // an element of one is the row type
         [Expr::ArraySubscript { target, .. }] => {
             let Expr::Array(items) = &**target else {
                 return None;
             };
-            let oid = crate::system_catalog::row_types::row_type_oid(cat, &same_rows(items, ctx)?)?;
-            let name = crate::system_catalog::row_types::row_type_name(cat, oid)?;
-            Some(Value::RegType(oid, name.into()))
+            row_type(cat, &same_rows(items, ctx)?, false)
         }
         _ => None,
     }
+}
+
+/// The row type of the relation written `written`, or its array type.
+fn row_type(cat: &spg_storage::Catalog, written: &str, array: bool) -> Option<Value<'static>> {
+    use crate::system_catalog::row_types::{row_type_key, row_type_name, row_type_oid};
+    let (oid, name) = match row_type_oid(cat, written) {
+        Some(oid) => (oid, row_type_name(cat, oid)?),
+        // a system catalog's row type is built in
+        None => crate::system_catalog::builtin_relations::catalog_row_type(written)?,
+    };
+    if !array {
+        return Some(Value::RegType(oid, name.into()));
+    }
+    let name = alloc::format!("{name}[]");
+    let oid = match row_type_key(cat, written) {
+        Some(key) => i64::from(cat.array_type_oid(&key)?),
+        None => crate::system_catalog::builtin_types::oid_of(&name)?,
+    };
+    Some(Value::RegType(oid, name.into()))
 }
 
 /// The relation every item of `ARRAY[…]` names as a whole row, when they all name the same one.

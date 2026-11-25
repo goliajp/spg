@@ -151,3 +151,38 @@ fn pg_subscription_keeps_pgs_column_order() {
         ],
     );
 }
+
+/// A system catalog has PostgreSQL's row type: `pg_class.reltype` names it,
+/// and `pg_typeof` of the catalog's whole row, or an array of them, gives it.
+#[test]
+fn a_system_catalog_has_its_row_type() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    check(
+        &mut s,
+        &[
+            ("create table rt1 (a int)", ""),
+            ("insert into rt1 values (1)", ""),
+            (
+                "select pg_typeof(x), pg_typeof(array[x]), pg_typeof((array[x])[1]) from rt1 x",
+                "rt1|rt1[]|rt1",
+            ),
+            (
+                "select pg_typeof(x), pg_typeof(array[x]), pg_typeof((array[x])[1]) from pg_am x where amname = 'heap'",
+                "pg_am|pg_am[]|pg_am",
+            ),
+            (
+                "select pg_typeof(x) from (select x from pg_class x) s limit 1",
+                "pg_class",
+            ),
+            (
+                "select c.relname, t.typname from pg_class c join pg_type t on t.oid = c.reltype where c.relname in ('pg_am', 'pg_class', 'pg_stats') order by 1",
+                "pg_am|pg_am\npg_class|pg_class\npg_stats|pg_stats",
+            ),
+            (
+                "select count(*) from pg_class c where c.relnamespace = 'pg_catalog'::regnamespace and c.relkind in ('r', 'v') and not exists (select 1 from pg_type t where t.oid = c.reltype)",
+                "0",
+            ),
+        ],
+    );
+}

@@ -12,7 +12,7 @@ mod descriptions;
 mod empty_catalogs;
 pub(crate) use descriptions::{has_builtin_description, synth_pg_description};
 pub(crate) use empty_catalogs::synth_empty_pg_catalog;
-mod builtin_relations;
+pub(crate) mod builtin_relations;
 pub(crate) mod builtin_types;
 mod databases;
 pub(crate) mod monitoring_views;
@@ -3775,10 +3775,10 @@ pub(crate) fn synth_pg_class(
             Value::BigInt(r.oid),
             Value::text(r.name.to_string()),
             Value::BigInt(r.namespace),
-            Value::BigInt(0),  // reltype
-            Value::BigInt(0),  // reloftype
-            Value::BigInt(10), // relowner
-            Value::BigInt(2),  // relam — heap
+            Value::BigInt(builtin_types::row_type_of(r.oid).unwrap_or(0)), // reltype
+            Value::BigInt(0),                                              // reloftype
+            Value::BigInt(10),                                             // relowner
+            Value::BigInt(2),                                              // relam — heap
             Value::BigInt(r.oid),
             Value::BigInt(0),
             Value::Int(0),     // relpages

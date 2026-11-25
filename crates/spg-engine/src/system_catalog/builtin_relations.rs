@@ -58,6 +58,15 @@ pub(super) fn all(cat: &Catalog) -> impl Iterator<Item = BuiltinRelation> + '_ {
     catalogs.chain(info)
 }
 
+/// The row type of the system catalog `name` (as written, or as it is materialised): its oid
+/// and name.
+pub(crate) fn catalog_row_type(name: &str) -> Option<(i64, alloc::string::String)> {
+    let bare = name.strip_prefix("__spg_").unwrap_or(name);
+    let (_, relid, ..) = CATALOG_RELATIONS.iter().find(|(n, ..)| *n == bare)?;
+    let oid = super::builtin_types::row_type_of(*relid)?;
+    Some((oid, super::builtin_types::name(oid)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CATALOG_RELATIONS, catalog_relation_columns_built};
