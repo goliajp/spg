@@ -12,6 +12,9 @@ use spg_sql::ast::{CastTarget, Expr};
 use crate::EngineError;
 use crate::eval::EvalError;
 
+mod unnested;
+pub(crate) use unnested::unnested;
+
 /// The user type a column holds, by key, and whether it holds an array of
 /// it. A domain whose own base type is an array is not an array of it.
 pub(crate) fn column_user_type<'c>(

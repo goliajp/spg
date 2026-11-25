@@ -4075,8 +4075,7 @@ impl Engine {
             // UNIQUE/PK, the join preserves outer cardinality exactly
             // and contributes no values used downstream. Drop the entire join. PG does this on the
             // `SELECT COUNT(*) FROM A LEFT JOIN B ON B.pk = A.fk` shape
-            // — A's row count is what survives, B never has to be
-            // touched.
+            // — A's row count is what survives, B never has to be touched.
             if let Some(eliminated) = self.try_eliminate_redundant_left_joins(stmt) {
                 return self.exec_bare_select_cancel(&eliminated, cancel).map(Some);
             }
@@ -4134,8 +4133,7 @@ impl Engine {
                 .exec_select_over_rows(stmt, rows, schema_cols, &alias, cancel)
                 .map(Some);
         }
-        // JSON_TABLE and XMLTABLE: their rows materialised, then the
-        // regular pipeline over them
+        // JSON_TABLE and XMLTABLE: their rows materialised, then the regular pipeline over them
         if from.primary.json_table.is_some() || from.primary.xml_table.is_some() {
             let (rows, schema_cols) = match &from.primary.json_table {
                 Some(jt) => self.json_table_rows(jt, None)?,
@@ -14089,7 +14087,9 @@ fn build_srf_plan(
         } else {
             DataType::Text
         };
-        ext_cols.push(ColumnSchema::new(alloc::format!("__srf_{slot}"), ty, true));
+        let mut col = ColumnSchema::new(alloc::format!("__srf_{slot}"), ty, true);
+        crate::user_type_arrays::unnested(node, ctx.columns, ctx.catalog, &mut col);
+        ext_cols.push(col);
     }
     // v7.39 (round 743) — compile the rewritten items against the
     // EXTENDED schema. The slot columns' declared type is a per-row
