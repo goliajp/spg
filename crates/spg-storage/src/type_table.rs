@@ -13,7 +13,10 @@ use crate::{Catalog, CompositeDef, DomainDef, EnumDef};
 /// stored under its bare name; a key without a database finds this
 /// database's type, and a listing holds this database's types alone.
 #[derive(Debug, Clone)]
-pub struct TypeTable<'a, T>(&'a BTreeMap<String, T>, Option<String>);
+pub struct TypeTable<'a, T>(
+    pub(crate) &'a BTreeMap<String, T>,
+    pub(crate) Option<String>,
+);
 
 impl<'a, T> TypeTable<'a, T> {
     fn key<'k>(&self, key: &'k str) -> Cow<'k, str> {

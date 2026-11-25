@@ -194,10 +194,9 @@ pub use values::{
 pub struct EvalContext<'a> {
     pub columns: &'a [ColumnSchema],
     pub table_alias: Option<&'a str>,
-    /// v6.1.1 — bound parameters for `$N` placeholders inside the
-    /// expression tree. Empty for simple queries; populated by the
-    /// prepared-statement Execute path with Bind values converted
-    /// to `Value`. Index N (1-based per PG) hits `params[N-1]`.
+    /// v6.1.1 — bound parameters for `$N` placeholders inside the expression tree. Empty for simple
+    /// queries; populated by the prepared-statement Execute path with Bind values converted to
+    /// `Value`. Index N (1-based per PG) hits `params[N-1]`.
     pub params: &'a [Value<'static>],
     /// Session text-search config (from `SET default_text_search_config = '<name>'`). Resolved when
     /// the engine builds an `EvalContext` and consumed by the FTS function dispatcher when
@@ -261,10 +260,9 @@ pub struct EvalContext<'a> {
     /// uses it for the real time-ordered 48-bit millisecond prefix; `None`
     /// (no host clock) falls back to the deterministic anchor.
     pub clock: Option<crate::ClockFn>,
-    /// v7.38 (T24) — read-only view of the engine's transaction-version state,
-    /// so the `txid_*` / `pg_*_xact_id` / `pg_xact_status` builtins report the
-    /// real transaction ids instead of a constant stub. `None` on the scan /
-    /// join / aggregate contexts that never evaluate them.
+    /// v7.38 (T24) — read-only view of the engine's transaction-version state, so the `txid_*` /
+    /// `pg_*_xact_id` / `pg_xact_status` builtins report the real transaction ids instead of a
+    /// constant stub. `None` on the scan / join / aggregate contexts that never evaluate them.
     pub xact: Option<XactView<'a>>,
     /// v7.38 (T24) — PG's `txid_current()` ASSIGNS an id to a transaction that
     /// has none. In autocommit a read-only statement has no writer version, so
@@ -274,9 +272,8 @@ pub struct EvalContext<'a> {
     /// 9.2.0 — the expression is evaluated only to learn its result's
     /// type (see `describe_sample`): nothing with an effect may happen.
     pub(crate) typing_only: bool,
-    /// The column ranges of the row being evaluated that an outer join
-    /// filled with NULLs for a side with no match: a whole-row reference
-    /// to that side is NULL, not a row of NULLs.
+    /// The column ranges of the row being evaluated that an outer join filled with NULLs for a side
+    /// with no match: a whole-row reference to that side is NULL, not a row of NULLs.
     pub(crate) padded: core::cell::RefCell<Vec<(usize, usize)>>,
 }
 
@@ -416,9 +413,8 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// v7.39 (tz epic) — offset (µs east) of an arbitrary zone spec at
-    /// a UTC instant: fixed forms resolve statically, named zones
-    /// through the host tzdb. None = unknown zone.
+    /// v7.39 (tz epic) — offset (µs east) of an arbitrary zone spec at a UTC instant: fixed forms
+    /// resolve statically, named zones through the host tzdb. None = unknown zone.
     #[must_use]
     pub fn zone_offset_at(&self, zone: &str, utc_micros: i64) -> Option<i64> {
         if let Some((secs, _)) =
@@ -435,9 +431,8 @@ impl<'a> EvalContext<'a> {
         self.tz_offset_fn.and_then(|f| f(zone, utc_micros))
     }
 
-    /// v7.40.11 — the session zone's NAME, for the operations that need
-    /// the zone itself rather than an offset. `None` means no zone is
-    /// set, which is UTC and steps nothing.
+    /// v7.40.11 — the session zone's NAME, for the operations that need the zone itself rather than
+    /// an offset. `None` means no zone is set, which is UTC and steps nothing.
     #[must_use]
     pub fn session_zone(&self) -> Option<&str> {
         self.session_gucs
@@ -445,10 +440,9 @@ impl<'a> EvalContext<'a> {
             .map(alloc::string::String::as_str)
     }
 
-    /// v7.40.11 — a local wall clock in the session zone back to the
-    /// instant it names, with PostgreSQL's DST disambiguation. `None`
-    /// when the host has no tzdb or the zone is a fixed offset (which
-    /// the caller can handle by arithmetic).
+    /// v7.40.11 — a local wall clock in the session zone back to the instant it names, with
+    /// PostgreSQL's DST disambiguation. `None` when the host has no tzdb or the zone is a fixed
+    /// offset (which the caller can handle by arithmetic).
     #[must_use]
     pub fn session_localize(&self, local_micros: i64) -> Option<i64> {
         let zone = self.session_zone()?;
@@ -506,10 +500,9 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// v7.38 (read01 U15) — attach a per-scan `TABLESAMPLE REPEATABLE`
-    /// sampler cell. The cell (seeded lazily on first `__tsm_fract` draw)
-    /// must outlive the context and be created fresh per scan so a rescan
-    /// re-seeds and reproduces the same sample.
+    /// v7.38 (read01 U15) — attach a per-scan `TABLESAMPLE REPEATABLE` sampler cell. The cell
+    /// (seeded lazily on first `__tsm_fract` draw) must outlive the context and be created fresh
+    /// per scan so a rescan re-seeds and reproduces the same sample.
     #[must_use]
     pub const fn with_sample_rng(mut self, cell: &'a core::cell::Cell<Option<u64>>) -> Self {
         self.sample_rng = Some(cell);
@@ -2001,9 +1994,9 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
             // a domain column carries its name in a field of its own; either
             // is the user type the column is declared as
             .and_then(|col| {
-                col.user_enum_type
-                    .as_deref()
+                (col.user_enum_type.as_deref())
                     .or(col.user_domain_type.as_deref())
+                    .or(col.user_range_type.as_deref())
             }),
         _ => None,
     }
@@ -2528,6 +2521,9 @@ fn eval_cast_arm(
         // an enum takes only its labels; a NULL passes
         if let Some(en) = cat.enum_types().get(name.as_str()) {
             return apply_enum_cast(v, en, name);
+        }
+        if let Some(cast) = crate::range_user::cast(cat, name, v.clone()) {
+            return cast;
         }
         // `'(1,x)'::<composite>` parses the record text form against the
         // type's fields and a ROW value is coerced field by field
@@ -3736,6 +3732,9 @@ fn eval_function_call_inner(
         if let Some(cat) = ctx.catalog
             && let Some(shown) = crate::user_type_arrays::typeof_name(arg, ctx.columns, cat)
         {
+            return Ok(Value::text(shown));
+        }
+        if let Some(shown) = crate::range_user::shown(arg, ctx) {
             return Ok(Value::text(shown));
         }
         if let Some(en) = is_enum(arg) {
@@ -5531,6 +5530,7 @@ pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'
             spg_storage::RangeKind::Ts => "tsmultirange",
             spg_storage::RangeKind::TsTz => "tstzmultirange",
             spg_storage::RangeKind::Date => "datemultirange",
+            spg_storage::RangeKind::Sub(_) => "anymultirange",
         },
         D::Varchar(_) => "character varying",
         // `char(n)` is "character"; PG's one-byte `"char"` is another type,

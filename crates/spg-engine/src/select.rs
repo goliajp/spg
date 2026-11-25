@@ -1296,7 +1296,7 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_range" => {
-                    let (schema, rows) = crate::system_catalog::synth_pg_range();
+                    let (schema, rows) = crate::system_catalog::synth_pg_range(&catalog);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_partitioned_table" => {
@@ -3705,8 +3705,7 @@ impl Engine {
         // expand it: for each input row, evaluate the array, emit
         // one output row per element, broadcasting non-SRF
         // projections from the same input row. Multi-SRF + LCM
-        // padding stays a documented carve-out; mailrs uses
-        // single-SRF for redirect_uris.
+        // padding stays a documented carve-out; mailrs uses single-SRF for redirect_uris.
         // v7.39 (read01 round 67) — EVERY set-returning item expands, in lockstep
         // (see `expand_srf_row`); a user `RETURNS SETOF` function counts too.
         let srf_idxs = self.srf_target_idxs(&projection);
@@ -3725,8 +3724,7 @@ impl Engine {
             src_of_row = src;
         } else {
             // v7.24 (round-16 B) — select-list subqueries resolve
-            // per row (correlated-aware; plain exprs take the fast
-            // path inside).
+            // per row (correlated-aware; plain exprs take the fast path inside).
             let mut proj_memo = memoize::MemoizeCache::default();
             let pending = if fused { stmt.where_.as_ref() } else { None };
             (filtered, projected_rows) =
@@ -3768,8 +3766,7 @@ impl Engine {
                     Ok((k, keys?))
                 })
                 .collect::<Result<_, _>>()?;
-            // 9.0.1 — the collation, resolved once for this sort; see
-            // the sibling paths.
+            // 9.0.1 — the collation, resolved once for this sort; see the sibling paths.
             let order_colls = crate::orderby::order_by_collations(&order_by, &scan_ctx)?;
             indexed.sort_by(|a, b| {
                 for (idx, (ka, kb)) in a.1.iter().zip(b.1.iter()).enumerate() {
@@ -3883,8 +3880,7 @@ impl Engine {
         // `EvalContext::new` drops it and every catalog-dependent cast
         // (regclass / enum / composite / domain) silently degrades.
         let scan_ctx = self.ev_ctx(&schema_cols, Some(&alias));
-        // WHERE.
-        // without grouping or a set-returning item the WHERE runs row by row
+        // WHERE. without grouping or a set-returning item the WHERE runs row by row
         // with the projection, as PG interleaves them
         let fused = fuses_where(self, stmt);
         let mut filtered: alloc::vec::Vec<Row<'static>> = match &stmt.where_ {
@@ -3912,8 +3908,7 @@ impl Engine {
         // output all ride through `aggregate::run`.
         if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             // v7.29 — a per-query memo so correlated scalar
-            // subqueries batch-evaluate once (group map) instead of
-            // executing per group.
+            // subqueries batch-evaluate once (group map) instead of executing per group.
             let agg_memo = core::cell::RefCell::new(memoize::MemoizeCache::default());
             let agg_correlated = |e: &Expr, r: &Row<'static>, c: &EvalContext<'_>| {
                 self.eval_expr_with_correlated(e, r, c, cancel, Some(&mut agg_memo.borrow_mut()))
@@ -4001,8 +3996,7 @@ impl Engine {
             // sorted by BYTES while the same rows from a table sorted
             // by the database's collation: on `en_US.UTF-8`,
             // `SELECT x FROM (VALUES ('tj'),('t_pkey')) v(x) ORDER BY x`
-            // answered `t_pkey tj` where PostgreSQL 18.6 answers
-            // `tj t_pkey`.
+            // answered `t_pkey tj` where PostgreSQL 18.6 answers `tj t_pkey`.
             let order_colls = crate::orderby::order_by_collations(&stmt.order_by, &scan_ctx)?;
             indexed.sort_by(|a, b| {
                 for (idx, (ka, kb)) in a.1.iter().zip(b.1.iter()).enumerate() {
@@ -4079,8 +4073,7 @@ impl Engine {
             // elimination: when a LEFT JOIN's right side is referenced
             // ONLY in the ON equality and the right-side join key is
             // UNIQUE/PK, the join preserves outer cardinality exactly
-            // and contributes no values used downstream. Drop the
-            // entire join. PG does this on the
+            // and contributes no values used downstream. Drop the entire join. PG does this on the
             // `SELECT COUNT(*) FROM A LEFT JOIN B ON B.pk = A.fk` shape
             // — A's row count is what survives, B never has to be
             // touched.
@@ -10235,6 +10228,7 @@ pub(crate) struct ProjectedItem {
     pub(crate) user_enum_type: Option<String>,
     pub(crate) user_domain_type: Option<String>,
     pub(crate) user_composite_type: Option<String>,
+    pub(crate) user_range_type: Option<String>,
     /// An anonymous record's field types, as `ColumnSchema::record_fields`.
     pub(crate) record_fields: Option<alloc::vec::Vec<(u32, DataType)>>,
     /// A projected MySQL temporal column's fractional-seconds precision, which the renderer pads
@@ -10278,6 +10272,7 @@ impl ProjectedItem {
         c.user_enum_type.clone_from(&self.user_enum_type);
         c.user_domain_type.clone_from(&self.user_domain_type);
         c.user_composite_type.clone_from(&self.user_composite_type);
+        c.user_range_type.clone_from(&self.user_range_type);
         c.record_fields.clone_from(&self.record_fields);
         c.collation_name.clone_from(&self.collation_name);
         c.mysql_fsp = self.mysql_fsp;
@@ -11514,6 +11509,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_enum_type: col.user_enum_type.clone(),
                         user_domain_type: col.user_domain_type.clone(),
                         user_composite_type: col.user_composite_type.clone(),
+                        user_range_type: col.user_range_type.clone(),
                         record_fields: None,
                         mysql_fsp: col.mysql_fsp,
                         time_precision: col.time_precision,
@@ -11558,6 +11554,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_enum_type: col.user_enum_type.clone(),
                         user_domain_type: col.user_domain_type.clone(),
                         user_composite_type: col.user_composite_type.clone(),
+                        user_range_type: col.user_range_type.clone(),
                         record_fields: None,
                         mysql_fsp: col.mysql_fsp,
                         time_precision: col.time_precision,
@@ -11600,6 +11597,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_enum_type: sch.user_enum_type.clone(),
                         user_domain_type: sch.user_domain_type.clone(),
                         user_composite_type: sch.user_composite_type.clone(),
+                        user_range_type: sch.user_range_type.clone(),
                         record_fields: None,
                         mysql_fsp: sch.mysql_fsp,
                         time_precision: sch.time_precision,
@@ -11633,6 +11631,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_enum_type: user.enum_type,
                         user_domain_type: user.domain_type,
                         user_composite_type: user.composite_type,
+                        user_range_type: user.range_type,
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         time_precision: describe::sibling_type::time_precision(expr, schema_cols),
@@ -11676,6 +11675,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_enum_type: user.enum_type,
                         user_domain_type: user.domain_type,
                         user_composite_type: user.composite_type,
+                        user_range_type: user.range_type,
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         time_precision: None,

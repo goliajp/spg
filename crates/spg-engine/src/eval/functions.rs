@@ -19,6 +19,7 @@ mod object_privilege_fns;
 mod operator_call;
 mod positional_args;
 mod privilege_roles;
+mod range_construct;
 mod relation_stats;
 pub(crate) mod sql_frame;
 mod type_privilege_fns;
@@ -5499,130 +5500,7 @@ fn apply_builtin_arms(
                 "tsrange" => K::Ts,
                 _ => K::TsTz,
             };
-            let (lower_inc, upper_inc) = match args.get(2) {
-                None | Some(Value::Null) => (true, false),
-                Some(Value::Text(b)) => match b.as_ref() {
-                    "[)" => (true, false),
-                    "[]" => (true, true),
-                    "()" => (false, false),
-                    "(]" => (false, true),
-                    other => {
-                        return Err(EvalError::TypeMismatch {
-                            detail: format!("invalid range bound flags: {other:?}"),
-                        });
-                    }
-                },
-                Some(other) => {
-                    return Err(EvalError::TypeMismatch {
-                        detail: format!(
-                            "{name}() bounds must be text, got {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    });
-                }
-            };
-            let coerce = |v: &Value<'_>| -> Result<Option<Value<'static>>, EvalError> {
-                Ok(match (kind, v) {
-                    (_, Value::Null) => None,
-                    (K::Int4, Value::Int(n)) => Some(Value::Int(*n)),
-                    (K::Int4, Value::SmallInt(n)) => Some(Value::Int(i32::from(*n))),
-                    (K::Int4, Value::BigInt(n)) => Some(Value::Int(
-                        i32::try_from(*n).map_err(|_| EvalError::TypeMismatch {
-                            detail: format!("{name}(): bound out of int4 range: {n}"),
-                        })?,
-                    )),
-                    (K::Int8, Value::Int(n)) => Some(Value::BigInt(i64::from(*n))),
-                    (K::Int8, Value::SmallInt(n)) => Some(Value::BigInt(i64::from(*n))),
-                    (K::Int8, Value::BigInt(n)) => Some(Value::BigInt(*n)),
-                    (K::Num, Value::Numeric { scaled, scale, .. }) => Some(Value::Numeric {
-                        scaled: *scaled,
-                        scale: *scale,
-                     kind: spg_storage::NumericKind::Finite }),
-                    (K::Num, Value::Int(n)) => Some(Value::Numeric {
-                        scaled: i128::from(*n),
-                        scale: 0,
-                     kind: spg_storage::NumericKind::Finite }),
-                    (K::Num, Value::SmallInt(n)) => Some(Value::Numeric {
-                        scaled: i128::from(*n),
-                        scale: 0,
-                     kind: spg_storage::NumericKind::Finite }),
-                    (K::Num, Value::BigInt(n)) => Some(Value::Numeric {
-                        scaled: i128::from(*n),
-                        scale: 0,
-                     kind: spg_storage::NumericKind::Finite }),
-                    // Float literals (numrange(1.1, 2.2)) route
-                    // through the range-element text parse so the Numeric scale matches the lexeme.
-                    (K::Num, Value::Float(f)) => Some(
-                        crate::conversions::parse_range_element(
-                            &alloc::format!("{f}"),
-                            kind,
-                        )
-                        .ok_or_else(|| EvalError::TypeMismatch {
-                            detail: format!("{name}(): cannot parse bound {f}"),
-                        })?,
-                    ),
-                    (K::Date, Value::Date(d)) => Some(Value::Date(*d)),
-                    (K::Ts | K::TsTz, Value::Timestamp(t)) => Some(Value::Timestamp(*t)),
-                    (K::Ts | K::TsTz, Value::Date(d)) => {
-                        Some(Value::Timestamp(crate::conversions::date_days_to_micros(*d)))
-                    }
-                    // Text bounds reuse the range-element parser.
-                    (_, Value::Text(s)) => {
-                        Some(crate::conversions::parse_range_element(s, kind).ok_or_else(
-                            || EvalError::TypeMismatch {
-                                detail: format!("{name}(): cannot parse bound {s:?}"),
-                            },
-                        )?)
-                    }
-                    (_, other) => {
-                        return Err(EvalError::TypeMismatch {
-                            detail: format!(
-                                "{name}(): bound type {} doesn't match the range",
-                                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                            ),
-                        });
-                    }
-                })
-            };
-            let lower = coerce(&args[0])?;
-            let upper = coerce(&args[1])?;
-            // v7.39 (read01 rangetypes.c) — PG rejects misordered bounds
-            // before canonicalization (int4range(5,1) errors, 22000).
-            if crate::conversions::range_bounds_misordered(&lower, &upper) {
-                return Err(EvalError::TypeMismatch {
-                    detail: "range lower bound must be less than or equal to \
-                             range upper bound"
-                        .into(),
-                });
-            }
-            // Canonicalize (infinite→exclusive + discrete `[)` fold) via the
-            // shared helper so the constructors and the `'…'::int4range`
-            // text-input path agree — `int4range(1,3,'[]')` is `[1,4)`.
-            let (lower, upper, lower_inc, upper_inc, empty) =
-                crate::conversions::canonicalize_range_bounds(
-                    kind, lower, upper, lower_inc, upper_inc,
-                )
-                .ok_or_else(|| EvalError::TypeMismatch {
-                    detail: format!("{name}(): range bound overflow while canonicalizing"),
-                })?;
-            if empty {
-                return Ok(Value::Range {
-                    kind,
-                    lower: None,
-                    upper: None,
-                    lower_inc: false,
-                    upper_inc: false,
-                    empty: true,
-                });
-            }
-            Ok(Value::Range {
-                kind,
-                lower: lower.map(alloc::boxed::Box::new),
-                upper: upper.map(alloc::boxed::Box::new),
-                lower_inc,
-                upper_inc,
-                empty: false,
-            })
+            range_construct::range(name, kind, args)
         }
         // v7.37.17 (17.6 siblings) — multirange constructor
         // functions: variadic over ranges of the matching kind.
@@ -5651,51 +5529,7 @@ fn apply_builtin_arms(
                 },
                 _ => K::TsTz,
             };
-            let mut ranges: alloc::vec::Vec<spg_storage::RangeSpan> = alloc::vec::Vec::new();
-            for arg in args {
-                match arg {
-                    Value::Null => return Ok(Value::Null),
-                    Value::Range {
-                        kind: rk,
-                        lower,
-                        upper,
-                        lower_inc,
-                        upper_inc,
-                        empty,
-                    } => {
-                        if *rk != kind {
-                            return Err(EvalError::TypeMismatch {
-                                detail: format!(
-                                    "{name}(): range kind {rk:?} doesn't match {kind:?}"
-                                ),
-                            });
-                        }
-                        if *empty {
-                            continue;
-                        }
-                        ranges.push(spg_storage::RangeSpan {
-                            lower: lower.clone(),
-                            upper: upper.clone(),
-                            lower_inc: *lower_inc,
-                            upper_inc: *upper_inc,
-                            empty: false,
-                        });
-                    }
-                    other => {
-                        return Err(EvalError::TypeMismatch {
-                            detail: format!(
-                                "{name}() arguments must be ranges, got {}",
-                                crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                            ),
-                        });
-                    }
-                }
-            }
-            // PG normalizes multirange members: sort + merge overlapping /
-            // adjacent spans + drop empty, so overlapping inputs collapse
-            // (`int4range(1,5),int4range(4,8)` → `{[1,8)}`).
-            let ranges = super::binop::normalize_multirange_spans(kind, &ranges);
-            Ok(Value::Multirange { kind, ranges })
+            range_construct::multirange(name, kind, args)
         }
         // v7.37.17 (17.6 siblings) — generate_subscripts(arr, dim
         // [, reverse]) scalar surface: returns the valid subscripts
@@ -15938,6 +15772,7 @@ fn apply_builtin_arms(
                     })
                 })
                 .or_else(|| crate::system_catalog::row_types::row_type_name(ctx.catalog?, oid))
+                .or_else(|| crate::reg_names::user_type(ctx.catalog?, oid))
                 .or_else(|| crate::system_catalog::builtin_type_name(oid))
             else {
                 // no type at all (a dropped column's) is `-`; an oid nothing has, `???`
@@ -17349,7 +17184,8 @@ fn apply_builtin_arms(
                 if matches!(args[0], Value::Null) || matches!(args[1], Value::Null) {
                     return Ok(Value::Null);
                 }
-                if let Some(v) = super::binop::range_merge_pair(&args[0], &args[1]) {
+                let (a, b) = crate::range_user::alike(&args[0], &args[1])?;
+                if let Some(v) = super::binop::range_merge_pair(&a, &b) {
                     return Ok(v);
                 }
             }
@@ -17820,6 +17656,9 @@ fn apply_builtin_arms(
             // A user-defined function, then a built-in operator's function.
             if let Some(v) = user_call::call(name, args, ctx)? {
                 return Ok(v);
+            }
+            if let Some(v) = range_construct::user(name, args, ctx) {
+                return v;
             }
             if let Some(v) = operator_call::call(name, args)? {
                 return Ok(v);

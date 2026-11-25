@@ -3510,8 +3510,7 @@ fn accumulate_groups(
             continue;
         }
         // Fast key: bound positions + no ci folding -> encode
-        // straight from borrowed cells; group_vals materialise
-        // only when the group is NEW.
+        // straight from borrowed cells; group_vals materialise only when the group is NEW.
         if all_groups_bound && ci_positions.is_empty() {
             // v7.37.x — single-Text fast path uses the raw text as the
             // map key (no encode_one's `S<text>|` prefix/suffix push,
@@ -3545,8 +3544,7 @@ fn accumulate_groups(
                     _ => {
                         // Schema says Text but value is something else
                         // (coercion edge case). Fall back to the encoded
-                        // path for correctness — same logic as the
-                        // non-single-Text branch below.
+                        // path for correctness — same logic as the non-single-Text branch below.
                         refs.clear();
                         refs.push(v);
                         encode_key_refs_into_in(&refs, &mut keybuf_s, mysql_fold_groups);
@@ -3743,8 +3741,7 @@ fn accumulate_groups(
                 };
                 // v7.33 (array_agg argmax) — first_ordered: keep only the
                 // running first-by-order element (strict-less replacement
-                // = ties keep the earliest row, matching the stable-sort
-                // `[1]`), no array build.
+                // = ties keep the earliest row, matching the stable-sort `[1]`), no array build.
                 if spec.first_ordered {
                     if let Some(keys) = order_keys {
                         let st = &mut entry.1[i];
@@ -4170,6 +4167,9 @@ fn build_synth_schema(
             col.user_domain_type.clone_from(&src.user_domain_type);
             col.user_composite_type.clone_from(&src.user_composite_type);
         }
+        col.user_range_type = (agg_specs.get(i).zip(catalog)).and_then(|(s, cat)| {
+            crate::range_user::agg_type(&s.name, s.arg.as_ref()?, schema_cols, cat)
+        });
         synth_schema.push(col);
     }
     Ok(synth_schema)

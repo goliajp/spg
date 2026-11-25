@@ -8,8 +8,7 @@
 //! These are business-agnostic value math — no `EvalContext` or `Row`
 //! entanglement. The calendar primitives they lean on (`civil_from_days`,
 //! `add_months_to_civil`, `days_from_civil`) and the central
-//! `value_to_text` renderer stay in `eval.rs` and are reached via
-//! `use super::`.
+//! `value_to_text` renderer stay in `eval.rs` and are reached via `use super::`.
 
 use alloc::format;
 use alloc::string::ToString;
@@ -6683,6 +6682,7 @@ fn range_type_name(kind: spg_storage::RangeKind) -> &'static str {
         K::Ts => "tsrange",
         K::TsTz => "tstzrange",
         K::Date => "daterange",
+        K::Sub(_) => "anyrange",
     }
 }
 

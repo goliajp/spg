@@ -102,9 +102,13 @@ impl Engine {
                 .user_type_key(name)
                 .unwrap_or_else(|| spg_sql::namespace::unreached_key(name));
             let cat = self.active_catalog();
+            if let Some((def, true)) = cat.range_type_of(&key) {
+                return Err(super::range_type::required_by(&key, &def.name, cat));
+            }
             if !cat.enum_types().contains_key(&key)
                 && !cat.composite_types().contains_key(&key)
                 && !cat.domain_types().contains_key(&key)
+                && cat.range_type_of(&key).is_none()
             {
                 self.type_target_missing(&key, if_exists)?;
                 continue;
@@ -120,11 +124,10 @@ impl Engine {
         })
     }
 
-    /// Refuse the drop while anything uses the type, or with CASCADE take
-    /// every use along: through domains built on it, whose own uses go
-    /// too, and the functions taking or returning it. `kind` is what owns
-    /// the type, a table's or view's row type being dropped with it.
-    /// The refusal's line for each use of the type `key`, as
+    /// Refuse the drop while anything uses the type, or with CASCADE take every use along: through
+    /// domains built on it, whose own uses go too, and the functions taking or returning it. `kind`
+    /// is what owns the type, a table's or view's row type being dropped with it. The refusal's
+    /// line for each use of the type `key`, as
     /// [`Self::settle_type_uses`] words them.
     pub(crate) fn type_use_lines(&self, key: &str, gone: &[String]) -> Vec<String> {
         let mut uses: Vec<(Dependent, String)> = Vec::new();
@@ -262,6 +265,9 @@ impl Engine {
         }
         if cat.drop_domain_type(key) {
             cat.clear_object_owner(NonTableKind::DomainType, key);
+        }
+        if cat.drop_range_type(key) {
+            cat.clear_object_owner(NonTableKind::RangeType, key);
         }
     }
 }

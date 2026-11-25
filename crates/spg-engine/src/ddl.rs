@@ -48,6 +48,7 @@ mod sequence_drop;
 mod text_keys;
 pub(crate) use sequence_drop::shown_relation;
 pub(crate) mod extension_names;
+pub(crate) mod range_type;
 mod set_schema;
 mod shared_serials;
 mod statistics_ext;
@@ -190,9 +191,8 @@ fn duplicate_column_message(name: &str, mysql: bool) -> alloc::string::String {
 ///
 /// The qualifier is not consulted: a view over `t` that names `a` reads
 /// `t.a` unless another relation in its FROM also has an `a`, and in
-/// that case refusing the drop is the safe answer — PostgreSQL's own
-/// dependency is recorded per column of per relation, and SPG's
-/// approximation may only be WIDER, never narrower.
+/// that case refusing the drop is the safe answer — PostgreSQL's own dependency is recorded per
+/// column of per relation, and SPG's approximation may only be WIDER, never narrower.
 ///
 /// A surviving `*` counts as reading everything.
 fn select_reads_column(sel: &spg_sql::ast::SelectStatement, column: &str) -> bool {

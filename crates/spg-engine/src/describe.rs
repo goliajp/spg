@@ -491,6 +491,7 @@ fn describe_select_items(
                     collation_name,
                     collation_oid,
                     user_composite_type: user.composite_type,
+                    user_range_type: user.range_type,
                     acl: alloc::vec::Vec::new(),
                     name,
                     ty: user.stored_as.unwrap_or(desc.ty),
@@ -1576,8 +1577,7 @@ fn function_return_shape(
                     precision: 0,
                     scale: 0,
                 },
-                // real averages as double precision, unlike sum, which
-                // stays real.
+                // real averages as double precision, unlike sum, which stays real.
                 DataType::Real => DataType::Float,
                 other => other,
             };

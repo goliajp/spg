@@ -21,6 +21,7 @@ pub(crate) mod object_address;
 mod partition_bounds;
 mod partition_constraint;
 mod partitioned;
+mod range_type_rows;
 mod type_io_rows;
 pub(crate) use databases::{current_database_oid, database_oid, databases, subscription_oid};
 pub(crate) use monitoring_views::{
@@ -1057,8 +1058,7 @@ pub(crate) fn synth_information_schema_tables(
 /// SQL-standard view listing every schema in the catalog. SPG
 /// is single-schema (`public`); pg_catalog + information_schema
 /// also list as standard PG namespaces. dump/migration tools
-/// (Liquibase, Flyway) query this at start-up to validate the
-/// target connection.
+/// (Liquibase, Flyway) query this at start-up to validate the target connection.
 pub(crate) fn synth_information_schema_schemata(
     cat: &Catalog,
     mysql: bool,
@@ -1157,8 +1157,7 @@ pub(crate) fn synth_information_schema_schemata(
 /// v7.37.24 (24.9) — synthesise `information_schema.views`.
 /// PG-standard surface listing every view. SPG's view storage
 /// keeps the view definition on the catalog; this surfaces the
-/// `view_definition` (SQL text) per row, which is what pgAdmin
-/// and ORM introspection tools consume.
+/// `view_definition` (SQL text) per row, which is what pgAdmin and ORM introspection tools consume.
 pub(crate) fn synth_information_schema_views(
     cat: &Catalog,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
@@ -1238,8 +1237,7 @@ pub(crate) fn synth_information_schema_views(
 /// v7.37.22 (22.21) — synthesise `pg_catalog.pg_stat_progress_create_index`.
 /// PG's per-CREATE-INDEX-in-progress view. SPG's CREATE INDEX
 /// is synchronous and finishes inside the wire path; the view
-/// shape-stable empties so monitoring queries match PG's
-/// "no active build" case.
+/// shape-stable empties so monitoring queries match PG's "no active build" case.
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
 /// relation's columns without building its rows. The rows and the
 /// columns come from one place, so `pg_attribute` cannot describe
@@ -1867,8 +1865,7 @@ pub(crate) fn synth_pg_policy(
                 p.roles
                     .iter()
                     .map(|r| {
-                        // PUBLIC is 0 on PostgreSQL, whichever way it
-                        // was spelled.
+                        // PUBLIC is 0 on PostgreSQL, whichever way it was spelled.
                         Some(if r.eq_ignore_ascii_case("public") {
                             0
                         } else {
@@ -2166,8 +2163,7 @@ pub(crate) fn synth_pg_statistic(
 /// empty so monitoring `SELECT funcname FROM
 /// pg_stat_user_functions WHERE calls > 100` queries return
 /// no rows (vs returning a parse error). Per-function wiring
-/// lands when PL/pgSQL (v7.37.20) ships and the call-site
-/// counter exists.
+/// lands when PL/pgSQL (v7.37.20) ships and the call-site counter exists.
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
 /// relation's columns without building its rows. The rows and the
 /// columns come from one place, so `pg_attribute` cannot describe
@@ -2239,8 +2235,7 @@ pub(crate) const fn am_name_of_oid(oid: i64) -> &'static str {
 /// FK to learn how to query an index also read it. SPG ships
 /// 2 AMs today: `heap` (the table AM) and `btree` (the only
 /// real index AM; nsw / bloom / brin live as engine-private
-/// index kinds — they surface as `btree` via pg_class to keep
-/// the join shape stable).
+/// index kinds — they surface as `btree` via pg_class to keep the join shape stable).
 /// 9.0.0 — an access method's `amhandler`, as a `regproc`. Every one
 /// read `-` (oid 0), where PostgreSQL 18.6 names `bthandler`,
 /// `ginhandler` and the rest — the same gap `pg_type`'s I/O columns
@@ -2318,8 +2313,7 @@ pub(crate) fn synth_pg_am(_cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static
 /// (`default` / `C` / `POSIX`); the view shape lets monitoring
 /// queries and pg_dump's COLLATE-restoration query resolve.
 ///
-/// It lists three rows
-/// where PG lists 880, so a client that looks a collation up by
+/// It lists three rows where PG lists 880, so a client that looks a collation up by
 /// name is told it does not exist while the engine performs it.
 /// That is the same disagreement `pg_settings` had, recorded
 /// rather than fixed here: PG's set is its host's locales, and
@@ -2346,8 +2340,7 @@ pub(crate) fn synth_pg_collation(
         ColumnSchema::new("collicurules", DataType::Text, true),
         ColumnSchema::new("collversion", DataType::Text, true),
     ];
-    // v7.38.18 (G1) — every collation PG 18.4 publishes that this build
-    // can actually perform.
+    // v7.38.18 (G1) — every collation PG 18.4 publishes that this build can actually perform.
     // Three rows stood here, and a column declared `COLLATE
     // "en_US.utf8"` therefore worked while the catalogue said the
     // collation did not exist — the same disagreement `pg_settings` had. The candidate list is
@@ -2390,8 +2383,7 @@ pub(crate) fn synth_pg_collation(
 /// PG monitoring tools poll this single-row view to track WAL
 /// archival progress. SPG uses in-process WAL pubsub (see
 /// 21.14 carve-out in v7.37.x-complete-roadmap.md), so the
-/// archive-side counters stay 0; the view ships shape-stable
-/// so dashboards keep parsing.
+/// archive-side counters stay 0; the view ships shape-stable so dashboards keep parsing.
 ///
 /// PG-canonical columns:
 ///   * archived_count (BigInt) — successfully archived files
@@ -3222,8 +3214,7 @@ pub(crate) const OID_TRIGGER_BASE: i64 = 600_000;
 /// `100001` where PG prints `ix1` cannot match the two up.
 ///
 /// Deliberately mirrors `relation_oid`'s walks step for step, in the same
-/// order over the same lists, so the two cannot disagree about which oid
-/// belongs to which relation.
+/// order over the same lists, so the two cannot disagree about which oid belongs to which relation.
 /// v7.39 (round 518) — is this one of the built-in type oids? The
 /// visibility probes ask before answering, as PG does.
 pub(crate) fn builtin_type_oid_exists(oid: i64) -> bool {
@@ -5406,6 +5397,14 @@ pub(crate) fn synth_pg_type(
             &name,
         ));
     }
+    let finish = |r, key: &str, range: &str| {
+        owned(
+            into_public(r, key),
+            spg_storage::NonTableKind::RangeType,
+            range,
+        )
+    };
+    range_type_rows::push_type_rows(cat, &schema, &mut rows, &build_row, &finish);
     let ext_owner = |ext: &str| roles.owner_oid(cat.extension_owner(ext));
     extension_types::push_rows(cat, &schema, ext_owner, &mut rows);
     type_io_rows::complete(&schema, &mut rows);
@@ -8488,7 +8487,7 @@ pub(crate) fn pg_range_schema() -> Vec<ColumnSchema> {
     ]
 }
 
-pub(crate) fn synth_pg_range() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+pub(crate) fn synth_pg_range(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = pg_range_schema();
     // PostgreSQL 18.6's own rows: range, subtype, multirange, subtype
     // opclass, canonical function, subdiff function
@@ -8524,7 +8523,7 @@ pub(crate) fn synth_pg_range() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
         ),
     ];
     let proc = |(oid, name): (i64, &str)| Value::RegProc(oid, name.into());
-    let rows = RANGES
+    let mut rows: Vec<Row<'static>> = RANGES
         .iter()
         .map(|&(rng, sub, multi, opc, canonical, subdiff)| {
             Row::new(alloc::vec![
@@ -8538,6 +8537,7 @@ pub(crate) fn synth_pg_range() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
             ])
         })
         .collect();
+    rows.extend(range_type_rows::pg_range_rows(cat));
     (schema, rows)
 }
 

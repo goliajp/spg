@@ -1,9 +1,8 @@
 //! AST for the PG-dialect subset SPG accepts in v0.2.
 //!
 //! `Display` is implemented so that for any AST `a` produced by [`crate::parser`],
-//! re-parsing `format!("{a}")` yields a structurally equal AST. Binary and
-//! unary operators always emit parentheses to remove any precedence
-//! ambiguity — round-trip safety wins over prettiness.
+//! re-parsing `format!("{a}")` yields a structurally equal AST. Binary and unary operators always
+//! emit parentheses to remove any precedence ambiguity — round-trip safety wins over prettiness.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -25,11 +24,13 @@ mod literal_display;
 pub mod plpgsql_cursor;
 mod row_compare;
 pub use row_compare::{ROW_STAR, is_row_star, row_comparison};
+mod range_type;
 mod sql_syntax_display;
 mod table_ref_display;
 mod xml_display;
 mod xml_table;
 use literal_display::interval_text;
+pub use range_type::RangeTypeOptions;
 mod maintain;
 mod objects;
 mod operator;
@@ -150,9 +151,8 @@ pub struct CopyOptions {
     pub freeze: bool,
 }
 
-/// Renders the parenthesised option list, `WITH (…)` included, or
-/// nothing when every option is at its default — the spelling the parser
-/// reads back into an equal value.
+/// Renders the parenthesised option list, `WITH (…)` included, or nothing when every option is at
+/// its default — the spelling the parser reads back into an equal value.
 impl fmt::Display for CopyOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let quoted = |s: &str| format!("'{}'", s.replace('\'', "''"));
@@ -409,9 +409,8 @@ impl TableLockMode {
     }
 }
 
-/// v7.39 (round 696) — which operand a [`Statement::ValidateOnly`] names,
-/// and therefore which catalog answers whether it exists.
-/// What `… OWNED BY` does with the roles' objects.
+/// v7.39 (round 696) — which operand a [`Statement::ValidateOnly`] names, and therefore which
+/// catalog answers whether it exists. What `… OWNED BY` does with the roles' objects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OwnedAction {
     /// Give them to this role.
@@ -497,9 +496,8 @@ pub enum Statement {
         cascade: bool,
     },
     /// `CREATE [OR REPLACE] AGGREGATE name(args) (attr = value, …)`, or the
-    /// old `name (BASETYPE = t, …)`. `args` is `None` for `*`; `order_by`
-    /// holds an ordered-set aggregate's aggregated arguments. Attribute
-    /// keys are folded; a flag has no value.
+    /// old `name (BASETYPE = t, …)`. `args` is `None` for `*`; `order_by` holds an ordered-set
+    /// aggregate's aggregated arguments. Attribute keys are folded; a flag has no value.
     CreateAggregate {
         name: String,
         or_replace: bool,
@@ -650,10 +648,9 @@ pub enum Statement {
         names: Vec<String>,
         if_exists: bool,
         /// 9.0.0 — `CASCADE` takes the dependent views with the table.
-        /// The keyword was parsed and thrown away, and nothing depended
-        /// on a table anyway: `DROP TABLE t` succeeded while a view read
-        /// it, leaving the view broken, where PostgreSQL 18.6 refuses
-        /// with `cannot drop table t because other objects depend on it`.
+        /// The keyword was parsed and thrown away, and nothing depended on a table anyway: `DROP
+        /// TABLE t` succeeded while a view read it, leaving the view broken, where PostgreSQL 18.6
+        /// refuses with `cannot drop table t because other objects depend on it`.
         cascade: bool,
     },
     /// v7.14.0 — `DROP INDEX [IF EXISTS] name`. Removes the
@@ -1287,6 +1284,8 @@ pub enum TypeKind {
         /// the inner record never became a record.
         field_user_types: Vec<Option<String>>,
     },
+    /// `AS RANGE (subtype = …, …)`.
+    Range(RangeTypeOptions),
 }
 
 /// v7.12.1 — payload of a SET right-hand side. PG syntax accepts
@@ -7152,6 +7151,7 @@ impl fmt::Display for CreateTypeStatement {
                 }
                 f.write_str(")")
             }
+            TypeKind::Range(options) => write!(f, "{options}"),
         }
     }
 }

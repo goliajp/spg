@@ -78,6 +78,10 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 if spg_engine::eval::vector_text::sqlstate(bare_msg).is_some() {
                     return literals::vector_input_position(sql, bare_msg);
                 }
+                // misordered bounds sit under the range literal that has them
+                if bare_msg == "range lower bound must be less than or equal to range upper bound" {
+                    return literals::range_literal_holding(sql, None);
+                }
                 let input_type = bare_msg
                     .strip_prefix("invalid input syntax for type ")
                     .and_then(|r| r.split_once(':'))
@@ -100,8 +104,12 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .and_then(|rest| rest.split('"').nth(1))
                 {
                     // or an element of an array literal (`'{1,zzz}'`)
-                    let at = spg_sql::parser::string_literal_position(sql, PG, v)
-                        .or_else(|| array_literal_holding(sql, v))?;
+                    let Some(at) = spg_sql::parser::string_literal_position(sql, PG, v)
+                        .or_else(|| array_literal_holding(sql, v))
+                    else {
+                        // a bound of a range literal, which its range type reads
+                        return literals::range_literal_holding(sql, Some(v));
+                    };
                     // a literal read as another type converted later, at run
                     // time, where PostgreSQL has no position
                     return match input_type {
@@ -109,18 +117,8 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                         _ => Some(at),
                     };
                 }
-                // a zone a timestamp literal names, lowercased: under that
-                // literal (AT TIME ZONE's keeps its case and has no caret)
-                if let Some(zone) = bare_msg
-                    .strip_prefix("time zone \"")
-                    .and_then(|r| r.strip_suffix("\" not recognized"))
-                {
-                    let names = |lit: &str| {
-                        lit.trim_end()
-                            .rsplit_once(' ')
-                            .is_some_and(|(_, z)| z.to_ascii_lowercase() == zone)
-                    };
-                    return spg_sql::parser::string_literal_position_where(sql, PG, names);
+                if let Some(zone) = literals::unrecognized_zone(bare_msg) {
+                    return literals::zone_literal(sql, zone);
                 }
                 // A reg* literal that names no single object: the caret is
                 // under the literal (`'abs'::regproc`, `'+'::regoper`).

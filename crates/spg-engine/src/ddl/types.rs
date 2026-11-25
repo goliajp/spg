@@ -30,6 +30,7 @@ impl Engine {
         // catalog registry (composite_types), parallel to enum_types
         // / domain_types. ENUM stays in enum_types as before.
         match s.kind {
+            spg_sql::ast::TypeKind::Range(o) => return self.exec_create_range_type(s.name, o),
             spg_sql::ast::TypeKind::Enum { labels } => {
                 if labels.is_empty() {
                     return Err(EngineError::Unsupported(
@@ -165,6 +166,7 @@ pub(crate) fn type_name_taken(cat: &spg_storage::Catalog, key: &str) -> bool {
         || cat.composite_types().contains_key(key)
         || cat.enum_types().contains_key(key)
         || cat.domain_types().contains_key(key)
+        || cat.range_type_of(key).is_some()
 }
 
 pub(crate) fn type_exists(key: &str) -> EngineError {

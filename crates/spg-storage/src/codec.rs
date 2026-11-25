@@ -55,6 +55,7 @@ pub(crate) fn deserialize_table(
             auto_increment,
             user_enum_type: None,
             user_composite_type: None,
+            user_range_type: None,
             acl: alloc::vec::Vec::new(),
             user_domain_type: None,
             on_update_runtime: None,
@@ -294,8 +295,7 @@ pub(crate) fn deserialize_table(
     }
     // v7.17.0 Phase 4.4 — per-table is_unsigned appendix
     // (FILE_VERSION 35+). Sparse: only UNSIGNED columns land.
-    // v34-and-below readers leave every column at
-    // `is_unsigned = false`.
+    // v34-and-below readers leave every column at `is_unsigned = false`.
     if version >= 35 {
         let binding_count = cur.read_u16()? as usize;
         for _ in 0..binding_count {

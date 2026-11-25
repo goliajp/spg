@@ -827,7 +827,8 @@ pub(crate) fn canonicalize_range_bounds(
 /// input, mapping to PG's distinct errors (22P02 malformed vs 22000
 /// misordered bounds).
 pub(crate) enum RangeParseError {
-    Malformed,
+    /// with the DETAIL PostgreSQL gives
+    Malformed(&'static str),
     Misordered,
     /// v7.39 (round 256) — the bracket/comma STRUCTURE parsed, but a
     /// bound is not a value of the element type. PG reports the
@@ -847,6 +848,9 @@ fn range_element_type_name(kind: spg_storage::RangeKind) -> &'static str {
         spg_storage::RangeKind::Ts => "timestamp",
         spg_storage::RangeKind::TsTz => "timestamp with time zone",
         spg_storage::RangeKind::Date => "date",
+        spg_storage::RangeKind::Sub(s) => {
+            crate::eval::pg_typeof_name_for_datatype(s.element()).unwrap_or("text")
+        }
     }
 }
 
@@ -866,8 +870,9 @@ pub(crate) fn parse_range_str(
     s: &str,
     kind: spg_storage::RangeKind,
 ) -> Result<Value<'static>, RangeParseError> {
-    let s = s.trim();
-    if s.eq_ignore_ascii_case("empty") {
+    let Some(((lower_inc, lo_text), (up_text, upper_inc))) =
+        crate::range_user::scan(s).map_err(RangeParseError::Malformed)?
+    else {
         return Ok(Value::Range {
             kind,
             lower: None,
@@ -876,39 +881,15 @@ pub(crate) fn parse_range_str(
             upper_inc: false,
             empty: true,
         });
-    }
-    let bytes = s.as_bytes();
-    if bytes.len() < 3 {
-        return Err(RangeParseError::Malformed);
-    }
-    let lower_inc = match bytes[0] {
-        b'[' => true,
-        b'(' => false,
-        _ => return Err(RangeParseError::Malformed),
     };
-    let upper_inc = match bytes[bytes.len() - 1] {
-        b']' => true,
-        b')' => false,
-        _ => return Err(RangeParseError::Malformed),
+    // a bound is named in an error as its text without quotes
+    let parse = |raw: &str| {
+        let bad = || RangeParseError::BadElement(crate::range_user::unquote(raw.trim()));
+        (!raw.is_empty())
+            .then(|| parse_range_element(raw, kind).ok_or_else(bad))
+            .transpose()
     };
-    let inner = &s[1..s.len() - 1];
-    let (lo_text, up_text) = inner.split_once(',').ok_or(RangeParseError::Malformed)?;
-    let lower = if lo_text.is_empty() {
-        None
-    } else {
-        Some(
-            parse_range_element(lo_text, kind)
-                .ok_or_else(|| RangeParseError::BadElement(lo_text.trim().into()))?,
-        )
-    };
-    let upper = if up_text.is_empty() {
-        None
-    } else {
-        Some(
-            parse_range_element(up_text, kind)
-                .ok_or_else(|| RangeParseError::BadElement(up_text.trim().into()))?,
-        )
-    };
+    let (lower, upper) = (parse(lo_text)?, parse(up_text)?);
     // v7.39 (read01 rangetypes.c) — PG rejects misordered bounds before
     // canonicalization ('[3,1]'::int4range).
     if range_bounds_misordered(&lower, &upper) {
@@ -918,7 +899,7 @@ pub(crate) fn parse_range_str(
     // input agrees with the constructor functions.
     let (lower, upper, lower_inc, upper_inc, empty) =
         canonicalize_range_bounds(kind, lower, upper, lower_inc, upper_inc)
-            .ok_or(RangeParseError::Malformed)?;
+            .ok_or(RangeParseError::Malformed(""))?;
     Ok(Value::Range {
         kind,
         lower: lower.map(alloc::boxed::Box::new),
@@ -1091,9 +1072,11 @@ pub(crate) fn parse_range_element(
     text: &str,
     kind: spg_storage::RangeKind,
 ) -> Option<Value<'static>> {
+    let raw = text;
     let text = text.trim().trim_matches('"');
     use spg_storage::RangeKind as K;
     match kind {
+        K::Sub(s) => crate::range_user::parse_bound(raw, s),
         K::Int4 => text.parse::<i32>().ok().map(Value::Int),
         K::Int8 => text.parse::<i64>().ok().map(Value::BigInt),
         K::Num => {
@@ -1163,7 +1146,8 @@ pub(crate) fn format_range_str(v: &Value) -> alloc::string::String {
         let base = format_range_element(v);
         // 9.2.0 — not on an infinity, which has no zone: it read back `infinity+00`, which
         // PostgreSQL 18 never writes and SPG's own input could not parse (it overflowed).
-        if matches!(kind, spg_storage::RangeKind::TsTz)
+        let zoned = spg_storage::RangeKind::Sub(spg_storage::RangeSub::Timestamptz);
+        if (matches!(kind, spg_storage::RangeKind::TsTz) || *kind == zoned)
             && matches!(v, Value::Timestamp(t) if *t != i64::MAX && *t != i64::MIN)
         {
             alloc::format!("{base}+00")
@@ -1200,8 +1184,9 @@ fn quote_range_bound(s: &str) -> alloc::string::String {
     let mut out = alloc::string::String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
+        // a quote is doubled and a backslash escaped, as `range_out` writes them
         if c == '"' || c == '\\' {
-            out.push('\\');
+            out.push(c);
         }
         out.push(c);
     }
@@ -1941,7 +1926,7 @@ pub(crate) fn format_range_element(v: &Value) -> alloc::string::String {
             scale,
             kind,
         } => crate::eval::format_numeric_kind(*kind, *scaled, *scale),
-        other => alloc::format!("{other:?}"),
+        other => crate::eval::value_to_text(other),
     }
 }
 
@@ -4971,9 +4956,13 @@ pub(crate) fn coerce_value(
                     ),
                 }));
             }
-            Err(RangeParseError::Malformed) => {
+            Err(RangeParseError::Malformed(why)) => {
+                let why = match why {
+                    "" => alloc::string::String::new(),
+                    why => alloc::format!("\nDETAIL:  {why}"),
+                };
                 return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!("malformed range literal: \"{s}\""),
+                    detail: alloc::format!("malformed range literal: \"{s}\"{why}"),
                 }));
             }
             Err(RangeParseError::BadElement(bad)) => {

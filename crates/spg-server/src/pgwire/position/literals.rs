@@ -18,6 +18,36 @@ pub(super) fn array_literal_holding(sql: &str, v: &str) -> Option<usize> {
     spg_sql::parser::string_literal_position_where(sql, spg_sql::lexer::Dialect::PG, holds)
 }
 
+/// The zone a `time zone "…" not recognized` refusal names.
+pub(super) fn unrecognized_zone(msg: &str) -> Option<&str> {
+    msg.strip_prefix("time zone \"")
+        .and_then(|r| r.strip_suffix("\" not recognized"))
+}
+
+/// A zone a timestamp literal names, lowercased: under that literal (AT TIME
+/// ZONE's keeps its case and has no caret).
+pub(super) fn zone_literal(sql: &str, zone: &str) -> Option<usize> {
+    let names = |lit: &str| {
+        lit.trim_end()
+            .rsplit_once(' ')
+            .is_some_and(|(_, z)| z.to_ascii_lowercase() == zone)
+    };
+    spg_sql::parser::string_literal_position_where(sql, spg_sql::lexer::Dialect::PG, names)
+}
+
+/// The first range literal: one bound `v` when given, else any.
+pub(super) fn range_literal_holding(sql: &str, v: Option<&str>) -> Option<usize> {
+    let holds = |l: &str| {
+        let l = l.trim();
+        let inner = l
+            .strip_prefix(['[', '('])
+            .and_then(|l| l.strip_suffix([']', ')']));
+        let bound = |b: &str| v.is_none_or(|v| b.trim().trim_matches('"') == v);
+        inner.is_some_and(|i| i.split(',').any(bound))
+    };
+    spg_sql::parser::string_literal_position_where(sql, spg_sql::lexer::Dialect::PG, holds)
+}
+
 fn reg_cast_literal_where(sql: &str, pick: &dyn Fn(&str) -> bool) -> Option<usize> {
     use spg_sql::lexer::Token;
     let (tokens, offsets) =

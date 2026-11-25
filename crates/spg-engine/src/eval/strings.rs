@@ -154,8 +154,7 @@ pub(super) fn string_left_right(
 /// truncate keeping the LEFT side (both lpad and rpad agree with
 /// PG here). When shorter, pad with `fill` (default SPACE) cycling
 /// for multi-char fills, on the appropriate side. Empty fill +
-/// needs padding → returns input verbatim (potentially
-/// truncated). NULL on any arg → NULL.
+/// needs padding → returns input verbatim (potentially truncated). NULL on any arg → NULL.
 pub(super) fn string_pad(
     args: &[Value<'_>],
     is_left: bool,
@@ -199,8 +198,7 @@ pub(super) fn string_pad(
     let target = target as usize;
     let s_len = s.chars().count();
     if s_len >= target {
-        // Truncate from the right (PG keeps LEFT side for both
-        // lpad and rpad).
+        // Truncate from the right (PG keeps LEFT side for both lpad and rpad).
         let end = s.char_indices().nth(target).map_or(s.len(), |(i, _)| i);
         return Ok(Value::text(alloc::string::String::from(&s[..end])));
     }
@@ -649,6 +647,7 @@ pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
             spg_storage::RangeKind::Ts => "tsmultirange",
             spg_storage::RangeKind::TsTz => "tstzmultirange",
             spg_storage::RangeKind::Date => "datemultirange",
+            spg_storage::RangeKind::Sub(_) => "anymultirange",
         },
         Value::Range { kind, .. } => match kind {
             spg_storage::RangeKind::Int4 => "int4range",
@@ -657,6 +656,7 @@ pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
             spg_storage::RangeKind::Ts => "tsrange",
             spg_storage::RangeKind::TsTz => "tstzrange",
             spg_storage::RangeKind::Date => "daterange",
+            spg_storage::RangeKind::Sub(_) => "anyrange",
         },
         Value::BoolArray(_) => "boolean[]",
         Value::DateArray(_) => "date[]",

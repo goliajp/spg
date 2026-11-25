@@ -209,10 +209,9 @@ pub(crate) fn info_column_row_in(
     };
     // An enum or composite column is USER-DEFINED and names its own type; a domain column describes
     // its base type and names the domain. A column of a user type's array is an ARRAY of `_<type>`.
-    let user_type = col
-        .user_enum_type
-        .as_deref()
+    let user_type = (col.user_enum_type.as_deref())
         .or(col.user_composite_type.as_deref())
+        .or(col.user_range_type.as_deref())
         .filter(|_| array_of.is_none());
     let type_key_parts = |key: &str| {
         let (schema, name) = spg_sql::namespace::split_key(key);

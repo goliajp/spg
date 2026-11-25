@@ -26,6 +26,8 @@ impl Catalog {
             NonTableKind::CompositeType
         } else if self.domain_types.contains_key(old) {
             NonTableKind::DomainType
+        } else if self.range_type_of(old).is_some() {
+            return self.rename_range_type(old, new);
         } else {
             return false;
         };
@@ -99,7 +101,8 @@ impl Catalog {
             for c in &t.schema().columns {
                 let named = (c.user_domain_type.as_ref())
                     .or(c.user_enum_type.as_ref())
-                    .or(c.user_composite_type.as_ref());
+                    .or(c.user_composite_type.as_ref())
+                    .or(c.user_range_type.as_ref());
                 if named.map(String::as_str) == Some(key) {
                     out.push(TypeUse::Column {
                         table: table.clone(),
@@ -145,6 +148,7 @@ impl Catalog {
                         swap(&mut c.user_enum_type);
                         swap(&mut c.user_domain_type);
                         swap(&mut c.user_composite_type);
+                        swap(&mut c.user_range_type);
                     }
                 }
                 TypeUse::Field { composite, .. } => {

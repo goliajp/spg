@@ -138,6 +138,7 @@ mod merge_after;
 mod mutable_builtins;
 mod mutable_expr;
 mod procedure;
+mod range_user;
 mod role_deps;
 mod routine_defaults;
 mod routine_pseudo;
@@ -480,9 +481,8 @@ use crate::eval::EvalError;
 pub enum QueryResult {
     /// DDL or DML succeeded; `affected` is the row count for `INSERT`, else 0.
     /// `modified_catalog` tells the server whether the *committed* catalog
-    /// changed, the signal to snapshot/audit: false for `BEGIN`/`ROLLBACK`
-    /// and for writes inside a transaction (those only touch the shadow),
-    /// true for `COMMIT` and for writes outside one.
+    /// changed, the signal to snapshot/audit: false for `BEGIN`/`ROLLBACK` and for writes inside a
+    /// transaction (those only touch the shadow), true for `COMMIT` and for writes outside one.
     CommandOk {
         affected: usize,
         modified_catalog: bool,

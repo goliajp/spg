@@ -181,8 +181,7 @@ impl Engine {
             // v7.40.0 — MySQL 9.7.2 always NAMES the constraint here,
             // and generates `<table>_ibfk_<n>` (1-based) when the user
             // did not (measured). SPG emitted the bare `FOREIGN KEY`,
-            // so a dump read back by a tool that matches constraints by
-            // name found none.
+            // so a dump read back by a tool that matches constraints by name found none.
             //
             // The column lists keep their spaces: measured, MySQL writes
             // `FOREIGN KEY (`x`, `y`) REFERENCES `p` (`a`, `b`)` with
@@ -1092,6 +1091,7 @@ fn render_data_type(ty: DataType) -> String {
             spg_storage::RangeKind::Ts => "TSMULTIRANGE".into(),
             spg_storage::RangeKind::TsTz => "TSTZMULTIRANGE".into(),
             spg_storage::RangeKind::Date => "DATEMULTIRANGE".into(),
+            spg_storage::RangeKind::Sub(_) => "MULTIRANGE".into(),
         },
     }
 }

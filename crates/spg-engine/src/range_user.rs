@@ -1,0 +1,235 @@
+//! The text form of a range type a user declares, as PostgreSQL 18.6 reads
+//! it: a bound may be double-quoted, a backslash takes the next character
+//! as it is, and whatever else is written, whitespace included, is the
+//! bound's text; a comma inside quotes or after a backslash is no separator.
+
+use alloc::string::String;
+
+use spg_storage::{RangeSub, Value};
+
+/// A range's text as its parts: `None` for `empty`, else each bound's raw
+/// text (empty for an infinite one) and whether it is inclusive. The error
+/// is the DETAIL PostgreSQL gives for text that is no range.
+pub(crate) fn scan(s: &str) -> Result<Option<((bool, &str), (&str, bool))>, &'static str> {
+    let t = s.trim_start();
+    if t.len() >= 5 && t[..5].eq_ignore_ascii_case("empty") {
+        return if t[5..].trim().is_empty() {
+            Ok(None)
+        } else {
+            Err("Junk after \"empty\" key word.")
+        };
+    }
+    let lower_inc = match t.chars().next() {
+        Some('[') => true,
+        Some('(') => false,
+        _ => return Err("Missing left parenthesis or bracket."),
+    };
+    let rest = &t[1..];
+    let (lower, stop, rest) = bound(rest).ok_or("Unexpected end of input.")?;
+    if stop != ',' {
+        return Err("Missing comma after lower bound.");
+    }
+    let (upper, stop, rest) = bound(rest).ok_or("Unexpected end of input.")?;
+    if stop == ',' {
+        return Err("Too many commas.");
+    }
+    if !rest.trim().is_empty() {
+        return Err("Junk after right parenthesis or bracket.");
+    }
+    Ok(Some(((lower_inc, lower), (upper, stop == ']'))))
+}
+
+/// One bound's raw text, the character that ends it (`,`, `]` or `)`
+/// outside quotes) and what follows; `None` when the text ends first.
+fn bound(s: &str) -> Option<(&str, char, &str)> {
+    let (mut quoted, mut escaped) = (false, false);
+    for (i, c) in s.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => quoted = !quoted,
+            ',' | ']' | ')' if !quoted => return Some((&s[..i], c, &s[i + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A bound's text without its quotes and escapes.
+pub(crate) fn unquote(raw: &str) -> String {
+    let (mut out, mut escaped) = (String::with_capacity(raw.len()), false);
+    for c in raw.chars() {
+        match c {
+            _ if escaped => {
+                out.push(c);
+                escaped = false;
+            }
+            '\\' => escaped = true,
+            '"' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// One bound of a range over `sub`, from its raw text.
+pub(crate) fn parse_bound(raw: &str, sub: RangeSub) -> Option<Value<'static>> {
+    let text = unquote(raw);
+    if matches!(
+        sub,
+        RangeSub::Text | RangeSub::TextC | RangeSub::Varchar | RangeSub::Name
+    ) {
+        return Some(Value::text(text));
+    }
+    crate::conversions::coerce_value(Value::text(text), sub.element(), "", 0).ok()
+}
+
+/// A value cast to the range or multirange type keyed `key`; `None` when
+/// `key` is neither.
+pub(crate) fn cast(
+    cat: &spg_storage::Catalog,
+    key: &str,
+    v: Value<'static>,
+) -> Option<Result<Value<'static>, crate::EvalError>> {
+    let (def, multi) = cat.range_type_of(key)?;
+    let kind = spg_storage::RangeKind::Sub(crate::ddl::range_type::range_sub(def)?);
+    let ty = if multi {
+        spg_storage::DataType::Multirange(kind)
+    } else {
+        spg_storage::DataType::Range(kind)
+    };
+    let same = matches!(&v, Value::Range { kind: k, .. } | Value::Multirange { kind: k, .. } if *k == kind);
+    if same || v.is_null() {
+        return Some(Ok(v));
+    }
+    Some(crate::conversions::coerce_value(v, ty, "", 0).map_err(eval_error))
+}
+
+fn eval_error(e: crate::EngineError) -> crate::EvalError {
+    match e {
+        crate::EngineError::Eval(e) => e,
+        other => crate::EvalError::TypeMismatch {
+            detail: alloc::format!("{other}"),
+        },
+    }
+}
+
+/// Two operands of a range function, a string literal beside a range read
+/// as a range of its type, as PostgreSQL resolves an unknown literal there.
+pub(crate) fn alike(
+    a: &Value<'_>,
+    b: &Value<'_>,
+) -> Result<(Value<'static>, Value<'static>), crate::EvalError> {
+    let as_range = |v: &Value<'_>, kind| match v {
+        Value::Text(_) => {
+            let ty = spg_storage::DataType::Range(kind);
+            crate::conversions::coerce_value(v.clone().into_owned(), ty, "", 0).map_err(eval_error)
+        }
+        _ => Ok(v.clone().into_owned()),
+    };
+    match (a, b) {
+        (Value::Range { kind, .. }, _) => Ok((a.clone().into_owned(), as_range(b, *kind)?)),
+        (_, Value::Range { kind, .. }) => Ok((as_range(a, *kind)?, b.clone().into_owned())),
+        _ => Ok((a.clone().into_owned(), b.clone().into_owned())),
+    }
+}
+
+/// The key of the user range or multirange type `e` is of: a column's, a
+/// cast's or a constructor call's, and what `range_agg`, `multirange`,
+/// `range_merge` and the range operators make of one.
+pub(crate) fn type_of(
+    e: &spg_sql::ast::Expr,
+    columns: &[spg_storage::ColumnSchema],
+    cat: &spg_storage::Catalog,
+) -> Option<String> {
+    use spg_sql::ast::{BinOp, CastTarget, Expr};
+    let named = |n: &str| {
+        cat.user_type_key(n)
+            .filter(|k| cat.range_type_of(k).is_some())
+    };
+    // the range type, and its multirange
+    let pair = |k: &str| {
+        cat.range_type_of(k)
+            .map(|(d, _)| (d.name.clone(), d.multirange.clone()))
+    };
+    match e {
+        Expr::Column(_) => {
+            let key = crate::eval::user_type_key_of(e, columns, cat)?;
+            cat.range_type_of(&key).map(|_| key)
+        }
+        Expr::Cast {
+            target: CastTarget::Named(n),
+            ..
+        } => named(n),
+        Expr::FunctionCall { name, args, .. } => match name.to_ascii_lowercase().as_str() {
+            "range_agg" | "multirange" => Some(pair(&type_of(args.first()?, columns, cat)?)?.1),
+            "range_merge" => {
+                let k = args.iter().find_map(|a| type_of(a, columns, cat))?;
+                Some(pair(&k)?.0)
+            }
+            _ => named(name),
+        },
+        Expr::Binary {
+            lhs,
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+            rhs,
+        } => type_of(lhs, columns, cat).or_else(|| type_of(rhs, columns, cat)),
+        _ => None,
+    }
+}
+
+/// The key of the user range or multirange type an aggregate `name` of
+/// `arg` yields: `range_agg` the multirange of `arg`'s range type, and the
+/// aggregates that yield one of their inputs `arg`'s own.
+pub(crate) fn agg_type(
+    name: &str,
+    arg: &spg_sql::ast::Expr,
+    columns: &[spg_storage::ColumnSchema],
+    cat: &spg_storage::Catalog,
+) -> Option<String> {
+    let key = type_of(arg, columns, cat)?;
+    match name {
+        "range_agg" => Some(cat.range_type_of(&key)?.0.multirange.clone()),
+        "range_intersect_agg" | "min" | "max" | "any_value" => Some(key),
+        _ => None,
+    }
+}
+
+/// The user range or multirange type `e` is of, and the type its values are.
+pub(crate) fn projected(
+    e: &spg_sql::ast::Expr,
+    columns: &[spg_storage::ColumnSchema],
+    cat: &spg_storage::Catalog,
+) -> Option<(String, spg_storage::DataType)> {
+    let key = type_of(e, columns, cat)?;
+    stored(cat, &key).map(|(_, ty)| (key, ty))
+}
+
+/// The range type keyed `key` (a multirange's own range type for one) and
+/// the type its values are.
+pub(crate) fn stored<'c>(
+    cat: &'c spg_storage::Catalog,
+    key: &str,
+) -> Option<(&'c spg_storage::RangeTypeDef, spg_storage::DataType)> {
+    let (def, multi) = cat.range_type_of(key)?;
+    let kind = spg_storage::RangeKind::Sub(crate::ddl::range_type::range_sub(def)?);
+    let ty = if multi {
+        spg_storage::DataType::Multirange(kind)
+    } else {
+        spg_storage::DataType::Range(kind)
+    };
+    Some((def, ty))
+}
+
+/// The name `pg_typeof` gives an expression of a user range or multirange type.
+pub(crate) fn shown(e: &spg_sql::ast::Expr, ctx: &crate::eval::EvalContext<'_>) -> Option<String> {
+    let cat = ctx.catalog?;
+    let key = type_of(e, ctx.columns, cat)?;
+    Some(crate::user_type_arrays::typeof_shown(cat, &key))
+}
+
+/// Whether `name` calls the constructor of a user range or multirange type.
+pub(crate) fn constructs(cat: &spg_storage::Catalog, name: &str) -> bool {
+    cat.user_type_key(name)
+        .is_some_and(|k| cat.range_type_of(&k).is_some())
+}

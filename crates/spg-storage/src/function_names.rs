@@ -1,5 +1,4 @@
-//! Which user functions and types a name reaches, and the function
-//! registry itself.
+//! Which user functions and types a name reaches, and the function registry itself.
 //!
 //! A function is keyed the way a relation is: its bare name in `public`,
 //! `schema\0name` in any other schema, `db\0schema\0name` in a database
@@ -247,6 +246,7 @@ impl Catalog {
         self.enum_types().contains_key(key)
             || self.composite_types().contains_key(key)
             || self.domain_types().contains_key(key)
+            || self.range_type_of(key).is_some()
     }
 
     /// The stored key of the user type a written name reaches: a

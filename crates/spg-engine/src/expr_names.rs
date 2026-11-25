@@ -1,7 +1,6 @@
-//! Whether the names an expression uses resolve — a SELECT's calls, and
-//! the expressions DDL stores (CHECK, DEFAULT, a generated column, an
-//! index's predicate and expressions, a policy, a domain's CHECK), which
-//! PostgreSQL 18.6 analyses when the DDL runs. SPG stored them unread, so
+//! Whether the names an expression uses resolve — a SELECT's calls, and the expressions DDL stores
+//! (CHECK, DEFAULT, a generated column, an index's predicate and expressions, a policy, a domain's
+//! CHECK), which PostgreSQL 18.6 analyses when the DDL runs. SPG stored them unread, so
 //! `CHECK (nosuchcol > 0)` was accepted and every later INSERT failed.
 
 use crate::eval::NO_FUNCTION_HINT;
@@ -56,7 +55,8 @@ impl Engine {
         // Everything else a call can resolve to, none of which the dispatch table describes: a user
         // function, an aggregate, a window function, a table function, a type's constructor. Asking
         // the catalog is cheap, and asking it here refuses only the names nothing answers.
-        if !cat.functions_on_path(lowered).is_empty() {
+        if !cat.functions_on_path(lowered).is_empty() || crate::range_user::constructs(cat, lowered)
+        {
             return None;
         }
         if crate::aggregate::is_aggregate_name(lowered) {

@@ -769,6 +769,7 @@ mod plpgsql_into;
 mod plpgsql_return_query;
 mod prefix_ops;
 mod publication;
+mod range_type;
 mod recursive_cte;
 mod reg_type_names;
 mod returning;
@@ -5069,6 +5070,15 @@ impl Parser {
                 )));
             }
         };
+        if kind_ident.eq_ignore_ascii_case("range") {
+            self.advance();
+            let options = self.parse_range_type_options()?;
+            let kind = crate::ast::TypeKind::Range(options);
+            return Ok(Statement::CreateType(crate::ast::CreateTypeStatement {
+                name,
+                kind,
+            }));
+        }
         if !kind_ident.eq_ignore_ascii_case("enum") {
             return Err(self.err(alloc::format!(
                 "Phase 1.4 only supports ENUM or composite '(…)'; got {kind_ident:?}"
@@ -7562,8 +7572,7 @@ fn wrap_from_leaves(
 }
 
 /// v7.39 (round 241) — does this expression reference any of the FROM /
-/// USING table names (shared by the UPDATE…FROM and DELETE…USING
-/// lowerings)?
+/// USING table names (shared by the UPDATE…FROM and DELETE…USING lowerings)?
 fn expr_refs_tables(e: &Expr, names: &[String]) -> bool {
     match e {
         Expr::Column(c) => c
@@ -7967,8 +7976,7 @@ impl Parser {
             }
             self.advance();
             // `SET col = DEFAULT` — the column's declared default;
-            // rides out as a marker call the update executor
-            // resolves against the schema.
+            // rides out as a marker call the update executor resolves against the schema.
             let value = if matches!(self.peek(), Token::Default) {
                 self.advance();
                 Expr::FunctionCall {
@@ -8168,12 +8176,10 @@ impl Parser {
     /// clause and its meaning are identical, so both call this rather than
     /// keeping two copies that could disagree on, say, whether `LIMIT 0` is
     /// legal. PG has no such clause on either statement, so it is read only
-    /// under the MySQL dialect — a PG session's `DELETE … ORDER BY …` still
-    /// errors.
+    /// under the MySQL dialect — a PG session's `DELETE … ORDER BY …` still errors.
     ///
     /// `#[inline(never)]`: its locals would otherwise land on the statement-
-    /// parsing recursion frame, which is what tipped the 512 KiB nesting
-    /// stack in round 430.
+    /// parsing recursion frame, which is what tipped the 512 KiB nesting stack in round 430.
     #[inline(never)]
     fn parse_mysql_dml_order_limit(
         &mut self,
@@ -8213,8 +8219,7 @@ impl Parser {
         })))
     }
 
-    /// v4.4 `DELETE FROM <table> [WHERE cond]`. Caller already consumed
-    /// the leading `DELETE` ident.
+    /// v4.4 `DELETE FROM <table> [WHERE cond]`. Caller already consumed the leading `DELETE` ident.
     fn parse_delete_after_keyword(&mut self) -> Result<Statement, ParseError> {
         // v7.39 (round 421) — MySQL's multi-table DELETE names its target(s)
         // BEFORE the FROM: `DELETE a FROM a JOIN b ON …`. (`DELETE FROM a
@@ -8253,8 +8258,7 @@ impl Parser {
         }
         let (table, table_qualified) = self.expect_relation_ref()?;
         // v7.39 (round 241) — `DELETE FROM t [AS] alias …`. The bare
-        // spelling must not swallow the clause keywords that can follow
-        // the target.
+        // spelling must not swallow the clause keywords that can follow the target.
         let alias = if matches!(self.peek(), Token::As) {
             self.advance();
             Some(self.expect_ident_like()?)
@@ -8838,8 +8842,7 @@ impl Parser {
     }
 
     /// v6.0.4 — parse the tail of an ALTER statement after the
-    /// leading `ALTER` keyword has been consumed. Only one form is
-    /// supported in v6.0.4:
+    /// leading `ALTER` keyword has been consumed. Only one form is supported in v6.0.4:
     ///
     /// ```text
     /// ALTER INDEX <name> REBUILD [WITH (encoding = <enc>)]
@@ -8847,8 +8850,7 @@ impl Parser {
     fn parse_alter_after_keyword(&mut self) -> Result<Statement, ParseError> {
         // ALTER INDEX <name> ... | ALTER TABLE <name> SET hot_tier_bytes = <n>
         // v7.14.0 — `ALTER TABLE ONLY` modifier (PG partition-
-        // exclusion) is accepted by stripping the `ONLY` keyword
-        // before the table parse.
+        // exclusion) is accepted by stripping the `ONLY` keyword before the table parse.
         // v7.14.0 — `ALTER SEQUENCE / ALTER VIEW / ALTER OWNER`
         // and the long PG-dump tail are accepted as no-ops.
         match self.advance() {
@@ -8866,8 +8868,7 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("table") => {
                 return self.parse_alter_table_after_keyword();
             }
-            // v7.17.0 — ALTER SEQUENCE name <options>. Moved out
-            // of the silent-noop tail.
+            // v7.17.0 — ALTER SEQUENCE name <options>. Moved out of the silent-noop tail.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("sequence") => {
                 return self.parse_alter_sequence_after_keyword();
             }
@@ -9192,8 +9193,7 @@ impl Parser {
         // 9.0.2 (C9) — a relation name: the schema picks the index.
         let name = self.expect_relation_name()?;
         // v7.16.2 — RENAME TO new_name shape (mailrs migrate-042).
-        // Detect BEFORE the REBUILD path so the existing REBUILD
-        // arm stays untouched.
+        // Detect BEFORE the REBUILD path so the existing REBUILD arm stays untouched.
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("rename")) {
             self.advance();
             if matches!(self.peek(), Token::To) {

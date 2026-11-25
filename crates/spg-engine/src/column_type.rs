@@ -81,6 +81,9 @@ impl Engine {
             col.user_enum_type = Some(name);
             return Ok(());
         }
+        if let Some(declared) = crate::ddl::range_type::declare_column(cat, col, &name, array) {
+            return declared;
+        }
         if let Some(dom) = cat.domain_types().get(&name) {
             // a domain over a row type holds that type's rows
             col.user_composite_type = cat.domain_composite_base(&name).map(String::from);
@@ -175,6 +178,7 @@ pub(crate) struct ProjectedUserType {
     pub(crate) enum_type: Option<String>,
     pub(crate) domain_type: Option<String>,
     pub(crate) composite_type: Option<String>,
+    pub(crate) range_type: Option<String>,
     pub(crate) stored_as: Option<spg_storage::DataType>,
     pub(crate) record_fields: Option<alloc::vec::Vec<(u32, spg_storage::DataType)>>,
 }
@@ -200,6 +204,10 @@ pub(crate) fn projected_user_type(
     {
         out.stored_as = Some(col.ty);
         out.composite_type = Some(key);
+        return out;
+    }
+    if let Some((key, ty)) = cat.and_then(|c| crate::range_user::projected(expr, columns, c)) {
+        (out.range_type, out.stored_as) = (Some(key), Some(ty));
         return out;
     }
     match cat.and_then(|c| routine_rows::row_of(c, expr)) {

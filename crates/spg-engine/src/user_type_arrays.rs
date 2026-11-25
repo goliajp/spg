@@ -32,6 +32,9 @@ pub(crate) fn column_user_type<'c>(
     if let Some(k) = col.user_enum_type.as_deref() {
         return cat.enum_types().contains_key(k).then_some((k, is_array));
     }
+    if let Some(k) = col.user_range_type.as_deref() {
+        return cat.range_type_of(k).map(|_| (k, false));
+    }
     let k = col.user_domain_type.as_deref()?;
     let base = cat.domain_types().get(k)?.base_type;
     Some((k, is_array && col.ty != base))

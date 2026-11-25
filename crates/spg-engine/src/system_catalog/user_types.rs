@@ -72,6 +72,14 @@ pub(crate) fn layout_of_oid(cat: &Catalog, oid: i64) -> (i16, bool, &'static str
             .and_then(|d| declared_base(cat, d));
         return base.map_or((-1, false, "i", "x"), |b| layout_of_oid(cat, b));
     }
+    // a range or multirange aligns as its subtype does
+    let typed = u32::try_from(oid)
+        .ok()
+        .and_then(|o| cat.object_for_oid(spg_storage::OidClass::Type, o));
+    if let Some((def, _)) = typed.and_then(|k| cat.range_type_of(k)) {
+        let double = layout_of_oid(cat, super::pg_type_oid(def.subtype)).2 == "d";
+        return (-1, false, if double { "d" } else { "i" }, "x");
+    }
     if let Some(elem) = array_element_oid(cat, oid) {
         let align = if layout_of_oid(cat, elem).2 == "d" {
             "d"

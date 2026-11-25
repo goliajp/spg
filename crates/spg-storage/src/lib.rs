@@ -37,6 +37,10 @@ mod index_usage;
 mod interval_fields;
 pub mod jsonb_gin;
 mod key_include;
+mod range_sub;
+mod range_types;
+pub use range_sub::RangeSub;
+pub use range_types::RangeTypeDef;
 pub mod keyed_redo;
 mod merge;
 mod mysql_binary;
@@ -549,10 +553,12 @@ pub enum RangeKind {
     Ts,
     TsTz,
     Date,
+    /// a range type a user declares, over this subtype
+    Sub(RangeSub),
 }
 
 impl RangeKind {
-    pub const fn tag(self) -> u8 {
+    pub fn tag(self) -> u8 {
         match self {
             Self::Int4 => 0,
             Self::Int8 => 1,
@@ -560,9 +566,10 @@ impl RangeKind {
             Self::Ts => 3,
             Self::TsTz => 4,
             Self::Date => 5,
+            Self::Sub(s) => s.tag(),
         }
     }
-    pub const fn from_tag(t: u8) -> Option<Self> {
+    pub fn from_tag(t: u8) -> Option<Self> {
         Some(match t {
             0 => Self::Int4,
             1 => Self::Int8,
@@ -570,7 +577,7 @@ impl RangeKind {
             3 => Self::Ts,
             4 => Self::TsTz,
             5 => Self::Date,
-            _ => return None,
+            _ => return RangeSub::from_tag(t).map(Self::Sub),
         })
     }
     pub const fn keyword(self) -> &'static str {
@@ -581,6 +588,7 @@ impl RangeKind {
             Self::Ts => "TSRANGE",
             Self::TsTz => "TSTZRANGE",
             Self::Date => "DATERANGE",
+            Self::Sub(_) => "RANGE",
         }
     }
 }
@@ -668,6 +676,7 @@ impl fmt::Display for DataType {
                 RangeKind::Ts => "TSMULTIRANGE",
                 RangeKind::TsTz => "TSTZMULTIRANGE",
                 RangeKind::Date => "DATEMULTIRANGE",
+                RangeKind::Sub(_) => "MULTIRANGE",
             }),
             Self::Point => f.write_str("POINT"),
             Self::Lseg => f.write_str("LSEG"),
@@ -1718,6 +1727,8 @@ pub struct ColumnSchema {
     /// The composite type, or table's or view's row type, the column holds.
     /// `ty` stays `Jsonb` (the on-disk form); a read makes a `Value::Composite`.
     pub user_composite_type: Option<String>,
+    /// The range or multirange type a user declared that the column holds.
+    pub user_range_type: Option<String>,
     /// v7.39 (read01 round 59) — column-level privileges (PG
     /// `pg_attribute.attacl`). `GRANT SELECT (pub) ON t TO dan` lands here and
     /// does NOT touch the table's `relacl`. Empty = no column grant, which is
@@ -2170,12 +2181,10 @@ pub struct TableSchema {
     /// `Some(Parent { … })` = `CREATE TABLE p (...) PARTITION BY RANGE (key_col)` 父表 —
     /// 父表自己 `rows` 永远空,INSERT 在引擎层路由到命中的 child。
     /// `Some(Range { … })` = `CREATE TABLE c PARTITION OF p FOR VALUES FROM (a) TO (b)` 范围子表。
-    /// `Some(Default { … })` = `CREATE TABLE c PARTITION OF p DEFAULT` 兜底子表。
-    /// 持久化于 FILE_VERSION 49+。
+    /// `Some(Default { … })` = `CREATE TABLE c PARTITION OF p DEFAULT` 兜底子表。 持久化于 FILE_VERSION 49+。
     pub partition_role: Option<PartitionRole>,
     /// How a partition that is itself partitioned is partitioned: always a
-    /// `PartitionRole::Parent`, beside its own bound in `partition_role`
-    /// (FILE_VERSION 117+).
+    /// `PartitionRole::Parent`, beside its own bound in `partition_role` (FILE_VERSION 117+).
     pub sub_partition: Option<PartitionRole>,
     /// v7.39 (RLS) — `CREATE POLICY` objects on this table, independent of the
     /// `row_security` flag (PG stores policies even on non-RLS tables; they
@@ -2206,8 +2215,7 @@ pub struct TableSchema {
     /// default out; from then on the list is all there is, and an empty one
     /// (everything revoked) is `{}`, not NULL.
     pub acl: Option<Vec<AclItem>>,
-    /// The columns `DROP COLUMN` removed, which keep their numbers
-    /// (`attnums`).
+    /// The columns `DROP COLUMN` removed, which keep their numbers (`attnums`).
     pub dropped_columns: Vec<DroppedColumn>,
 }
 
@@ -2228,8 +2236,7 @@ pub struct AclItem {
 }
 
 /// v7.39 (read01 round 57) — the table-privilege bits, in PG's `aclitem`
-/// rendering order (`arwdDxtm`). The order matters: `relacl` output is
-/// byte-compared against PG.
+/// rendering order (`arwdDxtm`). The order matters: `relacl` output is byte-compared against PG.
 pub mod priv_bits {
     pub const INSERT: u16 = 1 << 0; // a
     pub const SELECT: u16 = 1 << 1; // r
@@ -2251,8 +2258,7 @@ pub mod priv_bits {
     /// A parameter's: SET it where only a superuser may, ALTER SYSTEM it.
     pub const SET: u16 = 1 << 13; // s
     pub const ALTER_SYSTEM: u16 = 1 << 14; // A
-    /// Every TABLE privilege — what `GRANT ALL ON <table>` grants and what a
-    /// table's owner holds.
+    /// Every TABLE privilege — what `GRANT ALL ON <table>` grants and what a table's owner holds.
     pub const ALL: u16 =
         INSERT | SELECT | UPDATE | DELETE | TRUNCATE | REFERENCES | TRIGGER | MAINTAIN;
     /// `GRANT ALL ON SEQUENCE` — PG renders a sequence owner's default as `rwU`.
@@ -2274,13 +2280,11 @@ pub enum PartitionRole {
         kind: PartitionKind,
         /// The key columns, in key order, as positions in the parent's columns.
         key_column_positions: Vec<usize>,
-        /// `CREATE INDEX ON parent (…)` in Display form, run again on each
-        /// child created later.
+        /// `CREATE INDEX ON parent (…)` in Display form, run again on each child created later.
         index_template_sources: Vec<String>,
     },
     /// `FOR VALUES FROM (lower) TO (upper)`: one bound per key column, a
-    /// row's key tuple held when `lower <= key < upper` compared column by
-    /// column.
+    /// row's key tuple held when `lower <= key < upper` compared column by column.
     Range {
         parent_name: String,
         lower: Vec<PartitionBound>,
@@ -2344,8 +2348,7 @@ impl Eq for PartitionBound {}
 impl PartitionBound {
     /// v7.37.16 (16.6) — true iff this bound's underlying value
     /// equals `other`'s. Used for LIST partition membership
-    /// checks. Returns false for `MinValue` / `MaxValue`
-    /// (sentinels — never literal equality).
+    /// checks. Returns false for `MinValue` / `MaxValue` (sentinels — never literal equality).
     #[must_use]
     pub fn equals_value(&self, other: &Value<'_>) -> bool {
         match (self, other) {
@@ -2393,19 +2396,16 @@ pub struct CheckConstraint {
 pub struct UniquenessConstraint {
     /// `true` when this constraint was declared as `PRIMARY KEY`
     /// (vs `UNIQUE`). Semantically PK implies NOT NULL on all
-    /// referenced columns; the engine enforces that at CREATE
-    /// TABLE time.
+    /// referenced columns; the engine enforces that at CREATE TABLE time.
     pub is_primary_key: bool,
     /// Column positions on the parent table. ≥ 1 element. For
-    /// single-column UNIQUE this is exactly one position; the
-    /// BTree index alone enforces it.
+    /// single-column UNIQUE this is exactly one position; the BTree index alone enforces it.
     pub columns: Vec<usize>,
     /// v7.13.0 — `UNIQUE NULLS NOT DISTINCT` modifier
     /// (mailrs round-5 G10; PG 15+ surface). When `true`, two
     /// rows whose constrained columns are all NULL collide on
     /// the constraint. Default (`false`) is the SQL-standard
-    /// `NULLS DISTINCT` behaviour where any NULL passes.
-    /// Persisted in catalog FILE_VERSION 23+.
+    /// `NULLS DISTINCT` behaviour where any NULL passes. Persisted in catalog FILE_VERSION 23+.
     pub nulls_not_distinct: bool,
     /// v7.39 (read01 round 48) — the constraint's SQL name when the user
     /// supplied one (`ADD CONSTRAINT <name> PRIMARY KEY/UNIQUE (...)`, or
@@ -2417,8 +2417,7 @@ pub struct UniquenessConstraint {
     pub name: Option<String>,
     /// v7.39 (round 711) — `[NOT] DEFERRABLE`. Round 621 taught the parser
     /// to CONSUME the clause on PK/UNIQUE (the FK path had stored it since
-    /// round 288); this is the storing half. Persisted in the v89 timing
-    /// appendix.
+    /// round 288); this is the storing half. Persisted in the v89 timing appendix.
     pub deferrable: bool,
     /// `INITIALLY DEFERRED`: the check belongs to COMMIT, not the
     /// statement, unless `SET CONSTRAINTS … IMMEDIATE` pulls it in.
@@ -2568,8 +2567,7 @@ pub enum IndexKey {
     Text(String),
     Bool(bool),
     /// v7.17.0 — `Value::Uuid` index key. Comparison is byte-wise
-    /// (RFC 4122 byte order) so PRIMARY KEY UUID lookups land on
-    /// the same fast-path as Int / Text.
+    /// (RFC 4122 byte order) so PRIMARY KEY UUID lookups land on the same fast-path as Int / Text.
     Uuid([u8; 16]),
     /// r1039 — `Value::Bytes` (bytea). PG orders bytea by plain byte
     /// comparison, shorter-prefix first (`'' < \x00 < \x0000 < \x01ff <
@@ -2585,8 +2583,7 @@ pub enum IndexKey {
     /// Measured through the release sweep, `SELECT pad FROM t ORDER BY
     /// id` over 400,000 rows — a walk of the primary key's index — went
     /// 39.4-40.6 ms to 42.3-44.1, in both leg orders. The indirection is
-    /// charged to numeric keys, which are new, instead of to every index
-    /// that existed already.
+    /// charged to numeric keys, which are new, instead of to every index that existed already.
     Numeric(alloc::boxed::Box<NumericKey>),
     /// A NULL component INSIDE a composite key, and nothing else.
     /// `IndexKey::from_value(Value::Null)` still returns `None`, so single-column B-trees never
@@ -2597,8 +2594,7 @@ pub enum IndexKey {
     Null,
 }
 
-/// r1039 — an exact-decimal index key, canonical so that representation
-/// equality IS value equality.
+/// r1039 — an exact-decimal index key, canonical so that representation equality IS value equality.
 ///
 /// That property is the whole reason this is a struct rather than the
 /// `(scaled, scale)` pair the value carries. `1.5` and `1.50` are the
@@ -2615,8 +2611,7 @@ pub enum IndexKey {
 /// the leading digit. Zero is the empty digit vector with `neg == false`
 /// and `exp == 0`, so there is no `-0`.
 ///
-/// Ordering is PG's, measured: `-Infinity < -1 < 0 < 1 < Infinity < NaN`,
-/// and `NaN = NaN`.
+/// Ordering is PG's, measured: `-Infinity < -1 < 0 < 1 < Infinity < NaN`, and `NaN = NaN`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NumericKey {
     /// 0 = -Infinity, 1 = finite, 2 = +Infinity, 3 = NaN. Ordering the
@@ -2700,8 +2695,7 @@ impl NumericKey {
     /// The `f64` this key means, for the one comparison PG defines that
     /// way: `numeric` against `float8` demotes the numeric.
     ///
-    /// Lossy by construction — that is the point, and it is why nothing
-    /// else uses it.
+    /// Lossy by construction — that is the point, and it is why nothing else uses it.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
     pub fn to_f64(&self) -> f64 {
@@ -2749,8 +2743,7 @@ impl NumericKey {
     }
 
     /// Rebuild from the wire parts. Returns `None` on parts that are not
-    /// canonical, so a corrupt catalog cannot smuggle in a key whose `Eq`
-    /// and `Ord` disagree.
+    /// canonical, so a corrupt catalog cannot smuggle in a key whose `Eq` and `Ord` disagree.
     #[must_use]
     pub fn from_parts(class: u8, neg: bool, exp: i32, digits: &[u8]) -> Option<Self> {
         if class > NUM_CLASS_NAN || digits.iter().any(|d| *d > 9) {
@@ -2816,8 +2809,7 @@ impl NumericKey {
     }
 }
 
-/// The first [`HEAD_DIGITS`] of `digits`, left-aligned so the leading one
-/// sits at `10^36`.
+/// The first [`HEAD_DIGITS`] of `digits`, left-aligned so the leading one sits at `10^36`.
 fn head_of(digits: &[u8]) -> u128 {
     let mut head: u128 = 0;
     let take = (HEAD_DIGITS as usize).min(digits.len());
@@ -2965,8 +2957,7 @@ impl IndexKey {
     /// v7.37.43 (INSUBQ B-4) — inline-friendly BigInt fast path.
     /// `try_count_star_pk_in_subquery_fast` (and any other hot loop
     /// probing an integer PK) already holds an `i64`; this builds the
-    /// `IndexKey` without going through the generic `from_value`
-    /// dispatch tree.
+    /// `IndexKey` without going through the generic `from_value` dispatch tree.
     #[inline]
     pub fn from_i64(n: i64) -> Self {
         Self::Int(n)
@@ -2979,16 +2970,14 @@ impl IndexKey {
     /// in one key SPACE. A probe built in a different space finds nothing
     /// — and "nothing" is indistinguishable from "no matching rows",
     /// which is how round 564 and r1037 both turned an index into a wrong
-    /// answer (a TEXT key sought against a DATE-keyed and a UUID-keyed
-    /// index).
+    /// answer (a TEXT key sought against a DATE-keyed and a UUID-keyed index).
     ///
     /// The two spaces this round adds make that trap reachable again from
     /// a new direction: `WHERE n = 2` on a NUMERIC column produces
     /// `Value::Int`, and an integer key would look in a space nothing
     /// lives in. So NUMERIC columns take integers by converting them
     /// exactly, and refuse anything they cannot convert; BYTEA columns
-    /// take only `Value::Bytes`; and no other column may be keyed in
-    /// either of the two new spaces.
+    /// take only `Value::Bytes`; and no other column may be keyed in either of the two new spaces.
     ///
     /// Use this wherever the key comes from a LITERAL or from another
     /// table's value. [`IndexKey::from_value`] stays right for building
@@ -3073,8 +3062,7 @@ impl IndexKey {
             } => Some(Self::Numeric(alloc::boxed::Box::new(
                 NumericKey::from_numeric(*scaled, *scale, *kind),
             ))),
-            // r1039 — bytea orders by plain byte comparison, which is
-            // `Vec<u8>`'s own.
+            // r1039 — bytea orders by plain byte comparison, which is `Vec<u8>`'s own.
             Value::Bytes(b) => Some(Self::Bytes(b.to_vec())),
             // v7.17.0 Phase 3.P0-40: 2D arrays aren't indexable.
             Value::IntArray2D(_)
@@ -3167,8 +3155,7 @@ impl IndexKey {
 
 /// A single-column secondary index. v2.0 carries either a B-tree map
 /// (the default — used for equality / range lookups on scalar columns)
-/// or a navigable-small-world graph (used for kNN over vector
-/// columns).
+/// or a navigable-small-world graph (used for kNN over vector columns).
 #[derive(Debug, Clone)]
 pub struct Index {
     pub name: String,
@@ -3181,8 +3168,7 @@ pub struct Index {
     /// silently changed the index type. Answering every query those AMs
     /// exist for is unaffected — SPG evaluates `&&`, `<@` and `%` by scan
     /// whether or not an index is there — so what the catalog owes is the
-    /// name the user wrote. `None` when the method asked for is the one
-    /// underneath.
+    /// name the user wrote. `None` when the method asked for is the one underneath.
     pub declared_am: Option<String>,
     /// v6.8.0 — column positions of `INCLUDE (col1, col2, …)`
     /// non-key columns. Carries the planner's "this query is
@@ -5215,6 +5201,7 @@ pub enum NonTableKind {
     EnumType,
     DomainType,
     CompositeType,
+    RangeType,
     Extension,
     /// the operator class an index was declared with
     IndexOpclass,
@@ -5410,6 +5397,7 @@ pub struct Catalog {
     /// FILE_VERSION 29+; older catalogs deserialise with an empty
     /// map.
     enum_types: CowMeta<BTreeMap<String, EnumDef>>,
+    range_types: CowMeta<BTreeMap<String, RangeTypeDef>>,
     /// v7.17.0 — catalogued user-defined DOMAIN types (Phase 1.5).
     /// Maps name → base + CHECK constraints. Columns reference
     /// these by name via `ColumnSchema.user_domain_type`.
@@ -5982,6 +5970,7 @@ impl Catalog {
             views: CowMeta::inline(BTreeMap::new()),
             materialized_views: CowMeta::inline(BTreeMap::new()),
             enum_types: CowMeta::inline(BTreeMap::new()),
+            range_types: CowMeta::inline(BTreeMap::new()),
             domain_types: CowMeta::inline(BTreeMap::new()),
             comments: CowMeta::inline(BTreeMap::new()),
             legacy_comments: Vec::new(),
@@ -7172,6 +7161,12 @@ impl Catalog {
             &base.materialized_views,
         );
         merge_map(K::EnumType, &dirty, &mut self.enum_types, &base.enum_types);
+        merge_map(
+            K::RangeType,
+            &dirty,
+            &mut self.range_types,
+            &base.range_types,
+        );
         merge_map(
             K::DomainType,
             &dirty,
@@ -8999,6 +8994,7 @@ impl ColumnSchema {
             user_enum_type: None,
             user_domain_type: None,
             user_composite_type: None,
+            user_range_type: None,
             acl: Vec::new(),
             on_update_runtime: None,
             collation: Collation::Binary,
@@ -9358,6 +9354,7 @@ const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
         NonTableKind::Publication => 10,
         NonTableKind::LargeObject => 11,
         NonTableKind::Subscription => 12,
+        NonTableKind::RangeType => 13,
     }
 }
 
@@ -9376,6 +9373,7 @@ fn non_table_kind_from_tag(tag: u8) -> Result<NonTableKind, StorageError> {
         10 => NonTableKind::Publication,
         11 => NonTableKind::LargeObject,
         12 => NonTableKind::Subscription,
+        13 => NonTableKind::RangeType,
         other => {
             return Err(StorageError::Corrupt(format!(
                 "object owner kind: unknown byte {other}"
@@ -10983,6 +10981,7 @@ impl Catalog {
         }
         if version >= 144 {
             self.write_domain_modifiers(&mut out);
+            self.write_range_types(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -11669,6 +11668,7 @@ impl Catalog {
         }
         if version >= 144 {
             cat.read_domain_modifiers(&mut cur)?;
+            cat.read_range_types(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

@@ -17,6 +17,10 @@ impl Engine {
     /// was made, as PostgreSQL lists it: a domain's own uses follow it.
     pub(super) fn collect_type_uses(&self, on: &str, uses: &mut Vec<(Dependent, String)>) {
         let cat = self.active_catalog();
+        // a range type's multirange goes with it, and the multirange's uses come first
+        if let Some((def, false)) = cat.range_type_of(on) {
+            self.collect_type_uses(&def.multirange, uses);
+        }
         let made = |u: &TypeUse| match u {
             TypeUse::Column { table, .. } => {
                 crate::system_catalog::relation_oid(cat, table).unwrap_or(i64::MAX)

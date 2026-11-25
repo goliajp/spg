@@ -78,6 +78,9 @@ fn of_key(cat: &Catalog, key: &str, depth: u8) -> Option<WireType> {
             ty: d.base_type,
         });
     }
+    if let Some((_, ty)) = crate::range_user::stored(cat, key) {
+        return Some(WireType::Base { oid: oid(key)?, ty });
+    }
     if let Some(c) = cat.composite_types().get(key) {
         let fields = c
             .fields

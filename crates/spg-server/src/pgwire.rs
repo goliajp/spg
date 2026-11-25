@@ -26,6 +26,7 @@ mod field_position;
 mod maintained;
 mod missing;
 mod position;
+mod range_binary;
 mod script;
 mod split;
 mod tags;
@@ -2128,8 +2129,7 @@ fn send_ready(
     send_ready_for_query(wbuf, *tx_state)
 }
 
-/// The ReadyForQuery state after a statement failed, which fails the block
-/// it ran in.
+/// The ReadyForQuery state after a statement failed, which fails the block it ran in.
 pub(crate) fn after_error(state: &ServerState, conn_state: &crate::ConnState) -> u8 {
     match crate::handles::local(state) {
         Ok(mut e) if e.is_tx_open(conn_state.tx_id) => {
@@ -2185,8 +2185,7 @@ fn try_queue_plain_dml(
     if timeout_set {
         return None;
     }
-    // Role gate — the inline path's check lives in execute_with_role,
-    // which this route bypasses.
+    // Role gate — the inline path's check lives in execute_with_role, which this route bypasses.
     if !role.can_write() {
         return Some(Err(EngineError::Unsupported(
             "permission denied: write requires admin or readwrite role".into(),
@@ -2242,8 +2241,7 @@ fn try_queue_plain_dml(
 }
 
 /// Execute `sql_exec` for this connection and log it (as `sql_log`)
-/// under the same engine guard; the logging outcome still to be settled
-/// once the guard is gone.
+/// under the same engine guard; the logging outcome still to be settled once the guard is gone.
 #[allow(clippy::too_many_arguments)]
 fn execute_and_log(
     state: &Arc<ServerState>,
@@ -2333,8 +2331,7 @@ fn execute_with_role(
     conn_in_tx: bool,
     // v7.39 (round 283) — the connection's own TX slot.
     tx_id: spg_engine::TxId,
-    // v7.39 (round 299) — session GUCs; `lock_timeout` bounds the
-    // blocking `FOR UPDATE` wait.
+    // v7.39 (round 299) — session GUCs; `lock_timeout` bounds the blocking `FOR UPDATE` wait.
     settings: &std::collections::HashMap<String, String>,
     // 9.2.0 — run under the engine guard the statement last ran under
     // (the write path only; a read logs nothing), so what it logs lands
@@ -2351,8 +2348,7 @@ fn execute_with_role(
     // PG-wire shim doesn't have to peek SQL twice.
     let lower_first = spg_sql::tx_control::head_word(sql).to_ascii_lowercase();
     let mut is_read = matches!(lower_first.as_str(), "select" | "show");
-    // v7.17 dump-compat — `SELECT setval(...)` /
-    // `SELECT nextval(...)` mutate sequence state. The
+    // v7.17 dump-compat — `SELECT setval(...)` / `SELECT nextval(...)` mutate sequence state. The
     // readonly path takes `&self` so its pre-resolve hook
     // can't fire — drop the read fast-path when those calls
     // are present so the write path runs them in
@@ -7759,6 +7755,7 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
             b.extend_from_slice(&v.days.to_be_bytes());
             b.extend_from_slice(&v.months.to_be_bytes());
         })),
+        Value::Range { .. } | Value::Multirange { .. } => put(&range_binary::send(v)?),
         other => {
             return Err(format!(
                 "binary result format not implemented for {:?}",
@@ -8349,6 +8346,8 @@ const fn pg_type_oid(ty: DataType) -> u32 {
             spg_storage::RangeKind::Ts => 3908,
             spg_storage::RangeKind::TsTz => 3910,
             spg_storage::RangeKind::Date => 3912,
+            // a user's range type is named by its column; alone it is any range
+            spg_storage::RangeKind::Sub(_) => 3831,
         },
         // v7.17.0 Phase 3 P0-39 — hstore OID is installation-
         // dependent in real PG. Advertise as TEXT (25) on the
@@ -8409,11 +8408,12 @@ const fn pg_type_oid(ty: DataType) -> u32 {
         // v7.37.5 δ — PG 14+ multirange OIDs (pg_type.dat).
         DataType::Multirange(k) => match k {
             spg_storage::RangeKind::Int4 => 4451,
-            spg_storage::RangeKind::Int8 => 4537,
-            spg_storage::RangeKind::Num => 4536,
+            spg_storage::RangeKind::Int8 => 4536,
+            spg_storage::RangeKind::Num => 4532,
             spg_storage::RangeKind::Ts => 4533,
             spg_storage::RangeKind::TsTz => 4534,
             spg_storage::RangeKind::Date => 4535,
+            spg_storage::RangeKind::Sub(_) => 4537,
         },
     }
 }
