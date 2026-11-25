@@ -56,8 +56,7 @@ pub(crate) fn declared_arg_oids(cat: &Catalog, args_repr: &str) -> alloc::vec::V
         .collect()
 }
 
-/// `pg_proc.prorettype`: a procedure returns void, `SETOF t` is t, and
-/// `TABLE (…)` is record.
+/// `pg_proc.prorettype`: a procedure returns void, `SETOF t` is t, and `TABLE (…)` is record.
 pub(crate) fn declared_return_oid(cat: &Catalog, returns: &str) -> i64 {
     let r = returns.trim();
     if crate::procedure::PROCEDURE == r {
@@ -225,6 +224,7 @@ pub(crate) fn listed_procs()
     PG_PROC_FUNCS
         .iter()
         .chain(super::type_procs::FUNCS)
+        .chain(super::type_io_rows::FUNCS)
         .chain(super::selectivity_procs::FUNCS)
         .chain(super::agg_support_procs::FUNCS)
         .chain(super::ri_triggers::FUNCS)

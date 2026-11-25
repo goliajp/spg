@@ -7626,6 +7626,14 @@ pub(crate) fn push_canonical_key(out: &mut String, v: &Value) {
         Value::SmallInt(n) => int_key::push_int(out, 'n', i64::from(*n)),
         Value::Int(n) => int_key::push_int(out, 'n', i64::from(*n)),
         Value::BigInt(n) => int_key::push_int(out, 'n', *n),
+        // PostgreSQL compares the reg types by oid, and against the integer types (`1::oid =
+        // 1::regclass` is `t`); `xid` / `tid` / `cid` it does not, and they keep their own lanes
+        Value::RegClass(oid, _)
+        | Value::RegType(oid, _)
+        | Value::Reg(_, oid, _)
+        | Value::RegProc(oid, _) => {
+            int_key::push_int(out, 'n', *oid);
+        }
         // `-0.0` prints with its sign but equals `0`.
         Value::Float(f) if *f == 0.0 => out.push_str("n0|"),
         Value::Float(f) => {
@@ -7715,30 +7723,19 @@ pub(crate) fn encode_join_key_refs(vals: &[&Value], out: &mut String, modes: &[J
             push_float_key(out, f);
             continue;
         }
-        if matches!(
+        // 9.0.0 — a reg value joins by its OID, in the same lane an `oid` column's integer takes
+        // (`pg_type JOIN pg_proc ON p.oid = t.typinput` found nothing before)
+        let reg = matches!(
             v,
-            Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_) | Value::Numeric { .. }
-        ) {
-            push_canonical_key(out, v);
-            continue;
-        }
-        // 9.0.0 — a reg value joins by its OID, in the same lane an
-        // `oid` column's integer takes. `pg_type JOIN pg_proc ON p.oid =
-        // t.typinput` found nothing while the scalar comparison of the
-        // same two values answered `t`: the reg value carried its own
-        // tag into the key and never met the integer. Same defect as
-        // the numeric-width one this encoder was widened for.
-        //
-        // PostgreSQL compares the reg types by oid and against the
-        // integer types (`1::oid = 1::regclass` is `t` there, measured);
-        // `xid` / `tid` / `cid` it does NOT, and they keep their own
-        // lanes.
-        if let Value::RegClass(oid, _)
-        | Value::RegType(oid, _)
-        | Value::Reg(_, oid, _)
-        | Value::RegProc(oid, _) = v
+            Value::RegClass(..) | Value::RegType(..) | Value::Reg(..) | Value::RegProc(..)
+        );
+        if reg
+            || matches!(
+                v,
+                Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_) | Value::Numeric { .. }
+            )
         {
-            push_canonical_key(out, &Value::BigInt(*oid));
+            push_canonical_key(out, v);
             continue;
         }
         encode_one_in(out, v, mode.fold);

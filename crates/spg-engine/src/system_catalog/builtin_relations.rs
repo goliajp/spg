@@ -61,6 +61,14 @@ pub(super) fn all(cat: &Catalog) -> impl Iterator<Item = BuiltinRelation> + '_ {
 /// The row type of the system catalog `name` (as written, or as it is materialised): its oid
 /// and name.
 pub(crate) fn catalog_row_type(name: &str) -> Option<(i64, alloc::string::String)> {
+    // an information_schema view, named as it is off the search path
+    if let Some(view) = name.strip_prefix("__spg_info_") {
+        let (.., relid, _) = INFORMATION_SCHEMA_RELATIONS
+            .iter()
+            .find(|(n, ..)| *n == view)?;
+        let oid = super::info_schema_types::row_type_of(*relid)?;
+        return Some((oid, alloc::format!("information_schema.{view}")));
+    }
     let bare = name.strip_prefix("__spg_").unwrap_or(name);
     let (_, relid, ..) = CATALOG_RELATIONS.iter().find(|(n, ..)| *n == bare)?;
     let oid = super::builtin_types::row_type_of(*relid)?;

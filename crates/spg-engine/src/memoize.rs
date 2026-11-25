@@ -13,8 +13,7 @@
 //!
 //! v6.2.6 wraps that path with a per-query `MemoizeCache`:
 //! before running the inner, hash the (subquery identity, outer-
-//! row values) key and look it up; cache hits return the prior
-//! result without re-executing. Caps:
+//! row values) key and look it up; cache hits return the prior result without re-executing. Caps:
 //!
 //!   - **1024 entries** (configurable via the planner's
 //!     [`Self::with_max_entries`])
@@ -22,8 +21,7 @@
 //!     per-query memory budget's 1/16 share; configurable via
 //!     [`Self::with_max_bytes`])
 //!
-//! When either cap is hit, the least-recently-used entry is
-//! evicted before insertion.
+//! When either cap is hit, the least-recently-used entry is evicted before insertion.
 //!
 //! v6.2.6 ships the simple linear-vec LRU. v6.2.x can swap to a
 //! BTreeMap + LinkedList for sub-`O(n)` lookup if it ever
@@ -91,8 +89,7 @@ pub mod counters {
     }
 }
 
-/// v6.2.6 — default cumulative bytes cap. 16 MiB matches the
-/// v5.5 per-query budget's 1/16 share.
+/// v6.2.6 — default cumulative bytes cap. 16 MiB matches the v5.5 per-query budget's 1/16 share.
 pub const DEFAULT_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// Cache key — the subquery's textual identity plus the outer
@@ -105,8 +102,7 @@ pub struct CacheKey {
     pub outer_values: Vec<Value<'static>>,
 }
 
-/// v7.29 - one batch-evaluated correlated subquery: the outer key
-/// column and the key -> value map.
+/// v7.29 - one batch-evaluated correlated subquery: the outer key column and the key -> value map.
 ///
 /// v7.37.x (docker-fair SCALARSQ attack) — extended with an
 /// `empty_default` Value. PG scalar-subquery empty-set semantics
@@ -132,6 +128,8 @@ pub type GroupMap = (
     alloc::collections::BTreeMap<String, Value<'static>>,
     Value<'static>,
     Option<spg_storage::DataType>,
+    // whether the keys are floats, which only a float probes
+    bool,
 );
 
 /// v7.29 (3c) - per-expression resolution plan: for the i-th scalar
@@ -165,6 +163,8 @@ pub type ExprPlan = (
 pub type ExistsSet = (
     alloc::vec::Vec<spg_sql::ast::Expr>,
     alloc::collections::BTreeSet<String>,
+    // which key positions hold floats, which only a float probes
+    alloc::vec::Vec<bool>,
 );
 
 /// v7.30.2 (mailrs round-25) - canonicalised membership set for a

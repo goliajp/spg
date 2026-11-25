@@ -32,7 +32,7 @@ fn information_schema_columns_are_typed_by_their_domains() {
         ),
         (
             "select oid, typname, typbasetype::regtype from pg_type \
-             where typnamespace = 'information_schema'::regnamespace order by oid",
+             where typnamespace = 'information_schema'::regnamespace and typtype = 'd' order by oid",
             vec![
                 "13307|cardinal_number|integer",
                 "13310|character_data|character varying",

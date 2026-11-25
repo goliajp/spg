@@ -49,10 +49,6 @@ fn from_items(
         .filter(|t| !t.name.starts_with("__spg_view_"))
         .map(|t| {
             let bare = spg_sql::namespace::bare_of(&t.name);
-            // a system catalog, read under the name it is materialised as
-            let bare = (bare.strip_prefix("__spg_"))
-                .filter(|b| crate::system_catalog::builtin_relations::catalog_row_type(b).is_some())
-                .unwrap_or(bare);
             let cte = s.ctes.iter().any(|c| c.name == t.name);
             let written = (t.names_a_relation() && !cte).then(|| {
                 if t.qualified && !spg_sql::namespace::is_qualified(&t.name) {
@@ -197,10 +193,18 @@ pub(crate) fn answer(args: &[Expr], ctx: &EvalContext<'_>) -> Option<Value<'stat
 /// The row type of the relation written `written`, or its array type.
 fn row_type(cat: &spg_storage::Catalog, written: &str, array: bool) -> Option<Value<'static>> {
     use crate::system_catalog::row_types::{row_type_key, row_type_name, row_type_oid};
-    let (oid, name) = match row_type_oid(cat, written) {
-        Some(oid) => (oid, row_type_name(cat, oid)?),
-        // a system catalog's row type is built in
-        None => crate::system_catalog::builtin_relations::catalog_row_type(written)?,
+    // a system catalog's row type is built in, not that of the relation it is materialised as
+    let built_in = crate::system_catalog::builtin_relations::catalog_row_type;
+    let (oid, name) = match (
+        written
+            .starts_with("__spg_")
+            .then(|| built_in(written))
+            .flatten(),
+        row_type_oid(cat, written),
+    ) {
+        (Some(built), _) => built,
+        (None, Some(oid)) => (oid, row_type_name(cat, oid)?),
+        (None, None) => built_in(written)?,
     };
     if !array {
         return Some(Value::RegType(oid, name.into()));

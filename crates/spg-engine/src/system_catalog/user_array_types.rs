@@ -46,7 +46,12 @@ pub(super) fn push_rows(cat: &Catalog, schema: &[ColumnSchema], rows: &mut Vec<R
             let Value::BigInt(elem_oid) = elem.values[oid] else {
                 return None;
             };
-            cat.object_for_oid(spg_storage::OidClass::ArrayType, u32::try_from(arr).ok()?)?;
+            // information_schema's array types are built in, as their elements are
+            let built_in = elem.values[typnamespace]
+                == Value::BigInt(spg_sql::catalog_registry::INFORMATION_SCHEMA_OID);
+            if !built_in {
+                cat.object_for_oid(spg_storage::OidClass::ArrayType, u32::try_from(arr).ok()?)?;
+            }
             let mut r = template.clone();
             r.values[oid] = Value::BigInt(arr);
             let Value::Text(name) = &elem.values[typname] else {

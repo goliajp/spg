@@ -178,6 +178,7 @@ fn build_row_comparison(row: &[Expr], op: spg_sql::ast::BinOp, rhs: &[Expr]) -> 
 }
 
 mod array_literal;
+mod correlation_key;
 mod no_outer_row;
 mod pk_probe;
 pub(crate) mod scope_names;
@@ -335,8 +336,8 @@ impl Engine {
                 && let Some(plan) = m.exists_plans.get(&key)
                 && plan.len() == 1
                 && let Some(Some(es)) = plan.first()
+                && let Some(bit) = planned_exists_bit(es, negated, row, ctx)?
             {
-                let bit = planned_exists_bit(es, negated, row, ctx)?;
                 return Ok(Value::Bool(if wrapped_in_not { !bit } else { bit }));
             }
             let scalar_ready = m
@@ -436,8 +437,7 @@ impl Engine {
             }
             Expr::ScalarSubquery(inner) => {
                 // batch path first: an `inner_col = outer_col [ORDER BY …
-                // LIMIT 1]` scalar runs once as a grouped scan, then each
-                // row is a map lookup
+                // LIMIT 1]` scalar runs once as a grouped scan, then each row is a map lookup
                 // Cached by the inner statement's address, stable for the
                 // query and free to compute, unlike its rendered text.
                 if memo.is_some() {
@@ -455,10 +455,12 @@ impl Engine {
                     }
                     if let Some(m) = memo.as_deref_mut()
                         && let Some(Some(gm)) = m.group_maps_by_ptr.get(&ptr_key)
+                        && let (outer_col, map, empty_default, out_ty, floats) = gm.as_ref()
+                        && let key_v = eval::eval_expr(&Expr::Column(outer_col.clone()), row, ctx)
+                            .map_err(EngineError::Eval)?
+                        && let Some(key) =
+                            correlation_key::probe(&[*floats], core::slice::from_ref(&key_v))
                     {
-                        let (outer_col, map, empty_default, out_ty) = gm.as_ref();
-                        let key_v = eval::eval_expr(&Expr::Column(outer_col.clone()), row, ctx)
-                            .map_err(EngineError::Eval)?;
                         // the batched map has no key for an empty inner
                         // partition: count answers 0 there, the rest NULL
                         //
@@ -471,7 +473,7 @@ impl Engine {
                         // builder skips NULL keys when it groups the inner
                         // rows.
                         let v = map
-                            .get(&aggregate::encode_key(core::slice::from_ref(&key_v)))
+                            .get(&key)
                             .cloned()
                             .unwrap_or_else(|| empty_default.clone());
                         // 8.0.2 — typed, for the reason `GroupMap`
@@ -567,24 +569,8 @@ impl Engine {
                     }
                     if let Some(m) = memo.as_deref_mut()
                         && let Some(Some(es)) = m.exists_sets.get(&repr)
+                        && let Some(bit) = planned_exists_bit(es, *negated, row, ctx)?
                     {
-                        let (outer_cols, set) = es.as_ref();
-                        let mut key_vals: Vec<Value<'static>> =
-                            Vec::with_capacity(outer_cols.len());
-                        let mut any_null = false;
-                        for oc in outer_cols {
-                            // v7.39 (round 596) — an expression now, evaluated
-                            // directly rather than rebuilt as a column node.
-                            let v = eval::eval_expr(oc, row, ctx).map_err(EngineError::Eval)?;
-                            if matches!(v, Value::Null) {
-                                any_null = true;
-                            }
-                            key_vals.push(v);
-                        }
-                        // NULL key component → never matches → not present.
-                        let present =
-                            !any_null && set.contains(&aggregate::encode_canonical_key(&key_vals));
-                        let bit = if *negated { !present } else { present };
                         *e = Expr::Literal(Literal::Bool(bit));
                         return Ok(());
                     }
@@ -1495,6 +1481,8 @@ impl Engine {
             rows
         };
         let has_order = order.is_some();
+        let floats =
+            correlation_key::float_positions(rows.iter().map(|r| &r.values[..]), 1) == [true];
         let (desc, nf) = order
             .map(|o| (o.desc, o.nulls_first))
             .unwrap_or((false, None));
@@ -1505,7 +1493,7 @@ impl Engine {
             if matches!(key_v, Value::Null) {
                 continue;
             }
-            let key = aggregate::encode_key(core::slice::from_ref(&key_v));
+            let key = correlation_key::of(core::slice::from_ref(&key_v));
             let (ord_v, out_v) = if has_order {
                 (
                     Some(row.values.get(1).cloned().unwrap_or(Value::Null)),
@@ -1546,7 +1534,7 @@ impl Engine {
             .1
             .first()
             .map(|c| c.ty);
-        Ok(Some((outer_col, map, empty_default, out_ty)))
+        Ok(Some((outer_col, map, empty_default, out_ty, floats)))
     }
 }
 
@@ -1729,6 +1717,7 @@ impl Engine {
             return Ok(None);
         };
         let n = inner_keys.len();
+        let floats = correlation_key::float_positions(rows.iter().map(|r| &r.values[..]), n);
         let mut set: alloc::collections::BTreeSet<String> = alloc::collections::BTreeSet::new();
         for row in rows {
             let keys = row.values.get(..n).unwrap_or(&row.values);
@@ -1737,9 +1726,9 @@ impl Engine {
             if keys.iter().any(|v| matches!(v, Value::Null)) {
                 continue;
             }
-            set.insert(aggregate::encode_canonical_key(keys));
+            set.insert(correlation_key::of(keys));
         }
-        Ok(Some((outer_cols, set)))
+        Ok(Some((outer_cols, set, floats)))
     }
 }
 
@@ -4326,9 +4315,13 @@ fn splice_planned_subqueries(
             // template-rewrite step, so re-introspecting it for the
             // aggregate kind doesn't work — the construction-time
             // value on the GroupMap is the source of truth.
-            let (outer_col, map, empty_default, out_ty) = gm.as_ref();
+            let (outer_col, map, empty_default, out_ty, floats) = gm.as_ref();
             let key_v = eval::eval_expr(&Expr::Column(outer_col.clone()), row, ctx)
                 .map_err(EngineError::Eval)?;
+            let Some(key) = correlation_key::probe(&[*floats], core::slice::from_ref(&key_v))
+            else {
+                return Ok(false);
+            };
             // v7.39 (round 620) — a NULL correlation key gives an EMPTY result
             // set, not a NULL result.
             //
@@ -4343,7 +4336,7 @@ fn splice_planned_subqueries(
             // `array_agg` / `string_agg` / `bool_and` all have NULL as their
             // empty-set value and were right by accident.
             let v = map
-                .get(&aggregate::encode_key(core::slice::from_ref(&key_v)))
+                .get(&key)
                 .cloned()
                 .unwrap_or_else(|| empty_default.clone());
             // 8.0.2 — typed, like its twin above.
@@ -4523,8 +4516,8 @@ fn planned_exists_bit(
     negated: bool,
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
-) -> Result<bool, EngineError> {
-    let (outer_cols, set) = es;
+) -> Result<Option<bool>, EngineError> {
+    let (outer_cols, set, floats) = es;
     let mut key_vals: Vec<Value<'static>> = Vec::with_capacity(outer_cols.len());
     let mut any_null = false;
     for oc in outer_cols {
@@ -4537,8 +4530,13 @@ fn planned_exists_bit(
         }
         key_vals.push(v);
     }
-    let present = !any_null && set.contains(&aggregate::encode_canonical_key(&key_vals));
-    Ok(if negated { !present } else { present })
+    // a NULL key component never matches; a float meeting exact keys is answered row by row
+    let present = match correlation_key::probe(floats, &key_vals) {
+        _ if any_null => false,
+        Some(key) => set.contains(&key),
+        None => return Ok(None),
+    };
+    Ok(Some(if negated { !present } else { present }))
 }
 
 /// v7.34.2 — per-row splice for the planned EXISTS sets. Walks the
@@ -4561,7 +4559,9 @@ fn splice_planned_exists(
                 return Ok(false);
             };
             *idx += 1;
-            let bit = planned_exists_bit(es, *negated, row, ctx)?;
+            let Some(bit) = planned_exists_bit(es, *negated, row, ctx)? else {
+                return Ok(false);
+            };
             *e = Expr::Literal(Literal::Bool(bit));
             Ok(true)
         }

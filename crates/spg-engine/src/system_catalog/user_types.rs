@@ -48,6 +48,15 @@ pub(crate) fn composite_relation_oid(cat: &Catalog, key: &str) -> i64 {
 /// `typalign` and `typstorage`. An enum is a 4-byte value, a domain is
 /// laid out as its base type, a composite and an array are variable, and
 /// an array aligns as its element does, at least to an int.
+/// The type a domain is declared over: an enum, a composite or another
+/// domain by its own oid, else the built-in type its values are.
+pub(crate) fn declared_base(cat: &Catalog, d: &spg_storage::DomainDef) -> Option<i64> {
+    match d.base_domain.as_deref() {
+        Some(b) => Some(type_oid(cat, b)),
+        None => pg_type_oid_for_domain_base(d),
+    }
+}
+
 pub(crate) fn layout_of_oid(cat: &Catalog, oid: i64) -> (i16, bool, &'static str, &'static str) {
     let (enums, composites, domains) = user_type_oids(cat);
     if enums.iter().any(|(_, o)| *o == oid) {
@@ -60,7 +69,7 @@ pub(crate) fn layout_of_oid(cat: &Catalog, oid: i64) -> (i16, bool, &'static str
         let base = cat
             .domain_types()
             .get(name)
-            .and_then(pg_type_oid_for_domain_base);
+            .and_then(|d| declared_base(cat, d));
         return base.map_or((-1, false, "i", "x"), |b| layout_of_oid(cat, b));
     }
     if let Some(elem) = array_element_oid(cat, oid) {

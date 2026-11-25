@@ -15,11 +15,13 @@ pub(crate) use empty_catalogs::synth_empty_pg_catalog;
 pub(crate) mod builtin_relations;
 pub(crate) mod builtin_types;
 mod databases;
+pub(crate) mod info_schema_types;
 pub(crate) mod monitoring_views;
 pub(crate) mod object_address;
 mod partition_bounds;
 mod partition_constraint;
 mod partitioned;
+mod type_io_rows;
 pub(crate) use databases::{current_database_oid, database_oid, databases, subscription_oid};
 pub(crate) use monitoring_views::{
     pg_replication_slots_schema, pg_stat_bgwriter_schema, pg_stat_io_schema,
@@ -3775,10 +3777,14 @@ pub(crate) fn synth_pg_class(
             Value::BigInt(r.oid),
             Value::text(r.name.to_string()),
             Value::BigInt(r.namespace),
-            Value::BigInt(builtin_types::row_type_of(r.oid).unwrap_or(0)), // reltype
-            Value::BigInt(0),                                              // reloftype
-            Value::BigInt(10),                                             // relowner
-            Value::BigInt(2),                                              // relam — heap
+            Value::BigInt(
+                builtin_types::row_type_of(r.oid)
+                    .or_else(|| info_schema_types::row_type_of(r.oid))
+                    .unwrap_or(0)
+            ), // reltype
+            Value::BigInt(0),  // reloftype
+            Value::BigInt(10), // relowner
+            Value::BigInt(2),  // relam — heap
             Value::BigInt(r.oid),
             Value::BigInt(0),
             Value::Int(0),     // relpages
@@ -5299,24 +5305,10 @@ pub(crate) fn synth_pg_type(
         ])
     };
     rows.extend(builtin_types::rows());
-    // the domains information_schema is built of, in pg_type with their base types and
-    // PostgreSQL's oids
-    for (full, base, oid) in INFORMATION_SCHEMA_DOMAINS {
-        let bare = full.rsplit('.').next().unwrap_or(full);
-        let (base_oid, len): (i64, i16) = match base {
-            DataType::Name => (19, 64),
-            DataType::Int => (23, 4),
-            DataType::Timestamptz => (1184, 8),
-            _ => (1043, -1),
-        };
-        let mut row = build_row(*oid, bare, len, "d", "S", 0, 0, "-");
-        // typnamespace → information_schema, typbasetype → the base type.
-        row.values[2] = Value::BigInt(spg_sql::catalog_registry::INFORMATION_SCHEMA_OID);
-        if let Some(slot) = schema.iter().position(|c| c.name == "typbasetype") {
-            row.values[slot] = Value::BigInt(base_oid);
-        }
-        rows.push(row);
-    }
+    let build = |oid, name: &str, len, ty: &str, category: &str, arr| {
+        build_row(oid, name, len, ty, category, 0, arr, "-")
+    };
+    info_schema_types::push_rows(cat, &schema, &mut rows, &build);
     // the user-defined types; a domain's `typbasetype` is its base type's OID
     let (enum_oids, composite_oids, domain_oids) = user_type_oids(cat);
     // a user type lives in its own schema under its bare name, which is
@@ -5388,8 +5380,11 @@ pub(crate) fn synth_pg_type(
         if let Some(i) = schema.iter().position(|c| c.name == "typcollation")
             && let Some(slot) = r.values.get_mut(i)
         {
-            let own = def.and_then(|d| crate::ddl::domain_type::oid(cat, d));
-            *slot = Value::BigInt(own.unwrap_or_else(|| type_collation(base)));
+            // one it does not declare is its base type's, filled in with the rest of what it takes
+            *slot = Value::BigInt(
+                def.and_then(|d| crate::ddl::domain_type::oid(cat, d))
+                    .unwrap_or(0),
+            );
         }
         // found by name: a counted index once landed on `typmodout`
         if let Some(i) = schema.iter().position(|c| c.name == "typbasetype")
@@ -5413,6 +5408,7 @@ pub(crate) fn synth_pg_type(
     }
     let ext_owner = |ext: &str| roles.owner_oid(cat.extension_owner(ext));
     extension_types::push_rows(cat, &schema, ext_owner, &mut rows);
+    type_io_rows::complete(&schema, &mut rows);
     user_array_types::push_rows(cat, &schema, &mut rows);
     extension_types::fix_array_rows(cat, &schema, &mut rows);
     crate::type_acl::fill_typacl(cat, &schema, &mut rows);
@@ -5426,7 +5422,9 @@ fn type_collation_of_oid(cat: &Catalog, oid: i64) -> i64 {
         (domains.iter().find(|(_, o)| *o == oid)).and_then(|(n, _)| cat.domain_types().get(n))
     {
         let own = crate::ddl::domain_type::oid(cat, d);
-        return own.unwrap_or_else(|| pg_type_oid_for_domain_base(d).map_or(0, type_collation));
+        let base =
+            || user_types::declared_base(cat, d).map_or(0, |b| type_collation_of_oid(cat, b));
+        return own.unwrap_or_else(base);
     }
     type_collation(oid)
 }

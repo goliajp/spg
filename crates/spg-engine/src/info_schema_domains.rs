@@ -17,7 +17,7 @@ pub(crate) fn rows(cat: &Catalog, catalog_name: &str) -> Vec<Row<'static>> {
 }
 
 /// The domains `information_schema` declares its columns over, as PostgreSQL 18.6 declares them.
-fn information_schemas_own() -> [DomainDef; 5] {
+pub(crate) fn information_schemas_own() -> [DomainDef; 5] {
     let domain = |name: &str, base_type: DataType| DomainDef {
         name: alloc::format!("information_schema{}{name}", spg_sql::namespace::SEP),
         base_type,
