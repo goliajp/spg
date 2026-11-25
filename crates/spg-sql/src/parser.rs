@@ -9345,8 +9345,7 @@ impl Parser {
         match self.peek() {
             // v7.39.9 — MySQL's own ALTER TABLE vocabulary. Each one is
             // a statement a real migration emits and SPG answered 1064
-            // for; measured against MySQL 9.7.2, one at a time, beside
-            // the published image.
+            // for; measured against MySQL 9.7.2, one at a time, beside the published image.
             Token::Ident(s)
                 if s.eq_ignore_ascii_case("modify") || s.eq_ignore_ascii_case("change") =>
             {
@@ -9401,8 +9400,7 @@ impl Parser {
                 // exactly: measured, `ALTER TABLE f1 ENGINE=NoSuchEng`
                 // answers `Unknown storage engine 'NoSuchEng'` there and
                 // answered `'nosucheng'` here — the one thing that
-                // message is for is telling the operator which word in
-                // their migration was wrong.
+                // message is for is telling the operator which word in their migration was wrong.
                 let at = self.pos;
                 let name = self.expect_ident_like()?;
                 let written = self
@@ -9551,8 +9549,7 @@ impl Parser {
                 }])
             }
             // v7.37.18 (18.13) — ALTER TABLE CLUSTER ON <index>.
-            // PG sets a hint; SPG doesn't have clustered storage, so the
-            // hint itself stays a no-op.
+            // PG sets a hint; SPG doesn't have clustered storage, so the hint itself stays a no-op.
             //
             // v7.39 (round 652) — the index name is checked now. PG
             // errors on one that does not exist, and swallowing that let
@@ -9764,8 +9761,7 @@ impl Parser {
                         // v7.22 (mailrs round-13 gap 6) — delegate so
                         // the optional `NULLS [NOT] DISTINCT` modifier
                         // parses here too (pg_dump emits the ALTER
-                        // form; semantics enforced by the engine
-                        // since v7.13).
+                        // form; semantics enforced by the engine since v7.13).
                         let mut uc = self.parse_table_level_unique()?;
                         if let crate::ast::TableConstraint::Unique { name, .. } = &mut uc {
                             *name = Some(con_name);
@@ -9928,8 +9924,7 @@ impl Parser {
                 self.advance();
                 // v7.13.3 — dispatch on the next token. mailrs round-7
                 // S8 closed DROP COLUMN; round-6 S7 closed
-                // DROP CONSTRAINT. Both share IF EXISTS / CASCADE /
-                // RESTRICT modifiers.
+                // DROP CONSTRAINT. Both share IF EXISTS / CASCADE / RESTRICT modifiers.
                 //   DROP CONSTRAINT [IF EXISTS] <name> [CASCADE|RESTRICT]
                 //   DROP [COLUMN] [IF EXISTS] <col> [CASCADE|RESTRICT]
                 let subject = match self.peek() {
@@ -9961,8 +9956,7 @@ impl Parser {
                         "index"
                     }
                     // PG-canonical bare `DROP <col>` without COLUMN
-                    // keyword is also valid; treat any other ident
-                    // as the column name.
+                    // keyword is also valid; treat any other ident as the column name.
                     Token::Ident(_) | Token::QuotedIdent(_) => "column",
                     other => {
                         return Err(self.err(alloc::format!(
@@ -10014,8 +10008,7 @@ impl Parser {
                 self.advance();
                 // v7.37.18 (18.16) — `ALTER TABLE … ALTER CONSTRAINT
                 // <name> {DEFERRABLE|NOT DEFERRABLE} [INITIALLY
-                // {IMMEDIATE|DEFERRED}]`. SPG enforces constraints
-                // immediately; accept-and-no-op.
+                // {IMMEDIATE|DEFERRED}]`. SPG enforces constraints immediately; accept-and-no-op.
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint")) {
                     self.advance();
                     self.consume_subaction();
@@ -10086,8 +10079,7 @@ impl Parser {
                                 ]);
                             }
                             // `SET EXPRESSION AS (expr)` (PG 17) — change a
-                            // stored generated column's expression and
-                            // recompute existing rows.
+                            // stored generated column's expression and recompute existing rows.
                             Token::Ident(s) if s.eq_ignore_ascii_case("expression") => {
                                 self.advance(); // EXPRESSION
                                 if matches!(self.peek(), Token::As) {
@@ -10118,8 +10110,7 @@ impl Parser {
                             }
                             other => {
                                 // Other SET subjects (STORAGE, COMPRESSION,
-                                // …) stay no-ops — storage hints with no SPG
-                                // semantics.
+                                // …) stay no-ops — storage hints with no SPG semantics.
                                 let _ = other;
                                 self.consume_subaction();
                                 return Ok(Vec::new());
@@ -10153,8 +10144,7 @@ impl Parser {
                             )));
                         }
                         // 9.0.0 — WHICH identity, which this used to drop
-                        // on the floor by lowering to the auto-increment
-                        // marker alone.
+                        // on the floor by lowering to the auto-increment marker alone.
                         let kind = if matches!(
                             self.tokens.get(self.pos + 2),
                             Some(Token::Ident(k)) if k.eq_ignore_ascii_case("always")
@@ -10268,8 +10258,7 @@ impl Parser {
                 self.advance();
                 // v7.16.2 — `ALTER TABLE t RENAME TO new_table`
                 // table-name rename (mailrs round-10 A.5 — used
-                // by migrate-042's `RENAME TO email_contacts`).
-                // `TO` lexes as Token::To.
+                // by migrate-042's `RENAME TO email_contacts`). `TO` lexes as Token::To.
                 if matches!(self.peek(), Token::To)
                     || matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("to"))
                 {
@@ -10296,8 +10285,7 @@ impl Parser {
                 // v7.39.9 — MySQL's `RENAME {INDEX|KEY} old TO new`.
                 // PostgreSQL renames an index with its own top-level
                 // `ALTER INDEX`, so this spelling had nowhere to go and
-                // answered 1064; MySQL 9.7.2 parses it and answers 1176
-                // when the key is not there.
+                // answered 1064; MySQL 9.7.2 parses it and answers 1176 when the key is not there.
                 if matches!(self.peek(), Token::Index)
                     || matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("key"))
                 {
@@ -10571,8 +10559,7 @@ impl Parser {
                 self.peek()
             )));
         }
-        // PG checks these once the whole list is read, whatever the order
-        // the options came in.
+        // PG checks these once the whole list is read, whatever the order the options came in.
         if opts.reject_limit.is_some() && opts.on_error != Some(crate::ast::CopyOnError::Ignore) {
             return Err(self.err(String::from(
                 "COPY REJECT_LIMIT requires ON_ERROR to be set to IGNORE",
@@ -20077,10 +20064,11 @@ impl Parser {
                     self.parse_paren_scalar_subquery(is_with)
                 } else {
                     let mut e = self.parse_row_item()?;
-                    // `(t.*)` alone is no row constructor but the whole row `t`
+                    // `(t.*)` alone is no row constructor but the whole row `t`; `((t).*)` stays marked
                     if crate::ast::is_row_star(&e)
                         && !matches!(self.peek(), Token::Comma)
                         && let Expr::FunctionCall { args, .. } = &mut e
+                        && matches!(args.first(), Some(Expr::Column(c)) if c.token.is_whole_row())
                     {
                         e = args.remove(0);
                     }
@@ -20526,7 +20514,19 @@ impl Parser {
             // A bare `a.b` is consumed as a qualified column inside the ident
             // atom, so a Dot only survives to this postfix position when the
             // base was a parenthesised expression (`(e).id`, `(row(1,2)).f1`).
-            // `.*` whole-row expansion is not handled here (projection-level).
+            // `(e).*` is marked as a select item's is; anywhere but a whole
+            // select item the engine refuses it, as PostgreSQL does
+            if matches!(self.peek(), Token::Dot)
+                && matches!(self.tokens.get(self.pos + 1), Some(Token::Star))
+            {
+                (0..2).for_each(|_| _ = self.advance());
+                expr = Expr::FunctionCall {
+                    syntax: CallSyntax::Written,
+                    name: "__record_expand".to_string(),
+                    args: alloc::vec![expr],
+                };
+                continue;
+            }
             if matches!(self.peek(), Token::Dot)
                 && matches!(
                     self.tokens.get(self.pos + 1),

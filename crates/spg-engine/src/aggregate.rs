@@ -36,6 +36,7 @@ use crate::join::AggRows;
 pub(crate) mod domain_args;
 mod float_accum;
 mod int_key;
+mod json_oid;
 pub(crate) mod outer_aggregates;
 mod result_type;
 mod ungrouped;
@@ -3803,8 +3804,7 @@ fn accumulate_groups(
                 // / BoolOr / BoolAnd) here instead of dispatching
                 // through `update_state`'s enum jump + per-kind branch.
                 // Skipping the function-call overhead saves ~20-30 ns
-                // per spec per row at 100 k; the slow kinds keep the
-                // dispatched call.
+                // per spec per row at 100 k; the slow kinds keep the dispatched call.
                 match spec.kind {
                     AggKind::Max => {
                         if !matches!(arg_ref, Value::Null) {
@@ -4427,7 +4427,7 @@ fn finalize_synth_rows(
                     ctx.mysql_dialect,
                 )?
             } else {
-                finalize(&agg_specs[i].name, st_final, ctx.mysql_dialect)?
+                json_oid::finalized(&agg_specs[i], st_final, &ctx)?
             };
             // the static type keeps the zone a runtime timestamptz array
             // does not carry
@@ -4513,7 +4513,7 @@ fn finalize_one_group(
         } else {
             st
         };
-        let v = finalize(&agg_specs[i].name, st_final, ctx.mysql_dialect)?;
+        let v = json_oid::finalized(&agg_specs[i], st_final, ctx)?;
         let ty = synth_schema.get(group_len + i).map(|c| c.ty);
         crate::array_stack::null_refused(
             &agg_specs[i].name,

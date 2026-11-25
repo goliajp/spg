@@ -3,6 +3,8 @@
 //! modularisation). These `impl Engine` methods are dispatched from the
 //! bare-SELECT entry points and drive the non-trivial SELECT shapes.
 
+mod call_names;
+use call_names::collect_function_calls;
 mod literal_coercions;
 mod order_walk;
 mod record_fn;
@@ -40,18 +42,18 @@ use crate::system_catalog::collect_view_refs;
 use crate::{
     ByteBudget, CancelToken, Engine, EngineError, OrderKey, QueryResult, aggregate,
     apply_offset_and_limit, apply_offset_and_limit_tagged, approx_row_bytes, build_order_keys,
-    catalog_named::called_name, collect_meta_view_names, collect_qualified_refs,
-    collect_scalar_subqueries, collect_window_nodes, compute_window_partition, eval,
-    expr_tree_has_subquery, materialise_in_order, materialise_meta_view, memoize,
-    partition_key_cmp, rewrite_window_to_columns, select_has_window, select_references_meta_view,
-    select_refers_to, synth_info_key_column_usage, synth_info_referential_constraints,
-    synth_info_routines, synth_info_statistics, synth_information_schema_columns,
-    synth_information_schema_tables, synth_mysql_db, synth_mysql_user, synth_pg_attribute,
-    synth_pg_class, synth_pg_constraint, synth_pg_database, synth_pg_extension, synth_pg_index_raw,
-    synth_pg_indexes, synth_pg_operator, synth_pg_proc, synth_pg_roles, synth_pg_sequence,
-    synth_pg_settings, synth_pg_timezone_abbrevs, synth_pg_timezone_names, synth_pg_trigger,
-    synth_pg_type, synth_pg_views, topk_trim, try_gin_jsonb_seek, try_gin_seek, try_index_seek,
-    try_nsw_knn, try_pk_walk_top_n, try_trgm_seek, value_is_bigint, value_is_integer, value_to_i64,
+    collect_meta_view_names, collect_qualified_refs, collect_scalar_subqueries,
+    collect_window_nodes, compute_window_partition, eval, expr_tree_has_subquery,
+    materialise_in_order, materialise_meta_view, memoize, partition_key_cmp,
+    rewrite_window_to_columns, select_has_window, select_references_meta_view, select_refers_to,
+    synth_info_key_column_usage, synth_info_referential_constraints, synth_info_routines,
+    synth_info_statistics, synth_information_schema_columns, synth_information_schema_tables,
+    synth_mysql_db, synth_mysql_user, synth_pg_attribute, synth_pg_class, synth_pg_constraint,
+    synth_pg_database, synth_pg_extension, synth_pg_index_raw, synth_pg_indexes, synth_pg_operator,
+    synth_pg_proc, synth_pg_roles, synth_pg_sequence, synth_pg_settings, synth_pg_timezone_abbrevs,
+    synth_pg_timezone_names, synth_pg_trigger, synth_pg_type, synth_pg_views, topk_trim,
+    try_gin_jsonb_seek, try_gin_seek, try_index_seek, try_nsw_knn, try_pk_walk_top_n,
+    try_trgm_seek, value_is_bigint, value_is_integer, value_to_i64,
 };
 
 /// v7.39 (round 618) — a recursive term run over the working set directly,
@@ -13273,6 +13275,7 @@ impl crate::Engine {
         stmt: &SelectStatement,
         outer: &[(alloc::string::String, alloc::string::String)],
     ) -> Result<(), EngineError> {
+        crate::row_stars::refuse_nested(stmt)?;
         let mut calls: Vec<(alloc::string::String, Vec<Expr>)> = Vec::new();
         for it in &stmt.items {
             if let spg_sql::ast::SelectItem::Expr { expr, .. } = it {
@@ -13816,25 +13819,6 @@ fn collect_named_cast_targets(e: &Expr, out: &mut Vec<alloc::string::String>) {
             }
         }
         // not into a subquery, whose scope and casts are its own
-        _ => {}
-    }
-}
-
-fn collect_function_calls(e: &Expr, out: &mut Vec<(alloc::string::String, Vec<Expr>)>) {
-    match e {
-        Expr::FunctionCall { name, args, syntax } => {
-            out.push((called_name(name, *syntax), args.clone()));
-            for a in args {
-                collect_function_calls(a, out);
-            }
-        }
-        Expr::Binary { lhs, rhs, .. } => {
-            collect_function_calls(lhs, out);
-            collect_function_calls(rhs, out);
-        }
-        Expr::Unary { expr, .. } | Expr::Collate { expr, .. } | Expr::Cast { expr, .. } => {
-            collect_function_calls(expr, out);
-        }
         _ => {}
     }
 }

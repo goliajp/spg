@@ -1,0 +1,49 @@
+//! The functions an expression calls, for the check that each names one:
+//! in the order written, then those inside the shapes that walk does not
+//! enter.
+
+use alloc::vec::Vec;
+
+use spg_sql::ast::Expr;
+
+use crate::catalog_named::called_name;
+
+pub(super) fn collect_function_calls(e: &Expr, out: &mut Vec<(alloc::string::String, Vec<Expr>)>) {
+    collect_calls_in_order(e, out);
+    // then those inside the shapes the walk in order does not enter (IS NULL, CASE, an IN list);
+    // `IN (VALUES …)` holds its rows as a `values` call
+    let _ = e.for_each_node::<core::convert::Infallible>(
+        &mut |n| {
+            if let Expr::FunctionCall { name, args, syntax } = n
+                && !name.eq_ignore_ascii_case("values")
+            {
+                let called = called_name(name, *syntax);
+                if !out.iter().any(|(c, a)| *c == called && a == args) {
+                    out.push((called, args.clone()));
+                }
+            }
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    );
+}
+
+fn collect_calls_in_order(e: &Expr, out: &mut Vec<(alloc::string::String, Vec<Expr>)>) {
+    let collect_function_calls = collect_calls_in_order;
+    match e {
+        Expr::FunctionCall { name, args, syntax } => {
+            out.push((called_name(name, *syntax), args.clone()));
+            for a in args {
+                collect_function_calls(a, out);
+            }
+        }
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_function_calls(lhs, out);
+            collect_function_calls(rhs, out);
+        }
+        Expr::Unary { expr, .. } | Expr::Collate { expr, .. } | Expr::Cast { expr, .. } => {
+            collect_function_calls(expr, out);
+        }
+        _ => {}
+    }
+}

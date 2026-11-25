@@ -236,3 +236,43 @@ pub(crate) fn resolves(e: &Expr, scopes: &[&[(String, Vec<String>)]]) -> bool {
     });
     ok
 }
+
+/// `(e).*` anywhere but as a whole select item, which PostgreSQL 18.6
+/// refuses (0A000): in an expression, a call's argument, WHERE or ORDER BY.
+/// A row constructor's `t.*` entry, marked alike, is not one.
+pub(crate) fn refuse_nested(s: &SelectStatement) -> Result<(), crate::EngineError> {
+    let marked = |e: &Expr| {
+        let (mut all, mut entries) = (0usize, 0usize);
+        crate::describe::walk_expr(e, &mut |n| {
+            if let Expr::FunctionCall { name, args, .. } = n {
+                all += usize::from(name == spg_sql::ast::ROW_STAR);
+                if name.eq_ignore_ascii_case("row") {
+                    entries += args.iter().filter(|a| spg_sql::ast::is_row_star(a)).count();
+                }
+            }
+        });
+        all > entries
+    };
+    let whole = |e: &Expr| matches!(e, Expr::FunctionCall { name, args, .. } if name == "__record_expand" && !args.iter().any(marked));
+    let items = s.items.iter().filter_map(|i| match i {
+        spg_sql::ast::SelectItem::Expr { expr, .. } if !whole(expr) => Some(expr),
+        _ => None,
+    });
+    let clauses = s
+        .where_
+        .iter()
+        .chain(&s.having)
+        .chain(s.order_by.iter().map(|o| &o.expr));
+    if items.chain(clauses).any(marked) {
+        return Err(crate::EngineError::Eval(nested_refusal()));
+    }
+    Ok(())
+}
+
+/// PostgreSQL's refusal of `(e).*` anywhere but as a whole select item.
+pub(crate) fn nested_refusal() -> crate::eval::EvalError {
+    crate::eval::EvalError::Raised {
+        sqlstate: "0A000".into(),
+        message: String::from("row expansion via \"*\" is not supported here"),
+    }
+}

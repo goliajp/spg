@@ -77,7 +77,31 @@ pub(in crate::pgwire) fn raised_position(e: &spg_engine::EngineError, sql: &str)
         let before = sql[..at.saturating_sub(1)].trim_end().to_ascii_lowercase();
         return (!before.ends_with("content") && !before.ends_with("document")).then_some(at);
     }
+    if msg == "row expansion via \"*\" is not supported here" {
+        return row_expansion(sql);
+    }
     reg_input_position(sql, msg)
+}
+
+/// Inside the `(` that opens the first `(…).*` of `sql`, where PostgreSQL
+/// places its refusal of a row expansion.
+fn row_expansion(sql: &str) -> Option<usize> {
+    use spg_sql::lexer::Token;
+    let (tokens, offsets) = spg_sql::lexer::tokenize_with_offsets(sql, super::PG).ok()?;
+    let star = |w: &[Token]| matches!(w, [Token::RParen, Token::Dot, Token::Star]);
+    let close = tokens.windows(3).position(star)?;
+    let mut depth = 0usize;
+    let open = (0..=close).rev().find(|&i| {
+        match tokens[i] {
+            Token::RParen => depth += 1,
+            Token::LParen => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    })?;
+    let off = *offsets.get(open + 1)?;
+    sql.is_char_boundary(off)
+        .then(|| sql[..off].chars().count() + 1)
 }
 
 /// The last place the literal at `at` is written again: where a statement
