@@ -40,8 +40,7 @@ fn column_schema<'c>(e: &Expr, ctx: &EvalContext<'c>) -> Option<&'c ColumnSchema
         return Some(s);
     }
     // Bare-name fallback for joined schemas (same shape as
-    // resolve_column): match a single composite ending in
-    // ".<name>".
+    // resolve_column): match a single composite ending in ".<name>".
     let ends_with_dot_name = |s: &str| {
         s.len() > c.name.len()
             && s.ends_with(c.name.as_str())
@@ -61,8 +60,7 @@ fn column_schema<'c>(e: &Expr, ctx: &EvalContext<'c>) -> Option<&'c ColumnSchema
 ///
 /// v7.38.18 — the enum answers whether a column FOLDS; only the name
 /// answers whether it PADS, and the two are independent:
-/// `utf8mb4_bin` is byte-wise AND `PAD SPACE`, which is the
-/// combination easiest to get backwards.
+/// `utf8mb4_bin` is byte-wise AND `PAD SPACE`, which is the combination easiest to get backwards.
 /// v7.39.3 — the collation an operand names EXPLICITLY, `x COLLATE c`.
 ///
 /// It outranks the session's. Measured on MySQL 9.7.2 under
@@ -141,8 +139,7 @@ pub(crate) fn column_ordering_collation(e: &Expr, ctx: &EvalContext<'_>) -> Opti
     (!crate::collate::is_byte_wise(db)).then(|| db.into())
 }
 
-/// How this comparison's collation behaves — fold and pad, decided
-/// together and once.
+/// How this comparison's collation behaves — fold and pad, decided together and once.
 ///
 /// v7.38.18 — the comparison has ONE collation, taken from whichever
 /// side declares one (a literal declares none and takes the column's,
@@ -172,8 +169,7 @@ pub(crate) fn text_compare_of(
     // `utf8mb4_general_ci` (a PAD SPACE collation, and SPG's own rule
     // agrees it is): `'a' = 'a '` answered 1 there and 0 here, while the
     // same comparison against a COLUMN of that collation answered 1 on
-    // both. The rule was right and the session value was right; the
-    // literal path asked neither.
+    // both. The rule was right and the session value was right; the literal path asked neither.
     //
     // MySQL hands a bare literal `collation_connection`. This falls back
     // to it, and ONLY on the MySQL dialect -- the note below is why: a
@@ -791,17 +787,21 @@ fn whole_row_composite(
     {
         return rehydrate_cell(*i, row, ctx);
     }
+    // a catalog relation's system columns are not of its row, as `*` skips them
+    let carries_system = ctx.columns.iter().any(|s| s.name.ends_with("ctid"));
+    let system = carries_system.then(|| crate::select::synthetic_system_positions(ctx.columns));
+    let kept = |i: &usize| system.as_ref().is_none_or(|skip| !skip[*i]);
     // each field is rehydrated, so a composite column inside reads as
     // `(1,one)`, not as the JSON it is stored as
     let fields: Vec<(String, Value<'static>)> = if joined.is_empty() {
-        ctx.columns
-            .iter()
-            .enumerate()
-            .map(|(i, s)| Ok((s.name.clone(), rehydrate_cell(i, row, ctx)?)))
+        (0..ctx.columns.len())
+            .filter(kept)
+            .map(|i| Ok((ctx.columns[i].name.clone(), rehydrate_cell(i, row, ctx)?)))
             .collect::<Result<_, EvalError>>()?
     } else {
         joined
             .into_iter()
+            .filter(|(i, _)| kept(i))
             .map(|(i, bare)| Ok((bare.to_string(), rehydrate_cell(i, row, ctx)?)))
             .collect::<Result<_, EvalError>>()?
     };
