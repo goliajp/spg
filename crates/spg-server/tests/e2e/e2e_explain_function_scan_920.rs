@@ -7,7 +7,7 @@
 
 use crate::e2e_domain_modifiers_920::check;
 use crate::e2e_drop_column_920::start;
-use crate::e2e_table_locks_920::unique_dir;
+use crate::e2e_table_locks_920::{ok, unique_dir};
 
 #[test]
 fn a_function_in_from_is_a_function_scan() {
@@ -169,4 +169,46 @@ fn a_function_scan_is_estimated_as_on_pg() {
             ),
         ],
     );
+}
+
+/// A join's conditions name each column by the FROM item it reads, an
+/// equality's outer side first; the plan's shape aside (PostgreSQL picks a
+/// Merge Join over these empty tables).
+#[test]
+fn a_join_condition_names_each_columns_item() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    ok(&mut s, "create table tj (id int, a int)");
+    ok(&mut s, "create table tk (kid int, b int)");
+    for (sql, want) in [
+        ("select * from tj join tk on kid = id", "(tj.id = tk.kid)"),
+        (
+            "select * from tj join tk on kid = id where a < b",
+            "(tj.id = tk.kid)|(tj.a < tk.b)",
+        ),
+        (
+            "select * from tj join tk on tk.kid = tj.id",
+            "(tj.id = tk.kid)",
+        ),
+        ("select * from tj join tk on a < b", "(tj.a < tk.b)"),
+        (
+            "select * from tj join generate_series(1, 3) g on g = tj.id",
+            "(tj.id = g.g)",
+        ),
+        (
+            "select * from tj join unnest(array[1,2]) u on u > a",
+            "(u.u > tj.a)",
+        ),
+    ] {
+        let plan = ok(&mut s, &format!("explain (costs off) {sql}"));
+        let conds: Vec<&str> = plan
+            .iter()
+            .filter_map(|l| {
+                l.split_once("Cond: ")
+                    .or_else(|| l.split_once("Join Filter: "))
+            })
+            .map(|(_, c)| c)
+            .collect();
+        assert_eq!(conds.join("|"), want, "{sql}");
+    }
 }

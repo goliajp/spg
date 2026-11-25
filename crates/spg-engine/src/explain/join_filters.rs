@@ -55,28 +55,7 @@ impl Engine {
             split.items[0] = Some(w.clone());
             return split;
         }
-        let ctes: Vec<&spg_sql::ast::Cte> = ctes.iter().collect();
-        let cat = self.active_catalog();
-        let items: Vec<Item> = refs
-            .iter()
-            .map(|t| Item {
-                label: t
-                    .alias
-                    .clone()
-                    .unwrap_or_else(|| String::from(spg_sql::namespace::relname(&t.name))),
-                columns: crate::describe::relation_columns(
-                    t,
-                    cat,
-                    crate::describe::Typing::Static,
-                    &ctes,
-                    0,
-                )
-                .unwrap_or_default()
-                .into_iter()
-                .map(|c| c.name)
-                .collect(),
-            })
-            .collect();
+        let items = self.items_of(&refs, ctes);
         for c in crate::reorder::split_and_conjunctions(w) {
             match owner(c, &items) {
                 Some(i) => split.items[i] = and(split.items[i].take(), c.clone()),
@@ -186,4 +165,73 @@ pub(super) fn function_scan(engine: &Engine, t: &TableRef, f: Option<&Expr>) -> 
     }
     n.cost = Some(super::function_cost::of(engine, t, &name));
     Some(n)
+}
+
+impl Engine {
+    /// Each FROM item's name and columns.
+    fn items_of(&self, refs: &[&TableRef], ctes: &[spg_sql::ast::Cte]) -> Vec<Item> {
+        let ctes: Vec<&spg_sql::ast::Cte> = ctes.iter().collect();
+        let cat = self.active_catalog();
+        let typing = crate::describe::Typing::Static;
+        refs.iter()
+            .map(|t| Item {
+                label: (t.alias.clone())
+                    .unwrap_or_else(|| String::from(spg_sql::namespace::relname(&t.name))),
+                columns: crate::describe::relation_columns(t, cat, typing, &ctes, 0)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|c| c.name)
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// A join condition as PostgreSQL shows it: each column under the name of
+    /// the FROM item it reads (of the items up to the joined one, `joined`),
+    /// and an equality between the joined item and the earlier ones with the
+    /// earlier side first.
+    pub(crate) fn join_cond(
+        &self,
+        from: &FromClause,
+        joined: usize,
+        cond: &Expr,
+        ctes: &[spg_sql::ast::Cte],
+    ) -> Expr {
+        let refs: Vec<&TableRef> = core::iter::once(&from.primary)
+            .chain(from.joins.iter().map(|j| &j.table))
+            .take(joined + 1)
+            .collect();
+        let items = self.items_of(&refs, ctes);
+        let mut cond = cond.clone();
+        crate::expr_analysis::rewrite_nodes_mut(&mut cond, &mut |e| {
+            if matches!(e, Expr::Column(c) if c.qualifier.is_none())
+                && let Some(i) = owner(e, &items)
+                && let Expr::Column(c) = e
+            {
+                c.qualifier = Some(items[i].label.clone());
+            }
+            false
+        });
+        outer_side_first(&mut cond, &items, joined);
+        cond
+    }
+}
+
+fn outer_side_first(e: &mut Expr, items: &[Item], joined: usize) {
+    let Expr::Binary { lhs, op, rhs } = e else {
+        return;
+    };
+    match op {
+        BinOp::And => {
+            outer_side_first(lhs, items, joined);
+            outer_side_first(rhs, items, joined);
+        }
+        BinOp::Eq
+            if owner(lhs, items) == Some(joined)
+                && owner(rhs, items).is_some_and(|i| i < joined) =>
+        {
+            core::mem::swap(lhs, rhs);
+        }
+        _ => {}
+    }
 }

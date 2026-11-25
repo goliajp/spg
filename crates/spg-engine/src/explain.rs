@@ -1461,16 +1461,17 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                 } else {
                     promoted_key_for(from, jidx, &where_eq)
                 };
+                // each column under its item's name, as PG shows a join's conditions
+                let cond = |e: &Expr| pg_cond(&engine.join_cond(from, jidx + 1, e, &stmt.ctes));
                 let mut jn = if (is_eq_join || promoted.is_some()) && hashable {
                     let mut jn = PlanNode::new(alloc::format!("Hash Join{verb}"));
                     // PG spells it "Hash Left Join", verb before "Join".
                     jn.head = alloc::format!("Hash{verb} Join");
                     if let Some(on) = j.on.as_ref().or(promoted) {
-                        jn.attrs.push(alloc::format!("Hash Cond: {}", pg_cond(on)));
+                        jn.attrs.push(alloc::format!("Hash Cond: {}", cond(on)));
                     }
                     if let Some(rest) = split.rest.as_ref().filter(|_| last) {
-                        jn.attrs
-                            .push(alloc::format!("Join Filter: {}", pg_cond(rest)));
+                        jn.attrs.push(alloc::format!("Join Filter: {}", cond(rest)));
                     }
                     let mut hash = PlanNode::new(String::from("Hash"));
                     let (_, rt, rr, rw) = right.cost.unwrap_or((0.0, 0.0, 1, 8));
@@ -1496,8 +1497,7 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
                         (a, b) => a.or(b).cloned(),
                     };
                     if let Some(f) = filter {
-                        jn.attrs
-                            .push(alloc::format!("Join Filter: {}", pg_cond(&f)));
+                        jn.attrs.push(alloc::format!("Join Filter: {}", cond(&f)));
                     }
                     let (_, lt, lr, lw) = left.cost.unwrap_or((0.0, 0.0, 1, 8));
                     let (_, rt, rr, rw) = right.cost.unwrap_or((0.0, 0.0, 1, 8));

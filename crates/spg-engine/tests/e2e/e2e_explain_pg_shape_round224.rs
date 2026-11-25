@@ -105,7 +105,8 @@ fn hash_join_shape() {
         ),
         vec![
             "Hash Join",
-            "  Hash Cond: (t2.t1_id = t1.id)",
+            // the outer side first, as PostgreSQL shows a hash clause
+            "  Hash Cond: (t1.id = t2.t1_id)",
             "  ->  Seq Scan on t1",
             "  ->  Hash",
             "        ->  Seq Scan on t2",
