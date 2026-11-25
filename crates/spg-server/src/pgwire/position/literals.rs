@@ -13,7 +13,9 @@ pub(super) fn array_literal_holding(sql: &str, v: &str) -> Option<usize> {
         let inner = l.strip_prefix('{').and_then(|l| l.strip_suffix('}'));
         // an element, or a field of a record element (`'{"(x,y)"}'`)
         let part = |e: &str| e.trim().trim_matches('"').trim_matches(['(', ')']) == v;
-        inner.is_some_and(|i| i.split(',').any(part))
+        // a multirange's ranges are not elements
+        let ranges = |i: &str| i.trim_start().starts_with(['[', '(']);
+        inner.is_some_and(|i| !ranges(i) && i.split(',').any(part))
     };
     spg_sql::parser::string_literal_position_where(sql, spg_sql::lexer::Dialect::PG, holds)
 }
@@ -45,6 +47,12 @@ pub(super) fn range_literal_holding(sql: &str, v: Option<&str>) -> Option<usize>
         let bound = |b: &str| v.is_none_or(|v| b.trim().trim_matches('"') == v);
         inner.is_some_and(|i| i.split(',').any(bound))
     };
+    // or a range of a multirange literal, which its range text names
+    let within = |l: &str| {
+        let l = l.trim();
+        l.starts_with('{') && l.contains(['[', '(']) && v.is_none_or(|v| l.contains(v))
+    };
+    let holds = |l: &str| holds(l) || within(l);
     spg_sql::parser::string_literal_position_where(sql, spg_sql::lexer::Dialect::PG, holds)
 }
 

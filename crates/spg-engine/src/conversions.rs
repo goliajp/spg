@@ -839,7 +839,7 @@ pub(crate) enum RangeParseError {
 
 /// v7.39 (round 256) — the PG name of a range type's ELEMENT type, used
 /// when a bound fails to parse (`invalid input syntax for type integer`).
-fn range_element_type_name(kind: spg_storage::RangeKind) -> &'static str {
+pub(crate) fn range_element_type_name(kind: spg_storage::RangeKind) -> &'static str {
     match kind {
         spg_storage::RangeKind::Int4 => "integer",
         spg_storage::RangeKind::Int8 => "bigint",
@@ -907,66 +907,6 @@ pub(crate) fn parse_range_str(
         upper_inc,
         empty,
     })
-}
-
-/// v7.37.5 δ — parse a PG multirange external form into a Vec of
-/// `RangeSpan`. Grammar: `{}` empty, `{range1,range2,...}` with
-/// each range in canonical `[/(/]/)` brackets. Empty subranges
-/// (`empty`) are accepted but get dropped on round-trip per PG
-/// semantics. The bounds parser reuses `parse_range_str` by
-/// wrapping each subrange in the parent kind.
-pub(crate) fn parse_multirange_str(
-    s: &str,
-    kind: spg_storage::RangeKind,
-) -> Option<Vec<spg_storage::RangeSpan>> {
-    let s = s.trim();
-    let inner = s.strip_prefix('{').and_then(|x| x.strip_suffix('}'))?;
-    let inner = inner.trim();
-    if inner.is_empty() {
-        return Some(Vec::new());
-    }
-    // Split the inner on commas that sit *between* ranges — not the commas inside `[a,b)`. Walk
-    // depth: bump on `[` / `(`, drop on `]` / `)`. Commas at depth 0 are range separators.
-    let mut spans: Vec<spg_storage::RangeSpan> = Vec::new();
-    let bytes = inner.as_bytes();
-    let mut depth: i32 = 0;
-    let mut start = 0usize;
-    for i in 0..=bytes.len() {
-        let cut = i == bytes.len() || (depth == 0 && bytes[i] == b',');
-        if !cut {
-            match bytes.get(i) {
-                Some(b'[') | Some(b'(') => depth += 1,
-                Some(b']') | Some(b')') => depth -= 1,
-                _ => {}
-            }
-            continue;
-        }
-        let piece = inner[start..i].trim();
-        if piece.is_empty() {
-            return None;
-        }
-        let r = parse_range_str(piece, kind).ok()?;
-        let Value::Range {
-            lower,
-            upper,
-            lower_inc,
-            upper_inc,
-            empty,
-            ..
-        } = r
-        else {
-            return None;
-        };
-        spans.push(spg_storage::RangeSpan {
-            lower,
-            upper,
-            lower_inc,
-            upper_inc,
-            empty,
-        });
-        start = i + 1;
-    }
-    Some(spans)
 }
 
 /// v7.17.0 Phase 3.P0-38 — parse a single range bound text into
@@ -4946,34 +4886,7 @@ pub(crate) fn coerce_value(
         // v7.17.0 Phase 3.P0-38 — Text → Range. Accepts canonical
         // PG forms: `'empty'`, `'[a,b)'`, `'(a,b]'`, `'[a,b]'`,
         // `'(a,b)'`, with empty lower or upper for unbounded.
-        (Value::Text(s), DataType::Range(kind)) => match parse_range_str(&s, kind) {
-            Ok(v) => Some(v),
-            // v7.39 (read01 rangetypes.c) — PG's two distinct rejections.
-            Err(RangeParseError::Misordered) => {
-                return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::string::String::from(
-                        "range lower bound must be less than or equal to range upper bound",
-                    ),
-                }));
-            }
-            Err(RangeParseError::Malformed(why)) => {
-                let why = match why {
-                    "" => alloc::string::String::new(),
-                    why => alloc::format!("\nDETAIL:  {why}"),
-                };
-                return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!("malformed range literal: \"{s}\"{why}"),
-                }));
-            }
-            Err(RangeParseError::BadElement(bad)) => {
-                return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "invalid input syntax for type {}: \"{bad}\"",
-                        range_element_type_name(kind)
-                    ),
-                }));
-            }
-        },
+        (Value::Text(s), DataType::Range(kind)) => Some(crate::multirange_text::range(&s, kind)?),
         // Range → Text canonical form (`[a,b)`, `'empty'`, etc).
         (v @ Value::Range { .. }, DataType::Text) => Some(Value::text(format_range_str(&v))),
         // a reg* value is stored as the name it reads as (PG's I/O cast)
@@ -5402,18 +5315,12 @@ pub(crate) fn coerce_value(
             crate::eval::cast::catalog_columns::from_text(&s, expected)
                 .map_err(EngineError::Eval)?,
         ),
-        (Value::Text(s), DataType::Multirange(kind)) => match parse_multirange_str(&s, kind) {
+        (Value::Text(s), DataType::Multirange(kind)) => {
+            let ranges = crate::multirange_text::multirange(&s, kind)?;
             // normalized however it was built: `'{[1,3),[3,5)}'` is `{[1,5)}`
-            Some(ranges) => Some(Value::Multirange {
-                kind,
-                ranges: crate::eval::binop::normalize_multirange_spans(kind, &ranges),
-            }),
-            None => {
-                return Err(EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!("malformed multirange literal: \"{s}\""),
-                }));
-            }
-        },
+            let ranges = crate::eval::binop::normalize_multirange_spans(kind, &ranges);
+            Some(Value::Multirange { kind, ranges })
+        }
         (Value::Multirange { ranges, .. }, DataType::Text) => {
             Some(Value::text(format_multirange(&ranges)))
         }

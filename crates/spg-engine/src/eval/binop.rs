@@ -1678,8 +1678,7 @@ fn apply_binary_calendar(
                         });
                     }
                     (Some(x), _) => x,
-                    // Only the subtrahend is infinite, so the answer is
-                    // the other infinity.
+                    // Only the subtrahend is infinite, so the answer is the other infinity.
                     (None, Some(spg_storage::IntervalKind::PosInf)) => {
                         spg_storage::IntervalKind::NegInf
                     }
@@ -4168,7 +4167,8 @@ fn bound_cmp(a: &Value<'_>, b: &Value<'_>) -> core::cmp::Ordering {
         // compare as f64 so containment doesn't silently fall through to Equal.
         _ => match (num_as_f64(a), num_as_f64(b)) {
             (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-            _ => Ordering::Equal,
+            // a user range's subtype: text, time, uuid, …
+            _ => crate::orderby::value_cmp(a, b),
         },
     }
 }

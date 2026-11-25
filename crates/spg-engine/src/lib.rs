@@ -135,6 +135,7 @@ mod insert_fields;
 mod insert_subqueries;
 mod int_input;
 mod merge_after;
+mod multirange_text;
 mod mutable_builtins;
 mod mutable_expr;
 mod procedure;
@@ -774,12 +775,11 @@ pub type BackendSignalFn = fn(pid: u32, terminate: bool) -> bool;
 
 pub use tempstore::{SpillStats, TempRun, TempRunFactory, TempStoreError};
 
-/// v7.39 (tz epic) — host-injected IANA timezone lookups (the no_std
-/// engine can't read the system zoneinfo directory; spg-tzif is the
-/// std-side implementation). All instants are MICROSECONDS.
-/// UTC offset (µs east) of a zone at a UTC instant; None = unknown zone.
-/// The compiled-in default PostgreSQL 18 reports for a configuration
-/// parameter, for the wire's own `SHOW` shortcut, from the engine's list.
+/// v7.39 (tz epic) — host-injected IANA timezone lookups (the no_std engine can't read the system
+/// zoneinfo directory; spg-tzif is the std-side implementation). All instants are MICROSECONDS. UTC
+/// offset (µs east) of a zone at a UTC instant; None = unknown zone. The compiled-in default
+/// PostgreSQL 18 reports for a configuration parameter, for the wire's own `SHOW` shortcut, from
+/// the engine's list.
 #[must_use]
 pub fn pg_guc_boot_value(name: &str) -> Option<&'static str> {
     crate::guc_catalog::guc_boot_value(name)
