@@ -1111,6 +1111,11 @@ pub(crate) fn run(
                 // for a database that has not asked for a locale.
                 .or_else(|| (!arg_is_c).then(|| db_collation.map(alloc::string::String::from))?)
                 .filter(|n| crate::collate::is_supported(n));
+            // nothing lends the argument a collation: comparing two values is refused
+            if derived.is_absent() {
+                spec.arg_collation =
+                    Some(alloc::string::String::from(crate::collate_derive::ABSENT));
+            }
         }
     }
 
@@ -1364,8 +1369,7 @@ pub(crate) fn run(
 
 /// v7.32 (round-29) — validate the structural requirements of WITHIN
 /// GROUP (ordered-set / hypothetical-set) aggregates up front, so a
-/// malformed call surfaces as a SQL error rather than a silently
-/// degenerate aggregate.
+/// malformed call surfaces as a SQL error rather than a silently degenerate aggregate.
 /// v7.39 (round 255) — PG's name for an expression's type in an
 /// ordered-set signature error. Only a CAST / COLUMN is trusted (the
 /// round-237 lesson: `describe_expr` reports a binary operator as its
@@ -1425,8 +1429,7 @@ fn validate_within_group(
     // (`percentile_cont(x) WITHIN GROUP (ORDER BY x)` refuses with
     // "column … must appear in the GROUP BY clause", DETAIL "Direct
     // arguments of an ordered-set aggregate must use only grouped
-    // columns", PG18-measured); SPG evaluated the first row's value
-    // and answered.
+    // columns", PG18-measured); SPG evaluated the first row's value and answered.
     fn first_ungrouped(e: &Expr, group_by: Option<&[Expr]>) -> Option<String> {
         let mut found: Option<String> = None;
         let mut subs: Vec<&SelectStatement> = Vec::new();
@@ -1493,8 +1496,7 @@ fn validate_within_group(
                 });
             }
             // mode() is the only WITHIN GROUP aggregate with no direct
-            // argument; the rest carry one (percentile fraction /
-            // hypothetical value).
+            // argument; the rest carry one (percentile fraction / hypothetical value).
             if spec.name != "mode" && spec.direct_arg.is_none() {
                 return Err(EvalError::TypeMismatch {
                     detail: format!("{}() requires a direct argument", spec.name),
@@ -1532,8 +1534,7 @@ fn validate_within_group(
             // `percentile_disc` and `mode` take any sortable type). SPG
             // answered NULL for the refused types. Judged from the
             // STATICALLY known type only — an unknown one is let through
-            // (round 237: refusing a legal query is worse than missing an
-            // illegal one).
+            // (round 237: refusing a legal query is worse than missing an illegal one).
             if spec.name == "percentile_cont"
                 && let Some(o) = spec.order_by.first()
                 && matches!(o.expr, Expr::Cast { .. } | Expr::Column(_))
@@ -1559,15 +1560,13 @@ fn validate_within_group(
 /// (1) Stream the WHERE-filtered rows, group by the GROUP BY value
 /// tuple, and update per-group aggregate state. Returns the groups in
 /// insertion order. See `run` for the bind-once fast path rationale.
-/// v7.39 (round 665) — the running numeric state a sum/avg keeps, in ONE
-/// place.
+/// v7.39 (round 665) — the running numeric state a sum/avg keeps, in ONE place.
 ///
 /// It used to live in four independently written copies: `FusedAcc`'s own
 /// fields, `AggState`'s own fields, and twice more as loose locals inside
 /// `accumulate_groups`. `FusedAcc`'s doc comment described that openly —
 /// "field-for-field the same running state the single-spec sum/avg fast
-/// path keeps in locals" — so the duplication was deliberate manual
-/// inlining, not drift.
+/// path keeps in locals" — so the duplication was deliberate manual inlining, not drift.
 ///
 /// The cost was not abstract. Round 664 measured it: adding one guard to
 /// the sum/avg family meant editing FOUR sites, and three of the four were
@@ -1620,8 +1619,7 @@ struct FusedAcc {
     /// max 27.6, while PG18 is flat at 8.2 for all three). They also
     /// missed the shard-parallel scan the fused path runs.
     extreme: Option<Value<'static>>,
-    /// Which way this accumulator's comparison goes, so a shard merge
-    /// does not need to be told.
+    /// Which way this accumulator's comparison goes, so a shard merge does not need to be told.
     extreme_max: bool,
     extreme_mysql: bool,
     /// v7.39 (round 690) — the argument's declared collation, so a
@@ -1687,8 +1685,7 @@ enum FusedOp {
     /// optional bound ORDER BY keys. The payload is the spec index; the
     /// scan reads arg_pos / order_pos through it. Collection was the
     /// last per-row aggregate stuck on the serial generic loop — 32 ms
-    /// single-threaded on the panel's 500k string_agg where PG runs a
-    /// parallel plan.
+    /// single-threaded on the panel's 500k string_agg where PG runs a parallel plan.
     Collect {
         spec: usize,
         string_kind: bool,
@@ -1762,8 +1759,7 @@ fn fused_layout(
         .enumerate()
         .map(|(i, s)| match s.name.as_str() {
             "count_star" => None,
-            // Collection ops never share slots (each keeps its own
-            // items), so no dedupe probe.
+            // Collection ops never share slots (each keeps its own items), so no dedupe probe.
             "string_agg" | "array_agg" => {
                 unique_ops.push(FusedOp::Collect {
                     spec: i,
@@ -1858,13 +1854,13 @@ fn fused_layout(
 /// deterministic for a given shard count (PG's parallel aggregate
 /// makes the same no-serial-equivalence tradeoff for floats).
 fn merge_fused(a: &mut FusedAcc, b: &mut FusedAcc) -> Result<(), EvalError> {
-    // v7.39 (round 569) — fold the shard's extreme in the direction this
-    // accumulator was built for.
+    // v7.39 (round 569) — fold the shard's extreme in the direction this accumulator was built for.
     if let Some(be) = &b.extreme {
         let take = match &a.extreme {
             None => true,
             Some(ae) => {
-                let ord = extreme_cmp_in(None, a.extreme_coll.as_deref(), be, ae, a.extreme_mysql);
+                let ord =
+                    extreme_cmp_checked(None, a.extreme_coll.as_deref(), be, ae, a.extreme_mysql)?;
                 if a.extreme_max {
                     ord == core::cmp::Ordering::Greater
                 } else {
@@ -1911,8 +1907,7 @@ fn merge_fused(a: &mut FusedAcc, b: &mut FusedAcc) -> Result<(), EvalError> {
     vector_sum::merge(&mut a.num.sum_vec, b.num.sum_vec.take())?;
     // v7.39 (round 724) — collection lanes concatenate; shard order is
     // row order. The merge takes `b` by reference (both call sites), so
-    // this clones — the per-shard vectors are moved into place only at
-    // fill time.
+    // this clones — the per-shard vectors are moved into place only at fill time.
     a.items.extend(core::mem::take(&mut b.items));
     a.item_keys.extend(core::mem::take(&mut b.item_keys));
     Ok(())
@@ -1973,8 +1968,7 @@ fn render_string_agg_item(v: &Value<'_>) -> Option<Value<'static>> {
         // v7.39 (round 626, S05b/F29) — CHAR(n). PG aggregates a
         // bpchar column (`string_agg(c, ',')` -> text) and SPG said
         // "string_agg requires text value, got character". The text
-        // form of a bpchar drops its padding, which is what PG's
-        // own bpchar->text cast does.
+        // form of a bpchar drops its padding, which is what PG's own bpchar->text cast does.
         Value::BpChar(s) => Some(Value::text(s.trim_end_matches(' ').to_string())),
         // v7.39 (read01 round 111) — xmlagg feeds xml values through this
         // shared StringAgg path; render the fragment's text (it joins
@@ -2135,7 +2129,8 @@ fn fused_extreme_cell(a: &mut FusedAcc, v: &Value<'_>, max: bool) -> Result<(), 
     let take = match &a.extreme {
         None => true,
         Some(prev) => {
-            let ord = extreme_cmp_in(None, a.extreme_coll.as_deref(), v, prev, a.extreme_mysql);
+            let ord =
+                extreme_cmp_checked(None, a.extreme_coll.as_deref(), v, prev, a.extreme_mysql)?;
             if max {
                 ord == core::cmp::Ordering::Greater
             } else {
@@ -2318,8 +2313,7 @@ fn accumulate_groups(
     // byte, no `refs` Vec rebuild per row. The fallback `groups` map
     // above is retained for multi-col / non-Text / collation paths;
     // this map only fires when the schema and value structurally
-    // permit it. `null_group_idx` collects NULL group rows (SQL groups
-    // all NULLs into one bucket).
+    // permit it. `null_group_idx` collects NULL group rows (SQL groups all NULLs into one bucket).
     let mut groups_text: hashbrown::HashMap<String, usize> = hashbrown::HashMap::new();
     // v7.37.16 — raw-i64 group map for the single-INT GROUP BY fast path.
     let mut groups_int: hashbrown::HashMap<i64, usize> = hashbrown::HashMap::new();
@@ -2335,14 +2329,12 @@ fn accumulate_groups(
 
     // v7.30 (perf campaign) - hoist the per-row work that doesn't
     // depend on the row: which group exprs need collation folding
-    // (none, for most queries - the old code cloned the whole
-    // group_vals vec per row just in case).
+    // (none, for most queries - the old code cloned the whole group_vals vec per row just in case).
     // v7.30 (perf campaign) - the no-tax row loop. When a group
     // expr or an aggregate argument is a bare column reference
     // (the overwhelmingly common shape), bind its position ONCE
     // and read row cells by offset in the loop - no per-row tree
-    // walk, no owned-Value clone out of resolve_column. Anything
-    // more complex keeps the eval path.
+    // walk, no owned-Value clone out of resolve_column. Anything more complex keeps the eval path.
     let col_pos = |e: &Expr| -> Option<usize> {
         // v7.37.16 — bind bare names too, via the compiled-WHERE
         // resolver: `compile_column_pos` mirrors resolve_column's
@@ -2436,8 +2428,7 @@ fn accumulate_groups(
             // its collation PADS. `utf8mb4_bin` folds no case and
             // ignores trailing spaces, which is one flag short of what
             // a single boolean can say; the pad mask beside this one
-            // carries the second half and the fold is skipped by
-            // `distinct_fold_case` below.
+            // carries the second half and the fold is skipped by `distinct_fold_case` below.
             ctx.mysql_dialect
                 && (!is_binary_key_col(arg_pos[i]) || distinct_pads[i])
                 && !spec
@@ -2543,8 +2534,7 @@ fn accumulate_groups(
     // literal value into a per-query table; per-row arg2 just clones it.
     //
     // Sentinel: when arg2 is present but NOT a literal, the entry stays
-    // `None` and the per-row path still falls into the eval branch
-    // (which forces `needs_mat`).
+    // `None` and the per-row path still falls into the eval branch (which forces `needs_mat`).
     let arg2_literal_val: Vec<Option<Value<'static>>> = agg_specs
         .iter()
         .map(|s| match &s.arg2 {
@@ -2577,8 +2567,7 @@ fn accumulate_groups(
         .collect();
     // v7.31 (perf 3e) — per-row scratch buffers. The fast path used
     // to allocate a key String (and a refs Vec) for EVERY row just
-    // to probe the group map; hits — the overwhelming case — now
-    // touch the allocator zero times.
+    // to probe the group map; hits — the overwhelming case — now touch the allocator zero times.
     let mut keybuf_s = String::new();
     // one eval stack for the compiled aggregate args, its lifetime elided
     // so each call binds `'val` to that row's borrow (`'row: 'val`)
@@ -2611,8 +2600,7 @@ fn accumulate_groups(
     // still pays one `groups.get("")` hash probe per row plus
     // `entry = &mut order[0]` reindex even when the empty-key
     // path encodes nothing — measured ~50 ns/row across 25 k rows
-    // = ~1.25 ms of pure bookkeeping on the user_storage_usage
-    // baseline.
+    // = ~1.25 ms of pure bookkeeping on the user_storage_usage baseline.
     //
     // Bypass: lift `entry` outside the loop and feed every row
     // straight into it. Same `update_state` machinery, zero
@@ -2629,8 +2617,7 @@ fn accumulate_groups(
     // with no FILTER / DISTINCT, every survivor counts once — the
     // answer IS `rows.len()`. Skips the 25 k iterations of
     // `update_state("count_star", …)` on the mailrs count_messages
-    // shape; the JOIN already produced exactly the set of rows
-    // that must be counted.
+    // shape; the JOIN already produced exactly the set of rows that must be counted.
     if single_anon_group
         && agg_specs.len() == 1
         && agg_specs[0].name == "count_star"
@@ -2679,8 +2666,7 @@ fn accumulate_groups(
                           accs: &mut Vec<FusedAcc>,
                           fctx: &EvalContext<'_>|
          -> Result<(), EvalError> {
-            // One Step-VM stack per shard call, reused across every
-            // row and every compiled op.
+            // One Step-VM stack per shard call, reused across every row and every compiled op.
             let mut stack: Vec<Value<'_>> = Vec::new();
             for row in rows.range(range.start, range.end).iter() {
                 for (si, op) in unique_ops.iter().enumerate() {
@@ -3051,8 +3037,7 @@ fn accumulate_groups(
         // `NumAcc` field for field; `FusedAcc`'s doc comment even
         // said so. One struct now, folded by the one `acc_cell`.
         let mut na = NumAcc::default();
-        // Borrow-aware fast inner: avoid the per-row clone when arg
-        // is a bound column position.
+        // Borrow-aware fast inner: avoid the per-row clone when arg is a bound column position.
         if let Some(p) = arg_pos0 {
             for row in rows.iter() {
                 let v_ref = row.get(p).unwrap_or(&Value::Null);
@@ -3164,13 +3149,13 @@ fn accumulate_groups(
                 let upd = match &st.extreme {
                     None => true,
                     Some(prev) => {
-                        extreme_cmp_in(
+                        extreme_cmp_checked(
                             agg_specs[0].enum_labels.as_deref(),
                             agg_specs[0].arg_collation.as_deref(),
                             av,
                             prev,
                             ctx.mysql_dialect,
-                        ) == core::cmp::Ordering::Greater
+                        )? == core::cmp::Ordering::Greater
                     }
                 };
                 if upd {
@@ -3387,8 +3372,7 @@ fn accumulate_groups(
                 // / BoolOr / BoolAnd) here instead of dispatching
                 // through `update_state`'s enum jump + per-kind branch.
                 // Skipping the function-call overhead saves ~20-30 ns
-                // per spec per row at 100 k; the slow kinds keep the
-                // dispatched call.
+                // per spec per row at 100 k; the slow kinds keep the dispatched call.
                 match spec.kind {
                     AggKind::Max => {
                         if !matches!(arg_ref, Value::Null) {
@@ -3411,13 +3395,13 @@ fn accumulate_groups(
                             let upd = match &st.extreme {
                                 None => true,
                                 Some(prev) => {
-                                    extreme_cmp_in(
+                                    extreme_cmp_checked(
                                         spec.enum_labels.as_deref(),
                                         spec.arg_collation.as_deref(),
                                         arg_ref,
                                         prev,
                                         ctx.mysql_dialect,
-                                    ) == core::cmp::Ordering::Greater
+                                    )? == core::cmp::Ordering::Greater
                                 }
                             };
                             if upd {
@@ -3442,13 +3426,13 @@ fn accumulate_groups(
                             let upd = match &st.extreme {
                                 None => true,
                                 Some(prev) => {
-                                    extreme_cmp_in(
+                                    extreme_cmp_checked(
                                         spec.enum_labels.as_deref(),
                                         spec.arg_collation.as_deref(),
                                         arg_ref,
                                         prev,
                                         ctx.mysql_dialect,
-                                    ) == core::cmp::Ordering::Less
+                                    )? == core::cmp::Ordering::Less
                                 }
                             };
                             if upd {
@@ -3846,13 +3830,13 @@ fn accumulate_groups(
                             let upd = match &st.extreme {
                                 None => true,
                                 Some(prev) => {
-                                    extreme_cmp_in(
+                                    extreme_cmp_checked(
                                         spec.enum_labels.as_deref(),
                                         spec.arg_collation.as_deref(),
                                         arg_ref,
                                         prev,
                                         ctx.mysql_dialect,
-                                    ) == core::cmp::Ordering::Greater
+                                    )? == core::cmp::Ordering::Greater
                                 }
                             };
                             if upd {
@@ -3877,13 +3861,13 @@ fn accumulate_groups(
                             let upd = match &st.extreme {
                                 None => true,
                                 Some(prev) => {
-                                    extreme_cmp_in(
+                                    extreme_cmp_checked(
                                         spec.enum_labels.as_deref(),
                                         spec.arg_collation.as_deref(),
                                         arg_ref,
                                         prev,
                                         ctx.mysql_dialect,
-                                    ) == core::cmp::Ordering::Less
+                                    )? == core::cmp::Ordering::Less
                                 }
                             };
                             if upd {
@@ -5514,7 +5498,7 @@ pub(crate) fn update_state(
             match &st.extreme {
                 None => st.extreme = Some(v.clone().into_owned()),
                 Some(cur) => {
-                    if extreme_cmp_in(enum_labels, arg_collation, v, cur, mysql)
+                    if extreme_cmp_checked(enum_labels, arg_collation, v, cur, mysql)?
                         == core::cmp::Ordering::Less
                     {
                         st.extreme = Some(v.clone().into_owned());
@@ -5602,7 +5586,7 @@ pub(crate) fn update_state(
             match &st.extreme {
                 None => st.extreme = Some(v.clone().into_owned()),
                 Some(cur) => {
-                    if extreme_cmp_in(enum_labels, arg_collation, v, cur, mysql)
+                    if extreme_cmp_checked(enum_labels, arg_collation, v, cur, mysql)?
                         == core::cmp::Ordering::Greater
                     {
                         st.extreme = Some(v.clone().into_owned());
@@ -7923,6 +7907,22 @@ fn extreme_cmp(
 /// No derivation needed here — `min(loc)`'s argument is the column itself.
 /// An expression argument gets None and keeps byte order, which is the same
 /// limit `ORDER BY upper(loc)` has.
+/// [`extreme_cmp_in`], refusing two strings that nothing lends a collation (42P22).
+fn extreme_cmp_checked(
+    enum_labels: Option<&[String]>,
+    collation: Option<&str>,
+    a: &Value,
+    b: &Value,
+    mysql: bool,
+) -> Result<core::cmp::Ordering, EvalError> {
+    if collation == Some(crate::collate_derive::ABSENT)
+        && matches!((a, b), (Value::Text(_), Value::Text(_)))
+    {
+        return Err(crate::eval::collation_use::refused("string comparison"));
+    }
+    Ok(extreme_cmp_in(enum_labels, collation, a, b, mysql))
+}
+
 fn extreme_cmp_in(
     enum_labels: Option<&[String]>,
     collation: Option<&str>,

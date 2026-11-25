@@ -12,7 +12,7 @@ use alloc::string::String;
 
 use spg_sql::ast::Expr;
 
-use super::{EvalContext, Value};
+use super::{EvalContext, EvalError, Value};
 use crate::collate_derive::Derived;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,7 +22,20 @@ pub(crate) struct Full {
 }
 
 /// The rules the collation `arg` derives calls for; `None` for one-for-one.
-pub(crate) fn of(arg: &Expr, ctx: &EvalContext<'_>) -> Option<Full> {
+/// An argument nothing lends a collation is refused, as `op()` needs one.
+pub(crate) fn of(arg: &Expr, ctx: &EvalContext<'_>, op: &str) -> Result<Option<Full>, EvalError> {
+    let own = |c: &spg_sql::ast::ColumnName| {
+        crate::collate::column_implicit_collation(ctx.columns.get(super::find_column_pos(c, ctx)?)?)
+    };
+    if crate::collate_derive::derive(arg, &own).is_absent() {
+        return Err(super::collation_use::refused(&alloc::format!(
+            "{op}() function"
+        )));
+    }
+    Ok(rules(arg, ctx))
+}
+
+fn rules(arg: &Expr, ctx: &EvalContext<'_>) -> Option<Full> {
     let engine = ctx.engine?;
     let named = |c: &spg_sql::ast::ColumnName| -> Option<String> {
         let col = ctx.columns.get(super::find_column_pos(c, ctx)?)?;

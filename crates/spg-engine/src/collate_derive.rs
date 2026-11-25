@@ -45,7 +45,15 @@ pub(crate) enum Derived {
     /// Two different implicit collations met. PG reports no collation for
     /// the expression and errors if it is compared or sorted.
     Conflict(String, String),
+    /// A subquery's output column such a conflict made: no collation, and
+    /// weaker than a literal's, so anything beside it lends it one; alone,
+    /// what needs one refuses it.
+    Absent,
 }
+
+/// What a subquery's output column carries as its collation where two
+/// implicit ones conflicted in it: [`Derived::Absent`] when derived again.
+pub(crate) const ABSENT: &str = "\u{2}absent";
 
 impl Derived {
     /// The name to compare by, or `None` to keep byte order.
@@ -56,8 +64,13 @@ impl Derived {
     pub(crate) fn name(&self) -> Option<&str> {
         match self {
             Self::Implicit(n) | Self::Explicit(n) => Some(n),
-            Self::None | Self::Conflict(..) => None,
+            Self::None | Self::Conflict(..) | Self::Absent => None,
         }
+    }
+
+    /// Whether nothing lends this expression a collation it lacks.
+    pub(crate) fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
     }
 
     /// The two names that met, when this expression cannot be compared.
@@ -86,6 +99,7 @@ impl Derived {
     fn combine(self, other: Self) -> Self {
         match (self, other) {
             (c @ Self::Conflict(..), _) | (_, c @ Self::Conflict(..)) => c,
+            (Self::Absent, x) | (x, Self::Absent) => x,
             (Self::Explicit(a), _) | (Self::None | Self::Implicit(_), Self::Explicit(a)) => {
                 Self::Explicit(a)
             }
@@ -125,7 +139,10 @@ where
 {
     let derive = |e: &Expr, column: &F| derive_in(e, column, domain);
     match expr {
-        Expr::Column(c) => column(c).map_or(Derived::None, Derived::Implicit),
+        Expr::Column(c) => match column(c) {
+            Some(n) if n == ABSENT => Derived::Absent,
+            n => n.map_or(Derived::None, Derived::Implicit),
+        },
 
         // A literal, a parameter and a subquery result carry nothing. PG
         // gives a scalar subquery the collation of its output column; SPG
@@ -137,7 +154,9 @@ where
         // this whole module exists for.
         Expr::FunctionCall { args, .. } => args
             .iter()
-            .fold(Derived::None, |acc, a| acc.combine(derive(a, column))),
+            .map(|a| derive(a, column))
+            .reduce(Derived::combine)
+            .unwrap_or(Derived::None),
 
         // v7.39.2 — the clause this module's `Explicit` was written for,
         // and until now had no way to be handed: the parser refused or
@@ -147,7 +166,9 @@ where
         Expr::Binary { lhs, rhs, .. } => derive(lhs, column).combine(derive(rhs, column)),
         Expr::Array(items) => items
             .iter()
-            .fold(Derived::None, |acc, a| acc.combine(derive(a, column))),
+            .map(|a| derive(a, column))
+            .reduce(Derived::combine)
+            .unwrap_or(Derived::None),
         Expr::Unary { expr, .. } | Expr::Variadic(expr) | Expr::NamedArg { expr, .. } => {
             derive(expr, column)
         }

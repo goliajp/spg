@@ -5553,7 +5553,7 @@ impl Engine {
                 c.name.clone_from(name);
             }
         }
-        crate::column_type::refuse_record_columns(&cols)?;
+        crate::collate_column::refuse_unstorable(&cols)?;
         // a row type by its key, as the statement describes it: the run marks
         // a whole row with the alias it was read by
         let typing = crate::describe_sample::Typing::Static;

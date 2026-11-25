@@ -31,7 +31,14 @@ pub(super) fn collation_for(arg: &Expr, ctx: &EvalContext<'_>) -> Value<'static>
                 .object_for_oid(spg_storage::OidClass::Collation, oid)?;
             Some(engine.collation_shown(key))
         });
-        user.or_else(|| crate::collate::column_implicit_collation(col).map(|n| shown(&n)))
+        user.or_else(|| {
+            let n = crate::collate::column_implicit_collation(col)?;
+            Some(if n == crate::collate_derive::ABSENT {
+                n
+            } else {
+                shown(&n)
+            })
+        })
     };
     let made = |cat: &spg_storage::Catalog, kept: &str| match (cat.collation(kept), ctx.engine) {
         (Some(_), Some(engine)) => engine.collation_shown(kept),
@@ -42,6 +49,7 @@ pub(super) fn collation_for(arg: &Expr, ctx: &EvalContext<'_>) -> Value<'static>
     match (&derived, arg) {
         (crate::collate_derive::Derived::Explicit(n), _) => Value::text(shown(n)),
         (crate::collate_derive::Derived::Implicit(n), _) => Value::text(n.clone()),
+        (crate::collate_derive::Derived::Absent, _) => Value::Null,
         (_, Expr::Literal(spg_sql::ast::Literal::String(_))) => Value::Null,
         _ => Value::text(alloc::string::String::from("\"default\"")),
     }

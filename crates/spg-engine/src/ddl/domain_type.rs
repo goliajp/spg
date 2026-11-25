@@ -12,6 +12,7 @@ use spg_sql::element_position::Element;
 use spg_storage::{Catalog, ColumnSchema, DataType};
 
 use super::collations::Found;
+use crate::collate_derive::Derived as D;
 use crate::{Engine, EngineError};
 
 impl Engine {
@@ -182,9 +183,11 @@ pub(crate) fn projected(
     match expr {
         spg_sql::ast::Expr::Column(c) => own(c),
         _ if mysql => None,
-        e => crate::collate_derive::derive_in(e, &own, &cast_to(cat))
-            .name()
-            .map(ToString::to_string),
+        // two implicit ones met: the column has none, and says so
+        e => match crate::collate_derive::derive_in(e, &own, &cast_to(cat)) {
+            D::Conflict(..) | D::Absent => Some(String::from(crate::collate_derive::ABSENT)),
+            d => d.name().map(ToString::to_string),
+        },
     }
 }
 

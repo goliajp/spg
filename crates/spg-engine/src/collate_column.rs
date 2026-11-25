@@ -59,3 +59,27 @@ pub(crate) fn refuse_on_enum(
         None => Ok(()),
     }
 }
+
+/// What a query's columns cannot be stored as: an anonymous row type, or
+/// no collation where two implicit ones conflicted (42P22), as a table's
+/// column needs one.
+pub(crate) fn refuse_unstorable(
+    cols: &[spg_storage::ColumnSchema],
+) -> Result<(), crate::EngineError> {
+    crate::column_type::refuse_record_columns(cols)?;
+    let Some(c) = cols
+        .iter()
+        .find(|c| c.collation_name.as_deref() == Some(crate::collate_derive::ABSENT))
+    else {
+        return Ok(());
+    };
+    let shown = crate::eval::pg_typeof_name_for_datatype(c.ty).unwrap_or("text");
+    Err(crate::EngineError::Raised {
+        sqlstate: "42P22".into(),
+        message: alloc::format!(
+            "no collation was derived for column \"{}\" with collatable type {shown}\nHINT:  Use \
+             the COLLATE clause to set the collation explicitly.",
+            c.name
+        ),
+    })
+}

@@ -44,9 +44,9 @@ pub(crate) fn conflict<'e>(
     operands
         .into_iter()
         .filter(|e| !constant(e))
-        .fold(crate::collate_derive::Derived::None, |acc, e| {
-            acc.combine_pub(crate::collate_derive::derive_in(e, &resolve, &domain))
-        })
+        .map(|e| crate::collate_derive::derive_in(e, &resolve, &domain))
+        .reduce(crate::collate_derive::Derived::combine_pub)
+        .unwrap_or(crate::collate_derive::Derived::None)
         .conflict()
         .is_some()
 }
@@ -206,9 +206,9 @@ pub(super) fn greatest_least_collation(
     let domain = crate::ddl::domain_type::cast_to(ctx.catalog);
     let derived = args
         .iter()
-        .fold(crate::collate_derive::Derived::None, |acc, a| {
-            acc.combine_pub(crate::collate_derive::derive_in(a, &resolve, &domain))
-        });
+        .map(|a| crate::collate_derive::derive_in(a, &resolve, &domain))
+        .reduce(crate::collate_derive::Derived::combine_pub)
+        .unwrap_or(crate::collate_derive::Derived::None);
     derived
         .name()
         .map(crate::collate_identity::performed)
