@@ -2528,7 +2528,7 @@ impl Engine {
                     self.resolve_insert_subqueries(&mut s, cancel)?;
                 }
                 self.check_published_upsert(&s)?;
-                let pin = crate::dml::misplaced_calls::queries(s.returning.as_ref());
+                let pin = self.returning_reads(s.returning.as_ref());
                 self.reading_as_of_now(pin, |e| e.exec_insert(s))
             }
             Statement::Update(s)
@@ -2557,7 +2557,7 @@ impl Engine {
                         self.resolve_expr_subqueries(w, cancel)?;
                     }
                 }
-                let pin = crate::dml::misplaced_calls::queries(s.returning.as_ref());
+                let pin = self.returning_reads(s.returning.as_ref());
                 self.reading_as_of_now(pin, |e| e.exec_update_cancel(&s, cancel))
             }
             Statement::Delete(mut s) => {
@@ -2569,12 +2569,12 @@ impl Engine {
                 {
                     self.resolve_expr_subqueries(w, cancel)?;
                 }
-                let pin = crate::dml::misplaced_calls::queries(s.returning.as_ref());
+                let pin = self.returning_reads(s.returning.as_ref());
                 self.reading_as_of_now(pin, |e| e.exec_delete_cancel(&s, cancel))
             }
             Statement::Merge(s) => {
                 let key = self.target_key(&s.target, true);
-                let pin = crate::dml::misplaced_calls::queries(s.returning.as_ref());
+                let pin = self.returning_reads(s.returning.as_ref());
                 self.reading_as_of_now(pin, |e| e.exec_merge_cancel(&s, cancel))
                     .map_err(|e| e.on_table(&key))
             }

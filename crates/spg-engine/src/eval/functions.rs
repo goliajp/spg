@@ -6760,8 +6760,7 @@ fn apply_builtin_arms(
                 _ => unreachable!(),
             }
         }
-        // MySQL period_add(P, N) / period_diff(P1, P2) — YYYYMM
-        // period arithmetic.
+        // MySQL period_add(P, N) / period_diff(P1, P2) — YYYYMM period arithmetic.
         ids::period_add | ids::period_diff => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
@@ -6915,8 +6914,7 @@ fn apply_builtin_arms(
                     // timestamp were accepted and `Value::Time` was not, so
                     // `microsecond(TIME '01:02:03.456789')` answered
                     // "needs time, got time without time zone" — a sentence
-                    // that argues with itself. Found by pinning the four
-                    // crashes this round fixed.
+                    // that argues with itself. Found by pinning the four crashes this round fixed.
                     Value::Time(us) => Ok(Some(*us)),
                     Value::TimeTz { us, .. } => Ok(Some(*us)),
                     other => Err(EvalError::TypeMismatch {
@@ -6930,8 +6928,7 @@ fn apply_builtin_arms(
             match name {
                 "time_to_sec" => {
                     // v7.39 (round 636) — see `microsecond`: indexing args[0]
-                    // with no arity check took the server down on a zero-arg
-                    // call.
+                    // with no arity check took the server down on a zero-arg call.
                     let Some(first) = args.first() else {
                         return Err(EvalError::WrongArity { name: alloc::string::String::from("time_to_sec"), types: arg_type_list(args) });
                     };
@@ -7048,8 +7045,7 @@ fn apply_builtin_arms(
                     // v7.39 (round 636) — `SELECT microsecond()` indexed
                     // args[0] with no arity check and panicked, taking the
                     // whole server down, not just the connection. Same class
-                    // as round 626's to_char crash: a user-reachable index
-                    // out of bounds.
+                    // as round 626's to_char crash: a user-reachable index out of bounds.
                     if args.len() != 1 {
                         return Err(EvalError::WrongArity { name: alloc::string::String::from("microsecond"), types: arg_type_list(args) });
                     }
@@ -7227,8 +7223,7 @@ fn apply_builtin_arms(
                     Ok(Value::Bool(*t != i64::MAX && *t != i64::MIN))
                 }
                 // v7.38.19 — and an interval has the same two, which
-                // this arm answered `true` for because until now it had
-                // none.
+                // this arm answered `true` for because until now it had none.
                 Value::Interval { kind, .. } => Ok(Value::Bool(kind.is_finite())),
                 other => Err(EvalError::TypeMismatch {
                     detail: alloc::format!(
@@ -7498,8 +7493,7 @@ fn apply_builtin_arms(
         }
         // v7.37.17 (17.6 siblings) — PG 16+ `date_add(ts, interval)`
         // and `date_subtract(ts, interval)`. Same as `ts + interval`
-        // and `ts - interval` but as explicit function form (some
-        // ORM query builders emit these).
+        // and `ts - interval` but as explicit function form (some ORM query builders emit these).
         ids::date_add => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("date_add"), types: arg_type_list(args) });
@@ -7669,8 +7663,7 @@ fn apply_builtin_arms(
                 .engine
                 .map_or(u64::from(*x), |e| e.current_snapshot().version);
             // v7.39 (round 640) — `integer`, which is what PG's age(xid)
-            // returns; SPG answered bigint. The distance cannot exceed
-            // the 32-bit id space anyway.
+            // returns; SPG answered bigint. The distance cannot exceed the 32-bit id space anyway.
             Ok(Value::Int(
                 i32::try_from(now.saturating_sub(u64::from(*x))).unwrap_or(i32::MAX),
             ))
@@ -7705,8 +7698,7 @@ fn apply_builtin_arms(
         // strips the format-marker characters ($, ',', ' ', 'D',
         // 'G') and parses the residue as a float. The `fmt` arg
         // is used for validation-shape but the parse is
-        // permissive since many callers pass '9G999D99' style
-        // masks that we can safely ignore.
+        // permissive since many callers pass '9G999D99' style masks that we can safely ignore.
         ids::to_number => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("to_number"), types: arg_type_list(args) });
@@ -17889,7 +17881,14 @@ pub(crate) fn call_user_function<'v>(
     args: &[Value<'v>],
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    sql_frame::framed(def, args, || call_user_function_body(def, args, ctx))
+    // a VOLATILE function sees what the statement calling it has written
+    let volatile = def.volatility == spg_storage::FN_VOLATILE;
+    let engine = ctx.engine.filter(|_| volatile);
+    let calls = engine.map(|e| &e.volatile_calls);
+    calls.inspect(|c| _ = c.fetch_add(1, core::sync::atomic::Ordering::Relaxed));
+    let r = sql_frame::framed(def, args, || call_user_function_body(def, args, ctx));
+    calls.inspect(|c| _ = c.fetch_sub(1, core::sync::atomic::Ordering::Relaxed));
+    r
 }
 
 /// [`call_user_function`] without the frame its failure is given once, by

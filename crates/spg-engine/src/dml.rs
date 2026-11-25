@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
 mod conflict_scope;
+mod cte_order;
 mod fk_cascade;
 pub(crate) mod fk_row_triggers;
 mod instant_source;
@@ -5464,7 +5465,9 @@ impl Engine {
             rename_rel_in_insert,
             collect_insert_reads,
         )?;
-        self.run_with_cte_temps(&cte_defs, |engine| {
+        let mut reads = alloc::collections::BTreeSet::new();
+        collect_insert_reads(&stmt, &mut reads);
+        self.run_with_cte_temps(&cte_defs, &reads, |engine| {
             engine.resolve_insert_subqueries(&mut stmt, CancelToken::none())?;
             engine.exec_insert(stmt)
         })
@@ -5609,7 +5612,9 @@ impl Engine {
             rename_rel_in_update,
             collect_update_reads,
         )?;
-        self.run_with_cte_temps(&cte_defs, |engine| {
+        let mut reads = alloc::collections::BTreeSet::new();
+        collect_update_reads(&stmt, &mut reads);
+        self.run_with_cte_temps(&cte_defs, &reads, |engine| {
             // v7.39 (round 157) — uncorrelated-subquery materialisation
             // for SET / WHERE runs HERE, after the CTE temps installed
             // (the dispatch-level pass skips statements with a WITH).
@@ -5642,8 +5647,10 @@ impl Engine {
             rename_rel_in_select,
             crate::acl::collect_read_tables,
         )?;
+        let mut reads = alloc::collections::BTreeSet::new();
+        crate::acl::collect_read_tables(&stmt, &mut reads);
         // its calls that write run once the WITH queries have
-        self.run_with_cte_temps(&cte_defs, |engine| {
+        self.run_with_cte_temps(&cte_defs, &reads, |engine| {
             engine.resolve_select_writing_calls(&mut stmt)?;
             engine.exec_select_cancel(&stmt, cancel)
         })
@@ -5668,7 +5675,11 @@ impl Engine {
             rename_rel_in_merge,
             collect_merge_reads,
         )?;
-        self.run_with_cte_temps(&cte_defs, |engine| engine.exec_merge_cancel(&stmt, cancel))
+        let mut reads = alloc::collections::BTreeSet::new();
+        collect_merge_reads(&stmt, &mut reads);
+        self.run_with_cte_temps(&cte_defs, &reads, |engine| {
+            engine.exec_merge_cancel(&stmt, cancel)
+        })
     }
 
     /// v7.37.43-T4.4 — DELETE counterpart of `exec_insert_with_ctes`.
@@ -5690,7 +5701,9 @@ impl Engine {
             rename_rel_in_delete,
             collect_delete_reads,
         )?;
-        self.run_with_cte_temps(&cte_defs, |engine| {
+        let mut reads = alloc::collections::BTreeSet::new();
+        collect_delete_reads(&stmt, &mut reads);
+        self.run_with_cte_temps(&cte_defs, &reads, |engine| {
             // v7.39 (round 157) — see exec_update_with_ctes: the
             // uncorrelated-subquery pass runs after the temps install.
             if let Some(w) = &mut stmt.where_ {
@@ -5698,17 +5711,6 @@ impl Engine {
             }
             engine.exec_delete_cancel(&stmt, cancel)
         })
-    }
-
-    /// [`Self::install_cte_temps_then`]; every part reads as of the
-    /// statement's start when a WITH query writes.
-    fn run_with_cte_temps(
-        &mut self,
-        ctes: &[spg_sql::ast::Cte],
-        body: impl FnOnce(&mut Engine) -> Result<QueryResult, EngineError>,
-    ) -> Result<QueryResult, EngineError> {
-        let modifying = ctes.iter().any(|c| c.body.is_modifying());
-        self.reading_as_of_now(modifying, |e| e.install_cte_temps_then(ctes, body))
     }
 
     /// Each CTE as a temp table on the active catalog (a modifying body run
@@ -6245,8 +6247,7 @@ fn parse_insert_rows(
     warnings_out: &mut Vec<crate::MysqlWarning>,
 ) -> Result<Vec<Vec<Value<'static>>>, EngineError> {
     use spg_sql::ast::Overriding;
-    // v7.39 (round 523) — the session's date order, which the
-    // offset-detection above parses with.
+    // v7.39 (round 523) — the session's date order, which the offset-detection above parses with.
     let date_order = session_zone.map_or(crate::eval::DateOrder::Mdy, |z| z.order);
     let schema_cols_len = column_meta.len();
     let mut all_values: Vec<Vec<Value<'static>>> = Vec::with_capacity(rows.len());
@@ -6255,14 +6256,12 @@ fn parse_insert_rows(
     // rows; multi-row `INSERT … VALUES (…),(…)` computed it per
     // tuple BEFORE any insertion, so every row drew the SAME id
     // (then sailed through, compounding with the inline-PK
-    // enforcement gap). First use per column seeds from the
-    // table; subsequent rows increment.
+    // enforcement gap). First use per column seeds from the table; subsequent rows increment.
     let auto_cursors = &mut *auto_cursors_out;
     // v7.38 (read01 P6.41) — PG rejects an EXPLICIT value for a generated
     // column ("cannot insert a non-DEFAULT value into column …"), but a
     // `DEFAULT` marker for it is allowed (the column recomputes). So a
-    // generated column is refused only when SOME row supplies a non-DEFAULT
-    // value at its slot.
+    // generated column is refused only when SOME row supplies a non-DEFAULT value at its slot.
     // v7.38 (read01 sweep) — with no column list a short row omits its trailing
     // positions, so a slot is "reached" only when a row is long enough.
     for (i, col) in column_meta.iter().enumerate() {

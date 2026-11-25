@@ -169,12 +169,25 @@ fn target(stmt: &Statement) -> Option<(&str, bool)> {
     })
 }
 
-/// Does RETURNING run a query of its own? It reads as of the statement's
-/// start.
-pub(crate) fn queries(returning: Option<&alloc::vec::Vec<SelectItem>>) -> bool {
-    returning.into_iter().flatten().any(
-        |i| matches!(i, SelectItem::Expr { expr, .. } if crate::subquery::expr_has_subquery(expr)),
-    )
+impl Engine {
+    /// Does RETURNING read the database, through a query or a function of
+    /// its own? It reads as of the statement's start.
+    pub(crate) fn returning_reads(&self, returning: Option<&alloc::vec::Vec<SelectItem>>) -> bool {
+        let cat = self.active_catalog();
+        let reads = |e: &Expr| {
+            let mut found = crate::subquery::expr_has_subquery(e);
+            crate::describe::walk_expr(e, &mut |n| {
+                if let Expr::FunctionCall { name, .. } = n {
+                    found |= !cat.functions_on_path(name).is_empty();
+                }
+            });
+            found
+        };
+        returning
+            .into_iter()
+            .flatten()
+            .any(|i| matches!(i, SelectItem::Expr { expr, .. } if reads(expr)))
+    }
 }
 
 /// The refusal of an INSERT at what PostgreSQL points at.

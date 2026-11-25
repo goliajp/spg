@@ -114,27 +114,25 @@ fn a_statement_reads_as_of_its_start() {
     ] {
         assert_eq!(answer(&mut s, sql), want, "{sql}");
     }
-    // a row the WITH query changed and the outer statement would change too:
-    // PostgreSQL's documentation leaves which change wins unpredictable, and
-    // SPG keeps the WITH query's, never both (a row is not doubled); there
-    // PostgreSQL 18.6 answers UPDATE 2 and 3,101,102, then UPDATE 1 bringing
-    // the deleted row back as 1003
+    // a WITH query the statement does not read runs after it, as on
+    // PostgreSQL 18.6: the statement's change to a row wins, and the WITH
+    // query finds the row it would change already changed
     for (sql, want) in [
         ("create table d (k int)", &["CREATE TABLE"][..]),
         ("insert into d values (1), (2), (3)", &["INSERT 0 3"]),
         (
             "with c as (update d set k = k + 10 where k = 1 returning k) \
              update d set k = k + 100 where k <= 2",
-            &["UPDATE 1"],
+            &["UPDATE 2"],
         ),
         (
             "select string_agg(k::text, ',' order by k) from d",
-            &["3,11,102"],
+            &["3,101,102"],
         ),
         (
             "with c as (delete from d where k = 3 returning k) \
              update d set k = k + 1000 where k = 3",
-            &["UPDATE 0"],
+            &["UPDATE 1"],
         ),
         (
             "with c as (update d set k = 0 where k = 11 returning k) delete from d where k = 11",
@@ -142,7 +140,7 @@ fn a_statement_reads_as_of_its_start() {
         ),
         (
             "select string_agg(k::text, ',' order by k) from d",
-            &["0,102"],
+            &["101,102,1003"],
         ),
     ] {
         assert_eq!(answer(&mut s, sql), want, "{sql}");

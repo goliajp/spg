@@ -1511,6 +1511,9 @@ pub struct Engine {
     stmt_writer_version: Option<u64>,
     /// What a statement with a data-modifying WITH query reads by (`read_view`).
     pub(crate) stmt_read_view: Option<spg_storage::snapshot::Snapshot>,
+    /// How many VOLATILE function calls are running: they read what the
+    /// statement has written so far, not `stmt_read_view`.
+    pub(crate) volatile_calls: core::sync::atomic::AtomicU32,
 
     /// 9.2.0 — the default session (id 0): an embedded host's only one, and
     /// a thread's when it acts for no session this engine knows.
@@ -1850,6 +1853,7 @@ impl Engine {
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             stmt_read_view: None,
+            volatile_calls: core::sync::atomic::AtomicU32::new(0),
             clock: None,
             booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
             salt_fn: None,
@@ -1957,7 +1961,12 @@ impl Engine {
     }
 
     fn current_snapshot_inner(&self) -> spg_storage::snapshot::Snapshot {
-        if let Some(view) = &self.stmt_read_view {
+        if let Some(view) = &self.stmt_read_view
+            && self
+                .volatile_calls
+                .load(core::sync::atomic::Ordering::Relaxed)
+                == 0
+        {
             return view.clone();
         }
         // a REPEATABLE READ / SERIALIZABLE transaction's one frozen view
@@ -2333,6 +2342,7 @@ impl Engine {
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             stmt_read_view: None,
+            volatile_calls: core::sync::atomic::AtomicU32::new(0),
             clock: None,
             booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
             salt_fn: None,
@@ -2520,6 +2530,7 @@ impl Engine {
                     tx_writer_versions: BTreeMap::new(),
                     stmt_writer_version: None,
                     stmt_read_view: None,
+                    volatile_calls: core::sync::atomic::AtomicU32::new(0),
                     clock: None,
                     booked_sleep_us: core::sync::atomic::AtomicU64::new(0),
                     salt_fn: None,
@@ -2620,8 +2631,7 @@ impl Engine {
 
     /// The slot of the session the calling thread acts for, or `None` for
     /// session 0 — which is also where a thread lands whose session this
-    /// engine does not know (it ended, or it belongs to another engine the
-    /// same thread drove).
+    /// engine does not know (it ended, or it belongs to another engine the same thread drove).
     fn resolved_session_slot(&self) -> Option<usize> {
         let t = session_scope::current();
         if t.id == 0 {
@@ -2650,8 +2660,7 @@ impl Engine {
     /// 9.2.0 — [`Self::sess_mut`] for a change to what the session's image
     /// holds (its parameters, dialect, string-escape and `sql_mode` flags):
     /// counts the change, so the image is published again. Every such
-    /// change goes through here; a debug build checks it at every section
-    /// end.
+    /// change goes through here; a debug build checks it at every section end.
     pub(crate) fn sess_settings_mut(&mut self) -> &mut SessionBag {
         let bag = self.sess_mut();
         bag.settings_gen += 1;
@@ -2986,8 +2995,7 @@ impl Engine {
     /// v7.39.2 — the way in used to be `set_backslash_escapes(true)`,
     /// which stopped meaning this when the escape rule and the dialect
     /// were split. Leaving restores the same defaults a dropped session
-    /// restores, so a harness that switches back and forth cannot leave
-    /// one axis behind.
+    /// restores, so a harness that switches back and forth cannot leave one axis behind.
     pub fn set_mysql_dialect(&mut self, on: bool) {
         self.set_backslash_escapes(on);
         if on == self.sess().speaks_mysql {
@@ -3104,8 +3112,7 @@ impl Engine {
 
     /// v7.38 元机制 D — frozen test-mode GUC snapshot. Hot paths gate
     /// nondeterministic surfaces on fields of this struct; production
-    /// default keeps every field at `false / None / Auto` so the
-    /// optimiser can const-fold the gate.
+    /// default keeps every field at `false / None / Auto` so the optimiser can const-fold the gate.
     pub fn env_cfg(&self) -> &testkit::EnvConfig {
         &self.env_cfg
     }
@@ -3116,8 +3123,7 @@ impl Engine {
     /// otherwise derive from the engine's wall clock (production) or
     /// fall back to a fixed sentinel when the host hasn't installed
     /// a clock. Two engines built with the same builder seed return
-    /// byte-equal output for the same query.
-    /// See `xtests/sigil/test-mode-gucs.md`.
+    /// byte-equal output for the same query. See `xtests/sigil/test-mode-gucs.md`.
     pub fn rng_seed(&self) -> u64 {
         if let Some(seed) = self.env_cfg.random_seed {
             return seed;
@@ -3253,8 +3259,7 @@ impl Engine {
     }
 
     /// 9.2.0 — record what other connections may read of `tx_id` (see
-    /// `shared::TxSummary`); again whenever its isolation, access mode or
-    /// held snapshot changes.
+    /// `shared::TxSummary`); again whenever its isolation, access mode or held snapshot changes.
     pub(crate) fn publish_tx(&self, tx_id: TxId) {
         let Some(st) = self.tx_catalogs.get(&tx_id) else {
             return;
@@ -3269,8 +3274,7 @@ impl Engine {
     }
 
     /// 9.2.0 — end `tx_id`'s slot: its state, and its entry among the
-    /// open transactions other connections see. Every end of a
-    /// transaction goes through here.
+    /// open transactions other connections see. Every end of a transaction goes through here.
     pub(crate) fn remove_tx_state(&mut self, tx_id: TxId) -> Option<TxState> {
         self.shared.open_txs.lock().remove(&tx_id);
         self.forget_exported_snapshots(tx_id);
@@ -3291,8 +3295,7 @@ impl Engine {
     /// 9.0.4 — when this slot's transaction began, if it has one open.
     ///
     /// What PostgreSQL's `pg_stat_activity.xact_start` reports. SPG
-    /// reported the CONNECTION's start there, on the rows where it
-    /// reported anything at all.
+    /// reported the CONNECTION's start there, on the rows where it reported anything at all.
     #[must_use]
     pub fn xact_start_micros(&self, tx_id: TxId) -> Option<i64> {
         self.tx_catalogs.get(&tx_id)?.xact_start_micros
@@ -3333,8 +3336,7 @@ impl Engine {
     }
 
     /// Whether `tx_id`'s open transaction is still the host's script wrap:
-    /// a `BEGIN` in the script makes it the client's own, which outlives
-    /// the script as on PG.
+    /// a `BEGIN` in the script makes it the client's own, which outlives the script as on PG.
     #[must_use]
     pub fn tx_is_implicit(&self, tx_id: TxId) -> bool {
         self.tx_catalogs
@@ -3396,8 +3398,7 @@ impl Engine {
     /// one of these per task in its group, runs `BEGIN`+sql+`COMMIT`
     /// sequentially under a single `engine.write()` so each task's
     /// mutations accumulate into shared state, then either keeps the
-    /// accumulated state (fsync OK) or restores the pre-image via
-    /// `replace_catalog` (fsync err).
+    /// accumulated state (fsync OK) or restores the pre-image via `replace_catalog` (fsync err).
     pub fn alloc_tx_id(&mut self) -> TxId {
         TxId(self.shared.alloc_tx_id())
     }
@@ -3464,8 +3465,7 @@ impl Engine {
     /// `Engine::restore` initialises 82 fields, and a counting allocator put
     /// the loop at 63 allocations and 104 kB PER ITERATION — 1 GB for a
     /// 10,000-row recursive CTE, none of it dependent on how much else was
-    /// in the catalog. One engine, whose CTE table is refilled each round,
-    /// needs this.
+    /// in the catalog. One engine, whose CTE table is refilled each round, needs this.
     pub(crate) fn base_catalog_mut(&mut self) -> &mut Catalog {
         &mut self.world.catalog
     }
@@ -3583,8 +3583,7 @@ impl Engine {
     /// changed. Cheap (one BTreeMap bump), called from every write entry;
     /// the materialized-view refresh watermark reads it.
     /// v7.39 (round 736) — per-view buffered-delta ceiling. Past this,
-    /// the view's next REFRESH is a full one (the buffer is the
-    /// optimisation, not the truth).
+    /// the view's next REFRESH is a full one (the buffer is the optimisation, not the truth).
     pub(crate) const MATVIEW_DELTA_CEILING: usize = 65_536;
 
     /// v7.39 (round 736) — fan the drained redo out to every
