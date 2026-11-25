@@ -736,6 +736,7 @@ mod collation;
 mod column_constraints;
 mod column_def;
 mod comment_on;
+mod constraint_collate;
 mod conversion;
 mod create_database;
 mod current_of;
@@ -3275,8 +3276,7 @@ impl Parser {
                 }
                 // v7.39 (round 647) — `TRUNCATE ONLY t` is carried now,
                 // not absorbed. The lookahead keeps a table genuinely
-                // called `only` working: the keyword is a keyword only
-                // when a name follows it.
+                // called `only` working: the keyword is a keyword only when a name follows it.
                 let only = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
                     if s.eq_ignore_ascii_case("only"))
                     && matches!(
@@ -3412,8 +3412,7 @@ impl Parser {
                 self.advance();
                 // MySQL's `LOCK TABLES … READ|WRITE` is a different
                 // statement with the same first word; it stays a no-op,
-                // because a MySQL dump's bracket names tables it is about
-                // to create.
+                // because a MySQL dump's bracket names tables it is about to create.
                 // MySQL spells it `LOCK TABLE` too, and there it is a
                 // session lock outside any transaction.
                 let mysql_tables = self.mysql_dialect || matches!(self.peek(), Token::Tables);
@@ -15757,6 +15756,71 @@ impl Parser {
         } else {
             false
         };
+        // postfix `[]` widens the base type to its array type, ahead of its COLLATE
+        if internal_array || matches!(self.peek(), Token::LBracket) {
+            if !internal_array {
+                self.array_bound()?;
+            }
+            ty = match ty {
+                ColumnTypeName::Text => ColumnTypeName::TextArray,
+                ColumnTypeName::Int => ColumnTypeName::IntArray,
+                ColumnTypeName::BigInt => ColumnTypeName::BigIntArray,
+                ColumnTypeName::Oid => ColumnTypeName::OidArray,
+                ColumnTypeName::Interval => ColumnTypeName::IntervalArray,
+                ColumnTypeName::Bool => ColumnTypeName::BoolArray,
+                ColumnTypeName::SmallInt => ColumnTypeName::SmallIntArray,
+                ColumnTypeName::Float => ColumnTypeName::FloatArray,
+                // the precision goes, as in PG's untyped `numeric[]`
+                ColumnTypeName::Numeric(_, _) => ColumnTypeName::NumericArray,
+                ColumnTypeName::Date => ColumnTypeName::DateArray,
+                ColumnTypeName::Timestamp => ColumnTypeName::TimestampArray,
+                ColumnTypeName::Timestamptz => ColumnTypeName::TimestamptzArray,
+                ColumnTypeName::Uuid => ColumnTypeName::UuidArray,
+                ColumnTypeName::Json => ColumnTypeName::JsonArray,
+                ColumnTypeName::Jsonb => ColumnTypeName::JsonbArray,
+                ColumnTypeName::Bytes => ColumnTypeName::BytesArray,
+                ColumnTypeName::Varchar(n) => {
+                    self.elem_len = (n > 0).then_some(n);
+                    ColumnTypeName::VarcharArray
+                }
+                ColumnTypeName::Char(n) => {
+                    self.elem_len = (n > 0).then_some(n);
+                    ColumnTypeName::CharArray
+                }
+                ColumnTypeName::Real => ColumnTypeName::RealArray,
+                ColumnTypeName::Time => ColumnTypeName::TimeArray,
+                ColumnTypeName::TimeTz => ColumnTypeName::TimeTzArray,
+                ColumnTypeName::Inet => ColumnTypeName::InetArray,
+                ColumnTypeName::Cidr => ColumnTypeName::CidrArray,
+                ColumnTypeName::Macaddr => ColumnTypeName::MacaddrArray,
+                ColumnTypeName::Macaddr8 => ColumnTypeName::Macaddr8Array,
+                ColumnTypeName::Bit(n) => {
+                    self.elem_len = (n > 0).then_some(n);
+                    ColumnTypeName::BitArray
+                }
+                ColumnTypeName::BitVarying(n) => {
+                    self.elem_len = (n > 0).then_some(n);
+                    ColumnTypeName::VarbitArray
+                }
+                ColumnTypeName::Name => ColumnTypeName::NameArray,
+                ColumnTypeName::Vector { dim, encoding } => {
+                    self.elem_len = (dim > 0).then_some(dim);
+                    ColumnTypeName::VectorArray(encoding)
+                }
+                ColumnTypeName::Hstore => ColumnTypeName::HstoreArray,
+                ColumnTypeName::Xml => ColumnTypeName::XmlArray,
+                ColumnTypeName::Money => ColumnTypeName::MoneyArray,
+                ColumnTypeName::Reg(name) => ColumnTypeName::RegArray(name),
+                other => {
+                    return Err(self.err(alloc::format!("{other:?}[] not yet supported")));
+                }
+            };
+            // a further dimension, or a size in any, is the same array type
+            // (`int[][]`, `numeric[3][3]`), as PostgreSQL ignores both
+            while matches!(self.peek(), Token::LBracket) {
+                self.array_bound()?;
+            }
+        }
         // `<type> CHARACTER SET <name>` (a no-op: text is UTF-8) and `COLLATE <name>`, which is
         // classified into a `Collation` the engine consults. PG `default` / `pg_catalog.default` / `C`
         // / `POSIX` collations all resolve to `Binary` (the prior behaviour); `_ci` /
@@ -15845,71 +15909,6 @@ impl Parser {
                 continue;
             }
             break;
-        }
-        // postfix `[]` widens the base type to its array type
-        if internal_array || matches!(self.peek(), Token::LBracket) {
-            if !internal_array {
-                self.array_bound()?;
-            }
-            ty = match ty {
-                ColumnTypeName::Text => ColumnTypeName::TextArray,
-                ColumnTypeName::Int => ColumnTypeName::IntArray,
-                ColumnTypeName::BigInt => ColumnTypeName::BigIntArray,
-                ColumnTypeName::Oid => ColumnTypeName::OidArray,
-                ColumnTypeName::Interval => ColumnTypeName::IntervalArray,
-                ColumnTypeName::Bool => ColumnTypeName::BoolArray,
-                ColumnTypeName::SmallInt => ColumnTypeName::SmallIntArray,
-                ColumnTypeName::Float => ColumnTypeName::FloatArray,
-                // the precision goes, as in PG's untyped `numeric[]`
-                ColumnTypeName::Numeric(_, _) => ColumnTypeName::NumericArray,
-                ColumnTypeName::Date => ColumnTypeName::DateArray,
-                ColumnTypeName::Timestamp => ColumnTypeName::TimestampArray,
-                ColumnTypeName::Timestamptz => ColumnTypeName::TimestamptzArray,
-                ColumnTypeName::Uuid => ColumnTypeName::UuidArray,
-                ColumnTypeName::Json => ColumnTypeName::JsonArray,
-                ColumnTypeName::Jsonb => ColumnTypeName::JsonbArray,
-                ColumnTypeName::Bytes => ColumnTypeName::BytesArray,
-                ColumnTypeName::Varchar(n) => {
-                    self.elem_len = (n > 0).then_some(n);
-                    ColumnTypeName::VarcharArray
-                }
-                ColumnTypeName::Char(n) => {
-                    self.elem_len = (n > 0).then_some(n);
-                    ColumnTypeName::CharArray
-                }
-                ColumnTypeName::Real => ColumnTypeName::RealArray,
-                ColumnTypeName::Time => ColumnTypeName::TimeArray,
-                ColumnTypeName::TimeTz => ColumnTypeName::TimeTzArray,
-                ColumnTypeName::Inet => ColumnTypeName::InetArray,
-                ColumnTypeName::Cidr => ColumnTypeName::CidrArray,
-                ColumnTypeName::Macaddr => ColumnTypeName::MacaddrArray,
-                ColumnTypeName::Macaddr8 => ColumnTypeName::Macaddr8Array,
-                ColumnTypeName::Bit(n) => {
-                    self.elem_len = (n > 0).then_some(n);
-                    ColumnTypeName::BitArray
-                }
-                ColumnTypeName::BitVarying(n) => {
-                    self.elem_len = (n > 0).then_some(n);
-                    ColumnTypeName::VarbitArray
-                }
-                ColumnTypeName::Name => ColumnTypeName::NameArray,
-                ColumnTypeName::Vector { dim, encoding } => {
-                    self.elem_len = (dim > 0).then_some(dim);
-                    ColumnTypeName::VectorArray(encoding)
-                }
-                ColumnTypeName::Hstore => ColumnTypeName::HstoreArray,
-                ColumnTypeName::Xml => ColumnTypeName::XmlArray,
-                ColumnTypeName::Money => ColumnTypeName::MoneyArray,
-                ColumnTypeName::Reg(name) => ColumnTypeName::RegArray(name),
-                other => {
-                    return Err(self.err(alloc::format!("{other:?}[] not yet supported")));
-                }
-            };
-            // a further dimension, or a size in any, is the same array type
-            // (`int[][]`, `numeric[3][3]`), as PostgreSQL ignores both
-            while matches!(self.peek(), Token::LBracket) {
-                self.array_bound()?;
-            }
         }
         Ok((
             ty,

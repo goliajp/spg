@@ -301,6 +301,7 @@ pub use ext_binary::{
 pub use hstore::hstore_input_error;
 pub use system_catalog::{column_atttypmod, pg_atttypmod};
 pub use wire_types::{WireNode, WireType, wire_node};
+mod collate_column;
 mod routine_settings;
 mod syntax_check;
 mod table_access;
@@ -3632,8 +3633,7 @@ impl Engine {
     }
 
     /// v7.38 轴 4 — currently-selected SQL isolation level. Default
-    /// `ReadCommitted` after construction; updated by
-    /// `SET TRANSACTION ISOLATION LEVEL …`. Read by
+    /// `ReadCommitted` after construction; updated by `SET TRANSACTION ISOLATION LEVEL …`. Read by
     /// `SHOW transaction_isolation` and any future MVCC/SSI gate.
     pub fn current_isolation_level(&self) -> spg_sql::ast::IsolationLevel {
         // `tx_catalogs`, not the session's slot, says a block is open
@@ -3761,8 +3761,7 @@ impl Engine {
     /// every other statement, so the caller can fall through to the
     /// `&mut self` `execute` path under a write lock. Engine state is
     /// not mutated even on the success path (`rewrite_clock_calls`
-    /// and `resolve_order_by_position` both mutate the locally-owned
-    /// AST, not `self`).
+    /// and `resolve_order_by_position` both mutate the locally-owned AST, not `self`).
     /// The result's row and byte budgets are enforced here, once, after
     /// the executor materialises the rows.
     fn enforce_row_limit(

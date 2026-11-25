@@ -175,6 +175,10 @@ impl Parser {
                 pending_name = Some(self.expect_ident_like()?);
                 continue;
             }
+            // a COLLATE among the constraints, as PostgreSQL takes it there
+            if self.parse_constraint_collate(col)? {
+                continue;
+            }
             if matches!(self.peek(), Token::As) {
                 self.parse_short_generated(col)?;
                 continue;

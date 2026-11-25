@@ -3714,7 +3714,11 @@ impl Engine {
         self.refuse_mutable_generation(&cols)?;
         // a declared collation this build cannot perform is stored with a WARNING,
         // so a restore succeeds without the gap being silent; C and POSIX warn of nothing
-        for c in &mut cols {
+        for (nth, c) in cols
+            .iter_mut()
+            .filter(|c| c.collation_name.is_some())
+            .enumerate()
+        {
             let Some(written) = c.collation_name.clone() else {
                 continue;
             };
@@ -3723,12 +3727,17 @@ impl Engine {
                 (Some(name), oid)
             };
             let name = c.collation_name.as_deref().unwrap_or_default();
-            // the type has to be able to carry one (42804 otherwise)
-            if !crate::collate::is_collatable(&c.ty) {
-                return Err(crate::collate::not_collatable_error(
-                    crate::eval::pg_typeof_name_for_datatype(c.ty).unwrap_or("unknown"),
-                ));
-            }
+            // the type has to be able to carry one (42804 otherwise), at its COLLATE
+            crate::collate_column::refuse_on_column(c).map_err(|e| {
+                crate::EngineError::Located {
+                    at: spg_sql::element_position::Element::Word {
+                        from: 0,
+                        word: "collate".into(),
+                        nth,
+                    },
+                    inner: alloc::boxed::Box::new(e),
+                }
+            })?;
             if crate::collate::is_supported(name)
                 && (name.eq_ignore_ascii_case("C")
                     || name.eq_ignore_ascii_case("POSIX")
@@ -4928,8 +4937,7 @@ impl Engine {
         };
         // PostgreSQL analyses a view at CREATE: `*` becomes the columns the
         // relation has now (unqualified for one relation, even aliased; by
-        // alias in a join), and every relation and text search
-        // configuration it names is bound.
+        // alias in a join), and every relation and text search configuration it names is bound.
         let mut body = s.body;
         self.expand_view_wildcards(&mut body)?;
         crate::row_stars::expand_select(self.active_catalog(), &mut body);
@@ -4992,8 +5000,7 @@ impl Engine {
             return Ok(());
         }
         // Each relation as it is named in the FROM, with the columns the
-        // catalog gives it. A relation this cannot resolve leaves every
-        // `*` alone.
+        // catalog gives it. A relation this cannot resolve leaves every `*` alone.
         let mut rels: alloc::vec::Vec<(String, alloc::vec::Vec<String>)> = alloc::vec::Vec::new();
         for r in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
             let label = r.alias.clone().unwrap_or_else(|| r.name.clone());
@@ -5766,8 +5773,7 @@ impl Engine {
         if !s.as_plain_table {
             cat.register_materialized_view(s.name.clone(), body_repr);
             // v7.39 (round 737, S14/B3) — register for delta maintenance
-            // when the body qualifies; the fan-out starts buffering from
-            // the next statement on.
+            // when the body qualifies; the fan-out starts buffering from the next statement on.
             if let Some(base) = matview_maintainable_base(&s.body) {
                 self.world.matview_maintainable.insert(s.name.clone(), base);
             }
@@ -6064,8 +6070,7 @@ impl Engine {
         }
         // v7.39 (round 737) — a full refresh resets the delta machinery:
         // stale buffered changes are superseded, overflow clears, and
-        // (re)registration keeps a view maintainable across restarts,
-        // where CREATE never re-runs.
+        // (re)registration keeps a view maintainable across restarts, where CREATE never re-runs.
         self.world.matview_delta_buf.remove(name);
         self.world.matview_delta_overflow.remove(name);
         if let Some(base) = matview_maintainable_base(&body) {
@@ -6098,8 +6103,7 @@ impl Engine {
             if was_present {
                 // Drop the backing table too.
                 self.active_catalog_mut().drop_table(name);
-                // v7.39 (round 737, S14/B3) — retire every maintenance
-                // structure with the view.
+                // v7.39 (round 737, S14/B3) — retire every maintenance structure with the view.
                 self.world.matview_maintainable.remove(name);
                 self.world.matview_delta_buf.remove(name);
                 self.world.matview_delta_overflow.remove(name);
@@ -6133,14 +6137,12 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let mut removed = 0usize;
         for name in names {
-            // 9.0.0 — as for a table: a view another view reads cannot
-            // go without taking it.
+            // 9.0.0 — as for a table: a view another view reads cannot go without taking it.
             if self.active_catalog().view(name).is_some() {
                 self.settle_view_dependents("view", name, &[], cascade)?;
             }
             // v7.39 (round 469) — a bare DROP names the session's
-            // temporary view first, the way `Catalog::drop_table` resolves
-            // a temporary table.
+            // temporary view first, the way `Catalog::drop_table` resolves a temporary table.
             let key = self.active_catalog().view_key(name);
             let was_present = self.active_catalog_mut().drop_view(&key);
             if was_present {
@@ -6207,8 +6209,7 @@ pub(crate) fn resolve_column_default_free(
 /// ROW: `INSERT INTO t (id) VALUES (1), (2)` into a `DEFAULT now()`
 /// column stored two instants 813 µs apart where PostgreSQL 18.6 stores
 /// one. That also put the value out of reach of the WAL's record of what
-/// the statement drew from, so a statement replayed on the way back
-/// could not land on it.
+/// the statement drew from, so a statement replayed on the way back could not land on it.
 pub(crate) fn eval_runtime_default_free(
     rt: &str,
     ty: DataType,
@@ -6240,8 +6241,7 @@ pub(crate) fn eval_runtime_default_free(
         // INSERT evaluates the function fresh; the per-row UUID
         // is the storage value, not a cached literal.
         "gen_random_uuid" | "uuid_generate_v4" => Value::Uuid(eval::gen_random_uuid_bytes()),
-        // anything else is evaluated: the names above are a fast path that
-        // skips a parse per row
+        // anything else is evaluated: the names above are a fast path that skips a parse per row
         _ => return crate::eval::dml_session::eval_default(rt, ty, sess, engine),
     };
     coerce_value(v, ty, "DEFAULT", 0)
@@ -6482,8 +6482,7 @@ pub(crate) fn column_def_to_schema_in(
     // to a built-in; classification into enum vs domain happens
     // at exec_create_table where we have catalog access. We
     // park it temporarily as user_enum_type and the engine
-    // promotes domain bindings to user_domain_type before the
-    // table is stored.
+    // promotes domain bindings to user_domain_type before the table is stored.
     if let Some(name) = c.user_type_ref {
         schema.user_enum_type = Some(name);
     }

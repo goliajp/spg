@@ -58,7 +58,8 @@ impl Engine {
         }
         let mut col_schema = self.column_schema_of(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
-        self.bind_column_collation(&mut col_schema);
+        crate::collate_column::refuse_on_column(&col_schema)
+            .map(|()| self.bind_column_collation(&mut col_schema))?;
         *cols.last_mut().expect("the column just pushed") = col_schema.clone();
         for (e, _) in &stored {
             crate::operand_types::check_stored(e, &cols, self.active_catalog(), add_mysql)?;
@@ -273,8 +274,7 @@ impl Engine {
     }
 }
 
-/// `ADD COLUMN id bigserial PRIMARY KEY`, `ADD COLUMN k int UNIQUE`: the table
-/// constraint on that one column, which was once dropped with no index.
+/// `ADD COLUMN id bigserial PRIMARY KEY`, `ADD COLUMN k int UNIQUE`: the table constraint on that one column, which was once dropped with no index.
 fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
     use spg_sql::ast::TableConstraint as C;
     let columns = alloc::vec![column.name.clone()];
