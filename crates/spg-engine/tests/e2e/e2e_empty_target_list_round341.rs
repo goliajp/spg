@@ -83,11 +83,11 @@ fn subquery_arity_reads_like_pg() {
     let mut e = fixture();
     assert_eq!(
         err(&mut e, "SELECT 1 FROM t WHERE a IN (SELECT FROM t)"),
-        "unsupported: subquery has too few columns",
+        "parse: subquery has too few columns",
     );
     assert_eq!(
         err(&mut e, "SELECT 1 FROM t WHERE a IN (SELECT a, b FROM t)"),
-        "unsupported: subquery has too many columns",
+        "parse: subquery has too many columns",
     );
 }
 

@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use spg_storage::{Catalog, ColumnSchema, DataType, OidClass, Value};
 
 use crate::Engine;
-use crate::column_type::anon_record::RECORD;
+use crate::column_type::anon_record::{RECORD, RECORD_ARRAY};
 
 /// A column's type on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,10 +155,20 @@ fn column(cat: &Catalog, col: &ColumnSchema, top: bool, depth: u8) -> Option<Wir
                 .and_then(|k| of_key(cat, k, depth + 1))
                 .unwrap_or(WireType::Base { oid, ty }),
         };
-        return Some(WireType::Record {
-            oid: RECORD,
-            fields: fields.iter().map(field).collect(),
-        });
+        let record = match fields.as_slice() {
+            [] => WireType::AnyRecord,
+            fields => WireType::Record {
+                oid: RECORD,
+                fields: fields.iter().map(field).collect(),
+            },
+        };
+        if crate::conversions::array_element_type(col.ty).is_some() {
+            return Some(WireType::Array {
+                oid: RECORD_ARRAY,
+                elem: Box::new(record),
+            });
+        }
+        return Some(record);
     }
     let Some((key, array)) = crate::user_type_arrays::column_user_type(cat, col) else {
         return (!top).then(|| builtin(col.ty));

@@ -4896,7 +4896,7 @@ fn apply_builtin_arms(
             // bytea / interval / money / jsonb all match consistently.
             for i in start_at..len {
                 let elem = array_element_at(&args[0], i).unwrap_or(Value::Null);
-                if array_search_match(&elem, &args[1])? {
+                if array_search_match(&args[1], &elem)? {
                     return Ok(Value::Int(
                         i32::try_from(i).unwrap_or(i32::MAX) + array_lower_bound(&args[0]),
                     ));
@@ -5250,7 +5250,7 @@ fn apply_builtin_arms(
             let mut hits: alloc::vec::Vec<Option<i32>> = alloc::vec::Vec::new();
             for i in 0..len {
                 let elem = array_element_at(&args[0], i).unwrap_or(Value::Null);
-                if array_search_match(&elem, &args[1])? {
+                if array_search_match(&args[1], &elem)? {
                     hits.push(Some(
                         i32::try_from(i).unwrap_or(i32::MAX) + array_lower_bound(&args[0]),
                     ));

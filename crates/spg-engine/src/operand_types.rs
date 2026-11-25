@@ -132,7 +132,7 @@ fn visit<'e>(
             let at = |e| no_operators::at_operator(e, rhs);
             if pg.is_some() {
                 no_operators::comparison(lhs, *op, rhs, cols).map_err(at)?;
-                crate::record_array::refuse_unknown_equality(*op, lhs, rhs)?;
+                crate::record_compare::refuse_constants(*op, lhs, rhs)?;
             }
             if comparison
                 && pg.is_some()

@@ -1382,6 +1382,11 @@ fn apply_native(
         BinOp::JsonContainedBy if geo_contains_box(&r, &l).is_some() => Ok(Value::Bool(
             geo_contains_box(&r, &l).expect("guard checked"),
         )),
+        BinOp::JsonContains | BinOp::JsonContainedBy | BinOp::InetOverlap
+            if let Some(done) = crate::record_compare::values(op, &l, &r) =>
+        {
+            done
+        }
         // Array operands claim && / @> / <@ before the inet / JSON interpretations: ARRAY[1,2] &&
         // ARRAY[2,3] is the overlap test, ARRAY[1,2,3] @> ARRAY[2] the containment test. an array
         // kept as element text, beside its kind or an array literal
@@ -5832,16 +5837,18 @@ pub(super) fn compare(
 
 fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'static>, EvalError> {
     // an array with its own bounds orders by elements, then by bounds
-    // text read as an array of anonymous records has no field types to read into
-    if matches!(
-        (l, r),
-        (Value::RecordArray(_), Value::Text(_)) | (Value::Text(_), Value::RecordArray(_))
-    ) {
-        return Err(EvalError::TypeMismatch {
-            detail: "input of anonymous composite types is not implemented".into(),
-        });
+    if let (Value::RecordArray(x), Value::Text(t)) = (l, r) {
+        return compare_native(op, l, &crate::record_array::of_text(t, x)?);
     }
-    let ordered = |v: &Value<'_>| matches!(v, Value::Shaped(_) | Value::RecordArray(_));
+    if let (Value::Text(t), Value::RecordArray(x)) = (l, r) {
+        return compare_native(op, &crate::record_array::of_text(t, x)?, r);
+    }
+    if matches!(l, Value::Composite(_) | Value::RecordArray(_))
+        && let Some(done) = crate::record_compare::values(op, l, r)
+    {
+        return done;
+    }
+    let ordered = |v: &Value<'_>| matches!(v, Value::Shaped(_));
     if (ordered(l) || ordered(r))
         && let Some(ord) = crate::array_order::array_order(l, r, crate::orderby::value_cmp)
     {
@@ -6429,27 +6436,6 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
                 (ur.x - ll.x).abs() * (ur.y - ll.y).abs()
             };
             return cmp_result(op, float_pg_cmp(area(aur, all), area(bur, bll)));
-        }
-        // a composite compares field by field (a ROW literal desugars earlier)
-        (Value::Composite(x), Value::Composite(y)) => {
-            if x.len() != y.len() {
-                return Err(EvalError::TypeMismatch {
-                    detail: format!(
-                        "cannot compare record types with different numbers of columns: {} vs {}",
-                        x.len(),
-                        y.len()
-                    ),
-                });
-            }
-            let mut ord = core::cmp::Ordering::Equal;
-            for ((_, a), (_, b)) in x.iter().zip(y.iter()) {
-                let c = crate::orderby::value_cmp(a, b);
-                if c != core::cmp::Ordering::Equal {
-                    ord = c;
-                    break;
-                }
-            }
-            ord
         }
         // hstore has `=` and `<>`, and orders only in an index or a sort
         (Value::Hstore(x), Value::Hstore(y)) if matches!(op, BinOp::Eq | BinOp::NotEq) => {

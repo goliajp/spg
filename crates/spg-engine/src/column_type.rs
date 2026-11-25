@@ -190,10 +190,10 @@ pub(crate) fn projected_user_type(
     expr: &spg_sql::ast::Expr,
     columns: &[ColumnSchema],
 ) -> ProjectedUserType {
-    let mut out = ProjectedUserType {
-        record_fields: anon_record::fields(cat, expr, columns),
-        ..ProjectedUserType::default()
-    };
+    let mut out = ProjectedUserType::default();
+    if anon_record::told(&mut out, cat, expr, columns) {
+        return out;
+    }
     // a column keeps its own storage, an array of the type among them
     let own = match expr {
         spg_sql::ast::Expr::Column(c) => columns.iter().find(|col| col.name == c.name),
@@ -285,10 +285,13 @@ pub(crate) fn refuse_record_columns(cols: &[ColumnSchema]) -> Result<(), EngineE
         .iter()
         .find(|c| c.record_fields.is_some() && c.user_composite_type.is_none())
     {
-        Some(c) => Err(EngineError::Unsupported(alloc::format!(
-            "column \"{}\" has pseudo-type record",
-            c.name
-        ))),
+        Some(c) => {
+            let array = crate::conversions::array_element_type(c.ty).map_or("", |_| "[]");
+            Err(EngineError::Unsupported(alloc::format!(
+                "column \"{}\" has pseudo-type record{array}",
+                c.name
+            )))
+        }
         None => Ok(()),
     }
 }

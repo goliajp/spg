@@ -783,6 +783,7 @@ mod schema;
 mod script;
 mod sequence_options;
 mod set_list;
+mod subquery_body;
 mod subscription;
 mod written_function;
 pub use set_list::LISTS as LIST_PARAMETERS;
@@ -19610,6 +19611,7 @@ impl Parser {
         op: BinOp,
         is_any: bool,
     ) -> Result<Expr, ParseError> {
+        let operator = self.pos - 1;
         self.advance(); // ident
         self.advance(); // (
         // `x op ANY (SELECT …)` — the quantified-subquery
@@ -19621,26 +19623,14 @@ impl Parser {
         // element makes PG return NULL where this lowering
         // returns true — the NOT NULL column case (the
         // practical one) is exact.
-        if matches!(self.peek(), Token::Select) || self.peek_is_with_kw() {
-            // v7.39 (round 153) — `ANY (WITH … SELECT …)` is
-            // legal PG too (round-151 sibling). Out-of-line
-            // (#[inline(never)] helper) — this sits on
-            // parse_expr's recursive frame and the two-armed
-            // SELECT temporary blew the nesting-budget stack.
-            let mut sub = self.parse_any_all_select_body()?;
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(alloc::format!(
-                    "expected ')' after ANY/ALL subquery, got {:?}",
-                    self.peek()
-                )));
+        if self.subquery_ahead() {
+            if let Expr::FunctionCall { name, args, .. } = &lhs
+                && name == "row"
+            {
+                let sub = self.subquery_of_width(args.len(), operator)?;
+                return Ok(Self::row_quantified(args.clone(), op, is_any, sub));
             }
-            self.advance();
-            if sub.items.len() != 1 {
-                return Err(self.err(alloc::format!(
-                    "ANY/ALL subquery must return one column, got {}",
-                    sub.items.len()
-                )));
-            }
+            let sub = self.subquery_of_width(1, operator)?;
             if is_any && matches!(op, BinOp::Eq) {
                 return Ok(Expr::InSubquery {
                     expr: Box::new(lhs),
@@ -20843,6 +20833,7 @@ impl Parser {
             false
         };
         if matches!(self.peek(), Token::In) {
+            let operator = self.pos - usize::from(negated_in);
             self.advance();
             if !matches!(self.peek(), Token::LParen) {
                 return Err(self.err(alloc::format!(
@@ -20851,22 +20842,9 @@ impl Parser {
                 )));
             }
             self.advance();
-            // `(a, b) [NOT] IN (SELECT x, y)` — a multi-column subquery,
-            // not a list of literal rows. Row-vs-list decomposes to
-            // OR-of-AND above, but the subquery's rows are only known at
-            // runtime, so keep it as a RowInSubquery node.
-            if matches!(self.peek(), Token::Select) {
-                let inner = self.parse_select_stmt()?;
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(alloc::format!(
-                        "expected ')' after row IN-subquery, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                let Statement::Select(s) = inner else {
-                    unreachable!("parse_select_stmt always returns Statement::Select")
-                };
+            // the rows of a subquery are known only when it runs
+            if self.subquery_ahead() {
+                let s = self.subquery_of_width(row.len(), operator)?;
                 return Ok(Expr::RowInSubquery {
                     row,
                     subquery: Box::new(s),
@@ -21008,12 +20986,12 @@ impl Parser {
             }));
         }
         let op = match self.peek() {
-            Token::Eq => BinOp::Eq,
-            Token::NotEq => BinOp::NotEq,
-            Token::Lt => BinOp::Lt,
-            Token::LtEq => BinOp::LtEq,
-            Token::Gt => BinOp::Gt,
-            Token::GtEq => BinOp::GtEq,
+            Token::Eq if self.row_follows() => BinOp::Eq,
+            Token::NotEq if self.row_follows() => BinOp::NotEq,
+            Token::Lt if self.row_follows() => BinOp::Lt,
+            Token::LtEq if self.row_follows() => BinOp::LtEq,
+            Token::Gt if self.row_follows() => BinOp::Gt,
+            Token::GtEq if self.row_follows() => BinOp::GtEq,
             // v7.38 (read01, composite) — a bare `(a, b, …)` not followed by a
             // comparison / [NOT] IN / IS [NOT] NULL / OVERLAPS is a row (record)
             // constructor value, identical to the `ROW(a, b, …)` keyword form:
@@ -21028,6 +21006,7 @@ impl Parser {
                 });
             }
         };
+        let operator = self.pos;
         self.advance();
         // Optional ROW keyword before the paren row.
         if matches!(self.peek(), Token::Ident(k) if k.eq_ignore_ascii_case("row"))
@@ -21045,18 +21024,8 @@ impl Parser {
         // `(a, b) <op> (SELECT x, y)` — compare against a single-row
         // subquery. Kept as a node (the subquery's row is a runtime value);
         // the literal-RHS form below still decomposes at parse time.
-        if matches!(self.peek(), Token::Select) {
-            let inner = self.parse_select_stmt()?;
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(alloc::format!(
-                    "expected ')' after row comparison subquery, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let Statement::Select(s) = inner else {
-                unreachable!("parse_select_stmt always returns Statement::Select")
-            };
+        if self.subquery_ahead() {
+            let s = self.subquery_of_width(row.len(), operator)?;
             return Ok(Expr::RowCmpSubquery {
                 row,
                 op,
@@ -21990,25 +21959,6 @@ impl Parser {
         matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("with"))
     }
 
-    /// v7.39 (round 153) — the `ANY / ALL ( [WITH …] SELECT … )` body.
-    /// `#[inline(never)]` keeps the large SelectStatement temporaries
-    /// off parse_expr's recursive frame (the nesting-budget stack
-    /// cliff — see the round-153 gate regression).
-    #[inline(never)]
-    fn parse_any_all_select_body(&mut self) -> Result<crate::ast::SelectStatement, ParseError> {
-        if self.peek_is_with_kw() {
-            self.advance();
-            self.parse_nested_with_select()
-        } else {
-            match self.parse_select_stmt()? {
-                Statement::Select(s) => Ok(s),
-                other => Err(self.err(alloc::format!(
-                    "expected SELECT inside ANY/ALL, got {other:?}"
-                ))),
-            }
-        }
-    }
-
     fn parse_exists_atom(&mut self, negated: bool) -> Result<Expr, ParseError> {
         if !matches!(self.peek(), Token::LParen) {
             return Err(self.err(format!("expected '(' after EXISTS, got {:?}", self.peek())));
@@ -22039,31 +21989,14 @@ impl Parser {
     }
 
     fn parse_in_tail(&mut self, expr: Expr, negated: bool) -> Result<Expr, ParseError> {
+        let operator = self.pos - usize::from(negated);
         self.advance(); // IN
         if !matches!(self.peek(), Token::LParen) {
             return Err(self.err(format!("expected '(' after IN, got {:?}", self.peek())));
         }
         self.advance();
-        // v4.10: `IN (SELECT ...)` — subquery branch. v7.39 (round 151)
-        // also accepts a WITH-headed subquery (`IN (WITH … SELECT …)`).
-        if matches!(self.peek(), Token::Select) || self.peek_is_with_kw() {
-            let s = if self.peek_is_with_kw() {
-                self.advance();
-                self.parse_nested_with_select()?
-            } else {
-                let inner = self.parse_select_stmt()?;
-                let Statement::Select(s) = inner else {
-                    unreachable!("parse_select_stmt always returns Statement::Select")
-                };
-                s
-            };
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(format!(
-                    "expected ')' after IN-subquery, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
+        if self.subquery_ahead() {
+            let s = self.subquery_of_width(1, operator)?;
             return Ok(Expr::InSubquery {
                 expr: Box::new(expr),
                 subquery: Box::new(s),

@@ -9,6 +9,15 @@ use crate::ast::{BinOp, Expr};
 use crate::lexer::Token;
 
 impl Parser {
+    /// Whether a row constructor or a parenthesized subquery follows the
+    /// operator at the cursor; any other operand is read as an expression's.
+    pub(super) fn row_follows(&self) -> bool {
+        let at = |n: usize| self.tokens.get(self.pos + n);
+        matches!(at(1), Some(Token::LParen))
+            || (matches!(at(1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("row"))
+                && matches!(at(2), Some(Token::LParen)))
+    }
+
     /// The rest of `row IS [NOT] DISTINCT FROM …`, at `DISTINCT`.
     pub(super) fn parse_row_distinct(
         &mut self,

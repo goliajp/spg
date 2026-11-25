@@ -150,7 +150,10 @@ pub(crate) fn conform(
 ) -> Result<Value<'static>, EngineError> {
     let v = crate::char_arrays::conform(col, v)?;
     match cat.and_then(|c| Some((c, column_user_type(c, col)?))) {
-        Some((cat, (key, true))) => conform_elements(cat, key, v).map_err(EngineError::Eval),
+        Some((cat, (key, true))) => match conform_elements(cat, key, v) {
+            Ok(Value::RecordArray(r)) => Ok(Value::TextArray(crate::record_array::texts(&r))),
+            other => other.map_err(EngineError::Eval),
+        },
         _ => Ok(v),
     }
 }
@@ -283,14 +286,5 @@ fn conform_elements(
     let Value::TextArray(items) = v else {
         return Ok(v);
     };
-    let mut records = alloc::vec::Vec::with_capacity(items.len());
-    for item in items {
-        let Some(text) = item else {
-            records.push(None);
-            continue;
-        };
-        let record = crate::eval::apply_composite_cast_pub(Value::text(text), &def, Some(cat))?;
-        records.push(Some(crate::eval::value_to_text(&record)));
-    }
-    Ok(Value::TextArray(records))
+    crate::record_array::of_type(items, &def, cat)
 }

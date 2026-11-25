@@ -2249,14 +2249,16 @@ impl Engine {
                     self.resolve_expr_subqueries(h, cancel)?;
                 }
             }
-            Expr::AnyAll { expr, array, .. } => {
+            Expr::AnyAll {
+                expr, op, array, ..
+            } => {
                 self.resolve_expr_subqueries(expr, cancel)?;
                 // Quantified subquery — an uncorrelated one
                 // materialises up front; a correlated one stays for the per-row resolver.
                 if let Expr::ScalarSubquery(inner) = array.as_mut() {
                     if !crate::subquery::select_is_correlated(inner) {
                         let s = (**inner).clone();
-                        **array = self.materialize_quantified_rows(&s, cancel)?;
+                        **array = self.materialize_quantified_rows(&s, (expr, op), cancel)?;
                     }
                 } else {
                     self.resolve_expr_subqueries(array, cancel)?;
@@ -4270,8 +4272,7 @@ impl Engine {
                 // v7.12.3 — GIN-accelerated `WHERE col @@
                 // tsquery` when the column has a `USING gin`
                 // index. Returns an over-approximate candidate
-                // set; the WHERE re-eval loop below verifies
-                // the full `@@` predicate per row.
+                // set; the WHERE re-eval loop below verifies the full `@@` predicate per row.
                 try_gin_seek(
                     w,
                     schema_cols,
@@ -4284,8 +4285,7 @@ impl Engine {
                 .map(crate::index_access::Seeked::over_approximate)
             })
             .or_else(|| {
-                // v7.15.0 — trigram-GIN-accelerated
-                // `WHERE col LIKE / ILIKE '<pat>'` when the
+                // v7.15.0 — trigram-GIN-accelerated `WHERE col LIKE / ILIKE '<pat>'` when the
                 // column has a `gin_trgm_ops` GIN index.
                 // Over-approximate candidate set; the WHERE
                 // re-eval verifies the LIKE per row.
@@ -11510,7 +11510,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_domain_type: col.user_domain_type.clone(),
                         user_composite_type: col.user_composite_type.clone(),
                         user_range_type: col.user_range_type.clone(),
-                        record_fields: None,
+                        record_fields: col.record_fields.clone(),
                         mysql_fsp: col.mysql_fsp,
                         time_precision: col.time_precision,
                         interval_fields: col.interval_fields,
@@ -11555,7 +11555,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_domain_type: col.user_domain_type.clone(),
                         user_composite_type: col.user_composite_type.clone(),
                         user_range_type: col.user_range_type.clone(),
-                        record_fields: None,
+                        record_fields: col.record_fields.clone(),
                         mysql_fsp: col.mysql_fsp,
                         time_precision: col.time_precision,
                         interval_fields: col.interval_fields,
@@ -11598,7 +11598,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_domain_type: sch.user_domain_type.clone(),
                         user_composite_type: sch.user_composite_type.clone(),
                         user_range_type: sch.user_range_type.clone(),
-                        record_fields: None,
+                        record_fields: sch.record_fields.clone(),
                         mysql_fsp: sch.mysql_fsp,
                         time_precision: sch.time_precision,
                         interval_fields: sch.interval_fields,

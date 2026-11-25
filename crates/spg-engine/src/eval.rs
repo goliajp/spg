@@ -572,9 +572,8 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// v7.37.16 (16.12) — attach a read-only catalog reference
-    /// so builtins like `pg_partition_root` can walk partition
-    /// roles. Defaults to None (NULL semantics).
+    /// v7.37.16 (16.12) — attach a read-only catalog reference so builtins like `pg_partition_root`
+    /// can walk partition roles. Defaults to None (NULL semantics).
     #[must_use]
     pub const fn with_catalog(mut self, catalog: &'a spg_storage::Catalog) -> Self {
         self.catalog = Some(catalog);
@@ -607,9 +606,8 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// v6.1.1 — attach a parameter buffer for `$N` placeholder
-    /// resolution. The slice must outlive the context; callers
-    /// construct it from the prepared statement's Bind values.
+    /// v6.1.1 — attach a parameter buffer for `$N` placeholder resolution. The slice must outlive
+    /// the context; callers construct it from the prepared statement's Bind values.
     #[must_use]
     pub const fn with_params(mut self, params: &'a [Value<'static>]) -> Self {
         self.params = params;
@@ -953,10 +951,9 @@ fn is_numeric_type(t: spg_storage::DataType) -> bool {
     )
 }
 
-/// v7.39 (round 364, M4 P2) — a value as it participates in a MySQL
-/// session's default-collation comparison: text folds (accent- and
-/// case-insensitive), everything else is itself. Used by IN and LIKE,
-/// whose comparisons do not pass through `collation_fold_for_compare`.
+/// v7.39 (round 364, M4 P2) — a value as it participates in a MySQL session's default-collation
+/// comparison: text folds (accent- and case-insensitive), everything else is itself. Used by IN and
+/// LIKE, whose comparisons do not pass through `collation_fold_for_compare`.
 fn mysql_collation_key(v: Value<'static>, mysql: bool, pads: bool) -> Value<'static> {
     match v {
         // a CHAR's padding never counts; a TEXT's trailing spaces count
@@ -1198,10 +1195,9 @@ pub(crate) fn enum_text_to_ordinal(text: &str, variants: &[String]) -> i64 {
         .map_or(0, |p| p as i64 + 1)
 }
 
-/// The bitmask a stored SET text carries in a numeric context: each
-/// comma-separated member contributes `1 << its position` in the declared
-/// variant list (`'a,c'` over `('a','b','c','d')` is 1 | 4 = 5). An empty
-/// string is 0; an unknown member (should not occur — the write path
+/// The bitmask a stored SET text carries in a numeric context: each comma-separated member
+/// contributes `1 << its position` in the declared variant list (`'a,c'` over `('a','b','c','d')`
+/// is 1 | 4 = 5). An empty string is 0; an unknown member (should not occur — the write path
 /// validates) contributes nothing.
 pub(crate) fn set_text_to_bitmask(text: &str, variants: &[String]) -> i64 {
     if text.is_empty() {
@@ -1216,9 +1212,8 @@ pub(crate) fn set_text_to_bitmask(text: &str, variants: &[String]) -> i64 {
     bits
 }
 
-/// Is this an arithmetic / bitwise operator MySQL evaluates a SET column
-/// numerically under? (`s + 0`, `s & flag`, …). The comparison operators
-/// are NOT here — `s = 'a,c'` stays a text compare.
+/// Is this an arithmetic / bitwise operator MySQL evaluates a SET column numerically under? (`s +
+/// 0`, `s & flag`, …). The comparison operators are NOT here — `s = 'a,c'` stays a text compare.
 pub(crate) const fn is_mysql_numeric_binop(op: BinOp) -> bool {
     matches!(
         op,
@@ -1521,9 +1516,8 @@ pub(crate) fn mysql_leading_number(s: &str) -> f64 {
 }
 
 /// 9.0.1 (C9) — resolve a relation KEY to its oid, saying whether the
-/// client WROTE a qualifier. A qualified name is not the search path's
-/// to reinterpret: `public.t` means the one in `public` even while
-/// another schema on the path holds a `t` of its own.
+/// client WROTE a qualifier. A qualified name is not the search path's to reinterpret: `public.t`
+/// means the one in `public` even while another schema on the path holds a `t` of its own.
 pub(crate) fn regclass_oid_for(
     cat: &spg_storage::Catalog,
     key: &str,
@@ -2016,9 +2010,8 @@ pub(crate) fn expr_enum_labels<'c>(
     cat.enum_types().get(name).map(|en| en.labels.as_slice())
 }
 
-/// The stored key of the user type an expression is of: a cast's written
-/// name as the search path (or a written schema) reaches it, a column's
-/// type as the column stored it.
+/// The stored key of the user type an expression is of: a cast's written name as the search path
+/// (or a written schema) reaches it, a column's type as the column stored it.
 pub(crate) fn user_type_key_of(
     e: &Expr,
     columns: &[ColumnSchema],
@@ -2031,10 +2024,9 @@ pub(crate) fn user_type_key_of(
     }
 }
 
-/// v7.39 (enum order knife) — compare two enum labels by member order.
-/// None when either side is not Text or not a member (caller falls back to
-/// the generic comparison, so a stray value never panics or misorders
-/// silently differently from before).
+/// v7.39 (enum order knife) — compare two enum labels by member order. None when either side is not
+/// Text or not a member (caller falls back to the generic comparison, so a stray value never panics
+/// or misorders silently differently from before).
 pub(crate) fn enum_ord_cmp(
     labels: &[String],
     a: &Value<'_>,
@@ -2928,7 +2920,7 @@ fn eval_array_arm(
     if let Some(v) = datetime_array::constructor(items, &materialised, row, ctx)? {
         return Ok(v);
     }
-    if let Some(records) = crate::record_array::of(&materialised) {
+    if let Some(records) = crate::record_array::of(items, &materialised) {
         return Ok(records);
     }
     if let Some(out) = crate::array_stack::of_arrays(items, &mut materialised, ctx.columns) {
@@ -4283,6 +4275,9 @@ fn eval_any_all_arm(
     collation_use::check("string comparison", [expr, array], ctx)?;
     let lhs = eval_expr(expr, row, ctx)?;
     let arr = eval_expr(array, row, ctx)?;
+    if crate::record_compare::written(*op, expr, array) {
+        crate::record_compare::check_any_all(*op, (expr, &lhs), (array, &arr), ctx)?;
+    }
     any_all_over(lhs, arr, op, is_any)
 }
 
@@ -4322,6 +4317,8 @@ pub(crate) fn any_all_over(
     };
     // Build the element list generically so every scalar array type (numeric[], float8[], bool[],
     // date[], …) is accepted, not just int/bigint/text.
+    // elements in row-major order, whatever the dimensions
+    let arr = values::flatten_2d(&arr).unwrap_or(arr);
     let Some(len) = array_len(&arr) else {
         return Err(EvalError::TypeMismatch {
             detail: format!(
@@ -5184,6 +5181,9 @@ pub fn eval_expr(
             if crate::user_operators::builtin_named::binary_claimed(*op, lhs, rhs, ctx) =>
         {
             crate::user_operators::builtin_named::eval_binary(*op, lhs, rhs, row, ctx)
+        }
+        Expr::Binary { lhs, op, rhs } if crate::record_compare::written(*op, lhs, rhs) => {
+            crate::record_compare::binary(*op, lhs, rhs, row, ctx)
         }
         Expr::Binary { lhs, op, rhs }
             if matches!(op, BinOp::IsDistinctFrom | BinOp::IsNotDistinctFrom)

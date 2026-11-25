@@ -23,7 +23,7 @@ mod json_table;
 mod literal_display;
 pub mod plpgsql_cursor;
 mod row_compare;
-pub use row_compare::{ROW_STAR, is_row_star, row_comparison};
+pub use row_compare::{ROW_STAR, is_row_star, row_comparison, subquery_width};
 mod range_type;
 mod sql_syntax_display;
 mod table_ref_display;

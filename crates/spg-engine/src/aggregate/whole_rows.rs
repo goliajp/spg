@@ -8,6 +8,30 @@ use alloc::vec::Vec;
 use spg_sql::ast::{CastTarget, ColumnName, Expr, SelectItem, SelectStatement};
 use spg_storage::ColumnSchema;
 
+use crate::eval::EvalContext;
+
+/// The user type `array_agg(arg)` holds values of, or the row type of the
+/// FROM item `arg` names, noted on the column `col` of its result.
+pub(super) fn elements(arg: &Expr, col: &mut ColumnSchema, ctx: &EvalContext<'_>) {
+    let Expr::Column(c) = arg else {
+        use crate::column_type::anon_record::{Of, of};
+        if let Some((Of::Fields(f), false)) = of(ctx.catalog, arg, ctx.columns) {
+            (col.record_fields, col.ty) = (Some(f), spg_storage::DataType::TextArray);
+        }
+        return;
+    };
+    if let Some(src) = ctx.columns.iter().find(|sc| sc.name == c.name) {
+        col.user_enum_type.clone_from(&src.user_enum_type);
+        col.user_domain_type.clone_from(&src.user_domain_type);
+        col.user_composite_type.clone_from(&src.user_composite_type);
+        return;
+    }
+    let row = crate::row_typeof::whole_row(c, ctx);
+    col.user_composite_type = row
+        .zip(ctx.catalog)
+        .and_then(|(written, cat)| crate::system_catalog::row_types::row_type_key(cat, &written));
+}
+
 /// Each expression of `stmt` a group's row answers.
 fn outputs(stmt: &SelectStatement) -> impl Iterator<Item = &Expr> {
     let items = stmt.items.iter().filter_map(|i| match i {

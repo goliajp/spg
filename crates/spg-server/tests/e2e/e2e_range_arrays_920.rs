@@ -169,7 +169,7 @@ fn a_range_array_survives_a_restart() {
 }
 
 /// The type oids a prepared statement's Describe tells, as a driver reads them.
-fn described_oids(s: &mut std::net::TcpStream, sql: &str) -> Vec<u32> {
+pub(crate) fn described_oids(s: &mut std::net::TcpStream, sql: &str) -> Vec<u32> {
     send_parse(s, "", sql);
     send_msg(s, b'D', b"S\0");
     send_sync(s);

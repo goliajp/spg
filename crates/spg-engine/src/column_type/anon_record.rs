@@ -1,26 +1,106 @@
 //! The field types a client is told for an anonymous record, `ROW(...)`.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, Literal};
+use spg_sql::ast::{BinOp, CastTarget, Expr, Literal};
 use spg_storage::{Catalog, ColumnSchema, DataType, OidClass};
 
 /// `unknown`, what a string or NULL constant stays inside a record.
 const UNKNOWN: u32 = 705;
 /// `record`, an anonymous record nested in another.
 pub(crate) const RECORD: u32 = 2249;
+/// `record[]`.
+pub(crate) const RECORD_ARRAY: u32 = 2287;
 
-/// Each field's type oid and value type, when `expr` is `ROW(...)`.
-pub(super) fn fields(
+/// Records a client is told of: an anonymous one's field types (none when
+/// its values alone tell them), or a row type by its key.
+pub(crate) enum Of {
+    Fields(Vec<(u32, DataType)>),
+    Type(String),
+}
+
+/// The record type `expr` yields, and whether it is an array of them.
+pub(crate) fn of(cat: Option<&Catalog>, expr: &Expr, cols: &[ColumnSchema]) -> Option<(Of, bool)> {
+    let of = |e: &Expr| of(cat, e, cols);
+    let any = |args: &[Expr]| args.iter().find_map(of);
+    match expr {
+        Expr::Array(items) => any(items).map(|(r, _)| (r, true)),
+        Expr::ArraySubscript { target, .. } => {
+            of(target).and_then(|(r, array)| array.then_some((r, false)))
+        }
+        Expr::ArraySlice { target, .. } => of(target),
+        Expr::Binary {
+            lhs,
+            op: BinOp::Concat,
+            rhs,
+        } => of(lhs).or_else(|| of(rhs)).map(|(r, _)| (r, true)),
+        Expr::Cast {
+            expr,
+            target: CastTarget::Named(n),
+        } if n.eq_ignore_ascii_case("record") => {
+            of(expr).or_else(|| Some((Of::Fields(Vec::new()), false)))
+        }
+        Expr::AggregateOrdered { call, .. } => of(call),
+        Expr::FunctionCall { name, args, .. } => match name.to_ascii_lowercase().as_str() {
+            "row" => Some((
+                Of::Fields(args.iter().map(|a| field(cat, a, cols)).collect()),
+                false,
+            )),
+            "array_agg" | "array_append" | "array_prepend" => any(args).map(|(r, _)| (r, true)),
+            "array_cat" | "array_remove" | "array_replace" | "trim_array" | "coalesce"
+            | "nullif" | "greatest" | "least" | "max" | "min" => any(args),
+            "unnest" => any(args).map(|(r, _)| (r, false)),
+            _ => None,
+        },
+        Expr::Column(c) => {
+            let col = cols.iter().find(|col| col.name == c.name)?;
+            let array = crate::conversions::array_element_type(col.ty).is_some();
+            let record = (col.record_fields.clone().map(Of::Fields))
+                .or_else(|| col.user_composite_type.clone().map(Of::Type))?;
+            Some((record, array))
+        }
+        _ => None,
+    }
+}
+
+/// What a client is told of the records `expr` yields, set in `out`;
+/// whether it yields any.
+pub(super) fn told(
+    out: &mut super::ProjectedUserType,
     cat: Option<&Catalog>,
     expr: &Expr,
     cols: &[ColumnSchema],
-) -> Option<Vec<(u32, DataType)>> {
-    let Expr::FunctionCall { name, args, .. } = expr else {
-        return None;
+) -> bool {
+    // a column of a composite type is told of by its own
+    if let Expr::Column(c) = expr {
+        let col = cols.iter().find(|col| col.name == c.name);
+        let Some(col) = col.filter(|c| c.record_fields.is_some()) else {
+            return false;
+        };
+        out.record_fields.clone_from(&col.record_fields);
+        out.stored_as = Some(col.ty);
+        return true;
+    }
+    let Some((record, array)) = of(cat, expr, cols) else {
+        return false;
     };
-    name.eq_ignore_ascii_case("row")
-        .then(|| args.iter().map(|a| field(cat, a, cols)).collect())
+    let stored = if array {
+        DataType::TextArray
+    } else {
+        DataType::Jsonb
+    };
+    match record {
+        Of::Fields(fields) => {
+            out.record_fields = Some(fields);
+            out.stored_as = array.then_some(stored);
+        }
+        Of::Type(key) => {
+            out.composite_type = Some(key);
+            out.stored_as = Some(stored);
+        }
+    }
+    true
 }
 
 fn field(cat: Option<&Catalog>, arg: &Expr, cols: &[ColumnSchema]) -> (u32, DataType) {

@@ -78,3 +78,11 @@ fn row_lex(lhs: &[Expr], rhs: &[Expr], strict: BinOp, last: BinOp) -> Expr {
         }),
     }
 }
+
+/// The refusal of a subquery with another number of columns than the values
+/// it is compared with.
+#[must_use]
+pub fn subquery_width(columns: usize, values: usize) -> alloc::string::String {
+    let many = if columns > values { "many" } else { "few" };
+    alloc::format!("subquery has too {many} columns")
+}

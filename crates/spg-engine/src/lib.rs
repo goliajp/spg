@@ -254,6 +254,7 @@ pub mod query_stats;
 mod read_view;
 mod readonly;
 mod record_array;
+mod record_compare;
 mod reg_columns;
 mod reg_names;
 mod rel_estimates;
@@ -582,10 +583,9 @@ pub enum EngineError {
     /// section over them (`Engine::enter_rows`), or in a write section.
     NeedsRowSection(Vec<String>),
     /// 8.0.3 — an error a PL/pgSQL block raised and no handler caught,
-    /// with the SQLSTATE PG gives it: `P0001` for `RAISE EXCEPTION`, or the
-    /// code of whatever the block's statement failed with. It used to reach
-    /// clients as `42000` and `DO: trigger function "DO": RAISE EXCEPTION
-    /// "boom"`, where PG sends `P0001` and `boom`.
+    /// with the SQLSTATE PG gives it: `P0001` for `RAISE EXCEPTION`, or the code of whatever the
+    /// block's statement failed with. It used to reach clients as `42000` and `DO: trigger function
+    /// "DO": RAISE EXCEPTION "boom"`, where PG sends `P0001` and `boom`.
     Raised {
         /// 9.0.0 — owned, because `RAISE … SQLSTATE '<code>'` lets the
         /// block choose one and PostgreSQL echoes whatever it wrote.

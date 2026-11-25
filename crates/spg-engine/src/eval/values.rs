@@ -335,8 +335,7 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
         Value::Vector(v) => super::vector_text::format_vector(v),
         // v6.0.1: render SQ8 cells dequantised, so SELECT output
         // matches the pgvector wire shape clients expect. The
-        // recall envelope already absorbs the ≤ (max-min)/255/2
-        // dequantisation error.
+        // recall envelope already absorbs the ≤ (max-min)/255/2 dequantisation error.
         Value::Sq8Vector(q) => {
             super::vector_text::format_vector(&spg_storage::quantize::dequantize(q))
         }
@@ -686,6 +685,7 @@ pub(super) fn array_rebuild(model: &Value<'_>, elems: &[Value<'static>]) -> Opti
         Value::NumericArray(_) => build!(NumericArray, |e: &Value<'_>| {
             spg_storage::NumericCell::from_value(e).or_else(|| as_i64(e).map(integer_cell))
         }),
+        Value::RecordArray(_) => Some(Value::RecordArray(elems.to_vec())),
         Value::DateArray(_) => build!(DateArray, |e: &Value<'_>| match e {
             Value::Date(d) => Some(*d),
             _ => None,

@@ -2590,8 +2590,7 @@ pub(crate) fn literal_expr_to_value(expr: Expr) -> Result<Value<'static>, Engine
 /// own: those live in the catalog. Without it, `INSERT INTO t VALUES
 /// (ROW(1,2)::pt)` failed with "unsupported cast target `::pt`" — the whole
 /// INSERT, so the table stayed empty. Callers that HAVE a catalog pass it;
-/// the ones that don't (DDL default folding, partition bounds) keep the old
-/// literal-only behaviour.
+/// the ones that don't (DDL default folding, partition bounds) keep the old literal-only behaviour.
 pub(crate) fn literal_expr_to_value_in(
     expr: Expr,
     catalog: Option<&spg_storage::Catalog>,
@@ -2956,8 +2955,7 @@ pub(crate) fn mysql_fit_warning(
             DataType::Float => "DOUBLE",
             _ => "integer",
         };
-        // A string given to a numeric column is 1366; a number that did
-        // not fit its range is 1264.
+        // A string given to a numeric column is 1366; a number that did not fit its range is 1264.
         return Some(if matches!(before, Value::Text(_) | Value::BpChar(_)) {
             crate::MysqlWarning {
                 level: "Warning",
@@ -3132,8 +3130,7 @@ fn leading_numeric_prefix(s: &str) -> i64 {
         while i < b.len() && b[i].is_ascii_digit() {
             i += 1;
         }
-        // A lone "." after the sign is not a number; digits on either side
-        // of it are.
+        // A lone "." after the sign is not a number; digits on either side of it are.
         if i > int_start + 1 {
             end = i;
         }
@@ -3872,6 +3869,9 @@ fn coerce_untyped_value(
             Ok(Value::Json(alloc::borrow::Cow::Owned(obj)))
         }
         // …and its canonical PG text form for a text column.
+        (Value::RecordArray(items), DataType::TextArray) => {
+            Ok(Value::TextArray(crate::record_array::texts(items)))
+        }
         (Value::Composite(_), DataType::Text) => Ok(Value::text(crate::eval::value_to_text(&v))),
         _ => Err(EngineError::Unsupported(alloc::format!(
             "cannot coerce {:?} to {expected:?} for column {col_name:?} (position {position})",

@@ -181,6 +181,7 @@ mod array_literal;
 mod correlation_key;
 mod no_outer_row;
 mod pk_probe;
+mod row_quantified;
 pub(crate) mod scope_names;
 mod unknown_names;
 use array_literal::scalar_literal;
@@ -395,14 +396,27 @@ impl Engine {
     pub(crate) fn materialize_quantified_rows(
         &self,
         inner: &SelectStatement,
+        (expr, op): (&mut Expr, &mut spg_sql::ast::BinOp),
         cancel: CancelToken<'_>,
     ) -> Result<Expr, EngineError> {
         let r = self.exec_select_cancel(inner, cancel)?;
-        let QueryResult::Rows { rows, .. } = r else {
+        let QueryResult::Rows { columns, rows } = r else {
             return Err(EngineError::Unsupported(
                 "ANY/ALL subquery: inner did not return rows".into(),
             ));
         };
+        if array_literal::is_array_subquery(inner) {
+            let array = rows
+                .into_iter()
+                .next()
+                .and_then(|r| r.values.into_iter().next());
+            let array = array.unwrap_or(Value::Null);
+            let cat = self.active_catalog();
+            return array_literal::uncorrelated_literal(array, columns.first(), inner, cat);
+        }
+        if let Some(made) = row_quantified::comparisons(expr, op, &columns, &rows) {
+            return made.map(Expr::Array);
+        }
         let mut items = alloc::vec::Vec::with_capacity(rows.len());
         for r0 in rows {
             let v = r0.values.into_iter().next().unwrap_or(Value::Null);
@@ -470,8 +484,7 @@ impl Engine {
                         // EMPTY set and the aggregate's own empty-set value
                         // decides it: `count` answers 0. A NULL key cannot
                         // collide with a real group either, because the map
-                        // builder skips NULL keys when it groups the inner
-                        // rows.
+                        // builder skips NULL keys when it groups the inner rows.
                         let v = map
                             .get(&key)
                             .cloned()
@@ -663,11 +676,7 @@ impl Engine {
                     ));
                 };
                 if columns.len() != lhs_vals.len() {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "row IN-subquery: left side has {} column(s), subquery returns {}",
-                        lhs_vals.len(),
-                        columns.len()
-                    )));
+                    return Err(row_quantified::refused(columns.len(), lhs_vals.len()));
                 }
                 let mut found = false;
                 let mut any_null = false;
@@ -725,11 +734,7 @@ impl Engine {
                     return Err(EngineError::CardinalityViolation);
                 }
                 if columns.len() != row_exprs.len() {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "row comparison: left side has {} column(s), subquery returns {}",
-                        row_exprs.len(),
-                        columns.len()
-                    )));
+                    return Err(row_quantified::refused(columns.len(), row_exprs.len()));
                 }
                 let rhs: Vec<Expr> = rows
                     .remove(0)
@@ -792,14 +797,16 @@ impl Engine {
                     self.resolve_correlated_in_expr(h, row, ctx, cancel, memo.as_deref_mut())?;
                 }
             }
-            Expr::AnyAll { expr, array, .. } => {
+            Expr::AnyAll {
+                expr, op, array, ..
+            } => {
                 self.resolve_correlated_in_expr(expr, row, ctx, cancel, memo.as_deref_mut())?;
                 // Quantified subquery — substitute the outer row's
                 // values and materialise all rows into an ARRAY.
                 if let Expr::ScalarSubquery(inner) = array.as_mut() {
                     let mut s = (**inner).clone();
                     substitute_outer_columns(&mut s, row, ctx, self.active_catalog());
-                    **array = self.materialize_quantified_rows(&s, cancel)?;
+                    **array = self.materialize_quantified_rows(&s, (expr, op), cancel)?;
                 } else {
                     self.resolve_correlated_in_expr(array, row, ctx, cancel, memo.as_deref_mut())?;
                 }
@@ -877,11 +884,7 @@ impl Engine {
             return Err(EngineError::CardinalityViolation);
         }
         if columns.len() != row.len() {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "row comparison: left side has {} column(s), subquery returns {}",
-                row.len(),
-                columns.len()
-            )));
+            return Err(row_quantified::refused(columns.len(), row.len()));
         }
         let rhs: Vec<Expr> = rows
             .remove(0)
@@ -939,11 +942,7 @@ impl Engine {
             ));
         };
         if columns.len() != row.len() {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "row IN-subquery: left side has {} column(s), subquery returns {}",
-                row.len(),
-                columns.len()
-            )));
+            return Err(row_quantified::refused(columns.len(), row.len()));
         }
         // Uncorrelated: the subquery's rows are now constants, so fold
         // to `(a=r1c1 AND …) OR (a=r2c1 AND …) …`. This defers the
@@ -4927,6 +4926,7 @@ fn substitute_in_expr(
         }
         // the outer relation's own name: its whole row
         if idx.is_none()
+            && !visible.hides(&c.name)
             && crate::implicit_alias::whole_row_item(ctx.table_alias, ctx.columns, &c.name)
                 .is_some()
             && let Ok(v) = eval::eval_expr(&Expr::Column(c.clone()), row, ctx)

@@ -34,6 +34,12 @@ pub(super) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'st
         ),
         _ => return None,
     };
+    if matches!(model, Value::RecordArray(_)) {
+        let records = elems
+            .iter()
+            .all(|e| matches!(e, Value::Composite(_) | Value::Null));
+        return records.then(|| Value::RecordArray(elems));
+    }
     let (a, b) = (element_type(l)?, element_type(r)?);
     if a == b {
         return array_rebuild(model, &elems);

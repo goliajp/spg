@@ -229,8 +229,7 @@ pub(super) fn collation_fold_for_compare(
     // membership); SPG stores SET as text, so the numeric path saw `'a,c'`
     // and coerced it to 0. Fold it here, reusing this already-out-of-line
     // call site so `eval_expr`'s maxed recursion frame gains nothing (the
-    // round-390 frame cliff). Comparison ops fall through — `s = 'a,c'`
-    // stays a text compare.
+    // round-390 frame cliff). Comparison ops fall through — `s = 'a,c'` stays a text compare.
     if ctx.mysql_dialect && super::is_mysql_numeric_binop(op) {
         // v7.39 (round 402) — an inline ENUM column reads as its 1-based
         // ordinal in the same numeric context (`e + 0` is 1 for the first
@@ -278,8 +277,7 @@ pub(super) fn collation_fold_for_compare(
     }
     let fold_one = |v: Value<'static>| -> Value<'static> {
         // A CHAR's padding belongs to the TYPE — both engines ignore it
-        // whatever the collation says. A TEXT's belongs to the
-        // collation, which `tc.pads` carries.
+        // whatever the collation says. A TEXT's belongs to the collation, which `tc.pads` carries.
         let (text, pad) = match v {
             Value::BpChar(s) => (s.into_owned(), true),
             Value::Text(s) => (s.into_owned(), tc.pads),
@@ -373,8 +371,7 @@ pub(super) fn compare_is_case_insensitive(lhs: &Expr, rhs: &Expr, ctx: &EvalCont
         // v7.40.0 — byte-wise is TWO properties and this asked for one.
         //
         // A `_bin` collation does not fold case AND it PADS: measured on
-        // MySQL 9.7.2 with the connection on utf8mb4,
-        // `'a ' = 'a' COLLATE utf8mb4_bin` is 1 while
+        // MySQL 9.7.2 with the connection on utf8mb4, `'a ' = 'a' COLLATE utf8mb4_bin` is 1 while
         // `'a ' = 'a' COLLATE utf8mb4_0900_bin` is 0. This gate decides
         // whether the comparison takes the OWNED path, which is where
         // both the fold and the pad happen — so answering "byte-wise,
@@ -412,14 +409,12 @@ pub(super) fn mysql_text_fold_applies(lhs: &Expr, rhs: &Expr, ctx: &EvalContext<
     text_compare_of(lhs, rhs, ctx).fold_case
 }
 
-/// Is this expression coerced to the binary collation — `BINARY x` or
-/// `CAST(x AS BINARY[(n)])`?
+/// Is this expression coerced to the binary collation — `BINARY x` or `CAST(x AS BINARY[(n)])`?
 /// v7.39 (round 370, M4 P4a) — is `e` a column REFERENCE whose stored
 /// collation is the explicit byte-wise `Binary` (an explicit `COLLATE
 /// utf8mb4_bin`)? A MySQL folding default column stores `CaseInsensitive`,
 /// and a literal / expression has no column collation, so only a column
-/// deliberately declared binary answers true — and it suppresses the
-/// dialect's default fold.
+/// deliberately declared binary answers true — and it suppresses the dialect's default fold.
 pub(super) fn operand_is_binary_column(e: &Expr, ctx: &EvalContext<'_>) -> bool {
     if matches!(
         column_collation(e, ctx),
@@ -438,8 +433,7 @@ pub(super) fn operand_is_binary_column(e: &Expr, ctx: &EvalContext<'_>) -> bool 
     //
     // `collate_derive` already answers exactly this question and ORDER BY
     // has used it since round 692. Two sites deciding one question by
-    // different rules is how the answer came to depend on whether the
-    // column was wrapped.
+    // different rules is how the answer came to depend on whether the column was wrapped.
     operand_derives_binary(e, ctx)
 }
 
@@ -488,8 +482,7 @@ pub(crate) fn is_binary_coerced(e: &Expr) -> bool {
             // Without this the fold applied to the TEXT side only, so
             // `0x61 = 'a'` answered 1 (both already lower) while
             // `X'41' = 'A'` answered 0 — the fold turned 'A' into 0x61 and
-            // compared it against the byte 0x41. MySQL 9.7.2 answers 1 and,
-            // for `X'41' = 'a'`, 0.
+            // compared it against the byte 0x41. MySQL 9.7.2 answers 1 and, for `X'41' = 'a'`, 0.
             || n.eq_ignore_ascii_case("bytea")
     )
 }
@@ -823,6 +816,13 @@ fn rehydrate_cell(
     else {
         return Ok(v);
     };
+    if let Value::TextArray(items) = v {
+        let def = (ctx.catalog).and_then(|c| crate::plpgsql::row_types::composite_def(c, cname));
+        return match (def, ctx.catalog) {
+            (Some(def), Some(cat)) => crate::record_array::of_type(items, &def, cat),
+            _ => Ok(Value::TextArray(items)),
+        };
+    }
     Ok(json_to_composite(&v, cname, ctx).unwrap_or(v))
 }
 

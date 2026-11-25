@@ -265,15 +265,7 @@ pub(crate) fn value_to_literal_expr_typed(
         // the same record. Field ACCESS on it then works for free, since
         // the outer expression is an ordinary ROW.
         Value::Composite(fields) => {
-            let mut args = alloc::vec::Vec::with_capacity(fields.len());
-            for (_, v) in fields {
-                args.push(value_to_literal_expr(v)?);
-            }
-            return Ok(Expr::FunctionCall {
-                syntax: spg_sql::ast::CallSyntax::Written,
-                name: alloc::string::String::from("row"),
-                args,
-            });
+            return crate::record_compare::rebuilt(fields);
         }
         // an array rebuilds as the `ARRAY[…]` it came from (as text-and-cast it arrived as text)
         // an array of more dimensions, or other bounds, as its text cast back to its type
@@ -479,12 +471,7 @@ pub(crate) fn value_to_literal_expr_permissive(v: Value) -> Result<Expr, EngineE
         // a row as its constructor; the type it is cast or returned to names
         // the fields
         Value::Composite(fields) => {
-            let args = fields.into_iter().map(|(_, v)| value_to_literal_expr(v));
-            return Ok(Expr::FunctionCall {
-                name: alloc::string::String::from("row"),
-                args: args.collect::<Result<_, _>>()?,
-                syntax: spg_sql::ast::CallSyntax::Written,
-            });
+            return crate::record_compare::rebuilt(fields);
         }
         // BYTEA: hex-encode through `\x…` literal so re-parse
         // recognises bytea. PG's text form for bytea is `\\xHEX`

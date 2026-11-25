@@ -77,16 +77,10 @@ pub(crate) fn value_cmp_with(
     // each field under its own, and a whole-row key is the shape that
     // reaches here.
     if let (Some(c), Value::Composite(x), Value::Composite(y)) = (collation, a, b) {
-        for ((_, xv), (_, yv)) in x.iter().zip(y.iter()) {
-            let ord = match (xv, yv) {
-                (Value::Text(p), Value::Text(q)) => c.compare(p.as_ref(), q.as_ref()),
-                _ => value_cmp(xv, yv),
-            };
-            if ord != core::cmp::Ordering::Equal {
-                return if desc { ord.reverse() } else { ord };
-            }
-        }
-        let ord = x.len().cmp(&y.len());
+        let ord = crate::record_compare::fields_order(x, y, |xv, yv| match (xv, yv) {
+            (Value::Text(p), Value::Text(q)) => c.compare(p.as_ref(), q.as_ref()),
+            _ => value_cmp(xv, yv),
+        });
         return if desc { ord.reverse() } else { ord };
     }
     order_by_value_cmp_in(desc, nulls_first, a, b, mysql)
@@ -655,13 +649,7 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         // below — the Rust `Debug` spelling of the field, not the
         // field. Same family as the NUMERIC and TIMETZ arms above.
         (Value::Composite(x), Value::Composite(y)) => {
-            for ((_, xv), (_, yv)) in x.iter().zip(y.iter()) {
-                let c = value_cmp(xv, yv);
-                if c != Ordering::Equal {
-                    return c;
-                }
-            }
-            x.len().cmp(&y.len())
+            crate::record_compare::fields_order(x, y, value_cmp)
         }
         // Cross-type compare: fall back to the debug rendering —
         // same-partition is the goal, exact order is irrelevant.

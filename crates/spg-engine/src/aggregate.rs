@@ -4160,12 +4160,9 @@ fn build_synth_schema(
         let mut col = ColumnSchema::new(format!("__agg_{i}"), *ty, true);
         // `array_agg` of a column of a user type is an array of that type
         if let Some(spec) = agg_specs.get(i).filter(|s| s.name == "array_agg")
-            && let Some(Expr::Column(c)) = &spec.arg
-            && let Some(src) = schema_cols.iter().find(|sc| sc.name == c.name)
+            && let Some(arg) = &spec.arg
         {
-            col.user_enum_type.clone_from(&src.user_enum_type);
-            col.user_domain_type.clone_from(&src.user_domain_type);
-            col.user_composite_type.clone_from(&src.user_composite_type);
+            whole_rows::elements(arg, &mut col, &ctx);
         }
         col.user_range_type = (agg_specs.get(i).zip(catalog)).and_then(|(s, cat)| {
             crate::range_user::agg_type(&s.name, s.arg.as_ref()?, schema_cols, cat)
@@ -4575,6 +4572,8 @@ fn project_groups(
                     col.collation = sc.collation;
                     col.collation_name.clone_from(&sc.collation_name);
                     col.collation_oid = sc.collation_oid;
+                    col.record_fields.clone_from(&sc.record_fields);
+                    col.user_composite_type.clone_from(&sc.user_composite_type);
                 }
                 Ok(col)
             }
@@ -6156,7 +6155,8 @@ fn finalize_value(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
             if st.items.is_empty() {
                 return Value::Null;
             }
-            crate::array_stack::stacked(&st.items)
+            crate::record_array::of(&[], &st.items)
+                .or_else(|| crate::array_stack::stacked(&st.items))
                 .unwrap_or_else(|| crate::eval::values::build_array_from_values(&st.items))
         }
         "bool_and" | "bool_or" => st.bool_acc.map_or(Value::Null, Value::Bool),

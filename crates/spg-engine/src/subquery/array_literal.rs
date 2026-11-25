@@ -23,10 +23,15 @@ pub(super) fn scalar_literal(
         }
         d => d,
     };
-    // a relation's row keeps its row type
-    let row = matches!(value, Value::Composite(_))
-        .then(|| crate::row_typeof::subquery_row(s, catalog))
-        .flatten();
+    // a relation's row keeps its row type, and an array of them theirs
+    let row = match &value {
+        Value::Composite(_) => crate::row_typeof::subquery_row(s, catalog),
+        Value::RecordArray(_) if is_array_subquery(s) => (s.from.as_ref())
+            .and_then(|f| f.primary.lateral_subquery.as_deref())
+            .and_then(|q| crate::row_typeof::subquery_row(q, catalog))
+            .map(|r| r + "[]"),
+        _ => None,
+    };
     Ok(
         match crate::substitute::value_to_literal_expr_typed(value, declared)? {
             lit if row.is_some() => Expr::Cast {
@@ -95,7 +100,7 @@ fn stacked_array_type(
 
 /// Whether `s` is what the parser makes of `ARRAY(subquery)`: the
 /// `array_agg` of its one column.
-fn is_array_subquery(s: &SelectStatement) -> bool {
+pub(super) fn is_array_subquery(s: &SelectStatement) -> bool {
     matches!(s.items.as_slice(), [SelectItem::Expr {
         expr: Expr::FunctionCall { name, args, .. },
         ..
