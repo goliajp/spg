@@ -52,8 +52,7 @@ pub(crate) fn order_by_value_cmp_in(
     order_by_value_cmp_coll(desc, nulls_first, a, b, mysql, None)
 }
 
-/// 9.0.1 — one ORDER BY key's comparison, with a collation already
-/// RESOLVED.
+/// 9.0.1 — one ORDER BY key's comparison, with a collation already RESOLVED.
 ///
 /// The four synthetic-source paths (`unnest`, `generate_series`,
 /// `jsonb_each_text`, and the derived-table / SRF projection) build
@@ -1938,7 +1937,7 @@ pub(crate) fn order_by_collations(
                     let col = usize::try_from(*n)
                         .ok()
                         .and_then(|n| ctx.columns.get(n.checked_sub(1)?));
-                    col.and_then(crate::collate::column_implicit_collation)
+                    col.and_then(|c| crate::collate_identity::of_column(c, ctx.catalog))
                         .map_or(
                             crate::collate_derive::Derived::None,
                             crate::collate_derive::Derived::Implicit,
@@ -1948,7 +1947,7 @@ pub(crate) fn order_by_collations(
                     e,
                     &|c| {
                         let pos = eval::find_column_pos(c, ctx)?;
-                        crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
+                        crate::collate_identity::of_column(ctx.columns.get(pos)?, ctx.catalog)
                     },
                     &crate::ddl::domain_type::cast_to(ctx.catalog),
                 ),
@@ -1996,6 +1995,7 @@ pub(crate) fn order_by_collations(
             // comparison and building one costs ten times comparing.
             Ok(derived
                 .name()
+                .map(crate::collate_identity::performed)
                 .or(db)
                 .filter(|n| crate::collate::is_supported(n))
                 .and_then(crate::collate::Collated::resolve))

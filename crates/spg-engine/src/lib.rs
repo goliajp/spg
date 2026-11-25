@@ -60,6 +60,7 @@ mod clock;
 mod collate;
 mod collate_assign;
 mod collate_derive;
+mod collate_identity;
 mod collation_catalog;
 mod column_check;
 mod column_hint;
@@ -3843,8 +3844,7 @@ const fn is_internal_table_name(_name: &str) -> bool {
 
 impl Engine {
     /// v7.38.18 (C12) — how many warnings the last warning-generating
-    /// statement produced: `@@warning_count`, and what a wire shim
-    /// reports in its OK packet.
+    /// statement produced: `@@warning_count`, and what a wire shim reports in its OK packet.
     #[must_use]
     pub fn mysql_warning_count(&self) -> usize {
         self.sess().mysql_warnings.len()

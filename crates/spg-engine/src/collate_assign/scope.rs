@@ -16,7 +16,7 @@ use crate::Engine;
 pub(super) type Output = Vec<(String, Derived)>;
 
 enum Cols<'a> {
-    Table(&'a [ColumnSchema]),
+    Table(&'a [ColumnSchema], &'a spg_storage::Catalog),
     Query(Output),
 }
 
@@ -60,7 +60,8 @@ impl<'a> Scope<'a> {
                 let out = out.clone();
                 s.rels.push((shown, Cols::Query(out)));
             } else if let Some(cols) = table_columns(engine, t) {
-                s.rels.push((shown, Cols::Table(cols)));
+                s.rels
+                    .push((shown, Cols::Table(cols, engine.active_catalog())));
             }
         }
         s.rels
@@ -87,7 +88,10 @@ impl<'a> Scope<'a> {
             .map(|t| t.schema().columns.as_slice());
         let shown = String::from(alias.unwrap_or_else(|| spg_sql::namespace::bare_of(name)));
         Scope {
-            rels: cols.map(|c| (shown, Cols::Table(c))).into_iter().collect(),
+            rels: (cols
+                .map(|c| (shown, Cols::Table(c, engine.active_catalog())))
+                .into_iter())
+            .collect(),
             ctes: Vec::new(),
             parent: None,
         }
@@ -103,9 +107,9 @@ impl<'a> Scope<'a> {
                     continue;
                 }
                 match cols {
-                    Cols::Table(cols) => {
+                    Cols::Table(cols, cat) => {
                         if let Some(col) = cols.iter().find(|col| col.name == c.name) {
-                            return crate::collate::column_implicit_collation(col)
+                            return crate::collate_identity::of_column(col, Some(cat))
                                 .map_or(Derived::Default, |n| Derived::Implicit(n, c.token));
                         }
                     }

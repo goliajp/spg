@@ -43,7 +43,9 @@ fn mismatch(kind: &str, first: &str, second: &str, at: SrcToken) -> EngineError 
     let inner = EngineError::Raised {
         sqlstate: "42P21".into(),
         message: alloc::format!(
-            "collation mismatch between {kind} collations \"{first}\" and \"{second}\""
+            "collation mismatch between {kind} collations \"{}\" and \"{}\"",
+            crate::collate_identity::shown(first),
+            crate::collate_identity::shown(second)
         ),
     };
     located(at, inner)

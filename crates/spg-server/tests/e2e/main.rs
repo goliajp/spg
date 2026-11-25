@@ -173,6 +173,7 @@ mod e2e_clause_refusals_920;
 mod e2e_clock_keyword_function_920;
 mod e2e_clock_replay_920;
 mod e2e_collate_operand_types_920;
+mod e2e_collation_identity_920;
 mod e2e_collation_positions_920;
 mod e2e_collation_survives_restart;
 mod e2e_collations_920;

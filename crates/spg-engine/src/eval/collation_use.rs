@@ -38,7 +38,7 @@ pub(crate) fn conflict<'e>(
     }
     let resolve = |c: &ColumnName| {
         let pos = find_column_pos(c, ctx)?;
-        crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
+        crate::collate_identity::of_column(ctx.columns.get(pos)?, ctx.catalog)
     };
     let domain = crate::ddl::domain_type::cast_to(ctx.catalog);
     operands
@@ -133,7 +133,7 @@ pub(super) fn compare_hook(
     };
     let resolve = |c: &spg_sql::ast::ColumnName| -> Option<alloc::string::String> {
         let pos = find_column_pos(c, ctx)?;
-        crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
+        crate::collate_identity::of_column(ctx.columns.get(pos)?, ctx.catalog)
     };
     let domain = crate::ddl::domain_type::cast_to(ctx.catalog);
     let derived = crate::collate_derive::derive_in(lhs, &resolve, &domain)
@@ -178,7 +178,8 @@ pub(super) fn compare_hook(
     let db = ctx
         .database_collation()
         .filter(|d| !crate::collate::is_byte_wise(d));
-    let ord = crate::collate::compare(derived.name().or(session.as_deref()).or(db)?, a, b)?;
+    let named = derived.name().map(crate::collate_identity::performed);
+    let ord = crate::collate::compare(named.or(session.as_deref()).or(db)?, a, b)?;
     let b = match op {
         BinOp::Lt => ord == core::cmp::Ordering::Less,
         BinOp::LtEq => ord != core::cmp::Ordering::Greater,
@@ -200,7 +201,7 @@ pub(super) fn greatest_least_collation(
 ) -> Option<alloc::string::String> {
     let resolve = |c: &spg_sql::ast::ColumnName| -> Option<alloc::string::String> {
         let pos = find_column_pos(c, ctx)?;
-        crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
+        crate::collate_identity::of_column(ctx.columns.get(pos)?, ctx.catalog)
     };
     let domain = crate::ddl::domain_type::cast_to(ctx.catalog);
     let derived = args
@@ -210,6 +211,7 @@ pub(super) fn greatest_least_collation(
         });
     derived
         .name()
+        .map(crate::collate_identity::performed)
         .filter(|n| crate::collate::is_supported(n))
         .map(alloc::string::ToString::to_string)
 }

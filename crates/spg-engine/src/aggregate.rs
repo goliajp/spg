@@ -1088,7 +1088,8 @@ pub(crate) fn run(
         {
             // derived, as an ORDER BY key's is: `min(x || '')` compares under `x`'s collation too
             let column = |c: &_| {
-                schema_col(schema_cols, c).and_then(crate::collate::column_implicit_collation)
+                schema_col(schema_cols, c)
+                    .and_then(|sc| crate::collate_identity::of_column(sc, catalog))
             };
             let domain = crate::ddl::domain_type::cast_to(catalog);
             let derived = crate::collate_derive::derive_in(arg, &column, &domain);
@@ -1104,7 +1105,7 @@ pub(crate) fn run(
             };
             spec.arg_collation = derived
                 .name()
-                .map(alloc::string::String::from)
+                .map(|n| alloc::string::String::from(crate::collate_identity::performed(n)))
                 // v7.38.18 (S2) — the database's when the column
                 // declares none. `C` filters out below, so nothing moves
                 // for a database that has not asked for a locale.
@@ -1294,8 +1295,7 @@ pub(crate) fn run(
     // v7.37.x — run deferred SELECT-list projection on the truncated
     // top-K survivors. For `GROUP BY thread_id ORDER BY MAX(date) DESC
     // LIMIT 50` against 20 000 groups, this turns ~40 000 compiled-VM
-    // evals + Row allocations into 100, saving ~2-3 ms on the mailrs
-    // minimal 100k shape.
+    // evals + Row allocations into 100, saving ~2-3 ms on the mailrs minimal 100k shape.
     if let Some(DeferredProject {
         items_rewritten,
         items_compiled,
