@@ -64,8 +64,11 @@ fn maintenance_takes_maintain_and_checkpoint_takes_pg_checkpoint() {
         warned(&mut s, "VACUUM tm"),
         ["permission denied to vacuum \"tm\", skipping it"]
     );
+    // after each of the 68 system tables, as PostgreSQL 18.6 warns of them
+    let all = warned(&mut s, "VACUUM ANALYZE");
+    assert_eq!(all.len(), 70, "{all:?}");
     assert_eq!(
-        warned(&mut s, "VACUUM ANALYZE"),
+        all[68..],
         [
             "permission denied to vacuum \"tm\", skipping it",
             "permission denied to vacuum \"mv\", skipping it"

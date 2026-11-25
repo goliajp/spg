@@ -90,8 +90,8 @@ impl Engine {
         }
         // the active catalog: the tables this transaction created count
         let tables = if targets.is_empty() {
-            let keys = self.user_relations();
-            let keys = self.maintainable(keys, "analyze");
+            self.warn_system_tables("analyze");
+            let keys = self.maintainable(self.user_relations(), "analyze");
             keys.into_iter().map(|k| (k, Vec::new())).collect()
         } else {
             self.maintained_tables(targets, "analyze")?

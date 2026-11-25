@@ -1,5 +1,7 @@
 //! VACUUM, REINDEX and CLUSTER statements.
 
+mod catalogs;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -128,6 +130,7 @@ impl Engine {
             let _ = self.vacuum_pass(false);
             self.active_catalog().table_names()
         } else {
+            self.warn_system_tables("vacuum");
             let keys = self.maintainable(self.user_relations(), "vacuum");
             for key in &keys {
                 self.vacuum_one_table(key);
