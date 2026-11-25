@@ -85,7 +85,8 @@ impl Engine {
             Expr::Column(c) => super::from_columns(cat, stmt)
                 .iter()
                 .find(|col| col.name.eq_ignore_ascii_case(&c.name))
-                .and_then(|col| col.user_composite_type.clone()),
+                .and_then(|col| col.user_composite_type.clone())
+                .or_else(|| derived_row_type(cat, stmt, &c.name)),
             Expr::Cast {
                 target: CastTarget::Named(t),
                 ..
@@ -115,4 +116,37 @@ impl Engine {
             })
             .collect())
     }
+}
+
+/// The row type `name` stands for in `stmt`'s FROM: a relation it names as
+/// a whole row, or the whole row a derived table or CTE column holds.
+fn derived_row_type(
+    cat: &spg_storage::Catalog,
+    stmt: &SelectStatement,
+    name: &str,
+) -> Option<alloc::string::String> {
+    let from = stmt.from.as_ref()?;
+    let items = || core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
+    let named = items().find(|t| {
+        let shown = t
+            .alias
+            .as_deref()
+            .unwrap_or(spg_sql::namespace::bare_of(&t.name));
+        shown.eq_ignore_ascii_case(name) && crate::qualify::is_plain_relation_ref(t)
+    });
+    if let Some(t) = named {
+        // a system catalog is read under the name it is materialised as
+        let system = t
+            .name
+            .strip_prefix("__spg_")
+            .filter(|_| cat.get(&t.name).is_none());
+        return Some(alloc::string::String::from(system.unwrap_or(&t.name)));
+    }
+    let ctes: Vec<&spg_sql::ast::Cte> = stmt.ctes.iter().collect();
+    let typing = crate::describe::Typing::Static;
+    items()
+        .filter_map(|t| crate::describe::relation_columns(t, cat, typing, &ctes, 0))
+        .flatten()
+        .find(|col| col.name.eq_ignore_ascii_case(name))?
+        .user_composite_type
 }

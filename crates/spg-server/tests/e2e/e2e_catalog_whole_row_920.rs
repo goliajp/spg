@@ -81,3 +81,37 @@ fn an_oid_is_a_string_in_json() {
         ],
     );
 }
+
+/// `(x).*` of a FROM item's whole row, read directly or through a derived
+/// table or CTE, a system catalog's included, expands into its columns.
+#[test]
+fn a_whole_rows_fields_expand() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    check(
+        &mut s,
+        &[
+            ("create table xt (a int, b text)", ""),
+            ("insert into xt values (1, 'p')", ""),
+            ("select (x).* from xt x", "1|p"),
+            ("select (x).* from (select x from xt x) s", "1|p"),
+            ("with w as (select x from xt x) select (x).* from w", "1|p"),
+            (
+                "select (pg_am).* from pg_am where amname = 'heap'",
+                "2|heap|heap_tableam_handler|t",
+            ),
+            (
+                "select (x).* from pg_am x where amname = 'btree'",
+                "403|btree|bthandler|i",
+            ),
+            (
+                "select count(*) from (select (x).* from (select x from pg_am x) s) s2",
+                "7",
+            ),
+            (
+                "select (x).amname from (select x from pg_am x where amname = 'hash') s",
+                "hash",
+            ),
+        ],
+    );
+}

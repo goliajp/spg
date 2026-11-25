@@ -117,8 +117,19 @@ fn relation_row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_storage
         (ty, cat.get(ty))
     };
     let Some(t) = found else {
+        // a system catalog's row type is its own columns, not the system ones served beside them
+        if cat.view(ty).is_none() {
+            let cols = crate::system_catalog::catalog_relation_columns(ty, cat)?;
+            let system = crate::select::synthetic_system_positions(&cols);
+            let own: Vec<_> = cols
+                .into_iter()
+                .zip(system)
+                .filter(|(_, s)| !s)
+                .map(|(c, _)| c)
+                .collect();
+            return Some(of_columns(ty, &own));
+        }
         // a view's row type is its output columns
-        cat.view(ty)?;
         let cols = crate::describe::describe_view_columns(cat, ty);
         let def = spg_storage::CompositeDef {
             name: String::from(ty),

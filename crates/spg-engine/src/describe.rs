@@ -394,8 +394,8 @@ pub(crate) fn relation_columns(
     if t.xml_table.is_some() {
         return crate::select::xml_table::schema(t, Some(catalog)).ok();
     }
-    // VALUES / anything else the executor synthesises has no catalog shape to read here.
-    None
+    // a system catalog; VALUES and the rest the executor synthesises have no shape to read here
+    whole_row::catalog_columns(catalog, &t.name)
 }
 
 /// The type a set-returning function's single column carries, for the names this build knows.

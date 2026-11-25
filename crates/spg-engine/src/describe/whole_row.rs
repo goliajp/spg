@@ -58,7 +58,11 @@ pub(super) fn items(
         .alias
         .as_deref()
         .unwrap_or(spg_sql::namespace::bare_of(&t.name));
-    if out.len() != s.items.len() || catalog.get(&t.name).is_none() {
+    // a system catalog is read under the name it is materialised as
+    let is_catalog =
+        |n: &str| crate::system_catalog::catalog_relation_columns(n, catalog).is_some();
+    let system = t.name.strip_prefix("__spg_").filter(|n| is_catalog(n));
+    if out.len() != s.items.len() || (catalog.get(&t.name).is_none() && system.is_none()) {
         return out;
     }
     for (item, col) in s.items.iter().zip(out.iter_mut()) {
@@ -71,8 +75,14 @@ pub(super) fn items(
             && !ns.iter().any(|n| n.name == c.name)
         {
             col.ty = DataType::Jsonb;
-            col.user_composite_type = Some(t.name.clone());
+            col.user_composite_type = Some(alloc::string::String::from(system.unwrap_or(&t.name)));
         }
     }
     out
+}
+
+/// A system catalog's columns, by its name or the one it is materialised as.
+pub(super) fn catalog_columns(cat: &Catalog, name: &str) -> Option<Vec<ColumnSchema>> {
+    let bare = name.strip_prefix("__spg_").unwrap_or(name);
+    crate::system_catalog::catalog_relation_columns(bare, cat)
 }
