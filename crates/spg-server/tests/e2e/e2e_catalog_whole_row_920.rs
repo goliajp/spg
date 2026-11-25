@@ -1,6 +1,8 @@
 //! 9.2.0 — a system catalog's whole-row value holds the catalog's own
 //! columns, as on PostgreSQL 18.6, not the system columns (ctid, xmin, …)
-//! SPG serves beside them. Expected values are PostgreSQL 18.6's.
+//! SPG serves beside them; and an `oid` in JSON is a string, as PostgreSQL
+//! writes every type it does not count as a number. Expected values are
+//! PostgreSQL 18.6's.
 
 use crate::e2e_domain_modifiers_920::check;
 use crate::e2e_drop_column_920::start;
@@ -32,6 +34,49 @@ fn a_catalog_row_holds_its_own_columns() {
             (
                 "select count(*) from jsonb_object_keys((select to_jsonb(c) from pg_class c where relname = 'pg_am'))",
                 "34",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_oid_is_a_string_in_json() {
+    let (child, mut s) = start(&unique_dir());
+    let _guard = crate::common::ChildGuard(child);
+    check(
+        &mut s,
+        &[
+            (
+                "create table oj (o oid, r regclass, x xid, n int, b bigint, m money, t tid)",
+                "",
+            ),
+            (
+                "insert into oj values (5, 'pg_class', '7', 1, 2, 3, '(0,1)')",
+                "",
+            ),
+            (
+                "select row_to_json(oj) from oj",
+                "{\"o\":\"5\",\"r\":\"pg_class\",\"x\":\"7\",\"n\":1,\"b\":2,\"m\":\"$3.00\",\"t\":\"(0,1)\"}",
+            ),
+            (
+                "select to_jsonb(oj) from oj",
+                "{\"b\": 2, \"m\": \"$3.00\", \"n\": 1, \"o\": \"5\", \"r\": \"pg_class\", \"t\": \"(0,1)\", \"x\": \"7\"}",
+            ),
+            (
+                "select json_build_object('o', o, 'r', r), to_json(o), to_jsonb(r) from oj",
+                "{\"o\" : \"5\", \"r\" : \"pg_class\"}|\"5\"|\"pg_class\"",
+            ),
+            (
+                "select row_to_json(s) from (select o, 1::oid as p from oj) s",
+                "{\"o\":\"5\",\"p\":\"1\"}",
+            ),
+            (
+                "select row_to_json(n)::jsonb -> 'oid' from pg_namespace n where nspname = 'public'",
+                "\"2200\"",
+            ),
+            (
+                "select jsonb_build_array(o, n, 'x'::text) from oj",
+                "[\"5\", 1, \"x\"]",
             ),
         ],
     );

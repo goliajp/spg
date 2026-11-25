@@ -14,6 +14,7 @@ mod coalesce_hint;
 pub(crate) mod hstore_ops;
 pub(crate) mod hstore_record;
 pub(crate) mod hstore_untyped;
+mod json_oid;
 mod mysql_operands;
 mod named_row;
 mod no_such_function;
@@ -4162,7 +4163,7 @@ fn eval_function_call_positional(
     // A timestamptz in JSON is ISO 8601 with the session-zone offset. A value carries no tz tag, so
     // the argument's static type decides, and the value is rewritten ahead of the dispatch so every
     // builder (scalar, composite, object) renders it the same way.
-    if is_json_builder(name) {
+    if json_oid::quoted(name, args, &mut evaluated, ctx) {
         let keys_are_odd = name.len() > 5 && name.to_ascii_lowercase().ends_with("build_object");
         for (i, v) in evaluated.iter_mut().enumerate() {
             // `json_build_object(k, v, k, v, …)`: a key is rendered as
@@ -6582,23 +6583,6 @@ pub(crate) fn split_trailing_zone_name(txt: &str, order: format::DateOrder) -> O
     }
     let wall = format::parse_timestamp_literal_wall_ordered(head, order)?;
     Some((wall, tail))
-}
-
-/// The builders that spell a value AS JSON, and therefore owe a
-/// `timestamptz` its offset. Aggregates (`json_agg` and friends) build
-/// their arrays elsewhere and are not reached from here.
-fn is_json_builder(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "to_json"
-            | "to_jsonb"
-            | "row_to_json"
-            | "row_to_jsonb"
-            | "json_build_object"
-            | "jsonb_build_object"
-            | "json_build_array"
-            | "jsonb_build_array"
-    )
 }
 
 /// PG's JSON spelling of a `timestamptz`: ISO 8601 in the SESSION zone,
