@@ -2,7 +2,9 @@
 //! EXPLAIN, JSON_TABLE and XMLTABLE a Table Function Scan, named by the
 //! function as written whatever SPG runs it as, with PostgreSQL 18.6's
 //! estimate: rows counted from generate_series's and unnest's constant
-//! arguments, `pg_proc.prorows` otherwise, a hundredth of a unit apiece.
+//! arguments (the clock read as the statement reads it), `pg_proc.prorows`
+//! otherwise, a hundredth of a unit apiece after what evaluating the
+//! arguments costs.
 //! Expected values are PostgreSQL 18.6's.
 
 use crate::e2e_domain_modifiers_920::check;
@@ -152,6 +154,10 @@ fn a_function_scan_is_estimated_as_on_pg() {
                 "Table Function Scan on \"json_table\"  (cost=0.01..1.00 rows=100 width=4)",
             ),
             (
+                "explain select * from generate_series(now(), now() + interval '1 day', interval '1 hour')",
+                "Function Scan on generate_series  (cost=0.01..0.26 rows=25 width=8)",
+            ),
+            (
                 "explain select * from generate_series(1, 3) g",
                 "Function Scan on generate_series g  (cost=0.00..0.03 rows=3 width=4)",
             ),
@@ -167,6 +173,19 @@ fn a_function_scan_is_estimated_as_on_pg() {
                 "explain select * from jsonb_each('{\"a\":1}')",
                 "Function Scan on jsonb_each  (cost=0.00..1.00 rows=100 width=64)",
             ),
+            (
+                "explain select * from generate_series('2020-01-01'::timestamp, '2020-01-02'::timestamp, '1 hour'::interval)",
+                "Function Scan on generate_series  (cost=0.00..0.25 rows=25 width=8)",
+            ),
+            (
+                "explain select * from generate_series(now(), now() + interval '1 day', '1 hour'::interval)",
+                "Function Scan on generate_series  (cost=0.01..0.26 rows=25 width=8)",
+            ),
+            (
+                "explain select * from generate_series(now(), now() + interval '1 day', interval '1 hour')",
+                "Function Scan on generate_series  (cost=0.01..0.26 rows=25 width=8)",
+            ),
+            ("select pg_typeof(interval '1 hour')", "interval"),
         ],
     );
 }

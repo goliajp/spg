@@ -5,7 +5,7 @@
 
 use alloc::vec::Vec;
 
-use spg_sql::ast::{Expr, Literal, TableRef};
+use spg_sql::ast::{Expr, Literal, SelectItem, SelectStatement, Statement, TableRef};
 use spg_storage::{Row, Value};
 
 use super::est_width;
@@ -34,21 +34,31 @@ pub(super) fn of(engine: &Engine, t: &TableRef, name: &str) -> (f64, f64, u64, u
     };
     // an estimate is never below one row
     let rows = counted.or_else(listed).unwrap_or(1000).max(1);
-    let evaluated = args.iter().any(|a| !constant(a)) || matches!(name, "json_table" | "xmltable");
-    let startup = if evaluated { 0.01 } else { 0.0 };
+    // a quarter-hundredth for each call or operator evaluating the arguments, a table
+    // function's document and path among them
+    let table_fn = if matches!(name, "json_table" | "xmltable") {
+        2
+    } else {
+        0
+    };
+    let calls: usize = args.iter().map(calls).sum::<usize>() + table_fn;
+    #[allow(clippy::cast_precision_loss)]
+    let startup = calls as f64 * 0.0025;
     let typing = crate::describe_sample::Typing::Static;
     let cols = crate::describe::relation_columns(t, cat, typing, &[], 0).unwrap_or_default();
     #[allow(clippy::cast_precision_loss)]
     let total = rows as f64 * 0.01;
-    (startup, startup.max(total), rows, est_width(&cols).max(1))
+    (startup, startup + total, rows, est_width(&cols).max(1))
 }
 
-fn constant(e: &Expr) -> bool {
+/// The calls and operators evaluating `e` costs, a constant's folded away.
+fn calls(e: &Expr) -> usize {
     match e {
-        Expr::Literal(_) => true,
-        Expr::Cast { expr, .. } | Expr::Unary { expr, .. } => constant(expr),
-        Expr::Array(items) => items.iter().all(constant),
-        _ => false,
+        Expr::FunctionCall { args, .. } => 1 + args.iter().map(calls).sum::<usize>(),
+        Expr::Binary { lhs, rhs, .. } => 1 + calls(lhs) + calls(rhs),
+        Expr::Cast { expr, .. } | Expr::Unary { expr, .. } => calls(expr),
+        Expr::Array(items) => items.iter().map(calls).sum(),
+        _ => 0,
     }
 }
 
@@ -76,8 +86,25 @@ fn series_rows(engine: &Engine, args: &[Expr]) -> Option<u64> {
         .with_catalog(engine.active_catalog())
         .with_engine_session(engine);
     let row = Row { values: Vec::new() };
-    let value = |e: &Expr| crate::eval::eval_expr(e, &row, &ctx).ok();
-    let vals: Vec<Value<'static>> = args.iter().map(value).collect::<Option<_>>()?;
+    // the clock read as the statement would read it, as planning evaluates a stable argument
+    let items = args
+        .iter()
+        .cloned()
+        .map(|expr| SelectItem::Expr { expr, alias: None });
+    let select = SelectStatement {
+        items: items.collect(),
+        ..SelectStatement::default()
+    };
+    let mut stmt = Statement::Select(select);
+    engine.fold_clock_calls(&mut stmt);
+    let Statement::Select(folded) = stmt else {
+        return None;
+    };
+    let value = |i: &SelectItem| match i {
+        SelectItem::Expr { expr, .. } => crate::eval::eval_expr(expr, &row, &ctx).ok(),
+        _ => None,
+    };
+    let vals: Vec<Value<'static>> = folded.items.iter().map(value).collect::<Option<_>>()?;
     let number = |v: &Value<'_>| match v {
         Value::Timestamp(us) => Some(*us as f64),
         Value::Interval {
