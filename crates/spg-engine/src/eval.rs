@@ -5605,7 +5605,7 @@ pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'
         D::JsonbArray => "jsonb[]",
         D::BytesArray => "bytea[]",
         D::VarcharArray => "character varying[]",
-        D::CharArray => "\"char\"[]",
+        D::CharArray => "character[]",
         D::IntervalArray => "interval[]",
         // v7.39.13 — the two temporal types this table never named. `timetz` answered correctly
         // through the VALUE path and `unknown` through this one, so `pg_typeof(NULL::timetz)` and

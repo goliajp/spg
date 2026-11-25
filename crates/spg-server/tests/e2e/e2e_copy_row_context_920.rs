@@ -3,7 +3,8 @@
 //! Every COPY refusal arrived without a CONTEXT, so a client loading a
 //! thousand lines learned that one was wrong and not which. PostgreSQL
 //! 18.6 names the line and, when one value would not convert, the column
-//! and the value; otherwise the line as it was read.
+//! and the value, or the column whose domain refuses a NULL; otherwise the
+//! line as it was read.
 
 use crate::common;
 use crate::e2e_copy_903::{open, run};
@@ -21,6 +22,8 @@ fn a_failing_row_is_named() {
     for sql in [
         "CREATE TABLE cs (a int, v int)",
         "CREATE TABLE cn (a int NOT NULL)",
+        "CREATE DOMAIN dn AS int NOT NULL",
+        "CREATE TABLE cd (a int, v dn)",
     ] {
         assert!(run(&mut s, sql, "").error.is_none(), "{sql}");
     }
@@ -60,6 +63,12 @@ fn a_failing_row_is_named() {
             "\\N\n",
             "23502: null value in column \"a\" of relation \"cn\" violates not-null constraint",
             "COPY cn, line 1: \"\\N\"",
+        ),
+        (
+            "COPY cd FROM STDIN",
+            "1\t\\N\n",
+            "23502: domain dn does not allow null values",
+            "COPY cd, line 1, column v: null input",
         ),
     ] {
         let r = run(&mut s, sql, input);

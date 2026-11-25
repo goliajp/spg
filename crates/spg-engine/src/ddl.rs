@@ -19,7 +19,7 @@ mod create_keys;
 mod ctas_simplify;
 mod database_rename;
 mod declared_key;
-pub(crate) mod domain_collation;
+pub(crate) mod domain_type;
 pub(crate) mod drop_column_deps;
 mod drop_schema;
 mod function_deps;
@@ -5569,12 +5569,9 @@ impl Engine {
             .collect::<Vec<_>>();
         let def = spg_storage::DomainDef {
             name: s.name.clone(),
-            base_type,
             nullable: !s.not_null,
-            default,
             checks,
-            collation: self.domain_collation(&s, base_type, base_domain.as_deref())?,
-            base_domain,
+            ..self.declared_beside_type(&s, base_type, base_domain, default)?
         };
         self.active_catalog_mut()
             .create_domain_type(def)

@@ -146,7 +146,7 @@ pub(crate) fn synth_information_schema_columns(
 }
 
 /// The same row, in a named schema.
-fn info_column_row_in(
+pub(crate) fn info_column_row_in(
     cat: &Catalog,
     table_schema: &str,
     rel: &str,
@@ -289,6 +289,10 @@ fn info_column_row_in(
     let identity_field = |f: fn(&spg_storage::SequenceDef) -> i64| {
         identity.map_or(Value::Null, |seq| Value::text(alloc::format!("{}", f(seq))))
     };
+    // a view's columns are all nullable in PG, even over a NOT NULL base column, and a NOT NULL
+    // domain's column is not
+    let nullable = view_updatable.is_some()
+        || (col.nullable && !crate::ddl::domain_type::column_refuses_null(cat, col));
     Row::new(alloc::vec![
         Value::text("spg"),
         Value::text(alloc::string::String::from(table_schema)),
@@ -296,13 +300,7 @@ fn info_column_row_in(
         Value::text(col.name.clone()),
         Value::Int(ordinal),
         default_text,
-        // A view's columns are all nullable in PG, even over a NOT NULL base column: the rows are a
-        // query result and the base constraint is not carried through.
-        Value::text::<&str>(if view_updatable.is_some() || col.nullable {
-            "YES"
-        } else {
-            "NO"
-        }),
+        Value::text::<&str>(if nullable { "YES" } else { "NO" }),
         data_type,
         char_len.map_or(Value::Null, |n| i32::try_from(n)
             .map_or(Value::Null, Value::Int)),

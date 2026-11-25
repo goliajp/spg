@@ -502,7 +502,7 @@ fn operand_declares_a_collation(e: &Expr, ctx: &EvalContext<'_>) -> bool {
         let pos = crate::eval::find_column_pos(c, ctx)?;
         ctx.columns.get(pos)?.collation_name.clone()
     };
-    let domain = crate::ddl::domain_collation::cast_to(ctx.catalog);
+    let domain = crate::ddl::domain_type::cast_to(ctx.catalog);
     let derived = crate::collate_derive::derive_in(e, &column, &domain);
     // A conflict has to leave the VM too — the tree evaluator is where the
     // error is raised, with PG's own sentence.

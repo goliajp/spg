@@ -1403,13 +1403,6 @@ impl Engine {
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.24 (24.2) — information_schema.domains.
-                "__spg_info_domains" => {
-                    let (schema, rows) = crate::system_catalog::synth_information_schema_domains(
-                        self.active_catalog(),
-                    );
-                    materialise_meta_view(&mut catalog, view, schema, rows)?;
-                }
                 // v7.37.24 (24.9) — information_schema.schemata.
                 "__spg_info_schemata" => {
                     let (schema, rows) = crate::system_catalog::synth_information_schema_schemata(
@@ -11645,7 +11638,7 @@ pub(crate) fn build_projection_hiding_tail(
                         time_precision: describe::sibling_type::time_precision(expr, schema_cols),
                         interval_fields: describe::sibling_type::interval_fields(expr, schema_cols),
                         elem_len: None,
-                        collation_name: crate::ddl::domain_collation::projected(
+                        collation_name: crate::ddl::domain_type::projected(
                             cat,
                             expr,
                             schema_cols,
@@ -11688,7 +11681,7 @@ pub(crate) fn build_projection_hiding_tail(
                         time_precision: None,
                         interval_fields: None,
                         elem_len: None,
-                        collation_name: crate::ddl::domain_collation::projected(
+                        collation_name: crate::ddl::domain_type::projected(
                             cat,
                             expr,
                             schema_cols,

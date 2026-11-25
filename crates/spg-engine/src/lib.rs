@@ -70,6 +70,7 @@ mod conversions;
 pub mod copy;
 mod copy_freeze;
 pub mod copy_from;
+mod copy_null_input;
 mod copy_triggers;
 pub mod cost_counters;
 mod cte_namesakes;
@@ -128,6 +129,7 @@ mod index_def;
 mod index_scans;
 mod info_schema;
 mod info_schema_columns;
+mod info_schema_domains;
 mod insert_fields;
 mod insert_subqueries;
 mod int_input;
@@ -3812,8 +3814,7 @@ pub struct TableMemoryStats {
 /// v7.31 — whole-engine memory snapshot: the polling form of the
 /// round-26 ask-4 watermark signal. Hosts compare
 /// `total_approx_resident_bytes` (+ their own WAL/file accounting)
-/// against their deployment ceiling and shed/shrink before the
-/// kernel does it for them.
+/// against their deployment ceiling and shed/shrink before the kernel does it for them.
 #[derive(Debug, Clone)]
 pub struct MemoryStats {
     pub tables: Vec<TableMemoryStats>,
@@ -3835,8 +3836,7 @@ pub struct MemoryStats {
 /// `ANALYZE` (no target) should skip. v6.2.0 has no internal
 /// tables yet (publications / subscriptions / users / statistics
 /// all live as engine fields, not catalog tables), so this is a
-/// reserved future-proofing hook — every existing user table is
-/// analysed.
+/// reserved future-proofing hook — every existing user table is analysed.
 const fn is_internal_table_name(_name: &str) -> bool {
     false
 }

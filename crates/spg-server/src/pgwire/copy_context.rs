@@ -18,9 +18,16 @@ pub(super) fn with_row_context(
     let cell = (code == "22P02" || code == "22003" || code == "22007" || code == "22008")
         .then(|| engine?.copy_input_failure(tx_id, target, values))
         .flatten();
-    let context = match cell {
-        Some((column, value)) => format!("COPY {table}, line {line}, column {column}: \"{value}\""),
-        None => {
+    // a NULL a column's domain refuses is named by that column
+    let null_refused = (code == "23502")
+        .then(|| engine?.copy_null_refused(tx_id, target, values))
+        .flatten();
+    let context = match (cell, null_refused) {
+        (Some((column, value)), _) => {
+            format!("COPY {table}, line {line}, column {column}: \"{value}\"")
+        }
+        (None, Some(column)) => format!("COPY {table}, line {line}, column {column}: null input"),
+        (None, None) => {
             let text = raw.map_or_else(
                 || {
                     values

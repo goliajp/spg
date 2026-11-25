@@ -1,6 +1,7 @@
-//! A domain's collation: the one `CREATE DOMAIN … COLLATE` declares, else the
-//! one of the domain it is over. A column of the domain takes it unless the
-//! column declares its own.
+//! What a domain declares beside its constraints: its collation, the
+//! modifiers of its type and its NOT NULL, each its own or taken from the
+//! domain it is over. A column of the domain takes the collation unless it
+//! declares its own, and the modifiers.
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
@@ -13,6 +14,33 @@ use super::collations::Found;
 use crate::{Engine, EngineError};
 
 impl Engine {
+    /// What a new domain declares beside its constraints: its type, collation
+    /// and type modifiers, and its DEFAULT, each taken from the domain it is
+    /// over when it states none.
+    pub(super) fn declared_beside_type(
+        &mut self,
+        s: &CreateDomainStatement,
+        base_type: DataType,
+        base_domain: Option<String>,
+        default: Option<String>,
+    ) -> Result<spg_storage::DomainDef, EngineError> {
+        let collation = self.domain_collation(s, base_type, base_domain.as_deref())?;
+        let parent =
+            (base_domain.as_deref()).and_then(|p| self.active_catalog().domain_types().get(p));
+        Ok(spg_storage::DomainDef {
+            name: String::new(),
+            base_type,
+            nullable: true,
+            default: default.or_else(|| parent?.default.clone()),
+            checks: alloc::vec::Vec::new(),
+            collation,
+            time_precision: s.time_precision.or_else(|| parent?.time_precision),
+            interval_fields: s.interval_fields.or_else(|| parent?.interval_fields),
+            elem_len: s.elem_len.or_else(|| parent?.elem_len),
+            base_domain,
+        })
+    }
+
     /// The collation a new domain keeps; a COLLATE on a base type that takes
     /// none is refused there.
     pub(super) fn domain_collation(
@@ -157,4 +185,49 @@ pub(crate) fn projected(
             .name()
             .map(ToString::to_string),
     }
+}
+
+/// The domain as a column of its base type would be declared: the one value
+/// a CHECK reads, typed, sized and collated as the domain says.
+pub(crate) fn as_column(d: &spg_storage::DomainDef) -> ColumnSchema {
+    let mut col = ColumnSchema::new("value", d.base_type, true);
+    col.time_precision = d.time_precision;
+    col.interval_fields = d.interval_fields;
+    col.elem_len = d.elem_len;
+    col.collation_name.clone_from(&d.collation);
+    col
+}
+
+/// `pg_type.typtypmod`: the modifier of the type a domain is declared over,
+/// none when that is another domain.
+pub(crate) fn typmod(d: &spg_storage::DomainDef) -> i32 {
+    match d.base_domain {
+        Some(_) => -1,
+        None => crate::system_catalog::column_atttypmod(&as_column(d)),
+    }
+}
+
+/// Whether a NULL is refused by domain `key` or one it is over.
+pub(crate) fn refuses_null(cat: &Catalog, key: &str) -> bool {
+    let mut at = cat.domain_types().get(key);
+    while let Some(d) = at {
+        if !d.nullable {
+            return true;
+        }
+        at = (d.base_domain.as_deref()).and_then(|p| cat.domain_types().get(p));
+    }
+    false
+}
+
+/// Whether column `col` refuses a NULL for its domain: a column of the
+/// domain, not of an array of it.
+pub(crate) fn column_refuses_null(cat: &Catalog, col: &ColumnSchema) -> bool {
+    let Some(key) = col.user_domain_type.as_deref() else {
+        return false;
+    };
+    let of_domain = cat
+        .domain_types()
+        .get(key)
+        .is_some_and(|d| d.base_type == col.ty);
+    of_domain && refuses_null(cat, key)
 }

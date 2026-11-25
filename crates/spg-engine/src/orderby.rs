@@ -1950,7 +1950,7 @@ pub(crate) fn order_by_collations(
                         let pos = eval::find_column_pos(c, ctx)?;
                         crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
                     },
-                    &crate::ddl::domain_collation::cast_to(ctx.catalog),
+                    &crate::ddl::domain_type::cast_to(ctx.catalog),
                 ),
             };
             // Two different implicit collations do not silently pick a

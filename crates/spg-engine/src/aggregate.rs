@@ -1090,7 +1090,7 @@ pub(crate) fn run(
             let column = |c: &_| {
                 schema_col(schema_cols, c).and_then(crate::collate::column_implicit_collation)
             };
-            let domain = crate::ddl::domain_collation::cast_to(catalog);
+            let domain = crate::ddl::domain_type::cast_to(catalog);
             let derived = crate::collate_derive::derive_in(arg, &column, &domain);
             // …and a `name` COLUMN takes no database collation: its
             // type's own is `C`. A cast to `name` does NOT suppress it

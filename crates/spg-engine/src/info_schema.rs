@@ -1089,8 +1089,7 @@ const EMPTY_INFO_SCHEMA: &[&str] = &[
     "user_mappings",
 ];
 
-/// The columns PostgreSQL 18.6 gives this `information_schema`
-/// relation, if it has one.
+/// The columns PostgreSQL 18.6 gives this `information_schema` relation, if it has one.
 #[must_use]
 pub(crate) fn info_schema_columns(name: &str) -> Option<Vec<ColumnSchema>> {
     INFO_SCHEMA_COLUMNS
@@ -6067,6 +6066,7 @@ pub(crate) fn synth_derived_info_schema(
         // which is why this is empty rather than absent — PG answers
         // rows here only once `GRANT <role> TO <role>` has run.
         "applicable_roles" | "administrable_role_authorizations" => Vec::new(),
+        "domains" => crate::info_schema_domains::rows(cat, catalog_name),
         // A domain's underlying type, and its constraints.
         "domain_udt_usage" => cat
             .domain_types()

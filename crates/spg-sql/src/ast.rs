@@ -1228,6 +1228,10 @@ pub struct CreateDomainStatement {
     /// The first word the base type is written with, and how many times that
     /// word came earlier after DOMAIN: where an error about the type points.
     pub base_word: (String, usize),
+    /// A time type's precision, an interval's fields, a `char(n)[]`'s element length.
+    pub time_precision: Option<u8>,
+    pub interval_fields: Option<crate::interval_typmod::IntervalFields>,
+    pub elem_len: Option<u32>,
     /// `COLLATE <name>`, `pg_catalog.` dropped.
     pub collation: Option<String>,
     /// Optional `DEFAULT <expr>`. Resolved at engine-side
@@ -3956,15 +3960,13 @@ pub struct SelectStatement {
     pub order_by: Vec<OrderBy>,
     /// `LIMIT <n>` — bound on row output. `n` is an integer
     /// literal **or** (v7.9.24) a placeholder `$N` resolved
-    /// against the prepared-statement Bind values. mailrs
-    /// migration follow-up H2.
+    /// against the prepared-statement Bind values. mailrs migration follow-up H2.
     pub limit: Option<LimitExpr>,
     /// `OFFSET <n>` — drop the first `n` rows after ORDER BY but
     /// before LIMIT (so `LIMIT 10 OFFSET 5` keeps rows 6..=15).
     pub offset: Option<LimitExpr>,
     /// `FETCH FIRST <n> ROWS WITH TIES`: the executor keeps every row whose
-    /// ORDER BY key equals the last kept row's, and refuses it without an
-    /// ORDER BY, as PG does.
+    /// ORDER BY key equals the last kept row's, and refuses it without an ORDER BY, as PG does.
     pub limit_with_ties: bool,
     /// The key expressions of WINDOW definitions nothing references, which
     /// PG still analyses (`WINDOW w AS (ORDER BY nosuch)` fails); checked
@@ -4260,8 +4262,7 @@ impl LimitExpr {
 
 /// v7.9.24 — extract LIMIT / OFFSET as a `u32` literal. After
 /// the engine's `substitute_placeholders` pass these are
-/// always Literal; in the simple-query path a Placeholder
-/// shape returns None (executor surfaces as
+/// always Literal; in the simple-query path a Placeholder shape returns None (executor surfaces as
 /// "LIMIT/OFFSET ${n} requires prepared-statement binding").
 impl SelectStatement {
     #[must_use]
@@ -4292,8 +4293,7 @@ pub struct Cte {
     /// USING pathcol` cycle detection, desugared at parse time.
     pub cycle: Option<CycleClause>,
     /// The view this CTE was expanded from. Never set by the parser, so a
-    /// query cannot pass its own CTE off as a view to be checked as the
-    /// view's owner.
+    /// query cannot pass its own CTE off as a view to be checked as the view's owner.
     pub view: Option<String>,
 }
 

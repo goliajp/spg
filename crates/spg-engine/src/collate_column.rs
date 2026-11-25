@@ -25,7 +25,7 @@ pub(crate) fn refuse_on_type(
             .or(c.user_composite_type.as_deref())
             .or(c.user_enum_type.as_deref())
     });
-    match crate::ddl::domain_collation::not_collatable(cat, ty, declared) {
+    match crate::ddl::domain_type::not_collatable(cat, ty, declared) {
         Some(shown) => Err(not_collatable_error(&shown)),
         None => Ok(()),
     }

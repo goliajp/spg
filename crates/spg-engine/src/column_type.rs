@@ -97,9 +97,9 @@ impl Engine {
             let base_type = dom.base_type;
             let dom_default = dom.default.clone();
             col.ty = base_type;
-            if !dom.nullable {
-                col.nullable = false;
-            }
+            // a value is sized and rounded as the domain's type says
+            (col.time_precision, col.interval_fields) = (dom.time_precision, dom.interval_fields);
+            col.elem_len = dom.elem_len;
             // the column was text while its DEFAULT was read: a column
             // default is coerced now, else the domain's own default applies
             if let Some(d) = col.default.take() {

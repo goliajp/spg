@@ -115,16 +115,23 @@ fn the_domains_exist_in_pg_type() {
 }
 
 /// They must NOT be catalog domains — that is user data, and a dump would
-/// emit `CREATE DOMAIN` for them.
+/// emit `CREATE DOMAIN` for them. `information_schema.domains` lists them in
+/// their own schema, as PG 18.6 does, and no other.
 #[test]
 fn the_domains_are_not_user_catalog_objects() {
     let mut e = fixture();
     let rows = cells(
         &mut e,
-        "SELECT domain_name FROM information_schema.domains ORDER BY domain_name",
+        "SELECT domain_name FROM information_schema.domains \
+         WHERE domain_schema <> 'information_schema'",
     );
     assert!(
         rows.is_empty(),
-        "a database with no user domains must list none: {rows:?}"
+        "a database with no user domains must list none of its own: {rows:?}"
     );
+    let rows = cells(
+        &mut e,
+        "SELECT count(*) FROM information_schema.domains WHERE domain_schema = 'information_schema'",
+    );
+    assert_eq!(rows, vec![vec![Value::BigInt(5)]]);
 }

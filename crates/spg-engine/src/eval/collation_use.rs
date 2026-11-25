@@ -40,7 +40,7 @@ pub(crate) fn conflict<'e>(
         let pos = find_column_pos(c, ctx)?;
         crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
     };
-    let domain = crate::ddl::domain_collation::cast_to(ctx.catalog);
+    let domain = crate::ddl::domain_type::cast_to(ctx.catalog);
     operands
         .into_iter()
         .filter(|e| !constant(e))
@@ -135,7 +135,7 @@ pub(super) fn compare_hook(
         let pos = find_column_pos(c, ctx)?;
         crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
     };
-    let domain = crate::ddl::domain_collation::cast_to(ctx.catalog);
+    let domain = crate::ddl::domain_type::cast_to(ctx.catalog);
     let derived = crate::collate_derive::derive_in(lhs, &resolve, &domain)
         .combine_pub(crate::collate_derive::derive_in(rhs, &resolve, &domain));
     if derived.conflict().is_some() {
@@ -202,7 +202,7 @@ pub(super) fn greatest_least_collation(
         let pos = find_column_pos(c, ctx)?;
         crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
     };
-    let domain = crate::ddl::domain_collation::cast_to(ctx.catalog);
+    let domain = crate::ddl::domain_type::cast_to(ctx.catalog);
     let derived = args
         .iter()
         .fold(crate::collate_derive::Derived::None, |acc, a| {

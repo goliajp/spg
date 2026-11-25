@@ -4882,6 +4882,9 @@ impl Parser {
         // a builtin: it is how `CREATE DOMAIN child AS parent` records its parent domain.
         let (base_type, _, _, base_user_ref, _, _, mut collation, _, _, _, _, _, _, _) =
             self.parse_type_with_implied_flags()?;
+        let (time_precision, interval_fields) =
+            (self.time_precision.take(), self.interval_fields.take());
+        let elem_len = self.elem_len.take();
         let base_word = (base_word, earlier);
         // PG refuses a second COLLATE, which the type's reader took
         if let Some(second) = (type_at..self.pos - start).filter(|i| words[*i].1).nth(1) {
@@ -4968,6 +4971,9 @@ impl Parser {
             base_type,
             base_domain: base_user_ref,
             base_word,
+            time_precision,
+            interval_fields,
+            elem_len,
             collation,
             default,
             not_null,
@@ -5720,8 +5726,7 @@ impl Parser {
                         self.advance();
                     }
                     // UNDEFINED / MERGE / TEMPTABLE — accept any
-                    // bare ident; unknown values still parse so
-                    // future MySQL versions don't break.
+                    // bare ident; unknown values still parse so future MySQL versions don't break.
                     if matches!(
                         self.peek(),
                         Token::Ident(_) | Token::QuotedIdent(_) | Token::String(_)
@@ -5756,8 +5761,7 @@ impl Parser {
                 Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("sql") => {
                     // `SQL SECURITY {DEFINER|INVOKER}`. Only honoured
                     // when followed by SECURITY — the dispatcher must
-                    // not consume a bare `SQL` token (it's not a
-                    // legal CREATE prefix on its own).
+                    // not consume a bare `SQL` token (it's not a legal CREATE prefix on its own).
                     let save = self.pos;
                     self.advance(); // SQL
                     if matches!(self.peek(), Token::Ident(s2) | Token::QuotedIdent(s2)
@@ -5814,8 +5818,7 @@ impl Parser {
     }
 
     /// v7.12.4 — body of `CREATE [OR REPLACE] TRIGGER`. The
-    /// `[OR REPLACE]` flag and the `TRIGGER` keyword have already
-    /// been consumed.
+    /// `[OR REPLACE]` flag and the `TRIGGER` keyword have already been consumed.
     fn parse_create_trigger_after_keyword(
         &mut self,
         or_replace: bool,
@@ -5890,8 +5893,7 @@ impl Parser {
         self.consume_optional_deferrable_clauses()?;
         let referencing = self.parse_trigger_referencing()?;
         // FOR EACH ROW / FOR EACH STATEMENT. FOR is a reserved
-        // keyword (Token::For); EACH / ROW / STATEMENT are bare
-        // idents.
+        // keyword (Token::For); EACH / ROW / STATEMENT are bare idents.
         if !matches!(self.peek(), Token::For) {
             return Err(self.err(alloc::format!(
                 "expected FOR EACH ROW / STATEMENT, got {:?}",
@@ -6123,8 +6125,7 @@ impl Parser {
 
     /// v7.12.4 — `BEGIN stmt; stmt; … END[;]` PL/pgSQL block.
     /// v7.12.6 — optional `DECLARE var TYPE [:= init];` prelude
-    /// before `BEGIN`, and IF / RAISE / embedded SQL statements
-    /// inside the body.
+    /// before `BEGIN`, and IF / RAISE / embedded SQL statements inside the body.
     /// Called by [`parse_plpgsql_body`] after the body's tokens
     /// have been lexed into this temporary parser.
     pub(crate) fn parse_plpgsql_block(&mut self) -> Result<PlPgSqlBlock, ParseError> {
@@ -6196,8 +6197,7 @@ impl Parser {
         if let Token::Ident(end_label) | Token::QuotedIdent(end_label) = self.peek().clone() {
             self.advance();
             // 9.0.0 (N17) — the caret goes under the LABEL, which is the
-            // token just consumed, not under whatever follows it.
-            // PostgreSQL 18.6 draws it there.
+            // token just consumed, not under whatever follows it. PostgreSQL 18.6 draws it there.
             let at = self.consumed_pos();
             match label {
                 None => {

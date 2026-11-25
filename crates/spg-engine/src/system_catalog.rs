@@ -3039,55 +3039,6 @@ pub(crate) fn synth_information_schema_attributes(
     (schema, rows)
 }
 
-/// v7.37.24 (24.2) — synthesise `information_schema.domains`.
-/// One row per DOMAIN type. PG-targeting tools (Liquibase /
-/// Alembic migrations) query this surface to round-trip DOMAIN
-/// declarations across the dump/restore cycle.
-///
-/// PG-canonical columns (SQL-standard):
-///   * domain_catalog / domain_schema / domain_name
-///   * data_type — PG-canonical type name of the base
-///   * udt_catalog / udt_schema / udt_name — underlying type
-///   * domain_default — DEFAULT expression text (NULL if none)
-///   * is_nullable — 'YES' / 'NO'
-pub(crate) fn synth_information_schema_domains(
-    cat: &Catalog,
-) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("domain_catalog", DataType::Text, false),
-        ColumnSchema::new("domain_schema", DataType::Text, false),
-        ColumnSchema::new("domain_name", DataType::Text, false),
-        ColumnSchema::new("data_type", DataType::Text, false),
-        ColumnSchema::new("udt_catalog", DataType::Text, false),
-        ColumnSchema::new("udt_schema", DataType::Text, false),
-        ColumnSchema::new("udt_name", DataType::Text, false),
-        ColumnSchema::new("domain_default", DataType::Text, true),
-        ColumnSchema::new("is_nullable", DataType::Text, false),
-    ];
-    let rows: Vec<Row<'static>> = cat
-        .domain_types()
-        .values()
-        .map(|def| {
-            let base_name = pg_data_type_text(def.base_type);
-            Row::new(alloc::vec![
-                Value::text("spg"),
-                Value::text("public"),
-                Value::text(def.name.clone()),
-                Value::text(base_name.clone()),
-                Value::text("spg"),
-                Value::text("pg_catalog"),
-                Value::text(base_name),
-                def.default
-                    .as_ref()
-                    .map(|s| Value::text(s.clone()))
-                    .unwrap_or(Value::Null),
-                Value::text(if def.nullable { "YES" } else { "NO" }),
-            ])
-        })
-        .collect();
-    (schema, rows)
-}
-
 /// v7.37.24 (24.1) — synthesise `pg_catalog.pg_enum`. One row
 /// per (enum_type, label) pair. Tools targeting PG (sqlx ENUM
 /// codec, ORM enum mappers, pg_dump's `--enum-by-label` query)
@@ -4503,6 +4454,10 @@ const PG_SCALAR_TYPES: &[(i64, &str, i16, &str, &str, i64, i64)] = &[
 /// [`pg_atttypmod`] of a column, with a time type's precision and an interval's fields.
 #[must_use]
 pub fn column_atttypmod(col: &ColumnSchema) -> i32 {
+    // a domain's column has the domain's type, which takes no modifier
+    if col.user_domain_type.is_some() {
+        return -1;
+    }
     if let Some(t) = crate::eval::cast::interval::column_typmod(col) {
         return t.typmod();
     }
@@ -5425,6 +5380,10 @@ pub(crate) fn synth_pg_type(
             ("typalign", char1(align)),
             ("typstorage", char1(storage)),
             ("typnotnull", Value::Bool(def.is_some_and(|d| !d.nullable))),
+            (
+                "typtypmod",
+                Value::Int(def.map_or(-1, crate::ddl::domain_type::typmod)),
+            ),
         ] {
             r.values[schema
                 .iter()
@@ -5435,7 +5394,7 @@ pub(crate) fn synth_pg_type(
         if let Some(i) = schema.iter().position(|c| c.name == "typcollation")
             && let Some(slot) = r.values.get_mut(i)
         {
-            let own = def.and_then(|d| crate::ddl::domain_collation::oid(cat, d));
+            let own = def.and_then(|d| crate::ddl::domain_type::oid(cat, d));
             *slot = Value::BigInt(own.unwrap_or_else(|| type_collation(base)));
         }
         // found by name: a counted index once landed on `typmodout`
@@ -5472,7 +5431,7 @@ fn type_collation_of_oid(cat: &Catalog, oid: i64) -> i64 {
     if let Some(d) =
         (domains.iter().find(|(_, o)| *o == oid)).and_then(|(n, _)| cat.domain_types().get(n))
     {
-        let own = crate::ddl::domain_collation::oid(cat, d);
+        let own = crate::ddl::domain_type::oid(cat, d);
         return own.unwrap_or_else(|| pg_type_oid_for_domain_base(d).map_or(0, type_collation));
     }
     type_collation(oid)

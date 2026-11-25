@@ -21,7 +21,7 @@ mod comments;
 mod conversions;
 mod databases;
 mod declared_columns;
-mod domain_collations;
+mod domain_modifiers;
 mod elem_array;
 mod elem_lens;
 mod estimates;
@@ -1741,16 +1741,14 @@ pub struct ColumnSchema {
     /// cell value against this list. Variant ORDER is preserved
     /// (MySQL uses it for `ORDER BY col`). Sparse: only ENUM columns land in the catalog appendix.
     /// Persisted in catalog FILE_VERSION 41+; older catalogs
-    /// deserialise with None — preserves silent-drop behaviour
-    /// for snapshots written before P0-36.
+    /// deserialise with None — preserves silent-drop behaviour for snapshots written before P0-36.
     pub inline_enum_variants: Option<Vec<String>>,
     /// v7.17.0 Phase 3.P0-37 — MySQL inline `SET('a','b','c')`
     /// variant list. Storage is TEXT (canonical comma-joined in
     /// definition order, de-duplicated). INSERT/UPDATE validates
     /// every comma-separated token against this list. Sparse:
     /// only SET columns land in the catalog appendix.
-    /// Persisted in catalog FILE_VERSION 42+; older catalogs
-    /// deserialise with None.
+    /// Persisted in catalog FILE_VERSION 42+; older catalogs deserialise with None.
     pub inline_set_variants: Option<Vec<String>>,
     /// v7.37.7(sentori Epic 3 P1)— `GENERATED ALWAYS AS (<expr>)
     /// STORED` computed-column source. When `Some`, INSERT / UPDATE
@@ -1759,8 +1757,7 @@ pub struct ColumnSchema {
     /// user-supplied value, matching PG's stored-generated-column
     /// semantics. `None` (the default) preserves the regular
     /// "column value is whatever the caller passed" path.
-    /// Persisted in catalog FILE_VERSION 50+; older catalogs
-    /// deserialise with None.
+    /// Persisted in catalog FILE_VERSION 50+; older catalogs deserialise with None.
     pub generated_stored_expr: Option<String>,
     /// v7.38 (read01) — the identity flavour, when the column is one.
     ///
@@ -1789,8 +1786,7 @@ pub struct ColumnSchema {
     /// this floor lifts the next allocated value to at least `n`
     /// (`max(max+1, n)`) — exactly what a dump-restore RESTART needs, and
     /// safer than PG for a backward RESTART (no duplicate-key landmine).
-    /// Persisted in the FILE_VERSION 73+ sparse appendix; older catalogs
-    /// deserialise with None.
+    /// Persisted in the FILE_VERSION 73+ sparse appendix; older catalogs deserialise with None.
     pub auto_restart: Option<i64>,
     /// v7.39 (read01 round 78) — this column is the ONLY column of a FROM item
     /// that calls a function returning a BASE type, so the item's row type IS
@@ -1830,8 +1826,7 @@ pub struct ColumnSchema {
     /// `attislocal` on an inherited column): a parent's `DROP COLUMN`
     /// leaves it. A column no parent has is the table's own regardless.
     pub declared_locally: bool,
-    /// Likewise for the column's NOT NULL: a parent's `DROP NOT NULL`
-    /// leaves it.
+    /// Likewise for the column's NOT NULL: a parent's `DROP NOT NULL` leaves it.
     pub not_null_declared_locally: bool,
     /// The NOT NULL constraint's name once it no longer follows from the
     /// table, the column and its parents (PG keeps a constraint's name
@@ -1839,8 +1834,7 @@ pub struct ColumnSchema {
     pub not_null_name: Option<String>,
     /// `NOT NULL NO INHERIT`: the constraint is this table's alone.
     pub not_null_no_inherit: bool,
-    /// `ALTER COLUMN … SET STATISTICS n` (`attstattarget`); `None` is the
-    /// default.
+    /// `ALTER COLUMN … SET STATISTICS n` (`attstattarget`); `None` is the default.
     pub stattarget: Option<i16>,
     /// A result column that is an anonymous record (`ROW(...)`): each
     /// field's type oid as a client is told it, and its values' type.
@@ -1860,8 +1854,7 @@ pub struct ColumnSchema {
 ///                 there first). Non-ASCII bytes
 ///                 still compare byte-wise; full ICU folding is
 ///                 out of v7.17 scope.
-/// New variants append at the end — older catalogs read missing
-/// columns as `Binary`.
+/// New variants append at the end — older catalogs read missing columns as `Binary`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Collation {
     Binary,
@@ -1883,8 +1876,7 @@ pub enum MysqlIntWidth {
     /// MySQL `SMALLINT UNSIGNED` — 0..65535. Storage widened to i32 (a
     /// signed SMALLINT keeps `DataType::SmallInt` and carries no marker).
     Small,
-    /// MySQL `MEDIUMINT` — signed -8388608..8388607, unsigned 0..16777215.
-    /// Storage i32.
+    /// MySQL `MEDIUMINT` — signed -8388608..8388607, unsigned 0..16777215. Storage i32.
     Medium,
     /// MySQL `INT UNSIGNED` — 0..4294967295. Storage widened to i64 (a
     /// signed INT keeps `DataType::Int` and carries no marker).
@@ -5902,6 +5894,11 @@ pub struct DomainDef {
     pub base_domain: Option<String>,
     /// The COLLATE it declares, or the one of the domain it is over.
     pub collation: Option<String>,
+    /// What its type declares beyond the base type, or what the domain it is over does: a time
+    /// type's precision, an interval's fields, a `char(n)[]`'s element length.
+    pub time_precision: Option<u8>,
+    pub interval_fields: Option<spg_sql::interval_typmod::IntervalFields>,
+    pub elem_len: Option<u32>,
 }
 
 /// v7.17.0 Phase 1.4 — catalogued user-defined ENUM type. The
@@ -9347,7 +9344,7 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// RANGE child's bound for each key column; v138 the distance an HNSW graph is built with;
 /// v139 a MySQL BINARY / VARBINARY column's length; v140 the fields an interval column keeps;
 /// v141 the temporary namespaces sessions have used; v142 the INCLUDE columns of a key;
-/// v143 arrays of vector, halfvec and hstore (element tags 6–8); v144 a domain's collation.
+/// v143 arrays of vector, halfvec and hstore (element tags 6–8); v144 a domain's collation and type modifiers.
 const FILE_VERSION: u8 = 144;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
@@ -10990,7 +10987,7 @@ impl Catalog {
             self.write_temp_slots(&mut out);
         }
         if version >= 144 {
-            self.write_domain_collations(&mut out);
+            self.write_domain_modifiers(&mut out);
         }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
@@ -11314,6 +11311,9 @@ impl Catalog {
                         checks,
                         base_domain,
                         collation: None,
+                        time_precision: None,
+                        interval_fields: None,
+                        elem_len: None,
                     },
                 );
             }
@@ -11668,7 +11668,7 @@ impl Catalog {
             cat.read_temp_slots(&mut cur)?;
         }
         if version >= 144 {
-            cat.read_domain_collations(&mut cur)?;
+            cat.read_domain_modifiers(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

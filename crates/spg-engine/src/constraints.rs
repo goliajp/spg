@@ -3283,16 +3283,16 @@ pub(crate) fn enforce_not_null(
     let cols = &table.schema().columns;
     for row in rows {
         for (val, col) in row.iter().zip(cols) {
-            if val.is_null() && !col.nullable {
-                // a NOT NULL from the column's domain words it as the domain's
-                if let Some(dname) = &col.user_domain_type
-                    && catalog
-                        .domain_types()
-                        .get(dname)
-                        .is_some_and(|d| !d.nullable)
-                {
-                    return Err(EngineError::Unsupported(domain_null_error(catalog, dname)));
-                }
+            if !val.is_null() {
+                continue;
+            }
+            // the column's domain refuses a NULL first, as it is checked when the value is cast
+            if let Some(dname) = &col.user_domain_type
+                && crate::ddl::domain_type::column_refuses_null(catalog, col)
+            {
+                return Err(EngineError::Unsupported(domain_null_error(catalog, dname)));
+            }
+            if !col.nullable {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "null value in column \"{}\" of relation \"{rel}\" \
                      violates not-null constraint DETAIL: Failing row contains ({}).",

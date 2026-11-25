@@ -37,7 +37,7 @@ pub(super) fn collation_for(arg: &Expr, ctx: &EvalContext<'_>) -> Value<'static>
         (Some(_), Some(engine)) => engine.collation_shown(kept),
         _ => shown(kept),
     };
-    let domain = |n: &str| crate::ddl::domain_collation::of_cast(ctx.catalog, n, &made);
+    let domain = |n: &str| crate::ddl::domain_type::of_cast(ctx.catalog, n, &made);
     let derived = crate::collate_derive::derive_in(arg, &resolve, &domain);
     match (&derived, arg) {
         (crate::collate_derive::Derived::Explicit(n), _) => Value::text(shown(n)),
