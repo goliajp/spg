@@ -10,6 +10,7 @@ use spg_sql::ast::{BinOp, CastTarget, ColumnName, Expr, Literal};
 use spg_storage::{ColumnSchema, Row, Value};
 
 pub(crate) mod arity;
+mod coalesce_hint;
 pub(crate) mod hstore_ops;
 pub(crate) mod hstore_record;
 pub(crate) mod hstore_untyped;
@@ -4142,8 +4143,8 @@ fn eval_function_call_positional(
             return Ok(widen_value_to(result, t));
         }
         if matches!(result, Value::Text(_)) {
-            if let Some(target) = args.iter().find_map(coalesce_type_hint) {
-                return cast_to_hint(result, &target, row, ctx);
+            if let Some(target) = args.iter().find_map(coalesce_hint::coalesce_type_hint) {
+                return coalesce_hint::cast_to_hint(result, &target, row, ctx);
             }
         }
         // v7.38 (read01) — otherwise widen the picked value to the PG
@@ -4431,7 +4432,7 @@ fn eval_case_arm(
         .iter()
         .map(|(_, t)| t)
         .chain(else_branch.iter().map(|b| b.as_ref()))
-        .find_map(coalesce_type_hint);
+        .find_map(coalesce_hint::coalesce_type_hint);
     // v7.38 (read01) — the CASE result is PG's common type of every THEN/ELSE branch, so a taken
     // integer branch is widened to numeric when a sibling branch is numeric (and `pg_typeof` /
     // downstream division match PG). Only one branch is evaluated, so the type must come from the
@@ -4443,7 +4444,7 @@ fn eval_case_arm(
     let common = crate::describe::sibling_type::runtime(arms, ctx.columns);
     let coerce = |v: Value<'static>| -> Result<Value<'static>, EvalError> {
         let v = match (&v, &case_hint) {
-            (Value::Text(_), Some(target)) => cast_to_hint(v, target, row, ctx)?,
+            (Value::Text(_), Some(target)) => coalesce_hint::cast_to_hint(v, target, row, ctx)?,
             _ => v,
         };
         Ok(match common {
@@ -5376,39 +5377,6 @@ pub fn eval_expr(
             branches,
             else_branch,
         } => eval_case_arm(operand, branches, else_branch, row, ctx),
-    }
-}
-
-/// The COALESCE result-type hint: a sibling branch's non-Text cast
-/// target, the first found, as PG's common-type resolution picks it; a
-/// user type (an enum's label) through the catalog. A domain's branches
-/// resolve to its base type, so its checks do not run.
-fn cast_to_hint(
-    v: Value<'static>,
-    target: &CastTarget,
-    row: &Row<'static>,
-    ctx: &EvalContext<'_>,
-) -> Result<Value<'static>, EvalError> {
-    let Value::Text(t) = v else {
-        return cast::cast_value(v, target.clone());
-    };
-    if let (CastTarget::Named(n), Some(cat)) = (target, ctx.catalog)
-        && cat
-            .user_type_key(n)
-            .is_some_and(|k| cat.domain_types().contains_key(&k))
-    {
-        return Ok(Value::Text(t));
-    }
-    let lit = Expr::Literal(spg_sql::ast::Literal::String(alloc::string::String::from(
-        &*t,
-    )));
-    eval_cast_arm(&lit, target, row, ctx)
-}
-
-fn coalesce_type_hint(e: &Expr) -> Option<CastTarget> {
-    match e {
-        Expr::Cast { target, .. } if !matches!(target, CastTarget::Text) => Some(target.clone()),
-        _ => None,
     }
 }
 
@@ -6492,7 +6460,8 @@ pub(crate) fn unify_branch_types_static<'e>(
             }
         }
     }
-    let Some(target) = resolved else {
+    // an untyped branch takes the type without its modifier: `'xyz'` beside a varchar(2) fits
+    let Some(target) = resolved.map(crate::describe::sibling_type::for_untyped) else {
         return Ok(());
     };
     if matches!(target, DataType::Text) {
@@ -6564,8 +6533,9 @@ pub(crate) fn unify_construct_values(
             }
         }
     }
-    // Untyped literals adopt that type; a failure names the value, as PG does.
-    let Some(target) = resolved else {
+    // Untyped literals adopt that type, without its modifier (`'bb'` beside a char(3) is not
+    // padded); a failure names the value, as PG does.
+    let Some(target) = resolved.map(crate::describe::sibling_type::for_untyped) else {
         return Ok(());
     };
     if matches!(target, DataType::Text) {

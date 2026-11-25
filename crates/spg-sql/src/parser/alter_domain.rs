@@ -73,7 +73,7 @@ impl Parser {
                     Some(from) => {
                         self.expect_to()?;
                         let to = self.expect_ident_like()?;
-                        A::RenameConstraint { from, to }
+                        A::RenameConstraint(from, to)
                     }
                     None => {
                         self.expect_to()?;

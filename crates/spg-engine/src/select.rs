@@ -3056,14 +3056,18 @@ impl Engine {
                         }
                     }
                     // One side is an untyped literal: it takes the other's
-                    // type, and failing to convert is the error PG reports.
+                    // type, without its modifier as the result's is, and
+                    // failing to convert is the error PG reports.
                     (true, false) => {
-                        coerce_branch_column(&mut rows, i, pt, &columns[i].name)?;
-                        columns[i].ty = pt;
+                        let to = crate::describe::sibling_type::for_untyped(pt);
+                        coerce_branch_column(&mut rows, i, to, &columns[i].name)?;
+                        columns[i].ty = crate::describe::sibling_type::without_modifier(pt);
                         head_unknown[i] = false;
                     }
                     (false, true) => {
-                        coerce_branch_column(&mut peer_rows, i, ht, &columns[i].name)?;
+                        let to = crate::describe::sibling_type::for_untyped(ht);
+                        coerce_branch_column(&mut peer_rows, i, to, &columns[i].name)?;
+                        columns[i].ty = crate::describe::sibling_type::without_modifier(ht);
                     }
                     // Both untyped — nothing to resolve against yet.
                     (true, true) => {}
@@ -3578,8 +3582,7 @@ impl Engine {
         // `UNNEST(arr) AS p(col_name)` column-list aliasing:
         // entries map positionally over the value columns. Without
         // the column list, a single column falls back to the table
-        // alias (pre-v7.13.2 behaviour); multi-arg columns default
-        // to PG's `unnest`.
+        // alias (pre-v7.13.2 behaviour); multi-arg columns default to PG's `unnest`.
         let n_vals = dtypes.len();
         let mut schema_cols: alloc::vec::Vec<ColumnSchema> = dtypes
             .iter()
@@ -3635,8 +3638,7 @@ impl Engine {
         // `EvalContext::new` drops it and every catalog-dependent cast
         // (regclass / enum / composite / domain) silently degrades.
         let scan_ctx = self.ev_ctx(&schema_cols, Some(&alias));
-        // Apply WHERE.
-        // without grouping or a set-returning item the WHERE runs row by row
+        // Apply WHERE. without grouping or a set-returning item the WHERE runs row by row
         // with the projection, as PG interleaves them
         let fused = fuses_where(self, stmt);
         let mut filtered: alloc::vec::Vec<Row<'static>> = match &stmt.where_ {
@@ -3656,12 +3658,10 @@ impl Engine {
         // v7.17.0 Phase 3.P0-48 — aggregate dispatch over the
         // unnest source. Same routing the relational scan path
         // already takes — without it `SELECT COUNT(*) FROM
-        // unnest(ARRAY[…])` either errored at projection time or
-        // returned the wrong shape.
+        // unnest(ARRAY[…])` either errored at projection time or returned the wrong shape.
         if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             // v7.29 — a per-query memo so correlated scalar
-            // subqueries batch-evaluate once (group map) instead of
-            // executing per group.
+            // subqueries batch-evaluate once (group map) instead of executing per group.
             let agg_memo = core::cell::RefCell::new(memoize::MemoizeCache::default());
             let agg_correlated = |e: &Expr, r: &Row<'static>, c: &EvalContext<'_>| {
                 self.eval_expr_with_correlated(e, r, c, cancel, Some(&mut agg_memo.borrow_mut()))

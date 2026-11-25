@@ -20,8 +20,7 @@ use crate::numeric::{
 
 /// PostgreSQL's pseudo-types, canonically spelled; `any` is a reserved
 /// word, so only its quoted spelling names it. A column cannot have one:
-/// PG refuses that as an invalid table definition (42P16), not as an
-/// undefined type.
+/// PG refuses that as an invalid table definition (42P16), not as an undefined type.
 pub(crate) fn pseudo_type(name: &str) -> Option<&'static str> {
     PSEUDO_TYPES
         .iter()
@@ -483,8 +482,7 @@ pub(crate) fn decode_text_array_literal(
 
 /// v7.10.11 — encode a TEXT[] back into the PG external array
 /// form. NULL elements become the literal `NULL`; elements
-/// containing commas, quotes, backslashes, or braces are
-/// double-quoted with `\\` / `\"` escapes.
+/// containing commas, quotes, backslashes, or braces are double-quoted with `\\` / `\"` escapes.
 pub(crate) fn encode_text_array(items: &[Option<alloc::string::String>]) -> alloc::string::String {
     let mut out = alloc::string::String::with_capacity(2 + items.len() * 8);
     out.push('{');
@@ -748,8 +746,7 @@ pub fn format_text_2d_text_pub(
 }
 
 /// v7.39 (read01 round 75) — `bool[][]` external form. A BOOL element prints as
-/// `t` / `f` INSIDE an array (and `true` / `false` outside it) — the whole reason
-/// this type exists.
+/// `t` / `f` INSIDE an array (and `true` / `false` outside it) — the whole reason this type exists.
 #[must_use]
 pub fn format_bool_2d_text_pub(rows: &[Vec<Option<bool>>]) -> alloc::string::String {
     use core::fmt::Write as _;
@@ -2277,9 +2274,10 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         owned.push_str("_array");
         return type_name_to_data_type_lower(&owned);
     }
-    // `vector(3)[]`: an array of vectors, each element's dimension checked where it is assigned
-    if let Some((head, _)) = n.strip_suffix("_array").and_then(|e| e.split_once('('))
-        && matches!(head.trim(), "vector" | "halfvec")
+    // `vector(3)[]`, `char(2)[]`: an array of the type, each element's modifier applied where
+    // it is assigned
+    if let Some((head, rest)) = n.strip_suffix("_array").and_then(|e| e.split_once('('))
+        && rest.ends_with(')')
     {
         return type_name_to_data_type_lower(&alloc::format!("{}_array", head.trim()));
     }
@@ -2431,6 +2429,7 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "vector_array" => DataType::ElemArray(spg_storage::ArrayElem::Vector),
         "halfvec_array" => DataType::ElemArray(spg_storage::ArrayElem::Halfvec),
         "hstore_array" => DataType::ElemArray(spg_storage::ArrayElem::Hstore),
+        "char1_array" | "\"char\"_array" => DataType::ElemArray(spg_storage::ArrayElem::Char),
         "char_array" | "bpchar_array" | "character_array" => DataType::CharArray,
         "text_array" => DataType::TextArray,
         "date_array" => DataType::DateArray,
@@ -2563,6 +2562,7 @@ pub(crate) fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
         ColumnTypeName::BitArray => DataType::ElemArray(spg_storage::ArrayElem::Bit),
         ColumnTypeName::VarbitArray => DataType::ElemArray(spg_storage::ArrayElem::Varbit),
         ColumnTypeName::NameArray => DataType::ElemArray(spg_storage::ArrayElem::Name),
+        ColumnTypeName::Char1Array => DataType::ElemArray(spg_storage::ArrayElem::Char),
         ColumnTypeName::VectorArray(SqlVecEncoding::F16) => {
             DataType::ElemArray(spg_storage::ArrayElem::Halfvec)
         }

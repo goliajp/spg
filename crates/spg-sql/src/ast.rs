@@ -1212,10 +1212,8 @@ pub enum AlterDomainAction {
     },
     AddNotNull(Option<String>),
     ValidateConstraint(String),
-    RenameConstraint {
-        from: String,
-        to: String,
-    },
+    /// `RENAME CONSTRAINT <from> TO <to>`.
+    RenameConstraint(String, String),
     DropConstraint {
         name: String,
         if_exists: bool,
@@ -3230,6 +3228,7 @@ pub enum ColumnTypeName {
     VarbitArray,
     /// 9.2.0 — `name[]`
     NameArray,
+    Char1Array,
     /// 9.2.0 — `vector[]` / `halfvec[]`; a dimension is the element length.
     VectorArray(VecEncoding),
     /// 9.2.0 — `hstore[]`
@@ -3358,6 +3357,7 @@ impl fmt::Display for ColumnTypeName {
             Self::BitArray => f.write_str("BIT[]"),
             Self::VarbitArray => f.write_str("BIT VARYING[]"),
             Self::NameArray => f.write_str("NAME[]"),
+            Self::Char1Array => f.write_str("\"char\"[]"),
             Self::VectorArray(VecEncoding::F16) => f.write_str("HALFVEC[]"),
             Self::VectorArray(_) => f.write_str("VECTOR[]"),
             Self::HstoreArray => f.write_str("HSTORE[]"),
@@ -6439,7 +6439,7 @@ impl fmt::Display for Statement {
                         None => f.write_str("ADD NOT NULL"),
                     },
                     D::ValidateConstraint(cn) => write!(f, "VALIDATE CONSTRAINT {cn}"),
-                    D::RenameConstraint { from, to } => {
+                    D::RenameConstraint(from, to) => {
                         write!(f, "RENAME CONSTRAINT {from} TO {to}")
                     }
                     D::DropConstraint { name, if_exists } => {

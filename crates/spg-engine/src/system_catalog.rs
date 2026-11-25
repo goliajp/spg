@@ -900,6 +900,7 @@ pub(crate) fn udt_name_for(col: &ColumnSchema) -> &'static str {
             spg_storage::ArrayElem::Vector => "_vector",
             spg_storage::ArrayElem::Halfvec => "_halfvec",
             spg_storage::ArrayElem::Hstore => "_hstore",
+            spg_storage::ArrayElem::Char => "_char",
         },
         DataType::XmlArray => "_xml",
         DataType::UuidArray => "_uuid",
@@ -1035,8 +1036,7 @@ pub(crate) fn synth_information_schema_tables(
             Value::text("spg"),
             Value::text("information_schema"),
             Value::text(name),
-            // Every one of them is a VIEW on PostgreSQL, including the
-            // four `_pg_*` helpers.
+            // Every one of them is a VIEW on PostgreSQL, including the four `_pg_*` helpers.
             Value::text("VIEW"),
             Value::Null,
             Value::Null,

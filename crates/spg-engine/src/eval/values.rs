@@ -154,8 +154,7 @@ pub(super) fn value_to_f64(v: &Value) -> Option<f64> {
 
 /// PG-style equality for nullif. Handles cross-numeric-width
 /// comparison (Int vs BigInt vs SmallInt vs Float vs Numeric);
-/// text matches text exactly; everything else uses derived
-/// PartialEq.
+/// text matches text exactly; everything else uses derived PartialEq.
 pub(super) fn values_equal_for_nullif(a: &Value, b: &Value) -> bool {
     // Same-type fast path.
     if a == b {
@@ -298,8 +297,7 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
         // v4.9: JSON renders identically to Text — both are raw UTF-8.
         Value::Text(s) | Value::Json(s) => s.to_string(),
         Value::Bool(b) => (if *b { "true" } else { "false" }).into(),
-        // v7.38 (read01, T3.C3) — arbitrary-precision NUMERIC renders its exact
-        // decimal string.
+        // v7.38 (read01, T3.C3) — arbitrary-precision NUMERIC renders its exact decimal string.
         Value::NumericBig(b) => b.to_decimal_str(),
         // v7.38 (read01, T9) — PG record_out: `(f1,f2,...)`, NULL fields empty,
         // fields with special characters double-quoted (`\` and `"` escaped).
@@ -894,6 +892,8 @@ pub(crate) fn homogeneous_typed_array(vals: &[Value<'static>]) -> Option<Value<'
             Some(text_elements(spg_storage::ArrayElem::Cidr, vals))
         }
         Value::Macaddr(_) => Some(text_elements(spg_storage::ArrayElem::Macaddr, vals)),
+        Value::BpChar(_) => collect!(CharArray, Value::BpChar(s) => s.to_string()),
+        Value::Char1(_) => Some(text_elements(spg_storage::ArrayElem::Char, vals)),
         Value::Macaddr8(_) => Some(text_elements(spg_storage::ArrayElem::Macaddr8, vals)),
         Value::Inet { .. } | Value::Cidr { .. } => {
             let mut out = alloc::vec::Vec::with_capacity(vals.len());

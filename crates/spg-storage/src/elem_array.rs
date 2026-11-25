@@ -1,5 +1,5 @@
 //! Arrays whose elements are kept as their type's text: `cidr[]`,
-//! `macaddr[]`, `macaddr8[]`, `bit[]`, `bit varying[]`, `name[]`. Each element is the
+//! `macaddr[]`, `macaddr8[]`, `bit[]`, `bit varying[]`, `name[]`, `"char"[]`. Each element is the
 //! element type's own output form, checked by that type on the way in.
 
 use crate::DataType;
@@ -20,11 +20,13 @@ pub enum ArrayElem {
     Vector,
     Halfvec,
     Hstore,
+    /// The one-byte `"char"`.
+    Char,
 }
 
 impl ArrayElem {
     /// Every element type, in tag order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Cidr,
         Self::Macaddr,
         Self::Macaddr8,
@@ -34,6 +36,7 @@ impl ArrayElem {
         Self::Vector,
         Self::Halfvec,
         Self::Hstore,
+        Self::Char,
     ];
 
     /// The element's scalar type, unconstrained in length.
@@ -55,6 +58,7 @@ impl ArrayElem {
                 encoding: crate::VecEncoding::F16,
             },
             Self::Hstore => DataType::Hstore,
+            Self::Char => DataType::Char1,
         }
     }
 
@@ -74,6 +78,7 @@ impl ArrayElem {
             } => Self::Halfvec,
             DataType::Vector { .. } => Self::Vector,
             DataType::Hstore => Self::Hstore,
+            DataType::Char1 => Self::Char,
             _ => return None,
         })
     }
@@ -91,6 +96,7 @@ impl ArrayElem {
             Self::Vector => "vector",
             Self::Halfvec => "halfvec",
             Self::Hstore => "hstore",
+            Self::Char => "\"char\"",
         }
     }
 
@@ -107,6 +113,7 @@ impl ArrayElem {
             Self::Vector => "vector[]",
             Self::Halfvec => "halfvec[]",
             Self::Hstore => "hstore[]",
+            Self::Char => "\"char\"[]",
         }
     }
 
@@ -121,6 +128,7 @@ impl ArrayElem {
             Self::Varbit => 1563,
             Self::Name => 1003,
             Self::Vector | Self::Halfvec | Self::Hstore => 1009,
+            Self::Char => 1002,
         }
     }
 
@@ -135,6 +143,7 @@ impl ArrayElem {
             Self::Varbit => 1562,
             Self::Name => 19,
             Self::Vector | Self::Halfvec | Self::Hstore => 25,
+            Self::Char => 18,
         }
     }
 
@@ -151,6 +160,7 @@ impl ArrayElem {
             Self::Vector => 6,
             Self::Halfvec => 7,
             Self::Hstore => 8,
+            Self::Char => 9,
         }
     }
 

@@ -6114,8 +6114,7 @@ impl Parser {
         };
         // BEGIN keyword (PL/pgSQL — distinct from the SQL
         // `BEGIN` transaction-start, but we can reuse the
-        // reserved Token::Begin since the body is a separate
-        // lex/parse context).
+        // reserved Token::Begin since the body is a separate lex/parse context).
         if !matches!(self.peek(), Token::Begin) {
             return Err(self.err(alloc::format!(
                 "expected BEGIN at start of plpgsql block, got {:?}",
@@ -15680,6 +15679,7 @@ impl Parser {
                     ColumnTypeName::VarbitArray
                 }
                 ColumnTypeName::Name => ColumnTypeName::NameArray,
+                ColumnTypeName::Char1 => ColumnTypeName::Char1Array,
                 ColumnTypeName::Vector { dim, encoding } => {
                     self.elem_len = (dim > 0).then_some(dim);
                     ColumnTypeName::VectorArray(encoding)

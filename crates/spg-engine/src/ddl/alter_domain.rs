@@ -39,7 +39,7 @@ impl Engine {
                 name: cname,
                 if_exists,
             } => domain_constraint_dropped(def, &cname, if_exists)?,
-            A::RenameConstraint { from, to } => Some(domain_constraint_renamed(def, &from, to)?),
+            A::RenameConstraint(from, to) => Some(domain_constraint_renamed(def, &from, to)?),
             A::SetDefault(e) => {
                 let default = crate::default_text::deparse_default(&e, def.base_type);
                 return self.domain_default_set(DomainDef { default, ..def });

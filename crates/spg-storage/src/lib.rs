@@ -9339,7 +9339,7 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// RANGE child's bound for each key column; v138 the distance an HNSW graph is built with;
 /// v139 a MySQL BINARY / VARBINARY column's length; v140 the fields an interval column keeps;
 /// v141 the temporary namespaces sessions have used; v142 the INCLUDE columns of a key;
-/// v143 arrays of vector, halfvec and hstore (element tags 6–8); v144 a domain's collation and type modifiers.
+/// v143 arrays of vector, halfvec and hstore (element tags 6–8); v144 a domain's collation and type modifiers, and arrays of "char" (element tag 9).
 const FILE_VERSION: u8 = 144;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.

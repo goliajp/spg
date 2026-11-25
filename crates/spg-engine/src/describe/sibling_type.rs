@@ -83,10 +83,20 @@ pub(super) fn shape_of<'e>(
     })
 }
 
-fn without_modifier(t: DataType) -> DataType {
+/// The type an untyped sibling is read as: [`without_modifier`], a bit string of any length.
+pub(crate) fn for_untyped(t: DataType) -> DataType {
+    match without_modifier(t) {
+        DataType::Bit(_) => DataType::BitVarying(0),
+        t => t,
+    }
+}
+
+pub(crate) fn without_modifier(t: DataType) -> DataType {
     match t {
         DataType::Varchar(_) => DataType::Varchar(0),
         DataType::Char(_) => DataType::Char(0),
+        DataType::Bit(_) => DataType::Bit(0),
+        DataType::BitVarying(_) => DataType::BitVarying(0),
         DataType::Numeric { .. } => DataType::Numeric {
             precision: 0,
             scale: 0,
