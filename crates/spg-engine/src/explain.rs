@@ -2,6 +2,7 @@
 //! human-readable lines, annotate row estimates, and suggest missing
 //! indexes. Split out of `lib.rs` (v7.32 engine modularisation).
 
+mod function_cost;
 mod join_filters;
 
 use alloc::string::String;
@@ -1410,7 +1411,9 @@ fn build_plan_tree(stmt: &SelectStatement, engine: &Engine) -> PlanNode {
             let item_plan = |t: &spg_sql::ast::TableRef, f: Option<&Expr>| {
                 join_filters::item_plan(engine, t, f, &cte_names)
             };
+            let function = join_filters::function_scan(engine, &from.primary, None).is_some();
             let mut left = match from.primary.lateral_subquery {
+                _ if function => item_plan(&from.primary, split.items[0].as_ref()),
                 Some(_) => item_plan(&from.primary, split.items[0].as_ref()),
                 None => scan_node(
                     engine,
@@ -2234,17 +2237,14 @@ fn yaml_scalar(s: &str) -> alloc::string::String {
     json_string_lit(s)
 }
 
-/// v7.40.11 — the SHAPE `EXPLAIN` answers with, read by the executor
-/// and by Describe.
+/// v7.40.11 — the SHAPE `EXPLAIN` answers with, read by the executor and by Describe.
 ///
 /// Describe answered no columns for EXPLAIN, so over the extended
 /// protocol the rows arrived with no RowDescription in front of them —
-/// psql: `server sent data ("D" message) without prior row description
-/// ("T" message)`.
+/// psql: `server sent data ("D" message) without prior row description ("T" message)`.
 ///
 /// The type follows the FORMAT, which is how a client knows to parse
-/// the payload rather than print it. Measured on PostgreSQL 18.6 with
-/// `\gdesc`:
+/// the payload rather than print it. Measured on PostgreSQL 18.6 with `\gdesc`:
 ///
 /// ```text
 ///   EXPLAIN SELECT 1                  QUERY PLAN  text

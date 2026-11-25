@@ -783,6 +783,7 @@ mod script;
 mod sequence_options;
 mod set_list;
 mod subscription;
+mod written_function;
 pub use set_list::LISTS as LIST_PARAMETERS;
 mod signature;
 mod sql_syntax_calls;
@@ -6125,8 +6126,7 @@ impl Parser {
         let statements = self.parse_plpgsql_stmt_list_until_end()?;
         // v7.37.20 (20.10) — optional EXCEPTION clause between the
         // body's last statement and the trailing END. When present
-        // it's a series of `WHEN <cond> [OR <cond>]* THEN <body>`
-        // arms terminated by END.
+        // it's a series of `WHEN <cond> [OR <cond>]* THEN <body>` arms terminated by END.
         let exception_handlers = if matches!(
             self.peek(),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("exception")
@@ -6138,8 +6138,7 @@ impl Parser {
         };
         // 9.0.0 — the block's own END, with the optional end label
         // PostgreSQL checks against the block's. This used to be left
-        // for the caller, which was only possible while a block could
-        // not contain another one.
+        // for the caller, which was only possible while a block could not contain another one.
         if !matches!(
             self.peek(),
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("end")
@@ -6183,8 +6182,7 @@ impl Parser {
 
     /// 8.0.3 — one `EXCEPTION WHEN` condition: a condition name, or
     /// `SQLSTATE '<code>'`, which PG accepts for any five-character code.
-    /// The code form is carried as `sqlstate:<code>` so the matcher can
-    /// tell it from a name.
+    /// The code form is carried as `sqlstate:<code>` so the matcher can tell it from a name.
     fn parse_plpgsql_exception_condition(&mut self) -> Result<String, ParseError> {
         let name = self.expect_ident_like()?;
         if name.eq_ignore_ascii_case("sqlstate")
@@ -6203,8 +6201,7 @@ impl Parser {
     ) -> Result<Vec<crate::ast::ExceptionHandler>, ParseError> {
         let mut out: Vec<crate::ast::ExceptionHandler> = Vec::new();
         loop {
-            // Stop at END — the block-level trailing END LOOP / END;
-            // is handled by the caller.
+            // Stop at END — the block-level trailing END LOOP / END; is handled by the caller.
             if matches!(
                 self.peek(),
                 Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("end")
@@ -6239,8 +6236,7 @@ impl Parser {
 
     /// v7.12.6 — parse PL/pgSQL statements up to (and consuming)
     /// the terminating `END;` (or `END IF;` etc — handled by the
-    /// per-construct sub-parsers). Used by both the outer block
-    /// and the IF/ELSE branch bodies.
+    /// per-construct sub-parsers). Used by both the outer block and the IF/ELSE branch bodies.
     fn parse_plpgsql_stmt_list_until_end(&mut self) -> Result<Vec<PlPgSqlStmt>, ParseError> {
         let mut statements: Vec<PlPgSqlStmt> = Vec::new();
         loop {
@@ -6261,8 +6257,7 @@ impl Parser {
             ) {
                 return Ok(statements);
             }
-            // Otherwise: one statement, then expect `;` or
-            // a block-terminator keyword.
+            // Otherwise: one statement, then expect `;` or a block-terminator keyword.
             let stmt = self.parse_plpgsql_stmt()?;
             statements.push(stmt);
             match self.peek() {
@@ -6291,8 +6286,7 @@ impl Parser {
     /// 9.0.0 (A4b) — one statement of a body, with the LINE it was
     /// written on. PostgreSQL ends an error raised inside a body with
     /// `CONTEXT:  PL/pgSQL function <name> line N at <KIND>`, and the N
-    /// is the innermost statement's, so it is recorded per statement
-    /// rather than per block.
+    /// is the innermost statement's, so it is recorded per statement rather than per block.
     fn parse_plpgsql_stmt(&mut self) -> Result<PlPgSqlStmt, ParseError> {
         let start = self.pos;
         let line = self.line_of_token(self.pos);
@@ -6579,8 +6573,7 @@ impl Parser {
                 }
             }
         }
-        // Expect `END IF` (the END keyword is the one we're
-        // looking at right now).
+        // Expect `END IF` (the END keyword is the one we're looking at right now).
         let end_kw = self.expect_ident_like()?;
         if !end_kw.eq_ignore_ascii_case("end") {
             return Err(self.err(alloc::format!("expected END IF, got {end_kw:?}")));
@@ -6596,10 +6589,8 @@ impl Parser {
     }
 
     /// v7.12.6 — `RAISE { NOTICE | WARNING | INFO | LOG | DEBUG
-    /// | EXCEPTION } '<message>' [, args]*`. The `RAISE` keyword
-    /// is already consumed.
-    /// 9.0.0 — PostgreSQL's SQLSTATE shape: five characters, digits and
-    /// upper-case letters only.
+    /// | EXCEPTION } '<message>' [, args]*`. The `RAISE` keyword is already consumed.
+    /// 9.0.0 — PostgreSQL's SQLSTATE shape: five characters, digits and upper-case letters only.
     fn is_sqlstate_code_str(code: &str) -> bool {
         code.len() == 5
             && code
@@ -6713,8 +6704,7 @@ impl Parser {
                 self.advance();
                 match opt.as_str() {
                     // PG evaluates this one and classifies its TEXT, so
-                    // a bare identifier here is a column reference and
-                    // errors as one — measured.
+                    // a bare identifier here is a column reference and errors as one — measured.
                     "errcode" if errcode.is_none() => {
                         errcode = Some(crate::ast::RaiseErrcode::Value(self.parse_expr(0)?));
                     }
@@ -6799,8 +6789,7 @@ impl Parser {
                 self.advance();
                 return Ok(PlPgSqlStmtKind::Return(ReturnTarget::Null));
             }
-            // Bare `RETURN;` (no value) — treated as `RETURN NULL`
-            // per PL/pgSQL convention.
+            // Bare `RETURN;` (no value) — treated as `RETURN NULL` per PL/pgSQL convention.
             Token::Semicolon => {
                 return Ok(PlPgSqlStmtKind::Return(ReturnTarget::Null));
             }
@@ -6879,8 +6868,7 @@ impl Parser {
 
     /// v6.1.7 — `WAIT FOR WAL POSITION <pos> [WITH TIMEOUT <ms>]`.
     /// All keywords after `WAIT` are bare idents in v6.1.x; no
-    /// lexer churn. Both `<pos>` and `<ms>` are positive integers
-    /// that fit `u64`.
+    /// lexer churn. Both `<pos>` and `<ms>` are positive integers that fit `u64`.
     /// Parameter name in `SET <name>`. A GUC name may be dotted, but the
     /// qualifier is a *namespace* the app owns (`app.user_id`,
     /// `myapp.tenant` — the request-context / RLS pattern), NOT a schema
@@ -6954,8 +6942,7 @@ impl Parser {
             // variable and rejects it with error 1231 for every other
             // (both measured); PostgreSQL 18.6 rejects the token itself
             // with `syntax error at or near "NULL"`. So the token is
-            // admitted only for a MySQL session and the per-variable
-            // decision is the executor's.
+            // admitted only for a MySQL session and the per-variable decision is the executor's.
             Token::Null if self.mysql_dialect => Ok(crate::ast::SetValue::Null),
             Token::On => Ok(crate::ast::SetValue::Ident("on".to_string())),
             Token::True => Ok(crate::ast::SetValue::Ident("true".to_string())),
@@ -6963,8 +6950,7 @@ impl Parser {
             // v7.14.0 — MySQL session/user variable RHS
             // (e.g. `SET OLD_FOREIGN_KEY_CHECKS = @@FOREIGN_KEY_CHECKS`).
             // Wrap as Ident so the SET handler can record it; the
-            // engine treats `@VAR` / `@@VAR` values as opaque
-            // strings.
+            // engine treats `@VAR` / `@@VAR` values as opaque strings.
             Token::SessionVar(s) => Ok(crate::ast::SetValue::Ident(s)),
             // v7.14.0 — `SET sql_mode = 'NO_AUTO_VALUE_ON_ZERO,STRICT_TRANS_TABLES'`
             // is the common MySQL preamble shape. Allow a `+` or
@@ -7062,8 +7048,7 @@ impl Parser {
                 // v7.39 — READ ONLY | READ WRITE. The comment here used to
                 // read "parsed, not behaviorally honoured", and it was
                 // accurate: the clause was thrown away, so `BEGIN READ ONLY`
-                // opened an ordinary read-write transaction and accepted
-                // every write in it.
+                // opened an ordinary read-write transaction and accepted every write in it.
                 self.advance();
                 match self.peek().clone() {
                     Token::Ident(s) if s.eq_ignore_ascii_case("only") => {
@@ -7112,8 +7097,7 @@ impl Parser {
 
     fn parse_wait_after_keyword(&mut self) -> Result<Statement, ParseError> {
         // FOR is a v6.1.2-reserved keyword (Token::For). The
-        // other two are bare idents — they've never needed lexer
-        // support and we keep it that way.
+        // other two are bare idents — they've never needed lexer support and we keep it that way.
         if !matches!(self.peek(), Token::For) {
             return Err(self.err(format!("expected FOR after WAIT, got {:?}", self.peek())));
         }
@@ -7133,8 +7117,7 @@ impl Parser {
     }
 
     /// v6.1.7 helper — consume a `Token::Integer` and check it
-    /// fits `u64`. WAL positions and millisecond timeouts are
-    /// non-negative.
+    /// fits `u64`. WAL positions and millisecond timeouts are non-negative.
     fn expect_u64_literal(&mut self) -> Result<u64, ParseError> {
         match self.advance() {
             Token::Integer(n) if n >= 0 => Ok(n as u64),
@@ -7225,8 +7208,7 @@ impl Parser {
         } else {
             // `SET p = v` and PG's `SET p TO v` both. TO lexes as a
             // KEYWORD, so the ident-only check missed it and consumed
-            // the word itself as the value — the same trap as ALL, one
-            // clause over.
+            // the word itself as the value — the same trap as ALL, one clause over.
             if matches!(self.peek(), Token::Eq | Token::To) || self.peek_keyword_ident("to") {
                 self.advance();
             }
@@ -7266,8 +7248,7 @@ impl Parser {
                     self.advance();
                     password = self.expect_string_literal()?;
                 }
-                // PG accepts (and pg_dump emits) ENCRYPTED PASSWORD; the value
-                // is the same slot.
+                // PG accepts (and pg_dump emits) ENCRYPTED PASSWORD; the value is the same slot.
                 "encrypted" => {
                     self.advance();
                     self.expect_keyword_ident("password")?;
@@ -7316,8 +7297,7 @@ impl Parser {
 
     /// v7.39 (RLS) — `TO role [, role]*`; caller has consumed `TO`.
     /// v7.39 (RLS) — `CREATE POLICY name ON table [AS {PERMISSIVE|RESTRICTIVE}]
-    /// [FOR cmd] [TO roles] [USING (expr)] [WITH CHECK (expr)]`. Caller consumed
-    /// `CREATE POLICY`.
+    /// [FOR cmd] [TO roles] [USING (expr)] [WITH CHECK (expr)]`. Caller consumed `CREATE POLICY`.
     fn parse_create_policy_after_keyword(&mut self) -> Result<Statement, ParseError> {
         use crate::ast::PolicyCmd;
         let name = self.expect_ident_like()?;
@@ -7505,8 +7485,7 @@ impl Parser {
         }))
     }
 
-    /// v7.39 (RLS) — `DROP POLICY [IF EXISTS] name ON table`. Caller consumed
-    /// `DROP POLICY`.
+    /// v7.39 (RLS) — `DROP POLICY [IF EXISTS] name ON table`. Caller consumed `DROP POLICY`.
     fn parse_drop_policy_after_keyword(&mut self) -> Result<Statement, ParseError> {
         let if_exists = self.consume_if_exists();
         let name = self.expect_ident_like()?;
@@ -16934,7 +16913,7 @@ impl Parser {
         Ok(head)
     }
 
-    fn parse_table_ref(&mut self) -> Result<TableRef, ParseError> {
+    pub(super) fn parse_table_ref_body(&mut self) -> Result<TableRef, ParseError> {
         // v7.39 (round 621) — `FROM ONLY <table>` excludes a table's
         // children. It was read as a table NAMED `only`, so the query
         // failed on `relation "only" does not exist`.

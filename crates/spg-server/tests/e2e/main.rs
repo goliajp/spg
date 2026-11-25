@@ -322,6 +322,7 @@ mod e2e_execute_in_tx_920;
 #[allow(clippy::doc_markdown, clippy::uninlined_format_args)]
 mod e2e_explain;
 mod e2e_explain_expression_index_920;
+mod e2e_explain_function_scan_920;
 mod e2e_explain_join_filters_920;
 mod e2e_explain_scan_quals_920;
 mod e2e_explain_sort_spilled_wire_v7405;

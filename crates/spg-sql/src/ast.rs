@@ -4483,24 +4483,21 @@ pub struct TableRef {
     /// `LATERAL (SELECT …)`: run per row of the preceding FROM items with
     /// their columns substituted; exclusive with `name` and the other sources.
     pub lateral_subquery: Option<Box<SelectStatement>>,
-    /// The item may read the FROM items before it: it was written
-    /// `LATERAL`, or it is a function call, which is so without the word.
+    /// The item may read the FROM items before it: written `LATERAL`, or a function call.
     pub lateral: bool,
-    /// The parser's wrapper around a function that reads an earlier item,
-    /// written back as the function, `LATERAL f(…) AS e`.
+    /// The parser's wrapper around a function reading an earlier item, `LATERAL f(…) AS e`.
     pub srf_wrapper: bool,
-    /// `jsonb_each_text(<expr>)` as a FROM item: one (key, value) text row per
-    /// member, evaluated per outer row under LATERAL.
-    ///
-    /// v7.37.17 (17.6 siblings) — the tuple's first slot carries the
-    /// lowercase SRF name (`jsonb_each` / `jsonb_each_text` /
-    /// `json_each` / `json_each_text`) so the executor picks the
-    /// value-column rendering (JSON text vs unwrapped text).
+    /// `jsonb_each_text(<expr>)` as a FROM item: one (key, value) text row per member, per outer
+    /// row under LATERAL. The first slot is the lowercase function (`jsonb_each`,
+    /// `jsonb_each_text`, `json_each`, `json_each_text`), so the executor renders the value
+    /// column as JSON text or unwrapped text.
     pub jsonb_each_text_arg: Option<(String, Box<Expr>)>,
     /// v7.39 (read01 partitionfuncs.c) — generic FROM-position table
     /// function channel: `(lowercase fn name, args)`. Carries
     /// `pg_partition_tree` / `pg_partition_ancestors`; the executor dispatches by name.
     pub table_fn_call: Option<Box<(String, Vec<Expr>)>>,
+    /// The function a FROM item was written as calling, lower case, whatever it was rewritten to.
+    pub written_function: Option<String>,
     /// v7.39 (read01 round 78) — this FROM item is a call to a function that
     /// returns a BASE type, so the item's row type IS that scalar: a whole-row
     /// reference to it yields the value, not a one-field composite
@@ -4610,6 +4607,7 @@ impl TableRef {
             nested_join: _,
             jsonb_each_text_arg,
             table_fn_call,
+            written_function: _,
             rows_from,
             json_table,
             xml_table,
@@ -4671,6 +4669,7 @@ impl TableRef {
             nested_join: _,
             jsonb_each_text_arg,
             table_fn_call,
+            written_function: _,
             rows_from,
             json_table,
             xml_table,
@@ -4749,6 +4748,7 @@ impl TableRef {
             nested_join: _,
             jsonb_each_text_arg,
             table_fn_call,
+            written_function: _,
             rows_from,
             json_table,
             xml_table,

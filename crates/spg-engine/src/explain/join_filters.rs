@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{BinOp, Expr, FromClause, SelectItem, TableRef};
 
-use super::{PlanNode, build_plan_tree, scan_node, unqualified};
+use super::{PlanNode, build_plan_tree, pg_cond, scan_node, unqualified};
 use crate::Engine;
 
 /// The WHERE of a join, divided: the conditions of each FROM item (the
@@ -128,6 +128,9 @@ pub(super) fn item_plan(
     f: Option<&Expr>,
     cte_names: &[String],
 ) -> PlanNode {
+    if let Some(n) = function_scan(engine, t, f) {
+        return n;
+    }
     let Some(inner) = t.lateral_subquery.as_deref() else {
         return scan_node(
             engine,
@@ -156,4 +159,31 @@ pub(super) fn item_plan(
         }
         None => build_plan_tree(inner, engine),
     }
+}
+
+/// A function in FROM, PostgreSQL's Function Scan on it, its own conditions
+/// filtering it; JSON_TABLE and XMLTABLE are Table Function Scans.
+pub(super) fn function_scan(engine: &Engine, t: &TableRef, f: Option<&Expr>) -> Option<PlanNode> {
+    let called = || {
+        let (item, _) = crate::table_fn_shape::function_item(t)?;
+        crate::table_fn_shape::call(item).map(|(name, _)| name)
+    };
+    let name = t.written_function.clone().or_else(called)?;
+    let table_fn = matches!(name.as_str(), "json_table" | "xmltable");
+    let (kind, shown) = if table_fn {
+        ("Table Function Scan", alloc::format!("\"{name}\""))
+    } else {
+        ("Function Scan", name.clone())
+    };
+    let alias = match t.alias.as_deref() {
+        Some(a) if a != name => alloc::format!(" {a}"),
+        _ => String::new(),
+    };
+    let mut n = PlanNode::new(alloc::format!("{kind} on {shown}{alias}"));
+    if let Some(w) = f {
+        n.attrs
+            .push(alloc::format!("Filter: {}", pg_cond(&unqualified(w))));
+    }
+    n.cost = Some(super::function_cost::of(engine, t, &name));
+    Some(n)
 }
