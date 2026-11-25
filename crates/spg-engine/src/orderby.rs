@@ -1944,10 +1944,14 @@ pub(crate) fn order_by_collations(
                             crate::collate_derive::Derived::Implicit,
                         )
                 }
-                e => crate::collate_derive::derive(e, &|c| {
-                    let pos = eval::find_column_pos(c, ctx)?;
-                    crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
-                }),
+                e => crate::collate_derive::derive_in(
+                    e,
+                    &|c| {
+                        let pos = eval::find_column_pos(c, ctx)?;
+                        crate::collate::column_implicit_collation(ctx.columns.get(pos)?)
+                    },
+                    &crate::ddl::domain_collation::cast_to(ctx.catalog),
+                ),
             };
             // Two different implicit collations do not silently pick a
             // winner. PG: `collation mismatch between implicit collations`.

@@ -127,7 +127,7 @@ impl Engine {
 
     /// The collation `name` names: `pg_catalog`'s first, then its written
     /// schema or the search path. `Err` names a missing written schema.
-    fn find_collation(&self, name: &str) -> Result<Option<Found>, String> {
+    pub(super) fn find_collation(&self, name: &str) -> Result<Option<Found>, String> {
         let cat = self.active_catalog();
         let (schema, bare) = written(name);
         if schema.is_none_or(|s| s == "pg_catalog")
@@ -402,13 +402,6 @@ impl Engine {
                 )
             }
             _ => (String::from(written), None),
-        }
-    }
-
-    pub(crate) fn bind_column_collation(&self, c: &mut spg_storage::ColumnSchema) {
-        if let Some(written) = c.collation_name.clone() {
-            let (name, oid) = self.bound_collation(&written);
-            (c.collation_name, c.collation_oid) = (Some(name), oid);
         }
     }
 

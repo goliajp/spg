@@ -11645,15 +11645,12 @@ pub(crate) fn build_projection_hiding_tail(
                         time_precision: describe::sibling_type::time_precision(expr, schema_cols),
                         interval_fields: describe::sibling_type::interval_fields(expr, schema_cols),
                         elem_len: None,
-                        // A bare column reference keeps its collation; any
-                        // other expression produces a new value and has none.
-                        collation_name: match expr {
-                            Expr::Column(c) => schema_cols
-                                .iter()
-                                .find(|sc| sc.name.eq_ignore_ascii_case(&c.name))
-                                .and_then(|sc| sc.collation_name.clone()),
-                            _ => None,
-                        },
+                        collation_name: crate::ddl::domain_collation::projected(
+                            cat,
+                            expr,
+                            schema_cols,
+                            mysql,
+                        ),
                         fold_exempt: match expr {
                             Expr::Column(c) => schema_cols
                                 .iter()
@@ -11691,13 +11688,12 @@ pub(crate) fn build_projection_hiding_tail(
                         time_precision: None,
                         interval_fields: None,
                         elem_len: None,
-                        collation_name: match expr {
-                            Expr::Column(c) => schema_cols
-                                .iter()
-                                .find(|sc| sc.name.eq_ignore_ascii_case(&c.name))
-                                .and_then(|sc| sc.collation_name.clone()),
-                            _ => None,
-                        },
+                        collation_name: crate::ddl::domain_collation::projected(
+                            cat,
+                            expr,
+                            schema_cols,
+                            mysql,
+                        ),
                         fold_exempt: match expr {
                             Expr::Column(c) => schema_cols
                                 .iter()

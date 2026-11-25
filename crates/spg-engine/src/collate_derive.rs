@@ -113,6 +113,17 @@ pub(crate) fn derive<F>(expr: &Expr, column: &F) -> Derived
 where
     F: Fn(&spg_sql::ast::ColumnName) -> Option<String>,
 {
+    derive_in(expr, column, &|_: &str| None)
+}
+
+/// [`derive`], and a cast to a domain that declares a collation takes it:
+/// `domain` answers that collation for the type name the cast writes.
+pub(crate) fn derive_in<F, G>(expr: &Expr, column: &F, domain: &G) -> Derived
+where
+    F: Fn(&spg_sql::ast::ColumnName) -> Option<String>,
+    G: Fn(&str) -> Option<String>,
+{
+    let derive = |e: &Expr, column: &F| derive_in(e, column, domain);
     match expr {
         Expr::Column(c) => column(c).map_or(Derived::None, Derived::Implicit),
 
@@ -145,6 +156,11 @@ where
         // non-text type has none. SPG does not model per-type collatability
         // here, so it keeps the source's and lets the comparison decide —
         // a non-text comparison never consults one.
+        Expr::Cast {
+            expr,
+            target: spg_sql::ast::CastTarget::Named(n),
+            ..
+        } => domain(n).map_or_else(|| derive(expr, column), Derived::Implicit),
         Expr::Cast { expr, .. } => derive(expr, column),
 
         // Everything else — comparisons, IS NULL, EXISTS, subscripts —

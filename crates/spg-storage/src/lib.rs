@@ -21,6 +21,7 @@ mod comments;
 mod conversions;
 mod databases;
 mod declared_columns;
+mod domain_collations;
 mod elem_array;
 mod elem_lens;
 mod estimates;
@@ -1196,8 +1197,7 @@ pub type ValueOwned = Value<'static>;
 /// geometric type (lseg / path / box / polygon / circle all
 /// reduce to compositions of `Point2D`). Packed `{x: f64, y: f64}`,
 /// 16 B, on-disk LE field order matches the PG binary point
-/// format byte-for-byte (so a future binary BIND path lands
-/// without rearrangement).
+/// format byte-for-byte (so a future binary BIND path lands without rearrangement).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point2D {
     pub x: f64,
@@ -1211,8 +1211,7 @@ pub struct Point2D {
 /// other fields mirror `Value::Range` exactly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RangeSpan {
-    // v7.37.42-arena Phase 1: stays owned ('static) — same rationale as
-    // Range bounds above.
+    // v7.37.42-arena Phase 1: stays owned ('static) — same rationale as Range bounds above.
     pub lower: Option<alloc::boxed::Box<Value<'static>>>,
     pub upper: Option<alloc::boxed::Box<Value<'static>>>,
     pub lower_inc: bool,
@@ -1225,8 +1224,7 @@ pub struct RangeSpan {
 /// broken out as a named struct so `IntervalArray`'s element type
 /// is concrete (24 bytes, packed) instead of an enum-boxed Value.
 /// All three dimensions are independent — `IntervalSpan { days: 1,
-/// .. }` is distinct from `IntervalSpan { micros: 86_400_000_000,
-/// .. }` per PG byte-equal.
+/// .. }` is distinct from `IntervalSpan { micros: 86_400_000_000, .. }` per PG byte-equal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IntervalSpan {
     pub months: i32,
@@ -1376,8 +1374,7 @@ impl<'arena> Value<'arena> {
     /// (catalog write, public QueryResult emit, sqlx materialise).
     ///
     /// For the recursive Range/Multirange variants — bounds are already
-    /// `Box<Value<'static>>` per Phase 1 design, so we just rebuild the
-    /// outer enum at `'static`.
+    /// `Box<Value<'static>>` per Phase 1 design, so we just rebuild the outer enum at `'static`.
     pub fn into_owned(self) -> Value<'static> {
         match self {
             Value::Void => Value::Void,
@@ -1507,8 +1504,7 @@ impl<'arena> Value<'arena> {
 
     /// v7.37.42-arena Phase 4 — copy heap payloads into the supplied
     /// bump arena, yielding a `Value<'a>` whose Cow-variant payloads
-    /// are arena-borrowed (or stay as small owned scalars for the
-    /// `Copy`-able variants).
+    /// are arena-borrowed (or stay as small owned scalars for the `Copy`-able variants).
     ///
     /// Used at the catalog ↔ ephemeral boundary: a `ColumnSchema.default`
     /// is `Value<'static>` but INSERT-time eval may want it stamped into
@@ -1553,8 +1549,7 @@ impl Value<'static> {
     /// v7.37.42-arena Phase 1 — owned-Text constructor. The variant now
     /// holds `Cow<'arena, str>`, so the previous `Value::Text(String)`
     /// shape no longer compiles directly. This helper preserves the
-    /// historical ergonomics: `Value::text("foo")` or
-    /// `Value::text(String::from("foo"))`.
+    /// historical ergonomics: `Value::text("foo")` or `Value::text(String::from("foo"))`.
     pub fn text<S: Into<String>>(s: S) -> Self {
         Value::Text(Cow::Owned(s.into()))
     }
@@ -1639,8 +1634,7 @@ impl<'arena> Row<'arena> {
 impl<'arena> Row<'arena> {
     /// v7.37.42-arena Phase 4 — copy every cell into the supplied bump
     /// arena, yielding a `Row<'a>` whose Cow-payloads are arena-borrowed.
-    /// Boundary helper for catalog defaults → DML eval handoff and
-    /// arena-local row scratch.
+    /// Boundary helper for catalog defaults → DML eval handoff and arena-local row scratch.
     pub fn clone_into<'a>(&self, arena: &'a bumpalo::Bump) -> Row<'a> {
         Row {
             values: self.values.iter().map(|v| v.clone_into(arena)).collect(),
@@ -1660,8 +1654,7 @@ impl<'arena> Row<'arena> {
 
 impl Row<'static> {
     /// v7.37.42-arena Phase 1 — lift any `Row<'arena>` (possibly arena-
-    /// borrowed) into a fully-owned `Row<'static>`. Mirrors
-    /// `Value::into_owned`.
+    /// borrowed) into a fully-owned `Row<'static>`. Mirrors `Value::into_owned`.
     pub fn from_arena(row: Row<'_>) -> Self {
         Self {
             values: row.values.into_iter().map(Value::into_owned).collect(),
@@ -1682,8 +1675,7 @@ pub struct ColumnSchema {
     pub nullable: bool,
     /// Optional `DEFAULT` value, frozen at CREATE TABLE time. `None`
     /// means "no default" (so omitted columns become NULL, or error
-    /// out when the column is NOT NULL). Literal defaults take this
-    /// path.
+    /// out when the column is NOT NULL). Literal defaults take this path.
     ///
     /// v7.37.42-arena Phase 1: explicitly `Value<'static>` — catalog
     /// defaults must outlive any per-query arena.
@@ -1747,8 +1739,7 @@ pub struct ColumnSchema {
     /// column-local list MySQL DDL declares inline. When `Some`,
     /// `ty` is `DataType::Text` and INSERT/UPDATE validates the
     /// cell value against this list. Variant ORDER is preserved
-    /// (MySQL uses it for `ORDER BY col`). Sparse: only ENUM
-    /// columns land in the catalog appendix.
+    /// (MySQL uses it for `ORDER BY col`). Sparse: only ENUM columns land in the catalog appendix.
     /// Persisted in catalog FILE_VERSION 41+; older catalogs
     /// deserialise with None — preserves silent-drop behaviour
     /// for snapshots written before P0-36.
@@ -5909,6 +5900,8 @@ pub struct DomainDef {
     /// the child immediately (probed) — so the chain is walked at check
     /// time rather than copied at CREATE time. Catalog FILE_VERSION 74+.
     pub base_domain: Option<String>,
+    /// The COLLATE it declares, or the one of the domain it is over.
+    pub collation: Option<String>,
 }
 
 /// v7.17.0 Phase 1.4 — catalogued user-defined ENUM type. The
@@ -9354,8 +9347,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// RANGE child's bound for each key column; v138 the distance an HNSW graph is built with;
 /// v139 a MySQL BINARY / VARBINARY column's length; v140 the fields an interval column keeps;
 /// v141 the temporary namespaces sessions have used; v142 the INCLUDE columns of a key;
-/// v143 arrays of vector, halfvec and hstore (element tags 6–8).
-const FILE_VERSION: u8 = 143;
+/// v143 arrays of vector, halfvec and hstore (element tags 6–8); v144 a domain's collation.
+const FILE_VERSION: u8 = 144;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10996,6 +10989,9 @@ impl Catalog {
         if version >= 141 {
             self.write_temp_slots(&mut out);
         }
+        if version >= 144 {
+            self.write_domain_collations(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11317,6 +11313,7 @@ impl Catalog {
                         default,
                         checks,
                         base_domain,
+                        collation: None,
                     },
                 );
             }
@@ -11669,6 +11666,9 @@ impl Catalog {
         }
         if version >= 141 {
             cat.read_temp_slots(&mut cur)?;
+        }
+        if version >= 144 {
+            cat.read_domain_collations(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

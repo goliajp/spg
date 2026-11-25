@@ -58,7 +58,7 @@ impl Engine {
         }
         let mut col_schema = self.column_schema_of(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
-        crate::collate_column::refuse_on_column(&col_schema)
+        crate::collate_column::refuse_on_column(&col_schema, self.active_catalog())
             .map(|()| self.bind_column_collation(&mut col_schema))?;
         *cols.last_mut().expect("the column just pushed") = col_schema.clone();
         for (e, _) in &stored {

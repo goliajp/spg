@@ -19,6 +19,7 @@ mod create_keys;
 mod ctas_simplify;
 mod database_rename;
 mod declared_key;
+pub(crate) mod domain_collation;
 pub(crate) mod drop_column_deps;
 mod drop_schema;
 mod function_deps;
@@ -3712,6 +3713,9 @@ impl Engine {
             .map(|c| self.column_schema_of(c, mysql))
             .collect::<Result<Vec<_>, _>>()?;
         self.refuse_mutable_generation(&cols)?;
+        // each column's type resolved, and the role's USAGE on it checked
+        cols.iter_mut()
+            .try_for_each(|c| self.resolve_declared_type(c))?;
         // a declared collation this build cannot perform is stored with a WARNING,
         // so a restore succeeds without the gap being silent; C and POSIX warn of nothing
         for (nth, c) in cols
@@ -3722,13 +3726,11 @@ impl Engine {
             let Some(written) = c.collation_name.clone() else {
                 continue;
             };
-            (c.collation_name, c.collation_oid) = {
-                let (name, oid) = self.bound_collation(&written);
-                (Some(name), oid)
-            };
+            let (name, oid) = self.bound_collation(&written);
+            (c.collation_name, c.collation_oid) = (Some(name), oid);
             let name = c.collation_name.as_deref().unwrap_or_default();
             // the type has to be able to carry one (42804 otherwise), at its COLLATE
-            crate::collate_column::refuse_on_column(c).map_err(|e| {
+            crate::collate_column::refuse_on_column(c, self.active_catalog()).map_err(|e| {
                 crate::EngineError::Located {
                     at: spg_sql::element_position::Element::Word {
                         from: 0,
@@ -3762,11 +3764,8 @@ impl Engine {
                 ));
             }
         }
-        // each column's type resolved, and the role's USAGE on it checked
-        let mut cols = cols;
-        for col in cols.iter_mut() {
-            self.resolve_declared_type(col)?;
-        }
+        cols.iter_mut()
+            .for_each(|c| self.inherit_domain_collation(c));
         for tc in table_constraints {
             if let spg_sql::ast::TableConstraint::PrimaryKey { columns, .. } = tc {
                 for col_name in columns {
@@ -5574,6 +5573,7 @@ impl Engine {
             nullable: !s.not_null,
             default,
             checks,
+            collation: self.domain_collation(&s, base_type, base_domain.as_deref())?,
             base_domain,
         };
         self.active_catalog_mut()
@@ -6631,8 +6631,7 @@ pub(crate) fn column_def_to_schema_in(
     Ok(schema)
 }
 
-/// v7.12.4 — render a function arg list into the
-/// canonical form the storage layer caches as
+/// v7.12.4 — render a function arg list into the canonical form the storage layer caches as
 /// [`spg_storage::FunctionDef::args_repr`]. The catalogue uses
 /// this string for both display + as a coarse signature key
 /// for the (deferred) overload resolution v7.12.5+ adds.

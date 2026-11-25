@@ -1225,6 +1225,11 @@ pub struct CreateDomainStatement {
     /// constraints were invisible and a value violating them was silently accepted. `base_type`
     /// still holds the ultimate scalar type, which is what the storage tier stores.
     pub base_domain: Option<String>,
+    /// The first word the base type is written with, and how many times that
+    /// word came earlier after DOMAIN: where an error about the type points.
+    pub base_word: (String, usize),
+    /// `COLLATE <name>`, `pg_catalog.` dropped.
+    pub collation: Option<String>,
     /// Optional `DEFAULT <expr>`. Resolved at engine-side
     /// CREATE TABLE time when a column is bound to this domain.
     pub default: Option<Expr>,
@@ -3130,14 +3135,12 @@ pub enum ColumnTypeName {
     /// Literal input accepts canonical hyphenated, unhyphenated,
     /// uppercase, and `{...}`-braced forms; display normalises to
     /// canonical lowercase 8-4-4-4-12. The drop-in PG surface for
-    /// Django / Rails / Hibernate `id UUID PRIMARY KEY DEFAULT
-    /// gen_random_uuid()`.
+    /// Django / Rails / Hibernate `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`.
     Uuid,
     /// v7.17.0 Phase 3.P0-32 `TIME` (without time zone) — i64
     /// microseconds since 00:00:00. PG wire OID 1083. Literal
     /// input is `'HH:MM:SS'` with an optional `.fraction` suffix
-    /// (6-digit microsecond precision). Display normalises to
-    /// the canonical `HH:MM:SS[.ffffff]`.
+    /// (6-digit microsecond precision). Display normalises to the canonical `HH:MM:SS[.ffffff]`.
     Time,
     /// v7.17.0 Phase 3.P0-33 MySQL `YEAR` — u16 in range
     /// 1901..=2155 plus the zero-year sentinel 0. No dedicated
@@ -3146,8 +3149,7 @@ pub enum ColumnTypeName {
     Year,
     /// v7.17.0 Phase 3.P0-34 PG `TIME WITH TIME ZONE` (TIMETZ) —
     /// i64 us since 00:00:00 (local) + i32 offset_secs from UTC.
-    /// Wire OID 1266. Literal input is `'HH:MM:SS[.ffffff]±HH[:MM]'`.
-    /// Offset range: ±14 hours.
+    /// Wire OID 1266. Literal input is `'HH:MM:SS[.ffffff]±HH[:MM]'`. Offset range: ±14 hours.
     TimeTz,
     /// v7.17.0 Phase 3.P0-35 PG `MONEY` — i64 cents
     /// (locale-independent storage). Wire OID 790. Literal input
@@ -3175,8 +3177,7 @@ pub enum ColumnTypeName {
     Interval,
     /// v7.37.5 β-P4 — `INTERVAL[]` — single-dimension array of
     /// INTERVAL. Wire OID 1187 (`_interval`). Catalog tag 35.
-    /// PG external form quotes each non-NULL element because
-    /// interval text contains spaces / colons
+    /// PG external form quotes each non-NULL element because interval text contains spaces / colons
     /// (`{"1 day","24:00:00",NULL}`).
     IntervalArray,
     /// v7.37.5 γ — full PG array-of-scalar family. Each variant
@@ -3215,12 +3216,10 @@ pub enum ColumnTypeName {
     XmlArray,
     /// v7.37.5 δ — PG 14+ multirange types. Same wrapper pattern
     /// as `Range(RangeKindAst)` — one column type variant covers
-    /// all six builtin multiranges, kind pins the element type.
-    /// Wire OIDs in pgwire.
+    /// all six builtin multiranges, kind pins the element type. Wire OIDs in pgwire.
     Multirange(RangeKindAst),
     /// v7.37.5 ε — PG geometry scalar family. Each maps one-to-
-    /// one to a PG type: point/lseg/path/box/polygon/line/circle.
-    /// Wire OIDs in pgwire.
+    /// one to a PG type: point/lseg/path/box/polygon/line/circle. Wire OIDs in pgwire.
     Point,
     Lseg,
     Path,
@@ -3433,8 +3432,7 @@ pub struct UpdateStatement {
     pub order_limit: Option<alloc::boxed::Box<DmlOrderLimit>>,
     /// v7.9.4 — `RETURNING <projection>`. None = no RETURNING
     /// clause (legacy CommandComplete path). Some = engine
-    /// evaluates the projection over each mutated row and
-    /// streams the result as a Rows QueryResult.
+    /// evaluates the projection over each mutated row and streams the result as a Rows QueryResult.
     pub returning: Option<Vec<SelectItem>>,
 }
 
@@ -3503,8 +3501,7 @@ pub struct MergeStatement {
 pub struct MergeWhenClause {
     pub matched: MergeMatched,
     /// Optional `AND <expr>` filter — when present, the clause
-    /// only fires for the source rows whose match-pair satisfies
-    /// the predicate.
+    /// only fires for the source rows whose match-pair satisfies the predicate.
     pub condition: Option<Expr>,
     pub action: MergeAction,
 }
@@ -3524,8 +3521,7 @@ pub enum MergeMatched {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MergeAction {
     /// `INSERT (cols) VALUES (vals)`. SPG v7.17 requires the
-    /// explicit column list (the bare `INSERT VALUES (vals)`
-    /// shape lands later).
+    /// explicit column list (the bare `INSERT VALUES (vals)` shape lands later).
     Insert {
         columns: Vec<String>,
         values: Vec<Expr>,
@@ -3562,8 +3558,7 @@ pub struct InsertStatement {
     pub columns: Option<Vec<String>>,
     /// One or more `(expr, expr, ...)` tuples — the multi-row VALUES form.
     /// v1.3+ accepts `INSERT INTO t VALUES (a), (b)`. Empty when
-    /// `select_source` is `Some` (the engine builds rows from the
-    /// inner SELECT result set instead).
+    /// `select_source` is `Some` (the engine builds rows from the inner SELECT result set instead).
     pub rows: Vec<Vec<Expr>>,
     /// v7.13.0 — `INSERT INTO t [(cols)] SELECT …` (mailrs
     /// round-5 G4). When present, `rows` is empty and the engine
@@ -3660,8 +3655,7 @@ impl OnConflictClause {
 /// v7.9.7 — action on conflict.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OnConflictAction {
-    /// `DO NOTHING` — INSERT proceeds for non-conflicting rows,
-    /// silently skips conflicting ones.
+    /// `DO NOTHING` — INSERT proceeds for non-conflicting rows, silently skips conflicting ones.
     Nothing,
     /// `DO UPDATE SET col = expr [, …] [WHERE cond]`. `assignments`
     /// may reference `EXCLUDED.col` to read the incoming row's
@@ -3955,12 +3949,10 @@ pub struct SelectStatement {
     pub having_token: SrcToken,
     /// UNION / UNION ALL chain. Empty for a plain SELECT. Each peer is
     /// itself a `SelectStatement` with `order_by = None` and `limit =
-    /// None` (the parser enforces that — ORDER BY / LIMIT belong to the
-    /// top of the chain).
+    /// None` (the parser enforces that — ORDER BY / LIMIT belong to the top of the chain).
     pub unions: Vec<(UnionKind, SelectStatement)>,
     /// v6.4.0 — multi-key ORDER BY. Empty `Vec` means no ORDER BY.
-    /// Keys are matched left-to-right: first key decides, ties break
-    /// to the second, etc.
+    /// Keys are matched left-to-right: first key decides, ties break to the second, etc.
     pub order_by: Vec<OrderBy>,
     /// `LIMIT <n>` — bound on row output. `n` is an integer
     /// literal **or** (v7.9.24) a placeholder `$N` resolved
@@ -7114,6 +7106,14 @@ impl fmt::Display for CreateDomainStatement {
             quote_ident(&self.name),
             self.base_type
         )?;
+        if let Some(c) = &self.collation {
+            match crate::namespace::split_key(c) {
+                ("", bare) => write!(f, " COLLATE {}", quote_ident(bare))?,
+                (schema, bare) => {
+                    write!(f, " COLLATE {}.{}", quote_ident(schema), quote_ident(bare))?
+                }
+            }
+        }
         if let Some(d) = &self.default {
             write!(f, " DEFAULT {d}")?;
         }

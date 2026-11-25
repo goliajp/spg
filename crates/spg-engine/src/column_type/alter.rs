@@ -32,6 +32,7 @@ impl Engine {
                 let mut c = ColumnSchema::new(column.clone(), DataType::Text, true);
                 c.user_enum_type = Some(name);
                 self.resolve_declared_type(&mut c)?;
+                self.inherit_domain_collation(&mut c);
                 Some(c)
             }
             None => {
@@ -65,14 +66,9 @@ impl Engine {
             new_data_type,
             DataType::Text | DataType::Varchar(_) | DataType::Char(_)
         );
-        if collation.is_some() && !is_collatable {
-            let spelled = crate::conversions::regtype_oid_to_name(
-                crate::system_catalog::pg_type_oid(new_data_type),
-            )
-            .unwrap_or("this type");
-            return Err(EngineError::Unsupported(alloc::format!(
-                "collations are not supported by type {spelled}"
-            )));
+        if collation.is_some() {
+            let cat = self.active_catalog();
+            crate::collate_column::refuse_on_type(cat, new_data_type, target.as_ref())?;
         }
         // a collation PostgreSQL does not have is refused, by the dialect's own catalogue
         if let Some((_, name)) = &collation
@@ -266,7 +262,10 @@ impl Engine {
                     };
                 }
                 None => {
-                    (sc.collation_name, sc.collation_oid) = (None, None);
+                    (sc.collation_name, sc.collation_oid) = (target.as_ref())
+                        .map_or((None, None), |c| {
+                            (c.collation_name.clone(), c.collation_oid)
+                        });
                     sc.collation = if mysql_dialect && is_collatable {
                         spg_storage::Collation::CaseInsensitive
                     } else {

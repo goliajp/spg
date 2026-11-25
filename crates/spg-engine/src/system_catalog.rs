@@ -175,8 +175,7 @@ pub(crate) fn pg_fk_conname(
     let tname = spg_storage::shown_relname(tname);
     // v7.39 (round 290) — a DECLARED name wins, the same rule the
     // uniqueness helper follows. Verified against PG: `CONSTRAINT
-    // child_pid_fk FOREIGN KEY …` reports as `child_pid_fk`, not the
-    // synthesised `nchild_pid_fkey`.
+    // child_pid_fk FOREIGN KEY …` reports as `child_pid_fk`, not the synthesised `nchild_pid_fkey`.
     if let Some(n) = &fk.name {
         return n.clone();
     }
@@ -3917,7 +3916,7 @@ fn attr_collation(cat: &Catalog, col: &ColumnSchema) -> i64 {
     }
 }
 
-fn pg_attr_collation_named(ty: DataType, declared: Option<&str>) -> i64 {
+pub(crate) fn pg_attr_collation_named(ty: DataType, declared: Option<&str>) -> i64 {
     if let Some(name) = declared {
         let n = name.trim();
         if n.eq_ignore_ascii_case("C") {
@@ -5425,6 +5424,7 @@ pub(crate) fn synth_pg_type(
             ("typbyval", Value::Bool(byval)),
             ("typalign", char1(align)),
             ("typstorage", char1(storage)),
+            ("typnotnull", Value::Bool(def.is_some_and(|d| !d.nullable))),
         ] {
             r.values[schema
                 .iter()
@@ -5435,7 +5435,8 @@ pub(crate) fn synth_pg_type(
         if let Some(i) = schema.iter().position(|c| c.name == "typcollation")
             && let Some(slot) = r.values.get_mut(i)
         {
-            *slot = Value::BigInt(type_collation(base));
+            let own = def.and_then(|d| crate::ddl::domain_collation::oid(cat, d));
+            *slot = Value::BigInt(own.unwrap_or_else(|| type_collation(base)));
         }
         // found by name: a counted index once landed on `typmodout`
         if let Some(i) = schema.iter().position(|c| c.name == "typbasetype")
@@ -5468,12 +5469,11 @@ pub(crate) fn synth_pg_type(
 /// A catalogued type's collation by oid; a domain collates as its base type.
 fn type_collation_of_oid(cat: &Catalog, oid: i64) -> i64 {
     let (_, _, domains) = user_type_oids(cat);
-    if let Some((name, _)) = domains.iter().find(|(_, o)| *o == oid) {
-        return cat
-            .domain_types()
-            .get(name)
-            .and_then(pg_type_oid_for_domain_base)
-            .map_or(0, type_collation);
+    if let Some(d) =
+        (domains.iter().find(|(_, o)| *o == oid)).and_then(|(n, _)| cat.domain_types().get(n))
+    {
+        let own = crate::ddl::domain_collation::oid(cat, d);
+        return own.unwrap_or_else(|| pg_type_oid_for_domain_base(d).map_or(0, type_collation));
     }
     type_collation(oid)
 }

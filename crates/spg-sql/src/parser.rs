@@ -3497,8 +3497,7 @@ impl Parser {
                 self.parse_alter_after_keyword()
             }
             // v6.1.7: WAIT FOR WAL POSITION <pos> [WITH TIMEOUT <ms>].
-            // WAIT / POSITION / TIMEOUT are bare idents — no lexer
-            // additions needed.
+            // WAIT / POSITION / TIMEOUT are bare idents — no lexer additions needed.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("wait") => {
                 self.advance();
                 self.parse_wait_after_keyword()
@@ -3506,13 +3505,11 @@ impl Parser {
             // v6.2.0: ANALYZE [<table>]. ANALYZE is a bare ident.
             // Bare ANALYZE → analyse every user table; ANALYZE
             // <name> → re-stats one. The argument is an optional
-            // ident (or quoted ident); anything else is a parse
-            // error.
+            // ident (or quoted ident); anything else is a parse error.
             // v6.7.3 — `COMPACT COLD SEGMENTS`. No arguments, no
             // `WHERE` filter (carved out per V6_7_DESIGN.md
             // STABILITY). Lex order: identifier "compact" → "cold"
-            // → "segments". Anything else after `COMPACT` is a
-            // parse error.
+            // → "segments". Anything else after `COMPACT` is a parse error.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("compact") => {
                 self.advance();
                 let next = self.peek().clone();
@@ -3560,8 +3557,7 @@ impl Parser {
                 if s.eq_ignore_ascii_case("analyze") || s.eq_ignore_ascii_case("analyse") =>
             {
                 self.advance();
-                // MySQL spells it `ANALYZE TABLE t`; the executor answers it
-                // MySQL's way
+                // MySQL spells it `ANALYZE TABLE t`; the executor answers it MySQL's way
                 if matches!(self.peek(), Token::Table) {
                     self.advance();
                 }
@@ -3570,8 +3566,7 @@ impl Parser {
             // v7.12.1 — `SET <name> [TO|=] <value>`. The
             // `default_text_search_config` parameter is consumed
             // by the FTS function dispatcher; other parameter
-            // names are recorded but treated as a no-op so PG
-            // dump output loads.
+            // names are recorded but treated as a no-op so PG dump output loads.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("set") => {
                 self.advance();
                 // PG allows `SET LOCAL` / `SET SESSION` qualifiers; MySQL
@@ -3614,8 +3609,7 @@ impl Parser {
                 }
                 // v7.14.0 — MySQL `SET NAMES <charset> [COLLATE
                 // <collation>]` — change the connection client
-                // charset. SPG stores UTF-8 always and orders
-                // bytewise; accept as a no-op.
+                // charset. SPG stores UTF-8 always and orders bytewise; accept as a no-op.
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("names"))
                 {
                     self.advance();
@@ -3634,8 +3628,7 @@ impl Parser {
                         pairs.push((String::from("names"), crate::ast::SetValue::Ident(charset)));
                     }
                     // Optional `COLLATE <name>` — emitted AFTER `names`
-                    // so it overrides the charset's default, which is
-                    // what MySQL does.
+                    // so it overrides the charset's default, which is what MySQL does.
                     if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("collate"))
                     {
                         self.advance();
@@ -3840,8 +3833,7 @@ impl Parser {
                     }
                     return Ok(Statement::Empty);
                 }
-                // `SET [LOCAL|SESSION] TIME ZONE <value>`, LOCAL and DEFAULT
-                // meaning the default
+                // `SET [LOCAL|SESSION] TIME ZONE <value>`, LOCAL and DEFAULT meaning the default
                 if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("time"))
                     && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(s)) if s.eq_ignore_ascii_case("zone"))
                 {
@@ -3862,13 +3854,11 @@ impl Parser {
                 // whose store nothing reads back under a `@` name — so the
                 // assignment reported success and vanished.
                 //
-                // A `@@`-prefixed LHS is a real engine setting and keeps the
-                // old path.
+                // A `@@`-prefixed LHS is a real engine setting and keeps the old path.
                 if matches!(self.peek(), Token::SessionVar(s) if !s.starts_with("@@")) {
                     return self.parse_set_user_vars();
                 }
-                // v7.14.0 — multi-assignment form
-                // `SET a = 1, b = 2, …`. Single-assignment is the
+                // v7.14.0 — multi-assignment form `SET a = 1, b = 2, …`. Single-assignment is the
                 // 1-element case. Each LHS may be a regular ident
                 // or a SessionVar (`@VAR` / `@@VAR`).
                 let mut pairs: Vec<(String, crate::ast::SetValue)> = Vec::new();
@@ -4107,11 +4097,9 @@ impl Parser {
     /// v7.39 (round 436) — the body of `DROP TABLE [IF EXISTS] a[, b] …`,
     /// entered with the `TABLE` keyword still unconsumed. Extracted so
     /// `DROP TEMPORARY TABLE` (MySQL) runs the identical grammar instead of
-    /// a second copy — the parser cannot rewind, so re-dispatch has to be a
-    /// forward call.
+    /// a second copy — the parser cannot rewind, so re-dispatch has to be a forward call.
     /// 9.0.0 — the trailing `CASCADE` / `RESTRICT` of a DROP. `true` for
-    /// CASCADE; RESTRICT is PostgreSQL's default and reads the same as
-    /// no keyword at all.
+    /// CASCADE; RESTRICT is PostgreSQL's default and reads the same as no keyword at all.
     fn consume_cascade_or_restrict(&mut self) -> bool {
         let cascade = matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("cascade"));
         if cascade || matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("restrict")) {
@@ -4211,8 +4199,7 @@ impl Parser {
                 self.parse_create_policy_after_keyword()
             }
             // v7.9.15 — `CREATE EXTENSION [IF NOT EXISTS] <name>
-            // [WITH SCHEMA …] [VERSION '…'] [CASCADE]` as a
-            // no-op. mailrs follow-up F3.
+            // [WITH SCHEMA …] [VERSION '…'] [CASCADE]` as a no-op. mailrs follow-up F3.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("extension") => {
                 self.advance();
                 self.parse_create_extension_after_keyword()
@@ -4220,8 +4207,7 @@ impl Parser {
             // v7.12.4 — `CREATE [OR REPLACE] FUNCTION …` and
             // `CREATE [OR REPLACE] TRIGGER …`. `OR REPLACE` is
             // optional; absorb it here and forward to the
-            // per-kind parsers with the flag. OR is a reserved
-            // keyword token.
+            // per-kind parsers with the flag. OR is a reserved keyword token.
             Token::Or => {
                 self.advance();
                 let next = self.peek();
@@ -4364,8 +4350,7 @@ impl Parser {
                     // real CREATE TABLE now, marked temporary so the executor
                     // puts it in the session's own namespace. An optional
                     // TABLE keyword may or may not be present (`CREATE TEMP t`
-                    // is not legal, but the keyword is consumed by the
-                    // CREATE TABLE parser itself).
+                    // is not legal, but the keyword is consumed by the CREATE TABLE parser itself).
                     let stmt = self.parse_create_table_stmt_after_create()?;
                     match stmt {
                         Statement::CreateTable(mut c) => {
@@ -4624,8 +4609,7 @@ impl Parser {
                 _ => FunctionReturn::Other(String::from("record")),
             }
         };
-        // Optional LANGUAGE clause (PG also accepts after AS — we'll
-        // re-check after the body too).
+        // Optional LANGUAGE clause (PG also accepts after AS — we'll re-check after the body too).
         let mut language: Option<String> = self.parse_optional_language()?;
         // attribute clauses, which PG allows on either side of the body, in
         // any order and interleaved with LANGUAGE
@@ -4643,8 +4627,7 @@ impl Parser {
             }
         }
         let body_text = self.parse_routine_body_text()?;
-        // Trailing clauses — PG's other accepted position for both the
-        // LANGUAGE and the attributes.
+        // Trailing clauses — PG's other accepted position for both the LANGUAGE and the attributes.
         loop {
             let before = self.pos;
             for a in self.parse_routine_actions()? {
@@ -4671,8 +4654,7 @@ impl Parser {
                 // Best-effort: if the body parser doesn't yet
                 // support a construct used inside, fall back to
                 // raw — keeps `CREATE FUNCTION` itself working
-                // (catalogue accepts), executor errors on
-                // invocation only.
+                // (catalogue accepts), executor errors on invocation only.
                 Err(_) => FunctionBody::Raw(body_text),
             }
         } else {
@@ -4872,19 +4854,42 @@ impl Parser {
     /// v7.17.0 Phase 1.5 — body of `CREATE DOMAIN name AS
     /// base_type [DEFAULT expr] [NOT NULL | NULL] [CHECK
     /// (expr)]*`. The `DOMAIN` keyword has already been
-    /// consumed. PG allows the trailing constraints in any
-    /// order; we approximate with a small loop.
+    /// consumed. PG allows the trailing constraints in any order; we approximate with a small loop.
     fn parse_create_domain_after_keyword(&mut self) -> Result<Statement, ParseError> {
+        // what each token spells, read before advance() blanks it: where the
+        // base type stands and how many COLLATE clauses its reader took
+        let start = self.pos;
+        let words: Vec<(Option<String>, bool)> = (self.tokens[start..].iter())
+            .map(|t| match t {
+                Token::Ident(w) => (Some(w.clone()), w.eq_ignore_ascii_case("collate")),
+                Token::QuotedIdent(w) => (Some(w.clone()), false),
+                _ => (None, false),
+            })
+            .collect();
         let name = self.expect_routine_name()?;
         // Optional `AS`.
         if matches!(self.peek(), Token::As) {
             self.advance();
         }
+        let type_at = self.pos - start;
+        let base_word = words[type_at].0.clone().unwrap_or_default();
+        let same = |(w, _): &&(Option<String>, bool)| {
+            w.as_deref()
+                .is_some_and(|w| w.eq_ignore_ascii_case(&base_word))
+        };
+        let earlier = words[..type_at].iter().filter(same).count();
         // v7.39 (round 259) — keep the raw type NAME when the base is not
-        // a builtin: it is how `CREATE DOMAIN child AS parent` records its
-        // parent domain.
-        let (base_type, _, _, base_user_ref, _, _, _, _, _, _, _, _, _, _) =
+        // a builtin: it is how `CREATE DOMAIN child AS parent` records its parent domain.
+        let (base_type, _, _, base_user_ref, _, _, mut collation, _, _, _, _, _, _, _) =
             self.parse_type_with_implied_flags()?;
+        let base_word = (base_word, earlier);
+        // PG refuses a second COLLATE, which the type's reader took
+        if let Some(second) = (type_at..self.pos - start).filter(|i| words[*i].1).nth(1) {
+            return Err(self.err_at(
+                start + second,
+                "multiple COLLATE clauses not allowed".into(),
+            ));
+        }
         let mut default: Option<Expr> = None;
         let mut check_names: Vec<Option<String>> = Vec::new();
         let mut pending_name: Option<String> = None;
@@ -4943,6 +4948,13 @@ impl Parser {
                     checks.push(expr);
                     check_names.push(pending_name.take());
                 }
+                Token::Ident(s) if s.eq_ignore_ascii_case("collate") => {
+                    if collation.is_some() {
+                        return Err(self.err("multiple COLLATE clauses not allowed".into()));
+                    }
+                    self.advance();
+                    collation = Some(self.parse_collation_name()?);
+                }
                 // CONSTRAINT <name>: the name of the constraint that follows
                 Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("constraint") => {
                     self.advance();
@@ -4955,6 +4967,8 @@ impl Parser {
             name,
             base_type,
             base_domain: base_user_ref,
+            base_word,
+            collation,
             default,
             not_null,
             checks,
@@ -4963,8 +4977,7 @@ impl Parser {
     }
 
     /// v7.17.0 Phase 1.4 — body of `CREATE TYPE name AS ENUM
-    /// ('a', 'b', …)`. The `TYPE` keyword has already been
-    /// consumed.
+    /// ('a', 'b', …)`. The `TYPE` keyword has already been consumed.
     fn parse_create_type_after_keyword(&mut self) -> Result<Statement, ParseError> {
         let name = self.expect_routine_name()?;
         // Required `AS`.
@@ -4998,8 +5011,7 @@ impl Parser {
             loop {
                 let field_name = self.expect_ident_like()?;
                 // v7.39 (round 264) — keep the raw type name when it is not
-                // a builtin: that is how a NESTED composite field records
-                // which composite it holds.
+                // a builtin: that is how a NESTED composite field records which composite it holds.
                 let (field_type, _, _, field_user_ref, _, _, _, _, _, _, _, _, _, _) =
                     self.parse_type_with_implied_flags()?;
                 fields.push((field_name, field_type));
@@ -5087,8 +5099,7 @@ impl Parser {
 
     /// v7.17.0 Phase 1.3 — body of `CREATE MATERIALIZED VIEW
     /// [IF NOT EXISTS] name [(col, …)] AS <SELECT …> [WITH [NO] DATA]`.
-    /// The `CREATE MATERIALIZED VIEW` keywords have already been
-    /// consumed.
+    /// The `CREATE MATERIALIZED VIEW` keywords have already been consumed.
     fn parse_create_materialized_view_after_keyword(&mut self) -> Result<Statement, ParseError> {
         let if_not_exists = self.parse_if_not_exists();
         let (name, name_qualified) = self.expect_relation_ref()?;
@@ -5121,8 +5132,7 @@ impl Parser {
         self.advance();
         // v7.39 (round 151) — a WITH-headed body is legal (read-only
         // CTEs only; the engine rejects data-modifying ones with PG's
-        // message). A trailing `WITH [NO] DATA` can't START the body,
-        // so WITH here heads the query.
+        // message). A trailing `WITH [NO] DATA` can't START the body, so WITH here heads the query.
         let body = if self.peek_is_with_kw() {
             self.advance();
             self.parse_nested_with_select()?
@@ -5154,8 +5164,7 @@ impl Parser {
 
     /// v7.17.0 Phase 1.3 — `WITH [NO] DATA` trailer.
     /// `default_when_absent` is what to return if the tail is
-    /// missing (CREATE defaults to WITH DATA, REFRESH defaults to
-    /// WITH DATA).
+    /// missing (CREATE defaults to WITH DATA, REFRESH defaults to WITH DATA).
     fn parse_optional_with_data(&mut self, default_when_absent: bool) -> Result<bool, ParseError> {
         let save = self.pos;
         // `WITH` is an Ident (not reserved in the lexer).
@@ -5186,8 +5195,7 @@ impl Parser {
             self.advance();
             Ok(with_data)
         } else {
-            // Caller's WITH wasn't WITH-DATA — rewind so the outer
-            // parser can interpret it.
+            // Caller's WITH wasn't WITH-DATA — rewind so the outer parser can interpret it.
             self.pos = save;
             Ok(default_when_absent)
         }
@@ -5195,8 +5203,7 @@ impl Parser {
 
     /// v7.17.0 Phase 1.2 — body of `CREATE [OR REPLACE]
     /// [TEMPORARY] VIEW [IF NOT EXISTS] name [(col, …)] AS <SELECT>`.
-    /// All keyword prefixes have already been consumed; the flags
-    /// say which were present.
+    /// All keyword prefixes have already been consumed; the flags say which were present.
     fn parse_create_view_after_keyword(
         &mut self,
         or_replace: bool,
@@ -5475,8 +5482,7 @@ impl Parser {
 
     /// 9.2.0 — a role name, or the unquoted CURRENT_USER / CURRENT_ROLE /
     /// SESSION_USER that stand for the session's. They were read as role
-    /// names, so `ALTER TABLE t OWNER TO CURRENT_USER` said role
-    /// "current_user" does not exist.
+    /// names, so `ALTER TABLE t OWNER TO CURRENT_USER` said role "current_user" does not exist.
     /// `[IF EXISTS] role [, …]` after `DROP {ROLE|USER|GROUP}`. A MySQL
     /// account name may be a string.
     fn parse_drop_role_names(&mut self) -> Result<Statement, ParseError> {
@@ -5656,16 +5662,11 @@ impl Parser {
                         depth -= 1;
                         if depth <= 0 {
                             // Optional trailing ident (`END IF`,
-                            // `END LOOP`, `END WHILE`, `END CASE`,
-                            // `END label_name`) — eat the next
-                            // ident if present so we don't
-                            // mistake `END IF;` for the outer
-                            // close.
+                            // `END LOOP`, `END WHILE`, `END CASE`, `END label_name`) — eat the next
+                            // ident if present so we don't mistake `END IF;` for the outer close.
                             if matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_)) {
-                                // If the next token is one of the
-                                // PL/SQL block-closer keywords,
-                                // the END belongs to an inner
-                                // block; bump depth back up.
+                                // If the next token is one of the PL/SQL block-closer keywords,
+                                // the END belongs to an inner block; bump depth back up.
                                 let is_inner_close = matches!(
                                     self.peek(),
                                     Token::Ident(s) | Token::QuotedIdent(s)
@@ -5714,8 +5715,7 @@ impl Parser {
             match self.peek().clone() {
                 Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("algorithm") => {
                     self.advance(); // ALGORITHM
-                    // Optional `=`. MySQL spec requires it but be
-                    // generous.
+                    // Optional `=`. MySQL spec requires it but be generous.
                     if matches!(self.peek(), Token::Eq) {
                         self.advance();
                     }

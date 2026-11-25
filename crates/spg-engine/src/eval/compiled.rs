@@ -498,10 +498,12 @@ fn unparseable_numeric_literal_cmp(lhs: &Expr, rhs: &Expr, ctx: &EvalContext<'_>
 }
 
 fn operand_declares_a_collation(e: &Expr, ctx: &EvalContext<'_>) -> bool {
-    let derived = crate::collate_derive::derive(e, &|c: &ColumnName| {
+    let column = |c: &ColumnName| {
         let pos = crate::eval::find_column_pos(c, ctx)?;
         ctx.columns.get(pos)?.collation_name.clone()
-    });
+    };
+    let domain = crate::ddl::domain_collation::cast_to(ctx.catalog);
+    let derived = crate::collate_derive::derive_in(e, &column, &domain);
     // A conflict has to leave the VM too — the tree evaluator is where the
     // error is raised, with PG's own sentence.
     derived.conflict().is_some()

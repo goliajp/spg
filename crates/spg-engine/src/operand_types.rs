@@ -44,8 +44,7 @@ pub(crate) fn check(
     }
     // a call no form takes, then the operators over their operand types, then
     // a comparison whose operand types do not plainly unify, asked of the
-    // evaluator, which refuses what a row would: inner refusals first, as PG
-    // analyses it
+    // evaluator, which refuses what a row would: inner refusals first, as PG analyses it
     let sampled = |call: bool| {
         let doubtful = doubtful.iter().filter(move |(resolved, e)| {
             !resolved && matches!(e, Expr::FunctionCall { .. }) == call
@@ -64,7 +63,7 @@ pub(crate) fn check(
     subqueries::check(stmt, cat, mysql)?;
     // an ORDER BY key carries its COLLATE beside the expression
     for o in stmt.order_by.iter().filter(|o| o.collation.is_some()) {
-        collatable(&o.expr, cols)?;
+        collatable(&o.expr, cols, (!mysql).then_some(cat))?;
     }
     if !mysql {
         no_operators::keys(stmt, cols)?;
@@ -101,7 +100,8 @@ fn resolve_operators(
     Ok(())
 }
 
-fn collatable(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
+fn collatable(e: &Expr, cols: &[ColumnSchema], pg: Option<&Catalog>) -> Result<(), EngineError> {
+    crate::collate_column::refuse_on_enum(e, cols, pg)?;
     match typed(e, cols) {
         Some(t) if !crate::collate::is_collatable(&t) => Err(crate::collate::not_collatable_error(
             crate::eval::pg_typeof_name_for_datatype(t).unwrap_or("unknown"),
@@ -121,7 +121,7 @@ fn visit<'e>(
 ) -> Result<(), EngineError> {
     match e {
         Expr::Collate { expr, .. } => {
-            collatable(expr, cols)?;
+            collatable(expr, cols, pg)?;
             visit(expr, cols, pg, doubtful)
         }
         Expr::Binary { lhs, op, rhs } => {

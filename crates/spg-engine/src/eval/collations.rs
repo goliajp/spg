@@ -33,7 +33,12 @@ pub(super) fn collation_for(arg: &Expr, ctx: &EvalContext<'_>) -> Value<'static>
         });
         user.or_else(|| crate::collate::column_implicit_collation(col).map(|n| shown(&n)))
     };
-    let derived = crate::collate_derive::derive(arg, &resolve);
+    let made = |cat: &spg_storage::Catalog, kept: &str| match (cat.collation(kept), ctx.engine) {
+        (Some(_), Some(engine)) => engine.collation_shown(kept),
+        _ => shown(kept),
+    };
+    let domain = |n: &str| crate::ddl::domain_collation::of_cast(ctx.catalog, n, &made);
+    let derived = crate::collate_derive::derive_in(arg, &resolve, &domain);
     match (&derived, arg) {
         (crate::collate_derive::Derived::Explicit(n), _) => Value::text(shown(n)),
         (crate::collate_derive::Derived::Implicit(n), _) => Value::text(n.clone()),
