@@ -4213,7 +4213,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
                 Value::Bool(false),                      // attisdropped
                 Value::Bool(true),                       // attislocal
                 Value::SmallInt(0),                      // attinhcount
-                Value::BigInt(0),
+                Value::BigInt(attr_collation(cat, col)),
                 u32::try_from(view_oid)
                     .ok()
                     .and_then(|o| crate::acl::render_acl_list(

@@ -1021,6 +1021,7 @@ mod e2e_vector_functions_920;
 mod e2e_vector_order_920;
 mod e2e_vector_sums_920;
 mod e2e_view_acls_920;
+mod e2e_view_collations_920;
 mod e2e_view_column_grants_920;
 mod e2e_view_defaults_920;
 mod e2e_view_not_updatable_reasons_920;

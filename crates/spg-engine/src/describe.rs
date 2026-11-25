@@ -12,6 +12,7 @@ pub(crate) mod columns;
 mod concat;
 mod declared_items;
 mod distances;
+mod item_collation;
 mod lateral;
 mod outer_scope;
 pub(crate) mod params;
@@ -393,8 +394,7 @@ pub(crate) fn relation_columns(
     if t.xml_table.is_some() {
         return crate::select::xml_table::schema(t, Some(catalog)).ok();
     }
-    // VALUES / anything else the executor synthesises has no catalog
-    // shape to read here.
+    // VALUES / anything else the executor synthesises has no catalog shape to read here.
     None
 }
 
@@ -476,6 +476,8 @@ fn describe_select_items(
                 });
                 let name = alias.clone().unwrap_or(desc.name);
                 let user = crate::column_type::projected_user_type(Some(cat), expr, schema_cols);
+                let (collation_name, collation_oid) =
+                    item_collation::of(expr, schema_cols, cat, typing);
                 out.push(ColumnSchema {
                     // a view column declares nothing; every field listed so a new one is asked about
                     mysql_declared_timestamp: false,
@@ -486,8 +488,8 @@ fn describe_select_items(
                     not_null_no_inherit: false,
                     stattarget: None,
                     record_fields: user.record_fields,
-                    collation_name: None,
-                    collation_oid: None,
+                    collation_name,
+                    collation_oid,
                     user_composite_type: user.composite_type,
                     acl: alloc::vec::Vec::new(),
                     name,
@@ -757,8 +759,7 @@ pub(crate) fn describe_output_expr(
 
 /// v7.38.7 — the type walker, with the catalog when the caller has one
 /// (a user function is reachable at any depth). The catalog is passed,
-/// not parked in a global: connections walk here at once, each with its
-/// own transaction's catalog.
+/// not parked in a global: connections walk here at once, each with its own transaction's catalog.
 pub(crate) fn describe_expr_in(
     e: &Expr,
     schema_cols: &[ColumnSchema],
@@ -974,8 +975,7 @@ pub(crate) fn describe_expr_in(
                     nullable: true,
                 });
             }
-            // lag / lead / first_value / last_value / nth_value report
-            // their first argument's type.
+            // lag / lead / first_value / last_value / nth_value report their first argument's type.
             if matches!(
                 lower.as_str(),
                 "lag" | "lead" | "first_value" | "last_value" | "nth_value"
