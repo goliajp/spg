@@ -526,8 +526,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("could not implement window PARTITION BY")
             || msg.contains("requires CSV mode") // the COPY option refusals
             || msg.contains("must be a single one-byte character")
-            // v7.39 (round 253) — EXTRACT field/type validity (PG 0A000).
             || (msg.contains("unit \"") && msg.contains("\" not supported for type"))
+            || msg.contains("input of anonymous composite types is not implemented")
             // a numeric NaN or infinity cast to an integer type
             || msg.contains("cannot convert NaN to ")
             || msg.contains("cannot convert infinity to ")

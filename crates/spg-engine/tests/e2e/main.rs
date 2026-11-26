@@ -956,6 +956,7 @@ mod e2e_real_numeric_compare_900;
 mod e2e_real_to_int_round112;
 mod e2e_real_to_numeric_round110;
 mod e2e_real_type_round269;
+mod e2e_record_array_casts_920;
 mod e2e_record_columns_920;
 mod e2e_record_expand_920;
 mod e2e_record_type_round285;

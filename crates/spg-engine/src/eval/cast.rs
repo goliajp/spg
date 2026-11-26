@@ -209,8 +209,7 @@ fn cast_mysql_integer(v: Value<'static>, unsigned: bool) -> Result<Value<'static
 /// v7.39 (round 544) — the integer a bytea's bytes spell: big-endian,
 /// right-aligned into `width` bytes, sign-extended from the leading
 /// byte when the value already fills the width. Measured on PG18:
-/// `'\x05'::bytea::int8` is 5, `'\x'::bytea::int4` is 0,
-/// `'\xffffffff'::bytea::int4` is -1.
+/// `'\x05'::bytea::int8` is 5, `'\x'::bytea::int4` is 0, `'\xffffffff'::bytea::int4` is -1.
 #[inline(never)]
 fn bytea_to_integer(v: &Value<'static>, width: usize) -> Result<Value<'static>, EvalError> {
     let Value::Bytes(b) = v else {
@@ -598,8 +597,7 @@ pub fn cast_value_ref_in(
             },
         },
         // v7.11.13 — `::INT[]` / `::BIGINT[]`. Decode PG external
-        // form `{1,2,3}` when input is Text; widen TextArray /
-        // IntArray as appropriate.
+        // form `{1,2,3}` when input is Text; widen TextArray / IntArray as appropriate.
         CastTarget::IntArray => cast_to_int_array(v),
         CastTarget::BigIntArray => cast_to_bigint_array(v),
         // `::tsvector` / `::tsquery` read PG's external form from text and
@@ -626,8 +624,7 @@ pub fn cast_value_ref_in(
         },
         // v7.17.0 — `::uuid`. Identity for `uuid → uuid`; parse
         // text via the shared `parse_uuid_str`. Anything else is a
-        // type mismatch — PG also rejects e.g. INT → UUID without
-        // an explicit text bridge.
+        // type mismatch — PG also rejects e.g. INT → UUID without an explicit text bridge.
         CastTarget::Uuid => match v {
             Value::Uuid(b) => Ok(Value::Uuid(b)),
             Value::Text(s) => match spg_storage::parse_uuid_str(&s) {
@@ -1002,6 +999,9 @@ pub fn cast_value_ref_in(
                         Value::text(cut)
                     }
                 });
+            }
+            if let Some(array) = super::record_cast::of_record(name) {
+                return super::record_cast::cast(v, array);
             }
             if name.eq_ignore_ascii_case("cstring") {
                 return Ok(match v {

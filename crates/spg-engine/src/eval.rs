@@ -18,6 +18,7 @@ mod json_oid;
 mod mysql_operands;
 mod named_row;
 mod no_such_function;
+mod record_cast;
 use mysql_operands::mysql_operand_reading_pair;
 pub(crate) mod null_array_concat;
 mod padded;
@@ -2575,21 +2576,6 @@ fn eval_cast_arm(
             });
         }
     }
-    // `::record` keeps a composite as it is, fields and names; anything
-    // else is refused in PG's words
-    if let CastTarget::Named(name) = target
-        && name.eq_ignore_ascii_case("record")
-    {
-        return match v {
-            Value::Composite(_) | Value::Null => Ok(v),
-            other => Err(EvalError::TypeMismatch {
-                detail: alloc::format!(
-                    "cannot cast type {} to record",
-                    crate::eval::strings::pg_typeof_name(&other),
-                ),
-            }),
-        };
-    }
     // a numeric OID cast to regclass names the relation; others render the number
     if matches!(target, CastTarget::RegClass) {
         // v7.39 (read01 ruleutils.c) — regclass is DUAL-shape: oid for
@@ -4050,9 +4036,14 @@ fn eval_function_call_positional(
             target: spg_sql::ast::CastTarget::Named(n),
             ..
         } = &args[0]
-        && matches!(n.to_ascii_lowercase().as_str(), "name" | "record")
+        && let Some(shown) = (match n.to_ascii_lowercase().as_str() {
+            "name" => Some("name"),
+            "record" => Some("record"),
+            "record_array" => Some("record[]"),
+            _ => None,
+        })
     {
-        return Ok(Value::text(n.to_ascii_lowercase()));
+        return Ok(Value::text(shown));
     }
     // a bare string literal is `unknown` until a cast or a call types it
     if args.len() == 1
