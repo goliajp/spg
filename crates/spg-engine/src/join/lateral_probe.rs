@@ -32,9 +32,15 @@ impl Engine {
                         || from.primary.generate_series_args.is_some())
                 {
                     let t = &from.primary;
-                    let elem_dtype = t.generate_series_args.as_ref().map_or(DataType::Text, |a| {
-                        crate::describe::series::series_type(a, outer, Some(self.active_catalog()))
-                    });
+                    let cat = Some(self.active_catalog());
+                    // an unnested array's element type, read against the outer columns
+                    let elem_dtype = match (&t.generate_series_args, t.unnest_expr.as_deref()) {
+                        (Some(a), _) => crate::describe::series::series_type(a, outer, cat),
+                        (None, Some(a)) => crate::describe::describe_expr_type(a, outer)
+                            .and_then(crate::describe::array_element_type)
+                            .unwrap_or(DataType::Text),
+                        (None, None) => DataType::Text,
+                    };
                     let first = t
                         .unnest_column_aliases
                         .first()

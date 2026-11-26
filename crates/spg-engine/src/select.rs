@@ -14212,24 +14212,17 @@ fn expand_srf_row_with(
     // Only the slots' element types depend on the row; the names and the
     // input schema around them do not.
     for (slot, list) in lists.iter().enumerate() {
-        let seen = list
-            .iter()
-            .find_map(|v| v.data_type())
+        // the call's type where it is known: a value does not tell a
+        // timestamptz from a timestamp, a varchar from a text, an oid from a
+        // bigint, and a NULL tells nothing
+        let declared = crate::describe::series::srf_call_type(
+            &plan.nodes[slot],
+            &plan.ext_cols[..plan.base_cols],
+            ctx.catalog,
+        );
+        plan.ext_cols[plan.base_cols + slot].ty = declared
+            .or_else(|| list.iter().find_map(|v| v.data_type()))
             .unwrap_or(DataType::Text);
-        // a timestamptz value is a timestamp's; the call says which it is
-        let declared = || {
-            crate::describe::series::srf_call_type(
-                &plan.nodes[slot],
-                &plan.ext_cols[..plan.base_cols],
-                ctx.catalog,
-            )
-        };
-        plan.ext_cols[plan.base_cols + slot].ty = match seen {
-            DataType::Timestamp if declared() == Some(DataType::Timestamptz) => {
-                DataType::Timestamptz
-            }
-            seen => seen,
-        };
     }
     let mut ext_ctx = ctx.clone();
     ext_ctx.columns = &plan.ext_cols;
