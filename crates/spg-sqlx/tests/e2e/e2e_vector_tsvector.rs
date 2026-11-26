@@ -205,3 +205,22 @@ async fn null_vector_decodes_as_none() {
         .unwrap();
     assert!(got.is_none());
 }
+
+/// each position's weight, and a backslash written twice, as PG writes them
+#[tokio::test]
+async fn tsvector_decodes_each_position_weight() {
+    let mut conn = SpgConnectOptions::in_memory().connect().await.unwrap();
+    sqlx::query("CREATE TABLE w (body TSVECTOR)")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(r"INSERT INTO w VALUES (E'b\\\\:1A,3 a:2B')")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let (rendered,): (String,) = sqlx::query_as("SELECT body FROM w")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(rendered, r"'a':2B 'b\\':1A,3");
+}

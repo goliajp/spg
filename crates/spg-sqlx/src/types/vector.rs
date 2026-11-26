@@ -85,22 +85,18 @@ fn format_tsvector(lexs: &[spg_storage::TsLexeme]) -> String {
         }
         out.push('\'');
         for c in l.word.chars() {
-            if c == '\'' {
-                out.push('\'');
+            if matches!(c, '\'' | '\\') {
+                out.push(c);
             }
             out.push(c);
         }
         out.push('\'');
-        if !l.positions.is_empty() {
-            for (pi, p) in l.positions.iter().enumerate() {
-                out.push(if pi == 0 { ':' } else { ',' });
-                let _ = core::fmt::Write::write_fmt(&mut out, format_args!("{p}"));
-            }
-            match l.weight {
-                3 => out.push('A'),
-                2 => out.push('B'),
-                1 => out.push('C'),
-                _ => {}
+        for (pi, p) in l.positions.iter().enumerate() {
+            out.push(if pi == 0 { ':' } else { ',' });
+            let _ = core::fmt::Write::write_fmt(&mut out, format_args!("{}", p.pos));
+            // `D`, the default, is not written
+            if p.weight > 0 {
+                out.push(char::from(b'D' - p.weight));
             }
         }
     }

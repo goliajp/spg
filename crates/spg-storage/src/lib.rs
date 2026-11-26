@@ -714,15 +714,17 @@ impl fmt::Display for DataType {
     }
 }
 
-/// v7.12.0 — one entry in a `Value::TsVector`. The lexeme is the
-/// (already-tokenised + stemmed in v7.12.1+) word; `positions` is
-/// a strictly-ascending list of 1-based positions; `weight` is the
-/// PG weight letter (A=3, B=2, C=1, D=0) — v7.12.0 defaults every
-/// lexeme to D, the v7.12.2 ranking path consumes the weight.
+/// One entry in a `Value::TsVector`: a lexeme and its positions, strictly ascending.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TsLexeme {
     pub word: String,
-    pub positions: Vec<u16>,
+    pub positions: Vec<TsPos>,
+}
+
+/// A lexeme's 1-based position and that position's weight (A=3, B=2, C=1, D=0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TsPos {
+    pub pos: u16,
     pub weight: u8,
 }
 
@@ -3174,8 +3176,7 @@ pub struct Index {
     /// non-key columns. Carries the planner's "this query is
     /// covered by the index" signal; lookup paths still resolve
     /// via the `RowLocator` to fetch the row body, but EXPLAIN
-    /// surfaces the covered-scan annotation so operators can
-    /// confirm the planner sees the coverage.
+    /// surfaces the covered-scan annotation so operators can confirm the planner sees the coverage.
     ///
     /// Empty `Vec` = no `INCLUDE` clause (the legacy shape). v12
     /// catalog snapshots deserialise with an empty vec.
@@ -3184,11 +3185,9 @@ pub struct Index {
     /// Display form (the engine re-parses it on the maintenance
     /// path). `None` = unconditional index (the legacy shape).
     /// Persisted as `[u8 has_pred][u16 LE len][bytes]` on the
-    /// catalog snapshot (FILE_VERSION 12, appended after
-    /// `included_columns`).
+    /// catalog snapshot (FILE_VERSION 12, appended after `included_columns`).
     /// v7.39.13 — `true` when SPG built this index to serve probes on a
-    /// constraint's non-leading columns, rather than because anyone
-    /// asked for it.
+    /// constraint's non-leading columns, rather than because anyone asked for it.
     ///
     /// A multi-column `PRIMARY KEY (a, b)` becomes one composite B-tree
     /// over the whole key PLUS one single-column B-tree per remaining
@@ -9336,7 +9335,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v139 a MySQL BINARY / VARBINARY column's length; v140 the fields an interval column keeps;
 /// v141 the temporary namespaces sessions have used; v142 the INCLUDE columns of a key;
 /// v143 arrays of vector, halfvec and hstore (element tags 6–8); v144 a domain's collation and type modifiers, and arrays of "char" (element tag 9).
-const FILE_VERSION: u8 = 144;
+/// v145 a tsvector's weight per position (read from a marker, not the version).
+const FILE_VERSION: u8 = 145;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {

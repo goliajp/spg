@@ -12919,17 +12919,16 @@ fn apply_builtin_arms(
                 let lexs = super::textsearch::indexed(&config, seg, ctx);
                 let mut seg_max: u16 = 0;
                 for lex in &lexs {
-                    for p in &lex.positions {
-                        if *p > seg_max {
-                            seg_max = *p;
-                        }
-                        let g = base.saturating_add(*p);
+                    for p in lex.positions.iter().map(|p| p.pos) {
+                        seg_max = seg_max.max(p);
+                        let g = base.saturating_add(p);
+                        let g_pos = spg_storage::TsPos { pos: g, weight: 0 };
                         match merged
                             .binary_search_by(|l| l.word.as_str().cmp(lex.word.as_str()))
                         {
                             Ok(idx) => {
-                                if !merged[idx].positions.contains(&g) {
-                                    merged[idx].positions.push(g);
+                                if !merged[idx].positions.contains(&g_pos) {
+                                    merged[idx].positions.push(g_pos);
                                 }
                             }
                             Err(idx) => {
@@ -12937,8 +12936,7 @@ fn apply_builtin_arms(
                                     idx,
                                     spg_storage::TsLexeme {
                                         word: lex.word.clone(),
-                                        positions: alloc::vec![g],
-                                        weight: 0,
+                                        positions: alloc::vec![g_pos],
                                     },
                                 );
                             }
@@ -13416,7 +13414,6 @@ fn apply_builtin_arms(
                             .map(|l| spg_storage::TsLexeme {
                                 word: l.word,
                                 positions: alloc::vec::Vec::new(),
-                                weight: 0,
                             })
                             .collect(),
                     ))
@@ -13429,7 +13426,6 @@ fn apply_builtin_arms(
                         .map(|l| spg_storage::TsLexeme {
                             word: l.word.clone(),
                             positions: alloc::vec::Vec::new(),
-                            weight: 0,
                         })
                         .collect();
                     Ok(Value::TsVector(stripped))
@@ -13531,125 +13527,8 @@ fn apply_builtin_arms(
         // ts_delete(tsvector, lexeme) / ts_delete(tsvector, text[])
         // — remove the given lexeme(s). SPG tsvector text form is
         // 'word:pos' pairs; match on the word part.
-        ids::ts_delete => {
-            if args.len() != 2 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from("ts_delete"), types: arg_type_list(args) });
-            }
-            let targets: alloc::vec::Vec<alloc::string::String> = match &args[1]
-            {
-                Value::Null => return Ok(Value::Null),
-                Value::Text(s) => alloc::vec![s.as_ref().into()],
-                Value::TextArray(items) => {
-                    items.iter().flatten().cloned().collect()
-                }
-                other => {
-                    return Err(EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "ts_delete() needs lexeme text or text[], got {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    });
-                }
-            };
-            // v7.38 (read01 P6.30) — accept a real tsvector value (filter its
-            // lexemes) as well as the text form.
-            match &args[0] {
-                Value::Null => Ok(Value::Null),
-                Value::TsVector(lexemes) => {
-                    let kept: alloc::vec::Vec<spg_storage::TsLexeme> = lexemes
-                        .iter()
-                        .filter(|l| !targets.iter().any(|t| t.as_str() == l.word.as_str()))
-                        .cloned()
-                        .collect();
-                    Ok(Value::TsVector(kept))
-                }
-                Value::Text(s) => {
-                    let kept: alloc::vec::Vec<&str> = s
-                        .split_whitespace()
-                        .filter(|lexeme| {
-                            let word = match lexeme.split_once(':') {
-                                Some((w, _)) => w,
-                                None => lexeme,
-                            };
-                            !targets.iter().any(|t| t == word)
-                        })
-                        .collect();
-                    Ok(Value::text(kept.join(" ")))
-                }
-                other => Err(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "ts_delete() needs tsvector text, got {}",
-                        crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                    ),
-                }),
-            }
-        }
-        // ts_filter(tsvector, weights) — keep only lexemes that have
-        // at least one position tagged with one of the given weight
-        // letters (A/B/C/D). Weights arrive as text like '{a,b}' or
-        // a TextArray.
-        ids::ts_filter => {
-            if args.len() != 2 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from("ts_filter"), types: arg_type_list(args) });
-            }
-            let vec_text = match &args[0] {
-                Value::Null => return Ok(Value::Null),
-                Value::Text(s) => s.as_ref(),
-                other => {
-                    return Err(EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "ts_filter() needs tsvector text, got {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    });
-                }
-            };
-            let weights: alloc::vec::Vec<char> = match &args[1] {
-                Value::Null => return Ok(Value::Null),
-                Value::Text(s) => s
-                    .chars()
-                    .filter(|c| c.is_ascii_alphabetic())
-                    .map(|c| c.to_ascii_uppercase())
-                    .collect(),
-                Value::TextArray(items) => items
-                    .iter()
-                    .flatten()
-                    .filter_map(|s| s.chars().next())
-                    .map(|c| c.to_ascii_uppercase())
-                    .collect(),
-                other => {
-                    return Err(EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "ts_filter() needs weight char[], got {}",
-                            crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                        ),
-                    });
-                }
-            };
-            if weights.iter().any(|c| !matches!(c, 'A'..='D')) {
-                return Err(EvalError::TypeMismatch {
-                    detail: "ts_filter(): weights must be A, B, C or D".into(),
-                });
-            }
-            let kept: alloc::vec::Vec<&str> = vec_text
-                .split_whitespace()
-                .filter(|lexeme| match lexeme.split_once(':') {
-                    Some((_, positions)) => {
-                        positions.split(',').any(|pos| {
-                            match pos.chars().last() {
-                                Some(c) if c.is_ascii_alphabetic() => weights
-                                    .contains(&c.to_ascii_uppercase()),
-                                // Unweighted position = weight D.
-                                _ => weights.contains(&'D'),
-                            }
-                        })
-                    }
-                    // No positions at all = weight D.
-                    None => weights.contains(&'D'),
-                })
-                .collect();
-            Ok(Value::text(kept.join(" ")))
-        }
+        ids::ts_delete => super::textsearch::arrays::ts_delete(args),
+        ids::ts_filter => super::textsearch::arrays::ts_filter(args),
         // tsquery_phrase(q1, q2[, distance]) — combine two tsqueries
         // into a phrase query: q1 <-> q2, or q1 <N> q2.
         // tsvector_to_array(tsvector) — lexemes as text[], positions
@@ -13696,50 +13575,7 @@ fn apply_builtin_arms(
         // array_to_tsvector(text[]) — lexemes joined into a
         // position-less tsvector. PG sorts + dedups and rejects
         // NULL elements.
-        ids::array_to_tsvector => {
-            if args.len() != 1 {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from("array_to_tsvector"), types: arg_type_list(args) });
-            }
-            match &args[0] {
-                Value::Null => Ok(Value::Null),
-                Value::TextArray(items) => {
-                    let mut words: alloc::vec::Vec<alloc::string::String> =
-                        alloc::vec::Vec::with_capacity(items.len());
-                    for item in items {
-                        match item {
-                            Some(w) => words.push(w.clone()),
-                            None => {
-                                return Err(EvalError::TypeMismatch {
-                                    detail:
-                                        "array_to_tsvector(): lexeme array may not contain nulls"
-                                            .into(),
-                                });
-                            }
-                        }
-                    }
-                    words.sort();
-                    words.dedup();
-                    // v7.39 (read01 round 43) — return a real tsvector value
-                    // (position-less lexemes) so it renders canonically
-                    // ('brown' 'quick'), not as bare space-joined text.
-                    let lexemes: alloc::vec::Vec<spg_storage::TsLexeme> = words
-                        .into_iter()
-                        .map(|w| spg_storage::TsLexeme {
-                            word: w,
-                            positions: alloc::vec::Vec::new(),
-                            weight: 0,
-                        })
-                        .collect();
-                    Ok(Value::TsVector(lexemes))
-                }
-                other => Err(EvalError::TypeMismatch {
-                    detail: alloc::format!(
-                        "array_to_tsvector() needs text[], got {}",
-                        crate::conversions::pg_type_name_for_error_opt(other.data_type())
-                    ),
-                }),
-            }
-        }
+        ids::array_to_tsvector => super::textsearch::arrays::array_to_tsvector(args),
         ids::get_current_ts_config => {
             let scope = crate::eval::reg_types::RegScope::of(ctx);
             let name = ctx.default_text_search_config.unwrap_or("pg_catalog.english");

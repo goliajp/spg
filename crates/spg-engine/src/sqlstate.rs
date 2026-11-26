@@ -508,6 +508,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("INSERT has more expressions than target columns")
         || msg.contains("INSERT has more target columns than expressions")
         || msg.contains("VALUES lists must all be the same length")
+        || crate::eval::textsearch::vector_input::refused_text(&msg)
     {
         "42601"
     // 0A000 FEATURE_NOT_SUPPORTED
@@ -673,9 +674,8 @@ pub fn split_detail_and_hint(msg: &str) -> (&str, Option<&str>, Option<&str>) {
     }
 }
 
-/// 8.0.3 — PG's 23505 and 23P01 messages carry no table suffix; the table
-/// travels in its own field. The engine appends ` on table "t"` so that
-/// field can be lifted, and this is where a client-facing message drops it.
+/// 8.0.3 — PG's 23505 and 23P01 messages carry no table suffix; the table travels in its own
+/// field. The engine appends ` on table "t"` so it can be lifted; a client's message drops it here.
 pub fn without_table_suffix<'a>(sqlstate: &str, msg: &'a str) -> &'a str {
     match (sqlstate, msg.find(" on table \"")) {
         ("23505" | "23P01", Some(cut)) => &msg[..cut],

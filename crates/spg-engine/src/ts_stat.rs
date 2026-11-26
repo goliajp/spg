@@ -75,11 +75,16 @@ pub(crate) fn rows(
             continue;
         };
         for l in lexemes {
-            let entries = match (mask, l.positions.len()) {
-                (0, 0) => 1,
-                (0, n) => n,
-                (_, n) if mask & (1 << l.weight) != 0 => n,
-                _ => 0,
+            // with a weight mask only the positions of those weights count
+            let weighed = l
+                .positions
+                .iter()
+                .filter(|p| crate::fts::weighs(mask, p))
+                .count();
+            let entries = if mask == 0 && l.positions.is_empty() {
+                1
+            } else {
+                weighed
             };
             if entries == 0 {
                 continue;

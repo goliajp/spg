@@ -105,7 +105,7 @@ pub(crate) fn cast(
     Some(crate::conversions::coerce_value(v, ty, "", 0).map_err(eval_error))
 }
 
-fn eval_error(e: crate::EngineError) -> crate::EvalError {
+pub(crate) fn eval_error(e: crate::EngineError) -> crate::EvalError {
     match e {
         crate::EngineError::Eval(e) => e,
         other => crate::EvalError::TypeMismatch {

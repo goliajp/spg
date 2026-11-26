@@ -5842,11 +5842,7 @@ pub(crate) fn coerce_value(
         )),
         // text into tsvector, as the `::tsvector` cast reads it
         (Value::Text(s), DataType::TsVector) => {
-            let lexs = eval::decode_tsvector_external(&s).map_err(|e| {
-                EngineError::Eval(EvalError::TypeMismatch {
-                    detail: alloc::format!("cannot parse {s:?} as TSVECTOR: {e}"),
-                })
-            })?;
+            let lexs = eval::decode_tsvector_external(&s).map_err(EngineError::Eval)?;
             Some(Value::TsVector(lexs))
         }
         (Value::Text(s), ty @ (DataType::Timestamp | DataType::Timestamptz)) => {

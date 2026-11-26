@@ -3504,32 +3504,7 @@ impl Engine {
                         let rows = lexemes
                             .iter()
                             .map(|l| {
-                                let (pos, wts) = if l.positions.is_empty() {
-                                    (Value::Null, Value::Null)
-                                } else {
-                                    let letter = match l.weight {
-                                        3 => "A",
-                                        2 => "B",
-                                        1 => "C",
-                                        _ => "D",
-                                    };
-                                    (
-                                        Value::SmallIntArray(
-                                            l.positions
-                                                .iter()
-                                                .map(|p| {
-                                                    Some(i16::try_from(*p).unwrap_or(i16::MAX))
-                                                })
-                                                .collect(),
-                                        ),
-                                        Value::TextArray(
-                                            l.positions
-                                                .iter()
-                                                .map(|_| Some(letter.into()))
-                                                .collect(),
-                                        ),
-                                    )
-                                };
+                                let (pos, wts) = crate::fts::unnest_columns(l);
                                 Row::new(alloc::vec![Value::text(l.word.clone()), pos, wts])
                             })
                             .collect();
@@ -10889,6 +10864,7 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
                 spg_storage::NumericKey::from_big(b),
             )));
         }
+        Value::TsVector(l) => return Ok(crate::fts::tsvector_order_key(l)),
         Value::Uuid(u) => return Ok(OrderKey::Bytes(u.to_vec())),
         Value::Macaddr(m) => return Ok(OrderKey::Bytes(m.to_vec())),
         Value::Macaddr8(m) => return Ok(OrderKey::Bytes(m.to_vec())),

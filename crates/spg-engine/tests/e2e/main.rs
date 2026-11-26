@@ -1204,6 +1204,7 @@ mod e2e_tstz_interval_calendar_v7411;
 mod e2e_tsvector_array;
 mod e2e_tsvector_order;
 mod e2e_tsvector_position_clamp_round753;
+mod e2e_tsvector_position_weights_920;
 mod e2e_tsvector_strip_delete;
 mod e2e_tx_abort;
 mod e2e_tx_control_920;

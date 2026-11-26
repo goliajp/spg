@@ -5,7 +5,7 @@
 
 use spg_storage::{
     ColumnSchema, DataType, IntervalKind, IntervalSpan, NumericCell, RangeKind, RangeSpan, Row,
-    TableSchema, TsLexeme, Value, decode_row_body_dense, encode_row_body_dense,
+    TableSchema, TsLexeme, TsPos, Value, decode_row_body_dense, encode_row_body_dense,
     row_body_encoded_len,
 };
 
@@ -127,8 +127,10 @@ fn others(n: usize) -> Vec<(DataType, Value<'static>, usize)> {
     let lexemes = (0..n)
         .map(|i| TsLexeme {
             word: format!("w{i:06}"),
-            positions: vec![(i % 100) as u16 + 1],
-            weight: 0,
+            positions: vec![TsPos {
+                pos: (i % 100) as u16 + 1,
+                weight: (i % 4) as u8,
+            }],
         })
         .collect();
     let ranges = (0..n)
@@ -184,6 +186,11 @@ fn a_long_array_is_stored_whole() {
 #[test]
 fn an_older_array_of_65535_elements_still_reads() {
     for (ty, v, marker) in others(65_535) {
+        // a tsvector is now marked whatever its count; its older forms are
+        // read in tsvector_position_weights
+        if ty == DataType::TsVector {
+            continue;
+        }
         let schema = schema(ty);
         let row = Row { values: vec![v] };
         let bytes = encode_row_body_dense(&row, &schema);

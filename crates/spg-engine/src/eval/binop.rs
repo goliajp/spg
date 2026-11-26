@@ -3787,31 +3787,11 @@ fn interval_span_cmp(
     span(a).cmp(&span(b))
 }
 
-/// v7.38 (read01, T12.4) — PG's tsvector B-tree total order: lexeme count
-/// first, then per-lexeme by word (length, then bytes), then positions, then
-/// weight. (The position tiebreak direction for identical words is a niche
-/// detail; the count + word ordering matches PG.)
 fn tsvector_total_cmp(
     a: &[spg_storage::TsLexeme],
     b: &[spg_storage::TsLexeme],
 ) -> core::cmp::Ordering {
-    use core::cmp::Ordering::Equal;
-    if a.len() != b.len() {
-        return a.len().cmp(&b.len());
-    }
-    for (la, lb) in a.iter().zip(b.iter()) {
-        let c = la
-            .word
-            .len()
-            .cmp(&lb.word.len())
-            .then_with(|| la.word.cmp(&lb.word))
-            .then_with(|| la.positions.cmp(&lb.positions))
-            .then_with(|| la.weight.cmp(&lb.weight));
-        if c != Equal {
-            return c;
-        }
-    }
-    Equal
+    crate::fts::tsvector_cmp(a, b)
 }
 
 /// v7.38 (read01, R2) — the "traditional" CRC-32 (reflected poly 0xEDB88320,

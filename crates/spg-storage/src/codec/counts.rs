@@ -15,6 +15,10 @@ const ELEM_COUNT_EXTENDED: u8 = 0xA5;
 /// long would be, which no lexeme is.
 pub(super) const LEXEME_COUNT_EXTENDED: [u8; 6] = [0xFF; 6];
 
+/// A tsvector whose positions each carry their weight is marked so too,
+/// its count then always a u32; an older one has one weight per lexeme.
+pub(super) const LEXEMES_WEIGHTED: [u8; 6] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xFE];
+
 pub(super) fn write_elem_count(out: &mut Vec<u8>, n: usize) {
     write_marked_count(out, n, &[ELEM_COUNT_EXTENDED]);
 }

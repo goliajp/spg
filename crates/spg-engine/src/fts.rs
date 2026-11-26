@@ -7,12 +7,18 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use spg_storage::{TsLexeme, TsQueryAst};
+use spg_storage::{TsLexeme, TsPos, TsQueryAst};
+
+use lexemes::matching_lexemes;
+pub(crate) use lexemes::{
+    tidy_positions, tsvector_cmp, tsvector_order_key, unnest_columns, weighs,
+};
 
 use crate::eval::EvalError;
 
 mod classify;
 mod config;
+mod lexemes;
 pub(crate) mod names;
 mod parse;
 mod phrase;
@@ -37,8 +43,11 @@ pub fn to_tsvector(config: &TsConfig, text: &str) -> (Vec<TsLexeme>, usize) {
         match out.binary_search_by(|l| l.word.as_str().cmp(lex.as_str())) {
             Ok(idx) => {
                 let held = &out[idx].positions;
-                if held.len() < MAX_POSITIONS && !held.contains(&position) {
-                    out[idx].positions.push(position);
+                if held.len() < MAX_POSITIONS && !held.iter().any(|p| p.pos == position) {
+                    out[idx].positions.push(TsPos {
+                        pos: position,
+                        weight: 0,
+                    });
                 }
             }
             Err(idx) => {
@@ -46,8 +55,10 @@ pub fn to_tsvector(config: &TsConfig, text: &str) -> (Vec<TsLexeme>, usize) {
                     idx,
                     TsLexeme {
                         word: lex,
-                        positions: alloc::vec![position],
-                        weight: 0,
+                        positions: alloc::vec![TsPos {
+                            pos: position,
+                            weight: 0,
+                        }],
                     },
                 );
             }
@@ -346,26 +357,6 @@ fn contains_lexeme(vec: &[TsLexeme], word: &str) -> bool {
     vec.binary_search_by(|l| l.word.as_str().cmp(word)).is_ok()
 }
 
-/// The lexemes a query term matches: those starting with its word for a
-/// prefix term (bit 4 of the mask, `fox:*`), else the one equal to it,
-/// and only of the accepted weights (the low four bits; `0` = any).
-fn matching_lexemes<'v>(
-    vec: &'v [TsLexeme],
-    word: &'v str,
-    mask: u8,
-) -> impl Iterator<Item = &'v TsLexeme> {
-    let prefix = mask & 0x10 != 0;
-    let weights = mask & 0x0f;
-    let from = match vec.binary_search_by(|l| l.word.as_str().cmp(word)) {
-        _ if prefix => vec,
-        Ok(i) => &vec[i..=i],
-        Err(_) => &[],
-    };
-    from.iter().filter(move |l| {
-        l.word.starts_with(word) && (weights == 0 || weights & (1 << l.weight) != 0)
-    })
-}
-
 /// `ts_rank(vec, q)` basic form. Score is the sum of per-matched-lexeme weight factors divided by
 /// `1 + log(unique terms in query)`. Matches PG's `ts_rank` with default normalisation flag 0.
 #[must_use]
@@ -405,8 +396,8 @@ pub fn ts_rank_cd(weights: &RankWeights, vec: &[TsLexeme], query: &TsQueryAst) -
     let mut doc: Vec<(u16, usize, u8)> = Vec::new();
     for (t, word) in terms.iter().enumerate() {
         if let Ok(idx) = vec.binary_search_by(|l| l.word.as_str().cmp(word)) {
-            for &pos in &vec[idx].positions {
-                doc.push((pos, t, vec[idx].weight));
+            for p in &vec[idx].positions {
+                doc.push((p.pos, t, p.weight));
             }
         }
     }
@@ -584,9 +575,9 @@ fn calc_rank_or(vec: &[TsLexeme], terms: &[&str], weights: &RankWeights) -> f32 
     let mut res = 0.0f32;
     for word in terms {
         if let Ok(idx) = vec.binary_search_by(|l| l.word.as_str().cmp(word)) {
-            let wpos = weight_factor(vec[idx].weight, weights);
             let (mut resj, mut wjm, mut jm) = (0.0f32, 0.0f32, 0usize);
-            for (j, _pos) in vec[idx].positions.iter().enumerate() {
+            for (j, p) in vec[idx].positions.iter().enumerate() {
+                let wpos = weight_factor(p.weight, weights);
                 let denom = ((j + 1) * (j + 1)) as f32;
                 resj += wpos / denom;
                 if wpos > wjm {
@@ -607,9 +598,13 @@ fn calc_rank_and(vec: &[TsLexeme], terms: &[&str], weights: &RankWeights) -> f32
     let mut entries: Vec<RankEntry> = Vec::new();
     for (t, word) in terms.iter().enumerate() {
         if let Ok(idx) = vec.binary_search_by(|l| l.word.as_str().cmp(word)) {
-            let w = weight_factor(vec[idx].weight, weights);
-            for &pos in &vec[idx].positions {
-                entries.push(RankEntry { term: t, pos, w });
+            for p in &vec[idx].positions {
+                let w = weight_factor(p.weight, weights);
+                entries.push(RankEntry {
+                    term: t,
+                    pos: p.pos,
+                    w,
+                });
             }
         }
     }

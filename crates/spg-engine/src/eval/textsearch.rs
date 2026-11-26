@@ -9,14 +9,16 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use spg_storage::{TsLexeme, TsQueryAst, Value};
+use spg_storage::{TsLexeme, TsPos, TsQueryAst, Value};
 
 use super::{EvalContext, EvalError};
 
+pub(crate) mod arrays;
 pub(crate) mod debug;
 mod empty;
 mod indexed;
 mod rewrite;
+pub(crate) mod vector_input;
 pub(crate) use empty::{cast as cast_to_tsquery, drop_empty, tsquery_is_empty};
 use empty::{empty_query, has_words, noticed};
 pub(super) use indexed::indexed;
@@ -302,7 +304,7 @@ pub(super) fn fts_setweight(args: &[Value<'_>]) -> Result<Value<'static>, EvalEr
             .as_ref()
             .is_none_or(|names| names.iter().any(|n| *n == lex.word));
         if hit {
-            lex.weight = weight;
+            lex.positions.iter_mut().for_each(|p| p.weight = weight);
         }
     }
     Ok(Value::TsVector(out))
@@ -463,24 +465,19 @@ pub fn format_tsvector(lexs: &[TsLexeme]) -> String {
         }
         out.push('\'');
         for c in l.word.chars() {
-            if c == '\'' {
-                out.push('\'');
+            // a quote and a backslash are written twice
+            if matches!(c, '\'' | '\\') {
+                out.push(c);
             }
             out.push(c);
         }
         out.push('\'');
-        if !l.positions.is_empty() {
-            for (pi, p) in l.positions.iter().enumerate() {
-                out.push(if pi == 0 { ':' } else { ',' });
-                out.push_str(&p.to_string());
-            }
-            // weight is per-lexeme (the v7.12 design collapses PG's per-position weight into one
-            // letter). Emit once after the last position; default `D` (weight=0) stays implicit.
-            match l.weight {
-                3 => out.push('A'),
-                2 => out.push('B'),
-                1 => out.push('C'),
-                _ => {}
+        for (pi, p) in l.positions.iter().enumerate() {
+            out.push(if pi == 0 { ':' } else { ',' });
+            out.push_str(&p.pos.to_string());
+            // `D`, the default, is not written
+            if p.weight > 0 {
+                out.push(char::from(b'D' - p.weight));
             }
         }
     }
@@ -571,141 +568,9 @@ pub fn format_tsquery(ast: &TsQueryAst) -> String {
     out
 }
 
-/// Decode PG's external form `'word':1,2A 'other':3`: lexemes sorted by
-/// word, a repeated one's positions merged and the lowest 256 of them kept,
-/// as PostgreSQL keeps them; a word of 2047 bytes or more is refused.
+/// Decode PG's external form `'word':1,2A 'other':3`.
 pub fn decode_tsvector_external(s: &str) -> Result<Vec<TsLexeme>, EvalError> {
-    let mut out: Vec<TsLexeme> = Vec::new();
-    let mut i = 0;
-    let bytes = s.as_bytes();
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        // Quoted form `'word'` (with embedded `''` for a literal single quote, mirroring PG).
-        let word = if bytes[i] == b'\'' {
-            i += 1;
-            let mut w = String::new();
-            loop {
-                if i >= bytes.len() {
-                    return Err(EvalError::TypeMismatch {
-                        detail: "tsvector literal: unterminated quoted lexeme".into(),
-                    });
-                }
-                let b = bytes[i];
-                if b == b'\'' {
-                    if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                        w.push('\'');
-                        i += 2;
-                    } else {
-                        i += 1;
-                        break;
-                    }
-                } else {
-                    w.push(b as char);
-                    i += 1;
-                }
-            }
-            w
-        } else {
-            // Bare form — read until whitespace, ':' or end.
-            let start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b':' {
-                i += 1;
-            }
-            core::str::from_utf8(&bytes[start..i])
-                .map_err(|_| EvalError::TypeMismatch {
-                    detail: "tsvector literal: non-UTF-8 lexeme".into(),
-                })?
-                .to_string()
-        };
-        if word.is_empty() {
-            return Err(EvalError::TypeMismatch {
-                detail: "tsvector literal: empty lexeme".into(),
-            });
-        }
-        if word.len() >= 2047 {
-            return Err(EvalError::TypeMismatch {
-                detail: format!("word is too long ({} bytes, max 2046 bytes)", word.len()),
-            });
-        }
-        // Optional `:pos[,pos][,pos]`. Each position is u16; each
-        // may carry a trailing weight letter A/B/C/D.
-        let mut positions: Vec<u16> = Vec::new();
-        let mut weight: u8 = 0;
-        if i < bytes.len() && bytes[i] == b':' {
-            i += 1;
-            loop {
-                let start = i;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-                if start == i {
-                    return Err(EvalError::TypeMismatch {
-                        detail: "tsvector literal: expected digit after ':'".into(),
-                    });
-                }
-                let num: u16 = core::str::from_utf8(&bytes[start..i])
-                    .expect("ascii digits")
-                    .parse()
-                    .map_err(|_| EvalError::TypeMismatch {
-                        detail: alloc::format!(
-                            "tsvector literal: position {} overflows u16",
-                            core::str::from_utf8(&bytes[start..i]).unwrap_or("?")
-                        ),
-                    })?;
-                positions.push(num);
-                if i < bytes.len() {
-                    let w = bytes[i];
-                    if matches!(w, b'A' | b'B' | b'C' | b'D') {
-                        weight = match w {
-                            b'A' => 3,
-                            b'B' => 2,
-                            b'C' => 1,
-                            _ => 0,
-                        };
-                        i += 1;
-                    }
-                }
-                if i < bytes.len() && bytes[i] == b',' {
-                    i += 1;
-                    continue;
-                }
-                break;
-            }
-        }
-        positions.sort_unstable();
-        positions.dedup();
-        // Merge into the output vector — sorted insert by word, duplicate words merge positions.
-        match out.binary_search_by(|l| l.word.as_str().cmp(word.as_str())) {
-            Ok(idx) => {
-                for p in positions {
-                    if !out[idx].positions.contains(&p) {
-                        out[idx].positions.push(p);
-                    }
-                }
-                out[idx].positions.sort_unstable();
-                if weight != 0 {
-                    out[idx].weight = weight;
-                }
-            }
-            Err(idx) => {
-                out.insert(
-                    idx,
-                    TsLexeme {
-                        word,
-                        positions,
-                        weight,
-                    },
-                );
-            }
-        }
-    }
-    out.iter_mut().for_each(|l| l.positions.truncate(256));
-    Ok(out)
+    vector_input::read(s)
 }
 
 /// Decode PG external form `'foo' & 'bar' | !'baz'` into a `TsQueryAst`. v7.12.0 supports the
@@ -933,27 +798,23 @@ pub(super) fn tsvector_concat(
     l: &[spg_storage::TsLexeme],
     r: &[spg_storage::TsLexeme],
 ) -> Value<'static> {
-    let shift = l
-        .iter()
-        .flat_map(|x| x.positions.iter().copied())
+    let shift = (l.iter().flat_map(|x| x.positions.iter().map(|p| p.pos)))
         .max()
         .unwrap_or(0);
     let mut out: Vec<spg_storage::TsLexeme> = l.to_vec();
     for lex in r {
-        let shifted: Vec<u16> = lex
-            .positions
-            .iter()
-            .map(|p| p.saturating_add(shift))
-            .collect();
+        // a position keeps its weight as it moves on
+        let shifted = (lex.positions.iter()).map(|p| TsPos {
+            pos: p.pos.saturating_add(shift),
+            weight: p.weight,
+        });
         if let Some(existing) = out.iter_mut().find(|x| x.word == lex.word) {
             existing.positions.extend(shifted);
-            existing.positions.sort_unstable();
-            existing.weight = existing.weight.max(lex.weight);
+            crate::fts::tidy_positions(&mut existing.positions);
         } else {
             out.push(spg_storage::TsLexeme {
                 word: lex.word.clone(),
-                positions: shifted,
-                weight: lex.weight,
+                positions: shifted.collect(),
             });
         }
     }

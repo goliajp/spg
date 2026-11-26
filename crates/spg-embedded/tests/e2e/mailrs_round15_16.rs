@@ -222,12 +222,12 @@ fn setweight_tsvector_concat_trigger_fires() {
     let Value::TsVector(lexemes) = &r[0][0] else {
         panic!("expected tsvector, got {:?}", r[0][0]);
     };
-    // subject lexemes carry weight A (3), body-only lexemes C (1);
-    // "invoice" appears in both — the stronger label wins.
-    let weight_of = |w: &str| lexemes.iter().find(|l| l.word == w).map(|l| l.weight);
-    assert_eq!(weight_of("urgent"), Some(3));
-    assert_eq!(weight_of("invoice"), Some(3));
-    assert_eq!(weight_of("pay"), Some(1));
+    // subject positions weigh A (3), body ones C (1); PG: `'invoice':2A,6C`
+    let weights = |l: &spg_storage::TsLexeme| l.positions.iter().map(|p| p.weight).collect();
+    let weights_of = |w: &str| lexemes.iter().find(|l| l.word == w).map(weights);
+    assert_eq!(weights_of("urgent"), Some(vec![3]));
+    assert_eq!(weights_of("invoice"), Some(vec![3, 1]));
+    assert_eq!(weights_of("pay"), Some(vec![1]));
     // And the weighted vector ranks via the search path.
     let r = rows_of(
         &mut db,

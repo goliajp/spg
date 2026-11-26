@@ -988,6 +988,7 @@ mod e2e_ts_configs_920;
 mod e2e_ts_dictionaries_920;
 mod e2e_ts_hyphen_numbers_920;
 mod e2e_ts_rewrite_order_920;
+mod e2e_tsvector_weights_stored_920;
 #[allow(unused_mut, unused_variables)]
 mod e2e_two_tier_server;
 #[allow(unused_mut, unused_variables)]

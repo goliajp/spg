@@ -59,8 +59,7 @@ pub(crate) fn order_by_value_cmp_in(
 /// their sort keys as `Value`s and compared them collation-blind, so a
 /// derived table sorted by BYTES while the same rows from a table
 /// sorted by the database's collation. Resolving the collator once per
-/// sort is what [`order_by_collations`] exists for; this is the
-/// per-comparison half.
+/// sort is what [`order_by_collations`] exists for; this is the per-comparison half.
 pub(crate) fn value_cmp_with(
     desc: bool,
     nulls_first: Option<bool>,
@@ -276,6 +275,7 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         (Value::Text(x), Value::Text(y)) => return x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => return x.cmp(y),
         (Value::Hstore(x), Value::Hstore(y)) => return crate::hstore::cmp(x, y),
+        (Value::TsVector(x), Value::TsVector(y)) => return crate::fts::tsvector_cmp(x, y),
         // oidvector orders by length first (int2vector, as an array, below)
         (Value::OidVector(x), Value::OidVector(y)) => {
             return x.len().cmp(&y.len()).then_with(|| x.cmp(y));

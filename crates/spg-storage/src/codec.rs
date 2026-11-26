@@ -9,11 +9,11 @@ mod partition_role;
 mod partition_role_tests;
 mod reg;
 mod shaped;
+mod tsvector;
 
-use counts::{
-    LEXEME_COUNT_EXTENDED, elem_count_len, marked_count_len, write_elem_count, write_marked_count,
-};
+use counts::{LEXEMES_WEIGHTED, elem_count_len, write_elem_count};
 pub(crate) use partition_role::{read_partition_role, write_partition_role};
+use tsvector::write_tsvector_body;
 
 /// Per-table deserialize body — schema, rows, indices. Pulled out of
 /// `Catalog::deserialize` to keep the latter under the line-budget lint
@@ -1890,13 +1890,12 @@ fn value_body_encoded_len(v: &Value<'_>, _ty: DataType) -> usize {
         }
         Value::Char1(_) => 1,
         Value::MoneyArray(items) => fixed_array_len(items, 8),
-        // v7.12.0: tsvector dense body — [u16 lexeme_count][per
-        // lex: u16 word_len + utf-8 word + u16 pos_count + (u16
-        // LE * pos_count) + u8 weight].
+        // tsvector dense body: [u16 MAX, marker, u32 lexeme count], then per
+        // lexeme its word, u16 position count and a u16 per position
         Value::TsVector(lexs) => {
-            let mut n = marked_count_len(lexs.len(), LEXEME_COUNT_EXTENDED.len());
+            let mut n = 2 + LEXEMES_WEIGHTED.len() + 4;
             for l in lexs {
-                n += 2 + l.word.len() + 2 + 2 * l.positions.len() + 1;
+                n += 2 + l.word.len() + 2 + 2 * l.positions.len();
             }
             n
         }
@@ -3214,20 +3213,6 @@ fn write_hstore_body(out: &mut Vec<u8>, pairs: &[(String, Option<String>)]) {
 
 /// v7.12.0: shared tsvector body writer (used by both dense and
 /// schema-agnostic codecs).
-fn write_tsvector_body(out: &mut Vec<u8>, lexs: &[TsLexeme]) {
-    write_marked_count(out, lexs.len(), &LEXEME_COUNT_EXTENDED);
-    for l in lexs {
-        // v7.27 — escaped length (codec sweep, round-21).
-        write_bytes_escaped(out, l.word.as_bytes());
-        let plen = u16::try_from(l.positions.len()).expect("tsvector pos count ≤ 65k");
-        out.extend_from_slice(&plen.to_le_bytes());
-        for p in &l.positions {
-            out.extend_from_slice(&p.to_le_bytes());
-        }
-        out.push(l.weight);
-    }
-}
-
 /// v7.12.0: shared tsquery body writer. Prefix-coded tree: each
 /// node starts with `[u8 tag]` then a tag-specific payload. Tags:
 /// 0=Term, 1=And, 2=Or, 3=Not, 4=Phrase.
@@ -4391,27 +4376,6 @@ impl<'a> Cursor<'a> {
                     None
                 };
             out.push((k, v));
-        }
-        Ok(out)
-    }
-
-    /// v7.12.0 — read a tsvector body emitted by `write_tsvector_body`.
-    pub(crate) fn read_tsvector_body(&mut self) -> Result<Vec<TsLexeme>, StorageError> {
-        let count = self.read_marked_count(&LEXEME_COUNT_EXTENDED)?;
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            let word = self.read_str_escaped_v47()?;
-            let pos_count = self.read_u16()? as usize;
-            let mut positions = Vec::with_capacity(pos_count);
-            for _ in 0..pos_count {
-                positions.push(self.read_u16()?);
-            }
-            let weight = self.read_u8()?;
-            out.push(TsLexeme {
-                word,
-                positions,
-                weight,
-            });
         }
         Ok(out)
     }

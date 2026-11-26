@@ -7,7 +7,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::{BinOp, CastTarget, ColumnName, Expr, Literal};
-use spg_storage::{ColumnSchema, Row, Value};
+use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 pub(crate) mod arity;
 mod coalesce_hint;
@@ -4229,17 +4229,16 @@ fn eval_function_call_positional(
     }
     // an untyped string literal takes the parameter's type (`justify_interval('36 hours')`); a text
     // column is still refused, as PostgreSQL refuses it, so this needs the argument expressions
-    if let Some(want) = unknown_literal_param_type(name) {
+    if (0..args.len()).any(|i| unknown_literal_param_type(name, i).is_some()) {
         let mut coerced = evaluated;
         for (i, a) in args.iter().enumerate() {
             if is_unknown_string_literal(a)
+                && let Some(want) = unknown_literal_param_type(name, i)
                 && let Some(slot) = coerced.get_mut(i)
             {
-                *slot = cast::cast_value_in(
-                    core::mem::replace(slot, Value::Null),
-                    want.clone(),
-                    false,
-                )?;
+                let text = core::mem::replace(slot, Value::Null);
+                *slot = crate::conversions::coerce_value(text, want, "", 0)
+                    .map_err(crate::range_user::eval_error)?;
             }
         }
         return apply_function(name, &coerced, ctx);
@@ -4247,16 +4246,17 @@ fn eval_function_call_positional(
     apply_function(name, &evaluated, ctx)
 }
 
-/// v7.39 (round 621) — the parameter type a bare string literal resolves to.
+/// v7.39 (round 621) — the type a bare string literal resolves to as parameter `i`.
 ///
 /// PG resolves an `unknown` literal to whatever the chosen overload declares.
-/// SPG has no overload resolution to hang that on, so the functions whose only
+/// SPG has no overload resolution to hang that on, so the functions whose
 /// parameter is unambiguous are listed. `None` leaves the argument alone.
-fn unknown_literal_param_type(name: &str) -> Option<spg_sql::ast::CastTarget> {
-    match name.to_ascii_lowercase().as_str() {
-        "justify_days" | "justify_hours" | "justify_interval" => {
-            Some(spg_sql::ast::CastTarget::Interval)
-        }
+fn unknown_literal_param_type(name: &str, i: usize) -> Option<DataType> {
+    match (name.to_ascii_lowercase().as_str(), i) {
+        ("justify_days" | "justify_hours" | "justify_interval", _) => Some(DataType::Interval),
+        ("ts_filter", 0) => Some(DataType::TsVector),
+        ("ts_filter", 1) => Some(DataType::ElemArray(spg_storage::ArrayElem::Char)),
+        ("array_to_tsvector", 0) => Some(DataType::TextArray),
         _ => None,
     }
 }

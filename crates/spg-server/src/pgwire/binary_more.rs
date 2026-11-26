@@ -74,7 +74,7 @@ fn count<T>(items: &[T], f: impl Fn(&T) -> usize) -> i32 {
     i32::try_from(items.iter().map(f).sum::<usize>()).expect("fewer than 2^31 items")
 }
 
-/// Each lexeme with its positions, the weight in a position's top two bits.
+/// Each lexeme with its positions, each one's weight in its top two bits.
 fn tsvector(lexemes: &[spg_storage::TsLexeme]) -> Option<Vec<u8>> {
     let mut out = count(lexemes, |_| 1).to_be_bytes().to_vec();
     for l in lexemes {
@@ -82,7 +82,7 @@ fn tsvector(lexemes: &[spg_storage::TsLexeme]) -> Option<Vec<u8>> {
         out.push(0);
         out.extend_from_slice(&u16::try_from(l.positions.len()).ok()?.to_be_bytes());
         for p in &l.positions {
-            out.extend_from_slice(&((u16::from(l.weight) << 14) | p).to_be_bytes());
+            out.extend_from_slice(&((u16::from(p.weight) << 14) | p.pos).to_be_bytes());
         }
     }
     Some(out)

@@ -39,7 +39,9 @@ fn eval(vec: &[TsLexeme], q: &TsQueryAst) -> Matches {
     match q {
         TsQueryAst::Term { word, weight_mask } => {
             let mut at: Vec<u32> = super::matching_lexemes(vec, word, *weight_mask)
-                .flat_map(|l| l.positions.iter().map(|&p| u32::from(p)))
+                .flat_map(|l| l.positions.iter())
+                .filter(|p| super::weighs(weight_mask & 0x0f, p))
+                .map(|p| u32::from(p.pos))
                 .collect();
             at.sort_unstable();
             at.dedup();
