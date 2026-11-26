@@ -215,3 +215,17 @@ pub(super) fn vector_input_position(sql: &str, msg: &str) -> Option<usize> {
     };
     (!cast_elsewhere(sql, at, ty)).then_some(at)
 }
+
+/// The refusals of a literal's text that name it after one of these, the
+/// caret going under that literal.
+pub(super) const LITERAL_REFUSALS: [&str; 9] = [
+    "interval field value out of range: ",
+    "malformed array literal: ",
+    "malformed range literal: ",
+    "malformed multirange literal: ",
+    "wrong position info in tsvector: ",
+    "syntax error in tsvector: ",
+    "there is no escaped character: ",
+    "date/time field value out of range: ",
+    "timestamp out of range: ",
+];

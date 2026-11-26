@@ -47,6 +47,7 @@ mod e2e_array_bounds_920;
 mod e2e_array_columns_920;
 mod e2e_array_concat_920;
 mod e2e_array_fill_920;
+mod e2e_array_literal_caret_920;
 mod e2e_array_subquery_position_920;
 mod e2e_array_type_oids_v7400;
 mod e2e_arrays_of_rows_920;

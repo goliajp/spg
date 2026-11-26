@@ -66,6 +66,7 @@ mod e2e_array_family;
 mod e2e_array_family_round72;
 mod e2e_array_insert_select_round621;
 mod e2e_array_literal_2d_round92;
+mod e2e_array_literal_text_920;
 mod e2e_array_numeric_unification;
 mod e2e_array_ops;
 mod e2e_array_ops_round70;

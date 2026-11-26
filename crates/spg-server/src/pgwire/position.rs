@@ -90,21 +90,19 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     .strip_prefix("invalid input syntax for type ")
                     .filter(|_| !initcond)
                     .or_else(|| msg.strip_prefix("invalid input value for enum "))
-                    .or_else(|| bare_msg.strip_prefix("interval field value out of range: "))
-                    .or_else(|| bare_msg.strip_prefix("malformed array literal: "))
-                    .or_else(|| bare_msg.strip_prefix("malformed range literal: "))
-                    .or_else(|| bare_msg.strip_prefix("malformed multirange literal: "))
-                    .or_else(|| bare_msg.strip_prefix("wrong position info in tsvector: "))
-                    .or_else(|| bare_msg.strip_prefix("syntax error in tsvector: "))
-                    .or_else(|| bare_msg.strip_prefix("there is no escaped character: "))
-                    .or_else(|| bare_msg.strip_prefix("date/time field value out of range: "))
-                    .or_else(|| bare_msg.strip_prefix("timestamp out of range: "))
+                    .or_else(|| {
+                        literals::LITERAL_REFUSALS
+                            .iter()
+                            .find_map(|p| bare_msg.strip_prefix(p))
+                    })
                     .or_else(|| {
                         let out_of_range = |r: &&str| r.contains("\" is out of range for type ");
                         // `value "1e9" is out of …`, and a float's `"1e400" is out of …`
                         (bare_msg.strip_prefix("value ").or(Some(bare_msg))).filter(out_of_range)
                     })
-                    .and_then(|rest| rest.split('"').nth(1))
+                    // the text between its first quote and its last, which may hold quotes
+                    .map(|rest| spg_engine::sqlstate::split_detail_and_hint(rest).0)
+                    .and_then(|rest| rest.get(rest.find('"')? + 1..rest.rfind('"')?))
                 {
                     // or an element of an array literal (`'{1,zzz}'`)
                     let Some(at) = spg_sql::parser::string_literal_position(sql, PG, v)

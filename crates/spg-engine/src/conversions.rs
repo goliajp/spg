@@ -6,9 +6,11 @@
 //! other), depending only on spg_storage/spg_sql, `eval`, and `numeric`.
 
 mod array_literal_errors;
+mod array_text;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 pub(crate) use array_literal_errors::{malformed_array_literal, malformed_array_literal_with};
+pub(crate) use array_text::read_before_error;
 
 use spg_sql::ast::{ColumnTypeName, Expr, Literal, UnOp, VecEncoding as SqlVecEncoding};
 use spg_storage::{ColumnSchema, DataType, StorageError, Value, VecEncoding};
@@ -354,23 +356,6 @@ pub(crate) fn array_literal_widen(items: alloc::vec::Vec<Value<'static>>) -> Val
     Value::IntArray(out)
 }
 
-/// Byte offset of the first `}` outside quotes, if any.
-pub(crate) fn first_unquoted_close_brace(body: &str) -> Option<usize> {
-    let bs = body.as_bytes();
-    let mut in_quote = false;
-    let mut k = 0;
-    while k < bs.len() {
-        match bs[k] {
-            b'\\' if in_quote => k += 1,
-            b'"' => in_quote = !in_quote,
-            b'}' if !in_quote => return Some(k),
-            _ => {}
-        }
-        k += 1;
-    }
-    None
-}
-
 pub(crate) fn decode_text_array_literal(
     s: &str,
 ) -> Result<alloc::vec::Vec<Option<alloc::string::String>>, &'static str> {
@@ -382,77 +367,7 @@ pub(crate) fn decode_array_literal_with(
     s: &str,
     delim: u8,
 ) -> Result<alloc::vec::Vec<Option<alloc::string::String>>, &'static str> {
-    let trimmed = s.trim();
-    // the array ends at the first unquoted `}` and anything after is junk (`{1,2}}` is PG's "Junk
-    // after closing right brace.", not a bad element `2}`)
-    let body = trimmed
-        .strip_prefix('{')
-        .ok_or("TEXT[] literal must be enclosed in '{...}'")?;
-    let close =
-        first_unquoted_close_brace(body).ok_or("TEXT[] literal must be enclosed in '{...}'")?;
-    if !body[close + 1..].trim().is_empty() {
-        return Err("junk after closing right brace");
-    }
-    let inner = &body[..close];
-    let mut out: alloc::vec::Vec<Option<alloc::string::String>> = alloc::vec::Vec::new();
-    if inner.trim().is_empty() {
-        return Ok(out);
-    }
-    let bytes = inner.as_bytes();
-    let mut i = 0;
-    while i <= bytes.len() {
-        // Skip leading whitespace.
-        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-            i += 1;
-        }
-        // Quoted element.
-        if i < bytes.len() && bytes[i] == b'"' {
-            i += 1; // open quote
-            let mut buf = alloc::string::String::new();
-            while i < bytes.len() && bytes[i] != b'"' {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    buf.push(bytes[i + 1] as char);
-                    i += 2;
-                } else {
-                    buf.push(bytes[i] as char);
-                    i += 1;
-                }
-            }
-            if i >= bytes.len() {
-                return Err("unterminated quoted element");
-            }
-            i += 1; // close quote
-            out.push(Some(buf));
-        } else {
-            // Unquoted element — read until next comma or end.
-            let start = i;
-            while i < bytes.len() && bytes[i] != delim {
-                i += 1;
-            }
-            let raw = inner[start..i].trim();
-            // an empty unquoted element is refused (`{1,}`: `Unexpected "}" character.`)
-            if raw.is_empty() {
-                return Err("empty array element");
-            }
-            if raw.eq_ignore_ascii_case("NULL") {
-                out.push(None);
-            } else {
-                out.push(Some(alloc::string::ToString::to_string(raw)));
-            }
-        }
-        // Skip whitespace, expect comma or end.
-        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        if bytes[i] != delim {
-            return Err("expected ',' between TEXT[] elements");
-        }
-        i += 1;
-    }
-    Ok(out)
+    array_text::elements(s, delim).map_err(|_| "malformed array literal")
 }
 
 /// v7.10.11 — encode a TEXT[] back into the PG external array

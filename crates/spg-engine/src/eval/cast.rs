@@ -1779,86 +1779,31 @@ fn decode_integer_array<T>(
     target: CastTarget,
     take: fn(Value<'static>) -> Option<T>,
 ) -> Result<Vec<Option<T>>, EvalError> {
-    let items =
-        crate::conversions::decode_text_array_literal(s).map_err(|_| EvalError::TypeMismatch {
-            detail: crate::conversions::malformed_array_literal(s),
-        })?;
-    items
-        .into_iter()
-        .map(|e| match e {
-            None => Ok(None),
-            Some(p) => cast_value_ref_in(Value::text(p), &target, false).map(take),
-        })
-        .collect()
+    let read = |items: Vec<Option<String>>| -> Result<Vec<Option<T>>, EvalError> {
+        (items.into_iter())
+            .map(|e| match e {
+                None => Ok(None),
+                Some(p) => cast_value_ref_in(Value::text(p), &target, false).map(take),
+            })
+            .collect()
+    };
+    // the elements read before the text fails are each read as integers first, as in PG
+    crate::conversions::decode_text_array_literal(s).map_or_else(
+        |_| {
+            read(crate::conversions::read_before_error(s, b','))?;
+            Err(EvalError::TypeMismatch {
+                detail: crate::conversions::malformed_array_literal(s),
+            })
+        },
+        read,
+    )
 }
 
-/// v7.10.11 — same decoder as `decode_text_array_literal` in
-/// `lib.rs`, but lives here so the eval-time cast path stays
-/// inside `spg-engine::eval`. Kept in lock-step with the engine
-/// `coerce_value` decoder by tests.
+/// The elements of an array's text, refused as PostgreSQL words it.
 fn decode_text_array_external(s: &str) -> Result<Vec<Option<String>>, EvalError> {
-    let trimmed = s.trim();
-    let inner = trimmed
-        .strip_prefix('{')
-        .and_then(|x| x.strip_suffix('}'))
-        .ok_or_else(|| EvalError::TypeMismatch {
-            detail: crate::conversions::malformed_array_literal(s),
-        })?;
-    let mut out: Vec<Option<String>> = Vec::new();
-    if inner.trim().is_empty() {
-        return Ok(out);
-    }
-    let bytes = inner.as_bytes();
-    let mut i = 0;
-    while i <= bytes.len() {
-        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-            i += 1;
-        }
-        if i < bytes.len() && bytes[i] == b'"' {
-            i += 1;
-            let mut buf = String::new();
-            while i < bytes.len() && bytes[i] != b'"' {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    buf.push(bytes[i + 1] as char);
-                    i += 2;
-                } else {
-                    buf.push(bytes[i] as char);
-                    i += 1;
-                }
-            }
-            if i >= bytes.len() {
-                return Err(EvalError::TypeMismatch {
-                    detail: "unterminated quoted element in TEXT[] literal".into(),
-                });
-            }
-            i += 1;
-            out.push(Some(buf));
-        } else {
-            let start = i;
-            while i < bytes.len() && bytes[i] != b',' {
-                i += 1;
-            }
-            let raw = inner[start..i].trim();
-            if raw.eq_ignore_ascii_case("NULL") {
-                out.push(None);
-            } else {
-                out.push(Some(raw.to_string()));
-            }
-        }
-        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        if bytes[i] != b',' {
-            return Err(EvalError::TypeMismatch {
-                detail: "expected ',' between TEXT[] elements".into(),
-            });
-        }
-        i += 1;
-    }
-    Ok(out)
+    crate::conversions::decode_text_array_literal(s).map_err(|_| EvalError::TypeMismatch {
+        detail: crate::conversions::malformed_array_literal(s),
+    })
 }
 
 fn cast_to_interval(v: Value) -> Result<Value, EvalError> {
