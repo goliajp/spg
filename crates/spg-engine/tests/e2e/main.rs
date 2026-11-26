@@ -81,6 +81,7 @@ mod e2e_array_subquery_round105;
 mod e2e_array_to_json;
 mod e2e_array_to_string;
 mod e2e_array_type_positions_r1049;
+mod e2e_arrays_of_more_types_920;
 mod e2e_as_of_segment;
 mod e2e_attach_columns_920;
 mod e2e_attcollation_round675;

@@ -1784,11 +1784,16 @@ pub fn format_interval(months: i32, days: i32, micros: i64) -> String {
 /// NULL elements use the literal token `NULL`. Public so the
 /// wire layer can produce the canonical text-mode encoding.
 pub fn format_text_array(items: &[Option<String>]) -> String {
+    format_array_with(items, ',')
+}
+
+/// An array's text with its elements apart by `delim` (`;` for `box[]`).
+pub fn format_array_with(items: &[Option<String>], delim: char) -> String {
     let mut out = String::with_capacity(2 + items.len() * 8);
     out.push('{');
     for (i, item) in items.iter().enumerate() {
         if i > 0 {
-            out.push(',');
+            out.push(delim);
         }
         match item {
             None => out.push_str("NULL"),
@@ -1800,19 +1805,11 @@ pub fn format_text_array(items: &[Option<String>]) -> String {
                 let needs_quote = s.is_empty()
                     || s.eq_ignore_ascii_case("NULL")
                     || s.chars().any(|c| {
-                        matches!(
-                            c,
-                            ',' | '{'
-                                | '}'
-                                | '"'
-                                | '\\'
-                                | ' '
-                                | '\t'
-                                | '\n'
-                                | '\r'
-                                | '\x0b'
-                                | '\x0c'
-                        )
+                        c == delim
+                            || matches!(
+                                c,
+                                '{' | '}' | '"' | '\\' | ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'
+                            )
                     });
                 if needs_quote {
                     out.push('"');

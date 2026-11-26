@@ -107,6 +107,10 @@ pub(crate) fn as_static_type(v: Value<'static>, ty: Option<DataType>) -> Value<'
             let texts = items.iter().map(|x| x.as_ref().map(|s| String::from(&**s)));
             from_items(e, texts.collect()).unwrap_or(Value::TextArray(items))
         }
+        // the elements a text array holds as the type they were
+        (Value::TextArray(items), Some(DataType::VarcharArray)) => Value::VarcharArray(items),
+        (Value::TextArray(items), Some(DataType::JsonArray)) => Value::JsonArray(items),
+        (Value::TextArray(items), Some(DataType::JsonbArray)) => Value::JsonbArray(items),
         (v, _) => v,
     }
 }

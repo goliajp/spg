@@ -10,7 +10,7 @@ use crate::eval::EvalError;
 
 /// The concatenation, or `None` when `l` and `r` are not two arrays or an
 /// array and a value whose types share one.
-pub(super) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'static>> {
+pub(crate) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'static>> {
     if let Some(v) = elem_concat(l, r) {
         return Some(v);
     }
@@ -61,6 +61,38 @@ pub(super) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'st
         })
         .collect::<Option<alloc::vec::Vec<_>>>()?;
     array_rebuild(&empty_array(to)?, &elems)
+}
+
+/// An array of json or jsonb, which holds its elements as text, and a
+/// text beside it read as one of its elements, as PG reads an untyped
+/// literal there (a varchar array meets text as its left operand's type).
+pub(crate) fn text_held(
+    arr: &Value<'static>,
+    el: &Value<'static>,
+    prepend: bool,
+) -> Option<Result<Value<'static>, EvalError>> {
+    let (Value::JsonArray(items) | Value::JsonbArray(items)) = arr else {
+        return None;
+    };
+    if !matches!(el, Value::Text(_) | Value::Json(_)) {
+        return None;
+    }
+    let ty = arr
+        .data_type()
+        .and_then(crate::conversions::array_element_type)?;
+    let read = match crate::conversions::coerce_value(el.clone(), ty, "", 0) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(crate::range_user::eval_error(e))),
+    };
+    let mut items = items.clone();
+    items.insert(
+        if prepend { 0 } else { items.len() },
+        Some(crate::eval::value_to_text(&read)),
+    );
+    Some(Ok(match arr {
+        Value::JsonArray(_) => Value::JsonArray(items),
+        _ => Value::JsonbArray(items),
+    }))
 }
 
 /// `||` on an array kept as element text (`cidr[]`, `bit[]`, `name[]`):

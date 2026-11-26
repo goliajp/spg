@@ -1,0 +1,104 @@
+//! The name `pg_typeof` gives each declared type.
+
+/// v7.37.16 — pg_typeof spelling for a STATIC column type (the
+/// NULL-cell fallback; the value-level table is `pg_typeof_name`).
+/// TEXT maps to None because a NULL literal describes as TEXT — the
+/// unknown stand-in — and pg_typeof(NULL) must stay "unknown"; every
+/// type not listed also returns None (caller keeps the value answer).
+pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'static str> {
+    use spg_storage::DataType as D;
+    Some(match t {
+        D::Void => "void",
+        D::SmallInt => "smallint",
+        D::Int => "integer",
+        D::BigInt => "bigint",
+        D::Float => "double precision",
+        D::Real => "real",
+        D::Numeric { .. } => "numeric",
+        D::Bool => "boolean",
+        D::Date => "date",
+        D::Time => "time without time zone",
+        D::Timestamp => "timestamp without time zone",
+        D::Timestamptz => "timestamp with time zone",
+        D::Name => "name",
+        // 9.0.0 — see `pg_typeof_name`'s arm for the value.
+        D::Char1 => "\"char\"",
+        D::Xid => "xid",
+        D::Xid8 => "xid8",
+        D::TsVector => "tsvector",
+        D::TsQuery => "tsquery",
+        D::Cid => "cid",
+        D::Tid => "tid",
+        D::PgLsn => "pg_lsn",
+        D::Oid => "oid",
+        // v7.39 (round 694) — and its array, for the same reason.
+        D::OidArray => "oid[]",
+        D::Uuid => "uuid",
+        D::Interval => "interval",
+        // the rest of what a NULL cast can name, as PG18's `pg_typeof`
+        // spells it (`bit varying`, `character varying`, `"char"`)
+        D::Text => "text",
+        D::Multirange(k) => match k {
+            spg_storage::RangeKind::Int4 => "int4multirange",
+            spg_storage::RangeKind::Int8 => "int8multirange",
+            spg_storage::RangeKind::Num => "nummultirange",
+            spg_storage::RangeKind::Ts => "tsmultirange",
+            spg_storage::RangeKind::TsTz => "tstzmultirange",
+            spg_storage::RangeKind::Date => "datemultirange",
+            spg_storage::RangeKind::Sub(_) => "anymultirange",
+        },
+        D::Varchar(_) => "character varying",
+        // `char(n)` is "character"; PG's one-byte `"char"` is another type,
+        // which SPG also maps onto `Char(u32)`
+        D::Char(_) => "character",
+        D::Json => "json",
+        D::Jsonb => "jsonb",
+        D::Bytes => "bytea",
+        D::Inet => "inet",
+        D::Cidr => "cidr",
+        D::Macaddr => "macaddr",
+        D::Macaddr8 => "macaddr8",
+        D::Bit(_) => "bit",
+        D::BitVarying(_) => "bit varying",
+        D::Xml => "xml",
+        D::Money => "money",
+        D::Point => "point",
+        D::Lseg => "lseg",
+        D::Path => "path",
+        D::PgBox => "box",
+        D::Polygon => "polygon",
+        D::Line => "line",
+        D::Circle => "circle",
+        D::TextArray => "text[]",
+        D::IntArray => "integer[]",
+        D::BigIntArray => "bigint[]",
+        D::SmallIntArray => "smallint[]",
+        D::FloatArray => "double precision[]",
+        D::NumericArray => "numeric[]",
+        D::BoolArray => "boolean[]",
+        D::DateArray => "date[]",
+        D::TimestampArray => "timestamp without time zone[]",
+        D::TimestamptzArray => "timestamp with time zone[]",
+        D::RealArray => "real[]",
+        D::TimeArray => "time without time zone[]",
+        D::TimeTzArray => "time with time zone[]",
+        D::InetArray => "inet[]",
+        D::XmlArray => "xml[]",
+        D::UuidArray => "uuid[]",
+        D::JsonArray => "json[]",
+        D::JsonbArray => "jsonb[]",
+        D::BytesArray => "bytea[]",
+        D::VarcharArray => "character varying[]",
+        D::CharArray => "character[]",
+        D::IntervalArray => "interval[]",
+        D::MoneyArray => "money[]",
+        D::ElemArray(e) => e.array_pg_name(),
+        D::RegArray(e) => e.array_type_name(),
+        // v7.39.13 — the two temporal types this table never named. `timetz` answered correctly
+        // through the VALUE path and `unknown` through this one, so `pg_typeof(NULL::timetz)` and
+        // `pg_typeof(k)` disagreed about one column.
+        D::TimeTz => "time with time zone",
+        D::Year => "year",
+        _ => return None,
+    })
+}

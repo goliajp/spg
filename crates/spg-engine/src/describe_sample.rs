@@ -111,6 +111,8 @@ pub(crate) fn same_encoding(a: &DataType, b: &DataType) -> bool {
             D::Text | D::Varchar(_) | D::Char(_) | D::Name => 4,
             // a numeric value carries no precision or scale
             D::Numeric { .. } => 5,
+            // an oid array's value is a bigint array
+            D::BigIntArray | D::OidArray => 6,
             _ => 0,
         }
     };

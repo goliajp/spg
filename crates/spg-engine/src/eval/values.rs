@@ -7,6 +7,7 @@
 //! `eval::format` / `eval::textsearch`), `crate::conversions`, the PRNG
 //! (`eval::math`), and `civil_from_days` through `use super::*`.
 
+pub(super) use super::rebuilt_arrays::array_rebuild;
 use super::*;
 
 /// Compare two values for min/max selection. Returns Equal when
@@ -339,8 +340,7 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
         Value::Sq8Vector(q) => {
             super::vector_text::format_vector(&spg_storage::quantize::dequantize(q))
         }
-        // v6.0.3: HalfVector cells dequantise bit-exactly to f32
-        // for SELECT output.
+        // v6.0.3: HalfVector cells dequantise bit-exactly to f32 for SELECT output.
         Value::HalfVector(h) => super::vector_text::format_vector(&h.to_f32_vec()),
         Value::Numeric {
             scaled,
@@ -372,17 +372,18 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
             }
         }
         // v7.10.9 — TEXT[] / INT[] / BIGINT[] render PG external form.
-        Value::TextArray(items)
-        | Value::VarcharArray(items)
-        | Value::CharArray(items)
-        | Value::ElemArray(_, items) => format_text_array(items),
+        Value::TextArray(items) | Value::VarcharArray(items) | Value::CharArray(items) => {
+            format_text_array(items)
+        }
+        Value::ElemArray(e, items) => {
+            super::format::format_array_with(items, char::from(e.delimiter()))
+        }
         Value::IntArray(items) => format_int_array(items),
         Value::BigIntArray(items) => format_bigint_array(items),
         // v7.12.0 — tsvector / tsquery render PG external form.
         Value::TsVector(lexs) => format_tsvector(lexs),
         Value::TsQuery(ast) => format_tsquery(ast),
-        // v7.17.0 — UUID renders canonical lowercase 8-4-4-4-12
-        // hyphenated form (PG `uuid_out`).
+        // v7.17.0 — UUID renders canonical lowercase 8-4-4-4-12 hyphenated form (PG `uuid_out`).
         Value::Uuid(b) => spg_storage::format_uuid(b),
         // v7.17.0 Phase 3.P0-32 — TIME canonical text.
         Value::Time(us) => format_time(*us),
@@ -403,13 +404,11 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
         Value::BigIntArray2D(rows) => crate::conversions::format_bigint_2d_text_pub(rows),
         Value::TextArray2D(rows) => crate::conversions::format_text_2d_text_pub(rows),
         Value::BoolArray2D(rows) => crate::conversions::format_bool_2d_text_pub(rows),
-        // v7.37.5 γ — complete array-family rendering for the
-        // ζ-A/γ/δ/ε first-class types.
+        // v7.37.5 γ — complete array-family rendering for the ζ-A/γ/δ/ε first-class types.
         Value::BoolArray(items) => crate::eval::format_bool_array(items),
         Value::SmallIntArray(items) => crate::eval::format_smallint_array(items),
         // v7.39.11 — PG's vector output function: elements separated by
-        // one space, no braces, no quoting. `1 2` where the array types
-        // print `{1,2}`.
+        // one space, no braces, no quoting. `1 2` where the array types print `{1,2}`.
         Value::Int2Vector(items) => items
             .iter()
             .map(alloc::string::ToString::to_string)
@@ -454,8 +453,7 @@ pub fn value_to_text_styled(v: &Value, style: &crate::eval::RenderStyle) -> Stri
         // v7.39 (round 262) — a CIDR ALWAYS shows its mask length, where
         // an inet omits a full-width one: `'192.168.1.5'::inet::cidr` is
         // `192.168.1.5/32` and `'::1'::inet::cidr` is `::1/128` (probed).
-        // Both variants shared the inet renderer, so a full-width cidr
-        // printed without its `/32`.
+        // Both variants shared the inet renderer, so a full-width cidr printed without its `/32`.
         Value::Cidr { family, bits, addr } => {
             crate::conversions::format_inet_full(*family, *bits, addr)
         }
@@ -525,8 +523,7 @@ pub(crate) fn array_len(v: &Value) -> Option<usize> {
 
 /// v7.39 (read01 round 76) — every element of an array as an owned `Value`,
 /// or `None` when `v` is not an array at all. A 2-D matrix yields one 1-D
-/// array `Value` per row, so a caller that recurses (JSON encoding) gets the
-/// nesting for free.
+/// array `Value` per row, so a caller that recurses (JSON encoding) gets the nesting for free.
 /// The iteration half of `array_element_at`.
 pub(crate) fn array_elements(v: &Value) -> Option<alloc::vec::Vec<Value<'static>>> {
     if let Some(n) = array_len(v) {
@@ -621,129 +618,6 @@ pub(crate) fn array_element_at(v: &Value, pos: usize) -> Option<Value<'static>> 
         }),
         Value::XmlArray(items) => nth!(items, |x| Value::Xml(Cow::Owned(x.clone()))),
         Value::RegArray(e, items) => super::reg_arrays::element(*e, items, pos),
-        _ => None,
-    }
-}
-
-/// v7.39 (read01 round 72) — rebuild an array of the SAME variant as `model`
-/// from element values: the mirror of `array_element_at`. A value that does
-/// not fit the element type is the caller's error to phrase (`None` here).
-pub(super) fn array_rebuild(model: &Value<'_>, elems: &[Value<'static>]) -> Option<Value<'static>> {
-    macro_rules! build {
-        ($variant:ident, $conv:expr) => {{
-            let mut out = alloc::vec::Vec::with_capacity(elems.len());
-            for e in elems {
-                if matches!(e, Value::Null) {
-                    out.push(None);
-                    continue;
-                }
-                out.push(Some(($conv)(e)?));
-            }
-            Some(Value::$variant(out))
-        }};
-    }
-    let as_i64 = |v: &Value<'_>| -> Option<i64> {
-        match v {
-            Value::SmallInt(n) => Some(i64::from(*n)),
-            Value::Int(n) => Some(i64::from(*n)),
-            Value::BigInt(n) => Some(*n),
-            _ => None,
-        }
-    };
-    match model {
-        Value::RegArray(e, _) => super::reg_arrays::rebuild(*e, elems),
-        Value::TextArray(_) => build!(TextArray, |e: &Value<'_>| match e {
-            Value::Text(s) => Some(s.as_ref().to_string()),
-            _ => None,
-        }),
-        Value::VarcharArray(_) => build!(VarcharArray, |e: &Value<'_>| match e {
-            Value::Text(s) => Some(s.as_ref().to_string()),
-            _ => None,
-        }),
-        Value::JsonArray(_) => build!(JsonArray, |e: &Value<'_>| match e {
-            Value::Json(s) | Value::Text(s) => Some(s.as_ref().to_string()),
-            _ => None,
-        }),
-        Value::JsonbArray(_) => build!(JsonbArray, |e: &Value<'_>| match e {
-            Value::Json(s) | Value::Text(s) => Some(s.as_ref().to_string()),
-            _ => None,
-        }),
-        Value::IntArray(_) => build!(IntArray, |e: &Value<'_>| as_i64(e)
-            .and_then(|n| i32::try_from(n).ok())),
-        Value::BigIntArray(_) => build!(BigIntArray, as_i64),
-        Value::SmallIntArray(_) => build!(SmallIntArray, |e: &Value<'_>| as_i64(e)
-            .and_then(|n| i16::try_from(n).ok())),
-        Value::BoolArray(_) => build!(BoolArray, |e: &Value<'_>| match e {
-            Value::Bool(b) => Some(*b),
-            _ => None,
-        }),
-        Value::FloatArray(_) => build!(FloatArray, |e: &Value<'_>| match e {
-            Value::Float(f) => Some(*f),
-            Value::Real(f) => Some(f64::from(*f)),
-            other => as_i64(other).map(|n| n as f64),
-        }),
-        Value::NumericArray(_) => build!(NumericArray, |e: &Value<'_>| {
-            spg_storage::NumericCell::from_value(e).or_else(|| as_i64(e).map(integer_cell))
-        }),
-        Value::RecordArray(_) => Some(Value::RecordArray(elems.to_vec())),
-        Value::DateArray(_) => build!(DateArray, |e: &Value<'_>| match e {
-            Value::Date(d) => Some(*d),
-            _ => None,
-        }),
-        Value::TimestampArray(_) => build!(TimestampArray, |e: &Value<'_>| match e {
-            Value::Timestamp(t) => Some(*t),
-            _ => None,
-        }),
-        Value::TimestamptzArray(_) => build!(TimestamptzArray, |e: &Value<'_>| match e {
-            Value::Timestamp(t) => Some(*t),
-            _ => None,
-        }),
-        Value::MoneyArray(_) => build!(MoneyArray, |e: &Value<'_>| match e {
-            Value::Money(m) => Some(*m),
-            _ => None,
-        }),
-        Value::UuidArray(_) => build!(UuidArray, |e: &Value<'_>| match e {
-            Value::Uuid(u) => Some(*u),
-            _ => None,
-        }),
-        Value::BytesArray(_) => build!(BytesArray, |e: &Value<'_>| match e {
-            Value::Bytes(b) => Some(b.as_ref().to_vec()),
-            _ => None,
-        }),
-        Value::RealArray(_) => build!(RealArray, |e: &Value<'_>| match e {
-            Value::Real(x) => Some(*x),
-            _ => None,
-        }),
-        Value::TimeArray(_) => build!(TimeArray, |e: &Value<'_>| match e {
-            Value::Time(us) => Some(*us),
-            _ => None,
-        }),
-        Value::TimeTzArray(_) => build!(TimeTzArray, |e: &Value<'_>| match e {
-            Value::TimeTz { us, offset_secs } => Some((*us, *offset_secs)),
-            _ => None,
-        }),
-        Value::InetArray(_) => build!(InetArray, |e: &Value<'_>| match e {
-            Value::Inet { family, bits, addr } => Some((*family, *bits, *addr)),
-            _ => None,
-        }),
-        Value::XmlArray(_) => build!(XmlArray, |e: &Value<'_>| match e {
-            Value::Xml(x) => Some(x.as_ref().into()),
-            _ => None,
-        }),
-        Value::IntervalArray(_) => build!(IntervalArray, |e: &Value<'_>| match e {
-            Value::Interval {
-                months,
-                days,
-                micros,
-                kind,
-            } => Some(spg_storage::IntervalSpan {
-                months: *months,
-                days: *days,
-                micros: *micros,
-                kind: *kind,
-            }),
-            _ => None,
-        }),
         _ => None,
     }
 }
@@ -853,6 +727,7 @@ pub(crate) fn build_array_from_values(vals: &[Value<'static>]) -> Value<'static>
 /// An `ARRAY[…]` / `array_agg` of ONE non-numeric, non-text type keeps that
 /// type. `None` for an empty list or a mix.
 pub(crate) fn homogeneous_typed_array(vals: &[Value<'static>]) -> Option<Value<'static>> {
+    use spg_storage::ArrayElem as E;
     let first = vals.iter().find(|v| !matches!(v, Value::Null))?;
     if spg_storage::RegElem::of(first).is_some() {
         return super::reg_arrays::from_values(vals);
@@ -929,6 +804,16 @@ pub(crate) fn homogeneous_typed_array(vals: &[Value<'static>]) -> Option<Value<'
                 }
             }
             Some(Value::IntervalArray(out))
+        }
+        Value::SmallInt(_) => collect!(SmallIntArray, Value::SmallInt(n) => *n),
+        // a range, a multirange or a type kept as its elements' text, all of one type
+        _ if let Some(e @ (E::Range(_) | E::Multirange(_) | E::Plain(_))) =
+            first.data_type().and_then(E::of_scalar)
+            && vals
+                .iter()
+                .all(|v| v.is_null() || v.data_type() == first.data_type()) =>
+        {
+            Some(text_elements(e, vals))
         }
         _ => None,
     }
@@ -1023,8 +908,7 @@ pub(crate) fn build_2d_from_rows(rows: &[Value<'static>]) -> Option<Value<'stati
         ));
     }
     // Everything else renders into the text 2-D form, element by element, with
-    // the SCALAR rendering (a cell pulled out with `[i][j]::text` must read like
-    // a scalar).
+    // the SCALAR rendering (a cell pulled out with `[i][j]::text` must read like a scalar).
     Some(Value::TextArray2D(
         rows.iter()
             .map(|v| {

@@ -191,7 +191,7 @@ pub fn range_array_typname(e: crate::ArrayElem) -> &'static str {
     let (k, multi) = match e {
         crate::ArrayElem::Range(k) => (k, false),
         crate::ArrayElem::Multirange(k) => (k, true),
-        _ => return "_text",
+        _ => return e.array_typname().unwrap_or("_text"),
     };
     let names: (&str, &str) = match k {
         RangeKind::Int4 => ("_int4range", "_int4multirange"),

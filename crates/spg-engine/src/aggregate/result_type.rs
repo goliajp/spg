@@ -77,11 +77,10 @@ pub(super) fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> Da
             Some(DataType::Numeric { .. }) => DataType::NumericArray,
             Some(DataType::Bytes) => DataType::BytesArray,
             Some(DataType::Name) => DataType::ElemArray(spg_storage::ArrayElem::Name),
-            Some(t @ (DataType::Vector { .. } | DataType::Hstore)) => {
-                spg_storage::ArrayElem::of_scalar(t)
-                    .map_or(DataType::TextArray, DataType::ElemArray)
-            }
-            _ => DataType::TextArray,
+            // any other the element type's own array, text[] for one with none here
+            elem => elem
+                .and_then(crate::user_type_arrays::array_of)
+                .unwrap_or(DataType::TextArray),
         },
         // v7.17.0 — boolean aggregates always return BOOL (nullable
         // — empty / all-NULL group → NULL).

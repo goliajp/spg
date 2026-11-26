@@ -2616,8 +2616,7 @@ fn sleep_for(micros: u64, cancel: CancelToken<'_>) -> Result<(), EngineError> {
 ///
 /// `lock_timeout = 0` (PG's default) means wait forever, which is what
 /// PG does; `None` here carries that. A cycle still terminates, because
-/// each retry re-registers the wait edge and the lock manager's
-/// detector answers 40P01.
+/// each retry re-registers the wait edge and the lock manager's detector answers 40P01.
 fn lock_wait_deadline(
     settings: &std::collections::HashMap<String, String>,
 ) -> Option<std::time::Instant> {
@@ -2682,8 +2681,7 @@ fn trace_frontend_message(msg_type: u8, body: &[u8], tx_state: u8) {
 }
 
 /// 9.0.5 — write the transaction's deferred `BEGIN`, if one is still
-/// waiting, so the record about to be appended lands INSIDE the
-/// transaction it belongs to.
+/// waiting, so the record about to be appended lands INSIDE the transaction it belongs to.
 ///
 /// Every path that appends to the WAL on a connection has to call this
 /// first. COPY is the one that does not go through
@@ -2849,12 +2847,10 @@ fn log_abandoned_transaction(
 #[derive(Debug, Default)]
 #[must_use]
 pub(crate) struct Logged {
-    /// The WAL has to be durable up to here first (a commit point under
-    /// `synchronous_commit`).
+    /// The WAL has to be durable up to here first (a commit point under `synchronous_commit`).
     flush_to: Option<u64>,
     /// A subscription was created, altered or dropped: its worker has to
-    /// be started or stopped. Done after the lock, since reconciling
-    /// reads the engine itself.
+    /// be started or stopped. Done after the lock, since reconciling reads the engine itself.
     reconcile_subscriptions: bool,
 }
 
@@ -2862,8 +2858,7 @@ pub(crate) struct Logged {
 /// start or stop subscription workers.
 ///
 /// # Errors
-/// The flush's error: the statement is not durable and must not be
-/// acknowledged as done.
+/// The flush's error: the statement is not durable and must not be acknowledged as done.
 pub(crate) fn finish_logged(state: &Arc<ServerState>, logged: Logged) -> std::io::Result<()> {
     if let Some(end) = logged.flush_to {
         crate::wal::wal_flush_to(state, end)?;
@@ -2887,8 +2882,7 @@ pub(crate) fn finish_logged(state: &Arc<ServerState>, logged: Logged) -> std::io
 /// owes is in the returned [`Logged`].
 /// 9.2.0 (N4c) — end the transaction a split COMMIT prepared, now that
 /// its rows are in the log; or, when the log could not take them, leave
-/// it failed for the ROLLBACK that ends it. A no-op after any other
-/// statement.
+/// it failed for the ROLLBACK that ends it. A no-op after any other statement.
 fn settle_prepared_commit(engine: &mut spg_engine::Engine, logged: bool) {
     if !engine.commit_prepared() {
         return;
@@ -7684,6 +7678,12 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
         Value::IntArray(items) => put(&binary_array(items, 23, |v, b| {
             b.extend_from_slice(&v.to_be_bytes());
         })),
+        // an oid array's values are bigints; it goes out as oids
+        Value::BigIntArray(items) if ty == DataType::OidArray => {
+            put(&binary_array(items, 26, |v, b| {
+                b.extend_from_slice(&(*v as u32).to_be_bytes());
+            }))
+        }
         Value::BigIntArray(items) => put(&binary_array(items, 20, |v, b| {
             b.extend_from_slice(&v.to_be_bytes());
         })),

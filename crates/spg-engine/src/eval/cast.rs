@@ -5,8 +5,7 @@
 //! date / timestamp / interval / vector). Date and timestamp casts
 //! defer to the calendar parsers (`parse_date_literal` /
 //! `parse_timestamp_literal`) that stay in `eval.rs`; tsvector /
-//! tsquery casts defer to the FTS codecs re-exported from
-//! `eval::textsearch`.
+//! tsquery casts defer to the FTS codecs re-exported from `eval::textsearch`.
 
 mod aclitem;
 pub(crate) mod catalog_columns;
@@ -168,8 +167,7 @@ fn cast_mysql_integer(v: Value<'static>, unsigned: bool) -> Result<Value<'static
                     });
                 }
             };
-            // Half away from zero, which is what MariaDB does
-            // (2.5 → 3, -2.5 → -3).
+            // Half away from zero, which is what MariaDB does (2.5 → 3, -2.5 → -3).
             let r = if n >= 0.0 {
                 (n + 0.5).floor()
             } else {
@@ -1394,8 +1392,10 @@ fn cast_catalog_scalar_lower(
     // v7.39 (round 515) — `<element>[]` runs the element's own check over
     // each member and keeps the literal, which is what PG does: measured,
     // `'{a,b}'::aclitem[]` is "unrecognized key word: \"a\"".
+    // (one with an array type of its own, `xid[]`, is read as that array)
     if let Some(stem) = lower.strip_suffix("_array")
         && (CATALOG_SCALAR_TYPES.contains(&stem) || OPAQUE_TYPES.contains(&stem))
+        && crate::conversions::type_name_to_data_type(lower).is_none()
     {
         let Value::Text(t) = v else {
             return Ok(None);

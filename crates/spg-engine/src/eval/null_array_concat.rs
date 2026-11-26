@@ -112,6 +112,20 @@ pub(super) fn append_call(
         };
         return Some(super::eval_function_call_arm(name, &args, row, ctx));
     }
+    // over an array held as text the element is too, and the array keeps its type
+    if super::is_unknown_string_literal(elem)
+        && let Some(
+            at @ (DataType::VarcharArray
+            | DataType::JsonArray
+            | DataType::JsonbArray
+            | DataType::ElemArray(_)),
+        ) = declared(arr, ctx)
+    {
+        let vals: Result<alloc::vec::Vec<_>, _> =
+            args.iter().map(|a| super::eval_expr(a, row, ctx)).collect();
+        let out = vals.and_then(|v| super::functions::apply_function(name, &v, ctx));
+        return Some(out.map(|v| crate::elem_arrays::as_static_type(v, Some(at))));
+    }
     if !declared(arr, ctx).is_some_and(is_array) || declared(elem, ctx).is_none() {
         return None;
     }

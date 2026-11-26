@@ -10901,16 +10901,14 @@ impl Parser {
         // v7.40.11 — and it may HEAD a set-operation chain:
         // `VALUES (1) UNION ALL SELECT 2`. The CTE-body form has done this
         // since the recursive-seed work; the top-level statement went
-        // straight to the tail and reported `syntax error at or near
-        // "UNION"`.
+        // straight to the tail and reported `syntax error at or near "UNION"`.
         self.parse_setop_chain_into(&mut head)?;
         self.parse_select_tail_into(&mut head)?;
         Ok(Statement::Select(head))
     }
 
     /// 9.0.3 — the query of `COPY (<query>) TO …`: what PostgreSQL takes
-    /// there — a SELECT, a VALUES list, a WITH query, or a data-modifying
-    /// statement with RETURNING.
+    /// there — a SELECT, a VALUES list, a WITH query, or a data-modifying statement with RETURNING.
     fn parse_copy_query_body(&mut self) -> Result<Statement, ParseError> {
         match self.peek().clone() {
             Token::Ident(s) if s.eq_ignore_ascii_case("with") => {
@@ -15655,9 +15653,10 @@ impl Parser {
                 ColumnTypeName::Reg(name) => ColumnTypeName::RegArray(name),
                 ColumnTypeName::Range(k) => ColumnTypeName::RangeArray(k),
                 ColumnTypeName::Multirange(k) => ColumnTypeName::MultirangeArray(k),
-                other => {
-                    return Err(self.err(alloc::format!("{other:?}[] not yet supported")));
-                }
+                other => match ColumnTypeName::PLAIN_ELEMS.iter().find(|t| **t == other) {
+                    Some(e) => ColumnTypeName::PlainArray(e),
+                    None => return Err(self.err(alloc::format!("{other:?}[] not yet supported"))),
+                },
             };
             // a further dimension, or a size in any, is the same array type
             // (`int[][]`, `numeric[3][3]`), as PostgreSQL ignores both
@@ -20387,8 +20386,9 @@ impl Parser {
                 "char" if self.mysql_dialect && !matches!(self.peek(), Token::LParen) => {
                     CastTarget::Text
                 }
-                "tsvector" => CastTarget::TsVector,
-                "tsquery" => CastTarget::TsQuery,
+                // `tsvector[]` goes by name, as an array
+                "tsvector" if !matches!(self.peek(), Token::LBracket) => CastTarget::TsVector,
+                "tsquery" if !matches!(self.peek(), Token::LBracket) => CastTarget::TsQuery,
                 // v7.17.0 — `::uuid`. Engine decodes the LHS
                 // text via `spg_storage::parse_uuid_str`.
                 "uuid" => CastTarget::Uuid,

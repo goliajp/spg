@@ -1,8 +1,11 @@
 //! Arrays whose elements are kept as their type's text: `cidr[]`,
-//! `macaddr[]`, `macaddr8[]`, `bit[]`, `bit varying[]`, `name[]`, `"char"[]`. Each element is the
-//! element type's own output form, checked by that type on the way in.
+//! `macaddr[]`, `macaddr8[]`, `bit[]`, `bit varying[]`, `name[]`, `"char"[]`,
+//! the range types', the geometric types', `pg_lsn[]`, `xid[]`, `cid[]`,
+//! `tid[]`, `tsvector[]` and `tsquery[]`. Each element is the element
+//! type's own output form, checked by that type on the way in.
 
 use crate::DataType;
+pub use crate::plain_elem::Plain;
 
 /// The element type of a [`DataType::ElemArray`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,6 +29,8 @@ pub enum ArrayElem {
     /// by the column holding the array.
     Range(crate::RangeKind),
     Multirange(crate::RangeKind),
+    /// A geometric, `pg_lsn`, `xid`, `cid`, `tid` or text-search type.
+    Plain(Plain),
 }
 
 impl ArrayElem {
@@ -65,7 +70,14 @@ impl ArrayElem {
             Self::Char => DataType::Char1,
             Self::Range(k) => DataType::Range(k),
             Self::Multirange(k) => DataType::Multirange(k),
+            Self::Plain(p) => p.row().1,
         }
+    }
+
+    /// The array of `ty` that keeps its elements as text, if it has one.
+    #[must_use]
+    pub fn array_of(ty: DataType) -> Option<DataType> {
+        Self::of_scalar(ty).map(DataType::ElemArray)
     }
 
     /// The element type whose scalar is `ty`, if it has such an array.
@@ -87,7 +99,7 @@ impl ArrayElem {
             DataType::Char1 => Self::Char,
             DataType::Range(k) => Self::Range(k),
             DataType::Multirange(k) => Self::Multirange(k),
-            _ => return None,
+            _ => Self::Plain(Plain::of_scalar(ty)?),
         })
     }
 
@@ -107,6 +119,7 @@ impl ArrayElem {
             Self::Char => "\"char\"",
             Self::Range(k) => crate::range_sub::range_names(k).0,
             Self::Multirange(k) => crate::range_sub::range_names(k).1,
+            Self::Plain(p) => p.row().2,
         }
     }
 
@@ -126,6 +139,27 @@ impl ArrayElem {
             Self::Char => "\"char\"[]",
             Self::Range(k) => crate::range_sub::range_names(k).2,
             Self::Multirange(k) => crate::range_sub::range_names(k).3,
+            Self::Plain(p) => p.row().3,
+        }
+    }
+
+    /// The byte between its elements in an array's text: `;` for `box`, whose
+    /// own text holds commas, else `,`.
+    #[must_use]
+    pub const fn delimiter(self) -> u8 {
+        if matches!(self, Self::Plain(Plain::PgBox)) {
+            b';'
+        } else {
+            b','
+        }
+    }
+
+    /// The array type's `typname`, for one whose array is named after it.
+    #[must_use]
+    pub const fn array_typname(self) -> Option<&'static str> {
+        match self {
+            Self::Plain(p) => Some(p.row().4),
+            _ => None,
         }
     }
 
@@ -143,6 +177,7 @@ impl ArrayElem {
             Self::Char => 1002,
             Self::Range(k) => crate::range_sub::range_oids(k).2,
             Self::Multirange(k) => crate::range_sub::range_oids(k).3,
+            Self::Plain(p) => p.row().6,
         }
     }
 
@@ -160,6 +195,7 @@ impl ArrayElem {
             Self::Char => 18,
             Self::Range(k) => crate::range_sub::range_oids(k).0,
             Self::Multirange(k) => crate::range_sub::range_oids(k).1,
+            Self::Plain(p) => p.row().5,
         }
     }
 
@@ -180,6 +216,7 @@ impl ArrayElem {
             Self::Char => 9,
             Self::Range(k) => 16 + k.tag(),
             Self::Multirange(k) => 128 + k.tag(),
+            Self::Plain(p) => 32 + p as u8,
         }
     }
 
@@ -188,6 +225,7 @@ impl ArrayElem {
     pub fn from_tag(tag: u8) -> Option<Self> {
         match tag {
             128.. => crate::RangeKind::from_tag(tag - 128).map(Self::Multirange),
+            32..=79 => Plain::at(usize::from(tag - 32)).map(Self::Plain),
             16.. => crate::RangeKind::from_tag(tag - 16).map(Self::Range),
             _ => Self::ALL.get(usize::from(tag)).copied(),
         }

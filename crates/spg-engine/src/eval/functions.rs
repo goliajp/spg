@@ -5406,6 +5406,7 @@ fn apply_builtin_arms(
                         ),
                     }),
                 },
+                other if let Some(v) = super::binop::array_concat::text_held(&other.clone().into_owned(), &el_v.clone().into_owned(), prepend) => v,
                 other => super::binop::array_concat::with_element(&other.clone().into_owned(), &el_v.clone().into_owned(), prepend).ok_or_else(
                     || EvalError::TypeMismatch {
                         detail: format!(
@@ -5472,6 +5473,7 @@ fn apply_builtin_arms(
                     out.extend(b.iter().cloned());
                     Ok(Value::BoolArray2D(out))
                 }
+                (a, b) if let (Some(_), Some(_), Some(v)) = (super::values::array_len(a), super::values::array_len(b), super::binop::array_concat::concat(&a.clone().into_owned(), &b.clone().into_owned())) => Ok(v),
                 (a, b) => Err(EvalError::TypeMismatch {
                     detail: format!(
                         "array_cat() element types differ: {:?} vs {:?}",
@@ -7561,8 +7563,7 @@ fn apply_builtin_arms(
             };
             let fmt_up = fmt.to_ascii_uppercase();
             // v7.39 (read01 formatting.c) — RN reads a Roman numeral
-            // (standard form, PG's roman_to_int validation); a
-            // non-Roman input errors like PG.
+            // (standard form, PG's roman_to_int validation); a non-Roman input errors like PG.
             if fmt_up.contains("RN") {
                 return match roman_numeral_to_int(raw.trim()) {
                     Some(v) => Ok(Value::Numeric {
@@ -7577,8 +7578,7 @@ fn apply_builtin_arms(
             }
             // v7.39 (read01 formatting.c) — sign channels beyond a plain
             // leading minus need their format token, like PG: `<n>` is
-            // negative only under PR; a trailing sign only under
-            // MI/PL/SG/S.
+            // negative only under PR; a trailing sign only under MI/PL/SG/S.
             let trimmed = raw.trim();
             let mut neg = false;
             let mut body = trimmed;

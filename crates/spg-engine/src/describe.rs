@@ -23,6 +23,7 @@ mod set_types;
 pub(crate) mod sibling_type;
 mod whole_row;
 
+use crate::user_type_arrays::array_of;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -1150,7 +1151,7 @@ pub(crate) fn describe_expr_in(
                 .find_map(|e| describe_expr_in(e, schema_cols, cat))?;
             Some(ExprShape {
                 name: String::from("array"),
-                ty: crate::user_type_arrays::array_of(elem.ty)?,
+                ty: array_of(elem.ty)?,
                 nullable: true,
             })
         }
@@ -1242,10 +1243,10 @@ fn function_return_shape(
         {
             (ty, true)
         }
-        // a varchar array, or one kept as element text, keeps its type
+        // an array of varchar or json, or one kept as element text, keeps its type
         "array_append" | "array_remove" | "array_cat" | "array_replace" | "array_reverse"
         | "array_sort" | "trim_array" | "array_shuffle" | "array_sample"
-            if let Some(ty @ (DataType::VarcharArray | DataType::ElemArray(_))) =
+            if let Some(ty @ (DataType::VarcharArray | DataType::JsonArray | DataType::JsonbArray | DataType::ElemArray(_))) =
                 first.as_ref().map(|f| f.ty) =>
         {
             (ty, true)
@@ -1488,32 +1489,22 @@ fn function_return_shape(
                 Some(DataType::SmallInt) => DataType::SmallIntArray,
                 Some(DataType::BigInt) => DataType::BigIntArray,
                 Some(DataType::Bool) => DataType::BoolArray,
-                Some(DataType::Uuid) => DataType::UuidArray,
                 Some(DataType::Numeric { .. }) => DataType::NumericArray,
-                Some(DataType::Float) => DataType::FloatArray,
                 // `ARRAY[1.5::real]` is `real[]`, not `double precision[]`
                 Some(DataType::Real) => DataType::RealArray,
-                Some(DataType::Time) => DataType::TimeArray,
-                Some(DataType::TimeTz) => DataType::TimeTzArray,
                 Some(DataType::Inet | DataType::Cidr) => DataType::InetArray,
-                Some(DataType::Xml) => DataType::XmlArray,
                 Some(DataType::Date) => DataType::DateArray,
                 Some(DataType::Timestamp) => DataType::TimestampArray,
                 Some(DataType::Timestamptz) => DataType::TimestamptzArray,
                 Some(DataType::Json) => DataType::JsonArray,
                 Some(DataType::Jsonb) => DataType::JsonbArray,
                 Some(DataType::Bytes) => DataType::BytesArray,
-                Some(DataType::Interval) => DataType::IntervalArray,
-                Some(DataType::Name) => DataType::ElemArray(spg_storage::ArrayElem::Name),
-                Some(t @ (DataType::Vector { .. } | DataType::Hstore)) => {
-                    spg_storage::ArrayElem::of_scalar(t).map_or(DataType::TextArray, DataType::ElemArray)
-                }
                 // arrays stack into one more dimension
                 Some(DataType::IntArray) => DataType::IntArray2D,
                 Some(DataType::BigIntArray) => DataType::BigIntArray2D,
                 Some(DataType::BoolArray) => DataType::BoolArray2D,
                 Some(t) if crate::conversions::array_element_type(t).is_some() => t,
-                _ => DataType::TextArray,
+                elem => elem.and_then(array_of).unwrap_or(DataType::TextArray),
             };
             (ty, true)
         }

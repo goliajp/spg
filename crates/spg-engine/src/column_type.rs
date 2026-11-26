@@ -35,15 +35,16 @@ impl Engine {
                 {
                     return self.require_columns_type_usage(core::slice::from_ref(col));
                 }
-                // a built-in the parser has no column spelling for (`pg_lsn`),
-                // whose default was deparsed while the column was text
-                if col.ty == DataType::Text
-                    && let Some(ty) = crate::conversions::type_name_to_data_type(&written)
-                {
-                    col.default_text = col
-                        .default_text
-                        .take()
-                        .map(|t| crate::default_text::retyped(t, ty));
+                // a built-in with no column spelling (`pg_lsn`, `tid[]`), its default read as text
+                let builtin = crate::conversions::type_name_to_data_type(&written);
+                let declared = match col.ty {
+                    DataType::Text => builtin,
+                    DataType::TextArray => builtin.and_then(spg_storage::ArrayElem::array_of),
+                    _ => None,
+                };
+                if let Some(ty) = declared {
+                    col.default_text =
+                        (col.default_text.take()).map(|t| crate::default_text::retyped(t, ty));
                     col.ty = ty;
                     return self.require_columns_type_usage(core::slice::from_ref(col));
                 }

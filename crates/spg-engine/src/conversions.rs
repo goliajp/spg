@@ -5,8 +5,10 @@
 //! modularisation); a self-contained cluster (its members call each
 //! other), depending only on spg_storage/spg_sql, `eval`, and `numeric`.
 
+mod array_literal_errors;
 use alloc::string::ToString;
 use alloc::vec::Vec;
+pub(crate) use array_literal_errors::{malformed_array_literal, malformed_array_literal_with};
 
 use spg_sql::ast::{ColumnTypeName, Expr, Literal, UnOp, VecEncoding as SqlVecEncoding};
 use spg_storage::{ColumnSchema, DataType, StorageError, Value, VecEncoding};
@@ -352,43 +354,8 @@ pub(crate) fn array_literal_widen(items: alloc::vec::Vec<Value<'static>>) -> Val
     Value::IntArray(out)
 }
 
-/// PG's message for a literal that will not become an array, DETAIL and all:
-///
-/// | literal | DETAIL |
-/// |---|---|
-/// | `abc` | `Array value must start with "{" or dimension information.` |
-/// | `{1,2` | `Unexpected end of input.` |
-/// | `{1,2}}` · `{1,2}x` | `Junk after closing right brace.` |
-/// | `{1,}` | `Unexpected "}" character.` |
-///
-/// An element that fails to convert reports its own type's input error.
-#[must_use]
-pub(crate) fn malformed_array_literal(text: &str) -> alloc::string::String {
-    let t = text.trim();
-    let detail = if !t.starts_with('{') {
-        "Array value must start with \"{\" or dimension information."
-    } else {
-        // The array ends at the FIRST unquoted `}` — the same rule the decoder applies, so `{1,2}}`
-        // is junk after the brace rather than an unterminated literal.
-        match first_unquoted_close_brace(&t[1..]) {
-            None => "Unexpected end of input.",
-            Some(close) => {
-                let inner = &t[1..1 + close];
-                if !t[1 + close + 1..].trim().is_empty() {
-                    "Junk after closing right brace."
-                } else if inner.trim_end().ends_with(',') {
-                    "Unexpected \"}\" character."
-                } else {
-                    "Unexpected end of input."
-                }
-            }
-        }
-    };
-    alloc::format!("malformed array literal: \"{text}\" DETAIL: {detail}")
-}
-
 /// Byte offset of the first `}` outside quotes, if any.
-fn first_unquoted_close_brace(body: &str) -> Option<usize> {
+pub(crate) fn first_unquoted_close_brace(body: &str) -> Option<usize> {
     let bs = body.as_bytes();
     let mut in_quote = false;
     let mut k = 0;
@@ -406,6 +373,14 @@ fn first_unquoted_close_brace(body: &str) -> Option<usize> {
 
 pub(crate) fn decode_text_array_literal(
     s: &str,
+) -> Result<alloc::vec::Vec<Option<alloc::string::String>>, &'static str> {
+    decode_array_literal_with(s, b',')
+}
+
+/// The elements of an array's text, apart by `delim` (`;` for `box[]`).
+pub(crate) fn decode_array_literal_with(
+    s: &str,
+    delim: u8,
 ) -> Result<alloc::vec::Vec<Option<alloc::string::String>>, &'static str> {
     let trimmed = s.trim();
     // the array ends at the first unquoted `}` and anything after is junk (`{1,2}}` is PG's "Junk
@@ -451,7 +426,7 @@ pub(crate) fn decode_text_array_literal(
         } else {
             // Unquoted element — read until next comma or end.
             let start = i;
-            while i < bytes.len() && bytes[i] != b',' {
+            while i < bytes.len() && bytes[i] != delim {
                 i += 1;
             }
             let raw = inner[start..i].trim();
@@ -472,7 +447,7 @@ pub(crate) fn decode_text_array_literal(
         if i >= bytes.len() {
             break;
         }
-        if bytes[i] != b',' {
+        if bytes[i] != delim {
             return Err("expected ',' between TEXT[] elements");
         }
         i += 1;
@@ -2377,13 +2352,14 @@ fn type_name_to_data_type_lower(n: &str) -> Option<DataType> {
         "jsonb" => DataType::Jsonb,
         "bytea" => DataType::Bytes,
         "interval" => DataType::Interval,
-        // an array of a range or multirange type
+        // an array of a range, a multirange or a type kept as its elements' text (`point[]`)
         other => {
+            use spg_storage::ArrayElem as E;
             let elem = type_name_to_data_type_lower(other.strip_suffix("_array")?)?;
-            if !matches!(elem, DataType::Range(_) | DataType::Multirange(_)) {
-                return None;
+            match E::of_scalar(elem)? {
+                e @ (E::Range(_) | E::Multirange(_) | E::Plain(_)) => DataType::ElemArray(e),
+                _ => return None,
             }
-            DataType::ElemArray(spg_storage::ArrayElem::of_scalar(elem)?)
         }
     })
 }
@@ -2515,6 +2491,10 @@ pub(crate) fn column_type_to_data_type(t: ColumnTypeName) -> DataType {
         ColumnTypeName::Xml => DataType::Xml,
         ColumnTypeName::Char1 => DataType::Char1,
         ColumnTypeName::MoneyArray => DataType::MoneyArray,
+        ColumnTypeName::PlainArray(e) => {
+            spg_storage::ArrayElem::array_of(column_type_to_data_type(*e))
+                .expect("each such element is kept as text")
+        }
     }
 }
 
@@ -5332,9 +5312,9 @@ pub(crate) fn coerce_value(
             Some(Value::ElemArray(e, items))
         }
         (Value::Text(s), DataType::ElemArray(e)) => {
-            let arr = decode_text_array_literal(&s).map_err(|_| {
+            let arr = decode_array_literal_with(&s, e.delimiter()).map_err(|_| {
                 EngineError::Eval(EvalError::TypeMismatch {
-                    detail: malformed_array_literal(&s),
+                    detail: malformed_array_literal_with(&s, e.delimiter()),
                 })
             })?;
             Some(crate::elem_arrays::from_items(e, arr)?)
@@ -5804,6 +5784,9 @@ pub(crate) fn coerce_value(
             let lexs = eval::decode_tsvector_external(&s).map_err(EngineError::Eval)?;
             Some(Value::TsVector(lexs))
         }
+        (Value::Text(s), DataType::TsQuery) => Some(Value::TsQuery(
+            eval::decode_tsquery_external(&s).map_err(EngineError::Eval)?,
+        )),
         (Value::Text(s), ty @ (DataType::Timestamp | DataType::Timestamptz)) => {
             let t = eval::parse_timestamp_literal(&s).ok_or_else(|| {
                 // a path-shaped last word is a zone name PG reports by name

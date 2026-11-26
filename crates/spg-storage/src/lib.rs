@@ -37,6 +37,7 @@ mod index_usage;
 mod interval_fields;
 pub mod jsonb_gin;
 mod key_include;
+mod plain_elem;
 mod range_sub;
 mod range_types;
 pub use range_sub::{RangeSub, range_array_typname};
@@ -3195,16 +3196,14 @@ pub struct Index {
     /// start at its front. PostgreSQL has one index per constraint and
     /// no others, so those extras appeared in `pg_index` as indexes a
     /// schema reader never created and PostgreSQL would never show —
-    /// and for an INLINE composite key the catalog listed two of them
-    /// and no primary key at all.
+    /// and for an INLINE composite key the catalog listed two of them and no primary key at all.
     ///
     /// Recorded rather than guessed. Deciding it from the name is what
     /// v7.39.11 removed and v7.39.12 reintroduced as a prefix match, in
     /// both cases because nothing in storage said so.
     pub constraint_internal: bool,
     /// v7.39.13 — `true` when this IS a constraint's own index: the one
-    /// PostgreSQL creates for a `PRIMARY KEY` / `UNIQUE`, and the only
-    /// one it shows.
+    /// PostgreSQL creates for a `PRIMARY KEY` / `UNIQUE`, and the only one it shows.
     ///
     /// Recorded, because the alternative is matching an index's columns
     /// against a constraint's and calling a hit the constraint's index.
@@ -5545,7 +5544,7 @@ pub const FN_PARALLEL_SAFE: u8 = b's';
 /// order already puts it first. One list, one place to keep it right.
 pub use spg_sql::parser::is_multiword_type_phrase;
 
-pub use elem_array::ArrayElem;
+pub use elem_array::{ArrayElem, Plain};
 pub use signature::{
     function_signature_key, function_signature_key_legacy, function_signature_key_v110,
     resolve_stored_function_key,
@@ -9336,7 +9335,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v141 the temporary namespaces sessions have used; v142 the INCLUDE columns of a key;
 /// v143 arrays of vector, halfvec and hstore (element tags 6–8); v144 a domain's collation and type modifiers, and arrays of "char" (element tag 9).
 /// v145 a tsvector's weight per position (read from a marker, not the version).
-const FILE_VERSION: u8 = 145;
+/// v146 arrays of the geometric types, pg_lsn, xid, cid, tid, tsvector and tsquery (element tags 32–44).
+const FILE_VERSION: u8 = 146;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
