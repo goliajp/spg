@@ -9236,8 +9236,8 @@ fn apply_builtin_arms(
                 "sin" => libm::sin(x),
                 "cos" => libm::cos(x),
                 "tan" => libm::tan(x),
-                "asin" => libm::asin(x),
-                "acos" => libm::acos(x),
+                "asin" => super::math::acos::asin(x),
+                "acos" => super::math::acos::acos(x),
                 "atan" => libm::atan(x),
                 // v7.39 (read01 round 79) — through the platform-libm shim, the
                 // same C library PG calls. The `libm` crate is a ULP off PG on
@@ -9442,6 +9442,16 @@ fn apply_builtin_arms(
                     x => cosd_q1(360.0 - x),
                 }
             }
+            // Exact at 0 / ±0.5 / ±1: below 0.5 scale by the
+            // computed asin(0.5) (30° anchor); above, come down
+            // from 90° via the computed acos(0.5) (60° anchor).
+            fn asind_pos(x: f64) -> f64 {
+                if x <= 0.5 {
+                    super::math::acos::asin(x) / super::math::acos::asin(0.5) * 30.0
+                } else {
+                    90.0 - super::math::acos::acos(x) / super::math::acos::acos(0.5) * 60.0
+                }
+            }
             let r = match name {
                 "sind" => sind_deg(x),
                 "cosd" => cosd_deg(x),
@@ -9454,16 +9464,6 @@ fn apply_builtin_arms(
                     if s == 0.0 { f64::INFINITY * cosd_deg(x).signum() } else { cosd_deg(x) / s }
                 }
                 "asind" => {
-                    // Exact at 0 / ±0.5 / ±1: below 0.5 scale by the
-                    // computed asin(0.5) (30° anchor); above, come down
-                    // from 90° via the computed acos(0.5) (60° anchor).
-                    fn asind_pos(x: f64) -> f64 {
-                        if x <= 0.5 {
-                            libm::asin(x) / libm::asin(0.5) * 30.0
-                        } else {
-                            90.0 - libm::acos(x) / libm::acos(0.5) * 60.0
-                        }
-                    }
                     if x.is_nan() {
                         return Ok(Value::Float(f64::NAN));
                     }
@@ -9477,9 +9477,9 @@ fn apply_builtin_arms(
                 "acosd" => {
                     fn acosd_pos(x: f64) -> f64 {
                         if x <= 0.5 {
-                            90.0 - libm::asin(x) / libm::asin(0.5) * 30.0
+                            90.0 - super::math::acos::asin(x) / super::math::acos::asin(0.5) * 30.0
                         } else {
-                            libm::acos(x) / libm::acos(0.5) * 60.0
+                            super::math::acos::acos(x) / super::math::acos::acos(0.5) * 60.0
                         }
                     }
                     if x.is_nan() {
@@ -9490,7 +9490,7 @@ fn apply_builtin_arms(
                             detail: "input is out of range".into(),
                         });
                     }
-                    if x < 0.0 { 180.0 - acosd_pos(-x) } else { acosd_pos(x) }
+                    if x < 0.0 { 90.0 + asind_pos(-x) } else { acosd_pos(x) }
                 }
                 "atand" => libm::atan(x) / libm::atan(1.0) * 45.0,
                 _ => unreachable!(),

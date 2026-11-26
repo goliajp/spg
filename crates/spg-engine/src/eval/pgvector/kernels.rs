@@ -135,7 +135,10 @@ impl Layout {
             "negative_inner_product" => -f64::from(self.dot(a, b)),
             "cosine_distance" => self.cosine(a, b),
             "l1_distance" => f64::from(self.l1(a, b)),
-            _ => libm::acos(f64::from(self.dot(a, b)).clamp(-1.0, 1.0)) / core::f64::consts::PI,
+            _ => {
+                crate::eval::math::acos::acos(f64::from(self.dot(a, b)).clamp(-1.0, 1.0))
+                    / core::f64::consts::PI
+            }
         }
     }
 }

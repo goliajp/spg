@@ -1,6 +1,8 @@
 //! no_std floating-point helpers (trunc, sqrt, exp, ln, powi, round, ceil,
 //! floor) and the xorshift64* PRNG behind `random()` / `gen_random_uuid()`.
 
+pub(crate) mod acos;
+
 /// `trunc(x)` toward zero; past 2^53 an f64 is already integral.
 pub(super) fn f64_trunc(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() {
@@ -12,15 +14,13 @@ pub(super) fn f64_trunc(x: f64) -> f64 {
     (x as i64) as f64
 }
 
-/// xorshift64* PRNG behind `random()` / `gen_random_uuid()`. Not
-/// cryptographically secure.
+/// xorshift64* PRNG behind `random()` / `gen_random_uuid()`. Not cryptographically secure.
 ///
 /// The state is thread-local under `std`, as PG's is per backend: `setseed()`
 /// moves the calling session's stream alone, and streams on distinct threads
 /// start from distinct states, so `gen_random_uuid` does not collide.
 ///
-/// Under `no_std` there are no threads to separate; the process
-/// static remains.
+/// Under `no_std` there are no threads to separate; the process static remains.
 const PRNG_SENTINEL: u64 = 0x2545_F491_4F6C_DD1D;
 
 #[cfg(feature = "std")]
