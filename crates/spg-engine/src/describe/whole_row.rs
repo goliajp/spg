@@ -66,19 +66,43 @@ pub(super) fn items(
         return out;
     }
     for (item, col) in s.items.iter().zip(out.iter_mut()) {
-        if let SelectItem::Expr {
-            expr: Expr::Column(c),
-            ..
-        } = item
-            && c.qualifier.is_none()
-            && c.name == named
-            && !ns.iter().any(|n| n.name == c.name)
-        {
-            col.ty = DataType::Jsonb;
+        let SelectItem::Expr { expr, .. } = item else {
+            continue;
+        };
+        let whole = |c: &spg_sql::ast::ColumnName| {
+            c.qualifier.is_none() && c.name == named && !ns.iter().any(|n| n.name == c.name)
+        };
+        if let Some(array) = holds_rows(expr, &whole) {
+            col.ty = if array {
+                DataType::TextArray
+            } else {
+                DataType::Jsonb
+            };
             col.user_composite_type = Some(alloc::string::String::from(system.unwrap_or(&t.name)));
         }
     }
     out
+}
+
+/// Whether `e` is the whole row `whole` names (`false`) or an array of such
+/// rows (`true`): `ARRAY[t]`, `array_agg(t)`; an element of one is a row.
+fn holds_rows(e: &Expr, whole: &dyn Fn(&spg_sql::ast::ColumnName) -> bool) -> Option<bool> {
+    let all = |items: &[Expr]| {
+        !items.is_empty()
+            && items
+                .iter()
+                .all(|i| matches!(i, Expr::Column(c) if whole(c)))
+    };
+    match e {
+        Expr::Column(c) => whole(c).then_some(false),
+        Expr::Array(items) => all(items).then_some(true),
+        Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("array_agg") => {
+            all(args).then_some(true)
+        }
+        Expr::AggregateOrdered { call, .. } => holds_rows(call, whole),
+        Expr::ArraySubscript { target, .. } => (holds_rows(target, whole)?).then_some(false),
+        _ => None,
+    }
 }
 
 /// A system catalog's columns, by its name or the one it is materialised as.

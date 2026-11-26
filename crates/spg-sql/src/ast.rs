@@ -954,17 +954,15 @@ pub enum Statement {
     /// enabled one gets a worker that drains the publications into the engine.
     CreateSubscription(CreateSubscriptionStatement),
     AlterSubscription(AlterSubscriptionStatement),
-    /// v6.1.4 — `DROP SUBSCRIPTION <name>`. Like DROP
-    /// PUBLICATION, silent no-op when absent. Stops the
-    /// associated worker thread before removing the row.
+    /// v6.1.4 — `DROP SUBSCRIPTION <name>`. Like DROP PUBLICATION, silent no-op when absent. Stops
+    /// the associated worker thread before removing the row.
     DropSubscription {
         name: String,
         /// v7.39 (round 754, F31-B4) — same contract as [`Statement::DropPublication`].
         if_exists: bool,
     },
-    /// v6.1.4 — `SHOW SUBSCRIPTIONS`. Returns one row per
-    /// subscription ordered by name with `(name, conn_str,
-    /// publications, enabled, last_received_pos)`.
+    /// v6.1.4 — `SHOW SUBSCRIPTIONS`. Returns one row per subscription ordered by name with `(name,
+    /// conn_str, publications, enabled, last_received_pos)`.
     ShowSubscriptions,
     /// `WAIT FOR WAL POSITION <pos> [WITH TIMEOUT <ms>]`. Blocks until the local server's apply
     /// position reaches `<pos>` or `<ms>` elapses. Server-layer command: the engine refuses it
@@ -977,9 +975,8 @@ pub enum Statement {
     },
     /// `ANALYZE [table [(cols)], …]`; none names every table the role may maintain.
     Analyze(Vec<MaintainedRelation>),
-    /// v7.39.9 — MySQL's top-level `RENAME TABLE a TO b [, c TO d]`.
-    /// PostgreSQL has only `ALTER TABLE … RENAME TO`, so this spelling
-    /// had nowhere to go; it is what a MySQL migration writes.
+    /// v7.39.9 — MySQL's top-level `RENAME TABLE a TO b [, c TO d]`. PostgreSQL has only `ALTER
+    /// TABLE … RENAME TO`, so this spelling had nowhere to go; it is what a MySQL migration writes.
     RenameTables(Vec<(String, String)>),
     /// `REINDEX { INDEX | TABLE | SCHEMA | DATABASE | SYSTEM } [CONCURRENTLY]
     /// <name>` and `CLUSTER [VERBOSE] [<table> [USING <index>]]`: SPG has
@@ -1007,19 +1004,17 @@ pub enum Statement {
     SetParameter {
         name: String,
         value: SetValue,
-        /// v7.38 (read01 P3.19) — `SET LOCAL` scopes the change to the
-        /// current transaction; the engine saves the prior value and
-        /// restores it at COMMIT / ROLLBACK. Plain `SET` (and `SET
+        /// v7.38 (read01 P3.19) — `SET LOCAL` scopes the change to the current transaction; the
+        /// engine saves the prior value and restores it at COMMIT / ROLLBACK. Plain `SET` (and `SET
         /// SESSION`) leave this false and persist for the session.
         local: bool,
     },
     /// MySQL's `SET a = 1, b = 2, …`, applied pair by pair in order; a
     /// `@VAR` / `@@VAR` keeps its raw name.
     SetParameterList(Vec<(String, SetValue)>),
-    /// MySQL user variables, `SET @x = 5, @s := …`: an expression per name
-    /// in a per-session namespace (unset reads NULL), apart from `@@`
-    /// settings. The second list is a mysqldump preamble's trailing
-    /// settings (`SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='…'`).
+    /// MySQL user variables, `SET @x = 5, @s := …`: an expression per name in a per-session
+    /// namespace (unset reads NULL), apart from `@@` settings. The second list is a mysqldump
+    /// preamble's trailing settings (`SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='…'`).
     SetUserVars(Vec<(String, Expr)>, Vec<(String, Expr)>),
     /// `SET [SESSION] TRANSACTION ISOLATION LEVEL …`, with READ ONLY / READ
     /// WRITE / DEFERRABLE accepted; the engine tracks the level on
@@ -1030,11 +1025,9 @@ pub enum Statement {
     /// `SET TRANSACTION SNAPSHOT 'id'`: this transaction reads the snapshot
     /// another one exported with `pg_export_snapshot()`.
     SetTransactionSnapshot(String),
-    /// v7.38 轴 4 — `SHOW <param>` returns a 1-column 1-row result
-    /// with the parameter's current value as TEXT. Today the only
-    /// recognised param is `transaction_isolation`; further
-    /// surfaces (`search_path`, `application_name`, …) land as the
-    /// session-parameter inventory grows.
+    /// v7.38 轴 4 — `SHOW <param>` returns a 1-column 1-row result with the parameter's current
+    /// value as TEXT. Today the only recognised param is `transaction_isolation`; further surfaces
+    /// (`search_path`, `application_name`, …) land as the session-parameter inventory grows.
     ShowParameter(String),
     /// v7.12.1 — `RESET <name>` / `RESET ALL`. Restores parameter
     /// to its default. No-op for parameters SPG does not track.
@@ -1112,10 +1105,9 @@ pub enum Statement {
         /// 9.0.0 — see [`Statement::DropTable`]'s `cascade`.
         cascade: bool,
     },
-    /// v7.17.0 Phase 1.3 — `CREATE MATERIALIZED VIEW [IF NOT
-    /// EXISTS] name [(col, …)] AS <SELECT …> [WITH [NO] DATA]`.
-    /// Closes the silent-no-op MATERIALIZED VIEW story. Storage
-    /// model: the materialised result lives as a regular table with the matching name + a parallel
+    /// v7.17.0 Phase 1.3 — `CREATE MATERIALIZED VIEW [IF NOT EXISTS] name [(col, …)] AS <SELECT …>
+    /// [WITH [NO] DATA]`. Closes the silent-no-op MATERIALIZED VIEW story. Storage model: the
+    /// materialised result lives as a regular table with the matching name + a parallel
     /// `materialized_views` registry mapping name → body source (used by REFRESH).
     CreateMaterializedView(CreateMaterializedViewStatement),
     /// v7.17.0 Phase 1.3 — `REFRESH MATERIALIZED VIEW name [WITH
@@ -1248,9 +1240,8 @@ pub struct CreateDomainStatement {
     pub not_null_name: Option<String>,
     /// A second NOT NULL, refused (42P17): the word it starts with and that word's earlier count.
     pub redundant_not_null: Option<(String, usize)>,
-    /// Zero-or-more `CHECK (expr)` predicates. Each one is
-    /// enforced as part of the column's CHECK list at INSERT /
-    /// UPDATE time, with `VALUE` substituted for the column's current cell value.
+    /// Zero-or-more `CHECK (expr)` predicates. Each one is enforced as part of the column's CHECK
+    /// list at INSERT / UPDATE time, with `VALUE` substituted for the column's current cell value.
     pub checks: Vec<Expr>,
     /// Each check's `CONSTRAINT <name>`, when it was given one.
     pub check_names: Vec<Option<String>>,
@@ -9115,6 +9106,15 @@ fn figure_name_inner(expr: &Expr) -> (Option<String>, NameStrength) {
 fn scalar_subquery_name(sel: &SelectStatement) -> (Option<String>, NameStrength) {
     match sel.items.as_slice() {
         [SelectItem::Expr { alias: Some(a), .. }] => (Some(a.clone()), NameStrength::Strong),
+        // what `ARRAY(subquery)` is parsed into is named `array`
+        [
+            SelectItem::Expr {
+                expr: Expr::FunctionCall { args, .. },
+                alias: None,
+            },
+        ] if matches!(args.as_slice(), [Expr::Column(c)] if c.name == "__spg_arr_c") => {
+            (Some("array".into()), NameStrength::Strong)
+        }
         [SelectItem::Expr { expr, alias: None }] => figure_name_inner(expr),
         _ => (None, NameStrength::None),
     }

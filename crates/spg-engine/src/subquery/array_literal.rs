@@ -100,7 +100,7 @@ fn stacked_array_type(
 
 /// Whether `s` is what the parser makes of `ARRAY(subquery)`: the
 /// `array_agg` of its one column.
-pub(super) fn is_array_subquery(s: &SelectStatement) -> bool {
+pub(crate) fn is_array_subquery(s: &SelectStatement) -> bool {
     matches!(s.items.as_slice(), [SelectItem::Expr {
         expr: Expr::FunctionCall { name, args, .. },
         ..

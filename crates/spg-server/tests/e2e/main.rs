@@ -802,6 +802,7 @@ mod e2e_rbac;
 mod e2e_read_section_errors_920;
 mod e2e_record_arrays_920;
 mod e2e_record_compare_920;
+mod e2e_record_describe_920;
 mod e2e_record_expand_wire_920;
 mod e2e_record_fn_column_defs_920;
 mod e2e_record_types_920;

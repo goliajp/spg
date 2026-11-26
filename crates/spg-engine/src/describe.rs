@@ -464,7 +464,12 @@ fn describe_select_items(
                         else {
                             return Vec::new();
                         };
-                        shape
+                        // named as the item is, `ARRAY(…)` `array`
+                        let name = spg_sql::ast::figure_column_name(expr);
+                        shape.map(|s| ExprShape {
+                            name: name.unwrap_or(s.name),
+                            ..s
+                        })
                     }
                     _ => describe_output_expr(expr, schema_cols, Some(cat), typing),
                 };
@@ -1630,8 +1635,7 @@ fn collect_parameter_oids(stmt: &Statement, catalog: &Catalog) -> Vec<u32> {
 /// different types for, with both spellings, as PG names them.
 ///
 /// PG refuses `PREPARE` with "inconsistent types deduced for parameter"
-/// (`$4` in a `bigint` column and in `CASE WHEN $4 > 0`); only an
-/// undeclared parameter can be.
+/// (`$4` in a `bigint` column and in `CASE WHEN $4 > 0`); only an undeclared parameter can be.
 ///
 /// Returns (1-based parameter number, first type, conflicting type).
 pub(crate) fn conflicting_parameter_deductions(
@@ -1684,8 +1688,7 @@ fn oid_type_name(oid: u32) -> alloc::string::String {
 /// v7.38.4 — the wire OID a bare literal gives a placeholder it is
 /// compared against. PG types an undecorated integer literal `integer`,
 /// which is the whole of the "integer versus bigint" conflict; anything
-/// whose type is not obvious from the literal alone contributes nothing
-/// rather than a guess.
+/// whose type is not obvious from the literal alone contributes nothing rather than a guess.
 fn literal_wire_oid(lit: &spg_sql::ast::Literal) -> Option<u32> {
     use spg_sql::ast::Literal as L;
     match lit {
@@ -1697,8 +1700,7 @@ fn literal_wire_oid(lit: &spg_sql::ast::Literal) -> Option<u32> {
 }
 
 /// v7.39 — PG type OID for a column DataType, for ParameterDescription.
-/// Only the families drivers actually bind; anything else keeps the
-/// TEXT fallback upstream.
+/// Only the families drivers actually bind; anything else keeps the TEXT fallback upstream.
 fn wire_oid_for(ty: DataType) -> u32 {
     match ty {
         DataType::Bool => 16,
@@ -1723,8 +1725,7 @@ fn wire_oid_for(ty: DataType) -> u32 {
 /// v7.39 — best-effort placeholder typing from column context.
 /// v7.38.4 — one walk over every context that gives a placeholder a type,
 /// handing each (parameter number, deduced OID) to the visitor. Inference
-/// and conflict detection ride the same walk so they cannot disagree about
-/// which contexts count.
+/// and conflict detection ride the same walk so they cannot disagree about which contexts count.
 fn walk_placeholder_type_contexts(
     stmt: &Statement,
     catalog: &Catalog,
@@ -2022,8 +2023,7 @@ pub(crate) fn walk_expr(e: &Expr, f: &mut impl FnMut(&Expr)) {
 /// v7.39 (round 310, V31) — a TIMESTAMPTZ array is recognised from the
 /// element expressions: `Value::Timestamp` is the runtime form of both
 /// timestamp types. Shared by the evaluator's array builder and the
-/// literal folding INSERT VALUES uses; only a uniformly-timestamptz
-/// constructor is upgraded.
+/// literal folding INSERT VALUES uses; only a uniformly-timestamptz constructor is upgraded.
 pub(crate) fn upgrade_timestamptz_array(
     v: Value<'static>,
     items: &[Expr],

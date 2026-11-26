@@ -53,6 +53,16 @@ pub(crate) fn of(cat: Option<&Catalog>, expr: &Expr, cols: &[ColumnSchema]) -> O
             "unnest" => any(args).map(|(r, _)| (r, false)),
             _ => None,
         },
+        // `ARRAY(subquery)`, an array of what its one column holds
+        Expr::ScalarSubquery(sel) if crate::subquery::array_literal::is_array_subquery(sel) => {
+            let inner = sel.from.as_ref()?.primary.lateral_subquery.as_deref()?;
+            let typing = crate::describe_sample::Typing::Static;
+            let cols = crate::describe::describe_select_columns(inner, cat?, typing, &[], 0);
+            let col = cols.first()?;
+            let record = (col.record_fields.clone().map(Of::Fields))
+                .or_else(|| col.user_composite_type.clone().map(Of::Type))?;
+            Some((record, true))
+        }
         Expr::Column(c) => {
             let col = cols.iter().find(|col| col.name == c.name)?;
             let array = crate::conversions::array_element_type(col.ty).is_some();

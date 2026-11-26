@@ -177,7 +177,7 @@ fn build_row_comparison(row: &[Expr], op: spg_sql::ast::BinOp, rhs: &[Expr]) -> 
     }
 }
 
-mod array_literal;
+pub(crate) mod array_literal;
 mod correlation_key;
 mod no_outer_row;
 mod pk_probe;

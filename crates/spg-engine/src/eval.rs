@@ -4046,9 +4046,9 @@ fn eval_function_call_positional(
             target: spg_sql::ast::CastTarget::Named(n),
             ..
         } = &args[0]
-        && n.eq_ignore_ascii_case("name")
+        && matches!(n.to_ascii_lowercase().as_str(), "name" | "record")
     {
-        return Ok(Value::text::<alloc::string::String>("name".into()));
+        return Ok(Value::text(n.to_ascii_lowercase()));
     }
     // a bare string literal is `unknown` until a cast or a call types it
     if args.len() == 1
