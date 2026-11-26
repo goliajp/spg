@@ -161,7 +161,7 @@ pub struct TgMeta<'a> {
 }
 
 pub use fire::fire_row_trigger;
-pub(crate) use fire::fire_row_trigger_reading;
+pub(crate) use fire::{fire_row_trigger_live, fire_row_trigger_reading};
 
 /// How a statement list ended: by a RETURN, or by falling through, which
 /// is an implicit `RETURN NULL`.

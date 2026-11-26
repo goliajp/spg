@@ -10,6 +10,16 @@ use spg_storage::{ColumnSchema, Row};
 use crate::trigger_reads::TriggerReader;
 use crate::{Engine, EngineError, triggers};
 
+/// When a row trigger runs: BEFORE the row is written, AFTER with its
+/// writes queued behind the statement, or AFTER once the statement is done
+/// with its queries and writes going straight to the engine.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Timing {
+    Before,
+    After,
+    AfterLive,
+}
+
 /// The triggers of a list: function, UPDATE OF columns, WHEN, name.
 pub(crate) type RowTriggerList = [(spg_storage::FunctionDef, Vec<String>, String, String)];
 
@@ -19,7 +29,7 @@ impl Engine {
         &mut self,
         trigger_reader: Option<&TriggerReader>,
         (table_name, schema_cols, list): (&str, &[ColumnSchema], &RowTriggerList),
-        (op, is_after): (&str, bool),
+        (op, timing): (&str, Timing),
         (new_row, old_row): (Option<Row<'static>>, Option<&Row<'static>>),
         trigger_session_cfg: Option<&str>,
         (deferred, notices): (
@@ -28,9 +38,29 @@ impl Engine {
         ),
     ) -> Result<Option<Row<'static>>, EngineError> {
         let mut row = new_row;
+        let is_after = timing != Timing::Before;
         // an `UPDATE OF` list was answered when `list` was taken
         for (fd, _, when, tgname) in list {
             if !self.when_holds(when, row.as_ref(), old_row, schema_cols)? {
+                continue;
+            }
+            let meta = triggers::TgMeta {
+                op,
+                name: tgname,
+                level: "ROW",
+            };
+            if timing == Timing::AfterLive {
+                // the notices raised before it come first
+                self.queue_raised(core::mem::take(notices));
+                let label = crate::plpgsql::routine_label(fd);
+                let at = (table_name, schema_cols, trigger_session_cfg);
+                // reading the statement's writes, a data-modifying WITH query's too
+                let rows = (row.clone(), old_row);
+                self.reading_latest(|e| {
+                    e.run_plpgsql_live(&label, |h| {
+                        triggers::fire_row_trigger_live(fd, rows, at, &meta, h)
+                    })
+                })?;
                 continue;
             }
             let raise_sink = triggers::NoticeSink::default();
@@ -42,11 +72,7 @@ impl Engine {
                 &[],
                 trigger_session_cfg,
                 is_after,
-                &triggers::TgMeta {
-                    op,
-                    name: tgname,
-                    level: "ROW",
-                },
+                &meta,
                 Some(&raise_sink),
                 trigger_reader,
             );
@@ -66,8 +92,7 @@ impl Engine {
 
 impl Engine {
     /// An INSERT's AFTER row triggers, once its rows are written: for each
-    /// row it inserted (not one ON CONFLICT updated), in order, reading the
-    /// table as the statement left it.
+    /// row it inserted (not one ON CONFLICT updated), in order, run live.
     pub(crate) fn after_insert_rows(
         &mut self,
         (table, columns): (&str, &[ColumnSchema]),
@@ -82,8 +107,6 @@ impl Engine {
         let list: Vec<_> = (triggers.iter())
             .map(|(fd, when, name)| (fd.clone(), Vec::new(), when.clone(), name.clone()))
             .collect();
-        let reader = self.reader_for(table, list.iter().map(|(fd, ..)| fd));
-        let reader = reader.map(TriggerReader::caught_up);
         // a row ON CONFLICT updated carries a nonzero xmax
         let fresh: Vec<Row<'static>> = (applied.0.iter().zip(&applied.5))
             .filter(|(_, xmax)| **xmax == 0)
@@ -91,9 +114,9 @@ impl Engine {
             .collect();
         for row in fresh {
             self.fire_row_trigger_list_in(
-                reader.as_ref(),
+                None,
                 (table, columns, &list),
-                ("INSERT", true),
+                ("INSERT", Timing::AfterLive),
                 (Some(row), None),
                 session_cfg,
                 (&mut applied.1, notices),

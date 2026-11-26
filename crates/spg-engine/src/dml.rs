@@ -511,6 +511,7 @@ use spg_storage::{ColumnSchema, Row, StorageError, Value};
 
 use crate::auto_counter::{SeqCounter, auto_cursor_seed, column_counter_sequence, pg_next_auto};
 use crate::eval::{EvalContext, EvalError};
+use crate::row_trigger_list::Timing;
 use crate::{
     CancelToken, Engine, EngineError, QueryResult, apply_on_conflict_assignments,
     canonicalize_set_value, check_unsigned_range, coerce_value, enforce_check_constraints,
@@ -679,7 +680,14 @@ impl Engine {
         self.fire_row_trigger_list_in(
             reader.as_ref(),
             (table_name, schema_cols, list),
-            (op, is_after),
+            (
+                op,
+                if is_after {
+                    Timing::After
+                } else {
+                    Timing::Before
+                },
+            ),
             (new_row, old_row),
             trigger_session_cfg,
             (deferred, notices),
@@ -1842,22 +1850,20 @@ impl Engine {
             }
         }
         let _ = table;
-        // AFTER row triggers run once the statement is done, and read what it left
-        let reader = self.reader_for(&stmt.table, after_update_triggers.iter().map(|(fd, ..)| fd));
-        let reader = reader.map(crate::trigger_reads::TriggerReader::caught_up);
+        self.record_update_pairs(&stmt.table, update_rid_pairs);
+        self.note_updated(&stmt.table, transition);
+        self.fire_fk_before(&stmt.table, &[], cancel)?;
+        // AFTER row triggers run once the statement and the keys' actions are done, live
         for (new_row, old_row) in after_rows {
             self.fire_row_trigger_list_in(
-                reader.as_ref(),
+                None,
                 (&stmt.table, schema_cols, &after_update_triggers),
-                ("UPDATE", true),
+                ("UPDATE", Timing::AfterLive),
                 (Some(new_row), Some(&old_row)),
                 trigger_session_cfg.as_deref(),
                 (&mut deferred_embedded, &mut raised_notices),
             )?;
         }
-        self.record_update_pairs(&stmt.table, update_rid_pairs);
-        self.note_updated(&stmt.table, transition);
-        self.fire_fk_before(&stmt.table, &[], cancel)?;
         self.queue_raised(raised_notices);
         self.execute_deferred_trigger_stmts(deferred_embedded, cancel)?;
         // v6.2.1 — auto-analyze modified-row tracking for UPDATE.
@@ -3614,47 +3620,28 @@ impl Engine {
         let _ = table;
         // the referencing keys act once the rows are gone, as PostgreSQL's do
         self.cascade_fk_deletes(&stmt.table, &to_delete_rows)?;
-        if !after_delete_triggers.is_empty() {
-            // they run once the statement is done, and read what it left
-            let defs = after_delete_triggers.iter().map(|(fd, ..)| fd);
-            let reader = self.reader_for(&stmt.table, defs);
-            let trigger_reader = reader.map(crate::trigger_reads::TriggerReader::caught_up);
-            for old_vals in &to_delete_rows {
-                let old_row = Row::new(old_vals.clone());
-                for (fd, when, tgname) in &after_delete_triggers {
-                    if !self.when_holds(when, None, Some(&old_row), &schema_cols)? {
-                        continue;
-                    }
-                    let raise_sink = triggers::NoticeSink::default();
-                    let fired = triggers::fire_row_trigger_reading(
-                        fd,
-                        (None, Some(&old_row)),
-                        &stmt.table,
-                        &schema_cols,
-                        &[],
-                        trigger_session_cfg.as_deref(),
-                        true,
-                        &triggers::TgMeta {
-                            op: "DELETE",
-                            name: tgname,
-                            level: "ROW",
-                        },
-                        Some(&raise_sink),
-                        trigger_reader.as_ref(),
-                    );
-                    raised_notices.extend(raise_sink.into_inner());
-                    let (_outcome, deferred) =
-                        fired.map_err(|e| crate::triggers::trigger_error_to_engine(e))?;
-                    deferred_embedded.extend(deferred);
-                }
-            }
-        }
         let events: &[&str] = if positions.is_empty() {
             &[]
         } else {
             &["DELETE"]
         };
         self.fire_fk_before(&stmt.table, events, cancel)?;
+        if !after_delete_triggers.is_empty() {
+            // once the statement and the keys' actions are done, live
+            let list: Vec<_> = (after_delete_triggers.iter())
+                .map(|(fd, when, name)| (fd.clone(), Vec::new(), when.clone(), name.clone()))
+                .collect();
+            for old_vals in &to_delete_rows {
+                self.fire_row_trigger_list_in(
+                    None,
+                    (&stmt.table, &schema_cols, &list),
+                    ("DELETE", Timing::AfterLive),
+                    (None, Some(&Row::new(old_vals.clone()))),
+                    trigger_session_cfg.as_deref(),
+                    (&mut deferred_embedded, &mut raised_notices),
+                )?;
+            }
+        }
         self.queue_raised(raised_notices);
         self.execute_deferred_trigger_stmts(deferred_embedded, cancel)?;
         // counted for auto-analyze by this connection's transaction state, as
@@ -4844,6 +4831,7 @@ impl Engine {
                 || !after_insert_triggers.is_empty(),
         )?;
         let _ = (skipped_count, table);
+        self.fire_fk_before(&stmt.table, &[], CancelToken::none())?;
         let mut applied = applied;
         self.after_insert_rows(
             (&stmt.table, column_meta),
@@ -4853,7 +4841,6 @@ impl Engine {
             &mut raised_notices,
         )?;
         let cfg = trigger_session_cfg.as_deref();
-        self.fire_fk_before(&stmt.table, &[], CancelToken::none())?;
         self.after_upsert_updates(&stmt.table, (column_meta, &upsert_set), cfg, upsert_written)?;
         self.finish_insert(
             InsertTarget {

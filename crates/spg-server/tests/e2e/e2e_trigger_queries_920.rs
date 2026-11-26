@@ -1,9 +1,8 @@
 //! 9.2.0 — a trigger's body may query (EXISTS, a scalar subquery, SELECT
 //! INTO, FOR … IN SELECT) and call a user function, as on PostgreSQL
 //! 18.6; SPG failed every one, `subquery reached row eval`, every release.
-//! The queries read a snapshot taken as the statement began, so one that
-//! reads the table the statement writes, which PG answers with the rows
-//! written so far, is refused rather than answered from before them.
+//! A query of the table the trigger's statement writes sees what PG's
+//! does: the rows written before the firing one.
 
 use crate::e2e_copy_903::{ok, rows, run};
 use crate::e2e_drop_column_920::start;

@@ -980,6 +980,7 @@ mod e2e_toast_namespace_920;
 mod e2e_tombstones_across_checkpoint_920;
 mod e2e_transition_tables_920;
 mod e2e_trigger_errors_920;
+mod e2e_trigger_notice_order_920;
 mod e2e_trigger_queries_920;
 mod e2e_trigger_when_920;
 mod e2e_trigger_when_functions_920;

@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use spg_storage::{ColumnSchema, Row, Value};
 
 use crate::dml::apply_generated_stored_columns;
+use crate::row_trigger_list::Timing;
 use crate::trigger_reads::TriggerReader;
 use crate::{CancelToken, Engine, EngineError};
 
@@ -45,7 +46,7 @@ impl Engine {
             let fired = self.fire_row_trigger_list_in(
                 reader.as_ref(),
                 (table, columns, &list),
-                ("INSERT", false),
+                ("INSERT", Timing::Before),
                 (Some(Row::new(values)), None),
                 session_cfg,
                 (&mut deferred, &mut notices),
@@ -135,7 +136,7 @@ impl Engine {
             let fired = self.fire_row_trigger_list_in(
                 reader.as_ref(),
                 (table, columns, &list),
-                ("UPDATE", false),
+                ("UPDATE", Timing::Before),
                 (Some(Row::new(new)), Some(&old_row)),
                 session_cfg,
                 (&mut deferred, &mut notices),
@@ -169,14 +170,12 @@ impl Engine {
             return Ok(());
         }
         let (mut deferred, mut notices) = (Vec::new(), Vec::new());
-        // the rows are written: the table reads as the statement left it
-        let reader = self.reader_for(table, list.iter().map(|(fd, ..)| fd));
-        let reader = reader.map(TriggerReader::caught_up);
+        // the rows are written: run live, as the statement left things
         for (old, new) in pairs {
             self.fire_row_trigger_list_in(
-                reader.as_ref(),
+                None,
                 (table, columns, &list),
-                ("UPDATE", true),
+                ("UPDATE", Timing::AfterLive),
                 (Some(Row::new(new)), Some(&Row::new(old))),
                 session_cfg,
                 (&mut deferred, &mut notices),

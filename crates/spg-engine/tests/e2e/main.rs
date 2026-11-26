@@ -11,6 +11,7 @@ mod e2e_acl_round57;
 mod e2e_add_column_inline_check_v7383;
 mod e2e_add_constraint_using_index_900;
 mod e2e_adjacent_literal_label_v7393;
+mod e2e_after_trigger_writes_live_920;
 mod e2e_age_single_arg;
 mod e2e_age_wallclock_round97;
 mod e2e_age_xid;

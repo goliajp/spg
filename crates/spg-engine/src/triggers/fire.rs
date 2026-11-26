@@ -49,11 +49,68 @@ pub(crate) fn fire_row_trigger_reading(
     notice_sink: Option<&NoticeSink>,
     reader: Option<&crate::trigger_reads::TriggerReader>,
 ) -> Result<(TriggerOutcome, Vec<DeferredEmbeddedStmt>), TriggerError> {
+    let rows = (new_row, old_row);
+    let at = (table_name, columns, params, default_text_search_config);
+    fire_with(
+        function,
+        rows,
+        at,
+        (is_after, tg),
+        notice_sink,
+        (reader, None),
+    )
+}
+
+/// An AFTER row trigger run once its statement is done, its queries and
+/// writes going straight to the engine through `live`, as a DO block's do:
+/// a write is seen by the query after it.
+pub(crate) fn fire_row_trigger_live(
+    function: &FunctionDef,
+    rows: (Option<Row<'static>>, Option<&Row<'static>>),
+    (table_name, columns, default_text_search_config): (&str, &[ColumnSchema], Option<&str>),
+    tg: &TgMeta<'_>,
+    live: &crate::plpgsql::LiveHooks<'_>,
+) -> Result<(), TriggerError> {
+    let at = (table_name, columns, &[][..], default_text_search_config);
+    fire_with(
+        function,
+        rows,
+        at,
+        (true, tg),
+        Some(live.notices),
+        (None, Some(live)),
+    )
+    .map(|_| ())
+}
+
+#[allow(clippy::type_complexity)]
+fn fire_with(
+    function: &FunctionDef,
+    (new_row, old_row): (Option<Row<'static>>, Option<&Row<'static>>),
+    (table_name, columns, params, default_text_search_config): (
+        &str,
+        &[ColumnSchema],
+        &[Value<'static>],
+        Option<&str>,
+    ),
+    (is_after, tg): (bool, &TgMeta<'_>),
+    notice_sink: Option<&NoticeSink>,
+    (reader, live): (
+        Option<&crate::trigger_reads::TriggerReader>,
+        Option<&crate::plpgsql::LiveHooks<'_>>,
+    ),
+) -> Result<(TriggerOutcome, Vec<DeferredEmbeddedStmt>), TriggerError> {
     let name = function.name.as_str();
     let into = reader.map(|r| move |s: &spg_sql::ast::Statement| r.select_into(name, s));
     let query = reader.map(|r| move |s: &spg_sql::ast::Statement| r.for_query(name, s));
-    let into: Option<&SelectIntoResolver<'_>> = into.as_ref().map(|f| f as _);
-    let query: Option<&ForQueryResolver<'_>> = query.as_ref().map(|f| f as _);
+    let into: Option<&SelectIntoResolver<'_>> = match live {
+        Some(h) => Some(h.select_into),
+        None => into.as_ref().map(|f| f as _),
+    };
+    let query: Option<&ForQueryResolver<'_>> = match live {
+        Some(h) => Some(h.for_query),
+        None => query.as_ref().map(|f| f as _),
+    };
     if !function.language.eq_ignore_ascii_case("plpgsql") {
         return Err(TriggerError::UnsupportedConstruct {
             function: function.name.clone(),
@@ -113,14 +170,19 @@ pub(crate) fn fire_row_trigger_reading(
     use crate::plpgsql::conflicts::{Conflicts, IsVariable};
     let find = reader.map(|r| move |s: &_, v: &IsVariable<'_>| r.conflicts(s, v));
     let find: Option<&Conflicts<'_>> = find.as_ref().map(|f| f as _);
-    let trace = Trace {
+    let own = Trace {
         conflicts: find,
         ..Trace::new(&label)
     };
+    let trace = live.map_or(&own, |h| h.trace);
     // the error names where in the function it happened
     let framed = |e: TriggerError| {
         let cause = crate::plpgsql::errors::into_eval_error(e);
-        let cause = crate::plpgsql::errors::with_frame(cause, &trace);
+        // a live body's runner frames its own errors
+        let cause = match live {
+            Some(_) => cause,
+            None => crate::plpgsql::errors::with_frame(cause, trace),
+        };
         TriggerError::EvalFailed {
             function: function.name.clone(),
             cause,
@@ -137,7 +199,7 @@ pub(crate) fn fire_row_trigger_reading(
         default_text_search_config,
         &function.name,
         into,
-        Some(&trace),
+        Some(trace),
     )
     .map_err(framed)?;
     let mut current_new = new_row;
@@ -153,9 +215,9 @@ pub(crate) fn fire_row_trigger_reading(
         for_query_resolver: query,
         // A trigger function is not set-returning.
         set_sink: None,
-        write_resolver: None,
-        savepoint: None,
-        trace: Some(&trace),
+        write_resolver: live.map(|h| h.write),
+        savepoint: live.map(|h| h.savepoint),
+        trace: Some(trace),
         rows: core::cell::Cell::new(0),
     };
     let mut deferred: Vec<DeferredEmbeddedStmt> = Vec::new();
