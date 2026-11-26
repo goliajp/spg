@@ -25,6 +25,7 @@ use crate::reg_names::{domain_check_error, domain_null_error};
 use crate::{Engine, EngineError, check_unsigned_range, value_to_literal_expr};
 
 mod batch_keys;
+mod deferred_exclusions;
 mod duplicates;
 use duplicates::shown_key;
 pub(crate) use duplicates::{check_existing_unique_violation, first_duplicate_key};
@@ -227,8 +228,7 @@ pub(crate) enum ArbiterKey {
     /// whose every part is a column, or a target nothing declares.
     Columns(Vec<usize>),
     /// A unique index with at least one expression part, by name. Its key
-    /// is read through [`UniqueIndexKeyer`], the reader the uniqueness
-    /// check itself uses.
+    /// is read through [`UniqueIndexKeyer`], the reader the uniqueness check itself uses.
     Index(alloc::string::String),
 }
 
@@ -245,8 +245,7 @@ impl Arbiter {
 /// 9.0.0 — one target element, resolved against the table.
 enum InferPart {
     Column(usize),
-    /// as written, and with the user functions it calls bound as an index
-    /// made now stores them
+    /// as written, and with the user functions it calls bound as an index made now stores them
     Expression(alloc::string::String, alloc::string::String),
 }
 
@@ -325,8 +324,7 @@ pub(crate) fn on_conflict_arbiters(
                 spg_storage::IndexKind::BTree(_) | spg_storage::IndexKind::BTreeMulti(_)
             )
     };
-    // `ON CONFLICT ON CONSTRAINT <name>` — the constraint's columns, and
-    // nothing to infer.
+    // `ON CONFLICT ON CONSTRAINT <name>` — the constraint's columns, and nothing to infer.
     if let Some(cols) = constraint_columns {
         let nnd = schema
             .uniqueness_constraints
@@ -625,8 +623,7 @@ impl InFlight {
 }
 
 /// 9.2.0 — what a child's foreign-key check found: the parent keys it
-/// relies on (to claim, see [`crate::fk_claims`]), or the transactions
-/// whose outcome decides it.
+/// relies on (to claim, see [`crate::fk_claims`]), or the transactions whose outcome decides it.
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct FkFound {
@@ -679,8 +676,7 @@ enum KeyThere {
     /// name (a cold row, or a row of the same statement).
     Yes(Option<usize>),
     No,
-    /// Transactions still running decide it; they were added to the
-    /// statement's [`InFlight`].
+    /// Transactions still running decide it; they were added to the statement's [`InFlight`].
     Undecided,
 }
 
@@ -860,8 +856,7 @@ fn on_conflict_key_exists(
 /// reading every row of the table: sentori's ingest upserts
 /// `issue_user_hits` on its primary key `(issue_id, user_key)` for every
 /// event, and on a 100,000-row table that one statement took 48 ms where
-/// PostgreSQL 18.6 takes about 1 ms — growing with the table for as long
-/// as the product runs.
+/// PostgreSQL 18.6 takes about 1 ms — growing with the table for as long as the product runs.
 ///
 /// Every candidate an index returns is checked here against `key` with
 /// the same raw equality the scan used, so an index only decides which
@@ -1052,8 +1047,7 @@ pub(crate) fn row_satisfies_index_predicate(
 }
 
 /// v7.38.5 — `on_conflict_keys_exist`, restricted to the rows a partial
-/// index actually holds. `None` is the whole-table question and behaves
-/// exactly as before.
+/// index actually holds. `None` is the whole-table question and behaves exactly as before.
 pub(crate) fn on_conflict_keys_exist_where(
     catalog: &Catalog,
     table_name: &str,
@@ -1095,8 +1089,7 @@ pub(crate) fn on_conflict_keys_exist_where(
         .any(&matches)
 }
 
-/// v7.9.9 — apply ON CONFLICT DO UPDATE SET assignments to an
-/// existing row.
+/// v7.9.9 — apply ON CONFLICT DO UPDATE SET assignments to an existing row.
 ///
 /// `incoming` is the rejected INSERT row (used to resolve
 /// `EXCLUDED.col` references in the assignment exprs);
@@ -1181,8 +1174,7 @@ pub(crate) fn apply_on_conflict_assignments(
 
 /// v7.9.9 — walk an `Expr` tree replacing any `Column { qualifier:
 /// "EXCLUDED", name }` reference with a `Literal` of the matching
-/// value from the incoming-row vec. Resolution against the
-/// child-table column list (by name).
+/// value from the incoming-row vec. Resolution against the child-table column list (by name).
 fn substitute_excluded_refs(
     expr: Expr,
     schema_cols: &[ColumnSchema],
@@ -1360,8 +1352,7 @@ fn probe_btree(table: &spg_storage::Table, leading_pos: usize) -> Option<&spg_st
 /// row in the statement; folding costs one fold per live row, once for the
 /// whole statement. When the cheapest candidate loses that comparison the
 /// caller takes the fold, which is O(table) per statement rather than per row.
-/// No tuning constant: both sides of the inequality are counts of the same
-/// unit of work.
+/// No tuning constant: both sides of the inequality are counts of the same unit of work.
 fn uc_probe_choice<'t>(
     table: &'t spg_storage::Table,
     columns: &[usize],
@@ -4784,6 +4775,7 @@ impl Engine {
                 )?;
             }
         }
+        deferred_exclusions::check(cat, st, &tables, &own, only, &self.check_snapshot())?;
         self.wait_for_versions(&waiting)
     }
 }
@@ -4907,11 +4899,19 @@ impl crate::Engine {
                             "constraint \"{n}\" is not deferrable"
                         )));
                     }
-                    None => {
-                        return Err(EngineError::Unsupported(alloc::format!(
-                            "constraint \"{n}\" does not exist"
-                        )));
-                    }
+                    None => match self.exclusion_named(n) {
+                        Some(true) => {}
+                        found => {
+                            let what = if found.is_some() {
+                                "is not deferrable"
+                            } else {
+                                "does not exist"
+                            };
+                            return Err(EngineError::Unsupported(alloc::format!(
+                                "constraint \"{n}\" {what}"
+                            )));
+                        }
+                    },
                 },
             }
         }

@@ -307,8 +307,7 @@ pub(crate) fn deserialize_table(
     }
     // v7.17.0 Phase 3.P0-36 — per-table inline_enum_variants
     // appendix (FILE_VERSION 41+). Sparse: only ENUM columns land.
-    // v40-and-below readers leave every column at
-    // `inline_enum_variants = None`.
+    // v40-and-below readers leave every column at `inline_enum_variants = None`.
     if version >= 41 {
         let binding_count = cur.read_u16()? as usize;
         for _ in 0..binding_count {
@@ -347,8 +346,7 @@ pub(crate) fn deserialize_table(
     }
     // v7.37.7 — per-table generated_stored_expr appendix
     // (FILE_VERSION 50+). Sparse — populates any column whose entry
-    // appears here; v49-and-below catalogs default every column to
-    // generated_stored_expr = None.
+    // appears here; v49-and-below catalogs default every column to generated_stored_expr = None.
     if version >= 50 {
         let binding_count = cur.read_u16()? as usize;
         for _ in 0..binding_count {
@@ -516,10 +514,13 @@ pub(crate) fn deserialize_table(
                 let op = cur.read_str()?;
                 elements.push((pos, op));
             }
+            let timing = if version >= 147 { cur.read_u8()? } else { 0 };
             excls.push(crate::ExclusionConstraint {
                 name,
                 method,
                 elements,
+                deferrable: timing & 1 != 0,
+                initially_deferred: timing & 2 != 0,
             });
         }
         t.schema_mut().exclusion_constraints = excls;
@@ -854,8 +855,7 @@ fn deserialize_indices(
             }
             2 => {
                 // v6.7.1 — BRIN tag. Payload is the column type
-                // tag. No further data — summaries live in cold
-                // segments.
+                // tag. No further data — summaries live in cold segments.
                 let column_type = cur.read_data_type()?;
                 t.restore_brin_index(idx_name, &column_name, column_type)?;
             }

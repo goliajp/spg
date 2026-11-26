@@ -2451,6 +2451,10 @@ pub struct ExclusionConstraint {
     /// declaration order. The operator spelling is the wire token (`&&`,
     /// `=`, `@>`, `<@`, `&<`, `&>`) evaluated against each existing row.
     pub elements: Vec<(usize, String)>,
+    /// `DEFERRABLE`: the check may wait for COMMIT
+    pub deferrable: bool,
+    /// `INITIALLY DEFERRED`: it does unless `SET CONSTRAINTS` says otherwise
+    pub initially_deferred: bool,
 }
 
 /// The stored form of `spg_sql::ast::ForeignKeyConstraint` (this crate does not depend on that one).
@@ -3221,8 +3225,7 @@ pub struct Index {
     /// v7.39 (read01 round 52) — `CREATE UNIQUE INDEX … NULLS NOT DISTINCT`
     /// (PG 15+): a NULL in the key no longer exempts the row, so two
     /// all-NULL keys collide. Default `false` = SQL-standard NULLS DISTINCT.
-    /// Persisted in the index appendix (FILE_VERSION 62+); older catalogs
-    /// deserialise with `false`.
+    /// Persisted in the index appendix (FILE_VERSION 62+); older catalogs deserialise with `false`.
     pub nulls_not_distinct: bool,
     /// v7.39 (round 537) — the key column's ordering clause, as written.
     ///
@@ -3231,8 +3234,7 @@ pub struct Index {
     /// dropping the clause made `CREATE INDEX i ON t (a DESC NULLS
     /// LAST)` read back as `(a)` — a dump lost it and a schema diff saw
     /// drift every run. `nulls_first` is `None` when the statement did
-    /// not say, in which case PG's default applies and neither word is
-    /// rendered.
+    /// not say, in which case PG's default applies and neither word is rendered.
     pub descending: bool,
     pub nulls_first: Option<bool>,
     /// v7.39 (round 538) — an explicit `COLLATE` on the key, as written.
@@ -3244,8 +3246,7 @@ pub struct Index {
     /// rejects INSERTs whose key already appears in this index
     /// (combined with `partial_predicate` when present — only
     /// rows matching the predicate enter the uniqueness check).
-    /// Catalog FILE_VERSION 16+; older snapshots deserialise
-    /// with `false`. mailrs K1.
+    /// Catalog FILE_VERSION 16+; older snapshots deserialise with `false`. mailrs K1.
     pub is_unique: bool,
     /// Extra (non-leading) column positions for multi-column indexes (`CREATE INDEX … (a, b, c)`).
     /// The planner today still only uses the leading `column_position` for index seeks, but UNIQUE
@@ -3343,8 +3344,7 @@ pub struct FreezeReport {
     pub bytes_freed: u64,
     /// Encoded segment bytes, byte-identical to what
     /// [`encode_segment`] produced. The catalog already owns a
-    /// copy inside `cold_segments`; this hand-off lets the caller
-    /// persist them without re-encoding.
+    /// copy inside `cold_segments`; this hand-off lets the caller persist them without re-encoding.
     pub segment_bytes: Vec<u8>,
 }
 
@@ -3360,8 +3360,7 @@ pub struct FreezeReport {
 pub struct FreezeSlice {
     /// Hot-row index range this slice covered (half-open, in the
     /// table's `rows: PersistentVec` ordering at call time). The
-    /// commit step uses this to compute the union range that
-    /// gets passed to [`Table::delete_rows`].
+    /// commit step uses this to compute the union range that gets passed to [`Table::delete_rows`].
     pub row_range: core::ops::Range<usize>,
     /// `(pk_u64, encoded_row_body, IndexKey)` triples, sorted
     /// ascending by `pk_u64`. Per-slice sort happens inside
@@ -3384,8 +3383,7 @@ pub struct FreezeSlice {
 /// no longer lists the retired sources.
 ///
 /// On a no-op (fewer than 2 candidate segments under the threshold),
-/// `merged_segment_id` is `None` and `sources` is empty; the
-/// catalog was not mutated.
+/// `merged_segment_id` is `None` and `sources` is empty; the catalog was not mutated.
 #[derive(Debug, Clone)]
 pub struct CompactReport {
     /// Source segment ids that were merged + tombstoned.
@@ -9336,7 +9334,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v143 arrays of vector, halfvec and hstore (element tags 6–8); v144 a domain's collation and type modifiers, and arrays of "char" (element tag 9).
 /// v145 a tsvector's weight per position (read from a marker, not the version).
 /// v146 arrays of the geometric types, pg_lsn, xid, cid, tid, tsvector and tsquery (element tags 32–44).
-const FILE_VERSION: u8 = 146;
+/// v147 an exclusion constraint's DEFERRABLE and INITIALLY DEFERRED.
+const FILE_VERSION: u8 = 147;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10286,6 +10285,7 @@ impl Catalog {
                     write_u16(&mut out, u16::try_from(*pos).expect("≤ 65k columns/table"));
                     write_str(&mut out, op);
                 }
+                out.push(u8::from(ex.deferrable) | (u8::from(ex.initially_deferred) << 1));
             }
             // v7.39 (round 220) — identity-RESTART appendix (FILE_VERSION
             // 73+), sparse: only columns carrying a RESTART floor land here.

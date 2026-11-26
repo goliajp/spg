@@ -10930,8 +10930,7 @@ impl Parser {
     }
 
     /// v7.39 (round 265) — `( col, … )` or `*` after a COPY column-list
-    /// option (FORCE_QUOTE / FORCE_NOT_NULL / FORCE_NULL). An empty vec
-    /// is the `*` spelling.
+    /// option (FORCE_QUOTE / FORCE_NOT_NULL / FORCE_NULL). An empty vec is the `*` spelling.
     fn parse_copy_column_list(&mut self, kw: &str) -> Result<Vec<String>, ParseError> {
         if matches!(self.peek(), Token::Star) {
             self.advance();
@@ -10971,8 +10970,7 @@ impl Parser {
     /// SELECT path recognises as a virtual view. Returns `None`
     /// when the head doesn't look like a meta-qualified name.
     /// Used by `parse_table_ref` to bypass the
-    /// `expect_ident_like` schema-strip for these specific PG
-    /// meta schemas (mailrs round-10 A.3).
+    /// `expect_ident_like` schema-strip for these specific PG meta schemas (mailrs round-10 A.3).
     fn try_peek_meta_qualified(&mut self) -> Option<(String, String)> {
         // Extract the schema name. Must be a plain ident token.
         let schema = match self.tokens.get(self.pos) {
@@ -11011,8 +11009,7 @@ impl Parser {
             ("__spg_pg_", bare)
         } else if schema.eq_ignore_ascii_case("mysql") {
             // v7.17.0 Phase 3.P0-65 — MySQL system schema
-            // (`mysql.user`, `mysql.db`). Same synthetic-name
-            // shape as pg_catalog.
+            // (`mysql.user`, `mysql.db`). Same synthetic-name shape as pg_catalog.
             ("__spg_mysql_", tbl.to_ascii_lowercase())
         } else {
             return None;
@@ -14100,10 +14097,13 @@ impl Parser {
             )));
         }
         self.advance();
+        let (deferrable, initially_deferred) = self.consume_deferrable_clauses_timed()?;
         Ok(crate::ast::TableConstraint::Exclude {
             name: None,
             method,
             elements,
+            deferrable,
+            initially_deferred,
         })
     }
 

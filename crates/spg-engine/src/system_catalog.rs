@@ -7781,8 +7781,8 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
                 Value::text(ex.name.clone()),
                 Value::BigInt(connamespace),
                 char1("x"), // contype
-                Value::Bool(false),
-                Value::Bool(false),
+                Value::Bool(ex.deferrable),
+                Value::Bool(ex.initially_deferred),
                 Value::Bool(true), /* conenforced */
                 Value::Bool(true),
                 Value::BigInt(conrelid),

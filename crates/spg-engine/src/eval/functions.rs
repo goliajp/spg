@@ -7619,8 +7619,7 @@ fn apply_builtin_arms(
                 // space, whatever the input and whatever the format
                 // width (measured on 18.6 with '9', '999' and '99999').
                 // SPG named its own function and echoed the input,
-                // which is neither PostgreSQL's wording nor its
-                // SQLSTATE class.
+                // which is neither PostgreSQL's wording nor its SQLSTATE class.
                 return Err(EvalError::TypeMismatch {
                     detail: alloc::string::String::from(
                         "invalid input syntax for type numeric: \" \"",
@@ -7645,8 +7644,7 @@ fn apply_builtin_arms(
         // v7.37.17 (17.6 siblings) — fuzzystrmatch soundex(text)
         // returns the 4-char Soundex code (Russell / Odell 1918
         // classic). PG's fuzzystrmatch extension emits this. Used
-        // by name-search / duplicate-detection ORM queries and by
-        // pg_trgm's alt-search paths.
+        // by name-search / duplicate-detection ORM queries and by pg_trgm's alt-search paths.
         ids::soundex => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("soundex"), types: arg_type_list(args) });
@@ -7695,8 +7693,7 @@ fn apply_builtin_arms(
                     last_code = cur;
                 } else {
                     // Vowels + h + w — do NOT reset last_code so
-                    // classic PG matches ('HERMAN' → 'H655', not
-                    // 'H6555').
+                    // classic PG matches ('HERMAN' → 'H655', not 'H6555').
                     if !matches!(c.to_ascii_uppercase(), 'H' | 'W') {
                         last_code = None;
                     }
@@ -7728,8 +7725,7 @@ fn apply_builtin_arms(
                         });
                     }
                 };
-                // Reuse the soundex encoder inline (same as the
-                // arm below).
+                // Reuse the soundex encoder inline (same as the arm below).
                 fn code(c: char) -> Option<char> {
                     match c.to_ascii_uppercase() {
                         'B' | 'F' | 'P' | 'V' => Some('1'),
@@ -7854,8 +7850,7 @@ fn apply_builtin_arms(
         ids::pg_backup_stop
         | ids::pg_stop_backup => Ok(Value::text::<String>("0/0".into())),
         // pg_is_in_backup — returns bool whether a backup is in
-        // progress. SPG has no in-progress backup surface, so
-        // always false.
+        // progress. SPG has no in-progress backup surface, so always false.
         ids::pg_is_in_backup => Ok(Value::Bool(false)),
         // pg_create_restore_point returns the LSN at which a
         // restore-point label was recorded. Return '0/0'.
@@ -14324,14 +14319,19 @@ fn apply_builtin_arms(
                     if ex.name != bare {
                         continue;
                     }
-                    let am = ex.method.as_deref().unwrap_or("gist");
+                    let am = ex.method.as_deref().unwrap_or("btree");
                     let elems = ex
                         .elements
                         .iter()
                         .map(|(p, op)| alloc::format!("{} WITH {op}", col_name_at(*p)))
                         .collect::<alloc::vec::Vec<_>>()
                         .join(", ");
-                    return Ok(Value::text(alloc::format!("EXCLUDE USING {am} ({elems})")));
+                    let timing = match (ex.deferrable, ex.initially_deferred) {
+                        (true, true) => " DEFERRABLE INITIALLY DEFERRED",
+                        (true, false) => " DEFERRABLE",
+                        _ => "",
+                    };
+                    return Ok(Value::text(alloc::format!("EXCLUDE USING {am} ({elems}){timing}")));
                 }
                 // a NOT NULL constraint, by its given or generated name
                 let pk_cols: alloc::collections::BTreeSet<usize> = t

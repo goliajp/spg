@@ -833,7 +833,7 @@ impl Engine {
             crate::constraints::enforce_exclusion_updates(
                 self.active_catalog(),
                 &key,
-                &exclusions,
+                &self.exclusions_checked_now(&exclusions),
                 planned,
                 &self.check_snapshot(),
             )?;
@@ -4738,7 +4738,7 @@ impl Engine {
         crate::constraints::enforce_exclusion_inserts(
             self.active_catalog(),
             &key,
-            &exclusions,
+            &self.exclusions_checked_now(&exclusions),
             &all_values,
             &self.check_snapshot(),
         )?;

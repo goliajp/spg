@@ -16,6 +16,7 @@ mod column_type_name;
 mod comment;
 mod default_privileges;
 mod event_trigger;
+mod exclude_display;
 mod trigger_transition;
 pub use trigger_transition::TriggerTransition;
 mod dml_display;
@@ -2728,6 +2729,8 @@ pub enum TableConstraint {
         name: Option<String>,
         method: Option<String>,
         elements: Vec<(String, String)>,
+        deferrable: bool,
+        initially_deferred: bool,
     },
     /// MySQL `KEY name (cols)` / `INDEX name (cols)` non-unique secondary-index declaration inline
     /// in CREATE TABLE. Engine builds a BTree index on the leading column (composite columns parse
@@ -8250,27 +8253,7 @@ impl fmt::Display for TableConstraint {
                 }
                 f.write_str(")")
             }
-            Self::Exclude {
-                name,
-                method,
-                elements,
-            } => {
-                if let Some(n) = name {
-                    write!(f, "CONSTRAINT {} ", quote_ident(n))?;
-                }
-                f.write_str("EXCLUDE ")?;
-                if let Some(m) = method {
-                    write!(f, "USING {m} ")?;
-                }
-                f.write_str("(")?;
-                for (i, (col, op)) in elements.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{} WITH {op}", quote_ident(col))?;
-                }
-                f.write_str(")")
-            }
+            Self::Exclude { .. } => exclude_display::fmt(self, f),
         }
     }
 }

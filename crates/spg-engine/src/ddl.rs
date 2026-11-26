@@ -23,6 +23,7 @@ mod declared_key;
 pub(crate) mod domain_type;
 pub(crate) mod drop_column_deps;
 mod drop_schema;
+mod exclusions;
 mod function_deps;
 mod generated;
 mod index_names;
@@ -1902,38 +1903,16 @@ impl Engine {
                 name,
                 method,
                 elements,
+                deferrable,
+                initially_deferred,
             } => {
-                // v7.39 (round 210/211) — ALTER TABLE ADD EXCLUDE. Resolve element columns to
-                // positions and synthesise PG's `<table>_<col…>_excl` name (ALL element columns
-                // joined by `_`, e.g. `book_room_during_excl`) when unnamed.
-                let mut els = Vec::with_capacity(elements.len());
-                let cols_joined = elements
-                    .iter()
-                    .map(|(c, _)| c.clone())
-                    .collect::<Vec<_>>()
-                    .join("_");
-                for (col, op) in elements {
-                    let pos = table
-                        .schema()
-                        .columns
-                        .iter()
-                        .position(|c| c.name.eq_ignore_ascii_case(&col))
-                        .ok_or_else(|| {
-                            EngineError::Unsupported(alloc::format!(
-                                "ALTER TABLE ADD EXCLUDE: column {col:?} not found on {tbl:?}"
-                            ))
-                        })?;
-                    els.push((pos, op));
-                }
-                let ex_name = name.unwrap_or_else(|| alloc::format!("{tbl}_{cols_joined}_excl"));
-                table
-                    .schema_mut()
-                    .exclusion_constraints
-                    .push(spg_storage::ExclusionConstraint {
-                        name: ex_name,
-                        method,
-                        elements: els,
-                    });
+                let ex = exclusions::stored(
+                    (name.as_ref(), method.as_ref(), &elements),
+                    (deferrable, initially_deferred),
+                    &table.schema().columns,
+                    tbl,
+                )?;
+                table.schema_mut().exclusion_constraints.push(ex);
             }
         }
         Ok(())
@@ -3900,36 +3879,15 @@ impl Engine {
                     name,
                     method,
                     elements,
+                    deferrable,
+                    initially_deferred,
                 } => {
-                    let mut els = Vec::with_capacity(elements.len());
-                    for (col, op) in elements {
-                        let pos = schema
-                            .columns
-                            .iter()
-                            .position(|c| c.name == *col)
-                            .ok_or_else(|| {
-                                EngineError::Unsupported(alloc::format!(
-                                    "EXCLUDE constraint references unknown column {col:?}"
-                                ))
-                            })?;
-                        els.push((pos, op.clone()));
-                    }
-                    // v7.39 (round 211) — PG auto-names an unnamed EXCLUDE
-                    // `<table>_<col…>_excl`, joining ALL element columns
-                    // (e.g. `book_room_during_excl`), not just the leading one.
-                    let cols_joined = elements
-                        .iter()
-                        .map(|(c, _)| c.clone())
-                        .collect::<Vec<_>>()
-                        .join("_");
-                    let con_name = name
-                        .clone()
-                        .unwrap_or_else(|| alloc::format!("{table_name}_{cols_joined}_excl"));
-                    excl_storage.push(spg_storage::ExclusionConstraint {
-                        name: con_name,
-                        method: method.clone(),
-                        elements: els,
-                    });
+                    excl_storage.push(exclusions::stored(
+                        (name.as_ref(), method.as_ref(), elements),
+                        (*deferrable, *initially_deferred),
+                        &schema.columns,
+                        table_name,
+                    )?);
                     continue;
                 }
                 // v7.15.0 — plain `KEY (cols)` from MySQL inline

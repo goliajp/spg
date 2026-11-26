@@ -368,7 +368,6 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.ends_with("cannot be set after connection start"))
     {
         "55P02"
-    // a column named twice in an INSERT target list
     } else if msg.contains("\" specified more than once") {
         "42701"
     } else if (msg.contains("function \"") && msg.contains("\" does not exist"))
@@ -382,8 +381,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
     // a COLLATE on a type that cannot carry one is 42804
     } else if msg.contains("collations are not supported by type") {
         "42804"
-    // an index that cannot back a PRIMARY KEY / UNIQUE constraint, 42809
-    } else if msg.contains("Cannot create a primary key or unique constraint using such an index") {
+    } else if msg.contains("Cannot create a primary key or unique constraint using such an index")
+        || (msg.contains("constraint \"") && msg.ends_with("\" is not deferrable"))
+    {
         "42809"
     } else if msg.contains("multiple primary keys for table")
             // a pseudo-typed column, a temporary relation in a named schema
