@@ -15,6 +15,7 @@ mod classify;
 mod config;
 pub(crate) mod names;
 mod parse;
+mod phrase;
 
 pub(crate) use config::split_name;
 pub use config::{Lang, Lexized, TsConfig, TsDict, TsMap};
@@ -326,23 +327,18 @@ fn fold_phrase_positioned(lexs: &[(String, u16)]) -> TsQueryAst {
     acc
 }
 
-/// Evaluate `tsvector @@ tsquery`. Walks the query AST treating each leaf as "does the vector
-/// contain this lexeme". Phrase semantics: the v7.12.2 implementation honours the `<N>` distance —
-/// both operand terms must appear with their positions exactly `N` apart in the vector.
-/// Higher-arity phrase chains nest as `Phrase(Phrase(a,b,1), c, 1)`, so the match recursion folds
-/// position sets across the AND of the chain (a fully general n-gram match in a single pass).
+/// Evaluate `tsvector @@ tsquery`: each leaf is whether the vector holds a
+/// lexeme it matches, and a phrase is matched by positions.
 #[must_use]
 pub fn ts_query_matches(vec: &[TsLexeme], query: &TsQueryAst) -> bool {
     match query {
-        TsQueryAst::Term { word, weight_mask } => term_matches(vec, word, *weight_mask),
+        TsQueryAst::Term { word, weight_mask } => {
+            matching_lexemes(vec, word, *weight_mask).next().is_some()
+        }
         TsQueryAst::And(a, b) => ts_query_matches(vec, a) && ts_query_matches(vec, b),
         TsQueryAst::Or(a, b) => ts_query_matches(vec, a) || ts_query_matches(vec, b),
         TsQueryAst::Not(x) => !ts_query_matches(vec, x),
-        TsQueryAst::Phrase {
-            left,
-            right,
-            distance,
-        } => phrase_match(vec, left, right, *distance),
+        TsQueryAst::Phrase { .. } => phrase::matches(vec, query),
     }
 }
 
@@ -350,69 +346,23 @@ fn contains_lexeme(vec: &[TsLexeme], word: &str) -> bool {
     vec.binary_search_by(|l| l.word.as_str().cmp(word)).is_ok()
 }
 
-/// v7.39 (round 245) — Term matching with the two mask-carried modifiers:
-/// bit 4 is the PREFIX flag (`fox:*` — any lexeme starting with the word
-/// matches) and the low four bits the accepted-weight set (`0` = any).
-fn term_matches(vec: &[TsLexeme], word: &str, mask: u8) -> bool {
+/// The lexemes a query term matches: those starting with its word for a
+/// prefix term (bit 4 of the mask, `fox:*`), else the one equal to it,
+/// and only of the accepted weights (the low four bits; `0` = any).
+fn matching_lexemes<'v>(
+    vec: &'v [TsLexeme],
+    word: &'v str,
+    mask: u8,
+) -> impl Iterator<Item = &'v TsLexeme> {
     let prefix = mask & 0x10 != 0;
     let weights = mask & 0x0f;
-    let weight_ok = |l: &TsLexeme| weights == 0 || weights & (1 << l.weight) != 0;
-    if prefix {
-        return vec.iter().any(|l| l.word.starts_with(word) && weight_ok(l));
-    }
-    match vec.binary_search_by(|l| l.word.as_str().cmp(word)) {
-        Ok(idx) => weight_ok(&vec[idx]),
-        Err(_) => false,
-    }
-}
-
-/// Phrase positions of a sub-AST. For atomic terms returns the vector's recorded positions; for
-/// nested phrases returns the rightmost position of each surviving match. Empty positions mean "no
-/// match anywhere".
-fn phrase_positions(vec: &[TsLexeme], q: &TsQueryAst) -> Vec<u16> {
-    match q {
-        TsQueryAst::Term { word, .. } => {
-            match vec.binary_search_by(|l| l.word.as_str().cmp(word)) {
-                Ok(idx) => vec[idx].positions.clone(),
-                Err(_) => Vec::new(),
-            }
-        }
-        TsQueryAst::Phrase {
-            left,
-            right,
-            distance,
-        } => {
-            let lp = phrase_positions(vec, left);
-            let rp = phrase_positions(vec, right);
-            let mut out = Vec::new();
-            for l in &lp {
-                let target = l.saturating_add(*distance);
-                if rp.binary_search(&target).is_ok() {
-                    out.push(target);
-                }
-            }
-            out.sort_unstable();
-            out.dedup();
-            out
-        }
-        // For mixed-shape phrases (Phrase contains an AND/OR/NOT),
-        // fall back to the boolean match (no position tracking).
-        _ => {
-            if ts_query_matches(vec, q) {
-                alloc::vec![u16::MAX]
-            } else {
-                Vec::new()
-            }
-        }
-    }
-}
-
-fn phrase_match(vec: &[TsLexeme], left: &TsQueryAst, right: &TsQueryAst, distance: u16) -> bool {
-    let lp = phrase_positions(vec, left);
-    let rp = phrase_positions(vec, right);
-    lp.iter().any(|l| {
-        let target = l.saturating_add(distance);
-        rp.binary_search(&target).is_ok()
+    let from = match vec.binary_search_by(|l| l.word.as_str().cmp(word)) {
+        _ if prefix => vec,
+        Ok(i) => &vec[i..=i],
+        Err(_) => &[],
+    };
+    from.iter().filter(move |l| {
+        l.word.starts_with(word) && (weights == 0 || weights & (1 << l.weight) != 0)
     })
 }
 

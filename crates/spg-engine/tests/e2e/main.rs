@@ -1198,6 +1198,7 @@ mod e2e_ts_stat_920;
 mod e2e_tsquery_bool;
 mod e2e_tsquery_eq;
 mod e2e_tsquery_order;
+mod e2e_tsquery_precedence_920;
 mod e2e_tsquery_xid_round37;
 mod e2e_tstz_interval_calendar_v7411;
 mod e2e_tsvector_array;

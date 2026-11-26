@@ -235,7 +235,8 @@ pub(super) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>,
         // v7.39 (round 238) — PG's wording: "operator does not exist: - text".
         (UnOp::Neg, other) => Err(EvalError::TypeMismatch {
             detail: format!(
-                "operator does not exist: - {}",
+                "operator does not exist: - {}\nHINT:  No operator matches the given name and \
+                 argument type. You might need to add an explicit type cast.",
                 super::strings::pg_typeof_name(&other)
             ),
         }),
@@ -1856,8 +1857,7 @@ pub(crate) fn apply_binary_interval(
     //   '2020-01-01'::timestamp + 'infinity'::interval        infinity
     //   'infinity'::interval + '1 day'::interval              infinity
     //
-    // The error is the indeterminate form, not an overflow -- PG gives
-    // the same wording for `* 0`.
+    // The error is the indeterminate form, not an overflow -- PG gives the same wording for `* 0`.
     if let Some(out) = infinite_interval_arith(lhs, kind, sign)? {
         return Ok(Some(out));
     }

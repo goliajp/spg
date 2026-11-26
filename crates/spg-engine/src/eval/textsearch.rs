@@ -2,8 +2,7 @@
 //! Wraps the lexer/stemmer engine in `crate::fts`: the `to_tsvector` /
 //! `*_tsquery` / `ts_rank` / `setweight` / `@@` builtins plus the PG
 //! external-form render (`format_*`) and parse (`decode_*_external`)
-//! used by the wire layer and `::tsvector` / `::tsquery` casts.
-//! Split out of `eval.rs` (cut 26).
+//! used by the wire layer and `::tsvector` / `::tsquery` casts. Split out of `eval.rs` (cut 26).
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -488,18 +487,19 @@ pub fn format_tsvector(lexs: &[TsLexeme]) -> String {
     out
 }
 
-/// A `tsquery` in PG's external form: `!` binds before `&` before `|`.
+/// A `tsquery` in PG's external form: `!` binds before `<N>` before `&` before `|`.
 pub fn format_tsquery(ast: &TsQueryAst) -> String {
     if tsquery_is_empty(ast) {
         return String::new();
     }
     fn go(ast: &TsQueryAst, parent_prec: u8, out: &mut String) {
-        // 0 = top, 1 = OR, 2 = AND, 3 = NOT/Phrase, 4 = atom.
+        // 0 = top, 1 = OR, 2 = AND, 3 = phrase, 4 = NOT, 5 = atom.
         let (own_prec, write_self): (u8, &dyn Fn(&mut String)) = match ast {
             TsQueryAst::Or(_, _) => (1, &|_| {}),
-            TsQueryAst::And(_, _) | TsQueryAst::Phrase { .. } => (2, &|_| {}),
-            TsQueryAst::Not(_) => (3, &|_| {}),
-            TsQueryAst::Term { .. } => (4, &|_| {}),
+            TsQueryAst::And(_, _) => (2, &|_| {}),
+            TsQueryAst::Phrase { .. } => (3, &|_| {}),
+            TsQueryAst::Not(_) => (4, &|_| {}),
+            TsQueryAst::Term { .. } => (5, &|_| {}),
         };
         let need_parens = own_prec < parent_prec;
         if need_parens {
@@ -557,7 +557,8 @@ pub fn format_tsquery(ast: &TsQueryAst) -> String {
                 } else {
                     out.push_str(&alloc::format!(" <{distance}> "));
                 }
-                go(right, own_prec, out);
+                // a phrase is not associative: one on the right keeps its group
+                go(right, own_prec + 1, out);
             }
         }
         write_self(out);
@@ -584,8 +585,7 @@ pub fn decode_tsvector_external(s: &str) -> Result<Vec<TsLexeme>, EvalError> {
         if i >= bytes.len() {
             break;
         }
-        // Quoted form `'word'` (with embedded `''` for a literal
-        // single quote, mirroring PG).
+        // Quoted form `'word'` (with embedded `''` for a literal single quote, mirroring PG).
         let word = if bytes[i] == b'\'' {
             i += 1;
             let mut w = String::new();
@@ -679,8 +679,7 @@ pub fn decode_tsvector_external(s: &str) -> Result<Vec<TsLexeme>, EvalError> {
         }
         positions.sort_unstable();
         positions.dedup();
-        // Merge into the output vector — sorted insert by word,
-        // duplicate words merge positions.
+        // Merge into the output vector — sorted insert by word, duplicate words merge positions.
         match out.binary_search_by(|l| l.word.as_str().cmp(word.as_str())) {
             Ok(idx) => {
                 for p in positions {
@@ -759,15 +758,23 @@ impl<'a> TsQueryParser<'a> {
         }
     }
     fn parse_and(&mut self) -> Result<TsQueryAst, EvalError> {
+        let mut lhs = self.parse_phrase()?;
+        loop {
+            self.skip_ws();
+            if self.peek() != Some(b'&') {
+                return Ok(lhs);
+            }
+            self.pos += 1;
+            let rhs = self.parse_phrase()?;
+            lhs = TsQueryAst::And(Box::new(lhs), Box::new(rhs));
+        }
+    }
+    /// `<N>` and `<->` bind tighter than `&`
+    fn parse_phrase(&mut self) -> Result<TsQueryAst, EvalError> {
         let mut lhs = self.parse_unary()?;
         loop {
             self.skip_ws();
             match self.peek() {
-                Some(b'&') => {
-                    self.pos += 1;
-                    let rhs = self.parse_unary()?;
-                    lhs = TsQueryAst::And(Box::new(lhs), Box::new(rhs));
-                }
                 Some(b'<') => {
                     // Phrase operator `<N>` (distance N) or `<->` (v7.37 D.51 —
                     // PG's adjacency shorthand, equivalent to `<1>`).
@@ -857,8 +864,7 @@ impl<'a> TsQueryParser<'a> {
                         }
                     }
                 }
-                // Optional `:WEIGHT_MASK` (digit-mask) — v7.12.0
-                // accepts but always stores 0 (any).
+                // Optional `:WEIGHT_MASK` (digit-mask) — v7.12.0 accepts but always stores 0 (any).
                 let weight_mask = self.skip_weight_suffix();
                 Ok(TsQueryAst::Term {
                     word: w,
@@ -1134,8 +1140,7 @@ pub(super) fn fts_ts_headline(
     collect_positive(&query, &mut terms);
     // Tokenise the document into (word, trailing-separator) pairs,
     // marking query matches. Word runs follow the same
-    // alphanumeric-or-underscore rule as crate::fts::tokenize so
-    // headline matches agree with @@.
+    // alphanumeric-or-underscore rule as crate::fts::tokenize so headline matches agree with @@.
     struct HlToken {
         word: String,
         lex: String,
@@ -1172,8 +1177,7 @@ pub(super) fn fts_ts_headline(
     }
     push_word(&mut word, &mut tokens);
     // Render a [lo, hi) token window with highlighting; the final
-    // token's separator is dropped (window edges never carry
-    // trailing punctuation/whitespace).
+    // token's separator is dropped (window edges never carry trailing punctuation/whitespace).
     let render = |lo: usize, hi: usize| -> String {
         let mut out = String::new();
         for (i, t) in tokens[lo..hi].iter().enumerate() {
@@ -1226,8 +1230,7 @@ pub(super) fn fts_ts_headline(
             let w = &tokens[i].word;
             w.chars().count() <= short_word || w.chars().all(|c| c.is_ascii_digit())
         };
-        // Top-level AND groups; each group's positions are the union
-        // of its terms' matches.
+        // Top-level AND groups; each group's positions are the union of its terms' matches.
         fn and_groups(ast: &spg_storage::TsQueryAst, out: &mut Vec<Vec<String>>) {
             match ast {
                 spg_storage::TsQueryAst::And(l, r) => {
@@ -1290,8 +1293,7 @@ pub(super) fn fts_ts_headline(
         if !group_pos.is_empty() && group_pos.iter().all(|ps| !ps.is_empty()) {
             let mut nextpos = 0usize;
             loop {
-                // earliest window at/after nextpos containing one
-                // position from every group
+                // earliest window at/after nextpos containing one position from every group
                 let mut pose = 0usize;
                 let mut dead = false;
                 for ps in &group_pos {
@@ -1313,8 +1315,7 @@ pub(super) fn fts_ts_headline(
                     }
                 }
                 let posb = posb.max(nextpos);
-                // split [posb, pose] into fragments of <= MaxWords with
-                // query words at both ends
+                // split [posb, pose] into fragments of <= MaxWords with query words at both ends
                 let (mut st, en_cover) = (posb, pose);
                 while st <= en_cover {
                     // advance st to an interesting word
@@ -1478,8 +1479,7 @@ pub(super) fn fts_ts_rewrite(
     let as_query = |v: &Value<'_>, which: &str| -> Result<spg_storage::TsQueryAst, EvalError> {
         match v {
             Value::TsQuery(q) => Ok(q.clone()),
-            // text is read by tsquery's input function, as in PG: no
-            // configuration, no stemming
+            // text is read by tsquery's input function, as in PG: no configuration, no stemming
             Value::Text(s) => crate::eval::decode_tsquery_external(s),
             other => Err(EvalError::TypeMismatch {
                 detail: format!(

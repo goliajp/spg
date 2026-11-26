@@ -134,7 +134,8 @@ pub(super) fn check_unary(
         return Ok(());
     }
     match shown(e, cols, cat) {
-        Some((name, Some(t))) if without_arithmetic(t) => {
+        // money adds and subtracts but has no unary minus
+        Some((name, Some(t))) if without_arithmetic(t) || t == DataType::Money => {
             Err(EngineError::Eval(EvalError::TypeMismatch {
                 detail: alloc::format!(
                     "operator does not exist: - {name}\nHINT:  No operator matches the given \
