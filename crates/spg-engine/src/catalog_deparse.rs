@@ -174,16 +174,17 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
             };
             wrap(body, cx, e, parent)
         }
-        // an operator beside a cast, negative constant, subscript or interval: each side as printed
+        // an operator beside a cast, minus, subscript or interval: each side as printed
         Expr::Binary { lhs, op, rhs }
             if !matches!(op, BinOp::And | BinOp::Or)
                 && [lhs, rhs].iter().any(|s| {
                     negative(s)
+                        || matches!(&***s, Expr::Unary { op: UnOp::Neg, .. })
                         || domains::reaches_one(s, cx)
                         || matches!(&***s, Expr::ArraySubscript { .. } | Expr::ArraySlice { .. })
                         || matches!(&***s, Expr::Literal(Literal::Interval { .. }))
                         || matches!(&***s, Expr::Cast { expr, .. }
-                        if matches!(**expr, Expr::Literal(Literal::String(_)) | Expr::Cast { .. }))
+                        if matches!(**expr, Expr::Literal(_) | Expr::Cast { .. }))
                 }) =>
         {
             wrap(
@@ -258,8 +259,7 @@ fn render_at(e: &Expr, cx: &Ctx<'_>, parent: Parent) -> String {
                 parent,
             )
         }
-        // a call in SQL's own syntax; an argument is analysed like any
-        // operand (`COALESCE(a, 'z'::text)`); five calls PG writes in capitals
+        // a call in SQL's own syntax, arguments analysed as operands; five PG writes in capitals
         Expr::FunctionCall { syntax, name, args }
             if let Some(s) = sql_syntax::render_sql(*syntax, name, args, cx) =>
         {

@@ -47,6 +47,14 @@ pub(super) fn render_node<'e>(e: &'e Expr, cx: &Ctx<'_>) -> Option<(String, &'e 
             alloc::format!("- ({})::interval", super::render(expr, cx)),
             e,
         )),
+        // a minus over anything but a number literal, its operand as it reads
+        Expr::Unary {
+            op: spg_sql::ast::UnOp::Neg,
+            expr,
+        } if crate::default_text::negative_constant(expr).is_none() => Some((
+            alloc::format!("- {}", super::render_at(expr, cx, Parent::Compare)),
+            e,
+        )),
         Expr::Unary {
             op: spg_sql::ast::UnOp::Not,
             expr,

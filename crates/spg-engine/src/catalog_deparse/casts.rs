@@ -147,6 +147,9 @@ pub(super) fn render(
         Expr::Array(items) if items.is_empty() => return format!("ARRAY[]::{ty}"),
         _ => {}
     }
+    if let Some(folded) = number_of_its_type(inner, &ty) {
+        return folded;
+    }
     if let Some(row) = row_of_type(inner, target, cx) {
         return row;
     }
@@ -213,4 +216,26 @@ fn row_of_type(inner: &Expr, target: &CastTarget, cx: &Ctx<'_>) -> Option<String
     };
     let fields: alloc::vec::Vec<String> = args.iter().zip(&comp.fields).map(field).collect();
     Some(format!("ROW({})::{shown}", fields.join(", ")))
+}
+
+/// A number constant cast to its own type, which the analysis folds into a
+/// constant: an integer to `integer` and a decimal to `numeric` bare, a
+/// decimal to a sized numeric with that size, `1.5::numeric(4,1)`.
+fn number_of_its_type(inner: &Expr, ty: &str) -> Option<String> {
+    use spg_sql::ast::Literal;
+    match inner {
+        Expr::Literal(Literal::Integer(n)) if ty == "integer" && i32::try_from(*n).is_ok() => {
+            Some(format!("{n}"))
+        }
+        Expr::Literal(Literal::Float(_) | Literal::Numeric { .. } | Literal::NumericBig(_)) => {
+            let shown = crate::default_text::number(inner);
+            let bare = !shown.starts_with('\'');
+            match ty {
+                "numeric" if bare => Some(shown),
+                _ if bare && ty.starts_with("numeric(") => Some(format!("{shown}::{ty}")),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

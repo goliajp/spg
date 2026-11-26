@@ -1476,6 +1476,7 @@ mod e2e_memoize;
 mod e2e_memory_stats;
 mod e2e_merge;
 mod e2e_metadata_table_fns_920;
+mod e2e_minus_over_a_cast_deparsed_920;
 mod e2e_mirror_fns_920;
 mod e2e_mod;
 mod e2e_multi_col_exists_pullup;

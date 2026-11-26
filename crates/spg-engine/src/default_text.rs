@@ -13,6 +13,7 @@ use spg_storage::{DataType, Value};
 mod call_casts;
 mod calls;
 pub(crate) mod domain_casts;
+mod negation;
 mod resolve;
 pub(crate) mod row_default;
 mod unlisted_casts;
@@ -25,6 +26,7 @@ use calls::call;
 pub(crate) use calls::{
     argument_type, overload_types, printed_argument_type, typed_unknown_args, typed_unknown_args_by,
 };
+pub(crate) use negation::negative_constant;
 pub(crate) use resolve::{
     Arg, Unresolved, operator_result, pick_operator, polymorphic, resolve, resolve_operator,
     untyped_operand, untyped_type,
@@ -234,6 +236,12 @@ pub(super) fn nested(e: &Expr) -> String {
                 | Literal::Numeric { .. },
             )
             | Expr::FunctionCall { .. } => cast(e, expr, target),
+            // an integer cast to integer is that constant
+            Expr::Literal(Literal::Integer(_))
+                if crate::describe::describe_expr_type(e, &[]) == Some(DataType::Int) =>
+            {
+                nested(expr)
+            }
             Expr::Cast { .. } => domain_casts::cast_of_cast(e, expr, target),
             Expr::Literal(Literal::Null) => crate::describe::describe_expr_type(e, &[])
                 .map_or_else(
@@ -264,7 +272,7 @@ pub(super) fn nested(e: &Expr) -> String {
         Expr::Unary {
             op: UnOp::Neg,
             expr: inner,
-        } => negative_constant(inner).unwrap_or_else(|| alloc::format!("{e}")),
+        } => negation::negated(inner),
         Expr::FunctionCall { name, args, .. } => call(e, name, args),
         Expr::Binary { lhs, op, rhs } => {
             // an integer beside a numeric is converted to it
@@ -281,20 +289,4 @@ pub(super) fn nested(e: &Expr) -> String {
         }
         _ => alloc::format!("{e}"),
     }
-}
-
-/// A minus over a number literal as PostgreSQL prints it: the parser folds
-/// it into a negative constant of the literal's type, `'-1'::integer`,
-/// `'-9999999999'::bigint`, `'-1.5'::numeric`.
-pub(crate) fn negative_constant(inner: &Expr) -> Option<String> {
-    Some(match inner {
-        Expr::Literal(Literal::Integer(n)) if i32::try_from(-*n).is_ok() => {
-            alloc::format!("'-{n}'::integer")
-        }
-        Expr::Literal(Literal::Integer(n)) => alloc::format!("'-{n}'::bigint"),
-        Expr::Literal(Literal::Float(_) | Literal::NumericBig(_) | Literal::Numeric { .. }) => {
-            alloc::format!("'-{inner}'::numeric")
-        }
-        _ => return None,
-    })
 }
