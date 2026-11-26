@@ -426,6 +426,7 @@ mod e2e_generate_series_string_step;
 mod e2e_generate_series_zone_920;
 mod e2e_generate_subscripts;
 mod e2e_generated_column_dialect_v7392;
+mod e2e_generated_expression_text_920;
 mod e2e_geo_float_round39;
 mod e2e_geo_ops_batch;
 mod e2e_geo_ops_batch2;

@@ -59,7 +59,15 @@ fn row(cat: &Catalog, catalog_name: &str, d: &DomainDef) -> Row<'static> {
     // through [15] interval_precision, [16..=18] character set, [19..=21]
     // collation, [25..=27] udt, [28..=31] scope and maximum_cardinality
     let row = crate::info_schema_columns::info_column_row_in(
-        cat, "", "", 1, &value, None, false, None, None,
+        cat,
+        "",
+        "",
+        1,
+        (&value, &[]),
+        None,
+        false,
+        None,
+        None,
     );
     let mut col = row.values;
     let mut take = |i: usize| core::mem::replace(&mut col[i], Value::Null);

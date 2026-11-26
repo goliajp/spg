@@ -9,6 +9,19 @@ use spg_storage::{ColumnSchema, DataType};
 
 use super::{Ctx, VALUE, render};
 
+/// A generated column's expression as `pg_get_expr` prints it, over the
+/// columns of its table `cols`: names as the search path shows them, then
+/// deparsed as a CHECK is.
+pub(crate) fn generated_text(
+    src: &str,
+    cols: &[ColumnSchema],
+    cat: &spg_storage::Catalog,
+) -> String {
+    let shown = crate::ddl::stored_names::shown_for_path(src, cat, &[]);
+    let src = shown.as_deref().unwrap_or(src);
+    predicate_text(src, cols, None).unwrap_or_else(|| String::from(src))
+}
+
 /// The catalog form of a stored predicate (`None` unparsed); `qualify_in`: user objects qualified.
 pub(crate) fn predicate_text(
     src: &str,

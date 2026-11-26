@@ -83,6 +83,7 @@ pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
             // a SERIAL column's default is its sequence's nextval
             let serial_default;
             let enum_default;
+            let generated;
             let txt = match &col.default_text {
                 Some(txt) => {
                     enum_default = crate::ddl::stored_names::default_for_path(cat, col, txt);
@@ -102,7 +103,11 @@ pub(crate) fn synth_pg_attrdef(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                 }
                 // a generated column's expression is pg_attrdef's to hold
                 None => match &col.generated_stored_expr {
-                    Some(expr) => expr,
+                    Some(expr) => {
+                        generated =
+                            crate::catalog_deparse::generated_text(expr, &t.schema().columns, cat);
+                        &generated
+                    }
                     None => continue,
                 },
             };

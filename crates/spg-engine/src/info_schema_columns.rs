@@ -58,7 +58,7 @@ pub(crate) fn synth_information_schema_columns(
                 &nsp,
                 &tname,
                 ordinal,
-                col,
+                (col, &t.schema().columns),
                 None,
                 false,
                 identity,
@@ -91,7 +91,7 @@ pub(crate) fn synth_information_schema_columns(
                 &vnsp,
                 vname,
                 ordinal,
-                col,
+                (col, &cols),
                 Some(writable),
                 false,
                 None,
@@ -113,7 +113,7 @@ pub(crate) fn synth_information_schema_columns(
                 "pg_catalog",
                 name,
                 ordinal,
-                col,
+                (col, &cols),
                 updatable,
                 false,
                 None,
@@ -134,7 +134,7 @@ pub(crate) fn synth_information_schema_columns(
                 "information_schema",
                 name,
                 ordinal,
-                col,
+                (col, &cols),
                 Some(false),
                 false,
                 None,
@@ -151,7 +151,7 @@ pub(crate) fn info_column_row_in(
     table_schema: &str,
     rel: &str,
     ordinal: i32,
-    col: &ColumnSchema,
+    (col, siblings): (&ColumnSchema, &[ColumnSchema]),
     view_updatable: Option<bool>,
     mysql: bool,
     identity: Option<&spg_storage::SequenceDef>,
@@ -357,10 +357,7 @@ pub(crate) fn info_column_row_in(
             "NEVER"
         }),
         match &col.generated_stored_expr {
-            Some(src) => Value::text(
-                crate::ddl::stored_names::shown_for_path(src, cat, &[])
-                    .unwrap_or_else(|| src.clone()),
-            ),
+            Some(src) => Value::text(crate::catalog_deparse::generated_text(src, siblings, cat)),
             None => Value::Null,
         },
         Value::text::<&str>(match view_updatable {

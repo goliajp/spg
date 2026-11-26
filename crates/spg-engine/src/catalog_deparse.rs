@@ -32,7 +32,7 @@ mod subscript;
 use literals::{negative, typed_literal};
 
 pub(crate) use entries::{
-    domain_check_text, predicate_text, predicate_text_in, predicate_text_view,
+    domain_check_text, generated_text, predicate_text, predicate_text_in, predicate_text_view,
 };
 
 const VALUE: &str = "VALUE";
