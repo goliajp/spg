@@ -3345,8 +3345,7 @@ pub(crate) fn user_schema_oid(cat: &Catalog, schema: &str) -> Option<i64> {
 }
 
 /// v7.39 (round 623, S05b) — pg_class's own columns, hoisted for the same
-/// reason as [`pg_attribute_schema`]: pg_class is one of the relations
-/// pg_class now lists.
+/// reason as [`pg_attribute_schema`]: pg_class is one of the relations pg_class now lists.
 fn pg_class_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
@@ -3415,8 +3414,7 @@ pub(crate) fn synth_pg_class(
             | Some(PartitionRole::Default { parent_name }) => {
                 alloc::vec![parent_name.to_ascii_lowercase()]
             }
-            // v7.39 (round 645) — an inheritance child makes every
-            // parent it names a parent.
+            // v7.39 (round 645) — an inheritance child makes every parent it names a parent.
             Some(PartitionRole::Inherits { parent_names }) => parent_names
                 .iter()
                 .map(|p| p.to_ascii_lowercase())
@@ -8634,6 +8632,8 @@ pub(crate) const INSTALLED_EXTENSIONS: &[(&str, &str)] = &[
     // is real too. It used to WARN that nothing the extension supplies
     // would be available, while supplying it.
     ("uuid-ossp", "1.1"),
+    // its GiST classes for the ordinary types, which an exclusion constraint names
+    ("btree_gist", "1.8"),
 ];
 
 /// surfaces natively (vector, pg_trgm, plpgsql-shaped DO blocks), so

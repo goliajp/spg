@@ -362,6 +362,7 @@ mod e2e_exclude_index_mvcc_round215;
 mod e2e_exclude_multicol_round212;
 mod e2e_exclude_update_index_round216;
 mod e2e_exclusion_deferrable_920;
+mod e2e_exclusion_operators_920;
 mod e2e_executor_3vl_verify_round188;
 mod e2e_exists_noclone_round616;
 mod e2e_exists_pullup_rows_920;

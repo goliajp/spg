@@ -11065,8 +11065,7 @@ impl Parser {
     }
 
     /// Accept either a quoted identifier (`"foo"`) or a quoted string
-    /// literal (`'foo'`) — same shape used by CREATE USER for the
-    /// username slot.
+    /// literal (`'foo'`) — same shape used by CREATE USER for the username slot.
     fn expect_ident_or_string(&mut self) -> Result<String, ParseError> {
         match self.advance() {
             Token::Ident(s) | Token::QuotedIdent(s) | Token::String(s) => Ok(s),
@@ -11102,8 +11101,7 @@ impl Parser {
     fn parse_select_stmt_inner(&mut self) -> Result<Statement, ParseError> {
         // Caller dispatches on Token::Select; the inner helper handles
         // the rest. ORDER BY / LIMIT bind at this top level; UNION peers
-        // get a fresh bare-select parse and may not have their own ORDER
-        // BY / LIMIT.
+        // get a fresh bare-select parse and may not have their own ORDER BY / LIMIT.
         let mut head = self.parse_bare_select()?;
         let into = self.pending_select_into.take();
         self.parse_setop_chain_into(&mut head)?;
@@ -11139,8 +11137,7 @@ impl Parser {
     /// left-to-right, which is already correct for LEADING
     /// intersects; an INTERSECT pair that FOLLOWS a union/except
     /// pair nests into that previous peer, so A UNION B INTERSECT C
-    /// = A ∪ (B ∩ C). Shared by the top level and parenthesized
-    /// groups.
+    /// = A ∪ (B ∩ C). Shared by the top level and parenthesized groups.
     fn parse_setop_chain_into(&mut self, head: &mut SelectStatement) -> Result<(), ParseError> {
         // A parenthesized group arrives with its own (already
         // regrouped) unions on `head`; only the pairs THIS chain
@@ -11176,8 +11173,7 @@ impl Parser {
             let is_intersect = matches!(kind, UnionKind::Intersect | UnionKind::IntersectAll);
             // An intersect nests into the previous element of THIS
             // chain only; with no new previous element it stays at
-            // the outer level (the left fold applies it to the
-            // whole head, group included).
+            // the outer level (the left fold applies it to the whole head, group included).
             match (
                 is_intersect,
                 regrouped.len() > boundary,
@@ -11327,8 +11323,7 @@ impl Parser {
             // v7.17.0 Phase 5.1 — `FETCH FIRST <int|$N> ROWS ONLY` is
             // the SQL-standard alias for LIMIT. PG accepts both
             // spellings interchangeably; pg_dump emits FETCH FIRST in
-            // newer versions. We map it onto `head.limit` so the
-            // engine path is unified.
+            // newer versions. We map it onto `head.limit` so the engine path is unified.
             if !saw_limit
                 && matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
                     if s.eq_ignore_ascii_case("fetch"))
@@ -11355,8 +11350,7 @@ impl Parser {
                 // Optional `ONLY` (the spec form) — or the SQL:2008
                 // `WITH TIES` form. v7.17.0 Phase 3.P0-49: the executor
                 // now honours WITH TIES by extending past the LIMIT
-                // truncation point through every row that shares the
-                // last-kept row's ORDER BY key.
+                // truncation point through every row that shares the last-kept row's ORDER BY key.
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
                     if s.eq_ignore_ascii_case("only"))
                 {
@@ -11395,8 +11389,7 @@ impl Parser {
     /// UPDATE | SHARE | KEY SHARE } [ OF tbl[, …] ] [ NOWAIT | SKIP
     /// LOCKED ]` trailers. Each clause is fully accepted and
     /// discarded — SPG's single-writer model already satisfies the
-    /// callers' implicit ordering requirement. Stops at the first
-    /// token that isn't `FOR`.
+    /// callers' implicit ordering requirement. Stops at the first token that isn't `FOR`.
     fn consume_optional_for_lock_clauses(&mut self) -> Option<crate::ast::LockingClause> {
         // v7.39 (round 293, E3 Phase 1) — the clause is REPORTED now,
         // not discarded. PG keeps the strongest of several clauses; the
@@ -11439,8 +11432,7 @@ impl Parser {
             // Lock-strength keyword: UPDATE / SHARE. Required, but
             // we're lenient — an unexpected token here just bails
             // (we already consumed FOR; caller's downstream
-            // dispatch will error if anything actually depends on
-            // the trailing tokens).
+            // dispatch will error if anything actually depends on the trailing tokens).
             let is_update = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
                 if s.eq_ignore_ascii_case("update"));
             if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
@@ -14077,10 +14069,18 @@ impl Parser {
                 Token::JsonContainedBy => String::from("<@"),
                 Token::OverLeft => String::from("&<"),
                 Token::OverRight => String::from("&>"),
+                // the engine judges these against the column's type and the access method
+                Token::NotEq => String::from("<>"),
+                Token::Lt => String::from("<"),
+                Token::LtEq => String::from("<="),
+                Token::Gt => String::from(">"),
+                Token::GtEq => String::from(">="),
+                Token::Adjacent => String::from("-|-"),
+                Token::GeomSameAs => String::from("~="),
+                Token::InetContainedBy => String::from("<<"),
+                Token::InetContains => String::from(">>"),
                 other => {
-                    return Err(self.err(alloc::format!(
-                        "unsupported EXCLUDE operator {other:?} (SPG supports &&, =, @>, <@, &<, &>)"
-                    )));
+                    return Err(self.err(alloc::format!("unsupported EXCLUDE operator {other:?}")));
                 }
             };
             elements.push((col, op));

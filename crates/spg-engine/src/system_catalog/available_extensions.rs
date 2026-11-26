@@ -8,6 +8,10 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 /// An extension's comment, from its control file; pg_dump writes it back.
 pub(crate) const EXTENSION_COMMENTS: &[(&str, &str)] = &[
+    (
+        "btree_gist",
+        "support for indexing common datatypes in GiST",
+    ),
     ("citext", "data type for case-insensitive character strings"),
     ("hstore", "data type for storing sets of (key, value) pairs"),
     (
@@ -63,6 +67,14 @@ const OFFERED: &[Offered] = &[
         None,
     ),
     ("uuid-ossp", &["1.1"], true, true, true, None),
+    (
+        "btree_gist",
+        &["1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8"],
+        true,
+        true,
+        true,
+        None,
+    ),
 ];
 
 fn comment(name: &str) -> Value<'static> {

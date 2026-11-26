@@ -26,6 +26,8 @@ use crate::{Engine, EngineError, check_unsigned_range, value_to_literal_expr};
 
 mod batch_keys;
 mod deferred_exclusions;
+mod exclusion_ops;
+use exclusion_ops::excl_rows_conflict;
 mod duplicates;
 use duplicates::shown_key;
 pub(crate) use duplicates::{check_existing_unique_violation, first_duplicate_key};
@@ -1735,49 +1737,6 @@ pub(crate) fn enforce_uniqueness_inserts(
         }
     }
     Ok(())
-}
-
-/// v7.39 (round 210) — map an EXCLUDE element's stored operator spelling to
-/// its `BinOp`. Only the operators the parser accepts land here.
-fn exclude_op_binop(op: &str) -> Option<spg_sql::ast::BinOp> {
-    use spg_sql::ast::BinOp;
-    Some(match op {
-        "&&" => BinOp::InetOverlap,
-        "=" => BinOp::Eq,
-        "@>" => BinOp::JsonContains,
-        "<@" => BinOp::JsonContainedBy,
-        "&<" => BinOp::OverLeft,
-        "&>" => BinOp::OverRight,
-        _ => return None,
-    })
-}
-
-/// v7.39 (round 210/215) — do two DISTINCT rows conflict under `ex`? True iff
-/// EVERY element's operator holds (`new op old`). A NULL in any element column
-/// exempts the row (returns false). Shared by the O(n) scan and the O(log n)
-/// index probe so both decide identically.
-fn excl_rows_conflict(
-    ex: &spg_storage::ExclusionConstraint,
-    newr: &[Value<'static>],
-    oldr: &[Value<'static>],
-) -> Result<bool, EngineError> {
-    for (pos, op) in &ex.elements {
-        let a = newr.get(*pos).cloned().unwrap_or(Value::Null);
-        let b = oldr.get(*pos).cloned().unwrap_or(Value::Null);
-        if matches!(a, Value::Null) || matches!(b, Value::Null) {
-            return Ok(false);
-        }
-        let binop = exclude_op_binop(op).ok_or_else(|| {
-            EngineError::Unsupported(alloc::format!("unsupported EXCLUDE operator {op:?}"))
-        })?;
-        // `&&` / `@>` / range / geo operators need owned semantics (the by-ref
-        // path only answers comparisons); `a`/`b` are already owned clones.
-        match eval::apply_binary(binop, a, b)? {
-            Value::Bool(true) => {}
-            _ => return Ok(false),
-        }
-    }
-    Ok(true)
 }
 
 /// v7.39 (round 215) — outcome of probing the range-exclusion index for one

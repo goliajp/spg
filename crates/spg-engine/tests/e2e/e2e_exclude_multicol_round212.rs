@@ -38,6 +38,8 @@ fn rows(e: &mut Engine, sql: &str) -> Vec<Vec<String>> {
 
 fn booking() -> Engine {
     let mut e = Engine::new();
+    // an int under GiST takes btree_gist's class, as in PostgreSQL
+    e.execute("CREATE EXTENSION btree_gist").unwrap();
     e.execute(
         "CREATE TABLE book (room int, during int4range, \
          EXCLUDE USING gist (room WITH =, during WITH &&))",

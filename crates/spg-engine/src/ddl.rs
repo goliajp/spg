@@ -145,8 +145,7 @@ fn tsvector_source_column(e: &spg_sql::ast::Expr) -> Option<String> {
     if !name.eq_ignore_ascii_case("to_tsvector") {
         return None;
     }
-    // `to_tsvector(col)` or `to_tsvector(config, col)` — either way the
-    // column is the last argument.
+    // `to_tsvector(col)` or `to_tsvector(config, col)`: either way the column is the last argument.
     match args.last() {
         Some(spg_sql::ast::Expr::Column(c)) => Some(c.name.clone()),
         _ => None,
@@ -1724,6 +1723,7 @@ impl Engine {
                 }
             }
         }
+        let btree_gist = self.has_btree_gist();
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -1908,7 +1908,7 @@ impl Engine {
             } => {
                 let ex = exclusions::stored(
                     (name.as_ref(), method.as_ref(), &elements),
-                    (deferrable, initially_deferred),
+                    (deferrable, initially_deferred, btree_gist),
                     &table.schema().columns,
                     tbl,
                 )?;
@@ -3884,7 +3884,7 @@ impl Engine {
                 } => {
                     excl_storage.push(exclusions::stored(
                         (name.as_ref(), method.as_ref(), elements),
-                        (*deferrable, *initially_deferred),
+                        (*deferrable, *initially_deferred, self.has_btree_gist()),
                         &schema.columns,
                         table_name,
                     )?);
