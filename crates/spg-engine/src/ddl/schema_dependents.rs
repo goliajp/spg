@@ -30,6 +30,7 @@ enum Removal {
     Field(String, String),
     Default(String, String),
     Function(String),
+    Trigger(String, String),
 }
 
 impl Engine {
@@ -119,7 +120,23 @@ impl Engine {
                     .into_iter()
                     .map(|v| (v, key.clone()))
                     .collect();
-                views(deps, root);
+                views(deps, root.clone());
+                for (name, table) in self.triggers_calling(key) {
+                    let shown = alloc::format!("{name} on table {}", display_key(&table));
+                    let id = alloc::format!("{table}\0{name}\0trigger");
+                    let removal = Removal::Trigger(name, table.clone());
+                    if !inside(&table) {
+                        add(
+                            Outside {
+                                kind: "trigger",
+                                shown,
+                                on: root.clone(),
+                                removal,
+                            },
+                            id,
+                        );
+                    }
+                }
             } else if *kind == "sequence" {
                 for (table, column) in self.columns_defaulting_to(key) {
                     if inside(&table) {
@@ -194,6 +211,9 @@ impl Engine {
                 }
                 Removal::Function(key) => {
                     self.active_catalog_mut().drop_function_by_key(key);
+                }
+                Removal::Trigger(name, table) => {
+                    self.active_catalog_mut().drop_trigger(name, table);
                 }
                 Removal::Relation(_) => {}
             }

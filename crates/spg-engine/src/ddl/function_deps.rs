@@ -20,6 +20,7 @@ enum Dependent {
     Cast(String, String),
     Operator(spg_storage::OperatorKey),
     EventTrigger(String),
+    Trigger(String, String),
 }
 
 impl Engine {
@@ -59,6 +60,22 @@ impl Engine {
             }
         });
         hit
+    }
+
+    /// The triggers whose function is `fkey`: each one's name and table.
+    pub(crate) fn triggers_calling(&self, fkey: &str) -> Vec<(String, String)> {
+        let cat = self.active_catalog();
+        let key = |g: &spg_storage::FunctionDef| {
+            spg_storage::function_signature_key(&g.name, &g.args_repr)
+        };
+        (cat.triggers().iter())
+            .filter(|t| {
+                cat.functions_named(&t.function)
+                    .first()
+                    .is_some_and(|f| key(f) == fkey)
+            })
+            .map(|t| (t.name.clone(), t.table.clone()))
+            .collect()
     }
 
     pub(crate) fn text_calls(&self, text: &str, fkey: &str) -> bool {
@@ -157,7 +174,8 @@ impl Engine {
                 Dependent::Relation(_)
                 | Dependent::Cast(..)
                 | Dependent::Operator(_)
-                | Dependent::EventTrigger(_) => continue,
+                | Dependent::EventTrigger(_)
+                | Dependent::Trigger(..) => continue,
             };
             detail.push(alloc::format!("{kind} {name} depends on function {shown}"));
             listed.push((kind, name));
@@ -183,6 +201,12 @@ impl Engine {
             ));
             listed.push(("event trigger", name.clone()));
             deps.push(Dependent::EventTrigger(name));
+        }
+        for (name, table) in self.triggers_calling(fkey) {
+            let on = alloc::format!("{name} on table {}", display_key(&table));
+            detail.push(alloc::format!("trigger {on} depends on function {shown}"));
+            listed.push(("trigger", on));
+            deps.push(Dependent::Trigger(name, table));
         }
         if detail.is_empty() {
             return Ok(());
@@ -216,6 +240,9 @@ impl Engine {
                 }
                 Dependent::EventTrigger(name) => {
                     self.active_catalog_mut().drop_event_trigger(&name);
+                }
+                Dependent::Trigger(name, table) => {
+                    self.active_catalog_mut().drop_trigger(&name, &table);
                 }
                 Dependent::Relation(_) => {}
             }
