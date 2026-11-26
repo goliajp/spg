@@ -17,6 +17,7 @@
 //! startup and authentication against the engine's own roles, the simple
 //! and extended query protocols, COPY, and notifications.
 
+mod binary_more;
 mod bind_error;
 pub(crate) mod chained;
 mod copy_context;
@@ -7751,17 +7752,12 @@ fn encode_binary_cell(out: &mut Vec<u8>, v: &Value, ty: DataType) -> Result<(), 
             b.extend_from_slice(&v.days.to_be_bytes());
             b.extend_from_slice(&v.months.to_be_bytes());
         })),
-        Value::Range { .. } | Value::Multirange { .. } | Value::ElemArray(..)
-            if range_binary::sends(v) =>
-        {
-            put(&range_binary::send(v)?);
-        }
-        other => {
-            return Err(format!(
+        other => binary_more::send(out, other).unwrap_or_else(|| {
+            Err(format!(
                 "binary result format not implemented for {:?}",
                 other.data_type()
-            ));
-        }
+            ))
+        })?,
     }
     Ok(())
 }
@@ -7790,11 +7786,14 @@ fn binary_vector<T>(items: &[T], elem_oid: u32, enc: impl Fn(&T, &mut Vec<u8>)) 
 fn binary_array<T>(items: &[Option<T>], elem_oid: u32, enc: impl Fn(&T, &mut Vec<u8>)) -> Vec<u8> {
     let has_null = items.iter().any(Option::is_none);
     let mut buf = Vec::with_capacity(20 + items.len() * 8);
-    buf.extend_from_slice(&1i32.to_be_bytes()); // ndim
+    // an empty array has no dimension
+    buf.extend_from_slice(&i32::from(!items.is_empty()).to_be_bytes());
     buf.extend_from_slice(&i32::from(has_null).to_be_bytes());
     buf.extend_from_slice(&elem_oid.to_be_bytes());
-    buf.extend_from_slice(&(items.len() as i32).to_be_bytes());
-    buf.extend_from_slice(&1i32.to_be_bytes()); // lower bound
+    if !items.is_empty() {
+        buf.extend_from_slice(&(items.len() as i32).to_be_bytes());
+        buf.extend_from_slice(&1i32.to_be_bytes()); // lower bound
+    }
     for it in items {
         match it {
             None => buf.extend_from_slice(&(-1i32).to_be_bytes()),

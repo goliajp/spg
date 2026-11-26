@@ -89,6 +89,7 @@ mod e2e_backup;
 mod e2e_backup_open_tx_920;
 mod e2e_bare_column_streaming_round823;
 mod e2e_before_row_triggers_920;
+mod e2e_binary_results_920;
 mod e2e_binary_timestamps_920;
 mod e2e_bind_param_input_920;
 mod e2e_bit_types_920;

@@ -236,20 +236,21 @@ pub(crate) fn constructs(cat: &spg_storage::Catalog, name: &str) -> bool {
         .is_some_and(|k| cat.range_type_of(&k).is_some())
 }
 
-/// Each element of an array of ranges or multiranges as its value; `None`
-/// for any other value.
+/// Each element of an array whose elements are kept as text (ranges,
+/// multiranges, cidr, name and the like) as its value; `None` for any
+/// other value, or an element its type does not read.
 #[must_use]
 pub fn array_items(v: &Value<'_>) -> Option<alloc::vec::Vec<Option<Value<'static>>>> {
-    let Value::ElemArray(
-        e @ (spg_storage::ArrayElem::Range(_) | spg_storage::ArrayElem::Multirange(_)),
-        items,
-    ) = v
-    else {
+    let Value::ElemArray(e, items) = v else {
         return None;
     };
-    let read = |s: &String| {
-        crate::conversions::coerce_value(Value::text(s.clone()), e.scalar(), "", 0).ok()
+    // a bit element was held to its length when written
+    let ty = match e {
+        spg_storage::ArrayElem::Bit => spg_storage::DataType::BitVarying(0),
+        _ => e.scalar(),
     };
+    let read =
+        |s: &String| crate::conversions::coerce_value(Value::text(s.clone()), ty, "", 0).ok();
     items
         .iter()
         .map(|i| i.as_ref().map(read).map_or(Some(None), |r| r.map(Some)))
