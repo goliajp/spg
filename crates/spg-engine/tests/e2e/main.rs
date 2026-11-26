@@ -1221,6 +1221,7 @@ mod e2e_tz_abbreviations_920;
 mod e2e_udf_query_round63;
 mod e2e_udf_round61;
 mod e2e_udf_tail_round68;
+mod e2e_unary_minus_casts_920;
 mod e2e_unary_plus_round507;
 mod e2e_uncommitted_unique_key_wait;
 mod e2e_unconstrained_numeric;

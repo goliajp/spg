@@ -134,7 +134,7 @@ fn geom_intersects(l: &Value<'_>, r: &Value<'_>) -> Result<Value<'static>, EvalE
     }
 }
 
-pub(super) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>, EvalError> {
+pub(crate) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>, EvalError> {
     match (op, v) {
         (_, Value::Null) => Ok(Value::Null),
         (UnOp::Neg, Value::Int(n)) => {
@@ -152,6 +152,13 @@ pub(super) fn apply_unary(op: UnOp, v: Value<'static>) -> Result<Value<'static>,
                 })
         }
         (UnOp::Neg, Value::Float(x)) => Ok(Value::Float(-x)),
+        // a time is negated as the interval it implicitly casts to
+        (UnOp::Neg, Value::Time(us)) => Ok(Value::Interval {
+            months: 0,
+            days: 0,
+            micros: -us,
+            kind: spg_storage::IntervalKind::Finite,
+        }),
         // v7.39 (read01 round 107) — unary minus on REAL (f32) was missing, so
         // `-3.5::real` errored "unary - applied to Real".
         (UnOp::Neg, Value::Real(x)) => Ok(Value::Real(-x)),
@@ -1894,8 +1901,7 @@ pub(crate) fn apply_binary_interval(
         )?))),
         Value::Date(d) => {
             // 9.0.0 — an infinite date stays infinite, as its timestamp:
-            // PG 18.6 answers `infinity` for
-            // `'infinity'::date - '1 day'::interval`.
+            // PG 18.6 answers `infinity` for `'infinity'::date - '1 day'::interval`.
             if date_is_infinite(*d) {
                 return Ok(Some(Value::Timestamp(if *d == i32::MAX {
                     i64::MAX
@@ -2092,8 +2098,7 @@ fn shift_date_by_months(d: i32, months: i64) -> Result<i32, EvalError> {
 /// epoch). Months part is applied through civil calendar with
 /// clamp-to-last-day; days part is a plain 86_400_000_000 micros each
 /// (DST-naïve at the TIMESTAMP level, matching PG); micros part is
-/// plain i64 addition with overflow guard. v7.37.5 β added the
-/// `days` parameter.
+/// plain i64 addition with overflow guard. v7.37.5 β added the `days` parameter.
 pub(crate) fn add_interval_to_micros(
     t: i64,
     months: i64,
@@ -2151,8 +2156,7 @@ pub(crate) fn add_interval_to_micros(
     Ok(out)
 }
 
-/// 9.0.0 — PostgreSQL's two infinite dates, which SPG carries as the
-/// extremes of the day count.
+/// 9.0.0 — PostgreSQL's two infinite dates, which SPG carries as the extremes of the day count.
 fn date_is_infinite(d: i32) -> bool {
     d == i32::MAX || d == i32::MIN
 }
@@ -2710,12 +2714,10 @@ const fn pow10_i128_checked(p: u16) -> Option<i128> {
     // loop it replaces multiplied `i128`s one at a time. Measured on
     // `SELECT DISTINCT n FROM t ORDER BY n` over 400,000 rows: the same
     // query on scale-0 values took 13.4 ms and on scale-2 values 50.9,
-    // and the two loops behind that difference were this one and
-    // `numeric_to_f64`'s.
+    // and the two loops behind that difference were this one and `numeric_to_f64`'s.
     //
     // `i128::MAX` is ~1.7e38, so 10^38 is the last power that fits and
-    // anything above it keeps the `None` the caller already handles by
-    // dropping to `BigNumeric`.
+    // anything above it keeps the `None` the caller already handles by dropping to `BigNumeric`.
     const P: [i128; 39] = {
         let mut t = [1i128; 39];
         let mut i = 1;
@@ -2747,8 +2749,7 @@ const fn cmp_to_bool(op: BinOp, ord: core::cmp::Ordering) -> bool {
 
 /// SQL `||` string concatenation. Operands are coerced to text via the same
 /// rule as `::text` cast. NULL propagates (handled above; this function only
-/// runs with non-NULL operands).
-/// v7.24 (round-16 C) — `tsvector || tsvector`. PG semantics: the
+/// runs with non-NULL operands). v7.24 (round-16 C) — `tsvector || tsvector`. PG semantics: the
 /// right side's positions shift by the left side's max position;
 /// lexemes present on both sides merge (positions concatenated,
 /// the higher weight wins — SPG models weight per lexeme, PG per
@@ -2801,8 +2802,7 @@ fn char1_concat_is_ambiguous(l: &Value<'static>, r: &Value<'static>) -> Option<E
     if !stringy(l) || !stringy(r) {
         return None;
     }
-    // PostgreSQL names both operand types, and an untyped literal is
-    // `unknown` there.
+    // PostgreSQL names both operand types, and an untyped literal is `unknown` there.
     let name = |v: &Value<'static>| -> &'static str {
         match v {
             Value::Char1(_) => "\"char\"",

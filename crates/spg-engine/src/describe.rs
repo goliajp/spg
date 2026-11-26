@@ -904,7 +904,7 @@ pub(crate) fn describe_expr_in(
                 nullable: inner.nullable,
             })
         }
-        // Unary minus preserves the operand's type.
+        // Unary minus preserves the operand's type, a time's the interval it casts to
         Expr::Unary {
             op: UnOp::Neg,
             expr,
@@ -912,7 +912,7 @@ pub(crate) fn describe_expr_in(
             let inner = describe_expr_in(expr, schema_cols, cat)?;
             Some(ExprShape {
                 name: "?column?".to_string(),
-                ty: inner.ty,
+                ty: crate::operand_types::negated(inner.ty),
                 nullable: inner.nullable,
             })
         }

@@ -2580,54 +2580,13 @@ pub(crate) fn literal_expr_to_value_in(
                 };
                 Ok(big_literal_to_value(&flipped))
             }
-            // v7.37.5 ship triage — fold the unary minus through a `Cast { Literal, target }`
-            // wrapper (`-2::smallint`, `-3.14::numeric(10,2)`). We negate the inner literal,
-            // re-wrap with the same cast, and re-enter the literal resolver — the cast path handles
-            // the typed result.
-            Expr::Cast {
-                expr: inner,
-                target,
-            } => {
-                let negated_inner = match *inner {
-                    Expr::Literal(Literal::Integer(n)) => {
-                        let neg = n.checked_neg().ok_or_else(|| {
-                            EngineError::Unsupported("integer literal overflow on negation".into())
-                        })?;
-                        Expr::Literal(Literal::Integer(neg))
-                    }
-                    Expr::Literal(Literal::Float(x)) => Expr::Literal(Literal::Float(-x)),
-                    Expr::Literal(Literal::Numeric { unscaled, scale }) => {
-                        Expr::Literal(Literal::Numeric {
-                            unscaled: -unscaled,
-                            scale,
-                        })
-                    }
-                    // v7.38 (read01, T3.C3) — big NUMERIC literal: flip its sign
-                    // in the decimal string, re-wrap with the same cast.
-                    Expr::Literal(Literal::NumericBig(ref s)) => {
-                        let flipped = if let Some(rest) = s.strip_prefix('-') {
-                            rest.to_string()
-                        } else {
-                            alloc::format!("-{s}")
-                        };
-                        Expr::Literal(Literal::NumericBig(flipped))
-                    }
-                    other => Expr::Unary {
-                        op: spg_sql::ast::UnOp::Neg,
-                        expr: alloc::boxed::Box::new(other),
-                    },
-                };
-                literal_expr_to_value_in(
-                    Expr::Cast {
-                        expr: alloc::boxed::Box::new(negated_inner),
-                        target,
-                    },
-                    catalog,
-                )
-            }
-            other => Err(EngineError::Unsupported(alloc::format!(
-                "unary minus over non-literal expression: {other:?}"
-            ))),
+            // anything else is what it reads as, negated: `-32768::int2` casts 32768 first and is
+            // out of range, as in PG
+            other => crate::eval::binop::apply_unary(
+                UnOp::Neg,
+                literal_expr_to_value_in(other, catalog)?,
+            )
+            .map_err(EngineError::Eval),
         },
         // v7.10.10 — `ARRAY[lit, lit, …]` constructor accepted at INSERT-time. Each element must
         // reduce to a Value through `literal_expr_to_value`; NULL elements become `None`. v7.11.13

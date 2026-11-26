@@ -279,3 +279,12 @@ fn text_array_concat(lhs: &Expr, rhs: &Expr, cols: &[ColumnSchema]) -> Result<()
         ),
     }))
 }
+
+/// The type of `-x` for an `x` of type `t`: its own, a time's the interval it casts to.
+pub(crate) fn negated(t: DataType) -> DataType {
+    if t == DataType::Time {
+        DataType::Interval
+    } else {
+        t
+    }
+}

@@ -39,6 +39,14 @@ pub(super) fn render_node<'e>(e: &'e Expr, cx: &Ctx<'_>) -> Option<(String, &'e 
         return Some((body, e));
     }
     match e {
+        // a time is negated as the interval it implicitly casts to
+        Expr::Unary {
+            op: spg_sql::ast::UnOp::Neg,
+            expr,
+        } if crate::describe::describe_expr_type(expr, cx.cols) == Some(DataType::Time) => Some((
+            alloc::format!("- ({})::interval", super::render(expr, cx)),
+            e,
+        )),
         Expr::Unary {
             op: spg_sql::ast::UnOp::Not,
             expr,
