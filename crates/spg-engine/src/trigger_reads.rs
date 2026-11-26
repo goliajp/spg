@@ -20,6 +20,9 @@ use crate::{CancelToken, Engine, QueryResult};
 pub(crate) struct TriggerReader {
     engine: Engine,
     target: String,
+    /// whether the target may differ from what PostgreSQL would show, so
+    /// a query of it is refused
+    behind: bool,
     /// the trigger's transition tables, ahead of each query's own WITH
     ctes: Vec<spg_sql::ast::Cte>,
 }
@@ -30,6 +33,48 @@ impl TriggerReader {
         &self.engine
     }
 
+    /// From here on the reader shows the target as the statement has left
+    /// it, so a query of the target is answered: before the statement's
+    /// first row, or after its last, or as each row is told to it.
+    pub(crate) fn caught_up(mut self) -> Self {
+        self.behind = false;
+        self
+    }
+
+    /// The target may no longer be what PostgreSQL would show.
+    pub(crate) fn fall_behind(&mut self) {
+        self.behind = true;
+    }
+
+    /// The target, in the reader's own copy.
+    fn copy_of(&mut self) -> Option<&mut spg_storage::Table> {
+        self.engine
+            .active_catalog_mut()
+            .get_by_key_mut(&self.target)
+    }
+
+    /// A row the statement has written to the target, as the next row's
+    /// trigger sees it.
+    pub(crate) fn saw_insert(&mut self, values: Vec<Value<'static>>) {
+        if let Some(t) = self.copy_of() {
+            let _ = t.insert(spg_storage::Row::new(values));
+        }
+    }
+
+    /// A row at `pos` the statement has changed to `values`.
+    pub(crate) fn saw_update(&mut self, pos: usize, values: Vec<Value<'static>>) {
+        if let Some(t) = self.copy_of() {
+            let _ = t.update_row(pos, values);
+        }
+    }
+
+    /// A row at `pos` the statement has deleted.
+    pub(crate) fn saw_delete(&mut self, pos: usize) {
+        if let Some(t) = self.copy_of() {
+            t.mark_rows_deleted(&[pos], spg_storage::row_header::XMIN_FROZEN);
+        }
+    }
+
     /// A reader over `cat` alone, for a function an index key calls while
     /// the table is borrowed for writing: no relation is refused, and the
     /// session is a fresh one.
@@ -37,6 +82,7 @@ impl TriggerReader {
         TriggerReader {
             engine: Engine::over(cat),
             target: String::new(),
+            behind: true,
             ctes: Vec::new(),
         }
     }
@@ -96,6 +142,7 @@ impl Engine {
         defs.into_iter().any(reads).then(|| TriggerReader {
             engine: self.trigger_reader(),
             target,
+            behind: true,
             ctes: Vec::new(),
         })
     }
@@ -112,6 +159,7 @@ impl Engine {
         TriggerReader {
             engine: self.trigger_reader(),
             target,
+            behind: true,
             ctes,
         }
     }
@@ -173,7 +221,7 @@ impl TriggerReader {
     }
 
     fn rows(&self, function: &str, stmt: &Statement) -> Result<QueryResult, TriggerError> {
-        if self.reads_target(stmt) {
+        if self.behind && self.reads_target(stmt) {
             return Err(TriggerError::Sql {
                 function: function.into(),
                 sqlstate: alloc::borrow::Cow::Borrowed("0A000"),

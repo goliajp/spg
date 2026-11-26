@@ -110,7 +110,9 @@ impl Engine {
             .cloned();
         for event in events.iter().filter(|e| !(held && **e == "INSERT")) {
             let list = self.statement_triggers(table, event, timing);
+            // before the statement's first write or after its last: what PG shows
             let reader = self.reader_for(table, list.iter().map(|(f, ..)| f));
+            let reader = reader.map(crate::trigger_reads::TriggerReader::caught_up);
             for (function, when, name) in &list {
                 if !self.when_holds(when, None, None, &columns)? {
                     continue;
@@ -121,7 +123,8 @@ impl Engine {
                 } else {
                     Vec::new()
                 };
-                let own = (!ctes.is_empty()).then(|| self.reader_with(table, ctes.clone()));
+                let own =
+                    (!ctes.is_empty()).then(|| self.reader_with(table, ctes.clone()).caught_up());
                 let sink = triggers::NoticeSink::default();
                 let meta = triggers::TgMeta {
                     op: event,

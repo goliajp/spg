@@ -273,6 +273,7 @@ mod row_args;
 pub(crate) mod row_marks;
 pub mod row_notices;
 mod row_redo;
+mod row_trigger_list;
 mod row_typeof;
 mod rule_recursion;
 mod rules;
@@ -463,8 +464,7 @@ pub use spg_storage::snapshot::{
     AllCommitted, InProgressSet, Snapshot, XactStatus, XactStatusOracle,
 };
 
-/// The engine is its own visibility oracle: a scan holding `&Engine` passes
-/// it beside its [`Snapshot`].
+/// The engine is its own visibility oracle, passed beside a scan's [`Snapshot`].
 impl XactStatusOracle for Engine {
     fn status(&self, version: u64) -> XactStatus {
         self.xact_status(version)

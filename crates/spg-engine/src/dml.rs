@@ -675,41 +675,15 @@ impl Engine {
         deferred: &mut Vec<triggers::DeferredEmbeddedStmt>,
         notices: &mut Vec<(crate::NoticeSeverity, alloc::string::String)>,
     ) -> Result<Option<Row<'static>>, EngineError> {
-        let mut row = new_row;
-        let trigger_reader = self.reader_for(table_name, list.iter().map(|(fd, ..)| fd));
-        // an `UPDATE OF` list was answered when `list` was taken
-        for (fd, _, when, tgname) in list {
-            if !self.when_holds(when, row.as_ref(), old_row, schema_cols)? {
-                continue;
-            }
-            let raise_sink = triggers::NoticeSink::default();
-            let fired = triggers::fire_row_trigger_reading(
-                fd,
-                (row.clone(), old_row),
-                table_name,
-                schema_cols,
-                &[],
-                trigger_session_cfg,
-                is_after,
-                &triggers::TgMeta {
-                    op,
-                    name: tgname,
-                    level: "ROW",
-                },
-                Some(&raise_sink),
-                trigger_reader.as_ref(),
-            );
-            notices.extend(raise_sink.into_inner());
-            let (outcome, embedded) = fired.map_err(crate::triggers::trigger_error_to_engine)?;
-            deferred.extend(embedded);
-            match outcome {
-                triggers::TriggerOutcome::Row(r) => row = Some(r),
-                // an AFTER trigger's NULL skips nothing: the rest still fire
-                triggers::TriggerOutcome::Skip if is_after => {}
-                triggers::TriggerOutcome::Skip => return Ok(None),
-            }
-        }
-        Ok(row)
+        let reader = self.reader_for(table_name, list.iter().map(|(fd, ..)| fd));
+        self.fire_row_trigger_list_in(
+            reader.as_ref(),
+            (table_name, schema_cols, list),
+            (op, is_after),
+            (new_row, old_row),
+            trigger_session_cfg,
+            (deferred, notices),
+        )
     }
 
     /// 9.0.3 — every check an UPDATE makes between choosing its rows and
@@ -1822,6 +1796,7 @@ impl Engine {
             .map(|(_, new, old)| (old.values.clone(), new.values.clone()))
             .collect();
         let indexed = crate::expr_index::indexed_columns(table);
+        let mut after_rows = Vec::new();
         for (pos, new_row, old_row) in applied_after_before {
             let was = stmt
                 .returning
@@ -1862,41 +1837,24 @@ impl Engine {
                 versions.push(returning::Version::at(table, at));
                 old_versions.push(was);
             }
-            for (fd, _, when, tgname) in &after_update_triggers {
-                // v7.39 (round 138) — WHEN filter over OLD / NEW.
-                if !triggers::trigger_when_holds(
-                    when,
-                    Some(&new_row),
-                    Some(&old_row),
-                    schema_cols,
-                    trigger_reader.as_ref().map(|r| r.engine()),
-                )? {
-                    continue;
-                }
-                let raise_sink = triggers::NoticeSink::default();
-                let fired = triggers::fire_row_trigger_reading(
-                    fd,
-                    (Some(new_row.clone()), Some(&old_row)),
-                    &stmt.table,
-                    schema_cols,
-                    &[],
-                    trigger_session_cfg.as_deref(),
-                    true,
-                    &triggers::TgMeta {
-                        op: "UPDATE",
-                        name: tgname,
-                        level: "ROW",
-                    },
-                    Some(&raise_sink),
-                    trigger_reader.as_ref(),
-                );
-                raised_notices.extend(raise_sink.into_inner());
-                let (_outcome, deferred) =
-                    fired.map_err(|e| crate::triggers::trigger_error_to_engine(e))?;
-                deferred_embedded.extend(deferred);
+            if !after_update_triggers.is_empty() {
+                after_rows.push((new_row, old_row));
             }
         }
         let _ = table;
+        // AFTER row triggers run once the statement is done, and read what it left
+        let reader = self.reader_for(&stmt.table, after_update_triggers.iter().map(|(fd, ..)| fd));
+        let reader = reader.map(crate::trigger_reads::TriggerReader::caught_up);
+        for (new_row, old_row) in after_rows {
+            self.fire_row_trigger_list_in(
+                reader.as_ref(),
+                (&stmt.table, schema_cols, &after_update_triggers),
+                ("UPDATE", true),
+                (Some(new_row), Some(&old_row)),
+                trigger_session_cfg.as_deref(),
+                (&mut deferred_embedded, &mut raised_notices),
+            )?;
+        }
         self.record_update_pairs(&stmt.table, update_rid_pairs);
         self.note_updated(&stmt.table, transition);
         self.fire_fk_before(&stmt.table, &[], cancel)?;
@@ -3485,7 +3443,8 @@ impl Engine {
         let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
         let mut raised_notices: Vec<(crate::NoticeSeverity, alloc::string::String)> = Vec::new();
         let fired = before_delete_triggers.iter().chain(&after_delete_triggers);
-        let trigger_reader = self.reader_for(&stmt.table, fired.map(|(fd, ..)| fd));
+        let reader = self.reader_for(&stmt.table, fired.map(|(fd, ..)| fd));
+        let mut trigger_reader = reader.map(crate::trigger_reads::TriggerReader::caught_up);
         if !before_delete_triggers.is_empty() {
             let mut filtered_positions: Vec<usize> = Vec::with_capacity(positions.len());
             let mut filtered_old_rows: Vec<Vec<Value<'static>>> =
@@ -3524,6 +3483,9 @@ impl Engine {
                     }
                 }
                 if !cancel_this {
+                    if let Some(r) = trigger_reader.as_mut() {
+                        r.saw_delete(*pos);
+                    }
                     filtered_positions.push(*pos);
                     filtered_old_rows.push(old_vals.clone());
                 }
@@ -3653,6 +3615,10 @@ impl Engine {
         // the referencing keys act once the rows are gone, as PostgreSQL's do
         self.cascade_fk_deletes(&stmt.table, &to_delete_rows)?;
         if !after_delete_triggers.is_empty() {
+            // they run once the statement is done, and read what it left
+            let defs = after_delete_triggers.iter().map(|(fd, ..)| fd);
+            let reader = self.reader_for(&stmt.table, defs);
+            let trigger_reader = reader.map(crate::trigger_reads::TriggerReader::caught_up);
             for old_vals in &to_delete_rows {
                 let old_row = Row::new(old_vals.clone());
                 for (fd, when, tgname) in &after_delete_triggers {
@@ -4619,7 +4585,7 @@ impl Engine {
             column_meta,
             cfg,
             all_values,
-            insert_mysql_dialect,
+            (insert_mysql_dialect, stmt.on_conflict.is_none()),
         )?;
         enforce_not_null(self.active_catalog(), &key, &all_values)?;
         // v7.13.0 — CHECK constraint enforcement (mailrs round-5 G3).
@@ -4668,7 +4634,7 @@ impl Engine {
             (column_meta, &upsert_set),
             trigger_session_cfg.as_deref(),
             pending_updates,
-            insert_mysql_dialect,
+            (insert_mysql_dialect, all_values.is_empty()),
         )?;
         // the upsert's UPDATE arm is an UPDATE, held to everything a plain
         // one is: its keys both ways, NOT NULL, CHECK, row security, its
@@ -4817,13 +4783,10 @@ impl Engine {
                     inplace: inplace_for_stmt,
                     prune_horizon,
                     column_meta,
-                    trigger_session_cfg: trigger_session_cfg.as_deref(),
                     returning: stmt.returning.is_some(),
-                    mysql_dialect: insert_mysql_dialect,
                 },
                 all_values,
                 pending_updates,
-                &mut raised_notices,
             )?;
             // a table with triggers never takes this path (`section_safety`)
             return self.finish_insert(
@@ -4874,15 +4837,21 @@ impl Engine {
             inplace_for_stmt,
             all_values,
             pending_updates,
-            &after_insert_triggers,
             column_meta,
-            &stmt.table,
-            trigger_session_cfg.as_deref(),
-            stmt.returning.is_some() || !also_ins.is_empty() || collect,
-            &mut raised_notices,
-            (insert_mysql_dialect, reader.as_ref()),
+            stmt.returning.is_some()
+                || !also_ins.is_empty()
+                || collect
+                || !after_insert_triggers.is_empty(),
         )?;
         let _ = (skipped_count, table);
+        let mut applied = applied;
+        self.after_insert_rows(
+            (&stmt.table, column_meta),
+            &after_insert_triggers,
+            trigger_session_cfg.as_deref(),
+            &mut applied,
+            &mut raised_notices,
+        )?;
         let cfg = trigger_session_cfg.as_deref();
         self.fire_fk_before(&stmt.table, &[], CancelToken::none())?;
         self.after_upsert_updates(&stmt.table, (column_meta, &upsert_set), cfg, upsert_written)?;
@@ -6669,7 +6638,7 @@ struct InsertTarget<'a> {
 /// RETURNING). OLD is a NULL block for a plain insert, the pre-update row
 /// for a DO UPDATE; `xmax` is 0 for a plain insert, nonzero for a DO
 /// UPDATE, PG18's split behind `RETURNING (xmax = 0) AS is_new`.
-type InsertApplied = (
+pub(crate) type InsertApplied = (
     Vec<Vec<Value<'static>>>,
     Vec<triggers::DeferredEmbeddedStmt>,
     usize,
@@ -6700,9 +6669,7 @@ struct LatchedInsert<'a> {
     inplace: bool,
     prune_horizon: u64,
     column_meta: &'a [ColumnSchema],
-    trigger_session_cfg: Option<&'a str>,
     returning: bool,
-    mysql_dialect: bool,
 }
 
 #[cfg(feature = "std")]
@@ -6721,7 +6688,6 @@ impl crate::Engine {
         l: &LatchedInsert<'_>,
         all_values: Vec<Vec<Value<'static>>>,
         pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>,
-        raised_notices: &mut Vec<(crate::NoticeSeverity, alloc::string::String)>,
     ) -> Result<InsertApplied, EngineError> {
         let read = self
             .active_catalog()
@@ -6766,13 +6732,8 @@ impl crate::Engine {
                     l.inplace,
                     rows,
                     pending,
-                    &[],
                     l.column_meta,
-                    l.table,
-                    l.trigger_session_cfg,
                     l.returning,
-                    raised_notices,
-                    (l.mysql_dialect, None),
                 )
             },
         )?;
@@ -6825,22 +6786,8 @@ fn insert_parsed_rows(
     inplace: bool,
     all_values: Vec<Vec<Value<'static>>>,
     pending_updates: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>,
-    // BEFORE INSERT ones ran before the checks (`before_insert_rows`)
-    after_insert_triggers: &[(
-        spg_storage::FunctionDef,
-        alloc::string::String,
-        alloc::string::String,
-    )],
     column_meta: &[ColumnSchema],
-    table_name: &str,
-    trigger_session_cfg: Option<&str>,
     returning_enabled: bool,
-    // v7.39 (round 757, F31-B3) — RAISE messages surface here; the
-    // caller queues them into the session (this is a free fn, no self).
-    raised_notices: &mut Vec<(crate::NoticeSeverity, alloc::string::String)>,
-    // v7.39.2 — for the stored generated columns applied per row below.
-    // and where its triggers' queries run
-    (mysql_dialect, reader): (bool, Option<&crate::trigger_reads::TriggerReader>),
 ) -> Result<InsertApplied, EngineError> {
     let arity = column_meta.len();
     // v7.38.16 — an index keyed on an expression takes its key from here:
@@ -6877,9 +6824,6 @@ fn insert_parsed_rows(
             // A fresh row: PG's xmax is 0 — the "is_new" answer.
             ret_xmax.push(0);
         }
-        // v7.12.4 — clone for the AFTER trigger view; insert
-        // moves the row into the table.
-        let inserted = row.clone();
         // v7.37.15 Phase C — every row in this insert statement
         // shares the caller-supplied xmin so concurrent readers
         // see all the rows commit together (autocommit) or stay
@@ -6893,37 +6837,6 @@ fn insert_parsed_rows(
             ret_versions.push((returning::Version::last(table), None));
         }
         affected += 1;
-        // v7.12.4 — AFTER INSERT row-level triggers fire post-
-        // write. Return value is ignored (PG semantics); we
-        // surface any error from the body up to the caller.
-        for (fd, when, tgname) in after_insert_triggers {
-            // v7.39 (round 138) — WHEN filter over the inserted NEW row.
-            let engine = reader.map(crate::trigger_reads::TriggerReader::engine);
-            if !triggers::trigger_when_holds(when, Some(&inserted), None, column_meta, engine)? {
-                continue;
-            }
-            let raise_sink = triggers::NoticeSink::default();
-            let fired = triggers::fire_row_trigger_reading(
-                fd,
-                (Some(inserted.clone()), None),
-                table_name,
-                column_meta,
-                &[],
-                trigger_session_cfg,
-                true,
-                &triggers::TgMeta {
-                    op: "INSERT",
-                    name: tgname,
-                    level: "ROW",
-                },
-                Some(&raise_sink),
-                reader,
-            );
-            raised_notices.extend(raise_sink.into_inner());
-            let (_outcome, deferred) =
-                fired.map_err(|e| crate::triggers::trigger_error_to_engine(e))?;
-            deferred_embedded.extend(deferred);
-        }
     }
     // the ON CONFLICT DO UPDATE rewrites the conflict-resolution pass collected
     let indexed = crate::expr_index::indexed_columns(table);

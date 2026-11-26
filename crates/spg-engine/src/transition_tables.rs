@@ -372,7 +372,7 @@ impl Engine {
                     continue;
                 }
                 let ctes = self.transition_ctes(table, &def.name, event)?;
-                let reader = self.reader_with(table, ctes.clone());
+                let reader = self.reader_with(table, ctes.clone()).caught_up();
                 let sink = triggers::NoticeSink::default();
                 let meta = triggers::TgMeta {
                     op: event,

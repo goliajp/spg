@@ -71,11 +71,10 @@ fn a_trigger_body_queries_other_tables() {
     ] {
         ok(&mut s, sql);
     }
+    // the statement has written no row before this one: the table as it was
     let r = run(&mut s, "INSERT INTO v VALUES (2, 0)", "");
-    assert_eq!(
-        r.error.as_deref(),
-        Some("0A000: a trigger's query of \"v\", which its statement writes, is not supported")
-    );
+    assert_eq!(r.error, None);
+    assert_eq!(rows(&mut s, "SELECT * FROM v ORDER BY a"), "1|99\n2|99\n");
     // the queries run as the session's role, with its privileges
     for sql in [
         "RESET search_path",
