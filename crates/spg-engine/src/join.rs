@@ -4,8 +4,7 @@
 //! (DeferredJoin), the bounded top-N sink (TopNEntry), the tuple<->Row
 //! helpers, and the `Engine` join planner methods that build them
 //! (`build_joined_filtered_rows`, the LATERAL probe/materialise pair,
-//! and the streamed inner-join top-N path). Split out of `lib.rs`
-//! (v7.32 engine modularisation).
+//! and the streamed inner-join top-N path). Split out of `lib.rs` (v7.32 engine modularisation).
 
 use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
@@ -36,8 +35,7 @@ pub(crate) struct JoinedPeer<'a> {
     pub(crate) kind: JoinKind,
     pub(crate) on: Option<&'a Expr>,
     pub(crate) lateral: Option<&'a SelectStatement>,
-    /// v7.28 (round-22) — plain-table name for the index-nested-loop
-    /// path. None for unnest/lateral.
+    /// v7.28 (round-22) — plain-table name for the index-nested-loop path. None for unnest/lateral.
     pub(crate) join_table: Option<String>,
     /// v7.33 (mailrs 7.33.0) — WHERE conjuncts pushed onto this (INNER)
     /// peer that were NOT applied by eager materialisation. A deferred
@@ -150,8 +148,7 @@ impl JoinSrc<'_> {
 /// Resolve one combined-schema position against a row-index tuple.
 /// `offsets` holds the prefix column offsets of the consumed sources
 /// (`offsets.len() == tuple.len() + 1`). `None` means SQL NULL: a
-/// LEFT-extended slot (`usize::MAX`), or a position past the row's
-/// width.
+/// LEFT-extended slot (`usize::MAX`), or a position past the row's width.
 ///
 /// v7.37.43 (DISTA A-2) — slow-path fallback used only when the caller
 /// has no `pos_to_src` table. Most RowRef::Tuple uses now go through
@@ -1004,19 +1001,22 @@ fn match_equi_pair(
         return None;
     };
     let left_slice = &combined_schema[..consumed_cols];
-    if let (Some(l), Some(r)) = (
-        Engine::composite_col_pos(left_slice, a),
-        Engine::peer_col_pos(&peer.alias, &peer.cols, b),
-    ) {
-        return Some((l, r));
-    }
-    if let (Some(l), Some(r)) = (
-        Engine::composite_col_pos(left_slice, b),
-        Engine::peer_col_pos(&peer.alias, &peer.cols, a),
-    ) {
-        return Some((l, r));
-    }
-    None
+    let pair = |x, y| {
+        Engine::composite_col_pos(left_slice, x).zip(Engine::peer_col_pos(
+            &peer.alias,
+            &peer.cols,
+            y,
+        ))
+    };
+    // a geometric `=` compares a measure under a tolerance, which a key
+    // matched by value does not
+    let (l, r) = pair(a, b).or_else(|| pair(b, a))?;
+    use spg_storage::DataType as D;
+    let by_tolerance = matches!(
+        left_slice[l].ty,
+        D::Lseg | D::Path | D::PgBox | D::Line | D::Circle
+    );
+    (!by_tolerance).then_some((l, r))
 }
 
 /// v7.39 (round 588) — the WHERE conjuncts that could be equi-join keys.

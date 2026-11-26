@@ -22,14 +22,14 @@ mod lexemes;
 pub(crate) mod names;
 mod parse;
 mod phrase;
+pub(crate) mod tsquery_order;
 
 pub(crate) use config::split_name;
 pub use config::{Lang, Lexized, TsConfig, TsDict, TsMap};
 pub use names::resolve;
 pub use parse::tokenize_typed;
 
-/// PG indexes no word this many bytes long or longer, and keeps this many
-/// positions of a lexeme.
+/// PG indexes no word this many bytes long or longer, and keeps this many positions of a lexeme.
 const MAX_WORD_BYTES: usize = 2047;
 const MAX_POSITIONS: usize = 255;
 

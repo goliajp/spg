@@ -78,15 +78,30 @@ pub(super) fn comparison(
     )))
 }
 
-/// The type of `e` when it is one PostgreSQL has no ordering for: a
-/// text-typed kind, json, xml.
-fn unordered(e: &Expr, cols: &[ColumnSchema]) -> Option<&'static str> {
+/// The type of `e` when it is one PostgreSQL has no equality for: a
+/// text-typed kind, json, xml, a geometric type (whose `=`, where it has
+/// one, compares a measure); `ordering` adds cid and xid, which have `=`.
+fn without(e: &Expr, cols: &[ColumnSchema], ordering: bool) -> Option<&'static str> {
     match super::typed(e, cols)? {
         DataType::TextTyped(kind) => Some(kind.type_name()),
         DataType::Json => Some("json"),
         DataType::Xml => Some("xml"),
+        t @ (DataType::Point
+        | DataType::Lseg
+        | DataType::Path
+        | DataType::PgBox
+        | DataType::Polygon
+        | DataType::Line
+        | DataType::Circle) => crate::eval::pg_typeof_name_for_datatype(t),
+        t @ (DataType::Cid | DataType::Xid) if ordering => {
+            crate::eval::pg_typeof_name_for_datatype(t)
+        }
         _ => None,
     }
+}
+
+fn unordered(e: &Expr, cols: &[ColumnSchema]) -> Option<&'static str> {
+    without(e, cols, true)
 }
 
 /// An ORDER BY key of a type with no ordering.
@@ -103,9 +118,32 @@ pub(super) fn order_key(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineErr
     }
 }
 
+/// A key PostgreSQL sorts to group by of a type with equality but no
+/// ordering: an aggregate's DISTINCT argument, a window's PARTITION BY.
+fn sortable(e: &Expr, cols: &[ColumnSchema], partition: bool) -> Result<(), EngineError> {
+    let Some(name) = unordered(e, cols) else {
+        return Ok(());
+    };
+    Err(at_key(
+        if partition {
+            EngineError::Unsupported(
+                "could not implement window PARTITION BY\nDETAIL:  Window partitioning \
+                 columns must be of sortable datatypes."
+                    .into(),
+            )
+        } else {
+            refused(alloc::format!(
+                "could not identify an ordering operator for type {name}\nDETAIL:  \
+                 Aggregates with DISTINCT must be able to sort their inputs."
+            ))
+        },
+        e,
+    ))
+}
+
 /// A GROUP BY or DISTINCT key of a type with no equality: aclitem has one.
 pub(super) fn equality_key(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineError> {
-    match unordered(e, cols) {
+    match without(e, cols, false) {
         Some(name) if name != TextKind::AclItem.type_name() => Err(at_key(
             refused(alloc::format!(
                 "could not identify an equality operator for type {name}"
@@ -134,15 +172,21 @@ pub(super) fn inner_keys(e: &Expr, cols: &[ColumnSchema]) -> Result<(), EngineEr
                         _ => &[],
                     };
                     (args.iter().try_for_each(|a| equality_key(a, cols)))
+                        .and_then(|()| args.iter().try_for_each(|a| sortable(a, cols, false)))
                         .and_then(|()| order_by.iter().try_for_each(|o| order_key(&o.expr, cols)))
                 }
                 Expr::WindowFunction {
                     partition_by,
                     order_by,
                     ..
-                } => (partition_by.iter())
-                    .try_for_each(|p| equality_key(p, cols))
-                    .and_then(|()| order_by.iter().try_for_each(|o| order_key(&o.0, cols))),
+                } => (order_by.iter())
+                    .try_for_each(|o| order_key(&o.0, cols))
+                    .and_then(|()| partition_by.iter().try_for_each(|p| equality_key(p, cols)))
+                    .and_then(|()| {
+                        partition_by
+                            .iter()
+                            .try_for_each(|p| sortable(p, cols, true))
+                    }),
                 _ => Ok(()),
             };
             if found.is_ok() {

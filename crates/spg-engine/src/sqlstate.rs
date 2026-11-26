@@ -522,8 +522,8 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("must be at the top level")
             || msg.contains("must not contain data-modifying statements in WITH")
             || msg.contains("must not use data-modifying statements in WITH")
-            // v7.39 (round 154) — writes targeting a computed view column.
             || msg.contains("View columns that are not columns of their base relation")
+            || msg.contains("could not implement window PARTITION BY")
             || msg.contains("requires CSV mode") // the COPY option refusals
             || msg.contains("must be a single one-byte character")
             // v7.39 (round 253) — EXTRACT field/type validity (PG 0A000).

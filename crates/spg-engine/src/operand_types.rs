@@ -32,9 +32,11 @@ pub(crate) fn check(
         SelectItem::Expr { expr, .. } => Some(expr),
         _ => None,
     });
-    let clauses = stmt
-        .where_
+    let ons = stmt
+        .from
         .iter()
+        .flat_map(|f| f.joins.iter().filter_map(|j| j.on.as_ref()));
+    let clauses = (stmt.where_.iter().chain(ons))
         .chain(&stmt.having)
         .chain(stmt.group_by.iter().flatten())
         .chain(stmt.order_by.iter().map(|o| &o.expr));

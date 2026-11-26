@@ -276,10 +276,8 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         (Value::Bool(x), Value::Bool(y)) => return x.cmp(y),
         (Value::Hstore(x), Value::Hstore(y)) => return crate::hstore::cmp(x, y),
         (Value::TsVector(x), Value::TsVector(y)) => return crate::fts::tsvector_cmp(x, y),
-        // oidvector orders by length first (int2vector, as an array, below)
-        (Value::OidVector(x), Value::OidVector(y)) => {
-            return x.len().cmp(&y.len()).then_with(|| x.cmp(y));
-        }
+        // by the key ORDER BY sorts these on (int2vector, as an array, below)
+        _ if let Some(ord) = crate::select::order_keys::same_type_cmp(a, b) => return ord,
         (Value::Vector(_) | Value::HalfVector(_), Value::Vector(_) | Value::HalfVector(_)) => {
             return crate::eval::binop::vectors::value_order(a, b);
         }
@@ -1348,7 +1346,7 @@ fn order_key_elem_cmp_in(
     order_key_elem_cmp(a, b)
 }
 
-fn order_key_elem_cmp(a: &OrderKey, b: &OrderKey) -> core::cmp::Ordering {
+pub(crate) fn order_key_elem_cmp(a: &OrderKey, b: &OrderKey) -> core::cmp::Ordering {
     use core::cmp::Ordering;
     match (a, b) {
         // v7.37.16 — NULL sentinels bracket every value (incl. NaN).

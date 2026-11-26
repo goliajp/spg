@@ -6,6 +6,7 @@
 mod call_names;
 use call_names::collect_function_calls;
 mod literal_coercions;
+pub(crate) mod order_keys;
 mod order_walk;
 mod record_fn;
 mod row_caps;
@@ -10852,31 +10853,8 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
             Err(_) => OrderKey::Text(crate::orderby::CompactText::new(s.as_ref())),
         });
     }
-    // v7.37 — byte-orderable types PG sorts byte-wise but that have no
-    // meaningful f64 projection. bytea/uuid/macaddr sort by their raw bytes;
-    // inet/cidr by `[family, addr.., bits]` (family, then address, then mask),
-    // matching PG's network ordering.
-    match v {
-        Value::Bytes(b) => return Ok(OrderKey::Bytes(b.as_ref().to_vec())),
-        // v7.38 (read01, T3.C3) — arbitrary-precision NUMERIC sorts by exact value.
-        Value::NumericBig(b) => {
-            return Ok(OrderKey::Numeric(alloc::boxed::Box::new(
-                spg_storage::NumericKey::from_big(b),
-            )));
-        }
-        Value::TsVector(l) => return Ok(crate::fts::tsvector_order_key(l)),
-        Value::Uuid(u) => return Ok(OrderKey::Bytes(u.to_vec())),
-        Value::Macaddr(m) => return Ok(OrderKey::Bytes(m.to_vec())),
-        Value::Macaddr8(m) => return Ok(OrderKey::Bytes(m.to_vec())),
-        Value::PgLsn(l) => return Ok(OrderKey::Bytes(l.to_be_bytes().to_vec())),
-        Value::Inet { family, bits, addr } | Value::Cidr { family, bits, addr } => {
-            let mut key = alloc::vec::Vec::with_capacity(18);
-            key.push(*family);
-            key.extend_from_slice(addr);
-            key.push(*bits);
-            return Ok(OrderKey::Bytes(key));
-        }
-        _ => {}
+    if let Some(key) = order_keys::key(v) {
+        return Ok(key);
     }
     // an array sorts by its elements, then by its shape
     if let Some(key) = crate::array_order::order_key(v, value_to_order_key) {

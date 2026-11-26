@@ -819,6 +819,7 @@ mod e2e_operator_refusal_dialects_920;
 mod e2e_operator_resolution_round238;
 mod e2e_operator_surface_round508;
 mod e2e_or_union_seek;
+mod e2e_order_and_equality_of_more_types_920;
 mod e2e_order_key_bound_round582;
 mod e2e_orderby_implicit_label_round185;
 mod e2e_orderby_legality_round232;

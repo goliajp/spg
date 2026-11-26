@@ -7573,8 +7573,8 @@ fn encode_one_raw(out: &mut String, v: &Value) {
             let _ = write!(out, "M{m}|");
         }
         v if crate::eval::reg_arrays::group_key(v, out) => {}
-        // v7.5.0 — Value is #[non_exhaustive]: a variant without an arm
-        // here shares a debug-derived key, observably wrong but no crash.
+        Value::TsQuery(q) => crate::fts::tsquery_order::group_key(q, out),
+        // a variant without an arm keys by its debug form, observably wrong
         _ => {
             out.push('?');
             out.push_str(&format!("{v:?}"));
