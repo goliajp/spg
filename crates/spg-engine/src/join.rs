@@ -170,12 +170,10 @@ pub(crate) fn tuple_value<'s>(
 /// v7.37.43 (DISTA A-2) — direct-index variant: `pos_to_src[pos]` =
 /// source index `k` for combined position `pos`. Built once per
 /// JoinPipeline / DeferredJoin (linear in combined width); per-row
-/// `RowRef::get` becomes a single array read instead of a binary
-/// search over `offsets` per call.
+/// `RowRef::get` becomes a single array read instead of a binary search over `offsets` per call.
 ///
 /// For DISTA (~100k joined rows × ~5 cell reads/row in the aggregate
-/// loop) this strips ~50 ns × 500k = ~25 ms of partition_point ops down
-/// to direct indexing.
+/// loop) this strips ~50 ns × 500k = ~25 ms of partition_point ops down to direct indexing.
 #[inline]
 pub(crate) fn tuple_value_indexed<'s>(
     sources: &'s [JoinSrc<'_>],
@@ -193,8 +191,7 @@ pub(crate) fn tuple_value_indexed<'s>(
 }
 
 /// v7.37.43 (DISTA A-2) — build the position → source-index table for
-/// a combined schema. `offsets.len() == sources + 1`, last entry is
-/// the total combined width.
+/// a combined schema. `offsets.len() == sources + 1`, last entry is the total combined width.
 pub(crate) fn build_pos_to_src(offsets: &[usize]) -> Vec<u16> {
     let width = offsets.last().copied().unwrap_or(0);
     let mut tab: Vec<u16> = Vec::with_capacity(width);
@@ -322,8 +319,7 @@ impl<'a> RowRef<'a> {
     /// never for the bound fast path. The materialised width is the full
     /// combined schema (`offsets.last()`); a LEFT-NULL slot or an out-of-
     /// range position becomes `Value::Null` (same as `tuple_value`).
-    /// Tell `ctx` which sides of this row the join padded; a materialised
-    /// row says nothing of it.
+    /// Tell `ctx` which sides of this row the join padded; a materialised row says nothing of it.
     pub(crate) fn note_padded(&self, ctx: &crate::eval::EvalContext<'_>) {
         if let RowRef::Tuple { offsets, tuple, .. } = self {
             ctx.note_padded(offsets, tuple);
@@ -393,8 +389,7 @@ impl<'a> RowRef<'a> {
 /// Clone a source row's values into a combined-row buffer. A mask
 /// (per-column "is referenced anywhere in the statement") NULLs the
 /// unreferenced columns instead of cloning them — the in-place
-/// equivalent of `null_out_unreferenced` for sources that were never
-/// pre-cloned.
+/// equivalent of `null_out_unreferenced` for sources that were never pre-cloned.
 pub(crate) fn extend_masked(
     vals: &mut Vec<Value<'static>>,
     row: &Row<'static>,
@@ -454,8 +449,7 @@ pub(crate) struct DeferredJoin<'a> {
     pub(crate) offsets: Vec<usize>,
     /// v7.37.43 (DISTA A-2) — combined-position → source-index map; built
     /// once via `build_pos_to_src(&offsets)` at construction time, so
-    /// per-row `RowRef::get` is a direct index instead of a partition_point
-    /// over `offsets`.
+    /// per-row `RowRef::get` is a direct index instead of a partition_point over `offsets`.
     pub(crate) pos_to_src: Vec<u16>,
     pub(crate) widths: Vec<usize>,
     pub(crate) masks: Vec<Option<Vec<bool>>>,
@@ -464,8 +458,7 @@ pub(crate) struct DeferredJoin<'a> {
     pub(crate) stride: usize,
     pub(crate) combined_schema: Vec<ColumnSchema>,
     /// A joinless WHERE that calls a function, or reads a derived table: how
-    /// many notices had been raised as each survivor passed, so a stream
-    /// sends each ahead of it.
+    /// many notices had been raised as each survivor passed, so a stream sends each ahead of it.
     pub(crate) filter_marks: Option<crate::row_marks::MarkRecorder>,
 }
 
@@ -556,8 +549,7 @@ pub(crate) fn approx_tuple_bytes(
 /// path's `cmp_multi_key` exactly (including the ±INF NULL placements
 /// and full-precision text keys). `seq` is production order: ties keep
 /// the earliest-produced rows, matching what the general path's stable
-/// in-budget sort yields. The `BinaryHeap` is a max-heap, so `peek()`
-/// is the worst kept row.
+/// in-budget sort yields. The `BinaryHeap` is a max-heap, so `peek()` is the worst kept row.
 ///
 /// v7.37.16 — `keys` moved from `Vec<f64>` (DESC pre-encoded by
 /// negation) to `Vec<OrderKey>`: text keys can't be negated, so DESC
@@ -707,8 +699,7 @@ fn keep_mask(
 /// A join key is hashed, not compared, so the fold has to happen in the
 /// ENCODING or it does not happen at all: `'a'` and `'A'` land in
 /// different buckets and the rows never meet. That is why three separate
-/// fixes to the expression comparator changed nothing about
-/// `ON l.s = r.s`.
+/// fixes to the expression comparator changed nothing about `ON l.s = r.s`.
 fn extract_join_keys<'a>(
     peer: &JoinedPeer<'a>,
     combined_schema: &[ColumnSchema],
@@ -1008,8 +999,7 @@ fn match_equi_pair(
             y,
         ))
     };
-    // a geometric `=` compares a measure under a tolerance, which a key
-    // matched by value does not
+    // a geometric `=` compares a measure under a tolerance, which a key matched by value does not
     let (l, r) = pair(a, b).or_else(|| pair(b, a))?;
     use spg_storage::DataType as D;
     let by_tolerance = matches!(
@@ -1029,29 +1019,63 @@ fn match_equi_pair(
 /// no key at all and fell to the nested-loop stage, which crosses the ENTIRE
 /// peer against every surviving left row.
 ///
-/// The rewrite is only sound while every relation in the chain is
-/// non-nullable — under an outer join a WHERE equality filters AFTER the
-/// NULL-filling and is not the same thing as a join condition — so one outer
-/// join anywhere gives up on the whole statement.
+/// An equality used as a key leaves the WHERE, so it must not read a
+/// relation a later RIGHT or FULL join NULL-fills: the rows that join adds
+/// would no longer be filtered. A NULL-filled LEFT side is fine, as a key
+/// never matches NULL and the WHERE would drop the row too. A column with
+/// no qualifier cannot be placed, and is not used beside an outer join.
 fn where_equi_candidates<'w>(from: &FromClause, where_: Option<&'w Expr>) -> Vec<&'w Expr> {
     let Some(w) = where_ else { return Vec::new() };
-    if !from
-        .joins
-        .iter()
-        .all(|j| matches!(j.kind, JoinKind::Inner | JoinKind::Cross))
-    {
-        return Vec::new();
-    }
+    let nullable = nullable_items(from);
+    let placed = |e: &Expr| match e {
+        Expr::Column(c) => nullable.as_ref().is_none_or(|n| {
+            c.qualifier
+                .as_deref()
+                .is_some_and(|q| !n.contains(&q.to_ascii_lowercase()))
+        }),
+        _ => false,
+    };
     reorder::split_and_conjunctions(w)
         .into_iter()
         .filter(|sub| {
             matches!(
                 sub,
                 Expr::Binary { lhs, op: spg_sql::ast::BinOp::Eq, rhs }
-                    if matches!((lhs.as_ref(), rhs.as_ref()), (Expr::Column(_), Expr::Column(_)))
+                    if placed(lhs) && placed(rhs)
             )
         })
         .collect()
+}
+
+/// The names of the FROM items a later RIGHT or FULL join NULL-fills;
+/// `None` when the chain has no outer join.
+fn nullable_items(from: &FromClause) -> Option<alloc::collections::BTreeSet<String>> {
+    let name = |t: &TableRef| {
+        (t.alias.as_deref())
+            .unwrap_or(spg_sql::namespace::bare_of(&t.name))
+            .to_ascii_lowercase()
+    };
+    if from
+        .joins
+        .iter()
+        .all(|j| matches!(j.kind, JoinKind::Inner | JoinKind::Cross))
+    {
+        return None;
+    }
+    let mut out = alloc::collections::BTreeSet::new();
+    let mut before = alloc::vec![name(&from.primary)];
+    for j in &from.joins {
+        match j.kind {
+            JoinKind::Right => out.extend(before.iter().cloned()),
+            JoinKind::FullOuter => {
+                out.extend(before.iter().cloned());
+                out.insert(name(&j.table));
+            }
+            JoinKind::Left | JoinKind::Semi | JoinKind::Inner | JoinKind::Cross => {}
+        }
+        before.push(name(&j.table));
+    }
+    Some(out)
 }
 
 impl Engine {
@@ -1160,8 +1184,7 @@ impl Engine {
                 // a plain table is not materialised, so the index nested
                 // loop looks up only matched peer rows; a pushed WHERE
                 // predicate rides along as `where_preds`, a residual on
-                // matched pairs (`filter_join_survivors` reapplies all of
-                // WHERE to the survivors)
+                // matched pairs (`filter_join_survivors` reapplies all of WHERE to the survivors)
                 let plain = j.table.unnest_expr.is_none() && j.table.as_of_segment.is_none();
                 // as written: `public.t` is not a temporary `t`
                 if plain
@@ -1187,12 +1210,10 @@ impl Engine {
                     let has_pushdown = !peer_preds[pidx].is_empty();
                     // v7.36 — drop the 7.35.1 force-eager-when-cold
                     // workaround. The downstream INL probe and hash
-                    // build now thread cold-tier rows through
-                    // `JoinSrc::Mixed` (PK-key map for INL;
+                    // build now thread cold-tier rows through `JoinSrc::Mixed` (PK-key map for INL;
                     // hash-iter Mixed.get for hash build). The
                     // nested-loop fallback's `lazy_rows` also
-                    // appends cold rows. Small-peer + pushdown
-                    // still takes the eager fast path.
+                    // appends cold rows. Small-peer + pushdown still takes the eager fast path.
                     let peer_total = t.rows().len();
                     if has_pushdown && peer_total <= SMALL_PEER_EAGER_ROWS {
                         let (mut rows, cols) =
@@ -1357,8 +1378,7 @@ impl Engine {
                 // primary with cold-tier rows silently dropped them
                 // from the join. Force the materialising fallback
                 // when ANY cold-tier row exists; the fallback rides
-                // `materialise_table_ref_filtered` which already
-                // covers both tiers (v7.35.1).
+                // `materialise_table_ref_filtered` which already covers both tiers (v7.35.1).
                 !t.has_cold_rows_fast())
         } else {
             None
@@ -1454,8 +1474,7 @@ impl Engine {
         // combined Row materialises only where a residual-ON / lateral /
         // WHERE eval needs one and for the survivors handed back. Seed
         // the pipeline with the primary, then advance it one peer at a
-        // time through the index-nested-loop, hash equi-join, or
-        // nested-loop strategy.
+        // time through the index-nested-loop, hash equi-join, or nested-loop strategy.
         let primary_width = primary_cols.len();
         #[allow(clippy::type_complexity)]
         let (primary_source, primary_mask, working): (
@@ -1754,10 +1773,8 @@ impl Engine {
                     let ri = match *loc {
                         spg_storage::RowLocator::Hot(i) => i,
                         spg_storage::RowLocator::Cold { .. } => {
-                            // Mixed-eligible branch (PK BTree
-                            // lookup). The locator's key equals the
-                            // PK key here; use it to find the row in
-                            // `cold_rows` via `cold_pk_map`.
+                            // Mixed-eligible branch (PK BTree lookup). The locator's key equals the
+                            // PK key here; use it to find the row in `cold_rows` via `cold_pk_map`.
                             let spg_storage::IndexKey::Int(pk) = &key else {
                                 continue;
                             };
@@ -1779,8 +1796,7 @@ impl Engine {
                         continue;
                     };
                     fetched += 1;
-                    // Remaining eq pairs + residual ON check on the
-                    // candidate only.
+                    // Remaining eq pairs + residual ON check on the candidate only.
                     let mut ok = true;
                     for (lp, rp) in eq_pairs.iter().skip(1) {
                         let lv = tuple_value(&pipe.sources, &pipe.offsets, tuple, *lp);
@@ -1880,8 +1896,7 @@ impl Engine {
         // place (v7.31 — no full-table clone + null-out just to hash it).
         // v7.32 (P4 increment 2) — move the eager build side into an
         // Owned source instead of borrowing `peer`, so the deferred
-        // output can outlive this stage. Probe and hash-build read the
-        // local `rights_src`.
+        // output can outlive this stage. Probe and hash-build read the local `rights_src`.
         // Phase C.3 step 2b — MVCC read gate for the hash build side.
         // `build_gate` carries the peer `Table` + its hot-row count when
         // the build source is backed by the hot tier (`Stored`, or the
@@ -1928,8 +1943,7 @@ impl Engine {
         let scan_snapshot = self.current_snapshot();
         let n_rights = rights_src.len();
         // v7.29 - hashbrown over BTreeMap: the ordered map paid
-        // O(log n) string comparisons per insert/probe (24k-row build
-        // sides spent ~100 ms in it).
+        // O(log n) string comparisons per insert/probe (24k-row build sides spent ~100 ms in it).
         // v7.36 (perf — mailrs Phase 1) — type-specialised i64 hash
         // table when the join keys are a single integer column on
         // both sides (the overwhelming case: FK to PK joins, ID
@@ -2034,8 +2048,7 @@ impl Engine {
             // matching pair. The probe-expr key halves are
             // integer-only by extraction and the canonical integer
             // encoding is exact (`n{n}|`), so key equality IS the
-            // conjunct: drop it from residual, same argument as the
-            // i64 lanes.
+            // conjunct: drop it from residual, same argument as the i64 lanes.
             residual
                 .iter()
                 .copied()
@@ -2416,13 +2429,11 @@ impl Engine {
                 }
             }
             // v7.38.14 — the BUILD half of the fold. Its twin is the probe
-            // side below; they must read the same `eq_modes` or the hash
-            // stops matching altogether.
+            // side below; they must read the same `eq_modes` or the hash stops matching altogether.
             aggregate::encode_join_key_refs(&keybuf, &mut keystr, eq_modes);
             // v7.39 (round 590) — then the computed components, in the order
             // the probe will read them. A NULL never matches under `=`, so a
-            // row whose key expression is NULL joins nothing and is left out
-            // of the table entirely.
+            // row whose key expression is NULL joins nothing and is left out of the table entirely.
             for (_, e, _) in eq_exprs {
                 let v = eval::eval_expr(e, right, &peer_ctx).map_err(EngineError::Eval)?;
                 if matches!(v, Value::Null) {
@@ -2634,8 +2645,7 @@ impl Engine {
                             peer_matched[ri] = true;
                         }
                         // v7.39 (round 725) — SEMI: one pairing per drive
-                        // row is the answer; the rest of the bucket is
-                        // EXISTS's dead work.
+                        // row is the answer; the rest of the bucket is EXISTS's dead work.
                         if matches!(peer.kind, JoinKind::Semi) {
                             break;
                         }
@@ -2738,8 +2748,7 @@ impl Engine {
         // one there, so it reads nothing of the left
         let lateral_fixed: Option<Vec<Row<'static>>> =
             if right_or_full && let Some(inner) = peer.lateral {
-                // the union-aware entry: a `VALUES (…),(…)` is a head SELECT
-                // and union tails
+                // the union-aware entry: a `VALUES (…),(…)` is a head SELECT and union tails
                 match self.exec_select_cancel(inner, cancel)? {
                     QueryResult::Rows { rows, .. } => Some(rows),
                     _ => {
@@ -2780,8 +2789,7 @@ impl Engine {
                 (Some(fixed), _) => Cow::Borrowed(fixed.as_slice()),
                 (None, Some(inner)) => {
                     // Substitute outer columns and run the inner SELECT
-                    // against the current left row's slice of the
-                    // combined schema.
+                    // against the current left row's slice of the combined schema.
                     let outer_schema = &combined_schema[..pipe.consumed_cols];
                     let left_row = Row::new(left_vals.clone());
                     let rows =
@@ -2877,8 +2885,7 @@ impl Engine {
     /// combined Row; only a correlated WHERE (subqueries) materialises,
     /// once, per surviving probe, through the memoized correlated-aware
     /// evaluator. Survivors are returned as their row-index tuples — the
-    /// aggregate path borrows them, projection / window callers
-    /// `materialise()`.
+    /// aggregate path borrows them, projection / window callers `materialise()`.
     fn filter_join_survivors(
         &self,
         pipe: &JoinPipeline<'_>,
@@ -2895,8 +2902,7 @@ impl Engine {
         // budget-charge a single rectangular approximation of the
         // whole working set, then bulk-copy the tuple indices via
         // `to_vec()`. On the mailrs minimal 100k shape this turns a
-        // 100 k-iter per-tuple loop into a single allocation +
-        // memcpy.
+        // 100 k-iter per-tuple loop into a single allocation + memcpy.
         if where_.is_none() {
             // Approximate total bytes by per-row cost × row count
             // (mirrors what the per-tuple charge would sum). Empty
@@ -2981,8 +2987,7 @@ impl Engine {
         }
     }
 
-    /// A LATERAL subquery's rows for one left row, its reads of that row
-    /// spliced in as literals.
+    /// A LATERAL subquery's rows for one left row, its reads of that row spliced in as literals.
     fn materialise_lateral_for_outer(
         &self,
         inner: &SelectStatement,
@@ -3013,12 +3018,10 @@ impl Engine {
     /// v7.30.3 (mailrs round-26) — bounded execution for the backfill
     /// shape that walked prod into reclaim livelock:
     ///
-    ///   SELECT … FROM big b JOIN small s ON b.k = s.k
-    ///   WHERE … ORDER BY … LIMIT n
+    ///   SELECT … FROM big b JOIN small s ON b.k = s.k WHERE … ORDER BY … LIMIT n
     ///
     /// The primary streams against a hash of the peer into a LIMIT+OFFSET
-    /// bounded heap, so memory scales with the answer; `None` when the
-    /// shape does not qualify.
+    /// bounded heap, so memory scales with the answer; `None` when the shape does not qualify.
     /// v7.34.5 (mailrs prod #5 / `content_worker` 250 k) — walker-
     /// driven sibling of `try_streamed_inner_join_topn`. When the
     /// outer ORDER BY is on an indexed primary column, drive the
@@ -3444,8 +3447,7 @@ impl Engine {
         //
         // We also split the ON residual the same way so a `mb.foo = …`
         // predicate that's been mis-folded into the residual still goes
-        // through the slow combined-row path, and an `m.foo = …` one
-        // gates before the materialise.
+        // through the slow combined-row path, and an `m.foo = …` one gates before the materialise.
         //
         // Implementation notes:
         // - We allocate the split once per query (the walker iterates,
@@ -3457,8 +3459,7 @@ impl Engine {
         // - The full WHERE still re-runs on the post-materialise path
         //   only for the conjuncts the split could not classify as
         //   outer-only (this keeps the semantics identical even when an
-        //   unknown / subquery node is present; `expr_references_alias`
-        //   is conservative).
+        //   unknown / subquery node is present; `expr_references_alias` is conservative).
         let outer_schema: &[ColumnSchema] = &combined_schema[..left_arity];
         let outer_ctx = EvalContext::new(outer_schema, None).with_catalog(self.active_catalog());
         let where_conjuncts: Vec<&Expr> = stmt
@@ -3811,8 +3812,7 @@ impl Engine {
         // The cold tier still iterates directly because cold rows have
         // no per-row header (they're frozen segments — equivalent to
         // RowHeader::frozen() for visibility purposes). Phase D wires
-        // per-segment all-visible bitmaps so cold scans skip the
-        // visibility check entirely.
+        // per-segment all-visible bitmaps so cold scans skip the visibility check entirely.
         let snap = self.current_snapshot();
         'scan: for left in primary_table
             .scan_visible(&snap)
@@ -3951,8 +3951,7 @@ pub(crate) fn synth_lateral_col_name(expr: &Expr, idx: usize) -> String {
     match expr {
         // Bare column reference — use the column's own name.
         Expr::Column(c) => c.name.clone(),
-        // Function call — use the function name (PG canonical:
-        // `count` / `max` / `lower` …).
+        // Function call — use the function name (PG canonical: `count` / `max` / `lower` …).
         Expr::FunctionCall { name, .. } => name.clone(),
         // Cast — drill into the inner expression.
         Expr::Cast { expr: inner, .. } => synth_lateral_col_name(inner, idx),
