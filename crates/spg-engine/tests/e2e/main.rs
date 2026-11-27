@@ -97,6 +97,7 @@ mod e2e_bare_context_sweep_round525;
 mod e2e_bare_values;
 mod e2e_bc_dates;
 mod e2e_before_row_triggers_920;
+mod e2e_before_trigger_reads_rows_920;
 mod e2e_begin_isolation_round118;
 mod e2e_bigint_unsigned_round471;
 mod e2e_binary_cast_v7392;

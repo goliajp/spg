@@ -285,6 +285,7 @@ mod diagnostics;
 mod dynamic;
 mod fire;
 mod foreach_stmt;
+mod frozen_reads;
 mod into;
 mod loops;
 mod raise_options;
@@ -1042,10 +1043,7 @@ fn run_stmts<'s>(
                     write(&parsed)?;
                     ctx.took_rows();
                 } else {
-                    deferred.push(DeferredEmbeddedStmt {
-                        function: ctx.function.into(),
-                        stmt: parsed,
-                    });
+                    deferred.push(frozen_reads::put_off(ctx, parsed)?);
                 }
             }
             PlPgSqlStmtKind::Continue { when, label } => {
@@ -1193,10 +1191,7 @@ fn run_stmts<'s>(
                     // PERFORM where nothing may write: the query only reads
                     ctx.rows.set(run(&substituted)?.1.len() as u64);
                 } else {
-                    deferred.push(DeferredEmbeddedStmt {
-                        function: ctx.function.into(),
-                        stmt: substituted,
-                    });
+                    deferred.push(frozen_reads::put_off(ctx, substituted)?);
                     continue;
                 }
                 if counts {
