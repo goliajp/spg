@@ -4,7 +4,10 @@
 //! call built the whole of `pg_class` (a `\dt`-shaped query over 32
 //! tables took 200 ms against 45 ms now, debug build). A regclass,
 //! regtype or regproc argument is looked up by its oid: one off the
-//! search path answered `t`. The answers are PostgreSQL 18.6's.
+//! search path answered `t`. A partition's bound in `relpartbound` is
+//! found by its oid once per query: found row by row, it walked the whole
+//! oid registry for each (all of `pg_class`: 50 ms against 10 ms now). The
+//! answers are PostgreSQL 18.6's.
 
 use spg_engine::{Engine, QueryResult};
 
@@ -50,6 +53,16 @@ set search_path = information_schema, public
 select pg_table_is_visible('information_schema.tables'::regclass)	t
 reset search_path	
 select count(*) from pg_class c where c.relnamespace = 'information_schema'::regnamespace and pg_table_is_visible(c.oid)	0
+create table pb1 (k int, v text) partition by range (k)	
+create table pb1a partition of pb1 for values from (0) to (10)	
+create table pb1b partition of pb1 for values from (10) to (20)	
+select relname, relispartition, pg_get_expr(relpartbound, oid) from pg_class where relname like 'pb1%' order by 1	pb1|f|\npb1a|t|FOR VALUES FROM (0) TO (10)\npb1b|t|FOR VALUES FROM (10) TO (20)
+create table pb2 (k text) partition by list (k)	
+create table pb2a partition of pb2 for values in ('a', 'b')	
+create table pb2d partition of pb2 default	
+select relname, pg_get_expr(relpartbound, oid) from pg_class where relname like 'pb2%' order by 1	pb2|\npb2a|FOR VALUES IN ('a', 'b')\npb2d|DEFAULT
+create table pb3 (a int)	
+select relname, relpartbound is null from pg_class where oid = 'pb3'::regclass	pb3|t
 "#;
 
 fn answer(e: &mut Engine, sql: &str) -> String {

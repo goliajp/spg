@@ -3808,8 +3808,17 @@ pub(crate) fn synth_pg_class(
                 .map_or(Value::Null, crate::acl::list::acl_value),
         ]));
     }
+    // each partition's bound, by oid: found from the oid row by row, it
+    // walked the whole oid registry for every row
+    let bounds: alloc::collections::BTreeMap<i64, Value<'static>> = (cat.table_names().iter())
+        .filter_map(|key| {
+            let role = cat.get(key)?.schema().partition_role.as_ref()?;
+            let text = relpartbound_text(cat, role, &crate::eval::format_timestamptz)?;
+            Some((table_oid(cat, key), Value::text(text)))
+        })
+        .collect();
     for row in &mut rows {
-        splice_pg_class_v18_row(row, frozen_xid, &view_reloptions, cat);
+        splice_pg_class_v18_row(row, frozen_xid, &view_reloptions, &bounds);
     }
     (schema, rows)
 }
@@ -3921,7 +3930,7 @@ fn splice_pg_class_v18_row(
     row: &mut Row<'static>,
     frozen_xid: i64,
     view_reloptions: &alloc::collections::BTreeMap<alloc::string::String, Vec<String>>,
-    cat: &Catalog,
+    bounds: &alloc::collections::BTreeMap<i64, Value<'static>>,
 ) {
     // 9.0.0 — relkind is a `"char"`, which is what PG declares it. This
     // read matched `Value::Text` and silently answered "" once the
@@ -3954,13 +3963,8 @@ fn splice_pg_class_v18_row(
         Some(Value::BigInt(o)) => *o,
         _ => 0,
     };
-    row.values.push(
-        relation_key_for_oid(cat, oid)
-            .and_then(|k| cat.get(&k))
-            .and_then(|t| t.schema().partition_role.as_ref())
-            .and_then(|role| relpartbound_text(cat, role, &crate::eval::format_timestamptz))
-            .map_or(Value::Null, Value::text),
-    );
+    row.values
+        .push(bounds.get(&oid).cloned().unwrap_or(Value::Null));
     row.values
         .insert(PG_CLASS_RELISPARTITION + 1, Value::BigInt(minmxid));
     // v7.39 (round 640) — relfrozenxid is an `xid`, and now says so. Typing the column was not
@@ -8300,8 +8304,7 @@ pub(crate) fn synth_pg_shadow(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'s
 ///
 /// PG's keying, measured: setdatabase and setrole are oid 0 for "all",
 /// so `ALTER ROLE ALL SET` is (0, 0), `ALTER DATABASE d SET` is (d, 0),
-/// `ALTER ROLE r SET` is (0, r) and `ALTER ROLE r IN DATABASE d SET` is
-/// (d, r).
+/// `ALTER ROLE r SET` is (0, r) and `ALTER ROLE r IN DATABASE d SET` is (d, r).
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
 /// relation's columns without building its rows. The rows and the
 /// columns come from one place, so `pg_attribute` cannot describe
@@ -8353,8 +8356,7 @@ pub(crate) fn synth_pg_db_role_setting(engine: &Engine) -> (Vec<ColumnSchema>, V
 /// PG's oids, measured: internal 12, c 13, sql 14, plpgsql 13647.
 /// lanispl is true only for a loadable language; lanpltrusted is true
 /// for sql and plpgsql. The three handler oids are 0 — those functions
-/// are not catalogued here, the same reasoning round 543 applied to
-/// pg_type's typinput.
+/// are not catalogued here, the same reasoning round 543 applied to pg_type's typinput.
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
 /// relation's columns without building its rows. The rows and the
 /// columns come from one place, so `pg_attribute` cannot describe
@@ -8409,8 +8411,7 @@ pub(crate) fn synth_pg_language(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
 /// the relation did not exist. Derived from the same SequenceDef rows
 /// pg_sequence publishes, so the two cannot disagree.
 ///
-/// Measured on PG18 for `CREATE SEQUENCE s`: last_value is NULL until
-/// the sequence has been called.
+/// Measured on PG18 for `CREATE SEQUENCE s`: last_value is NULL until the sequence has been called.
 pub(crate) fn synth_pg_sequences(
     cat: &Catalog,
     roles: &crate::role_directory::RoleDirectory,
@@ -8534,8 +8535,7 @@ pub(crate) fn synth_pg_range(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'stat
     (schema, rows)
 }
 
-/// `pg_catalog.pg_cast`: the built-in casts PostgreSQL registers, then the
-/// ones CREATE CAST made.
+/// `pg_catalog.pg_cast`: the built-in casts PostgreSQL registers, then the ones CREATE CAST made.
 pub(crate) fn synth_pg_cast(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
@@ -8655,8 +8655,7 @@ pub(crate) fn synth_pg_extension(
     // `plpgsql`, which every PostgreSQL database has (oid 13643, in
     // pg_catalog, not relocatable — measured on 18.6, and below 16384, so
     // `pg_dump` treats it as built in), and each `CREATE EXTENSION`, in
-    // the schema it named. The ones SPG provides are relocatable, as
-    // PostgreSQL's are.
+    // the schema it named. The ones SPG provides are relocatable, as PostgreSQL's are.
     let version_of = |name: &str| {
         INSTALLED_EXTENSIONS
             .iter()
