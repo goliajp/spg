@@ -516,12 +516,12 @@ impl Engine {
     /// does not borrow a reason code it did not compute.
     fn serializable_read_conflict(&self, tx_id: crate::TxId) -> Option<String> {
         let st = self.tx_catalogs.get(&tx_id)?;
-        if !st.serializable {
-            return None;
-        }
         let floor = st.begin_commit_seq;
-        let commits = self.shared.commits.lock();
-        for t in &st.read_tables {
+        // checked and, if it passes, stamped under one lock: a COMMIT on
+        // another handle checks between the two otherwise
+        let mut commits = self.shared.commits.lock();
+        let reads = st.read_tables.iter().filter(|_| st.serializable);
+        for t in reads {
             if commits.table_last.get(t).is_some_and(|v| *v > floor) {
                 return Some(alloc::format!(
                     "could not serialize access due to read/write dependencies \
@@ -531,6 +531,7 @@ impl Engine {
                 ));
             }
         }
+        commits.stamp(&st.touched_tables);
         None
     }
 
@@ -1187,18 +1188,10 @@ impl Engine {
         self.sess_mut().current_isolation_level = self.default_isolation_level();
         self.sess_mut().current_tx_read_only = self.default_read_only();
         self.sess_mut().current_tx_deferrable = self.default_deferrable();
-        // v7.39 (round 552) — bump the commit sequence and stamp every
-        // table this tx wrote, so a concurrent SERIALIZABLE reader can
-        // tell that what it read has changed since. Commit order is what
-        // matters: a tx that began first can commit last.
-        {
-            let mut commits = self.shared.commits.lock();
-            commits.seq = commits.seq.saturating_add(1);
-            let seq = commits.seq;
-            for t in &state.touched_tables {
-                commits.table_last.insert(t.clone(), seq);
-            }
-        }
+        // stamped again as it ends (first as it passed its check): a
+        // SERIALIZABLE tx begun while this one was being logged read
+        // without its rows
+        self.shared.commits.lock().stamp(&state.touched_tables);
         // v7.39 (pg_stat knife A) — one committed transaction.
         self.shared
             .xact_commit

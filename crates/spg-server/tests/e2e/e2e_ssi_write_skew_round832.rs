@@ -238,3 +238,57 @@ fn the_same_interleaving_is_allowed_under_read_committed() {
         error_field(&second, b'M').unwrap_or_default()
     );
 }
+
+/// 9.2.0 — the two COMMITs at once, from two connections. A COMMIT is
+/// checked, then logged, and only then counted as written; two logged
+/// together each passed the check against the other, so both committed
+/// (2026-11-27: two runs in three, and 9.1.0 the same). Each round must
+/// end with exactly one of them refused.
+#[test]
+fn write_skew_committed_at_the_same_moment_aborts_one() {
+    let (_child, addrs) = spawn("skewnow");
+    let addr = addrs.pgwire.as_ref().unwrap();
+    let mut setup = open(addr);
+    ok(
+        &mut setup,
+        "CREATE TABLE oc (id INT PRIMARY KEY, on_call BOOL)",
+    );
+    for round in 0..20 {
+        ok(&mut setup, "DELETE FROM oc");
+        ok(&mut setup, "INSERT INTO oc VALUES (1, true), (2, true)");
+        let mut sessions: Vec<TcpStream> = (0..2).map(|_| open(addr)).collect();
+        for (me, s) in sessions.iter_mut().enumerate() {
+            ok(s, "BEGIN ISOLATION LEVEL SERIALIZABLE");
+            assert_eq!(
+                col0(&ok(s, "SELECT count(*) FROM oc WHERE on_call")),
+                vec!["2"]
+            );
+            ok(
+                s,
+                &format!("UPDATE oc SET on_call = false WHERE id = {}", me + 1),
+            );
+        }
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let commits: Vec<_> = sessions
+            .into_iter()
+            .map(|mut s| {
+                let start = std::sync::Arc::clone(&start);
+                std::thread::spawn(move || {
+                    start.wait();
+                    error_field(&q(&mut s, "COMMIT"), b'C')
+                })
+            })
+            .collect();
+        let codes: Vec<Option<String>> = commits.into_iter().map(|t| t.join().unwrap()).collect();
+        let refused = codes
+            .iter()
+            .filter(|c| c.as_deref() == Some("40001"))
+            .count();
+        assert_eq!(refused, 1, "round {round}: {codes:?}");
+        assert_eq!(
+            col0(&ok(&mut setup, "SELECT count(*) FROM oc WHERE on_call")),
+            vec!["1"],
+            "round {round}"
+        );
+    }
+}

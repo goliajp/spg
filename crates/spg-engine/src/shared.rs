@@ -149,6 +149,16 @@ pub(crate) struct CommitLog {
     pub(crate) table_last: BTreeMap<String, u64>,
 }
 
+impl CommitLog {
+    /// Bump the sequence and stamp `tables` as written at it.
+    pub(crate) fn stamp<'t>(&mut self, tables: impl IntoIterator<Item = &'t String>) {
+        self.seq = self.seq.saturating_add(1);
+        for t in tables {
+            self.table_last.insert(t.clone(), self.seq);
+        }
+    }
+}
+
 /// Writer versions by what became of their transaction: still running, or
 /// rolled back. A version in neither committed (or was never handed out).
 #[derive(Debug, Default)]
