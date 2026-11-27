@@ -44,6 +44,7 @@ impl Parser {
             search: None,
             cycle: None,
             view: None,
+            materialized: None,
         };
         let primary = TableRef {
             name: String::from(ROWS),

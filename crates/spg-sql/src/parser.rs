@@ -12453,8 +12453,7 @@ impl Parser {
                 // content. ROLLUP/CUBE members may be composite
                 // (`ROLLUP ((a, b))` moves a and b as one unit), and a
                 // GROUPING SETS item may itself be a ROLLUP/CUBE. The old
-                // parser handled only a lone ROLLUP/CUBE/GS as the whole
-                // clause.
+                // parser handled only a lone ROLLUP/CUBE/GS as the whole clause.
                 let distinct_sets = if matches!(self.peek(), Token::Distinct) {
                     self.advance();
                     true
@@ -12501,8 +12500,7 @@ impl Parser {
                     self.advance(); // ROLLUP
                     let keys = total.into_iter().next().unwrap_or_default();
                     mysql_rollup = true;
-                    // n+1 prefixes, largest first — the same expansion
-                    // `ROLLUP (…)` produces.
+                    // n+1 prefixes, largest first — the same expansion `ROLLUP (…)` produces.
                     total = (0..=keys.len()).rev().map(|n| keys[..n].to_vec()).collect();
                 }
                 if distinct_sets {
@@ -21556,15 +21554,15 @@ impl Parser {
                 )));
             }
             self.advance();
-            // v7.37.17 (17.6 siblings) — PG 12+ `AS [NOT]
-            // MATERIALIZED` optimizer hints. SPG materialises every
-            // CTE, so both spellings are accepted and absorbed.
+            // `AS [NOT] MATERIALIZED`, which decides whether the query may read the body in place
+            let mut materialized = None;
             if matches!(self.peek(), Token::Not) {
                 self.advance(); // NOT
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
                     if s.eq_ignore_ascii_case("materialized"))
                 {
                     self.advance();
+                    materialized = Some(false);
                 } else {
                     return Err(self.err(format!(
                         "expected MATERIALIZED after AS NOT, got {:?}",
@@ -21575,6 +21573,7 @@ impl Parser {
                 if s.eq_ignore_ascii_case("materialized"))
             {
                 self.advance();
+                materialized = Some(true);
             }
             if !matches!(self.peek(), Token::LParen) {
                 return Err(self.err(format!(
@@ -21724,6 +21723,7 @@ impl Parser {
                 search,
                 cycle,
                 view: None,
+                materialized,
             };
             self.validate_recursive_cte(&cte, body_start, &body_tokens)?;
             self.desugar_cte_search_cycle(&mut cte)?;

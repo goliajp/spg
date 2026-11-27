@@ -52,6 +52,7 @@ impl Engine {
             search: None,
             cycle: None,
             view: None,
+            materialized: None,
         };
         let ctes = if unmatched.is_empty() {
             Vec::new()

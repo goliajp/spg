@@ -1676,6 +1676,7 @@ impl Engine {
                     search: None,
                     cycle: None,
                     view: None,
+                    materialized: None,
                 };
                 catalog.clear_name_for_statement(&cte.name);
                 self.materialise_recursive_cte(&synthetic, &catalog, cancel)?
@@ -4281,8 +4282,7 @@ impl Engine {
             })
             .or_else(|| {
                 // v7.15.0 — trigram-GIN-accelerated `WHERE col LIKE / ILIKE '<pat>'` when the
-                // column has a `gin_trgm_ops` GIN index.
-                // Over-approximate candidate set; the WHERE
+                // column has a `gin_trgm_ops` GIN index. Over-approximate candidate set; the WHERE
                 // re-eval verifies the LIKE per row.
                 try_trgm_seek(w, schema_cols, table, alias, seek_snapshot)
                     .map(crate::index_access::Seeked::over_approximate)
@@ -4303,8 +4303,7 @@ impl Engine {
     /// Index-seek fast paths: NSW kNN, the primary-key top-N walk, and
     /// the two `count(*)` short-circuits. Out-of-line for the frame
     /// reason on `try_from_shape_paths` — an ordinary scan reaches none
-    /// of them, and in a debug build their locals sit in the frame
-    /// regardless.
+    /// of them, and in a debug build their locals sit in the frame regardless.
     #[inline(never)]
     fn try_seek_fast_paths(
         &self,
@@ -4397,8 +4396,7 @@ impl Engine {
     /// The two rewrites that must happen before the FROM clause is even
     /// looked at: a meta-view reference needs the catalog views
     /// materialised, and a windowed projection belongs to the window
-    /// executor. Out-of-line for the frame reason on
-    /// `try_from_shape_paths`.
+    /// executor. Out-of-line for the frame reason on `try_from_shape_paths`.
     #[inline(never)]
     fn try_pre_from_paths(
         &self,
@@ -12325,6 +12323,7 @@ impl Engine {
                 search: None,
                 cycle: None,
                 view: Some(name.clone()),
+                materialized: None,
             });
         }
         let mut out = stmt.clone();
@@ -12396,6 +12395,7 @@ impl Engine {
                 search: None,
                 cycle: None,
                 view: None,
+                materialized: None,
             });
             expanded_parents.push(parent_name.clone());
         }

@@ -1160,8 +1160,7 @@ impl Engine {
 impl Engine {
     /// v7.29 (round-22 phase 3) — try to batch-evaluate a correlated scalar subquery of the shape
     ///   (SELECT expr FROM … WHERE inner_preds AND inner_col = outer_col
-    ///    [ORDER BY o [DESC]] [LIMIT 1])
-    /// by running the subquery ONCE without the correlation and
+    ///    [ORDER BY o [DESC]] [LIMIT 1]) by running the subquery ONCE without the correlation and
     /// folding rows into a key→value map (group top-1 when ordered).
     /// Returns None when the shape doesn't qualify; correctness then
     /// falls back to per-row execution.
@@ -2248,6 +2247,7 @@ impl Engine {
             search: None,
             cycle: None,
             view: None,
+            materialized: None,
         };
         // LEFT JOIN __cl1_N ON __cl1_N.jk = <outer_col>
         let join = FromJoin {

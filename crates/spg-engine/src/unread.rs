@@ -15,6 +15,7 @@ use spg_sql::ast::{Expr, LimitExpr, Literal, SelectItem, SelectStatement, Statem
 use spg_storage::Catalog;
 
 mod ctes;
+mod inline_ctes;
 mod names;
 mod using;
 use ctes::drop_unread_ctes;
@@ -29,6 +30,7 @@ pub(crate) fn simplify(cat: &Catalog, stmt: &mut Statement) {
     };
     let _ = match stmt {
         Statement::Select(s) => {
+            inline_ctes::inline_ctes(cat, s);
             drop_unread_ctes(cat, s);
             drop_unread_outputs(cat, s);
             crate::substitute::walk_select_exprs_mut(s, &mut each)
@@ -57,6 +59,7 @@ fn walk(cat: &Catalog, e: &mut Expr) {
         },
         &mut |sub| {
             drop_unread_ctes(cat, sub);
+            drop_unread_outputs(cat, sub);
             let _ = crate::substitute::walk_select_exprs_mut(sub, &mut |e| {
                 walk(cat, e);
                 Ok(())

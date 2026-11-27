@@ -260,6 +260,7 @@ mod e2e_cte_cycle;
 mod e2e_cte_dialect_920;
 mod e2e_cte_dml_describe_r1050;
 mod e2e_cte_no_returning_ref_round150;
+mod e2e_cte_read_in_place_920;
 mod e2e_cte_search;
 mod e2e_cte_shadows_table_round156;
 mod e2e_cte_shadows_table_write_round157;

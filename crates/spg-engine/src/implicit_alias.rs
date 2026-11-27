@@ -69,6 +69,8 @@ fn add_item(scope: &mut Scope, t: &mut TableRef) {
     }
     match &t.alias.clone() {
         Some(a) if t.names_a_relation() => add_alias(scope, a, &t.name),
+        // a WITH query read in place keeps its name under the alias
+        Some(a) if t.lateral_subquery.is_some() && t.name != *a => add_alias(scope, a, &t.name),
         Some(a) => {
             add(scope, a.clone(), None, None);
             scalar_item::note(scope, a, t);

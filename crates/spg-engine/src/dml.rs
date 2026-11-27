@@ -5784,6 +5784,7 @@ impl Engine {
                     search: None,
                     cycle: None,
                     view: None,
+                    materialized: None,
                 };
                 let (columns, rows) =
                     self.materialise_recursive_cte(&synthetic, &snapshot, cancel)?;
@@ -6251,8 +6252,7 @@ fn parse_insert_rows(
             // `INSERT INTO t (id, v) OVERRIDING USER VALUE VALUES (43, 2)`
             // stores 43 there. SPG replaced it with the generated one,
             // which went unnoticed while the generator derived its value
-            // from the table's max and happened to produce the same
-            // number.
+            // from the table's max and happened to produce the same number.
             if !col.auto_increment || col.identity.is_none() {
                 continue;
             }
