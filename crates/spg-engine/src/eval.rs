@@ -44,6 +44,7 @@ mod before_dispatch;
 mod case_rules;
 pub(crate) mod collation_use;
 mod collations;
+mod concat_styled;
 mod datetime;
 mod datetime_array;
 pub(crate) mod dml_session;
@@ -3272,24 +3273,14 @@ fn eval_concat_arm(
     if !ctx.mysql_dialect
         && let Some(v) = null_array_concat::concat((lhs, &l), (rhs, &r), ctx)
             .or_else(|| binop::vectors::literal_beside_typed(BinOp::Concat, (lhs, &l), (rhs, &r)))
+            .or_else(|| binop::array_concat::rows_beside_literal((lhs, &l), (rhs, &r)))
     {
         return v;
     }
     let tz = |e: &Expr, v: Value<'static>| timestamptz_text(e, &v, ctx).unwrap_or(v);
     let (l, r) = (tz(lhs, l), tz(rhs, r));
     if ctx.render_style != format::RenderStyle::default() {
-        let styled = |v: Value<'static>| -> Value<'static> {
-            match &v {
-                Value::Date(_)
-                | Value::Timestamp(_)
-                | Value::Interval { .. }
-                | Value::Float(_)
-                | Value::Real(_) => {
-                    Value::text(values::value_to_text_styled(&v, &ctx.render_style))
-                }
-                _ => v,
-            }
-        };
+        let styled = |v| concat_styled::styled(v, &ctx.render_style);
         return apply_binary(BinOp::Concat, styled(l), styled(r));
     }
     if ctx.mysql_dialect {

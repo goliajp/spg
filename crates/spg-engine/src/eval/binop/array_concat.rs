@@ -8,6 +8,33 @@ use spg_storage::{DataType, Value};
 use super::super::values::{array_elements, array_len, array_rebuild};
 use crate::eval::EvalError;
 
+/// An array of rows beside a string literal, which PostgreSQL reads as an
+/// array of the same rows (`'x'` is a malformed array literal).
+pub(crate) fn rows_beside_literal(
+    (lhs, l): (&spg_sql::ast::Expr, &Value<'static>),
+    (rhs, r): (&spg_sql::ast::Expr, &Value<'static>),
+) -> Option<Result<Value<'static>, EvalError>> {
+    use spg_sql::ast::{Expr, Literal};
+    let literal = |e: &Expr| matches!(e, Expr::Literal(Literal::String(_)));
+    let read = |items: &[Value<'static>], v: &Value<'static>| {
+        crate::record_array::of_text(&crate::eval::value_to_text(v), items)
+    };
+    let joined = |a: Value<'static>, b: Value<'static>| {
+        concat(&a, &b).ok_or_else(|| EvalError::TypeMismatch {
+            detail: "operator does not exist: record[] || record[]".into(),
+        })
+    };
+    match (l, r) {
+        (Value::RecordArray(items), v) if literal(rhs) && !v.is_null() => {
+            Some(read(items, v).and_then(|b| joined(l.clone(), b)))
+        }
+        (v, Value::RecordArray(items)) if literal(lhs) && !v.is_null() => {
+            Some(read(items, v).and_then(|a| joined(a, r.clone())))
+        }
+        _ => None,
+    }
+}
+
 /// The concatenation, or `None` when `l` and `r` are not two arrays or an
 /// array and a value whose types share one.
 pub(crate) fn concat(l: &Value<'static>, r: &Value<'static>) -> Option<Value<'static>> {

@@ -59,27 +59,38 @@ pub(crate) fn of_text(
     if text.trim() == "{}" {
         return Ok(Value::RecordArray(Vec::new()));
     }
-    if fields.is_some_and(|f| f.first().is_some_and(|(n, _)| n == "f1")) {
-        return Err(crate::eval::EvalError::Raised {
-            sqlstate: "0A000".into(),
-            message: "input of anonymous composite types is not implemented".into(),
-        });
-    }
     let read = crate::conversions::coerce_value(
         Value::text(String::from(text)),
         spg_storage::DataType::TextArray,
         "",
         0,
     );
+    // the array is read before its elements' type is looked at
     let Ok(Value::TextArray(items)) = read else {
-        return Err(refused(&alloc::format!(
-            "malformed array literal: \"{text}\""
-        )));
+        return Err(refused(&crate::conversions::malformed_array_literal(text)));
     };
+    if fields.is_some_and(|f| f.first().is_some_and(|(n, _)| n == "f1")) {
+        return Err(crate::eval::EvalError::Raised {
+            sqlstate: "0A000".into(),
+            message: "input of anonymous composite types is not implemented".into(),
+        });
+    }
     let record = |t: String| {
-        let parsed = crate::eval::parse_record_text(&t)
-            .ok_or_else(|| refused(&alloc::format!("malformed record literal: \"{t}\"")))?;
         let model = fields.map_or(&[][..], Vec::as_slice);
+        let parsed = crate::eval::parse_record_text(&t);
+        let why = match &parsed {
+            _ if !t.trim_start().starts_with('(') => Some("Missing left parenthesis."),
+            None => Some("Unexpected end of input."),
+            Some(c) if !model.is_empty() && c.len() > model.len() => Some("Too many columns."),
+            Some(c) if !model.is_empty() && c.len() < model.len() => Some("Too few columns."),
+            Some(_) => None,
+        };
+        let (Some(parsed), None) = (parsed, why) else {
+            let why = why.unwrap_or_default();
+            return Err(refused(&alloc::format!(
+                "malformed record literal: \"{t}\"\nDETAIL:  {why}"
+            )));
+        };
         let field = |(i, v): (usize, Option<String>)| {
             let (name, like) = model
                 .get(i)
