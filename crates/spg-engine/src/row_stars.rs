@@ -70,7 +70,7 @@ fn item(cat: &Catalog, t: &TableRef, ctes: &Scope) -> Option<(String, Vec<String
     let name = t.alias.clone().unwrap_or_else(|| String::from(bare));
     // a function in FROM, the parser's wrapper around one too
     if let Some((f, _)) = crate::table_fn_shape::function_item(t) {
-        return Some((name, crate::table_fn_shape::item_columns(f)?));
+        return Some((name, crate::table_fn_shape::item_columns_in(cat, f)?));
     }
     let mut cols = if let Some(q) = t.lateral_subquery.as_deref() {
         outputs(q)?

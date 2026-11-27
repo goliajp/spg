@@ -200,6 +200,16 @@ pub(crate) fn function_item(r: &TableRef) -> Option<(&TableRef, bool)> {
     call(r).map(|_| (r, r.lateral))
 }
 
+/// [`item_columns`], with the fields an `unnest` of a row type's array
+/// expands to.
+pub(crate) fn item_columns_in(cat: &spg_storage::Catalog, item: &TableRef) -> Option<Vec<String>> {
+    let rows = crate::select::record_unnest::columns(item, cat);
+    match rows.filter(|_| item.unnest_column_aliases.is_empty()) {
+        Some(cols) => Some(cols.into_iter().map(|c| c.name).collect()),
+        None => item_columns(item),
+    }
+}
+
 /// The names of a function item's columns: its column alias list, else
 /// the function's own columns where it has several, else one named after
 /// the item's alias; WITH ORDINALITY adds `ordinality`. `None` for a

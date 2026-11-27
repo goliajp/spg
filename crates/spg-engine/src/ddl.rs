@@ -4968,7 +4968,7 @@ impl Engine {
                 continue;
             }
             if let Some(cols) = crate::table_fn_shape::function_item(r)
-                .and_then(|(f, _)| crate::table_fn_shape::item_columns(f))
+                .and_then(|(f, _)| crate::table_fn_shape::item_columns_in(self.active_catalog(), f))
             {
                 rels.push((label, cols));
                 continue;

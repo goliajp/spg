@@ -41,6 +41,22 @@ pub(crate) fn of(cat: Option<&Catalog>, expr: &Expr, cols: &[ColumnSchema]) -> O
         } if n.eq_ignore_ascii_case("record") => {
             of(expr).or_else(|| Some((Of::Fields(Vec::new()), false)))
         }
+        Expr::Cast {
+            expr,
+            target: CastTarget::Named(n),
+        } if n.eq_ignore_ascii_case("record_array") => {
+            of(expr).or_else(|| Some((Of::Fields(Vec::new()), true)))
+        }
+        // a row of a composite type of its own
+        Expr::Cast {
+            target: CastTarget::Named(n),
+            ..
+        } => {
+            let key = cat?.user_type_key(n)?;
+            cat?.composite_types()
+                .contains_key(&key)
+                .then_some((Of::Type(key), false))
+        }
         Expr::AggregateOrdered { call, .. } => of(call),
         Expr::FunctionCall { name, args, .. } => match name.to_ascii_lowercase().as_str() {
             "row" => Some((

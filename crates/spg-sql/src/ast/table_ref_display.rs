@@ -92,18 +92,9 @@ impl fmt::Display for TableRef {
             write_ordinality(f, self.with_ordinality)?;
             if let Some(a) = &self.alias {
                 write!(f, " AS {}", quote_ident(a))?;
-                if !self.unnest_column_aliases.is_empty() {
-                    f.write_str(" (")?;
-                    for (i, c) in self.unnest_column_aliases.iter().enumerate() {
-                        if i > 0 {
-                            f.write_str(", ")?;
-                        }
-                        f.write_str(&quote_ident(c))?;
-                    }
-                    f.write_str(")")?;
-                }
+                write_column_aliases(f, &self.unnest_column_aliases)?;
             }
-            return Ok(());
+            return write_column_defs(f, self.alias.as_deref(), &self.column_defs);
         }
         // `jsonb_each(…)` alone in FROM, held apart from the other calls
         if let Some((fn_name, arg)) = &self.jsonb_each_text_arg {
@@ -143,7 +134,7 @@ impl fmt::Display for TableRef {
                     f.write_str(")")?;
                 }
             }
-            return Ok(());
+            return write_column_defs(f, self.alias.as_deref(), &self.column_defs);
         }
         // ROWS FROM, each item as written: the parser keeps a set-returning
         // call as an array item, which reads back the same
@@ -271,4 +262,24 @@ fn write_column_aliases(f: &mut fmt::Formatter<'_>, cols: &[String]) -> fmt::Res
     }
     let cols: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
     write!(f, " ({})", cols.join(", "))
+}
+
+/// The column definition list a call returning `record` takes, after its
+/// alias: `AS [alias](name type, …)`.
+fn write_column_defs(
+    f: &mut fmt::Formatter<'_>,
+    alias: Option<&str>,
+    defs: &[(String, super::CastTarget)],
+) -> fmt::Result {
+    if defs.is_empty() {
+        return Ok(());
+    }
+    let defs: Vec<String> = defs
+        .iter()
+        .map(|(n, t)| format!("{} {t}", quote_ident(n)))
+        .collect();
+    if alias.is_none() {
+        f.write_str(" AS")?;
+    }
+    write!(f, " ({})", defs.join(", "))
 }

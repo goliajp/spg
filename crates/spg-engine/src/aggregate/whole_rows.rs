@@ -15,8 +15,12 @@ use crate::eval::EvalContext;
 pub(super) fn elements(arg: &Expr, col: &mut ColumnSchema, ctx: &EvalContext<'_>) {
     let Expr::Column(c) = arg else {
         use crate::column_type::anon_record::{Of, of};
-        if let Some((Of::Fields(f), false)) = of(ctx.catalog, arg, ctx.columns) {
-            (col.record_fields, col.ty) = (Some(f), spg_storage::DataType::TextArray);
+        match of(ctx.catalog, arg, ctx.columns) {
+            Some((Of::Fields(f), false)) => {
+                (col.record_fields, col.ty) = (Some(f), spg_storage::DataType::TextArray);
+            }
+            Some((Of::Type(key), false)) => col.user_composite_type = Some(key),
+            _ => {}
         }
         return;
     };

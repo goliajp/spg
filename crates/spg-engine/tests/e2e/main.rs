@@ -1250,6 +1250,7 @@ mod e2e_unlogged_920;
 mod e2e_unlogged_table;
 mod e2e_unnest_non_array_900;
 mod e2e_unnest_null_element_type_920;
+mod e2e_unnest_record_arrays_920;
 mod e2e_unnest_tsvector_round758;
 mod e2e_unsigned_cast_round527;
 mod e2e_updatability_probes;

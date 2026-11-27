@@ -17630,7 +17630,8 @@ impl Parser {
                 }
             };
             let with_ordinality = self.absorb_with_ordinality();
-            let (alias_ident, unnest_column_aliases) = self.parse_optional_alias_with_columns()?;
+            // a column definition list names and types an anonymous record's fields
+            let (alias_ident, unnest_column_aliases, column_defs, _) = self.parse_fn_alias()?;
             let name = alias_ident.clone().unwrap_or_else(|| "unnest".to_string());
             let correlated = Self::expr_has_any_column(&expr);
             let tref = TableRef {
@@ -17642,6 +17643,7 @@ impl Parser {
                 as_of_segment: None,
                 unnest_expr: Some(Box::new(expr)),
                 unnest_column_aliases,
+                column_defs,
                 with_ordinality,
                 generate_series_args: None,
                 lateral_subquery: None,

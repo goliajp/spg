@@ -1,12 +1,10 @@
 //! `pg_typeof(t)` over a whole-row reference names the relation's row
-//! type on PostgreSQL, under an alias too (`FROM t tt`); a subquery's or
-//! a CTE's row is a `record`.
+//! type on PostgreSQL, under an alias too (`FROM t tt`); a subquery's or a CTE's row is a `record`.
 //!
 //! The evaluator sees an alias, not the FROM item behind it, so each
 //! SELECT a statement runs notes its items here for the thread, and the
 //! call looks the alias up. A name two items of the statement give
-//! different meanings is left unanswered: the call then reads the value,
-//! which says `record`.
+//! different meanings is left unanswered: the call then reads the value, which says `record`.
 
 use alloc::string::String;
 #[cfg(feature = "std")]
@@ -251,6 +249,10 @@ pub(crate) fn subquery_row(sub: &SelectStatement, cat: &spg_storage::Catalog) ->
         Expr::Cast {
             target: spg_sql::ast::CastTarget::Named(n),
             ..
+        } if composite(cat, n) => return Some(spg_sql::namespace::display_key(n)),
+        Expr::Cast {
+            target: spg_sql::ast::CastTarget::Named(n),
+            ..
         } => spg_sql::namespace::display_key(n),
         // a column of the subquery's own has its own type
         Expr::Column(c)
@@ -284,5 +286,15 @@ pub(crate) fn subquery_row(sub: &SelectStatement, cat: &spg_storage::Catalog) ->
         }
         _ => return None,
     };
-    crate::system_catalog::row_types::row_type_oid(cat, &written).map(|_| written)
+    let relation = crate::system_catalog::row_types::row_type_oid(cat, &written).is_some();
+    (relation || composite(cat, &written)).then_some(written)
+}
+
+/// Whether `n`, a cast's target, names a composite type, resolved as the
+/// cast resolves it.
+fn composite(cat: &spg_storage::Catalog, n: &str) -> bool {
+    let key = (cat.user_type_key(n))
+        .or_else(|| spg_sql::namespace::is_qualified(n).then(|| String::from(n)))
+        .or_else(|| cat.path_key(n));
+    key.is_some_and(|k| cat.composite_types().contains_key(&k))
 }

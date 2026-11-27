@@ -26,16 +26,30 @@ pub(super) fn scalar_literal(
     // a relation's row keeps its row type, and an array of them theirs
     let row = match &value {
         Value::Composite(_) => crate::row_typeof::subquery_row(s, catalog),
-        Value::RecordArray(_) if is_array_subquery(s) => (s.from.as_ref())
+        Value::RecordArray(_) | Value::Null if is_array_subquery(s) => (s.from.as_ref())
             .and_then(|f| f.primary.lateral_subquery.as_deref())
             .and_then(|q| crate::row_typeof::subquery_row(q, catalog))
             .map(|r| r + "[]"),
+        // another query's array of rows, by the type its one column is described with
+        Value::RecordArray(_) => {
+            let typing = crate::describe_sample::Typing::Static;
+            let cols = crate::describe::describe_select_columns(s, catalog, typing, &[], 0);
+            (cols.first().and_then(|c| c.user_composite_type.as_deref()))
+                .map(|k| alloc::format!("{}[]", spg_sql::namespace::display_key(k)))
+        }
         _ => None,
     };
     Ok(
         match crate::substitute::value_to_literal_expr_typed(value, declared)? {
             lit if row.is_some() => Expr::Cast {
-                expr: alloc::boxed::Box::new(lit),
+                // over no rows, an empty array of the type
+                expr: alloc::boxed::Box::new(if empty {
+                    Expr::Literal(spg_sql::ast::Literal::String(alloc::string::String::from(
+                        "{}",
+                    )))
+                } else {
+                    lit
+                }),
                 target: spg_sql::ast::CastTarget::Named(spg_sql::namespace::key_from_text(
                     &row.unwrap_or_default(),
                 )),

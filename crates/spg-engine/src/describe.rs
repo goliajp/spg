@@ -262,6 +262,9 @@ pub(crate) fn relation_columns(
     }
     // A set-returning function in FROM: the parser resolved its column
     // names; the type is the array's element type, else text.
+    if let Some(cols) = crate::select::record_unnest::columns(t, catalog) {
+        return Some(cols);
+    }
     if let Some(arr) = &t.unnest_expr {
         let elem = describe_expr_type(arr, &[]).map_or(DataType::Text, |ty| match ty {
             DataType::IntArray => DataType::Int,

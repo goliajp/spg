@@ -48,11 +48,16 @@ pub(super) fn text(
     let shown =
         crate::catalog_deparse::predicate_text_view(&src, &[], qualify_in, pretty, Some(cat))?;
     let alias = item.alias.clone().unwrap_or_else(|| name.clone());
-    let columns = crate::table_fn_shape::item_columns(item)?;
-    let quoted: Vec<String> = columns
+    let columns = crate::table_fn_shape::item_columns_in(cat, item)?;
+    let mut quoted: Vec<String> = columns
         .iter()
         .map(|c| spg_sql::keywords::quote(c))
         .collect();
+    // a column definition list keeps its types
+    for (q, (_, ty)) in quoted.iter_mut().zip(&item.column_defs) {
+        q.push(' ');
+        q.push_str(&crate::catalog_deparse::casts::canonical(ty));
+    }
     Some(alloc::format!(
         "{}{shown}{} {}({})",
         if lateral { "LATERAL " } else { "" },

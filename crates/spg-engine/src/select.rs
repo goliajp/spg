@@ -9,6 +9,7 @@ mod literal_coercions;
 pub(crate) mod order_keys;
 mod order_walk;
 mod record_fn;
+pub(crate) mod record_unnest;
 mod row_caps;
 mod subquery_calls;
 use row_caps::{fuses_where, limit_expr, projection_cap, union_all_cap};
@@ -3426,6 +3427,7 @@ impl Engine {
         // columns (PG: lexeme | positions | weights); everything else
         // keeps the alias / "unnest" defaults below.
         let mut composite_names: Option<&[&str]> = None;
+        let mut field_names: Option<alloc::vec::Vec<String>> = None;
         let (dtypes, rows): (alloc::vec::Vec<DataType>, alloc::vec::Vec<Row<'static>>) =
             if let Some(m) = multi {
                 m
@@ -3436,6 +3438,10 @@ impl Engine {
                     let v = eval::eval_expr(expr, &dummy_row, &ctx).map_err(EngineError::Eval)?;
                     crate::eval::values::flatten_2d(&v).unwrap_or(v)
                 };
+                // an array whose type only its value tells
+                if let Some(refused) = record_unnest::defs_refused(primary, &unnest_src) {
+                    return Err(refused);
+                }
                 let mut return_multi: Option<(
                     alloc::vec::Vec<DataType>,
                     alloc::vec::Vec<Row<'static>>,
@@ -3519,6 +3525,17 @@ impl Engine {
                         ));
                         (DataType::Text, alloc::vec::Vec::new())
                     }
+                    // written in FROM: a select-list unnest the parser moved there keeps its rows whole
+                    Value::RecordArray(items)
+                        if !primary.from_target_list
+                            && let Some(expanded) =
+                                record_unnest::expand(&items, &primary.column_defs) =>
+                    {
+                        let (names, types, rows) = expanded?;
+                        field_names = Some(names);
+                        return_multi = Some((types, rows));
+                        (DataType::Text, alloc::vec::Vec::new())
+                    }
                     // every remaining array-family value, through the one element menu, so a type
                     // does not have to be written out here a second time to be unnestable.
                     // `unnest(ARRAY[1,2]::smallint[])` raised "expects an array argument, got
@@ -3577,6 +3594,8 @@ impl Engine {
                             names
                                 .get(i)
                                 .map_or_else(|| "unnest".to_string(), |n| (*n).to_string())
+                        } else if let Some(name) = field_names.as_ref().and_then(|f| f.get(i)) {
+                            name.clone()
                         } else if n_vals == 1 {
                             alias.clone()
                         } else {
@@ -12985,6 +13004,7 @@ impl crate::Engine {
     /// Every semantic check a SELECT owes before a row is read, in the one
     /// list every route calls, the read-only streaming entry points too.
     pub(crate) fn validate_before_scan(&self, stmt: &SelectStatement) -> Result<(), EngineError> {
+        record_unnest::defs_refused_by_type(stmt)?;
         self.validate_clause_columns(stmt)?;
         self.validate_function_names(stmt)?;
         self.validate_literal_coercions(stmt)?;

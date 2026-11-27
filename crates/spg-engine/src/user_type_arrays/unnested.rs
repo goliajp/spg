@@ -14,6 +14,14 @@ pub(crate) fn unnested(
     let spg_sql::ast::Expr::FunctionCall { name, args, .. } = node else {
         return;
     };
+    // an element of an array of rows is a row of the array's row type
+    use crate::column_type::anon_record::{Of, of};
+    if name.eq_ignore_ascii_case("unnest")
+        && let Some((Of::Type(key), false)) = of(cat, node, columns)
+    {
+        col.user_composite_type = Some(key);
+        return;
+    }
     let [spg_sql::ast::Expr::Column(c)] = args.as_slice() else {
         return;
     };
