@@ -33,7 +33,8 @@ fn local_spawn(
     want_http: bool,
     extra_env: &[(&str, String)],
 ) -> (std::process::Child, common::ServerAddrs) {
-    let mut b = common::ServerBuilder::new().arg_path(db);
+    // no WAL: each change rewrites the database file and its manifest
+    let mut b = common::ServerBuilder::new().arg_path(db).arg("-").arg("-");
     if want_http {
         b = b.with_http();
     }

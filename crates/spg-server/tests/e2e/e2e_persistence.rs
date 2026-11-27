@@ -16,7 +16,12 @@ use spg_wire::{
 };
 
 fn local_spawn(db: &std::path::Path) -> (std::process::Child, common::ServerAddrs) {
-    common::ServerBuilder::new().arg_path(db).spawn()
+    // no WAL: each change rewrites the database file
+    common::ServerBuilder::new()
+        .arg_path(db)
+        .arg("-")
+        .arg("-")
+        .spawn()
 }
 
 const READ_TIMEOUT: Duration = Duration::from_secs(3);

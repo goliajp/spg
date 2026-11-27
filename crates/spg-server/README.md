@@ -74,12 +74,16 @@ CLI args:
 
 ```
 spg-server [<wire-addr> [<db-path> [<audit-path> [<wal-path>]]]]
-spg-server --replay-only <wal>     # rebuild catalog, no listen
+spg-server --replay-only - <db-path> - <wal-path>   # replay, no listen
 ```
 
-Default positional: `0.0.0.0:5544 ./spg.db - ./wal.log` —
-listens on 5544 for the native wire protocol; PG-wire only
-when `SPG_PG_ADDR` is set.
+The address defaults to `127.0.0.1:5544` (the native wire
+protocol; PG-wire only when `SPG_PG_ADDR` is set). With no
+`<db-path>` the database lives in memory. With a `<db-path>` and
+no `<wal-path>`, the WAL is `<db-path>.wal`; a `<wal-path>` of `-`
+runs without a WAL, rewriting the whole snapshot at every commit.
+`-` skips the other arguments. The container image runs
+`0.0.0.0:5544 /data/spg.db - /data/wal.log`.
 
 ## SQL surface
 

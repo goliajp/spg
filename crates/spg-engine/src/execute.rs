@@ -862,7 +862,7 @@ impl Engine {
         let in_subtransaction = self
             .current_tx
             .and_then(|tx_id| self.tx_catalogs.get(&tx_id))
-            .is_some_and(|st| !st.savepoints.is_empty());
+            .is_some_and(crate::TxState::in_subtransaction);
         if in_subtransaction {
             if modes.isolation.is_some() {
                 return Err(EngineError::Unsupported(

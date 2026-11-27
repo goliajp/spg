@@ -102,3 +102,11 @@ impl Engine {
             .is_some_and(|s| !s.place_savepoints.is_empty() || !s.sequence_undo.is_empty())
     }
 }
+
+impl crate::TxState {
+    /// Whether a savepoint is open: on the transaction's copy, or one made
+    /// while it wrote in place (a statement's own unnamed mark is not one).
+    pub(crate) fn in_subtransaction(&self) -> bool {
+        !self.savepoints.is_empty() || self.place_savepoints.iter().any(|(n, _)| !n.is_empty())
+    }
+}

@@ -5,9 +5,7 @@
 //! the time this server started, where it was a fixed 2020 instant.
 
 use crate::common;
-use crate::e2e_pg_extended::{
-    cells, local_spawn, open, read_until_ready, send_query, unique_tmpdir,
-};
+use crate::e2e_pg_extended::{cells, open, read_until_ready, send_query, unique_tmpdir};
 
 /// The rows `sql` answers, each cell as text, and the type of each column.
 fn query(s: &mut std::net::TcpStream, sql: &str) -> (Vec<String>, Vec<u32>) {
@@ -203,7 +201,12 @@ fn native(s: &mut std::net::TcpStream, sql: &str) {
 #[test]
 fn without_a_wal_the_snapshot_a_statement_writes_is_the_checkpoint() {
     let dir = unique_tmpdir();
-    let (raw, addrs) = local_spawn(&dir.join("spg.db"));
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("spg.db"))
+        .arg("-")
+        .arg("-")
+        .with_pgwire()
+        .spawn();
     let _guard = common::ChildGuard(raw);
     let mut s = open(addrs.pgwire.as_ref().unwrap());
     let past =

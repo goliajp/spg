@@ -7,7 +7,8 @@
 //! - `audit_path` is an append-only BLAKE3 hash chain over every DDL / DML,
 //!   so tampering, reordering or splicing is caught at startup.
 //! - `wal_path` logs each successful statement (fsync'd) and replays it over
-//!   the snapshot at startup, rolling back a transaction left open.
+//!   the snapshot at startup, rolling back a transaction left open;
+//!   `<db_path>.wal` when it is not given, none when it is `-`.
 
 mod alloc_budget;
 mod autovacuum;
@@ -302,8 +303,7 @@ pub(crate) struct ServerState {
     /// v7.40.11 — the settings this server was started with
     /// (`-c name=value`), applied to every session before the
     /// `ALTER DATABASE/ROLE SET` defaults and before whatever the
-    /// connection itself asks for. PostgreSQL's order of specificity,
-    /// lowest first.
+    /// connection itself asks for. PostgreSQL's order of specificity, lowest first.
     pub(crate) boot_gucs: Vec<(String, String)>,
     /// 9.2.0 — the root engine: it detached its committed database at
     /// boot and only makes handles. A statement runs on its connection's
@@ -342,8 +342,7 @@ pub(crate) struct ServerState {
     /// PostgreSQL PANICs for the same reason.
     pub(crate) wal_poisoned: AtomicBool,
     /// 9.2.0 — where the WAL ended when a failed fsync cut it back, so the
-    /// writer of the last bytes can tell they were its own (see
-    /// `wal::undo_unsynced_group`).
+    /// writer of the last bytes can tell they were its own (see `wal::undo_unsynced_group`).
     pub(crate) wal_cut_from: std::sync::atomic::AtomicU64,
     /// 9.2.0 — the transactions a follower's recovery left open, handed to
     /// the streaming loop; see `replay_wal_into_engine`.
@@ -357,8 +356,7 @@ pub(crate) struct ServerState {
     /// 5 ms APFS fsync latency a per-write client takes the
     /// mutex for microseconds (`write_all` only) and runs at
     /// non-fsync-bound throughput. Stays `None` when no WAL is
-    /// configured. 9.2.0 — replaced with the file when a checkpoint
-    /// starts a new one.
+    /// configured. 9.2.0 — replaced with the file when a checkpoint starts a new one.
     wal_sync_clone: RwLock<Option<Arc<File>>>,
     /// Kept so the path can be reported in error messages; runtime appends go
     /// through `wal` directly.
@@ -394,8 +392,7 @@ pub(crate) struct ServerState {
     /// aborts the link when it equals its own (direct
     /// self-subscription detection). v6.1.6 ships direct-cycle
     /// detection only; indirect cycles (A → B → A through a
-    /// chain) need WAL-record-level originator tagging — out of
-    /// v6.1 scope.
+    /// chain) need WAL-record-level originator tagging — out of v6.1 scope.
     pub(crate) cluster_id: u64,
     /// v6.1.8 — `effective_wal_level`. `0` = replica (default,
     /// legacy MAGIC_V1 / MAGIC_V2 followers only); `1` = logical
@@ -408,8 +405,7 @@ pub(crate) struct ServerState {
     /// MAGIC_SUB surface until an operator opts in.
     pub(crate) wal_level: AtomicU8,
     /// v4.29: optional failure-injection knobs used by chaos tests.
-    /// All branches default-off and skip the check entirely when
-    /// the env var wasn't set on startup.
+    /// All branches default-off and skip the check entirely when the env var wasn't set on startup.
     chaos: ChaosKnobs,
     /// v4.36: follower-side replication lag tracking. Populated by
     /// `replication::run_follower` when this node negotiated the v2
@@ -432,12 +428,10 @@ pub(crate) struct ServerState {
     /// the value is exposed via `/metrics` (`spg_hot_tier_bytes_budget`)
     /// alongside the live `Catalog::hot_tier_bytes()` reading
     /// (`spg_hot_tier_bytes_used`) so operators can chart how close
-    /// the workload runs to the budget. v5.2.2 wires this as the
-    /// freezer wake-up threshold.
+    /// the workload runs to the budget. v5.2.2 wires this as the freezer wake-up threshold.
     pub(crate) hot_tier_byte_budget: u64,
     /// v5.3.1: paths every cold-tier segment was loaded or written
-    /// from. Maps `segment_id` (the value
-    /// `Catalog::load_segment_bytes` returned at load time) →
+    /// from. Maps `segment_id` (the value `Catalog::load_segment_bytes` returned at load time) →
     /// absolute path on disk. The freezer's `persist_segment` and
     /// the `try_lazy_preload_cold` env-var path both populate it;
     /// the manifest writer reads it to build the cold-tier
@@ -465,8 +459,7 @@ pub(crate) struct ServerState {
 
 /// v6.5.2 — one row of `spg_stat_activity`'s per-connection state.
 /// Lives behind `Arc` so the connection thread keeps one handle and
-/// the registry keeps another; both can update the inner atomics
-/// without locking.
+/// the registry keeps another; both can update the inner atomics without locking.
 pub(crate) struct ConnState {
     pub(crate) pid: u32,
     /// v7.39 (round 283) — this connection's TX slot in the shared
@@ -493,8 +486,7 @@ pub(crate) struct ConnState {
     /// because PG itself treats this GUC as session-only.
     pub(crate) application_name: RwLock<String>,
     /// v7.39 (GUC) — the startup-packet `application_name`. RESET /
-    /// RESET ALL restore to this (PG's per-session default), not to
-    /// the compiled-in empty string.
+    /// RESET ALL restore to this (PG's per-session default), not to the compiled-in empty string.
     pub(crate) startup_app_name: String,
     /// v7.39 (query cancel) — the secret half of BackendKeyData; a
     /// CancelRequest must echo it to trip `cancel_flag`.
@@ -541,8 +533,7 @@ pub(crate) struct ConnState {
     /// the `COMMIT` and fsynced at the commit, which an ORM pays on
     /// every read it wraps in a transaction — measured at one client,
     /// 863 tps against PostgreSQL's 4,511 for the same shape, and the
-    /// whole difference came back when `synchronous_commit` was turned
-    /// off.
+    /// whole difference came back when `synchronous_commit` was turned off.
     ///
     /// So the `BEGIN` is held here instead, and written only when the
     /// transaction produces its first record. Per CONNECTION, not in a
@@ -611,8 +602,7 @@ mod tx_edge_tests {
         for s in ["COMMIT", "commit;", "END WORK", "/* c */ ROLLBACK", "ABORT"] {
             assert!(closes(s), "{s:?} closes one");
         }
-        // These leave the transaction open, so the deferred BEGIN must
-        // not be discarded on them.
+        // These leave the transaction open, so the deferred BEGIN must not be discarded on them.
         for s in [
             "ROLLBACK TO SAVEPOINT s",
             "ROLLBACK TO s",
@@ -650,8 +640,7 @@ impl ConnState {
     /// v7.37.14 (B6.3) — PG-style wait_event_type categorisation.
     /// Maps the SPG wait_event enum to PG's high-level wait
     /// categories so monitoring dashboards built against
-    /// `pg_stat_activity` queries work against SPG without per-
-    /// product translation.
+    /// `pg_stat_activity` queries work against SPG without per- product translation.
     pub(crate) fn wait_event_type_str(&self) -> &'static str {
         match self.wait_event.load(Ordering::Relaxed) {
             1 => "Lock",    // write_lock — waiting to enter the engine
@@ -664,8 +653,7 @@ impl ConnState {
 /// v6.5.2 — global handle to `ServerState` so the engine's
 /// `activity_provider` callback (a bare fn pointer that can't
 /// capture state) can read from the live registry. Set once at
-/// startup before any connection is accepted; read on every
-/// `SELECT * FROM spg_stat_activity`.
+/// startup before any connection is accepted; read on every `SELECT * FROM spg_stat_activity`.
 pub(crate) static ACTIVITY_STATE: std::sync::OnceLock<Arc<ServerState>> =
     std::sync::OnceLock::new();
 
@@ -691,8 +679,7 @@ pub(crate) fn audit_chain_snapshot() -> Vec<spg_engine::AuditRow> {
 }
 
 /// v6.5.3 — Engine-registered chain verifier. Returns
-/// `(verified_count, broken_at_seq)` — broken_at_seq is `-1` on
-/// a clean chain (or empty log).
+/// `(verified_count, broken_at_seq)` — broken_at_seq is `-1` on a clean chain (or empty log).
 pub(crate) fn audit_verify_snapshot() -> (i64, i64) {
     let Some(state) = ACTIVITY_STATE.get() else {
         return (0, -1);
@@ -782,8 +769,7 @@ pub(crate) fn signal_backend(pid: u32, terminate: bool) -> bool {
 }
 
 /// v6.5.2 — Engine-registered activity provider. Snapshots the
-/// live `connections` registry into the `ActivityRow` shape the
-/// engine renders.
+/// live `connections` registry into the `ActivityRow` shape the engine renders.
 /// v7.39 (round 474) — the background workers this process actually
 /// started, in boot order.
 ///
@@ -1075,7 +1061,21 @@ fn main() {
         .unwrap_or_else(|| DEFAULT_ADDR.to_string());
     let db_path = resolve_path(args.next(), "SPG_DB");
     let audit_path = resolve_path(args.next(), "SPG_AUDIT");
-    let wal_path = resolve_path(args.next(), "SPG_WAL");
+    let wal_arg = args.next();
+    let no_wal = wal_arg.as_deref() == Some("-");
+    let wal_path = resolve_path(wal_arg, "SPG_WAL").or_else(|| {
+        // a data file alone keeps its log beside it, unless `-` says to run
+        // without one: then every commit rewrites the whole snapshot
+        let beside = db_path
+            .as_ref()
+            .filter(|_| !no_wal)?
+            .with_added_extension("wal");
+        eprintln!(
+            "spg-server: no WAL path given; logging to {}",
+            beside.display()
+        );
+        Some(beside)
+    });
     // No CLI slot for the password — it lives in env only so it doesn't
     // leak into shell history / process listings (`ps`). Matches the
     // Valkey/Redis convention.

@@ -20,10 +20,12 @@ fn local_spawn(
     audit: Option<&std::path::PathBuf>,
 ) -> (std::process::Child, common::ServerAddrs) {
     let mut b = common::ServerBuilder::new().arg_path(db);
-    if let Some(a) = audit {
-        b = b.arg_path(a);
-    }
-    b.spawn()
+    b = match audit {
+        Some(a) => b.arg_path(a),
+        None => b.arg("-"),
+    };
+    // no WAL: each commit rewrites the database file
+    b.arg("-").spawn()
 }
 
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
