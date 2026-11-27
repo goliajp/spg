@@ -1679,6 +1679,7 @@ mod e2e_table_shorthand_collate;
 mod e2e_table_shorthand_round869;
 mod e2e_tablesample;
 mod e2e_text_array;
+mod e2e_text_range_collation_920;
 mod e2e_three_dim_arrays_920;
 mod e2e_timestamptz;
 mod e2e_timetz_order_v73913;

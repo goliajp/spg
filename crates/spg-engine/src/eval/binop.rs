@@ -16,6 +16,10 @@ use alloc::vec::Vec;
 
 pub(super) mod array_concat;
 mod geo_compare;
+mod multirange_sets;
+pub(crate) use multirange_sets::{
+    multirange_difference, multirange_intersection, multirange_union,
+};
 mod implicit;
 mod pg_lsn_shift;
 mod unknown_numeric;
@@ -3982,6 +3986,7 @@ pub(crate) fn range_order(a: &Value<'_>, b: &Value<'_>) -> Option<core::cmp::Ord
 /// equal), otherwise compare canonical lower bounds, then upper bounds. The
 /// `Equal` result subsumes range equality (canonical `[)` forms must match).
 fn range_cmp(a: RangeParts<'_>, b: RangeParts<'_>) -> core::cmp::Ordering {
+    let _text = crate::range_text::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4018,6 +4023,7 @@ type CanonSpan = (Option<Value<'static>>, bool, Option<Value<'static>>, bool);
 fn bound_cmp(a: &Value<'_>, b: &Value<'_>) -> core::cmp::Ordering {
     use core::cmp::Ordering;
     match (a, b) {
+        (Value::Text(x), Value::Text(y)) => crate::range_text::cmp(x, y),
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
         (Value::BigInt(x), Value::BigInt(y)) => x.cmp(y),
         (Value::Date(x), Value::Date(y)) => x.cmp(y),
@@ -4277,124 +4283,11 @@ pub(crate) fn range_as_multirange(v: &Value<'_>) -> Option<Value<'static>> {
     })
 }
 
-pub(crate) fn multirange_union(
-    kind: spg_storage::RangeKind,
-    a: &[spg_storage::RangeSpan],
-    b: &[spg_storage::RangeSpan],
-) -> alloc::vec::Vec<spg_storage::RangeSpan> {
-    let mut all: alloc::vec::Vec<spg_storage::RangeSpan> = a.to_vec();
-    all.extend_from_slice(b);
-    normalize_multirange_spans(kind, &all)
-}
-
-pub(crate) fn multirange_intersection(
-    kind: spg_storage::RangeKind,
-    a: &[spg_storage::RangeSpan],
-    b: &[spg_storage::RangeSpan],
-) -> alloc::vec::Vec<spg_storage::RangeSpan> {
-    let mut out: alloc::vec::Vec<spg_storage::RangeSpan> = alloc::vec::Vec::new();
-    for x in a {
-        for y in b {
-            if let Value::Range {
-                lower,
-                upper,
-                lower_inc,
-                upper_inc,
-                empty,
-                ..
-            } = range_intersect(span_parts(kind, x), span_parts(kind, y))
-            {
-                if !empty {
-                    out.push(spg_storage::RangeSpan {
-                        lower,
-                        upper,
-                        lower_inc,
-                        upper_inc,
-                        empty: false,
-                    });
-                }
-            }
-        }
-    }
-    normalize_multirange_spans(kind, &out)
-}
-
-pub(crate) fn multirange_difference(
-    kind: spg_storage::RangeKind,
-    a: &[spg_storage::RangeSpan],
-    b: &[spg_storage::RangeSpan],
-) -> alloc::vec::Vec<spg_storage::RangeSpan> {
-    // Subtract every b-span from every surviving a-fragment. A cut can
-    // split a fragment in two: [frag.lower, cut.lower) + (cut.upper,
-    // frag.upper] — expressed through the bound flips.
-    let mut frags: alloc::vec::Vec<spg_storage::RangeSpan> = a.to_vec();
-    for cut in b {
-        let mut next: alloc::vec::Vec<spg_storage::RangeSpan> = alloc::vec::Vec::new();
-        for f in frags {
-            // No overlap -> keep whole.
-            let inter = range_intersect(span_parts(kind, &f), span_parts(kind, cut));
-            let overlap = matches!(&inter, Value::Range { empty: false, .. });
-            if !overlap {
-                next.push(f);
-                continue;
-            }
-            let Value::Range {
-                lower: il,
-                upper: iu,
-                lower_inc: ili,
-                upper_inc: iui,
-                ..
-            } = inter
-            else {
-                next.push(f);
-                continue;
-            };
-            // Left remainder: [f.lower, inter.lower)
-            let left = spg_storage::RangeSpan {
-                lower: f.lower.clone(),
-                upper: il.clone(),
-                lower_inc: f.lower_inc,
-                upper_inc: !ili,
-                empty: false,
-            };
-            if span_nonempty(kind, &left) {
-                next.push(left);
-            }
-            // Right remainder: (inter.upper, f.upper]
-            let right = spg_storage::RangeSpan {
-                lower: iu.clone(),
-                upper: f.upper.clone(),
-                lower_inc: !iui,
-                upper_inc: f.upper_inc,
-                empty: false,
-            };
-            if span_nonempty(kind, &right) {
-                next.push(right);
-            }
-        }
-        frags = next;
-    }
-    normalize_multirange_spans(kind, &frags)
-}
-
-/// A span is non-empty when lower < upper, or lower == upper with both
-/// bounds inclusive; open bounds (None) are infinite.
-fn span_nonempty(kind: spg_storage::RangeKind, s: &spg_storage::RangeSpan) -> bool {
-    let _ = kind;
-    match (&s.lower, &s.upper) {
-        (Some(l), Some(u)) => match crate::orderby::value_cmp(l, u) {
-            core::cmp::Ordering::Less => true,
-            core::cmp::Ordering::Equal => s.lower_inc && s.upper_inc,
-            core::cmp::Ordering::Greater => false,
-        },
-        _ => true,
-    }
-}
-
 pub(crate) fn normalize_multirange_spans(
     kind: spg_storage::RangeKind,
     spans: &[spg_storage::RangeSpan],
 ) -> alloc::vec::Vec<spg_storage::RangeSpan> {
+    let _text = crate::range_text::enter(kind);
     normalize_multirange(kind, spans)
         .into_iter()
         .map(|(lo, li, up, ui)| spg_storage::RangeSpan {
@@ -4421,6 +4314,7 @@ fn multirange_cmp(
     bk: spg_storage::RangeKind,
     branges: &[spg_storage::RangeSpan],
 ) -> core::cmp::Ordering {
+    let _text = crate::range_text::enter(ak);
     let _ = (ak, bk);
     let a = normalize_multirange(ak, aranges);
     let b = normalize_multirange(bk, branges);
@@ -4453,6 +4347,7 @@ fn range_point_le(
 
 /// Range `&&` overlap: the two ranges share at least one point. Empty overlaps nothing.
 fn range_overlaps(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
+    let _text = crate::range_text::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4479,6 +4374,7 @@ fn range_overlaps(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
 
 /// Range `@>` range: `a` contains `b`. Empty is contained in everything; only empty contains empty.
 fn range_contains_range(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
+    let _text = crate::range_text::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4517,6 +4413,7 @@ fn range_contains_elem(
     ae: bool,
     e: &Value<'_>,
 ) -> bool {
+    let _text = crate::range_text::enter(ak);
     use core::cmp::Ordering;
     if ae {
         return false;
@@ -4543,6 +4440,7 @@ fn range_contains_elem(
 
 /// Range `*` intersection: the overlapping sub-range (empty if disjoint).
 fn range_intersect(a: RangeParts<'_>, b: RangeParts<'_>) -> Value<'static> {
+    let _text = crate::range_text::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4614,6 +4512,7 @@ fn bounds_touch(
 /// Range `+` union: the two ranges must overlap or be adjacent, else PG
 /// errors "result of range union would not be contiguous".
 fn range_union(a: RangeParts<'_>, b: RangeParts<'_>) -> Result<Value<'static>, EvalError> {
+    let _text = crate::range_text::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4685,6 +4584,7 @@ fn range_union(a: RangeParts<'_>, b: RangeParts<'_>) -> Result<Value<'static>, E
 /// Range `-` difference: the part of `a` not covered by `b`. PG errors when
 /// removing `b` would split `a` into two disjoint ranges.
 fn range_difference(a: RangeParts<'_>, b: RangeParts<'_>) -> Result<Value<'static>, EvalError> {
+    let _text = crate::range_text::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4843,6 +4743,7 @@ fn money_arith(
 /// at an equal boundary they must not both be inclusive (else the shared point
 /// overlaps). Unbounded sides on the touching edges make it false.
 fn range_strictly_left(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
+    let _text = crate::range_text::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4879,6 +4780,7 @@ fn range_strictly_left(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
 /// of": a's upper bound position <= b's (empty on either side → false; at
 /// equal values an inclusive upper sits right of an exclusive one).
 fn range_overleft(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
+    let _text = crate::range_text::enter(a.kind);
     use core::cmp::Ordering;
     if a.empty || b.empty {
         return false;
@@ -4901,6 +4803,7 @@ fn range_overleft(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
 /// of": a's lower bound position >= b's (at equal values an exclusive lower
 /// sits right of an inclusive one).
 fn range_overright(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
+    let _text = crate::range_text::enter(a.kind);
     use core::cmp::Ordering;
     if a.empty || b.empty {
         return false;
@@ -5422,6 +5325,7 @@ pub(crate) fn range_adjacent_pair(a: &Value<'_>, b: &Value<'_>) -> Option<bool> 
 /// start to latest end). An empty operand contributes nothing. Returns `None`
 /// if either value is not a range (caller falls back).
 pub(crate) fn range_merge_pair(a: &Value<'_>, b: &Value<'_>) -> Option<Value<'static>> {
+    let _text = crate::range_text::enter_value(a);
     let (ak, al, au, ali, aui, ae) = match a {
         Value::Range {
             kind,
@@ -5863,8 +5767,7 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
         (Value::Text(a), Value::Text(b)) => a.cmp(b),
         (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
         // Date / Timestamp compare on their integer storage repr.
-        // Cross-domain (Date vs Timestamp) lifts the Date to the
-        // matching midnight TIMESTAMP first.
+        // Cross-domain (Date vs Timestamp) lifts the Date to the matching midnight TIMESTAMP first.
         (Value::Date(a), Value::Date(b)) => a.cmp(b),
         (Value::Timestamp(a), Value::Timestamp(b)) => a.cmp(b),
         (Value::Date(a), Value::Timestamp(b)) => (i64::from(*a) * 86_400_000_000).cmp(b),
@@ -5990,8 +5893,7 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
         // equality (PG18-compatible: object keys compared order-free,
         // array elements order-sensitive, numbers by value). Equality
         // returns early because it is not expressible as an `Ordering`
-        // (two unequal jsonb values can still compare `Equal` under no
-        // total order at all).
+        // (two unequal jsonb values can still compare `Equal` under no total order at all).
         //
         // v7.39 (read01 round 76) — the ordering operators (< <= > >=)
         // now route to the same total order ORDER BY already sorts by
@@ -6020,8 +5922,7 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
         (Value::SmallInt(a), Value::BigInt(b)) => i64::from(*a).cmp(b),
         (Value::BigInt(a), Value::SmallInt(b)) => a.cmp(&i64::from(*b)),
         // v7.37.17 — TIME / MONEY compare on their i64 storage repr
-        // (microseconds since midnight / integer cents). PG defines a
-        // full btree ordering for both.
+        // (microseconds since midnight / integer cents). PG defines a full btree ordering for both.
         (Value::Time(a), Value::Time(b)) => a.cmp(b),
         // MySQL's YEAR is a number beside an integer (`WHERE k = 2007`);
         // explicit pairs, as a guard would call `data_type()` for every
@@ -6119,8 +6020,7 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
         // v7.37.17 — same-type array `=` / `<>` / `<` / `<=` / `>` /
         // `>=` for the remaining Ord-element array variants. PG's
         // `array_cmp` total order = element-wise (`cmp_array`); uuid is
-        // bytewise, bytea bytewise, money by cents — all match PG's
-        // per-element btree ops.
+        // bytewise, bytea bytewise, money by cents — all match PG's per-element btree ops.
         (Value::UuidArray(a), Value::UuidArray(b)) => cmp_array(a, b),
         (Value::BytesArray(a), Value::BytesArray(b)) => cmp_array(a, b),
         (Value::MoneyArray(a), Value::MoneyArray(b)) => cmp_array(a, b),
@@ -6414,8 +6314,7 @@ fn or_3vl(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, EvalEr
 /// type. PG's unknown-literal resolution, in the one place SPG needed it.
 ///
 /// A text that does not parse as an array literal is left alone — it may well be
-/// the JSON or inet reading of the same operator, which the dispatch below still
-/// has to reach.
+/// the JSON or inet reading of the same operator, which the dispatch below still has to reach.
 /// v7.38.13 — the TEST inlined, the body left out of line, so an
 /// operator outside the three-element set never moves its operands to
 /// have them handed straight back. `Value` is 48 bytes and this sits on

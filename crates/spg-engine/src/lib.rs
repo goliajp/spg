@@ -139,6 +139,7 @@ mod multirange_text;
 mod mutable_builtins;
 mod mutable_expr;
 mod procedure;
+pub(crate) mod range_text;
 pub mod range_user;
 mod role_deps;
 mod routine_defaults;
@@ -1451,8 +1452,7 @@ pub struct Engine {
     /// write goes straight against `catalog`).
     current_tx: Option<TxId>,
     /// 9.2.0 — the state every connection's engine handle shares:
-    /// row locks, advisory locks, notifications, statistics. See
-    /// [`crate::shared::Shared`].
+    /// row locks, advisory locks, notifications, statistics. See [`crate::shared::Shared`].
     pub(crate) shared: alloc::sync::Arc<crate::shared::Shared>,
     /// Kill switch for the in-place MVCC write path. `false` (default) = legacy physical semantics
     /// (DELETE physically removes the row, UPDATE replaces in place). `true` = the C.3 write path

@@ -116,7 +116,7 @@ pub(crate) fn range(
     let upper = coerce(&args[1])?;
     // v7.39 (read01 rangetypes.c) — PG rejects misordered bounds
     // before canonicalization (int4range(5,1) errors, 22000).
-    if crate::conversions::range_bounds_misordered(&lower, &upper) {
+    if crate::conversions::range_bounds_misordered(kind, &lower, &upper) {
         return Err(EvalError::TypeMismatch {
             detail: "range lower bound must be less than or equal to \
                      range upper bound"

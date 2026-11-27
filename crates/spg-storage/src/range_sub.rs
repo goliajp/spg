@@ -18,6 +18,7 @@ pub enum RangeSub {
     Text,
     /// ordered byte by byte
     TextC,
+    /// ordered by the database's collation
     Varchar,
     Bytea,
     Date,
@@ -32,9 +33,11 @@ pub enum RangeSub {
     Oid,
     Name,
     Money,
+    /// ordered byte by byte
+    VarcharC,
 }
 
-const ALL: [RangeSub; 22] = [
+const ALL: [RangeSub; 23] = [
     RangeSub::Float8,
     RangeSub::Float4,
     RangeSub::Int2,
@@ -57,6 +60,7 @@ const ALL: [RangeSub; 22] = [
     RangeSub::Oid,
     RangeSub::Name,
     RangeSub::Money,
+    RangeSub::VarcharC,
 ];
 
 impl RangeSub {
@@ -86,7 +90,7 @@ impl RangeSub {
                 scale: 0,
             },
             Self::Text | Self::TextC => DataType::Text,
-            Self::Varchar => DataType::Varchar(0),
+            Self::Varchar | Self::VarcharC => DataType::Varchar(0),
             Self::Bytea => DataType::Bytes,
             Self::Date => DataType::Date,
             Self::Time => DataType::Time,
@@ -106,13 +110,17 @@ impl RangeSub {
     /// The subtype for a bound of type `ty`, a text one ordered byte by byte when `c`.
     #[must_use]
     pub fn of(ty: DataType, c: bool) -> Option<Self> {
-        let text = if c { Self::TextC } else { Self::Text };
-        (ALL.iter().copied())
+        let s = (ALL.iter().copied())
             .find(|s| {
                 core::mem::discriminant(&s.element()) == core::mem::discriminant(&ty)
-                    && !matches!(s, Self::Text | Self::TextC)
+                    && !matches!(s, Self::Text | Self::TextC | Self::VarcharC)
             })
-            .or_else(|| matches!(ty, DataType::Text).then_some(text))
+            .or_else(|| matches!(ty, DataType::Text).then_some(Self::Text))?;
+        Some(match (s, c) {
+            (Self::Text, true) => Self::TextC,
+            (Self::Varchar, true) => Self::VarcharC,
+            (s, _) => s,
+        })
     }
 }
 

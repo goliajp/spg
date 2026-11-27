@@ -4619,8 +4619,7 @@ impl Engine {
         // v7.39 (round 511) — `ctid`, PG's physical row identity. SPG had no
         // system columns at all: `SELECT ctid FROM t` answered "column
         // \"ctid\" does not exist", which takes out the dedup idiom every
-        // PG user knows — `DELETE … WHERE ctid NOT IN (SELECT min(ctid) …
-        // GROUP BY key)`.
+        // PG user knows — `DELETE … WHERE ctid NOT IN (SELECT min(ctid) … GROUP BY key)`.
         //
         // The value comes from the row's position, which the scan already
         // yields; the column is appended to the schema and the rows only
@@ -4691,8 +4690,7 @@ impl Engine {
         // COMPOSITE type resolves. Without it,
         // `json_populate_record(ROW(9,'base',7)::jr, …)` answered
         // `type "jr" does not exist` while the same cast answered on its
-        // own, and the `NULL::jr` spelling worked because a NULL needs no
-        // type to cast.
+        // own, and the `NULL::jr` spelling worked because a NULL needs no type to cast.
         let ctx = EvalContext::new(&empty_schema, None).with_catalog(self.active_catalog());
         let dummy_row = Row::new(alloc::vec::Vec::new());
         // `VARIADIC ARRAY[…]` passes the array
@@ -4942,8 +4940,7 @@ impl Engine {
             }
             "ts_debug" => {
                 let cols = shape("ts_debug");
-                // PG's one-arg form uses the session configuration; the
-                // two-arg form names one.
+                // PG's one-arg form uses the session configuration; the two-arg form names one.
                 let (config, text) = match (&arg0, args.get(1)) {
                     (Some(c), Some(t)) => {
                         let v = eval::eval_expr(t, &dummy_row, &ctx).map_err(EngineError::Eval)?;
@@ -5066,8 +5063,7 @@ impl Engine {
     ///
     /// The column NAMES come from the declared shape: `RETURNS TABLE(id int, v
     /// text)` names them, and a `SETOF <scalar>` yields a single column named
-    /// after the function — PG's rule, and what a bare `SELECT * FROM f()`
-    /// shows.
+    /// after the function — PG's rule, and what a bare `SELECT * FROM f()` shows.
     fn exec_setof_user_function(
         &self,
         name: &str,
@@ -10926,20 +10922,23 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
         // an inclusive one (`,5)` before `,5]`). The element-wise
         // `Array` key already compares exactly like that.
         Value::Range {
+            kind,
             lower,
             upper,
             lower_inc,
             upper_inc,
             empty,
-            ..
         } => {
+            let key = |v| {
+                crate::range_text::bound_key(*kind, v).map_or_else(|| value_to_order_key(v), Ok)
+            };
             let mut parts = alloc::vec![OrderKey::Int(i128::from(!*empty))];
             if !*empty {
                 match lower {
                     None => parts.push(OrderKey::Int(0)),
                     Some(v) => {
                         parts.push(OrderKey::Int(1));
-                        parts.push(value_to_order_key(v)?);
+                        parts.push(key(v)?);
                         parts.push(OrderKey::Int(i128::from(!*lower_inc)));
                     }
                 }
@@ -10947,7 +10946,7 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
                     None => parts.push(OrderKey::Int(2)),
                     Some(v) => {
                         parts.push(OrderKey::Int(1));
-                        parts.push(value_to_order_key(v)?);
+                        parts.push(key(v)?);
                         parts.push(OrderKey::Int(i128::from(*upper_inc)));
                     }
                 }

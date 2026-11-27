@@ -775,6 +775,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         let start_us = self.stat_window(sql);
         self.install_statement_names();
+        crate::range_text::set_database(self.active_catalog().db_collation());
         let saved = self.current_tx;
         self.current_tx = Some(IMPLICIT_TX);
         // v7.38 Epic P (panic isolation) — Slice 3: route this read-only prepared-SELECT hot path
@@ -1426,8 +1427,7 @@ impl Engine {
     }
 
     /// v7.38 Epic P (panic isolation) — simple-query path wrapper: run
-    /// [`Self::execute_inner_with_cancel`] behind the shared
-    /// [`Self::catch_stmt_panic`] firewall.
+    /// [`Self::execute_inner_with_cancel`] behind the shared [`Self::catch_stmt_panic`] firewall.
     #[cfg(feature = "std")]
     fn execute_inner_catching(
         &mut self,
@@ -1502,6 +1502,7 @@ impl Engine {
             core::mem::take(&mut self.row_redo_requested) && self.autocommit_logs_rows(&mut stmt);
         crate::stmt_sequences::clear();
         crate::stmt_large_objects::clear();
+        crate::range_text::set_database(self.active_catalog().db_collation());
         let result = self.execute_stmt_with_cancel(stmt, cancel);
         self.end_statement_locals();
         self.take_back_large_objects(result.is_err());
@@ -3263,8 +3264,7 @@ impl Engine {
     ///
     /// `table` is the relation as SQL writes it: `t` is looked for along
     /// the search path, `public.t` / `sa.t` name that schema's. The
-    /// notices `ON_ERROR ignore` raises are queued for
-    /// [`Self::take_notices`].
+    /// notices `ON_ERROR ignore` raises are queued for [`Self::take_notices`].
     ///
     /// # Errors
     /// The failing row's INSERT error propagates (after rollback).

@@ -746,13 +746,17 @@ pub(crate) fn range_element_type_name(kind: spg_storage::RangeKind) -> &'static 
 /// True when both bounds are present and lower sorts after upper —
 /// PG rejects the range before canonicalization.
 pub(crate) fn range_bounds_misordered(
+    kind: spg_storage::RangeKind,
     lower: &Option<Value<'static>>,
     upper: &Option<Value<'static>>,
 ) -> bool {
-    match (lower, upper) {
-        (Some(l), Some(u)) => crate::orderby::value_cmp(l, u) == core::cmp::Ordering::Greater,
-        _ => false,
-    }
+    let _text = crate::range_text::enter(kind);
+    let ord = match (lower, upper) {
+        (Some(Value::Text(l)), Some(Value::Text(u))) => crate::range_text::cmp(l, u),
+        (Some(l), Some(u)) => crate::orderby::value_cmp(l, u),
+        _ => return false,
+    };
+    ord == core::cmp::Ordering::Greater
 }
 
 pub(crate) fn parse_range_str(
@@ -781,7 +785,7 @@ pub(crate) fn parse_range_str(
     let (lower, upper) = (parse(lo_text)?, parse(up_text)?);
     // v7.39 (read01 rangetypes.c) — PG rejects misordered bounds before
     // canonicalization ('[3,1]'::int4range).
-    if range_bounds_misordered(&lower, &upper) {
+    if range_bounds_misordered(kind, &lower, &upper) {
         return Err(RangeParseError::Misordered);
     }
     // Canonicalize (discrete `[)` fold + infinite→exclusive) so text
@@ -3435,8 +3439,7 @@ pub(crate) fn regtype_oid_to_name(oid: i64) -> Option<&'static str> {
         // 97 answered `???`, which is what `format_type` returns for an
         // oid it does not recognise. A catalog that lists a type and a
         // renderer that cannot name it are the same catalog disagreeing
-        // with itself, and `\gdesc` showed it: `'(1,2)'::point`
-        // described as `???`.
+        // with itself, and `\gdesc` showed it: `'(1,2)'::point` described as `???`.
         24 => "regproc",
         // 9.0.0 — the type PostgreSQL stores a parsed expression in
         // (`pg_attrdef.adbin`, `pg_constraint.conbin`, `pg_index.indexprs`).
@@ -3472,8 +3475,7 @@ pub(crate) fn regtype_oid_to_name(oid: i64) -> Option<&'static str> {
         2283 => "anyelement",
         3220 => "pg_lsn",
         // 9.0.0 (S1) — `anycompatible`, the three-argument `lag` /
-        // `lead` return type. `pg_type` lists it, so `format_type` has
-        // to name it.
+        // `lead` return type. `pg_type` lists it, so `format_type` has to name it.
         5077 => "anycompatible",
         3831 => "anyrange",
         4451 => "int4multirange",
@@ -3579,8 +3581,7 @@ fn decode_array_elems(
     // v7.39 (round 325, V57) — PG's wording. This path used to answer
     // `cannot parse "abc" as an array: TEXT[] literal must be enclosed in
     // '{...}'` — SPG's own phrasing, naming TEXT[] even for an INT[]
-    // column, and differing from what the `::int[]` CAST path already
-    // said for the very same input.
+    // column, and differing from what the `::int[]` CAST path already said for the very same input.
     let raw = decode_text_array_literal(s).map_err(|_| {
         EngineError::Eval(EvalError::TypeMismatch {
             detail: malformed_array_literal(s),
@@ -3644,8 +3645,7 @@ fn coerce_untyped_value(
         // v7.39 (read01 round 55) — SPG stores a composite-typed column as
         // JSON (an object keyed by field name), so a real Composite value —
         // which is what `ROW(1,2)::pt` now produces — coerces into it. Before
-        // this the cast resolved but the INSERT died on "cannot coerce
-        // Composite(...) to Jsonb".
+        // this the cast resolved but the INSERT died on "cannot coerce Composite(...) to Jsonb".
         (Value::Composite(fields), DataType::Jsonb | DataType::Json) => {
             let mut obj = alloc::string::String::from("{");
             for (i, (name, val)) in fields.iter().enumerate() {

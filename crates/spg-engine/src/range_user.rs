@@ -77,7 +77,7 @@ pub(crate) fn parse_bound(raw: &str, sub: RangeSub) -> Option<Value<'static>> {
     let text = unquote(raw);
     if matches!(
         sub,
-        RangeSub::Text | RangeSub::TextC | RangeSub::Varchar | RangeSub::Name
+        RangeSub::Text | RangeSub::TextC | RangeSub::Varchar | RangeSub::VarcharC | RangeSub::Name
     ) {
         return Some(Value::text(text));
     }
