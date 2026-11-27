@@ -45,6 +45,11 @@ create schema vs3
 create table vs3.t (a int)	
 set search_path = vs3, public	
 select pg_table_is_visible('vs3.t'::regclass)	t
+select pg_table_is_visible('information_schema.tables'::regclass), pg_table_is_visible('information_schema.columns'::regclass)	f|f
+set search_path = information_schema, public	
+select pg_table_is_visible('information_schema.tables'::regclass)	t
+reset search_path	
+select count(*) from pg_class c where c.relnamespace = 'information_schema'::regnamespace and pg_table_is_visible(c.oid)	0
 "#;
 
 fn answer(e: &mut Engine, sql: &str) -> String {

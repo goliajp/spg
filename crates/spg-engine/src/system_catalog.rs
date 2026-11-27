@@ -3764,7 +3764,7 @@ pub(crate) fn synth_pg_class(
     }
     // The built-in relations, each in its own namespace (pg_catalog or information_schema), which
     // keeps them out of every listing of user relations, all of which filter on the namespace.
-    for r in builtin_relations::all(cat).filter(|r| wanted(r.oid)) {
+    for r in builtin_relations::all_where(cat, wanted) {
         let relnatts = r
             .columns
             .as_ref()
@@ -4295,8 +4295,8 @@ pub(crate) fn synth_pg_attribute(
     }
     // The built-in relations' own columns, read off what each publishes;
     // `attnotnull` follows its nullability, the rest is a plain column's.
-    for r in builtin_relations::all(cat) {
-        let Some(cols) = r.columns.filter(|_| wanted(r.oid)) else {
+    for r in builtin_relations::all_where(cat, wanted) {
+        let Some(cols) = r.columns else {
             continue;
         };
         for (i, col) in cols.iter().enumerate() {

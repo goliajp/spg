@@ -64,6 +64,11 @@ fn builtin_schema(func: &str, oid: i64, cat: &spg_storage::Catalog) -> Option<i6
     if in_pg_catalog {
         return Some(11);
     }
+    // information_schema's own relations, without building pg_class
+    let mut info = spg_sql::catalog_registry::INFORMATION_SCHEMA_RELATIONS.iter();
+    if func == "pg_table_is_visible" && info.any(|r| r.1 == oid) {
+        return Some(spg_sql::catalog_registry::INFORMATION_SCHEMA_OID);
+    }
     let roles = crate::role_directory::RoleDirectory::for_shape_only();
     let ((schema, rows), column) = match func {
         "pg_function_is_visible" => {

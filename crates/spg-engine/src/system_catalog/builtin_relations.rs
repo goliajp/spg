@@ -37,17 +37,28 @@ pub(super) struct BuiltinRelation {
 }
 
 pub(super) fn all(cat: &Catalog) -> impl Iterator<Item = BuiltinRelation> + '_ {
-    let catalogs = CATALOG_RELATIONS
-        .iter()
-        .map(|(name, oid, relkind, _)| BuiltinRelation {
-            name,
-            oid: *oid,
-            relkind,
-            namespace: 11,
-            columns: shape(name).map(alloc::borrow::Cow::Borrowed),
-        });
+    all_where(cat, |_| true)
+}
+
+/// Those of [`all`] whose oid `keep` takes, their columns worked out only for them.
+pub(super) fn all_where<'c>(
+    cat: &'c Catalog,
+    keep: impl Fn(i64) -> bool + Copy + 'c,
+) -> impl Iterator<Item = BuiltinRelation> + 'c {
+    let catalogs =
+        CATALOG_RELATIONS
+            .iter()
+            .filter(move |r| keep(r.1))
+            .map(|(name, oid, relkind, _)| BuiltinRelation {
+                name,
+                oid: *oid,
+                relkind,
+                namespace: 11,
+                columns: shape(name).map(alloc::borrow::Cow::Borrowed),
+            });
     let info = INFORMATION_SCHEMA_RELATIONS
         .iter()
+        .filter(move |r| keep(r.1))
         .map(|(name, oid, relkind)| BuiltinRelation {
             name,
             oid: *oid,
