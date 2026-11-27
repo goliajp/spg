@@ -17,6 +17,8 @@ mod lateral;
 mod outer_scope;
 pub(crate) mod params;
 mod qualified_star;
+mod srf_types;
+use srf_types::srf_column_type;
 mod routine_shape;
 pub(crate) mod series;
 mod set_types;
@@ -401,19 +403,6 @@ pub(crate) fn relation_columns(
     }
     // a system catalog; VALUES and the rest the executor synthesises have no shape to read here
     whole_row::catalog_columns(catalog, &t.name)
-}
-
-/// The type a set-returning function's single column carries, for the names this build knows.
-///
-/// v7.40.10 — one place, because Describe and the executor disagreeing
-/// about it is the failure being fixed, pointed the other way. Anything
-/// unknown is TEXT, which is what the SRFs outside this list return.
-fn srf_column_type(fname: &str) -> DataType {
-    match fname.to_ascii_lowercase().as_str() {
-        "generate_series" | "generate_subscripts" => DataType::BigInt,
-        "jsonb_array_elements" | "json_array_elements" => DataType::Json,
-        _ => DataType::Text,
-    }
 }
 
 /// What PG names an unaliased select item: the executor's own rule, so
@@ -1146,8 +1135,15 @@ pub(crate) fn describe_expr_in(
                 nullable: true,
             })
         }
-        // arr[lo:hi] — slice keeps the array type.
-        Expr::ArraySlice { target, .. } => describe_expr_in(target, schema_cols, cat),
+        // arr[lo:hi] keeps the array type; a catalog vector's is an ordinary array
+        Expr::ArraySlice { target, .. } => describe_expr_in(target, schema_cols, cat).map(|s| {
+            let ty = match s.ty {
+                DataType::OidVector => DataType::OidArray,
+                DataType::Int2Vector => DataType::SmallIntArray,
+                ty => ty,
+            };
+            ExprShape { ty, ..s }
+        }),
         // ARRAY[…] is the array of its first typed element's type
         Expr::Array(items) => {
             let elem = items
