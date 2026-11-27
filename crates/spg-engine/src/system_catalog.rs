@@ -3381,11 +3381,13 @@ fn pg_class_schema() -> Vec<ColumnSchema> {
     ]
 }
 
+/// `only`: just that relation's row.
 pub(crate) fn synth_pg_class(
     cat: &Catalog,
-    frozen_xid: i64,
+    (frozen_xid, only): (i64, Option<i64>),
     roles: &crate::role_directory::RoleDirectory,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    let wanted = |oid: i64| only.is_none_or(|o| o == oid);
     use spg_storage::PartitionRole;
     let schema = pg_class_schema();
     // v7.39 (round 541) — the six PG18 columns pg_class did not publish. `pg_dump`'s main relation
@@ -3423,6 +3425,9 @@ pub(crate) fn synth_pg_class(
         .collect();
     for stored in cat.table_names() {
         let this_oid = table_oid(cat, &stored);
+        if !wanted(this_oid) {
+            continue;
+        }
         // 9.0.0 (C8) — a relation another database owns is not listed here. It was, and `pg_dump`
         // read `pg_class` to decide what to lock, so a dump of one database answered `relation
         // "c8t" does not exist` on its own LOCK statement.
@@ -3554,7 +3559,7 @@ pub(crate) fn synth_pg_class(
         // name, and resolving by name handed BOTH of them the first one's oid: `pg_class` published
         // two rows under one oid, which stops `pg_dump` outright (`query returned 2 rows instead of
         // one`).
-        let Some(view_oid) = relation_oid(cat, stored) else {
+        let Some(view_oid) = relation_oid(cat, stored).filter(|o| wanted(*o)) else {
             continue;
         };
         let relnatts = i16::try_from(crate::describe::describe_view_key_columns(cat, stored).len())
@@ -3609,6 +3614,9 @@ pub(crate) fn synth_pg_class(
     // (typrelid in synth_pg_type and attrelid in synth_pg_attribute read the same).
     for (cname, def) in cat.composite_types_here() {
         let comp_oid = user_types::composite_relation_oid(cat, cname);
+        if !wanted(comp_oid) {
+            continue;
+        }
         let relnatts = i16::try_from(def.fields.len()).unwrap_or(0);
         rows.push(Row::new(alloc::vec![
             Value::BigInt(comp_oid),
@@ -3649,7 +3657,7 @@ pub(crate) fn synth_pg_class(
     // ORM use to learn an index's access method — came back empty. Index oids follow the SAME
     // sequence synth_pg_index_raw uses (from 100_000, tables in table_names() order, indices in
     // catalog order), so indexrelid and pg_class.oid agree.
-    for ci in catalog_indexes(cat) {
+    for ci in catalog_indexes(cat).into_iter().filter(|ci| wanted(ci.oid)) {
         {
             let idx_oid = ci.oid;
             let relnatts = i16::try_from(ci.columns.len()).unwrap_or(i16::MAX);
@@ -3719,7 +3727,7 @@ pub(crate) fn synth_pg_class(
         // name, and resolving by name handed BOTH of them the first one's oid: `pg_class` published
         // two rows under one oid, which stops `pg_dump` outright (`query returned 2 rows instead of
         // one`).
-        let Some(seq_oid) = relation_oid(cat, stored) else {
+        let Some(seq_oid) = relation_oid(cat, stored).filter(|o| wanted(*o)) else {
             continue;
         };
         rows.push(Row::new(alloc::vec![
@@ -3756,7 +3764,7 @@ pub(crate) fn synth_pg_class(
     }
     // The built-in relations, each in its own namespace (pg_catalog or information_schema), which
     // keeps them out of every listing of user relations, all of which filter on the namespace.
-    for r in builtin_relations::all(cat) {
+    for r in builtin_relations::all(cat).filter(|r| wanted(r.oid)) {
         let relnatts = r
             .columns
             .as_ref()
@@ -6862,8 +6870,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
 /// v7.17.0 Phase 3.P0-65 — synthesise `mysql.user`. MySQL admin
 /// queries (`SELECT user, host FROM mysql.user`) probe this at
 /// connect time to list accounts. SPG ships one row per
-/// UserStore entry plus a synthetic `root` superuser row for
-/// MySQL bootstrap compat.
+/// UserStore entry plus a synthetic `root` superuser row for MySQL bootstrap compat.
 pub(crate) fn synth_mysql_user(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("user", DataType::Text, false),
@@ -6924,8 +6931,7 @@ pub(crate) fn synth_mysql_db() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
 /// PG semantics: PK/UNIQUE rows list the constrained columns on
 /// their own table; FK rows list the columns of the REFERENCED
 /// table. (CHECK column extraction needs expression analysis —
-/// queued.) ORM relationship builders join this against
-/// table_constraints/key_column_usage.
+/// queued.) ORM relationship builders join this against table_constraints/key_column_usage.
 pub(crate) fn synth_info_constraint_column_usage(
     cat: &Catalog,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
@@ -7107,8 +7113,7 @@ pub(crate) fn synth_info_check_constraints(
 
 /// v7.37.17 — synthesise `information_schema.sequences`.
 /// SQLAlchemy's sequence reflection and pgAdmin's sequence browser
-/// read this; one row per catalog sequence with its declared
-/// bounds.
+/// read this; one row per catalog sequence with its declared bounds.
 pub(crate) fn synth_info_sequences(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("sequence_catalog", DataType::Text, false),
@@ -7158,8 +7163,7 @@ pub(crate) fn synth_info_sequences(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
 ///
 /// Measured on PostgreSQL 18.6 and MySQL 9.7.2: the two lists agree on
 /// the first nine, in that order, and MySQL adds three. So the rows are
-/// built once, in MySQL's order, and a PostgreSQL session is served the
-/// first nine.
+/// built once, in MySQL's order, and a PostgreSQL session is served the first nine.
 const KCU_PG_COLUMNS: usize = 9;
 
 pub(crate) fn synth_info_key_column_usage(
@@ -7225,8 +7229,7 @@ pub(crate) fn synth_info_key_column_usage(
                 let ordinal = (i + 1) as i32;
                 // Where the referenced column sits inside the PARENT's
                 // key, which is not necessarily where it sits in this
-                // FK's own column list when the two are written in a
-                // different order.
+                // FK's own column list when the two are written in a different order.
                 let in_unique = cat
                     .get_written(&fk.parent_table, true)
                     .and_then(|pt| {
@@ -7279,8 +7282,7 @@ pub(crate) fn synth_info_key_column_usage(
                     Value::text(tname.clone()),
                     Value::text(col_name_at(local)),
                     Value::Int(ordinal),
-                    // A key row is not a foreign key, and PG leaves
-                    // this NULL rather than 0.
+                    // A key row is not a foreign key, and PG leaves this NULL rather than 0.
                     Value::Null,
                     Value::Null,
                     Value::Null,
@@ -7351,8 +7353,7 @@ pub(crate) fn synth_info_referential_constraints(
                 .name
                 .clone()
                 .unwrap_or_else(|| pg_fk_conname(t, fk, &tname));
-            // The parent-side UNIQUE / PK constraint covering exactly the
-            // referenced columns.
+            // The parent-side UNIQUE / PK constraint covering exactly the referenced columns.
             let unique_name: Value<'static> = cat
                 .get_written(&fk.parent_table, true)
                 .and_then(|pt| {
@@ -7400,8 +7401,7 @@ pub(crate) fn synth_info_referential_constraints(
 }
 
 /// v7.17.0 Phase 3.P0-64 — synthesise `information_schema.STATISTICS`.
-/// One row per (index × column) — admin tools walk this to
-/// surface index-cardinality estimates.
+/// One row per (index × column) — admin tools walk this to surface index-cardinality estimates.
 pub(crate) fn synth_info_statistics(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("table_name", DataType::Text, false),
@@ -7806,8 +7806,7 @@ pub(crate) fn synth_pg_constraint(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
         }
         // v7.37 U6 — NOT NULL constraints (contype 'n', PG 18). PG
         // materialises one row per NOT NULL column, named
-        // `<table>_<col>_not_null`, including columns made NOT NULL
-        // implicitly by a PRIMARY KEY.
+        // `<table>_<col>_not_null`, including columns made NOT NULL implicitly by a PRIMARY KEY.
         let pk_cols: alloc::collections::BTreeSet<usize> = t
             .schema()
             .uniqueness_constraints
@@ -8018,8 +8017,7 @@ pub(crate) fn synth_pg_database(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
 /// missing. SPG records three role attributes (superuser, inherit,
 /// canlogin); it ACCEPTS the rest of PG's options and does not store
 /// them, so it reports what it will actually enforce. A superuser
-/// bypasses every one of those checks, which is why PG reports them
-/// true for one.
+/// bypasses every one of those checks, which is why PG reports them true for one.
 ///
 /// rolpassword reads `********` for everybody, as PG's does — the view
 /// exists so that the hash does NOT leave the catalog.
@@ -8216,8 +8214,7 @@ pub(crate) fn synth_pg_authid(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'s
     let schema = pg_authid_schema();
     // pg_roles positions: 0 rolname, 1 rolsuper, 2 rolinherit,
     // 3 rolcreaterole, 4 rolcreatedb, 5 rolcanlogin, 6 rolreplication,
-    // 7 rolconnlimit, 8 rolpassword, 9 rolvaliduntil, 10 rolbypassrls,
-    // 12 oid.
+    // 7 rolconnlimit, 8 rolpassword, 9 rolvaliduntil, 10 rolbypassrls, 12 oid.
     let (_, roles) = synth_pg_roles(engine);
     let rows = roles
         .into_iter()
@@ -8289,8 +8286,7 @@ pub(crate) fn synth_pg_group(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'st
 }
 
 /// `pg_shadow` — pg_user's columns, for the login roles, with the
-/// password column PG reserves for superusers. Masked here; see
-/// synth_pg_authid.
+/// password column PG reserves for superusers. Masked here; see synth_pg_authid.
 pub(crate) fn synth_pg_shadow(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     synth_pg_user(engine)
 }

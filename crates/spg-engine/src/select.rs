@@ -870,9 +870,10 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_class" => {
+                    let frozen = i64::try_from(self.vacuum_oldest_active()).unwrap_or(i64::MAX);
                     let (schema, rows) = synth_pg_class(
                         self.active_catalog(),
-                        i64::try_from(self.vacuum_oldest_active()).unwrap_or(i64::MAX),
+                        (frozen, self.one_relation_of(stmt, (view, "oid"))),
                         &crate::role_directory::RoleDirectory::of(self),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -4598,8 +4599,7 @@ impl Engine {
         }
         // `try_spill_sorted_scan` is not hooked up: correct, but slower than
         // PG's external merge because it collects the answer. Its streaming
-        // twin `try_spill_sorted_stream` is hooked, in
-        // `try_exec_joined_streaming`.
+        // twin `try_spill_sorted_stream` is hooked, in `try_exec_joined_streaming`.
         let primary = &from.primary;
         // v7.39 (round 244) — a sequence is selectable as a one-row relation
         // in PG (`SELECT last_value FROM seq` — psql's \d and several ORMs
@@ -4614,8 +4614,7 @@ impl Engine {
                 name: primary.name.clone(),
             })?;
         let schema_cols = &table.schema().columns;
-        // The qualifier accepted on column refs is the alias (if any) else the
-        // bare table name.
+        // The qualifier accepted on column refs is the alias (if any) else the bare table name.
         let alias = primary.alias.as_deref().unwrap_or(primary.name.as_str());
         // v7.39 (round 511) — `ctid`, PG's physical row identity. SPG had no
         // system columns at all: `SELECT ctid FROM t` answered "column

@@ -1,7 +1,8 @@
 //! A query of `pg_attribute` that asks for one relation's columns
 //! (`WHERE attrelid = 'e'::regclass`, how psql and drivers ask) has only
-//! that relation's rows built: building every relation's cost such a
-//! query some 32 million instructions. The WHERE still runs, so the rows
+//! that relation's rows built, and one of `pg_class` for one relation
+//! (`WHERE c.oid = …`) only its row: building every relation's cost
+//! such a query some 32 million instructions. The WHERE still runs, so the rows
 //! left out are only ones it refuses, whichever side of a join the view
 //! is on.
 

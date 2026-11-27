@@ -1695,17 +1695,21 @@ fn apply_builtin_arms(
         | ids::pg_ts_template_is_visible => match args.first() {
             Some(Value::Null) | None => Ok(Value::Null),
             Some(v) => {
-                let oid = match v {
-                    Value::Int(n) => i64::from(*n),
-                    Value::BigInt(n) => *n,
-                    // A regclass / regproc VALUE only exists because the cast that made it resolved
-                    // the name, so the object is there whether or not this engine's oid tables know
-                    // the number — which is what made a first cut answer NULL for
-                    // `pg_table_is_visible('pg_class'::regclass)`. Same for a resolved name
-                    // rendered as text (regconfig et al.).
+                // A regclass / regproc VALUE only exists because the cast that made it resolved
+                // the name, so the object is there whether or not this engine's oid tables know
+                // the number (`pg_table_is_visible('pg_class'::regclass)`); its oid still says
+                // whether that object is on the path. Same for a resolved name rendered as text.
+                let (oid, resolved) = match v {
+                    Value::Int(n) => (i64::from(*n), false),
+                    Value::BigInt(n) => (*n, false),
+                    Value::RegClass(n, _)
+                    | Value::RegProc(n, _)
+                    | Value::RegType(n, _)
+                    | Value::Reg(_, n, _) => (*n, true),
                     _ => return Ok(Value::Bool(true)),
                 };
-                Ok(visibility::is_visible(name, oid, ctx).map_or(Value::Null, Value::Bool))
+                let unknown = if resolved { Value::Bool(true) } else { Value::Null };
+                Ok(visibility::is_visible(name, oid, ctx).map_or(unknown, Value::Bool))
             }
         },
         ids::pg_relation_is_publishable => Ok(match (ctx.catalog, oid_arg(args.first())) {
@@ -6928,8 +6932,7 @@ fn apply_builtin_arms(
             let (y, m, _d) = super::civil_from_days(days);
             match name {
                 "quarter" => Ok(Value::Int(((m - 1) / 3 + 1) as i32)),
-                // MySQL TO_DAYS counts from year 0:
-                // to_days('1970-01-01') = 719528.
+                // MySQL TO_DAYS counts from year 0: to_days('1970-01-01') = 719528.
                 "to_days" => Ok(Value::BigInt(i64::from(days) + 719_528)),
                 // v7.39 (round 378) — YEARWEEK(date [, mode]) honours the
                 // mode and always uses the "with year" reckoning (a leading
@@ -8019,8 +8022,7 @@ fn apply_builtin_arms(
         // v7.37.17 (17.6 siblings) — object identifier text
         // conversion. `to_regclass_text` and `regclass_to_text`
         // both accept an OID or regclass and return the text form.
-        // SPG uses table names as regclass keys, so the round-trip
-        // is trivial when input is TEXT.
+        // SPG uses table names as regclass keys, so the round-trip is trivial when input is TEXT.
         ids::regclass_to_text | ids::regnamespace_to_text | ids::regrole_to_text
         | ids::regtype_to_text | ids::regoper_to_text | ids::regoperator_to_text
         | ids::regproc_to_text | ids::regprocedure_to_text => {
@@ -8042,8 +8044,7 @@ fn apply_builtin_arms(
         }
         // v7.37.17 (17.6 siblings) — XML surface stubs. Real XML
         // support (xmlparse/xmlelement/xmlserialize/xpath) threads
-        // with the xml2/xml crate epic; scalar surface accept-then-
-        // NULL preserves parse-through.
+        // with the xml2/xml crate epic; scalar surface accept-then-NULL preserves parse-through.
         ids::xmlcomment => {
             // `xmlcomment(text)` wraps text in <!-- --> and returns
             // it as an xml value. Trivial to implement without a
@@ -8073,8 +8074,7 @@ fn apply_builtin_arms(
         // of a text-form XML fragment. SPG doesn't ship a real
         // XML parser yet — use a defensive heuristic that returns
         // true only when the input is empty or looks like XML
-        // (starts with '<'). Real xml crate integration is queued
-        // with the XML epic.
+        // (starts with '<'). Real xml crate integration is queued with the XML epic.
         ids::xml_is_well_formed
         | ids::xml_is_well_formed_document
         | ids::xml_is_well_formed_content => {
@@ -8227,8 +8227,7 @@ fn apply_builtin_arms(
         // handled parent; keep alt name too).
         // v7.37.17 (17.6 siblings) — PG 16+ pg_input_is_valid(
         // text, type_name) probes whether a text value can be
-        // parsed as the given type. Real implementation attempts
-        // the cast and reports success.
+        // parsed as the given type. Real implementation attempts the cast and reports success.
         ids::pg_input_is_valid => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_input_is_valid"), types: arg_type_list(args) });

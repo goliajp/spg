@@ -74,7 +74,10 @@ fn builtin_schema(func: &str, oid: i64, cat: &spg_storage::Catalog) -> Option<i6
             )
         }
         "pg_type_is_visible" => (sc::synth_pg_type(cat, &roles), "typnamespace"),
-        "pg_table_is_visible" => (sc::synth_pg_class(cat, 0, &roles), "relnamespace"),
+        "pg_table_is_visible" => (
+            sc::synth_pg_class(cat, (0, Some(oid)), &roles),
+            "relnamespace",
+        ),
         "pg_operator_is_visible" => (sc::synth_pg_operator(cat, &roles), "oprnamespace"),
         "pg_opclass_is_visible" => (sc::synth_pg_opclass(cat), "opcnamespace"),
         "pg_opfamily_is_visible" => (sc::synth_pg_opfamily(cat), "opfnamespace"),
