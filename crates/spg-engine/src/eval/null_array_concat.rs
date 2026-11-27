@@ -26,6 +26,34 @@ fn empty(t: DataType) -> Result<Value<'static>, EvalError> {
         .map_err(crate::plpgsql::errors::engine_to_eval)
 }
 
+/// A cast to a row type, `record` or a composite type: `Some(true)` for
+/// an array of one.
+fn row_type(e: &Expr, ctx: &EvalContext<'_>) -> Option<bool> {
+    let Expr::Cast {
+        target: spg_sql::ast::CastTarget::Named(n),
+        ..
+    } = e
+    else {
+        return None;
+    };
+    let row = |name: &str| {
+        name.eq_ignore_ascii_case("record")
+            || ctx.catalog.is_some_and(|cat| {
+                cat.user_type_key(name)
+                    .is_some_and(|k| cat.composite_types().contains_key(&k))
+            })
+    };
+    // the parser writes `t[]` as `t_array`
+    if row(n) {
+        return Some(false);
+    }
+    n.strip_suffix("_array").filter(|b| row(b)).map(|_| true)
+}
+
+fn null_row(e: &Expr, ctx: &EvalContext<'_>) -> bool {
+    row_type(e, ctx) == Some(false)
+}
+
 /// Whether `lhs || rhs` names an array on either side, which the value
 /// rules alone cannot finish when the other operand is NULL.
 pub(crate) fn involves_array(lhs: &Expr, rhs: &Expr, ctx: &EvalContext<'_>) -> bool {
@@ -43,6 +71,25 @@ pub(super) fn concat(
 ) -> Option<Result<Value<'static>, EvalError>> {
     if !(l.is_null() || r.is_null()) {
         return None;
+    }
+    // an array of rows takes a NULL row as an element; its type is not one
+    // `declared` can name
+    let with = super::binop::array_concat::with_element;
+    match (l, r) {
+        (Value::RecordArray(_), Value::Null) if null_row(rhs, ctx) => {
+            return with(l, r, false).map(Ok);
+        }
+        (Value::Null, Value::RecordArray(_)) if null_row(lhs, ctx) => {
+            return with(r, l, true).map(Ok);
+        }
+        // a NULL array of rows is an empty one
+        (Value::Null, Value::Null)
+            if (row_type(lhs, ctx) == Some(true) && row_type(rhs, ctx) == Some(false))
+                || (row_type(lhs, ctx) == Some(false) && row_type(rhs, ctx) == Some(true)) =>
+        {
+            return Some(Ok(Value::RecordArray(alloc::vec![Value::Null])));
+        }
+        _ => {}
     }
     let (lt, rt) = (declared(lhs, ctx)?, declared(rhs, ctx)?);
     let call = |f: &str, args: [Value<'static>; 2]| super::functions::apply_function(f, &args, ctx);

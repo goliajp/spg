@@ -1134,13 +1134,13 @@ pub(crate) fn run(
                     return crate::collate::is_supported(written)
                         .then(|| alloc::string::String::from(written));
                 }
-                // A bare column key carries its collation; an expression
-                // produces a new value and has none, the same limit
-                // `min`/`max` has over an expression argument.
-                let Expr::Column(c) = &o.expr else {
-                    return None;
+                // a column key carries its collation; any other, a whole row
+                // included, the database's, as PostgreSQL gives a key none declares
+                let column = match &o.expr {
+                    Expr::Column(c) => schema_col(schema_cols, c),
+                    _ => None,
                 };
-                schema_col(schema_cols, c)
+                column
                     .and_then(crate::collate::column_implicit_collation)
                     .or_else(|| db_collation.map(alloc::string::String::from))
                     .filter(|n| crate::collate::is_supported(n))
@@ -3947,8 +3947,7 @@ fn accumulate_groups(
         // path above), then the original eval loop runs unchanged.
         let row_materialised = row.as_row();
         let row: &Row<'static> = &row_materialised;
-        // a key holding a correlated subquery is evaluated per row, as an
-        // aggregate's argument is
+        // a key holding a correlated subquery is evaluated per row, as an aggregate's argument is
         let group_vals: Vec<Value<'static>> = group_exprs
             .iter()
             .map(|g| match correlated_eval {
@@ -4055,8 +4054,7 @@ fn accumulate_groups(
             // before they reach the accumulator. NULLs flow through
             // (each aggregate's own NULL rule applies; PG also
             // treats NULL as a single distinct value for array_agg).
-            // v7.37.x — single-Text fast path same shape as the
-            // bound/slow paths above.
+            // v7.37.x — single-Text fast path same shape as the bound/slow paths above.
             if spec.distinct {
                 // v7.37.x (docker-fair DISTA) — single-family fast
                 // paths skip encode_key for Text/BigInt/Int.
@@ -4096,8 +4094,7 @@ fn accumulate_groups(
 }
 
 /// (2a) Build the synthetic per-group schema: `__grp_0..K` then
-/// `__agg_0..N`. Group types are probed from the first row; aggregate
-/// types from each spec.
+/// `__agg_0..N`. Group types are probed from the first row; aggregate types from each spec.
 fn build_synth_schema(
     rows: AggRows<'_>,
     group_exprs: &[Expr],
@@ -4207,8 +4204,7 @@ fn cmp_order_keys(
         // coercion turns folding back off for that key alone.
         let fold = mysql && !crate::eval::is_binary_coerced(&o.expr);
         // v7.38.18 — the key's declared collation, so the sort inside an
-        // aggregate orders a collated column the way the statement's own
-        // ORDER BY orders it.
+        // aggregate orders a collated column the way the statement's own ORDER BY orders it.
         let coll = order_collations.get(k).and_then(Option::as_deref);
         let cmp = crate::orderby::order_by_value_cmp_coll(
             o.desc,
@@ -4341,8 +4337,7 @@ fn finalize_synth_rows(
                 continue;
             }
             // v7.24 (round-16 A) — order the collected items per the
-            // aggregate-internal ORDER BY before finalize consumes
-            // them.
+            // aggregate-internal ORDER BY before finalize consumes them.
             let st_sorted;
             let kw = agg_specs[i].order_by.len();
             let st_final: &AggState = if kw > 0 && st.item_keys.len() == st.items.len() * kw {
@@ -4426,8 +4421,7 @@ fn finalize_synth_rows(
             } else {
                 json_oid::finalized(&agg_specs[i], st_final, &ctx)?
             };
-            // the static type keeps the zone a runtime timestamptz array
-            // does not carry
+            // the static type keeps the zone a runtime timestamptz array does not carry
             let ty = synth_schema.get(group_len + i).map(|c| c.ty);
             crate::array_stack::null_refused(
                 &agg_specs[i].name,
@@ -4542,8 +4536,7 @@ fn project_groups(
 ) -> Result<Projection, EvalError> {
     // Rewrite the user's SELECT items + ORDER BY to reference synthetic
     // columns. After rewriting, every remaining `Expr::Column` must
-    // resolve against the synthetic schema (i.e. must have been a GROUP
-    // BY expression).
+    // resolve against the synthetic schema (i.e. must have been a GROUP BY expression).
     let columns: Vec<ColumnSchema> = stmt
         .items
         .iter()
@@ -4559,8 +4552,7 @@ fn project_groups(
                     .clone()
                     .unwrap_or_else(|| crate::select::default_output_name(expr, mysql));
                 // the collation travels with the type from the synth schema,
-                // or the column claims `Binary` and `DISTINCT … GROUP BY`
-                // stops folding
+                // or the column claims `Binary` and `DISTINCT … GROUP BY` stops folding
                 let mut col = ColumnSchema::new(
                     name,
                     agg_or_group_type(&rewritten, synth_schema, catalog),
@@ -4744,8 +4736,7 @@ fn project_groups(
             // exist`, because this projection evaluates each item scalarly and
             // there is exactly one row per group to put it in. PG answers two
             // rows, both carrying the same count — and the shape that matters
-            // most is `unnest(array_agg(x))`, where the SRF's ARGUMENT is the
-            // aggregate.
+            // most is `unnest(array_agg(x))`, where the SRF's ARGUMENT is the aggregate.
             //
             // Several SRFs in one list expand in LOCKSTEP with the shorter
             // padded to NULL, which is round 67's rule for every other path.
@@ -7932,10 +7923,18 @@ fn extreme_cmp_in(
     {
         return ord;
     }
-    if let (Value::Text(x), Value::Text(y), Some(c)) = (a, b, collation)
-        && let Some(ord) = crate::collate::compare(c, x, y)
-    {
-        return ord;
+    match (a, b, collation) {
+        (Value::Text(x), Value::Text(y), Some(c))
+            if let Some(ord) = crate::collate::compare(c, x, y) =>
+        {
+            return ord;
+        }
+        (Value::Composite(x), Value::Composite(y), Some(c))
+            if c != crate::collate_derive::ABSENT =>
+        {
+            return crate::record_compare::fields_order_under(c, x, y);
+        }
+        _ => {}
     }
     // v7.39 (round 412) — MIN / MAX over text under the MySQL default
     // collation compares by the folded form (case- and accent-insensitive,

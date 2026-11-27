@@ -965,6 +965,7 @@ mod e2e_real_type_round269;
 mod e2e_record_array_casts_920;
 mod e2e_record_columns_920;
 mod e2e_record_expand_920;
+mod e2e_record_order_collation_920;
 mod e2e_record_type_round285;
 mod e2e_recorded_divergences_round522;
 mod e2e_recursive_cte_round598;

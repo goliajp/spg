@@ -73,8 +73,7 @@ pub(crate) fn value_cmp_with(
         return if desc { ord.reverse() } else { ord };
     }
     // A RECORD's fields carry the collation too — PostgreSQL compares
-    // each field under its own, and a whole-row key is the shape that
-    // reaches here.
+    // each field under its own, and a whole-row key is the shape that reaches here.
     if let (Some(c), Value::Composite(x), Value::Composite(y)) = (collation, a, b) {
         let ord = crate::record_compare::fields_order(x, y, |xv, yv| match (xv, yv) {
             (Value::Text(p), Value::Text(q)) => c.compare(p.as_ref(), q.as_ref()),
@@ -94,12 +93,18 @@ pub(crate) fn order_by_value_cmp_coll(
     mysql: bool,
     collation: Option<&str>,
 ) -> core::cmp::Ordering {
-    if let (Value::Text(x), Value::Text(y), Some(c)) = (a, b, collation)
-        && let Some(ord) = crate::collate::compare(c, x, y)
-    {
-        return if desc { ord.reverse() } else { ord };
+    let ord = match (a, b, collation) {
+        (Value::Text(x), Value::Text(y), Some(c)) => crate::collate::compare(c, x, y),
+        (Value::Composite(x), Value::Composite(y), Some(c)) => {
+            Some(crate::record_compare::fields_order_under(c, x, y))
+        }
+        _ => None,
+    };
+    match ord {
+        Some(ord) if desc => ord.reverse(),
+        Some(ord) => ord,
+        None => order_by_value_cmp_raw(desc, nulls_first, a, b, mysql),
     }
-    order_by_value_cmp_raw(desc, nulls_first, a, b, mysql)
 }
 
 fn order_by_value_cmp_raw(
@@ -112,8 +117,7 @@ fn order_by_value_cmp_raw(
     use core::cmp::Ordering;
     // v7.39 (round 403) — MySQL treats NULL as the SMALLEST value, so its
     // default is NULLS FIRST for ASC / NULLS LAST for DESC; PG's default is
-    // the reverse (NULLS LAST for ASC / FIRST for DESC). An explicit
-    // NULLS FIRST/LAST still wins.
+    // the reverse (NULLS LAST for ASC / FIRST for DESC). An explicit NULLS FIRST/LAST still wins.
     let nf = nulls_first.unwrap_or(if mysql { !desc } else { desc });
 
     match (matches!(a, Value::Null), matches!(b, Value::Null)) {
@@ -149,8 +153,7 @@ fn order_by_value_cmp_raw(
 
 /// v7.38 (read01, T3.C3) — order a pair when a NUMERIC beyond i128 is involved,
 /// via exact BigNumeric comparison; `None` when neither side is big (the finite
-/// comparators handle those). Shared by the ORDER BY / aggregate / min-max
-/// comparators.
+/// comparators handle those). Shared by the ORDER BY / aggregate / min-max comparators.
 pub(crate) fn numeric_bignum_cmp(a: &Value, b: &Value) -> Option<core::cmp::Ordering> {
     if !matches!(a, Value::NumericBig(_)) && !matches!(b, Value::NumericBig(_)) {
         return None;
@@ -159,8 +162,7 @@ pub(crate) fn numeric_bignum_cmp(a: &Value, b: &Value) -> Option<core::cmp::Orde
 }
 
 /// The canonical key of an integer or a numeric in any form, which orders
-/// and equates as PostgreSQL does: `1 = 1.0`, and `-Infinity < finite <
-/// Infinity < NaN`.
+/// and equates as PostgreSQL does: `1 = 1.0`, and `-Infinity < finite < Infinity < NaN`.
 pub(crate) fn exact_numeric_key(v: &Value) -> Option<spg_storage::NumericKey> {
     use spg_storage::NumericKey as K;
     Some(match v {
@@ -204,8 +206,7 @@ mod str_cmp_prefix_first_tests {
 
     /// The only property that matters: it answers what `str` answers.
     /// Checked over pairs that exercise every branch -- decided inside
-    /// the bounded loop, decided by the length after an equal prefix,
-    /// and equal.
+    /// the bounded loop, decided by the length after an equal prefix, and equal.
     #[test]
     fn it_agrees_with_str_ord_everywhere() {
         let mut corpus: Vec<String> = Vec::new();
@@ -221,8 +222,7 @@ mod str_cmp_prefix_first_tests {
             "\u{7f}",
             "é",
             "日本語",
-            // Equal for longer than the loop looks, then differing --
-            // the case the tail exists for.
+            // Equal for longer than the loop looks, then differing -- the case the tail exists for.
             "0123456789abcdefX",
             "0123456789abcdefY",
             "0123456789abcdef",
@@ -247,8 +247,7 @@ mod str_cmp_prefix_first_tests {
 
     /// A byte past the loop's window still decides, and the byte that
     /// decides is compared as a BYTE -- `'~'` (0x7e) is above `'_'`
-    /// (0x5f), which a char-wise or case-folding comparison would not
-    /// give.
+    /// (0x5f), which a char-wise or case-folding comparison would not give.
     #[test]
     fn the_window_does_not_truncate_the_answer() {
         let a = "0123456789abcdefg_";

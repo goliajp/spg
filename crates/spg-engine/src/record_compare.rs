@@ -86,6 +86,22 @@ pub(crate) fn fields_order(
         .unwrap_or_else(|| x.len().cmp(&y.len()))
 }
 
+/// Two records ordered with each text field under `collation`, as their
+/// fields carry the database's or their own.
+pub(crate) fn fields_order_under(
+    collation: &str,
+    x: &[(String, Value<'static>)],
+    y: &[(String, Value<'static>)],
+) -> Ordering {
+    let plain = crate::orderby::value_cmp;
+    fields_order(x, y, |a, b| match (a, b) {
+        (Value::Text(p), Value::Text(q)) => {
+            crate::collate::compare(collation, p, q).unwrap_or_else(|| plain(a, b))
+        }
+        _ => plain(a, b),
+    })
+}
+
 /// The order of two records, their field types `ta` and `tb` where an
 /// expression declares them.
 fn records(
