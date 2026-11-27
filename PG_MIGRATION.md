@@ -23,7 +23,7 @@ compatibility second.**
 | Replace a PG server with another network DB | `spg-server` + Docker | ✅ libpq / psql / pgx / JDBC / ODBC via PG-wire |
 | Replace SQLite with a Rust-native embedded DB | `spg-embedded` crate | ❌ no network — Rust API only |
 | Get vector / kNN without pgvector + PG | either | ✅ pgvector-flavoured (`<->`, `<#>`, `<=>`) |
-| Multi-writer OLTP / triggers / stored procs | **Stay on PG** | n/a — these are explicit non-goals (axiom A7). FKs land in v7.6. |
+| Multi-master replication | **Stay on PG** | n/a — an explicit non-goal (axiom A7) |
 
 The rest of this doc backs each row with specifics.
 
@@ -66,7 +66,7 @@ The rest of this doc backs each row with specifics.
 |---|---|---|
 | **Where it runs** | Daemon process (Docker / systemd / bare binary) | Inside your Rust binary |
 | **Network protocols** | SPG native wire on 5544, PG-wire on `SPG_PG_ADDR` (commonly 5432) | None — Rust function calls only |
-| **Concurrent clients** | Many (single-writer engine, multi-reader RwLock) | Many (v7.18 — `Arc<RwLock<Database>>` + per-statement snapshot routing via `spg-sqlx`; concurrent SELECTs fan out, writes serialise — see § Concurrency model below) |
+| **Concurrent clients** | Many; transactions write concurrently (9.2.0), with PostgreSQL 18's row waits and conflict errors | Many (v7.18 — `Arc<RwLock<Database>>` + per-statement snapshot routing via `spg-sqlx`; concurrent SELECTs fan out, writes serialise — see § Concurrency model below) |
 | **Persistence** | Auto: WAL + manifest + cold-tier files | Auto via `Database::open_path(p)` — same on-disk layout |
 | **Crash recovery** | WAL replay on boot | WAL replay on `open_path` |
 | **Replication** | Logical (`CREATE PUBLICATION` / `CREATE SUBSCRIPTION`) + binary (MAGIC_V2) | n/a — out of scope |
@@ -314,31 +314,20 @@ full reference matrix follows in the next section.
 - pgvector `USING ivfflat` accepted as alias for `USING hnsw`;
   pgvector opclass `vector_cosine_ops` recognised (v7.11.3)
 
-**Needs a small schema-side change** (the change itself is
-mechanical; the rewrite list under your `pg_dump` output is
-short):
-
-- `RIGHT JOIN` / `FULL OUTER JOIN` → rewrite as `LEFT JOIN`
-- `INTERSECT` / `EXCEPT` → application-level set ops
-- `UUID` column → `TEXT(36)` with the same string format
-- `SMALLINT[]` / `BOOLEAN[]` / `NUMERIC[]` → `INT[]` /
-  `BIGINT[]` / `TEXT[]` (you keep the operator surface
-  identically)
-- `CHECK` constraints → enforce at the application layer or
-  via a BEFORE trigger that runs `RAISE EXCEPTION` (v7.12.6)
+`RIGHT JOIN` / `FULL OUTER JOIN`, `INTERSECT` / `EXCEPT`, `UUID`
+columns, `SMALLINT[]` / `BOOLEAN[]` / `NUMERIC[]` and
+multi-dimensional arrays, `CHECK` constraints, row-level security,
+`pg_hba.conf` rules (`SPG_HBA_FILE`), cursors and partial Execute
+all load and run as on PostgreSQL; earlier releases asked for a
+rewrite of each.
 
 **Genuine carve-outs** — if your schema reaches for these,
 you're not on the SPG migration path today. See §A7 below
 for the reasoning:
 
-- Row-Level Security (`RLS`)
-- Multi-writer MVCC (concurrent unrelated writers without
-  app-level partition)
-- `pg_hba.conf`-style auth rules
-- `pg_catalog.*` system catalog parity (use
-  `SHOW TABLES` / `spg_table_ddl` instead)
-- Server-side cursor / partial Execute
-- Multi-dimensional arrays
+- Multi-master replication
+- Some `pg_catalog` rows and columns still differ from
+  PostgreSQL 18
 
 If your schema mixes drop-ins with one or two carve-outs,
 the typical answer is "run SPG for the drop-in tables + keep
@@ -562,7 +551,7 @@ clean_text` runs end-to-end.
 |---|---|---|
 | `BEGIN` / `COMMIT` / `ROLLBACK` | ✅ | |
 | `SAVEPOINT name` / `ROLLBACK TO SAVEPOINT` / `RELEASE` | ✅ | |
-| `BEGIN ISOLATION LEVEL …` | ⚠️ | Parses; SPG is single-writer so isolation is effectively SERIALIZABLE |
+| `BEGIN ISOLATION LEVEL …` | ✅ | READ COMMITTED and REPEATABLE READ as on PostgreSQL; SERIALIZABLE checks reads at table granularity, so it refuses some transactions PostgreSQL would let through and none it would refuse |
 | `SET TRANSACTION READ ONLY` | ⚠️ | Parses; SPG enforces via the read-lock fast path |
 | `SET` / `RESET` session variables | ⚠️ | Limited set (search_path, application_name) accepted; ignored if unknown |
 
@@ -685,11 +674,13 @@ v8 / v9 plan. If you need any of them, **stay on PG**.
 
 | Won't do | Why | Workaround |
 |---|---|---|
-| Row-Level Security | Multi-tenant via process isolation (one SPG instance per tenant) | `docker compose` with N services |
-| Multi-writer MVCC | Single-writer is the core architectural choice (powers group commit + zero-cost catalog clone) | Read replicas via logical replication |
 | Multi-master | A3 | Single primary + read replicas |
-| `pg_hba.conf` auth | One password per role | SCRAM with cleartext-disabled |
-| `pg_catalog.*` parity | Different metadata model | `SHOW TABLES` / `spg_table_ddl` |
+
+> **9.2.0 update — A7 narrowed again.** Row-level security,
+> `pg_hba.conf` rules (`SPG_HBA_FILE`) and concurrent writers have
+> shipped and left this table. Most of `pg_catalog` is present;
+> the rows and columns that still differ are being closed release
+> by release rather than carved out.
 
 ---
 

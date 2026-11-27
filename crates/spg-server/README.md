@@ -1,6 +1,6 @@
 # spg-server
 
-Single-writer SQL daemon. PG-wire compatible (psql, libpq, pgx,
+SQL daemon. PG-wire compatible (psql, libpq, pgx,
 JDBC, ODBC clients connect as-is) plus a self-built tight wire
 protocol for SPG-native clients. Zero external dependencies
 (no `tokio`, no `serde`, no proc-macros).
@@ -16,10 +16,11 @@ psql -h 127.0.0.1 -U bench bench
   connect without code changes. Auth is SCRAM-SHA-256;
   prepared statements, extended-query protocol, COPY FROM /
   COPY TO all work. `pg_dump`s import via `psql -f`.
-- **Single-writer architecture.** No MVCC, no isolation-level
-  matrix, no deadlocks. Writes serialize through one path,
-  reads share a read lock. Group commit + WAL `fsync` per
-  batch instead of per statement.
+- **Concurrent writers (9.2.0).** Transactions write at the
+  same time; a second writer of a row waits for the first, and
+  deadlocks and conflicting writes fail as on PostgreSQL 18.
+  Group commit + WAL `fsync` per batch instead of per
+  statement.
 - **Built-in vector search.** `VECTOR(N)` with HNSW indexes
   and pgvector ops (`<->`, `<#>`, `<=>`). No separate
   extension to install.
@@ -94,8 +95,8 @@ adds:
 - **Authentication**: SCRAM-SHA-256 over PG-wire.
   `CREATE USER` / `DROP USER`, role-based access (ReadOnly,
   ReadWrite, Admin).
-- **Concurrency**: many connections, one writer; reads
-  parallelize. Per-connection prepared-statement cache.
+- **Concurrency**: many connections, writing and reading at
+  the same time. Per-connection prepared-statement cache.
 - **Replication**: logical replication via the
   publication / subscription pair. Cold-segment forwarding
   on top of WAL streaming so a follower catches up without
