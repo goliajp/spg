@@ -5,7 +5,7 @@
 //! r180 pinned three embedded shapes (autocommit RETURNING, writable
 //! CTE, prepared RETURNING); this widens the net to the same 11-shape
 //! surface the server matrix covers, plus prepared variants — one
-//! database, every shape written, one simulated crash (`mem::forget`
+//! database, every shape written, one simulated crash (`simulate_crash`
 //! skips Drop's checkpoint), one reopen, per-shape audits against the
 //! pre-crash acked state. Any future embedded WAL-gate regression in
 //! any shape fails by name.
@@ -199,7 +199,7 @@ fn embedded_dml_crash_matrix() {
             let got = db.query(verify).unwrap().len();
             assert_eq!(got, *expect, "[{ctx}] PRE-CRASH mismatch for {verify:?}");
         }
-        std::mem::forget(db); // simulated crash — skip Drop's checkpoint
+        db.simulate_crash(); // simulated crash — skip Drop's checkpoint
     }
     Database::force_unlock(&db_path).unwrap();
 

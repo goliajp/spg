@@ -85,8 +85,7 @@ pub use spg_storage::{ColumnSchema, DataType, Value, ValueOwned};
 /// Hand off to [`Database::execute_prepared`] / [`Database::query_prepared`]
 /// with a `&[Value]` slice carrying the bind parameters (PG-style
 /// `$1`, `$2`, … positional). Cheap to `Clone`; the underlying AST
-/// is shared by handle copies and cloned per bind call by the
-/// engine's executor.
+/// is shared by handle copies and cloned per bind call by the engine's executor.
 ///
 /// The handle holds a snapshot of the AST at prepare time. If
 /// the engine's plan cache evicts the entry between prepare and
@@ -139,6 +138,7 @@ use std::thread::{self, JoinHandle};
 
 mod checkpoint_worker;
 mod control;
+mod crash;
 mod tx_log;
 use checkpoint_worker::CheckpointWorker;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

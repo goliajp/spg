@@ -61,7 +61,7 @@ fn big_text_survives_crash_and_wal_replay() {
             big_body(1_048_576)
         ))
         .unwrap();
-        std::mem::forget(db); // SIGKILL shape — exactly the 7.22
+        db.simulate_crash(); // SIGKILL shape — exactly the 7.22
         // victim state: WAL has the row, no
         // snapshot was ever written.
     }

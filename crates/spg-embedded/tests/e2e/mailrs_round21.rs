@@ -61,7 +61,7 @@ fn big_bytea_and_text_array_survive_crash_replay() {
             "INSERT INTO t VALUES (1, decode('{b64}', 'base64'), ARRAY['{big_uri}', 'small'])"
         ))
         .unwrap();
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&db_path).unwrap();
     let mut db = Database::open_path(&db_path).unwrap();

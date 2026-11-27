@@ -1,7 +1,7 @@
 //! S0 — empirical baseline for WAL-replay cost (root cause A of the
 //! crash-recovery P0, `crash-recovery-lock-replay-design-2026-06-16.md`).
 //!
-//! `mem::forget(db)` skips Drop's checkpoint, leaving N uncheckpointed
+//! `db.simulate_crash()` skips Drop's checkpoint, leaving N uncheckpointed
 //! single-row INSERT records in the WAL (the realistic auto-commit replay
 //! shape); reopening times the replay against an M-row base snapshot.
 //!
@@ -79,7 +79,7 @@ fn replay_time(label: &str, base: usize, appended: usize, fat: bool) {
             };
             db.execute(&format!("INSERT INTO t VALUES {v}")).unwrap();
         }
-        std::mem::forget(db); // skip Drop checkpoint → N records stay in WAL
+        db.simulate_crash(); // skip Drop checkpoint → N records stay in WAL
     }
     Database::force_unlock(&db_path).unwrap();
     let t = Instant::now();

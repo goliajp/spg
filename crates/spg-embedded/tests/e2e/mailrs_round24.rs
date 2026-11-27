@@ -84,7 +84,7 @@ fn round24_prepared_on_conflict_no_op_survives_crash_replay() {
         db.execute("INSERT INTO t (a, b) VALUES ('p', 'q')")
             .unwrap();
         // Step 3 — non-graceful exit.
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&db_path).unwrap();
     // Step 4 — reopen. The replayed upsert must be the same legal
@@ -137,7 +137,7 @@ fn round24_prepared_on_conflict_do_update_survives_crash_replay() {
             .unwrap();
         db.execute_prepared(&stmt, &[Value::text("x"), Value::text("new")])
             .unwrap();
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&db_path).unwrap();
     let mut db = Database::open_path(&db_path).expect("round-24: DO UPDATE replay must not brick");
@@ -164,7 +164,7 @@ fn round24_unappliable_wal_record_quarantines_instead_of_bricking() {
             .unwrap();
         db.execute("INSERT INTO t (a, b) VALUES ('x', 'y')")
             .unwrap();
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&db_path).unwrap();
     // Splice in what a ≤7.30.0 prepared upsert left behind — a bare

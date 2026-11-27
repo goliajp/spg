@@ -140,7 +140,7 @@ fn a_crash_leaves_what_the_transaction_left() {
                 }
             }
             let live = ints(&mut db);
-            std::mem::forget(db);
+            db.simulate_crash();
             Database::force_unlock(&path).unwrap();
             let again = ints(&mut Database::open_path(&path).unwrap());
             if live != *want || again != *want {
@@ -170,7 +170,7 @@ fn a_commit_that_fails_keeps_nothing() {
     db.execute("COMMIT").unwrap_err();
     db.execute("INSERT INTO t VALUES (2)").unwrap();
     assert_eq!(ints(&mut db), [2]);
-    std::mem::forget(db);
+    db.simulate_crash();
     Database::force_unlock(&path).unwrap();
     assert_eq!(ints(&mut Database::open_path(&path).unwrap()), [2]);
 }
@@ -203,7 +203,7 @@ fn a_row_named_by_a_cursor_is_replayed() {
     db.execute("SELECT 1").unwrap_err();
     db.execute("ROLLBACK").unwrap();
     assert_eq!(ints(&mut db), [1, 20]);
-    std::mem::forget(db);
+    db.simulate_crash();
     Database::force_unlock(&path).unwrap();
     assert_eq!(ints(&mut Database::open_path(&path).unwrap()), [1, 20]);
 }

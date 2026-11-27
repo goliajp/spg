@@ -114,13 +114,13 @@ fn reopen_recovers_lsn_watermark() {
         db.execute("CREATE TABLE t (id INT NOT NULL)").unwrap();
         db.execute("INSERT INTO t VALUES (1)").unwrap();
         db.execute("INSERT INTO t VALUES (2)").unwrap();
-        // Skip Drop's checkpoint to keep the WAL alive — mem::forget
+        // Skip Drop's checkpoint to keep the WAL alive — simulate_crash
         // also leaks the file lock, so we force_unlock below to let
         // a second session open the same path.
         let bytes = read_wal_chunks(&db_path);
         let recs = parse_wal_records(&bytes).unwrap();
         let max = recs.iter().filter_map(|r| r.commit_lsn).max().unwrap();
-        std::mem::forget(db);
+        db.simulate_crash();
         max
     };
     Database::force_unlock(&db_path).unwrap();
@@ -135,7 +135,7 @@ fn reopen_recovers_lsn_watermark() {
         post_max > first_max_lsn,
         "second-session max LSN {post_max} must exceed first-session max {first_max_lsn}"
     );
-    std::mem::forget(db);
+    db.simulate_crash();
     Database::force_unlock(&db_path).ok();
 }
 
@@ -169,7 +169,7 @@ fn v3_records_still_load_for_backward_compat() {
     db.execute("INSERT INTO t VALUES (1)").unwrap();
     let rows = db.query("SELECT COUNT(*) FROM t").unwrap();
     assert_eq!(rows.len(), 1);
-    std::mem::forget(db);
+    db.simulate_crash();
 
     // Inspect: the WAL now contains the v3 prefix (migrated by
     // open_path into wal_dir/0000…wal) + a new record from the
@@ -290,7 +290,7 @@ fn mixed_v3_v4_wal_replays_in_order() {
     let mut db = Database::open_path(&db_path).unwrap();
     db.execute("INSERT INTO t VALUES (1)").unwrap();
     db.execute("INSERT INTO t VALUES (2)").unwrap();
-    std::mem::forget(db);
+    db.simulate_crash();
     Database::force_unlock(&db_path).unwrap();
 
     // Reopen and confirm both rows survive — proves the v3
@@ -303,6 +303,6 @@ fn mixed_v3_v4_wal_replays_in_order() {
         other => panic!("unexpected: {other:?}"),
     };
     assert_eq!(count, 2);
-    std::mem::forget(db);
+    db.simulate_crash();
     Database::force_unlock(&db_path).ok();
 }

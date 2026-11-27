@@ -168,7 +168,7 @@ fn text_array_bind_with_quote_survives_wal_replay() {
     // v7.21 polish — the WAL's bind-final render wraps TEXT[] values
     // in a single-quoted PG external form; an element containing a
     // quote must double it or the replayed SQL is unparseable.
-    // mem::forget skips Drop's checkpoint so recovery genuinely
+    // simulate_crash skips Drop's checkpoint so recovery genuinely
     // comes from WAL replay, not the snapshot.
     let dir = Scratch::new("wal-textarray-quote");
     let path = dir.child("db");
@@ -185,7 +185,7 @@ fn text_array_bind_with_quote_survives_wal_replay() {
             ],
         )
         .unwrap();
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&path).unwrap();
     let mut db = Database::open_path(&path).unwrap();

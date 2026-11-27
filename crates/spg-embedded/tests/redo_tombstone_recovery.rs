@@ -9,7 +9,7 @@
 //! the tombstone ride ONE `drain_redo` run. This binary proves the harder
 //! FULL path: an autocommit DELETE / UPDATE persists a `0x13` ROW_REDO
 //! record (`encode_v6_row_redo` via `wal_after_ok`), the process "crashes"
-//! before the next checkpoint (`mem::forget` skips Drop's checkpoint), and
+//! before the next checkpoint (`simulate_crash` skips Drop's checkpoint), and
 //! a fresh reopen replays the WAL. Because each autocommit statement is a
 //! SEPARATE `0x13` record, the INSERT tombstone-target RowIds and the
 //! DELETE/UPDATE tombstone RowIds resolve across DISTINCT `apply_redo`
@@ -29,7 +29,7 @@
 //! DELETE/UPDATE survives a real crash+replay UNCHANGED — the tombstoned
 //! row does NOT resurrect. Each test also asserts the recovered state is
 //! byte-faithful to the pre-crash in-process gate-on state (captured before
-//! `mem::forget`), which is a stronger claim than a hardcoded expectation
+//! `simulate_crash`), which is a stronger claim than a hardcoded expectation
 //! and stays valid if the orthogonal count(*) gap below is later closed.
 //!
 //! ORTHOGONAL GAP (NOT a durability defect — reproduces in-process without
@@ -132,7 +132,7 @@ fn gate_on_delete_tombstone_survives_real_crash_recovery() {
             "gate-on in-process: id=2 is hidden from the visible set"
         );
 
-        std::mem::forget(db); // simulate crash before the next checkpoint
+        db.simulate_crash(); // simulate crash before the next checkpoint
     }
     Database::force_unlock(&db_path).unwrap();
 
@@ -185,7 +185,7 @@ fn gate_off_delete_matches_gate_on_after_recovery() {
         db.execute("CREATE TABLE t (id INT)").unwrap();
         db.execute("INSERT INTO t VALUES (1), (2), (3)").unwrap();
         db.execute("DELETE FROM t WHERE id = 2").unwrap();
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&db_path).unwrap();
 
@@ -239,7 +239,7 @@ fn gate_on_update_supersede_survives_real_crash_recovery() {
         );
         assert_eq!(pre_ids, vec![1, 2, 3], "in-process: three visible rows");
 
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&db_path).unwrap();
 

@@ -9,7 +9,7 @@
 //!     CTE never reached the WAL on the autocommit path NOR the
 //!     in-tx statement buffer;
 //!   * the prepared path shared the CommandOk-only gate.
-//! Crash simulation: `mem::forget(db)` skips Drop's checkpoint, so
+//! Crash simulation: `db.simulate_crash()` skips Drop's checkpoint, so
 //! recovery must come from the WAL alone.
 
 mod common;
@@ -46,7 +46,7 @@ fn autocommit_returning_survives_crash() {
             .unwrap();
         db.execute("DELETE FROM t WHERE id = 3 RETURNING id")
             .unwrap();
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&db_path).unwrap();
     let mut db = Database::open_path(&db_path).unwrap();
@@ -79,7 +79,7 @@ fn writable_cte_survives_crash_autocommit_and_tx() {
             .unwrap();
         db.execute("COMMIT").unwrap();
         assert_eq!(count(&mut db, "SELECT id FROM t"), 4);
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&db_path).unwrap();
     let mut db = Database::open_path(&db_path).unwrap();
@@ -105,7 +105,7 @@ fn prepared_returning_survives_crash() {
             db.execute_prepared(&stmt, &[spg_storage::Value::Int(i)])
                 .unwrap();
         }
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&db_path).unwrap();
     let mut db = Database::open_path(&db_path).unwrap();

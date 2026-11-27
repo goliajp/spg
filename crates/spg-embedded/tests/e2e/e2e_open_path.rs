@@ -79,9 +79,9 @@ fn writes_recoverable_when_drop_is_skipped() {
         // `forget` — Drop never runs → no final checkpoint.
         // The WAL+fsync after each `execute()` is the only
         // durability guarantee.
-        std::mem::forget(db);
+        db.simulate_crash();
     }
-    // mem::forget leaks the advisory file lock; clear it the way
+    // simulate_crash leaves the advisory file lock; clear it the way
     // a post-crash operator would so the reopen isn't refused.
     Database::force_unlock(&db_path).unwrap();
     let mut db = Database::open_path(&db_path).unwrap();

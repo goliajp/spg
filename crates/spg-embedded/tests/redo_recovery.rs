@@ -35,7 +35,7 @@ fn row_redo_survives_simulated_crash() {
     let db_path = dir.join("spg.db");
 
     // Session 1: DDL (logged as SQL) + DML (logged as 0x13 redo), then a
-    // simulated crash — mem::forget skips Drop's checkpoint, so the WAL
+    // simulated crash — simulate_crash skips Drop's checkpoint, so the WAL
     // alone (no snapshot of these writes) must rebuild the state.
     {
         let mut db = Database::open_path(&db_path).unwrap();
@@ -45,7 +45,7 @@ fn row_redo_survives_simulated_crash() {
             .unwrap();
         db.execute("UPDATE t SET v = 'B' WHERE id = 2").unwrap();
         db.execute("DELETE FROM t WHERE id = 1").unwrap();
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     Database::force_unlock(&db_path).unwrap();
 

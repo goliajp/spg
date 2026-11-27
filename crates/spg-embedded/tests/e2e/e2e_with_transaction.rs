@@ -127,7 +127,7 @@ fn rolled_back_transaction_stays_rolled_back_after_reopen() {
 fn committed_transaction_survives_process_crash() {
     // Counterpart of the rollback test: a COMMITted transaction must
     // be durable the moment commit returns — not only after a
-    // graceful Drop/checkpoint. `mem::forget` skips Drop, simulating
+    // graceful Drop/checkpoint. `simulate_crash` skips Drop, simulating
     // SIGKILL; the reopen must replay the committed writes from WAL.
     let dir = std::env::temp_dir().join("spg-tests").join(format!(
         "spg-embed-tx-crash-{}",
@@ -141,7 +141,7 @@ fn committed_transaction_survives_process_crash() {
         db.execute("BEGIN").unwrap();
         db.execute("INSERT INTO t VALUES (1)").unwrap();
         db.execute("COMMIT").unwrap();
-        std::mem::forget(db); // crash: no Drop, no checkpoint
+        db.simulate_crash(); // crash: no Drop, no checkpoint
     }
     // The leaked lock names a live pid (ours); clear it the way an
     // operator would.
@@ -174,7 +174,7 @@ fn savepoint_rollback_shapes_the_replayed_transaction() {
         db.execute("ROLLBACK TO SAVEPOINT s1").unwrap();
         db.execute("INSERT INTO t VALUES (3, 'kept')").unwrap();
         db.execute("COMMIT").unwrap();
-        std::mem::forget(db); // crash — recovery must come from WAL
+        db.simulate_crash(); // crash — recovery must come from WAL
     }
     Database::force_unlock(&db_path).unwrap();
     let mut db = Database::open_path(&db_path).unwrap();

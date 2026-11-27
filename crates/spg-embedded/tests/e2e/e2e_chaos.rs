@@ -79,8 +79,8 @@ fn reopen_after_truncated_wal_tail_drops_partial_record() {
     db.execute("CREATE TABLE t (id INT NOT NULL)").unwrap();
     db.execute("INSERT INTO t VALUES (1)").unwrap();
     db.execute("INSERT INTO t VALUES (2)").unwrap();
-    std::mem::forget(db);
-    // mem::forget leaks the advisory file lock — clear it so the
+    db.simulate_crash();
+    // simulate_crash leaves the advisory file lock — clear it so the
     // reopen below doesn't refuse the "crashed" DB.
     Database::force_unlock(&p).unwrap();
 

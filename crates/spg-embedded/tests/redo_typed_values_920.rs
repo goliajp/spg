@@ -55,7 +55,7 @@ fn a_value_with_no_tag_of_its_own_comes_back_from_the_log() {
             }
             assert_eq!(text(&mut db, read), format!("{shown} {shown}"), "{ty}");
             // a crash: no snapshot on the way out
-            std::mem::forget(db);
+            db.simulate_crash();
         }
         Database::force_unlock(&path).unwrap();
         let mut db = Database::open_path(&path).unwrap();

@@ -111,7 +111,7 @@ fn a_new_database_keeps_its_numbers_through_a_crash() {
         }
         let before = oids(&mut db);
         // a crash: no snapshot on the way out
-        std::mem::forget(db);
+        db.simulate_crash();
         before
     };
     Database::force_unlock(dir.join("d.spgdb")).unwrap();

@@ -53,7 +53,7 @@ fn revert_to_seq_one_keeps_only_first_statement() {
         db.execute("INSERT INTO t VALUES (2)").unwrap();
         db.execute("INSERT INTO t VALUES (3)").unwrap();
         // Skip the Drop checkpoint so the WAL survives.
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     let out = dir.join("restored.db");
     // Apply only the first record (CREATE TABLE).
@@ -79,7 +79,7 @@ fn revert_to_seq_zero_yields_empty_catalog() {
         db.set_checkpoint_threshold_bytes(u64::MAX);
         db.execute("CREATE TABLE t (id INT NOT NULL)").unwrap();
         db.execute("INSERT INTO t VALUES (1)").unwrap();
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     let out = dir.join("restored.db");
     let applied = revert_wal_to_seq(&wal_path, 0, &out).unwrap();
@@ -107,7 +107,7 @@ fn revert_to_seq_apply_all_when_budget_exceeds_records() {
         for i in 0..5 {
             db.execute(&format!("INSERT INTO t VALUES ({i})")).unwrap();
         }
-        std::mem::forget(db);
+        db.simulate_crash();
     }
     let out = dir.join("restored.db");
     let applied = revert_wal_to_seq(&wal_path, 1_000, &out).unwrap();
