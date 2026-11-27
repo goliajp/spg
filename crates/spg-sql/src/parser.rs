@@ -741,6 +741,7 @@ mod constraint_collate;
 mod conversion;
 mod create_database;
 mod current_of;
+mod explain_flags;
 pub use current_of::{CURRENT_OF, current_of};
 mod declare_cursor;
 mod default_privileges;
@@ -2009,7 +2010,7 @@ impl Parser {
                 let mut timing_off = false;
                 let mut settings = false;
                 let mut wal = false;
-                let mut summary_off = false;
+                let (mut summary_off, mut verbose) = (false, false);
                 let mut format = crate::ast::ExplainFormat::Text;
                 // v6.8.3 + v7.37.7 — `EXPLAIN (option [, option…])` syntax accepts SUGGEST + COSTS
                 // ON|OFF. Multiple options are comma-separated. Booleans default to ON when the
@@ -2034,95 +2035,23 @@ impl Parser {
                             // plain `COSTS` is a no-op. `COSTS OFF` flips. `ON` lexes to
                             // `Token::On` (reserved keyword in JOIN ... ON contexts); accept it
                             // alongside the bare Ident form so the grammar matches PG verbatim.
-                            let value = match self.peek().clone() {
-                                Token::On => {
-                                    self.advance();
-                                    true
-                                }
-                                Token::Ident(v) | Token::QuotedIdent(v)
-                                    if v.eq_ignore_ascii_case("off") =>
-                                {
-                                    self.advance();
-                                    false
-                                }
-                                Token::Ident(v) | Token::QuotedIdent(v)
-                                    if v.eq_ignore_ascii_case("true") =>
-                                {
-                                    self.advance();
-                                    true
-                                }
-                                _ => true,
-                            };
+                            let value = self.explain_flag();
                             costs_off = !value;
                         } else if opt.eq_ignore_ascii_case("analyze")
                             || opt.eq_ignore_ascii_case("analyse")
                         {
                             // v7.37.22 — `EXPLAIN (ANALYZE [ON|OFF]) <S>`.
                             // Same default-ON rule as ANALYZE keyword form.
-                            let value = match self.peek().clone() {
-                                Token::On => {
-                                    self.advance();
-                                    true
-                                }
-                                Token::Ident(v) | Token::QuotedIdent(v)
-                                    if v.eq_ignore_ascii_case("off") =>
-                                {
-                                    self.advance();
-                                    false
-                                }
-                                Token::Ident(v) | Token::QuotedIdent(v)
-                                    if v.eq_ignore_ascii_case("true") =>
-                                {
-                                    self.advance();
-                                    true
-                                }
-                                _ => true,
-                            };
+                            let value = self.explain_flag();
                             analyze = value;
                         } else if opt.eq_ignore_ascii_case("buffers") {
                             // v7.37.22 — `BUFFERS [ON|OFF]`.
-                            let value = match self.peek().clone() {
-                                Token::On => {
-                                    self.advance();
-                                    true
-                                }
-                                Token::Ident(v) | Token::QuotedIdent(v)
-                                    if v.eq_ignore_ascii_case("off") =>
-                                {
-                                    self.advance();
-                                    false
-                                }
-                                Token::Ident(v) | Token::QuotedIdent(v)
-                                    if v.eq_ignore_ascii_case("true") =>
-                                {
-                                    self.advance();
-                                    true
-                                }
-                                _ => true,
-                            };
+                            let value = self.explain_flag();
                             buffers = value;
                         } else if opt.eq_ignore_ascii_case("timing") {
                             // v7.37.22 — `TIMING [ON|OFF]`. OFF strips
                             // the measured wall-clock annotation.
-                            let value = match self.peek().clone() {
-                                Token::On => {
-                                    self.advance();
-                                    true
-                                }
-                                Token::Ident(v) | Token::QuotedIdent(v)
-                                    if v.eq_ignore_ascii_case("off") =>
-                                {
-                                    self.advance();
-                                    false
-                                }
-                                Token::Ident(v) | Token::QuotedIdent(v)
-                                    if v.eq_ignore_ascii_case("true") =>
-                                {
-                                    self.advance();
-                                    true
-                                }
-                                _ => true,
-                            };
+                            let value = self.explain_flag();
                             timing_off = !value;
                         } else if opt.eq_ignore_ascii_case("settings") {
                             settings = true;
@@ -2131,29 +2060,11 @@ impl Parser {
                         } else if opt.eq_ignore_ascii_case("summary") {
                             // v7.39 (round 227) — `SUMMARY [ON|OFF]` really gates the trailing
                             // Planning/Execution Time lines now (was accept-and-no-op).
-                            let value = match self.peek().clone() {
-                                Token::On => {
-                                    self.advance();
-                                    true
-                                }
-                                Token::Ident(v) | Token::QuotedIdent(v)
-                                    if v.eq_ignore_ascii_case("off") =>
-                                {
-                                    self.advance();
-                                    false
-                                }
-                                Token::Ident(v) | Token::QuotedIdent(v)
-                                    if v.eq_ignore_ascii_case("true") =>
-                                {
-                                    self.advance();
-                                    true
-                                }
-                                _ => true,
-                            };
+                            let value = self.explain_flag();
                             summary_off = !value;
-                        } else if opt.eq_ignore_ascii_case("verbose")
-                            || opt.eq_ignore_ascii_case("format")
-                        {
+                        } else if opt.eq_ignore_ascii_case("verbose") {
+                            verbose = self.explain_flag();
+                        } else if opt.eq_ignore_ascii_case("format") {
                             // v7.37.22 — accept-but-no-op the remaining PG options so EXPLAIN-using
                             // clients (pgAdmin / DataGrip) don't see syntax errors. FORMAT takes a
                             // value (text / json / yaml / xml); skip the next token if it's an
@@ -2174,18 +2085,6 @@ impl Parser {
                                             )));
                                         }
                                     };
-                                }
-                            } else {
-                                // VERBOSE / SUMMARY take optional ON/OFF; consume if present.
-                                if matches!(self.peek(), Token::On) {
-                                    self.advance();
-                                } else if let Token::Ident(v) | Token::QuotedIdent(v) =
-                                    self.peek().clone()
-                                    && (v.eq_ignore_ascii_case("off")
-                                        || v.eq_ignore_ascii_case("true"))
-                                {
-                                    self.advance();
-                                    let _ = v;
                                 }
                             }
                         } else {
@@ -2212,6 +2111,7 @@ impl Parser {
                     self.advance();
                     analyze = true;
                 }
+                verbose |= self.explain_verbose_word();
                 // v7.39 (round 224) — the body may open with WITH (CTEs); route through the same
                 // CTE-then-SELECT path the top-level WITH statement uses. v7.39 (round 225) — DML
                 // bodies parse too (PG explains INSERT / UPDATE / DELETE).
@@ -2253,6 +2153,7 @@ impl Parser {
                     wal,
                     summary_off,
                     format,
+                    verbose,
                 }))
             }
             Token::Create => self.parse_create_stmt(),

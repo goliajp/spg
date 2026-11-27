@@ -1803,6 +1803,8 @@ pub struct ExplainStatement {
     /// PG-compatible just enough for dashboards that parse those
     /// container shapes (pgAdmin's JSON path picker, etc.).
     pub format: ExplainFormat,
+    /// `EXPLAIN VERBOSE` / `(VERBOSE)`.
+    pub verbose: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
