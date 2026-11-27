@@ -826,9 +826,8 @@ impl Engine {
         // `WHERE pid = pg_backend_pid()` is how a monitor leaves itself
         // out; the temp engine answers it for the connection asking.
         // And the locks of the server, not of this private copy.
-        temp.observed = Some(alloc::sync::Arc::clone(
-            self.observed.as_ref().unwrap_or(&self.shared),
-        ));
+        let home = self.observed.as_ref().map_or(&self.shared, |(s, _)| s);
+        temp.observed = Some((alloc::sync::Arc::clone(home), self.observed_session()));
         temp.world.meta_views_materialised = true;
         temp.exec_select_cancel(stmt, cancel)
     }

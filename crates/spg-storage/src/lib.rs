@@ -129,6 +129,8 @@ pub mod snapshot;
 mod table;
 pub mod trgm;
 pub mod vacuum;
+mod xact_scans;
+pub use xact_scans::{ScanTally, merge_scan_tally, peek_scan_tally, take_scan_tally};
 
 pub use self::bloom::{BloomError, BloomFilter};
 // the on-disk codec is `codec`'s; its primitives stay crate-visible for
@@ -3396,8 +3398,7 @@ pub struct CompactReport {
     pub merged_rows: usize,
     /// `Σ source.num_rows − merged_rows`. Rows present in source
     /// segment payloads but unreferenced by any live BTree
-    /// `Cold` locator — DELETE'd-but-still-frozen rows that
-    /// compaction GC'd during the merge.
+    /// `Cold` locator — DELETE'd-but-still-frozen rows that compaction GC'd during the merge.
     pub deleted_rows_pruned: usize,
     /// `Σ source.bytes() − merged.bytes()`. Estimate of on-disk
     /// space the merge will reclaim once the source segment files
@@ -3411,8 +3412,7 @@ pub enum IndexKind {
     /// `BTreeMap<IndexKey, Vec<usize>>` — `Index::clone` is now an `Arc`
     /// bump regardless of index size, so `Catalog::clone` inside the
     /// v4.34 auto-commit wrap stays O(1) even for tables with secondary
-    /// indices (the case that bottlenecked v4.39 at 1M rows in the
-    /// sweep).
+    /// indices (the case that bottlenecked v4.39 at 1M rows in the sweep).
     ///
     /// v5.1: value type widened from `Vec<usize>` to `Vec<RowLocator>` so
     /// a single key can point to a mix of hot-tier rows (`RowLocator::Hot`,

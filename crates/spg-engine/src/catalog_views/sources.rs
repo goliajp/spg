@@ -82,10 +82,22 @@ pub(super) const SOURCES: &[(&str, &str, &str)] = &[
         "relid,indexrelid,schemaname,relname,indexrelname",
         "{sys_indexes}",
     ),
+    // read from the session's own counts, as PostgreSQL defines it
     (
         "pg_stat_xact_user_tables",
-        "relid,schemaname,relname",
-        "SELECT relid, schemaname, relname FROM pg_stat_user_tables",
+        "*",
+        "SELECT u.relid, u.schemaname, u.relname, pg_stat_get_xact_numscans(u.relid) AS seq_scan, \
+         pg_stat_get_xact_tuples_returned(u.relid) AS seq_tup_read, \
+         (SELECT sum(pg_stat_get_xact_numscans(i.indexrelid))::bigint FROM pg_index i \
+         WHERE i.indrelid = u.relid) AS idx_scan, \
+         (SELECT sum(pg_stat_get_xact_tuples_fetched(i.indexrelid))::bigint FROM pg_index i \
+         WHERE i.indrelid = u.relid) + pg_stat_get_xact_tuples_fetched(u.relid) AS idx_tup_fetch, \
+         pg_stat_get_xact_tuples_inserted(u.relid) AS n_tup_ins, \
+         pg_stat_get_xact_tuples_updated(u.relid) AS n_tup_upd, \
+         pg_stat_get_xact_tuples_deleted(u.relid) AS n_tup_del, \
+         pg_stat_get_xact_tuples_hot_updated(u.relid) AS n_tup_hot_upd, \
+         pg_stat_get_xact_tuples_newpage_updated(u.relid) AS n_tup_newpage_upd \
+         FROM pg_stat_user_tables u",
     ),
     (
         "pg_stat_xact_sys_tables",

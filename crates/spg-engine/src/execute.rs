@@ -294,7 +294,9 @@ impl Engine {
     /// The wire layers open it per protocol message; the engine's own
     /// entry points open it for callers that embed the engine.
     pub fn begin_statement(&self) -> crate::clock::StatementClock {
-        crate::clock::StatementClock::begin(self.clock)
+        let clock = crate::clock::StatementClock::begin(self.clock);
+        self.xact_idle();
+        clock
     }
 
     /// 9.2.0 — begin a statement whose clock reading is `micros` (the
@@ -482,32 +484,6 @@ impl Engine {
             );
         }
         by_functions
-    }
-
-    /// v7.39 (round 192) — bump the engine-side per-table DML
-    /// counters (pg_stat_user_tables n_tup_*). Non-transactional by
-    /// design, like PG's stats collector.
-    pub(crate) fn note_table_write(&mut self, table: &str, ins: u64, upd: u64, del: u64) {
-        // counted under the table's catalog key, which names its schema and database
-        let cat = self.active_catalog();
-        let key = cat.get(table).map_or_else(
-            || alloc::string::String::from(table),
-            |t| t.schema().name.clone(),
-        );
-        let mut writes = self.shared.table_write_stats.lock();
-        let e = writes.entry(key.clone()).or_insert((0, 0, 0));
-        e.0 = e.0.saturating_add(ins);
-        e.1 = e.1.saturating_add(upd);
-        e.2 = e.2.saturating_add(del);
-        // the two "since" counters autovacuum and autoanalyze are judged on
-        let mut maintenance = self.shared.table_maintenance_stats.lock();
-        let m = maintenance.entry(key).or_default();
-        m.mod_since_analyze = m
-            .mod_since_analyze
-            .saturating_add(ins)
-            .saturating_add(upd)
-            .saturating_add(del);
-        m.ins_since_vacuum = m.ins_since_vacuum.saturating_add(ins);
     }
 
     /// 9.0.5 — a VACUUM over `table` finished, `auto` the daemon's, counted apart as on PG.

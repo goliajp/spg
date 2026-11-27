@@ -61,7 +61,14 @@ impl crate::Engine {
     /// The server's shared state as this handle observes it: its own, or,
     /// for the engine a catalog query runs in, the one it was made from.
     pub(crate) fn observed_shared(&self) -> &Shared {
-        self.observed.as_deref().unwrap_or(&self.shared)
+        self.observed.as_ref().map_or(&self.shared, |(s, _)| s)
+    }
+
+    /// The session a catalog query's engine answers for: the one that asked.
+    pub(crate) fn observed_session(&self) -> u32 {
+        self.observed
+            .as_ref()
+            .map_or_else(|| self.session_id(), |(_, id)| *id)
     }
 
     /// The identity the calling statement takes locks under, given the

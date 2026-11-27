@@ -1499,8 +1499,8 @@ pub struct Engine {
     /// waits and runs again ([`crate::epq`]).
     pub(crate) epq: hashbrown::HashMap<crate::epq::EpqOwner, crate::epq::EpqRows>,
     /// 9.2.0 — a catalog query's engine: the shared state it was made from,
-    /// which its lock observers read ([`crate::lock_waits`]).
-    pub(crate) observed: Option<alloc::sync::Arc<crate::shared::Shared>>,
+    /// which its lock observers read ([`crate::lock_waits`]), and its session.
+    pub(crate) observed: Option<(alloc::sync::Arc<crate::shared::Shared>, u32)>,
     /// 9.2.0 — the statement just run was a COMMIT an aborted transaction
     /// turned into a ROLLBACK ([`Engine::statement_ran_as_rollback`]).
     ran_as_rollback: bool,
@@ -2842,8 +2842,7 @@ impl Engine {
             ids.remove(&id);
             !ids.is_empty()
         });
-        self.shared.session_images.lock().remove(&id);
-        self.shared.endpoints.lock().remove(&id);
+        self.shared.forget_session(id);
         // 9.2.0 — and what its statements noted while they waited.
         self.clear_epq_of_session(id);
         self.clear_wait_note_of(id);

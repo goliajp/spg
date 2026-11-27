@@ -12,7 +12,7 @@ mod builtin_def;
 pub(crate) mod dt_template;
 mod function_privilege_fns;
 mod function_text;
-pub(super) mod ids;
+pub(crate) mod ids;
 mod literal_args;
 mod numeric_math;
 mod object_privilege_fns;
@@ -1728,14 +1728,6 @@ fn apply_builtin_arms(
         | ids::pg_stat_get_buf_alloc
         | ids::pg_stat_get_blocks_fetched
         | ids::pg_stat_get_blocks_hit
-        | ids::pg_stat_get_xact_tuples_inserted
-        | ids::pg_stat_get_xact_tuples_updated
-        | ids::pg_stat_get_xact_tuples_deleted
-        | ids::pg_stat_get_xact_tuples_hot_updated
-        | ids::pg_stat_get_xact_tuples_newpage_updated
-        | ids::pg_stat_get_xact_numscans
-        | ids::pg_stat_get_xact_tuples_returned
-        | ids::pg_stat_get_xact_tuples_fetched
         | ids::pg_stat_get_xact_blocks_fetched
         | ids::pg_stat_get_xact_blocks_hit => Ok(Value::BigInt(0)),
         // Timestamp-shaped ones.
@@ -1763,6 +1755,17 @@ fn apply_builtin_arms(
         | ids::pg_stat_get_tuples_fetched => {
             Ok(relation_stats::relation_stat(id, oid_arg(args.first()), ctx).unwrap_or(Value::Null))
         }
+        ids::pg_stat_get_xact_tuples_inserted
+        | ids::pg_stat_get_xact_tuples_updated
+        | ids::pg_stat_get_xact_tuples_deleted
+        | ids::pg_stat_get_xact_tuples_hot_updated
+        | ids::pg_stat_get_xact_tuples_newpage_updated
+        | ids::pg_stat_get_xact_numscans
+        | ids::pg_stat_get_xact_tuples_returned
+        | ids::pg_stat_get_xact_tuples_fetched => Ok(ctx
+            .engine
+            .and_then(|e| e.xact_stat(id, oid_arg(args.first())))
+            .unwrap_or(Value::BigInt(0))),
         // Text-shaped ones. v7.37.17 (17.6 siblings) — pg_stat_get_db_* family. Per-database
         // counter probes; postgres_exporter emits these in the "high cardinality" scrape mode.
         // Return 0 (or NULL for timestamp-shaped ones) so scrapes succeed with zero-baseline
@@ -7860,8 +7863,7 @@ fn apply_builtin_arms(
         // v7.37.17 (17.6 siblings) — `pg_bytes_pretty` alias for
         // pg_size_pretty (some monitoring tools emit either name).
         ids::pg_bytes_pretty => {
-            // Delegate to pg_size_pretty by re-dispatching the same
-            // arm inline.
+            // Delegate to pg_size_pretty by re-dispatching the same arm inline.
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_bytes_pretty"), types: arg_type_list(args) });
             }
@@ -7911,8 +7913,7 @@ fn apply_builtin_arms(
         }
         // v7.37.17 (17.6 siblings) — `pg_object_size(regclass)` /
         // `pg_object_size(oid)` — table + index size sum. Same
-        // shape as pg_total_relation_size; ORM introspection
-        // often emits this alias.
+        // shape as pg_total_relation_size; ORM introspection often emits this alias.
         ids::pg_object_size | ids::pg_relation_size_pretty => Ok(Value::BigInt(0)),
         // v7.37.17 (17.6 siblings) — PG's internal hash operator
         // support functions. These map a value to a 32-bit hash
@@ -8011,8 +8012,7 @@ fn apply_builtin_arms(
         }
         // v7.37.17 (17.6 siblings) — enum introspection stubs.
         // Real semantics thread with the enum type system in
-        // v7.40. Callers get parse-through NULL so ORM
-        // introspection queries don't crash.
+        // v7.40. Callers get parse-through NULL so ORM introspection queries don't crash.
         ids::enum_first | ids::enum_last | ids::enum_range | ids::enum_range_between => {
             Ok(Value::Null)
         }

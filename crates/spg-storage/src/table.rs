@@ -129,8 +129,7 @@ impl Table {
         (self.stat_tup_ins, self.stat_tup_upd, self.stat_tup_del)
     }
 
-    /// v7.39 (pg_stat knife B) — the scan counters (read side of
-    /// pg_stat_user_tables).
+    /// v7.39 (pg_stat knife B) — the scan counters (read side of pg_stat_user_tables).
     #[must_use]
     pub fn scan_stats(&self) -> &crate::ScanStats {
         &self.scan_stats
@@ -148,10 +147,10 @@ impl Table {
         self.scan_stats
             .seq_tup_read
             .fetch_add(visible, Ordering::Relaxed);
+        crate::xact_scans::note_table(&self.schema.name, 1, visible);
     }
 
-    /// One scan of `index` returning `fetched` rows, counted for the
-    /// table and for the index.
+    /// One scan of `index` returning `fetched` rows, counted for the table and for the index.
     pub fn note_index_scan(&self, index: &crate::Index, fetched: u64) {
         self.note_index_scans(index, 1, fetched);
     }
@@ -168,6 +167,7 @@ impl Table {
         self.scan_stats
             .idx_tup_fetch
             .fetch_add(fetched, Ordering::Relaxed);
+        crate::xact_scans::note_index(&index.name, scans, fetched);
     }
 
     /// v7.37.15 (Phase A.2) — read-only access to the per-row

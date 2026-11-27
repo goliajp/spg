@@ -188,8 +188,7 @@ impl Engine {
         });
     }
 
-    /// The transaction (or the statement outside one) ended: its
-    /// transaction-level holds go.
+    /// The transaction (or the statement outside one) ended: its transaction-level holds go.
     pub(crate) fn advisory_end_transaction(&self) {
         self.advisory_drop(|_, h| {
             h.xact = 0;
@@ -216,6 +215,7 @@ impl Engine {
         {
             self.advisory_give_back_statement();
         }
+        self.xact_statement_ended();
     }
 
     /// Whether the host runs a streamed SELECT's error again on the
@@ -226,8 +226,9 @@ impl Engine {
         !crate::sqlstate::error_to_wire(e).0.starts_with("22")
     }
 
-    /// A blocking request has to wait: what the statement took goes back.
+    /// A blocking request has to wait: what the statement took goes back, its scans too.
     fn advisory_give_back_statement(&self) {
+        let _ = spg_storage::take_scan_tally();
         let me = self.session_id();
         let mut held = self.shared.advisory_locks.lock();
         for (key, xact, shared) in drain_taken() {
@@ -295,8 +296,7 @@ impl Engine {
             .map(|h| h.owner)
     }
 
-    /// MySQL's `RELEASE_ALL_LOCKS()`: how many holds of its named locks
-    /// this session gave back.
+    /// MySQL's `RELEASE_ALL_LOCKS()`: how many holds of its named locks this session gave back.
     pub(crate) fn advisory_release_all_named(&self) -> i32 {
         let me = self.session_id();
         let mut n: i32 = 0;

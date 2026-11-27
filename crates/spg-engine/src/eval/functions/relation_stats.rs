@@ -69,10 +69,12 @@ pub(super) fn relation_stat(
     if table_col.is_empty() {
         return Some(untouched);
     }
+    // the server's counters, also for the private engine a catalog query runs in
+    let shared = engine.observed_shared();
     let (cols, rows) = crate::system_catalog::synth_pg_stat_user_tables(
         cat,
-        &engine.shared.table_write_stats.lock(),
-        &engine.shared.table_maintenance_stats.lock(),
+        &shared.table_write_stats.lock(),
+        &shared.table_maintenance_stats.lock(),
     );
     Some(read(&cols, &rows, "relid", oid, table_col).unwrap_or(untouched))
 }

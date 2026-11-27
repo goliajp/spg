@@ -17,6 +17,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+pub(crate) mod xact_stats;
+
 use crate::sync::Lock;
 use crate::{MaintenanceStats, RoutedNotification};
 
@@ -77,6 +79,8 @@ pub(crate) struct Shared {
     /// 9.0.5 — the per-table maintenance counters PostgreSQL 18 reports
     /// in `pg_stat_user_tables`; non-transactional for the same reason.
     pub(crate) table_maintenance_stats: Lock<BTreeMap<String, MaintenanceStats>>,
+    /// Each session's counts in its current transaction, by session id.
+    pub(crate) xact_stats: Lock<BTreeMap<u32, xact_stats::XactStats>>,
     /// v7.39 (round 735, S14/B3) — per-table change sequence, bumped on
     /// every write entry (INSERT / UPDATE / DELETE / TRUNCATE / COPY /
     /// table-shape DDL). In memory only: after a restart every watermark
@@ -170,6 +174,13 @@ pub(crate) struct TxSummary {
 }
 
 impl Shared {
+    /// What the database kept for session `id`, which has gone.
+    pub(crate) fn forget_session(&self, id: u32) {
+        self.session_images.lock().remove(&id);
+        self.endpoints.lock().remove(&id);
+        self.xact_stats.lock().remove(&id);
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             next_tx_id: AtomicU64::new(1),
