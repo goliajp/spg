@@ -55,6 +55,30 @@ pub(super) fn defs_refused(t: &spg_sql::ast::TableRef, value: &Value<'_>) -> Opt
 pub(super) fn defs_refused_by_type(
     stmt: &spg_sql::ast::SelectStatement,
 ) -> Result<(), EngineError> {
+    // a select list's call, which a FROM keeps where it is written
+    let mut found = None;
+    for item in &stmt.items {
+        if let spg_sql::ast::SelectItem::Expr { expr, .. } = item {
+            crate::describe::walk_expr(expr, &mut |n| match n {
+                spg_sql::ast::Expr::FunctionCall { name, args, .. }
+                    if found.is_none()
+                        && name.eq_ignore_ascii_case("unnest")
+                        && args.len() == 1 =>
+                {
+                    found = untyped(&args[0]);
+                }
+                spg_sql::ast::Expr::FieldAccess { base, field } if found.is_none() => {
+                    // a field of a record no type names, one unnest or a subquery gives
+                    found = crate::record_array::unnamed_field(base, field, |_| false)
+                        .map(EngineError::Eval);
+                }
+                _ => {}
+            });
+        }
+    }
+    if let Some(refused) = found {
+        return Err(refused);
+    }
     let Some(from) = &stmt.from else {
         return Ok(());
     };
@@ -62,6 +86,9 @@ pub(super) fn defs_refused_by_type(
         let Some(e) = t.unnest_expr.as_deref() else {
             continue;
         };
+        if let Some(refused) = untyped(e) {
+            return Err(refused);
+        }
         // an array of records has no static type here; its value is judged when it is read
         let typed = crate::describe::describe_expr_type(e, &[]).map(|_| Value::Null);
         if let Some(refused) = typed.as_ref().and_then(|v| defs_refused(t, v)) {
@@ -74,6 +101,24 @@ pub(super) fn defs_refused_by_type(
         }
     }
     Ok(())
+}
+
+/// An argument with no type yet, a bare NULL or string: `unnest` takes an
+/// array, a tsvector or a multirange, and none is preferred (42725).
+fn untyped(e: &spg_sql::ast::Expr) -> Option<EngineError> {
+    use spg_sql::ast::{Expr, Literal};
+    let unknown = |a: &Expr| matches!(a, Expr::Literal(Literal::Null | Literal::String(_)));
+    let schema = match crate::select::unnest_zip_args(e) {
+        Some(args) => args.iter().any(unknown).then_some("pg_catalog."),
+        None => unknown(e).then_some(""),
+    }?;
+    Some(raised(
+        "42725",
+        alloc::format!(
+            "function {schema}unnest(unknown) is not unique\n\
+             HINT:  Could not choose a best candidate function. You might need to add explicit type casts."
+        ),
+    ))
 }
 
 /// The type a column definition names.

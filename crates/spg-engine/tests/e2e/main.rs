@@ -1254,6 +1254,7 @@ mod e2e_unnest_non_array_900;
 mod e2e_unnest_null_element_type_920;
 mod e2e_unnest_record_arrays_920;
 mod e2e_unnest_tsvector_round758;
+mod e2e_unnest_unknown_argument_920;
 mod e2e_unsigned_cast_round527;
 mod e2e_updatability_probes;
 mod e2e_update_from_alias_round241;

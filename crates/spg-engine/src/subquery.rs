@@ -924,8 +924,7 @@ impl Engine {
         };
 
         use alloc::boxed::Box;
-        // Correlated → per-row `resolve_correlated_in_expr` handles
-        // it; leave the node in place.
+        // Correlated → per-row `resolve_correlated_in_expr` handles it; leave the node in place.
         if select_is_correlated(subquery) {
             return Ok(None);
         }
@@ -1159,8 +1158,7 @@ impl Engine {
 }
 
 impl Engine {
-    /// v7.29 (round-22 phase 3) — try to batch-evaluate a correlated
-    /// scalar subquery of the shape
+    /// v7.29 (round-22 phase 3) — try to batch-evaluate a correlated scalar subquery of the shape
     ///   (SELECT expr FROM … WHERE inner_preds AND inner_col = outer_col
     ///    [ORDER BY o [DESC]] [LIMIT 1])
     /// by running the subquery ONCE without the correlation and
@@ -4919,7 +4917,9 @@ fn substitute_in_expr(
             });
         if let Some(idx) = idx {
             let v = row.values.get(idx).cloned().unwrap_or(Value::Null);
-            if let Ok(lit) = value_to_literal_expr(v) {
+            // the value keeps the outer column's type, as PostgreSQL's parameter does
+            let ty = ctx.columns.get(idx).map(|c| c.ty);
+            if let Ok(lit) = crate::substitute::value_to_literal_expr_typed(v, ty) {
                 *e = lit;
                 return;
             }

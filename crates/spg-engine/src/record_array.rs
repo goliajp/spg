@@ -142,14 +142,42 @@ pub(crate) fn unnamed_field(
     field: &str,
     anonymous: impl FnOnce(&spg_sql::ast::Expr) -> bool,
 ) -> Option<crate::eval::EvalError> {
-    let spg_sql::ast::Expr::ArraySubscript { target, .. } = base else {
-        return None;
+    use spg_sql::ast::{Expr, SelectItem};
+    let target = match base {
+        Expr::ArraySubscript { target, .. } => &**target,
+        // an element unnest gives
+        Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("unnest") => {
+            match args.as_slice() {
+                [a] => a,
+                _ => return None,
+            }
+        }
+        // `(SELECT ROW(…))`, a row of no named type
+        Expr::ScalarSubquery(q) if !crate::subquery::array_literal::is_array_subquery(q) => {
+            let [
+                SelectItem::Expr {
+                    expr: Expr::FunctionCall { name, .. },
+                    ..
+                },
+            ] = q.items.as_slice()
+            else {
+                return None;
+            };
+            return name
+                .eq_ignore_ascii_case("row")
+                .then(|| unidentified(field));
+        }
+        _ => return None,
     };
-    let column = matches!(**target, spg_sql::ast::Expr::Column(_));
+    let column = matches!(*target, Expr::Column(_));
     if anonymous_rows(target).is_none() && !(column && anonymous(target)) {
         return None;
     }
-    Some(crate::eval::EvalError::TypeMismatch {
+    Some(unidentified(field))
+}
+
+fn unidentified(field: &str) -> crate::eval::EvalError {
+    crate::eval::EvalError::TypeMismatch {
         detail: alloc::format!("could not identify column \"{field}\" in record data type"),
-    })
+    }
 }
