@@ -1357,6 +1357,7 @@ mod e2e_comment_members_920;
 mod e2e_composite_component_types_v73913;
 mod e2e_composite_field;
 mod e2e_composite_index_v7381;
+mod e2e_correlated_from_args_920;
 mod e2e_correlated_order_by_v73912;
 mod e2e_date_trunc_units;
 mod e2e_datetime_range_900;

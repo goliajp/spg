@@ -1618,11 +1618,10 @@ fn apply_binary_calendar(
             }
         }
     }
-    // PG resolves `<time|interval|timestamp> + <unknown-type string literal>`
-    // to `… + interval` (the only `+` those types have), so the literal is
-    // coerced to INTERVAL: `'10:00'::time + '30 minutes'` → 10:30:00. `date +`
-    // stays a "not unique" error (date+int and date+interval both exist),
-    // matching PG. Symmetric in operand order.
+    // PG resolves `<time|interval|timestamp> + <unknown-type string literal>` to `… + interval`
+    // (the only `+` those types have), so the literal is coerced to INTERVAL: `'10:00'::time + '30
+    // minutes'` → 10:30:00. `date +` stays a "not unique" error (date+int and date+interval both
+    // exist), matching PG. Symmetric in operand order.
     if op == BinOp::Add {
         let plus_interval = |v: &Value| {
             matches!(
@@ -1810,7 +1809,8 @@ fn apply_binary_calendar(
     Ok(None)
 }
 
-/// INTERVAL-aware binary ops. Recognises: timestamp ± interval → timestamp
+/// INTERVAL-aware binary ops. Recognises:
+///   timestamp ± interval → timestamp
 ///   date ± interval      → date (if interval is integral days/months only)
 ///                       → timestamp (if interval has sub-day micros)
 ///   interval ± interval  → interval

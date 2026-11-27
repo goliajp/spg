@@ -1222,8 +1222,7 @@ impl Engine {
         let is_outer = |c: &spg_sql::ast::ColumnName| -> bool {
             match &c.qualifier {
                 Some(q) => !inner_aliases.iter().any(|a| a.eq_ignore_ascii_case(q)),
-                // Synthetic group columns arrive bare after the
-                // aggregate rewrite.
+                // Synthetic group columns arrive bare after the aggregate rewrite.
                 None => c.name.starts_with("__grp_") || c.name.starts_with("__agg_"),
             }
         };
@@ -1337,8 +1336,7 @@ impl Engine {
         // the whole inner relation. This is PG's SubPlan with an index
         // scan: 50 seeks of ~µs each vs a 24k-row all-keys batch
         // (~16 ms). The grouping below is shared — keyed result ≡
-        // full-batch result for the covered keys, so semantics are
-        // identical.
+        // full-batch result for the covered keys, so semantics are identical.
         //
         // The inner relation may itself be a join. The correlation
         // column names the *driving* table; PG, MySQL and MariaDB all
@@ -1349,8 +1347,7 @@ impl Engine {
         // becomes a primary index seek and the existing INL path joins
         // the rest. A correlation column without a usable index, or a
         // join the promotion can't safely reorder, returns None and
-        // the caller falls back to the lazy all-keys batch (no
-        // regression).
+        // the caller falls back to the lazy all-keys batch (no regression).
         let keyed: Option<(&[Row<'static>], &EvalContext<'_>)> =
             restrict.and_then(|(rows, rctx)| {
                 // Resolve the table that owns the correlation column.
@@ -1504,8 +1501,7 @@ impl Engine {
                 }
                 Some((cur_ord, _)) if has_order => {
                     // The sorted-first row wins: candidate beats the
-                    // incumbent when it compares LESS under the key's
-                    // ordering.
+                    // incumbent when it compares LESS under the key's ordering.
                     let cand = ord_v.clone().unwrap_or(Value::Null);
                     let cur = cur_ord.clone().unwrap_or(Value::Null);
                     if order_by_value_cmp(desc, nf, &cand, &cur) == core::cmp::Ordering::Less {
@@ -1518,8 +1514,7 @@ impl Engine {
         let map = best.into_iter().map(|(k, (_, v))| (k, v)).collect();
         // v7.37.x (docker-fair SCALARSQ attack) — empty-default per
         // PG scalar-subquery aggregate semantics. Captured here so the
-        // splice path doesn't have to re-introspect a possibly-hollowed
-        // inner template.
+        // splice path doesn't have to re-introspect a possibly-hollowed inner template.
         let empty_default = scalar_subquery_empty_default(inner);
         // 8.0.2 — the declared type of the value this map holds, asked
         // of the ORIGINAL inner SELECT rather than threaded through the
@@ -1551,8 +1546,7 @@ impl Engine {
     /// exact: an outer key with any NULL component is never present
     /// (`NULL = k` is never true), so EXISTS=false / NOT EXISTS=true,
     /// identical to the per-row resolver. Returns None when the shape
-    /// doesn't qualify — the caller falls back to per-row execution, so
-    /// there is no regression.
+    /// doesn't qualify — the caller falls back to per-row execution, so there is no regression.
     pub(crate) fn try_batch_correlated_exists(
         &self,
         inner: &SelectStatement,
@@ -1686,8 +1680,7 @@ impl Engine {
             return Ok(None); // uncorrelated — materialised elsewhere
         }
         // Build: SELECT k1,…,kN FROM <inner from> WHERE <rest> — no
-        // correlation, no order/limit. The inner relation may be a join;
-        // exec handles it.
+        // correlation, no order/limit. The inner relation may be a join; exec handles it.
         let mut batch = inner.clone();
         batch.limit = None;
         batch.offset = None;
@@ -2083,8 +2076,7 @@ impl Engine {
         {
             return None;
         }
-        // LIMIT must be the literal 1 (placeholders bind late; we
-        // can't guarantee the value here).
+        // LIMIT must be the literal 1 (placeholders bind late; we can't guarantee the value here).
         match inner.limit {
             Some(LimitExpr::Literal(1)) => {}
             _ => return None,
@@ -4043,6 +4035,11 @@ fn is_synthetic_column_name(n: &str) -> bool {
 }
 
 pub(crate) fn select_is_correlated(s: &SelectStatement) -> bool {
+    correlated_beyond(s, &[])
+}
+
+/// [`select_is_correlated`] for a LATERAL body, which reads the `siblings` beside it too.
+fn correlated_beyond(s: &SelectStatement, siblings: &[&str]) -> bool {
     use spg_sql::ast::SelectItem;
     let Some(from) = &s.from else {
         // No FROM supplies no column, so any column named, qualified or
@@ -4065,20 +4062,18 @@ pub(crate) fn select_is_correlated(s: &SelectStatement) -> bool {
         return named || nested;
     };
     // v7.39 (round 530) — a derived-table FROM entry used to answer "not
-    // correlated" for the WHOLE subquery, on the grounds that its scope
-    // was beyond this cheap check. The direction was backwards. An
-    // uncorrelated subquery is evaluated ONCE and its answer reused for
-    // every outer row, so a wrong "no" is silently wrong:
+    // correlated" for the WHOLE subquery, on the grounds that its scope was beyond this cheap
+    // check. The direction was backwards. An uncorrelated subquery is evaluated ONCE and its answer
+    // reused for every outer row, so a wrong "no" is silently wrong:
     //
     //   EXISTS(SELECT 1 FROM (SELECT 1 AS id) x WHERE t.id = x.id)
     //   PG18  true only for the matching row     SPG  true for EVERY row
     //
-    // A wrong "yes" only costs a re-evaluation. So the derived entry's
-    // alias joins the inner scope like any other name, and the ordinary
-    // scan decides — plus the check below, since a derived body that is
-    // itself correlated reaches outside its own scope.
-    // An alias hides the relation's own name (PostgreSQL: `SELECT t.a
-    // FROM t x` is an invalid reference), so `t.a` there is an outer one.
+    // A wrong "yes" only costs a re-evaluation. So the derived entry's alias joins the inner scope
+    // like any other name, and the ordinary scan decides — plus the check below, since a derived
+    // body that is itself correlated reaches outside its own scope. An alias hides the relation's
+    // own name (PostgreSQL: `SELECT t.a FROM t x` is an invalid reference), so `t.a` there is an
+    // outer one.
     let inner: Vec<&str> = core::iter::once(&from.primary)
         .chain(from.joins.iter().map(|j| &j.table))
         .filter_map(|t| {
@@ -4106,10 +4101,11 @@ pub(crate) fn select_is_correlated(s: &SelectStatement) -> bool {
     }
     exprs.extend(s.group_by.iter().flatten().chain(&s.having));
     exprs.extend(s.order_by.iter().map(|o| &o.expr));
-    // XMLTABLE's arguments read the items to its left, and beyond them
+    // XMLTABLE's and the FROM functions' arguments read the items to their left, and beyond them
     for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
         exprs.extend(t.xml_table.iter().flat_map(|x| x.exprs()));
     }
+    exprs.extend(crate::from_call_args::all(s));
     let mut correlated = false;
     // v7.39 (round 545) — an UNQUALIFIED name that this statement's own
     // scope does not supply is an outer reference, which is how SQL
@@ -4126,7 +4122,10 @@ pub(crate) fn select_is_correlated(s: &SelectStatement) -> bool {
             // said so.
             &mut |c| {
                 if let Some(q) = &c.qualifier
-                    && !inner.iter().any(|a| relation_name_matches(q, a))
+                    && !inner
+                        .iter()
+                        .chain(siblings)
+                        .any(|a| relation_name_matches(q, a))
                 {
                     correlated = true;
                 }
@@ -4142,7 +4141,7 @@ pub(crate) fn select_is_correlated(s: &SelectStatement) -> bool {
     if !correlated {
         for t in core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table)) {
             if let Some(body) = &t.lateral_subquery
-                && select_is_correlated(body)
+                && correlated_beyond(body, &[inner.as_slice(), siblings].concat())
             {
                 correlated = true;
                 break;
@@ -4967,7 +4966,8 @@ fn substitute_in_expr(
         });
         if let Some(idx) = idx {
             let v = row.values.get(idx).cloned().unwrap_or(Value::Null);
-            if let Ok(lit) = value_to_literal_expr(v) {
+            let ty = ctx.columns.get(idx).map(|c| c.ty);
+            if let Ok(lit) = crate::substitute::value_to_literal_expr_typed(v, ty) {
                 *e = lit;
                 return;
             }
