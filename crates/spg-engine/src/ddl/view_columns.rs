@@ -34,6 +34,26 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The columns of a relation written with a column list, `t AS x(a,
+    /// b)`: its own, the leading ones renamed.
+    pub(super) fn renamed_relation_columns(
+        &self,
+        r: &spg_sql::ast::TableRef,
+    ) -> Option<Vec<String>> {
+        let inner = r
+            .lateral_subquery
+            .as_deref()
+            .filter(|_| r.renamed_relation)?;
+        let t = &inner.from.as_ref()?.primary;
+        let mut cols = self.relation_column_names(&t.name, t.qualified)?;
+        for (c, a) in cols.iter_mut().zip(&r.unnest_column_aliases) {
+            c.clone_from(a);
+        }
+        Some(cols)
+    }
+}
+
 /// The columns an unqualified `*` lists over `rels` (label, columns)
 /// joined by `joins`, as PostgreSQL 18.6 lists them: a USING or NATURAL
 /// join's shared columns once and first, then the rest of the left side,
@@ -173,4 +193,20 @@ pub(super) fn nested_join_stars(
     }
     body.items = out;
     true
+}
+
+/// 9.0.0 (D9) — one expanded wildcard column, as PostgreSQL writes it:
+/// qualified only where more than one relation is in scope.
+pub(super) fn wildcard_column_item(
+    qualifier: Option<String>,
+    name: String,
+) -> spg_sql::ast::SelectItem {
+    spg_sql::ast::SelectItem::Expr {
+        expr: spg_sql::ast::Expr::Column(spg_sql::ast::ColumnName {
+            qualifier,
+            name,
+            token: spg_sql::ast::SrcToken::default(),
+        }),
+        alias: None,
+    }
 }

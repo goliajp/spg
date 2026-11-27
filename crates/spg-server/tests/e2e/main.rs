@@ -827,6 +827,7 @@ mod e2e_regtype_in_aggregates_920;
 mod e2e_regtype_input_920;
 mod e2e_regtype_visibility_920;
 mod e2e_rel_estimates_920;
+mod e2e_relation_column_lists_wire_920;
 mod e2e_relation_name_text_920;
 mod e2e_relative_dates_920;
 #[allow(clippy::uninlined_format_args, unsafe_code)]

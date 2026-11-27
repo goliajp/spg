@@ -93,6 +93,9 @@ fn item_text(
     (cat, qualify_in): (Option<&spg_storage::Catalog>, Option<&spg_storage::Catalog>),
     pretty: bool,
 ) -> String {
+    if let Some(text) = renamed_text(r, cat) {
+        return text;
+    }
     if let Some(text) = xml_table_text(r, from, cat, qualify_in, pretty) {
         return text;
     }
@@ -158,6 +161,30 @@ pub(super) fn lays_out(stmt: &spg_sql::ast::SelectStatement) -> bool {
 }
 
 /// `t alias`, the spelling PostgreSQL's deparse uses — no `AS`.
+/// A relation with a column list, every column named, as PostgreSQL keeps
+/// it: `t x(a, b)`.
+fn renamed_text(r: &spg_sql::ast::TableRef, cat: Option<&spg_storage::Catalog>) -> Option<String> {
+    let t = &r
+        .lateral_subquery
+        .as_deref()
+        .filter(|_| r.renamed_relation)?
+        .from
+        .as_ref()?
+        .primary;
+    let own = cat.and_then(|c| c.get_written(&t.name, t.qualified));
+    let mut cols: Vec<String> = own.map_or_else(Vec::new, |t| {
+        t.schema().columns.iter().map(|c| c.name.clone()).collect()
+    });
+    cols.resize(cols.len().max(r.unnest_column_aliases.len()), String::new());
+    for (c, a) in cols.iter_mut().zip(&r.unnest_column_aliases) {
+        c.clone_from(a);
+    }
+    let cols: Vec<String> = cols.iter().map(|c| spg_sql::keywords::quote(c)).collect();
+    let alias = spg_sql::keywords::quote(&r.name);
+    let relation = viewdef_relation_text(t);
+    Some(alloc::format!("{relation} {alias}({})", cols.join(", ")))
+}
+
 fn viewdef_relation_text(r: &spg_sql::ast::TableRef) -> String {
     // 9.0.0 (C9) — the relation is written the way SQL spells it. The
     // name is a KEY, and its separator is not a character that can

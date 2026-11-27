@@ -772,6 +772,7 @@ mod publication;
 mod range_type;
 mod recursive_cte;
 mod reg_type_names;
+mod relation_columns;
 mod returning;
 mod role;
 mod role_grant;
@@ -785,6 +786,7 @@ mod sequence_options;
 mod set_list;
 mod subquery_body;
 mod subscription;
+mod tablesample;
 mod written_function;
 pub use set_list::LISTS as LIST_PARAMETERS;
 mod signature;
@@ -11454,8 +11456,7 @@ impl Parser {
             } else {
                 // FOR by itself (or `FOR KEY` with nothing after) —
                 // give up on the lock-clause path. We've already
-                // advanced past FOR; further attempts to parse
-                // here would clobber state.
+                // advanced past FOR; further attempts to parse here would clobber state.
                 return seen;
             }
             // Optional `OF tbl[, tbl …]`. mailrs emits this when
@@ -11562,16 +11563,14 @@ impl Parser {
         // PG restricts FETCH FIRST to a constant or a PARENTHESISED
         // expression: `FETCH FIRST 1+1 ROWS ONLY` is a syntax error, but
         // `FETCH FIRST (1+1) ROWS ONLY` and `FETCH FIRST (SELECT 3) ROWS
-        // ONLY` both work (its grammar takes a c_expr). Both measured
-        // against PG 18.4 in round 305.
+        // ONLY` both work (its grammar takes a c_expr). Both measured against PG 18.4 in round 305.
         if label == "FETCH FIRST" && !matches!(self.peek(), Token::LParen) {
             return self.parse_limit_constant(label);
         }
         // One pass, no rewind: `advance()` takes each token by
         // `mem::replace`, so a consumed token reads back as Eof and this
         // parser cannot backtrack. Everything — bare literal included —
-        // is therefore folded from the parsed expression rather than
-        // re-read from the token stream.
+        // is therefore folded from the parsed expression rather than re-read from the token stream.
         let start = self.pos;
         let e = self.parse_expr(0)?;
         if let crate::ast::Expr::Placeholder(n) = e {
@@ -11806,8 +11805,7 @@ impl Parser {
     /// first); `CUBE` every unit-subset (largest first); `GROUPING SETS`
     /// the concatenation of its items' sets, where an item is itself an
     /// element, a parenthesized key list, or the empty set `()`. A
-    /// ROLLUP/CUBE member in parentheses is a composite UNIT: its keys
-    /// move together.
+    /// ROLLUP/CUBE member in parentheses is a composite UNIT: its keys move together.
     fn parse_grouping_element(&mut self) -> Result<Vec<Vec<Expr>>, ParseError> {
         let is_kw = |t: &Token, kw: &str| matches!(t, Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case(kw));
         // ROLLUP ( … ) / CUBE ( … )
@@ -11881,8 +11879,7 @@ impl Parser {
                     // A parenthesized key list (or the empty set).
                     sets.push(self.parse_grouping_keys("set")?);
                 } else {
-                    // A nested element: ROLLUP/CUBE/GROUPING SETS or a
-                    // bare expression.
+                    // A nested element: ROLLUP/CUBE/GROUPING SETS or a bare expression.
                     sets.extend(self.parse_grouping_element()?);
                 }
                 match self.peek() {
@@ -11962,12 +11959,10 @@ impl Parser {
             return;
         }
         // Generic recursion over the common expression shapes the
-        // SELECT list uses; anything without child expressions is
-        // left alone.
+        // SELECT list uses; anything without child expressions is left alone.
         match expr {
             // an aggregate's argument is not nullified: `SUM(qty)` over a
-            // `ROLLUP(qty)` total row still sums the real values
-            // (`grouping(…)` is settled above)
+            // `ROLLUP(qty)` total row still sums the real values (`grouping(…)` is settled above)
             Expr::FunctionCall { name, args, .. } => {
                 if is_aggregate_function_name(name) {
                     return;
@@ -12064,8 +12059,7 @@ impl Parser {
         // v7.37.17 (17.6 siblings) — parenthesized set-operation
         // group: `( <select chain> )` usable anywhere a query block
         // is (head or peer of an outer chain). The group's own
-        // unions ride the returned SelectStatement; the executor's
-        // nested-peer recursion runs them.
+        // unions ride the returned SelectStatement; the executor's nested-peer recursion runs them.
         if matches!(self.peek(), Token::LParen)
             && matches!(
                 self.tokens.get(self.pos + 1),
@@ -17861,76 +17855,8 @@ impl Parser {
         // fraction. REPEATABLE(seed) promises a deterministic
         // sample SPG cannot honour yet — honest error rather than
         // a silently ignored seed.
-        if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("tablesample")) {
-            self.advance();
-            let method = self.expect_ident_like()?;
-            if !method.eq_ignore_ascii_case("bernoulli") && !method.eq_ignore_ascii_case("system") {
-                return Err(self.err(alloc::format!(
-                    "TABLESAMPLE method {method:?} not supported; use BERNOULLI or SYSTEM"
-                )));
-            }
-            if !matches!(self.peek(), Token::LParen) {
-                return Err(self.err(alloc::format!(
-                    "expected '(' after TABLESAMPLE {}, got {:?}",
-                    method.to_ascii_uppercase(),
-                    self.peek()
-                )));
-            }
-            self.advance();
-            let percent = self.parse_expr(0)?;
-            if !matches!(self.peek(), Token::RParen) {
-                return Err(self.err(alloc::format!(
-                    "expected ')' after TABLESAMPLE percentage, got {:?}",
-                    self.peek()
-                )));
-            }
-            self.advance();
-            // REPEATABLE(seed) → a deterministic per-row draw seeded by
-            // `seed`, so the sample is stable across repeats and rescans.
-            // Non-REPEATABLE keeps the non-deterministic `random()` draw.
-            let mut sample_seed: Option<Expr> = None;
-            if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("repeatable")) {
-                self.advance();
-                if !matches!(self.peek(), Token::LParen) {
-                    return Err(self.err(alloc::format!(
-                        "expected '(' after REPEATABLE, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                let seed = self.parse_expr(0)?;
-                if !matches!(self.peek(), Token::RParen) {
-                    return Err(self.err(alloc::format!(
-                        "expected ')' after REPEATABLE seed, got {:?}",
-                        self.peek()
-                    )));
-                }
-                self.advance();
-                sample_seed = Some(seed);
-            }
-            let draw = match sample_seed {
-                Some(seed) => Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: "__tsm_fract".to_string(),
-                    args: alloc::vec![seed],
-                },
-                None => Expr::FunctionCall {
-                    syntax: CallSyntax::Written,
-                    name: "random".to_string(),
-                    args: Vec::new(),
-                },
-            };
-            self.pending_sample_preds.push(Expr::Binary {
-                lhs: Box::new(draw),
-                op: crate::ast::BinOp::Lt,
-                rhs: Box::new(Expr::Binary {
-                    lhs: Box::new(percent),
-                    op: crate::ast::BinOp::Div,
-                    rhs: Box::new(Expr::Literal(crate::ast::Literal::Float(100.0))),
-                }),
-            });
-        }
-        Ok(TableRef {
+        self.parse_tablesample()?;
+        self.finish_relation(TableRef {
             qualified: written_qualified,
             token: name_token,
             name,

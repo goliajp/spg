@@ -29,6 +29,7 @@ pub use row_compare::{ROW_STAR, is_row_star, row_comparison, subquery_width};
 mod range_type;
 mod sql_syntax_display;
 mod table_ref_display;
+mod table_ref_kind;
 mod xml_display;
 mod xml_table;
 use literal_display::interval_text;
@@ -4393,6 +4394,9 @@ pub struct TableRef {
     /// JOIN b ON …) ON …`, carried as the derived table `lateral_subquery`
     /// until the engine names its columns after `a` and `b`.
     pub nested_join: bool,
+    /// A relation written with a column list, `t AS x(a, b)`, carried as
+    /// the derived table `(SELECT * FROM t) x(a, b)` and written back as it was written.
+    pub renamed_relation: bool,
 }
 
 /// What a FROM item IS: an enum, so every consumer matching it without a
@@ -4444,69 +4448,6 @@ pub enum FromSlotRef<'a> {
 }
 
 impl TableRef {
-    /// Whether this FROM item NAMES A RELATION — a table, view or CTE —
-    /// rather than producing its own rows.
-    ///
-    /// A total destructure (no `..`), so a field added to `TableRef` is a
-    /// compile error here rather than a gap in one of the callers' own
-    /// lists; `scalar_fn_item` produces its own row too.
-    #[must_use]
-    pub fn names_a_relation(&self) -> bool {
-        self.kind() == FromItemKind::Relation
-    }
-
-    /// What this FROM item is. A total destructure, so a field added to
-    /// `TableRef` fails to compile here; the parser fills at most one slot.
-    #[must_use]
-    pub fn kind(&self) -> FromItemKind {
-        let Self {
-            token: _,
-            name: _,
-            qualified: _,
-            alias: _,
-            only: _,
-            as_of_segment: _,
-            unnest_column_aliases: _,
-            column_defs: _,
-            with_ordinality: _,
-            scalar_fn_item,
-            from_target_list: _,
-            unnest_expr,
-            generate_series_args,
-            lateral_subquery,
-            lateral: _,
-            srf_wrapper: _,
-            nested_join: _,
-            jsonb_each_text_arg,
-            table_fn_call,
-            written_function: _,
-            rows_from,
-            json_table,
-            xml_table,
-        } = self;
-        if unnest_expr.is_some() {
-            FromItemKind::Unnest
-        } else if generate_series_args.is_some() {
-            FromItemKind::GenerateSeries
-        } else if lateral_subquery.is_some() {
-            FromItemKind::Subquery
-        } else if jsonb_each_text_arg.is_some() {
-            FromItemKind::JsonbEach
-        } else if table_fn_call.is_some() {
-            FromItemKind::TableFn
-        } else if rows_from.is_some() {
-            FromItemKind::RowsFrom
-        } else if json_table.is_some() {
-            FromItemKind::JsonTable
-        } else if xml_table.is_some() {
-            FromItemKind::XmlTable
-        } else if *scalar_fn_item {
-            FromItemKind::ScalarFn
-        } else {
-            FromItemKind::Relation
-        }
-    }
-
     /// Every expression this FROM item carries, and the SELECT nested in
     /// it. A total destructure, with no `..`, so a field added to
     /// `TableRef` is a compile error here rather than in each pass.
@@ -4539,6 +4480,7 @@ impl TableRef {
             lateral: _,
             srf_wrapper: _,
             nested_join: _,
+            renamed_relation: _,
             jsonb_each_text_arg,
             table_fn_call,
             written_function: _,
@@ -4618,6 +4560,7 @@ impl TableRef {
             lateral: _,
             srf_wrapper: _,
             nested_join: _,
+            renamed_relation: _,
             jsonb_each_text_arg,
             table_fn_call,
             written_function: _,

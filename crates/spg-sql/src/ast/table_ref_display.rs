@@ -17,6 +17,13 @@ impl fmt::Display for TableRef {
         {
             return write!(f, "({inner})");
         }
+        // a relation with a column list, as it was written
+        if let Some(inner) = self.lateral_subquery.as_ref().and_then(|q| q.from.as_ref())
+            && self.renamed_relation
+        {
+            write!(f, "{} AS {}", inner.primary, quote_ident(&self.name))?;
+            return write_column_aliases(f, &self.unnest_column_aliases);
+        }
         if let Some(jt) = &self.json_table {
             write!(f, "JSON_TABLE({}, '{}'", jt.doc, jt.row_path)?;
             if !jt.passing.is_empty() {

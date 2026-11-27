@@ -24,25 +24,8 @@ use crate::{
     substitute_placeholders_typed,
 };
 
-/// v7.38 Epic P — turn a caught panic payload into an
-/// [`EngineError::Internal`], with the payload's text when it has one
-/// (`&str`, `String`, the injection framework's `InjectedError`).
-fn panic_payload_to_engine_error(payload: &(dyn core::any::Any + Send)) -> EngineError {
-    // The injection framework panics with a typed error; surface its
-    // message so tests get a deterministic, informative string.
-    #[cfg(feature = "injection-points")]
-    if let Some(inj) = payload.downcast_ref::<crate::testkit::injection::InjectedError>() {
-        return EngineError::Internal(alloc::format!("query aborted by internal error: {inj}"));
-    }
-    let detail = payload
-        .downcast_ref::<&'static str>()
-        .map(|s| String::from(*s))
-        .or_else(|| payload.downcast_ref::<String>().cloned());
-    match detail {
-        Some(d) => EngineError::Internal(alloc::format!("query aborted by internal error: {d}")),
-        None => EngineError::Internal(String::from("query aborted by internal error")),
-    }
-}
+mod panic_payload;
+use panic_payload::panic_payload_to_engine_error;
 
 impl Engine {
     pub fn execute(&mut self, sql: &str) -> Result<QueryResult, EngineError> {
@@ -481,6 +464,7 @@ impl Engine {
         crate::constfold::fold_statement(stmt);
         crate::implicit_alias::bind_implicit_aliases(stmt);
         crate::nested_joins::rewrite(self.active_catalog(), stmt);
+        crate::select::flatten_derived::pull_up(self.active_catalog(), stmt);
         if let Statement::Select(s) = stmt {
             crate::bind_names::user_information_schema_relations(self.active_catalog(), s);
             self.expand_row_fields(s);

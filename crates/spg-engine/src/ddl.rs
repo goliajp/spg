@@ -279,19 +279,6 @@ fn select_reads_column(sel: &spg_sql::ast::SelectStatement, column: &str) -> boo
     found
 }
 
-/// 9.0.0 (D9) — one expanded wildcard column, as PostgreSQL writes it:
-/// qualified only where more than one relation is in scope.
-fn wildcard_column_item(qualifier: Option<String>, name: String) -> spg_sql::ast::SelectItem {
-    spg_sql::ast::SelectItem::Expr {
-        expr: spg_sql::ast::Expr::Column(spg_sql::ast::ColumnName {
-            qualifier,
-            name,
-            token: spg_sql::ast::SrcToken::default(),
-        }),
-        alias: None,
-    }
-}
-
 impl Engine {
     /// `ALTER TABLE`, and a view's `RENAME COLUMN`.
     pub(crate) fn exec_alter_table(
@@ -4967,9 +4954,11 @@ impl Engine {
                 rels.push((label, cols.into_iter().map(|c| c.name).collect()));
                 continue;
             }
-            if let Some(cols) = crate::table_fn_shape::function_item(r)
-                .and_then(|(f, _)| crate::table_fn_shape::item_columns_in(self.active_catalog(), f))
-            {
+            let fn_item = || crate::table_fn_shape::function_item(r);
+            let cat = self.active_catalog();
+            if let Some(cols) = (self.renamed_relation_columns(r)).or_else(|| {
+                fn_item().and_then(|(f, _)| crate::table_fn_shape::item_columns_in(cat, f))
+            }) {
                 rels.push((label, cols));
                 continue;
             }
@@ -4998,7 +4987,7 @@ impl Engine {
             match item {
                 SelectItem::Wildcard => {
                     for (q, c) in &star {
-                        out.push(wildcard_column_item(
+                        out.push(view_columns::wildcard_column_item(
                             q.clone().filter(|_| qualify),
                             c.clone(),
                         ));
@@ -5015,7 +5004,7 @@ impl Engine {
                         continue;
                     };
                     for c in cols {
-                        out.push(wildcard_column_item(
+                        out.push(view_columns::wildcard_column_item(
                             qualify.then(|| label.clone()),
                             c.clone(),
                         ));

@@ -19,10 +19,16 @@ impl Engine {
         // USING/NATURAL over these; SPG refused with "requires table
         // sources with known schemas").
         if let Some(inner) = tref.lateral_subquery.as_deref() {
-            if !tref.unnest_column_aliases.is_empty() {
-                return (qual, Some(tref.unnest_column_aliases.clone()));
-            }
-            return (qual, self.projected_names(inner));
+            let aliases = &tref.unnest_column_aliases;
+            // the list renames the leading columns; the rest keep their names
+            let renamed = self.projected_names(inner).map(|mut names| {
+                for (n, a) in names.iter_mut().zip(aliases) {
+                    n.clone_from(a);
+                }
+                names
+            });
+            let listed = (!aliases.is_empty()).then(|| aliases.clone());
+            return (qual, renamed.or(listed));
         }
         let is_non_catalog = tref.unnest_expr.is_some()
             || tref.generate_series_args.is_some()
