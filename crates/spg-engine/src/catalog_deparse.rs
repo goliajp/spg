@@ -59,7 +59,7 @@ fn literal_type(e: &Expr, cx: &Ctx<'_>) -> Option<String> {
         Expr::Literal(Literal::String(_)) => return None,
         Expr::Column(c) => {
             let col = cx.cols.iter().find(|k| k.name == c.name)?;
-            if let Some(name) = &col.user_enum_type {
+            if let Some(name) = col.user_enum_type.as_ref().or(col.user_range_type.as_ref()) {
                 return Some(crate::qualify::user_object_name(name, cx.cat.is_some()));
             }
             col.ty

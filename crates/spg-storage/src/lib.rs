@@ -557,8 +557,9 @@ pub enum RangeKind {
     Ts,
     TsTz,
     Date,
-    /// a range type a user declares, over this subtype
-    Sub(RangeSub),
+    /// a range type a user declares, over this subtype, and its number
+    /// among the database's range types
+    Sub(RangeSub, u16),
 }
 
 impl RangeKind {
@@ -570,7 +571,22 @@ impl RangeKind {
             Self::Ts => 3,
             Self::TsTz => 4,
             Self::Date => 5,
-            Self::Sub(s) => s.tag(),
+            Self::Sub(s, _) => s.tag(),
+        }
+    }
+    /// A user range type's number, which its encoding writes after the tag.
+    pub fn number(self) -> Option<u16> {
+        match self {
+            Self::Sub(_, n) => Some(n),
+            _ => None,
+        }
+    }
+    /// The kind with the number read after its tag.
+    #[must_use]
+    pub fn numbered(self, n: u16) -> Self {
+        match self {
+            Self::Sub(s, _) => Self::Sub(s, n),
+            k => k,
         }
     }
     pub fn from_tag(t: u8) -> Option<Self> {
@@ -581,7 +597,7 @@ impl RangeKind {
             3 => Self::Ts,
             4 => Self::TsTz,
             5 => Self::Date,
-            _ => return RangeSub::from_tag(t).map(Self::Sub),
+            _ => return RangeSub::from_tag(t).map(|s| Self::Sub(s, 0)),
         })
     }
     pub const fn keyword(self) -> &'static str {
@@ -592,7 +608,7 @@ impl RangeKind {
             Self::Ts => "TSRANGE",
             Self::TsTz => "TSTZRANGE",
             Self::Date => "DATERANGE",
-            Self::Sub(_) => "RANGE",
+            Self::Sub(..) => "RANGE",
         }
     }
 }
@@ -680,7 +696,7 @@ impl fmt::Display for DataType {
                 RangeKind::Ts => "TSMULTIRANGE",
                 RangeKind::TsTz => "TSTZMULTIRANGE",
                 RangeKind::Date => "DATEMULTIRANGE",
-                RangeKind::Sub(_) => "MULTIRANGE",
+                RangeKind::Sub(..) => "MULTIRANGE",
             }),
             Self::Point => f.write_str("POINT"),
             Self::Lseg => f.write_str("LSEG"),
@@ -1870,10 +1886,8 @@ pub struct ColumnSchema {
 ///   * `CaseInsensitive` — ASCII case-folded comparison (like
 ///                 MySQL `*_ci` collations; PG has NO built-in
 ///                 collation of this name — round-761 audit: a
-///                 nondeterministic ICU collation must be CREATEd
-///                 there first). Non-ASCII bytes
-///                 still compare byte-wise; full ICU folding is
-///                 out of v7.17 scope.
+///                 nondeterministic ICU collation must be CREATEd there first). Non-ASCII bytes
+///                 still compare byte-wise; full ICU folding is out of v7.17 scope.
 /// New variants append at the end — older catalogs read missing columns as `Binary`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Collation {
@@ -3262,8 +3276,7 @@ pub struct Index {
     pub extra_column_positions: Vec<usize>,
     /// v7.39.11 — each extra key column's `DESC` / `NULLS FIRST`,
     /// positionally aligned with `extra_column_positions`. An empty
-    /// vec, and any position past its end, means the PG default:
-    /// ascending, nulls last.
+    /// vec, and any position past its end, means the PG default: ascending, nulls last.
     ///
     /// SPG's index does not scan in a per-column direction, so this
     /// changes no lookup — the same reason `descending` exists for the
@@ -3371,8 +3384,7 @@ pub struct FreezeSlice {
     /// `(pk_u64, encoded_row_body, IndexKey)` triples, sorted
     /// ascending by `pk_u64`. Per-slice sort happens inside
     /// `prepare_freeze_slice`; the coordinator does only a
-    /// k-way merge to reach the global PK ordering
-    /// [`encode_segment`] requires.
+    /// k-way merge to reach the global PK ordering [`encode_segment`] requires.
     pub rows: Vec<(u64, Vec<u8>, IndexKey)>,
 }
 
@@ -3531,8 +3543,7 @@ pub struct NswGraph {
     pub m: usize,
     /// Max neighbours on the dense layer 0: `2 * m`, as HNSW has it.
     pub m_max_0: usize,
-    /// Entry point — the node that sits on the topmost layer. Search
-    /// always starts here.
+    /// Entry point — the node that sits on the topmost layer. Search always starts here.
     pub entry: Option<usize>,
     /// Top layer of the entry node (== `layers.len() - 1` when populated).
     pub entry_level: u8,
@@ -3575,8 +3586,7 @@ impl NswGraph {
 /// Deterministic level assignment, seeded on the row index so the same
 /// insert order reproduces the same topology. Distribution is roughly
 /// HNSW-flavoured with `mL ≈ 1/ln(M) ≈ 0.36` for M=16: each 4-bit
-/// chunk that comes up zero promotes the node one layer (so P(level ≥
-/// L) ≈ (1/16)^L).
+/// chunk that comes up zero promotes the node one layer (so P(level ≥ L) ≈ (1/16)^L).
 #[allow(clippy::verbose_bit_mask)] // clippy suggests trailing_zeros(); we need an explicit MAX cap and a stable distribution shape.
 pub fn nsw_assign_level(row_idx: usize) -> u8 {
     const MAX_LEVEL: u8 = 7; // 7 ⇒ ~16^7 ≈ 2.7e8 expected nodes between promotions; ample.
@@ -3672,8 +3682,7 @@ pub(crate) fn multi_component_type_ok(ty: DataType) -> bool {
         | DataType::TimeTz
         | DataType::Year
         | DataType::Money => true,
-        // Text, in every declared width. `bpchar` keys blank-trimmed,
-        // which is how it compares.
+        // Text, in every declared width. `bpchar` keys blank-trimmed, which is how it compares.
         DataType::Text | DataType::Varchar(_) | DataType::Char(_) => true,
         DataType::Bool | DataType::Uuid => true,
         // Exact decimal, through the canonical `NumericKey` that makes `1.5` and `1.50` one key.
@@ -3762,8 +3771,7 @@ impl Index {
     /// A probe built from a query literal has to be the same SHAPE as the
     /// keys the maintenance side made, or `lookup_eq` misses every row and
     /// the caller reads the empty answer as "no rows match". One stored
-    /// key settles it: an index keys one expression, whose values are one
-    /// type.
+    /// key settles it: an index keys one expression, whose values are one type.
     pub fn sample_key(&self) -> Option<&IndexKey> {
         match &self.kind {
             IndexKind::BTree(map) => map.iter().next().map(|(k, _)| k),
@@ -3887,8 +3895,7 @@ impl Index {
     /// v7.17.0 Phase 2.2 — MySQL `FULLTEXT KEY` GIN constructor.
     /// Same shape as `new_gin_trgm` but the posting-list keys
     /// are lower-cased word lexemes (`to_tsvector('simple', col)`
-    /// equivalent) instead of trigrams, and the column type is
-    /// `TEXT` / `VARCHAR` (not `TSVECTOR`).
+    /// equivalent) instead of trigrams, and the column type is `TEXT` / `VARCHAR` (not `TSVECTOR`).
     fn new_gin_fulltext(name: String, column_position: usize) -> Self {
         Self::with_kind(
             name,
@@ -3986,8 +3993,7 @@ impl Index {
     /// v7.37.43 (INSUBQ B-2) — specialised lookup for integer-PK probes.
     /// `try_count_star_pk_in_subquery_fast` already holds an `i64` (the
     /// inner survivor key); skip the `IndexKey::from_value` enum-dispatch
-    /// trip and build the key inline. ~20 ns × N_survivors saved on
-    /// the INSUBQ hot loop.
+    /// trip and build the key inline. ~20 ns × N_survivors saved on the INSUBQ hot loop.
     #[inline]
     pub fn lookup_eq_i64(&self, n: i64) -> &crate::posting::PostingList {
         match &self.kind {
@@ -4032,8 +4038,7 @@ impl Index {
     /// (which exists so an index walk never costs more than the scan it
     /// replaces) is once again measured in rows a caller will actually look
     /// at. Round 461 had to add the dead count to the budget to stop the
-    /// seek being refused outright; with the filter here that compensation
-    /// is no longer needed.
+    /// seek being refused outright; with the filter here that compensation is no longer needed.
     pub fn lookup_range_capped_by(
         &self,
         lo: core::ops::Bound<&IndexKey>,
@@ -4098,8 +4103,7 @@ impl Index {
     /// longer tuple starting with `p`, so no single key names the
     /// group's top. `range_rev_by` takes the two predicates instead.
     ///
-    /// `None` for anything that is not a composite B-tree, or a prefix
-    /// longer than the key.
+    /// `None` for anything that is not a composite B-tree, or a prefix longer than the key.
     pub fn iter_prefix_desc<'a>(
         &'a self,
         prefix: &'a [IndexKey],
@@ -4289,8 +4293,7 @@ impl Index {
 
     /// v7.15.0 — trigram-GIN posting-list lookup. Returns the row
     /// locators whose indexed `TEXT` cell contains the trigram
-    /// `tri`. Empty when the trigram is absent or this isn't a
-    /// trigram-GIN index.
+    /// `tri`. Empty when the trigram is absent or this isn't a trigram-GIN index.
     pub fn gin_trgm_lookup(&self, tri: &str) -> &crate::posting::PostingList {
         match &self.kind {
             IndexKind::GinTrgm(m) => m.get(&String::from(tri)).map_or(&EMPTY_POSTINGS, |l| l),
@@ -4339,15 +4342,13 @@ impl Index {
 
     /// v6.7.1 — true when this index is a BRIN (block range) index.
     /// Used by the segment encoder to opt into BRIN sidecar emission
-    /// at freeze time, and by the planner to opt into page-skipping
-    /// on range predicates.
+    /// at freeze time, and by the planner to opt into page-skipping on range predicates.
     pub const fn is_brin(&self) -> bool {
         matches!(self.kind, IndexKind::Brin { .. })
     }
 
     /// v7.15.0 — true when this index is a trigram GIN
-    /// (`gin_trgm_ops`-flavoured). Used by the LIKE planner to
-    /// opt into trigram acceleration.
+    /// (`gin_trgm_ops`-flavoured). Used by the LIKE planner to opt into trigram acceleration.
     pub const fn is_gin_trgm(&self) -> bool {
         matches!(self.kind, IndexKind::GinTrgm(_))
     }
@@ -4438,8 +4439,7 @@ pub enum RowChange {
     /// removed; their header `xmax` is stamped so newer snapshots stop
     /// seeing them (vacuum reclaims later). This is the redo shape of
     /// the gate-on (`SPG_MVCC_INPLACE`) DELETE / UPDATE-old-version /
-    /// ON-CONFLICT paths, which call [`Table::mark_row_deleted`]
-    /// instead of `delete_rows`.
+    /// ON-CONFLICT paths, which call [`Table::mark_row_deleted`] instead of `delete_rows`.
     ///
     /// Unlike `Delete`, the target is named by **stable `RowId`**, not
     /// physical position: a tombstone keeps the slot, so position would

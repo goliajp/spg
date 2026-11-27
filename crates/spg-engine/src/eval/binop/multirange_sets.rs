@@ -106,7 +106,7 @@ pub(crate) fn multirange_difference(
 /// A span is non-empty when lower < upper, or lower == upper with both
 /// bounds inclusive; open bounds (None) are infinite.
 fn span_nonempty(kind: spg_storage::RangeKind, s: &spg_storage::RangeSpan) -> bool {
-    let _text = crate::range_text::enter(kind);
+    let _text = crate::stmt_ranges::enter(kind);
     match (&s.lower, &s.upper) {
         (Some(l), Some(u)) => match bound_cmp(l, u) {
             core::cmp::Ordering::Less => true,

@@ -14,6 +14,7 @@ mod call_casts;
 mod calls;
 pub(crate) mod domain_casts;
 mod negation;
+mod range_family;
 mod resolve;
 pub(crate) mod row_default;
 mod unlisted_casts;
@@ -34,6 +35,9 @@ pub(crate) use resolve::{
 
 /// The name PostgreSQL prints for `ty`, `character varying` or `name`.
 pub(crate) fn type_name(ty: DataType) -> String {
+    if let Some(name) = crate::stmt_ranges::type_name(ty) {
+        return String::from(name);
+    }
     if let Some(name) = crate::system_catalog::extension_types::type_of(ty) {
         return String::from(name);
     }
@@ -89,10 +93,11 @@ pub(super) fn constant(s: &str, ty: DataType) -> String {
 /// column's resolved type `ty` prints it: `'$.x'::text` becomes
 /// `'$."x"'::jsonpath`. Anything but a string constant stays as it is.
 pub(crate) fn retyped(text: String, ty: DataType) -> String {
-    let literal = text
+    let literal = (text
         .strip_suffix("::text")
-        .and_then(|t| t.strip_prefix('\''))
-        .and_then(|t| t.strip_suffix('\''));
+        .or_else(|| text.strip_suffix("::text[]")))
+    .and_then(|t| t.strip_prefix('\''))
+    .and_then(|t| t.strip_suffix('\''));
     match literal {
         Some(l) if !l.replace("''", "").contains('\'') => constant(&l.replace("''", "'"), ty),
         _ => text,

@@ -8346,7 +8346,7 @@ const fn pg_type_oid(ty: DataType) -> u32 {
             spg_storage::RangeKind::TsTz => 3910,
             spg_storage::RangeKind::Date => 3912,
             // a user's range type is named by its column; alone it is any range
-            spg_storage::RangeKind::Sub(_) => 3831,
+            spg_storage::RangeKind::Sub(..) => 3831,
         },
         // v7.17.0 Phase 3 P0-39 — hstore OID is installation-
         // dependent in real PG. Advertise as TEXT (25) on the
@@ -8412,7 +8412,7 @@ const fn pg_type_oid(ty: DataType) -> u32 {
             spg_storage::RangeKind::Ts => 4533,
             spg_storage::RangeKind::TsTz => 4534,
             spg_storage::RangeKind::Date => 4535,
-            spg_storage::RangeKind::Sub(_) => 4537,
+            spg_storage::RangeKind::Sub(..) => 4537,
         },
     }
 }

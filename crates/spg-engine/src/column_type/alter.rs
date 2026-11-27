@@ -49,10 +49,9 @@ impl Engine {
                 .clone()
                 .or_else(|| c.user_domain_type.clone())
                 .or_else(|| c.user_composite_type.clone())
+                .or_else(|| c.user_range_type.clone())
                 .unwrap_or_default(),
-            None => String::from(
-                crate::eval::pg_typeof_name_for_datatype(new_data_type).unwrap_or("unknown"),
-            ),
+            None => crate::conversions::pg_type_name_for_error(new_data_type),
         };
         let mysql = self.sess().speaks_mysql;
         let cannot_cast = || {
@@ -133,10 +132,11 @@ impl Engine {
         {
             return Err(cannot_cast());
         }
-        // No text value becomes an enum label without a cast saying so.
+        // No text value becomes an enum label, nor any other a range, without a cast saying so.
+        let made = |c: &ColumnSchema| c.user_enum_type.clone().or(c.user_range_type.clone());
         if using.is_none()
-            && let Some(e) = target.as_ref().and_then(|c| c.user_enum_type.as_ref())
-            && schema_cols[col_pos].user_enum_type.as_ref() != Some(e)
+            && let Some(e) = target.as_ref().and_then(made)
+            && made(&schema_cols[col_pos]).as_ref() != Some(&e)
         {
             return Err(cannot_cast());
         }

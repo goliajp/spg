@@ -92,7 +92,7 @@ pub(crate) fn cast(
     v: Value<'static>,
 ) -> Option<Result<Value<'static>, crate::EvalError>> {
     let (def, multi) = cat.range_type_of(key)?;
-    let kind = spg_storage::RangeKind::Sub(crate::ddl::range_type::range_sub(def)?);
+    let kind = crate::ddl::range_type::range_kind(def)?;
     let ty = if multi {
         spg_storage::DataType::Multirange(kind)
     } else {
@@ -214,7 +214,7 @@ pub(crate) fn stored<'c>(
     key: &str,
 ) -> Option<(&'c spg_storage::RangeTypeDef, spg_storage::DataType)> {
     let (def, multi) = cat.range_type_of(key)?;
-    let kind = spg_storage::RangeKind::Sub(crate::ddl::range_type::range_sub(def)?);
+    let kind = crate::ddl::range_type::range_kind(def)?;
     let ty = if multi {
         spg_storage::DataType::Multirange(kind)
     } else {
@@ -223,9 +223,17 @@ pub(crate) fn stored<'c>(
     Some((def, ty))
 }
 
-/// The name `pg_typeof` gives an expression of a user range or multirange type.
+/// The name `pg_typeof` gives an expression of a user range or multirange
+/// type, or an ARRAY[] of one.
 pub(crate) fn shown(e: &spg_sql::ast::Expr, ctx: &crate::eval::EvalContext<'_>) -> Option<String> {
     let cat = ctx.catalog?;
+    if let spg_sql::ast::Expr::Array(items) = e {
+        let key = items.iter().find_map(|i| type_of(i, ctx.columns, cat))?;
+        return Some(alloc::format!(
+            "{}[]",
+            crate::user_type_arrays::typeof_shown(cat, &key)
+        ));
+    }
     let key = type_of(e, ctx.columns, cat)?;
     Some(crate::user_type_arrays::typeof_shown(cat, &key))
 }

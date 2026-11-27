@@ -5497,9 +5497,6 @@ fn apply_builtin_arms(
         // unbounded; equal bounds without '[]' inclusivity collapse
         // to the empty range (PG canonical). Element coercion matches parse_range_element's shapes.
         ids::int4range | ids::int8range | ids::numrange | ids::daterange | ids::tsrange | ids::tstzrange => {
-            if !matches!(args.len(), 2 | 3) {
-                return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
-            }
             use spg_storage::RangeKind as K;
             let kind = match name {
                 "int4range" => K::Int4,
@@ -5509,6 +5506,12 @@ fn apply_builtin_arms(
                 "tsrange" => K::Ts,
                 _ => K::TsTz,
             };
+            if let Some(cast) = range_construct::as_cast(DataType::Range(kind), args) {
+                return cast;
+            }
+            if !matches!(args.len(), 2 | 3) {
+                return Err(EvalError::WrongArity { name: alloc::string::String::from(name), types: arg_type_list(args) });
+            }
             range_construct::range(name, kind, args)
         }
         // v7.37.17 (17.6 siblings) — multirange constructor
@@ -5538,6 +5541,10 @@ fn apply_builtin_arms(
                 },
                 _ => K::TsTz,
             };
+            let cast = (name != "multirange").then(|| range_construct::as_cast(DataType::Multirange(kind), args));
+            if let Some(cast) = cast.flatten() {
+                return cast;
+            }
             range_construct::multirange(name, kind, args)
         }
         // v7.37.17 (17.6 siblings) — generate_subscripts(arr, dim
@@ -8278,14 +8285,12 @@ fn apply_builtin_arms(
         ids::unicode_version | ids::icu_unicode_version => {
             // Rust's std::char is at Unicode 15.0 as of Rust 1.85+;
             // pin to that so callers get a real answer. Real
-            // introspection thread with libicu when ICU support
-            // lands.
+            // introspection thread with libicu when ICU support lands.
             Ok(Value::text::<String>("15.0".into()))
         }
         // pg_char_to_encoding / pg_encoding_max_length — the
         // encoding introspection pair. pg_encoding_max_length
-        // returns the max bytes for a codepoint under the encoding
-        // (4 for UTF-8).
+        // returns the max bytes for a codepoint under the encoding (4 for UTF-8).
         ids::pg_encoding_max_length => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("pg_encoding_max_length"), types: arg_type_list(args) });
@@ -8410,8 +8415,7 @@ fn apply_builtin_arms(
         }
         // v7.37.17 (17.6 siblings) — PG 11+ starts_with(str, prefix)
         // — the `^@` operator's function form. Also ends_with which
-        // PG doesn't ship but many drivers still emit against
-        // Amazon RDS / CockroachDB compat.
+        // PG doesn't ship but many drivers still emit against Amazon RDS / CockroachDB compat.
         ids::starts_with => {
             if args.len() != 2 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("starts_with"), types: arg_type_list(args) });
@@ -8543,8 +8547,7 @@ fn apply_builtin_arms(
                     }
                     out.push(Some(piece));
                 } else {
-                    // Garbage char — PG's single wording for every
-                    // parse_ident failure.
+                    // Garbage char — PG's single wording for every parse_ident failure.
                     if strict {
                         return Err(EvalError::TypeMismatch {
                             detail: alloc::format!(
@@ -8585,8 +8588,7 @@ fn apply_builtin_arms(
         }
         // v7.37.17 (17.6 siblings) — PG's `pg_size_bytes(text)`
         // parses a human-readable size string ("2MB", "1.5 GB",
-        // "512 kB") into a BigInt byte count. Inverse of
-        // pg_size_pretty. Matches PG's unit table:
+        // "512 kB") into a BigInt byte count. Inverse of pg_size_pretty. Matches PG's unit table:
         //   bytes / B         → 1
         //   kB                → 1024
         //   MB                → 1024^2
@@ -8920,8 +8922,7 @@ fn apply_builtin_arms(
         // PG `left(string, n)` / `right(string, n)` — head/tail
         // substring helpers. Negative n means "all but last/first
         // |n| chars" — slice from the OPPOSITE side. n=0 → ''.
-        // Codepoint-counted. NULL on any arg → NULL.
-        // PG `floor(x)` — largest integer <= x.
+        // Codepoint-counted. NULL on any arg → NULL. PG `floor(x)` — largest integer <= x.
         //   * Negative floats floor TOWARD -infinity, NOT toward 0.
         //   * Integer types passthrough unchanged.
         //   * NULL → NULL.
@@ -8930,8 +8931,7 @@ fn apply_builtin_arms(
         //     ceil(-1.5) → -1, NOT -2.
         //   * Integer types passthrough unchanged.
         //   * NULL → NULL.
-        // PG `round(x)` / `round(x, scale)` — half-away-from-zero
-        // rounding (NUMERIC semantic).
+        // PG `round(x)` / `round(x, scale)` — half-away-from-zero rounding (NUMERIC semantic).
         //   * round(0.5) → 1; round(-0.5) → -1; round(2.5) → 3.
         //   * Two-arg form rounds to N decimal places (n>0) or to
         //     nearest 10^|n| (n<0).

@@ -105,9 +105,10 @@ fn resolve_operators(
 
 fn collatable(e: &Expr, cols: &[ColumnSchema], pg: Option<&Catalog>) -> Result<(), EngineError> {
     crate::collate_column::refuse_on_enum(e, cols, pg)?;
-    match typed(e, cols) {
+    let user = pg.and_then(|cat| crate::range_user::projected(e, cols, cat));
+    match user.map(|(_, t)| t).or_else(|| typed(e, cols)) {
         Some(t) if !crate::collate::is_collatable(&t) => Err(crate::collate::not_collatable_error(
-            crate::eval::pg_typeof_name_for_datatype(t).unwrap_or("unknown"),
+            &crate::conversions::pg_type_name_for_error(t),
         )),
         _ => Ok(()),
     }

@@ -737,7 +737,7 @@ pub(crate) fn range_element_type_name(kind: spg_storage::RangeKind) -> &'static 
         spg_storage::RangeKind::Ts => "timestamp",
         spg_storage::RangeKind::TsTz => "timestamp with time zone",
         spg_storage::RangeKind::Date => "date",
-        spg_storage::RangeKind::Sub(s) => {
+        spg_storage::RangeKind::Sub(s, _) => {
             crate::eval::pg_typeof_name_for_datatype(s.element()).unwrap_or("text")
         }
     }
@@ -750,9 +750,9 @@ pub(crate) fn range_bounds_misordered(
     lower: &Option<Value<'static>>,
     upper: &Option<Value<'static>>,
 ) -> bool {
-    let _text = crate::range_text::enter(kind);
+    let _text = crate::stmt_ranges::enter(kind);
     let ord = match (lower, upper) {
-        (Some(Value::Text(l)), Some(Value::Text(u))) => crate::range_text::cmp(l, u),
+        (Some(Value::Text(l)), Some(Value::Text(u))) => crate::stmt_ranges::cmp(l, u),
         (Some(l), Some(u)) => crate::orderby::value_cmp(l, u),
         _ => return false,
     };
@@ -907,7 +907,7 @@ pub(crate) fn parse_range_element(
     let text = text.trim().trim_matches('"');
     use spg_storage::RangeKind as K;
     match kind {
-        K::Sub(s) => crate::range_user::parse_bound(raw, s),
+        K::Sub(s, _) => crate::range_user::parse_bound(raw, s),
         K::Int4 => text.parse::<i32>().ok().map(Value::Int),
         K::Int8 => text.parse::<i64>().ok().map(Value::BigInt),
         K::Num => {
@@ -975,9 +975,11 @@ pub(crate) fn format_range_str(v: &Value) -> alloc::string::String {
         let base = format_range_element(v);
         // 9.2.0 — not on an infinity, which has no zone: it read back `infinity+00`, which
         // PostgreSQL 18 never writes and SPG's own input could not parse (it overflowed).
-        let zoned = spg_storage::RangeKind::Sub(spg_storage::RangeSub::Timestamptz);
-        if (matches!(kind, spg_storage::RangeKind::TsTz) || *kind == zoned)
-            && matches!(v, Value::Timestamp(t) if *t != i64::MAX && *t != i64::MIN)
+        if matches!(
+            kind,
+            spg_storage::RangeKind::TsTz
+                | spg_storage::RangeKind::Sub(spg_storage::RangeSub::Timestamptz, _)
+        ) && matches!(v, Value::Timestamp(t) if *t != i64::MAX && *t != i64::MIN)
         {
             alloc::format!("{base}+00")
         } else {
@@ -4069,8 +4071,7 @@ pub(crate) fn format_char1(b: u8) -> alloc::string::String {
 
 /// 9.0.0 — PostgreSQL's `i4tochar`: `"char"` is a signed byte.
 ///
-/// Measured on 18.6: -128..127 convert, anything else raises `"char"
-/// out of range`.
+/// Measured on 18.6: -128..127 convert, anything else raises `"char" out of range`.
 fn char1_from_int(n: i64) -> Result<u8, EngineError> {
     i8::try_from(n).map(|v| v as u8).map_err(|_| {
         EngineError::Eval(EvalError::TypeMismatch {
@@ -4446,8 +4447,7 @@ pub(crate) fn coerce_value(
         // identity but no value of its own, the way `xid` has
         // `Value::Xid`. The consequence is that SPG accepts a bigint
         // where PG refuses one ("column is of type xid8 but expression
-        // is of type bigint"); closing that needs a `Value::Xid8`, which
-        // is its own unit of work.
+        // is of type bigint"); closing that needs a `Value::Xid8`, which is its own unit of work.
         (Value::BigInt(n), DataType::Xid8) => Some(Value::BigInt(n)),
         // v7.39 (round 667) — assigning into an OID column. PG takes an
         // integer here (and, measured, refuses the same integer for an xid
@@ -4551,8 +4551,7 @@ pub(crate) fn coerce_value(
         // the values as integer `0` / `1` literals, so int → bool
         // coerce on INSERT is required for a 0-change cutover. MySQL's
         // rule is "any non-zero is truthy"; we follow that for all
-        // signed int widths so the same coerce path serves an
-        // explicit `BOOLEAN` column too.
+        // signed int widths so the same coerce path serves an explicit `BOOLEAN` column too.
         (Value::Int(n), DataType::Bool) => Some(Value::Bool(n != 0)),
         (Value::SmallInt(n), DataType::Bool) => Some(Value::Bool(n != 0)),
         (Value::BigInt(n), DataType::Bool) => Some(Value::Bool(n != 0)),
@@ -4602,14 +4601,12 @@ pub(crate) fn coerce_value(
         },
         // v7.17.0 — UUID → Text canonical 8-4-4-4-12 lowercase.
         // Surfaces when a SELECT plucks a uuid cell through a
-        // Text column path (e.g. INSERT INTO log SELECT id::text
-        // FROM other_table).
+        // Text column path (e.g. INSERT INTO log SELECT id::text FROM other_table).
         (Value::Uuid(b), DataType::Text) => Some(Value::text(spg_storage::format_uuid(&b))),
         // v7.17.0 Phase 3.P0-32 — Text → TIME. Accepts
         // `HH:MM:SS` and `HH:MM:SS.ffffff` (1-6 fractional digits).
         // Out-of-range hour/min/sec is a hard SQL error (no
-        // silent truncation — same 0-change-cutover discipline
-        // we apply to UUID).
+        // silent truncation — same 0-change-cutover discipline we apply to UUID).
         (Value::Text(s), DataType::Time) => match parse_time_str(&s) {
             Some(us) => Some(Value::Time(us)),
             None => {
@@ -6168,6 +6165,9 @@ pub(crate) fn array_element_type(t: DataType) -> Option<DataType> {
 
 pub(crate) fn pg_type_name_for_error(t: DataType) -> alloc::string::String {
     use spg_storage::DataType as D;
+    if let Some(user) = crate::stmt_ranges::type_name(t) {
+        return user.into();
+    }
     let elem = match t {
         D::TextArray => Some(D::Text),
         D::IntArray => Some(D::Int),

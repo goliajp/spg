@@ -26,6 +26,8 @@ pub struct RangeTypeDef {
     pub subtype_opclass: Option<String>,
     /// the multirange type's key
     pub multirange: String,
+    /// its number among the database's range types, which its values carry
+    pub number: u16,
 }
 
 impl Catalog {
@@ -100,6 +102,7 @@ impl Catalog {
                 write_str(out, s.as_deref().unwrap_or_default());
             }
             write_str(out, &d.multirange);
+            write_u16(out, d.number);
         }
         let mut uses = Vec::new();
         for t in self.tables.iter() {
@@ -127,6 +130,7 @@ impl Catalog {
             let subtype_diff = some(cur.read_str()?);
             let subtype_opclass = some(cur.read_str()?);
             let multirange = cur.read_str()?;
+            let number = cur.read_u16()?;
             let def = RangeTypeDef {
                 name: name.clone(),
                 subtype,
@@ -134,6 +138,7 @@ impl Catalog {
                 subtype_diff,
                 subtype_opclass,
                 multirange,
+                number,
             };
             defs.insert(name, def);
         }

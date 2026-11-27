@@ -221,8 +221,7 @@ pub(super) fn string_pad(
 /// PG `trim` / `ltrim` / `rtrim` / `btrim` shared implementation.
 /// Accepts 1 or 2 args; coerces both to text via the standard
 /// `value_to_format_text` helper; treats the chars arg as a SET
-/// of UTF-8 codepoints (not a substring). NULL on either arg
-/// poisons the result.
+/// of UTF-8 codepoints (not a substring). NULL on either arg poisons the result.
 pub(super) fn string_trim(
     args: &[Value<'_>],
     side: TrimSide,
@@ -290,8 +289,7 @@ pub(super) fn string_trim(
 }
 
 /// PG `quote_ident` / `quote_identifier`: return `s` unchanged when
-/// it is a safe unquoted identifier, otherwise wrap it in double
-/// quotes with embedded `"` doubled.
+/// it is a safe unquoted identifier, otherwise wrap it in double quotes with embedded `"` doubled.
 pub(crate) fn pg_quote_ident(s: &str) -> String {
     spg_sql::keywords::quote(s)
 }
@@ -349,8 +347,7 @@ pub(super) fn format_string(
     };
     let arg_values = &args[1..];
     // Sized from the format string plus a little for the substitutions: an
-    // empty `String` reallocated its way up through 8 / 16 / 32 bytes for
-    // every row.
+    // empty `String` reallocated its way up through 8 / 16 / 32 bytes for every row.
     let mut out = String::with_capacity(fmt.len() + 16 * arg_values.len().max(1));
     let mut chars = fmt.chars().peekable();
     // Position cursor — next implicit arg picked when no `n$`
@@ -559,8 +556,7 @@ pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
         Value::Timestamp(_) => "timestamp without time zone",
         Value::Interval { .. } => "interval",
         Value::Json(_) => {
-            // json and jsonb share Value::Json; the caller tells them
-            // apart from the expression
+            // json and jsonb share Value::Json; the caller tells them apart from the expression
             "json"
         }
         Value::Bytes(_) => "bytea",
@@ -647,7 +643,9 @@ pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
             spg_storage::RangeKind::Ts => "tsmultirange",
             spg_storage::RangeKind::TsTz => "tstzmultirange",
             spg_storage::RangeKind::Date => "datemultirange",
-            spg_storage::RangeKind::Sub(_) => "anymultirange",
+            spg_storage::RangeKind::Sub(..) => {
+                crate::stmt_ranges::value_type_name(v).unwrap_or("anymultirange")
+            }
         },
         Value::Range { kind, .. } => match kind {
             spg_storage::RangeKind::Int4 => "int4range",
@@ -656,7 +654,9 @@ pub(crate) fn pg_typeof_name(v: &Value) -> &'static str {
             spg_storage::RangeKind::Ts => "tsrange",
             spg_storage::RangeKind::TsTz => "tstzrange",
             spg_storage::RangeKind::Date => "daterange",
-            spg_storage::RangeKind::Sub(_) => "anyrange",
+            spg_storage::RangeKind::Sub(..) => {
+                crate::stmt_ranges::value_type_name(v).unwrap_or("anyrange")
+            }
         },
         Value::BoolArray(_) => "boolean[]",
         Value::DateArray(_) => "date[]",

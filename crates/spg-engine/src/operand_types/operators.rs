@@ -52,7 +52,11 @@ pub(super) fn check(
         if open {
             return None;
         }
-        let ty = super::typed(e, cols)?;
+        let user = crate::range_user::projected(e, cols, cat).map(|(_, ty)| ty);
+        let ty = user.or_else(|| super::typed(e, cols))?;
+        if let Some(oid) = crate::stmt_ranges::type_oid(ty) {
+            return Some((Arg::Known(oid), crate::stmt_ranges::type_name(ty)?));
+        }
         let oid = crate::system_catalog::pg_type_oid(ty);
         crate::system_catalog::builtin_types::category(oid)?;
         let named = (crate::eval::pg_typeof_name_for_datatype(ty))

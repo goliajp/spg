@@ -1091,7 +1091,7 @@ fn render_data_type(ty: DataType) -> String {
             spg_storage::RangeKind::Ts => "TSMULTIRANGE".into(),
             spg_storage::RangeKind::TsTz => "TSTZMULTIRANGE".into(),
             spg_storage::RangeKind::Date => "DATEMULTIRANGE".into(),
-            spg_storage::RangeKind::Sub(_) => "MULTIRANGE".into(),
+            spg_storage::RangeKind::Sub(..) => "MULTIRANGE".into(),
         },
     }
 }

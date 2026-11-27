@@ -84,7 +84,7 @@ pub(crate) fn range(
                 crate::conversions::date_days_to_micros(*d),
             )),
             // a user's range type takes any value its subtype's input reads
-            (K::Sub(s), v) if !matches!(v, Value::Text(_)) => Some(
+            (K::Sub(s, _), v) if !matches!(v, Value::Text(_)) => Some(
                 crate::conversions::coerce_value(v.clone().into_owned(), s.element(), "", 0)
                     .map_err(|_| EvalError::TypeMismatch {
                         detail: format!(
@@ -223,6 +223,26 @@ pub(crate) fn multirange(
     Ok(Value::Multirange { kind, ranges })
 }
 
+/// The one argument of a call named for the range or multirange type `ty`
+/// that PostgreSQL reads as a cast to it: a string, a NULL, or a value of
+/// the type already; `None` for a call of the constructor.
+pub(crate) fn as_cast(
+    ty: spg_storage::DataType,
+    args: &[Value<'_>],
+) -> Option<Result<Value<'static>, EvalError>> {
+    let [v] = args else { return None };
+    let same = v.data_type() == Some(ty);
+    if !same && !matches!(v, Value::Null | Value::Text(_) | Value::BpChar(_)) {
+        return None;
+    }
+    let v = v.clone().into_owned();
+    Some(if same {
+        Ok(v)
+    } else {
+        crate::conversions::coerce_value(v, ty, "", 0).map_err(crate::range_user::eval_error)
+    })
+}
+
 /// A call of the constructor a user's range or multirange type named `name`
 /// has; `None` when the name is no such type.
 pub(crate) fn user(
@@ -233,7 +253,15 @@ pub(crate) fn user(
     let cat = ctx.catalog?;
     let key = cat.user_type_key(name)?;
     let (def, multi) = cat.range_type_of(&key)?;
-    let kind = spg_storage::RangeKind::Sub(crate::ddl::range_type::range_sub(def)?);
+    let kind = crate::ddl::range_type::range_kind(def)?;
+    let ty = if multi {
+        spg_storage::DataType::Multirange(kind)
+    } else {
+        spg_storage::DataType::Range(kind)
+    };
+    if let Some(cast) = as_cast(ty, args) {
+        return Some(cast);
+    }
     if multi {
         return Some(multirange(name, kind, args));
     }
@@ -243,7 +271,11 @@ pub(crate) fn user(
             .map(|a| crate::conversions::pg_type_name_for_error_opt(a.data_type()));
         let types: alloc::vec::Vec<_> = types.collect();
         return Some(Err(EvalError::TypeMismatch {
-            detail: format!("function {name}({}) does not exist", types.join(", ")),
+            detail: format!(
+                "function {name}({}) does not exist{}",
+                types.join(", "),
+                crate::eval::NO_FUNCTION_HINT
+            ),
         }));
     }
     Some(range(name, kind, args))

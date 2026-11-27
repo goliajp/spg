@@ -2395,6 +2395,7 @@ impl Engine {
         stmt: &SelectStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        crate::stmt_ranges::set_statement(self.active_catalog());
         self.exec_select_cancel_as(stmt, cancel, None)
     }
 
@@ -5122,8 +5123,7 @@ impl Engine {
         // `EvalContext::new` drops it and every catalog-dependent cast
         // (regclass / enum / composite / domain) silently degrades.
         let scan_ctx = self.ev_ctx(&schema_cols, Some(&alias));
-        // WHERE.
-        // without grouping or a set-returning item the WHERE runs row by row
+        // WHERE. without grouping or a set-returning item the WHERE runs row by row
         // with the projection, as PG interleaves them
         let fused = fuses_where(self, stmt);
         let mut filtered: alloc::vec::Vec<Row<'static>> = match &stmt.where_ {
@@ -10930,7 +10930,7 @@ pub(crate) fn value_to_order_key(v: &Value) -> Result<OrderKey, EngineError> {
             empty,
         } => {
             let key = |v| {
-                crate::range_text::bound_key(*kind, v).map_or_else(|| value_to_order_key(v), Ok)
+                crate::stmt_ranges::bound_key(*kind, v).map_or_else(|| value_to_order_key(v), Ok)
             };
             let mut parts = alloc::vec![OrderKey::Int(i128::from(!*empty))];
             if !*empty {

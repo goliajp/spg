@@ -159,6 +159,14 @@ fn assign(
             None if cat.enum_types().contains_key(k) => {
                 return Err(refusal(col, &display_key(k), &from, what));
             }
+            // a range type takes only its own values, as no cast reaches it
+            None if cat.range_type_of(k).is_some() => {
+                return if from.base() == Some(col.ty) {
+                    Ok(())
+                } else {
+                    Err(refusal(col, &display_key(k), &from, what))
+                };
+            }
             None => return Ok(()),
         },
         Some(_) => return Ok(()),

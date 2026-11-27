@@ -1365,12 +1365,7 @@ fn function_return_shape(
         "point" => (DataType::Point, true),
         "box" => (DataType::PgBox, true),
         "inet_client_addr" | "inet_server_addr" => (DataType::Inet, true),
-        "int4range" => (DataType::Range(spg_storage::RangeKind::Int4), true),
-        "int8range" => (DataType::Range(spg_storage::RangeKind::Int8), true),
-        "numrange" => (DataType::Range(spg_storage::RangeKind::Num), true),
-        "tsrange" => (DataType::Range(spg_storage::RangeKind::Ts), true),
-        "tstzrange" => (DataType::Range(spg_storage::RangeKind::TsTz), true),
-        "daterange" => (DataType::Range(spg_storage::RangeKind::Date), true),
+        n if range_bounds::constructor(n).is_some() => (range_bounds::constructor(n)?, true),
         // the predicates, `~`, `SIMILAR TO` and `IS DOCUMENT` among them
         "starts_with" | "regexp_like" | "__similar_to" | "__xml_is_document" => (DataType::Bool, true),
         "xmlelement" | "xmlforest" | "__xmlparse" | "__xmlpi" | "__xmlroot" => (DataType::Xml, true),

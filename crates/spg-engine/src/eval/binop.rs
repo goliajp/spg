@@ -3354,13 +3354,7 @@ fn arith(
         // integer + text". SPG printed `+ applied to non-numeric:
         // Some(Int) vs Some(Text)` — a Rust Debug dump of an internal enum,
         // and nothing a driver can match on.
-        (a, b) => Err(EvalError::TypeMismatch {
-            detail: format!(
-                "operator does not exist: {} {op_name} {}",
-                super::strings::pg_typeof_name(&a),
-                super::strings::pg_typeof_name(&b)
-            ),
-        }),
+        (a, b) => Err(no_such_operator_named(op_name, &a, &b)),
     }
 }
 
@@ -3986,7 +3980,7 @@ pub(crate) fn range_order(a: &Value<'_>, b: &Value<'_>) -> Option<core::cmp::Ord
 /// equal), otherwise compare canonical lower bounds, then upper bounds. The
 /// `Equal` result subsumes range equality (canonical `[)` forms must match).
 fn range_cmp(a: RangeParts<'_>, b: RangeParts<'_>) -> core::cmp::Ordering {
-    let _text = crate::range_text::enter(a.kind);
+    let _text = crate::stmt_ranges::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4023,7 +4017,7 @@ type CanonSpan = (Option<Value<'static>>, bool, Option<Value<'static>>, bool);
 fn bound_cmp(a: &Value<'_>, b: &Value<'_>) -> core::cmp::Ordering {
     use core::cmp::Ordering;
     match (a, b) {
-        (Value::Text(x), Value::Text(y)) => crate::range_text::cmp(x, y),
+        (Value::Text(x), Value::Text(y)) => crate::stmt_ranges::cmp(x, y),
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
         (Value::BigInt(x), Value::BigInt(y)) => x.cmp(y),
         (Value::Date(x), Value::Date(y)) => x.cmp(y),
@@ -4287,7 +4281,7 @@ pub(crate) fn normalize_multirange_spans(
     kind: spg_storage::RangeKind,
     spans: &[spg_storage::RangeSpan],
 ) -> alloc::vec::Vec<spg_storage::RangeSpan> {
-    let _text = crate::range_text::enter(kind);
+    let _text = crate::stmt_ranges::enter(kind);
     normalize_multirange(kind, spans)
         .into_iter()
         .map(|(lo, li, up, ui)| spg_storage::RangeSpan {
@@ -4314,7 +4308,7 @@ fn multirange_cmp(
     bk: spg_storage::RangeKind,
     branges: &[spg_storage::RangeSpan],
 ) -> core::cmp::Ordering {
-    let _text = crate::range_text::enter(ak);
+    let _text = crate::stmt_ranges::enter(ak);
     let _ = (ak, bk);
     let a = normalize_multirange(ak, aranges);
     let b = normalize_multirange(bk, branges);
@@ -4347,7 +4341,7 @@ fn range_point_le(
 
 /// Range `&&` overlap: the two ranges share at least one point. Empty overlaps nothing.
 fn range_overlaps(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
-    let _text = crate::range_text::enter(a.kind);
+    let _text = crate::stmt_ranges::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4374,7 +4368,7 @@ fn range_overlaps(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
 
 /// Range `@>` range: `a` contains `b`. Empty is contained in everything; only empty contains empty.
 fn range_contains_range(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
-    let _text = crate::range_text::enter(a.kind);
+    let _text = crate::stmt_ranges::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4413,7 +4407,7 @@ fn range_contains_elem(
     ae: bool,
     e: &Value<'_>,
 ) -> bool {
-    let _text = crate::range_text::enter(ak);
+    let _text = crate::stmt_ranges::enter(ak);
     use core::cmp::Ordering;
     if ae {
         return false;
@@ -4440,7 +4434,7 @@ fn range_contains_elem(
 
 /// Range `*` intersection: the overlapping sub-range (empty if disjoint).
 fn range_intersect(a: RangeParts<'_>, b: RangeParts<'_>) -> Value<'static> {
-    let _text = crate::range_text::enter(a.kind);
+    let _text = crate::stmt_ranges::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4512,7 +4506,7 @@ fn bounds_touch(
 /// Range `+` union: the two ranges must overlap or be adjacent, else PG
 /// errors "result of range union would not be contiguous".
 fn range_union(a: RangeParts<'_>, b: RangeParts<'_>) -> Result<Value<'static>, EvalError> {
-    let _text = crate::range_text::enter(a.kind);
+    let _text = crate::stmt_ranges::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4584,7 +4578,7 @@ fn range_union(a: RangeParts<'_>, b: RangeParts<'_>) -> Result<Value<'static>, E
 /// Range `-` difference: the part of `a` not covered by `b`. PG errors when
 /// removing `b` would split `a` into two disjoint ranges.
 fn range_difference(a: RangeParts<'_>, b: RangeParts<'_>) -> Result<Value<'static>, EvalError> {
-    let _text = crate::range_text::enter(a.kind);
+    let _text = crate::stmt_ranges::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4743,7 +4737,7 @@ fn money_arith(
 /// at an equal boundary they must not both be inclusive (else the shared point
 /// overlaps). Unbounded sides on the touching edges make it false.
 fn range_strictly_left(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
-    let _text = crate::range_text::enter(a.kind);
+    let _text = crate::stmt_ranges::enter(a.kind);
     let RangeParts {
         kind: ak,
         lower: al,
@@ -4780,7 +4774,7 @@ fn range_strictly_left(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
 /// of": a's upper bound position <= b's (empty on either side → false; at
 /// equal values an inclusive upper sits right of an exclusive one).
 fn range_overleft(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
-    let _text = crate::range_text::enter(a.kind);
+    let _text = crate::stmt_ranges::enter(a.kind);
     use core::cmp::Ordering;
     if a.empty || b.empty {
         return false;
@@ -4803,7 +4797,7 @@ fn range_overleft(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
 /// of": a's lower bound position >= b's (at equal values an exclusive lower
 /// sits right of an inclusive one).
 fn range_overright(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
-    let _text = crate::range_text::enter(a.kind);
+    let _text = crate::stmt_ranges::enter(a.kind);
     use core::cmp::Ordering;
     if a.empty || b.empty {
         return false;
@@ -5325,7 +5319,7 @@ pub(crate) fn range_adjacent_pair(a: &Value<'_>, b: &Value<'_>) -> Option<bool> 
 /// start to latest end). An empty operand contributes nothing. Returns `None`
 /// if either value is not a range (caller falls back).
 pub(crate) fn range_merge_pair(a: &Value<'_>, b: &Value<'_>) -> Option<Value<'static>> {
-    let _text = crate::range_text::enter_value(a);
+    let _text = crate::stmt_ranges::enter_value(a);
     let (ak, al, au, ali, aui, ae) = match a {
         Value::Range {
             kind,
@@ -5528,6 +5522,10 @@ fn plain_scalar(v: &Value<'_>) -> bool {
 }
 
 fn no_such_operator(op: BinOp, a: &Value<'_>, b: &Value<'_>) -> EvalError {
+    no_such_operator_named(&alloc::format!("{op}"), a, b)
+}
+
+fn no_such_operator_named(op: &str, a: &Value<'_>, b: &Value<'_>) -> EvalError {
     // `pg_typeof_name` is the FULL value→type-name table (the one pg_typeof
     // itself answers from); `pg_typeof_name_for_datatype` covers only the
     // numeric/temporal subset and returns None for text, which is exactly the
@@ -6410,7 +6408,7 @@ fn range_type_name(kind: spg_storage::RangeKind) -> &'static str {
         K::Ts => "tsrange",
         K::TsTz => "tstzrange",
         K::Date => "daterange",
-        K::Sub(_) => "anyrange",
+        K::Sub(..) => "anyrange",
     }
 }
 

@@ -42,7 +42,10 @@ pub(super) fn settled(e: &Expr, scope: &Scope<'_>, cat: &Catalog) -> Option<Src>
                 .collect::<Option<Vec<_>>>()?;
             builtin(crate::user_type_arrays::array_of(resolved(&types)?))
         }
-        Expr::FunctionCall { .. } => builtin(described(e, scope, cat)),
+        Expr::FunctionCall { name, .. } => match cat.user_type_key(name) {
+            Some(k) if crate::range_user::constructs(cat, name) => Some(Src::made(cat, &k)),
+            _ => builtin(described(e, scope, cat)),
+        },
         Expr::Cast { target, .. } => {
             if let CastTarget::Named(n) = target
                 && let Some((k, array)) = crate::user_type_arrays::resolve_type_name(cat, n)

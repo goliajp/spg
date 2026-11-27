@@ -183,15 +183,20 @@ fn trailing_cast_for_path<'t>(
     let Some((literal, named)) = txt.rsplit_once("::") else {
         return alloc::borrow::Cow::Borrowed(txt);
     };
-    let (base, array) = named.strip_suffix("[]").map_or((named, ""), |b| (b, "[]"));
+    // an array of a type made here is held under the parser's `_array` name
+    let (base, array) = (named
+        .strip_suffix("[]")
+        .or_else(|| named.strip_suffix("_array")))
+    .map_or((named, ""), |b| (b, "[]"));
     if let Some(shown) = crate::system_catalog::extension_types::shown_for_written(cat, base) {
         return alloc::borrow::Cow::Owned(alloc::format!("{literal}::{shown}{array}"));
     }
-    let key = written_key_from_text(named);
+    let key = written_key_from_text(base);
     let made = cat.enum_types().contains_key(&key)
         || cat.domain_types().contains_key(&key)
-        || cat.composite_types().contains_key(&key);
-    if !made || named.contains(['(', ')', ' ', '[']) {
+        || cat.composite_types().contains_key(&key)
+        || cat.range_type_of(&key).is_some();
+    if !made || base.contains(['(', ')', ' ', '[']) {
         return alloc::borrow::Cow::Borrowed(txt);
     }
     let q = crate::eval::strings::pg_quote_ident;
@@ -200,8 +205,8 @@ fn trailing_cast_for_path<'t>(
         // the stored key is the type, in this database's own key form
         && cat.user_type_key(bare).as_deref() == Some(cat.in_this_database(&key).as_ref());
     alloc::borrow::Cow::Owned(if reached {
-        alloc::format!("{literal}::{}", q(bare))
+        alloc::format!("{literal}::{}{array}", q(bare))
     } else {
-        alloc::format!("{literal}::{}.{}", q(schema_of(&key)), q(bare))
+        alloc::format!("{literal}::{}.{}{array}", q(schema_of(&key)), q(bare))
     })
 }

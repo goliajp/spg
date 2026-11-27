@@ -6,7 +6,7 @@
 
 use alloc::vec::Vec;
 
-use crate::system_catalog::builtin_types::{category, typtype};
+use crate::system_catalog::builtin_types::category;
 
 /// An argument's type as resolution sees it: a type, or an untyped string
 /// or NULL that can become any.
@@ -23,10 +23,10 @@ const ANYNONARRAY: i64 = 2776;
 const ANYCOMPATIBLE: i64 = 5077;
 const ANYCOMPATIBLEARRAY: i64 = 5078;
 const ANYCOMPATIBLENONARRAY: i64 = 5079;
-const ANYRANGE: i64 = 3831;
-const ANYMULTIRANGE: i64 = 4537;
-const ANYCOMPATIBLERANGE: i64 = 5080;
-const ANYCOMPATIBLEMULTIRANGE: i64 = 4538;
+pub(super) const ANYRANGE: i64 = 3831;
+pub(super) const ANYMULTIRANGE: i64 = 4537;
+pub(super) const ANYCOMPATIBLERANGE: i64 = 5080;
+pub(super) const ANYCOMPATIBLEMULTIRANGE: i64 = 4538;
 
 fn is_array(oid: i64) -> bool {
     category(oid).is_some_and(|(c, _, elem)| c == b'A' && elem != 0)
@@ -50,8 +50,8 @@ pub(super) fn reaches(a: Arg, p: i64) -> bool {
         ANY | ANYELEMENT | ANYCOMPATIBLE => true,
         ANYARRAY | ANYCOMPATIBLEARRAY => is_array(a),
         ANYNONARRAY | ANYCOMPATIBLENONARRAY => !is_array(a),
-        ANYRANGE | ANYCOMPATIBLERANGE => typtype(a) == Some(b'r'),
-        ANYMULTIRANGE | ANYCOMPATIBLEMULTIRANGE => typtype(a) == Some(b'm'),
+        ANYRANGE | ANYCOMPATIBLERANGE => super::range_family::typtype(a) == Some(b'r'),
+        ANYMULTIRANGE | ANYCOMPATIBLEMULTIRANGE => super::range_family::typtype(a) == Some(b'm'),
         _ => {
             (crate::casts::CASTS.iter()).any(|&(s, t, ctx, _)| s == a && t == p && ctx == "i")
                 || super::unlisted_casts::UNLISTED_IMPLICIT.contains(&(a, p))
@@ -60,7 +60,7 @@ pub(super) fn reaches(a: Arg, p: i64) -> bool {
 }
 
 /// The built-in ranges: the range, its subtype and its multirange.
-const RANGES: [(i64, i64, i64); 6] = [
+pub(super) const RANGES: [(i64, i64, i64); 6] = [
     (3904, 23, 4451),
     (3906, 1700, 4532),
     (3908, 1114, 4533),
@@ -74,16 +74,16 @@ const RANGES: [(i64, i64, i64); 6] = [
 /// binds nothing.
 fn binding(p: i64, t: i64) -> Option<(bool, i64)> {
     let elem = || category(t).map_or(0, |(.., e)| e);
-    let sub = |by: fn(&(i64, i64, i64)) -> i64| RANGES.iter().find(|r| by(r) == t).map(|r| r.1);
+    let sub = |multi| super::range_family::subtype(t, multi);
     match p {
         ANYELEMENT | ANYNONARRAY => Some((false, t)),
         ANYARRAY => Some((false, elem())),
-        ANYRANGE => Some((false, sub(|r| r.0)?)),
-        ANYMULTIRANGE => Some((false, sub(|r| r.2)?)),
+        ANYRANGE => Some((false, sub(false)?)),
+        ANYMULTIRANGE => Some((false, sub(true)?)),
         ANYCOMPATIBLE | ANYCOMPATIBLENONARRAY => Some((true, t)),
         ANYCOMPATIBLEARRAY => Some((true, elem())),
-        ANYCOMPATIBLERANGE => Some((true, sub(|r| r.0)?)),
-        ANYCOMPATIBLEMULTIRANGE => Some((true, sub(|r| r.2)?)),
+        ANYCOMPATIBLERANGE => Some((true, sub(false)?)),
+        ANYCOMPATIBLEMULTIRANGE => Some((true, sub(true)?)),
         _ => None,
     }
 }
@@ -102,7 +102,7 @@ pub(super) fn bindings_agree(ps: &[u32], args: &[Arg]) -> bool {
     let agree = |&(f, e): &(bool, i64), &(g, d): &(bool, i64)| {
         f != g || e == d || f && (reaches(Arg::Known(e), d) || reaches(Arg::Known(d), e))
     };
-    bound.iter().all(|a| bound.iter().all(|b| agree(a, b)))
+    bound.iter().all(|a| bound.iter().all(|b| agree(a, b))) && super::range_family::agree(ps, args)
 }
 
 fn cat_of(p: i64) -> Option<(u8, bool)> {

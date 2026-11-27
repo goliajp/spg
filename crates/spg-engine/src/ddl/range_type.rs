@@ -31,6 +31,11 @@ fn byte_order(name: &str) -> bool {
     name.eq_ignore_ascii_case("C") || name.eq_ignore_ascii_case("POSIX")
 }
 
+/// The kind of a range type `def`'s values: its subtype and its number.
+pub(crate) fn range_kind(def: &RangeTypeDef) -> Option<spg_storage::RangeKind> {
+    Some(spg_storage::RangeKind::Sub(range_sub(def)?, def.number))
+}
+
 /// The subtype a range type `def` holds its bounds as.
 pub(crate) fn range_sub(def: &RangeTypeDef) -> Option<RangeSub> {
     RangeSub::of(
@@ -53,6 +58,8 @@ pub(crate) fn declare_column(
         Some(e) if array => DataType::ElemArray(e),
         _ => ty,
     };
+    // a default read while the column was text is the type's constant
+    col.default_text = (col.default_text.take()).map(|t| crate::default_text::retyped(t, col.ty));
     col.user_range_type = Some(String::from(name));
     Some(Ok(()))
 }
@@ -124,12 +131,19 @@ impl Engine {
         if let Some(f) = &subtype_diff {
             self.check_range_diff(f, subtype)?;
         }
+        let number = (self.active_catalog().range_types().values())
+            .map(|d| d.number)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| raised("54000", "too many range types".into()))?;
         let def = RangeTypeDef {
             name: key.clone(),
             subtype,
             collation,
             subtype_diff,
             subtype_opclass,
+            number,
             multirange: match &o.multirange_type_name {
                 Some(parts) => {
                     let written = parts.join(&String::from(spg_sql::namespace::SEP));

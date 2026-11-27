@@ -7,6 +7,9 @@
 /// type not listed also returns None (caller keeps the value answer).
 pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'static str> {
     use spg_storage::DataType as D;
+    if let Some(user) = crate::stmt_ranges::type_name(t) {
+        return Some(user);
+    }
     Some(match t {
         D::Void => "void",
         D::SmallInt => "smallint",
@@ -45,7 +48,7 @@ pub(crate) fn pg_typeof_name_for_datatype(t: spg_storage::DataType) -> Option<&'
             spg_storage::RangeKind::Ts => "tsmultirange",
             spg_storage::RangeKind::TsTz => "tstzmultirange",
             spg_storage::RangeKind::Date => "datemultirange",
-            spg_storage::RangeKind::Sub(_) => "anymultirange",
+            spg_storage::RangeKind::Sub(..) => "anymultirange",
         },
         D::Varchar(_) => "character varying",
         // `char(n)` is "character"; PG's one-byte `"char"` is another type,

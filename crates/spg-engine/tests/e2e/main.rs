@@ -1605,6 +1605,7 @@ mod e2e_quoted_type_cast_round894;
 mod e2e_random;
 mod e2e_range_order_920;
 mod e2e_range_partitions_multicolumn_920;
+mod e2e_range_type_identity_920;
 mod e2e_rc_poisoned_commit_r1059;
 mod e2e_rc_rebase_repro_v7381;
 mod e2e_recursive_cte_values;

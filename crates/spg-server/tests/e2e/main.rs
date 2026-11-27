@@ -802,6 +802,7 @@ mod e2e_range_input_920;
 mod e2e_range_partitions_multicolumn_920;
 mod e2e_range_pruning_key_types_920;
 mod e2e_range_type_catalog_920;
+mod e2e_range_type_identity_920;
 mod e2e_rbac;
 mod e2e_read_section_errors_920;
 mod e2e_record_arrays_920;

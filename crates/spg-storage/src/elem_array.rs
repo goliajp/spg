@@ -220,6 +220,26 @@ impl ArrayElem {
         }
     }
 
+    /// The number of a user range type this is an array of, which its
+    /// encoding writes after the tag.
+    #[must_use]
+    pub fn range_number(self) -> Option<u16> {
+        match self {
+            Self::Range(k) | Self::Multirange(k) => k.number(),
+            _ => None,
+        }
+    }
+
+    /// The element type with the number read after its tag.
+    #[must_use]
+    pub fn range_numbered(self, n: u16) -> Self {
+        match self {
+            Self::Range(k) => Self::Range(k.numbered(n)),
+            Self::Multirange(k) => Self::Multirange(k.numbered(n)),
+            e => e,
+        }
+    }
+
     /// The element type a tag names.
     #[must_use]
     pub fn from_tag(tag: u8) -> Option<Self> {

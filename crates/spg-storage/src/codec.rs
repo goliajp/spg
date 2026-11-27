@@ -1054,8 +1054,7 @@ fn deserialize_indices(
                 }
                 // v7.39 (round 537) — the key column's ordering clause
                 // (FILE_VERSION 83+). v82-and-below leave it ascending
-                // with PG's default nulls placement, which is what those
-                // snapshots recorded.
+                // with PG's default nulls placement, which is what those snapshots recorded.
                 if version >= 83 {
                     let desc = cur.read_u8()? != 0;
                     let nulls = match cur.read_u8()? {
@@ -1168,8 +1167,7 @@ fn deserialize_indices(
                 }
                 // 9.0.0 — the access method the statement ASKED for
                 // (FILE_VERSION 104+). A v103 snapshot has no byte here
-                // and every index in it reads as the method it is, which
-                // is what it recorded.
+                // and every index in it reads as the method it is, which is what it recorded.
                 if version >= 104 {
                     let declared = if cur.read_u8()? == 0 {
                         None
@@ -1212,8 +1210,7 @@ fn read_btree_map(
 }
 
 /// v7.12.3 — parse a `Gin` index payload. Mirrors [`read_btree_map`]
-/// but with `String` (lexeme word) keys instead of `IndexKey`.
-/// FILE_VERSION 21+ only.
+/// but with `String` (lexeme word) keys instead of `IndexKey`. FILE_VERSION 21+ only.
 fn read_gin_map(
     cur: &mut Cursor<'_>,
 ) -> Result<PersistentBTreeMap<String, crate::posting::PostingList>, StorageError> {
@@ -1279,8 +1276,7 @@ pub(crate) fn write_nsw_graph(out: &mut Vec<u8>, g: &NswGraph) {
                 u16::try_from(neighbors.len()).expect("HNSW neighbour list fits in u16"),
             );
             // v6.1.x: neighbour slot is already u32 in memory; just
-            // emit the raw bytes. (v6.0 stored usize and converted
-            // here.)
+            // emit the raw bytes. (v6.0 stored usize and converted here.)
             for &peer in neighbors {
                 write_u32(out, peer);
             }
@@ -1329,8 +1325,7 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
         DataType::Xid8 => out.push(74),
         DataType::Oid => out.push(75),
         // v7.39 (round 694) — tag 76, `oid[]`. Its BODY is a BigIntArray's,
-        // byte for byte; only the declared type differs, which is the whole
-        // point of the variant.
+        // byte for byte; only the declared type differs, which is the whole point of the variant.
         DataType::OidArray => out.push(76),
         // v7.39.11 — PG's catalog vectors. Catalog-only today, but the
         // codec is exhaustive and a persisted column of either type
@@ -1340,8 +1335,7 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
         DataType::Bool => out.push(5),
         DataType::Vector { dim, encoding } => match encoding {
             // Tag 6: pre-v6 F32 vector. Layout unchanged; pre-v6
-            // binaries continue to deserialise this exactly as
-            // before.
+            // binaries continue to deserialise this exactly as before.
             VecEncoding::F32 => {
                 out.push(6);
                 out.extend_from_slice(&dim.to_le_bytes());
@@ -1388,15 +1382,13 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
         DataType::Timestamptz => out.push(17),
         // v7.37.5 β-P2: tag 34 — INTERVAL. No body in the type slot;
         // the per-cell body is 16 bytes (i64 micros + i32 days +
-        // i32 months) carried by `write_value_body`. Catalog
-        // FILE_VERSION 48+.
+        // i32 months) carried by `write_value_body`. Catalog FILE_VERSION 48+.
         DataType::Interval => out.push(34),
         // v7.37.5 β-P4: tag 35 — INTERVAL[]. Catalog FILE_VERSION 48+.
         DataType::IntervalArray => out.push(35),
         // v7.37.5 γ — array-of-scalar family. Tags 36..48. Each
         // body shape follows `IntervalArray`: [u16 count][per
-        // elem: u8 null + (non-null) scalar body in the codec's
-        // LE form].
+        // elem: u8 null + (non-null) scalar body in the codec's LE form].
         DataType::BoolArray => out.push(36),
         DataType::SmallIntArray => out.push(37),
         DataType::FloatArray => out.push(38),
@@ -1412,17 +1404,19 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
         DataType::ElemArray(e) => {
             out.push(96);
             out.push(e.tag());
+            if let Some(n) = e.range_number() {
+                write_u16(out, n);
+            }
         }
         DataType::CharArray => out.push(48),
         // v7.37.5 δ: tag 49 + 1-byte RangeKind — multirange.
         // Catalog FILE_VERSION 48+.
         DataType::Multirange(k) => {
             out.push(49);
-            out.push(k.tag());
+            write_range_kind(out, k);
         }
         // v7.37.5 ε: tags 50..56 — PG geometry scalar family.
-        // No type-slot body; per-cell body lives in
-        // write_value_body. Catalog FILE_VERSION 48+.
+        // No type-slot body; per-cell body lives in write_value_body. Catalog FILE_VERSION 48+.
         DataType::Point => out.push(50),
         DataType::Lseg => out.push(51),
         DataType::Path => out.push(52),
@@ -1500,7 +1494,7 @@ pub(crate) fn write_data_type(out: &mut Vec<u8>, t: DataType) {
         // = `[u8 RangeKind tag]`. Catalog FILE_VERSION 43+.
         DataType::Range(k) => {
             out.push(29);
-            out.push(k.tag());
+            write_range_kind(out, k);
         }
         // v7.17.0 Phase 3.P0-39: tag 30 for hstore. No body —
         // type identity alone. Catalog FILE_VERSION 44+.
@@ -1585,15 +1579,13 @@ impl Cursor<'_> {
                 encoding: VecEncoding::Sq8,
             }),
             // v6.0.3: tag 15 for `VECTOR(N) USING HALF`. Same
-            // [u32 dim] type-tag payload as F32 / SQ8; the encoding
-            // lives in the tag byte itself.
+            // [u32 dim] type-tag payload as F32 / SQ8; the encoding lives in the tag byte itself.
             15 => Ok(DataType::Vector {
                 dim: self.read_u32()?,
                 encoding: VecEncoding::F16,
             }),
             // v7.9.0: tag 16 for `JSONB`. Storage shape == Json;
-            // we only carry the type tag so the wire layer can
-            // emit PG OID 3802 instead of 114.
+            // we only carry the type tag so the wire layer can emit PG OID 3802 instead of 114.
             16 => Ok(DataType::Jsonb),
             // v7.9.2: tag 17 for `TIMESTAMPTZ`. Storage shape ==
             // Timestamp (i64 microseconds UTC); only the wire OID
@@ -1625,12 +1617,7 @@ impl Cursor<'_> {
             // FILE_VERSION 40+.
             28 => Ok(DataType::Money),
             // v7.17.0 Phase 3.P0-38: tag 29 + RangeKind tag.
-            29 => {
-                let kt = self.read_u8()?;
-                let k = RangeKind::from_tag(kt)
-                    .ok_or_else(|| StorageError::Corrupt(format!("unknown RangeKind tag: {kt}")))?;
-                Ok(DataType::Range(k))
-            }
+            29 => Ok(DataType::Range(self.read_range_kind()?)),
             // v7.17.0 Phase 3.P0-39: tag 30 — HSTORE.
             30 => Ok(DataType::Hstore),
             // v7.17.0 Phase 3.P0-40: tag 31/32/33 — 2D arrays.
@@ -1657,19 +1644,16 @@ impl Cursor<'_> {
             47 => Ok(DataType::VarcharArray),
             96 => {
                 let t = self.read_u8()?;
-                crate::ArrayElem::from_tag(t)
-                    .map(DataType::ElemArray)
-                    .ok_or_else(|| StorageError::Corrupt(format!("element array tag {t}")))
+                let e = crate::ArrayElem::from_tag(t)
+                    .ok_or_else(|| StorageError::Corrupt(format!("element array tag {t}")))?;
+                Ok(DataType::ElemArray(match e.range_number() {
+                    Some(_) => e.range_numbered(self.read_u16()?),
+                    None => e,
+                }))
             }
             48 => Ok(DataType::CharArray),
             // v7.37.5 δ: tag 49 + 1-byte RangeKind — multirange.
-            49 => {
-                let kt = self.read_u8()?;
-                let k = RangeKind::from_tag(kt).ok_or_else(|| {
-                    StorageError::Corrupt(format!("unknown RangeKind tag in multirange: {kt}"))
-                })?;
-                Ok(DataType::Multirange(k))
-            }
+            49 => Ok(DataType::Multirange(self.read_range_kind()?)),
             // v7.37.5 ε: tags 50..56 — PG geometry scalar family.
             50 => Ok(DataType::Point),
             51 => Ok(DataType::Lseg),
@@ -3044,7 +3028,7 @@ pub(crate) fn write_value(out: &mut Vec<u8>, v: &Value<'_>) {
             empty,
         } => {
             out.push(25);
-            out.push(kind.tag());
+            write_range_kind(out, *kind);
             let mut flags: u8 = 0;
             if *empty {
                 flags |= 0b0000_0001;
@@ -3265,6 +3249,14 @@ fn tsquery_encoded_len(ast: &TsQueryAst) -> usize {
     }
 }
 
+/// A range kind: its tag, then a user range type's number.
+pub(crate) fn write_range_kind(out: &mut Vec<u8>, k: RangeKind) {
+    out.push(k.tag());
+    if let Some(n) = k.number() {
+        write_u16(out, n);
+    }
+}
+
 pub(crate) fn write_u16(out: &mut Vec<u8>, n: u16) {
     out.extend_from_slice(&n.to_le_bytes());
 }
@@ -3419,6 +3411,16 @@ impl<'a> Cursor<'a> {
     pub(crate) fn read_u8(&mut self) -> Result<u8, StorageError> {
         Ok(self.take(1)?[0])
     }
+    pub(crate) fn read_range_kind(&mut self) -> Result<RangeKind, StorageError> {
+        let t = self.read_u8()?;
+        let k = RangeKind::from_tag(t)
+            .ok_or_else(|| StorageError::Corrupt(format!("unknown RangeKind tag: {t}")))?;
+        Ok(match k.number() {
+            Some(_) => k.numbered(self.read_u16()?),
+            None => k,
+        })
+    }
+
     pub(crate) fn read_u16(&mut self) -> Result<u16, StorageError> {
         let s = self.take(2)?;
         Ok(u16::from_le_bytes([s[0], s[1]]))
@@ -4640,9 +4642,7 @@ impl<'a> Cursor<'a> {
             // v7.17.0 Phase 3.P0-38: tag 25 — Range.
             // [u8 RangeKind tag][u8 flags][opt lower][opt upper].
             25 => {
-                let kt = self.read_u8()?;
-                let kind = RangeKind::from_tag(kt)
-                    .ok_or_else(|| StorageError::Corrupt(format!("unknown RangeKind tag: {kt}")))?;
+                let kind = self.read_range_kind()?;
                 let flags = self.read_u8()?;
                 let empty = flags & 0b0000_0001 != 0;
                 let has_lower = flags & 0b0000_0010 != 0;
