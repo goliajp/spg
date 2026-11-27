@@ -22,6 +22,7 @@ pub(crate) mod series;
 mod set_types;
 pub(crate) mod sibling_type;
 mod whole_row;
+mod wire_names;
 
 use crate::user_type_arrays::array_of;
 use alloc::string::{String, ToString};
@@ -497,6 +498,7 @@ fn describe_select_items(
                     not_null_no_inherit: false,
                     stattarget: None,
                     record_fields: user.record_fields,
+                    row_name: None,
                     collation_name,
                     collation_oid,
                     user_composite_type: user.composite_type,
@@ -1653,29 +1655,12 @@ pub(crate) fn conflicting_parameter_deductions(
         }
     };
     walk_placeholder_type_contexts(stmt, catalog, &mut record);
-    conflict.map(|(n, a, b)| (n, oid_type_name(a), oid_type_name(b)))
-}
-
-/// The PG type name for a wire OID, for the message above. Only the
-/// families `wire_oid_for` can produce need a name here.
-fn oid_type_name(oid: u32) -> alloc::string::String {
-    alloc::string::String::from(match oid {
-        16 => "boolean",
-        21 => "smallint",
-        23 => "integer",
-        20 => "bigint",
-        25 => "text",
-        700 => "real",
-        701 => "double precision",
-        1082 => "date",
-        1114 => "timestamp without time zone",
-        1184 => "timestamp with time zone",
-        1700 => "numeric",
-        2950 => "uuid",
-        17 => "bytea",
-        114 => "json",
-        3802 => "jsonb",
-        _ => "unknown",
+    conflict.map(|(n, a, b)| {
+        (
+            n,
+            wire_names::oid_type_name(a),
+            wire_names::oid_type_name(b),
+        )
     })
 }
 

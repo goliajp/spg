@@ -22,11 +22,16 @@ pub(crate) fn shown(name: &str) -> &str {
     name.split(MARK).next().unwrap_or(name)
 }
 
-/// `cols` renamed positionally by a FROM item's column list (`AS t(a, b)`),
-/// which may name two of them alike.
-pub(crate) fn rename(cols: &mut [ColumnSchema], names: &[alloc::string::String]) {
-    for (col, name) in cols.iter_mut().zip(names) {
-        col.name.clone_from(name);
+/// `cols` renamed positionally by `t`'s column list (`AS t(a, b)`), which
+/// may name two of them alike; a stored table's columns keep their names
+/// in its row type.
+pub(crate) fn rename(cols: &mut [ColumnSchema], t: &spg_sql::ast::TableRef) {
+    for (col, name) in cols.iter_mut().zip(&t.unnest_column_aliases) {
+        if t.renamed_relation {
+            col.row_name = Some(core::mem::replace(&mut col.name, name.clone()));
+        } else {
+            col.name.clone_from(name);
+        }
     }
     make_unique(cols);
 }

@@ -4125,7 +4125,7 @@ impl Engine {
         // (round 67), which is why `srf_values` is what evaluates each entry.
         if from.primary.rows_from.is_some() {
             let (rows, mut schema_cols) = self.rows_from_rows(&from.primary)?;
-            crate::derived_names::rename(&mut schema_cols, &from.primary.unnest_column_aliases);
+            crate::derived_names::rename(&mut schema_cols, &from.primary);
             let alias = from
                 .primary
                 .alias
@@ -4173,7 +4173,7 @@ impl Engine {
             } else {
                 rows
             };
-            crate::derived_names::rename(&mut schema_cols, &from.primary.unnest_column_aliases);
+            crate::derived_names::rename(&mut schema_cols, &from.primary);
             let alias = from
                 .primary
                 .alias
@@ -5123,7 +5123,7 @@ impl Engine {
         let mut schema_cols = crate::each_table::columns(value_ty);
         // `AS t(k, v)` renames key/value positionally (PG behaviour); the
         // LATERAL-position form of the same call already honours it.
-        crate::derived_names::rename(&mut schema_cols, &primary.unnest_column_aliases);
+        crate::derived_names::rename(&mut schema_cols, primary);
         // v7.39 (read01 round 54) — `ev_ctx` threads the catalog; a bare
         // `EvalContext::new` drops it and every catalog-dependent cast
         // (regclass / enum / composite / domain) silently degrades.
@@ -5345,7 +5345,7 @@ impl Engine {
                 })
                 .collect();
         }
-        crate::derived_names::rename(&mut schema_cols, &primary.unnest_column_aliases);
+        crate::derived_names::rename(&mut schema_cols, primary);
         self.exec_select_over_rows(stmt, rows, schema_cols, &alias, cancel)
     }
 

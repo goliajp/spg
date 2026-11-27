@@ -1855,6 +1855,10 @@ pub struct ColumnSchema {
     /// A result column that is an anonymous record (`ROW(...)`): each
     /// field's type oid as a client is told it, and its values' type.
     pub record_fields: Option<Vec<(u32, DataType)>>,
+    /// The column's name in its table's row type, kept when a FROM item's
+    /// column list renames it (`FROM t AS x(a)`): a whole-row reference
+    /// reads the table's names. Runtime only, not persisted.
+    pub row_name: Option<String>,
 }
 
 /// v7.17.0 Phase 2.5 — column-level text collation. Drives the
@@ -3438,8 +3442,7 @@ pub enum IndexKind {
         /// predicates against the BRIN-indexed column.
         column_type: DataType,
         /// v7.38.11 — one `(min, max)` per [`BRIN_RANGE_ROWS`] slots of
-        /// the hot tier, so a range predicate can skip the ranges that
-        /// cannot contain a match.
+        /// the hot tier, so a range predicate can skip the ranges that cannot contain a match.
         ///
         /// Maintenance is WIDEN-ONLY and that is the whole safety
         /// argument: an insert widens its range, an update widens, and
@@ -3467,8 +3470,7 @@ pub enum IndexKind {
     /// `WHERE col @@ tsquery` predicates instead.
     ///
     /// Backed by a `PersistentBTreeMap` so `Catalog::clone` (the
-    /// per-write snapshot) stays O(1) — same structural-sharing
-    /// invariant as BTree.
+    /// per-write snapshot) stays O(1) — same structural-sharing invariant as BTree.
     Gin(PersistentBTreeMap<alloc::string::String, crate::posting::PostingList>),
     /// v7.15.0 — `USING gin (col gin_trgm_ops)` over a `TEXT`
     /// column. Posting lists map `trigram` (PG-compatible 3-byte
@@ -3493,8 +3495,7 @@ pub enum IndexKind {
     /// posting-list intersection + per-row `json::contains`
     /// re-verification. Pre-7.37.8 the same DDL loaded as a
     /// BTree fallback so `pg_dump` JSONB-GIN scripts kept loading
-    /// without query-time acceleration. Persisted via tag-6 index
-    /// payload in `FILE_VERSION` 51+.
+    /// without query-time acceleration. Persisted via tag-6 index payload in `FILE_VERSION` 51+.
     GinJsonb(PersistentBTreeMap<alloc::string::String, crate::posting::PostingList>),
     /// v7.38.1 (L12) — a REAL multi-column B-tree: the key is the whole
     /// column tuple, `[leading, extras…]`, ordered lexicographically by
@@ -3511,8 +3512,7 @@ pub enum IndexKind {
     /// Rows where any component column is NULL (or of an unkeyable
     /// type) are NOT entered: this index serves `=` probes, and in SQL
     /// `col = v` never selects a NULL. Uniqueness keeps its own
-    /// full-tuple walk with NULLS-DISTINCT semantics on the
-    /// enforcement path, exactly as before.
+    /// full-tuple walk with NULLS-DISTINCT semantics on the enforcement path, exactly as before.
     ///
     /// Persisted via tag-7 index payload in `FILE_VERSION` 91+.
     BTreeMulti(PersistentBTreeMap<crate::MultiKey, crate::posting::PostingList>),
@@ -3524,8 +3524,7 @@ pub enum IndexKind {
 /// layer 0, and beam-searches there. Layer 0 keeps a larger neighbour
 /// budget (`m_max_0 = 2 * m` per the HNSW paper); upper layers cap at
 /// `m`. The struct name stays `NswGraph` so external users / on-disk
-/// callers don't have to track a rename — the algorithm changed, the
-/// data slot didn't.
+/// callers don't have to track a rename — the algorithm changed, the data slot didn't.
 #[derive(Debug, Clone)]
 pub struct NswGraph {
     /// Max neighbours per node on layers ≥ 1.
@@ -9016,6 +9015,7 @@ impl ColumnSchema {
             not_null_no_inherit: false,
             stattarget: None,
             record_fields: None,
+            row_name: None,
         }
     }
 

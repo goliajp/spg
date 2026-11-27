@@ -124,6 +124,6 @@ pub(crate) fn schema(
             false,
         ));
     }
-    crate::derived_names::rename(&mut out, &t.unnest_column_aliases);
+    crate::derived_names::rename(&mut out, t);
     out
 }

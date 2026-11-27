@@ -130,6 +130,18 @@ pub(super) fn try_flatten_derived(
     if map.is_empty() {
         return None;
     }
+    // a relation renamed by a column list keeps its system columns
+    if primary.renamed_relation {
+        for sys in crate::select::SYSTEM_COLUMNS {
+            let column = spg_sql::ast::ColumnName {
+                qualifier: None,
+                name: String::from(sys),
+                token: spg_sql::ast::SrcToken::NONE,
+            };
+            map.entry(String::from(sys))
+                .or_insert((column, String::from(sys)));
+        }
+    }
     let derived_alias = primary
         .alias
         .clone()
@@ -229,8 +241,12 @@ pub(super) fn try_flatten_derived(
         return None;
     }
     // FROM becomes the stored table; the filters conjoin.
+    let mut table = it.clone();
+    if primary.renamed_relation {
+        table.alias.clone_from(&primary.alias);
+    }
     out.from = Some(spg_sql::ast::FromClause {
-        primary: it.clone(),
+        primary: table,
         joins: Vec::new(),
     });
     out.where_ = match (inner.where_.clone(), out.where_.take()) {
@@ -243,7 +259,11 @@ pub(super) fn try_flatten_derived(
         (None, b) => b,
     };
     // whether the query reads every column q lists, so pulling it up drops none unchecked
-    let all_read = map.keys().all(|k| read.borrow().contains(k));
+    // a stored table's own columns: none of them can be wrong
+    let all_read = primary.renamed_relation
+        || listed
+            .iter()
+            .all(|(_, n)| read.borrow().contains(&n.to_ascii_lowercase()));
     Some((out, all_read))
 }
 

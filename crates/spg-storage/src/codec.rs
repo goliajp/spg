@@ -82,6 +82,7 @@ pub(crate) fn deserialize_table(
             not_null_no_inherit: false,
             stattarget: None,
             record_fields: None,
+            row_name: None,
         });
     }
     let n_cols = cols.len();
@@ -890,8 +891,7 @@ fn deserialize_indices(
             5 => {
                 // v7.17.0 Phase 2.2 — fulltext-GIN tag (MySQL
                 // `FULLTEXT KEY` surface). Same payload shape as
-                // tag 3 / tag 4 (String → posting list); only
-                // emitted by FILE_VERSION 33+ writers.
+                // tag 3 / tag 4 (String → posting list); only emitted by FILE_VERSION 33+ writers.
                 if version < 33 {
                     return Err(StorageError::Corrupt(format!(
                         "fulltext-GIN index tag 5 found in catalog FILE_VERSION {version}; \

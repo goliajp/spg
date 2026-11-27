@@ -1004,6 +1004,7 @@ mod e2e_relation_oids_round338;
 mod e2e_relation_size;
 mod e2e_relation_sizes_920;
 mod e2e_relation_sizes_round519;
+mod e2e_renamed_relation_rows_920;
 mod e2e_renamed_view_dml_round133;
 mod e2e_renamed_view_returning_round134;
 mod e2e_replay_control_probes;

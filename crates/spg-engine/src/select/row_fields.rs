@@ -96,6 +96,14 @@ impl Engine {
             }),
             _ => None,
         };
+        // a derived table or a renamed relation, `(t).*` as `t.*` lists it
+        if let (None, Expr::Column(c)) = (&named, row)
+            && c.qualifier.is_none()
+            && names_an_item(stmt, &c.name)
+            && !item_column(cat, stmt, &c.name)
+        {
+            return Ok(alloc::vec![SelectItem::QualifiedWildcard(c.name.clone())]);
+        }
         let Some(def) = named
             .as_deref()
             .and_then(|n| crate::plpgsql::row_types::composite_def(cat, n))
@@ -116,6 +124,35 @@ impl Engine {
             })
             .collect())
     }
+}
+
+/// Whether `name` is what one of `stmt`'s FROM items is called.
+fn names_an_item(stmt: &SelectStatement, name: &str) -> bool {
+    let Some(from) = stmt.from.as_ref() else {
+        return false;
+    };
+    let mut items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
+    items.any(|t| {
+        t.alias
+            .as_deref()
+            .unwrap_or(spg_sql::namespace::bare_of(&t.name))
+            .eq_ignore_ascii_case(name)
+    })
+}
+
+/// Whether a column of `stmt`'s FROM items, as far as they are known, is
+/// called `name`.
+fn item_column(cat: &spg_storage::Catalog, stmt: &SelectStatement, name: &str) -> bool {
+    let Some(from) = stmt.from.as_ref() else {
+        return false;
+    };
+    let ctes: Vec<&spg_sql::ast::Cte> = stmt.ctes.iter().collect();
+    let typing = crate::describe::Typing::Static;
+    let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
+    items
+        .filter_map(|t| crate::describe::relation_columns(t, cat, typing, &ctes, 0))
+        .flatten()
+        .any(|col| col.name.eq_ignore_ascii_case(name))
 }
 
 /// The row type `name` stands for in `stmt`'s FROM: a relation it names as

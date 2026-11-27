@@ -147,7 +147,7 @@ impl Engine {
                         ColumnSchema::new("positions".to_string(), DataType::SmallIntArray, true),
                         ColumnSchema::new("weights".to_string(), DataType::TextArray, true),
                     ];
-                    crate::derived_names::rename(&mut cols, &tref.unnest_column_aliases);
+                    crate::derived_names::rename(&mut cols, tref);
                     let mut rows: Vec<Row<'static>> = lexemes
                         .iter()
                         .map(|l| {
@@ -215,7 +215,7 @@ impl Engine {
         // a table function next to other items, its one column its alias's value
         if tref.table_fn_call.is_some() {
             let (rows, mut cols) = self.table_fn_rows(tref)?;
-            crate::derived_names::rename(&mut cols, &tref.unnest_column_aliases);
+            crate::derived_names::rename(&mut cols, tref);
             if let [col] = cols.as_mut_slice() {
                 col.scalar_row_source = tref.scalar_fn_item;
             }
@@ -261,7 +261,7 @@ impl Engine {
             // the FROM-primary road does
             let (mut columns, rows) =
                 self.materialise_derived_rows(inner, crate::CancelToken::none())?;
-            crate::derived_names::rename(&mut columns, &tref.unnest_column_aliases);
+            crate::derived_names::rename(&mut columns, tref);
             return Ok((rows, columns));
         }
         let table = self
