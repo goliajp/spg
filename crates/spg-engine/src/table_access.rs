@@ -55,7 +55,8 @@ impl Engine {
             // shared builder; columns alias positionally, default
             // PG's `unnest`; ordinality rides after.
             if let Some(args) = crate::select::unnest_zip_args(expr) {
-                let (dtypes, rows) = crate::select::unnest_zip_rows(args)?;
+                let (names, dtypes, rows) =
+                    crate::select::unnest_zip::rows(args, self.active_catalog())?;
                 let n_vals = dtypes.len();
                 let mut cols: Vec<ColumnSchema> = dtypes
                     .iter()
@@ -65,7 +66,7 @@ impl Engine {
                             .unnest_column_aliases
                             .get(i)
                             .cloned()
-                            .unwrap_or_else(|| alloc::string::String::from("unnest"));
+                            .unwrap_or_else(|| names[i].clone());
                         ColumnSchema::new(name, *dt, true)
                     })
                     .collect();
@@ -87,6 +88,7 @@ impl Engine {
                 } else {
                     rows
                 };
+                crate::derived_names::make_unique(&mut cols);
                 return Ok((rows, cols));
             }
             let empty_schema: Vec<ColumnSchema> = Vec::new();
@@ -145,11 +147,7 @@ impl Engine {
                         ColumnSchema::new("positions".to_string(), DataType::SmallIntArray, true),
                         ColumnSchema::new("weights".to_string(), DataType::TextArray, true),
                     ];
-                    for (i, new_name) in tref.unnest_column_aliases.iter().enumerate() {
-                        if let Some(col) = cols.get_mut(i) {
-                            col.name = new_name.clone();
-                        }
-                    }
+                    crate::derived_names::rename(&mut cols, &tref.unnest_column_aliases);
                     let mut rows: Vec<Row<'static>> = lexemes
                         .iter()
                         .map(|l| {
@@ -217,11 +215,7 @@ impl Engine {
         // a table function next to other items, its one column its alias's value
         if tref.table_fn_call.is_some() {
             let (rows, mut cols) = self.table_fn_rows(tref)?;
-            for (i, new_name) in tref.unnest_column_aliases.iter().enumerate() {
-                if let Some(col) = cols.get_mut(i) {
-                    col.name = new_name.clone();
-                }
-            }
+            crate::derived_names::rename(&mut cols, &tref.unnest_column_aliases);
             if let [col] = cols.as_mut_slice() {
                 col.scalar_row_source = tref.scalar_fn_item;
             }
@@ -267,11 +261,7 @@ impl Engine {
             // the FROM-primary road does
             let (mut columns, rows) =
                 self.materialise_derived_rows(inner, crate::CancelToken::none())?;
-            for (i, new_name) in tref.unnest_column_aliases.iter().enumerate() {
-                if let Some(col) = columns.get_mut(i) {
-                    col.name = new_name.clone();
-                }
-            }
+            crate::derived_names::rename(&mut columns, &tref.unnest_column_aliases);
             return Ok((rows, columns));
         }
         let table = self

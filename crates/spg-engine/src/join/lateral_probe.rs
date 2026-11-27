@@ -32,6 +32,18 @@ impl Engine {
                         || from.primary.generate_series_args.is_some())
                 {
                     let t = &from.primary;
+                    if let Some(args) = t
+                        .unnest_expr
+                        .as_deref()
+                        .and_then(crate::select::unnest_zip_args)
+                    {
+                        return Ok(crate::select::unnest_zip::schema(
+                            t,
+                            args,
+                            outer,
+                            self.active_catalog(),
+                        ));
+                    }
                     let cat = Some(self.active_catalog());
                     // an unnested array's element type, read against the outer columns
                     let elem_dtype = match (&t.generate_series_args, t.unnest_expr.as_deref()) {

@@ -21,3 +21,12 @@ pub(crate) fn make_unique(cols: &mut [ColumnSchema]) {
 pub(crate) fn shown(name: &str) -> &str {
     name.split(MARK).next().unwrap_or(name)
 }
+
+/// `cols` renamed positionally by a FROM item's column list (`AS t(a, b)`),
+/// which may name two of them alike.
+pub(crate) fn rename(cols: &mut [ColumnSchema], names: &[alloc::string::String]) {
+    for (col, name) in cols.iter_mut().zip(names) {
+        col.name.clone_from(name);
+    }
+    make_unique(cols);
+}

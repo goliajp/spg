@@ -1113,11 +1113,7 @@ impl Engine {
                         self.materialise_table_ref_filtered(&j.table, &peer_preds[pidx])?;
                     // `AS y(a, b)` renames positionally here exactly as
                     // it does on the per-left-row path below.
-                    for (i, new_name) in j.table.unnest_column_aliases.iter().enumerate() {
-                        if let Some(col) = cols.get_mut(i) {
-                            col.name = new_name.clone();
-                        }
-                    }
+                    crate::derived_names::rename(&mut cols, &j.table.unnest_column_aliases);
                     if let Some(needed) = needed {
                         Self::null_out_unreferenced(&mut rows, &cols, &a, needed);
                     }
@@ -1141,11 +1137,7 @@ impl Engine {
                 let mut schema = self.lateral_probe_schema(&probe, &outer)?;
                 // `AS y(a, b)` renames the probed columns positionally, as
                 // in the FROM-primary position
-                for (i, new_name) in j.table.unnest_column_aliases.iter().enumerate() {
-                    if let Some(col) = schema.get_mut(i) {
-                        col.name = new_name.clone();
-                    }
-                }
+                crate::derived_names::rename(&mut schema, &j.table.unnest_column_aliases);
                 if let [col] = schema.as_mut_slice() {
                     col.scalar_row_source = j.table.scalar_fn_item;
                 }

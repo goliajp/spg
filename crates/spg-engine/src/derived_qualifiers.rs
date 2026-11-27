@@ -64,6 +64,17 @@ impl Engine {
     }
 
     fn inner_columns(&self, t: &TableRef) -> Option<Vec<String>> {
+        if let Some(args) = t
+            .unnest_expr
+            .as_deref()
+            .and_then(crate::select::unnest_zip_args)
+        {
+            return crate::select::unnest_zip::names(
+                args,
+                self.active_catalog(),
+                t.with_ordinality,
+            );
+        }
         t.alias.as_ref()?;
         let inner = t.lateral_subquery.as_deref()?;
         if !inner.ctes.is_empty() || t.with_ordinality {

@@ -12,6 +12,7 @@ mod record_fn;
 pub(crate) mod record_unnest;
 mod row_caps;
 mod subquery_calls;
+pub(crate) mod unnest_zip;
 use row_caps::{fuses_where, limit_expr, projection_cap, union_all_cap};
 mod agg_window;
 mod dml_shape;
@@ -3404,11 +3405,13 @@ impl Engine {
         // Multi-arg unnest(a, b, …) — parallel zip, NULL-padded.
         // N value columns instead of one; the shared builder does
         // the work and the tail below (WHERE / agg / projection) runs against the wider schema.
-        let multi: Option<(alloc::vec::Vec<DataType>, alloc::vec::Vec<Row<'static>>)> =
-            match unnest_zip_args(expr) {
-                Some(args) => Some(unnest_zip_rows(args)?),
-                None => None,
-            };
+        let multi = match unnest_zip_args(expr) {
+            Some(args) => {
+                let (names, types, rows) = unnest_zip::rows(args, self.active_catalog())?;
+                Some((names, types, rows))
+            }
+            None => None,
+        };
         // Evaluate the array expression once. Empty schema / empty
         // row — uncorrelated UNNEST cannot reference outer columns.
         // v7.39 (read01 round 49) — the ctx must carry the catalog: the enum
@@ -3429,8 +3432,9 @@ impl Engine {
         let mut composite_names: Option<&[&str]> = None;
         let mut field_names: Option<alloc::vec::Vec<String>> = None;
         let (dtypes, rows): (alloc::vec::Vec<DataType>, alloc::vec::Vec<Row<'static>>) =
-            if let Some(m) = multi {
-                m
+            if let Some((names, types, rows)) = multi {
+                field_names = Some(names);
+                (types, rows)
             } else {
                 // v7.39 (round 236) — flatten a multidimensional array into
                 // its row-major elements (PG) before the 1-D-only match.
@@ -3633,6 +3637,8 @@ impl Engine {
         } else {
             rows
         };
+        // several arrays all named `unnest`, each read as itself
+        crate::derived_names::make_unique(&mut schema_cols);
         // v7.39 (read01 round 54) — `ev_ctx` threads the catalog; a bare
         // `EvalContext::new` drops it and every catalog-dependent cast
         // (regclass / enum / composite / domain) silently degrades.
@@ -4118,11 +4124,7 @@ impl Engine {
         // (round 67), which is why `srf_values` is what evaluates each entry.
         if from.primary.rows_from.is_some() {
             let (rows, mut schema_cols) = self.rows_from_rows(&from.primary)?;
-            for (i, new_name) in from.primary.unnest_column_aliases.iter().enumerate() {
-                if let Some(col) = schema_cols.get_mut(i) {
-                    col.name = new_name.clone();
-                }
-            }
+            crate::derived_names::rename(&mut schema_cols, &from.primary.unnest_column_aliases);
             let alias = from
                 .primary
                 .alias
@@ -4170,11 +4172,7 @@ impl Engine {
             } else {
                 rows
             };
-            for (i, new_name) in from.primary.unnest_column_aliases.iter().enumerate() {
-                if let Some(col) = schema_cols.get_mut(i) {
-                    col.name = new_name.clone();
-                }
-            }
+            crate::derived_names::rename(&mut schema_cols, &from.primary.unnest_column_aliases);
             let alias = from
                 .primary
                 .alias
@@ -5125,11 +5123,7 @@ impl Engine {
         let mut schema_cols = crate::each_table::columns(value_ty);
         // `AS t(k, v)` renames key/value positionally (PG behaviour); the
         // LATERAL-position form of the same call already honours it.
-        for (i, new_name) in primary.unnest_column_aliases.iter().enumerate() {
-            if let Some(col) = schema_cols.get_mut(i) {
-                col.name = new_name.clone();
-            }
-        }
+        crate::derived_names::rename(&mut schema_cols, &primary.unnest_column_aliases);
         // v7.39 (read01 round 54) — `ev_ctx` threads the catalog; a bare
         // `EvalContext::new` drops it and every catalog-dependent cast
         // (regclass / enum / composite / domain) silently degrades.
@@ -5351,11 +5345,7 @@ impl Engine {
                 })
                 .collect();
         }
-        for (i, new_name) in primary.unnest_column_aliases.iter().enumerate() {
-            if let Some(col) = schema_cols.get_mut(i) {
-                col.name = new_name.clone();
-            }
-        }
+        crate::derived_names::rename(&mut schema_cols, &primary.unnest_column_aliases);
         self.exec_select_over_rows(stmt, rows, schema_cols, &alias, cancel)
     }
 
@@ -11941,64 +11931,6 @@ fn encode_row_key(row: &Row<'static>) -> Vec<u8> {
         }
     }
     out
-}
-
-/// Multi-arg `unnest(a, b, …)` — evaluate each array argument
-/// (uncorrelated; outer refs were substituted upstream), then zip
-/// them in parallel, NULL-padding shorter arrays to the longest
-/// (PG's ROWS FROM shorthand). Shared by the primary-position
-/// executor and the join-position materialiser, which both detect
-/// the parser's `__unnest_zip` marker call.
-pub(crate) fn unnest_zip_rows(
-    args: &[Expr],
-) -> Result<(alloc::vec::Vec<DataType>, alloc::vec::Vec<Row<'static>>), EngineError> {
-    let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
-    let ctx = EvalContext::new(&empty_schema, None);
-    let dummy_row = Row::new(alloc::vec::Vec::new());
-    let mut dtypes: alloc::vec::Vec<DataType> = alloc::vec::Vec::with_capacity(args.len());
-    let mut columns: alloc::vec::Vec<alloc::vec::Vec<Value<'static>>> =
-        alloc::vec::Vec::with_capacity(args.len());
-    for a in args {
-        let v = eval::eval_expr(a, &dummy_row, &ctx).map_err(EngineError::Eval)?;
-        // v7.39.13 — the element menu the rest of the workspace already
-        // has, not a third copy of a shortened one.
-        //
-        // This arm listed Text, Int and BigInt and refused everything
-        // else, so `unnest(uuid[], text[])` raised while
-        // `unnest(uuid[])` — a different path — did not. A shipped
-        // endpoint of a customer's returned 500 on every call because
-        // of it. `array_elements` and `array_element_type` are the two
-        // halves of the menu that `array_element_at`'s own comment
-        // describes: "previously only matched Text/Int/BigInt arrays
-        // and errored on every other element type". Same sentence,
-        // third arm.
-        let (dt, items): (DataType, alloc::vec::Vec<Value<'static>>) = if matches!(v, Value::Null) {
-            (DataType::Text, alloc::vec::Vec::new())
-        } else if let Some(items) = crate::eval::values::array_elements(&v) {
-            let dt = v
-                .data_type()
-                .and_then(crate::describe::array_element_type)
-                .unwrap_or(DataType::Text);
-            (dt, items)
-        } else {
-            return Err(EngineError::Unsupported(alloc::format!(
-                "unnest() expects array arguments, got {}",
-                crate::conversions::pg_type_name_for_error_opt(v.data_type())
-            )));
-        };
-        dtypes.push(dt);
-        columns.push(items);
-    }
-    let max_len = columns.iter().map(|c| c.len()).max().unwrap_or(0);
-    let mut rows: alloc::vec::Vec<Row<'static>> = alloc::vec::Vec::with_capacity(max_len);
-    for i in 0..max_len {
-        let vals: alloc::vec::Vec<Value<'static>> = columns
-            .iter()
-            .map(|c| c.get(i).cloned().unwrap_or(Value::Null))
-            .collect();
-        rows.push(Row::new(vals));
-    }
-    Ok((dtypes, rows))
 }
 
 /// Detect the parser's multi-arg unnest marker on an unnest_expr.
