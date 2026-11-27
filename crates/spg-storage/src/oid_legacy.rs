@@ -97,7 +97,7 @@ impl Catalog {
         }
         let after = 300_001 + u32::try_from(explicit).expect("≤ 4G sequences");
         from(&mut oids, OidClass::SerialSequence, after, serials.iter());
-        *self.oids.make_mut() = oids;
+        *self.oids.make_mut() = oids.into();
         self.next_oid = self.next_oid.max(NEW_OID_FLOOR);
         self.legacy_oids = true;
     }

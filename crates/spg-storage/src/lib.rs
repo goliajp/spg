@@ -52,6 +52,7 @@ mod numeric_cell;
 mod object_acls;
 mod oid_cursor;
 mod oid_legacy;
+mod oid_map;
 mod oids;
 mod owner_acls;
 mod parameter_acls;
@@ -1865,8 +1866,7 @@ pub struct ColumnSchema {
 /// engine's WHERE / GROUP BY equality routing for `Value::Text`.
 /// Only two variants are modelled in v7.17:
 ///   * `Binary`  — byte-wise comparison (the SPG default;
-///                 matches PG `COLLATE "C"` / `pg_catalog.default`
-///                 and MySQL `*_bin`).
+///                 matches PG `COLLATE "C"` / `pg_catalog.default` and MySQL `*_bin`).
 ///   * `CaseInsensitive` — ASCII case-folded comparison (like
 ///                 MySQL `*_ci` collations; PG has NO built-in
 ///                 collation of this name — round-761 audit: a
@@ -5464,7 +5464,7 @@ pub struct Catalog {
     /// dirty window keys them. Persisted from FILE_VERSION 100.
     object_owners: CowMeta<BTreeMap<(NonTableKind, String), String>>,
     /// 9.2.0 — the OIDs objects were given when created; see `oids.rs`.
-    oids: CowMeta<BTreeMap<(OidClass, String), u32>>,
+    oids: CowMeta<oid_map::OidMap>,
     next_oid: u32,
     legacy_oids: bool,
     /// 8.0.3 — the extensions `CREATE EXTENSION` installed, name → the
@@ -5989,7 +5989,7 @@ impl Catalog {
             view_options: CowMeta::inline(BTreeMap::new()),
             view_defaults: CowMeta::inline(BTreeMap::new()),
             object_owners: CowMeta::inline(BTreeMap::new()),
-            oids: CowMeta::inline(BTreeMap::new()),
+            oids: CowMeta::inline(oid_map::OidMap::default()),
             next_oid: NEW_OID_FLOOR,
             legacy_oids: false,
             extensions: CowMeta::inline(BTreeMap::new()),

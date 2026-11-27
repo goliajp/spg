@@ -155,7 +155,7 @@ impl Catalog {
     /// Every object's number, for [`Self::renumber_comments`].
     #[must_use]
     pub fn oid_numbers(&self) -> BTreeMap<(OidClass, String), u32> {
-        (*self.oids).clone()
+        self.oids.by_key().clone()
     }
 
     /// After an older image's objects were numbered again (see

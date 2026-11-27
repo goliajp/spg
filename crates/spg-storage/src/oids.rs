@@ -147,10 +147,7 @@ impl Catalog {
     /// The object of `class` an OID names, unique within a class since 108.
     #[must_use]
     pub fn object_for_oid(&self, class: OidClass, oid: u32) -> Option<&str> {
-        self.oids
-            .iter()
-            .find(|((c, _), o)| *c == class && **o == oid)
-            .map(|((_, key), _)| key.as_str())
+        self.oids.key_of(class, oid)
     }
 
     /// The registry key of label `label` of enum type `type_key`.
@@ -313,7 +310,7 @@ impl Catalog {
         {
             NEXT_TRANSIENT.fetch_max(max + 1, Ordering::Relaxed);
         }
-        *self.oids.make_mut() = oids;
+        *self.oids.make_mut() = oids.into();
         Ok(())
     }
 }

@@ -57,6 +57,35 @@ fn merge_map<K: Ord + Clone, V: Clone + PartialEq>(
     }
 }
 
+/// [`merge_map`] for the OID registry, which is kept both ways.
+fn merge_oids(
+    mine: &mut CowMeta<crate::oid_map::OidMap>,
+    theirs: &CowMeta<crate::oid_map::OidMap>,
+    start: &CowMeta<crate::oid_map::OidMap>,
+) {
+    if untouched(mine, start) {
+        *mine = theirs.clone();
+        return;
+    }
+    let keys: BTreeSet<_> = (mine.keys().chain(theirs.keys()).chain(start.keys()))
+        .cloned()
+        .collect();
+    let m = mine.make_mut();
+    for k in keys {
+        if m.get(&k) != start.get(&k) {
+            continue;
+        }
+        match theirs.get(&k) {
+            Some(v) => {
+                m.insert(k, *v);
+            }
+            None => {
+                m.remove(&k);
+            }
+        }
+    }
+}
+
 fn merge_set<K: Ord + Clone>(
     mine: &mut CowMeta<BTreeSet<K>>,
     theirs: &CowMeta<BTreeSet<K>>,
@@ -202,7 +231,7 @@ impl Catalog {
         let mut mine: alloc::vec::Vec<((crate::OidClass, alloc::string::String), u32)> = self
             .oids
             .iter()
-            .filter(|(k, o)| (mine_from..mine_to).contains(*o) && !start.oids.contains_key(*k))
+            .filter(|(k, o)| (mine_from..mine_to).contains(*o) && !start.oids.contains_key(k))
             .map(|(k, o)| (k.clone(), *o))
             .collect();
         if !mine.is_empty() {
@@ -211,7 +240,7 @@ impl Catalog {
                 oids.remove(key);
             }
         }
-        merge_map(&mut self.oids, &base.oids, &start.oids);
+        merge_oids(&mut self.oids, &base.oids, &start.oids);
         if mine_to == mine_from {
             self.next_oid = base.next_oid;
             return;
