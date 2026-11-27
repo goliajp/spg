@@ -2995,8 +2995,7 @@ pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
 ///   * ordinal_position — 1-based field position
 ///   * data_type — PG-canonical type name of the field
 ///   * is_nullable — always 'YES' (composite fields default to
-///     nullable per SQL-standard; field-level NOT NULL would
-///     need a richer CompositeDef)
+///     nullable per SQL-standard; field-level NOT NULL would need a richer CompositeDef)
 pub(crate) fn synth_information_schema_attributes(
     cat: &Catalog,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
@@ -3846,8 +3845,7 @@ const PG_CLASS_RELISPARTITION: usize = 26;
 /// `pg_collation` publishes for it; a name with no row there falls back to
 /// the type's collation rather than an invented oid.
 /// A column's `attcollation`: the one it declares, else its TYPE's (an enum
-/// column is not collatable; text's 100 on it made pg_dump write a COLLATE
-/// PostgreSQL refuses).
+/// column is not collatable; text's 100 on it made pg_dump write a COLLATE PostgreSQL refuses).
 fn attr_collation(cat: &Catalog, col: &ColumnSchema) -> i64 {
     match (col.collation_oid, col.collation_name.as_deref()) {
         (Some(oid), _) => i64::from(oid),
@@ -3982,8 +3980,7 @@ fn splice_pg_class_v18_row(
 ///
 /// `attnum < 0` is how a tool tells a system column from a user one, and
 /// SPG's pg_attribute had no negative attnums at all — for any relation.
-/// PG answers ten rows for `pg_namespace` (four of its own plus these six);
-/// SPG answered four.
+/// PG answers ten rows for `pg_namespace` (four of its own plus these six); SPG answered four.
 ///
 /// Read off PG18 (`WHERE attrelid = 'pg_namespace'::regclass AND attnum < 0`):
 /// the numbering is ctid -1, xmin -2, cmin -3, xmax -4, cmax -5, tableoid -6
@@ -4070,7 +4067,12 @@ fn pg_attribute_schema() -> Vec<ColumnSchema> {
     ]
 }
 
-pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+/// `only`: just that relation's columns.
+pub(crate) fn synth_pg_attribute(
+    cat: &Catalog,
+    only: Option<i64>,
+) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    let wanted = |oid: i64| only.is_none_or(|o| o == oid);
     use crate::ddl::inherited_columns;
     let schema = pg_attribute_schema();
     let mut rows: Vec<Row<'static>> = Vec::new();
@@ -4079,6 +4081,9 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         // column it belongs in, while every catalog lookup below goes on `key`.
         let key = tname;
         let attrelid = table_oid(cat, &key);
+        if !wanted(attrelid) {
+            continue;
+        }
         let nsp = alloc::string::String::from(cat.listed_schema(&key));
         let Some(tname) = cat.listed_name(&key).map(alloc::string::String::from) else {
             continue;
@@ -4176,7 +4181,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
         // name, and resolving by name handed BOTH of them the first one's oid: `pg_class` published
         // two rows under one oid, which stops `pg_dump` outright (`query returned 2 rows instead of
         // one`).
-        let Some(view_oid) = relation_oid(cat, stored) else {
+        let Some(view_oid) = relation_oid(cat, stored).filter(|o| wanted(*o)) else {
             continue;
         };
         for (i, col) in crate::describe::describe_view_key_columns(cat, stored)
@@ -4228,6 +4233,9 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
     // pg_dump reads `CREATE TYPE x AS (…)` field lists from here via typrelid.
     for (cname, def) in cat.composite_types_here() {
         let comp_oid = user_types::composite_relation_oid(cat, cname);
+        if !wanted(comp_oid) {
+            continue;
+        }
         for (i, (fname, fty)) in def.fields.iter().enumerate() {
             #[allow(clippy::cast_possible_wrap)]
             let attnum = (i + 1) as i16;
@@ -4280,7 +4288,7 @@ pub(crate) fn synth_pg_attribute(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'
     // The built-in relations' own columns, read off what each publishes;
     // `attnotnull` follows its nullability, the rest is a plain column's.
     for r in builtin_relations::all(cat) {
-        let Some(cols) = r.columns else {
+        let Some(cols) = r.columns.filter(|_| wanted(r.oid)) else {
             continue;
         };
         for (i, col) in cols.iter().enumerate() {
@@ -4848,8 +4856,7 @@ pub(crate) fn synth_pg_operator(
 
 /// The I/O functions each built-in type names in `pg_type` (`typinput`,
 /// `typoutput`, `typreceive`, `typsend`), read off PostgreSQL 18.6 and
-/// listed in `PG_PROC_FUNCS`; `-` is PG's own answer where a pseudo-type has
-/// no binary I/O.
+/// listed in `PG_PROC_FUNCS`; `-` is PG's own answer where a pseudo-type has no binary I/O.
 const PG_TYPE_IO: &[(i64, &str, &str, &str, &str)] = &[
     (269, "table_am_handler_in", "table_am_handler_out", "-", "-"),
     (325, "index_am_handler_in", "index_am_handler_out", "-", "-"),
@@ -5127,8 +5134,7 @@ const PG_TYPE_IO: &[(i64, &str, &str, &str, &str)] = &[
 ];
 
 /// 9.0.0 — `(typinput, typoutput, typreceive, typsend)` for a type oid,
-/// as `regproc` values. `-` where PostgreSQL has none, and for a type
-/// the table does not carry.
+/// as `regproc` values. `-` where PostgreSQL has none, and for a type the table does not carry.
 fn pg_type_io(
     oid: i64,
 ) -> (
@@ -5163,8 +5169,7 @@ pub(crate) fn synth_pg_type(
     // v7.37.24 (24.7) — widened from 8 to 16 PG-canonical columns.
     // ORMs / monitoring tools query typbyval / typispreferred /
     // typdelim / typisdefined to decide encoding strategies; the
-    // shape matches PG exactly so introspection round-trips
-    // succeed.
+    // shape matches PG exactly so introspection round-trips succeed.
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("typname", DataType::Name, false),
@@ -5231,8 +5236,7 @@ pub(crate) fn synth_pg_type(
                      subscript: &str|
      -> Row<'static> {
         // 9.0.0 — the four I/O functions this type names, by oid. A type
-        // the table does not carry keeps `-`, which is what every one of
-        // them read before.
+        // the table does not carry keeps `-`, which is what every one of them read before.
         let io = pg_type_io(oid);
         // v7.39 (round 640) — `tid` is 6 bytes, which is neither a width
         // a value can be passed in a register at nor one the 1/2/4/8
@@ -5300,8 +5304,7 @@ pub(crate) fn synth_pg_type(
     info_schema_types::push_rows(cat, &schema, &mut rows, &build);
     // the user-defined types; a domain's `typbasetype` is its base type's OID
     let (enum_oids, composite_oids, domain_oids) = user_type_oids(cat);
-    // a user type lives in its own schema under its bare name, which is
-    // what makes pg_dump dump it
+    // a user type lives in its own schema under its bare name, which is what makes pg_dump dump it
     let into_public = |mut r: Row<'static>, key: &str| -> Row<'static> {
         r.values[1] = Value::text(alloc::string::String::from(spg_sql::namespace::bare_of(
             key,
@@ -5600,8 +5603,7 @@ pub(crate) fn synth_pg_proc(
 
 /// (oid, name, kind, nargs, rettype). OIDs taken from PG's pg_proc.dat
 /// for the common subset. v7.39 (read01 regproc.c) — module-level so the
-/// regproc/regprocedure casts resolve names against the same table
-/// pg_proc synthesises.
+/// regproc/regprocedure casts resolve names against the same table pg_proc synthesises.
 /// v7.39 (round 661) — the names the engine answers that PG18 does not have.
 /// They keep their rows (all 44 are callable) but sit in
 /// `pg_spg`, so a client asking "does PostgreSQL provide this?" gets
@@ -5654,8 +5656,7 @@ pub(crate) const SPG_ONLY_PROCS: &[&str] = &[
 ];
 
 pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
-    // Scalar functions.
-    // PG ships eight length() overloads; mirror the full set so
+    // Scalar functions. PG ships eight length() overloads; mirror the full set so
     // catalog joins see the same rows (1317 text, 1318 bpchar,
     // 1530/1531 lseg/path -> float8, 1681 bit, 1713 length(bytea,
     // name) [2 args], 2010 bytea, 3711 tsvector).
@@ -5736,8 +5737,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3271, "jsonb_build_array", "f", 1, 3802),
     // UUID.
     (3432, "gen_random_uuid", "f", 0, 2950),
-    // Aggregates.
-    // PG: 2147 = count(any) [1 arg], 2803 = count(*) [0 args].
+    // Aggregates. PG: 2147 = count(any) [1 arg], 2803 = count(*) [0 args].
     (2147, "count", "a", 1, 20),
     (2803, "count", "a", 0, 20),
     (2116, "max", "a", 1, 23),
@@ -5768,8 +5768,7 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     // the arity: a window function with no FROM was refused outright.
     // With that closed, both answer exactly what PostgreSQL 18.6
     // answers (`lag(5,1,99) OVER (ORDER BY x)` over two rows is
-    // `99, 5`), so the missing rows were the catalog understating what
-    // the engine does.
+    // `99, 5`), so the missing rows were the catalog understating what the engine does.
     (3108, "lag", "w", 3, 5077),
     (3109, "lead", "w", 1, 2283),
     (3110, "lead", "w", 2, 2283),

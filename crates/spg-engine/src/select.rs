@@ -7,6 +7,7 @@ mod call_names;
 use call_names::collect_function_calls;
 pub(crate) mod flatten_derived;
 mod literal_coercions;
+mod meta_pushdown;
 pub(crate) mod order_keys;
 mod order_walk;
 mod record_fn;
@@ -877,7 +878,8 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_attribute" => {
-                    let (schema, rows) = synth_pg_attribute(self.active_catalog());
+                    let only = self.one_relation_of(stmt, (view, "attrelid"));
+                    let (schema, rows) = synth_pg_attribute(self.active_catalog(), only);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 "__spg_pg_type" => {
@@ -4408,8 +4410,7 @@ impl Engine {
         }
         // v4.12: window-function path. When the projection contains
         // any `name(args) OVER (...)` we route to the dedicated
-        // executor — partition + sort + per-row window value before
-        // the regular projection.
+        // executor — partition + sort + per-row window value before the regular projection.
         if select_has_window(stmt) {
             // v7.37 D.23 — window functions run AFTER GROUP BY aggregation.
             // `SELECT g, sum(v), rank() OVER (ORDER BY sum(v)) FROM t GROUP BY g`
@@ -4543,15 +4544,13 @@ impl Engine {
         // exactly the group keys, IS a DISTINCT and was paying for the
         // aggregate executor to find that out. Same placement and shape
         // as the desugar above; the rewrite clears `group_by`, so the
-        // re-entry is a no-op on the second pass. See `baregroup` for
-        // what the gate rules out.
+        // re-entry is a no-op on the second pass. See `baregroup` for what the gate rules out.
         if let Some(rewritten) = crate::baregroup::as_distinct(stmt) {
             return self.exec_bare_select_cancel(&rewritten, cancel);
         }
         // v7.39 (RLS) Phase 3 — cross-table joins: wrap each RLS-enabled join
         // operand in a security-barrier subquery, then re-enter (the wrapped
-        // operands are no longer bare RLS tables, so this is a no-op on the
-        // second pass).
+        // operands are no longer bare RLS tables, so this is a no-op on the second pass).
         if let Some(rewritten) = self.rls_rewrite_joins(stmt) {
             return self.exec_bare_select_cancel(&rewritten, cancel);
         }

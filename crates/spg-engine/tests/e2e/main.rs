@@ -1548,6 +1548,7 @@ mod e2e_per_table_budget;
 mod e2e_pg_am_collation;
 mod e2e_pg_amcheck;
 mod e2e_pg_array_2d;
+mod e2e_pg_attribute_one_relation_920;
 mod e2e_pg_attribute_widened;
 mod e2e_pg_class_widened;
 mod e2e_pg_constraint_view;
