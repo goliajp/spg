@@ -85,6 +85,16 @@ pub(crate) fn min_max_refuses(ty: DataType) -> bool {
             | DataType::Xid
             // pgvector orders its vectors but gives them no min or max
             | DataType::Vector { .. }
+            // ranges order but have none either, nor have the geometric types
+            | DataType::Range(_)
+            | DataType::Multirange(_)
+            | DataType::Point
+            | DataType::Lseg
+            | DataType::Path
+            | DataType::PgBox
+            | DataType::Polygon
+            | DataType::Line
+            | DataType::Circle
     )
 }
 

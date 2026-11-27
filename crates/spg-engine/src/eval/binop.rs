@@ -1722,8 +1722,7 @@ fn apply_binary_calendar(
         }
         (Value::Time(a), Value::Time(b)) if op == BinOp::Sub => {
             // PG: time - time -> interval, the signed microsecond difference
-            // (always within a day, so no day component). 10:30 - 08:15 ->
-            // 02:15:00.
+            // (always within a day, so no day component). 10:30 - 08:15 -> 02:15:00.
             return Ok(Some(Value::Interval {
                 months: 0,
                 days: 0,
@@ -1807,8 +1806,7 @@ fn apply_binary_calendar(
     Ok(None)
 }
 
-/// INTERVAL-aware binary ops. Recognises:
-///   timestamp ± interval → timestamp
+/// INTERVAL-aware binary ops. Recognises: timestamp ± interval → timestamp
 ///   date ± interval      → date (if interval is integral days/months only)
 ///                       → timestamp (if interval has sub-day micros)
 ///   interval ± interval  → interval
@@ -3367,8 +3365,7 @@ fn arith(
 /// It lives HERE, at the leaf, and not as an arm of `eval_expr`: that
 /// function is the recursive frame the 768 KiB stack budget is tuned
 /// against, and the guard test refused three separate shapes that added
-/// locals to it (the round-305 frame cliff, twice in one round). A leaf
-/// costs one frame, once.
+/// locals to it (the round-305 frame cliff, twice in one round). A leaf costs one frame, once.
 pub(crate) fn apply_binary_in(
     op: BinOp,
     l: Value<'static>,
@@ -3379,8 +3376,7 @@ pub(crate) fn apply_binary_in(
         return apply_binary(op, l, r);
     }
     // Date ± date-granular interval keeps a DATE — checked on the ORIGINAL
-    // operands, before the operand-reading pair lifts a bare date string
-    // to a midnight timestamp.
+    // operands, before the operand-reading pair lifts a bare date string to a midnight timestamp.
     if let Some(v) = mysql_date_plus_interval(op, &l, &r) {
         return Ok(v);
     }
@@ -3518,8 +3514,7 @@ fn int_div_op(l: &Value<'_>, r: &Value<'_>) -> Result<Value<'static>, EvalError>
 
 /// L2 (Euclidean) distance between two vectors of equal dimension.
 /// Returned as `Value::Float(d)` so it composes with the existing
-/// comparison / sort plumbing. Mismatched dims or non-vector operands
-/// raise `TypeMismatch`.
+/// comparison / sort plumbing. Mismatched dims or non-vector operands raise `TypeMismatch`.
 #[allow(clippy::many_single_char_names)] // l, r, a, b, d are the natural names
 fn l2_distance(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, EvalError> {
     // PG `point <-> point` is the Euclidean distance between two points.
@@ -3582,8 +3577,7 @@ fn sqrt_newton(x: f64) -> f64 {
     libm::sqrt(x)
 }
 
-/// PG's `%`: the truncated remainder (`-5 % 3 = -2`), with the error
-/// `/` raises for a zero divisor.
+/// PG's `%`: the truncated remainder (`-5 % 3 = -2`), with the error `/` raises for a zero divisor.
 fn mod_op(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, EvalError> {
     // the float arm is an SPG superset (PG has no float8 % float8), the
     // spelling MySQL callers expect
@@ -3605,8 +3599,7 @@ fn mod_op(l: Value<'static>, r: Value<'static>) -> Result<Value<'static>, EvalEr
     ) {
         return Err(EvalError::DivisionByZero);
     }
-    // `wrapping_rem`: the dividend's sign, as PG has it, and no panic at
-    // `i64::MIN % -1`
+    // `wrapping_rem`: the dividend's sign, as PG has it, and no panic at `i64::MIN % -1`
     arith(
         l,
         r,
@@ -3664,14 +3657,12 @@ fn as_f64(v: &Value<'_>) -> Result<f64, EvalError> {
         #[allow(clippy::cast_precision_loss)]
         // v7.39 (round 271) — parse the decimal text instead of
         // dividing by a power built with repeated multiplication,
-        // which accumulated rounding error and ran to infinity once
-        // `scale` could exceed 308.
+        // which accumulated rounding error and ran to infinity once `scale` could exceed 308.
         Value::Numeric { scaled, scale, .. } => Ok(crate::eval::format_numeric(*scaled, *scale)
             .parse()
             .unwrap_or(f64::NAN)),
         // v7.39 (read01 numeric.c) — a big NUMERIC in a mixed float op
-        // approximates through its decimal text (same promotion as the
-        // i128-mantissa arm above).
+        // approximates through its decimal text (same promotion as the i128-mantissa arm above).
         Value::NumericBig(b) => b
             .to_decimal_str()
             .parse()
@@ -3966,6 +3957,27 @@ impl<'v> RangeParts<'v> {
     }
 }
 
+/// The order of two ranges, or two multiranges, as `<` compares them; `None` for any other pair.
+pub(crate) fn range_order(a: &Value<'_>, b: &Value<'_>) -> Option<core::cmp::Ordering> {
+    match (a, b) {
+        (Value::Range { .. }, Value::Range { .. }) => Some(range_cmp(
+            RangeParts::from_value(a)?,
+            RangeParts::from_value(b)?,
+        )),
+        (
+            Value::Multirange {
+                kind: ak,
+                ranges: ar,
+            },
+            Value::Multirange {
+                kind: bk,
+                ranges: br,
+            },
+        ) => Some(multirange_cmp(*ak, ar, *bk, br)),
+        _ => None,
+    }
+}
+
 /// PG `range_cmp` total order: an empty range sorts first (two empties are
 /// equal), otherwise compare canonical lower bounds, then upper bounds. The
 /// `Equal` result subsumes range equality (canonical `[)` forms must match).
@@ -4146,8 +4158,7 @@ fn span_parts(kind: spg_storage::RangeKind, s: &spg_storage::RangeSpan) -> Range
 
 /// Multirange contains: an element / a range is contained when SOME span
 /// contains it; a multirange is contained when EVERY span of it is
-/// contained in some span (canonical spans are disjoint + sorted, so the
-/// per-span check is exact).
+/// contained in some span (canonical spans are disjoint + sorted, so the per-span check is exact).
 pub(crate) fn multirange_contains(
     kind: spg_storage::RangeKind,
     spans: &[spg_storage::RangeSpan],
@@ -4200,15 +4211,13 @@ pub(crate) fn multirange_contains(
     }
 }
 
-/// Multirange set algebra: union / difference / intersection, all
-/// returning canonical span lists.
+/// Multirange set algebra: union / difference / intersection, all returning canonical span lists.
 /// v7.39 (round 256) — a multirange's outer hull as a plain range (the
 /// same value `range_merge(multirange)` returns). PG's POSITIONAL
 /// operators (`<<` `>>` `&<` `&>` `-|-`) treat a multirange as its hull:
 /// probed live, `{[1,3),[9,11)} -|- {[3,5)}` is FALSE even though the
 /// first element is adjacent to the operand — the hull `[1,11)`
-/// overlaps it. An empty multirange has no hull, so those operators
-/// answer false for it.
+/// overlaps it. An empty multirange has no hull, so those operators answer false for it.
 pub(crate) fn multirange_hull(
     kind: spg_storage::RangeKind,
     ranges: &[spg_storage::RangeSpan],
@@ -4425,8 +4434,7 @@ fn multirange_cmp(
 }
 
 /// Is the interval bounded below by `(l, l_inc)` and above by `(u, u_inc)`
-/// non-empty? (`−∞` lower / `+∞` upper are always fine; equal finite bounds
-/// need both inclusive.)
+/// non-empty? (`−∞` lower / `+∞` upper are always fine; equal finite bounds need both inclusive.)
 fn range_point_le(
     l: &Option<Value<'static>>,
     l_inc: bool,
@@ -4443,8 +4451,7 @@ fn range_point_le(
     }
 }
 
-/// Range `&&` overlap: the two ranges share at least one point. Empty
-/// overlaps nothing.
+/// Range `&&` overlap: the two ranges share at least one point. Empty overlaps nothing.
 fn range_overlaps(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
     let RangeParts {
         kind: ak,
@@ -4470,8 +4477,7 @@ fn range_overlaps(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
     range_point_le(&al2, ali2, &bu2, bui2) && range_point_le(&bl2, bli2, &au2, aui2)
 }
 
-/// Range `@>` range: `a` contains `b`. Empty is contained in everything;
-/// only empty contains empty.
+/// Range `@>` range: `a` contains `b`. Empty is contained in everything; only empty contains empty.
 fn range_contains_range(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
     let RangeParts {
         kind: ak,
@@ -4914,8 +4920,7 @@ fn range_overright(a: RangeParts<'_>, b: RangeParts<'_>) -> bool {
 }
 
 /// Distance from a point to a segment, box, or circle (`point <-> geo`).
-/// `None` unless the first operand is a point and the second is one of those
-/// geometries.
+/// `None` unless the first operand is a point and the second is one of those geometries.
 /// v7.39 (read01 geo_ops.c part 2) — nearest point on segment (a,b) to pt
 /// (projection clamped to the segment).
 fn lseg_closest_to_point(
@@ -4937,8 +4942,7 @@ fn lseg_closest_to_point(
 }
 
 /// v7.39 (read01 geo_ops.c part 2) — intersection of Ax+By+C=0 lines
-/// (PG line_interpt_line): parallel (epsilon slope test) → None; -0 is
-/// normalized to 0.
+/// (PG line_interpt_line): parallel (epsilon slope test) → None; -0 is normalized to 0.
 fn line_line_interpt(
     a1: f64,
     b1: f64,
@@ -4976,8 +4980,7 @@ fn pt_dist(a: &spg_storage::Point2D, b: &spg_storage::Point2D) -> f64 {
 }
 
 /// Segment-to-segment distance: 0 when they intersect, else the minimum
-/// endpoint-to-segment distance over the four combinations (PG's
-/// lseg_closept_lseg shape).
+/// endpoint-to-segment distance over the four combinations (PG's lseg_closept_lseg shape).
 fn lseg_lseg_distance(
     a1: &spg_storage::Point2D,
     a2: &spg_storage::Point2D,
@@ -4994,8 +4997,7 @@ fn lseg_lseg_distance(
     d1.min(d2).min(d3).min(d4)
 }
 
-/// Even-odd ray-casting point-in-polygon (shared by containment and the
-/// point-polygon distance).
+/// Even-odd ray-casting point-in-polygon (shared by containment and the point-polygon distance).
 fn point_in_polygon(pt: &spg_storage::Point2D, pts: &[spg_storage::Point2D]) -> bool {
     if pts.len() < 3 {
         return false;
@@ -5096,8 +5098,7 @@ fn geo_pair_distance(l: &Value<'_>, r: &Value<'_>) -> Option<f64> {
 /// containments beyond point-in-shape: polygon⊃polygon (bbox gate +
 /// every vertex and edge midpoint of the contained polygon inside the
 /// container — a clean-room simplification of PG's lseg_inside_poly
-/// recursion; concave edge-crossing corner cases are a recorded
-/// residual), and circle⊃circle.
+/// recursion; concave edge-crossing corner cases are a recorded residual), and circle⊃circle.
 fn geo_contains_geo(container: &Value<'_>, contained: &Value<'_>) -> Option<bool> {
     const EPS: f64 = 1.0e-6;
     match (container, contained) {
@@ -5305,8 +5306,7 @@ fn geo_overlaps(a: &Value<'_>, b: &Value<'_>) -> Option<bool> {
 
 /// Geometric containment `container @> point`: whether the point lies inside
 /// (or on the boundary of) a polygon (even-odd ray cast), box (bounding-box
-/// test), or circle (distance ≤ radius). `None` if the operands are not a
-/// geometry/point pair.
+/// test), or circle (distance ≤ radius). `None` if the operands are not a geometry/point pair.
 fn geo_contains_point(container: &Value<'_>, p: &Value<'_>) -> Option<bool> {
     let Value::Point(pt) = p else { return None };
     match container {
@@ -5735,8 +5735,7 @@ fn compare_native(op: BinOp, l: &Value<'_>, r: &Value<'_>) -> Result<Value<'stat
         (Value::Text(a), Value::Text(b)) => {
             return cmp_result(op, a.cmp(b));
         }
-        // the hot scalar pairs too, ordered as the bottom of this
-        // function would order them
+        // the hot scalar pairs too, ordered as the bottom of this function would order them
         (Value::Timestamp(a), Value::Timestamp(b)) => {
             return cmp_result(op, a.cmp(b));
         }

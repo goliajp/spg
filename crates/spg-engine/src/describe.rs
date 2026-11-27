@@ -17,12 +17,12 @@ mod lateral;
 mod outer_scope;
 pub(crate) mod params;
 mod qualified_star;
-mod srf_types;
-use srf_types::srf_column_type;
+mod range_bounds;
 mod routine_shape;
 pub(crate) mod series;
 mod set_types;
 pub(crate) mod sibling_type;
+mod srf_types;
 mod whole_row;
 mod wire_names;
 
@@ -356,7 +356,7 @@ pub(crate) fn relation_columns(
                     .get(i)
                     .cloned()
                     .unwrap_or_else(|| fname.clone());
-                ColumnSchema::new(name, srf_column_type(fname), true)
+                ColumnSchema::new(name, srf_types::srf_column_type(fname), true)
             })
             .collect();
         if t.with_ordinality {
@@ -389,7 +389,7 @@ pub(crate) fn relation_columns(
             .unwrap_or_else(|| call.0.clone());
         return Some(alloc::vec![ColumnSchema::new(
             name,
-            srf_column_type(&call.0),
+            srf_types::srf_column_type(&call.0),
             true
         )]);
     }
@@ -1218,7 +1218,7 @@ fn function_return_shape(
     let first = args.first().and_then(|a| describe_expr(a, schema_cols));
     if let Some(ty) = first
         .as_ref()
-        .and_then(|f| bits::function(&lc, f.ty))
+        .and_then(|f| bits::function(&lc, f.ty).or_else(|| range_bounds::function(&lc, f.ty)))
         .or_else(|| crate::eval::pgvector::result_type(&lc, args, schema_cols))
     {
         return Some(ExprShape {

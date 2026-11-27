@@ -363,8 +363,7 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         (Value::Float(x), Value::Float(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
         // v7.37.16 — REAL finite arms (specials were ranked above).
         // Cross-family compares widen to f64, PG's float4↔float8/int
-        // promotion (`1.5::float4 = 1.5::float8` and `2 = 2.0::float4`
-        // are both true).
+        // promotion (`1.5::float4 = 1.5::float8` and `2 = 2.0::float4` are both true).
         (Value::Real(x), Value::Real(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
         (Value::Real(x), Value::Float(y)) => {
             f64::from(*x).partial_cmp(y).unwrap_or(Ordering::Equal)
@@ -528,8 +527,7 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         (Value::Date(x), Value::Date(y)) => x.cmp(y),
         (Value::Timestamp(x), Value::Timestamp(y)) => x.cmp(y),
         // by value, not by how the value prints (inet .9 < .10 < .100,
-        // money 9 < 10 < 100, bytea and uuid by bytes), as `aggregate`'s
-        // `value_cmp` compares them
+        // money 9 < 10 < 100, bytea and uuid by bytes), as `aggregate`'s `value_cmp` compares them
         (Value::Money(x), Value::Money(y)) => x.cmp(y),
         (Value::Bytes(x), Value::Bytes(y)) => x.as_ref().cmp(y.as_ref()),
         (Value::Uuid(x), Value::Uuid(y)) => x.cmp(y),
@@ -583,11 +581,9 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         (Value::RegClass(x, _), Value::BigInt(y)) => x.cmp(y),
         (Value::BigInt(x), Value::RegClass(y, _)) => x.cmp(y),
         // v7.39 (round 342, V65) — regproc compares by oid, same as
-        // regclass, so `ORDER BY 'f'::regproc` and a join against
-        // `pg_proc.oid` both behave.
+        // regclass, so `ORDER BY 'f'::regproc` and a join against `pg_proc.oid` both behave.
         // v7.39 (round 648) — one arm per shape, all three reg types in
-        // it; see the note in `eval::binop`'s comparator for what a
-        // per-type arm cost.
+        // it; see the note in `eval::binop`'s comparator for what a per-type arm cost.
         (
             Value::RegProc(x, _) | Value::RegType(x, _) | Value::Reg(_, x, _),
             Value::RegProc(y, _) | Value::RegType(y, _) | Value::Reg(_, y, _),
@@ -602,8 +598,7 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         // INTERVAL had no arm and fell to the debug-string fallback, which
         // ordered by the decimal rendering of `micros` (so 4h < 1h < 2h) —
         // ORDER BY on an interval column was wrong everywhere. PG's
-        // interval_cmp compares the normalized span: a month is 30 days,
-        // a day 24 hours.
+        // interval_cmp compares the normalized span: a month is 30 days, a day 24 hours.
         (
             Value::Interval {
                 months: xm,
@@ -628,8 +623,7 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         }
         // v7.39.13 — TIMETZ had no arm, so min/max, DISTINCT and
         // GROUP BY fell through to the debug rendering below and
-        // `max(k)` answered `02:00:00-05` where PostgreSQL 18.6
-        // answers `01:00:00-06`.
+        // `max(k)` answered `02:00:00-05` where PostgreSQL 18.6 answers `01:00:00-06`.
         (
             Value::TimeTz {
                 us: ua,
@@ -647,6 +641,12 @@ pub(crate) fn value_cmp(a: &Value, b: &Value) -> core::cmp::Ordering {
         // field. Same family as the NUMERIC and TIMETZ arms above.
         (Value::Composite(x), Value::Composite(y)) => {
             crate::record_compare::fields_order(x, y, value_cmp)
+        }
+        // a range by its bounds, as `<` orders it: the debug rendering below
+        // put `[10,20)` before `[2,3)`
+        (Value::Range { .. }, Value::Range { .. })
+        | (Value::Multirange { .. }, Value::Multirange { .. }) => {
+            crate::eval::binop::range_order(a, b).unwrap_or(core::cmp::Ordering::Equal)
         }
         // Cross-type compare: fall back to the debug rendering —
         // same-partition is the goal, exact order is irrelevant.
@@ -780,8 +780,7 @@ pub(crate) fn sort_values_for_histogram(a: &Value, b: &Value) -> core::cmp::Orde
 /// string for the `spg_statistic.histogram_bounds` column. Values
 /// containing `,` or `[` / `]` are JSON-style escaped so the
 /// rendering round-trips through a future parser; v6.2.0 only
-/// uses the rendered form for human consumption, so the escaping
-/// is conservative.
+/// uses the rendered form for human consumption, so the escaping is conservative.
 pub(crate) fn render_histogram_bounds(bounds: &[alloc::string::String]) -> alloc::string::String {
     let mut out = alloc::string::String::with_capacity(bounds.len() * 8 + 2);
     out.push('[');
