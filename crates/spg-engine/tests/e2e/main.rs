@@ -1666,6 +1666,7 @@ mod e2e_statement_triggers_920;
 mod e2e_string_agg;
 mod e2e_string_alias_v7392;
 mod e2e_strpos;
+mod e2e_subquery_operand_types_920;
 mod e2e_subquery_pg_differential;
 mod e2e_substring_from_for;
 mod e2e_table_constraints_engine;

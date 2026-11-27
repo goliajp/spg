@@ -16,6 +16,7 @@ mod no_operators;
 mod operators;
 mod regex_operands;
 mod subqueries;
+mod subquery_compare;
 
 /// Check every expression of `stmt` at its own level against `cols`, then
 /// each subquery in its own scope (see [`subqueries`]).
@@ -176,6 +177,9 @@ fn visit<'e>(
             visit(expr, cols, pg, doubtful)
         }
         Expr::Cast { expr, .. } | Expr::IsNull { expr, .. } => visit(expr, cols, pg, doubtful),
+        Expr::InSubquery { .. } | Expr::RowInSubquery { .. } | Expr::RowCmpSubquery { .. } => {
+            pg.map_or(Ok(()), |cat| subquery_compare::check(e, cols, cat))
+        }
         Expr::FunctionCall { name, args, syntax } => {
             at_time_zone::check(e, cols)?;
             regex_operands::check(e, cols, pg)?;
