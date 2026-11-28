@@ -66,7 +66,10 @@ fn pg_inherits_empty_when_no_partitions() {
 #[test]
 fn pg_depend_returns_empty_with_pg_columns() {
     let mut e = Engine::new();
-    let r = e.execute("SELECT * FROM pg_catalog.pg_depend").unwrap();
+    // what the system's own objects depend on is there from the start; no user object's is
+    let r = e
+        .execute("SELECT * FROM pg_catalog.pg_depend WHERE objid >= 16384")
+        .unwrap();
     let QueryResult::Rows { columns, rows } = r else {
         panic!("Rows");
     };

@@ -84,6 +84,7 @@ pub(crate) mod srf_procs;
 pub(crate) mod triggerdef;
 pub(crate) mod unique_triggers;
 use triggerdef::transition_name;
+mod system_view_rules;
 mod type_procs;
 mod type_uses;
 mod user_array_types;
@@ -131,10 +132,9 @@ use spg_storage::{Catalog, ColumnSchema, DataType, Row, SequenceDef, TableSchema
 use crate::role_directory::RoleDirectory;
 use crate::{Engine, EngineError};
 
-/// PG's auto-generated name for a uniqueness constraint: `{table}_pkey`
-/// for a PRIMARY KEY, else `{table}_{col…}_key` with each constrained
-/// column name joined by `_`. Shared by every pg_catalog /
-/// information_schema view and pg_get_constraintdef so they agree.
+/// PG's auto-generated name for a uniqueness constraint: `{table}_pkey` for a PRIMARY KEY, else
+/// `{table}_{col…}_key` with each constrained column name joined by `_`. Shared by every pg_catalog
+/// / information_schema view and pg_get_constraintdef so they agree.
 pub(crate) fn pg_unique_conname(
     t: &spg_storage::Table,
     uc: &spg_storage::UniquenessConstraint,
@@ -142,10 +142,9 @@ pub(crate) fn pg_unique_conname(
 ) -> String {
     // a key in another schema names the constraint by the bare name
     let tname = spg_storage::shown_relname(tname);
-    // v7.39 (round 290) — a DECLARED name wins. `CONSTRAINT rdc_uq
-    // UNIQUE (code)` was stored and then ignored here, so both the
-    // catalog views and pg_get_constraintdef reported the synthesised `rdc_code_key` — a dump would
-    // name the constraint something the user never wrote.
+    // v7.39 (round 290) — a DECLARED name wins. `CONSTRAINT rdc_uq UNIQUE (code)` was stored and
+    // then ignored here, so both the catalog views and pg_get_constraintdef reported the
+    // synthesised `rdc_code_key` — a dump would name the constraint something the user never wrote.
     if let Some(n) = &uc.name {
         return n.clone();
     }
@@ -165,10 +164,9 @@ pub(crate) fn pg_unique_conname(
     alloc::format!("{tname}_{cols}_key")
 }
 
-/// PG's default foreign-key constraint name: `{table}_{col…}_fkey` over
-/// the referencing (local) columns, matching pg_dump / pg_catalog. SPG
-/// previously fell back to `{table}_fk{index}`, which ORMs that key off
-/// the constraint name (Rails, Django introspection) don't recognise.
+/// PG's default foreign-key constraint name: `{table}_{col…}_fkey` over the referencing (local)
+/// columns, matching pg_dump / pg_catalog. SPG previously fell back to `{table}_fk{index}`, which
+/// ORMs that key off the constraint name (Rails, Django introspection) don't recognise.
 pub(crate) fn pg_fk_conname(
     t: &spg_storage::Table,
     fk: &spg_storage::ForeignKeyConstraint,
@@ -240,11 +238,10 @@ pub(crate) fn referenced_columns(t: &spg_storage::Table, check: &str) -> Vec<Str
     found
 }
 
-/// PG's auto-generated names for a table's CHECK constraints, in
-/// declaration order. A check over exactly one column is
-/// `{table}_{col}_check`; a multi-column / table-level check is
-/// `{table}_check`. Collisions get PG's `1`, `2`, … suffix. Shared so
-/// every synth view and pg_get_constraintdef agree.
+/// PG's auto-generated names for a table's CHECK constraints, in declaration order. A check over
+/// exactly one column is `{table}_{col}_check`; a multi-column / table-level check is
+/// `{table}_check`. Collisions get PG's `1`, `2`, … suffix. Shared so every synth view and
+/// pg_get_constraintdef agree.
 pub(crate) fn pg_check_connames(
     t: &spg_storage::Table,
     tname: &str,
@@ -321,21 +318,19 @@ pub(crate) fn mysql_data_type_text(
 /// 9.0.0 — a value for one of the catalog columns PostgreSQL declares
 /// as `"char"`, its internal single-byte type.
 ///
-/// 28 of them read `text` here, so `pg_typeof(relkind)` answered `text`
-/// where PG 18.6 answers `"char"`, and a client that types its result
-/// columns saw the wrong OID. An empty string is PG's own value for the
-/// columns that carry one (`attidentity` on a plain column), and it is
-/// byte 0 there, which prints as nothing.
+/// 28 of them read `text` here, so `pg_typeof(relkind)` answered `text` where PG 18.6 answers
+/// `"char"`, and a client that types its result columns saw the wrong OID. An empty string is PG's
+/// own value for the columns that carry one (`attidentity` on a plain column), and it is byte 0
+/// there, which prints as nothing.
 pub(crate) fn char1(s: &str) -> Value<'static> {
     Value::Char1(s.as_bytes().first().copied().unwrap_or(0))
 }
 
 /// 9.0.0 — `information_schema.columns.data_type` and `.attributes
-/// .data_type`, and only those two, report every array as the single
-/// word `ARRAY`; the element type is left to `udt_name`. Measured on
-/// PostgreSQL 18.6, `information_schema.domains.data_type` does NOT —
-/// a domain over `int[]` reads `integer[]` there — which is why this
-/// is a separate reader and not a change to `pg_data_type_text`.
+/// .data_type`, and only those two, report every array as the single word `ARRAY`; the element type
+/// is left to `udt_name`. Measured on PostgreSQL 18.6, `information_schema.domains.data_type` does
+/// NOT — a domain over `int[]` reads `integer[]` there — which is why this is a separate reader and
+/// not a change to `pg_data_type_text`.
 pub(crate) fn information_schema_data_type(ty: DataType) -> alloc::string::String {
     if crate::conversions::array_element_type(ty).is_some() {
         return alloc::string::String::from("ARRAY");
@@ -451,11 +446,10 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
         // not USER-DEFINED: information_schema and error messages name them
         DataType::Oid => "oid",
         DataType::Name => "name",
-        // v7.39.13 — measured on PostgreSQL 18.6, `information_schema
-        // .columns.data_type` for a `timetz` column is `time with time
-        // zone`; this table answered `USER-DEFINED` while `pg_typeof`
-        // and `format_type` over the same column both answered
-        // correctly. Three surfaces, one column, two answers.
+        // v7.39.13 — measured on PostgreSQL 18.6, `information_schema .columns.data_type` for a
+        // `timetz` column is `time with time zone`; this table answered `USER-DEFINED` while
+        // `pg_typeof` and `format_type` over the same column both answered correctly. Three
+        // surfaces, one column, two answers.
         DataType::TimeTz => "time with time zone",
         // MySQL's own name for its own type, measured on 9.7.2:
         // `DATA_TYPE` and `COLUMN_TYPE` are both `year`.
@@ -469,14 +463,12 @@ pub(crate) fn pg_data_type_text(ty: DataType) -> alloc::string::String {
 
 /// v7.39.2 — `information_schema.COLUMNS` in MySQL's shape.
 ///
-/// MySQL 9.7.2's 22 columns in its own order. The values differ from
-/// PostgreSQL's too, measured against 9.7.2:
-/// an INT reports `NUMERIC_PRECISION` 10 (decimal digits) where PG
-/// reports 32 (bits); TEXT reports 65535 for both length columns where
-/// PG reports NULL; an AUTO_INCREMENT column's `COLUMN_DEFAULT` is NULL
-/// with `EXTRA = auto_increment`, where SPG answered PG's
-/// `nextval('t_id_seq'::regclass)` — a reflection tool copying that
-/// into MySQL DDL writes a statement MySQL cannot parse.
+/// MySQL 9.7.2's 22 columns in its own order. The values differ from PostgreSQL's too, measured
+/// against 9.7.2: an INT reports `NUMERIC_PRECISION` 10 (decimal digits) where PG reports 32
+/// (bits); TEXT reports 65535 for both length columns where PG reports NULL; an AUTO_INCREMENT
+/// column's `COLUMN_DEFAULT` is NULL with `EXTRA = auto_increment`, where SPG answered PG's
+/// `nextval('t_id_seq'::regclass)` — a reflection tool copying that into MySQL DDL writes a
+/// statement MySQL cannot parse.
 pub(crate) fn mysql_info_columns(
     cat: &Catalog,
     schema_name: &str,
@@ -548,10 +540,9 @@ pub(crate) fn mysql_info_columns(
     (schema, rows)
 }
 
-/// What MySQL puts in `COLUMN_KEY`, measured on 9.7.2: `PRI` for a
-/// primary-key column, `UNI` for the leading column of a unique key that
-/// is not the primary one, `MUL` for the leading column of an ordinary
-/// index, and the empty string otherwise.
+/// What MySQL puts in `COLUMN_KEY`, measured on 9.7.2: `PRI` for a primary-key column, `UNI` for
+/// the leading column of a unique key that is not the primary one, `MUL` for the leading column of
+/// an ordinary index, and the empty string otherwise.
 pub(crate) fn mysql_column_key(t: &spg_storage::Table, pos: usize) -> &'static str {
     let ucs = &t.schema().uniqueness_constraints;
     if ucs
@@ -574,9 +565,8 @@ pub(crate) fn mysql_column_key(t: &spg_storage::Table, pos: usize) -> &'static s
     ""
 }
 
-/// The two length columns, as MySQL 9.7.2 reports them: a character
-/// type's limit and four bytes a character, a binary type's limit twice,
-/// 65535 twice for TEXT and BLOB.
+/// The two length columns, as MySQL 9.7.2 reports them: a character type's limit and four bytes a
+/// character, a binary type's limit twice, 65535 twice for TEXT and BLOB.
 fn mysql_char_lengths(col: &ColumnSchema) -> (Value<'static>, Value<'static>) {
     let pair = |chars: i64, bytes: i64| (Value::BigInt(chars), Value::BigInt(bytes));
     match col.ty {
@@ -793,11 +783,10 @@ fn mysql_info_tables(cat: &Catalog, schema_name: &str) -> (Vec<ColumnSchema>, Ve
 /// One `information_schema.columns` row, of a table (`view_updatable` None) or a view.
 /// What MySQL's `information_schema.COLUMNS` reports for a column's charset and collation.
 ///
-/// v7.39 — character types carry the pair, everything else carries
-/// NULL for both (measured on MySQL 9.7.2 across int, decimal, date,
-/// blob and varbinary). A `COLLATE` clause is honoured when it names a
-/// collation MySQL knows; a PostgreSQL spelling falls back to the
-/// default rather than being echoed as a MySQL collation it is not.
+/// v7.39 — character types carry the pair, everything else carries NULL for both (measured on MySQL
+/// 9.7.2 across int, decimal, date, blob and varbinary). A `COLLATE` clause is honoured when it
+/// names a collation MySQL knows; a PostgreSQL spelling falls back to the default rather than being
+/// echoed as a MySQL collation it is not.
 fn mysql_is_character_type(col: &ColumnSchema) -> bool {
     matches!(
         col.ty,
@@ -816,11 +805,10 @@ fn mysql_column_charset(col: &ColumnSchema) -> Value<'static> {
     Value::text(alloc::string::String::from(declared.unwrap_or("utf8mb4")))
 }
 
-/// What MySQL reports in `COLLATION_NAME`: the EFFECTIVE collation, not
-/// only a declared one. A `VARCHAR` with no `COLLATE` clause answers
-/// `utf8mb4_0900_ai_ci` there, where PG answers NULL for a column at its
-/// type's default. The two dialects disagree about the same column name
-/// on purpose, so each gets its own answer rather than a second column.
+/// What MySQL reports in `COLLATION_NAME`: the EFFECTIVE collation, not only a declared one. A
+/// `VARCHAR` with no `COLLATE` clause answers `utf8mb4_0900_ai_ci` there, where PG answers NULL for
+/// a column at its type's default. The two dialects disagree about the same column name on purpose,
+/// so each gets its own answer rather than a second column.
 pub(crate) fn mysql_column_collation(col: &ColumnSchema) -> Value<'static> {
     if !mysql_is_character_type(col) {
         return Value::Null;
@@ -841,9 +829,8 @@ pub(crate) fn mysql_column_collation(col: &ColumnSchema) -> Value<'static> {
 /// A column whose default NAMES a sequence (`DEFAULT nextval('s')`) is not
 /// one: its default is that text, and the sequence is its own object.
 /// 9.0.0 (N23) — `udt_name`: PostgreSQL's internal typname (`int4`,
-/// not `integer`). One mapping, because `information_schema.columns`
-/// and `column_udt_usage` answer the same question and a second copy
-/// is how they would come to disagree.
+/// not `integer`). One mapping, because `information_schema.columns` and `column_udt_usage` answer
+/// the same question and a second copy is how they would come to disagree.
 pub(crate) fn udt_name_for(col: &ColumnSchema) -> &'static str {
     match col.ty {
         DataType::SmallInt => "int2",
@@ -1055,11 +1042,10 @@ pub(crate) fn synth_information_schema_tables(
     (schema, rows)
 }
 
-/// v7.37.24 (24.9) — synthesise `information_schema.schemata`.
-/// SQL-standard view listing every schema in the catalog. SPG
-/// is single-schema (`public`); pg_catalog + information_schema
-/// also list as standard PG namespaces. dump/migration tools
-/// (Liquibase, Flyway) query this at start-up to validate the target connection.
+/// v7.37.24 (24.9) — synthesise `information_schema.schemata`. SQL-standard view listing every
+/// schema in the catalog. SPG is single-schema (`public`); pg_catalog + information_schema also
+/// list as standard PG namespaces. dump/migration tools (Liquibase, Flyway) query this at start-up
+/// to validate the target connection.
 pub(crate) fn synth_information_schema_schemata(
     cat: &Catalog,
     mysql: bool,
@@ -1155,10 +1141,9 @@ pub(crate) fn synth_information_schema_schemata(
     (schema, rows)
 }
 
-/// v7.37.24 (24.9) — synthesise `information_schema.views`.
-/// PG-standard surface listing every view. SPG's view storage
-/// keeps the view definition on the catalog; this surfaces the
-/// `view_definition` (SQL text) per row, which is what pgAdmin and ORM introspection tools consume.
+/// v7.37.24 (24.9) — synthesise `information_schema.views`. PG-standard surface listing every view.
+/// SPG's view storage keeps the view definition on the catalog; this surfaces the `view_definition`
+/// (SQL text) per row, which is what pgAdmin and ORM introspection tools consume.
 pub(crate) fn synth_information_schema_views(
     cat: &Catalog,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
@@ -1240,9 +1225,8 @@ pub(crate) fn synth_information_schema_views(
 /// is synchronous and finishes inside the wire path; the view
 /// shape-stable empties so monitoring queries match PG's "no active build" case.
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
+/// relation's columns without building its rows. The rows and the columns come from one place, so
+/// `pg_attribute` cannot describe a relation differently from how it answers.
 pub(crate) fn pg_stat_progress_create_index_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("pid", DataType::Int, false),
@@ -1272,10 +1256,9 @@ pub(crate) fn synth_pg_stat_progress_create_index(
     (schema, rows)
 }
 
-/// `pg_catalog.pg_inherits`: each child's parents, from declarative
-/// partitioning and `INHERITS`. `inhseqno` is the parent's position in the
-/// child's parent list (a partition's is always 1), not the child's place
-/// among its siblings; `inhdetachpending` is false, as DETACH is atomic.
+/// `pg_catalog.pg_inherits`: each child's parents, from declarative partitioning and `INHERITS`.
+/// `inhseqno` is the parent's position in the child's parent list (a partition's is always 1), not
+/// the child's place among its siblings; `inhdetachpending` is false, as DETACH is atomic.
 pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     use spg_storage::PartitionRole;
     let schema = alloc::vec![
@@ -1721,6 +1704,7 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
     ];
     // a view's dependencies are its _RETURN rule's, which pg_dump orders by
     let mut rows: Vec<Row<'static>> = view_rules::view_rule_depend_rows(cat);
+    rows.extend(builtin_rules::depend_rows());
     // a sequence OWNED BY a column depends on it; `pg_dump` writes
     // `ALTER SEQUENCE … OWNED BY` or the identity clause from this edge
     for (stored, def) in relation_oids::sequences_here(cat) {
@@ -3765,6 +3749,7 @@ pub(crate) fn synth_pg_class(
     // The built-in relations, each in its own namespace (pg_catalog or information_schema), which
     // keeps them out of every listing of user relations, all of which filter on the namespace.
     for r in builtin_relations::all_where(cat, wanted) {
+        let view = r.relkind == "v";
         let relnatts = r
             .columns
             .as_ref()
@@ -3778,10 +3763,15 @@ pub(crate) fn synth_pg_class(
                     .or_else(|| info_schema_types::row_type_of(r.oid))
                     .unwrap_or(0)
             ), // reltype
-            Value::BigInt(0),  // reloftype
-            Value::BigInt(10), // relowner
-            Value::BigInt(2),  // relam — heap
-            Value::BigInt(r.oid),
+            Value::BigInt(0),                        // reloftype
+            Value::BigInt(10),                       // relowner
+            Value::BigInt(if view { 0 } else { 2 }), // relam — heap, a view none
+            // relfilenode: a view has none, a mapped catalog's is in the relation map
+            Value::BigInt(if view || MAPPED_CATALOGS.contains(&r.oid) {
+                0
+            } else {
+                r.oid
+            }),
             Value::BigInt(0),
             Value::Int(0),     // relpages
             Value::Real(-1.0), // reltuples — never analysed
@@ -3795,13 +3785,14 @@ pub(crate) fn synth_pg_class(
             char1(r.relkind), // relkind
             Value::SmallInt(relnatts),
             Value::SmallInt(0),
-            Value::Bool(false), // relhasrules
+            Value::Bool(view),  // relhasrules — a view's _RETURN rule
             Value::Bool(false), // relhastriggers
             Value::Bool(false),
             Value::Bool(false),
             Value::Bool(false),
-            Value::Bool(true),  // relispopulated
-            char1("n"),         // relreplident
+            Value::Bool(true), // relispopulated
+            // relreplident: a catalog's is nothing, information_schema's tables the default
+            char1(if !view && r.namespace != 11 { "d" } else { "n" }),
             Value::Bool(false), // relispartition
             // PostgreSQL's own grants on its catalog
             catalog_acls::relacl(r.namespace, r.name, roles.owner_name(None))
@@ -4320,7 +4311,8 @@ pub(crate) fn synth_pg_attribute(
                 Value::Bool(byval),
                 char1(storage),
                 char1(align),
-                Value::Bool(!col.nullable),
+                // attnotnull: a view's columns never are
+                Value::Bool(!col.nullable && r.relkind != "v"),
                 Value::Bool(false),                       // atthasdef
                 char1(""),                                // attidentity
                 char1(""),                                // attgenerated
@@ -8926,10 +8918,16 @@ pub(crate) fn synth_pg_rewrite(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
             ])
         })
         .chain(view_rules::view_rule_rows(cat))
+        .chain(builtin_rules::system_view_rule_rows())
         .chain(builtin_rules::pg_rewrite_rows())
         .collect();
     (schema, rows)
 }
+
+/// The catalogs whose file the relation map names, `relfilenode` 0 in `pg_class`.
+const MAPPED_CATALOGS: [i64; 15] = [
+    1247, 1249, 1255, 1259, 1260, 1261, 1262, 1213, 2396, 2964, 3592, 6000, 6100, 6243, 1214,
+];
 
 /// The oid band of user rules, apart from every other catalog's oids.
 pub(crate) const RULE_OID_BASE: i64 = 500_000;
@@ -8994,6 +8992,8 @@ pub(crate) fn synth_pg_views(
             )),
         ]));
     }
+    // PostgreSQL's own views, its bootstrap superuser's
+    rows.extend(builtin_rules::pg_views_rows(roles.owner_name(None)));
     (schema, rows)
 }
 

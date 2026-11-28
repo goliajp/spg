@@ -64,10 +64,9 @@ fn numeric_column_size(scaled: i128, scale: u16) -> i32 {
     HEADER + 2 * i32::try_from(groups.max(1)).unwrap_or(i32::MAX)
 }
 
-/// `gcd`/`lcm` keep the wider of their two integer argument widths.
-/// The session's effective role (`SET ROLE`, else the login): `current_user`.
-/// v7.39 (round 612) — a size for the concatenation, so the output is not
-/// grown from zero for every row. A text argument contributes its length; a
+/// `gcd`/`lcm` keep the wider of their two integer argument widths. The session's effective role
+/// (`SET ROLE`, else the login): `current_user`. v7.39 (round 612) — a size for the concatenation,
+/// so the output is not grown from zero for every row. A text argument contributes its length; a
 /// rendered one a small constant.
 fn concat_capacity_hint(args: &[Value<'_>]) -> usize {
     args.iter()
@@ -272,16 +271,14 @@ fn random_in_range(lo: &Value<'_>, hi: &Value<'_>) -> Result<Value<'static>, Eva
     }
 }
 
-/// Does the dispatch REFUSE this argument count? The row-time check never
-/// runs over an empty table, so `SELECT lower(t, n) FROM t` answered no
-/// error until `t` had a row. Refusing before the scan needs the accepted counts as DATA. This is
-/// how that data is derived: ask the dispatch itself, with NULL
-/// arguments, and record only the counts it answers `WrongArity` to.
-/// Anything else — a value error, a type refusal, success — counts as
-/// ACCEPTED, so a function whose guard is not arity-first, and a
-/// variadic one that never raises `WrongArity` at all, are both
-/// recorded as accepting everything. The table can under-refuse; it
-/// cannot over-refuse, and that is the property that makes it safe to consult before a scan.
+/// Does the dispatch REFUSE this argument count? The row-time check never runs over an empty table,
+/// so `SELECT lower(t, n) FROM t` answered no error until `t` had a row. Refusing before the scan
+/// needs the accepted counts as DATA. This is how that data is derived: ask the dispatch itself,
+/// with NULL arguments, and record only the counts it answers `WrongArity` to. Anything else — a
+/// value error, a type refusal, success — counts as ACCEPTED, so a function whose guard is not
+/// arity-first, and a variadic one that never raises `WrongArity` at all, are both recorded as
+/// accepting everything. The table can under-refuse; it cannot over-refuse, and that is the
+/// property that makes it safe to consult before a scan.
 ///
 /// It is called from the generator test, never at run time — some of
 /// these functions have side effects (`nextval`), which is exactly why
@@ -314,12 +311,11 @@ pub(crate) fn probe_refuses_arity(name: &str, argc: usize) -> bool {
     true
 }
 
-/// How many argument fillings [`probe_refuses_arity`] tries.
-/// Whether the dispatch knows this name at any arity: one it does not
-/// answers `function <name>(…) does not exist` to every filling, anything
-/// else means it does. A function refusing every filling on type alone
-/// would read as unknown, which is why the answer is checked in and
-/// re-derived by a test rather than computed at run time.
+/// How many argument fillings [`probe_refuses_arity`] tries. Whether the dispatch knows this name
+/// at any arity: one it does not answers `function <name>(…) does not exist` to every filling,
+/// anything else means it does. A function refusing every filling on type alone would read as
+/// unknown, which is why the answer is checked in and re-derived by a test rather than computed at
+/// run time.
 pub(crate) fn probe_knows_name(name: &str) -> bool {
     use spg_sql::ast::{CallSyntax, Expr, Literal};
     let ctx_cols: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
@@ -453,10 +449,9 @@ fn count_tsquery_nodes(ast: &spg_storage::TsQueryAst) -> i32 {
     }
 }
 
-/// v7.38 (read01 P6.31) — the GIN-indexable part of a tsquery, per PG's
-/// querytree(): a NOT node is not indexable ("fake"); AND keeps whichever side
-/// is indexable; OR is indexable only if BOTH sides are. `None` means the whole
-/// query is non-indexable (PG prints "T").
+/// v7.38 (read01 P6.31) — the GIN-indexable part of a tsquery, per PG's querytree(): a NOT node is
+/// not indexable ("fake"); AND keeps whichever side is indexable; OR is indexable only if BOTH
+/// sides are. `None` means the whole query is non-indexable (PG prints "T").
 fn querytree_indexable(ast: &spg_storage::TsQueryAst) -> Option<spg_storage::TsQueryAst> {
     use spg_storage::TsQueryAst as Q;
     match ast {
@@ -489,10 +484,9 @@ fn querytree_indexable(ast: &spg_storage::TsQueryAst) -> Option<spg_storage::TsQ
     }
 }
 
-/// bpchar functions that operate on the PADDED stored form. Everything
-/// else sees bpchar through its text cast (trailing blanks stripped) —
-/// PG resolves those calls to the text-argument builtin via an implicit
-/// bpchar→text coercion, and that cast strips.
+/// bpchar functions that operate on the PADDED stored form. Everything else sees bpchar through its
+/// text cast (trailing blanks stripped) — PG resolves those calls to the text-argument builtin via
+/// an implicit bpchar→text coercion, and that cast strips.
 const BPCHAR_PADDED_FNS: &[&str] = &[
     "octet_length",
     "bit_length",
@@ -508,11 +502,10 @@ const BPCHAR_PADDED_FNS: &[&str] = &[
 /// v7.39 (round 468) — the integer a `substring` / `substr` / `mid`
 /// position or length argument contributes.
 ///
-/// `substr('abcdef','2')` answered NULL where PG answers `bcdef`, because a
-/// TEXT argument reached the positional path and was refused. PG coerces
-/// the unknown-typed literal to integer (whitespace and all — `' 2 '`
-/// works) and raises `invalid input syntax for type integer` on anything
-/// that is not one. Measured on PG18.
+/// `substr('abcdef','2')` answered NULL where PG answers `bcdef`, because a TEXT argument reached
+/// the positional path and was refused. PG coerces the unknown-typed literal to integer (whitespace
+/// and all — `' 2 '` works) and raises `invalid input syntax for type integer` on anything that is
+/// not one. Measured on PG18.
 ///
 /// MySQL never raises here: it reads the longest LEADING integer and treats
 /// the rest as zero, so `SUBSTR('abcdef','x')` is position 0 (the empty
@@ -587,10 +580,9 @@ fn mysql_str_arg<'a>(v: &'a Value<'_>, mysql: bool) -> Option<Cow<'a, str>> {
     }
 }
 
-/// v7.39 (round 408) — MySQL's `FIELD` compares as strings only when every
-/// argument is a string; if any is a number it compares them all as DOUBLE
-/// (`FIELD(2, 'a', '2')` is 2 because 2.0 == 2.0, and 'a' reads as 0.0).
-/// Reads a value's MySQL double value: numbers directly, a string via its
+/// v7.39 (round 408) — MySQL's `FIELD` compares as strings only when every argument is a string; if
+/// any is a number it compares them all as DOUBLE (`FIELD(2, 'a', '2')` is 2 because 2.0 == 2.0,
+/// and 'a' reads as 0.0). Reads a value's MySQL double value: numbers directly, a string via its
 /// leading-numeric prefix, NULL / non-numeric as None.
 fn mysql_field_f64(v: &Value<'_>) -> Option<f64> {
     match v {
@@ -690,10 +682,9 @@ fn mysql_datetime_us(v: &Value<'_>) -> Option<i64> {
     }
 }
 
-/// v7.39 (round 418) — MySQL DATETIME rendering: `YYYY-MM-DD HH:MM:SS`, with
-/// a `.ffffff` tail — padded to SIX digits — only when the value carries a
-/// sub-second part. PG's `format_timestamp` trims trailing zeros
-/// (`…01.5`), where MariaDB pads (`…01.500000`), so ADDTIME / SUBTIME /
+/// v7.39 (round 418) — MySQL DATETIME rendering: `YYYY-MM-DD HH:MM:SS`, with a `.ffffff` tail —
+/// padded to SIX digits — only when the value carries a sub-second part. PG's `format_timestamp`
+/// trims trailing zeros (`…01.5`), where MariaDB pads (`…01.500000`), so ADDTIME / SUBTIME /
 /// TIMESTAMP(d, t) get their own renderer rather than the shared one.
 fn format_datetime_us(us: i64) -> alloc::string::String {
     let days = us.div_euclid(86_400_000_000);
@@ -744,13 +735,12 @@ fn mysql_time_operand_us(v: &Value<'_>) -> Option<i64> {
     }
 }
 
-/// v7.39 (round 414) — for each date-family function, the argument positions
-/// where MySQL reads a plain integer as a DATE / TIMESTAMP (per its YYYYMMDD
-/// / YYMMDD / YYYYMMDDHHMMSS / YYMMDDHHMMSS shape). Anything absent from this
-/// table keeps its int semantics: WEEK's 2nd arg is a MODE, TIMESTAMPADD's
-/// 3rd arg is a COUNT, FROM_UNIXTIME's arg is UNIX SECONDS — never dates.
-/// UNIX_TIMESTAMP is intentionally omitted (its int arg is ambiguous —
-/// MariaDB itself doesn't fully commit either way).
+/// v7.39 (round 414) — for each date-family function, the argument positions where MySQL reads a
+/// plain integer as a DATE / TIMESTAMP (per its YYYYMMDD / YYMMDD / YYYYMMDDHHMMSS / YYMMDDHHMMSS
+/// shape). Anything absent from this table keeps its int semantics: WEEK's 2nd arg is a MODE,
+/// TIMESTAMPADD's 3rd arg is a COUNT, FROM_UNIXTIME's arg is UNIX SECONDS — never dates.
+/// UNIX_TIMESTAMP is intentionally omitted (its int arg is ambiguous — MariaDB itself doesn't fully
+/// commit either way).
 fn date_int_coerce_positions(name: &str) -> Option<&'static [usize]> {
     Some(match name {
         // Single-date-arg fns: position 0.
@@ -14412,11 +14402,21 @@ fn apply_builtin_arms(
             // text names a relation as regclass input does, and must name one
             if let Some(Value::Text(s)) = args.first() {
                 let (key, qualified) = super::relation_name::key(s)?;
+                // `information_schema.v`, which the key leaves unqualified, as regclass reads it
+                let info = (s.trim().strip_prefix("information_schema."))
+                    .and_then(spg_sql::catalog_registry::information_schema_relation_oid);
                 let missing = || EvalError::Raised {
                     sqlstate: alloc::borrow::Cow::Borrowed("42P01"),
                     message: format!("relation \"{}\" does not exist", s.trim()),
                 };
-                oid_arg = Some(super::regclass_oid_for(cat, &key, qualified).ok_or_else(missing)?);
+                let found = info.or_else(|| super::regclass_oid_for(cat, &key, qualified));
+                oid_arg = Some(found.ok_or_else(missing)?);
+            }
+            let pretty = matches!(args.get(1), Some(Value::Bool(true)));
+            // a system view's query is PostgreSQL's
+            let system = crate::system_catalog::builtin_rules::system_viewdef;
+            if let Some(def) = oid_arg.and_then(|oid| system(oid, pretty)) {
+                return Ok(Value::text(def));
             }
             let name_arg = match oid_arg {
                 Some(oid) => crate::system_catalog::relation_key_for_oid(cat, oid),
@@ -14428,7 +14428,6 @@ fn apply_builtin_arms(
             // the written name as the key the registries are keyed by
             let bare = spg_sql::namespace::key_from_text(&name_arg);
             let bare = bare.as_str();
-            let pretty = matches!(args.get(1), Some(Value::Bool(true)));
             // 8.0.3 — names qualified as the session's search path needs.
             let render = |body: &str| {
                 pg_viewdef_render_in(body, pretty, public_hidden_in(ctx).then_some(cat), Some(cat))
@@ -14545,7 +14544,8 @@ fn apply_builtin_arms(
                 return Ok(Value::Null);
             };
             let pretty = matches!(args.get(1), Some(Value::Bool(true)));
-            if let Some(view) = crate::system_catalog::view_of_rule(oid) {
+            let rules = crate::system_catalog::builtin_rules::system_view_of_rule;
+            if let Some(view) = crate::system_catalog::view_of_rule(oid).or_else(|| rules(oid)) {
                 return crate::system_catalog::view_rule_def(view, pretty, ctx);
             }
             if let Some(def) = crate::system_catalog::builtin_rules::ruledef(oid, pretty) {

@@ -85,7 +85,7 @@ fn pg_settings_carries_its_rules_and_takes_an_update() {
             &mut e,
             "SELECT rulename, ev_type, is_instead FROM pg_rewrite WHERE ev_class = 'pg_settings'::regclass ORDER BY 1"
         ),
-        "pg_settings_n|2|t\npg_settings_u|2|f"
+        "_RETURN|1|t\npg_settings_n|2|t\npg_settings_u|2|f"
     );
     assert_eq!(
         run(

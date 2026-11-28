@@ -40,6 +40,19 @@ pub(super) fn all(cat: &Catalog) -> impl Iterator<Item = BuiltinRelation> + '_ {
     all_where(cat, |_| true)
 }
 
+/// The name and namespace of the built-in relation `oid`, its columns not worked out.
+pub(super) fn named(oid: i64) -> Option<(&'static str, i64)> {
+    let catalog = CATALOG_RELATIONS
+        .iter()
+        .find(|r| r.1 == oid)
+        .map(|r| (r.0, 11));
+    catalog.or_else(|| {
+        (INFORMATION_SCHEMA_RELATIONS.iter())
+            .find(|r| r.1 == oid)
+            .map(|r| (r.0, INFORMATION_SCHEMA_OID))
+    })
+}
+
 /// Those of [`all`] whose oid `keep` takes, their columns worked out only for them.
 pub(super) fn all_where<'c>(
     cat: &'c Catalog,

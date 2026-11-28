@@ -112,5 +112,11 @@ fn round469_they_die_with_the_session() {
         ),
         "0"
     );
-    assert_eq!(scalar(&mut e, "SELECT count(*) FROM pg_views"), "0");
+    assert_eq!(
+        scalar(
+            &mut e,
+            "SELECT count(*) FROM pg_views WHERE schemaname NOT IN ('pg_catalog', 'information_schema')"
+        ),
+        "0"
+    );
 }

@@ -112,7 +112,10 @@ pub(crate) fn view_rule_def(
     let Some(cat) = ctx.catalog else {
         return Ok(Value::Null);
     };
-    let target = if pretty {
+    let system = super::builtin_rules::system_view_target(view, pretty);
+    let target = if system.is_some() {
+        system
+    } else if pretty {
         super::relation_oids::relation_display_for_oid(cat, view)
     } else {
         super::relation_oids::relation_key_for_oid(cat, view).map(|key| {

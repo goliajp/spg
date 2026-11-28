@@ -35,14 +35,14 @@ const REWRITE: &[(&str, &str)] = &[
         "create rule r2 as on insert to t2 do instead nothing",
         "CREATE RULE",
     ),
-    // pg_settings' own two rules are in every database's
+    // the system views' and pg_settings' rules are in every database's, the user's in its own
     (
-        "select count(*) from pg_rewrite where ev_class <> 'pg_settings'::regclass",
+        "select count(*) from pg_rewrite where ev_class <> 'pg_settings'::regclass and oid >= 16384",
         "3",
     ),
     ("set spg.database = 'postgres'", "SET"),
     (
-        "select count(*) from pg_rewrite where ev_class <> 'pg_settings'::regclass",
+        "select count(*) from pg_rewrite where ev_class <> 'pg_settings'::regclass and oid >= 16384",
         "0",
     ),
 ];
