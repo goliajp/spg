@@ -3040,8 +3040,8 @@ pub(crate) fn log_wire_statement(
             open_now || closes_logged,
             sql,
         )?;
-        if let Some(k) = engine.routine_commits_kept() {
-            records.extend(crate::wal::encode_commit_limit(k)?);
+        if let Some((k, counters)) = engine.routine_commits_kept() {
+            records.extend(crate::wal::encode_commit_limit(k, counters)?);
         }
         let end = crate::wal::write_wal_statement(state, &records, sql, engine.in_mysql_dialect())?;
         crate::wal_session::mark_logged(state, conn_state);

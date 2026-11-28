@@ -84,3 +84,33 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+#[test]
+fn a_failed_do_blocks_sequence_values_are_not_handed_out_again_after_a_crash() {
+    let nanos = crate::common::unique_nanos();
+    let dir = std::env::temp_dir()
+        .join("spg-tests")
+        .join(format!("spg-routine-sequence-{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("spg.db");
+    {
+        let mut db = Database::open_path(&db_path).unwrap();
+        db.execute("CREATE TABLE t (a int)").unwrap();
+        db.execute("CREATE SEQUENCE sq").unwrap();
+        let late = db.execute(
+            "DO $$ BEGIN INSERT INTO t VALUES (1); COMMIT; PERFORM nextval('sq'); \
+             PERFORM nextval('sq'); PERFORM nextval('sq'); RAISE EXCEPTION 'late'; END $$",
+        );
+        assert!(late.is_err(), "{late:?}");
+        db.simulate_crash();
+    }
+    Database::force_unlock(&db_path).unwrap();
+    let mut db = Database::open_path(&db_path).unwrap();
+    assert_eq!(answer(&mut db, "SELECT nextval('sq')"), "4");
+    assert_eq!(
+        answer(&mut db, "SELECT string_agg(a::text, ',') FROM t"),
+        "1"
+    );
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

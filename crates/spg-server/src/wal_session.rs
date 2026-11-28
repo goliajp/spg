@@ -313,7 +313,7 @@ pub(crate) struct ReplayState {
     pub(crate) volatiles: Option<spg_engine::StatementInputs>,
     pub(crate) wall: Vec<i64>,
     /// The COMMIT the next statement stops at (`WAL_V3_TYPE_COMMIT_LIMIT`).
-    pub(crate) commit_limit: Option<u32>,
+    pub(crate) commit_limit: Option<(u32, Vec<u8>)>,
     /// What the last `SESSION` prefix said, waiting for its statement.
     prefix: Option<(u32, bool)>,
     /// Each session's open transaction, in recovery's own slots.

@@ -1,7 +1,6 @@
-//! WAL v2/v3 record codec, the leader-batched commit queue, and WAL
-//! replay. Lifted out of `main.rs` (server file split). Re-exported at
-//! the crate root via `pub(crate) use wal::*` so `crate::append_wal`,
-//! `crate::WAL_V2_SENTINEL`, etc. keep resolving for flusher / replication.
+//! WAL v2/v3 record codec, the leader-batched commit queue, and WAL replay. Lifted out of `main.rs`
+//! (server file split). Re-exported at the crate root via `pub(crate) use wal::*` so
+//! `crate::append_wal`, `crate::WAL_V2_SENTINEL`, etc. keep resolving for flusher / replication.
 
 #[cfg(test)]
 mod crc_tests;
@@ -887,7 +886,8 @@ fn run_autocommit_in(
             spg_engine::CancelToken::from_flag(cancel_flag),
         );
         // a DO or CALL that failed after a COMMIT keeps what it committed, logged as far
-        let kept = exec.as_ref().err().and(engine.routine_commits_kept());
+        let kept =
+            (exec.as_ref().err().and(engine.routine_commits_kept())).map(|(k, c)| (k, c.to_vec()));
         if kept.is_none() && !queued_task_is_logged(sql, &exec) {
             return (exec, Ok(()), false, false);
         }
@@ -914,8 +914,8 @@ fn run_autocommit_in(
             });
         let record = match rows {
             Some(bytes) => bytes,
-            None => kept
-                .map_or(Ok(Vec::new()), encode_commit_limit)
+            None => (kept.as_ref())
+                .map_or(Ok(Vec::new()), |(k, c)| encode_commit_limit(*k, c))
                 .and_then(|limit| {
                     let mut prefix = prefix;
                     prefix.extend(limit);

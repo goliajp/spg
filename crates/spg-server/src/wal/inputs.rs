@@ -61,20 +61,28 @@ pub(super) fn decode(
 }
 
 /// 9.2.0 — in front of a DO or CALL that failed after a COMMIT in its body:
-/// the COMMIT it kept its work to, which a recovery stops it at. A `u32`.
+/// the COMMIT it kept its work to, which a recovery stops it at (a `u32`),
+/// then the counters it drew past it (`Engine::routine_commits_kept`).
 pub(crate) const WAL_V3_TYPE_COMMIT_LIMIT: u8 = 0x0F;
 
-pub(crate) fn encode_commit_limit(k: u32) -> std::io::Result<Vec<u8>> {
-    encode_wal_v3_record(WAL_V3_TYPE_COMMIT_LIMIT, &k.to_le_bytes())
+pub(crate) fn encode_commit_limit(k: u32, counters: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut payload = k.to_le_bytes().to_vec();
+    payload.extend_from_slice(counters);
+    encode_wal_v3_record(WAL_V3_TYPE_COMMIT_LIMIT, &payload)
 }
 
-pub(super) fn decode_commit_limit(payload: &[u8], frame_off: usize) -> std::io::Result<u32> {
-    <[u8; 4]>::try_from(payload)
-        .map(u32::from_le_bytes)
-        .map_err(|_| {
-            std::io::Error::other(format!(
-                "WAL commit_limit at offset {frame_off} has {}-byte payload (expected 4)",
-                payload.len()
-            ))
-        })
+pub(super) fn decode_commit_limit(
+    payload: &[u8],
+    frame_off: usize,
+) -> std::io::Result<(u32, Vec<u8>)> {
+    let (k, counters) = payload.split_at_checked(4).ok_or_else(|| {
+        std::io::Error::other(format!(
+            "WAL commit_limit at offset {frame_off} has {}-byte payload (expected at least 4)",
+            payload.len()
+        ))
+    })?;
+    Ok((
+        u32::from_le_bytes(k.try_into().expect("four bytes")),
+        counters.to_vec(),
+    ))
 }

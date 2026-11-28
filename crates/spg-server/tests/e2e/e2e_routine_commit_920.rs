@@ -222,10 +222,11 @@ fn a_native_statement_that_failed_after_its_commit_keeps_it_across_a_crash() {
     let mut n = common::connect_to(&addrs.native);
     n.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     native(&mut n, "CREATE TABLE t (a int)").unwrap();
+    native(&mut n, "CREATE SEQUENCE sq").unwrap();
     let late = native(
         &mut n,
         "DO $$ BEGIN INSERT INTO t VALUES (1); COMMIT; INSERT INTO t VALUES (2); \
-         RAISE EXCEPTION 'late'; END $$",
+         PERFORM nextval('sq'); PERFORM nextval('sq'); RAISE EXCEPTION 'late'; END $$",
     );
     assert!(late.is_err_and(|e| e.contains("late")));
     let _ = guard.0.kill();
@@ -236,6 +237,11 @@ fn a_native_statement_that_failed_after_its_commit_keeps_it_across_a_crash() {
         ok(&mut s, "SELECT string_agg(a::text, ',' ORDER BY a) FROM t").join("\n"),
         "1"
     );
+    let drawn: i64 = ok(&mut s, "SELECT last_value FROM sq")
+        .join("")
+        .parse()
+        .unwrap();
+    assert!(drawn >= 2, "the sequence went back to {drawn}");
 }
 
 /// A body that has committed and then waits for a row lock is run again
@@ -367,6 +373,33 @@ fn a_bodys_other_transaction_commands_are_refused_as_postgresql_refuses_them() {
     );
     assert_eq!(f(b'C').as_deref(), Some("42P13"));
     assert_eq!(f(b'W').as_deref(), Some("SQL function \"pw\""));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// A body that drew sequence values after its last COMMIT and then failed
+/// is recovered to that COMMIT, and the sequence is not: no value it handed
+/// out is handed out again.
+#[test]
+fn a_failed_bodys_sequence_values_are_not_handed_out_again_after_a_crash() {
+    let dir = unique_dir();
+    let (child, mut s) = start(&dir);
+    for sql in ["CREATE TABLE t (a int)", "CREATE SEQUENCE sq"] {
+        ok(&mut s, sql);
+    }
+    check(
+        &mut s,
+        &[(
+            "DO $$ BEGIN INSERT INTO t VALUES (1); COMMIT; PERFORM nextval('sq'); \
+             PERFORM nextval('sq'); PERFORM nextval('sq'); RAISE EXCEPTION 'late'; END $$",
+            "ERROR:  P0001: late",
+        )],
+    );
+    let mut child = across_restarts(&dir, child, |s| {
+        let drawn: i64 = ok(s, "SELECT last_value FROM sq").join("").parse().unwrap();
+        assert!(drawn >= 3, "the sequence went back to {drawn}");
+        check(s, &[("SELECT string_agg(a::text, ',') FROM t", "1")]);
+    });
     child.kill().unwrap();
     child.wait().unwrap();
 }

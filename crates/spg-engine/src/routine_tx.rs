@@ -9,8 +9,11 @@
 //! and which ends its transactions again where it did. One that fails
 //! after a COMMIT keeps what it committed; the host logs it with how many
 //! COMMITs it ran ([`Engine::routine_commits_kept`]), and a recovery stops
-//! the statement at that COMMIT ([`Engine::set_replay_commit_limit`]).
+//! the statement at that COMMIT ([`Engine::set_replay_commit_limit`]); the
+//! sequence values it drew after that COMMIT go with it, so a recovery
+//! hands none of them out again.
 
+use alloc::vec::Vec;
 use spg_sql::ast::Statement;
 use spg_storage::Catalog;
 
@@ -26,7 +29,7 @@ pub(crate) struct RoutineTx {
     /// how many COMMITs the statement has run
     commits: u32,
     /// the COMMIT a recovery stops the statement at
-    limit: Option<u32>,
+    limit: Option<(u32, Vec<u8>)>,
     /// the statement stopped at that COMMIT
     stopped: bool,
     /// no statement has run since the last COMMIT or ROLLBACK
@@ -36,9 +39,9 @@ pub(crate) struct RoutineTx {
     /// the blocks with an EXCEPTION clause running
     pub(crate) protected_depth: u32,
     /// the COMMITs whose work the last top-level statement kept when it failed
-    kept: Option<u32>,
+    kept: Option<(u32, Vec<u8>)>,
     /// the limit the next top-level statement runs under
-    next_limit: Option<u32>,
+    next_limit: Option<(u32, Vec<u8>)>,
 }
 
 fn termination(message: &str) -> EngineError {
@@ -50,15 +53,17 @@ fn termination(message: &str) -> EngineError {
 
 impl Engine {
     /// How many COMMITs of the last top-level statement kept their work
-    /// although it failed; `None` when it did not fail after one.
-    pub fn routine_commits_kept(&self) -> Option<u32> {
-        self.sess().routine_tx.kept
+    /// although it failed, and the counters it had drawn past the last of
+    /// them ([`spg_storage::Catalog::counters_beyond`]); `None` when it did
+    /// not fail after one.
+    pub fn routine_commits_kept(&self) -> Option<(u32, &[u8])> {
+        (self.sess().routine_tx.kept.as_ref()).map(|(k, c)| (*k, c.as_slice()))
     }
 
-    /// Run the next top-level statement only up to its `k`th COMMIT, as
-    /// it ran when logged with [`Engine::routine_commits_kept`] `k`.
-    pub fn set_replay_commit_limit(&mut self, k: Option<u32>) {
-        self.sess_mut().routine_tx.next_limit = k;
+    /// Run the next top-level statement only up to its `k`th COMMIT, and
+    /// raise its counters as far, as [`Engine::routine_commits_kept`] said.
+    pub fn set_replay_commit_limit(&mut self, limit: Option<(u32, Vec<u8>)>) {
+        self.sess_mut().routine_tx.next_limit = limit;
     }
 
     /// A top-level statement begins; `start` is the database as it was.
@@ -103,12 +108,19 @@ impl Engine {
             return (result, undo);
         }
         let point = t.point.expect("an active statement keeps its point");
+        // the values `nextval` drew are in the database only at the statement's end
+        self.write_out_draws();
+        let counters = self.world.catalog.counters_beyond(&point);
         let discarded = core::mem::replace(&mut self.world.catalog, point);
         self.world.catalog.carry_counters_from(&discarded);
+        if let Some((_, logged)) = t.limit.as_ref().filter(|_| t.stopped) {
+            // what the statement drew after its last COMMIT before it failed
+            let _ = self.world.catalog.raise_counters(logged);
+        }
         if let Some(v) = self.stmt_writer_version.take() {
             self.abort_writer_version(v);
         }
-        self.sess_mut().routine_tx.kept = Some(t.commits);
+        self.sess_mut().routine_tx.kept = Some((t.commits, counters));
         let result = if t.stopped {
             Ok(QueryResult::CommandOk {
                 affected: 0,
@@ -166,7 +178,7 @@ impl Engine {
             let t = &mut self.sess_mut().routine_tx;
             t.point = Some(now);
             t.commits += 1;
-            if t.limit == Some(t.commits) {
+            if t.limit.as_ref().is_some_and(|(k, _)| *k == t.commits) {
                 t.stopped = true;
                 return Err(termination("stopped at the COMMIT the log recorded"));
             }

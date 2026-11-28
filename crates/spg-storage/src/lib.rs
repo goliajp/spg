@@ -19,6 +19,7 @@ mod collations;
 mod column_fill;
 mod comments;
 mod conversions;
+mod counters;
 mod databases;
 mod declared_columns;
 mod domain_modifiers;
@@ -171,9 +172,8 @@ use core::fmt;
 use self::persistent::PersistentVec;
 use self::persistent_btree::PersistentBTreeMap;
 
-/// In-cell encoding for `DataType::Vector`. Mirrors
-/// `spg_sql::ast::VecEncoding` — kept here so storage stays
-/// dep-free of `spg-sql`. The engine bridges between the two at DDL-execution time.
+/// In-cell encoding for `DataType::Vector`. Mirrors `spg_sql::ast::VecEncoding` — kept here so
+/// storage stays dep-free of `spg-sql`. The engine bridges between the two at DDL-execution time.
 ///
 /// `F32` is the pre-v6 default: each cell holds a raw `Vec<f32>`.
 /// `Sq8` (v6.0.1) stores `Sq8Vector { min, max, bytes: Vec<u8> }`
