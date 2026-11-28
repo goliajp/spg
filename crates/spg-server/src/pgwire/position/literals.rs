@@ -88,6 +88,9 @@ pub(in crate::pgwire) fn raised_position(e: &spg_engine::EngineError, sql: &str)
     if msg == "row expansion via \"*\" is not supported here" {
         return row_expansion(sql);
     }
+    if let Some(site) = super::aggregates::misplaced_call(e) {
+        return site.position(sql);
+    }
     reg_input_position(sql, msg)
 }
 

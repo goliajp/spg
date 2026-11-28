@@ -942,6 +942,7 @@ mod e2e_sql_function_params_920;
 mod e2e_sql_function_writes_920;
 mod e2e_sql_syntax_calls_920;
 mod e2e_sql_value_functions_920;
+mod e2e_sqljson_default_position_920;
 mod e2e_srf_alias_value_920;
 mod e2e_ssi_write_skew_round832;
 mod e2e_stat_query_sees_prepared_910;

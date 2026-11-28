@@ -43,6 +43,22 @@ pub(super) fn misplaced_call(e: &EngineError) -> Option<Site> {
     if bare == "aggregate functions are not allowed in GROUP BY" {
         return Some(Site::GroupBy);
     }
+    // a SQL/JSON DEFAULT behavior's call the engine refused (the parser's
+    // refusals carry their own token)
+    let engine = !matches!(e, EngineError::Parse(_));
+    let default_refusal = match bare {
+        "can only specify a constant, non-aggregate function, or operator expression for DEFAULT" => {
+            Some(false)
+        }
+        "DEFAULT expression must not return a set" => Some(true),
+        _ => None,
+    };
+    if engine && let Some(sets) = default_refusal {
+        return Some(Site::After {
+            clause: "DEFAULT",
+            sets,
+        });
+    }
     if bare.starts_with("aggregate functions are not allowed in ")
         && let Some(t) = e.error_token()
     {
@@ -50,6 +66,12 @@ pub(super) fn misplaced_call(e: &EngineError) -> Option<Site> {
             Site::From(t)
         } else {
             Site::Around(t)
+        });
+    }
+    if bare == "aggregate functions are not allowed in functions in FROM" {
+        return Some(Site::After {
+            clause: "FROM",
+            sets: false,
         });
     }
     let clause = bare
@@ -103,6 +125,8 @@ fn begins(clause: &str, t: &Token) -> bool {
         "VALUES" => matches!(t, Token::Values) || word("values"),
         "JOIN conditions" => matches!(t, Token::On),
         "MERGE WHEN conditions" => word("when"),
+        "DEFAULT" => matches!(t, Token::Default) || word("default"),
+        "FROM" => matches!(t, Token::From),
         _ => word("returning"),
     }
 }

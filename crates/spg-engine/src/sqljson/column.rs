@@ -66,6 +66,22 @@ pub(crate) fn check_column_defaults(
         };
         // a column's error points at it
         for (kw, d) in [spec.on_empty, spec.on_error] {
+            let mut aggregate = false;
+            crate::describe::walk_expr(d, &mut |e| {
+                aggregate |= matches!(e, Expr::FunctionCall { name, .. }
+                    if crate::aggregate::is_aggregate_name(name));
+            });
+            if aggregate && kw == "default" {
+                let msg = "aggregate functions are not allowed in functions in FROM";
+                return Err(crate::EngineError::Eval(raised("42803", msg)));
+            }
+            if kw == "default"
+                && let Expr::FunctionCall { name, .. } = d
+                && crate::table_fn_shape::is_set_call(name)
+            {
+                let msg = "DEFAULT expression must not return a set";
+                return Err(crate::EngineError::Eval(raised("42804", msg)));
+            }
             let mut column = None;
             crate::describe::walk_expr(d, &mut |e| {
                 if let (None, Expr::Column(c)) = (&column, e) {
