@@ -1,8 +1,7 @@
-//! DML execution — the row-mutating statements (INSERT / UPDATE /
-//! MERGE / DELETE) lifted out of `lib.rs` (v7.32 engine
-//! modularisation). These `impl Engine` methods are dispatched from
-//! `Engine::execute` and reach deep into the storage / catalog / WAL
-//! internals, which `lib.rs` exposes pub(crate) for them.
+//! DML execution — the row-mutating statements (INSERT / UPDATE / MERGE / DELETE) lifted out of
+//! `lib.rs` (v7.32 engine modularisation). These `impl Engine` methods are dispatched from
+//! `Engine::execute` and reach deep into the storage / catalog / WAL internals, which `lib.rs`
+//! exposes pub(crate) for them.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -18,6 +17,7 @@ pub(crate) mod merge_hierarchy;
 pub(crate) mod merge_returning;
 pub(crate) mod misplaced_calls;
 mod mysql_assign;
+mod mysql_auto;
 mod partition_move;
 pub(crate) mod returning;
 mod source_leaves;
@@ -58,17 +58,14 @@ struct ViewRedirect {
     /// Outermost-view-col → base-table-col map (composed across the chain).
     /// Empty when no level renames columns (the common path).
     col_map: Vec<(String, String)>,
-    /// v7.39 (round 154) — computed (expression) view columns. PG keeps
-    /// such a view auto-updatable; a write TARGETING one of these errors
-    /// ("View columns that are not columns of their base relation are
-    /// not updatable"), reads of them rewrite to the expression. Round
-    /// 155 — a plain projection over a computed view composes: the
-    /// re-exported column carries the DEFINING level's view and column
-    /// name (PG attributes the error there, through any outer rename).
+    /// v7.39 (round 154) — computed (expression) view columns. PG keeps such a view auto-updatable;
+    /// a write TARGETING one of these errors ("View columns that are not columns of their base
+    /// relation are not updatable"), reads of them rewrite to the expression. Round 155 — a plain
+    /// projection over a computed view composes: the re-exported column carries the DEFINING
+    /// level's view and column name (PG attributes the error there, through any outer rename).
     computed: Vec<ComputedViewCol>,
-    /// v7.39 (round 154) — the view's full output column order,
-    /// `(view_col, Some(base_col) = simple | None = computed)`. Filled
-    /// only when `computed` is non-empty (positional writes can no
+    /// v7.39 (round 154) — the view's full output column order, `(view_col, Some(base_col) = simple
+    /// | None = computed)`. Filled only when `computed` is non-empty (positional writes can no
     /// longer be derived from `col_map` alone then).
     view_cols: Vec<(String, Option<String>)>,
     /// Per-level `(view_name, qual_at_base, check_option)`, outermost first, for
@@ -4337,6 +4334,9 @@ impl Engine {
             set_variant_lookup,
             seq_floors,
         } = self.prepare_insert_snapshots(&stmt.table)?;
+        if self.sess().speaks_mysql && !stmt.rows.is_empty() {
+            self.reserve_mysql_auto(&stmt.table, stmt.rows.len());
+        }
         let after_insert_triggers = if core::mem::take(&mut self.sess_mut().defer_after_insert) {
             Vec::new()
         } else {
