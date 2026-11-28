@@ -119,6 +119,7 @@ impl Engine {
         // this engine's injection scope, popped on drop (no-op in release builds)
         let _inj = self.enter_injection_scope();
         let _stack = crate::stack_depth::enter();
+        let _deadline = crate::stmt_deadline::enter(cancel);
         // notices are per statement
         self.sess_mut().pending_notices.clear();
         let saved = self.current_tx;
@@ -278,9 +279,8 @@ impl Engine {
     }
 
     /// 9.0.0 — begin a statement: read the clock once, here, and hand
-    /// back the guard that releases the reading. Every clock function
-    /// the statement folds — including the ones inside a view's body,
-    /// which is parsed during execution — answers from it.
+    /// back the guard that releases the reading. Every clock function the statement folds —
+    /// including the ones inside a view's body, which is parsed during execution — answers from it.
     ///
     /// Beginning a statement inside one is a no-op, so an entry point
     /// may open it without asking whether its caller already did.

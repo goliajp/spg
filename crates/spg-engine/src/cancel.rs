@@ -68,6 +68,11 @@ impl<'a> CancelToken<'a> {
         self
     }
 
+    /// The deadline's clock and instant, when there is one.
+    pub(crate) fn deadline_parts(self) -> Option<(MonotonicNowFn, u64)> {
+        self.deadline.map(|d| (d.now_fn, d.deadline_us))
+    }
+
     #[must_use]
     pub fn is_cancelled(self) -> bool {
         if self

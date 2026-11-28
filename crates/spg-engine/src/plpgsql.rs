@@ -6,7 +6,7 @@ use alloc::string::{String, ToString};
 
 use spg_storage::{StorageError, Value};
 
-use crate::{CancelToken, Engine, EngineError, QueryResult, eval, triggers};
+use crate::{Engine, EngineError, QueryResult, eval, triggers};
 
 pub(crate) mod conflicts;
 pub(crate) mod detached;
@@ -151,7 +151,7 @@ impl Engine {
             |stmt: &spg_sql::ast::Statement| -> Result<Value<'static>, triggers::TriggerError> {
                 let mut eng = engine_cell.borrow_mut();
                 let r = eng
-                    .execute_stmt_with_cancel(stmt.clone(), CancelToken::none())
+                    .execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token())
                     .map_err(failed)?;
                 match r {
                     QueryResult::Rows { rows, .. } => match rows.into_iter().next() {
@@ -176,7 +176,7 @@ impl Engine {
         > {
             let mut eng = engine_cell.borrow_mut();
             let r = eng
-                .execute_stmt_with_cancel(stmt.clone(), CancelToken::none())
+                .execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token())
                 .map_err(failed)?;
             match r {
                 QueryResult::Rows { columns, rows } => Ok((
@@ -196,7 +196,7 @@ impl Engine {
         // what they raise; see `triggers::execute_do_block_live`.
         let write_fn = |stmt: &spg_sql::ast::Statement| -> Result<(), triggers::TriggerError> {
             let mut eng = engine_cell.borrow_mut();
-            let r = eng.execute_stmt_with_cancel(stmt.clone(), CancelToken::none());
+            let r = eng.execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token());
             let rows = match r.map_err(failed)? {
                 QueryResult::CommandOk { affected, .. } => affected,
                 QueryResult::Rows { rows, .. } => rows.len(),

@@ -94,6 +94,7 @@ fn range(
     let mut i = lo;
     let mut iter: i64 = 0;
     loop {
+        crate::stmt_deadline::check(ctx.function)?;
         if iter >= FOR_RANGE_BUDGET {
             return Err(TriggerError::RaiseException {
                 sqlstate: None,

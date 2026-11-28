@@ -16849,7 +16849,7 @@ fn apply_builtin_arms(
             if let (Some(e), Some(v)) = (ctx.engine, args.first())
                 && let Some(us) = e.sleep_micros(name, v).filter(|us| *us > 0)
             {
-                e.book_sleep_us(us.unsigned_abs());
+                e.book_sleep_us(us.unsigned_abs())?;
             }
             Ok(Value::Void)
         }

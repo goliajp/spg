@@ -1,7 +1,6 @@
-//! The PL/pgSQL interpreter: trigger functions, DO blocks and routine
-//! bodies. A body is the source text a routine stores, parsed again each
-//! time it runs and walked against its NEW / OLD row and its variables;
-//! expressions go through [`crate::eval::eval_expr`].
+//! The PL/pgSQL interpreter: trigger functions, DO blocks and routine bodies. A body is the source
+//! text a routine stores, parsed again each time it runs and walked against its NEW / OLD row and
+//! its variables; expressions go through [`crate::eval::eval_expr`].
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -178,9 +177,8 @@ enum BodyOutcome {
 /// a call from a SELECT has none and drops them.
 pub type NoticeSink = core::cell::RefCell<Vec<(crate::NoticeSeverity, String)>>;
 
-/// Shared parameters every body-stmt evaluation needs. Bundled so
-/// the recursive `execute_stmts` doesn't have to thread eight
-/// individual `&str` / `&[…]` args around.
+/// Shared parameters every body-stmt evaluation needs. Bundled so the recursive `execute_stmts`
+/// doesn't have to thread eight individual `&str` / `&[…]` args around.
 struct BodyCtx<'a> {
     function: &'a str,
     table_name: &'a str,
@@ -893,6 +891,7 @@ fn run_stmts<'s>(
                 const LOOP_BUDGET: u64 = 1_000_000;
                 let mut iter: u64 = 0;
                 loop {
+                    crate::stmt_deadline::check(ctx.function)?;
                     if iter >= LOOP_BUDGET {
                         return Err(TriggerError::RaiseException {
                             sqlstate: None,
@@ -1061,6 +1060,7 @@ fn run_stmts<'s>(
                 const WHILE_LOOP_BUDGET: u64 = 1_000_000;
                 let mut iter: u64 = 0;
                 loop {
+                    crate::stmt_deadline::check(ctx.function)?;
                     if iter >= WHILE_LOOP_BUDGET {
                         return Err(TriggerError::RaiseException {
                             sqlstate: None,

@@ -148,6 +148,7 @@ pub(crate) mod routine_tx;
 mod row_stars;
 mod schema_acl;
 mod session_scope;
+pub(crate) mod stmt_deadline;
 pub(crate) mod stmt_ranges;
 mod temp_numbers;
 mod transition_tables;
@@ -3076,9 +3077,8 @@ impl Engine {
 
     /// Book a `pg_sleep` the host will serve; evaluation holds the engine
     /// only by `&`, on as many threads as a scan uses.
-    pub(crate) fn book_sleep_us(&self, micros: u64) {
-        self.booked_sleep_us
-            .fetch_add(micros, core::sync::atomic::Ordering::Relaxed);
+    pub(crate) fn book_sleep_us(&self, micros: u64) -> Result<(), crate::eval::EvalError> {
+        crate::stmt_deadline::book(&self.booked_sleep_us, micros)
     }
 
     /// Builder: attach an OS-backed RNG for per-user password salts.
