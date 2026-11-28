@@ -1,14 +1,11 @@
-//! Column resolution + comparison borrow-channel split out of `eval.rs`
-//! (cut 35): everything `eval_expr` needs to turn a `ColumnName` into a
-//! schema position / value and to run the borrowed comparison fast path.
-//! Covers `resolve_column` / `resolve_column_borrowed` / `find_column_pos`
-//! / `composite_eq` / `text_prefix_chars`, the collation lookup
-//! (`column_collation` / `collation_fold_for_compare`), and the P4 borrow
-//! channel (`eval_expr_cow` / `is_owned_compare_value` /
-//! `compare_is_case_insensitive`). These sit on the interpreter hot path
-//! and lean on `eval_expr` itself plus `apply_binary` / `compare`; the
-//! glob `use super::*` keeps that core-facing surface (and the shared
-//! types) reachable without enumerating it.
+//! Column resolution + comparison borrow-channel split out of `eval.rs` (cut 35): everything
+//! `eval_expr` needs to turn a `ColumnName` into a schema position / value and to run the borrowed
+//! comparison fast path. Covers `resolve_column` / `resolve_column_borrowed` / `find_column_pos` /
+//! `composite_eq` / `text_prefix_chars`, the collation lookup (`column_collation` /
+//! `collation_fold_for_compare`), and the P4 borrow channel (`eval_expr_cow` /
+//! `is_owned_compare_value` / `compare_is_case_insensitive`). These sit on the interpreter hot path
+//! and lean on `eval_expr` itself plus `apply_binary` / `compare`; the glob `use super::*` keeps
+//! that core-facing surface (and the shared types) reachable without enumerating it.
 
 use super::*;
 
@@ -62,20 +59,17 @@ fn column_schema<'c>(e: &Expr, ctx: &EvalContext<'c>) -> Option<&'c ColumnSchema
 /// The declared collation NAME of a column reference, resolved the same
 /// way [`column_collation`] resolves the enum.
 ///
-/// v7.38.18 — the enum answers whether a column FOLDS; only the name
-/// answers whether it PADS, and the two are independent:
-/// `utf8mb4_bin` is byte-wise AND `PAD SPACE`, which is the combination easiest to get backwards.
-/// v7.39.3 — the collation an operand names EXPLICITLY, `x COLLATE c`.
+/// v7.38.18 — the enum answers whether a column FOLDS; only the name answers whether it PADS, and
+/// the two are independent: `utf8mb4_bin` is byte-wise AND `PAD SPACE`, which is the combination
+/// easiest to get backwards. v7.39.3 — the collation an operand names EXPLICITLY, `x COLLATE c`.
 ///
-/// It outranks the session's. Measured on MySQL 9.7.2 under
-/// `SET NAMES utf8mb4 COLLATE utf8mb4_bin`: `'AB' COLLATE
-/// utf8mb4_general_ci = 'ab'` is 1, while the same pair without the
-/// COLLATE is 0. Reading only the session there — which is what the
-/// first version of the fold fix did — turned an explicit request into
-/// a silently ignored one, the same defect in the other direction.
-/// v7.40.0 — the collation NAME a comparison is under, from whichever
-/// side declares one. The same chain `text_compare_of` walks, shared so
-/// the gate and the fold cannot disagree about which name applies.
+/// It outranks the session's. Measured on MySQL 9.7.2 under `SET NAMES utf8mb4 COLLATE
+/// utf8mb4_bin`: `'AB' COLLATE utf8mb4_general_ci = 'ab'` is 1, while the same pair without the
+/// COLLATE is 0. Reading only the session there — which is what the first version of the fold fix
+/// did — turned an explicit request into a silently ignored one, the same defect in the other
+/// direction. v7.40.0 — the collation NAME a comparison is under, from whichever side declares one.
+/// The same chain `text_compare_of` walks, shared so the gate and the fold cannot disagree about
+/// which name applies.
 fn declared_collation(lhs: &Expr, rhs: &Expr, ctx: &EvalContext<'_>) -> Option<String> {
     explicit_collation_name(lhs)
         .or_else(|| explicit_collation_name(rhs))
@@ -827,8 +821,14 @@ pub(crate) fn json_cell_to_value(
         J::String(s) => Value::text(s.clone()),
         J::Number(n) => Value::Float(*n),
         J::NumberText(t) => Value::text(t.clone()),
-        // A nested object / array stays JSON — nested composites and arrays of
-        // composites are a recorded residual of this epic.
+        // an array field holds its array, as its text
+        J::Array(_) if crate::conversions::array_element_type(ty).is_some() => {
+            match crate::json_populate::filled(jv, "") {
+                Ok(text) => text,
+                Err(_) => Value::Json(alloc::borrow::Cow::Owned(jv.to_json_text())),
+            }
+        }
+        // a nested object stays JSON
         other => Value::Json(alloc::borrow::Cow::Owned(other.to_json_text())),
     };
     crate::conversions::coerce_value(raw.clone(), ty, "", 0).unwrap_or(raw)

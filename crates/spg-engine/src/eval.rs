@@ -3591,15 +3591,9 @@ fn populate_record_as_composite(
     let mut out: alloc::vec::Vec<(alloc::string::String, Value<'static>)> =
         alloc::vec::Vec::with_capacity(fields.len());
     for (i, (fname, ty)) in fields.iter().enumerate() {
-        let raw = crate::json::path_get(&doc, &Value::text(fname.clone()), true)?;
-        let v = if matches!(raw, Value::Null) {
-            base_fields.get(i).map_or(Value::Null, |(_, v)| v.clone())
-        } else {
-            crate::conversions::coerce_value(raw, *ty, "", 0).map_err(|e| {
-                EvalError::TypeMismatch {
-                    detail: alloc::format!("{name}(): {e:?}"),
-                }
-            })?
+        let v = match crate::json_populate::field(&doc, fname, *ty)? {
+            Some(v) => v,
+            None => base_fields.get(i).map_or(Value::Null, |(_, v)| v.clone()),
         };
         out.push((fname.clone(), v));
     }

@@ -4795,15 +4795,10 @@ impl Engine {
                 for doc in &docs {
                     let mut vals = alloc::vec::Vec::with_capacity(cols.len());
                     for (i, c) in cols.iter().enumerate() {
-                        // `->>` semantics: a missing key is NULL, present keys
-                        // arrive as text and cast to the declared column type.
-                        let raw = crate::json::path_get(doc, &Value::text(c.name.clone()), true)
-                            .map_err(EngineError::Eval)?;
-                        let v = if matches!(raw, Value::Null) {
-                            base.get(i).map_or(Value::Null, |(_, v)| v.clone())
-                        } else {
-                            crate::conversions::coerce_value(raw, c.ty, "", 0)
-                                .map_err(|e| EngineError::Unsupported(alloc::format!("{e:?}")))?
+                        let filled = crate::json_populate::field(doc, &c.name, c.ty);
+                        let v = match filled.map_err(EngineError::Eval)? {
+                            Some(v) => v,
+                            None => base.get(i).map_or(Value::Null, |(_, v)| v.clone()),
                         };
                         vals.push(v);
                     }

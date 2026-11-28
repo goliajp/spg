@@ -1234,7 +1234,7 @@ pub(crate) static KNOWN_FUNCTION_NAMES: &[&str] = &[
 pub(crate) static REFUSED_ARITIES: &[(&str, &[usize])] = &[
     ("__array_assign", &[0, 1, 2, 4, 5, 6, 7, 8]),
     ("__array_assign_slice", &[0, 1, 2, 3, 5, 6, 7, 8]),
-    ("__json_array_text", &[0, 2, 3, 4, 5, 6, 7, 8]),
+    ("__json_array_text", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("_pg_char_max_length", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("_pg_char_octet_length", &[0, 1, 3, 4, 5, 6, 7, 8]),
     ("_pg_datetime_precision", &[0, 1, 3, 4, 5, 6, 7, 8]),

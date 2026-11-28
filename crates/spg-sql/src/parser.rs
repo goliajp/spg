@@ -18235,7 +18235,7 @@ impl Parser {
                     Expr::FunctionCall {
                         syntax: CallSyntax::Written,
                         name: String::from("__json_array_text"),
-                        args: alloc::vec![Expr::Binary { lhs: Box::new(base), op: BinOp::JsonGet, rhs: key }],
+                        args: alloc::vec![Expr::Binary { lhs: Box::new(base), op: BinOp::JsonGet, rhs: key.clone() }, *key],
                     }
                 } else {
                     Expr::Binary { lhs: Box::new(base), op: BinOp::JsonGetText, rhs: key }
