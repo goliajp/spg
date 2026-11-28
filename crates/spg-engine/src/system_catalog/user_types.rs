@@ -96,6 +96,10 @@ pub(crate) fn layout_of_oid(cat: &Catalog, oid: i64) -> (i16, bool, &'static str
             super::extension_types::storage_of(ty).unwrap_or("x"),
         );
     }
+    // an information_schema domain lays out as its base type
+    if let Some((_, base, _)) = (super::INFORMATION_SCHEMA_DOMAINS.iter()).find(|d| d.2 == oid) {
+        return layout_of_oid(cat, super::pg_type_oid(*base));
+    }
     builtin_types::layout(oid).unwrap_or((-1, false, "i", "x"))
 }
 

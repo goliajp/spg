@@ -122,15 +122,15 @@ fn pg_attribute_attlen_matches_pg_widths() {
     e.execute("CREATE TABLE t (a SMALLINT, b INT, c BIGINT, d BOOLEAN, e TEXT)")
         .unwrap();
     let rs = rows(&mut e, "SELECT * FROM pg_catalog.pg_attribute");
-    // Position 4 = attlen (SmallInt).
+    // Position 3 = attlen (SmallInt), as PostgreSQL 18 orders the columns.
     let by_name = |name: &str| {
         rs.iter()
             .find(|r| matches!(&r[1], Value::Text(s) if s.as_ref() == name))
             .unwrap()
     };
-    assert!(matches!(by_name("a")[4], Value::SmallInt(2)));
-    assert!(matches!(by_name("b")[4], Value::SmallInt(4)));
-    assert!(matches!(by_name("c")[4], Value::SmallInt(8)));
-    assert!(matches!(by_name("d")[4], Value::SmallInt(1)));
-    assert!(matches!(by_name("e")[4], Value::SmallInt(-1)));
+    assert!(matches!(by_name("a")[3], Value::SmallInt(2)));
+    assert!(matches!(by_name("b")[3], Value::SmallInt(4)));
+    assert!(matches!(by_name("c")[3], Value::SmallInt(8)));
+    assert!(matches!(by_name("d")[3], Value::SmallInt(1)));
+    assert!(matches!(by_name("e")[3], Value::SmallInt(-1)));
 }

@@ -15,25 +15,25 @@ pub(super) fn dropped_attribute_row(attrelid: i64, d: &DroppedColumn) -> Row<'st
         Value::BigInt(attrelid),
         Value::text(alloc::format!("........pg.dropped.{}........", d.attnum)),
         Value::BigInt(0), // atttypid
-        Value::Null,      // attstattarget
         Value::SmallInt(typlen),
         Value::SmallInt(i16::try_from(d.attnum).expect("≤ 32k columns")),
-        Value::SmallInt(0), // attndims
         Value::Int(pg_atttypmod(d.ty)),
+        Value::SmallInt(0), // attndims
         Value::Bool(byval),
-        char1(storage),
         char1(align),
+        char1(storage),
+        char1(""),          // attcompression
         Value::Bool(false), // attnotnull
         Value::Bool(false), // atthasdef
+        Value::Bool(false),
         char1(""),          // attidentity
         char1(""),          // attgenerated
         Value::Bool(true),  // attisdropped
         Value::Bool(true),  // attislocal
         Value::SmallInt(0), // attinhcount
         Value::BigInt(pg_attr_collation_named(d.ty, d.collation_name.as_deref())),
+        Value::Null, // attstattarget
         Value::Null, // attacl
-        char1(""),   // attcompression
-        Value::Bool(false),
         Value::Null,
         Value::Null,
         Value::Null,

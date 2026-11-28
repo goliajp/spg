@@ -31,7 +31,7 @@ SELECT md5(string_agg(oid::regclass::text, ',' ORDER BY oid)) FROM pg_class WHER
 SELECT 'pg_catalog.pg_class_oid_index'::regclass::oid, 'pg_toast.pg_toast_1262'::regclass::oid	2662|4177
 "#;
 
-fn answer(e: &mut Engine, sql: &str) -> String {
+pub(crate) fn answer(e: &mut Engine, sql: &str) -> String {
     match e.execute(sql) {
         Ok(QueryResult::Rows { rows, .. }) => (rows.iter())
             .map(|r| {

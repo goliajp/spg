@@ -84,6 +84,7 @@ pub(crate) mod srf_procs;
 pub(crate) mod triggerdef;
 pub(crate) mod unique_triggers;
 use triggerdef::transition_name;
+mod system_column_meta;
 mod system_index_rows;
 mod system_indexes;
 pub(crate) use system_indexes::{
@@ -2566,11 +2567,10 @@ pub(crate) fn synth_pg_tablespace(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
     (schema, rows)
 }
 
-/// v7.37.22 (22.15) — synthesise `pg_catalog.pg_stat_user_indexes`.
-/// PG monitoring tools poll this to flag unused indexes (idx_scan
-/// = 0 over the scrape window) as drop candidates. Per-index
-/// counters land with v7.37.17's per-AM probes; the shape ships
-/// now so monitoring dashboards keep parsing.
+/// v7.37.22 (22.15) — synthesise `pg_catalog.pg_stat_user_indexes`. PG monitoring tools poll this
+/// to flag unused indexes (idx_scan = 0 over the scrape window) as drop candidates. Per-index
+/// counters land with v7.37.17's per-AM probes; the shape ships now so monitoring dashboards keep
+/// parsing.
 ///
 /// PG-canonical columns:
 ///   * relid (BigInt) — owning table OID
@@ -2581,9 +2581,8 @@ pub(crate) fn synth_pg_tablespace(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
 ///   * idx_scan / idx_tup_read / idx_tup_fetch (BigInt) —
 ///     usage counters
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
+/// relation's columns without building its rows. The rows and the columns come from one place, so
+/// `pg_attribute` cannot describe a relation differently from how it answers.
 pub(crate) fn pg_stat_user_indexes_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("relid", DataType::Oid, false),
@@ -2771,10 +2770,9 @@ pub(crate) fn synth_pg_stat_user_tables(
     (schema, rows)
 }
 
-/// The columns of `pg_stat_database`, the per-database view monitoring
-/// tools poll: the subset of PG 18's 27 they read, one row per database,
-/// from the engine's own counters. The rows and the columns come from one
-/// place, so `pg_attribute` cannot describe it differently from its rows.
+/// The columns of `pg_stat_database`, the per-database view monitoring tools poll: the subset of PG
+/// 18's 27 they read, one row per database, from the engine's own counters. The rows and the
+/// columns come from one place, so `pg_attribute` cannot describe it differently from its rows.
 pub(crate) fn pg_stat_database_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("datid", DataType::Oid, false),
@@ -2947,10 +2945,9 @@ pub(crate) fn pg_subscription_schema() -> Vec<ColumnSchema> {
     ]
 }
 
-/// v7.37.24 (24.3) — synthesise `information_schema.attributes`.
-/// PG-standard surface listing every field of every composite
-/// type. ORM enum/composite codecs and pg_dump use this to
-/// reconstruct composite-type declarations at dump-time.
+/// v7.37.24 (24.3) — synthesise `information_schema.attributes`. PG-standard surface listing every
+/// field of every composite type. ORM enum/composite codecs and pg_dump use this to reconstruct
+/// composite-type declarations at dump-time.
 ///
 /// PG-canonical columns (subset; full SQL-standard shape is ~28
 /// columns, we ship the ones tools actually read at startup):
@@ -2991,10 +2988,9 @@ pub(crate) fn synth_information_schema_attributes(
     (schema, rows)
 }
 
-/// v7.37.24 (24.1) — synthesise `pg_catalog.pg_enum`. One row
-/// per (enum_type, label) pair. Tools targeting PG (sqlx ENUM
-/// codec, ORM enum mappers, pg_dump's `--enum-by-label` query)
-/// read this surface to reconstruct ENUM types at dump-time.
+/// v7.37.24 (24.1) — synthesise `pg_catalog.pg_enum`. One row per (enum_type, label) pair. Tools
+/// targeting PG (sqlx ENUM codec, ORM enum mappers, pg_dump's `--enum-by-label` query) read this
+/// surface to reconstruct ENUM types at dump-time.
 ///
 /// PG-canonical columns:
 ///   * oid (BigInt) — per-label OID (synthetic, monotonic)
@@ -3029,10 +3025,9 @@ pub(crate) fn synth_pg_enum(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'stati
     (schema, rows)
 }
 
-/// `information_schema.table_constraints`, in the engine `mysql` picks:
-/// PostgreSQL 18.6 lists each NOT NULL column as a CHECK and names a key
-/// `<table>_pkey`; MySQL 9.7.2 lists no NOT NULL, calls every primary key
-/// `PRIMARY` and an unnamed foreign key `<table>_ibfk_<n>`.
+/// `information_schema.table_constraints`, in the engine `mysql` picks: PostgreSQL 18.6 lists each
+/// NOT NULL column as a CHECK and names a key `<table>_pkey`; MySQL 9.7.2 lists no NOT NULL, calls
+/// every primary key `PRIMARY` and an unnamed foreign key `<table>_ibfk_<n>`.
 pub(crate) fn synth_information_schema_table_constraints(
     cat: &Catalog,
     mysql: bool,
@@ -3168,19 +3163,16 @@ pub(crate) const OID_SEQ_BASE: i64 = 300_000;
 /// v7.39 (round 542) — pg_trigger row oids.
 pub(crate) const OID_TRIGGER_BASE: i64 = 600_000;
 
-/// Resolve a relation name to the oid every catalog synth uses for it.
-/// The iteration order here IS the assignment order the synths replay.
-/// v7.39 (round 473) — the inverse of [`relation_oid`].
+/// Resolve a relation name to the oid every catalog synth uses for it. The iteration order here IS
+/// the assignment order the synths replay. v7.39 (round 473) — the inverse of [`relation_oid`].
 ///
-/// `indexrelid::regclass` answered the bare number, because the cast had no
-/// catalog to look the oid up in. It does now, and pg_index / pg_class rows
-/// are read by joining on oids and rendering them — a tool that printed
-/// `100001` where PG prints `ix1` cannot match the two up.
+/// `indexrelid::regclass` answered the bare number, because the cast had no catalog to look the oid
+/// up in. It does now, and pg_index / pg_class rows are read by joining on oids and rendering them
+/// — a tool that printed `100001` where PG prints `ix1` cannot match the two up.
 ///
-/// Deliberately mirrors `relation_oid`'s walks step for step, in the same
-/// order over the same lists, so the two cannot disagree about which oid belongs to which relation.
-/// v7.39 (round 518) — is this one of the built-in type oids? The
-/// visibility probes ask before answering, as PG does.
+/// Deliberately mirrors `relation_oid`'s walks step for step, in the same order over the same
+/// lists, so the two cannot disagree about which oid belongs to which relation. v7.39 (round 518) —
+/// is this one of the built-in type oids? The visibility probes ask before answering, as PG does.
 pub(crate) fn builtin_type_oid_exists(oid: i64) -> bool {
     [
         DataType::Bool,
@@ -3993,25 +3985,25 @@ fn push_system_attributes(rows: &mut Vec<Row<'static>>, attrelid: i64) {
             Value::BigInt(attrelid),
             Value::text((*name).to_string()),
             Value::BigInt(*typid),
-            Value::Null, // attstattarget
             Value::SmallInt(*attlen),
             Value::SmallInt(*attnum),
-            Value::SmallInt(0), // attndims — smallint, as PG declares it
             Value::Int(-1),
+            Value::SmallInt(0), // attndims — smallint, as PG declares it
             Value::Bool(*byval),
-            char1("p"),         // attstorage
             char1(align),       // attalign
+            char1("p"),         // attstorage
+            char1(""),          // attcompression
             Value::Bool(true),  // attnotnull — PG marks all six NOT NULL
             Value::Bool(false), // atthasdef
+            Value::Bool(false),
             char1(""),          // attidentity
             char1(""),          // attgenerated
             Value::Bool(false), // attisdropped
             Value::Bool(true),  // attislocal
             Value::SmallInt(0), // attinhcount
             Value::BigInt(0),
+            Value::Null, // attstattarget
             Value::Null,
-            char1(""), // attcompression
-            Value::Bool(false),
             Value::Null,
             Value::Null,
             Value::Null,
@@ -4027,31 +4019,26 @@ fn pg_attribute_schema() -> Vec<ColumnSchema> {
         ColumnSchema::new("attrelid", DataType::Oid, false),
         ColumnSchema::new("attname", DataType::Name, false),
         ColumnSchema::new("atttypid", DataType::Oid, false),
-        ColumnSchema::new("attstattarget", DataType::SmallInt, true),
         ColumnSchema::new("attlen", DataType::SmallInt, false),
         ColumnSchema::new("attnum", DataType::SmallInt, false),
-        // v7.39.11 — PG declares this `smallint`.
-        ColumnSchema::new("attndims", DataType::SmallInt, false),
         ColumnSchema::new("atttypmod", DataType::Int, false),
+        ColumnSchema::new("attndims", DataType::SmallInt, false),
         ColumnSchema::new("attbyval", DataType::Bool, false),
-        ColumnSchema::new("attstorage", DataType::Char1, false),
         ColumnSchema::new("attalign", DataType::Char1, false),
+        ColumnSchema::new("attstorage", DataType::Char1, false),
+        ColumnSchema::new("attcompression", DataType::Char1, false),
         ColumnSchema::new("attnotnull", DataType::Bool, false),
         ColumnSchema::new("atthasdef", DataType::Bool, false),
+        ColumnSchema::new("atthasmissing", DataType::Bool, false),
         ColumnSchema::new("attidentity", DataType::Char1, false),
         ColumnSchema::new("attgenerated", DataType::Char1, false),
         ColumnSchema::new("attisdropped", DataType::Bool, false),
         ColumnSchema::new("attislocal", DataType::Bool, false),
         ColumnSchema::new("attinhcount", DataType::SmallInt, false),
         ColumnSchema::new("attcollation", DataType::Oid, false),
-        // v7.39 (read01 round 59) — column-level privileges. NULL until a
-        // `GRANT SELECT (col)` lands; a column grant never touches relacl.
+        ColumnSchema::new("attstattarget", DataType::SmallInt, true),
+        // column-level privileges: NULL until a `GRANT SELECT (col)`; a column grant never touches relacl
         ColumnSchema::new("attacl", DataType::AclItemArray, true),
-        // v7.39 (round 543) — PG18's tail. They land here rather than at PG's positions because
-        // SPG's pg_attribute order already differs from PG's (attstattarget sits fourth where PG
-        // keeps it twenty-first); reordering the whole thing is its own change.
-        ColumnSchema::new("attcompression", DataType::Char1, false),
-        ColumnSchema::new("atthasmissing", DataType::Bool, false),
         ColumnSchema::new("attoptions", DataType::TextArray, true),
         ColumnSchema::new("attfdwoptions", DataType::TextArray, true),
         ColumnSchema::new("attmissingval", DataType::AnyArray, true),
@@ -4122,16 +4109,17 @@ pub(crate) fn synth_pg_attribute(
                 Value::BigInt(attrelid),
                 Value::text(col.name.clone()),
                 Value::BigInt(attr_type_oid(cat, col)),
-                col.stattarget.map_or(Value::Null, Value::SmallInt),
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
-                Value::SmallInt(attndims),
                 Value::Int(column_atttypmod(col)),
+                Value::SmallInt(attndims),
                 Value::Bool(byval),
-                char1(attstorage),
                 char1(attalign),
+                char1(attstorage),
+                char1(""), // attcompression
                 Value::Bool(!col.nullable),
                 Value::Bool(has_default),
+                Value::Bool(false), // atthasmissing
                 char1(attidentity),
                 // v7.38 (read01 P6.41) — 's' for a STORED generated column
                 // (SPG stores generated columns as STORED), '' otherwise.
@@ -4147,15 +4135,12 @@ pub(crate) fn synth_pg_attribute(
                         .expect("≤ 32k parents"),
                 ),
                 Value::BigInt(attr_collation(cat, col)),
+                col.stattarget.map_or(Value::Null, Value::SmallInt),
                 crate::acl::render_acl_list(&col.acl)
                     .map_or(Value::Null, crate::acl::list::acl_value),
-                // v7.39 (round 543) — PG18's tail, measured on a plain table: attcompression empty,
-                // atthasmissing false, the rest NULL.
-                char1(""),          // attcompression
-                Value::Bool(false), // atthasmissing
-                Value::Null,        // attoptions
-                Value::Null,        // attfdwoptions
-                Value::Null,        // attmissingval
+                Value::Null, // attoptions
+                Value::Null, // attfdwoptions
+                Value::Null, // attmissingval
             ]));
         }
         for d in &t.schema().dropped_columns {
@@ -4187,36 +4172,35 @@ pub(crate) fn synth_pg_attribute(
                 Value::BigInt(view_oid),
                 Value::text(col.name.clone()),
                 Value::BigInt(atttypid),
-                Value::Null, // attstattarget
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
-                Value::SmallInt(0), // attndims — smallint, as PG declares it
                 Value::Int(column_atttypmod(col)),
+                Value::SmallInt(0), // attndims — smallint, as PG declares it
                 Value::Bool(byval),
-                char1(storage),
                 char1(align),
+                char1(storage),
+                char1(""), // attcompression
                 // A view column is nullable regardless of the base
                 // column's constraint — an outer join can null it.
                 Value::Bool(false),
                 Value::Bool(col.default_text.is_some()), // atthasdef
+                Value::Bool(false),                      // atthasmissing
                 char1(""),                               // attidentity
                 char1(""),                               // attgenerated
                 Value::Bool(false),                      // attisdropped
                 Value::Bool(true),                       // attislocal
                 Value::SmallInt(0),                      // attinhcount
                 Value::BigInt(attr_collation(cat, col)),
+                Value::Null, // attstattarget
                 u32::try_from(view_oid)
                     .ok()
                     .and_then(|o| crate::acl::render_acl_list(
                         cat.view_column_acl_of(o, attnum as u16)
                     ))
                     .map_or(Value::Null, crate::acl::list::acl_value),
-                // PG18's tail: attcompression empty, atthasmissing false
-                char1(""),          // attcompression
-                Value::Bool(false), // atthasmissing
-                Value::Null,        // attoptions
-                Value::Null,        // attfdwoptions
-                Value::Null,        // attmissingval
+                Value::Null, // attoptions
+                Value::Null, // attfdwoptions
+                Value::Null, // attmissingval
             ]));
         }
     }
@@ -4247,37 +4231,42 @@ pub(crate) fn synth_pg_attribute(
                 })
                 .unwrap_or_else(|| pg_type_oid(*fty));
             let (typlen, byval, align, storage) = layout_of_oid(cat, type_oid);
+            let attndims = match fty {
+                _ if def.field_user_types.get(i).is_some_and(Option::is_some) => 0,
+                DataType::IntArray2D | DataType::BigIntArray2D | DataType::TextArray2D => 2,
+                other => i16::from(crate::conversions::array_element_type(*other).is_some()),
+            };
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(comp_oid),
                 Value::text(fname.clone()),
                 Value::BigInt(type_oid),
-                Value::Null, // attstattarget
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
-                Value::SmallInt(0), // attndims — smallint, as PG declares it
                 Value::Int(pg_atttypmod(*fty)),
+                Value::SmallInt(attndims),
                 Value::Bool(byval),
-                char1(storage),
                 char1(align),
-                Value::Bool(false), // attnotnull
-                Value::Bool(false), // atthasdef
-                char1(""),          // attidentity
-                char1(""),          // attgenerated
-                Value::Bool(false), // attisdropped
-                Value::Bool(true),  // attislocal
-                Value::SmallInt(0), // attinhcount
-                Value::BigInt(0),   // attcollation
-                Value::Null,        // attacl
-                char1(""),          // attcompression
-                Value::Bool(false), // atthasmissing
-                Value::Null,        // attoptions
-                Value::Null,        // attfdwoptions
-                Value::Null,        // attmissingval
+                char1(storage),
+                char1(""),                                           // attcompression
+                Value::Bool(false),                                  // attnotnull
+                Value::Bool(false),                                  // atthasdef
+                Value::Bool(false),                                  // atthasmissing
+                char1(""),                                           // attidentity
+                char1(""),                                           // attgenerated
+                Value::Bool(false),                                  // attisdropped
+                Value::Bool(true),                                   // attislocal
+                Value::SmallInt(0),                                  // attinhcount
+                Value::BigInt(type_collation_of_oid(cat, type_oid)), // attcollation
+                Value::Null,                                         // attstattarget
+                Value::Null,                                         // attacl
+                Value::Null,                                         // attoptions
+                Value::Null,                                         // attfdwoptions
+                Value::Null,                                         // attmissingval
             ]));
         }
     }
     // The built-in relations' own columns, read off what each publishes;
-    // `attnotnull` follows its nullability, the rest is a plain column's.
+    // NOT NULL and collation as PostgreSQL marks them, the rest a plain column's.
     for r in builtin_relations::all_where(cat, wanted) {
         let Some(cols) = r.columns else {
             continue;
@@ -4287,33 +4276,38 @@ pub(crate) fn synth_pg_attribute(
             let attnum = (i + 1) as i16;
             let atttypid = attr_type_oid(cat, col);
             let (typlen, byval, align, storage) = layout_of_oid(cat, atttypid);
+            let (notnull, collation, ndims) =
+                (system_column_meta::of(r.oid, &col.name)).unwrap_or((
+                    !col.nullable && r.relkind != "v",
+                    pg_attr_collation(col.ty),
+                    0,
+                ));
             rows.push(Row::new(alloc::vec![
                 Value::BigInt(r.oid),
                 Value::text(col.name.clone()),
                 Value::BigInt(atttypid),
-                Value::Null, // attstattarget
                 Value::SmallInt(typlen),
                 Value::SmallInt(attnum),
-                Value::SmallInt(0), // attndims — smallint, as PG declares it
                 Value::Int(column_atttypmod(col)),
+                Value::SmallInt(ndims),
                 Value::Bool(byval),
-                char1(storage),
                 char1(align),
-                // attnotnull: a view's columns never are
-                Value::Bool(!col.nullable && r.relkind != "v"),
-                Value::Bool(false),                       // atthasdef
-                char1(""),                                // attidentity
-                char1(""),                                // attgenerated
-                Value::Bool(false),                       // attisdropped
-                Value::Bool(true),                        // attislocal
-                Value::SmallInt(0),                       // attinhcount
-                Value::BigInt(pg_attr_collation(col.ty)), // attcollation
-                Value::Null,                              // attacl
-                char1(""),                                // attcompression
-                Value::Bool(false),                       // atthasmissing
-                Value::Null,                              // attoptions
-                Value::Null,                              // attfdwoptions
-                Value::Null,                              // attmissingval
+                char1(storage),
+                char1(""), // attcompression
+                Value::Bool(notnull),
+                Value::Bool(false),       // atthasdef
+                Value::Bool(false),       // atthasmissing
+                char1(""),                // attidentity
+                char1(""),                // attgenerated
+                Value::Bool(false),       // attisdropped
+                Value::Bool(true),        // attislocal
+                Value::SmallInt(0),       // attinhcount
+                Value::BigInt(collation), // attcollation
+                Value::Null,              // attstattarget
+                Value::Null,              // attacl
+                Value::Null,              // attoptions
+                Value::Null,              // attfdwoptions
+                Value::Null,              // attmissingval
             ]));
         }
         // a view has no system columns
@@ -10637,6 +10631,7 @@ static YES_OR_NO_COLUMNS: &[&str] = &[
     "is_nullable",
     "is_result",
     "is_self_referencing",
+    "is_supported",
     "is_trigger_deletable",
     "is_trigger_insertable_into",
     "is_trigger_updatable",

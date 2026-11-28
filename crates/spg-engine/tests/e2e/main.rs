@@ -1147,6 +1147,7 @@ mod e2e_sum_bigint_numeric;
 mod e2e_syntax_error_wording_round340;
 mod e2e_syntax_gaps_round621;
 mod e2e_system_array_types_round694;
+mod e2e_system_columns_920;
 mod e2e_system_columns_round512;
 mod e2e_system_indexes_920;
 mod e2e_system_relation_ddl_920;
