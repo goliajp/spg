@@ -275,3 +275,19 @@ pub(crate) fn user_oid(oid: i64) -> Option<(bool, i64, i64)> {
         None
     }
 }
+
+/// The subtype's oid of the range type a call named `name` constructs.
+pub(crate) fn constructor_subtype(name: &str) -> Option<i64> {
+    let bare = spg_sql::namespace::bare_of(name);
+    #[cfg(feature = "std")]
+    return TYPES.with(|t| {
+        (t.borrow().iter())
+            .find(|d| spg_sql::namespace::bare_of(&d.keys[0]).eq_ignore_ascii_case(bare))
+            .map(|d| d.oids[2])
+    });
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = bare;
+        None
+    }
+}

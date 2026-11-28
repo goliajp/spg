@@ -61,6 +61,8 @@ fn number_needs_cast(lit: &Literal, target: &str) -> bool {
         && match target {
             "numeric" => !is_exact_decimal,
             "double precision" => true,
+            // an integer constant is an int4 one when it fits
+            "bigint" => matches!(lit, Literal::Integer(n) if i32::try_from(*n).is_ok()),
             // an integer constant meeting an oid is coerced to it
             "oid" => matches!(lit, Literal::Integer(n) if i32::try_from(*n).is_ok()),
             _ => false,

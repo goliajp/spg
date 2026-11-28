@@ -22,6 +22,13 @@ pub(super) fn render(name: &str, args: &[Expr], cx: &Ctx<'_>) -> Vec<String> {
     if let Some(r) = resolved(name, args, cx) {
         return r;
     }
+    // a range type's constructor takes its subtype twice, then the bounds as text
+    if let Some(sub) = crate::stmt_ranges::constructor_subtype(name).and_then(type_name) {
+        let param = |i| if i < 2 { sub.as_str() } else { "text" };
+        return (args.iter().enumerate())
+            .map(|(i, a)| side(a, Some(param(i)), cx, Parent::Top))
+            .collect();
+    }
     // a literal typed as the parameter every overload agrees on
     (args.iter().enumerate())
         .map(|(i, a)| {

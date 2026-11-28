@@ -147,6 +147,18 @@ fn argument(name: &str, args: &[Expr], i: usize) -> String {
     }
 }
 
+/// A constant argument, a negative number among them.
+fn constant(e: &Expr) -> bool {
+    match e {
+        Expr::Literal(_) => true,
+        Expr::Unary {
+            op: spg_sql::ast::UnOp::Neg,
+            expr,
+        } => matches!(**expr, Expr::Literal(_)),
+        _ => false,
+    }
+}
+
 pub(super) fn call(e: &Expr, name: &str, args: &[Expr]) -> String {
     let lower = name.to_ascii_lowercase();
     match (lower.as_str(), args) {
@@ -180,6 +192,13 @@ pub(super) fn call(e: &Expr, name: &str, args: &[Expr]) -> String {
         }
         (_, []) => crate::ddl::pg_parenless_keyword(name)
             .map_or_else(|| alloc::format!("{e}"), String::from),
+        // constants converted to the parameter types of the overload they reach, as a CHECK's are
+        _ if args.iter().all(constant)
+            && let Some(t) =
+                crate::catalog_deparse::predicate_text(&alloc::format!("{e}"), &[], None) =>
+        {
+            t
+        }
         _ => {
             let parts: Vec<String> = (0..args.len()).map(|i| argument(name, args, i)).collect();
             // a function named by a keyword is quoted
