@@ -38,6 +38,9 @@ pub(crate) fn range_kind(def: &RangeTypeDef) -> Option<spg_storage::RangeKind> {
 
 /// The subtype a range type `def` holds its bounds as.
 pub(crate) fn range_sub(def: &RangeTypeDef) -> Option<RangeSub> {
+    if def.subtype_type.is_some() {
+        return Some(RangeSub::Enum);
+    }
     RangeSub::of(
         def.subtype,
         def.collation.as_deref().is_some_and(byte_order),
@@ -97,15 +100,17 @@ impl Engine {
                 "type attribute \"subtype\" is required".into(),
             ));
         };
-        let (subtype, _) = self.resolve_field_type(written, o.subtype_user.as_deref())?;
+        let (subtype, user) = self.resolve_field_type(written, o.subtype_user.as_deref())?;
+        let subtype_type = user.filter(|k| self.active_catalog().enum_types().contains_key(k));
         let name = |parts: &Option<alloc::vec::Vec<String>>| {
             parts.as_ref().and_then(|p| p.last().cloned())
         };
         let collation = name(&o.collation);
-        let collatable = matches!(
-            subtype,
-            DataType::Text | DataType::Varchar(_) | DataType::Name
-        );
+        let collatable = subtype_type.is_none()
+            && matches!(
+                subtype,
+                DataType::Text | DataType::Varchar(_) | DataType::Name
+            );
         if collation.is_some() && !collatable {
             return Err(raised(
                 "42809",
@@ -143,6 +148,7 @@ impl Engine {
             collation,
             subtype_diff,
             subtype_opclass,
+            subtype_type,
             number,
             multirange: match &o.multirange_type_name {
                 Some(parts) => {

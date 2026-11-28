@@ -35,9 +35,11 @@ pub enum RangeSub {
     Money,
     /// ordered byte by byte
     VarcharC,
+    /// an enum's labels, ordered as the enum declares them
+    Enum,
 }
 
-const ALL: [RangeSub; 23] = [
+const ALL: [RangeSub; 24] = [
     RangeSub::Float8,
     RangeSub::Float4,
     RangeSub::Int2,
@@ -61,6 +63,7 @@ const ALL: [RangeSub; 23] = [
     RangeSub::Name,
     RangeSub::Money,
     RangeSub::VarcharC,
+    RangeSub::Enum,
 ];
 
 impl RangeSub {
@@ -89,7 +92,7 @@ impl RangeSub {
                 precision: 0,
                 scale: 0,
             },
-            Self::Text | Self::TextC => DataType::Text,
+            Self::Text | Self::TextC | Self::Enum => DataType::Text,
             Self::Varchar | Self::VarcharC => DataType::Varchar(0),
             Self::Bytea => DataType::Bytes,
             Self::Date => DataType::Date,
@@ -113,7 +116,7 @@ impl RangeSub {
         let s = (ALL.iter().copied())
             .find(|s| {
                 core::mem::discriminant(&s.element()) == core::mem::discriminant(&ty)
-                    && !matches!(s, Self::Text | Self::TextC | Self::VarcharC)
+                    && !matches!(s, Self::Text | Self::TextC | Self::VarcharC | Self::Enum)
             })
             .or_else(|| matches!(ty, DataType::Text).then_some(Self::Text))?;
         Some(match (s, c) {

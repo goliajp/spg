@@ -15,7 +15,12 @@ extern crate std;
 use alloc::string::String;
 use core::cmp::Ordering;
 
-use spg_storage::{DataType, RangeKind, RangeSub};
+use spg_storage::{RangeKind, RangeSub};
+
+mod labels;
+mod names;
+pub(crate) use labels::{is_label, subtype_name};
+pub(crate) use names::{constructor_subtype, type_name, type_oid, user_oid, value_type_name};
 
 /// A range type of the database, as a statement sees it.
 struct Declared {
@@ -29,6 +34,9 @@ struct Declared {
     oids: [i64; 3],
     /// the collation its text bounds compare under, when not the database's
     collation: Option<String>,
+    /// the labels of the enum its bounds are of, in their order, and its name
+    labels: alloc::vec::Vec<String>,
+    subtype_name: Option<&'static str>,
 }
 
 /// How the text bounds of the range being compared order.
@@ -37,6 +45,7 @@ enum Mode {
     Bytes,
     Database,
     Declared(u16),
+    Labels(u16),
 }
 
 #[cfg(feature = "std")]
@@ -70,6 +79,11 @@ pub(crate) fn set_statement(cat: &spg_storage::Catalog) {
                 .filter(|c| !c.eq_ignore_ascii_case("default"))
                 .map(String::from)
         };
+        let labels = |d: &spg_storage::RangeTypeDef| {
+            (d.subtype_type.as_ref())
+                .and_then(|k| cat.enum_types().get(k).map(|e| e.labels.clone()))
+                .unwrap_or_default()
+        };
         TYPES.with(|t| {
             let mut t = t.borrow_mut();
             if t.is_empty() && defs.values().next().is_none() {
@@ -82,6 +96,7 @@ pub(crate) fn set_statement(cat: &spg_storage::Catalog) {
                         && h.keys[0] == d.name
                         && h.keys[1] == d.multirange
                         && h.collation == declared(d)
+                        && h.labels == labels(d)
                 })
                 && PATH.with(|p| *p.borrow() == path);
             if same {
@@ -98,11 +113,9 @@ pub(crate) fn set_statement(cat: &spg_storage::Catalog) {
                         cat.oid_of(spg_storage::OidClass::Type, k)
                             .map_or(0, i64::from)
                     };
-                    [
-                        oid(&d.name),
-                        oid(&d.multirange),
-                        crate::system_catalog::pg_type_oid(d.subtype),
-                    ]
+                    let sub = (d.subtype_type.as_deref())
+                        .map_or_else(|| crate::system_catalog::pg_type_oid(d.subtype), oid);
+                    [oid(&d.name), oid(&d.multirange), sub]
                 },
                 names: {
                     let (r, m) = (shown(&d.name), shown(&d.multirange));
@@ -115,6 +128,8 @@ pub(crate) fn set_statement(cat: &spg_storage::Catalog) {
                     ]
                 },
                 collation: declared(d),
+                labels: labels(d),
+                subtype_name: (d.subtype_type.as_deref()).map(|k| intern(shown(k))),
             }));
         });
     }
@@ -127,6 +142,7 @@ pub(crate) struct Entered(Mode);
 
 pub(crate) fn enter(kind: RangeKind) -> Entered {
     let mode = match kind {
+        RangeKind::Sub(RangeSub::Enum, n) => Mode::Labels(n),
         RangeKind::Sub(RangeSub::Text | RangeSub::Varchar, n) => {
             if with_declared(n, |d| d.collation.is_some()) == Some(true) {
                 Mode::Declared(n)
@@ -174,7 +190,7 @@ fn with_declared<R>(n: u16, f: impl FnOnce(&Declared) -> R) -> Option<R> {
 fn with_collation<R>(f: impl FnOnce(&str) -> Option<R>) -> Option<R> {
     #[cfg(feature = "std")]
     return match COMPARING.with(core::cell::Cell::get) {
-        Mode::Bytes => None,
+        Mode::Bytes | Mode::Labels(_) => None,
         Mode::Database => DATABASE.with(|d| f(d.borrow().as_deref()?)),
         Mode::Declared(n) => with_declared(n, |d| f(d.collation.as_deref()?)).flatten(),
     };
@@ -187,6 +203,9 @@ fn with_collation<R>(f: impl FnOnce(&str) -> Option<R>) -> Option<R> {
 
 /// Two text bounds of the range being compared.
 pub(crate) fn cmp(a: &str, b: &str) -> Ordering {
+    if let Some(o) = labels::cmp(a, b) {
+        return o;
+    }
     with_collation(|c| crate::collate::compare(c, a, b))
         .unwrap_or_else(|| a.as_bytes().cmp(b.as_bytes()))
 }
@@ -201,6 +220,9 @@ pub(crate) fn bound_key(
         return None;
     };
     let _entered = enter(kind);
+    if let Some(k) = labels::key(s) {
+        return Some(k);
+    }
     with_collation(|c| crate::collate::sort_key(c, s)).map(crate::orderby::OrderKey::Bytes)
 }
 
@@ -220,74 +242,4 @@ fn intern(name: String) -> &'static str {
     let held: &'static str = alloc::boxed::Box::leak(name.into_boxed_str());
     names.insert(held);
     held
-}
-
-/// The name of a user range type, its multirange or an array of either.
-pub(crate) fn type_name(t: DataType) -> Option<&'static str> {
-    let (kind, multi, array) = match t {
-        DataType::Range(k) => (k, false, false),
-        DataType::Multirange(k) => (k, true, false),
-        DataType::ElemArray(spg_storage::ArrayElem::Range(k)) => (k, false, true),
-        DataType::ElemArray(spg_storage::ArrayElem::Multirange(k)) => (k, true, true),
-        _ => return None,
-    };
-    with_declared(kind.number()?, |d| {
-        d.names[usize::from(multi) + 2 * usize::from(array)]
-    })
-}
-
-/// The name of the type of a user range or multirange value.
-pub(crate) fn value_type_name(v: &spg_storage::Value<'_>) -> Option<&'static str> {
-    match v {
-        spg_storage::Value::Range { kind, .. } => type_name(DataType::Range(*kind)),
-        spg_storage::Value::Multirange { kind, .. } => type_name(DataType::Multirange(*kind)),
-        _ => None,
-    }
-}
-
-/// The oid of a user range or multirange type.
-pub(crate) fn type_oid(t: DataType) -> Option<i64> {
-    let (kind, multi) = match t {
-        DataType::Range(k) => (k, false),
-        DataType::Multirange(k) => (k, true),
-        _ => return None,
-    };
-    with_declared(kind.number()?, |d| d.oids[usize::from(multi)])
-}
-
-/// Of the user range or multirange type of oid `oid`: whether it is the
-/// multirange, its subtype's oid and its range type's oid.
-pub(crate) fn user_oid(oid: i64) -> Option<(bool, i64, i64)> {
-    #[cfg(feature = "std")]
-    return TYPES.with(|t| {
-        (t.borrow().iter()).find_map(|d| {
-            let multi = match oid {
-                o if o == d.oids[0] => false,
-                o if o == d.oids[1] => true,
-                _ => return None,
-            };
-            Some((multi, d.oids[2], d.oids[0]))
-        })
-    });
-    #[cfg(not(feature = "std"))]
-    {
-        let _ = oid;
-        None
-    }
-}
-
-/// The subtype's oid of the range type a call named `name` constructs.
-pub(crate) fn constructor_subtype(name: &str) -> Option<i64> {
-    let bare = spg_sql::namespace::bare_of(name);
-    #[cfg(feature = "std")]
-    return TYPES.with(|t| {
-        (t.borrow().iter())
-            .find(|d| spg_sql::namespace::bare_of(&d.keys[0]).eq_ignore_ascii_case(bare))
-            .map(|d| d.oids[2])
-    });
-    #[cfg(not(feature = "std"))]
-    {
-        let _ = bare;
-        None
-    }
 }

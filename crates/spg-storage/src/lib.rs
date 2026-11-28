@@ -251,35 +251,29 @@ pub enum DataType {
     /// `TIMESTAMPTZ`: stored as `Timestamp` is (UTC microseconds, as PG
     /// does too), tagged so the wire advertises OID 1184
     Timestamptz,
-    /// v7.39 (round 291) — PG's `name`: the type its catalogs use for
-    /// identifiers. Text truncated to NAMEDATALEN-1 (63) bytes, with
-    /// its own type identity — `pg_typeof('abc'::name)` is `name`, and
-    /// `CREATE TABLE t (a name)` is legal SQL that SPG rejected.
+    /// v7.39 (round 291) — PG's `name`: the type its catalogs use for identifiers. Text truncated
+    /// to NAMEDATALEN-1 (63) bytes, with its own type identity — `pg_typeof('abc'::name)` is
+    /// `name`, and `CREATE TABLE t (a name)` is legal SQL that SPG rejected.
     Name,
-    /// v7.39 (round 640) — PG's `xid`: a transaction id. [`Value::Xid`]
-    /// has existed since round 512, so a `'5'::xid` literal already knew
-    /// what it was; this is the DECLARED half, which nothing had. Without
-    /// it `pg_typeof(NULL::xid)` answered `bigint`, `pg_type` could not
-    /// list oid 28 — leaving the 48 `pg_attribute` rows that describe
-    /// `xmin` / `xmax` pointing at a type no catalog carried — and
-    /// `CREATE TABLE t (a xid)` was refused as an unknown type.
+    /// v7.39 (round 640) — PG's `xid`: a transaction id. [`Value::Xid`] has existed since round
+    /// 512, so a `'5'::xid` literal already knew what it was; this is the DECLARED half, which
+    /// nothing had. Without it `pg_typeof(NULL::xid)` answered `bigint`, `pg_type` could not list
+    /// oid 28 — leaving the 48 `pg_attribute` rows that describe `xmin` / `xmax` pointing at a type
+    /// no catalog carried — and `CREATE TABLE t (a xid)` was refused as an unknown type.
     ///
-    /// On disk it is the 8-byte body its BIGINT sibling writes, and it
-    /// reads back as a `Value::Xid`, so a stored column and a literal are
-    /// the same thing to everything downstream.
+    /// On disk it is the 8-byte body its BIGINT sibling writes, and it reads back as a
+    /// `Value::Xid`, so a stored column and a literal are the same thing to everything downstream.
     ///
-    /// What is NOT yet true of the identity: PG gives `xid` equality and
-    /// hashing and no ordering operator at all, so `min` / `max` /
-    /// `count(DISTINCT …)` / `<=` all error there and all answer here.
-    /// Measured, not assumed — and left for the operator surface rather
-    /// than claimed by this comment.
+    /// What is NOT yet true of the identity: PG gives `xid` equality and hashing and no ordering
+    /// operator at all, so `min` / `max` / `count(DISTINCT …)` / `<=` all error there and all
+    /// answer here. Measured, not assumed — and left for the operator surface rather than claimed
+    /// by this comment.
     Xid,
-    /// v7.39 (round 640) — PG's `xid8`: the same transaction id, 64 bits
-    /// wide and monotonic. Unlike [`DataType::Xid`] it has no value of
-    /// its own; a cell is a `Value::BigInt` and only the declared type
-    /// witnesses it. That is enough for `pg_typeof`, the catalogs and
-    /// the wire OID, and not enough to refuse a bigint where PG refuses
-    /// one. `pg_current_xact_id()` returns this type on PG.
+    /// v7.39 (round 640) — PG's `xid8`: the same transaction id, 64 bits wide and monotonic. Unlike
+    /// [`DataType::Xid`] it has no value of its own; a cell is a `Value::BigInt` and only the
+    /// declared type witnesses it. That is enough for `pg_typeof`, the catalogs and the wire OID,
+    /// and not enough to refuse a bigint where PG refuses one. `pg_current_xact_id()` returns this
+    /// type on PG.
     Xid8,
     /// v7.39 (round 667) — PG's `oid`: an unsigned 32-bit object
     /// identifier. Modelled exactly like [`DataType::Xid8`] above: it has
@@ -289,10 +283,9 @@ pub enum DataType {
     Oid,
     /// 9.0.0 — PG's `tid`: a physical row locator, `(block, offset)`.
     ///
-    /// `Value::Tid` already existed and `ctid` already answered one; what
-    /// was missing was the DECLARED type, so every system column
-    /// described as `text` and a binary client decoded a tid as a string.
-    /// Measured on PostgreSQL 18.6: `SELECT ctid FROM t \gdesc` is `tid`.
+    /// `Value::Tid` already existed and `ctid` already answered one; what was missing was the
+    /// DECLARED type, so every system column described as `text` and a binary client decoded a tid
+    /// as a string. Measured on PostgreSQL 18.6: `SELECT ctid FROM t \gdesc` is `tid`.
     Tid,
     /// 9.0.0 — PG's `cid`: a command id within a transaction. As
     /// [`DataType::Tid`], for `cmin` / `cmax`.
@@ -9335,7 +9328,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v145 a tsvector's weight per position (read from a marker, not the version).
 /// v146 arrays of the geometric types, pg_lsn, xid, cid, tid, tsvector and tsquery (element tags 32–44).
 /// v147 an exclusion constraint's DEFERRABLE and INITIALLY DEFERRED.
-const FILE_VERSION: u8 = 147;
+/// v148 the user type (an enum) a range type's bounds are of.
+const FILE_VERSION: u8 = 148;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10983,6 +10977,9 @@ impl Catalog {
             self.write_domain_modifiers(&mut out);
             self.write_range_types(&mut out);
         }
+        if version >= 148 {
+            self.write_range_subtypes(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11669,6 +11666,9 @@ impl Catalog {
         if version >= 144 {
             cat.read_domain_modifiers(&mut cur)?;
             cat.read_range_types(&mut cur)?;
+        }
+        if version >= 148 {
+            cat.read_range_subtypes(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

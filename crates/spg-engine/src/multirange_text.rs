@@ -29,10 +29,16 @@ pub(crate) fn range(s: &str, kind: RangeKind) -> Result<Value<'static>, EngineEr
             };
             refused(alloc::format!("malformed range literal: \"{s}\"{why}"))
         }
-        RangeParseError::BadElement(bad) => refused(alloc::format!(
-            "invalid input syntax for type {}: \"{bad}\"",
-            crate::conversions::range_element_type_name(kind)
-        )),
+        RangeParseError::BadElement(bad) => refused(match kind {
+            spg_storage::RangeKind::Sub(spg_storage::RangeSub::Enum, n) => alloc::format!(
+                "invalid input value for enum {}: \"{bad}\"",
+                crate::stmt_ranges::subtype_name(n).unwrap_or("?")
+            ),
+            _ => alloc::format!(
+                "invalid input syntax for type {}: \"{bad}\"",
+                crate::conversions::range_element_type_name(kind)
+            ),
+        }),
     })
 }
 

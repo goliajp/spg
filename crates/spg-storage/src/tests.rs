@@ -1117,6 +1117,7 @@ fn v52_snapshot_without_mvcc_appendix_loads_frozen_and_dense() {
         c.write_temp_slots(&mut buf);
         c.write_domain_modifiers(&mut buf);
         c.write_range_types(&mut buf);
+        c.write_range_subtypes(&mut buf);
         buf.len()
     };
     let tail_v60plus = EMPTY_CONSTRAINT_NAME_APPENDIX

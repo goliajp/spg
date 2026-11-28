@@ -20,6 +20,8 @@ pub struct RangeTypeDef {
     pub name: String,
     /// the type of a bound
     pub subtype: DataType,
+    /// the key of the user type a bound is of (an enum's), when it is one
+    pub subtype_type: Option<String>,
     /// the collation a text subtype's bounds are ordered by, as declared
     pub collation: Option<String>,
     pub subtype_diff: Option<String>,
@@ -137,6 +139,7 @@ impl Catalog {
                 collation,
                 subtype_diff,
                 subtype_opclass,
+                subtype_type: None,
                 multirange,
                 number,
             };
@@ -155,6 +158,29 @@ impl Catalog {
                     .get_mut(i)
             }) {
                 c.user_range_type = Some(r);
+            }
+        }
+        Ok(())
+    }
+
+    /// The user type each range type's bounds are of, where they are one.
+    pub(crate) fn write_range_subtypes(&self, out: &mut Vec<u8>) {
+        let typed: Vec<(&String, &String)> = (self.range_types.values())
+            .filter_map(|d| Some((&d.name, d.subtype_type.as_ref()?)))
+            .collect();
+        write_u32(out, u32::try_from(typed.len()).expect("< 4G types"));
+        for (name, sub) in typed {
+            write_str(out, name);
+            write_str(out, sub);
+        }
+    }
+
+    pub(crate) fn read_range_subtypes(&mut self, cur: &mut Cursor) -> Result<(), StorageError> {
+        for _ in 0..cur.read_u32()? {
+            let name = cur.read_str()?;
+            let sub = cur.read_str()?;
+            if let Some(d) = self.range_types.make_mut().get_mut(&name) {
+                d.subtype_type = Some(sub);
             }
         }
         Ok(())

@@ -73,11 +73,19 @@ pub(crate) fn unquote(raw: &str) -> String {
 }
 
 /// One bound of a range over `sub`, from its raw text.
-pub(crate) fn parse_bound(raw: &str, sub: RangeSub) -> Option<Value<'static>> {
+pub(crate) fn parse_bound(raw: &str, sub: RangeSub, number: u16) -> Option<Value<'static>> {
     let text = unquote(raw);
+    if sub == RangeSub::Enum && crate::stmt_ranges::is_label(number, &text) == Some(false) {
+        return None;
+    }
     if matches!(
         sub,
-        RangeSub::Text | RangeSub::TextC | RangeSub::Varchar | RangeSub::VarcharC | RangeSub::Name
+        RangeSub::Text
+            | RangeSub::TextC
+            | RangeSub::Varchar
+            | RangeSub::VarcharC
+            | RangeSub::Name
+            | RangeSub::Enum
     ) {
         return Some(Value::text(text));
     }
@@ -232,6 +240,18 @@ pub(crate) fn shown(e: &spg_sql::ast::Expr, ctx: &crate::eval::EvalContext<'_>) 
         return Some(alloc::format!(
             "{}[]",
             crate::user_type_arrays::typeof_shown(cat, &key)
+        ));
+    }
+    // a bound of a range over an enum is of the enum
+    if let spg_sql::ast::Expr::FunctionCall { name, args, .. } = e
+        && matches!(name.to_ascii_lowercase().as_str(), "lower" | "upper")
+        && let [arg] = args.as_slice()
+        && let Some(range) = type_of(arg, ctx.columns, cat)
+    {
+        let (def, _) = cat.range_type_of(&range)?;
+        return Some(crate::user_type_arrays::typeof_shown(
+            cat,
+            def.subtype_type.as_deref()?,
         ));
     }
     let key = type_of(e, ctx.columns, cat)?;

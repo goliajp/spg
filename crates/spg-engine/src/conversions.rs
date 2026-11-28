@@ -907,7 +907,7 @@ pub(crate) fn parse_range_element(
     let text = text.trim().trim_matches('"');
     use spg_storage::RangeKind as K;
     match kind {
-        K::Sub(s, _) => crate::range_user::parse_bound(raw, s),
+        K::Sub(s, n) => crate::range_user::parse_bound(raw, s, n),
         K::Int4 => text.parse::<i32>().ok().map(Value::Int),
         K::Int8 => text.parse::<i64>().ok().map(Value::BigInt),
         K::Num => {

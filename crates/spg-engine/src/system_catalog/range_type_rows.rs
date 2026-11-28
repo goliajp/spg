@@ -72,8 +72,13 @@ pub(super) fn push_type_rows(
 }
 
 /// The btree operator class a range type orders its subtype by: the one
-/// it names, else the subtype's default.
+/// it names, else the subtype's default; an enum's is anyenum's.
 fn subtype_opclass(def: &RangeTypeDef, sub: i64) -> i64 {
+    let sub = if def.subtype_type.is_some() {
+        3500
+    } else {
+        sub
+    };
     let named = |n: &str| {
         def.subtype_opclass
             .as_deref()
@@ -92,8 +97,10 @@ pub(super) fn pg_range_rows(cat: &Catalog) -> Vec<Row<'static>> {
     let none = || proc((0, "-"));
     (cat.range_types().values())
         .map(|def| {
-            let sub = super::pg_type_oid(def.subtype);
-            let collatable = super::pg_attr_collation_named(def.subtype, None) != 0;
+            let sub = (def.subtype_type.as_deref())
+                .map_or_else(|| super::pg_type_oid(def.subtype), type_oid);
+            let collatable = def.subtype_type.is_none()
+                && super::pg_attr_collation_named(def.subtype, None) != 0;
             let collation = match (&def.collation, collatable) {
                 (_, false) => 0,
                 (declared, true) => {
