@@ -1054,6 +1054,7 @@ mod e2e_rule_pg_rules_round143;
 mod e2e_rule_select_and_settings_920;
 mod e2e_ruledef_deparse_round329;
 mod e2e_ruleutils_round29;
+mod e2e_same_name_aggregates_920;
 mod e2e_scalar_subquery_null_key_round620;
 mod e2e_scalar_subquery_timestamptz_v7411;
 mod e2e_scalar_subquery_type_900;

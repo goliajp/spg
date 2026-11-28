@@ -22,6 +22,12 @@ pub(super) fn collect_function_calls(e: &Expr, out: &mut Vec<(alloc::string::Str
                     out.push((called, args.clone()));
                 }
             }
+            // a window's sum or avg is judged as the aggregate it is
+            if let Expr::WindowFunction { name, args, .. } = n
+                && matches!(name.to_ascii_lowercase().as_str(), "sum" | "avg")
+            {
+                out.push((name.to_ascii_lowercase(), args.clone()));
+            }
             Ok(())
         },
         &mut |_| Ok(()),

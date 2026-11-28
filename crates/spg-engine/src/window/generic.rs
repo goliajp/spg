@@ -14,6 +14,20 @@ use crate::EngineError;
 use crate::describe::describe_expr;
 use crate::eval::{self, EvalContext};
 
+/// The user aggregate a window call of `name(args)` calls where a built-in
+/// has the name too, as a GROUP BY's call of it resolves.
+pub(super) fn user_pick<'c>(
+    name: &str,
+    args: &[Expr],
+    ctx: &EvalContext<'c>,
+) -> Option<&'c spg_storage::AggregateDef> {
+    let cat = ctx.catalog?;
+    let path = ctx.engine.and_then(|e| e.session_param("search_path"));
+    let ahead = crate::eval::functions::user_first::ahead_of_catalog(path);
+    let builtin = crate::aggregate::is_builtin_aggregate_name(name);
+    crate::aggregate::user_first::pick(cat, name, args, ctx.columns, builtin, &ahead)
+}
+
 /// An aggregate over each row's window frame (bounds, EXCLUDE, FILTER), through
 /// the aggregate module's own state, so it answers as it would in a GROUP BY.
 #[allow(clippy::too_many_arguments)]
@@ -48,14 +62,21 @@ pub(super) fn generic_aggregate_window(
         None
     };
     let name = crate::aggregate::canonical_agg_name(name);
-    let kind = crate::aggregate::classify_agg_name(name);
+    let picked = user_pick(name, args, ctx);
+    let kind = match picked {
+        Some(_) => crate::aggregate::AggKind::User,
+        None => crate::aggregate::classify_agg_name(name),
+    };
     // a user aggregate folds each frame's argument tuples
     let user = match (kind, ctx.catalog) {
         (crate::aggregate::AggKind::User, Some(cat)) => {
             let cols = (0..args.len())
                 .map(eval_arg)
                 .collect::<Result<Vec<_>, _>>()?;
-            let agg = crate::aggregate::user::resolve(cat, name, args.len())?;
+            let agg = match picked {
+                Some(def) => crate::aggregate::user::of(cat, def)?,
+                None => crate::aggregate::user::resolve(cat, name, args.len())?,
+            };
             if let Some(detail) = ctx
                 .engine
                 .and_then(|e| e.aggregate_call_denied(&agg.def.key(), "function"))

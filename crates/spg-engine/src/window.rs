@@ -1,13 +1,10 @@
-//! Window-function evaluation split out of `lib.rs` (lib.rs split 2):
-//! the OVER(...) rewrite phase (select_has_window / expr_has_window /
-//! collect_window_nodes / rewrite_window_to_columns) and the per-partition
-//! evaluator (compute_window_partition plus its frame / peer-group
-//! helpers effective_frame / frame_bounds_for_row / peer_group_start /
-//! peer_group_end), with the window partition / order key comparators
-//! (partition_key_cmp / order_key_cmp). Driven by the windowed-SELECT
-//! path in `select.rs`. Pure free functions; shared comparators
-//! (value_cmp / order_by_value_cmp) and the evaluator stay in the crate
-//! root and are reached via `use crate::`.
+//! Window-function evaluation split out of `lib.rs` (lib.rs split 2): the OVER(...) rewrite phase
+//! (select_has_window / expr_has_window / collect_window_nodes / rewrite_window_to_columns) and the
+//! per-partition evaluator (compute_window_partition plus its frame / peer-group helpers
+//! effective_frame / frame_bounds_for_row / peer_group_start / peer_group_end), with the window
+//! partition / order key comparators (partition_key_cmp / order_key_cmp). Driven by the
+//! windowed-SELECT path in `select.rs`. Pure free functions; shared comparators (value_cmp /
+//! order_by_value_cmp) and the evaluator stay in the crate root and are reached via `use crate::`.
 
 use crate::eval::NO_FUNCTION_HINT;
 use alloc::vec::Vec;
@@ -358,12 +355,14 @@ pub(crate) fn compute_window_partition(
             };
             // the running sums below hold numbers alone: an interval, money or
             // vector takes the aggregate's own state
-            if matches!(lower.as_str(), "sum" | "avg")
+            // and a user aggregate of the name takes its own
+            if (matches!(lower.as_str(), "sum" | "avg")
                 && arg_values.iter().any(|v| {
                     !(v.is_null()
                         || matches!(v, Value::Numeric { .. })
                         || value_to_f64(v).is_some())
-                })
+                }))
+                || generic::user_pick(&lower, args, ctx).is_some()
             {
                 return generic_aggregate_window(
                     &lower,

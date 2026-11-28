@@ -330,10 +330,9 @@ impl Engine {
 
     /// 9.0.4 — the instant a runtime DEFAULT answers the clock with.
     ///
-    /// PostgreSQL reads the clock once per transaction, and `now()` in a
-    /// DEFAULT answers from that reading exactly as `now()` in the
-    /// statement's own text does — so every row of one INSERT carries the
-    /// same timestamp. See [`crate::ddl::eval_runtime_default_free`].
+    /// PostgreSQL reads the clock once per transaction, and `now()` in a DEFAULT answers from that
+    /// reading exactly as `now()` in the statement's own text does — so every row of one INSERT
+    /// carries the same timestamp. See [`crate::ddl::eval_runtime_default_free`].
     pub(crate) fn default_now_micros(&self) -> Option<i64> {
         // Readings already taken, in the order `clock_at` prefers them. Not `clock_at()` itself: it
         // reads the wall clock for a field this does not use, and a host whose clock counts its
@@ -654,6 +653,7 @@ impl Engine {
             let mysql = self.sess().speaks_mysql;
             crate::operand_types::check(s, &crate::select::from_columns(cat, s), cat, mysql)?;
             self.validate_subquery_qualified_columns(s)?;
+            self.validate_builtin_sums(s)?;
         } else {
             self.validate_dml(stmt, self.active_catalog())?;
         }

@@ -138,6 +138,8 @@ impl Parser {
     fn aggregate_value(&mut self) -> Result<String, ParseError> {
         let mut out = String::new();
         let mut depth = 0usize;
+        // an empty string is a value too: `INITCOND = ''`
+        let start = self.pos;
         loop {
             let piece = match self.peek() {
                 Token::Comma | Token::RParen if depth == 0 => break,
@@ -173,7 +175,7 @@ impl Parser {
             }
             out.push_str(&piece);
         }
-        if out.is_empty() {
+        if self.pos == start {
             return Err(self.err(String::from("expected a value")));
         }
         Ok(out)

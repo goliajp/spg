@@ -13,6 +13,7 @@ mod record_fn;
 pub(crate) mod record_unnest;
 mod row_caps;
 mod subquery_calls;
+mod sum_args;
 pub(crate) mod unnest_zip;
 use row_caps::{fuses_where, limit_expr, projection_cap, union_all_cap};
 mod agg_window;
@@ -60,11 +61,10 @@ use crate::{
     try_trgm_seek, value_is_bigint, value_is_integer, value_to_i64,
 };
 
-/// v7.39 (round 618) — a recursive term run over the working set directly,
-/// planned once, as PG re-scans its worktable, instead of a whole query
-/// execution per round (40 allocations and 99 kB a round before). It
-/// covers reading the CTE, filtering and projecting it; any other shape
-/// returns `None` and keeps the general path.
+/// v7.39 (round 618) — a recursive term run over the working set directly, planned once, as PG
+/// re-scans its worktable, instead of a whole query execution per round (40 allocations and 99 kB a
+/// round before). It covers reading the CTE, filtering and projecting it; any other shape returns
+/// `None` and keeps the general path.
 struct RecursiveTermPlan<'t> {
     items: Vec<&'t Expr>,
     where_: Option<&'t Expr>,
@@ -189,9 +189,8 @@ impl Engine {
 }
 
 impl Engine {
-    /// v4.12 window executor. Implements `ROW_NUMBER` / `RANK` /
-    /// `DENSE_RANK` and the partition-aware aggregates `SUM` /
-    /// `AVG` / `COUNT` / `MIN` / `MAX`. The plan is:
+    /// v4.12 window executor. Implements `ROW_NUMBER` / `RANK` / `DENSE_RANK` and the
+    /// partition-aware aggregates `SUM` / `AVG` / `COUNT` / `MIN` / `MAX`. The plan is:
     /// 1. Apply the WHERE filter. 2. For each unique `WindowFunction` node in the projection,
     ///    partition + sort, compute the per-row value.
     /// 3. Append the window values as synthetic columns (`__win_N`) to the row schema.
@@ -12949,7 +12948,8 @@ impl crate::Engine {
         )?;
         self.validate_subquery_qualified_columns(stmt)?;
         self.refuse_unknown_subquery_names(stmt)?;
-        self.plan_errors(stmt).map_err(EngineError::Eval)
+        self.plan_errors(stmt).map_err(EngineError::Eval)?;
+        self.validate_builtin_sums(stmt)
     }
 
     /// `oid` compares with the integer widths and the reg types only

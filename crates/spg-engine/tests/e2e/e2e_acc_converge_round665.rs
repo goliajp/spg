@@ -64,9 +64,12 @@ fn round665_every_accepted_type_sums() {
     assert_eq!(one(&mut e, "SELECT sum(n) FROM acc"), "13.000");
     assert_eq!(one(&mut e, "SELECT sum(v) FROM acc"), "6 days");
     assert_eq!(one(&mut e, "SELECT sum(m) FROM acc"), "$20.00");
-    // And the rejection, which every copy also had to word identically.
+    // And the rejection, in PostgreSQL 18.6's words, before any row is read.
     let err = e.execute("SELECT sum(t) FROM acc").expect_err("refused");
-    assert!(format!("{err}").contains("sum/avg need numeric"), "{err}");
+    assert!(
+        format!("{err}").contains("function sum(text) does not exist"),
+        "{err}"
+    );
 }
 
 /// The same types again, grouped — a different copy before the collapse.

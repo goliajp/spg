@@ -43,7 +43,7 @@ mod ungrouped;
 mod whole_rows;
 use ungrouped::first_ungrouped_column;
 pub(crate) mod user;
-mod user_first;
+pub(crate) mod user_first;
 mod vector_sum;
 
 impl crate::Engine {
