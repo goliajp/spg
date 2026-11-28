@@ -1,9 +1,8 @@
 //! 9.2.0 — which statements may run in a read section.
 //!
-//! A statement inside an open transaction works on its transaction's own
-//! catalog; other connections' statements can run next to it, sharing the
-//! committed database read-only. That holds only for a statement that
-//! writes nothing BUT its transaction's catalog. Most do. What does not:
+//! A statement inside an open transaction works on its transaction's own catalog; other
+//! connections' statements can run next to it, sharing the committed database read-only. That holds
+//! only for a statement that writes nothing BUT its transaction's catalog. Most do. What does not:
 //!
 //! - a sequence (`nextval`, `setval`, a `nextval` default, an identity or
 //!   auto-increment column): the counter lives in the committed catalog,
@@ -125,14 +124,15 @@ impl crate::Engine {
             TxStmtClass::Dml(tables) => tables,
             TxStmtClass::TxControl => {
                 // 9.2.0 (N4c) — and an in-place COMMIT the host splits.
+                // a savepoint ends row redo (`execute`), which runs alone
                 return matches!(
                     stmt,
                     Statement::Begin(_)
-                        | Statement::Savepoint(_)
                         | Statement::ReleaseSavepoint(_)
                         | Statement::SetTransaction { .. }
-                ) || matches!(stmt, Statement::RollbackToSavepoint(_))
-                    && !self.taking_back_writes_the_world()
+                ) || matches!(stmt, Statement::Savepoint(_)) && !self.own_tx_row_redo()
+                    || matches!(stmt, Statement::RollbackToSavepoint(_))
+                        && !self.taking_back_writes_the_world()
                     || matches!(stmt, Statement::Commit) && self.commit_runs_next_to_readers();
             }
             TxStmtClass::Other => return false,

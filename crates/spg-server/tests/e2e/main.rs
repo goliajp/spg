@@ -879,6 +879,7 @@ mod e2e_rule_commands_on_the_wire_920;
 mod e2e_rule_firing_920;
 mod e2e_rule_recursion_920;
 mod e2e_rule_select_rows_920;
+mod e2e_savepoint_rows_crash_920;
 mod e2e_scalar_fn_in_from_920;
 mod e2e_schema_catalog_surfaces_901;
 mod e2e_schema_rename_920;

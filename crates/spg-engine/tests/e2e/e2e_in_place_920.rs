@@ -127,7 +127,20 @@ fn savepoints_take_back_exactly_what_came_after_them() {
     let (mut a, mut b) = setup(&r);
     let tx = begin(&mut a, "");
     w(&mut a, tx, "INSERT INTO p VALUES (3, 'three')").unwrap();
-    a.enter_read().execute_in("SAVEPOINT s1", tx).unwrap();
+    // a savepoint ends row redo, so it runs alone and hands the rows so far over
+    assert!(matches!(
+        a.enter_read().execute_in("SAVEPOINT s1", tx),
+        Err(EngineError::NeedsWriteSection)
+    ));
+    w(&mut a, tx, "SAVEPOINT s1").unwrap();
+    let before: Vec<String> = (a
+        .take_row_redo_handover()
+        .expect("the rows before s1")
+        .iter())
+    .flat_map(|t| t.changes.iter().map(|c| format!("{c:?}")))
+    .collect();
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert!(before[0].starts_with("Insert"), "{before:?}");
     w(&mut a, tx, "DELETE FROM p WHERE id = 1").unwrap();
     w(&mut a, tx, "UPDATE p SET v = 'x' WHERE id = 3").unwrap();
     a.enter_read().execute_in("SAVEPOINT s2", tx).unwrap();
@@ -151,20 +164,8 @@ fn savepoints_take_back_exactly_what_came_after_them() {
         cells(&mut b, "SELECT * FROM p ORDER BY id"),
         "1:one,2:two,3:three,5:five"
     );
-    // What it logs is what it committed: the rows before s1 and after the
-    // ROLLBACK TO, none of what was taken back.
-    let rows = a
-        .take_committed_row_changes()
-        .expect("the COMMIT left its rows");
-    let changes: Vec<String> = rows
-        .iter()
-        .flat_map(|t| t.changes.iter().map(|c| format!("{c:?}")))
-        .collect();
-    assert_eq!(changes.len(), 2, "{changes:?}");
-    assert!(
-        changes.iter().all(|c| c.starts_with("Insert")),
-        "{changes:?}"
-    );
+    // from s1 on it is logged as its statements, and its COMMIT leaves no rows
+    assert!(a.take_committed_row_changes().is_none_or(|r| r.is_empty()));
 }
 
 #[test]

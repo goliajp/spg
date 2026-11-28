@@ -416,9 +416,8 @@ impl Engine {
     /// The one pre-pass list for `prepare` and the read-only wire path: two
     /// copies once drifted, and EXPLAIN described a plan the wire did not run.
     ///
-    /// Returns whether it folded a clock call — a statement that did
-    /// now holds an instant, which is why the plan cache may not keep
-    /// it (see `PreparedPlan::needs_preprocess`).
+    /// Returns whether it folded a clock call — a statement that did now holds an instant, which is
+    /// why the plan cache may not keep it (see `PreparedPlan::needs_preprocess`).
     pub(crate) fn preprocess(&self, stmt: &mut Statement) -> bool {
         let clock_folded = self.fold_clock_calls(stmt);
         self.preprocess_rest(stmt);
@@ -591,13 +590,11 @@ impl Engine {
         warmed
     }
 
-    /// v7.38 (mailrs prod 7.35 pool-exhaustion incident) — boot-time
-    /// cold-tier OS page-cache warm-up. Walks every table in the
-    /// active catalog, iterates the cold rows via the existing
-    /// BTree-driven `iter_cold_rows_of_table`, drops the rows on
-    /// the floor. The walk's side effect is that every cold
-    /// segment file gets mmap-read once — the OS page cache then
-    /// serves subsequent queries without disk I/O.
+    /// v7.38 (mailrs prod 7.35 pool-exhaustion incident) — boot-time cold-tier OS page-cache
+    /// warm-up. Walks every table in the active catalog, iterates the cold rows via the existing
+    /// BTree-driven `iter_cold_rows_of_table`, drops the rows on the floor. The walk's side effect
+    /// is that every cold segment file gets mmap-read once — the OS page cache then serves
+    /// subsequent queries without disk I/O.
     ///
     /// Returns the total cold rows touched across all tables.
     /// On a hot-only catalog (no `cold_segments` populated) the call is a near-no-op.
@@ -1684,12 +1681,15 @@ impl Engine {
         // transaction is logged as statements from here on.
         // (A statement that can be said as rows stays in row redo: an
         // in-place transaction runs its writes alone too.)
+        // A SAVEPOINT too: the rows so far merge every savepoint's, so a
+        // later ROLLBACK TO could neither find it nor take its rows back.
         if self.world.is_write_section()
             && !matches!(stmt, Statement::Commit | Statement::Rollback)
             && self.own_tx_row_redo()
-            && self.needs_statement_log_with(
-                facts.get_or_insert_with(|| self.section_facts(&mut stmt)),
-            )
+            && (matches!(stmt, Statement::Savepoint(_))
+                || self.needs_statement_log_with(
+                    facts.get_or_insert_with(|| self.section_facts(&mut stmt)),
+                ))
         {
             self.hand_over_row_redo()?;
         }
