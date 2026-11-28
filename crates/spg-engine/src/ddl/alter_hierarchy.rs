@@ -1,9 +1,8 @@
 //! `ALTER TABLE` on a table with children.
 //!
-//! PostgreSQL takes a change to a column or a CHECK constraint to every
-//! inheritance child and partition, and refuses to let a child change on
-//! its own what it has from a parent; `ONLY` stops at the named table,
-//! where PostgreSQL allows it at all.
+//! PostgreSQL takes a change to a column or a CHECK constraint to every inheritance child and
+//! partition, and refuses to let a child change on its own what it has from a parent; `ONLY` stops
+//! at the named table, where PostgreSQL allows it at all.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -197,8 +196,7 @@ impl Engine {
         }
     }
 
-    /// What `child` does when `parent` takes `target`, decided before the
-    /// parent changes.
+    /// What `child` does when `parent` takes `target`, decided before the parent changes.
     fn child_step(
         &self,
         parent: &str,
@@ -242,6 +240,7 @@ impl Engine {
             | T::AlterColumnType { column: c, .. }
             | T::AlterColumnSetDefault { column: c, .. }
             | T::AlterColumnDropDefault { column: c }
+            | T::AlterColumnSetStorage { column: c, .. }
             | T::AlterColumnSetNotNull { column: c, .. } => {
                 has(c).then(|| Step::Run(Box::new(target.clone())))
             }

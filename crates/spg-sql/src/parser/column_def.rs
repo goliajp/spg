@@ -10,10 +10,9 @@ use crate::ast::{ColumnConstraintNames, ColumnDef, ForeignKeyConstraint};
 use crate::lexer::Token;
 
 impl Parser {
-    /// A column definition and the foreign keys its REFERENCES clauses
-    /// declare, each normalised into table-level shape (its one column and
-    /// the parent's) so the engine sees one constraint list. Constraints may
-    /// follow a REFERENCES as they may precede it.
+    /// A column definition and the foreign keys its REFERENCES clauses declare, each normalised
+    /// into table-level shape (its one column and the parent's) so the engine sees one constraint
+    /// list. Constraints may follow a REFERENCES as they may precede it.
     pub(super) fn parse_column_def_with_fk(
         &mut self,
     ) -> Result<(ColumnDef, Vec<ForeignKeyConstraint>), ParseError> {
@@ -83,10 +82,9 @@ impl Parser {
         }
         let name_tok = self.pos;
         let name = self.expect_ident_like()?;
-        // v7.39.3 — MySQL 9.7.2 reports a column by the spelling it was
-        // declared with, which the MySQL dialect's source span keeps; the
-        // span runs to the next token, so it must still be the identifier
-        // (`MyCol /* c */ INT` is the column `MyCol`)
+        // v7.39.3 — MySQL 9.7.2 reports a column by the spelling it was declared with, which the
+        // MySQL dialect's source span keeps; the span runs to the next token, so it must still be
+        // the identifier (`MyCol /* c */ INT` is the column `MyCol`)
         let name = self
             .source_span(name_tok, name_tok)
             .map(|raw| raw.trim().trim_matches('`').trim_matches('"'))
@@ -145,14 +143,15 @@ impl Parser {
             mysql_binary,
             mysql_declared_timestamp,
             mysql_float_md,
+            storage: None,
+            compression: None,
         };
         Ok((col, implied_not_null))
     }
 
-    /// The constraints up to the next REFERENCES or the end of the column:
-    /// `DEFAULT`, `NOT NULL` / `NULL`, `AUTO_INCREMENT`, the generated and
-    /// identity forms, `PRIMARY KEY`, `UNIQUE`, `CHECK`, `[NOT] DEFERRABLE`,
-    /// each optionally named by `CONSTRAINT name`.
+    /// The constraints up to the next REFERENCES or the end of the column: `DEFAULT`, `NOT NULL` /
+    /// `NULL`, `AUTO_INCREMENT`, the generated and identity forms, `PRIMARY KEY`, `UNIQUE`,
+    /// `CHECK`, `[NOT] DEFERRABLE`, each optionally named by `CONSTRAINT name`.
     fn parse_column_constraints(
         &mut self,
         col: &mut ColumnDef,
@@ -177,6 +176,9 @@ impl Parser {
             }
             // a COLLATE among the constraints, as PostgreSQL takes it there
             if self.parse_constraint_collate(col)? {
+                continue;
+            }
+            if self.parse_storage_clause(col)? {
                 continue;
             }
             if matches!(self.peek(), Token::As) {
@@ -232,9 +234,8 @@ impl Parser {
             // a bare `NULL` marks the column nullable (mysqldump writes it)
             if matches!(self.peek(), Token::Null) {
                 if *seen && !col.nullable {
-                    // v7.39 (round 761, F31 tranche 2 #31) — PG's
-                    // sentence, PG18-measured (the table name is the
-                    // caller's; the column half is exact).
+                    // v7.39 (round 761, F31 tranche 2 #31) — PG's sentence, PG18-measured (the
+                    // table name is the caller's; the column half is exact).
                     return Err(self.err(alloc::format!(
                         "conflicting NULL/NOT NULL declarations for column \"{}\"",
                         col.name

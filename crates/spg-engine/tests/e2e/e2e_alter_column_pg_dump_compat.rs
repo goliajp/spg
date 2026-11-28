@@ -1,13 +1,6 @@
-//! v7.37.18 (18.4 / 18.5 / 18.6 / 18.16) — accept-and-no-op for
-//! ALTER COLUMN sub-subjects pg_dump emits but SPG treats as
-//! N/A:
-//!   - SET STATISTICS <n>     (18.4 — planner stats budget)
-//!   - SET COMPRESSION <m>    (18.5 — pglz/lz4/zstd; SPG storage
-//!                                    is engine-managed)
-//!   - SET STORAGE <m>        (18.6 — plain/external/extended/main;
-//!                                    SPG uses one in-line tier)
-//!   - ALTER CONSTRAINT … {DEFERRABLE | INITIALLY DEFERRED}
-//!                            (18.16 — SPG enforces immediately)
+//! ALTER COLUMN sub-subjects pg_dump emits: SET STATISTICS, SET
+//! COMPRESSION (pglz, lz4 or DEFAULT; PostgreSQL 18.6 refuses zstd), SET
+//! STORAGE, and ALTER CONSTRAINT … {DEFERRABLE | INITIALLY DEFERRED}.
 
 use spg_engine::Engine;
 
@@ -30,10 +23,17 @@ fn alter_column_set_statistics_accepted() {
 #[test]
 fn alter_column_set_compression_accepted() {
     let mut e = fresh();
-    for codec in ["pglz", "lz4", "zstd", "default"] {
+    for codec in ["pglz", "lz4", "default"] {
         let sql = format!("ALTER TABLE t ALTER COLUMN name SET COMPRESSION {codec}");
         e.execute(&sql).unwrap();
     }
+    let err = e
+        .execute("ALTER TABLE t ALTER COLUMN name SET COMPRESSION zstd")
+        .unwrap_err();
+    assert_eq!(
+        spg_engine::sqlstate::error_to_wire(&err),
+        ("22023".into(), "invalid compression method \"zstd\"".into())
+    );
 }
 
 #[test]

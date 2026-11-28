@@ -136,6 +136,7 @@ use alloc::vec::Vec;
 use spg_sql::ast::{Expr, SelectItem, SelectStatement};
 use spg_storage::{Catalog, ColumnSchema, DataType, Row, SequenceDef, TableSchema, Value};
 
+use crate::ddl::column_storage;
 use crate::role_directory::RoleDirectory;
 use crate::{Engine, EngineError};
 
@@ -3243,9 +3244,8 @@ pub(crate) fn schema_name_for_oid(cat: &Catalog, oid: i64) -> Option<alloc::stri
     Some(alloc::string::String::from(name))
 }
 
-/// v7.38.14 — the oid a session's `pg_temp_N` namespace takes. Chosen
-/// above every oid this catalog hands out so the two spaces cannot
-/// collide, and derived from the namespace's number.
+/// v7.38.14 — the oid a session's `pg_temp_N` namespace takes. Chosen above every oid this catalog
+/// hands out so the two spaces cannot collide, and derived from the namespace's number.
 pub(crate) const TEMP_NS_OID_BASE: i64 = 900_000;
 /// How many sessions the temp-namespace oid space covers: its toast namespaces take the next
 /// span, and the catalog's own oids start at 1,000,000 after both. The bound exists so
@@ -4115,8 +4115,8 @@ pub(crate) fn synth_pg_attribute(
                 Value::SmallInt(attndims),
                 Value::Bool(byval),
                 char1(attalign),
-                char1(attstorage),
-                char1(""), // attcompression
+                char1(col.storage.map_or(attstorage, column_storage::letter)),
+                char1(col.compression.map_or("", column_storage::letter)),
                 Value::Bool(!col.nullable),
                 Value::Bool(has_default),
                 Value::Bool(false), // atthasmissing

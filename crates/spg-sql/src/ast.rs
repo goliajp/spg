@@ -451,9 +451,8 @@ pub enum ValidateOnlyKind {
     /// WRAPPER`: there is no foreign-data infrastructure, so these are
     /// accepted with a WARNING rather than refused, which would stop a dump that restores today.
     ForeignInfra,
-    /// `DROP EXTENSION <e>`: it must be installed. `names` is preceded by
-    /// an empty name for `IF EXISTS`, as for `ExtensionAvailable`, and
-    /// followed by one for `CASCADE`.
+    /// `DROP EXTENSION <e>`: it must be installed. `names` is preceded by an empty name for `IF
+    /// EXISTS`, as for `ExtensionAvailable`, and followed by one for `CASCADE`.
     ExtensionInstalled,
     /// `SET SESSION AUTHORIZATION <r>` (appended: inserting it shifts every
     /// later discriminant). Unlike `RoleName`'s statements it is not a query,
@@ -688,9 +687,8 @@ pub enum Statement {
     },
     /// v7.39 (round 277) — `DEALLOCATE {<name> | ALL}`. `None` = ALL.
     Deallocate(Option<String>),
-    /// `CREATE STATISTICS [IF NOT EXISTS] [<name>] [(kind, …)] ON <col>, …
-    /// FROM <table>`: the kinds as written, none being every kind. The
-    /// planner does not consult the object.
+    /// `CREATE STATISTICS [IF NOT EXISTS] [<name>] [(kind, …)] ON <col>, … FROM <table>`: the kinds
+    /// as written, none being every kind. The planner does not consult the object.
     CreateStatistics {
         name: Option<String>,
         if_not_exists: bool,
@@ -769,11 +767,10 @@ pub enum Statement {
         /// HEADER …` spelling. Default = text format, no header (bare `COPY … TO STDOUT`).
         options: CopyOptions,
     },
-    /// v7.39 (round 249) — `COPY table [(cols)] FROM '<path>' [(opts)]`.
-    /// The engine is no_std and cannot read the file itself: the host
-    /// (embedded / server / tooling) reads the path and hands the bytes to
-    /// `Engine::copy_from_buffer`. Dispatching this statement straight to
-    /// the engine reports that contract.
+    /// v7.39 (round 249) — `COPY table [(cols)] FROM '<path>' [(opts)]`. The engine is no_std and
+    /// cannot read the file itself: the host (embedded / server / tooling) reads the path and hands
+    /// the bytes to `Engine::copy_from_buffer`. Dispatching this statement straight to the engine
+    /// reports that contract.
     CopyFromFile {
         table: String,
         /// 9.0.3 — whether the client wrote a schema in front of the
@@ -805,10 +802,9 @@ pub enum Statement {
         table_qualified: bool,
         before: bool,
     },
-    /// v7.39 (round 249/252) — `COPY <table> [(cols)] TO '<file>'` (and
-    /// the `COPY (<query>) TO '<file>'` form). The engine is no_std and
-    /// cannot write the file itself: the host renders the payload via
-    /// `Engine::copy_to_buffer` and writes the path.
+    /// v7.39 (round 249/252) — `COPY <table> [(cols)] TO '<file>'` (and the `COPY (<query>) TO
+    /// '<file>'` form). The engine is no_std and cannot write the file itself: the host renders the
+    /// payload via `Engine::copy_to_buffer` and writes the path.
     CopyToFile {
         table: String,
         /// 9.0.3 — whether the client wrote a schema in front of the
@@ -843,9 +839,8 @@ pub enum Statement {
         full: bool,
         analyze: bool,
     },
-    /// `BEGIN` / `START TRANSACTION` — with an optional explicit
-    /// `ISOLATION LEVEL …` mode (`None` = use the session default). PG
-    /// applies the level for the duration of this transaction only.
+    /// `BEGIN` / `START TRANSACTION` — with an optional explicit `ISOLATION LEVEL …` mode (`None` =
+    /// use the session default). PG applies the level for the duration of this transaction only.
     Begin(TransactionModes),
     Commit,
     Rollback,
@@ -863,10 +858,9 @@ pub enum Statement {
     ReleaseSavepoint(String),
     /// `SHOW TABLES` — return the list of tables in the catalog.
     ShowTables,
-    /// v7.17.0 Phase 3.P0-58 — MySQL `SHOW DATABASES` /
-    /// `SHOW SCHEMAS`. SPG is single-database; the executor
-    /// returns the canonical MySQL set so the mysql / MariaDB
-    /// client populates its database selector.
+    /// v7.17.0 Phase 3.P0-58 — MySQL `SHOW DATABASES` / `SHOW SCHEMAS`. SPG is single-database; the
+    /// executor returns the canonical MySQL set so the mysql / MariaDB client populates its
+    /// database selector.
     ShowDatabases,
     /// MySQL `USE <db>`: SPG serves one database under any name, so this
     /// records the name `DATABASE()` answers rather than switching catalogs.
@@ -1021,9 +1015,8 @@ pub enum Statement {
     /// namespace (unset reads NULL), apart from `@@` settings. The second list is a mysqldump
     /// preamble's trailing settings (`SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='…'`).
     SetUserVars(Vec<(String, Expr)>, Vec<(String, Expr)>),
-    /// `SET [SESSION] TRANSACTION ISOLATION LEVEL …`, with READ ONLY / READ
-    /// WRITE / DEFERRABLE accepted; the engine tracks the level on
-    /// `Engine::current_isolation_level()`.
+    /// `SET [SESSION] TRANSACTION ISOLATION LEVEL …`, with READ ONLY / READ WRITE / DEFERRABLE
+    /// accepted; the engine tracks the level on `Engine::current_isolation_level()`.
     SetTransaction {
         modes: TransactionModes,
     },
@@ -1087,9 +1080,8 @@ pub enum Statement {
     },
     /// `CREATE [TEMPORARY] SEQUENCE [IF NOT EXISTS] name <options>`.
     CreateSequence(CreateSequenceStatement),
-    /// v7.17.0 — `ALTER SEQUENCE [IF EXISTS] name <options>` with
-    /// the same option grammar as CREATE SEQUENCE, plus
-    /// `RESTART [WITH n]` and `OWNED BY ...` re-attach.
+    /// v7.17.0 — `ALTER SEQUENCE [IF EXISTS] name <options>` with the same option grammar as CREATE
+    /// SEQUENCE, plus `RESTART [WITH n]` and `OWNED BY ...` re-attach.
     AlterSequence(AlterSequenceStatement),
     /// v7.17.0 — `DROP SEQUENCE [IF EXISTS] name [, name…]
     /// [CASCADE | RESTRICT]`. CASCADE / RESTRICT trailers parsed silently (no FK on sequences).
@@ -1101,9 +1093,8 @@ pub enum Statement {
     /// `CREATE [OR REPLACE] [TEMPORARY] VIEW [IF NOT EXISTS] name [(col, …)]
     /// AS <SELECT …>`; the body is stored verbatim and a SELECT from the view runs it as a CTE.
     CreateView(CreateViewStatement),
-    /// v7.17.0 Phase 1.2 — `DROP VIEW [IF EXISTS] name [, name…]
-    /// [CASCADE | RESTRICT]`. Removes the matching view from the
-    /// catalog; CASCADE/RESTRICT parsed silently.
+    /// v7.17.0 Phase 1.2 — `DROP VIEW [IF EXISTS] name [, name…] [CASCADE | RESTRICT]`. Removes the
+    /// matching view from the catalog; CASCADE/RESTRICT parsed silently.
     DropView {
         names: Vec<String>,
         if_exists: bool,
@@ -1115,9 +1106,8 @@ pub enum Statement {
     /// materialised result lives as a regular table with the matching name + a parallel
     /// `materialized_views` registry mapping name → body source (used by REFRESH).
     CreateMaterializedView(CreateMaterializedViewStatement),
-    /// v7.17.0 Phase 1.3 — `REFRESH MATERIALIZED VIEW name [WITH
-    /// [NO] DATA]`. Re-runs the stored body and replaces the
-    /// cached rows. `WITH NO DATA` truncates without re-running.
+    /// v7.17.0 Phase 1.3 — `REFRESH MATERIALIZED VIEW name [WITH [NO] DATA]`. Re-runs the stored
+    /// body and replaces the cached rows. `WITH NO DATA` truncates without re-running.
     RefreshMaterializedView {
         name: String,
         with_data: bool,
@@ -1177,10 +1167,9 @@ pub enum Statement {
     },
     /// `CREATE SCHEMA`; see [`CreateSchemaStatement`].
     CreateSchema(CreateSchemaStatement),
-    /// v7.17.0 Phase 1.6 — `DROP SCHEMA [IF EXISTS] name
-    /// [, name…] [CASCADE | RESTRICT]`. Removes the schema
-    /// from the registry; built-in `public` / `pg_catalog` /
-    /// `information_schema` cannot be dropped.
+    /// v7.17.0 Phase 1.6 — `DROP SCHEMA [IF EXISTS] name [, name…] [CASCADE | RESTRICT]`. Removes
+    /// the schema from the registry; built-in `public` / `pg_catalog` / `information_schema` cannot
+    /// be dropped.
     /// 9.0.0 (C9) — `cascade` is load-bearing now that a schema owns
     /// relations: without it PostgreSQL refuses to drop a schema that
     /// still has any, and with it the schema's objects go too.
@@ -1237,9 +1226,8 @@ pub struct CreateDomainStatement {
     /// Optional `DEFAULT <expr>`. Resolved at engine-side
     /// CREATE TABLE time when a column is bound to this domain.
     pub default: Option<Expr>,
-    /// `NOT NULL` from the domain definition. Engine ORs this
-    /// with the column-level nullability so the strictest of the
-    /// two wins (i.e. the column is non-nullable if either side says so).
+    /// `NOT NULL` from the domain definition. Engine ORs this with the column-level nullability so
+    /// the strictest of the two wins (i.e. the column is non-nullable if either side says so).
     pub not_null: bool,
     /// The NOT NULL's `CONSTRAINT <name>`, when it was given one.
     pub not_null_name: Option<String>,
@@ -1268,20 +1256,18 @@ pub enum TypeKind {
     /// `AS (field_name field_type, …)`. Order matters; PG composite literals are positional.
     Composite {
         fields: Vec<(String, ColumnTypeName)>,
-        /// v7.39 (round 264) — parallel to `fields`: the raw type NAME
-        /// when a field's type is not a builtin (i.e. another composite).
-        /// The parser already captures it; without carrying it here a
-        /// nested composite field resolved to the Text placeholder and
-        /// the inner record never became a record.
+        /// v7.39 (round 264) — parallel to `fields`: the raw type NAME when a field's type is not a
+        /// builtin (i.e. another composite). The parser already captures it; without carrying it
+        /// here a nested composite field resolved to the Text placeholder and the inner record
+        /// never became a record.
         field_user_types: Vec<Option<String>>,
     },
     /// `AS RANGE (subtype = …, …)`.
     Range(RangeTypeOptions),
 }
 
-/// v7.12.1 — payload of a SET right-hand side. PG syntax accepts
-/// a string literal, an identifier (often a config name), an
-/// integer/float, or the bare `DEFAULT` keyword.
+/// v7.12.1 — payload of a SET right-hand side. PG syntax accepts a string literal, an identifier
+/// (often a config name), an integer/float, or the bare `DEFAULT` keyword.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SetValue {
     String(String),
@@ -1364,9 +1350,8 @@ pub struct CreateSubscriptionStatement {
 pub struct CreateSequenceStatement {
     pub name: String,
     /// 9.0.2 (C9) — the client WROTE a schema in front of the name. A
-    /// relation in `public` is keyed by its bare name, so without this a
-    /// written `public.x` was created in the first schema on the
-    /// `search_path` (sentori, measured on 9.0.1: `CREATE TABLE
+    /// relation in `public` is keyed by its bare name, so without this a written `public.x` was
+    /// created in the first schema on the `search_path` (sentori, measured on 9.0.1: `CREATE TABLE
     /// public.t2` under `search_path = sa, public` made `sa.t2`).
     pub name_qualified: bool,
     pub if_not_exists: bool,
@@ -1383,9 +1368,8 @@ pub struct CreateSequenceStatement {
 pub struct CreateMaterializedViewStatement {
     pub name: String,
     /// 9.0.2 (C9) — the client WROTE a schema in front of the name. A
-    /// relation in `public` is keyed by its bare name, so without this a
-    /// written `public.x` was created in the first schema on the
-    /// `search_path` (sentori, measured on 9.0.1: `CREATE TABLE
+    /// relation in `public` is keyed by its bare name, so without this a written `public.x` was
+    /// created in the first schema on the `search_path` (sentori, measured on 9.0.1: `CREATE TABLE
     /// public.t2` under `search_path = sa, public` made `sa.t2`).
     pub name_qualified: bool,
     pub if_not_exists: bool,
@@ -1393,18 +1377,15 @@ pub struct CreateMaterializedViewStatement {
     pub columns: Vec<String>,
     /// Underlying SELECT. Re-parsed at REFRESH time to rebuild the cached rows.
     pub body: SelectStatement,
-    /// `WITH DATA` (default) = materialise the rows at CREATE
-    /// time. `WITH NO DATA` = create an empty backing table;
-    /// callers must REFRESH before SELECT returns rows.
+    /// `WITH DATA` (default) = materialise the rows at CREATE time. `WITH NO DATA` = create an
+    /// empty backing table; callers must REFRESH before SELECT returns rows.
     pub with_data: bool,
-    /// v7.38 (read01 P6.49) — when true this node came from
-    /// `CREATE TABLE … AS <select>` (CTAS) / `SELECT … INTO`, so the
-    /// executor creates a plain table and does NOT register it in the
+    /// v7.38 (read01 P6.49) — when true this node came from `CREATE TABLE … AS <select>` (CTAS) /
+    /// `SELECT … INTO`, so the executor creates a plain table and does NOT register it in the
     /// materialized-view registry (no REFRESH semantics).
     pub as_plain_table: bool,
-    /// v7.39 (round 436) — `CREATE TEMPORARY TABLE … AS <select>`. Only
-    /// meaningful together with `as_plain_table`; the executor puts the
-    /// resulting table in the creating session's namespace.
+    /// v7.39 (round 436) — `CREATE TEMPORARY TABLE … AS <select>`. Only meaningful together with
+    /// `as_plain_table`; the executor puts the resulting table in the creating session's namespace.
     pub temporary: bool,
     /// `CREATE UNLOGGED TABLE … AS`, `SELECT … INTO UNLOGGED`.
     pub unlogged: bool,
@@ -1423,9 +1404,8 @@ pub enum ViewCheckOption {
 pub struct CreateViewStatement {
     pub name: String,
     /// 9.0.2 (C9) — the client WROTE a schema in front of the name. A
-    /// relation in `public` is keyed by its bare name, so without this a
-    /// written `public.x` was created in the first schema on the
-    /// `search_path` (sentori, measured on 9.0.1: `CREATE TABLE
+    /// relation in `public` is keyed by its bare name, so without this a written `public.x` was
+    /// created in the first schema on the `search_path` (sentori, measured on 9.0.1: `CREATE TABLE
     /// public.t2` under `search_path = sa, public` made `sa.t2`).
     pub name_qualified: bool,
     pub or_replace: bool,
@@ -1437,9 +1417,8 @@ pub struct CreateViewStatement {
     /// Underlying SELECT. Re-parsed lazily at SELECT-from-view
     /// time to materialise the view as a synthetic CTE.
     pub body: SelectStatement,
-    /// v7.39 (round 132) — `WITH CHECK OPTION`. When set, a write through this
-    /// view whose resulting row fails the view's WHERE is rejected (SQLSTATE
-    /// 44000). `None` = no check option.
+    /// v7.39 (round 132) — `WITH CHECK OPTION`. When set, a write through this view whose resulting
+    /// row fails the view's WHERE is rejected (SQLSTATE 44000). `None` = no check option.
     pub check_option: Option<ViewCheckOption>,
     /// `WITH (security_invoker = true, …)`, as written.
     pub options: Vec<RelOption>,
@@ -1467,9 +1446,8 @@ pub struct AlterIndexStatement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AlterIndexTarget {
-    /// `REBUILD [WITH (encoding = <enc>)]`. `encoding = None`
-    /// rebuilds the existing graph in place without touching the
-    /// column encoding; `Some(enc)` re-encodes every cell first.
+    /// `REBUILD [WITH (encoding = <enc>)]`. `encoding = None` rebuilds the existing graph in place
+    /// without touching the column encoding; `Some(enc)` re-encodes every cell first.
     Rebuild { encoding: Option<VecEncoding> },
     /// `[IF EXISTS] RENAME TO <new>`. mailrs migrate-042 uses this; PG drops the IF EXISTS noisily
     /// as ERROR, mailrs uses it to make the migration idempotent (re-running on a DB where the
@@ -1533,15 +1511,13 @@ pub enum AlterTableTarget {
     AddForeignKey(ForeignKeyConstraint),
     /// `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] name`.
     DropForeignKey { name: String, if_exists: bool },
-    /// v7.39 (round 431) — MySQL's `ALTER TABLE t DROP {INDEX|KEY} name`,
-    /// the counterpart of `ADD INDEX`. Lowers to the same catalog action
-    /// as the standalone `DROP INDEX` statement.
+    /// v7.39 (round 431) — MySQL's `ALTER TABLE t DROP {INDEX|KEY} name`, the counterpart of `ADD
+    /// INDEX`. Lowers to the same catalog action as the standalone `DROP INDEX` statement.
     DropIndex { name: String, if_exists: bool },
-    /// v7.13.0 — `ALTER TABLE t ADD [COLUMN] [IF NOT EXISTS] <col>
-    /// <type> [DEFAULT <expr>] [NOT NULL]`. mailrs round-5 G1
-    /// (20 migrate-*.sql hits). Engine appends the column to the
-    /// schema and back-fills every existing row with the DEFAULT
-    /// (or NULL when no DEFAULT and the column is nullable).
+    /// v7.13.0 — `ALTER TABLE t ADD [COLUMN] [IF NOT EXISTS] <col> <type> [DEFAULT <expr>] [NOT
+    /// NULL]`. mailrs round-5 G1 (20 migrate-*.sql hits). Engine appends the column to the schema
+    /// and back-fills every existing row with the DEFAULT (or NULL when no DEFAULT and the column
+    /// is nullable).
     AddColumn {
         column: ColumnDef,
         if_not_exists: bool,
@@ -1620,18 +1596,16 @@ pub enum AlterTableTarget {
         /// there and not on the index, so the name in the message cannot answer it.
         token: SrcToken,
     },
-    /// v7.39 (round 652) — `OWNER TO <role>`. SPG is single-owner, so
-    /// there is nothing to record; what PG does that SPG did not is
-    /// REFUSE a role that does not exist. The name has to reach the
-    /// engine for that, because only the engine knows the roles.
+    /// v7.39 (round 652) — `OWNER TO <role>`. SPG is single-owner, so there is nothing to record;
+    /// what PG does that SPG did not is REFUSE a role that does not exist. The name has to reach
+    /// the engine for that, because only the engine knows the roles.
     OwnerTo { role: RoleSpec },
     /// `CLUSTER ON <index>` and `SET WITHOUT CLUSTER` (the latter as `None`). SPG has no clustered
     /// storage, so the hint is still a no-op; naming an index that does not exist is not.
     ClusterOn { index: Option<String> },
-    /// v7.39 (round 652) — `VALIDATE CONSTRAINT <name>`: scan the rows
-    /// already in the table against a constraint added `NOT VALID` and,
-    /// if they all pass, mark it validated. It used to be swallowed as a
-    /// no-op on the theory that SPG validated at ADD time; SPG did not.
+    /// v7.39 (round 652) — `VALIDATE CONSTRAINT <name>`: scan the rows already in the table against
+    /// a constraint added `NOT VALID` and, if they all pass, mark it validated. It used to be
+    /// swallowed as a no-op on the theory that SPG validated at ADD time; SPG did not.
     ValidateConstraint { name: String },
     /// `ALTER TABLE t RENAME [COLUMN] old TO new`: stored texts naming the
     /// column follow it; function and trigger bodies do not.
@@ -1646,10 +1620,9 @@ pub enum AlterTableTarget {
     /// position.
     SetColumnAutoIncrement {
         column: String,
-        /// The implicit sequence pg_dump names for an identity
-        /// column (`ADD GENERATED … ( SEQUENCE NAME s … )`) or the
-        /// nextval target for a serial default. The engine creates
-        /// it if absent so the dump's later `setval(s, …)` lands.
+        /// The implicit sequence pg_dump names for an identity column (`ADD GENERATED … ( SEQUENCE
+        /// NAME s … )`) or the nextval target for a serial default. The engine creates it if absent
+        /// so the dump's later `setval(s, …)` lands.
         seq_name: Option<String>,
     },
     /// `ALTER TABLE old RENAME TO new`. Renames the table itself (mailrs round-10 A.5 carve-out —
@@ -1693,10 +1666,9 @@ pub enum AlterTableTarget {
     },
     /// v7.37.18 (18.2) — `ALTER TABLE … ALTER COLUMN col DROP NOT NULL`.
     AlterColumnDropNotNull { column: String },
-    /// v7.39 (round 220) — `ALTER TABLE … ALTER COLUMN col RESTART
-    /// [WITH n]` on an identity column (`None` = bare RESTART, from the
-    /// column's start value = 1). Engine records a next-value floor over
-    /// SPG's max+1 identity allocation.
+    /// v7.39 (round 220) — `ALTER TABLE … ALTER COLUMN col RESTART [WITH n]` on an identity column
+    /// (`None` = bare RESTART, from the column's start value = 1). Engine records a next-value
+    /// floor over SPG's max+1 identity allocation.
     AlterColumnRestart { column: String, with: Option<i64> },
     /// v7.38 (read01 U10) — `ALTER TABLE … ALTER COLUMN col DROP
     /// EXPRESSION` turns a stored generated column into a plain column
@@ -1706,11 +1678,10 @@ pub enum AlterTableTarget {
     /// de-generate an identity column into a plain column.
     AlterColumnDropIdentity { column: String, if_exists: bool },
     /// 9.0.0 — `ALTER COLUMN c ADD GENERATED { ALWAYS | BY DEFAULT } AS
-    /// IDENTITY [( … )]`. It used to lower to
-    /// [`AlterTableTarget::SetColumnAutoIncrement`], which marks the
-    /// column auto-increment and loses WHICH identity it is — so the
-    /// column read `is_identity NO` afterwards, and PostgreSQL's two
-    /// refusals (a NULLABLE column, and a second ADD) never fired.
+    /// IDENTITY [( … )]`. It used to lower to [`AlterTableTarget::SetColumnAutoIncrement`], which
+    /// marks the column auto-increment and loses WHICH identity it is — so the column read
+    /// `is_identity NO` afterwards, and PostgreSQL's two refusals (a NULLABLE column, and a second
+    /// ADD) never fired.
     AlterColumnAddIdentity {
         column: String,
         kind: IdentityKind,
@@ -1723,15 +1694,23 @@ pub enum AlterTableTarget {
     /// which changes the flavour of a column that is already one. It
     /// was swallowed by the SET tail's catch-all.
     AlterColumnSetIdentityKind { column: String, kind: IdentityKind },
-    /// v7.38 (read01 U12) — `ALTER TABLE … ALTER COLUMN col SET
-    /// EXPRESSION AS (expr)` (PG 17) changes a stored generated column's
-    /// expression and recomputes every existing row.
+    /// v7.38 (read01 U12) — `ALTER TABLE … ALTER COLUMN col SET EXPRESSION AS (expr)` (PG 17)
+    /// changes a stored generated column's expression and recomputes every existing row.
     AlterColumnSetExpression { column: String, expr: Expr },
     /// `ALTER COLUMN col SET STATISTICS { n | DEFAULT }`; `None` for DEFAULT.
     AlterColumnSetStatistics { column: String, target: Option<i64> },
-    /// v7.39 (round 710) — `OF <type>` / the type half of the typed-table
-    /// binding. The BINDING stays a no-op (recorded); the TYPE must exist
-    /// (PG: `type "x" does not exist`).
+    /// `ALTER COLUMN col SET STORAGE { kind | DEFAULT }`; `None` for DEFAULT.
+    AlterColumnSetStorage {
+        column: String,
+        name: Option<String>,
+    },
+    /// `ALTER COLUMN col SET COMPRESSION { method | DEFAULT }`; `None` for DEFAULT.
+    AlterColumnSetCompression {
+        column: String,
+        name: Option<String>,
+    },
+    /// v7.39 (round 710) — `OF <type>` / the type half of the typed-table binding. The BINDING
+    /// stays a no-op (recorded); the TYPE must exist (PG: `type "x" does not exist`).
     OfType { type_name: String },
     /// `REPLICA IDENTITY { DEFAULT | FULL | NOTHING | USING INDEX <i> }`.
     ReplicaIdentity(ReplicaIdentity),
@@ -1750,17 +1729,15 @@ pub enum TriggerSelector {
     Named(String),
 }
 
-/// Each bool mirrors one independent PG `EXPLAIN (…)` option (ANALYZE,
-/// SUGGEST, COSTS OFF, BUFFERS, TIMING OFF, …); they compose freely, so a
-/// bitflags word or a nested options struct would only relocate the lint
-/// while making the option each caller sets harder to read.
+/// Each bool mirrors one independent PG `EXPLAIN (…)` option (ANALYZE, SUGGEST, COSTS OFF, BUFFERS,
+/// TIMING OFF, …); they compose freely, so a bitflags word or a nested options struct would only
+/// relocate the lint while making the option each caller sets harder to read.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExplainStatement {
     pub analyze: bool,
-    /// v7.39 (round 225) — widened from SelectStatement so EXPLAIN
-    /// INSERT/UPDATE/DELETE parses (PG explains DML); the engine renders
-    /// `Insert on / Update on / Delete on` trees for them.
+    /// v7.39 (round 225) — widened from SelectStatement so EXPLAIN INSERT/UPDATE/DELETE parses (PG
+    /// explains DML); the engine renders `Insert on / Update on / Delete on` trees for them.
     pub inner: Box<Statement>,
     /// v6.8.3 — `EXPLAIN (SUGGEST) <SELECT>` enables the index
     /// advisor pass: after the regular plan tree, the engine
@@ -2516,6 +2493,8 @@ pub struct LikeOptions {
     pub generated: bool,
     pub indexes: bool,
     pub comments: bool,
+    pub storage: bool,
+    pub compression: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2851,6 +2830,9 @@ pub struct ColumnDef {
     /// The collation name as written, which `collation` (two variants)
     /// cannot carry and `pg_attribute.attcollation` needs.
     pub collation_name: Option<String>,
+    /// `STORAGE kind` and `COMPRESSION method` as written, `default` included.
+    pub storage: Option<String>,
+    pub compression: Option<String>,
     /// MySQL's `UNSIGNED`: a negative value is refused; the upper bound stays the signed type's.
     pub is_unsigned: bool,
     /// v7.17.0 Phase 3.P0-36 — MySQL inline `ENUM('a','b','c')`
@@ -8081,6 +8063,18 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
                 quote_ident(column)
             ),
         },
+        AlterTableTarget::AlterColumnSetStorage { column, name } => {
+            let name = name.as_deref().unwrap_or("DEFAULT");
+            write!(f, "ALTER COLUMN {} SET STORAGE {name}", quote_ident(column))
+        }
+        AlterTableTarget::AlterColumnSetCompression { column, name } => {
+            let name = name.as_deref().unwrap_or("DEFAULT");
+            write!(
+                f,
+                "ALTER COLUMN {} SET COMPRESSION {name}",
+                quote_ident(column)
+            )
+        }
         AlterTableTarget::AlterColumnSetExpression { column, expr } => {
             write!(
                 f,
@@ -8295,6 +8289,12 @@ impl fmt::Display for ColumnDef {
         match self.collation {
             Collation::Binary => {}
             Collation::CaseInsensitive => f.write_str(" COLLATE \"case_insensitive\"")?,
+        }
+        if let Some(s) = &self.storage {
+            write!(f, " STORAGE {s}")?;
+        }
+        if let Some(c) = &self.compression {
+            write!(f, " COMPRESSION {c}")?;
         }
         if let Some(d) = &self.default {
             write!(f, " DEFAULT {d}")?;

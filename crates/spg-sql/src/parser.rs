@@ -112,11 +112,10 @@ fn is_json_each_name(s: &str) -> bool {
         || s.eq_ignore_ascii_case("json_each")
 }
 
-/// v7.38 (read01, T14) — resolve named function arguments (`argname => value`)
-/// to positional order for the `make_*` family (the AST stays positional).
-/// Positional args fill slots left-to-right; a named arg goes to its registered
-/// slot; unfilled slots default to integer 0 (PG's optional make_interval
-/// fields — the make_date/time arity is still checked at eval time).
+/// v7.38 (read01, T14) — resolve named function arguments (`argname => value`) to positional order
+/// for the `make_*` family (the AST stays positional). Positional args fill slots left-to-right; a
+/// named arg goes to its registered slot; unfilled slots default to integer 0 (PG's optional
+/// make_interval fields — the make_date/time arity is still checked at eval time).
 fn reorder_named_args(
     fname: &str,
     args: Vec<Expr>,
@@ -164,10 +163,9 @@ fn reorder_named_args(
         .collect())
 }
 
-/// v7.38 (read01) — parse a lexer `Token::Numeric` source string (digits with
-/// an optional single `.`, no sign, no exponent) into `(unscaled, scale)` for
-/// `Literal::Numeric`. Returns `None` if the mantissa overflows i128.
-/// v7.39 (read01 numeric.c) — the result of expanding an `1.5e3`-style
+/// v7.38 (read01) — parse a lexer `Token::Numeric` source string (digits with an optional single
+/// `.`, no sign, no exponent) into `(unscaled, scale)` for `Literal::Numeric`. Returns `None` if
+/// the mantissa overflows i128. v7.39 (read01 numeric.c) — the result of expanding an `1.5e3`-style
 /// scientific literal into PG's plain NUMERIC decimal form.
 #[derive(Debug)]
 pub enum SciExpanded {
@@ -180,10 +178,9 @@ pub enum SciExpanded {
     NotScientific,
 }
 
-/// Expand scientific notation into a plain decimal string by moving the
-/// decimal point — no float round-trip, so the value stays exact. PG treats
-/// such literals as NUMERIC; the digit-count caps mirror PG's numeric format
-/// limits ("value overflows numeric format").
+/// Expand scientific notation into a plain decimal string by moving the decimal point — no float
+/// round-trip, so the value stays exact. PG treats such literals as NUMERIC; the digit-count caps
+/// mirror PG's numeric format limits ("value overflows numeric format").
 pub fn expand_scientific_literal(s: &str) -> SciExpanded {
     let s = s.trim();
     let Some(epos) = s.find(['e', 'E']) else {
@@ -244,10 +241,9 @@ pub fn expand_scientific_literal(s: &str) -> SciExpanded {
     SciExpanded::Expanded(alloc::format!("{sign}{plain}"))
 }
 
-/// v7.39 (round 367, M20) — lower a MySQL hexadecimal binary-string
-/// literal (`0x…` / `X'…'`) onto the existing bytea cast. The hex digits
-/// are left-padded to an even count (`0x123` → byte string `01 23`, per
-/// MariaDB) and handed to the PG bytea input format (`\x…`).
+/// v7.39 (round 367, M20) — lower a MySQL hexadecimal binary-string literal (`0x…` / `X'…'`) onto
+/// the existing bytea cast. The hex digits are left-padded to an even count (`0x123` → byte string
+/// `01 23`, per MariaDB) and handed to the PG bytea input format (`\x…`).
 #[inline(never)]
 fn hex_literal_to_bytea_expr(hex: &str) -> Expr {
     let padded = if hex.len() % 2 == 1 {
@@ -281,10 +277,9 @@ fn bits_literal_to_bytea_expr(bits: &str) -> Expr {
     hex_literal_to_bytea_expr(&hex)
 }
 
-/// Resolve a lexer `Token::Numeric` into its literal. PG semantics: a dotted
-/// or over-i64 literal is exact NUMERIC; scientific notation is NUMERIC too
-/// (expanded to the plain decimal form); only a fractional depth beyond SPG's
-/// scale width (u8) falls back to double precision.
+/// Resolve a lexer `Token::Numeric` into its literal. PG semantics: a dotted or over-i64 literal is
+/// exact NUMERIC; scientific notation is NUMERIC too (expanded to the plain decimal form); only a
+/// fractional depth beyond SPG's scale width (u8) falls back to double precision.
 ///
 /// v7.38.19 — a literal with 300 fractional digits round-trips as on PG
 /// 18.4 (RD-7 in `docs/RECORDED_DELTAS.md`, corrected by measurement).
@@ -337,9 +332,8 @@ fn parse_decimal_literal(s: &str) -> Option<(i128, u16)> {
     Some((mantissa, frac_part.len() as u16))
 }
 
-/// `jsonb_to_record` / `jsonb_to_recordset` (+ `json_` variants) — the
-/// record-returning JSON functions that take a `AS alias(col type, …)`
-/// column-definition list in FROM position.
+/// `jsonb_to_record` / `jsonb_to_recordset` (+ `json_` variants) — the record-returning JSON
+/// functions that take a `AS alias(col type, …)` column-definition list in FROM position.
 fn is_json_to_record_name(s: &str) -> bool {
     s.eq_ignore_ascii_case("jsonb_to_recordset")
         || s.eq_ignore_ascii_case("jsonb_to_record")
@@ -415,11 +409,10 @@ fn is_vector_opclass_name(name: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     pub message: String,
-    /// Index into the token stream where parsing tripped. Not a byte offset.
-    /// v7.39 (read01 round 95) — the byte/char position is NOT stored here: a
-    /// field would grow every `Result<_, ParseError>` slot on the deeply
-    /// recursive parse stack and tip the nesting-budget frame cliff. PG's
-    /// 1-based char position is recovered on the cold error path by
+    /// Index into the token stream where parsing tripped. Not a byte offset. v7.39 (read01 round
+    /// 95) — the byte/char position is NOT stored here: a field would grow every `Result<_,
+    /// ParseError>` slot on the deeply recursive parse stack and tip the nesting-budget frame
+    /// cliff. PG's 1-based char position is recovered on the cold error path by
     /// [`syntax_error_position`], which re-tokenizes to map this token index.
     pub token_pos: usize,
     /// 9.0.0 (N17) — the byte offset INSIDE a PL/pgSQL body, when the error came from parsing one.
@@ -446,10 +439,9 @@ impl From<LexError> for ParseError {
     }
 }
 
-/// v7.9.30 — parse a single expression (no trailing junk). Used by
-/// the engine to re-hydrate stored partial-index / unique-index
-/// predicates from their canonical Display form. The same Pratt
-/// parser the statement path uses; this entry point just skips the statement dispatch.
+/// v7.9.30 — parse a single expression (no trailing junk). Used by the engine to re-hydrate stored
+/// partial-index / unique-index predicates from their canonical Display form. The same Pratt parser
+/// the statement path uses; this entry point just skips the statement dispatch.
 pub fn parse_expression(input: &str) -> Result<Expr, ParseError> {
     let (tokens, offsets) = lexer::tokenize_with_offsets(input, lexer::Dialect::PG)
         .map_err(|e| shape_lex_error(&e, input, false))?;
@@ -521,12 +513,10 @@ pub fn parse_statement_noting(
     Ok((stmt, notices))
 }
 
-/// PG has two syntax-error wordings, `syntax error at or near "<token>"`
-/// and `syntax error at end of input`; the parser's own `expected …` and
-/// `unexpected token …` messages become them here, once, naming the token
-/// the error points at. Messages already in PG's words are left alone.
-/// Where a message names the offending token as the client wrote it; the
-/// lexer has lowercased it by then.
+/// PG has two syntax-error wordings, `syntax error at or near "<token>"` and `syntax error at end
+/// of input`; the parser's own `expected …` and `unexpected token …` messages become them here,
+/// once, naming the token the error points at. Messages already in PG's words are left alone. Where
+/// a message names the offending token as the client wrote it; the lexer has lowercased it by then.
 const WRITTEN_TOKEN: &str = "\u{1a}";
 
 fn shape_syntax_error(e: ParseError, input: &str, offsets: &[usize]) -> ParseError {
@@ -594,9 +584,8 @@ fn shape_lex_error(e: &lexer::LexError, input: &str, whole: bool) -> ParseError 
     }
 }
 
-/// The offending token exactly as it appears in the input, or `None` at
-/// end of input. PG echoes the source spelling — a lower-case `frm`
-/// reports as `frm`, not as a canonicalised keyword.
+/// The offending token exactly as it appears in the input, or `None` at end of input. PG echoes the
+/// source spelling — a lower-case `frm` reports as `frm`, not as a canonicalised keyword.
 fn offending_lexeme<'a>(input: &'a str, offsets: &[usize], token_pos: usize) -> Option<&'a str> {
     let start = *offsets.get(token_pos)?;
     if start >= input.len() {
@@ -657,11 +646,10 @@ pub fn relation_name_position(input: &str, dialect: lexer::Dialect, name: &str) 
 /// as an identifier, for an error whose message names an object the
 /// engine raised it about without holding the reference.
 ///
-/// A dotted name is looked for as the pair it is written as first
-/// (`t . c`, whose position is the qualifier's, where PostgreSQL's caret
-/// sits); a statement that writes the column bare and only the MESSAGE
-/// qualifies it — `column "t.c" must appear in the GROUP BY clause` — is
-/// found by the column alone, which is where PostgreSQL points there.
+/// A dotted name is looked for as the pair it is written as first (`t . c`, whose position is the
+/// qualifier's, where PostgreSQL's caret sits); a statement that writes the column bare and only
+/// the MESSAGE qualifies it — `column "t.c" must appear in the GROUP BY clause` — is found by the
+/// column alone, which is where PostgreSQL points there.
 #[must_use]
 pub fn identifier_position(input: &str, dialect: lexer::Dialect, name: &str) -> Option<usize> {
     let (tokens, offsets) = lexer::tokenize_with_offsets(input, dialect).ok()?;
@@ -706,10 +694,9 @@ pub fn string_literal_position_where(
     Some(input[..byte_off].chars().count() + 1)
 }
 
-/// PG's 1-based character error position for a [`ParseError::token_pos`],
-/// found by tokenizing `input` again (in the parse's dialect) on the error
-/// path, so `ParseError` stays small; `None` when the token has no offset.
-/// The wire sends it as the ErrorResponse `P`.
+/// PG's 1-based character error position for a [`ParseError::token_pos`], found by tokenizing
+/// `input` again (in the parse's dialect) on the error path, so `ParseError` stays small; `None`
+/// when the token has no offset. The wire sends it as the ErrorResponse `P`.
 #[must_use]
 pub fn syntax_error_position(
     input: &str,
@@ -857,38 +844,31 @@ struct Parser {
     body_src: Option<(String, Vec<usize>)>,
     /// the PL/pgSQL variables in scope, as a cursor statement sees them
     plpgsql_vars: Vec<(String, plpgsql_cursor::CursorVar)>,
-    /// v7.39 (round 274) — the session's dialect, carried by the same
-    /// signal that drives string-literal escaping: `SET sql_mode` (only
-    /// MySQL clients and mysqldump preambles emit it) turns it on,
-    /// `SET standard_conforming_strings` (every pg_dump preamble) turns
-    /// it off. Needed here because the two dialects disagree about what
-    /// `REAL` means — see the type mapping below.
+    /// v7.39 (round 274) — the session's dialect, carried by the same signal that drives
+    /// string-literal escaping: `SET sql_mode` (only MySQL clients and mysqldump preambles emit it)
+    /// turns it on, `SET standard_conforming_strings` (every pg_dump preamble) turns it off. Needed
+    /// here because the two dialects disagree about what `REAL` means — see the type mapping below.
     mysql_dialect: bool,
-    /// v7.30.2 (mailrs round-25 ask 2) — live nesting depth of the
-    /// mutually recursive expr/select parsers. Bounded so a deeply
-    /// nested input returns a parse error instead of overflowing
-    /// the stack (embed hosts die on overflow — it is an abort, not a catchable error).
+    /// v7.30.2 (mailrs round-25 ask 2) — live nesting depth of the mutually recursive expr/select
+    /// parsers. Bounded so a deeply nested input returns a parse error instead of overflowing the
+    /// stack (embed hosts die on overflow — it is an abort, not a catchable error).
     nest_depth: usize,
-    /// TABLESAMPLE lowering channel: the table-ref parser pushes a
-    /// `random() < p/100` predicate here; the enclosing SELECT
-    /// drains the list after its WHERE parses and ANDs the
-    /// predicates in. parse_bare_select save/restores around its
-    /// FROM+WHERE so nested selects only drain their own.
+    /// TABLESAMPLE lowering channel: the table-ref parser pushes a `random() < p/100` predicate
+    /// here; the enclosing SELECT drains the list after its WHERE parses and ANDs the predicates
+    /// in. parse_bare_select save/restores around its FROM+WHERE so nested selects only drain their
+    /// own.
     pending_sample_preds: Vec<Expr>,
-    /// v7.38.19 — the target of a `SELECT … INTO <table>`, carried out
-    /// of `parse_bare_select` (which returns a `SelectStatement` and has
-    /// nowhere to put it) to the caller that lowers the pair to the CTAS
-    /// node, with `TEMP` and `UNLOGGED`.
+    /// v7.38.19 — the target of a `SELECT … INTO <table>`, carried out of `parse_bare_select`
+    /// (which returns a `SelectStatement` and has nowhere to put it) to the caller that lowers the
+    /// pair to the CTAS node, with `TEMP` and `UNLOGGED`.
     pending_select_into: Option<(String, bool, bool)>,
-    /// `expr COLLATE "name"` on an ORDER BY key, carried to the key's parser
-    /// (ordering, where `ast::OrderBy` keeps `desc` and `nulls_first`, not a
-    /// new `Expr` arm on the stack-bound `eval_expr`); anywhere else an
-    /// unperformable collation is still refused.
+    /// `expr COLLATE "name"` on an ORDER BY key, carried to the key's parser (ordering, where
+    /// `ast::OrderBy` keeps `desc` and `nulls_first`, not a new `Expr` arm on the stack-bound
+    /// `eval_expr`); anywhere else an unperformable collation is still refused.
     in_order_by_key: bool,
     order_key_collation: Option<String>,
-    /// POSITION(sub IN str) — while parsing the needle, the IN
-    /// keyword is the argument separator, not a membership test.
-    /// The postfix loop leaves IN unconsumed when this is set.
+    /// POSITION(sub IN str) — while parsing the needle, the IN keyword is the argument separator,
+    /// not a membership test. The postfix loop leaves IN unconsumed when this is set.
     suppress_in_tail: bool,
     /// Index of the token the last `advance()` returned — see [`Parser::consumed_pos`].
     last_consumed: usize,
@@ -962,17 +942,15 @@ mod frame_meter {
     }
 }
 
-/// Max consecutive binary operators at ONE precedence level
-/// (`a OR b OR c …`, `1+1+1…`). The chain builds iteratively at
-/// parse time but evaluates and drops recursively — depth beyond
-/// this overflows 2 MiB worker stacks (debug eval frames run
-/// multiple KiB). `IN (…)` lists are flat and unaffected.
+/// Max consecutive binary operators at ONE precedence level (`a OR b OR c …`, `1+1+1…`). The chain
+/// builds iteratively at parse time but evaluates and drops recursively — depth beyond this
+/// overflows 2 MiB worker stacks (debug eval frames run multiple KiB). `IN (…)` lists are flat and
+/// unaffected.
 const MAX_BINARY_CHAIN: usize = 256;
 
-/// v7.22 (round-13 gap 5) — the kind keyword after `CONSTRAINT
-/// <name>` in a CREATE TABLE column list. FOREIGN KEY is not here:
-/// it keeps its dedicated path (`parse_table_level_fk`).
-/// A COPY option value that is a Boolean or, for `HEADER`, a word.
+/// v7.22 (round-13 gap 5) — the kind keyword after `CONSTRAINT <name>` in a CREATE TABLE column
+/// list. FOREIGN KEY is not here: it keeps its dedicated path (`parse_table_level_fk`). A COPY
+/// option value that is a Boolean or, for `HEADER`, a word.
 enum CopyBoolOrWord {
     Bool(bool),
     Word(String),
@@ -10018,9 +9996,25 @@ impl Parser {
                                     }
                                 ]);
                             }
+                            Token::Ident(s)
+                                if s.eq_ignore_ascii_case("storage")
+                                    || s.eq_ignore_ascii_case("compression") =>
+                            {
+                                self.advance();
+                                let name = if matches!(self.peek(), Token::Default) {
+                                    self.advance();
+                                    None
+                                } else {
+                                    Some(self.expect_ident_like()?)
+                                };
+                                let column = col_name;
+                                return Ok(alloc::vec![if s.eq_ignore_ascii_case("storage") {
+                                    crate::ast::AlterTableTarget::AlterColumnSetStorage { column, name }
+                                } else {
+                                    crate::ast::AlterTableTarget::AlterColumnSetCompression { column, name }
+                                }]);
+                            }
                             other => {
-                                // Other SET subjects (STORAGE, COMPRESSION,
-                                // …) stay no-ops — storage hints with no SPG semantics.
                                 let _ = other;
                                 self.consume_subaction();
                                 return Ok(Vec::new());
@@ -12966,6 +12960,8 @@ impl Parser {
                 o.generated = on;
                 o.indexes = on;
                 o.comments = on;
+                o.storage = on;
+                o.compression = on;
             };
             match opt.to_ascii_lowercase().as_str() {
                 "all" => set(&mut options, including),
@@ -12975,8 +12971,9 @@ impl Parser {
                 "generated" => options.generated = including,
                 "indexes" => options.indexes = including,
                 "comments" => options.comments = including,
-                // No storage model to copy into.
-                "storage" | "statistics" | "compression" => {}
+                "storage" => options.storage = including,
+                "compression" => options.compression = including,
+                "statistics" => {}
                 other => {
                     return Err(self.err(alloc::format!("unrecognized LIKE option {other:?}")));
                 }
@@ -13075,6 +13072,8 @@ impl Parser {
                     generated: true,
                     indexes: true,
                     comments: true,
+                    storage: true,
+                    compression: true,
                 },
                 keep_index_names: true,
                 ..spec

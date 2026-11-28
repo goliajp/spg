@@ -48,6 +48,8 @@ pub(crate) fn refused_on_views(t: &T) -> Option<&'static str> {
         T::AlterColumnSetNotNull { .. } => "ALTER COLUMN ... SET NOT NULL",
         T::AlterColumnDropNotNull { .. } => "ALTER COLUMN ... DROP NOT NULL",
         T::AlterColumnSetStatistics { .. } => "ALTER COLUMN ... SET STATISTICS",
+        T::AlterColumnSetStorage { .. } => "ALTER COLUMN ... SET STORAGE",
+        T::AlterColumnSetCompression { .. } => "ALTER COLUMN ... SET COMPRESSION",
         _ => return None,
     })
 }

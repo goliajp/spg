@@ -175,12 +175,10 @@ use self::persistent_btree::PersistentBTreeMap;
 /// In-cell encoding for `DataType::Vector`. Mirrors `spg_sql::ast::VecEncoding` — kept here so
 /// storage stays dep-free of `spg-sql`. The engine bridges between the two at DDL-execution time.
 ///
-/// `F32` is the pre-v6 default: each cell holds a raw `Vec<f32>`.
-/// `Sq8` (v6.0.1) stores `Sq8Vector { min, max, bytes: Vec<u8> }`
-/// per cell; 4× compression vs `F32` with recall@10 ≥ 0.95 on
-/// natural embeddings (Gaussian / unit-sphere corpora).
-/// `F16` (v6.0.3, DDL keyword `HALF`) stores each element as
-/// IEEE-754 binary16; 2× compression and bit-exact dequantise.
+/// `F32` is the pre-v6 default: each cell holds a raw `Vec<f32>`. `Sq8` (v6.0.1) stores `Sq8Vector
+/// { min, max, bytes: Vec<u8> }` per cell; 4× compression vs `F32` with recall@10 ≥ 0.95 on natural
+/// embeddings (Gaussian / unit-sphere corpora). `F16` (v6.0.3, DDL keyword `HALF`) stores each
+/// element as IEEE-754 binary16; 2× compression and bit-exact dequantise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VecEncoding {
     #[default]
@@ -199,9 +197,8 @@ impl fmt::Display for VecEncoding {
     }
 }
 
-/// Runtime type tags. `Vector { dim, encoding }` / `Varchar(max)` /
-/// `Char(size)` are parameterised; the parameter travels with both
-/// the column schema and the on-wire serialised representation.
+/// Runtime type tags. `Vector { dim, encoding }` / `Varchar(max)` / `Char(size)` are parameterised;
+/// the parameter travels with both the column schema and the on-wire serialised representation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataType {
     /// 16-bit signed (`Value::SmallInt`); an overflow is a type error at INSERT.
@@ -220,19 +217,17 @@ pub enum DataType {
     /// with U+0020 to exactly `n` Unicode characters (or rejects when the input is already longer).
     Char(u32),
     Bool,
-    /// pgvector-style fixed-dimension vector. `encoding` selects
-    /// the in-cell representation (`F32` = pre-v6 raw f32 buffer;
-    /// `Sq8` = v6.0.1 8-bit scalar-quantised). The DDL grammar
-    /// surfaces encoding via the optional `USING <encoding>` clause: `VECTOR(128) USING SQ8`.
+    /// pgvector-style fixed-dimension vector. `encoding` selects the in-cell representation (`F32`
+    /// = pre-v6 raw f32 buffer; `Sq8` = v6.0.1 8-bit scalar-quantised). The DDL grammar surfaces
+    /// encoding via the optional `USING <encoding>` clause: `VECTOR(128) USING SQ8`.
     Vector {
         dim: u32,
         encoding: VecEncoding,
     },
-    /// `NUMERIC(precision, scale)` — exact fixed-point decimal stored as
-    /// a scaled `i128`. `precision` caps total decimal digits, `scale`
-    /// fixes digits after the decimal point. v1.12 supports up to
-    /// precision 38 (the i128-safe ceiling). `NUMERIC` and `NUMERIC(p)`
-    /// surface as `Numeric { precision: p, scale: 0 }`.
+    /// `NUMERIC(precision, scale)` — exact fixed-point decimal stored as a scaled `i128`.
+    /// `precision` caps total decimal digits, `scale` fixes digits after the decimal point. v1.12
+    /// supports up to precision 38 (the i128-safe ceiling). `NUMERIC` and `NUMERIC(p)` surface as
+    /// `Numeric { precision: p, scale: 0 }`.
     Numeric {
         /// v7.39 (round 272) — widened from u8. PG's declared precision
         /// runs to 1000; at u8 it could not even be spelled, and the
@@ -247,11 +242,10 @@ pub enum DataType {
     /// `DATE` — calendar date with day precision, stored as `i32` days
     /// since the Unix epoch (1970-01-01).
     Date,
-    /// `TIMESTAMP` (a.k.a. `MySQL` `DATETIME`) — instant with microsecond
-    /// precision, stored as `i64` microseconds since the Unix epoch.
-    /// v8.0 — SQL `void`, the type of a void-returning function's
-    /// answer. PG has no `pg_settings`-style row for it; it exists so
-    /// `pg_typeof` can name it and the wire can send OID 2278.
+    /// `TIMESTAMP` (a.k.a. `MySQL` `DATETIME`) — instant with microsecond precision, stored as
+    /// `i64` microseconds since the Unix epoch. v8.0 — SQL `void`, the type of a void-returning
+    /// function's answer. PG has no `pg_settings`-style row for it; it exists so `pg_typeof` can
+    /// name it and the wire can send OID 2278.
     Void,
     Timestamp,
     /// `TIMESTAMPTZ`: stored as `Timestamp` is (UTC microseconds, as PG
@@ -1869,6 +1863,10 @@ pub struct ColumnSchema {
     pub not_null_no_inherit: bool,
     /// `ALTER COLUMN … SET STATISTICS n` (`attstattarget`); `None` is the default.
     pub stattarget: Option<i16>,
+    /// `SET STORAGE` (`attstorage`: `p`, `e`, `m` or `x`); `None` is the type's own.
+    pub storage: Option<u8>,
+    /// `SET COMPRESSION` (`attcompression`: `p` pglz, `l` lz4); `None` is the default.
+    pub compression: Option<u8>,
     /// A result column that is an anonymous record (`ROW(...)`): each
     /// field's type oid as a client is told it, and its values' type.
     pub record_fields: Option<Vec<(u32, DataType)>>,
@@ -9014,6 +9012,8 @@ impl ColumnSchema {
             not_null_name: None,
             not_null_no_inherit: false,
             stattarget: None,
+            storage: None,
+            compression: None,
             record_fields: None,
             row_name: None,
         }

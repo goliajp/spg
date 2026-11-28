@@ -188,6 +188,7 @@ mod e2e_column_grantor_920;
 mod e2e_column_grants_920;
 mod e2e_column_hint_920;
 mod e2e_column_statistics_920;
+mod e2e_column_storage_920;
 mod e2e_comments_920;
 mod e2e_commit_disk_920;
 mod e2e_composite_error_places_920;

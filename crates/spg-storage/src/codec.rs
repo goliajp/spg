@@ -15,10 +15,9 @@ use counts::{LEXEMES_WEIGHTED, elem_count_len, write_elem_count};
 pub(crate) use partition_role::{read_partition_role, write_partition_role};
 use tsvector::write_tsvector_body;
 
-/// Per-table deserialize body — schema, rows, indices. Pulled out of
-/// `Catalog::deserialize` to keep the latter under the line-budget lint
-/// and to give the row hot loop its own scope (so the borrow on `t`
-/// stays scoped here rather than across the whole catalog loop).
+/// Per-table deserialize body — schema, rows, indices. Pulled out of `Catalog::deserialize` to keep
+/// the latter under the line-budget lint and to give the row hot loop its own scope (so the borrow
+/// on `t` stays scoped here rather than across the whole catalog loop).
 pub(crate) fn deserialize_table(
     cur: &mut Cursor<'_>,
     cat: &mut Catalog,
@@ -81,6 +80,8 @@ pub(crate) fn deserialize_table(
             not_null_name: None,
             not_null_no_inherit: false,
             stattarget: None,
+            storage: None,
+            compression: None,
             record_fields: None,
             row_name: None,
         });
@@ -294,9 +295,8 @@ pub(crate) fn deserialize_table(
             }
         }
     }
-    // v7.17.0 Phase 4.4 — per-table is_unsigned appendix
-    // (FILE_VERSION 35+). Sparse: only UNSIGNED columns land.
-    // v34-and-below readers leave every column at `is_unsigned = false`.
+    // v7.17.0 Phase 4.4 — per-table is_unsigned appendix (FILE_VERSION 35+). Sparse: only UNSIGNED
+    // columns land. v34-and-below readers leave every column at `is_unsigned = false`.
     if version >= 35 {
         let binding_count = cur.read_u16()? as usize;
         for _ in 0..binding_count {

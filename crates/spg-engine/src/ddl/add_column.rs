@@ -10,7 +10,6 @@ impl Engine {
         if_not_exists: bool,
         position: Option<spg_sql::ast::ColumnPosition>,
     ) -> Result<(), EngineError> {
-        // append-only: column positions don't shift, so no index rebuild
         let clock = self.default_now_micros();
         let add_mysql = self.sess().speaks_mysql;
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
@@ -59,6 +58,7 @@ impl Engine {
         let mut col_schema = self.column_schema_of(column, add_mysql)?;
         self.resolve_declared_type(&mut col_schema)?;
         crate::collate_column::refuse_on_column(&col_schema, self.active_catalog())
+            .and_then(|()| super::column_storage::check(self.active_catalog(), &col_schema))
             .map(|()| self.bind_column_collation(&mut col_schema))?;
         *cols.last_mut().expect("the column just pushed") = col_schema.clone();
         for (e, _) in &stored {

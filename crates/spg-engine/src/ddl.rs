@@ -14,6 +14,7 @@ mod collation_options;
 pub(crate) mod collations;
 mod column_statistics;
 mod column_stats;
+pub(crate) mod column_storage;
 mod constraint_names;
 pub(crate) mod conversions;
 mod create_keys;
@@ -534,16 +535,21 @@ impl Engine {
             T::AlterColumnSetStatistics { column, target } => {
                 self.alter_column_set_statistics(tbl, &column, target)
             }
+            T::AlterColumnSetStorage { column, name } => {
+                self.alter_column_set_storage(tbl, &column, false, name.as_deref())
+            }
+            T::AlterColumnSetCompression { column, name } => {
+                self.alter_column_set_storage(tbl, &column, true, name.as_deref())
+            }
             T::SetRowSecurity { enabled, force } => {
                 self.alter_set_row_security(tbl, enabled, force)
             }
         }
     }
 
-    /// v7.39 (RLS) — `ALTER TABLE t { ENABLE|DISABLE|FORCE|NO FORCE } ROW LEVEL
-    /// SECURITY`. Sets the schema flags (`relrowsecurity` / `relforcerowsecurity`
-    /// mirrors). Enforcement is gated on the session role (Phase 1); Phase 0
-    /// only records the flags for catalog / pg_dump fidelity.
+    /// v7.39 (RLS) — `ALTER TABLE t { ENABLE|DISABLE|FORCE|NO FORCE } ROW LEVEL SECURITY`. Sets the
+    /// schema flags (`relrowsecurity` / `relforcerowsecurity` mirrors). Enforcement is gated on the
+    /// session role (Phase 1); Phase 0 only records the flags for catalog / pg_dump fidelity.
     fn alter_set_row_security(
         &mut self,
         tbl: &str,
@@ -562,9 +568,8 @@ impl Engine {
         Ok(())
     }
 
-    /// v7.38 (read01 U12) — `ALTER COLUMN col SET EXPRESSION AS (expr)`
-    /// (PG 17): swap a stored generated column's expression and recompute
-    /// every existing row against the new expression.
+    /// v7.38 (read01 U12) — `ALTER COLUMN col SET EXPRESSION AS (expr)` (PG 17): swap a stored
+    /// generated column's expression and recompute every existing row against the new expression.
     fn alter_column_set_expression(
         &mut self,
         tbl: &str,
@@ -607,10 +612,9 @@ impl Engine {
         Ok(())
     }
 
-    /// v7.38 (read01 U10) — `ALTER COLUMN col DROP EXPRESSION` converts a
-    /// stored generated column to a plain column: clear the generation
-    /// expression so future INSERT/UPDATE accept a supplied value instead
-    /// of recomputing it. Existing stored values are left as-is.
+    /// v7.38 (read01 U10) — `ALTER COLUMN col DROP EXPRESSION` converts a stored generated column
+    /// to a plain column: clear the generation expression so future INSERT/UPDATE accept a supplied
+    /// value instead of recomputing it. Existing stored values are left as-is.
     fn alter_column_drop_expression(
         &mut self,
         tbl: &str,
@@ -972,9 +976,8 @@ impl Engine {
     /// v7.37.16 (16.4 + 16.5) — `ALTER TABLE parent DETACH PARTITION
     /// child [CONCURRENTLY] [FINALIZE]`.
     ///
-    /// Demotes a partition back to a standalone table by clearing
-    /// `partition_role`. CONCURRENTLY + FINALIZE are accepted at the
-    /// parser; semantically SPG's single-engine model lets us detach
+    /// Demotes a partition back to a standalone table by clearing `partition_role`. CONCURRENTLY +
+    /// FINALIZE are accepted at the parser; semantically SPG's single-engine model lets us detach
     /// atomically (PG's two-phase split addresses replication lag, which doesn't apply here).
     fn alter_detach_partition(
         &mut self,
@@ -1166,11 +1169,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Every row of `tbl` there is now must satisfy `fk`: the check
-    /// `ADD FOREIGN KEY` makes, and `VALIDATE CONSTRAINT` makes later for
-    /// one added `NOT VALID`. The rows are checked as an INSERT of them
-    /// would be. 9.2.0 — the rows that are there: every version used to be
-    /// checked, so a row deleted but not yet vacuumed could refuse the constraint.
+    /// Every row of `tbl` there is now must satisfy `fk`: the check `ADD FOREIGN KEY` makes, and
+    /// `VALIDATE CONSTRAINT` makes later for one added `NOT VALID`. The rows are checked as an
+    /// INSERT of them would be. 9.2.0 — the rows that are there: every version used to be checked,
+    /// so a row deleted but not yet vacuumed could refuse the constraint.
     fn check_existing_rows_against_fk(
         &mut self,
         tbl: &str,
@@ -1199,10 +1201,9 @@ impl Engine {
         self.wait_for_versions(&waits.waits.0)
     }
 
-    /// v7.13.2 / v7.37.18 (18.17 widened) — DROP CONSTRAINT for
-    /// FK + PK/UNIQUE + CHECK. Originally FK-only; widened to
-    /// match PG's behaviour where `ALTER TABLE t DROP CONSTRAINT
-    /// t_pkey` removes a PRIMARY KEY just like it would an FK.
+    /// v7.13.2 / v7.37.18 (18.17 widened) — DROP CONSTRAINT for FK + PK/UNIQUE + CHECK. Originally
+    /// FK-only; widened to match PG's behaviour where `ALTER TABLE t DROP CONSTRAINT t_pkey`
+    /// removes a PRIMARY KEY just like it would an FK.
     fn alter_drop_foreign_key(
         &mut self,
         tbl: &str,
@@ -1274,12 +1275,11 @@ impl Engine {
 
     /// v7.39.9 — MySQL's `MODIFY COLUMN c <def>` and `CHANGE COLUMN old new <def>`.
     ///
-    /// Both REPLACE the definition, and that is the whole difficulty:
-    /// measured on MySQL 9.7.2, a column declared `INT NOT NULL DEFAULT
-    /// 5` is `bigint`, NULLABLE, with NO default after `MODIFY COLUMN b
-    /// BIGINT`. Restating them keeps them; omitting them drops them. A
-    /// version that only changed the type would silently keep a NOT
-    /// NULL the statement removed, which is a constraint the migration asked to lift.
+    /// Both REPLACE the definition, and that is the whole difficulty: measured on MySQL 9.7.2, a
+    /// column declared `INT NOT NULL DEFAULT 5` is `bigint`, NULLABLE, with NO default after
+    /// `MODIFY COLUMN b BIGINT`. Restating them keeps them; omitting them drops them. A version
+    /// that only changed the type would silently keep a NOT NULL the statement removed, which is a
+    /// constraint the migration asked to lift.
     fn alter_modify_column(
         &mut self,
         tbl: &str,
@@ -1417,11 +1417,10 @@ impl Engine {
 
     /// v7.39.9 — MySQL's `ENGINE = <name>`.
     ///
-    /// SPG has one storage engine and substitutes for every name MySQL
-    /// knows, which is what `CREATE TABLE` already does. A name MySQL
-    /// does not know is refused with its own sentence, because a typo
-    /// in a migration must not quietly become SPG's storage — the same
-    /// reasoning, and the same list, as the CREATE path.
+    /// SPG has one storage engine and substitutes for every name MySQL knows, which is what `CREATE
+    /// TABLE` already does. A name MySQL does not know is refused with its own sentence, because a
+    /// typo in a migration must not quietly become SPG's storage — the same reasoning, and the same
+    /// list, as the CREATE path.
     fn alter_set_engine(name: &str) -> Result<(), EngineError> {
         if crate::MYSQL_KNOWN_ENGINES
             .iter()
@@ -1437,9 +1436,8 @@ impl Engine {
 
     /// v7.39.9 — MySQL's `CONVERT TO CHARACTER SET <cs> [COLLATE <c>]`.
     ///
-    /// SPG stores UTF-8 throughout, so a charset that IS UTF-8 is
-    /// accepted and anything else is refused with MySQL's sentence.
-    /// Measured on 9.7.2: `utf8mb4` succeeds, `nosuchcs` answers
+    /// SPG stores UTF-8 throughout, so a charset that IS UTF-8 is accepted and anything else is
+    /// refused with MySQL's sentence. Measured on 9.7.2: `utf8mb4` succeeds, `nosuchcs` answers
     /// `ERROR 1115 (42000) Unknown character set: 'nosuchcs'`.
     fn alter_convert_charset(charset: &str, _collate: Option<&str>) -> Result<(), EngineError> {
         // The charsets SPG can represent, which is UTF-8 and its MySQL spellings. A conversion to
@@ -2122,11 +2120,10 @@ impl Engine {
     /// 9.0.0 — a UNIQUE / PRIMARY KEY on a partitioned table must
     /// include every partition-key column.
     ///
-    /// Measured on PostgreSQL 18.6 over all three entry points — the
-    /// inline constraint, `ALTER TABLE … ADD CONSTRAINT` and
-    /// `CREATE UNIQUE INDEX` — which refuse the same way. SPG accepted
-    /// all three and then enforced the constraint PER PARTITION, which
-    /// is not what the declaration says: two partitions could each hold the same `e`.
+    /// Measured on PostgreSQL 18.6 over all three entry points — the inline constraint, `ALTER
+    /// TABLE … ADD CONSTRAINT` and `CREATE UNIQUE INDEX` — which refuse the same way. SPG accepted
+    /// all three and then enforced the constraint PER PARTITION, which is not what the declaration
+    /// says: two partitions could each hold the same `e`.
     fn check_partition_unique_covers_key(
         schema: &spg_storage::TableSchema,
         table: &str,
@@ -2327,13 +2324,11 @@ impl Engine {
         Ok(())
     }
 
-    /// v6.0.4 — synchronous `ALTER INDEX <name> REBUILD [WITH
-    /// (encoding = …)]`. Walks every table in the active catalog
-    /// looking for an index matching `stmt.name`, then delegates the
-    /// rebuild (including any encoding switch) to
-    /// `Table::rebuild_nsw_index`. The "live" non-blocking
-    /// optimisation is v6.0.4.1 / v6.1.x territory.
-    /// `ALTER TABLE i RENAME TO j` where `i` is an index, which PG accepts.
+    /// v6.0.4 — synchronous `ALTER INDEX <name> REBUILD [WITH (encoding = …)]`. Walks every table
+    /// in the active catalog looking for an index matching `stmt.name`, then delegates the rebuild
+    /// (including any encoding switch) to `Table::rebuild_nsw_index`. The "live" non-blocking
+    /// optimisation is v6.0.4.1 / v6.1.x territory. `ALTER TABLE i RENAME TO j` where `i` is an
+    /// index, which PG accepts.
     pub(crate) fn names_an_index(&self, s: &spg_sql::ast::AlterTableStatement) -> bool {
         matches!(
             &s.targets[..],
@@ -2618,13 +2613,11 @@ impl Engine {
             (Some(e), IndexMethod::Gin) => tsvector_source_column(e),
             _ => None,
         };
-        // v7.38.16 — a GIN index on an expression is PG's ordinary
-        // spelling for full-text search, and SPG refused it outright:
-        // `USING gin (to_tsvector('english', title || ' ' || body))` and
-        // `USING gin (coalesce(title,''))` and `USING gin ((meta ->
-        // 'tags'))` all failed the DDL, so a customer's schema did not
-        // load at all. Only `to_tsvector(col)` worked, because `tsvector_source_column` recognises
-        // a bare column as the last argument and nothing else.
+        // v7.38.16 — a GIN index on an expression is PG's ordinary spelling for full-text search,
+        // and SPG refused it outright: `USING gin (to_tsvector('english', title || ' ' || body))`
+        // and `USING gin (coalesce(title,''))` and `USING gin ((meta -> 'tags'))` all failed the
+        // DDL, so a customer's schema did not load at all. Only `to_tsvector(col)` worked, because
+        // `tsvector_source_column` recognises a bare column as the last argument and nothing else.
         //
         // The index kind follows the EXPRESSION's result type, since
         // there is no column whose type could decide it.
@@ -3392,6 +3385,9 @@ impl Engine {
             let mysql = self.sess().speaks_mysql;
             crate::operand_types::check_stored(e, &schema.columns, self.active_catalog(), mysql)?;
         }
+        for col in &schema.columns {
+            column_storage::check(self.active_catalog(), col)?;
+        }
         schema.unlogged = stmt.unlogged;
         self.active_catalog_mut().create_table(schema)?;
         self.note_fresh_table(&table_name, true);
@@ -3582,10 +3578,12 @@ impl Engine {
                 if !o.generated {
                     col.generated_stored_expr = None;
                 }
-                if !o.comments {
-                    // Comments live in the catalog's comment map, not on
-                    // the column, so there is nothing to clear here; the
-                    // copy below simply does not carry them.
+                // comments live in the catalog's comment map, which the copy does not carry
+                if !o.storage {
+                    col.storage = None;
+                }
+                if !o.compression {
+                    col.compression = None;
                 }
                 copied.push(col);
             }
@@ -6256,6 +6254,8 @@ pub(crate) fn column_def_to_schema_in(
 ) -> Result<ColumnSchema, EngineError> {
     let ty = column_type_to_data_type(c.ty);
     let mut schema = ColumnSchema::new(c.name.clone(), ty, c.nullable);
+    schema.storage = column_storage::storage_code(c.storage.as_deref())?;
+    schema.compression = column_storage::compression_code(c.compression.as_deref())?;
     schema.not_null_name = c.constraint_names.not_null.clone();
     schema.not_null_no_inherit = c.constraint_names.not_null_no_inherit;
     // user_type_ref is the raw ident the parser couldn't resolve

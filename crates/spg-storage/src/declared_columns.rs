@@ -5,9 +5,9 @@
 //! then `(position, flags)` for each such column and each such CHECK.
 //! Column flags: 1 the column is declared as well as inherited, 2 its NOT
 //! NULL is, 4 its NOT NULL has a kept name, 8 it has a user collation's
-//! OID, 16 a statistics target (each written after the flags, in that
-//! order), 32 its NOT NULL is `NO INHERIT`. CHECK flags: 1 `NO INHERIT`, 2
-//! declared as well as inherited.
+//! OID, 16 a statistics target, 64 a storage, 128 a compression (each
+//! written after the flags, in that order), 32 its NOT NULL is `NO
+//! INHERIT`. CHECK flags: 1 `NO INHERIT`, 2 declared as well as inherited.
 //! Then the columns `DROP COLUMN` removed: `(attnum, type, collation)`.
 //! An older catalog has none of either: a child declared nothing its
 //! parents have, and every column number was its position.
@@ -24,6 +24,8 @@ fn column_flags(c: &ColumnSchema) -> u8 {
         | (u8::from(c.collation_oid.is_some()) << 3)
         | (u8::from(c.stattarget.is_some()) << 4)
         | (u8::from(c.not_null_no_inherit) << 5)
+        | (u8::from(c.storage.is_some()) << 6)
+        | (u8::from(c.compression.is_some()) << 7)
 }
 
 fn check_flags(c: &CheckConstraint) -> u8 {
@@ -86,6 +88,8 @@ impl Catalog {
                 if let Some(target) = c.stattarget {
                     write_u16(out, target.cast_unsigned());
                 }
+                out.extend(c.storage);
+                out.extend(c.compression);
             }
             write_flagged(out, &checks);
             let dropped = &schema.dropped_columns;
@@ -125,7 +129,9 @@ impl Catalog {
                 } else {
                     None
                 };
-                cols.push((i, f, name, collation, target));
+                let storage = (f & 64 != 0).then(|| cur.read_u8()).transpose()?;
+                let compression = (f & 128 != 0).then(|| cur.read_u8()).transpose()?;
+                cols.push((i, f, name, collation, (target, storage, compression)));
             }
             let checks = read_flagged(cur)?;
             let mut dropped = Vec::new();
@@ -152,7 +158,7 @@ impl Catalog {
             };
             let schema = t.schema_mut();
             schema.dropped_columns = dropped;
-            for (i, f, name, collation, target) in cols {
+            for (i, f, name, collation, (target, storage, compression)) in cols {
                 let c = schema
                     .columns
                     .get_mut(i)
@@ -162,6 +168,8 @@ impl Catalog {
                 c.not_null_name = name;
                 c.collation_oid = collation;
                 c.stattarget = target;
+                c.storage = storage;
+                c.compression = compression;
                 c.not_null_no_inherit = f & 32 != 0;
             }
             for (i, f) in checks {

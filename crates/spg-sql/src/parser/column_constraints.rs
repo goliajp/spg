@@ -40,6 +40,23 @@ impl Parser {
 
     /// `GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY [(options)]`, or
     /// `GENERATED ALWAYS AS (<expr>) { STORED | VIRTUAL }`.
+    /// `STORAGE kind` or `COMPRESSION method`, as written: the engine judges the name.
+    pub(super) fn parse_storage_clause(&mut self, col: &mut ColumnDef) -> Result<bool, ParseError> {
+        let slot = match self.peek() {
+            Token::Ident(s) if s.eq_ignore_ascii_case("storage") => &mut col.storage,
+            Token::Ident(s) if s.eq_ignore_ascii_case("compression") => &mut col.compression,
+            _ => return Ok(false),
+        };
+        self.advance();
+        *slot = Some(if matches!(self.peek(), Token::Default) {
+            self.advance();
+            String::from("default")
+        } else {
+            self.expect_ident_like()?
+        });
+        Ok(true)
+    }
+
     pub(super) fn parse_generated_column(&mut self, col: &mut ColumnDef) -> Result<(), ParseError> {
         self.advance();
         let mut saw_generated_always = false;

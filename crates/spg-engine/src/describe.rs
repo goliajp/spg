@@ -1,11 +1,10 @@
 //! v6.3.3 — Describe statement pre-Execute: a prepared statement's
 //! parameter types and output columns, without running it.
 //!
-//! Execute sends no RowDescription (Describe owns it), so a shape Describe
-//! cannot resolve reaches an extended-protocol client as rows with no
-//! column metadata. The FROM namespace — table, view, CTE, derived table,
-//! every joined relation — is resolved and each item described against
-//! it; [`crate::tests`] pins Describe and execution against each other over a shape corpus.
+//! Execute sends no RowDescription (Describe owns it), so a shape Describe cannot resolve reaches
+//! an extended-protocol client as rows with no column metadata. The FROM namespace — table, view,
+//! CTE, derived table, every joined relation — is resolved and each item described against it;
+//! [`crate::tests`] pins Describe and execution against each other over a shape corpus.
 
 mod bits;
 pub(crate) mod columns;
@@ -55,9 +54,8 @@ pub(crate) fn describe_prepared_in(
 }
 
 /// 9.2.0 — the result columns alone, for a caller that already has the
-/// parameter types: a Describe of a portal, which libpq (and pgbench)
-/// send before every Execute. Inferring the parameters again was 4.5% of
-/// sentori's ingest transaction.
+/// parameter types: a Describe of a portal, which libpq (and pgbench) send before every Execute.
+/// Inferring the parameters again was 4.5% of sentori's ingest transaction.
 pub(crate) fn describe_columns_in(
     stmt: &Statement,
     catalog: &Catalog,
@@ -486,6 +484,8 @@ fn describe_select_items(
                     not_null_name: None,
                     not_null_no_inherit: false,
                     stattarget: None,
+                    storage: None,
+                    compression: None,
                     record_fields: user.record_fields,
                     row_name: None,
                     collation_name,
