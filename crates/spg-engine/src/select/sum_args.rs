@@ -5,8 +5,6 @@
 //! one of them. A user aggregate of the name leaves the call to its own
 //! resolution.
 
-use alloc::borrow::Cow;
-
 use spg_sql::ast::{Expr, SelectItem, SelectStatement};
 use spg_storage::{Catalog, ColumnSchema};
 
@@ -25,13 +23,6 @@ const SUM: &[&str] = &[
     "vector",
     "halfvec",
 ];
-
-fn raised(sqlstate: &'static str, message: alloc::string::String) -> EngineError {
-    EngineError::Eval(EvalError::Raised {
-        sqlstate: Cow::Borrowed(sqlstate),
-        message,
-    })
-}
 
 impl Engine {
     /// The first of `stmt`'s calls of the built-in `sum` or `avg` over a
@@ -66,18 +57,17 @@ fn refused(cat: &Catalog, name: &str, args: &[Expr], cols: &[ColumnSchema]) -> O
         Some(crate::conversions::pg_type_name_for_error(ty))
     })?;
     if ty == "unknown" {
-        return Some(raised(
-            "42725",
-            alloc::format!(
+        return Some(EngineError::Eval(EvalError::TypeMismatch {
+            detail: alloc::format!(
                 "function {name}(unknown) is not unique\nHINT:  Could not choose a best candidate function. You might need to add explicit type casts."
             ),
-        ));
+        }));
     }
     // avg over money is SPG's on purpose, a superset with no correctness risk
+    // the server points this message at the call's name
     (!SUM.contains(&ty.as_str())).then(|| {
-        raised(
-            "42883",
-            alloc::format!("function {name}({ty}) does not exist{NO_FUNCTION_HINT}"),
-        )
+        EngineError::Eval(EvalError::TypeMismatch {
+            detail: alloc::format!("function {name}({ty}) does not exist{NO_FUNCTION_HINT}"),
+        })
     })
 }

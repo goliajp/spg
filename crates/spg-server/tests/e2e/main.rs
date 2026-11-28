@@ -963,6 +963,7 @@ mod e2e_subquery_value_types_920;
 mod e2e_subscription;
 mod e2e_subscription_options_920;
 mod e2e_subscription_pgwire_920;
+mod e2e_sum_avg_position_920;
 mod e2e_superuser_only_settings_920;
 mod e2e_system_columns_in_joins_920;
 mod e2e_table_locks_920;
