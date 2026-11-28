@@ -28,6 +28,7 @@ mod maintained;
 mod missing;
 mod position;
 mod range_binary;
+mod rule_rows;
 mod script;
 mod split;
 mod tags;
@@ -86,9 +87,8 @@ fn pgwire_parse_cache_put(sql: &str, stmt: Arc<spg_engine::SelectStatement>) {
 
 const PROTOCOL_V3: u32 = 196608; // 3 << 16
 
-/// Spawn the PG-wire listener thread. Returns once the listener is
-/// bound (so the parent can log "listening on …"). Each accepted
-/// connection runs its own thread that owns its `Conn` state.
+/// Spawn the PG-wire listener thread. Returns once the listener is bound (so the parent can log
+/// "listening on …"). Each accepted connection runs its own thread that owns its `Conn` state.
 pub fn spawn_listener(
     addr: &str,
     state: Arc<ServerState>,
@@ -177,11 +177,10 @@ fn handle_pg_simple_query(
         }
     }
     // 9.0.0 — the statement starts HERE, and its clock reading with it.
-    // A SELECT is parsed and folded in one engine call
-    // (`prepare_select_streaming`) and executed in another, and a view's
-    // body is folded inside the second; without a reading that spans
-    // both, `(SELECT n FROM v) = now()` compared two instants of the
-    // same statement and answered false where PG 18.6 answers true.
+    // A SELECT is parsed and folded in one engine call (`prepare_select_streaming`) and executed in
+    // another, and a view's body is folded inside the second; without a reading that spans both,
+    // `(SELECT n FROM v) = now()` compared two instants of the same statement and answered false
+    // where PG 18.6 answers true.
     // 9.2.0 — the reading is this thread's; it takes no section.
     let _stmt_clock = crate::handles::local(state)
         .ok()
@@ -225,11 +224,10 @@ fn handle_pg_simple_query(
                 && let Ok(s) = core::str::from_utf8(rest_trim)
                 && let Ok(n) = s.parse::<i64>()
             {
-                // v7.39 (round 222) — flush pending LISTEN/NOTIFY deliveries
-                // even on the liveness fast path: psycopg2 / libpq poll
-                // loops issue exactly `SELECT 1` expecting queued
-                // notifications to arrive with it. One uncontended Mutex
-                // lock (normally-empty Vec) — no engine lock touched.
+                // v7.39 (round 222) — flush pending LISTEN/NOTIFY deliveries even on the liveness
+                // fast path: psycopg2 / libpq poll loops issue exactly `SELECT 1` expecting queued
+                // notifications to arrive with it. One uncontended Mutex lock (normally-empty Vec)
+                // — no engine lock touched.
                 send_queued_notifications(wbuf, conn_state)?;
                 encode_select_int_response(wbuf, n, *tx_state)?;
                 stream.write_all(wbuf)?;
@@ -770,6 +768,7 @@ fn handle_pg_simple_query(
     maintained::keep_done(
         state, sql, &result, role, cancel, *tx_state, conn_state, settings,
     );
+    rule_rows::send(state, wbuf, conn_state.tx_id)?;
     // a row result's notices follow its RowDescription, as on PG
     let rows_first = matches!(result, Ok(QueryResult::Rows { .. }));
     if !rows_first {
@@ -996,6 +995,7 @@ fn handle_pg_simple_query_one_into_wbuf(
             ),
         };
     let result = settle(state, result, logged);
+    rule_rows::send(state, wbuf, conn_state.tx_id)?;
     let rows_first = matches!(result, Ok(QueryResult::Rows { .. }));
     if !rows_first {
         drain_notices(state, wbuf)?;

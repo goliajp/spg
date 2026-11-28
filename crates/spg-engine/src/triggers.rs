@@ -9,11 +9,11 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use spg_sql::ast::{AssignTarget, Expr, PlPgSqlStmt, PlPgSqlStmtKind, RaiseLevel, ReturnTarget};
-use spg_storage::{ColumnSchema, FunctionDef, Row, StorageError, TriggerDef, Value};
+use spg_storage::{ColumnSchema, FunctionDef, Row, TriggerDef, Value};
 
 use crate::eval::{self, EvalContext, EvalError};
 use crate::plpgsql::{alias_key, errors, labels, records, set_local, types};
-use crate::{CancelToken, Engine, EngineError, MAX_TRIGGER_RECURSION};
+use crate::{CancelToken, Engine, EngineError};
 
 /// An SQL statement a trigger ran, with NEW, OLD and its variables as
 /// literals, queued to run once the firing write completes.
@@ -324,9 +324,8 @@ pub type ForQueryResolver<'a> = dyn Fn(
         TriggerError,
     > + 'a;
 
-/// Run a nested block with its own scope and EXCEPTION clause: the names
-/// it declares shadow outer ones and are put back on exit, while an
-/// assignment to an outer variable survives it.
+/// Run a nested block with its own scope and EXCEPTION clause: the names it declares shadow outer
+/// ones and are put back on exit, while an assignment to an outer variable survives it.
 fn execute_nested_block(
     block: &spg_sql::ast::PlPgSqlBlock,
     current_new: &mut Option<Row<'static>>,
@@ -809,9 +808,8 @@ fn run_stmts<'s>(
                         Some(spg_sql::ast::RaiseErrcode::Condition(name)) => {
                             Some(alloc::string::String::from(name))
                         }
-                        // `USING ERRCODE = <expr>` is evaluated, and its
-                        // TEXT classified below the same way a written
-                        // name is. Measured on PG 18.6.
+                        // `USING ERRCODE = <expr>` is evaluated, and its TEXT classified below the
+                        // same way a written name is. Measured on PG 18.6.
                         Some(spg_sql::ast::RaiseErrcode::Value(e)) => eval_opt(&Some(e.clone()))?,
                     };
                     let sqlstate = match named {
@@ -1251,9 +1249,8 @@ fn check_nested_exception_conditions(
 /// cue to retry, which no handler may swallow.
 pub(crate) const INTERNAL_WAIT_SQLSTATE: &str = "SPGWT";
 
-/// Whether `EXCEPTION WHEN <condition>` catches `sqlstate`: a name for its
-/// code (one ending in `000` its class), `SQLSTATE 'x'`, or `OTHERS`
-/// (all but a cancel and a failed ASSERT).
+/// Whether `EXCEPTION WHEN <condition>` catches `sqlstate`: a name for its code (one ending in
+/// `000` its class), `SQLSTATE 'x'`, or `OTHERS` (all but a cancel and a failed ASSERT).
 pub(crate) fn condition_matches(condition: &str, sqlstate: &str) -> bool {
     if let Some(code) = condition.strip_prefix("sqlstate:") {
         return code.eq_ignore_ascii_case(sqlstate);
@@ -1916,9 +1913,8 @@ fn eval_with_new_old(
     let ctx = EvalContext::new(columns, Some(table_alias))
         .with_params(params)
         .with_default_text_search_config(default_text_search_config);
-    // Empty row — the substitution above eliminated every column
-    // reference that depended on NEW / OLD; any remaining column
-    // reference is a bug (would surface as ColumnNotFound).
+    // Empty row — the substitution above eliminated every column reference that depended on NEW /
+    // OLD; any remaining column reference is a bug (would surface as ColumnNotFound).
     let empty = Row::new(Vec::new());
     eval::eval_expr(&rewritten, &empty, &ctx)
 }
@@ -2161,9 +2157,8 @@ pub fn matching_trigger_names<'a>(
 }
 
 impl Engine {
-    /// The row triggers on `table` for `event` at `timing`, with their
-    /// functions, owned so the row-write loop fires them without holding
-    /// the catalog its writes borrow.
+    /// The row triggers on `table` for `event` at `timing`, with their functions, owned so the
+    /// row-write loop fires them without holding the catalog its writes borrow.
     pub(crate) fn snapshot_row_triggers(
         &self,
         table: &str,
@@ -2249,21 +2244,9 @@ impl Engine {
         deferred: Vec<DeferredEmbeddedStmt>,
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
-        for d in deferred {
-            if self.trigger_recursion_depth >= MAX_TRIGGER_RECURSION {
-                return Err(EngineError::Storage(StorageError::Corrupt(alloc::format!(
-                    "trigger embedded SQL recursion depth {} exceeded (trigger function \
-                     {:?} would push past the {} cap — check for trigger cycles)",
-                    self.trigger_recursion_depth,
-                    d.function,
-                    MAX_TRIGGER_RECURSION,
-                ))));
-            }
-            self.trigger_recursion_depth += 1;
-            let res = self.reading_latest(|e| e.execute_stmt_with_cancel(d.stmt, cancel));
-            self.trigger_recursion_depth -= 1;
-            res?;
-        }
-        Ok(())
+        (deferred.into_iter()).try_for_each(|d| {
+            self.execute_deferred_one(&d.function, d.stmt, cancel)
+                .map(drop)
+        })
     }
 }

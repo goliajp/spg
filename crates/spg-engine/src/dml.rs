@@ -3866,9 +3866,9 @@ impl Engine {
         let (columns, old_rows) = self.scan_relation_rows(&stmt.table, &stmt.where_, cancel)?;
         let rows: Vec<(Option<Row<'static>>, Option<Row<'static>>)> =
             old_rows.into_iter().map(|r| (None, Some(r))).collect();
-        self.run_also_rules(&rules, &columns, &rows, cancel)?;
+        let affected = self.run_also_rules(&rules, &columns, &rows, cancel)?;
         Ok(QueryResult::CommandOk {
-            affected: 0,
+            affected,
             modified_catalog: self.catalog_change_is_committed(),
         })
     }
@@ -3906,9 +3906,9 @@ impl Engine {
                 pairs.push((Some(Row::new(new_vals)), Some(old.clone())));
             }
         }
-        self.run_also_rules(&rules, &columns, &pairs, cancel)?;
+        let affected = self.run_also_rules(&rules, &columns, &pairs, cancel)?;
         Ok(QueryResult::CommandOk {
-            affected: 0,
+            affected,
             modified_catalog: self.catalog_change_is_committed(),
         })
     }
@@ -3945,6 +3945,7 @@ impl Engine {
             }
         }
         self.run_also_rules(rules, &columns, &pairs, cancel)
+            .map(drop)
     }
 
     /// v7.39 (round 140) — a DELETE carrying DO ALSO rules: capture the OLD rows
@@ -4537,7 +4538,7 @@ impl Engine {
         // v7.39 (round 142) — DO INSTEAD <command>: the original INSERT is
         // suppressed entirely (no constraint checks against this table — nothing
         // lands in it); the command runs once per proposed row with NEW = the
-        // post-default tuple. PG reports the SOURCE row count in the tag
+        // post-default tuple. PG reports the count of the rule's last INSERT
         // (`INSERT 0 n`) and rejects an outer RETURNING.
         let instead_ins: Vec<spg_storage::RuleDef> = self
             .instead_command_rules(&stmt.table, "INSERT")
@@ -4550,12 +4551,11 @@ impl Engine {
             if stmt.returning.is_some() {
                 return Err(crate::rules::rule_returning_error("INSERT", &stmt.table));
             }
-            let n = all_values.len();
             let rows: Vec<(Option<Row<'static>>, Option<Row<'static>>)> = all_values
                 .into_iter()
                 .map(|v| (Some(Row::new(v)), None))
                 .collect();
-            self.run_also_rules(&instead_ins, column_meta, &rows, CancelToken::none())?;
+            let n = self.run_also_rules(&instead_ins, column_meta, &rows, CancelToken::none())?;
             return Ok(QueryResult::CommandOk {
                 affected: n,
                 modified_catalog: self.catalog_change_is_committed(),

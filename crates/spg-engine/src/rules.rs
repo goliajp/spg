@@ -3,15 +3,13 @@
 // command tag stay PostgreSQL's: a blocked `DELETE … RETURNING` is `DELETE 0`.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{ColumnName, Expr, Literal, UnOp};
-use spg_storage::{ColumnSchema, Row, RuleDef};
+use spg_storage::RuleDef;
 
-use crate::triggers::{self, DeferredEmbeddedStmt};
-use crate::{CancelToken, Engine, EngineError};
+use crate::{Engine, EngineError};
 
 /// v7.39 (round 141) — rewrite a rule's WHERE predicate so it references base
 /// columns instead of NEW/OLD, making it pushable into the target statement's
@@ -239,65 +237,5 @@ impl Engine {
             .into_iter()
             .filter(|r| !r.instead && !r.commands.is_empty())
             .collect()
-    }
-
-    /// v7.39 (round 140) — build the extra statements a set of `DO ALSO` rules
-    /// contributes, given the affected rows' `(NEW, OLD)` images. For each row,
-    /// each rule whose `WHERE` predicate holds over that row emits its command
-    /// bodies with NEW/OLD substituted to literals (PG evaluates a rule's
-    /// command per affected row; for VALUES/point DML that is byte-identical to
-    /// its set-based query rewrite).
-    pub(crate) fn build_also_rule_stmts(
-        engine: &Engine,
-        rules: &[RuleDef],
-        columns: &[ColumnSchema],
-        rows: &[(Option<Row<'static>>, Option<Row<'static>>)],
-    ) -> Result<Vec<DeferredEmbeddedStmt>, EngineError> {
-        let no_locals: BTreeMap<alloc::string::String, spg_storage::Value> = BTreeMap::new();
-        let mut out = Vec::new();
-        for (new_row, old_row) in rows {
-            for rule in rules {
-                if !triggers::trigger_when_holds(
-                    &rule.when_condition,
-                    new_row.as_ref(),
-                    old_row.as_ref(),
-                    columns,
-                    Some(engine),
-                )? {
-                    continue;
-                }
-                for cmd_text in &rule.commands {
-                    let mut stmt =
-                        spg_sql::parser::parse_statement(cmd_text).map_err(EngineError::Parse)?;
-                    triggers::substitute_trigger_context_in_statement(
-                        &mut stmt,
-                        new_row.as_ref(),
-                        old_row.as_ref(),
-                        &no_locals,
-                        columns,
-                    )
-                    .map_err(EngineError::Eval)?;
-                    out.push(DeferredEmbeddedStmt {
-                        function: rule.name.clone(),
-                        stmt,
-                    });
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    /// v7.39 (round 140) — materialise + run the `DO ALSO` statements for the
-    /// affected rows, reusing the trigger cascade's recursion guard so a
-    /// rule → command → rule cycle surfaces as an error, not a stack blow-up.
-    pub(crate) fn run_also_rules(
-        &mut self,
-        rules: &[RuleDef],
-        columns: &[ColumnSchema],
-        rows: &[(Option<Row<'static>>, Option<Row<'static>>)],
-        cancel: CancelToken<'_>,
-    ) -> Result<(), EngineError> {
-        let stmts = Self::build_also_rule_stmts(self, rules, columns, rows)?;
-        self.execute_deferred_trigger_stmts(stmts, cancel)
     }
 }

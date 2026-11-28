@@ -279,6 +279,7 @@ mod row_redo;
 mod row_trigger_list;
 mod row_typeof;
 mod rule_recursion;
+mod rule_rows;
 mod rules;
 pub mod scalarsq_streaming;
 mod select;
@@ -795,18 +796,16 @@ pub type TzAbbrevFn = fn(&str, i64) -> Option<alloc::string::String>;
 /// v7.39 (round 502) — every zone the host knows at a UTC instant, as
 /// `(name, abbrev, utc_offset_secs, is_dst)`.
 ///
-/// Backs `pg_timezone_names`. SPG resolved named zones correctly — round
-/// 502 measured DST boundaries byte-identical to PG18 — but could not
-/// LIST them, so a client populating a timezone picker got "relation
-/// pg_timezone_names does not exist". The data was there, only
-/// unlistable. No hook, or a host with no tzdata, yields an empty view
-/// rather than an error: that is what such a host honestly has.
+/// Backs `pg_timezone_names`. SPG resolved named zones correctly — round 502 measured DST
+/// boundaries byte-identical to PG18 — but could not LIST them, so a client populating a timezone
+/// picker got "relation pg_timezone_names does not exist". The data was there, only unlistable. No
+/// hook, or a host with no tzdata, yields an empty view rather than an error: that is what such a
+/// host honestly has.
 pub type TzAllFn =
     fn(i64) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String, i64, bool)>;
 
-/// v7.39 (tz epic) — per-statement snapshot of the session TimeZone,
-/// consumed per-VALUE by the timestamptz renderers (a DST zone's
-/// offset depends on the instant being rendered).
+/// v7.39 (tz epic) — per-statement snapshot of the session TimeZone, consumed per-VALUE by the
+/// timestamptz renderers (a DST zone's offset depends on the instant being rendered).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum SessionTz {
@@ -863,16 +862,14 @@ pub struct TxId(pub u64);
 /// global-shadow path. New `alloc_tx_id` handles start at 1.
 pub const IMPLICIT_TX: TxId = TxId(0);
 
-/// v6.7.3 — default segment-size threshold used by `COMPACT COLD
-/// SEGMENTS` when no explicit target is supplied. Segments whose
-/// `OwnedSegment::bytes().len()` is **strictly** less than this
-/// value are eligible to merge. spg-server reads `SPG_COMPACTION_TARGET_SEGMENT_BYTES` to override.
+/// v6.7.3 — default segment-size threshold used by `COMPACT COLD SEGMENTS` when no explicit target
+/// is supplied. Segments whose `OwnedSegment::bytes().len()` is **strictly** less than this value
+/// are eligible to merge. spg-server reads `SPG_COMPACTION_TARGET_SEGMENT_BYTES` to override.
 pub const COMPACTION_TARGET_DEFAULT_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Per-slot transaction state. Held inside `tx_catalogs[tx_id]` for the
-/// lifetime of a BEGIN..COMMIT (or BEGIN..ROLLBACK) window. Drops when
-/// the TX commits (its `catalog` is moved over `Engine.catalog`) or
-/// rolls back (slot removed, catalog discarded).
+/// Per-slot transaction state. Held inside `tx_catalogs[tx_id]` for the lifetime of a BEGIN..COMMIT
+/// (or BEGIN..ROLLBACK) window. Drops when the TX commits (its `catalog` is moved over
+/// `Engine.catalog`) or rolls back (slot removed, catalog discarded).
 #[derive(Debug, Default, Clone)]
 struct TxState {
     /// The TX's shadow copy of the catalog: cloned from `Engine.catalog` at
@@ -889,14 +886,12 @@ struct TxState {
     /// r; ROLLBACK` leaves no role. Other sessions and the auth path read
     /// the committed store: an uncommitted role can neither log in nor be seen elsewhere.
     users: Option<crate::users::UserStore>,
-    /// Per-TX savepoint stack: each name with a clone of `catalog` (and of
-    /// the role shadow, which subtransactions roll back too) as it was.
-    /// `ROLLBACK TO <name>` restores from the entry and pops everything
-    /// after it; `RELEASE <name>` discards the entry and everything after.
+    /// Per-TX savepoint stack: each name with a clone of `catalog` (and of the role shadow, which
+    /// subtransactions roll back too) as it was. `ROLLBACK TO <name>` restores from the entry and
+    /// pops everything after it; `RELEASE <name>` discards the entry and everything after.
     savepoints: Vec<(String, Catalog, Option<crate::users::UserStore>)>,
-    /// v7.40.12 — the host opened this transaction itself, to wrap a
-    /// multi-statement script ([`Engine::mark_tx_implicit`]); a `BEGIN` in
-    /// it makes the block the client's own, as on PG.
+    /// v7.40.12 — the host opened this transaction itself, to wrap a multi-statement script
+    /// ([`Engine::mark_tx_implicit`]); a `BEGIN` in it makes the block the client's own, as on PG.
     opened_implicitly: bool,
     /// 9.2.0 (S1) — row-redo mode was settled when the transaction opened;
     /// a later `BEGIN` in it must not settle it again.
@@ -907,13 +902,11 @@ struct TxState {
     isolation: spg_sql::ast::IsolationLevel,
     read_only: bool,
     deferrable: bool,
-    /// v7.37.15 (Phase E) — cached MVCC snapshot for REPEATABLE
-    /// READ / SERIALIZABLE. Captured at `exec_begin` time when the
-    /// session's `current_isolation_level` is RR/SER; read paths
-    /// inside the TX use this snapshot rather than calling
-    /// `Engine::current_snapshot` per statement, so a row that
-    /// becomes visible mid-tx (because another writer committed)
-    /// is NOT exposed to this tx — preserving RR's invariant.
+    /// v7.37.15 (Phase E) — cached MVCC snapshot for REPEATABLE READ / SERIALIZABLE. Captured at
+    /// `exec_begin` time when the session's `current_isolation_level` is RR/SER; read paths inside
+    /// the TX use this snapshot rather than calling `Engine::current_snapshot` per statement, so a
+    /// row that becomes visible mid-tx (because another writer committed) is NOT exposed to this tx
+    /// — preserving RR's invariant.
     ///
     /// `None` for READ COMMITTED (default): each statement gets a
     /// fresh snapshot via `current_snapshot()`.
@@ -1175,6 +1168,10 @@ pub(crate) struct SessionBag {
     /// skipped work, say), drained by [`Engine::take_notices`] after it and
     /// cleared before the next, so none leaks into another statement.
     pub(crate) pending_notices: Vec<Notice>,
+    /// What the statement's rules' SELECTs returned, for the client ahead of its own result.
+    pub(crate) rule_rows: Vec<crate::rule_rows::RuleRows>,
+    /// The rule commands the statement now executing runs inside, outermost first.
+    pub(crate) rule_path: Vec<(alloc::string::String, usize)>,
     /// The `CONTEXT:` line of the last statement's error raised in a PL/pgSQL body.
     ///
     /// PostgreSQL ends such an error with
@@ -1300,6 +1297,8 @@ impl Default for SessionBag {
             foreign_key_checks: true,
             pending_foreign_keys: Vec::new(),
             pending_notices: Vec::new(),
+            rule_rows: Vec::new(),
+            rule_path: Vec::new(),
             pending_error_context: None,
             routine_depth: 0,
             routine_tx: Default::default(),

@@ -123,6 +123,9 @@ impl Engine {
         // notices are per statement
         self.sess_mut().pending_notices.clear();
         let saved = self.current_tx;
+        if saved.is_none() {
+            self.sess_mut().rule_rows.clear();
+        }
         self.current_tx = Some(tx_id);
         // the search path leaves out what the role may not use now
         self.install_thread_names();
@@ -282,10 +285,9 @@ impl Engine {
     /// back the guard that releases the reading. Every clock function the statement folds —
     /// including the ones inside a view's body, which is parsed during execution — answers from it.
     ///
-    /// Beginning a statement inside one is a no-op, so an entry point
-    /// may open it without asking whether its caller already did.
-    /// The wire layers open it per protocol message; the engine's own
-    /// entry points open it for callers that embed the engine.
+    /// Beginning a statement inside one is a no-op, so an entry point may open it without asking
+    /// whether its caller already did. The wire layers open it per protocol message; the engine's
+    /// own entry points open it for callers that embed the engine.
     pub fn begin_statement(&self) -> crate::clock::StatementClock {
         let clock = crate::clock::StatementClock::begin(self.clock);
         self.xact_idle();
@@ -293,9 +295,8 @@ impl Engine {
     }
 
     /// 9.2.0 — begin a statement whose clock reading is `micros` (the
-    /// statements of one simple-query message share the moment it
-    /// arrived, as PostgreSQL's `statement_timestamp()` does), drawing on
-    /// the session's random state as it stands.
+    /// statements of one simple-query message share the moment it arrived, as PostgreSQL's
+    /// `statement_timestamp()` does), drawing on the session's random state as it stands.
     pub fn begin_statement_at(&self, micros: i64) -> crate::clock::StatementClock {
         crate::clock::StatementClock::begin_at(crate::StatementInputs {
             at: micros,
@@ -313,9 +314,8 @@ impl Engine {
     ///
     ///   SET log_min_duration_statement = 1;
     ///
-    /// — was accepted, was reflected by `SHOW`, and logged nothing.
-    /// Measured against PostgreSQL 18.6, which logs the next statement.
-    /// PG's scale: milliseconds, `-1` off, `0` everything.
+    /// — was accepted, was reflected by `SHOW`, and logged nothing. Measured against PostgreSQL
+    /// 18.6, which logs the next statement. PG's scale: milliseconds, `-1` off, `0` everything.
     #[must_use]
     pub fn slow_query_threshold_us(&self) -> Option<u64> {
         match self.session_param("log_min_duration_statement") {
