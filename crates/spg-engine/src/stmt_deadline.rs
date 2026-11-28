@@ -2,6 +2,7 @@
 //! without its cancel token in hand: a PL/pgSQL body's loops and the SQL
 //! it runs, and the `pg_sleep` it books for the host to serve. PostgreSQL
 //! cancels all of these when the time is up, and the statement is undone.
+//! The timeout fires once: a statement that catches it runs on without one.
 
 #[cfg(feature = "std")]
 extern crate std;
@@ -13,6 +14,26 @@ type Deadline = (MonotonicNowFn, u64);
 #[cfg(feature = "std")]
 std::thread_local! {
     static DEADLINE: core::cell::Cell<Option<Deadline>> = const { core::cell::Cell::new(None) };
+}
+
+/// The instants of the timeouts that fired last, shared by every thread a
+/// statement runs on; a statement's instant is never another's. Read only
+/// once an instant has passed.
+static FIRED: spin::Mutex<([u64; 64], usize)> = spin::Mutex::new(([0; 64], 0));
+
+/// Whether the timeout ending at `at` has fired.
+pub(crate) fn fired(at: u64) -> bool {
+    FIRED.lock().0.contains(&at)
+}
+
+/// The timeout ending at `at` has fired, and is no longer the statement's.
+pub(crate) fn fire(at: u64) {
+    let mut f = FIRED.lock();
+    let (ring, next) = &mut *f;
+    if !ring.contains(&at) {
+        ring[*next] = at;
+        *next = (*next + 1) % ring.len();
+    }
 }
 
 pub(crate) const SQLSTATE: &str = "57014";
@@ -37,9 +58,22 @@ impl Drop for Scope {
 
 fn current() -> Option<Deadline> {
     #[cfg(feature = "std")]
-    return DEADLINE.get();
+    return DEADLINE.get().filter(|(_, at)| !fired(*at));
     #[cfg(not(feature = "std"))]
     None
+}
+
+/// Whether the running statement's timeout is what has fired.
+pub(crate) fn timed_out() -> bool {
+    #[cfg(feature = "std")]
+    return DEADLINE.get().is_some_and(|(_, at)| fired(at));
+    #[cfg(not(feature = "std"))]
+    false
+}
+
+/// The timeout as a body's handler sees it, which `WHEN query_canceled` catches.
+pub(crate) fn caught() -> (alloc::borrow::Cow<'static, str>, alloc::string::String) {
+    (SQLSTATE.into(), MESSAGE.into())
 }
 
 /// How long the statement has left; `None` when it has no timeout.
@@ -57,8 +91,9 @@ pub(crate) fn token() -> CancelToken<'static> {
 
 /// `Err` once the statement's time is up, as a body's loop asks it.
 pub(crate) fn check(function: &str) -> Result<(), crate::triggers::TriggerError> {
-    if remaining_us() != Some(0) {
-        return Ok(());
+    match current() {
+        Some((now, at)) if now() >= at => fire(at),
+        _ => return Ok(()),
     }
     Err(crate::triggers::TriggerError::Sql {
         function: function.into(),
@@ -75,8 +110,9 @@ pub(crate) fn book(
 ) -> Result<(), crate::eval::EvalError> {
     use core::sync::atomic::Ordering::Relaxed;
     let before = booked.fetch_add(micros, Relaxed);
-    match remaining_us() {
-        Some(left) if before.saturating_add(micros) > left => {
+    match current().map(|(now, at)| (at.saturating_sub(now()), at)) {
+        Some((left, at)) if before.saturating_add(micros) > left => {
+            fire(at);
             booked.store(left, Relaxed);
             Err(crate::eval::EvalError::Raised {
                 sqlstate: SQLSTATE.into(),

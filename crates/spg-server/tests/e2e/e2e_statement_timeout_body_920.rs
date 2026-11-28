@@ -4,7 +4,9 @@
 //! the SQL a body runs. The sleep was served after the statement had run,
 //! so the error came with the statement's writes kept; a loop ran into its
 //! iteration budget instead. A COMMIT before the timeout keeps its work,
-//! and only `WHEN query_canceled` catches the cancel. The answers are
+//! and only `WHEN query_canceled` catches the cancel, after which the
+//! statement runs on without a time limit, as PostgreSQL's timeout fires
+//! once; the next statement it ran timed out again. The answers are
 //! PostgreSQL's.
 
 use crate::e2e_domain_modifiers_920::check;
@@ -70,9 +72,41 @@ fn a_statement_out_of_time_is_cancelled_and_undone() {
                  INSERT INTO t VALUES (72); END $$",
                 "",
             ),
+            // the timeout fires once: what runs after it is caught has no time limit
+            (
+                "DO $$ BEGIN PERFORM pg_sleep(1); EXCEPTION WHEN query_canceled THEN \
+                 PERFORM pg_sleep(0.6); INSERT INTO t VALUES (73); END $$",
+                "",
+            ),
+            (
+                "DO $$ BEGIN BEGIN PERFORM pg_sleep(1); EXCEPTION WHEN query_canceled THEN \
+                 NULL; END; PERFORM pg_sleep(0.6); INSERT INTO t VALUES (74); END $$",
+                "",
+            ),
+            (
+                "DO $$ DECLARE n bigint := 0; BEGIN BEGIN LOOP n := n + 1; END LOOP; \
+                 EXCEPTION WHEN query_canceled THEN NULL; END; PERFORM pg_sleep(0.6); \
+                 INSERT INTO t VALUES (75); END $$",
+                "",
+            ),
+            ("SET statement_timeout = 50", ""),
+            (
+                "DO $$ BEGIN BEGIN PERFORM count(*) FROM generate_series(1, 30000000); \
+                 EXCEPTION WHEN query_canceled THEN NULL; END; INSERT INTO t VALUES (76); END $$",
+                "",
+            ),
+            (
+                "DO $$ BEGIN PERFORM count(*) FROM generate_series(1, 30000000); \
+                 EXCEPTION WHEN others THEN INSERT INTO t VALUES (77); END $$",
+                TIMEOUT,
+            ),
+            ("SET statement_timeout = 300", ""),
             ("SELECT pg_sleep(0.1)", ""),
             ("RESET statement_timeout", ""),
-            ("SELECT string_agg(a::text, ',' ORDER BY a) FROM t", "61,72"),
+            (
+                "SELECT string_agg(a::text, ',' ORDER BY a) FROM t",
+                "61,72,73,74,75,76",
+            ),
         ],
     );
     child.kill().unwrap();

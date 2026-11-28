@@ -86,7 +86,9 @@ impl<'a> CancelToken<'a> {
         // predicted-not-taken on the SLO INSERT loop.
         if let Some(d) = self.deadline
             && (d.now_fn)() >= d.deadline_us
+            && !crate::stmt_deadline::fired(d.deadline_us)
         {
+            crate::stmt_deadline::fire(d.deadline_us);
             return true;
         }
         false

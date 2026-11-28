@@ -5,9 +5,9 @@ mod reg_literal;
 
 use alloc::borrow::Cow;
 
-use crate::EngineError;
 use crate::eval::EvalError;
 use crate::triggers::TriggerError;
+use crate::{EngineError, stmt_deadline};
 
 /// A statement of the body failed with `e`. `message` keeps its DETAIL
 /// and HINT lines, and the table a violation names, which a handler's
@@ -23,6 +23,7 @@ pub(crate) fn sql_error(function: &str, e: &EngineError) -> TriggerError {
         };
     }
     let (sqlstate, message) = match e {
+        EngineError::Cancelled if stmt_deadline::timed_out() => stmt_deadline::caught(),
         EngineError::LockWouldBlock | EngineError::Cancelled => (
             Cow::Borrowed(crate::triggers::INTERNAL_WAIT_SQLSTATE),
             alloc::format!("{e}"),
@@ -231,9 +232,8 @@ fn internal_position(code: &str, main: &str, query: &str) -> Option<usize> {
     }
 }
 
-/// The QUERY an error with `code` and text `full` carries when PG raises
-/// it while parsing one of `queries`; `None` when it carries one already
-/// or came up from a routine the statement called.
+/// The QUERY an error with `code` and text `full` carries when PG raises it while parsing one of
+/// `queries`; `None` when it carries one already or came up from a routine the statement called.
 pub(crate) fn query_suffix(
     code: &str,
     full: &str,
@@ -291,10 +291,9 @@ pub(crate) fn query_of(e: &TriggerError) -> Option<&str> {
         .map(|at| &message[at..])
 }
 
-/// Whether PG reports an error with `code`, in a statement of `kind`, as
-/// a QUERY rather than a CONTEXT line quoting it: one of analysing the
-/// statement (class 42, but for a privilege, which is checked as it runs),
-/// or a literal that does not read as an assignment's type.
+/// Whether PG reports an error with `code`, in a statement of `kind`, as a QUERY rather than a
+/// CONTEXT line quoting it: one of analysing the statement (class 42, but for a privilege, which is
+/// checked as it runs), or a literal that does not read as an assignment's type.
 pub(crate) fn quoted_as_query(code: &str, kind: &str) -> bool {
     (code.starts_with("42") && code != "42501") || (code == "22P02" && kind == "assignment")
 }
