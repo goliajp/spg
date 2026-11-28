@@ -213,6 +213,10 @@ fn pg_tables_returns_two_rows() {
     send_query(&mut s, "CREATE TABLE t2 (id INT NOT NULL)");
     let _ = read_until_ready(&mut s);
 
-    let (_msgs, n) = run_query_count_rows(&mut s, "SELECT * FROM pg_catalog.pg_tables");
+    // the system's own tables are listed too, as PostgreSQL lists them
+    let (_msgs, n) = run_query_count_rows(
+        &mut s,
+        "SELECT * FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')",
+    );
     assert_eq!(n, 2);
 }

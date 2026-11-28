@@ -1150,6 +1150,7 @@ mod e2e_system_array_types_round694;
 mod e2e_system_columns_round512;
 mod e2e_system_relation_ddl_920;
 mod e2e_system_relation_viewdef_920;
+mod e2e_system_tables_920;
 mod e2e_system_view_rules_920;
 mod e2e_table_command_920;
 mod e2e_table_inheritance_round645;

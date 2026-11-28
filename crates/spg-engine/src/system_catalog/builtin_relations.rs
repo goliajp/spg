@@ -40,6 +40,45 @@ pub(super) fn all(cat: &Catalog) -> impl Iterator<Item = BuiltinRelation> + '_ {
     all_where(cat, |_| true)
 }
 
+/// The catalogs every database shares, in the `pg_global` tablespace.
+pub(super) const SHARED_CATALOGS: [i64; 11] = [
+    1213, 1214, 1260, 1261, 1262, 2396, 2964, 3592, 6000, 6100, 6243,
+];
+
+/// The system views PostgreSQL makes `security_barrier`.
+pub(super) const SECURITY_BARRIER_VIEWS: [i64; 3] = [12053, 12058, 12063];
+
+/// `pg_tables`' rows for the system tables, all `owner`'s: a catalog has
+/// indexes, information_schema's tables none.
+pub(super) fn pg_tables_rows(owner: &str) -> Vec<spg_storage::Row<'static>> {
+    use spg_storage::Value;
+    let catalogs = (CATALOG_RELATIONS.iter())
+        .filter(|r| r.2 == "r")
+        .map(|r| (r.0, r.1, "pg_catalog"));
+    let info = (INFORMATION_SCHEMA_RELATIONS.iter())
+        .filter(|r| r.2 == "r")
+        .map(|r| (r.0, r.1, "information_schema"));
+    (catalogs.chain(info))
+        .map(|(name, oid, schema)| {
+            let tablespace = if SHARED_CATALOGS.contains(&oid) {
+                Value::text("pg_global")
+            } else {
+                Value::Null
+            };
+            spg_storage::Row::new(alloc::vec![
+                Value::text(schema),
+                Value::text(name),
+                Value::text(alloc::string::String::from(owner)),
+                tablespace,
+                Value::Bool(schema == "pg_catalog"),
+                Value::Bool(false),
+                Value::Bool(false),
+                Value::Bool(false),
+            ])
+        })
+        .collect()
+}
+
 /// The name and namespace of the built-in relation `oid`, its columns not worked out.
 pub(super) fn named(oid: i64) -> Option<(&'static str, i64)> {
     let catalog = CATALOG_RELATIONS

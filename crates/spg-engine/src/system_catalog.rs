@@ -1357,10 +1357,9 @@ pub(crate) fn synth_pg_inherits(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'s
     (schema, rows)
 }
 
-/// `pg_catalog.pg_opclass`, which pg_dump reads up front: PostgreSQL 18.6's
-/// own oid for every operator class, read off the live catalog, so
-/// `pg_index.indclass` joins; a class SPG has and PostgreSQL does not
-/// (pg_trgm, pgvector) keeps a synthetic oid.
+/// `pg_catalog.pg_opclass`, which pg_dump reads up front: PostgreSQL 18.6's own oid for every
+/// operator class, read off the live catalog, so `pg_index.indclass` joins; a class SPG has and
+/// PostgreSQL does not (pg_trgm, pgvector) keeps a synthetic oid.
 ///
 /// `(access method, class name, oid)`, sorted.
 const PG_OPCLASS_OIDS: &[(&str, &str, i64)] = &[
@@ -1546,9 +1545,8 @@ const PG_OPCLASS_OIDS: &[(&str, &str, i64)] = &[
 ];
 
 /// 9.0.0 — the DEFAULT operator class for `(access method, type oid)`,
-/// read off PostgreSQL 18.6. `pg_index.indclass` names one per key
-/// part; the part with no `USING … (col opclass)` gets this one.
-/// An array type takes the `anyarray` row (2277), which is what PG
+/// read off PostgreSQL 18.6. `pg_index.indclass` names one per key part; the part with no `USING …
+/// (col opclass)` gets this one. An array type takes the `anyarray` row (2277), which is what PG
 /// answers for `USING gin (int_array_column)`.
 const PG_DEFAULT_OPCLASS_FOR_TYPE: &[(&str, i64, i64)] = &[
     ("brin", 17, 10092),
@@ -1681,9 +1679,8 @@ pub(crate) fn pg_opclass_oid(am: &str, name: &str) -> Option<i64> {
         .map(|(_, _, oid)| *oid)
 }
 
-/// The oid of the operator class PostgreSQL picks for a key part of this
-/// type under this access method, when the index names none; varchar,
-/// binary-coercible to text, takes text's.
+/// The oid of the operator class PostgreSQL picks for a key part of this type under this access
+/// method, when the index names none; varchar, binary-coercible to text, takes text's.
 fn pg_default_opclass_oid(am: &str, type_oid: i64) -> Option<i64> {
     let type_oid = if type_oid == 1043 { 25 } else { type_oid };
     PG_DEFAULT_OPCLASS_FOR_TYPE
@@ -1803,10 +1800,9 @@ fn dep_row(
     ])
 }
 
-/// v7.39 (RLS) — synthesise `pg_catalog.pg_policy` (raw). One row per policy.
-/// `polqual` / `polwithcheck` hold the deparsed qual text (SPG has no real
-/// node tree); `pg_get_expr(polqual, polrelid)` returns it verbatim, matching
-/// the pg_attrdef.adbin convention.
+/// v7.39 (RLS) — synthesise `pg_catalog.pg_policy` (raw). One row per policy. `polqual` /
+/// `polwithcheck` hold the deparsed qual text (SPG has no real node tree); `pg_get_expr(polqual,
+/// polrelid)` returns it verbatim, matching the pg_attrdef.adbin convention.
 ///
 /// PG columns: oid, polname, polrelid, polcmd (char), polpermissive (bool),
 /// polroles (oid[]), polqual (pg_node_tree), polwithcheck (pg_node_tree).
@@ -1892,9 +1888,8 @@ fn policy_qual(src: Option<&str>, t: &spg_storage::Table) -> Value<'static> {
 /// PG columns: schemaname, tablename, policyname, permissive
 /// ('PERMISSIVE'|'RESTRICTIVE'), roles (name[]), cmd (word), qual, with_check.
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
-/// relation's columns without building its rows. The rows and the
-/// columns come from one place, so `pg_attribute` cannot describe
-/// a relation differently from how it answers.
+/// relation's columns without building its rows. The rows and the columns come from one place, so
+/// `pg_attribute` cannot describe a relation differently from how it answers.
 pub(crate) fn pg_policies_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("schemaname", DataType::Name, false),
@@ -2000,14 +1995,12 @@ pub(crate) fn synth_pg_largeobject_metadata(
     (schema, rows)
 }
 
-/// v7.38.18 — `pg_catalog.pg_stats`, the readable view over
-/// [`synth_pg_statistic`] and the one a person actually types to ask
-/// whether `ANALYZE` did anything.
+/// v7.38.18 — `pg_catalog.pg_stats`, the readable view over [`synth_pg_statistic`] and the one a
+/// person actually types to ask whether `ANALYZE` did anything.
 ///
-/// PostgreSQL 18.4's column list, in its order. The bounds and
-/// most-common arrays are NULL until SPG carries them here — the three
-/// columns that answer the usual question (`attname`, `null_frac`,
-/// `n_distinct`) are real, and a NULL says "not modelled", not "zero".
+/// PostgreSQL 18.4's column list, in its order. The bounds and most-common arrays are NULL until
+/// SPG carries them here — the three columns that answer the usual question (`attname`,
+/// `null_frac`, `n_distinct`) are real, and a NULL says "not modelled", not "zero".
 pub(crate) fn synth_pg_stats(
     cat: &Catalog,
     stats: &crate::statistics::Statistics,
@@ -3750,6 +3743,11 @@ pub(crate) fn synth_pg_class(
     // keeps them out of every listing of user relations, all of which filter on the namespace.
     for r in builtin_relations::all_where(cat, wanted) {
         let view = r.relkind == "v";
+        let shared = builtin_relations::SHARED_CATALOGS.contains(&r.oid);
+        if builtin_relations::SECURITY_BARRIER_VIEWS.contains(&r.oid) {
+            let opts = alloc::vec![String::from("security_barrier=true")];
+            view_reloptions.insert(String::from(r.name), opts);
+        }
         let relnatts = r
             .columns
             .as_ref()
@@ -3772,14 +3770,15 @@ pub(crate) fn synth_pg_class(
             } else {
                 r.oid
             }),
-            Value::BigInt(0),
+            // reltablespace: a shared catalog's is pg_global
+            Value::BigInt(if shared { 1664 } else { 0 }),
             Value::Int(0),     // relpages
             Value::Real(-1.0), // reltuples — never analysed
             Value::Int(0),
             Value::BigInt(0),
-            Value::Bool(false), // relhasindex
-            Value::Bool(false), // relisshared
-            char1("p"),         // relpersistence
+            Value::Bool(!view && r.namespace == 11), // relhasindex — every catalog has one
+            Value::Bool(shared),                     // relisshared
+            char1("p"),                              // relpersistence
             // 9.0.0 — the catalog says which kind it is: `pg_stats` and the ten views beside it are
             // `v` on PostgreSQL 18.6, and every one of them read `r` here.
             char1(r.relkind), // relkind
@@ -9693,6 +9692,7 @@ pub(crate) fn synth_pg_tables(
             Value::Bool(t.schema().row_security),
         ]));
     }
+    rows.extend(builtin_relations::pg_tables_rows(roles.owner_name(None)));
     (schema, rows)
 }
 
