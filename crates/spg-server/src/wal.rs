@@ -6,7 +6,9 @@
 #[cfg(test)]
 mod crc_tests;
 mod inputs;
-pub(crate) use inputs::encode_wal_volatile_inputs;
+pub(crate) use inputs::{
+    WAL_V3_TYPE_COMMIT_LIMIT, encode_commit_limit, encode_wal_volatile_inputs,
+};
 use std::env;
 use std::io::Write;
 use std::path::Path;
@@ -33,8 +35,7 @@ use crate::{observability, pubsub};
 /// return a hard error (no silent skip).
 ///
 /// Old v4.x binaries reading v3 records crash on the "huge len" —
-/// forward-compat isn't required by STABILITY (clients only need
-/// to read older formats).
+/// forward-compat isn't required by STABILITY (clients only need to read older formats).
 pub(crate) const WAL_V2_SENTINEL: u32 = 0x8000_0000;
 pub(crate) const WAL_V3_FLAG: u32 = 0x4000_0000;
 pub(crate) const WAL_V3_SENTINEL: u32 = WAL_V2_SENTINEL | WAL_V3_FLAG;
@@ -178,8 +179,7 @@ pub(crate) fn encode_wal_v3_record(type_tag: u8, payload: &[u8]) -> std::io::Res
 /// Returns the framed record bytes ready for WAL append.
 ///
 /// v6.6.3 — increments `Metrics.wal_bytes_uncompressed_in` and
-/// `wal_bytes_compressed_out` so the `/metrics` endpoint can
-/// derive the live ratio.
+/// `wal_bytes_compressed_out` so the `/metrics` endpoint can derive the live ratio.
 /// v7.39.2 — `mysql` says the statement ran in the MySQL dialect, so
 /// recovery can parse it the same way it was parsed the first time.
 pub(crate) fn encode_wal_auto_commit_sql_mysql(
@@ -255,8 +255,7 @@ pub(crate) fn encode_wal_auto_commit_sql_metrics(
 }
 
 /// v6.6.1 — encode without metrics. Used in test paths and the
-/// few callers that don't have ServerState handy. Production
-/// commit_queue path uses `_metrics`.
+/// few callers that don't have ServerState handy. Production commit_queue path uses `_metrics`.
 #[allow(dead_code)]
 pub(crate) fn encode_wal_auto_commit_sql(sql: &str) -> std::io::Result<Vec<u8>> {
     let threshold = wal_compression_min_bytes();
@@ -321,8 +320,7 @@ pub(crate) fn wal_v3_auto_commit_size(sql: &str) -> u64 {
 ///
 ///   `[u32 (len=8 | 0xC000_0000)] [u32 crc32(type || payload)] [type=0x02] [u64 LE byte_offset]`
 ///
-/// Total frame size = 17 bytes. CRC covers `[type || payload]`,
-/// matching every other v3 frame.
+/// Total frame size = 17 bytes. CRC covers `[type || payload]`, matching every other v3 frame.
 pub(crate) fn encode_durability_marker(byte_offset: u64) -> std::io::Result<Vec<u8>> {
     encode_wal_v3_record(
         WAL_V3_TYPE_DURABILITY_CHECKPOINT,
@@ -398,8 +396,7 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
     };
     // Fsync without holding the wal mutex. Both `wal_sync_clone`
     // and `wal` reference the same kernel file; `sync_data` only
-    // needs `&File`. Client INSERTs can re-acquire the mutex
-    // freely during the fsync.
+    // needs `&File`. Client INSERTs can re-acquire the mutex freely during the fsync.
     WAL_FSYNCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let sync_handle = state
         .wal_sync_clone
@@ -410,8 +407,7 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
         wal_sync(&sync_handle)?;
     } else {
         // Fallback: `try_clone` failed at startup (very rare). Take
-        // the mutex briefly to sync — the slow case, but at least
-        // correct.
+        // the mutex briefly to sync — the slow case, but at least correct.
         let wal = wal_mutex
             .lock()
             .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
@@ -429,16 +425,14 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
 /// produced for one task's SQL). Quota / disk-water-mark checks
 /// happen once for the whole batch, so a leader either commits
 /// the whole group or rolls back every member — same fan-out
-/// invariant `chaos_disk_full_multi_client_group_rollback_all_writers`
-/// pins.
+/// invariant `chaos_disk_full_multi_client_group_rollback_all_writers` pins.
 /// v7.37.15 (r172) — effective `synchronous_commit` for the current
 /// session. PG semantics: the session GUC (set via SQL
 /// `SET synchronous_commit = off`) decides whether this commit waits
 /// for fsync; `SPG_SYNCHRONOUS_COMMIT` stays the process default when
 /// no session value is set. The engine's session_params store is
 /// process-wide on the server (single shared engine — the same shape
-/// `statement_timeout` already has), so a SET on one connection
-/// applies server-wide until RESET.
+/// `statement_timeout` already has), so a SET on one connection applies server-wide until RESET.
 ///
 /// Takes a short engine **read** lock — callers must not hold the
 /// engine write lock (the dispatch loop captures this before taking
@@ -455,8 +449,7 @@ pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u
 /// open. Wall-clock arithmetic can only *suggest* how many fsyncs ran; these
 /// count them. Free when nothing reads them (two relaxed adds on a path that
 /// is about to do disk I/O), so they are always on rather than env-gated —
-/// a counter you have to remember to enable is a counter you do not have
-/// when you need it.
+/// a counter you have to remember to enable is a counter you do not have when you need it.
 /// v7.39 (round 476) — the WAL file, so `pg_current_wal_lsn()` can report
 /// its byte position.
 pub(crate) static WAL_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -467,8 +460,7 @@ pub(crate) static WAL_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync:
 /// v7.39 (round 476) read the file's length rather than keep a counter:
 /// three append paths, and the first cut counted in one of them. 9.2.0 —
 /// the file's length is no longer where the records end (it runs on in
-/// zeros), and the one place every append goes through now publishes the
-/// end: `WalFile::append`.
+/// zeros), and the one place every append goes through now publishes the end: `WalFile::append`.
 pub(crate) fn wal_lsn_position() -> u64 {
     if WAL_PATH.get().is_none() {
         return 0;
@@ -541,8 +533,7 @@ pub(crate) fn wal_counters() -> (u64, u64) {
 /// `SPG_WAL_FULLFSYNC=1` opts back into F_FULLFSYNC for deployments that
 /// want the media confirmation — the strict direction, so an env var is the
 /// right channel. The fast path is the default, per the sealed-fix rule.
-/// A failing fcntl (filesystem without barrier support) falls back to
-/// `sync_data` on the spot.
+/// A failing fcntl (filesystem without barrier support) falls back to `sync_data` on the spot.
 // The one unsafe is the `fcntl` FFI call itself — same class as the
 // `statvfs` in `wal_volume_free_bytes`, and just as self-contained: a raw
 // fd in, an int out, no memory crosses the boundary.
@@ -728,8 +719,7 @@ pub(crate) fn write_wal_group(
 /// bytes just appended to the WAL are appended to the tee path too, so an
 /// offline observer can mirror the WAL stream without intercepting the
 /// primary durability path. Failures are logged + swallowed: the primary
-/// WAL append has already succeeded; a tee outage must not roll back
-/// committed state.
+/// WAL append has already succeeded; a tee outage must not roll back committed state.
 ///
 /// 9.2.0 — called by every append, under the WAL mutex so the tee holds
 /// the records in WAL order. Only the commit queue's group append called
@@ -744,8 +734,7 @@ fn tee(bytes: &[u8]) {
 }
 
 /// v6.10.6 — read `SPG_WAL_TEE_PATH` once + cache. Returns
-/// `Some(&str)` to a 'static path string when the env is set,
-/// `None` otherwise.
+/// `Some(&str)` to a 'static path string when the env is set, `None` otherwise.
 pub(crate) fn wal_tee_path() -> Option<&'static str> {
     static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     CACHED
@@ -757,8 +746,7 @@ pub(crate) fn wal_tee_path() -> Option<&'static str> {
 /// + creates if missing. Does NOT fsync — the tee is a
 /// best-effort mirror, not a durability surface. (Operators
 /// fronting the tee with a remote-mounted filesystem get
-/// "sync-after-batch" semantics from the OS's page cache
-/// flush.)
+/// "sync-after-batch" semantics from the OS's page cache flush.)
 pub(crate) fn append_to_tee(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     let mut f = std::fs::OpenOptions::new()
         .create(true)
@@ -773,14 +761,12 @@ pub(crate) fn append_to_tee(path: &str, bytes: &[u8]) -> std::io::Result<()> {
 /// `CommitTask::ack` channels. Reconstruct with the same
 /// `ErrorKind` and the original `Display` representation. The
 /// chaos test asserts the *kind* is `StorageFull` (so quota-
-/// exceeded fan-out is recognisable as ENOSPC by every writer),
-/// which this preserves.
+/// exceeded fan-out is recognisable as ENOSPC by every writer), which this preserves.
 pub(crate) fn clone_io_err(e: &std::io::Error) -> std::io::Error {
     std::io::Error::new(e.kind(), e.to_string())
 }
 /// 9.2.0 — an autocommit write, run on the calling connection's own
-/// engine handle: executed and logged in one write section, then made
-/// durable outside it.
+/// engine handle: executed and logged in one write section, then made durable outside it.
 ///
 /// Until 9.2.0 one group-commit leader ran every queued connection's
 /// statement on the one engine, switching the engine's current session per
@@ -809,8 +795,7 @@ pub(crate) fn run_autocommit(
     // runs in a row section: next to readers, and to writers of other
     // tables. The engine sends back one that turns out to need the whole
     // database (a DDL landed in between), and it runs again alone. A
-    // statement that does not parse runs in a write section and reports
-    // its own error there.
+    // statement that does not parse runs in a write section and reports its own error there.
     let targets = if tagged && state.wal.is_some() {
         crate::handles::read(state)
             .ok()
@@ -841,7 +826,7 @@ fn run_autocommit_in(
     bool,
 ) {
     let audits = state.audit_path.is_some();
-    let (written, undo, result, sync_commit, session) = {
+    let (written, undo, (result, failed), sync_commit, session) = {
         let section = match rows {
             Some(tables) => crate::handles::rows(state, tables),
             None => crate::handles::write(state),
@@ -901,11 +886,20 @@ fn run_autocommit_in(
             tx_id,
             spg_engine::CancelToken::from_flag(cancel_flag),
         );
-        if !queued_task_is_logged(sql, &exec) {
+        // a DO or CALL that failed after a COMMIT keeps what it committed, logged as far
+        let kept = exec.as_ref().err().and(engine.routine_commits_kept());
+        if kept.is_none() && !queued_task_is_logged(sql, &exec) {
             return (exec, Ok(()), false, false);
         }
-        let Ok(result) = exec else {
-            unreachable!("only a successful statement is logged");
+        let (result, failed) = match exec {
+            Ok(r) => (r, None),
+            Err(e) => (
+                QueryResult::CommandOk {
+                    affected: 0,
+                    modified_catalog: true,
+                },
+                Some(e),
+            ),
         };
         // 9.2.0 (N1) — how to take the statement back if its record cannot
         // be written or made durable; the engine kept it (its version, or
@@ -920,7 +914,13 @@ fn run_autocommit_in(
             });
         let record = match rows {
             Some(bytes) => bytes,
-            None => text_record(prefix),
+            None => kept
+                .map_or(Ok(Vec::new()), encode_commit_limit)
+                .and_then(|limit| {
+                    let mut prefix = prefix;
+                    prefix.extend(limit);
+                    text_record(prefix)
+                }),
         };
         let written = match record {
             Ok(bytes) => audit_and_write_one(state, &mut engine, sql, &result, &bytes, &mut undo),
@@ -937,7 +937,7 @@ fn run_autocommit_in(
         {
             here.insert(session);
         }
-        (written, undo, result, sync_commit, session)
+        (written, undo, (result, failed), sync_commit, session)
     }; // write section left here
 
     let outcome: std::io::Result<()> = match written {
@@ -964,7 +964,7 @@ fn run_autocommit_in(
     if outcome.is_ok() {
         pubsub::publish_sql(sql);
     }
-    (Ok(result), outcome, audits, true)
+    (failed.map_or(Ok(result), Err), outcome, audits, true)
 }
 
 /// The statement's audit entry, then its WAL record, inside the write
@@ -1018,8 +1018,7 @@ fn audit_and_write_one(
 /// v7.39 (round 250) — one explicit fsync of the WAL file, used by the
 /// COPY `ON_ERROR SET_NULL` path: its rows append per-row without sync
 /// (the extension's contract is per-row autocommit, not one
-/// transaction), so the COPY's CommandComplete anchors durability with
-/// a single fsync here instead.
+/// transaction), so the COPY's CommandComplete anchors durability with a single fsync here instead.
 pub(crate) fn wal_fsync_now(state: &ServerState) -> std::io::Result<()> {
     let Some(wal) = state.wal.as_ref() else {
         return Ok(());
@@ -1144,8 +1143,7 @@ pub(crate) fn wal_flush_to(state: &ServerState, end: u64) -> std::io::Result<()>
 /// memory holds, so writes are
 /// accepted again (the r190 contract: a failed write is gone from memory
 /// and from recovery, and the server carries on). Otherwise the WAL stays
-/// refusing writes. Called with the engine lock held, so nothing runs in
-/// between.
+/// refusing writes. Called with the engine lock held, so nothing runs in between.
 pub(crate) fn undo_unsynced_group(
     state: &ServerState,
     engine: &mut Engine,
@@ -1209,8 +1207,7 @@ pub(crate) fn write_wal_statement_with(
     WAL_APPENDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // 9.0.4 — what the statement drew from goes in front of it; see
     // `WAL_V3_TYPE_VOLATILE_INPUTS`. This path runs on the connection's
-    // own thread, inside the statement guard the wire opened, so the
-    // readings are the statement's.
+    // own thread, inside the statement guard the wire opened, so the readings are the statement's.
     // No engine lock here: this runs with it already held on some
     // paths, and both readings live per backend anyway.
     // 9.2.0 — whose statement it is goes first; see `wal_session`.
@@ -1277,8 +1274,7 @@ fn append_wal_entry(
     // call statvfs on the WAL volume and refuse the append if free
     // space is below the threshold. Writes return StorageFull; reads
     // continue (this path is write-only). Defaults off — when unset,
-    // `state.limits.wal_min_free_bytes` is None and we skip the
-    // syscall entirely.
+    // `state.limits.wal_min_free_bytes` is None and we skip the syscall entirely.
     if let Some(min_free) = state.limits.wal_min_free_bytes
         && let Some(wal_path) = state.wal_path.as_deref()
     {
@@ -1460,6 +1456,10 @@ pub(crate) fn dispatch_v3_record(
     match tag {
         WAL_V3_TYPE_VOLATILE_INPUTS => {
             (state.volatiles, state.wall) = inputs::decode(payload, frame_off)?;
+            Ok(false)
+        }
+        WAL_V3_TYPE_COMMIT_LIMIT => {
+            state.commit_limit = Some(inputs::decode_commit_limit(payload, frame_off)?);
             Ok(false)
         }
         WAL_V3_TYPE_AUTO_COMMIT_SQL | WAL_V3_TYPE_MYSQL_SQL | WAL_V3_TYPE_COMPRESSED_SQL => {

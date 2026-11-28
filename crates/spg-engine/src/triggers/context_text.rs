@@ -148,7 +148,23 @@ pub(super) fn describe(stmt: &PlPgSqlStmt, kind: &'static str) -> (Option<String
         return (None, kind);
     };
     let quote = |what: &str, t: &str| Some(alloc::format!("{what} \"{t}\""));
+    use spg_sql::ast::Statement as S;
     match &stmt.kind {
+        // a transaction command is the body's own statement, or refused as one: no SQL it runs
+        PlPgSqlStmtKind::EmbeddedSql(s)
+            if matches!(
+                **s,
+                S::Commit
+                    | S::Rollback
+                    | S::CommitAndChain
+                    | S::RollbackAndChain
+                    | S::Begin(_)
+                    | S::Savepoint(_)
+                    | S::ReleaseSavepoint(_)
+            ) =>
+        {
+            (None, kind)
+        }
         PlPgSqlStmtKind::EmbeddedSql(_) => match after_word(text, "perform") {
             Some(rest) => (
                 quote("SQL statement", &alloc::format!("SELECT {rest}")),

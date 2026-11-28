@@ -200,7 +200,7 @@ impl Engine {
         let sink = core::cell::RefCell::new(Vec::new());
         self.ran_writing_call = true;
         let routine = crate::plpgsql::routine_label(&def);
-        self.run_plpgsql_live(&routine, |h| {
+        self.run_plpgsql_live((&routine, true), |h| {
             triggers::call_plpgsql_scalar_live(
                 &def.name,
                 &block,

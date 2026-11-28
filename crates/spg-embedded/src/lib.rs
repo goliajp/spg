@@ -96,19 +96,16 @@ pub use spg_storage::{ColumnSchema, DataType, Value, ValueOwned};
 pub struct Statement {
     /// The parsed + planned AST. `spg-engine::prepare_cached`
     /// returns it as a clone of the cached plan, so any rewrite
-    /// passes (`expand_group_by_all`, `reorder_joins`, …) have
-    /// already run.
+    /// passes (`expand_group_by_all`, `reorder_joins`, …) have already run.
     pub(crate) stmt: ParsedStatement,
     /// Original SQL source, kept for `Display` / debug only.
-    /// WAL persistence renders from the AST so a bind-time
-    /// rewrite of `$1..$N` survives replay.
+    /// WAL persistence renders from the AST so a bind-time rewrite of `$1..$N` survives replay.
     pub(crate) sql: String,
 }
 
 impl Statement {
     /// Borrow the original SQL source — useful for tracing and
-    /// debug logs. WAL replay does NOT use this; it serialises
-    /// the bind-final AST instead.
+    /// debug logs. WAL replay does NOT use this; it serialises the bind-final AST instead.
     #[must_use]
     pub fn sql(&self) -> &str {
         &self.sql
@@ -139,6 +136,7 @@ use std::thread::{self, JoinHandle};
 mod checkpoint_worker;
 mod control;
 mod crash;
+mod kept_commits;
 mod tx_log;
 use checkpoint_worker::CheckpointWorker;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1236,6 +1234,7 @@ fn replay_wal_filtered(
         if r.type_byte == WAL_V4_TYPE_AUTO_COMMIT_SQL
             || r.type_byte == WAL_V4_TYPE_TX_COMMIT_SQL
             || r.type_byte == WAL_V5_TYPE_ROW_REDO
+            || r.type_byte == kept_commits::RECORD
         {
             if let Some(lsn) = r.commit_lsn {
                 if lsn <= floor_lsn {
@@ -1272,10 +1271,12 @@ fn replay_wal_filtered(
             }
             continue;
         }
+        let (limit, sql) = kept_commits::split(r.type_byte, r.sql, r.offset)?;
+        engine.set_replay_commit_limit(limit);
         // v3 records (type 0x01, no LSN) always apply — the
         // legacy migration path is the only place they appear,
         // and floor_lsn=0 there.
-        let sql = match std::str::from_utf8(r.sql) {
+        let sql = match std::str::from_utf8(sql) {
             Ok(s) => s,
             Err(e) => return Err(format!("non-UTF-8 SQL at offset {}: {e}", r.offset)),
         };
@@ -3744,8 +3745,7 @@ impl Database {
         &mut self,
         sql: &str,
     ) -> Result<(QueryResult, Option<WalTicket>), EngineError> {
-        let result = self.engine.execute(sql);
-        let result = result.inspect_err(|_| self.forget_ended_tx())?;
+        let result = self.engine.execute(sql).or_else(|e| self.failed(sql, e))?;
         // v7.37 Epic Du — a bare `CHECKPOINT` forces an immediate,
         // synchronous checkpoint, matching PG where CHECKPOINT flushes
         // a durability barrier now instead of waiting for the auto

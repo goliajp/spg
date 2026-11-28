@@ -94,9 +94,11 @@ impl Engine {
         if outs && !stmts.last().is_some_and(answers) {
             return Err(EngineError::Raised {
                 sqlstate: alloc::borrow::Cow::Borrowed("42P13"),
-                message: String::from(
+                message: alloc::format!(
                     "return type mismatch in function declared to return record\nDETAIL:  \
-                     Function's final statement must be SELECT or INSERT/UPDATE/DELETE/MERGE RETURNING.",
+                     Function's final statement must be SELECT or INSERT/UPDATE/DELETE/MERGE \
+                     RETURNING.\nCONTEXT:  SQL function \"{}\"",
+                    spg_sql::namespace::bare_of(&s.name)
                 ),
             });
         }

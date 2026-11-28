@@ -57,7 +57,7 @@ impl Engine {
                 // reading the statement's writes, a data-modifying WITH query's too
                 let rows = (row.clone(), old_row);
                 self.reading_latest(|e| {
-                    e.run_plpgsql_live(&label, |h| {
+                    e.run_plpgsql_live((&label, true), |h| {
                         triggers::fire_row_trigger_live(fd, rows, at, &meta, h)
                     })
                 })?;

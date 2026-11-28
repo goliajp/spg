@@ -144,6 +144,7 @@ mod role_deps;
 mod routine_defaults;
 mod routine_pseudo;
 mod routine_qualified;
+pub(crate) mod routine_tx;
 mod row_stars;
 mod schema_acl;
 mod session_scope;
@@ -566,9 +567,8 @@ pub enum EngineError {
     /// v7.39 (round 318, V51) — MySQL `KILL <id>` naming an id no live
     /// connection carries. MariaDB 11: `ERROR 1094 (HY000) Unknown thread id: N`.
     UnknownThreadId(u32),
-    /// v7.39 (round 318, V51) — MySQL `KILL <own id>`. The connection
-    /// really is killed; MariaDB reports it to the victim as
-    /// `ERROR 1927 (70100) Connection was killed` and closes.
+    /// v7.39 (round 318, V51) — MySQL `KILL <own id>`. The connection really is killed; MariaDB
+    /// reports it to the victim as `ERROR 1927 (70100) Connection was killed` and closes.
     ConnectionKilled,
     /// A panic caught at the `execute_*` boundary: the transaction's
     /// shadow was discarded and the engine left consistent. Under a
@@ -765,13 +765,11 @@ pub type TzAbbrevMeaningFn = fn(&str, &str, i64, bool) -> Option<(i64, bool)>;
 /// The abbreviations a zone has used.
 pub type TzZoneAbbrevsFn = fn(&str) -> Vec<String>;
 
-/// v7.39 (round 318, V51) — host-provided connection control. `terminate`
-/// false = cancel the target's running statement (PG `pg_cancel_backend`,
-/// MySQL `KILL QUERY`); true = also close the connection (PG
-/// `pg_terminate_backend`, MySQL `KILL CONNECTION`). Returns whether a
-/// connection with that id exists — the engine has no registry of its own,
-/// so the answer has to come from the host that accepted the sockets.
-/// `None` (embedded, no connections) ⇒ nothing to signal.
+/// v7.39 (round 318, V51) — host-provided connection control. `terminate` false = cancel the
+/// target's running statement (PG `pg_cancel_backend`, MySQL `KILL QUERY`); true = also close the
+/// connection (PG `pg_terminate_backend`, MySQL `KILL CONNECTION`). Returns whether a connection
+/// with that id exists — the engine has no registry of its own, so the answer has to come from the
+/// host that accepted the sockets. `None` (embedded, no connections) ⇒ nothing to signal.
 pub type BackendSignalFn = fn(pid: u32, terminate: bool) -> bool;
 
 pub use tempstore::{SpillStats, TempRun, TempRunFactory, TempStoreError};
@@ -1187,6 +1185,7 @@ pub(crate) struct SessionBag {
     pub(crate) pending_error_context: Option<String>,
     /// How many PL/pgSQL bodies are running: their statements are not top-level.
     pub(crate) routine_depth: u32,
+    pub(crate) routine_tx: crate::routine_tx::RoutineTx,
     /// how many cursors the session has named itself
     pub(crate) unnamed_portals: u64,
     /// the rows updates moved while a cursor was open: the table's key, the old row, the new
@@ -1302,6 +1301,7 @@ impl Default for SessionBag {
             pending_notices: Vec::new(),
             pending_error_context: None,
             routine_depth: 0,
+            routine_tx: Default::default(),
             unnamed_portals: 0,
             moved_rows: Vec::new(),
             plan_cache: plan_cache::PlanCache::new(),

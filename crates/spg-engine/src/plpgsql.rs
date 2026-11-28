@@ -1,7 +1,6 @@
-//! PL/pgSQL `DO` block execution. The top-level DO executor walks
-//! a parsed PlPgSqlBlock, pre-resolves the subqueries embedded in its
-//! expression slots, then drives the block through the shared
-//! `triggers` interpreter. Split out of `lib.rs` (cut 22).
+//! PL/pgSQL `DO` block execution. The top-level DO executor walks a parsed PlPgSqlBlock,
+//! pre-resolves the subqueries embedded in its expression slots, then drives the block through the
+//! shared `triggers` interpreter. Split out of `lib.rs` (cut 22).
 
 use alloc::string::{String, ToString};
 
@@ -105,7 +104,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.hold_named_sequences(&body.to_string());
         self.with_session_facts(None, &mut body);
-        self.run_plpgsql_live(routine, |h| {
+        self.run_plpgsql_live((routine, false), |h| {
             triggers::execute_do_block_live(
                 &body,
                 h.dts,
@@ -127,7 +126,7 @@ impl Engine {
     /// SQL goes through the regular execute path, and an error leaves nothing behind.
     pub(crate) fn run_plpgsql_live<R>(
         &mut self,
-        routine: &str,
+        (routine, atomic): (&str, bool),
         run: impl FnOnce(&LiveHooks<'_>) -> Result<R, triggers::TriggerError>,
     ) -> Result<R, EngineError> {
         let dts = self
@@ -209,6 +208,7 @@ impl Engine {
         // O(1), and putting it back puts the tables' redo buffers back with
         // it — the model `ROLLBACK TO SAVEPOINT` uses.
         let block_saved = core::cell::RefCell::new(alloc::vec::Vec::new());
+        let outer = engine_cell.borrow().sess().routine_tx.protected_depth;
         let savepoint_fn = |step: triggers::BlockSavepoint| {
             let mut eng = engine_cell.borrow_mut();
             match step {
@@ -225,6 +225,7 @@ impl Engine {
                     block_saved.borrow_mut().pop();
                 }
             }
+            eng.sess_mut().routine_tx.protected_depth = outer + block_saved.borrow().len() as u32;
         };
         // 8.0.3 — a DO is ONE statement, and a statement that fails leaves
         // nothing behind. See the CHANGELOG for the measurement: a body whose
@@ -239,9 +240,9 @@ impl Engine {
             savepoint: &savepoint_fn,
             trace: &trace,
         };
-        engine_cell.borrow_mut().sess_mut().routine_depth += 1;
+        engine_cell.borrow_mut().routine_entered(atomic, 1);
         let outcome = run(&hooks);
-        engine_cell.borrow_mut().sess_mut().routine_depth -= 1;
+        engine_cell.borrow_mut().routine_entered(atomic, -1);
         engine_cell.borrow_mut().close_routine_cursors();
         // the notices the body raised come before its error, as PG sends them
         engine_cell.borrow_mut().drain_raise_sink(raise_sink);

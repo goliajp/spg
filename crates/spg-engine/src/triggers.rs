@@ -1167,7 +1167,8 @@ fn run_stmts<'s>(
                     cause,
                 })?;
                 use spg_sql::ast::Statement as S;
-                if let Some((sqlstate, message)) = errors::refused_transaction_command(&substituted)
+                if let Some((sqlstate, message)) =
+                    errors::refused_transaction_command(&substituted, ctx.write_resolver.is_some())
                 {
                     let (function, sqlstate) = (ctx.function.into(), sqlstate.into());
                     let message = message.into();
@@ -1761,8 +1762,7 @@ fn eval_with_new_old_and_locals(
     }
 }
 
-/// Each variable `expr` reads, as its value; NEW / OLD are left to
-/// [`substitute_new_old`].
+/// Each variable `expr` reads, as its value; NEW / OLD are left to [`substitute_new_old`].
 fn substitute_locals(expr: &mut Expr, locals: &BTreeMap<String, Value>) {
     substitute_locals_visiting(expr, locals, &mut |_| {});
 }

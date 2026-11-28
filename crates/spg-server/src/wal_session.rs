@@ -90,8 +90,7 @@ pub(crate) fn encode_row_changes(
 
 /// 9.2.0 (S1/S2) — rows committed as one transaction of `session`:
 /// `BEGIN`, the rows, `COMMIT`, to be appended at once. A crash that tears
-/// them leaves an open transaction at the end of the log, which recovery
-/// rolls back.
+/// them leaves an open transaction at the end of the log, which recovery rolls back.
 pub(crate) fn encode_rows_as_transaction(
     state: &crate::ServerState,
     session: u32,
@@ -203,8 +202,7 @@ pub(crate) fn encode_session_open(id: u32, image: &SessionImage) -> std::io::Res
     encode_wal_v3_record(WAL_V3_TYPE_SESSION_OPEN, &p)
 }
 
-/// The prefix naming the session (and whether its transaction) the next
-/// SQL record ran in.
+/// The prefix naming the session (and whether its transaction) the next SQL record ran in.
 pub(crate) fn encode_session_prefix(id: u32, in_tx: bool) -> std::io::Result<Vec<u8>> {
     let mut p = Vec::with_capacity(5);
     p.extend_from_slice(&id.to_le_bytes());
@@ -283,8 +281,7 @@ pub(crate) enum ApplyMode {
     /// statement failing to replay is not a corrupt log.
     #[default]
     Quarantine,
-    /// A follower: refuse, since it would diverge from its primary from
-    /// there on.
+    /// A follower: refuse, since it would diverge from its primary from there on.
     Refuse,
     /// A subscriber: go on past a duplicate the subscriber already holds
     /// (a table or row it has of its own), refuse anything else (v6.1.4).
@@ -292,8 +289,7 @@ pub(crate) enum ApplyMode {
 }
 
 /// Recovery's view of the sessions and transactions the log describes.
-/// A follower applying a primary's log keeps one for as long as it
-/// streams.
+/// A follower applying a primary's log keeps one for as long as it streams.
 #[derive(Default)]
 pub(crate) struct ReplayState {
     /// What a statement the engine rejects does to the stream.
@@ -308,8 +304,7 @@ pub(crate) struct ReplayState {
     /// 9.2.0 — every subscription added the same fixed offset, so two
     /// publishers' sessions with the same id were one session on the
     /// subscriber: a unit from the second publisher replaced the first's
-    /// search path, and the first's next write went to the second's
-    /// schema.
+    /// search path, and the first's next write went to the second's schema.
     mapped: BTreeMap<u32, u32>,
     /// Each subscription's view of its publisher's sessions, for the
     /// `SUBSCRIPTION_UNIT` records this log holds.
@@ -317,6 +312,8 @@ pub(crate) struct ReplayState {
     /// What the last volatile-inputs record carried, and its clock readings.
     pub(crate) volatiles: Option<spg_engine::StatementInputs>,
     pub(crate) wall: Vec<i64>,
+    /// The COMMIT the next statement stops at (`WAL_V3_TYPE_COMMIT_LIMIT`).
+    pub(crate) commit_limit: Option<u32>,
     /// What the last `SESSION` prefix said, waiting for its statement.
     prefix: Option<(u32, bool)>,
     /// Each session's open transaction, in recovery's own slots.
@@ -555,6 +552,7 @@ impl ReplayState {
             engine.set_mysql_dialect(true);
         }
         spg_engine::replay_wall_readings(core::mem::take(&mut self.wall));
+        engine.set_replay_commit_limit(self.commit_limit.take());
         let outcome = match (tx, volatiles) {
             (Some(tx), Some(inputs)) => engine.replay_statement_in(tx, inputs, sql),
             (Some(tx), None) => engine.execute_in(sql, tx),
@@ -604,8 +602,7 @@ impl ReplayState {
         engine.set_current_session(0);
     }
 
-    /// Every session and transaction still open ends, as the crash ended
-    /// them.
+    /// Every session and transaction still open ends, as the crash ended them.
     pub(crate) fn finish(&mut self, engine: &mut Engine) {
         let open: Vec<u32> = self
             .sessions
@@ -649,8 +646,7 @@ fn rollback(engine: &mut Engine, tx: TxId) {
 /// first when `session` has not described itself in the current WAL file
 /// (a new connection, or the first record after a checkpoint), then the
 /// prefix. Read under the caller's engine write guard with `session`
-/// current, so the image is that session's; `tx` is its transaction
-/// slot, if it has one.
+/// current, so the image is that session's; `tx` is its transaction slot, if it has one.
 ///
 /// Nothing is marked here: the caller calls [`session_logged`] once the
 /// bytes are in the log (a statement that fails writes nothing, and its
@@ -995,7 +991,11 @@ fn open_transactions(log: &[u8]) -> std::io::Result<BTreeMap<u32, Vec<u8>>> {
                     session = Some((id()?, rec.payload.get(4).is_some_and(|b| *b != 0)));
                     prefix.extend_from_slice(raw);
                 }
-                Some(crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS | WAL_V3_TYPE_TARGET) => {
+                Some(
+                    crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS
+                    | crate::wal::WAL_V3_TYPE_COMMIT_LIMIT
+                    | WAL_V3_TYPE_TARGET,
+                ) => {
                     prefix.extend_from_slice(raw);
                 }
                 Some(WAL_V3_TYPE_SESSION_OPEN | WAL_V3_TYPE_SESSION_CLOSE) => {

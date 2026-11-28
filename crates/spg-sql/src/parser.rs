@@ -890,8 +890,7 @@ struct Parser {
     /// keyword is the argument separator, not a membership test.
     /// The postfix loop leaves IN unconsumed when this is set.
     suppress_in_tail: bool,
-    /// Index of the token the last `advance()` returned — see
-    /// [`Parser::consumed_pos`].
+    /// Index of the token the last `advance()` returned — see [`Parser::consumed_pos`].
     last_consumed: usize,
     /// The statement's text and each token's start, for a MySQL session,
     /// which names a column by its source text (`a  +  b`)
@@ -6406,6 +6405,13 @@ impl Parser {
             }
             let stmt = self.parse_one_statement()?;
             return Ok(PlPgSqlStmtKind::EmbeddedSql(Box::new(stmt)));
+        }
+        // PL/pgSQL's own ROLLBACK takes no savepoint
+        if matches!(self.peek(), Token::Rollback)
+            && self.tokens.get(self.pos + 1) == Some(&Token::To)
+        {
+            self.advance();
+            return Err(self.err(alloc::format!("unexpected token {:?}", self.peek())));
         }
         // Otherwise: assignment. `NEW.col` / `OLD.col` / `var`
         // followed by `:=` and an expression; anything else is SQL, as
@@ -12435,8 +12441,7 @@ impl Parser {
                     // One set (a plain GROUP BY list, or a single-set
                     // spelling like GROUPING SETS ((a, b))). An EMPTY
                     // single set — GROUPING SETS (()) — stays
-                    // `Some(vec![])`: the grand-total group, which must
-                    // run the aggregate path.
+                    // `Some(vec![])`: the grand-total group, which must run the aggregate path.
                     Some(total.into_iter().next().unwrap_or_default())
                 }
             }
@@ -12629,8 +12634,7 @@ impl Parser {
         }
         if grouping_sets.len() > 1 {
             // The primary set's own dropped keys nullify in the
-            // HEAD's projection too (GROUPING SETS's first set may
-            // omit keys other sets use).
+            // HEAD's projection too (GROUPING SETS's first set may omit keys other sets use).
             let primary = grouping_sets[0].clone();
             let head_dropped: Vec<Expr> = grouping_universe
                 .iter()
@@ -12654,8 +12658,7 @@ impl Parser {
                         if dropped.iter().any(|d| *d == expr) {
                             // v7.39 — keep the dropped key's name on the
                             // NULL literal so the UNION output column
-                            // (and any top-level ORDER BY on it) still
-                            // resolves.
+                            // (and any top-level ORDER BY on it) still resolves.
                             if alias.is_none()
                                 && let Expr::Column(c) = &expr
                             {
@@ -12743,8 +12746,7 @@ impl Parser {
                 // exist`. MySQL 9.7.2 answers 0, 1, 2, 3, 6 — it orders
                 // by the key whether or not it is selected. The key
                 // travels as a hidden column, exactly as the grouping
-                // mask above does, and is stripped from the output by
-                // the same rule.
+                // mask above does, and is stripped from the output by the same rule.
                 let mut key_exprs: Vec<Expr> = Vec::new();
                 for ob in &order_keys {
                     let is_key = grouping_universe.iter().any(|u| u == &ob.expr);
@@ -12997,8 +12999,7 @@ impl Parser {
         let (name, name_qualified) = self.expect_relation_ref()?;
         // v7.37.6-B — `CREATE TABLE c PARTITION OF parent <bounds>`
         // child shape has no column list; the child inherits its
-        // columns from the parent at engine-DDL time. Detect it
-        // before the `(` requirement below.
+        // columns from the parent at engine-DDL time. Detect it before the `(` requirement below.
         if matches!(self.peek(), Token::Partition)
             && Self::tokens_match_ident_ci(self.tokens.get(self.pos + 1), "of")
         {
@@ -13361,8 +13362,7 @@ impl Parser {
     /// — each followed by an optional name + `(...)`. Critical:
     /// a column NAMED `key` / `index` (PG accepts as ident) must
     /// NOT be mistaken for the KEY constraint shape. We disambig
-    /// by requiring the keyword to be followed by either `(` or
-    /// `<ident> (`.
+    /// by requiring the keyword to be followed by either `(` or `<ident> (`.
     fn peek_mysql_inline_key_start(&self) -> bool {
         let cur = self.peek();
         // Shapes:

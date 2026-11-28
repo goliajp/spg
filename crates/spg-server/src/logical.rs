@@ -6,8 +6,7 @@
 //! as autocommit writes: a transaction the publisher rolled back was
 //! applied there anyway (measured: the publisher held `2 3 99`, the
 //! subscriber `1 2 3 99`). Session settings were filtered out the same
-//! way, so a statement that relied on its session's `search_path` ran in
-//! the subscriber's.
+//! way, so a statement that relied on its session's `search_path` ran in the subscriber's.
 //!
 //! The decoder here reads the log the way recovery does — by session and
 //! transaction (`wal_session`) — and hands on UNITS: an autocommit
@@ -34,8 +33,7 @@ use crate::wal_session::{
     WAL_V3_TYPE_SESSION_OPEN, WAL_V3_TYPE_TARGET,
 };
 
-/// A session's transaction being collected: the records to send if it
-/// commits.
+/// A session's transaction being collected: the records to send if it commits.
 #[derive(Default)]
 struct OpenTx {
     records: Vec<u8>,
@@ -283,7 +281,9 @@ impl LogicalDecoder {
                 self.images.clear();
                 self.sent_images.clear();
             }
-            Some(crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS) => self.prefix.extend_from_slice(raw),
+            Some(
+                crate::wal::WAL_V3_TYPE_VOLATILE_INPUTS | crate::wal::WAL_V3_TYPE_COMMIT_LIMIT,
+            ) => self.prefix.extend_from_slice(raw),
             Some(WAL_V3_TYPE_TARGET) => {
                 self.target = Some(
                     core::str::from_utf8(rec.payload)

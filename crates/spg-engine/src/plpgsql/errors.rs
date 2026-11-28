@@ -56,10 +56,9 @@ pub(crate) fn into_eval_error(e: TriggerError) -> EvalError {
     }
 }
 
-/// The error a function call answers when a query of its body failed with
-/// `e`: its SQLSTATE and message, without a position, which would point
-/// into the body rather than the caller's statement. A write the body
-/// reached passes through, for the caller to run it.
+/// The error a function call answers when a query of its body failed with `e`: its SQLSTATE and
+/// message, without a position, which would point into the body rather than the caller's statement.
+/// A write the body reached passes through, for the caller to run it.
 pub(crate) fn engine_to_eval(e: EngineError) -> EvalError {
     match e {
         EngineError::Eval(inner @ EvalError::WritingCall { .. }) => inner,
@@ -75,20 +74,21 @@ pub(crate) fn embedded_kind(stmt: &spg_sql::ast::Statement) -> &'static str {
     use spg_sql::ast::Statement as S;
     match stmt {
         S::Call { .. } => "CALL",
-        S::Commit => "COMMIT",
-        S::Rollback => "ROLLBACK",
+        S::Commit | S::CommitAndChain => "COMMIT",
+        S::Rollback | S::RollbackAndChain => "ROLLBACK",
         _ => "SQL statement",
     }
 }
 
-/// PG's refusal of a transaction command a body runs. A COMMIT or ROLLBACK
-/// is refused as from a function called inside a transaction.
+/// PG's refusal of a transaction command a body runs; a `live` body's
+/// COMMIT or ROLLBACK is the engine's to judge.
 pub(crate) fn refused_transaction_command(
     stmt: &spg_sql::ast::Statement,
+    live: bool,
 ) -> Option<(&'static str, &'static str)> {
     use spg_sql::ast::Statement as S;
     match stmt {
-        S::Commit | S::Rollback => Some(("2D000", "invalid transaction termination")),
+        S::Commit | S::Rollback if !live => Some(("2D000", "invalid transaction termination")),
         S::Begin(_) | S::Savepoint(_) | S::ReleaseSavepoint(_) | S::RollbackToSavepoint(_) => {
             Some(("0A000", "unsupported transaction command in PL/pgSQL"))
         }
@@ -158,8 +158,7 @@ pub(crate) fn single_return_frame(def: &spg_storage::FunctionDef, e: EvalError) 
     with_frame(e, &trace)
 }
 
-/// The CONTEXT lines of the routines a body's failure came up through,
-/// innermost first.
+/// The CONTEXT lines of the routines a body's failure came up through, innermost first.
 pub(crate) fn inner_context(e: &TriggerError) -> Option<alloc::string::String> {
     match e {
         TriggerError::EvalFailed { cause, .. } => split_context(cause.clone()).1,
@@ -185,11 +184,12 @@ fn internal_position(code: &str, main: &str, query: &str) -> Option<usize> {
             identifier_position(query, PG, quoted.or(bare)?)
         }
         "42P01" => relation_name_position(query, PG, quoted?),
-        "42883" => identifier_position(
-            query,
-            PG,
-            main.strip_prefix("function ")?.split('(').next()?,
-        ),
+        "42883" => {
+            let called = ["function ", "procedure "]
+                .iter()
+                .find_map(|w| main.strip_prefix(w));
+            identifier_position(query, PG, called?.split('(').next()?)
+        }
         // a reference written bare: not a qualified one's column, an alias,
         // a name in an INSERT's column list or a column an UPDATE sets
         "42702" => {

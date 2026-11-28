@@ -2965,12 +2965,13 @@ pub(crate) fn log_wire_statement(
         {
             true
         }
+        // a DO or CALL that failed after a COMMIT keeps what it committed
+        Err(_) if engine.routine_commits_kept().is_some() => true,
         _ => return Ok(Logged::default()), // read / error — nothing to persist
     };
     // 9.2.0 — CREATE / ALTER / DROP SUBSCRIPTION start and stop a worker,
     // and only the native protocol ever asked for that: over this wire (and
-    // MySQL's) the subscription was recorded and nothing streamed until the
-    // server restarted.
+    // MySQL's) the subscription was recorded and nothing streamed until the server restarted.
     let mut logged = Logged {
         flush_to: None,
         reconcile_subscriptions: modified_catalog && names_a_subscription(sql),
@@ -3011,8 +3012,7 @@ pub(crate) fn log_wire_statement(
             crate::TxEdge::Neither => {}
         }
         // r1055 (D29) — audit BEFORE the durable append, so an audit
-        // failure means nothing persisted and the client's error
-        // tells the truth.
+        // failure means nothing persisted and the client's error tells the truth.
         if modified_catalog && state.audit_path.is_some() {
             crate::append_audit_pub(state, sql)?;
         }
@@ -3030,10 +3030,9 @@ pub(crate) fn log_wire_statement(
         // durability point; the COMMIT pays once for the whole block.
         //
         // v7.39.2 — the dialect travels with the statement; see
-        // `append_wal_dialect`. 9.2.0 — and so do its session and
-        // transaction; see `wal_session`.
+        // `append_wal_dialect`. 9.2.0 — and so do its session and transaction; see `wal_session`.
         let closes_logged = edge == crate::TxEdge::Closes && conn_state.tx_logged.load(Relaxed);
-        let records = crate::wal_session::session_records(
+        let mut records = crate::wal_session::session_records(
             state,
             conn_state.pid,
             Some(conn_state.tx_id),
@@ -3041,6 +3040,9 @@ pub(crate) fn log_wire_statement(
             open_now || closes_logged,
             sql,
         )?;
+        if let Some(k) = engine.routine_commits_kept() {
+            records.extend(crate::wal::encode_commit_limit(k)?);
+        }
         let end = crate::wal::write_wal_statement(state, &records, sql, engine.in_mysql_dialect())?;
         crate::wal_session::mark_logged(state, conn_state);
         // 9.2.0 — a transaction that logged only its BEGIN (a REPEATABLE
@@ -3213,8 +3215,7 @@ fn command_tag_with_execute_verb(sql: &str, affected: usize, execute_verb: Optio
 }
 
 /// Whole-word `INTO`, for the `SELECT … INTO` write classification
-/// above. A substring test would take `SELECT x FROM points_into` for a
-/// write.
+/// above. A substring test would take `SELECT x FROM points_into` for a write.
 fn contains_word_into(b: &[u8]) -> bool {
     let n = b.len();
     let word = |i: usize| -> bool {
@@ -3235,8 +3236,7 @@ fn contains_word_into(b: &[u8]) -> bool {
 /// tables in the engine just to make `psql` and friends not bail on
 /// connect. The patterns matched here are exact-prefix lowercased
 /// matches; anything stranger drops through to the engine, which
-/// will reject pg_catalog table names with a clear "not found"
-/// error.
+/// will reject pg_catalog table names with a clear "not found" error.
 /// v7.34.3 (select_1 SPGS hot-path) — case-insensitive byte-level
 /// `starts_with`. Replaces the previous `sql.trim().to_ascii_lowercase()`
 /// allocations that each non-canned query paid through every

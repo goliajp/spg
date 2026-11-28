@@ -1,13 +1,10 @@
-//! Statement execution + prepared-statement dispatch, split out of
-//! `lib.rs` (lib.rs split 17). The public `execute` / `execute_in` /
-//! `execute_with_cancel` entry points, the `prepare` / `prepare_cached`
-//! / `describe_prepared` / `execute_prepared` prepared-statement path,
-//! and the internal pipeline (`execute_inner_with_cancel` →
-//! `execute_stmt_with_cancel`) that pre-resolves clock / sequence /
-//! placeholder rewrites and routes each parsed Statement to its domain
-//! handler (DDL / DML / SELECT / transaction / SHOW / …). Whole
-//! `impl Engine` methods reached via the Engine type, so the public
-//! surface is unchanged; `execute_stmt_with_cancel` is pub(crate) for
+//! Statement execution + prepared-statement dispatch, split out of `lib.rs` (lib.rs split 17). The
+//! public `execute` / `execute_in` / `execute_with_cancel` entry points, the `prepare` /
+//! `prepare_cached` / `describe_prepared` / `execute_prepared` prepared-statement path, and the
+//! internal pipeline (`execute_inner_with_cancel` → `execute_stmt_with_cancel`) that pre-resolves
+//! clock / sequence / placeholder rewrites and routes each parsed Statement to its domain handler
+//! (DDL / DML / SELECT / transaction / SHOW / …). Whole `impl Engine` methods reached via the
+//! Engine type, so the public surface is unchanged; `execute_stmt_with_cancel` is pub(crate) for
 //! the plpgsql + trigger re-entry paths.
 
 use alloc::string::String;
@@ -32,13 +29,12 @@ impl Engine {
         self.execute_in_with_cancel(sql, IMPLICIT_TX, CancelToken::none())
     }
 
-    /// v7.38 (read01 P3.20) — handle a bare `SELECT set_config(name, value,
-    /// is_local)` by writing the GUC to the same session store `SET` uses
-    /// (honouring `is_local` via the transaction undo log), so set_config,
-    /// SHOW, current_setting, and pg_settings all agree. Returns `None`
-    /// (fall through to the ordinary read-only path) unless the statement is
-    /// exactly that shape — set_config buried in a FROM/WHERE/CTE, or over a
-    /// non-text name, keeps the old value-returning behaviour.
+    /// v7.38 (read01 P3.20) — handle a bare `SELECT set_config(name, value, is_local)` by writing
+    /// the GUC to the same session store `SET` uses (honouring `is_local` via the transaction undo
+    /// log), so set_config, SHOW, current_setting, and pg_settings all agree. Returns `None` (fall
+    /// through to the ordinary read-only path) unless the statement is exactly that shape —
+    /// set_config buried in a FROM/WHERE/CTE, or over a non-text name, keeps the old
+    /// value-returning behaviour.
     fn try_exec_set_config(
         &mut self,
         s: &spg_sql::ast::SelectStatement,
@@ -110,11 +106,10 @@ impl Engine {
         self.execute_in_with_cancel(sql, tx_id, CancelToken::none())
     }
 
-    /// v4.41.1 write path with cooperative cancellation + explicit TX
-    /// scope. Sets `self.current_tx` for the duration of the call so
-    /// every `exec_*` helper transparently sees its TX's shadow
-    /// catalog and savepoint stack; restores on exit so the field is
-    /// only valid mid-call (no leakage across calls).
+    /// v4.41.1 write path with cooperative cancellation + explicit TX scope. Sets `self.current_tx`
+    /// for the duration of the call so every `exec_*` helper transparently sees its TX's shadow
+    /// catalog and savepoint stack; restores on exit so the field is only valid mid-call (no
+    /// leakage across calls).
     pub fn execute_in_with_cancel(
         &mut self,
         sql: &str,
@@ -240,11 +235,10 @@ impl Engine {
         result
     }
 
-    /// Parse and pre-process a SQL string once, for
-    /// [`Engine::execute_prepared`] to run again: ORDER BY positions are
-    /// resolved, `$N` placeholders stay for each call to fill, and clock
-    /// calls stay so the statement reads the clock when it runs.
-    /// Pgwire's `Parse` (P) message lands here.
+    /// Parse and pre-process a SQL string once, for [`Engine::execute_prepared`] to run again:
+    /// ORDER BY positions are resolved, `$N` placeholders stay for each call to fill, and clock
+    /// calls stay so the statement reads the clock when it runs. Pgwire's `Parse` (P) message lands
+    /// here.
     pub fn prepare(&self, sql: &str) -> Result<Statement, ParseError> {
         self.prepare_noting(sql).map(|(stmt, _)| stmt)
     }
@@ -268,10 +262,9 @@ impl Engine {
     }
 
     /// 9.2.0 — whether the statement just run was a COMMIT that its
-    /// aborted transaction turned into a ROLLBACK. A host that logs
-    /// statements must log it as ROLLBACK: the statement that failed was
-    /// never logged, so a replay of `COMMIT` would commit the transaction
-    /// the live server rolled back (measured: 0 rows live, 1 after a restart).
+    /// aborted transaction turned into a ROLLBACK. A host that logs statements must log it as
+    /// ROLLBACK: the statement that failed was never logged, so a replay of `COMMIT` would commit
+    /// the transaction the live server rolled back (measured: 0 rows live, 1 after a restart).
     #[must_use]
     pub const fn statement_ran_as_rollback(&self) -> bool {
         self.ran_as_rollback
@@ -1618,6 +1611,11 @@ impl Engine {
         stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        if self.sess().routine_depth > 0
+            && let Some(r) = self.routine_tx_statement(&stmt)
+        {
+            return r;
+        }
         let chained = matches!(stmt, Statement::CommitAndChain);
         if chained || matches!(stmt, Statement::RollbackAndChain) {
             return self.end_and_chain(chained, cancel);
@@ -1796,6 +1794,7 @@ impl Engine {
                     | Statement::ResetParameter(_)
             ))
         .then(|| self.world.catalog.clone());
+        self.routine_tx_open(&stmt, undo.as_ref());
         // 9.2.0 — the locking clauses inside subqueries; see
         // `lock_nested_subqueries`. Inside the statement, so a NOWAIT
         // refusal or a lock wait is this statement's outcome like the top level's.
@@ -1804,6 +1803,7 @@ impl Engine {
             Err(e) => Err(e),
         };
         self.lock_skip_rows.clear();
+        let (result, undo) = self.routine_tx_close(result, undo);
         if result.is_err()
             && let Some(before) = undo
         {
