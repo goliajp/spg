@@ -412,6 +412,7 @@ mod e2e_folded_pattern_seeks_920;
 mod e2e_format_minmax_round611;
 mod e2e_format_type;
 mod e2e_from_clause_placeholder_v7408;
+mod e2e_from_function_scope_920;
 mod e2e_from_values;
 mod e2e_fromless_aggregate_round106;
 mod e2e_fts_catalogs_round650;

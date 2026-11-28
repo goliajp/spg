@@ -31,7 +31,7 @@ impl Engine {
         // PASSING variables → a single JsonValue object the jsonpath
         // engine reads `$name` from.
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
-        let ctx = EvalContext::new(&empty_schema, None);
+        let ctx = EvalContext::new(&empty_schema, None).with_catalog(self.active_catalog());
         let dummy = Row::new(alloc::vec::Vec::new());
         let vars: Option<crate::json::JsonValue> = if jt.passing.is_empty() {
             None
@@ -189,7 +189,7 @@ impl Engine {
             return Ok(Value::Bool(!matches.is_empty()));
         }
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
-        let ctx = EvalContext::new(&empty_schema, None);
+        let ctx = EvalContext::new(&empty_schema, None).with_catalog(self.active_catalog());
         let dummy = Row::new(alloc::vec::Vec::new());
         let default_of = |b: &B| -> Result<Option<Value<'static>>, EngineError> {
             match b {

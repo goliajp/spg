@@ -114,24 +114,15 @@ pub(crate) fn inner_scope_column_names(
             }
             return true;
         }
-        // 7.38.1 S5.1 — a FROM-position table function's output
-        // columns ARE knowable: the explicit alias column list wins,
-        // and the builtins with a fixed shape publish it (pg_dump's
-        // per-attribute pass needs `option_name` recognised as INNER
-        // so the bare outer `attfdwoptions` next to it gets spliced).
-        if let Some(call) = &t.table_fn_call {
-            if !t.unnest_column_aliases.is_empty() {
-                for c in &t.unnest_column_aliases {
-                    names.insert(c.clone());
-                }
-                return true;
-            }
-            if call.0.eq_ignore_ascii_case("pg_options_to_table") {
-                names.insert("option_name".into());
-                names.insert("option_value".into());
-                return true;
-            }
-            return false;
+        // a FROM-position table function's columns: its alias list, else
+        // the fixed shape a builtin publishes (`json_each_text(…)` is `key`
+        // and `value`, so a bare outer `a` beside them is spliced)
+        if t.table_fn_call.is_some() || t.jsonb_each_text_arg.is_some() {
+            let Some(cols) = crate::table_fn_shape::item_columns(t) else {
+                return false;
+            };
+            names.extend(cols);
+            return true;
         }
         // `unnest(…)` / `generate_series(…)` publish their column list, else
         // one column named by the alias, else by the function

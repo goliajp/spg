@@ -241,6 +241,7 @@ impl Engine {
             | T::AlterColumnSetDefault { column: c, .. }
             | T::AlterColumnDropDefault { column: c }
             | T::AlterColumnSetStorage { column: c, .. }
+            | T::AlterColumnSetStatistics { column: c, .. }
             | T::AlterColumnSetNotNull { column: c, .. } => {
                 has(c).then(|| Step::Run(Box::new(target.clone())))
             }
@@ -268,9 +269,8 @@ impl Engine {
         })
     }
 
-    /// After `ALTER TABLE ONLY`: a child keeps the NOT NULL or CHECK the
-    /// parent dropped, as its own once no other parent passes it down
-    /// (PG leaves one another parent still passes as inherited).
+    /// After `ALTER TABLE ONLY`: a child keeps the NOT NULL or CHECK the parent dropped as its own,
+    /// once no other parent passes it down; while another parent does, it stays inherited.
     fn children_keep(&mut self, children: &[String], target: &T) {
         for child in children {
             let cat = self.active_catalog();

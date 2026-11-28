@@ -5093,7 +5093,7 @@ impl Engine {
             .expect("caller guards jsonb_each_text_arg.is_some()");
         let value_ty = crate::each_table::value_type(each_fn).unwrap_or(DataType::Json);
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
-        let ctx = EvalContext::new(&empty_schema, None);
+        let ctx = self.ev_ctx(&empty_schema, None);
         let dummy_row = Row::new(alloc::vec::Vec::new());
         let typed = crate::eval::hstore_untyped::typed_args(
             each_fn,
