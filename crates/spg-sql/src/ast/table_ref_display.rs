@@ -37,7 +37,9 @@ impl fmt::Display for TableRef {
             }
             f.write_str(" COLUMNS (")?;
             fmt_json_table_columns(f, &jt.columns)?;
-            f.write_str("))")?;
+            f.write_str(")")?;
+            super::json_table::fmt_behavior(f, &jt.on_error, "ERROR")?;
+            f.write_str(")")?;
             if let Some(a) = &self.alias {
                 write!(f, " AS {}", quote_ident(a))?;
             }

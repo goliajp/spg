@@ -741,6 +741,7 @@ mod grant_tail;
 mod index_keys;
 mod interval_qualifier;
 mod json_table;
+mod json_table_columns;
 mod language;
 mod large_objects;
 mod nested_joins;
@@ -1092,12 +1093,11 @@ impl Parser {
         t
     }
 
-    /// v7.39 (round 340, V56) — the index of the token `advance()` just
-    /// returned. It was computed as `pos - 1`, which is wrong at both
-    /// ends: `advance()` parks on the final Eof rather than running off
-    /// the end (so `SELECT * FROM` named `FROM` where PG says `at end of
-    /// input`), and after backtracking `pos` is no longer one past the
-    /// token that failed. Recorded by `advance()` itself instead.
+    /// v7.39 (round 340, V56) — the index of the token `advance()` just returned. It was computed
+    /// as `pos - 1`, which is wrong at both ends: `advance()` parks on the final Eof rather than
+    /// running off the end (so `SELECT * FROM` named `FROM` where PG says `at end of input`), and
+    /// after backtracking `pos` is no longer one past the token that failed. Recorded by
+    /// `advance()` itself instead.
     const fn consumed_pos(&self) -> usize {
         self.last_consumed
     }

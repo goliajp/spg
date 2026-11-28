@@ -56,6 +56,8 @@ impl fmt::Display for ColumnTypeName {
             Self::TsVector => f.write_str("TSVECTOR"),
             Self::TsQuery => f.write_str("TSQUERY"),
             Self::Uuid => f.write_str("UUID"),
+            // a bare NUMERIC is held with precision 0, which no written type has
+            Self::Numeric(0, _) => f.write_str("NUMERIC"),
             Self::Numeric(p, s) => {
                 if *s == 0 {
                     write!(f, "NUMERIC({p})")

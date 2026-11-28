@@ -33,6 +33,9 @@ impl Engine {
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
         let ctx = EvalContext::new(&empty_schema, None).with_catalog(self.active_catalog());
         let dummy = Row::new(alloc::vec::Vec::new());
+        if outer_doc.is_none() {
+            crate::sqljson::check_column_defaults(&jt.columns, &dummy, &ctx)?;
+        }
         let vars: Option<crate::json::JsonValue> = if jt.passing.is_empty() {
             None
         } else {
@@ -66,8 +69,15 @@ impl Engine {
             }
         };
 
-        let items = crate::json::jsonpath::table_path(root, &jt.row_path, vars.as_ref())
-            .map_err(EngineError::Eval)?;
+        // a path error is no rows, unless the table says ERROR ON ERROR
+        let found = crate::json::jsonpath::sqljson_items(root, &jt.row_path, vars.as_ref());
+        let items = match found.map_err(EngineError::Eval)? {
+            Ok(items) => items,
+            Err(e) if jt.on_error == spg_sql::ast::JsonTableOnBehavior::Error => {
+                return Err(EngineError::Eval(e));
+            }
+            Err(_) => return Ok((alloc::vec::Vec::new(), schema)),
+        };
         let mut rows: alloc::vec::Vec<Row<'static>> = alloc::vec::Vec::new();
         for (idx, item) in items.iter().enumerate() {
             self.json_table_emit_item(jt, item, idx, vars.as_ref(), &mut rows)?;
@@ -112,6 +122,7 @@ impl Engine {
                         row_path: path.clone(),
                         columns: columns.clone(),
                         passing: alloc::vec::Vec::new(),
+                        on_error: jt.on_error.clone(),
                     };
                     let (nrows, nschema) = self.json_table_rows(&sub, Some(item))?;
                     nested_widths.push(nschema.len());
@@ -160,81 +171,25 @@ impl Engine {
         Ok(())
     }
 
-    /// v7.39 (round 205) — evaluate one Regular column against a row
-    /// item: EXISTS → bool; else path → at most one value, coerced to
-    /// the declared type with ON EMPTY / ON ERROR / DEFAULT behaviour.
+    /// One Regular column's value over the row item `item`, read as the
+    /// SQL/JSON call its kind stands for.
     fn json_table_column_value(
         &self,
         col: &spg_sql::ast::JsonTableColumn,
         item: &crate::json::JsonValue,
         vars: Option<&crate::json::JsonValue>,
     ) -> Result<Value<'static>, EngineError> {
-        use spg_sql::ast::{JsonTableColumn as C, JsonTableOnBehavior as B};
-        let C::Regular {
-            name,
-            ty,
-            path,
-            exists,
-            format_json,
-            wrapper,
-            on_empty,
-            on_error,
-        } = col
+        let (Some(spec), spg_sql::ast::JsonTableColumn::Regular { path, .. }) =
+            (crate::sqljson::ColumnSpec::of(col), col)
         else {
             unreachable!("caller guards Regular");
         };
-        let matches =
-            crate::json::jsonpath::table_path(item, path, vars).map_err(EngineError::Eval)?;
-        if *exists {
-            return Ok(Value::Bool(!matches.is_empty()));
-        }
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
         let ctx = EvalContext::new(&empty_schema, None).with_catalog(self.active_catalog());
         let dummy = Row::new(alloc::vec::Vec::new());
-        let default_of = |b: &B| -> Result<Option<Value<'static>>, EngineError> {
-            match b {
-                B::Null => Ok(Some(Value::Null)),
-                B::Error => Ok(None),
-                B::Default(e) => Ok(Some(
-                    eval::eval_expr(e, &dummy, &ctx).map_err(EngineError::Eval)?,
-                )),
-            }
-        };
-        // Empty match set → ON EMPTY.
-        if matches.is_empty() {
-            return match default_of(on_empty)? {
-                Some(v) => coerce_json_table_default(v, *ty, name),
-                None => Err(EngineError::Unsupported(alloc::format!(
-                    "no SQL/JSON item found for JSON_TABLE column {name:?}"
-                ))),
-            };
-        }
-        let first = &matches[0];
-        // FORMAT JSON: return the PG-canonical json representation.
-        // WITH WRAPPER wraps the whole match SET in an array (even a
-        // single scalar → `[5]`); without it, the single match's json.
-        if *format_json {
-            let text = if *wrapper {
-                crate::json::JsonValue::Array(matches.clone()).canonical_json_text()
-            } else {
-                first.canonical_json_text()
-            };
-            return Ok(Value::Json(alloc::borrow::Cow::Owned(text)));
-        }
-        if first.is_json_null() {
-            return Ok(Value::Null);
-        }
-        // Coerce the scalar text to the declared type; on failure → ON
-        // ERROR (default NULL, DEFAULT expr, or raise).
-        let dt = crate::conversions::column_type_to_data_type(*ty);
-        let scalar = Value::Text(alloc::borrow::Cow::Owned(first.scalar_text()));
-        match crate::conversions::coerce_value(scalar, dt, name, 0) {
-            Ok(v) => Ok(v),
-            Err(e) => match default_of(on_error)? {
-                Some(v) => coerce_json_table_default(v, *ty, name),
-                None => Err(e),
-            },
-        }
+        let items =
+            crate::json::jsonpath::sqljson_items(item, path, vars).map_err(EngineError::Eval)?;
+        spec.value(items, &dummy, &ctx).map_err(EngineError::Eval)
     }
 }
 
@@ -257,35 +212,14 @@ fn json_table_schema(cols: &[spg_sql::ast::JsonTableColumn]) -> alloc::vec::Vec<
             C::Ordinality { name } => {
                 out.push(ColumnSchema::new(name.clone(), DataType::BigInt, false));
             }
-            C::Regular {
-                name, ty, exists, ..
-            } => {
-                let dt = if *exists {
-                    DataType::Bool
-                } else {
-                    crate::conversions::column_type_to_data_type(*ty)
-                };
+            C::Regular { name, ty, .. } => {
+                let dt = crate::conversions::column_type_to_data_type(*ty);
                 out.push(ColumnSchema::new(name.clone(), dt, true));
             }
             C::Nested { columns, .. } => out.extend(json_table_schema(columns)),
         }
     }
     out
-}
-
-/// v7.39 (round 205) — coerce a DEFAULT / literal value to a
-/// JSON_TABLE column's declared type (the DEFAULT expr may be a
-/// string literal like `'none'` that must land as the column type).
-fn coerce_json_table_default(
-    v: Value<'static>,
-    ty: spg_sql::ast::ColumnTypeName,
-    name: &str,
-) -> Result<Value<'static>, EngineError> {
-    if v.is_null() {
-        return Ok(Value::Null);
-    }
-    let dt = crate::conversions::column_type_to_data_type(ty);
-    crate::conversions::coerce_value(v, dt, name, 0)
 }
 
 /// v7.39 (round 205) — a runtime Value → JsonValue for PASSING vars.

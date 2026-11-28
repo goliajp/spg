@@ -43,7 +43,7 @@ fn default_top_ok(e: &Expr) -> bool {
 
 /// A behavior as written: its keyword, for DEFAULT its expression, and
 /// the token it starts at.
-type Behavior = (&'static str, Expr, usize);
+pub(super) type Behavior = (&'static str, Expr, usize);
 
 impl Parser {
     /// A SQL/JSON query call, its `(` read; `None` where `lower` is not one.
@@ -128,7 +128,7 @@ impl Parser {
         Ok(())
     }
 
-    fn sqljson_wrapper_and_quotes(
+    pub(super) fn sqljson_wrapper_and_quotes(
         &mut self,
         call_at: usize,
     ) -> Result<(&'static str, &'static str), ParseError> {
@@ -174,7 +174,7 @@ impl Parser {
     }
 
     /// One behavior keyword, `None` where none is written.
-    fn sqljson_behavior(&mut self) -> Result<Option<Behavior>, ParseError> {
+    pub(super) fn sqljson_behavior(&mut self) -> Result<Option<Behavior>, ParseError> {
         let at = self.pos;
         let kw = match self.peek() {
             Token::Null => "null",

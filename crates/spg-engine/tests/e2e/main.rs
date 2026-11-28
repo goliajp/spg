@@ -555,6 +555,7 @@ mod e2e_json_field_fns;
 mod e2e_json_no_ordering_920;
 mod e2e_json_object;
 mod e2e_json_object_text;
+mod e2e_json_table_columns_920;
 mod e2e_json_table_format_round206;
 mod e2e_json_table_nested_round207;
 mod e2e_json_table_positions_920;

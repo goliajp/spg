@@ -58,7 +58,7 @@ pub use event_trigger::{
 };
 pub use grant_scope::AllInSchemaKind;
 use json_table::fmt_json_table_columns;
-pub use json_table::{JsonTable, JsonTableColumn, JsonTableOnBehavior};
+pub use json_table::{JsonTable, JsonTableColumn, JsonTableOnBehavior, JsonWrapper};
 pub use maintain::{MaintainKind, MaintainedRelation};
 pub use objects::TsMapping;
 pub use operator::{
@@ -1744,16 +1744,14 @@ pub struct ExplainStatement {
     /// tree, the engine emits one suggestion line per column referenced in the query's WHERE / JOIN
     /// that has no covering index on the owning table.
     pub suggest: bool,
-    /// v7.37.7 — `EXPLAIN (COSTS OFF) <SELECT>` strips wall-clock
-    /// `elapsed=…us` annotations from the Total line (and any
-    /// future cost-bearing lines). PG-standard option used by
-    /// regression suites and diff-friendly EXPLAIN output. When
-    /// `true`, takes precedence over the per-session `SPG_TEST_EXPLAIN_NO_COSTS` GUC.
+    /// v7.37.7 — `EXPLAIN (COSTS OFF) <SELECT>` strips wall-clock `elapsed=…us` annotations from
+    /// the Total line (and any future cost-bearing lines). PG-standard option used by regression
+    /// suites and diff-friendly EXPLAIN output. When `true`, takes precedence over the per-session
+    /// `SPG_TEST_EXPLAIN_NO_COSTS` GUC.
     pub costs_off: bool,
-    /// v7.37.22 (22.7) — `EXPLAIN (BUFFERS) <SELECT>`. PG-standard
-    /// option that surfaces hot/cold/shared block counters. SPG's
-    /// hot-tier scan path counts examined rows; the BUFFERS option
-    /// makes that an explicit per-operator annotation.
+    /// v7.37.22 (22.7) — `EXPLAIN (BUFFERS) <SELECT>`. PG-standard option that surfaces
+    /// hot/cold/shared block counters. SPG's hot-tier scan path counts examined rows; the BUFFERS
+    /// option makes that an explicit per-operator annotation.
     pub buffers: bool,
     /// `EXPLAIN (TIMING [ON|OFF]) <SELECT>`. PG uses this to disable per-operator timing while
     /// still emitting actual-row counts (cheaper than ANALYZE). Default when EXPLAIN ANALYZE is
@@ -4508,6 +4506,7 @@ impl TableRef {
                 row_path: _,
                 columns: _,
                 passing,
+                on_error: _,
             } = jt.as_mut();
             visit(FromSlot::Expr(doc))?;
             for (_, e) in passing.iter_mut() {
@@ -4588,6 +4587,7 @@ impl TableRef {
                 row_path: _,
                 columns: _,
                 passing,
+                on_error: _,
             } = jt.as_ref();
             visit(FromSlotRef::Expr(doc))?;
             for (_, e) in passing {

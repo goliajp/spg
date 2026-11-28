@@ -8,20 +8,11 @@
 
 use super::xml_table::{Style, deparse, qualify, type_name, typed};
 use super::*;
-use spg_sql::ast::{
-    CastTarget, ColumnTypeName, Expr, JsonTableColumn, JsonTableOnBehavior, TableRef,
-};
+use spg_sql::ast::{CastTarget, Expr, JsonTableColumn, JsonTableOnBehavior, TableRef};
 
 fn jsonpath(p: &str) -> String {
     let canonical = crate::json::jsonpath::canonical(p).unwrap_or_else(|_| String::from(p));
     alloc::format!("'{}'", canonical.replace('\'', "''"))
-}
-
-fn cast_target(ty: &ColumnTypeName) -> CastTarget {
-    match spg_sql::parser::parse_expression(&alloc::format!("NULL::{ty}")) {
-        Ok(Expr::Cast { target, .. }) => target,
-        _ => CastTarget::Text,
-    }
 }
 
 fn is_json(name: &str) -> bool {
@@ -72,6 +63,9 @@ pub(super) fn json_table_text(
     }
     let mut paths = 0;
     columns(&mut out, &jt.columns, 12, &mut paths, st);
+    if jt.on_error == JsonTableOnBehavior::Error {
+        out.push_str(" ERROR ON ERROR");
+    }
     out.push_str("\n        )");
     if let Some(a) = &item.alias {
         out.push(' ');
@@ -120,37 +114,44 @@ fn columns(
             }
             JsonTableColumn::Regular {
                 name,
-                ty,
                 path,
                 exists,
-                format_json,
-                wrapper,
                 on_empty,
                 on_error,
+                ..
             } => {
-                let target = cast_target(ty);
-                let shown = type_name(&target, st);
+                let spec = crate::sqljson::ColumnSpec::of(c).expect("a regular column");
+                let shown = type_name(&spec.target, st);
                 let mut s = alloc::format!("{} {shown}", spg_sql::keywords::quote(name));
-                let query = !*exists && (*format_json || *wrapper || is_json(&shown));
-                if query && !is_json(&shown) {
+                let query = !*exists && spec.formatted;
+                if query && !is_json(&shown) && !shown.ends_with(']') {
                     s.push_str(" FORMAT JSON");
                 }
                 s.push_str(if *exists { " EXISTS PATH " } else { " PATH " });
                 s.push_str(&jsonpath(path));
                 if query {
-                    s.push_str(if *wrapper {
-                        " WITH UNCONDITIONAL WRAPPER KEEP QUOTES"
+                    s.push_str(match spec.wrapper {
+                        "conditional" => " WITH CONDITIONAL WRAPPER",
+                        "unconditional" => " WITH UNCONDITIONAL WRAPPER",
+                        _ => " WITHOUT WRAPPER",
+                    });
+                    s.push_str(if spec.omit_quotes {
+                        " OMIT QUOTES"
                     } else {
-                        " WITHOUT WRAPPER KEEP QUOTES"
+                        " KEEP QUOTES"
                     });
                 }
                 for (b, on) in [(on_empty, "EMPTY"), (on_error, "ERROR")] {
                     match b {
                         JsonTableOnBehavior::Null => {}
-                        JsonTableOnBehavior::Error => s.push_str(&alloc::format!(" ERROR ON {on}")),
+                        JsonTableOnBehavior::False if *exists => {}
                         JsonTableOnBehavior::Default(d) => {
-                            let d = deparse(&typed(d, &target), st);
+                            let d = deparse(&typed(d, &spec.target), st);
                             s.push_str(&alloc::format!(" DEFAULT {d} ON {on}"));
+                        }
+                        other => {
+                            let kw = other.keyword().unwrap_or("");
+                            s.push_str(&alloc::format!(" {kw} ON {on}"));
                         }
                     }
                 }
