@@ -98,7 +98,7 @@ fn any_over_indkey_is_the_query_every_schema_tool_writes() {
     let n = one(
         &mut e,
         "SELECT count(*) FROM pg_attribute a JOIN pg_index i ON i.indrelid = a.attrelid \
-         WHERE a.attnum = ANY (i.indkey)",
+         WHERE a.attnum = ANY (i.indkey) AND i.indrelid >= 16384",
     );
     // Three: `a` under the primary key's index, and `b` and `c` under
     // cv_bc. What matters is that it answers at all.

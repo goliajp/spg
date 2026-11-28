@@ -229,10 +229,9 @@ pub struct EvalContext<'a> {
     /// `current_setting('app.foo')` reads custom settings; `None` with no
     /// session, unknown names then falling through to PG's defaults.
     pub session_gucs: Option<&'a alloc::collections::BTreeMap<String, String>>,
-    /// v7.39 (read01 round 58) — the engine's role store, so
-    /// `has_table_privilege('bob', …)` can expand bob's role MEMBERSHIPS (a
-    /// grant to a group role answers `true` for its inheriting members). `None`
-    /// in a context with no engine behind it — the role then stands alone.
+    /// v7.39 (read01 round 58) — the engine's role store, so `has_table_privilege('bob', …)` can
+    /// expand bob's role MEMBERSHIPS (a grant to a group role answers `true` for its inheriting
+    /// members). `None` in a context with no engine behind it — the role then stands alone.
     pub users: Option<&'a crate::users::UserStore>,
     /// How deep we are inside user-defined function bodies, which bounds a
     /// function that calls itself before it blows the stack.
@@ -905,10 +904,9 @@ impl core::fmt::Display for EvalError {
     }
 }
 
-/// v7.38 (read01 P3.25) — native-stack budget below the outermost
-/// `eval_expr` frame. Native stacks are typically 2–8 MB; 768 KiB leaves
-/// generous headroom while still permitting PG-class nesting depth (in a
-/// release build ~hundreds-to-thousands of frames fit under this).
+/// v7.38 (read01 P3.25) — native-stack budget below the outermost `eval_expr` frame. Native stacks
+/// are typically 2–8 MB; 768 KiB leaves generous headroom while still permitting PG-class nesting
+/// depth (in a release build ~hundreds-to-thousands of frames fit under this).
 const MAX_EVAL_STACK_BYTES: usize = 768 * 1024;
 
 /// Address of a local in the current frame — a portable stand-in for the
@@ -1297,18 +1295,16 @@ fn text_as_temporal(t: &str) -> Option<Value<'static>> {
         .or_else(|| parse_date_literal(t).map(Value::Date))
 }
 
-/// v7.39 (round 620) — an unadorned string literal, which is what PG calls
-/// `unknown`: a value whose type the context gets to choose. `''::TEXT` is
-/// not one, and neither is a text column.
+/// v7.39 (round 620) — an unadorned string literal, which is what PG calls `unknown`: a value whose
+/// type the context gets to choose. `''::TEXT` is not one, and neither is a text column.
 pub(crate) fn is_unknown_string_literal(e: &Expr) -> bool {
     matches!(e, Expr::Literal(spg_sql::ast::Literal::String(_)))
 }
 
-/// v7.39 (round 620) — resolve such a literal to boolean, which is what a
-/// boolean connective asks of it. An unparseable one is PG's input-syntax
-/// error (22P02), not a type complaint: `'a' AND true` says
-/// `invalid input syntax for type boolean: "a"`, exactly as `'a'::BOOLEAN`
-/// does — same failure, same words, because it is the same coercion.
+/// v7.39 (round 620) — resolve such a literal to boolean, which is what a boolean connective asks
+/// of it. An unparseable one is PG's input-syntax error (22P02), not a type complaint: `'a' AND
+/// true` says `invalid input syntax for type boolean: "a"`, exactly as `'a'::BOOLEAN` does — same
+/// failure, same words, because it is the same coercion.
 #[inline(never)]
 fn coerce_unknown_literal_to_bool(e: &Expr) -> Result<Value<'static>, EvalError> {
     let Expr::Literal(spg_sql::ast::Literal::String(s)) = e else {
@@ -1408,10 +1404,9 @@ fn eval_mysql_connective(
     apply_mysql_connective(op, l, r)
 }
 
-/// v7.39 (round 407) — apply a MySQL logical connective (`AND` / `OR` /
-/// `XOR`) to two operands already reduced to truth values (`Bool` or
-/// `Null`). AND / OR reuse the dialect-blind `apply_binary`; `XOR` is
-/// MySQL-only (no `apply_binary` arm) and computed here: NULL on either
+/// v7.39 (round 407) — apply a MySQL logical connective (`AND` / `OR` / `XOR`) to two operands
+/// already reduced to truth values (`Bool` or `Null`). AND / OR reuse the dialect-blind
+/// `apply_binary`; `XOR` is MySQL-only (no `apply_binary` arm) and computed here: NULL on either
 /// side yields NULL, otherwise the exclusive-or of the two truth values.
 pub(crate) fn apply_mysql_connective(
     op: BinOp,
@@ -1535,7 +1530,10 @@ pub(crate) fn regclass_oid_for(
         // `pg_catalog.x` arrives as the bare key and names a system relation
         let system = || {
             (!spg_sql::namespace::is_qualified(key))
-                .then(|| spg_sql::catalog_registry::catalog_relation_oid(key))
+                .then(|| {
+                    spg_sql::catalog_registry::catalog_relation_oid(key)
+                        .or_else(|| crate::system_catalog::system_relation_named(key, 11))
+                })
                 .flatten()
         };
         return crate::system_catalog::relation_oid(cat, &cat.in_this_database(key))
@@ -1560,6 +1558,7 @@ pub(crate) fn regclass_name_to_oid(cat: &spg_storage::Catalog, bare: &str) -> Op
     }
     // the one list of catalog relations, so a catalog added there resolves here too
     spg_sql::catalog_registry::catalog_relation_oid(bare)
+        .or_else(|| crate::system_catalog::system_relation_named(bare, 11))
 }
 
 /// v7.39 (round 263) — crate-visible wrapper so the write path can
@@ -1572,10 +1571,9 @@ pub(crate) fn apply_composite_cast_pub(
     apply_composite_cast_in(v, comp, cat)
 }
 
-/// v7.39 (round 264) — resolve one field's value, recursing when the
-/// field is itself a COMPOSITE. Without this a nested field kept the
-/// inner record's TEXT rendering, so `(x).inner.street` errored and
-/// `row_to_json` nested a string rather than an object.
+/// v7.39 (round 264) — resolve one field's value, recursing when the field is itself a COMPOSITE.
+/// Without this a nested field kept the inner record's TEXT rendering, so `(x).inner.street`
+/// errored and `row_to_json` nested a string rather than an object.
 fn coerce_composite_field(
     val: Value<'static>,
     fname: &str,
@@ -2052,10 +2050,9 @@ pub(crate) fn enum_ord_cmp(
     Some(pos(a)?.cmp(&pos(b)?))
 }
 
-/// v7.39 (enum order knife) — Binary-comparison hook: when either side's
-/// static type witnesses an enum and both runtime values are member labels,
-/// compare by member order (PG's enumsortorder semantics). Out-of-line to
-/// keep `eval_expr`'s recursion frame small.
+/// v7.39 (enum order knife) — Binary-comparison hook: when either side's static type witnesses an
+/// enum and both runtime values are member labels, compare by member order (PG's enumsortorder
+/// semantics). Out-of-line to keep `eval_expr`'s recursion frame small.
 #[inline(never)]
 fn enum_compare_hook(
     op: BinOp,
@@ -2084,10 +2081,9 @@ fn enum_compare_hook(
     Some(Ok(Value::Bool(b)))
 }
 
-/// A comparison's operator-not-found error when the operand at fault is an
-/// unknown string literal against a number: PG gives the literal the other
-/// side's type first, so the error is its input's (`invalid input syntax for
-/// type integer: "abc"`); a `::text` operand keeps the operator error.
+/// A comparison's operator-not-found error when the operand at fault is an unknown string literal
+/// against a number: PG gives the literal the other side's type first, so the error is its input's
+/// (`invalid input syntax for type integer: "abc"`); a `::text` operand keeps the operator error.
 #[cold]
 #[inline(never)]
 /// An ambiguous `||` refusal with its operands named as PG names them: an
@@ -2537,10 +2533,9 @@ fn eval_cast_arm(
             };
             return apply_composite_cast_typed(v, comp, ctx.catalog, &written);
         }
-        // every table names a row type: a row or a record's text casts to it
-        // field by field, a scalar does not (`1::mytable` is PG's error)
-        // `public.t` is held under the bare key, and names public's table
-        // even where a temporary one of that name is on the path
+        // every table names a row type: a row or a record's text casts to it field by field, a
+        // scalar does not (`1::mytable` is PG's error) `public.t` is held under the bare key, and
+        // names public's table even where a temporary one of that name is on the path
         let relation = if spg_sql::namespace::is_qualified(written) {
             use spg_sql::namespace::{bare_of, qualified_key, schema_of};
             let k = qualified_key(schema_of(written), bare_of(written));
@@ -2596,6 +2591,15 @@ fn eval_cast_arm(
         {
             return Ok(Value::RegClass(oid, name.into()));
         }
+        // PostgreSQL's own index or TOAST relation, pg_toast's named with its schema
+        if let Some((name, nsp)) = oid_in.and_then(crate::system_catalog::system_relation_of) {
+            let name = if nsp == 99 {
+                alloc::format!("pg_toast.{name}")
+            } else {
+                String::from(name)
+            };
+            return Ok(Value::RegClass(oid_in.unwrap_or(0), name.into()));
+        }
         if let Value::Text(s) = &v
             && s.trim() == "-"
         {
@@ -2606,6 +2610,13 @@ fn eval_cast_arm(
                 .trim()
                 .strip_prefix("information_schema.")
                 .and_then(spg_sql::catalog_registry::information_schema_relation_oid)
+        {
+            return Ok(Value::RegClass(oid, s.trim().into()));
+        }
+        // a TOAST relation, which only its schema reaches
+        if let Value::Text(s) = &v
+            && let Some(oid) = (s.trim().strip_prefix("pg_toast."))
+                .and_then(|n| crate::system_catalog::system_relation_named(n, 99))
         {
             return Ok(Value::RegClass(oid, s.trim().into()));
         }
@@ -3029,9 +3040,8 @@ fn eval_array_arm(
     }
     let mut has_text = false;
     let mut has_float = false;
-    // v7.40.0 — `Value::Real` used to land in this loop's `_ =>
-    // has_text` arm, so `ARRAY[1.5::real, 2]` came back `text[]` where
-    // PostgreSQL 18.6 answers `real[]` (measured). Only a `float8`
+    // v7.40.0 — `Value::Real` used to land in this loop's `_ => has_text` arm, so `ARRAY[1.5::real,
+    // 2]` came back `text[]` where PostgreSQL 18.6 answers `real[]` (measured). Only a `float8`
     // widens the array; `real` beside an int or a numeric stays real.
     let mut has_real = false;
     let mut has_numeric = false;
@@ -3199,9 +3209,8 @@ fn mysql_coercibility(e: &Expr) -> i32 {
     }
 }
 
-/// `pg_typeof`'s type name as the `regtype` it answers, attached here
-/// where every arm that names the type leaves; a name no catalog knows
-/// keeps its text form rather than inventing an oid.
+/// `pg_typeof`'s type name as the `regtype` it answers, attached here where every arm that names
+/// the type leaves; a name no catalog knows keeps its text form rather than inventing an oid.
 fn pg_typeof_as_regtype(
     v: Value<'static>,
     ctx: &EvalContext<'_>,
@@ -4882,9 +4891,8 @@ fn eval_field_access_arm(
     }
 }
 
-/// The type a call to a user function answers, as `pg_typeof` names it:
-/// the type it declares, which the value cannot always tell (`oid`,
-/// `varchar`, `timestamptz`, `name`).
+/// The type a call to a user function answers, as `pg_typeof` names it: the type it declares, which
+/// the value cannot always tell (`oid`, `varchar`, `timestamptz`, `name`).
 fn user_call_type(e: &Expr, ctx: &EvalContext<'_>) -> Option<alloc::string::String> {
     let (Expr::FunctionCall { name, args, .. }, Some(cat)) = (e, ctx.catalog) else {
         return None;
@@ -4899,9 +4907,8 @@ fn user_call_type(e: &Expr, ctx: &EvalContext<'_>) -> Option<alloc::string::Stri
         .map(alloc::string::String::from)
 }
 
-/// The user type named behind a field access, written as a cast
-/// (`ROW(…)::rc9`) or carried in any of the column's user-type slots; the
-/// caller asks the catalog what it is.
+/// The user type named behind a field access, written as a cast (`ROW(…)::rc9`) or carried in any
+/// of the column's user-type slots; the caller asks the catalog what it is.
 fn base_named_type<'c>(base: &'c Expr, ctx: &'c EvalContext<'_>) -> Option<&'c str> {
     match base {
         Expr::Cast {
@@ -5382,9 +5389,8 @@ pub(crate) fn widen_value_to(v: Value<'static>, common: spg_storage::DataType) -
     }
 }
 
-/// Widen `v` to the PG common type of the sibling `types`, or leave it as-is
-/// when the types don't resolve to a single widening type. See
-/// [`widen_value_to`] and [`crate::describe::common_type`].
+/// Widen `v` to the PG common type of the sibling `types`, or leave it as-is when the types don't
+/// resolve to a single widening type. See [`widen_value_to`] and [`crate::describe::common_type`].
 pub(crate) fn widen_to_common(
     v: Value<'static>,
     types: &[spg_storage::DataType],
@@ -5425,10 +5431,9 @@ pub(crate) fn value_to_text_for_array(v: &Value, style: &format::RenderStyle) ->
     }
 }
 
-/// SQL `LIKE` matcher. Wildcards are `%` (any run, possibly empty) and `_`
-/// (exactly one char). `\` escapes the next pattern char so `\%` matches a
-/// literal `%`. Matches the whole input — no implicit anchoring needed
-/// since SQL `LIKE` is always full-string. Errs on a trailing unpaired
+/// SQL `LIKE` matcher. Wildcards are `%` (any run, possibly empty) and `_` (exactly one char). `\`
+/// escapes the next pattern char so `\%` matches a literal `%`. Matches the whole input — no
+/// implicit anchoring needed since SQL `LIKE` is always full-string. Errs on a trailing unpaired
 /// escape the matcher actually reaches with text left (PG's lazy 22025).
 fn like_match(text: &str, pattern: &str) -> Result<bool, EvalError> {
     let pat: Vec<char> = pattern.chars().collect();
@@ -5578,9 +5583,8 @@ fn fn_string_to_array(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     Ok(Value::TextArray(parts))
 }
 
-/// v6.4.3 — `error_on_null(v)`. Returns `v` unchanged if non-NULL;
-/// errors otherwise. Convenience to assert NOT NULL inside an
-/// expression without wrapping it in COALESCE + raise hacks.
+/// v6.4.3 — `error_on_null(v)`. Returns `v` unchanged if non-NULL; errors otherwise. Convenience to
+/// assert NOT NULL inside an expression without wrapping it in COALESCE + raise hacks.
 fn error_on_null(args: &[Value<'_>]) -> Result<Value<'static>, EvalError> {
     if args.len() != 1 {
         return Err(EvalError::WrongArity {
@@ -5631,11 +5635,10 @@ const MONTH_ABBR: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// Howard Hinnant's `civil_from_days` — converts days since the Unix
-/// epoch back to a proleptic-Gregorian (year, month, day) triple. Stays
-/// in `eval.rs` (shared with the date SQL functions here and with
-/// `eval::strings`); the inverse `days_from_civil` lives in
-/// `eval::format`. Both keep the engine off `std` time facilities.
+/// Howard Hinnant's `civil_from_days` — converts days since the Unix epoch back to a
+/// proleptic-Gregorian (year, month, day) triple. Stays in `eval.rs` (shared with the date SQL
+/// functions here and with `eval::strings`); the inverse `days_from_civil` lives in `eval::format`.
+/// Both keep the engine off `std` time facilities.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn civil_from_days(days: i32) -> (i32, u32, u32) {
     let z = i64::from(days) + 719_468;
@@ -6178,10 +6181,9 @@ fn unify_array_elements(
     unify_construct_values("ARRAY", items, materialised)
 }
 
-/// v7.39 (round 238) — an `IN (...)` list must be comparable with its
-/// needle. Reports the operator the way PG does
-/// ("operator does not exist: integer = text"), and — like round 237 —
-/// judges only the operands whose type is genuinely known.
+/// v7.39 (round 238) — an `IN (...)` list must be comparable with its needle. Reports the operator
+/// the way PG does ("operator does not exist: integer = text"), and — like round 237 — judges only
+/// the operands whose type is genuinely known.
 fn require_in_list_comparable(
     needle: &Expr,
     list: &[Expr],
@@ -6250,10 +6252,9 @@ fn require_in_list_comparable(
     Ok(())
 }
 
-/// Branch-type resolution from declared types, for constructs whose
-/// branches must not all run: CASE takes one, and a COALESCE argument may
-/// have side effects (`nextval`). An untyped literal is converted here so a
-/// value that will not convert is reported as PG does.
+/// Branch-type resolution from declared types, for constructs whose branches must not all run: CASE
+/// takes one, and a COALESCE argument may have side effects (`nextval`). An untyped literal is
+/// converted here so a value that will not convert is reported as PG does.
 pub(crate) fn unify_branch_types_static<'e>(
     construct: &str,
     branches: impl IntoIterator<Item = &'e Expr> + Clone,
@@ -6341,10 +6342,9 @@ pub(crate) fn unify_branch_types_static<'e>(
     Ok(())
 }
 
-/// v7.39 (round 237) — the same resolution for every construct that builds
-/// one value out of several branches: ARRAY, CASE, COALESCE, GREATEST and
-/// LEAST. PG names the construct in the message ("CASE types text and
-/// integer cannot be matched"), which is why the caller passes it in.
+/// v7.39 (round 237) — the same resolution for every construct that builds one value out of several
+/// branches: ARRAY, CASE, COALESCE, GREATEST and LEAST. PG names the construct in the message
+/// ("CASE types text and integer cannot be matched"), which is why the caller passes it in.
 pub(crate) fn unify_construct_values(
     construct: &str,
     items: &[Expr],

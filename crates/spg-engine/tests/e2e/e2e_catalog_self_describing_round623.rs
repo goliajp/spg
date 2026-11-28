@@ -186,10 +186,9 @@ fn round623_pg_attribute_describes_the_catalogs() {
         // relation's shape out of the function that builds its rows so
         // the two cannot disagree.
         //
-        // PostgreSQL 18.6 answers 268 to the same query: SPG publishes
-        // a subset of the catalogs and always has, and what this pin
-        // holds is that every one it DOES publish is self-described.
-        vec!["144"]
+        // 9.2.0 — 144 to 268, PostgreSQL 18.6's own answer: its 124
+        // catalog indexes are listed now, each describing its columns.
+        vec!["268"]
     );
 }
 

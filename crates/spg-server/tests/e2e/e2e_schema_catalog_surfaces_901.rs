@@ -227,7 +227,7 @@ fn a_relation_in_a_schema_has_its_own_catalog_identity() {
     let mut cons = rows(
         &mut c,
         "SELECT conname, conrelid::regclass::text FROM pg_constraint \
-         WHERE contype = 'p' ORDER BY 2",
+         WHERE contype = 'p' AND conrelid >= 16384 ORDER BY 2",
     );
     cons.sort();
     assert_eq!(
@@ -237,7 +237,7 @@ fn a_relation_in_a_schema_has_its_own_catalog_identity() {
     assert_eq!(
         one(
             &mut c,
-            "SELECT count(DISTINCT connamespace) FROM pg_constraint WHERE contype = 'p'"
+            "SELECT count(DISTINCT connamespace) FROM pg_constraint WHERE contype = 'p' AND conrelid >= 16384"
         ),
         "2",
         "each constraint is in its own table's schema"

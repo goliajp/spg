@@ -759,10 +759,9 @@ fn date_int_coerce_positions(name: &str) -> Option<&'static [usize]> {
     })
 }
 
-/// v7.39 (round 517) — PG's packed type modifier for a type name, as
-/// `to_regtypemod` reports it: a length becomes `len + 4`, a numeric's
-/// precision and scale become `(p << 16) | s` and then `+ 4`, a type with no
-/// modifier is -1, and a name that is not a type is NULL.
+/// v7.39 (round 517) — PG's packed type modifier for a type name, as `to_regtypemod` reports it: a
+/// length becomes `len + 4`, a numeric's precision and scale become `(p << 16) | s` and then `+ 4`,
+/// a type with no modifier is -1, and a name that is not a type is NULL.
 fn type_modifier_of(spec: &str) -> Value<'static> {
     let t = spec.trim();
     let Some((base, rest)) = t.split_once('(') else {
@@ -788,9 +787,8 @@ fn type_modifier_of(spec: &str) -> Value<'static> {
     }
 }
 
-/// v7.39 (round 518) — does this oid name anything SPG carries? The
-/// visibility probes need it: PG looks the object up before answering, and
-/// answers NULL when there is nothing to look at.
+/// v7.39 (round 518) — does this oid name anything SPG carries? The visibility probes need it: PG
+/// looks the object up before answering, and answers NULL when there is nothing to look at.
 fn oid_names_something(oid: i64, ctx: &EvalContext<'_>) -> bool {
     if oid <= 0 {
         return false;
@@ -837,13 +835,11 @@ const TEXT_FIRST_ARG_FNS: &[&str] = &[
 
 /// v7.39 (round 627, S05b/F29) — `char_length` is not `length`.
 ///
-/// They share an arm here, and PG does not share the signatures: `length`
-/// takes bytea and bit strings (it counts octets / bits), `char_length`
-/// takes only the character types. SPG answered `char_length(bytea)`,
-/// `char_length(B'01')`, `char_length(varbit)` and `char_length(tsvector)`
-/// — four measured shapes PG refuses while it accepts every one of them
-/// under `length`. A deny list of what PG was measured to refuse, so the
-/// character types it does take cannot be caught by it.
+/// They share an arm here, and PG does not share the signatures: `length` takes bytea and bit
+/// strings (it counts octets / bits), `char_length` takes only the character types. SPG answered
+/// `char_length(bytea)`, `char_length(B'01')`, `char_length(varbit)` and `char_length(tsvector)` —
+/// four measured shapes PG refuses while it accepts every one of them under `length`. A deny list
+/// of what PG was measured to refuse, so the character types it does take cannot be caught by it.
 fn reject_non_character_length_arg(name: &str, args: &[Value<'_>]) -> Result<(), EvalError> {
     let Some(first) = args.first() else {
         return Ok(());
@@ -913,11 +909,10 @@ fn reject_non_text_first_arg(name: &str, args: &[Value<'_>]) -> Result<(), EvalE
 /// engine says that. What each says is in `EvalError::WrongArity`.
 /// v7.39.3 — the error for a call whose ARGUMENT COUNT no overload accepts.
 ///
-/// PostgreSQL 18.6 answers `function lower(integer) does not exist`
-/// whether the count or the types are wrong — both measured — but the
-/// MySQL wire numbers the two apart (1582 `Incorrect parameter count`
-/// against 1305 for a name it does not know), so only a COUNT raises
-/// this. A right-count call with wrong types keeps whatever error its own guard gives.
+/// PostgreSQL 18.6 answers `function lower(integer) does not exist` whether the count or the types
+/// are wrong — both measured — but the MySQL wire numbers the two apart (1582 `Incorrect parameter
+/// count` against 1305 for a name it does not know), so only a COUNT raises this. A right-count
+/// call with wrong types keeps whatever error its own guard gives.
 pub(crate) fn wrong_arity(name: &str, args: &[Value<'_>]) -> EvalError {
     EvalError::WrongArity {
         name: alloc::string::String::from(name),
@@ -949,13 +944,12 @@ pub(crate) fn arg_type_list(args: &[Value<'_>]) -> alloc::string::String {
         .join(", ")
 }
 
-/// v7.39 (round 704) — the sentence PG18 gives `substring(42 FROM 1)`:
-/// `function pg_catalog.substring(integer, integer, integer) does not
-/// exist` — the missing OVERLOAD, with the signature spelled out and the
-/// `pg_catalog` prefix its resolution adds (the same rendering `trim` →
-/// `pg_catalog.btrim` already follows). SPG's old sentence
-/// ("substring() needs text or bytea, got integer") described the same
-/// fact in its own words, which no tool matching PG's shape recognises.
+/// v7.39 (round 704) — the sentence PG18 gives `substring(42 FROM 1)`: `function
+/// pg_catalog.substring(integer, integer, integer) does not exist` — the missing OVERLOAD, with the
+/// signature spelled out and the `pg_catalog` prefix its resolution adds (the same rendering `trim`
+/// → `pg_catalog.btrim` already follows). SPG's old sentence ("substring() needs text or bytea, got
+/// integer") described the same fact in its own words, which no tool matching PG's shape
+/// recognises.
 fn substring_no_overload(args: &[Value<'_>]) -> EvalError {
     let sig: alloc::vec::Vec<alloc::string::String> = args
         .iter()
@@ -1184,10 +1178,9 @@ fn apply_builtin_arms(
                     let text = crate::eval::values::value_to_text(other);
                     Ok(Value::Int(i32::try_from(text.len()).unwrap_or(i32::MAX)))
                 }
-                // v7.39 (round 348, M3) — PG's own wording for a type it has
-                // no `length` for. SPG printed `length() needs text or
-                // bytea, got Some(Int)` — a Rust Debug of an internal
-                // shape, the same leak round 346 cleaned out of NOT.
+                // v7.39 (round 348, M3) — PG's own wording for a type it has no `length` for. SPG
+                // printed `length() needs text or bytea, got Some(Int)` — a Rust Debug of an
+                // internal shape, the same leak round 346 cleaned out of NOT.
                 other => Err(EvalError::TypeMismatch {
                     detail: alloc::format!(
                         "function {name}({}) does not exist{NO_FUNCTION_HINT}",
@@ -2573,11 +2566,10 @@ fn apply_builtin_arms(
         }
         // v7.37.17 (17.6 siblings) — jsonb_array_elements[_text] / json_array_elements[_text]
         // scalar surface: returns the array elements as a TextArray (same precedent as
-        // jsonb_object_keys). The parser rewrites the FROM-clause
-        // SRF form into `unnest(<this>(arg))`, so `SELECT * FROM
-        // jsonb_array_elements('[…]')` emits one row per element.
-        // `_text`: JSON null → SQL NULL, scalars → lexeme; plain:
-        // every element as compact JSON text.
+        // jsonb_object_keys). The parser rewrites the FROM-clause SRF form into
+        // `unnest(<this>(arg))`, so `SELECT * FROM jsonb_array_elements('[…]')` emits one row per
+        // element. `_text`: JSON null → SQL NULL, scalars → lexeme; plain: every element as compact
+        // JSON text.
         ids::jsonb_array_elements
         | ids::json_array_elements
         | ids::jsonb_array_elements_text
@@ -2681,11 +2673,9 @@ fn apply_builtin_arms(
         // / pg_backend_memory_contexts() — return NULL (no memory
         // context tree exposed today). Monitoring queries typically fall back gracefully.
         ids::pg_get_backend_memory_contexts | ids::pg_backend_memory_contexts => Ok(Value::Null),
-        // v7.37.17 (17.6 siblings) — pg_ls_dir / pg_ls_waldir /
-        // pg_read_file / pg_read_binary_file — filesystem probes.
-        // SPG doesn't expose the underlying store as PG-shaped paths;
-        // return NULL. Admin tools that call these get a NULL back
-        // instead of an "unknown function" error.
+        // v7.37.17 (17.6 siblings) — pg_ls_dir / pg_ls_waldir / pg_read_file / pg_read_binary_file
+        // — filesystem probes. SPG doesn't expose the underlying store as PG-shaped paths; return
+        // NULL. Admin tools that call these get a NULL back instead of an "unknown function" error.
         ids::pg_ls_dir
         | ids::pg_ls_waldir
         | ids::pg_ls_logdir
@@ -2694,9 +2684,8 @@ fn apply_builtin_arms(
         | ids::pg_read_file
         | ids::pg_read_binary_file
         | ids::pg_stat_file => Ok(Value::Null),
-        // pg_tablespace_location(oid) — the filesystem path of a
-        // tablespace. PG returns '' for the built-in pg_default /
-        // pg_global; SPG parse-accepts tablespaces without location
+        // pg_tablespace_location(oid) — the filesystem path of a tablespace. PG returns '' for the
+        // built-in pg_default / pg_global; SPG parse-accepts tablespaces without location
         // semantics, so '' is the honest PG-shaped answer for all.
         ids::pg_tablespace_location => match args.first() {
             Some(Value::Null) => Ok(Value::Null),
@@ -2705,11 +2694,10 @@ fn apply_builtin_arms(
         // pg_tablespace_databases(oid) — SRF of database oids in a
         // tablespace; pg_filenode_relation — filenode → regclass. NULL for the scalar surface.
         ids::pg_tablespace_databases | ids::pg_filenode_relation => Ok(Value::Null),
-        // pageinspect extension surface — raw page readers used in
-        // corruption forensics. SPG's storage is not page-organized
-        // the way PG's heap is; NULL keeps forensic runbooks
-        // parse-through (SPG's own equivalent is pg_amcheck's
-        // verify_heapam / bt_index_check which ARE real here).
+        // pageinspect extension surface — raw page readers used in corruption forensics. SPG's
+        // storage is not page-organized the way PG's heap is; NULL keeps forensic runbooks
+        // parse-through (SPG's own equivalent is pg_amcheck's verify_heapam / bt_index_check which
+        // ARE real here).
         ids::get_raw_page
         | ids::page_header
         | ids::page_checksum
@@ -13932,6 +13920,13 @@ fn apply_builtin_arms(
             let Some(cat) = ctx.catalog else {
                 return Ok(Value::Null);
             };
+            // PostgreSQL's own index: (oid [, column, pretty])
+            let column = oid_arg(args.get(1)).unwrap_or(0);
+            let pretty = matches!(args.get(2), Some(Value::Bool(true)));
+            let system = crate::system_catalog::system_index_def;
+            if let Some(def) = oid_arg(args.first()).and_then(|oid| system(oid, column, pretty)) {
+                return Ok(Value::text(def));
+            }
             // Resolve a pg_class/pg_index OID to the index name by
             // replaying synth_pg_index_raw's assignment (100000 + the
             // running index count over table_names()), so the reverse
@@ -14064,6 +14059,11 @@ fn apply_builtin_arms(
             };
             // the pretty form differs only in a CHECK body
             let pretty = matches!(args.get(1), Some(Value::Bool(true)));
+            // PostgreSQL's own catalog constraint
+            let system = crate::system_catalog::system_constraint_def;
+            if let Some(def) = oid_arg(args.first()).and_then(|oid| system(oid, pretty)) {
+                return Ok(Value::text(def));
+            }
             // a name, or an oid resolved against pg_constraint's own numbering
             let resolved: String;
             // 9.0.2 (C9) — an OID names one constraint of ONE table; the

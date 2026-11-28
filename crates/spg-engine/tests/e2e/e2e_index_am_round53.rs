@@ -61,7 +61,7 @@ fn pg_class_emits_index_rows() {
     assert_eq!(
         col(
             &mut e,
-            "SELECT relname FROM pg_class WHERE relkind='i' ORDER BY relname"
+            "SELECT relname FROM pg_class WHERE relkind='i' AND oid >= 16384 ORDER BY relname"
         ),
         vec!["gx_a", "gx_j"]
     );

@@ -204,7 +204,8 @@ fn round650_the_new_catalogs_are_reachable_every_way() {
     assert_eq!(
         rows(
             &mut e,
-            "SELECT relname FROM pg_class WHERE relname LIKE 'pg_ts%' ORDER BY relname"
+            // the catalogs themselves; their indexes are listed too
+            "SELECT relname FROM pg_class WHERE relname LIKE 'pg_ts%' AND relkind = 'r' ORDER BY relname"
         ),
         vec![
             "pg_ts_config",

@@ -275,7 +275,7 @@ fn a_check_and_a_predicate_read_as_postgresql_prints_them() {
     assert_eq!(
         col(
             &mut e,
-            "SELECT pg_get_indexdef(indexrelid) FROM pg_index ORDER BY 1"
+            "SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indexrelid >= 16384 ORDER BY 1"
         ),
         [
             "CREATE INDEX q_live ON public.q USING btree (s) WHERE active",

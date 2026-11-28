@@ -1,7 +1,6 @@
-//! SELECT execution — the window / meta-view / CTE variants and the
-//! subquery-resolution pre-pass. Lifted out of `lib.rs` (v7.32 engine
-//! modularisation). These `impl Engine` methods are dispatched from the
-//! bare-SELECT entry points and drive the non-trivial SELECT shapes.
+//! SELECT execution — the window / meta-view / CTE variants and the subquery-resolution pre-pass.
+//! Lifted out of `lib.rs` (v7.32 engine modularisation). These `impl Engine` methods are dispatched
+//! from the bare-SELECT entry points and drive the non-trivial SELECT shapes.
 
 mod call_names;
 use call_names::collect_function_calls;
@@ -53,9 +52,9 @@ use crate::{
     rewrite_window_to_columns, select_has_window, select_references_meta_view, select_refers_to,
     synth_info_key_column_usage, synth_info_referential_constraints, synth_info_routines,
     synth_info_statistics, synth_information_schema_columns, synth_information_schema_tables,
-    synth_mysql_db, synth_mysql_user, synth_pg_attribute, synth_pg_class, synth_pg_constraint,
-    synth_pg_database, synth_pg_extension, synth_pg_index_raw, synth_pg_indexes, synth_pg_operator,
-    synth_pg_proc, synth_pg_roles, synth_pg_sequence, synth_pg_settings, synth_pg_timezone_abbrevs,
+    synth_mysql_db, synth_mysql_user, synth_pg_attribute, synth_pg_class, synth_pg_database,
+    synth_pg_extension, synth_pg_index_raw, synth_pg_indexes, synth_pg_operator, synth_pg_proc,
+    synth_pg_roles, synth_pg_sequence, synth_pg_settings, synth_pg_timezone_abbrevs,
     synth_pg_timezone_names, synth_pg_trigger, synth_pg_type, synth_pg_views, topk_trim,
     try_gin_jsonb_seek, try_gin_seek, try_index_seek, try_nsw_knn, try_pk_walk_top_n,
     try_trgm_seek, value_is_bigint, value_is_integer, value_to_i64,
@@ -1214,7 +1213,8 @@ impl Engine {
                 // v7.17.0 Phase 3.P0-54 — pg_catalog.pg_constraint
                 // for FK / UNIQUE / PK / CHECK introspection.
                 "__spg_pg_constraint" => {
-                    let (schema, rows) = synth_pg_constraint(self.active_catalog());
+                    let (schema, rows) =
+                        crate::system_catalog::synth_pg_constraint_listed(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.37 U11 — pg_catalog.pg_sequence, one row per CREATE

@@ -162,7 +162,7 @@ impl Engine {
             "pg_collation" => {
                 sc::synth_pg_collation(cat, &crate::role_directory::RoleDirectory::of(self))
             }
-            "pg_constraint" => sc::synth_pg_constraint(cat),
+            "pg_constraint" => sc::synth_pg_constraint_listed(cat),
             "pg_trigger" => sc::synth_pg_trigger(cat),
             "pg_attrdef" => sc::synth_pg_attrdef(cat),
             "pg_rewrite" => sc::synth_pg_rewrite(cat),

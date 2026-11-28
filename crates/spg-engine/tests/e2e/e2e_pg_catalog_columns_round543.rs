@@ -92,7 +92,7 @@ fn round543_index_expression_and_predicate() {
         rows(
             &mut e,
             "SELECT c.relname, i.indexprs, i.indpred FROM pg_index i \
-             JOIN pg_class c ON c.oid = i.indexrelid ORDER BY c.relname"
+             JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indexrelid >= 16384 ORDER BY c.relname"
         ),
         vec![
             "ixe|(a + 1)|(b <> '')",

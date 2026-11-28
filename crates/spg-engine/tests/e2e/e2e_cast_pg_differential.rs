@@ -4649,7 +4649,8 @@ fn pg_constraint_check_and_notnull_rows() {
             // This line used to read the column as text, which is the
             // divergence it was written to catch elsewhere; the cast
             // is what PG requires and what a script has to write.
-            "SELECT contype::text||':'||count(*)::text FROM pg_constraint \
+            // the user's own: the catalogs' constraints are listed too
+            "SELECT contype::text||':'||count(*)::text FROM pg_constraint WHERE conrelid >= 16384 \
              GROUP BY contype ORDER BY contype"
         ),
         "c:1,n:2,p:1,u:1"
@@ -4657,7 +4658,7 @@ fn pg_constraint_check_and_notnull_rows() {
     assert_eq!(
         q(
             &mut e,
-            "SELECT conname FROM pg_constraint WHERE contype='n' ORDER BY conname"
+            "SELECT conname FROM pg_constraint WHERE contype='n' AND conrelid >= 16384 ORDER BY conname"
         ),
         "t_email_not_null,t_id_not_null"
     );

@@ -61,7 +61,10 @@ fn every_table_has_exactly_one_index_marked_primary() {
     // The shape their dump measures: one findable primary key per
     // table, three tables, three rows. It was two.
     let mut e = seeded();
-    let r = rows(&mut e, "SELECT count(*) FROM pg_index WHERE indisprimary");
+    let r = rows(
+        &mut e,
+        "SELECT count(*) FROM pg_index WHERE indisprimary AND indrelid >= 16384",
+    );
     assert_eq!(r[0][0], "3");
 }
 
