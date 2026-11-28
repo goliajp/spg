@@ -291,6 +291,7 @@ mod session_auth;
 mod settings_update;
 mod show;
 mod spg_admin;
+mod sqljson;
 pub mod sqlstate;
 pub mod stack_depth;
 mod statement_triggers;
@@ -920,11 +921,10 @@ struct TxState {
     /// at table granularity: the coarse end of the same idea, and what
     /// PG itself falls back to when its per-tuple lock memory runs out.
     ///
-    /// A SERIALIZABLE tx aborts at COMMIT if any table it read was
-    /// written by a transaction that committed after its snapshot —
-    /// the read/write antidependency SI cannot see. Coarse granularity
-    /// means SPG aborts some transactions PG would let through; it
-    /// never lets through one PG would abort.
+    /// A SERIALIZABLE tx aborts at COMMIT if any table it read was written by a transaction that
+    /// committed after its snapshot — the read/write antidependency SI cannot see. Coarse
+    /// granularity means SPG aborts some transactions PG would let through; it never lets through
+    /// one PG would abort.
     read_tables: alloc::collections::BTreeSet<String>,
     /// v7.39 (round 552) — was THIS transaction opened SERIALIZABLE?
     ///

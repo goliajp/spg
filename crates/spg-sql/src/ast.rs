@@ -32,6 +32,7 @@ mod table_ref_display;
 mod table_ref_kind;
 mod with_display;
 use with_display::fmt_with_clause;
+mod sqljson_display;
 mod xml_display;
 mod xml_table;
 use literal_display::interval_text;
@@ -1739,10 +1740,9 @@ pub struct ExplainStatement {
     /// v7.39 (round 225) — widened from SelectStatement so EXPLAIN INSERT/UPDATE/DELETE parses (PG
     /// explains DML); the engine renders `Insert on / Update on / Delete on` trees for them.
     pub inner: Box<Statement>,
-    /// v6.8.3 — `EXPLAIN (SUGGEST) <SELECT>` enables the index
-    /// advisor pass: after the regular plan tree, the engine
-    /// emits one suggestion line per column referenced in the
-    /// query's WHERE / JOIN that has no covering index on the owning table.
+    /// v6.8.3 — `EXPLAIN (SUGGEST) <SELECT>` enables the index advisor pass: after the regular plan
+    /// tree, the engine emits one suggestion line per column referenced in the query's WHERE / JOIN
+    /// that has no covering index on the owning table.
     pub suggest: bool,
     /// v7.37.7 — `EXPLAIN (COSTS OFF) <SELECT>` strips wall-clock
     /// `elapsed=…us` annotations from the Total line (and any

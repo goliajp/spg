@@ -255,6 +255,31 @@ pub(crate) fn match_op(doc: &Value<'_>, path: &Value<'_>) -> Result<Value<'stati
     match_result(&c.run(true)?, true)
 }
 
+/// a SQL/JSON query function's path over `root`: its items, or the error it
+/// raised while it ran; a malformed path and an unknown variable are raised
+pub(crate) fn sqljson_items(
+    root: &JsonValue,
+    path: &str,
+    vars: Option<&JsonValue>,
+) -> Result<Result<Vec<JsonValue>, EvalError>, EvalError> {
+    let c = Call {
+        doc: J::from_json(root),
+        path: parse::parse(path)?,
+        vars: vars.map(J::from_json),
+        nvars: 1,
+        silent: false,
+        use_tz: false,
+        zone: None,
+    };
+    match c.run(true) {
+        Ok(o) => Ok(Ok(o.items.iter().map(J::to_json).collect())),
+        Err(EvalError::Raised { sqlstate, message }) if sqlstate == "42704" => {
+            Err(EvalError::Raised { sqlstate, message })
+        }
+        Err(e) => Ok(Err(e)),
+    }
+}
+
 /// a JSON_TABLE row or column path over an already parsed document
 pub(crate) fn table_path(
     root: &JsonValue,

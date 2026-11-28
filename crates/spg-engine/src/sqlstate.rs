@@ -217,6 +217,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             } else if msg.contains("since it's declared NOT NULL") {
                 "22004"
             } else if msg.contains("cannot have a parameter in function")
+                || msg.ends_with("operator expression for DEFAULT")
                 || msg.ends_with("must be of type cursor or refcursor")
                 || msg.contains("RETURN NEXT in a non-SETOF function")
             {
@@ -244,8 +245,7 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
         || msg.contains("session user cannot be dropped")
         || msg.contains("\" is being accessed by other users")
     {
-        // PG 18.4, measured: 55006 OBJECT_IN_USE.
-        "55006"
+        "55006" // OBJECT_IN_USE, measured on PG 18.4
     } else if msg.contains("sequence must be in same schema as table it is linked to")
         || msg.contains("ON CONFLICT does not support deferrable")
         || msg.contains("\" is not assigned yet")

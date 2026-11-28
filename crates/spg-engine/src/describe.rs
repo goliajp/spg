@@ -97,10 +97,9 @@ fn describe_output_columns(
     dml_returning_columns(table, items, catalog, typing)
 }
 
-/// The output columns of a DML statement's RETURNING list, resolved
-/// against its target table. Shared by the statement standing alone
-/// (r1049) and by a data-modifying CTE inside a SELECT (r1050) — one
-/// answer, wherever the statement sits.
+/// The output columns of a DML statement's RETURNING list, resolved against its target table.
+/// Shared by the statement standing alone (r1049) and by a data-modifying CTE inside a SELECT
+/// (r1050) — one answer, wherever the statement sits.
 fn dml_returning_columns(
     table: &str,
     items: &[SelectItem],
@@ -205,9 +204,8 @@ fn describe_select_columns_over(
     set_types::unify(s, out, arms).unwrap_or_default()
 }
 
-/// Columns one FROM entry contributes to the namespace, or `None` when
-/// the relation cannot be resolved (the caller then reports NoData
-/// rather than describing a partial namespace).
+/// Columns one FROM entry contributes to the namespace, or `None` when the relation cannot be
+/// resolved (the caller then reports NoData rather than describing a partial namespace).
 pub(crate) fn relation_columns(
     t: &spg_sql::ast::TableRef,
     catalog: &Catalog,
@@ -588,10 +586,9 @@ pub(crate) fn numeric_rank(t: DataType) -> Option<u8> {
     }
 }
 
-/// The common type of sibling branches or arguments (`CASE`, `COALESCE`,
-/// `GREATEST`, `NULLIF`), a safe subset of PG's resolution: numbers widen,
-/// a date or timestamp beside a timestamp[tz] is that, one other type
-/// beside text is that type; `None` where it is ambiguous.
+/// The common type of sibling branches or arguments (`CASE`, `COALESCE`, `GREATEST`, `NULLIF`), a
+/// safe subset of PG's resolution: numbers widen, a date or timestamp beside a timestamp[tz] is
+/// that, one other type beside text is that type; `None` where it is ambiguous.
 pub(crate) fn common_type(types: &[DataType]) -> Option<DataType> {
     let mut distinct: Vec<&DataType> = Vec::new();
     for t in types {
@@ -678,10 +675,9 @@ fn literal_type(lit: &spg_sql::ast::Literal) -> Option<(DataType, bool)> {
 
 /// v7.39 (round 609) — the TYPE alone, without building the shape's name.
 ///
-/// `unify_branch_types_static` runs for every row of a COALESCE / GREATEST /
-/// LEAST and only ever reads `.ty`, but `describe_expr` clones a column's
-/// name (or writes "?column?") to hand it back: two allocations a row for
-/// `coalesce(id, 0)`, whose answer needs none.
+/// `unify_branch_types_static` runs for every row of a COALESCE / GREATEST / LEAST and only ever
+/// reads `.ty`, but `describe_expr` clones a column's name (or writes "?column?") to hand it back:
+/// two allocations a row for `coalesce(id, 0)`, whose answer needs none.
 pub(crate) fn describe_expr_type(e: &Expr, schema_cols: &[ColumnSchema]) -> Option<DataType> {
     match e {
         Expr::Column(c) => columns::find(schema_cols, c).map(|(ty, _)| ty),
@@ -695,11 +691,10 @@ pub(crate) fn describe_expr(e: &Expr, schema_cols: &[ColumnSchema]) -> Option<Ex
     describe_expr_in(e, schema_cols, None)
 }
 
-/// The shape of an expression that is an output column: the static walk,
-/// with a computed expression's type taken from evaluating it on
-/// representative values (`describe_sample`), since the wire carries the
-/// evaluator's value. Called only where a result's columns are decided,
-/// never per row from `describe_expr_in`.
+/// The shape of an expression that is an output column: the static walk, with a computed
+/// expression's type taken from evaluating it on representative values (`describe_sample`), since
+/// the wire carries the evaluator's value. Called only where a result's columns are decided, never
+/// per row from `describe_expr_in`.
 pub(crate) fn describe_output_expr(
     e: &Expr,
     schema_cols: &[ColumnSchema],
@@ -1169,9 +1164,8 @@ pub(crate) fn describe_expr_in(
     }
 }
 
-/// v7.39.12 — the element type of an array type, the one map both the
-/// `unnest` and the subscript arms use (a second, shorter one described
-/// `arr[1]` over a `smallint[]` as `smallint[]`).
+/// v7.39.12 — the element type of an array type, the one map both the `unnest` and the subscript
+/// arms use (a second, shorter one described `arr[1]` over a `smallint[]` as `smallint[]`).
 pub(crate) fn array_element_type(ty: DataType) -> Option<DataType> {
     Some(match ty {
         DataType::IntArray | DataType::IntArray2D => DataType::Int,
@@ -1371,6 +1365,12 @@ fn function_return_shape(
         "xmlelement" | "xmlforest" | "__xmlparse" | "__xmlpi" | "__xmlroot" => (DataType::Xml, true),
         // XMLSERIALIZE's type travels as a cast of NULL
         "__xmlserialize" => return args.get(2).and_then(|t| describe_expr(t, schema_cols)),
+        // a SQL/JSON query call's RETURNING type travels the same way
+        "__json_value" | "__json_query" => match args.get(2) {
+            Some(t @ Expr::Cast { .. }) => return describe_expr(t, schema_cols),
+            _ if name == "__json_value" => (DataType::Text, true),
+            _ => (DataType::Jsonb, true),
+        },
         "vector_send" | "halfvec_send" | "hstore_send" => (DataType::Bytes, true),
         "akeys" | "avals" | "hstore_to_array" => (DataType::TextArray, true),
         "hstore_to_matrix" => (DataType::TextArray2D, true),

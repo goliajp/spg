@@ -12,6 +12,7 @@ use spg_sql::ast::{CallSyntax, Expr, Literal};
 
 use super::{Ctx, Parent, literal_type, render, side};
 
+mod sqljson;
 mod xml;
 
 /// The form keyword `NFC`, `NFKD`, … that the parser carries as a string.
@@ -43,6 +44,9 @@ pub(super) fn render_sql(
     }
     if let Some(xml) = xml::render_xml(name, args, cx) {
         return Some(xml);
+    }
+    if let Some(json) = sqljson::render_sqljson(name, args, cx) {
+        return Some(json);
     }
     // the type of the string the call works on, which its other strings take
     let of = |e: &Expr| literal_type(e, cx).unwrap_or_else(|| String::from("text"));

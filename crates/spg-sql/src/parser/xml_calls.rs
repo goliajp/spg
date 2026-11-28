@@ -98,6 +98,9 @@ impl Parser {
     /// is written as an ordinary call.
     pub(super) fn parse_xml_head(&mut self, first: &str) -> Result<Option<Expr>, ParseError> {
         let lower = first.to_ascii_lowercase();
+        if let Some(call) = self.parse_sqljson_head(&lower)? {
+            return Ok(Some(call));
+        }
         let call = match lower.as_str() {
             "xmlparse" if self.peek_word("document") || self.peek_word("content") => {
                 let mode = self.xml_mode().unwrap_or("content");

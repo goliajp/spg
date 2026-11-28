@@ -3609,7 +3609,9 @@ fn eval_function_call_inner(
     if name == "__field_assign" {
         return field_assign::eval(args, row, ctx);
     }
-    if let Some(answer) = xml_syntax::answer(name, args, row, ctx) {
+    if let Some(answer) = xml_syntax::answer(name, args, row, ctx)
+        .or_else(|| crate::sqljson::answer(name, args, row, ctx))
+    {
         return answer;
     }
     // the populate-record family as a scalar answers the composite, shaped
@@ -6400,10 +6402,9 @@ pub(crate) fn unify_construct_values(
     Ok(())
 }
 
-/// `'<timestamp> <zone name>'` split into the wall clock and the zone token,
-/// for a zone-less type; `None` when the literal parses alone or the last
-/// token is not shaped like a zone (PG's input syntax error). Whether the
-/// zone exists is the caller's question; a bare time takes no zone name.
+/// `'<timestamp> <zone name>'` split into the wall clock and the zone token, for a zone-less type;
+/// `None` when the literal parses alone or the last token is not shaped like a zone (PG's input
+/// syntax error). Whether the zone exists is the caller's question; a bare time takes no zone name.
 /// A wall-clock reading of `txt`, which carries no zone.
 pub(crate) fn wall_reading(txt: &str, order: format::DateOrder) -> Option<i64> {
     format::parse_timestamp_literal_wall_ordered(txt, order)
@@ -6521,10 +6522,9 @@ fn tstz_interval_hook(
     )?)))
 }
 
-/// An instant stepped by an interval the way PostgreSQL steps a
-/// timestamptz: the calendar part on the session zone's wall clock, then
-/// the time part as an absolute duration (`+ '1 day 2 hours'` across the
-/// spring edge is 23 h then 2 h, not 25 h).
+/// An instant stepped by an interval the way PostgreSQL steps a timestamptz: the calendar part on
+/// the session zone's wall clock, then the time part as an absolute duration (`+ '1 day 2 hours'`
+/// across the spring edge is 23 h then 2 h, not 25 h).
 pub(crate) fn step_in_session_zone(
     ts: i64,
     (months, days, micros): (i64, i64, i64),

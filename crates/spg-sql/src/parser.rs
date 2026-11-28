@@ -772,6 +772,7 @@ mod schema;
 mod script;
 mod sequence_options;
 mod set_list;
+mod sqljson_calls;
 mod subquery_body;
 mod subscription;
 mod tablesample;
@@ -1041,9 +1042,8 @@ impl Parser {
 
     /// The source text spanning tokens `start ..= end`, trimmed.
     ///
-    /// The offsets are token STARTS, so the span runs to the start of the
-    /// token after `end` and gives back the whitespace between them —
-    /// trimming is what makes `a + b FROM t` end at `b`.
+    /// The offsets are token STARTS, so the span runs to the start of the token after `end` and
+    /// gives back the whitespace between them — trimming is what makes `a + b FROM t` end at `b`.
     /// The body's text from token `start` up to token `end`, trimmed.
     fn body_span(&self, start: usize, end: usize) -> Option<String> {
         let (text, offsets) = self.body_src.as_ref()?;

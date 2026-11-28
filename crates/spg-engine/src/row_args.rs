@@ -36,7 +36,9 @@ impl Engine {
 
     /// A call given a FROM item's whole row that no function of its name
     /// takes: a function's parameter there must be that row type or one
-    /// taking any row. A built-in is judged on one argument only.
+    /// taking any row. A built-in is judged on one argument only. A SQL/JSON
+    /// query call's DEFAULT behaviors are judged here too, before the
+    /// statement's aggregates and set-returning calls are taken out of them.
     pub(crate) fn row_taken_by_none(
         &self,
         lowered: &str,
@@ -44,6 +46,9 @@ impl Engine {
         cols: &[ColumnSchema],
         rows: &[(String, String)],
     ) -> Option<EngineError> {
+        if let Some(refused) = crate::sqljson::refused(lowered, args) {
+            return Some(refused);
+        }
         const ANY_ROW: [&str; 6] = [
             "record",
             "any",

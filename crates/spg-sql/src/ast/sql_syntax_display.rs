@@ -19,6 +19,9 @@ pub(super) fn write(f: &mut fmt::Formatter<'_>, name: &str, args: &[Expr]) -> fm
     if let Some(done) = super::xml_display::write(f, name, args) {
         return done;
     }
+    if let Some(done) = super::sqljson_display::write(f, name, args) {
+        return done;
+    }
     match (name, args) {
         (crate::parser::CURRENT_OF, [Expr::Literal(Literal::String(cursor))]) => {
             write!(f, "CURRENT OF {}", super::quote_ident(cursor))

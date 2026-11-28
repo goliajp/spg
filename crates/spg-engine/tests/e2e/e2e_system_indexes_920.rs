@@ -52,6 +52,7 @@ pub(crate) fn answer(e: &mut Engine, sql: &str) -> String {
             let (code, msg) = spg_engine::sqlstate::error_to_wire(&err);
             let (primary, detail, _) = spg_engine::sqlstate::split_detail_and_hint(&msg);
             let primary = spg_engine::sqlstate::without_table_suffix(&code, primary);
+            let primary = primary.strip_prefix("parse: ").unwrap_or(primary);
             let detail = detail.and_then(|d| d.lines().next());
             let detail = detail.map_or(String::new(), |d| format!("\\nDETAIL: {d}"));
             format!("ERROR: {code}: {primary}{detail}")
