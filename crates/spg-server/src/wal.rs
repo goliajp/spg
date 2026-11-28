@@ -6,7 +6,8 @@
 mod crc_tests;
 mod inputs;
 pub(crate) use inputs::{
-    WAL_V3_TYPE_COMMIT_LIMIT, encode_commit_limit, encode_wal_volatile_inputs,
+    WAL_V3_TYPE_COMMIT_LIMIT, WAL_V3_TYPE_COUNTERS, encode_commit_limit,
+    encode_wal_volatile_inputs, log_failed_counters,
 };
 use std::env;
 use std::io::Write;
@@ -23,15 +24,13 @@ use crate::{observability, pubsub};
 ///   v3 (v4.41+):  `[u32 LE (len | 0xC000_0000)][u32 LE crc32][1 byte type][len bytes payload]`
 ///                                                                          bit 31 = 1, bit 30 = 1
 ///
-/// v1 lengths are << 2 GiB in practice so bit 31 was free for the
-/// v2 sentinel; v2 lengths are << 1 GiB in practice so bit 30 was
-/// free for v3. `len` in the v3 frame counts only the `payload`
-/// body (the leading type byte is fixed header overhead, kept out
-/// of `len` so the quota math stays simple).
+/// v1 lengths are << 2 GiB in practice so bit 31 was free for the v2 sentinel; v2 lengths are << 1
+/// GiB in practice so bit 30 was free for v3. `len` in the v3 frame counts only the `payload` body
+/// (the leading type byte is fixed header overhead, kept out of `len` so the quota math stays
+/// simple).
 ///
-/// The CRC32 in v3 covers `[type byte || payload]` — the type byte
-/// is integrity-protected too. Unknown type bytes during replay
-/// return a hard error (no silent skip).
+/// The CRC32 in v3 covers `[type byte || payload]` — the type byte is integrity-protected too.
+/// Unknown type bytes during replay return a hard error (no silent skip).
 ///
 /// Old v4.x binaries reading v3 records crash on the "huge len" —
 /// forward-compat isn't required by STABILITY (clients only need to read older formats).
@@ -39,17 +38,14 @@ pub(crate) const WAL_V2_SENTINEL: u32 = 0x8000_0000;
 pub(crate) const WAL_V3_FLAG: u32 = 0x4000_0000;
 pub(crate) const WAL_V3_SENTINEL: u32 = WAL_V2_SENTINEL | WAL_V3_FLAG;
 
-/// v5.4.2 — cached `SPG_SYNCHRONOUS_COMMIT` parse. Returns `true`
-/// when async-commit mode is opted in (`SPG_SYNCHRONOUS_COMMIT` ∈
-/// {`off`, `false`, `0`}, case-insensitive). The result is cached
-/// behind `OnceLock` because the env is read once per process; a
-/// benchmark that flips the knob must restart the server.
+/// v5.4.2 — cached `SPG_SYNCHRONOUS_COMMIT` parse. Returns `true` when async-commit mode is opted
+/// in (`SPG_SYNCHRONOUS_COMMIT` ∈ {`off`, `false`, `0`}, case-insensitive). The result is cached
+/// behind `OnceLock` because the env is read once per process; a benchmark that flips the knob must
+/// restart the server.
 ///
-/// In async mode the WAL write path skips `sync_data` — the
-/// flusher thread (v5.4.1) handles durability via periodic
-/// `durability_checkpoint` markers. The opt-in keyword set is
-/// the same one `FlusherConfig::from_env` recognises, so a
-/// misread env stays consistent across both modules.
+/// In async mode the WAL write path skips `sync_data` — the flusher thread (v5.4.1) handles
+/// durability via periodic `durability_checkpoint` markers. The opt-in keyword set is the same one
+/// `FlusherConfig::from_env` recognises, so a misread env stays consistent across both modules.
 pub(crate) fn synchronous_commit_disabled() -> bool {
     static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
@@ -58,20 +54,16 @@ pub(crate) fn synchronous_commit_disabled() -> bool {
     })
 }
 
-/// v4.41 v3 record type tags. Reserve a byte rather than a bit so
-/// future record kinds (binary INSERT, multi-row batch, snapshot
-/// marker) can all share the v3 frame without another sentinel.
+/// v4.41 v3 record type tags. Reserve a byte rather than a bit so future record kinds (binary
+/// INSERT, multi-row batch, snapshot marker) can all share the v3 frame without another sentinel.
 pub(crate) const WAL_V3_TYPE_AUTO_COMMIT_SQL: u8 = 0x01;
-/// v5.4.0 — durability checkpoint marker. Payload is `[u64 LE
-/// byte_offset]`, the WAL byte position where this marker frame
-/// starts (i.e. how many bytes of WAL preceded it). Semantics:
-/// "every WAL byte before this marker had successfully reached
-/// `fsync` at the time the marker was written." The flusher
-/// thread in async-commit mode (v5.4.1+) emits one every N
-/// records or N microseconds. Replay treats this as a no-op
-/// (engine state isn't mutated); the marker is purely metadata
-/// for crash-recovery debugging and chaos tests that need to
-/// know how much of an async-commit window was durable on kill.
+/// v5.4.0 — durability checkpoint marker. Payload is `[u64 LE byte_offset]`, the WAL byte position
+/// where this marker frame starts (i.e. how many bytes of WAL preceded it). Semantics: "every WAL
+/// byte before this marker had successfully reached `fsync` at the time the marker was written."
+/// The flusher thread in async-commit mode (v5.4.1+) emits one every N records or N microseconds.
+/// Replay treats this as a no-op (engine state isn't mutated); the marker is purely metadata for
+/// crash-recovery debugging and chaos tests that need to know how much of an async-commit window
+/// was durable on kill.
 pub(crate) const WAL_V3_TYPE_DURABILITY_CHECKPOINT: u8 = 0x02;
 
 /// v6.6.1 — LZSS-compressed auto-commit SQL. Payload layout:
@@ -888,8 +880,10 @@ fn run_autocommit_in(
         // a DO or CALL that failed after a COMMIT keeps what it committed, logged as far
         let kept =
             (exec.as_ref().err().and(engine.routine_commits_kept())).map(|(k, c)| (k, c.to_vec()));
+        let moved = engine.take_counters_moved();
         if kept.is_none() && !queued_task_is_logged(sql, &exec) {
-            return (exec, Ok(()), false, false);
+            let counters = log_failed_counters(state, &engine, moved && exec.is_err());
+            return (exec, counters, false, false);
         }
         let (result, failed) = match exec {
             Ok(r) => (r, None),
@@ -1460,6 +1454,12 @@ pub(crate) fn dispatch_v3_record(
         }
         WAL_V3_TYPE_COMMIT_LIMIT => {
             state.commit_limit = Some(inputs::decode_commit_limit(payload, frame_off)?);
+            Ok(false)
+        }
+        WAL_V3_TYPE_COUNTERS => {
+            engine.raise_counters(payload).map_err(|e| {
+                std::io::Error::other(format!("WAL counters at offset {frame_off}: {e}"))
+            })?;
             Ok(false)
         }
         WAL_V3_TYPE_AUTO_COMMIT_SQL | WAL_V3_TYPE_MYSQL_SQL | WAL_V3_TYPE_COMPRESSED_SQL => {

@@ -928,11 +928,10 @@ struct TxState {
     read_tables: alloc::collections::BTreeSet<String>,
     /// v7.39 (round 552) — was THIS transaction opened SERIALIZABLE?
     ///
-    /// `Engine::current_isolation_level` is one field for the whole
-    /// engine, not part of the per-session bag, so with two connections
-    /// open one transaction's COMMIT resets it under the other's feet —
-    /// the shared-engine leak rounds 279 and 283 chased through session
-    /// state and advisory locks. The level a transaction runs at has to live on the transaction.
+    /// `Engine::current_isolation_level` is one field for the whole engine, not part of the
+    /// per-session bag, so with two connections open one transaction's COMMIT resets it under the
+    /// other's feet — the shared-engine leak rounds 279 and 283 chased through session state and
+    /// advisory locks. The level a transaction runs at has to live on the transaction.
     serializable: bool,
     /// The engine's commit sequence when this tx began.
     begin_commit_seq: u64,
@@ -943,10 +942,9 @@ struct TxState {
     /// 9.2.0 — the session that opened this transaction: whose settings
     /// its `tx_gucs` hold the before-values of.
     session: u32,
-    /// v7.39 (round 494) — has anything asked for this shadow catalog
-    /// mutably since BEGIN? COMMIT installs the shadow over the committed catalog, so a
-    /// transaction that changed nothing must install nothing — otherwise
-    /// it reverts whatever other sessions committed while it was open.
+    /// v7.39 (round 494) — has anything asked for this shadow catalog mutably since BEGIN? COMMIT
+    /// installs the shadow over the committed catalog, so a transaction that changed nothing must
+    /// install nothing — otherwise it reverts whatever other sessions committed while it was open.
     /// (`touched_tables` cannot say: a `SELECT lo_write(…)` mutates while classed read-only.)
     ///
     /// Set in `active_catalog_mut`, the single place a `&mut Catalog` is
@@ -955,18 +953,15 @@ struct TxState {
     shadow_dirty: bool,
     /// v7.39 (round 298) — this transaction is in the aborted state.
     ///
-    /// Per SLOT. It used to be one flag on the shared `Engine`, guarded
-    /// by `in_transaction()` — the GLOBAL "is any transaction open"
-    /// test. So an autocommit statement that failed while a DIFFERENT
-    /// connection happened to hold a transaction set the flag, and
-    /// every other connection was then refused with 25P02. Round 283
-    /// fixed seven sites of this exact shape in the server; this one is
-    /// in the engine and was missed.
+    /// Per SLOT. It used to be one flag on the shared `Engine`, guarded by `in_transaction()` — the
+    /// GLOBAL "is any transaction open" test. So an autocommit statement that failed while a
+    /// DIFFERENT connection happened to hold a transaction set the flag, and every other connection
+    /// was then refused with 25P02. Round 283 fixed seven sites of this exact shape in the server;
+    /// this one is in the engine and was missed.
     aborted: bool,
-    /// v7.39 (round 288) — `SET CONSTRAINTS … {DEFERRED|IMMEDIATE}`
-    /// override for this transaction. `None` = each constraint uses
-    /// its own declared timing; `Some(true)` = every DEFERRABLE one is
-    /// deferred; `Some(false)` = every one is immediate.
+    /// v7.39 (round 288) — `SET CONSTRAINTS … {DEFERRED|IMMEDIATE}` override for this transaction.
+    /// `None` = each constraint uses its own declared timing; `Some(true)` = every DEFERRABLE one
+    /// is deferred; `Some(false)` = every one is immediate.
     constraints_deferred: Option<bool>,
     /// v7.39 (round 308) — per-constraint overrides from the NAMED form
     /// of `SET CONSTRAINTS`. Consulted before `constraints_deferred`, so
@@ -1509,6 +1504,8 @@ pub struct Engine {
     logged_as: Option<String>,
     /// The statement just run called a function that writes ([`Engine::statement_ran_writing_call`]).
     pub(crate) ran_writing_call: bool,
+    /// A sequence of the committed catalog moved forward since the host last asked.
+    pub(crate) counters_moved: bool,
     tx_writer_versions: BTreeMap<TxId, u64>,
     /// The autocommit statement's writer version (explicit transactions use
     /// `tx_writer_versions`), reset per `execute_in_with_cancel`.
@@ -1854,6 +1851,7 @@ impl Engine {
             ran_as_rollback: false,
             logged_as: None,
             ran_writing_call: false,
+            counters_moved: false,
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             stmt_read_view: None,
@@ -2319,6 +2317,7 @@ impl Engine {
             ran_as_rollback: false,
             logged_as: None,
             ran_writing_call: false,
+            counters_moved: false,
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
                 users: alloc::sync::Arc::new(UserStore::new()),
@@ -2507,6 +2506,7 @@ impl Engine {
                     ran_as_rollback: false,
                     logged_as: None,
                     ran_writing_call: false,
+                    counters_moved: false,
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),
                         users: alloc::sync::Arc::new(users),

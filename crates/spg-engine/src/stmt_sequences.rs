@@ -1,7 +1,6 @@
-//! `nextval` and `currval` evaluated row by row, where each call stands, as
-//! on PostgreSQL 18.6: each named sequence is checked and copied for the
-//! thread before the statement, each call drawn from the copy, and the
-//! sequences moved back at the end.
+//! `nextval` and `currval` evaluated row by row, where each call stands, as on PostgreSQL 18.6:
+//! each named sequence is checked and copied for the thread before the statement, each call drawn
+//! from the copy, and the sequences moved back at the end.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -342,6 +341,7 @@ impl crate::Engine {
     /// transaction made the sequence.
     fn store_drawn(&mut self, key: &str, def: &SequenceDef) {
         let target = if self.world.catalog.has_sequence(key) {
+            self.counters_moved = true;
             self.world.catalog.sequence_mut(key)
         } else {
             self.active_catalog_mut().sequence_mut(key)

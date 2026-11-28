@@ -25,11 +25,9 @@ mod statfile;
 mod tempstore;
 
 thread_local! {
-    /// v6.7.6 — single-cell handoff for the prefetch hit count.
-    /// `load_manifest_and_preload_cold` runs before
-    /// `Arc<ServerState>` is constructed, so it stashes the count
-    /// here and `main()` drains it into `state.metrics
-    /// .cold_prefetch_hits` after the state is built.
+    /// v6.7.6 — single-cell handoff for the prefetch hit count. `load_manifest_and_preload_cold`
+    /// runs before `Arc<ServerState>` is constructed, so it stashes the count here and `main()`
+    /// drains it into `state.metrics .cold_prefetch_hits` after the state is built.
     static PREFETCH_HITS_BOOT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 mod commands;
@@ -83,9 +81,8 @@ use wire::{emit_result, write_frame};
 #[global_allocator]
 static GLOBAL_ALLOC: alloc_budget::BudgetAllocator = alloc_budget::BudgetAllocator;
 
-/// v5.5.1: default `SPG_MAX_QUERY_BYTES` when the env is unset — 256 MiB.
-/// A runaway-query safety net that is on by default; set `SPG_MAX_QUERY_BYTES=0`
-/// to disable (unlimited).
+/// v5.5.1: default `SPG_MAX_QUERY_BYTES` when the env is unset — 256 MiB. A runaway-query safety
+/// net that is on by default; set `SPG_MAX_QUERY_BYTES=0` to disable (unlimited).
 const DEFAULT_MAX_QUERY_BYTES: u64 = 256 * 1024 * 1024;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:5544";
@@ -4264,7 +4261,10 @@ fn handle_query_op(
         // silently dropped them from replay).
         let was_command_ok = matches!(result, Ok(QueryResult::CommandOk { .. }))
             || (matches!(result, Ok(QueryResult::Rows { .. })) && rows_are_logged(&sql));
-        let wal_result = if was_command_ok && state.wal.is_some() {
+        let moved = engine.take_counters_moved();
+        let wal_result = if result.is_err() {
+            crate::wal::log_failed_counters(state, &engine, moved)
+        } else if was_command_ok && state.wal.is_some() {
             // `sync_commit` was captured before this branch took the
             // engine write lock — `append_wal` can't read the session
             // GUC itself here without self-deadlocking on the RwLock.

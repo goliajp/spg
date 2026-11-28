@@ -16,8 +16,18 @@ impl Catalog {
             let b = base.sequences_all().get(name);
             s.is_called && b.is_none_or(|b| !b.is_called || s.last_value > b.last_value)
         };
+        self.encode_counters(|name, s| ahead(name, s))
+    }
+
+    /// Every sequence that has handed a value out, with where it is.
+    #[must_use]
+    pub fn counters_all(&self) -> Vec<u8> {
+        self.encode_counters(|_, s| s.is_called)
+    }
+
+    fn encode_counters(&self, keep: impl Fn(&String, &crate::SequenceDef) -> bool) -> Vec<u8> {
         let moved: Vec<(&String, i64)> = (self.sequences_all().iter())
-            .filter(|(name, s)| ahead(name, s))
+            .filter(|(name, s)| keep(name, s))
             .map(|(name, s)| (name, s.last_value))
             .collect();
         let mut out = Vec::new();

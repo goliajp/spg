@@ -86,3 +86,25 @@ pub(super) fn decode_commit_limit(
         counters.to_vec(),
     ))
 }
+
+/// 9.2.0 — where the committed sequences stood when a statement that drew
+/// from them failed (`Engine::committed_counters`), on its own: the failed
+/// statement is not logged, and without this a recovery hands its values
+/// out again and numbers every later row lower than it was numbered.
+pub(crate) const WAL_V3_TYPE_COUNTERS: u8 = 0x10;
+
+/// Log where the sequences stand after a failed statement that `moved`
+/// them (`Engine::take_counters_moved`, taken after every statement),
+/// under the engine lock it failed under, so the log keeps the order the
+/// values were handed out in.
+pub(crate) fn log_failed_counters(
+    state: &crate::ServerState,
+    engine: &spg_engine::Engine,
+    moved: bool,
+) -> std::io::Result<()> {
+    if !moved || state.wal.is_none() {
+        return Ok(());
+    }
+    let record = encode_wal_v3_record(WAL_V3_TYPE_COUNTERS, &engine.committed_counters())?;
+    super::write_wal_group(state, &[record]).map(drop)
+}

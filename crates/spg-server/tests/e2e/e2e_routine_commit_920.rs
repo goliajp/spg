@@ -182,7 +182,7 @@ fn a_body_ends_its_transactions_and_what_it_kept_survives_a_crash() {
 }
 
 /// A native-protocol statement's outcome: `Ok` at CommandComplete, or its error text.
-fn native(s: &mut std::net::TcpStream, sql: &str) -> Result<(), String> {
+pub(crate) fn native(s: &mut std::net::TcpStream, sql: &str) -> Result<(), String> {
     let mut out = Vec::new();
     spg_wire::encode(&spg_wire::build_query(sql), &mut out).unwrap();
     s.write_all(&out).unwrap();

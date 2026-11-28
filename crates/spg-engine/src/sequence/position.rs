@@ -44,6 +44,7 @@ impl Engine {
             if !seq.is_called || ahead {
                 seq.last_value = last;
                 seq.is_called = true;
+                self.counters_moved = true;
             }
         }
         if let Some(seq) = self.active_catalog_mut().sequence_mut(key) {
@@ -52,6 +53,28 @@ impl Engine {
             let def = seq.clone();
             crate::stmt_sequences::refresh(key, def);
         }
+    }
+
+    /// Whether a committed sequence moved forward since the last call: a
+    /// host that logs statements and not the failed ones has to log where
+    /// the sequences now stand ([`Self::committed_counters`]), or recovery
+    /// hands the values the failed statement drew out again.
+    pub fn take_counters_moved(&mut self) -> bool {
+        core::mem::take(&mut self.counters_moved)
+    }
+
+    /// Where every committed sequence stands, as [`Self::raise_counters`] reads it.
+    #[must_use]
+    pub fn committed_counters(&self) -> Vec<u8> {
+        self.world.catalog.counters_all()
+    }
+
+    /// Raise the committed sequences to [`Self::committed_counters`]' positions.
+    ///
+    /// # Errors
+    /// `Storage` when the bytes do not decode.
+    pub fn raise_counters(&mut self, bytes: &[u8]) -> Result<(), crate::EngineError> {
+        Ok(self.world.catalog.raise_counters(bytes)?)
     }
 
     /// Put sequence `key` back to `value`, so its next value is `value`,

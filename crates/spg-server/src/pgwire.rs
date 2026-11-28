@@ -263,19 +263,16 @@ fn handle_pg_simple_query(
     // let. Downstream consumers (`parse_set/show/copy_intent`, `canned_response`,
     // `execute_with_role`, `log_wire_statement`) all take `&str`, so the slice form is drop-in.
     let sql: &str = sql_str.trim_end_matches(';').trim();
-    // v7.39.2 — what the ENGINE is given keeps its terminator.
-    // PostgreSQL names the token it stopped at: `SELECT 1 +;` is
-    // `syntax error at or near ";"` there and `SELECT 1 +` (no
-    // semicolon) is `syntax error at end of input`. SPG's parser already
-    // draws exactly that distinction — but this line took the semicolon
-    // off before the parser could see it, so both shapes came back as
-    // `end of input`, and the differential corpus recorded a divergence
-    // that was never the parser's.
+    // v7.39.2 — what the ENGINE is given keeps its terminator. PostgreSQL names the token it
+    // stopped at: `SELECT 1 +;` is `syntax error at or near ";"` there and `SELECT 1 +` (no
+    // semicolon) is `syntax error at end of input`. SPG's parser already draws exactly that
+    // distinction — but this line took the semicolon off before the parser could see it, so both
+    // shapes came back as `end of input`, and the differential corpus recorded a divergence that
+    // was never the parser's.
     //
-    // Only the executor gets the terminator back: the routing helpers
-    // below (SET / SHOW / COPY intent, canned responses) match on the
-    // trimmed form and are left alone. `parse_statement` swallows a
-    // trailing `;` itself, so no valid statement changes meaning.
+    // Only the executor gets the terminator back: the routing helpers below (SET / SHOW / COPY
+    // intent, canned responses) match on the trimmed form and are left alone. `parse_statement`
+    // swallows a trailing `;` itself, so no valid statement changes meaning.
     let sql_exec: &str = sql_str.trim();
     // CHECKPOINT parses to nothing, so the host intercepts it by its text
     if crate::commands::parse_checkpoint_intent(sql) {
@@ -295,9 +292,8 @@ fn handle_pg_simple_query(
         settings.insert(name_lc.clone(), value.clone());
         // v7.17 Phase 2.4 — `application_name` is a session GUC; mirror it onto ConnState so
         // `spg_stat_activity.application_name` reflects the live value. PG's own `application_name`
-        // is session-scoped — `SET LOCAL` does NOT scope
-        // it to a tx (its GUC context is U / S, not L),
-        // so we don't special-case SET LOCAL here either.
+        // is session-scoped — `SET LOCAL` does NOT scope it to a tx (its GUC context is U / S, not
+        // L), so we don't special-case SET LOCAL here either.
         if name_lc == "application_name" {
             if let Ok(mut g) = conn_state.application_name.write() {
                 *g = value.clone();
@@ -306,9 +302,8 @@ fn handle_pg_simple_query(
         // the statement still goes on to the engine, which keeps the setting
         let _ = &value;
     }
-    // v7.39 (GUC) — RESET name / RESET ALL: drop the wire-cache
-    // entry so SHOW stops serving the stale override, then fall
-    // through — the engine's ResetParameter clears session_params.
+    // v7.39 (GUC) — RESET name / RESET ALL: drop the wire-cache entry so SHOW stops serving the
+    // stale override, then fall through — the engine's ResetParameter clears session_params.
     {
         let t = spg_sql::tx_control::statement_text(sql).trim();
         let b = t.as_bytes();
@@ -323,9 +318,8 @@ fn handle_pg_simple_query(
                 g.clone_from(&conn_state.startup_app_name);
             }
         };
-        // v7.39 (round 320, V53) — DISCARD ALL includes RESET ALL, so it
-        // has to drop the wire cache too; otherwise SHOW kept serving an
-        // override the engine had already thrown away.
+        // v7.39 (round 320, V53) — DISCARD ALL includes RESET ALL, so it has to drop the wire cache
+        // too; otherwise SHOW kept serving an override the engine had already thrown away.
         if ci_eq(b, b"reset all") || ci_starts_with(b, b"discard all") {
             settings.clear();
             restore_app_name(settings);
@@ -341,10 +335,9 @@ fn handle_pg_simple_query(
             }
         }
     }
-    // `SHOW` is the engine's to answer: a copy kept here cannot answer a
-    // derived value (the live isolation level, read-only mode, SHOW ALL).
-    // `lo_import` / `lo_export` touch a server file: the host does the IO,
-    // the engine owns the shape and every message, as for COPY from a file
+    // `SHOW` is the engine's to answer: a copy kept here cannot answer a derived value (the live
+    // isolation level, read-only mode, SHOW ALL). `lo_import` / `lo_export` touch a server file:
+    // the host does the IO, the engine owns the shape and every message, as for COPY from a file
     if let Some(call) = spg_engine::largeobject::parse_lo_file_call(sql) {
         handle_lo_file_call(wbuf, state, role, &call)?;
         send_ready(wbuf, state, conn_state, tx_state)?;
@@ -2290,6 +2283,8 @@ fn log_prepared(
         result,
         Err(EngineError::LockWouldBlock | EngineError::DeferrableWouldBlock)
     ) {
+        let moved = engine.take_counters_moved();
+        crate::wal::log_failed_counters(state, engine, moved)?;
         return Ok(Logged::default());
     }
     let wrote = result.is_ok() && !matches!(stmt.ast, spg_sql::ast::Statement::Select(_));
@@ -2902,6 +2897,7 @@ pub(crate) fn log_wire_statement(
     conn_state: &crate::ConnState,
 ) -> std::io::Result<Logged> {
     use std::sync::atomic::Ordering::Relaxed;
+    let moved = engine.take_counters_moved();
     // 9.2.0 — what ran, not what was asked for.
     let logged_as = engine.statement_logged_as().map(String::from);
     let sql = if engine.statement_ran_as_rollback() {
@@ -2967,7 +2963,11 @@ pub(crate) fn log_wire_statement(
         }
         // a DO or CALL that failed after a COMMIT keeps what it committed
         Err(_) if engine.routine_commits_kept().is_some() => true,
-        _ => return Ok(Logged::default()), // read / error — nothing to persist
+        Err(_) => {
+            crate::wal::log_failed_counters(state, engine, moved)?;
+            return Ok(Logged::default());
+        }
+        _ => return Ok(Logged::default()), // a read
     };
     // 9.2.0 — CREATE / ALTER / DROP SUBSCRIPTION start and stop a worker,
     // and only the native protocol ever asked for that: over this wire (and
