@@ -96,7 +96,9 @@ fn item_text(
     if let Some(text) = renamed_text(r, cat) {
         return text;
     }
-    if let Some(text) = xml_table_text(r, from, cat, qualify_in, pretty) {
+    if let Some(text) = xml_table_text(r, from, cat, qualify_in, pretty)
+        .or_else(|| super::json_table::json_table_text(r, from, cat, qualify_in, pretty))
+    {
         return text;
     }
     if let Some(text) = cat.and_then(|c| super::fn_items::text(r, c, qualify_in, pretty)) {

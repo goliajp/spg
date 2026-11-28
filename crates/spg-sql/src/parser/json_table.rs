@@ -58,7 +58,7 @@ impl Parser {
             )));
         }
         self.advance();
-        let alias_ident = self.parse_optional_alias()?;
+        let (alias_ident, column_aliases) = self.parse_optional_alias_with_columns()?;
         let name = alias_ident
             .clone()
             .unwrap_or_else(|| String::from("json_table"));
@@ -70,7 +70,7 @@ impl Parser {
             only: false,
             as_of_segment: None,
             unnest_expr: None,
-            unnest_column_aliases: Vec::new(),
+            unnest_column_aliases: column_aliases,
             with_ordinality: false,
             generate_series_args: None,
             lateral_subquery: None,

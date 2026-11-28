@@ -8,18 +8,18 @@ use spg_sql::ast::{CastTarget, Expr, Literal, TableRef};
 
 /// How the item's expressions are written: the columns typing them, the
 /// catalog their names are qualified in when the path does not reach them.
-struct Style<'a> {
-    cols: &'a [spg_storage::ColumnSchema],
-    qualify_in: Option<&'a spg_storage::Catalog>,
-    pretty: bool,
+pub(super) struct Style<'a> {
+    pub(super) cols: &'a [spg_storage::ColumnSchema],
+    pub(super) qualify_in: Option<&'a spg_storage::Catalog>,
+    pub(super) pretty: bool,
 }
 
-fn deparse(e: &Expr, st: &Style<'_>) -> String {
+pub(super) fn deparse(e: &Expr, st: &Style<'_>) -> String {
     viewdef_predicate_text(e, st.cols, (st.qualify_in, None), st.pretty)
 }
 
 /// `e`, a literal of no type taken as `ty`.
-fn typed(e: &Expr, ty: &CastTarget) -> Expr {
+pub(super) fn typed(e: &Expr, ty: &CastTarget) -> Expr {
     match e {
         Expr::Literal(Literal::String(_)) => Expr::Cast {
             expr: alloc::boxed::Box::new(e.clone()),
@@ -30,7 +30,7 @@ fn typed(e: &Expr, ty: &CastTarget) -> Expr {
 }
 
 /// A type's catalog name, `numeric(5,2)`, `character varying(3)`.
-fn type_name(ty: &CastTarget, st: &Style<'_>) -> String {
+pub(super) fn type_name(ty: &CastTarget, st: &Style<'_>) -> String {
     let probe = typed(&Expr::Literal(Literal::String(String::new())), ty);
     let text = deparse(&probe, st);
     String::from(text.strip_prefix("''::").unwrap_or(&text))
@@ -44,6 +44,19 @@ fn qualified(
     from: &spg_sql::ast::FromClause,
     cat: Option<&spg_storage::Catalog>,
 ) -> spg_sql::ast::XmlTable {
+    let mut out = xt.clone();
+    qualify(out.exprs_mut(), r, from, cat);
+    out
+}
+
+/// Each bare column in `exprs`, read by the FROM item `r`, named by the
+/// relation to its left that has it.
+pub(super) fn qualify<'e>(
+    exprs: impl Iterator<Item = &'e mut Expr>,
+    r: &TableRef,
+    from: &spg_sql::ast::FromClause,
+    cat: Option<&spg_storage::Catalog>,
+) {
     use spg_sql::namespace::{bare_of, is_qualified, qualified_key, schema_of};
     let mut left: Vec<(String, Vec<String>)> = Vec::new();
     let items = core::iter::once(&from.primary).chain(from.joins.iter().map(|j| &j.table));
@@ -66,8 +79,7 @@ fn qualified(
                 .collect(),
         ));
     }
-    let mut out = xt.clone();
-    for e in out.exprs_mut() {
+    for e in exprs {
         let _: Result<(), ()> = e.for_each_node_mut(
             &mut |n| {
                 if let Expr::Column(c) = n
@@ -81,7 +93,6 @@ fn qualified(
             &mut |_| Ok(()),
         );
     }
-    out
 }
 
 /// The item `r` written as PostgreSQL's deparse writes it, if it is one.

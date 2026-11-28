@@ -17559,16 +17559,12 @@ impl Parser {
                 if s.eq_ignore_ascii_case("json_table"))
             && matches!(self.tokens.get(self.pos + 1), Some(Token::LParen))
         {
-            let tref = self.parse_json_table_ref()?;
-            let correlated = tref
-                .json_table
-                .as_deref()
-                .is_some_and(|jt| Self::expr_has_any_column(&jt.doc));
-            return Ok(if correlated {
-                Self::wrap_correlated_srf(tref)
-            } else {
-                tref
-            });
+            // the item reads as a derived table, the alias list renaming its columns
+            let mut tref = self.parse_json_table_ref()?;
+            let renamed = core::mem::take(&mut tref.unnest_column_aliases);
+            let mut wrapped = Self::wrap_correlated_srf(tref);
+            wrapped.unnest_column_aliases = renamed;
+            return Ok(wrapped);
         }
         // a function in FROM position (`pg_partition_tree('t')`, a user
         // `rows_of(2)`) is a table function the executor resolves; the SRFs

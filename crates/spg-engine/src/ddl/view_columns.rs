@@ -54,6 +54,23 @@ impl Engine {
     }
 }
 
+/// The columns of a JSON_TABLE item, its alias list renaming the first.
+pub(super) fn json_table_columns(r: &spg_sql::ast::TableRef) -> Option<Vec<String>> {
+    let inner = r.lateral_subquery.as_deref()?.from.as_ref()?;
+    let jt = inner
+        .primary
+        .json_table
+        .as_deref()
+        .filter(|_| r.srf_wrapper)?;
+    let mut cols: Vec<String> = (crate::select::json_table_schema_pub(&jt.columns).into_iter())
+        .map(|c| c.name)
+        .collect();
+    for (c, a) in cols.iter_mut().zip(&r.unnest_column_aliases) {
+        c.clone_from(a);
+    }
+    Some(cols)
+}
+
 /// The columns an unqualified `*` lists over `rels` (label, columns)
 /// joined by `joins`, as PostgreSQL 18.6 lists them: a USING or NATURAL
 /// join's shared columns once and first, then the rest of the left side,

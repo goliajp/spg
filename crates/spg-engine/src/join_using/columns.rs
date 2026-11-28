@@ -30,6 +30,11 @@ impl Engine {
             let listed = (!aliases.is_empty()).then(|| aliases.clone());
             return (qual, renamed.or(listed));
         }
+        // a JSON_TABLE's columns are the ones its COLUMNS clause writes
+        if let Some(jt) = tref.json_table.as_deref() {
+            let cols = crate::select::json_table_schema_pub(&jt.columns);
+            return (qual, Some(cols.into_iter().map(|c| c.name).collect()));
+        }
         let is_non_catalog = tref.unnest_expr.is_some()
             || tref.generate_series_args.is_some()
             || tref.jsonb_each_text_arg.is_some();

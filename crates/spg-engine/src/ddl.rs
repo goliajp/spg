@@ -2875,13 +2875,11 @@ impl Engine {
                     })
                     .collect();
             }
-            // v7.38.1 (L12) — a multi-column CREATE INDEX becomes a REAL
-            // composite B-tree: the key is the whole column tuple, so an
-            // equality on any prefix seeks instead of filtering a
-            // leading-column candidate flood. Expression / partial /
-            // GIN-shaped indexes are declined inside and stay as built;
-            // the indexdef already printed the full column list either
-            // way, so nothing catalog-visible changes.
+            // v7.38.1 (L12) — a multi-column CREATE INDEX becomes a REAL composite B-tree: the key
+            // is the whole column tuple, so an equality on any prefix seeks instead of filtering a
+            // leading-column candidate flood. Expression / partial / GIN-shaped indexes are
+            // declined inside and stay as built; the indexdef already printed the full column list
+            // either way, so nothing catalog-visible changes.
             table
                 .convert_index_to_multi(&stmt.name)
                 .map_err(EngineError::Storage)?;
@@ -2944,10 +2942,9 @@ impl Engine {
         })
     }
 
-    /// v7.37.6-B(sentori Epic 2 P0)— `CREATE INDEX … ON parent`
-    /// fans the index out to every existing child plus records
-    /// the Display-form source so future children build it too.
-    /// The parent itself stays index-less because it holds no rows.
+    /// v7.37.6-B(sentori Epic 2 P0)— `CREATE INDEX … ON parent` fans the index out to every
+    /// existing child plus records the Display-form source so future children build it too. The
+    /// parent itself stays index-less because it holds no rows.
     fn exec_create_index_on_partition_parent(
         &mut self,
         stmt: CreateIndexStatement,
@@ -4954,9 +4951,12 @@ impl Engine {
             }
             let fn_item = || crate::table_fn_shape::function_item(r);
             let cat = self.active_catalog();
-            if let Some(cols) = (self.renamed_relation_columns(r)).or_else(|| {
-                fn_item().and_then(|(f, _)| crate::table_fn_shape::item_columns_in(cat, f))
-            }) {
+            if let Some(cols) = (self.renamed_relation_columns(r))
+                .or_else(|| {
+                    fn_item().and_then(|(f, _)| crate::table_fn_shape::item_columns_in(cat, f))
+                })
+                .or_else(|| view_columns::json_table_columns(r))
+            {
                 rels.push((label, cols));
                 continue;
             }

@@ -37,7 +37,7 @@ impl fmt::Display for TableRef {
             }
             f.write_str(" COLUMNS (")?;
             fmt_json_table_columns(f, &jt.columns)?;
-            f.write_str(")")?;
+            f.write_str("))")?;
             if let Some(a) = &self.alias {
                 write!(f, " AS {}", quote_ident(a))?;
             }
@@ -61,7 +61,8 @@ impl fmt::Display for TableRef {
         {
             // bare: in a join the parser wraps it again, where LATERAL would take
             // the json_each family down another path
-            return write!(f, "{}", wrapped.primary);
+            write!(f, "{}", wrapped.primary)?;
+            return write_column_aliases(f, &self.unnest_column_aliases);
         }
         if let Some(inner) = &self.lateral_subquery {
             // LATERAL only where it was written: a stored view body keeps the distinction
