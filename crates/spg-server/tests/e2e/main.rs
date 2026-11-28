@@ -340,6 +340,7 @@ mod e2e_explicit_operator_920;
 mod e2e_exported_snapshot_920;
 mod e2e_extension_arrays_920;
 mod e2e_extension_type_wire_920;
+mod e2e_failed_block_releases_920;
 mod e2e_failed_draws_crash_920;
 mod e2e_failing_dml_keeps_the_session_900;
 mod e2e_fastpath_920;

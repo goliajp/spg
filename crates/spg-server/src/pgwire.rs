@@ -22,6 +22,7 @@ mod bind_error;
 pub(crate) mod chained;
 mod copy_context;
 mod copy_freeze;
+pub(crate) mod failed_block;
 mod fastpath;
 mod field_position;
 mod maintained;
@@ -361,9 +362,8 @@ fn handle_pg_simple_query(
         wbuf.clear();
         return Ok(());
     }
-    // psql sends startup probes like "SELECT version()" /
-    // "SHOW search_path". Stub the common ones with sane
-    // canned answers so the client doesn't error out.
+    // psql sends startup probes like "SELECT version()" / "SHOW search_path". Stub the common ones
+    // with sane canned answers so the client doesn't error out.
     if let Some(canned) = canned_response(sql, state, *tx_state) {
         send_canned(wbuf, &canned)?;
         send_ready(wbuf, state, conn_state, tx_state)?;
@@ -382,13 +382,11 @@ fn handle_pg_simple_query(
     let streaming_select_attempt = {
         let trimmed_start = spg_sql::tx_control::statement_text(sql);
         let first = trimmed_start.split_ascii_whitespace().next().unwrap_or("");
-        // SELECT only; CTE / SHOW / EXPLAIN keep the materialising
-        // path. setval / nextval / currval mutate sequence state and
-        // must hit the write lock, not the read-streaming path.
+        // SELECT only; CTE / SHOW / EXPLAIN keep the materialising path. setval / nextval / currval
+        // mutate sequence state and must hit the write lock, not the read-streaming path.
         if first.eq_ignore_ascii_case("select") {
-            // v7.37.42-arena Phase 5 fallback — single-pass scan for
-            // sequence-mutating tokens. Replaces 3 × ci_contains
-            // independent passes (~2-4 µs saved on 100-byte SQL).
+            // v7.37.42-arena Phase 5 fallback — single-pass scan for sequence-mutating tokens.
+            // Replaces 3 × ci_contains independent passes (~2-4 µs saved on 100-byte SQL).
             let b = sql.as_bytes();
             // a SELECT asking for row locks must NOT stream: this path reads under the shared read
             // lock and never reaches the write dispatch, so the locking pre-pass could not run and
@@ -399,12 +397,10 @@ fn handle_pg_simple_query(
                 || ci_contains(b, b" for share")
                 || ci_contains(b, b" for no key update")
                 || ci_contains(b, b" for key share");
-            // v7.38.19 — `SELECT … INTO t` CREATES A TABLE. It is the
-            // third member of the family this guard already knows: a
-            // statement that starts with `SELECT` and is not a read.
-            // `FOR UPDATE` and `nextval` are the other two, and each was
-            // found the same way -- by something being silently wrong
-            // rather than by the classifier being reviewed.
+            // v7.38.19 — `SELECT … INTO t` CREATES A TABLE. It is the third member of the family
+            // this guard already knows: a statement that starts with `SELECT` and is not a read.
+            // `FOR UPDATE` and `nextval` are the other two, and each was found the same way -- by
+            // something being silently wrong rather than by the classifier being reviewed.
             //
             // Without it the parser's new `SELECT … INTO` support
             // reached the read-only path and answered `statement
@@ -424,11 +420,10 @@ fn handle_pg_simple_query(
             None
         }
     };
-    // the streaming fast path reads the committed tables: in this
-    // connection's open transaction ('T') a SELECT must see the
-    // transaction's own writes, and in an aborted one ('E') be refused with
-    // 25P02, so both take the materialising path. The connection's own
-    // state, not any transaction in the shared engine, decides.
+    // the streaming fast path reads the committed tables: in this connection's open transaction
+    // ('T') a SELECT must see the transaction's own writes, and in an aborted one ('E') be refused
+    // with 25P02, so both take the materialising path. The connection's own state, not any
+    // transaction in the shared engine, decides.
     let conn_in_tx = matches!(*tx_state, b'T' | b'E');
     if streaming_select_attempt.is_some() && !conn_in_tx {
         let engine_lock = crate::handles::read(state)
@@ -443,14 +438,12 @@ fn handle_pg_simple_query(
         let mut first_row_size: Option<usize> = None;
         // one arena per SELECT holds the cells' text payloads, freed at once
         let wire_arena = bumpalo::Bump::new();
-        // v7.37.x (docker-fair SCALARSQ wire-overhead attack) — try
-        // the per-connection parse cache. On hit we skip the SQL-
-        // string entry point's parse / clock / reorder work and call
-        // the prepared variant via an Arc-shared AST (no clone). For
-        // SQLs containing clock-rewrite-eligible nodes
-        // (`current_timestamp` / `now` / `clock_timestamp`) we
-        // bypass the cache so the clock value can't go stale —
-        // wire-probe SCALARSQ SQLs don't hit this gate.
+        // v7.37.x (docker-fair SCALARSQ wire-overhead attack) — try the per-connection parse cache.
+        // On hit we skip the SQL- string entry point's parse / clock / reorder work and call the
+        // prepared variant via an Arc-shared AST (no clone). For SQLs containing
+        // clock-rewrite-eligible nodes (`current_timestamp` / `now` / `clock_timestamp`) we bypass
+        // the cache so the clock value can't go stale — wire-probe SCALARSQ SQLs don't hit this
+        // gate.
         // 9.0.0 — the folder says whether this statement named the
         // clock. This scan used to guess it from six names of the
         // sixteen the folder knows, so `SELECT localtimestamp`,
@@ -2048,6 +2041,9 @@ fn run_pg_session(
             // reflecting the current transaction state, then drain
             // every accumulated response in one syscall (the v6.3.2 pipelining win).
             b'S' => {
+                if tx_state == b'E' {
+                    failed_block::end_if_aborted(state, &conn_state, false)?;
+                }
                 send_ready_for_query(&mut wbuf, tx_state)?;
                 stream.write_all(&wbuf)?;
                 wbuf.clear();
@@ -2119,6 +2115,9 @@ fn send_ready(
     script::end();
     if ERROR_SENT.with(|e| e.replace(false)) {
         *tx_state = after_error(state, conn_state);
+    }
+    if *tx_state == b'E' {
+        failed_block::end_if_aborted(state, conn_state, false)?;
     }
     send_ready_for_query(wbuf, *tx_state)
 }

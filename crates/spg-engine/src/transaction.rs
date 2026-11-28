@@ -1,6 +1,5 @@
-//! Transaction-control execution — BEGIN / COMMIT / ROLLBACK and
-//! SAVEPOINT / ROLLBACK TO / RELEASE. Lifted out of `lib.rs` (v7.32
-//! engine modularisation). These `impl Engine` methods are dispatched
+//! Transaction-control execution — BEGIN / COMMIT / ROLLBACK and SAVEPOINT / ROLLBACK TO / RELEASE.
+//! Lifted out of `lib.rs` (v7.32 engine modularisation). These `impl Engine` methods are dispatched
 //! from `Engine::execute` (hence pub(crate)) and drive the engine's transaction + savepoint stack.
 
 use alloc::collections::BTreeMap;
@@ -14,11 +13,10 @@ mod copy_refresh;
 mod place_savepoints;
 mod replay;
 
-/// v7.37.17 (Phase E2 — RC rebase) — how a statement interacts with an
-/// open transaction's shadow catalog, decided BEFORE dispatch (the
-/// statement is moved into the executor). Conservative by default:
-/// anything unclassified is `Other`, which degrades the tx to its
-/// frozen SI view rather than risking a lossy rebase.
+/// v7.37.17 (Phase E2 — RC rebase) — how a statement interacts with an open transaction's shadow
+/// catalog, decided BEFORE dispatch (the statement is moved into the executor). Conservative by
+/// default: anything unclassified is `Other`, which degrades the tx to its frozen SI view rather
+/// than risking a lossy rebase.
 pub(crate) enum TxStmtClass {
     /// BEGIN / COMMIT / ROLLBACK / savepoints / SET TRANSACTION —
     /// transaction plumbing; neither rebases nor records.
@@ -31,15 +29,13 @@ pub(crate) enum TxStmtClass {
     Other,
 }
 
-/// Classify for the RC rebase. SELECTs with data-modifying CTEs count
-/// as DML against each CTE target (PG runs them in the same tx).
-/// v7.39 (round 552) — the tables a statement READS.
+/// Classify for the RC rebase. SELECTs with data-modifying CTEs count as DML against each CTE
+/// target (PG runs them in the same tx). v7.39 (round 552) — the tables a statement READS.
 ///
-/// SPG's SERIALIZABLE was Snapshot Isolation: it caught two
-/// transactions writing the same row (first-committer-wins, PG's
-/// message and PG's outcome) and did NOT catch write skew, where each
-/// reads what the other writes and both commit. Measured, the classic
-/// case destroyed its invariant —
+/// SPG's SERIALIZABLE was Snapshot Isolation: it caught two transactions writing the same row
+/// (first-committer-wins, PG's message and PG's outcome) and did NOT catch write skew, where each
+/// reads what the other writes and both commit. Measured, the classic case destroyed its invariant
+/// —
 ///
 /// ```text
 ///     both doctors go off call, each having seen the other on call
@@ -650,6 +646,7 @@ impl Engine {
                     .or_else(|| self.clock.map(|f| f())),
                 shadow_dirty: false,
                 aborted: false,
+                ended_early: false,
                 constraints_deferred: None,
                 constraints_deferred_by_name: alloc::collections::BTreeMap::new(),
                 rebase_poisoned: false,
@@ -1252,6 +1249,7 @@ impl Engine {
         let Some(st) = self.tx_catalogs.get(&tx_id) else {
             return Err(EngineError::NoActiveTransaction);
         };
+        let ended_early = st.ended_early;
         // 9.0.3 — the counters the rolled-back transaction moved stay
         // moved, as they do in PostgreSQL: `BEGIN; INSERT; ROLLBACK;`
         // then INSERT gave a serial column id 1 twice where PostgreSQL
@@ -1285,9 +1283,11 @@ impl Engine {
         self.sess_mut().current_tx_deferrable = self.default_deferrable();
         // v7.39 (pg_stat knife A) — one rolled-back transaction (a
         // COMMIT inside an aborted tx dispatches here too, like PG).
-        self.shared
-            .xact_rollback
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        if !ended_early {
+            self.shared
+                .xact_rollback
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
         // v7.39 (round 218) — cursor lifecycle: everything not already held
         // by an earlier COMMIT closes with the aborted transaction.
         self.cursors_on_rollback();

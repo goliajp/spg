@@ -90,20 +90,18 @@ const READ_CHUNK: usize = 4096;
 /// Rows per `DataRowBatch` frame (v3.3.0). Caps in-memory frame size
 /// on huge SELECTs while still amortising the per-frame header.
 const BATCH_ROWS_PER_FRAME: usize = 256;
-/// v4.33: cadence at which the accept loop polls the shutdown flag
-/// and the drain loop polls `active_connections`. 50 ms keeps SIGTERM
-/// → process-exit latency under ~100 ms when no in-flight work
-/// remains, without burning a measurable CPU slice when idle.
+/// v4.33: cadence at which the accept loop polls the shutdown flag and the drain loop polls
+/// `active_connections`. 50 ms keeps SIGTERM → process-exit latency under ~100 ms when no in-flight
+/// work remains, without burning a measurable CPU slice when idle.
 const SHUTDOWN_POLL: Duration = Duration::from_millis(50);
 /// v4.33: default `SPG_SHUTDOWN_DEADLINE_SEC`. Mirrors systemd's
 /// `DefaultTimeoutStopSec` so operators don't surprise the supervisor.
 const DEFAULT_SHUTDOWN_DEADLINE_SEC: u64 = 30;
 
-/// v4.33 graceful shutdown — flipped by the SIGTERM/SIGINT handler.
-/// The main accept loop polls this between non-blocking accepts so it
-/// can break out, then waits for active connections to drain (bounded
-/// by `SPG_SHUTDOWN_DEADLINE_SEC`) before returning. Async-signal-safe:
-/// the handler only does an atomic store.
+/// v4.33 graceful shutdown — flipped by the SIGTERM/SIGINT handler. The main accept loop polls this
+/// between non-blocking accepts so it can break out, then waits for active connections to drain
+/// (bounded by `SPG_SHUTDOWN_DEADLINE_SEC`) before returning. Async-signal-safe: the handler only
+/// does an atomic store.
 static SHUTDOWN_FLAG: AtomicBool = AtomicBool::new(false);
 
 /// v4.2 + v4.5 resource limits. Each field is `None` = unlimited.
@@ -112,15 +110,13 @@ struct Limits {
     /// Maximum concurrent client connections. New accepts beyond
     /// this number get a clear error and the socket closes immediately. None = unlimited.
     max_connections: Option<usize>,
-    /// Maximum rows a single SELECT may return. Enforced inside the
-    /// engine so a runaway full-scan can't blow the server's heap
-    /// before the result is shaped into wire frames.
+    /// Maximum rows a single SELECT may return. Enforced inside the engine so a runaway full-scan
+    /// can't blow the server's heap before the result is shaped into wire frames.
     max_query_rows: Option<usize>,
-    /// v5.5.1: per-query memory ceiling in bytes, enforced at the global
-    /// allocator (see `alloc_budget`). `None` = use `DEFAULT_MAX_QUERY_BYTES`
-    /// (256 MiB, on by default); explicit `0` via `SPG_MAX_QUERY_BYTES=0` =
-    /// unlimited. A query whose live allocation crosses the ceiling trips its
-    /// cancel flag and bails with `EngineError::Cancelled`.
+    /// v5.5.1: per-query memory ceiling in bytes, enforced at the global allocator (see
+    /// `alloc_budget`). `None` = use `DEFAULT_MAX_QUERY_BYTES` (256 MiB, on by default); explicit
+    /// `0` via `SPG_MAX_QUERY_BYTES=0` = unlimited. A query whose live allocation crosses the
+    /// ceiling trips its cancel flag and bails with `EngineError::Cancelled`.
     max_query_bytes: Option<u64>,
     /// v4.5: per-query wall-clock budget (milliseconds). When set, a
     /// watchdog thread starts on each `Query` frame, flips a
@@ -4305,6 +4301,10 @@ fn handle_query_op(
         (result, wal_result, snapshot, audited_here)
     };
     watchdog.cancel();
+    let wal_result = wal_result.and_then(|()| match result {
+        Err(_) => crate::pgwire::failed_block::end_if_aborted(state, conn, true),
+        Ok(_) => Ok(()),
+    });
     // Snapshot the catalog first; an audit entry that survives a
     // partial flush would be inconsistent.
     if let (Some(bytes), Some(path)) = (snapshot.as_ref(), state.db_path.as_deref())

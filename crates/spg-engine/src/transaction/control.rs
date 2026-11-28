@@ -119,4 +119,36 @@ impl Engine {
             st.aborted = true;
         }
     }
+
+    /// Whether `tx` is a block a statement failed in that PostgreSQL has
+    /// already ended: aborted, with no savepoint to return to, and not
+    /// MySQL's, where a failed statement leaves the transaction open.
+    #[must_use]
+    pub fn ends_on_failure(&self, tx: TxId) -> bool {
+        !self.in_mysql_dialect()
+            && self.tx_catalogs.get(&tx).is_some_and(|st| {
+                st.aborted
+                    && !st.ended_early
+                    && st.savepoints.is_empty()
+                    && st.place_savepoints.is_empty()
+            })
+    }
+
+    /// End the failed block `tx` at once, as PostgreSQL aborts it when the
+    /// statement fails: its work taken back and its locks released, so no
+    /// other connection waits for the client's ROLLBACK. An empty aborted
+    /// block stands for it until then, refusing every statement but its
+    /// end. The host runs this in a write section and logs the ROLLBACK.
+    ///
+    /// # Errors
+    /// The ROLLBACK's or the new block's, which leaves it as it was.
+    pub fn end_failed_block(&mut self, tx: TxId) -> Result<QueryResult, EngineError> {
+        let done = self.execute_in("ROLLBACK", tx)?;
+        self.execute_in("BEGIN", tx)?;
+        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            st.aborted = true;
+            st.ended_early = true;
+        }
+        Ok(done)
+    }
 }

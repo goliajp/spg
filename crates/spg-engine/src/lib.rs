@@ -959,33 +959,33 @@ struct TxState {
     /// was then refused with 25P02. Round 283 fixed seven sites of this exact shape in the server;
     /// this one is in the engine and was missed.
     aborted: bool,
+    /// The block a failed statement ended: its work is already rolled back
+    /// (`Engine::end_failed_block`), and this empty one stands for it until
+    /// the client's ROLLBACK, which counts no second rollback.
+    ended_early: bool,
     /// v7.39 (round 288) — `SET CONSTRAINTS … {DEFERRED|IMMEDIATE}` override for this transaction.
     /// `None` = each constraint uses its own declared timing; `Some(true)` = every DEFERRABLE one
     /// is deferred; `Some(false)` = every one is immediate.
     constraints_deferred: Option<bool>,
-    /// v7.39 (round 308) — per-constraint overrides from the NAMED form
-    /// of `SET CONSTRAINTS`. Consulted before `constraints_deferred`, so
-    /// `ALL DEFERRED` followed by `fk_a IMMEDIATE` leaves fk_a immediate
-    /// and everything else deferred. An `ALL` form clears this map,
-    /// which is what makes a later blanket setting win — PG resets the whole set the same way.
+    /// v7.39 (round 308) — per-constraint overrides from the NAMED form of `SET CONSTRAINTS`.
+    /// Consulted before `constraints_deferred`, so `ALL DEFERRED` followed by `fk_a IMMEDIATE`
+    /// leaves fk_a immediate and everything else deferred. An `ALL` form clears this map, which is
+    /// what makes a later blanket setting win — PG resets the whole set the same way.
     constraints_deferred_by_name: BTreeMap<String, bool>,
-    /// v7.37.17 — the tx executed a statement whose effect on the
-    /// shadow catalog can't be expressed as a versioned row write-set
-    /// (DDL, COPY, anything unclassified). The rebase would lose it,
-    /// so the tx degrades to its frozen BEGIN-time view (SI) for the
-    /// rest of its life — the pre-E2 behaviour, honestly kept.
+    /// v7.37.17 — the tx executed a statement whose effect on the shadow catalog can't be expressed
+    /// as a versioned row write-set (DDL, COPY, anything unclassified). The rebase would lose it,
+    /// so the tx degrades to its frozen BEGIN-time view (SI) for the rest of its life — the pre-E2
+    /// behaviour, honestly kept.
     rebase_poisoned: bool,
     /// Statements run inside this tx; the first sees the BEGIN-time clone
     /// unchanged, so rebasing starts from the second.
     stmts_run: u32,
-    /// The `commit_epoch` this tx last rebased against: while it has not
-    /// moved, nothing committed to the base and the per-statement RC
-    /// rebase, a scan of every touched table, is skipped. An extra bump
-    /// only costs a rebase; a missed one would be wrong.
+    /// The `commit_epoch` this tx last rebased against: while it has not moved, nothing committed
+    /// to the base and the per-statement RC rebase, a scan of every touched table, is skipped. An
+    /// extra bump only costs a rebase; a missed one would be wrong.
     rebased_at_epoch: u64,
-    /// (old RowId → new RowId) of each in-place UPDATE, by table: a rebase
-    /// that skips a conflicting tombstone drops its paired insert too, or
-    /// the row would be duplicated.
+    /// (old RowId → new RowId) of each in-place UPDATE, by table: a rebase that skips a conflicting
+    /// tombstone drops its paired insert too, or the row would be duplicated.
     update_pairs: alloc::collections::BTreeMap<
         String,
         Vec<(
