@@ -89,7 +89,7 @@ fn transcript(s: &mut TcpStream) -> String {
     }
 }
 
-fn simple(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn simple(s: &mut TcpStream, sql: &str) -> String {
     send(s, b'Q', format!("{sql}\0").as_bytes());
     transcript(s)
 }

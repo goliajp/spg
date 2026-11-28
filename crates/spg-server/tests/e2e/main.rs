@@ -873,6 +873,7 @@ mod e2e_row_redo_920;
 mod e2e_row_star_920;
 mod e2e_row_types_920;
 mod e2e_rows_from_view_920;
+mod e2e_rule_command_once_920;
 mod e2e_rule_commands_on_the_wire_920;
 mod e2e_rule_firing_920;
 mod e2e_rule_recursion_920;

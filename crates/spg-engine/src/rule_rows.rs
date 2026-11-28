@@ -13,6 +13,9 @@ use spg_storage::{ColumnSchema, Row, RuleDef, Value};
 
 use crate::{CancelToken, Engine, EngineError, QueryResult, triggers};
 
+mod joined;
+use joined::joined;
+
 type Images = (Option<Row<'static>>, Option<Row<'static>>);
 
 /// One result a rule's SELECT returns, and the rule commands it ran inside.
@@ -46,20 +49,21 @@ impl Engine {
                 keep_names(&mut parsed);
                 let mut set: Option<(Vec<ColumnSchema>, Vec<Row<'static>>)> = None;
                 let mut n = 0;
-                for (new, old) in rows {
-                    if !triggers::trigger_when_holds(
+                let mut hits = Vec::new();
+                for row in rows {
+                    let (new, old) = (row.0.as_ref(), row.1.as_ref());
+                    if triggers::trigger_when_holds(
                         &rule.when_condition,
-                        new.as_ref(),
-                        old.as_ref(),
+                        new,
+                        old,
                         columns,
                         Some(self),
                     )? {
-                        continue;
+                        hits.push(row);
                     }
-                    let stmt = bound(&parsed, new.as_ref(), old.as_ref(), columns)?;
-                    // an UPDATE or DELETE naming neither row changes each of its rows once
-                    let once = matches!(parsed, Statement::Update(_) | Statement::Delete(_))
-                        && stmt == parsed;
+                }
+                let stmts = self.rule_statements(text, &parsed, &hits, columns)?;
+                for stmt in stmts {
                     self.sess_mut().rule_path.push((rule.name.clone(), at));
                     let res = self.execute_deferred_one(&rule.name, stmt, cancel);
                     self.sess_mut().rule_path.pop();
@@ -69,9 +73,6 @@ impl Engine {
                             None => set = Some((columns, rows)),
                         },
                         QueryResult::CommandOk { affected, .. } => n += affected,
-                    }
-                    if once {
-                        break;
                     }
                 }
                 if same_kind(&parsed, &rule.event) {
@@ -93,6 +94,36 @@ impl Engine {
             }
         }
         Ok(count)
+    }
+
+    /// The statements a rule command runs as over `hits`: one for each row,
+    /// but an UPDATE or DELETE changes each of its rows once, as one
+    /// statement over all of them.
+    fn rule_statements(
+        &self,
+        text: &str,
+        parsed: &Statement,
+        hits: &[&Images],
+        columns: &[ColumnSchema],
+    ) -> Result<Vec<Statement>, EngineError> {
+        let each = |(new, old): &&Images| bound(parsed, new.as_ref(), old.as_ref(), columns);
+        let Some(first) = hits.first() else {
+            return Ok(Vec::new());
+        };
+        if !matches!(parsed, Statement::Update(_) | Statement::Delete(_)) {
+            return hits.iter().map(each).collect();
+        }
+        let once = each(first)?;
+        if once == *parsed {
+            return Ok(alloc::vec![once]);
+        }
+        let update = matches!(parsed, Statement::Update(_));
+        match joined(text, update, hits, columns) {
+            Some(sql) => Ok(alloc::vec![
+                spg_sql::parser::parse_statement(&sql).map_err(EngineError::Parse)?
+            ]),
+            None => hits.iter().map(each).collect(),
+        }
     }
 
     /// One of [`Self::execute_deferred_trigger_stmts`], with its result; past
