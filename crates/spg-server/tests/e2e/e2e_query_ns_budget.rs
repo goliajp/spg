@@ -77,14 +77,13 @@ fn ns_budget_loose_does_not_cancel_fast_select() {
 
 #[test]
 fn ms_and_ns_both_set_pick_tighter() {
-    // _MS = 5000 ms (5 s), _NS = 100 000 000 (100 ms). The
-    // tighter wins (100 ms) — still loose enough for a trivial
-    // SELECT to complete cleanly. The point of this test is
-    // that the wiring picks one of the two; firing-under-budget
-    // belongs to a separate test below.
+    // _MS = 5000 ms (5 s), _NS = 2 000 000 000 (2 s). The tighter wins
+    // (2 s), loose enough for a trivial statement on a loaded machine (a
+    // 100 ms budget timed out an INSERT there). The point of this test is
+    // that the wiring takes both; which one fires is not measured here.
     let (raw, addrs) = ServerBuilder::new()
         .env("SPG_QUERY_TIMEOUT_MS", "5000")
-        .env("SPG_MAX_QUERY_NS", "100000000")
+        .env("SPG_MAX_QUERY_NS", "2000000000")
         .spawn();
     let _g = common::ChildGuard(raw);
     let mut s = common::connect_to(&addrs.native);
