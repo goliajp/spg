@@ -1381,7 +1381,15 @@ impl Engine {
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.REFERENTIAL_CONSTRAINTS.
                 "__spg_info_referential_constraints" => {
-                    let (schema, rows) = synth_info_referential_constraints(self.active_catalog());
+                    let (schema, rows) = if self.sess().speaks_mysql {
+                        let db = self.mysql_schema_name();
+                        crate::system_catalog::mysql_referential_constraints(
+                            self.active_catalog(),
+                            &db,
+                        )
+                    } else {
+                        synth_info_referential_constraints(self.active_catalog())
+                    };
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.STATISTICS.
@@ -1746,9 +1754,8 @@ impl Engine {
         ),
         EngineError,
     > {
-        // round 151 — a WITH-headed body keeps its own ctes; the body
-        // statement routes through its writable-CTE entry (outer CTEs
-        // are never copied into bodies, so no recursion risk).
+        // round 151 — a WITH-headed body keeps its own ctes; the body statement routes through its
+        // writable-CTE entry (outer CTEs are never copied into bodies, so no recursion risk).
         let body = body.clone();
         let result = self.exec_insert(body)?;
         match result {
@@ -1850,15 +1857,12 @@ impl Engine {
         }
     }
 
-    /// v4.22: materialise a WITH RECURSIVE CTE. The body must be a
-    /// UNION (or UNION ALL) of an anchor that does not reference
-    /// the CTE name, and one or more recursive terms that do. The
-    /// anchor runs first; each subsequent iteration runs the
-    /// recursive term against a temp catalog where the CTE name is
-    /// bound to the *previous* iteration's output. Iteration stops
-    /// when the recursive term yields no rows; UNION (DISTINCT)
-    /// deduplicates against the accumulated result, UNION ALL does
-    /// not. A hard cap on total rows prevents runaway queries.
+    /// v4.22: materialise a WITH RECURSIVE CTE. The body must be a UNION (or UNION ALL) of an
+    /// anchor that does not reference the CTE name, and one or more recursive terms that do. The
+    /// anchor runs first; each subsequent iteration runs the recursive term against a temp catalog
+    /// where the CTE name is bound to the *previous* iteration's output. Iteration stops when the
+    /// recursive term yields no rows; UNION (DISTINCT) deduplicates against the accumulated result,
+    /// UNION ALL does not. A hard cap on total rows prevents runaway queries.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn materialise_recursive_cte(
         &self,
@@ -1887,12 +1891,11 @@ impl Engine {
         let mut anchor = body_select.clone();
         let all_union_terms = core::mem::take(&mut anchor.unions);
         anchor.ctes = Vec::new();
-        // v7.37 D.42 — split the UNION members: those that do NOT reference the
-        // CTE are additional ANCHOR terms, only the ones that do recurse. A
-        // multi-row VALUES seed lowers to `SELECT r1 UNION ALL SELECT r2 UNION
-        // ALL <recursive>`, so the leading SELECT alone is not the whole anchor —
-        // treating the non-recursive `SELECT r2` as a recursive term made it
-        // re-emit its constant row every iteration → runaway loop.
+        // v7.37 D.42 — split the UNION members: those that do NOT reference the CTE are additional
+        // ANCHOR terms, only the ones that do recurse. A multi-row VALUES seed lowers to `SELECT r1
+        // UNION ALL SELECT r2 UNION ALL <recursive>`, so the leading SELECT alone is not the whole
+        // anchor — treating the non-recursive `SELECT r2` as a recursive term made it re-emit its
+        // constant row every iteration → runaway loop.
         let (anchor_terms, union_terms): (Vec<_>, Vec<_>) = all_union_terms
             .into_iter()
             .partition(|(_, t)| !select_refers_to(t, &cte.name));
@@ -1915,9 +1918,8 @@ impl Engine {
                 anchor_rows.extend(rows);
             }
         }
-        // The projection builder labels non-column expressions Text;
-        // refine column types from the anchor's actual values so the
-        // intermediate iter-catalog tables accept them.
+        // The projection builder labels non-column expressions Text; refine column types from the
+        // anchor's actual values so the intermediate iter-catalog tables accept them.
         let mut columns = infer_column_types(&anchor_cols, &anchor_rows);
         if !cte.column_overrides.is_empty() {
             if cte.column_overrides.len() != columns.len() {
@@ -1943,14 +1945,12 @@ impl Engine {
                 seen.insert(encode_row_key(r));
             }
         }
-        // v7.39 (round 598) — the engine and its catalog are built ONCE.
-        // Each iteration used to clone the catalog, create the CTE table,
-        // and construct a whole `Engine` — which initialises 82 fields — to
-        // hold that round's working set. A counting allocator put the loop
-        // at 63 allocations and 104 kB per iteration, or 1 GB for a
-        // 10,000-row recursive CTE, and none of it varied with how much
-        // else was in the catalog: the per-round rebuild WAS the cost. The
-        // table is emptied and refilled instead.
+        // v7.39 (round 598) — the engine and its catalog are built ONCE. Each iteration used to
+        // clone the catalog, create the CTE table, and construct a whole `Engine` — which
+        // initialises 82 fields — to hold that round's working set. A counting allocator put the
+        // loop at 63 allocations and 104 kB per iteration, or 1 GB for a 10,000-row recursive CTE,
+        // and none of it varied with how much else was in the catalog: the per-round rebuild WAS
+        // the cost. The table is emptied and refilled instead.
         let mut iter_catalog = base_catalog.clone();
         let schema = TableSchema::new(cte.name.clone(), columns.clone());
         iter_catalog

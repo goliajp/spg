@@ -50,6 +50,7 @@ pub(crate) mod function_oids;
 pub(crate) mod indexes;
 pub(crate) mod lo_procs;
 mod mysql_keys;
+pub(crate) use mysql_keys::mysql_referential_constraints;
 mod pg_aggregate;
 mod pg_conversion;
 pub(crate) mod pg_statistic_ext;
@@ -5219,12 +5220,11 @@ pub(crate) fn synth_pg_type(
         // 9.0.0 — the four I/O functions this type names, by oid. A type
         // the table does not carry keeps `-`, which is what every one of them read before.
         let io = pg_type_io(oid);
-        // v7.39 (round 640) — `tid` is 6 bytes, which is neither a width
-        // a value can be passed in a register at nor one the 1/2/4/8
-        // ladder below has a rung for. PG measures it typbyval false,
-        // typalign 's'; the derivation would have said true and 'd'.
-        // The rule is width-based, not a list of names: an odd width
-        // is by-reference and aligns to its largest even divisor.
+        // v7.39 (round 640) — `tid` is 6 bytes, which is neither a width a value can be passed in a
+        // register at nor one the 1/2/4/8 ladder below has a rung for. PG measures it typbyval
+        // false, typalign 's'; the derivation would have said true and 'd'. The rule is
+        // width-based, not a list of names: an odd width is by-reference and aligns to its largest
+        // even divisor.
         let odd_width = len > 0 && !matches!(len, 1 | 2 | 4 | 8);
         let typbyval = len > 0 && len <= 8 && !odd_width;
         let typalign = match len {

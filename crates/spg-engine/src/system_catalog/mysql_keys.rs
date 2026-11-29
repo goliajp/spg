@@ -165,3 +165,72 @@ pub(crate) fn mysql_key_column_usage(
     }
     (schema, rows)
 }
+
+fn rule(a: spg_storage::FkAction) -> &'static str {
+    match a {
+        spg_storage::FkAction::NoAction => "NO ACTION",
+        spg_storage::FkAction::Restrict => "RESTRICT",
+        spg_storage::FkAction::Cascade => "CASCADE",
+        spg_storage::FkAction::SetNull => "SET NULL",
+        spg_storage::FkAction::SetDefault => "SET DEFAULT",
+    }
+}
+
+/// MySQL's `information_schema.referential_constraints`: one row per
+/// foreign key, naming the parent's key as SHOW INDEX names it (`PRIMARY`).
+pub(crate) fn mysql_referential_constraints(
+    cat: &Catalog,
+    db: &str,
+) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    let schema = ["constraint_catalog", "constraint_schema", "constraint_name"]
+        .into_iter()
+        .chain([
+            "unique_constraint_catalog",
+            "unique_constraint_schema",
+            "unique_constraint_name",
+        ])
+        .chain([
+            "match_option",
+            "update_rule",
+            "delete_rule",
+            "table_name",
+            "referenced_table_name",
+        ])
+        .map(text)
+        .collect();
+    let all = catalog_indexes(cat);
+    let mut rows = Vec::new();
+    for (_, shown, t) in tables(cat) {
+        for (i, fk) in t.schema().foreign_keys.iter().enumerate() {
+            let parent_key = cat
+                .get_written(&fk.parent_table, true)
+                .map(|p| p.schema().name.clone());
+            let key = (all.iter())
+                .find(|k| {
+                    Some(&k.table) == parent_key.as_ref()
+                        && k.is_unique
+                        && k.columns.len() == fk.parent_columns.len()
+                        && fk.parent_columns.iter().all(|c| k.columns.contains(c))
+                })
+                .map(mysql_index_name);
+            let parent = cat
+                .listed_name(&fk.parent_table)
+                .unwrap_or(&fk.parent_table);
+            let db = Value::text(String::from(db));
+            rows.push(Row::new(alloc::vec![
+                Value::text("def"),
+                db.clone(),
+                Value::text(fk_name(fk, &shown, i)),
+                Value::text("def"),
+                db,
+                key.map_or(Value::Null, Value::text),
+                Value::text("NONE"),
+                Value::text(rule(fk.on_update)),
+                Value::text(rule(fk.on_delete)),
+                Value::text(shown.clone()),
+                Value::text(String::from(parent)),
+            ]));
+        }
+    }
+    (schema, rows)
+}
