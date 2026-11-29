@@ -88,6 +88,14 @@ pub(crate) fn quietly<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Whether an expression is being evaluated only to learn its type.
+pub(crate) fn is_quiet() -> bool {
+    #[cfg(feature = "std")]
+    return QUIET.with(core::cell::Cell::get);
+    #[cfg(not(feature = "std"))]
+    false
+}
+
 /// A division or modulo by zero in MySQL: the error, or NULL with a warning.
 pub(crate) fn answer() -> Result<Value<'static>, EvalError> {
     #[cfg(feature = "std")]

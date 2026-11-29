@@ -1,0 +1,109 @@
+//! A string MySQL reads as a number past its leading number (`'1x'`,
+//! `'abc'`), as MySQL 9.7 answers it: in an INSERT, UPDATE or DELETE
+//! under a strict `sql_mode` the statement fails with 1292 `Truncated
+//! incorrect DOUBLE value: '1x'`; elsewhere, and under INSERT IGNORE, the
+//! leading number is used and the statement warns 1292. Surrounding
+//! spaces and an empty string are not truncation.
+//! The truncation is noted where the string is read and raised by the
+//! next caller that can fail, within the same statement.
+
+#[cfg(feature = "std")]
+extern crate std;
+
+use alloc::string::String;
+#[cfg(feature = "std")]
+use alloc::vec::Vec;
+
+use spg_sql::ast::Statement;
+
+use crate::eval::EvalError;
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    /// 0: no MySQL statement; 1: warn; 2: raise.
+    static MODE: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
+    static PENDING: core::cell::RefCell<Option<String>> = const { core::cell::RefCell::new(None) };
+    static WARNED: core::cell::RefCell<Vec<String>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// While it lives, a truncated string answers as the statement makes it.
+pub(crate) struct Entered(#[allow(dead_code)] u8);
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        #[cfg(feature = "std")]
+        {
+            MODE.with(|m| m.set(self.0));
+            PENDING.with(|p| p.borrow_mut().take());
+        }
+    }
+}
+
+/// [`Entered`] for `stmt` of `engine`'s session, when it speaks MySQL.
+pub(crate) fn enter_for(engine: &crate::Engine, stmt: &Statement) -> Option<Entered> {
+    let s = engine.sess();
+    if !s.speaks_mysql {
+        return None;
+    }
+    let writes = match stmt {
+        Statement::Insert(i) => !i.mysql_ignore,
+        Statement::Update(_) | Statement::Delete(_) => true,
+        _ => false,
+    };
+    let mode = if writes && s.mysql_strict { 2 } else { 1 };
+    #[cfg(feature = "std")]
+    {
+        PENDING.with(|p| p.borrow_mut().take());
+        Some(Entered(MODE.with(|m| m.replace(mode))))
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = mode;
+        Some(Entered(0))
+    }
+}
+
+/// `s` was read as a number past its leading one.
+pub(crate) fn note(s: &str) {
+    #[cfg(feature = "std")]
+    match MODE.with(core::cell::Cell::get) {
+        2 => PENDING.with(|p| {
+            p.borrow_mut().get_or_insert_with(|| String::from(s));
+        }),
+        1 if !crate::mysql_div_zero::is_quiet() => {
+            WARNED.with(|w| w.borrow_mut().push(String::from(s)));
+        }
+        _ => {}
+    }
+    #[cfg(not(feature = "std"))]
+    let _ = s;
+}
+
+/// The error for a truncation this statement noted, when it raises.
+pub(crate) fn check() -> Result<(), EvalError> {
+    #[cfg(feature = "std")]
+    if let Some(s) = PENDING.with(|p| p.borrow_mut().take()) {
+        return Err(EvalError::Raised {
+            sqlstate: alloc::borrow::Cow::Borrowed("22007"),
+            message: alloc::format!("Truncated incorrect DOUBLE value: '{s}'"),
+        });
+    }
+    Ok(())
+}
+
+/// The statement's truncation warnings, into its diagnostics.
+pub(crate) fn publish(engine: &mut crate::Engine) {
+    #[cfg(feature = "std")]
+    for s in WARNED.with(|w| core::mem::take(&mut *w.borrow_mut())) {
+        engine
+            .sess_mut()
+            .mysql_stmt_warnings
+            .push(crate::MysqlWarning {
+                level: "Warning",
+                code: 1292,
+                message: alloc::format!("Truncated incorrect DOUBLE value: '{s}'"),
+            });
+    }
+    #[cfg(not(feature = "std"))]
+    let _ = engine;
+}

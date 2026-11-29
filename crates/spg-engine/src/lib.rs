@@ -232,6 +232,7 @@ mod mysql_info_collations;
 mod mysql_info_databases;
 mod mysql_labels;
 mod mysql_names;
+mod mysql_truncation;
 mod mysql_vars;
 mod nested_joins;
 mod notify;
@@ -1315,9 +1316,8 @@ pub(crate) struct LargeObjectDescriptor {
     pub(crate) oid: u32,
     /// Byte offset the next read / write starts at.
     pub(crate) pos: u64,
-    /// Whether the descriptor was opened with `INV_WRITE`. Reads need no
-    /// permission at all in PG — a write-only descriptor reads fine —
-    /// so only this half is worth remembering.
+    /// Whether the descriptor was opened with `INV_WRITE`. Reads need no permission at all in PG —
+    /// a write-only descriptor reads fine — so only this half is worth remembering.
     pub(crate) writable: bool,
 }
 

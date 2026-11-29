@@ -65,6 +65,14 @@ pub(super) fn mysql_operand_reading_pair(
     }
 }
 
+/// A string beside a number, which MySQL compares as numbers and the
+/// by-reference comparison would compare as PostgreSQL does.
+pub(crate) fn text_beside_number(a: &Value<'_>, b: &Value<'_>) -> bool {
+    let num = |v: &Value<'_>| v.data_type().is_some_and(is_numeric_type);
+    let text = |v: &Value<'_>| matches!(v, Value::Text(_) | Value::BpChar(_));
+    (text(a) && num(b)) || (num(a) && text(b))
+}
+
 /// Which operators take MySQL's string→number reading.
 const fn mysql_coerces(op: BinOp) -> bool {
     matches!(

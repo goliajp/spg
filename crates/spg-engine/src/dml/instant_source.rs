@@ -79,8 +79,10 @@ pub(super) fn values_cell_to_value(
     if let Some(v) = crate::reg_columns::eval_reg_cell(&e, catalog, sess, engine) {
         return v;
     }
+    // a MySQL expression reads its operands by MySQL's rules (`'5y' + 1`)
     if let Some(sess) = sess
-        && crate::eval::dml_session::reads_setting(&e)
+        && (crate::eval::dml_session::reads_setting(&e)
+            || sess.mysql && matches!(e, Expr::Binary { .. } | Expr::Unary { .. }))
     {
         return in_session(&e, catalog, sess);
     }

@@ -1367,17 +1367,15 @@ impl Engine {
         result
     }
 
-    /// The `catch_unwind` firewall (hosted `std` builds) every statement
-    /// entry path runs under: a panic out of statement execution becomes
-    /// [`EngineError::Internal`] after the in-flight transaction's shadow is
-    /// discarded, so the caller sees an SQL error and the engine stays up.
+    /// The `catch_unwind` firewall (hosted `std` builds) every statement entry path runs under: a
+    /// panic out of statement execution becomes [`EngineError::Internal`] after the in-flight
+    /// transaction's shadow is discarded, so the caller sees an SQL error and the engine stays up.
     ///
-    /// Sound because every uncommitted write lives in the transaction's
-    /// shadow catalog, merged into `self.world.catalog` only at COMMIT:
-    /// dropping the shadow discards all half-applied work, redo buffers
-    /// included, which is why `AssertUnwindSafe` over `&mut self` is safe.
-    /// Generic over `T` so the read-only prepared-SELECT paths, which open
-    /// no shadow, share the same firewall.
+    /// Sound because every uncommitted write lives in the transaction's shadow catalog, merged into
+    /// `self.world.catalog` only at COMMIT: dropping the shadow discards all half-applied work,
+    /// redo buffers included, which is why `AssertUnwindSafe` over `&mut self` is safe. Generic
+    /// over `T` so the read-only prepared-SELECT paths, which open no shadow, share the same
+    /// firewall.
     #[cfg(feature = "std")]
     fn catch_stmt_panic<T>(
         &mut self,
@@ -1900,6 +1898,7 @@ impl Engine {
             if n.eq_ignore_ascii_case("warnings")
                 || n.eq_ignore_ascii_case("count(*) warnings"));
         let _div_zero = crate::mysql_div_zero::enter_for(self, &stmt);
+        let _truncation = crate::mysql_truncation::enter_for(self, &stmt);
         if publishes_warnings {
             self.sess_mut().mysql_stmt_warnings.clear();
         }
@@ -1915,6 +1914,7 @@ impl Engine {
             self.name_home_by_write();
         }
         crate::mysql_div_zero::publish(self);
+        crate::mysql_truncation::publish(self);
         if publishes_warnings {
             self.sess_mut().mysql_warnings =
                 core::mem::take(&mut self.sess_mut().mysql_stmt_warnings);

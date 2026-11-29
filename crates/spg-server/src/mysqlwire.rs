@@ -1046,9 +1046,8 @@ fn mysql_error_parts(
     //   ERROR 1064 (42000): date/time field value out of range: "2020-99-99"
     //   HINT:  Perhaps you need a different "DateStyle" setting.
     //
-    // A client rendering that shows a second line naming a PostgreSQL
-    // GUC. Every message that reaches this wire loses the tail, so a
-    // future error that grows one cannot leak it either.
+    // A client rendering that shows a second line naming a PostgreSQL GUC. Every message that
+    // reaches this wire loses the tail, so a future error that grows one cannot leak it either.
     let msg = msg
         .split_once("\nHINT:")
         .map_or(msg.as_str(), |(head, _)| head)
@@ -1069,9 +1068,8 @@ fn mysql_error_parts_inner(
         }
         spg_engine::EngineError::UnknownThreadId(_) => (1094, "HY000", e.to_string()),
         spg_engine::EngineError::ConnectionKilled => (1927, "70100", e.to_string()),
-        // Measured: a MariaDB statement stopped by `KILL QUERY` reports
-        // `ERROR 1317 (70100) Query execution was interrupted` — its own
-        // wording, not the engine's internal cancel text.
+        // Measured: a MariaDB statement stopped by `KILL QUERY` reports `ERROR 1317 (70100) Query
+        // execution was interrupted` — its own wording, not the engine's internal cancel text.
         spg_engine::EngineError::Cancelled => {
             (1317, "70100", "Query execution was interrupted".to_string())
         }
@@ -1540,6 +1538,7 @@ fn mysql_error_parts_inner(
 /// | table already exists | 42P07 | 1050 (42S01)         |
 /// | duplicate column     | 42701 | 1060 (42S21)         |
 /// | division by zero     | 22012 | 1365 (22012)         |
+/// | truncated value      | 22007 | 1292 (22007)         |
 ///
 /// Anything unclassified keeps the historical 1064 / 42000.
 fn mysql_code_for_sqlstate(pg_state: &str) -> (u16, &'static str) {
@@ -1556,6 +1555,7 @@ fn mysql_code_for_sqlstate(pg_state: &str) -> (u16, &'static str) {
         "42P07" => (1050, "42S01"),
         "42701" => (1060, "42S21"),
         "22012" => (1365, "22012"),
+        "22007" => (1292, "22007"),
         // v7.39 (round 467) — MariaDB's 1690 for an arithmetic result
         // outside BIGINT UNSIGNED. Measured: `ERROR 1690 (22003)`.
         "22003" => (1690, "22003"),

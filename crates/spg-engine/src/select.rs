@@ -2281,9 +2281,8 @@ impl Engine {
 }
 
 impl Engine {
-    /// v6.10.2 — projection for AS OF SEGMENT. Resolves
-    /// `SelectItem::Wildcard` to all schema columns and
-    /// `SelectItem::Expr` via the regular eval path.
+    /// v6.10.2 — projection for AS OF SEGMENT. Resolves `SelectItem::Wildcard` to all schema
+    /// columns and `SelectItem::Expr` via the regular eval path.
     pub(crate) fn project_row_simple(
         &self,
         row: &Row<'static>,
@@ -13240,7 +13239,8 @@ impl crate::Engine {
             crate::eval::eval_expr(c, &spg_storage::Row::new(Vec::new()), &ctx)?;
         }
         self.eval_notices.lock().truncate(raised);
-        if cols.is_empty() {
+        // MySQL reads such a literal by its leading number, with a warning
+        if cols.is_empty() || self.sess().speaks_mysql {
             return Ok(());
         }
         for (ty, lit) in pairs {

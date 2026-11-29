@@ -1,12 +1,10 @@
 //! Compiled expressions — PG's ExprState idea (cut 30, extracted
 //! from `eval.rs`; v7.32 perf knife D / architecture v2 P1).
 //!
-//! Walk the tree ONCE per query, pre-resolve column positions and
-//! collation-fold decisions (both row-invariant), emit a flat
-//! post-order step program; per-row evaluation is a linear loop —
-//! no tree dispatch, no name resolution, no collation lookups.
-//! Anything the compiler doesn't model becomes a `Step::Subtree`
-//! that calls the interpreter for that node, so values AND error
+//! Walk the tree ONCE per query, pre-resolve column positions and collation-fold decisions (both
+//! row-invariant), emit a flat post-order step program; per-row evaluation is a linear loop — no
+//! tree dispatch, no name resolution, no collation lookups. Anything the compiler doesn't model
+//! becomes a `Step::Subtree` that calls the interpreter for that node, so values AND error
 //! behaviour stay bit-for-bit with `eval_expr` (invariant I3).
 
 use alloc::format;
@@ -27,9 +25,8 @@ pub(crate) enum Step {
     Column(usize),
     /// Pre-converted literal.
     Lit(Value<'static>),
-    /// Pops rhs then lhs, pushes the op result. Eager both-sides
-    /// evaluation — same as the interpreter for every op EXCEPT the two
-    /// boolean connectives, which take `Connective` below.
+    /// Pops rhs then lhs, pushes the op result. Eager both-sides evaluation — same as the
+    /// interpreter for every op EXCEPT the two boolean connectives, which take `Connective` below.
     Binary(BinOp),
     /// COALESCE and NULLIF as steps on the borrowed stack (control flow wearing
     /// a function's name): the chosen argument comes back as is, without the
@@ -51,28 +48,23 @@ pub(crate) enum Step {
     },
     /// v7.39 (round 621) — `AND` / `OR`, short-circuiting.
     ///
-    /// The VM is a stack machine, so both operands were pushed before the
-    /// `Binary` step could look at either: `WHERE x <> 0 AND 1/x > 0` divided
-    /// by zero on exactly the rows the guard exists to exclude. The
-    /// interpreter's arm was fixed first and this path still failed, which is
-    /// the second time a connective has been fixed in one evaluator and not
-    /// the other (round 346's MySQL reading was the first — its comment is
-    /// three screens down).
+    /// The VM is a stack machine, so both operands were pushed before the `Binary` step could look
+    /// at either: `WHERE x <> 0 AND 1/x > 0` divided by zero on exactly the rows the guard exists
+    /// to exclude. The interpreter's arm was fixed first and this path still failed, which is the
+    /// second time a connective has been fixed in one evaluator and not the other (round 346's
+    /// MySQL reading was the first — its comment is three screens down).
     ///
-    /// Rather than turn the hottest loop in the engine into an indexed one
-    /// with jumps, the right operand is its OWN program, run only when the
-    /// left does not decide. Nesting depth is the AND-nesting depth of the
-    /// predicate.
+    /// Rather than turn the hottest loop in the engine into an indexed one with jumps, the right
+    /// operand is its OWN program, run only when the left does not decide. Nesting depth is the
+    /// AND-nesting depth of the predicate.
     Connective {
         op: BinOp,
         rhs: Vec<Step>,
     },
-    /// Comparison whose operands referenced a CaseInsensitive
-    /// column: ASCII-fold Text operands first (decided at compile
-    /// time; the interpreter re-decides per row).
-    /// The collation decides whether to fold and whether trailing spaces
-    /// count (`pads`), both resolved at compile time from its name, and the
-    /// collator is built once here, not per row (which made a 200,000-row
+    /// Comparison whose operands referenced a CaseInsensitive column: ASCII-fold Text operands
+    /// first (decided at compile time; the interpreter re-decides per row). The collation decides
+    /// whether to fold and whether trailing spaces count (`pads`), both resolved at compile time
+    /// from its name, and the collator is built once here, not per row (which made a 200,000-row
     /// filter 62.5 ms against PostgreSQL's 3.25 ms).
     BinaryCi(
         BinOp,
@@ -86,11 +78,10 @@ pub(crate) enum Step {
     /// v7.39 (round 488) — the verdict of an all-`%` LIKE pattern:
     /// matches every non-NULL operand, and is NULL for a NULL one.
     ///
-    /// v7.36 collapsed this shape into `IsNull { negated: !negated }`,
-    /// which answers a three-valued question two-valued. `NULL NOT LIKE
-    /// '%'` came out TRUE where PG18 says NULL, so `WHERE s NOT LIKE '%'`
-    /// SELECTED the NULL row (PG selects nothing), and `SELECT s LIKE '%'`
-    /// printed `false` where PG prints NULL. Same collapse, three-valued.
+    /// v7.36 collapsed this shape into `IsNull { negated: !negated }`, which answers a three-valued
+    /// question two-valued. `NULL NOT LIKE '%'` came out TRUE where PG18 says NULL, so `WHERE s NOT
+    /// LIKE '%'` SELECTED the NULL row (PG selects nothing), and `SELECT s LIKE '%'` printed
+    /// `false` where PG prints NULL. Same collapse, three-valued.
     AnyTextMatch {
         negated: bool,
     },
@@ -106,17 +97,15 @@ pub(crate) enum Step {
         negated: bool,
         fallback: Expr,
     },
-    /// v7.32 (P1) — `text [NOT] [I]LIKE '<literal pattern>'`. The
-    /// pattern (and its lowercased form for ILIKE) is compiled once;
-    /// the step pops the text operand.
+    /// v7.32 (P1) — `text [NOT] [I]LIKE '<literal pattern>'`. The pattern (and its lowercased form
+    /// for ILIKE) is compiled once; the step pops the text operand.
     Like {
         pattern: alloc::vec::Vec<char>,
         negated: bool,
         case_insensitive: bool,
     },
-    /// `<expr> <op> ANY/ALL (<constant array>)`, the array built once at
-    /// compile time rather than per row; a non-constant array stays in
-    /// the interpreter.
+    /// `<expr> <op> ANY/ALL (<constant array>)`, the array built once at compile time rather than
+    /// per row; a non-constant array stays in the interpreter.
     AnyAll {
         op: spg_sql::ast::BinOp,
         is_any: bool,
@@ -2235,6 +2224,17 @@ where
                 stack.push(apply_binary(*op, l, r)?);
             }
             Step::BinaryCi(op, tc, collated) => {
+                let n = stack.len();
+                // MySQL compares a string beside a number as numbers
+                if ctx.mysql_dialect
+                    && n >= 2
+                    && super::mysql_operands::text_beside_number(&stack[n - 2], &stack[n - 1])
+                {
+                    let r = stack.pop().unwrap_or(Value::Null).into_owned();
+                    let l = stack.pop().unwrap_or(Value::Null).into_owned();
+                    stack.push(super::binop::apply_binary_in(*op, l, r, true)?);
+                    continue;
+                }
                 // v7.38.18 — fold and pad are two bits, resolved once at
                 // compile time by `text_compare_of` and carried here.
                 let fold_one = |v: Value<'static>| -> Value<'static> {

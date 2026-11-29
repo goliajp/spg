@@ -25,6 +25,7 @@ pub(super) fn mysql_binary(
     let div_text_operand =
         matches!(op, BinOp::Div) && (matches!(l, Value::Text(_)) || matches!(r, Value::Text(_)));
     let (l, r) = super::super::mysql_operand_reading_pair(op, l, r);
+    crate::mysql_truncation::check()?;
     let (l, r) = super::super::mysql_operands::mysql_wide_integers(op, l, r);
     // a NULL dividend is NULL without a warning
     if matches!(op, BinOp::Div | BinOp::IntDiv | BinOp::Mod)

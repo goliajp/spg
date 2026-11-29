@@ -15,7 +15,9 @@ pub(crate) mod hstore_ops;
 pub(crate) mod hstore_record;
 pub(crate) mod hstore_untyped;
 mod json_oid;
+mod mysql_numbers;
 mod mysql_operands;
+pub(crate) use mysql_numbers::{mysql_leading_number, mysql_number_of};
 mod named_row;
 mod no_such_function;
 mod record_cast;
@@ -972,19 +974,6 @@ fn mysql_collation_key(v: Value<'static>, mysql: bool, pads: bool) -> Value<'sta
     }
 }
 
-/// A string as MySQL reads it in numeric position: an exact integer when
-/// the leading number is one, otherwise a double.
-#[inline(never)]
-fn mysql_number_of(s: &str) -> Value<'static> {
-    let n = mysql_leading_number(s);
-    if n.fract() == 0.0 && n.abs() < 9.007_199_254_740_992e15 {
-        #[allow(clippy::cast_possible_truncation)]
-        Value::BigInt(n as i64)
-    } else {
-        Value::Float(n)
-    }
-}
-
 /// A MySQL binary string (a `0x…` / `X'…'` / `b'…'` literal, backed by `Value::Bytes`) reads as its
 /// bytes' BIG-ENDIAN unsigned integer in a numeric context: `0x4142 + 0` is 16706, `0x10 = 16` is
 /// true (measured on MariaDB 11). Only the low 16 bytes participate — a hex literal used in
@@ -1444,7 +1433,11 @@ pub(crate) fn predicate_is_true(v: &Value<'_>, kw: &str, mysql: bool) -> Result<
     match v {
         Value::Bool(b) => Ok(*b),
         Value::Null => Ok(false),
-        _ if mysql => Ok(mysql_truthy(v)),
+        _ if mysql => {
+            let b = mysql_truthy(v);
+            crate::mysql_truncation::check()?;
+            Ok(b)
+        }
         // PG resolves a bare literal in this position through boolean
         // INPUT, so `CASE WHEN 'true'` is legal and `'abc'` is not.
         Value::Text(t) => match crate::eval::cast::cast_value(
@@ -1476,47 +1469,11 @@ fn mysql_truthy(v: &Value<'_>) -> bool {
         Value::Float(f) => *f != 0.0,
         Value::Real(f) => *f != 0.0,
         Value::Numeric { scaled, .. } => *scaled != 0,
-        Value::Text(t) => mysql_leading_number(t) != 0.0,
-        Value::BpChar(t) => mysql_leading_number(t) != 0.0,
+        Value::Text(t) | Value::BpChar(t) => mysql_number_of(t) != Value::BigInt(0),
         // Everything else converts to a non-zero number in MariaDB (a
         // DATE reads as its YYYYMMDD digits, for one).
         _ => true,
     }
-}
-
-/// The leading numeric prefix of a string, MySQL-style: `'1abc'` is 1, `'abc'` and `''` are 0.
-#[inline(never)]
-pub(crate) fn mysql_leading_number(s: &str) -> f64 {
-    let t = s.trim_start();
-    let mut end = 0usize;
-    let mut seen_dot = false;
-    let mut seen_digit = false;
-    // the exponent counts (MariaDB: `'1e3'` 1000, `'1.5e2'` 150), a bare trailing `e` not (`'1e'` 1)
-    let mut seen_exp = false;
-    let mut exp_at = 0usize;
-    for (i, c) in t.char_indices() {
-        match c {
-            '-' | '+' if i == 0 => {}
-            '-' | '+' if seen_exp && i == exp_at + 1 => {}
-            '0'..='9' => seen_digit = true,
-            '.' if !seen_dot && !seen_exp => seen_dot = true,
-            'e' | 'E' if seen_digit && !seen_exp => {
-                seen_exp = true;
-                exp_at = i;
-            }
-            _ => break,
-        }
-        end = i + c.len_utf8();
-    }
-    if !seen_digit {
-        return 0.0;
-    }
-    // Trim an exponent that never got its digits.
-    let mut text = &t[..end];
-    while !text.is_empty() && text.parse::<f64>().is_err() {
-        text = &text[..text.len() - 1];
-    }
-    text.parse::<f64>().unwrap_or(0.0)
 }
 
 /// 9.0.1 (C9) — resolve a relation KEY to its oid, saying whether the
