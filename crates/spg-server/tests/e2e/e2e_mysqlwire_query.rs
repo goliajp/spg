@@ -24,7 +24,7 @@ fn unique_tmpdir(label: &str) -> PathBuf {
     p
 }
 
-fn read_packet(stream: &mut TcpStream) -> (u8, Vec<u8>) {
+pub(crate) fn read_packet(stream: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut hdr = [0u8; 4];
     stream.read_exact(&mut hdr).expect("read header");
     let len = u32::from(hdr[0]) | (u32::from(hdr[1]) << 8) | (u32::from(hdr[2]) << 16);
@@ -110,7 +110,7 @@ pub(crate) fn auth_open_mode_with_db(addr: &str, db: &str) -> TcpStream {
     s
 }
 
-fn send_query(s: &mut TcpStream, sql: &str) {
+pub(crate) fn send_query(s: &mut TcpStream, sql: &str) {
     let mut payload = Vec::with_capacity(1 + sql.len());
     payload.push(0x03); // COM_QUERY
     payload.extend_from_slice(sql.as_bytes());
@@ -130,7 +130,7 @@ pub(crate) fn spawn() -> (common::ChildGuard, String) {
 
 /// Read a length-encoded integer starting at `pos`; returns the
 /// value and how many bytes it consumed.
-fn read_lenenc(buf: &[u8], pos: usize) -> (u64, usize) {
+pub(crate) fn read_lenenc(buf: &[u8], pos: usize) -> (u64, usize) {
     let first = buf[pos];
     match first {
         0xfb => (0, 1), // NULL — handled by caller
@@ -152,7 +152,7 @@ fn read_lenenc(buf: &[u8], pos: usize) -> (u64, usize) {
     }
 }
 
-fn read_lenenc_string(buf: &[u8], pos: usize) -> (Vec<u8>, usize) {
+pub(crate) fn read_lenenc_string(buf: &[u8], pos: usize) -> (Vec<u8>, usize) {
     let (n, consumed) = read_lenenc(buf, pos);
     let s = buf[pos + consumed..pos + consumed + n as usize].to_vec();
     (s, consumed + n as usize)
@@ -170,7 +170,7 @@ fn read_lenenc_string(buf: &[u8], pos: usize) -> (Vec<u8>, usize) {
 /// result sets against the capabilities it ADVERTISED rather than the ones
 /// the client took — and these tests asserted that, so the suite was green
 /// while a real `mariadb` CLI could not read `SELECT 1` at all.
-fn read_columns_eof(s: &mut TcpStream) {
+pub(crate) fn read_columns_eof(s: &mut TcpStream) {
     let (_seq, pkt) = read_packet(s);
     assert_eq!(pkt[0], 0xfe, "EOF closes the column definitions");
     assert_eq!(pkt.len(), 5, "protocol-41 EOF: header + warnings + status");
@@ -185,7 +185,7 @@ fn read_result_eof(s: &mut TcpStream) {
 /// True for the EOF that ends the rows. A text row could only begin with
 /// 0xfe if its first column were 16 MB or larger, which is why the length
 /// is part of the test — that is how real clients tell them apart.
-fn is_result_eof(pkt: &[u8]) -> bool {
+pub(crate) fn is_result_eof(pkt: &[u8]) -> bool {
     pkt[0] == 0xfe && pkt.len() < 9
 }
 

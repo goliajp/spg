@@ -30,6 +30,8 @@
 //!
 //! Reference: <https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_packets.html>
 
+mod column_meta;
+use column_meta::{binary_column, column_length_for, mysql_field_type, temporal_column};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -2656,18 +2658,25 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     encode_lenenc_string(&mut buf, c.name.as_bytes());
     // 1-byte fixed-length field length marker.
     buf.push(0x0c);
-    // character set. utf8mb4 = 0x002d (45) — matches what we
-    // advertise in the greeting (the 0xff byte in HandshakeV10
-    // is the same collation in a different namespace).
-    buf.extend_from_slice(&0x002d_u16.to_le_bytes());
+    // character set: utf8mb4 = 0x002d (45), as the greeting advertises;
+    // MySQL's `binary` (63) for numbers, dates and times and binary
+    // strings, which a client reads as bytes rather than decoding as text
+    let charset: u16 = if binary_column(c.ty) { 63 } else { 0x002d };
+    buf.extend_from_slice(&charset.to_le_bytes());
     // column length — set per-type, padded large enough for the
     // text representation of any value the engine could produce.
     let column_length = column_length_for(c.ty);
     buf.extend_from_slice(&column_length.to_le_bytes());
     // column type byte
     buf.push(mysql_field_type(c.ty));
-    // flags: NOT NULL = 0x0001; mostly leave 0 elsewhere.
-    let flags: u16 = u16::from(!c.nullable);
+    // NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them
+    let flags: u16 = u16::from(!c.nullable)
+        | if matches!(c.ty, DataType::Bytes) {
+            0x10 | 0x80
+        } else {
+            0
+        }
+        | if temporal_column(c.ty) { 0x80 } else { 0 };
     buf.extend_from_slice(&flags.to_le_bytes());
     // decimals: 0x1f = "no fixed decimal point" for floats.
     let decimals: u8 = match c.ty {
@@ -2753,52 +2762,6 @@ fn format_timestamp_mysql(us: i64) -> String {
     // format. SPG's format_timestamp produces the PG-canonical
     // `YYYY-MM-DD HH:MM:SS` form already.
     spg_engine::eval::format_timestamp(us)
-}
-
-fn mysql_field_type(ty: DataType) -> u8 {
-    match ty {
-        DataType::Bool => 0x01,     // MYSQL_TYPE_TINY
-        DataType::SmallInt => 0x02, // MYSQL_TYPE_SHORT
-        DataType::Int => 0x03,      // MYSQL_TYPE_LONG
-        DataType::BigInt => 0x08,   // MYSQL_TYPE_LONGLONG
-        DataType::Float => 0x05,    // MYSQL_TYPE_DOUBLE
-        // v7.39.2 — a 4-byte float. `Real` was absent from this map and
-        // fell to the VAR_STRING catch-all below, while
-        // `encode_binary_value` wrote four raw little-endian bytes for
-        // it: a prepared-statement client was told "string" and handed
-        // a float's bytes, and read them as text. Nothing declared a
-        // Real column on the MySQL wire until FLOAT stopped widening to
-        // 8 bytes, which is what brought it into view.
-        DataType::Real => 0x04,      // MYSQL_TYPE_FLOAT
-        DataType::Date => 0x0a,      // MYSQL_TYPE_DATE
-        DataType::Timestamp => 0x07, // MYSQL_TYPE_TIMESTAMP
-        DataType::Timestamptz => 0x07,
-        DataType::Json | DataType::Jsonb => 0xf5, // MYSQL_TYPE_JSON
-        DataType::Numeric { .. } => 0xf6,         // MYSQL_TYPE_NEWDECIMAL
-        DataType::Bytes => 0xfc,                  // MYSQL_TYPE_BLOB
-        // Everything else (Text, Char, Varchar, Uuid, vectors,
-        // arrays, ts*, range, hstore, money, time*) decodes as a
-        // varchar-string on the wire — clients see the engine's
-        // canonical text rendering.
-        _ => 0xfd, // MYSQL_TYPE_VAR_STRING
-    }
-}
-
-fn column_length_for(ty: DataType) -> u32 {
-    match ty {
-        DataType::Bool => 1,
-        DataType::SmallInt => 6,
-        DataType::Int => 11,
-        DataType::BigInt => 20,
-        DataType::Float => 22,
-        DataType::Real => 12,
-        DataType::Date => 10,
-        DataType::Timestamp | DataType::Timestamptz => 26,
-        DataType::Numeric { precision, .. } => u32::from(precision) + 2,
-        // Large pad for text-shaped — most clients only use this
-        // as an upper bound for column display width.
-        _ => 16_777_215,
-    }
 }
 
 // ---- OK / lenenc helpers ------------------------------------
