@@ -2,7 +2,8 @@
 //! rows that share the key's first characters, which a full-column unique
 //! constraint would accept. It is built as the unique index
 //! `CREATE UNIQUE INDEX … (a(2), b)` builds, in CREATE TABLE and in
-//! ALTER TABLE … ADD alike.
+//! ALTER TABLE … ADD alike; so is `ALTER TABLE … ADD KEY` over several
+//! columns, which built its first column alone.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -35,17 +36,19 @@ impl Engine {
     ) -> Result<(), EngineError> {
         for tc in constraints {
             if let Some(key) = prefixed(tc) {
-                self.add_prefixed_unique(table, key)?;
+                self.add_mysql_key(table, key, true)?;
             }
         }
         Ok(())
     }
 
-    /// Builds one, named as MySQL names a key when it was given no name.
-    pub(super) fn add_prefixed_unique(
+    /// Builds a key as CREATE [UNIQUE] INDEX would, named as MySQL names a
+    /// key that was given no name.
+    pub(super) fn add_mysql_key(
         &mut self,
         table: &str,
         (name, columns, prefixes): (&Option<String>, &[String], &[Option<u32>]),
+        unique: bool,
     ) -> Result<(), EngineError> {
         let mysql = self.sess().speaks_mysql;
         let name = match name {
@@ -80,7 +83,7 @@ impl Engine {
             extra_expressions: alloc::vec![None; extra],
             extra_collations: alloc::vec![None; extra],
             extra_opclasses: alloc::vec![None; extra],
-            is_unique: true,
+            is_unique: unique,
             opclass: None,
             method_name: None,
             prefix_lengths: prefixes.to_vec(),

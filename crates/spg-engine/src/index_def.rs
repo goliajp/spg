@@ -169,9 +169,14 @@ pub(crate) fn create_index_statement_of(
         is_unique: idx.is_unique,
         opclass: opclass_of(0),
         method_name: None,
-        prefix_lengths: idx
-            .prefix_len
-            .map(|n| alloc::vec![Some(n)])
-            .unwrap_or_default(),
+        prefix_lengths: if idx.prefix_len.is_none()
+            && idx.extra_prefix_lens.iter().all(Option::is_none)
+        {
+            Vec::new()
+        } else {
+            core::iter::once(idx.prefix_len)
+                .chain(idx.extra_prefix_lens.iter().copied())
+                .collect()
+        },
     })
 }

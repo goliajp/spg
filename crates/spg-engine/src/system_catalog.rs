@@ -7418,8 +7418,7 @@ pub(crate) fn synth_info_statistics(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Ro
                 t.indices()
                     .iter()
                     .find(|i| i.name == idx.name)
-                    .and_then(|i| i.prefix_len)
-                    .filter(|_| seq == 0)
+                    .and_then(|i| i.part_prefix(seq))
                     .map_or(Value::Null, |p| {
                         Value::Int(i32::try_from(p).unwrap_or(0))
                     }),

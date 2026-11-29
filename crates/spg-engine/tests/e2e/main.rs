@@ -720,6 +720,7 @@ mod e2e_mysql_json_object_round391;
 mod e2e_mysql_json_path;
 mod e2e_mysql_json_render_round392;
 mod e2e_mysql_json_search;
+mod e2e_mysql_key_part_prefix_920;
 mod e2e_mysql_left_right_neg_round395;
 mod e2e_mysql_logical_xor_round407;
 mod e2e_mysql_loose_group_round405;

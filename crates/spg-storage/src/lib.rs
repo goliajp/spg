@@ -43,6 +43,7 @@ mod range_sub;
 mod range_types;
 pub use range_sub::{RangeSub, range_array_typname};
 mod composite_collations;
+mod index_part_prefixes;
 pub use range_types::RangeTypeDef;
 pub mod keyed_redo;
 mod merge;
@@ -433,65 +434,52 @@ pub enum DataType {
     /// v7.37.5 ζ-A — `MONEY[]`. Body = `[u16 count][per elem: u8 null
     /// + (non-null) i64 LE cents]`. OID 791. Catalog tag 65.
     MoneyArray,
-    /// v7.12.0: PG `tsvector` — ordered, deduplicated set of
-    /// `(lexeme, positions, weight)` tuples. PG wire OID 3614.
-    /// Catalog FILE_VERSION 20+. Storage shape is row-codec
-    /// tag 22; the schema-agnostic `write_value` path emits tag
+    /// v7.12.0: PG `tsvector` — ordered, deduplicated set of `(lexeme, positions, weight)` tuples.
+    /// PG wire OID 3614. Catalog FILE_VERSION 20+. Storage shape is row-codec tag 22; the
+    /// schema-agnostic `write_value` path emits tag
     /// 18. Literal: `'foo:1 bar:2,3'::tsvector` (PG external
     /// form). G-CRIT-3 entry — v7.12.0 only ships the type + codec; matching `@@` lands in v7.12.2.
     TsVector,
     /// v7.12.0: PG `tsquery` — parse tree of lexemes joined by
     /// `&` `|` `!` and phrase operators. PG wire OID 3615. Catalog FILE_VERSION 20+.
     TsQuery,
-    /// v7.17.0: PG `uuid` — 128-bit identifier stored as
-    /// `Value::Uuid([u8; 16])`. PG wire OID 2950. Canonical
-    /// text form is lowercase 8-4-4-4-12 hyphenated; input
-    /// also accepts uppercase, unhyphenated, and brace-wrapped
-    /// forms (`{xxxx…}`). Catalog FILE_VERSION 36+; tag 24 on
-    /// the dense type-tag side, tag 20 on the schema-agnostic
-    /// value side. The drop-in PG/MySQL surface for Django /
-    /// Rails / Hibernate "id UUID PRIMARY KEY DEFAULT gen_random_uuid()" default-PK pattern.
+    /// v7.17.0: PG `uuid` — 128-bit identifier stored as `Value::Uuid([u8; 16])`. PG wire OID 2950.
+    /// Canonical text form is lowercase 8-4-4-4-12 hyphenated; input also accepts uppercase,
+    /// unhyphenated, and brace-wrapped forms (`{xxxx…}`). Catalog FILE_VERSION 36+; tag 24 on the
+    /// dense type-tag side, tag 20 on the schema-agnostic value side. The drop-in PG/MySQL surface
+    /// for Django / Rails / Hibernate "id UUID PRIMARY KEY DEFAULT gen_random_uuid()" default-PK
+    /// pattern.
     Uuid,
-    /// v7.17.0 Phase 3.P0-32: PG `time` (without time zone) — i64
-    /// microseconds since 00:00:00. PG wire OID 1083. Display:
-    /// canonical zero-padded `HH:MM:SS` when fractional is zero,
-    /// `HH:MM:SS.ffffff` otherwise. Catalog FILE_VERSION 37+;
-    /// tag 25 on the dense type-tag side, tag 21 on the schema-
-    /// agnostic value side. The wall-clock-of-day half of PG's
-    /// date/time triplet (date / time / timestamp).
+    /// v7.17.0 Phase 3.P0-32: PG `time` (without time zone) — i64 microseconds since 00:00:00. PG
+    /// wire OID 1083. Display: canonical zero-padded `HH:MM:SS` when fractional is zero,
+    /// `HH:MM:SS.ffffff` otherwise. Catalog FILE_VERSION 37+; tag 25 on the dense type-tag side,
+    /// tag 21 on the schema- agnostic value side. The wall-clock-of-day half of PG's date/time
+    /// triplet (date / time / timestamp).
     Time,
     /// v7.17.0 Phase 3.P0-33: MySQL `YEAR` — u16 in range
     /// 1901..=2155 plus the special zero-year sentinel 0. No
-    /// dedicated PG OID (advertised as INT4 / OID 23 on the wire
-    /// — psql renders integers, MySQL CLI renders 4-digit
-    /// zero-padded text). Display always 4 digits: `0000` for the
-    /// zero-year, `1985` / `2007` / etc otherwise. Catalog
-    /// FILE_VERSION 38+; tag 26 on the dense type-tag side, tag
+    /// dedicated PG OID (advertised as INT4 / OID 23 on the wire — psql renders integers, MySQL CLI
+    /// renders 4-digit zero-padded text). Display always 4 digits: `0000` for the zero-year, `1985`
+    /// / `2007` / etc otherwise. Catalog FILE_VERSION 38+; tag 26 on the dense type-tag side, tag
     /// 22 on the schema-agnostic value side.
     Year,
-    /// v7.17.0 Phase 3.P0-34: PG `time with time zone` (TIMETZ) —
-    /// i64 microseconds since 00:00:00 in the local wall clock
-    /// PLUS i32 offset-from-UTC in seconds. PG wire OID 1266.
-    /// Display: `HH:MM:SS[.ffffff]±HH[:MM]` (PG `timetz_out`).
-    /// Range: offset in ±50400 seconds (±14 hours). Catalog
-    /// FILE_VERSION 39+; tag 27 on the dense type-tag side, tag
-    /// 23 on the schema-agnostic value side.
+    /// v7.17.0 Phase 3.P0-34: PG `time with time zone` (TIMETZ) — i64 microseconds since 00:00:00
+    /// in the local wall clock PLUS i32 offset-from-UTC in seconds. PG wire OID 1266. Display:
+    /// `HH:MM:SS[.ffffff]±HH[:MM]` (PG `timetz_out`). Range: offset in ±50400 seconds (±14 hours).
+    /// Catalog FILE_VERSION 39+; tag 27 on the dense type-tag side, tag 23 on the schema-agnostic
+    /// value side.
     TimeTz,
-    /// v7.17.0 Phase 3.P0-35: PG `money` — i64 cents (locale-
-    /// independent storage). PG wire OID 790. Display: en_US
-    /// locale (`$N,NNN.CC`, negative → `-$1.23`). Input accepts
-    /// `$N.NN`, `$N,NNN.NN`, bare integer (treated as major
-    /// units), optional leading `-`. Range: full i64. Catalog
-    /// FILE_VERSION 40+; tag 28 on the dense type-tag side, tag
-    /// 24 on the schema-agnostic value side.
+    /// v7.17.0 Phase 3.P0-35: PG `money` — i64 cents (locale- independent storage). PG wire OID
+    /// 790. Display: en_US locale (`$N,NNN.CC`, negative → `-$1.23`). Input accepts `$N.NN`,
+    /// `$N,NNN.NN`, bare integer (treated as major units), optional leading `-`. Range: full i64.
+    /// Catalog FILE_VERSION 40+; tag 28 on the dense type-tag side, tag 24 on the schema-agnostic
+    /// value side.
     Money,
-    /// v7.17.0 Phase 3.P0-38: PG range type. The same DataType
-    /// variant covers all six builtin ranges (int4range,
-    /// int8range, numrange, tsrange, tstzrange, daterange) —
-    /// `RangeKind` pins the element type so encode / decode /
-    /// display can route off one switch. Catalog FILE_VERSION
-    /// 43+; tag 29 + a 1-byte RangeKind on the dense type-tag
-    /// side, tag 25 on the schema-agnostic value side.
+    /// v7.17.0 Phase 3.P0-38: PG range type. The same DataType variant covers all six builtin
+    /// ranges (int4range, int8range, numrange, tsrange, tstzrange, daterange) — `RangeKind` pins
+    /// the element type so encode / decode / display can route off one switch. Catalog FILE_VERSION
+    /// 43+; tag 29 + a 1-byte RangeKind on the dense type-tag side, tag 25 on the schema-agnostic
+    /// value side.
     Range(RangeKind),
     /// v7.17.0 Phase 3.P0-39: PG `hstore` extension type — flat
     /// `text => text` map with NULL value support. Catalog
@@ -3274,6 +3262,9 @@ pub struct Index {
     /// which answers every lookup a prefix key does; a UNIQUE prefix key,
     /// where the difference shows, is refused at DDL.
     pub prefix_len: Option<u32>,
+    /// The prefix of each EXTRA key part, aligned with
+    /// `extra_column_positions` (FILE_VERSION 150+).
+    pub extra_prefix_lens: Vec<Option<u32>>,
     /// 9.0.0 — each EXTRA key part's expression, positionally aligned
     /// with `extra_column_positions`; `None` (or a position past the end)
     /// where that part is a plain column.
@@ -3794,6 +3785,7 @@ impl Index {
             extra_column_positions: Vec::new(),
             extra_orders: Vec::new(),
             prefix_len: None,
+            extra_prefix_lens: Vec::new(),
             extra_expressions: Vec::new(),
             extra_collations: Vec::new(),
             usage: alloc::sync::Arc::default(),
@@ -9322,7 +9314,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v147 an exclusion constraint's DEFERRABLE and INITIALLY DEFERRED.
 /// v148 the user type (an enum) a range type's bounds are of.
 /// v149 the collation each composite field declares.
-const FILE_VERSION: u8 = 149;
+/// v150 the prefix of each index key part after the first.
+const FILE_VERSION: u8 = 150;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10976,6 +10969,9 @@ impl Catalog {
         if version >= 149 {
             self.write_composite_collations(&mut out);
         }
+        if version >= 150 {
+            self.write_index_part_prefixes(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11669,6 +11665,9 @@ impl Catalog {
         }
         if version >= 149 {
             cat.read_composite_collations(&mut cur)?;
+        }
+        if version >= 150 {
+            cat.read_index_part_prefixes(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

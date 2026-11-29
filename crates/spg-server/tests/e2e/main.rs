@@ -446,6 +446,7 @@ mod e2e_json_timestamptz_wire_v7409;
 mod e2e_jsonpath_position_920;
 mod e2e_key_determined_subquery_920;
 mod e2e_key_include_920;
+mod e2e_key_part_prefix_restart_920;
 mod e2e_key_wait_holds_table_920;
 mod e2e_language_ddl_920;
 mod e2e_large_object_correlated_920;

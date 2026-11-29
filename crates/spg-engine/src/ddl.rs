@@ -1508,7 +1508,17 @@ impl Engine {
             self.check_table_expr(tbl, expr, crate::expr_names::Place::Row)?;
         }
         if let Some(key) = prefixed_unique::prefixed(&tc) {
-            return self.add_prefixed_unique(tbl, key);
+            return self.add_mysql_key(tbl, key, true);
+        }
+        // a KEY over several columns is the index CREATE INDEX builds over them
+        if let spg_sql::ast::TableConstraint::Index {
+            name,
+            columns,
+            prefix_lengths,
+        } = &tc
+            && columns.len() > 1
+        {
+            return self.add_mysql_key(tbl, (name, columns, prefix_lengths), false);
         }
         // PRIMARY KEY / UNIQUE install a key and its B-tree; CHECK a predicate
         let mysql = self.sess().speaks_mysql;
@@ -2895,6 +2905,7 @@ impl Engine {
             idx.nulls_first = stmt.key_order.nulls_first;
             idx.collation.clone_from(&stmt.key_collation);
             idx.prefix_len = stmt.prefix_lengths.first().copied().flatten();
+            idx.extra_prefix_lens = stmt.prefix_lengths.get(1..).unwrap_or_default().to_vec();
         }
         if stmt.is_unique {
             if let Some(idx) = table.indices_mut().iter_mut().find(|i| i.name == stmt.name) {
@@ -3004,14 +3015,11 @@ impl Engine {
         })
     }
 
-    /// v7.13.3 — mailrs round-7 S9. SPG-specific reconciliation
-    /// for `CREATE TABLE IF NOT EXISTS` when the table already
-    /// exists. Adds missing columns + inline FKs from the new
-    /// definition; existing columns / constraints stay untouched.
-    /// New columns with a `NOT NULL` declaration without a
-    /// `DEFAULT` are reported as a clear error rather than
-    /// silently dropped — this is the "fail loud on real
-    /// incompatibility, fail silent on schema-superset" tradeoff.
+    /// v7.13.3 — mailrs round-7 S9. SPG-specific reconciliation for `CREATE TABLE IF NOT EXISTS`
+    /// when the table already exists. Adds missing columns + inline FKs from the new definition;
+    /// existing columns / constraints stay untouched. New columns with a `NOT NULL` declaration
+    /// without a `DEFAULT` are reported as a clear error rather than silently dropped — this is the
+    /// "fail loud on real incompatibility, fail silent on schema-superset" tradeoff.
     fn reconcile_table_if_not_exists(
         &mut self,
         stmt: CreateTableStatement,
@@ -3068,9 +3076,8 @@ impl Engine {
                     .register_serial(&table_key, &col_name);
             }
         }
-        // Resolve any newly-added inline FKs (column-level
-        // REFERENCES forms) and install. Skip FKs whose local
-        // columns we didn't have in the existing table.
+        // Resolve any newly-added inline FKs (column-level REFERENCES forms) and install. Skip FKs
+        // whose local columns we didn't have in the existing table.
         let table_cols_now = self
             .active_catalog()
             .get(&table_name)
@@ -3079,9 +3086,8 @@ impl Engine {
             .columns
             .clone();
         for fk in stmt.foreign_keys {
-            // Only install FKs whose every local column resolves
-            // — older catalogs may have a column the new FK
-            // references but not the column the new FK declares.
+            // Only install FKs whose every local column resolves — older catalogs may have a column
+            // the new FK references but not the column the new FK declares.
             let all_resolved = fk.columns.iter().all(|c| {
                 table_cols_now
                     .iter()
@@ -3231,9 +3237,8 @@ impl Engine {
         stmt.name = self.creation_key(&stmt.name, stmt.name_qualified || stmt.temporary)?;
         not_null_inherit::refuse_partitioned_no_inherit(&stmt)?;
         self.fold_zoned_create(&mut stmt)?;
-        // an ENGINE MySQL does not know is refused with MySQL's message and
-        // errno 1286, before anything is created; SPG's one engine stands
-        // in for every name MySQL knows
+        // an ENGINE MySQL does not know is refused with MySQL's message and errno 1286, before
+        // anything is created; SPG's one engine stands in for every name MySQL knows
         if let Some(engine) = &stmt.engine
             && !crate::MYSQL_KNOWN_ENGINES
                 .iter()
@@ -3309,18 +3314,16 @@ impl Engine {
                 modified_catalog: false,
             });
         }
-        // v7.37.6-B(sentori Epic 2 P0)— `CREATE TABLE c PARTITION
-        // OF parent <bounds>`: the child inherits its column list
-        // from the parent and gets a `PartitionRole::Range` or
-        // `Default` tag. Parent-table bookkeeping (index template
-        // fan-out) runs in `register_partition_child`.
+        // v7.37.6-B(sentori Epic 2 P0)— `CREATE TABLE c PARTITION OF parent <bounds>`: the child
+        // inherits its column list from the parent and gets a `PartitionRole::Range` or `Default`
+        // tag. Parent-table bookkeeping (index template fan-out) runs in
+        // `register_partition_child`.
         if stmt.partition_of.is_some() {
             return self.exec_create_table_partition_of(stmt);
         }
         let table_name = stmt.name.clone();
-        // v7.9.13 — pluck the names of any columns marked
-        // `PRIMARY KEY` inline so the post-create-table pass can
-        // build an implicit BTree index. mailrs F1.
+        // v7.9.13 — pluck the names of any columns marked `PRIMARY KEY` inline so the
+        // post-create-table pass can build an implicit BTree index. mailrs F1.
         let inline_pk_columns: Vec<String> = stmt
             .columns
             .iter()
@@ -3402,12 +3405,10 @@ impl Engine {
         self.install_implicit_indexes(&table_name, &inline_pk_columns, &stmt.table_constraints)?;
         self.install_prefixed_uniques(&table_name, &stmt.table_constraints)?;
         self.install_excl_range_indexes(&table_name);
-        // v7.40.0 — `ENGINE=InnoDB AUTO_INCREMENT=100` sets the NEXT
-        // value the table hands out. Measured on MySQL 9.7.2: the first
-        // row inserted into such a table gets 100. SPG consumed the
-        // option and dropped it, so the row got 1 — and
-        // `SHOW CREATE TABLE`, which reproduces the option from the
-        // counter, round-tripped a different number than the dump named.
+        // v7.40.0 — `ENGINE=InnoDB AUTO_INCREMENT=100` sets the NEXT value the table hands out.
+        // Measured on MySQL 9.7.2: the first row inserted into such a table gets 100. SPG consumed
+        // the option and dropped it, so the row got 1 — and `SHOW CREATE TABLE`, which reproduces
+        // the option from the counter, round-tripped a different number than the dump named.
         //
         // Applied as the identity RESTART floor, which is the same thing
         // `ALTER … RESTART WITH n` sets and which `next_auto_value` already reads.
@@ -3475,9 +3476,8 @@ impl Engine {
         // v7.39 (read01 round 57) — whoever runs CREATE TABLE owns it.
         schema.owner = Some(alloc::string::String::from(self.current_role()));
         schema.acl = self.initial_acl_for(b'r', &stmt.name);
-        // The parent's PRIMARY KEY / UNIQUE constraints: the child enforces
-        // them, as its rows live there. Names are synthesised (`pt1_pkey`),
-        // so two children do not collide on one.
+        // The parent's PRIMARY KEY / UNIQUE constraints: the child enforces them, as its rows live
+        // there. Names are synthesised (`pt1_pkey`), so two children do not collide on one.
         schema.uniqueness_constraints = parent_uniqueness
             .into_iter()
             .map(|mut uc| {
@@ -3503,10 +3503,9 @@ impl Engine {
         })
     }
 
-    /// v7.37.6-B — parse a stored `CREATE INDEX ON parent (…)`
-    /// template and re-execute it against `child_name`(by rewriting
-    /// the table reference on the AST before dispatch). Used both
-    /// at child-create time and after `CREATE INDEX ON parent` for existing children.
+    /// v7.37.6-B — parse a stored `CREATE INDEX ON parent (…)` template and re-execute it against
+    /// `child_name`(by rewriting the table reference on the AST before dispatch). Used both at
+    /// child-create time and after `CREATE INDEX ON parent` for existing children.
     fn execute_partition_index_template(
         &mut self,
         child_name: &str,
@@ -3533,10 +3532,9 @@ impl Engine {
 
     /// v7.39 (round 531) — copy a source table's shape into the new one.
     ///
-    /// Measured on PG18: a bare `LIKE` copies names, types and NOT NULL
-    /// and nothing else — a copied generated column becomes a plain one
-    /// and a copied identity column loses its identity. Each INCLUDING
-    /// adds one property back, and `INCLUDING ALL` adds them all.
+    /// Measured on PG18: a bare `LIKE` copies names, types and NOT NULL and nothing else — a copied
+    /// generated column becomes a plain one and a copied identity column loses its identity. Each
+    /// INCLUDING adds one property back, and `INCLUDING ALL` adds them all.
     #[allow(clippy::too_many_lines)]
     fn apply_like_specs(
         &mut self,
@@ -3601,13 +3599,11 @@ impl Engine {
             // INCLUDING INDEXES rebuilds each from its definition, as a
             // written CREATE INDEX would be, named after the new table
             if o.indexes {
-                // v7.40.0 — the uniqueness constraints too. Measured on
-                // both engines: `CREATE TABLE b (LIKE a INCLUDING ALL)`
-                // on PostgreSQL 18.6 and `CREATE TABLE b LIKE a` on
-                // MySQL 9.7.2 each give the copy the source's PRIMARY
-                // KEY. SPG copied the plain indexes and left the key
-                // behind, so the copy of a keyed table had no key —
-                // which is the shape that looks right until a duplicate goes in.
+                // v7.40.0 — the uniqueness constraints too. Measured on both engines: `CREATE TABLE
+                // b (LIKE a INCLUDING ALL)` on PostgreSQL 18.6 and `CREATE TABLE b LIKE a` on MySQL
+                // 9.7.2 each give the copy the source's PRIMARY KEY. SPG copied the plain indexes
+                // and left the key behind, so the copy of a keyed table had no key — which is the
+                // shape that looks right until a duplicate goes in.
                 for uc in &src_schema.uniqueness_constraints {
                     let mut copy = uc.clone();
                     if !spec.keep_index_names {
@@ -4191,6 +4187,10 @@ impl Engine {
                     if let Some(idx) = table.indices_mut().iter_mut().find(|i| i.name == lead_name)
                     {
                         idx.extra_column_positions = extras;
+                        if let spg_sql::ast::TableConstraint::Index { prefix_lengths, .. } = tc {
+                            idx.extra_prefix_lens =
+                                prefix_lengths.get(1..).unwrap_or_default().to_vec();
+                        }
                     }
                     table
                         .convert_index_to_multi(&lead_name)

@@ -1,11 +1,9 @@
-//! The `Table` storage object: row insert/update/delete, index
-//! construction + rebuild (BTree / BRIN / GIN / GIN-trgm /
-//! GIN-fulltext / NSW), cold-locator registration, and schema
-//! mutation (add/drop/rename column). Split out of lib.rs (monster
-//! tier-3 cut 4). The `Table` struct itself stays in lib.rs as
-//! storage vocabulary; this module is the inherent `impl` over it.
-//! `Table`'s private fields are reachable here because `table` is a
-//! descendant module of the crate root where the struct is declared.
+//! The `Table` storage object: row insert/update/delete, index construction + rebuild (BTree / BRIN
+//! / GIN / GIN-trgm / GIN-fulltext / NSW), cold-locator registration, and schema mutation
+//! (add/drop/rename column). Split out of lib.rs (monster tier-3 cut 4). The `Table` struct itself
+//! stays in lib.rs as storage vocabulary; this module is the inherent `impl` over it. `Table`'s
+//! private fields are reachable here because `table` is a descendant module of the crate root where
+//! the struct is declared.
 
 use super::*;
 
@@ -38,17 +36,15 @@ impl Table {
         }
     }
 
-    /// v7.37.15 (Phase C.1) — allocate the next stable [`RowId`] for
-    /// this relation. Monotonic, never reused. Callers push the
-    /// returned id onto `rowids` in lock-step with the `rows` /
+    /// v7.37.15 (Phase C.1) — allocate the next stable [`RowId`] for this relation. Monotonic,
+    /// never reused. Callers push the returned id onto `rowids` in lock-step with the `rows` /
     /// `headers` append so `rowids[i]` names the row at slot `i`.
     fn alloc_rowid(&mut self) -> crate::row_header::RowId {
-        // fetch_add on the lineage-shared counter: clones (transaction
-        // shadows, snapshots) mint from the SAME sequence, so ids stay
-        // unique across concurrent shadows — which since 9.2.0 insert on
-        // different threads at once. Relaxed suffices: uniqueness needs
-        // only the atomicity of the add, not an ordering with other
-        // memory. Take the id from here; never predict it by reading the counter.
+        // fetch_add on the lineage-shared counter: clones (transaction shadows, snapshots) mint
+        // from the SAME sequence, so ids stay unique across concurrent shadows — which since 9.2.0
+        // insert on different threads at once. Relaxed suffices: uniqueness needs only the
+        // atomicity of the add, not an ordering with other memory. Take the id from here; never
+        // predict it by reading the counter.
         let id = crate::row_header::RowId(
             self.next_rowid
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed),
@@ -56,10 +52,9 @@ impl Table {
         id
     }
 
-    /// v7.37.15 (Phase C.1) — read-only access to the stable row ids
-    /// parallel to `rows()`. `rowids().len() == rows().len()` is the
-    /// load-bearing lock-step invariant (asserted in debug builds at
-    /// every mutation boundary alongside `headers`).
+    /// v7.37.15 (Phase C.1) — read-only access to the stable row ids parallel to `rows()`.
+    /// `rowids().len() == rows().len()` is the load-bearing lock-step invariant (asserted in debug
+    /// builds at every mutation boundary alongside `headers`).
     #[must_use]
     pub fn rowids(&self) -> &PersistentVec<crate::row_header::RowId> {
         &self.rowids
@@ -73,19 +68,16 @@ impl Table {
         self.rel_id
     }
 
-    /// v7.37.15 (Phase C.1) — stamp this relation's stable identity.
-    /// Called by `Catalog::create_table` and the deserialize
-    /// dense-assign pass; idempotent overwrite.
+    /// v7.37.15 (Phase C.1) — stamp this relation's stable identity. Called by
+    /// `Catalog::create_table` and the deserialize dense-assign pass; idempotent overwrite.
     pub(crate) fn set_rel_id(&mut self, id: crate::row_header::RelId) {
         self.rel_id = id;
     }
 
-    /// v7.37.15 (Phase C.1) — rebuild the `rowids` vec so it is dense
-    /// `1..=rows.len()` and reset the allocator above it. Used on the
-    /// load / snapshot-restore path where rows arrive without ids
-    /// (pre-V6 envelope): every row gets a fresh id, sufficient while
-    /// ids are process-local bookkeeping. Keeps the lock-step
-    /// invariant against the freshly-loaded `rows`.
+    /// v7.37.15 (Phase C.1) — rebuild the `rowids` vec so it is dense `1..=rows.len()` and reset
+    /// the allocator above it. Used on the load / snapshot-restore path where rows arrive without
+    /// ids (pre-V6 envelope): every row gets a fresh id, sufficient while ids are process-local
+    /// bookkeeping. Keeps the lock-step invariant against the freshly-loaded `rows`.
     pub fn assign_dense_rowids(&mut self) {
         let n = self.rows.len();
         let mut fresh: PersistentVec<crate::row_header::RowId> = PersistentVec::new();
@@ -2164,6 +2156,7 @@ impl Table {
             extra_column_positions: Vec::new(),
             extra_orders: Vec::new(),
             prefix_len: None,
+            extra_prefix_lens: Vec::new(),
             extra_expressions: Vec::new(),
             extra_collations: Vec::new(),
             usage: alloc::sync::Arc::default(),
@@ -4297,6 +4290,7 @@ impl Table {
             constraint_backing: bool,
             extra_orders: Vec<crate::KeyOrder>,
             prefix_len: Option<u32>,
+            extra_prefix_lens: Vec<Option<u32>>,
             extra_expressions: Vec<Option<String>>,
             extra_collations: Vec<Option<String>>,
             usage: alloc::sync::Arc<crate::IndexUsage>,
@@ -4336,6 +4330,7 @@ impl Table {
                     extra_column_positions,
                     extra_orders,
                     prefix_len,
+                    extra_prefix_lens,
                     extra_expressions,
                     extra_collations,
                     usage,
@@ -4357,6 +4352,7 @@ impl Table {
                     constraint_backing: *constraint_backing,
                     extra_orders: extra_orders.clone(),
                     prefix_len: *prefix_len,
+                    extra_prefix_lens: extra_prefix_lens.clone(),
                     extra_expressions: extra_expressions.clone(),
                     extra_collations: extra_collations.clone(),
                     usage: usage.clone(),
@@ -4382,6 +4378,7 @@ impl Table {
                 constraint_backing,
                 extra_orders,
                 prefix_len,
+                extra_prefix_lens,
                 extra_expressions,
                 extra_collations,
                 usage,
@@ -4579,6 +4576,7 @@ impl Table {
                 idx.constraint_backing = constraint_backing;
                 idx.extra_orders = extra_orders;
                 idx.prefix_len = prefix_len;
+                idx.extra_prefix_lens = extra_prefix_lens;
                 idx.extra_expressions = extra_expressions;
                 idx.extra_collations = extra_collations;
                 idx.usage = usage;
@@ -4656,6 +4654,7 @@ impl Table {
                 extra_column_positions: Vec::new(),
                 extra_orders: Vec::new(),
                 prefix_len: None,
+                extra_prefix_lens: Vec::new(),
                 extra_expressions: Vec::new(),
                 extra_collations: Vec::new(),
                 usage: alloc::sync::Arc::default(),

@@ -119,12 +119,11 @@ impl Engine {
                 let positions: Vec<usize> = core::iter::once(idx.column_position)
                     .chain(idx.extra_column_positions.iter().copied())
                     .collect();
-                // Exactly `catalog_indexes`'s rule: SPG's own probe index
-                // for a constraint's non-leading columns is nobody's
-                // declared index, and a constraint's backing index has
-                // already been printed above — but only when its columns
-                // ARE the constraint's. `constraint_backing` alone is not
-                // that claim; it only says the lookup is worth doing.
+                // Exactly `catalog_indexes`'s rule: SPG's own probe index for a constraint's
+                // non-leading columns is nobody's declared index, and a constraint's backing index
+                // has already been printed above — but only when its columns ARE the constraint's.
+                // `constraint_backing` alone is not that claim; it only says the lookup is worth
+                // doing.
                 let backs_constraint = idx.constraint_internal
                     || (idx.constraint_backing
                         && t.schema()
@@ -135,15 +134,21 @@ impl Engine {
                     continue;
                 }
                 let kw = if idx.is_unique { "UNIQUE KEY" } else { "KEY" };
-                // v7.40.0 — and its declared prefix, as MySQL prints it.
-                let mut col = match idx.prefix_len {
-                    Some(p) => alloc::format!("{col}({p})"),
-                    None => col,
-                };
-                // every key column, as MySQL 9.7 lists them
-                for &p in &idx.extra_column_positions {
-                    col.push_str(&alloc::format!(",`{}`", t.schema().columns[p].name));
-                }
+                // every key column with its declared prefix and order, as MySQL 9.7 lists them
+                let names = core::iter::once(col).chain(
+                    (idx.extra_column_positions.iter())
+                        .map(|&p| alloc::format!("`{}`", t.schema().columns[p].name)),
+                );
+                let col = (names.enumerate())
+                    .map(|(k, c)| {
+                        let prefix = idx
+                            .part_prefix(k)
+                            .map_or_else(String::new, |n| alloc::format!("({n})"));
+                        let desc = if idx.part_descending(k) { " DESC" } else { "" };
+                        alloc::format!("{c}{prefix}{desc}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
                 body.push_str(",\n  ");
                 let name = spg_sql::namespace::bare_of(&idx.name);
                 body.push_str(&alloc::format!("{kw} `{name}` ({col})"));
@@ -183,10 +188,9 @@ impl Engine {
             // did not (measured). SPG emitted the bare `FOREIGN KEY`,
             // so a dump read back by a tool that matches constraints by name found none.
             //
-            // The column lists keep their spaces: measured, MySQL writes
-            // `FOREIGN KEY (`x`, `y`) REFERENCES `p` (`a`, `b`)` with
-            // them and a KEY's list without — its own inconsistency, and
-            // matching it is the point.
+            // The column lists keep their spaces: measured, MySQL writes `FOREIGN KEY (`x`, `y`)
+            // REFERENCES `p` (`a`, `b`)` with them and a KEY's list without — its own
+            // inconsistency, and matching it is the point.
             let fk_name = fk
                 .name
                 .clone()
@@ -199,10 +203,9 @@ impl Engine {
                 parent_cols.join(", ")
             ));
         }
-        // v7.39 (round 358, M16) — the AUTO_INCREMENT table option, which
-        // is the next value the table would hand out (MariaDB prints
-        // `AUTO_INCREMENT=3` after two rows).
-        // v7.39.2 — and only once the table has handed one out: MySQL
+        // v7.39 (round 358, M16) — the AUTO_INCREMENT table option, which is the next value the
+        // table would hand out (MariaDB prints `AUTO_INCREMENT=3` after two rows). v7.39.2 — and
+        // only once the table has handed one out: MySQL
         // 9.7.2 omits the option entirely while the next value is still
         // 1 (measured), where SPG printed `AUTO_INCREMENT=1` on a table
         // that had never been written to.
@@ -215,9 +218,8 @@ impl Engine {
             name,
             body,
             auto_opt,
-            // v7.40.0 — MySQL 9.7.2 ends the options with the table's
-            // collation, and SPG stopped at the charset. A table created
-            // without an explicit one takes the server's, which is the
+            // v7.40.0 — MySQL 9.7.2 ends the options with the table's collation, and SPG stopped at
+            // the charset. A table created without an explicit one takes the server's, which is the
             // same value `SHOW VARIABLES LIKE 'collation_server'` gives.
             crate::collate::MYSQL_DEFAULT_CONNECTION_COLLATION
         );
@@ -234,10 +236,9 @@ impl Engine {
 
     /// v7.17.0 Phase 3.P0-60 — `SHOW INDEXES FROM <t>`.
     ///
-    /// MySQL's fifteen columns, read by position; the primary key is
-    /// `PRIMARY` with `Non_unique = 0` (its uniqueness lives in the table's
-    /// constraints, not on the index), and what SPG does not measure takes
-    /// MySQL's own values for an unanalysed table.
+    /// MySQL's fifteen columns, read by position; the primary key is `PRIMARY` with `Non_unique =
+    /// 0` (its uniqueness lives in the table's constraints, not on the index), and what SPG does
+    /// not measure takes MySQL's own values for an unanalysed table.
     pub(crate) fn exec_show_indexes(&self, name: &str) -> Result<QueryResult, EngineError> {
         let t = self.active_catalog().get(name).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: name.into() })
@@ -279,11 +280,16 @@ impl Engine {
                     Value::text(key_name.clone()),
                     Value::Int(i32::try_from(seq + 1).unwrap_or(1)),
                     Value::text(col),
-                    Value::text("A"),
+                    Value::text(
+                        if descending_part(&idx.name, self.active_catalog(), name, seq) {
+                            "D"
+                        } else {
+                            "A"
+                        }
+                    ),
                     Value::BigInt(cardinality.get(seq).copied().unwrap_or(0)),
                     // Sub_part: the declared prefix, `KEY kb (b(4))`
-                    prefix_of(&idx.name, self.active_catalog(), name)
-                        .filter(|_| seq == 0)
+                    prefix_of(&idx.name, self.active_catalog(), name, seq)
                         .map_or(Value::Null, |p| {
                             Value::Int(i32::try_from(p).unwrap_or(0))
                         }),
@@ -318,9 +324,8 @@ impl Engine {
         Ok(QueryResult::Rows { columns, rows })
     }
 
-    /// v7.17.0 Phase 3.P0-61 — `SHOW STATUS`. Returns canonical
-    /// MySQL server-status counters (2-column `(Variable_name,
-    /// Value)`).
+    /// v7.17.0 Phase 3.P0-61 — `SHOW STATUS`. Returns canonical MySQL server-status counters
+    /// (2-column `(Variable_name, Value)`).
     pub(crate) fn exec_show_status(&self) -> QueryResult {
         let columns = alloc::vec![
             ColumnSchema::new("Variable_name", DataType::Text, false),
@@ -350,29 +355,24 @@ impl Engine {
     /// v7.17.0 Phase 3.P0-61 — `SHOW VARIABLES`. Returns server-side
     /// variables MySQL/MariaDB clients probe at connect time.
     ///
-    /// v7.40.11 — the constant part of the inventory moved to
-    /// `mysql_vars::CONSTANT`, which the `@@name` surface renders from
-    /// too. It used to be a second table maintained by hand beside that
-    /// one, and every release found another name in one and not the
-    /// other. What made that expensive rather than untidy: measured,
-    /// Connector/J 9.4.0 opens a connection by reading NINETEEN
-    /// variables in a single statement, and seven of them were absent
-    /// here — so the driver never got a session at all, failing in
-    /// `createNewIO` with `Unknown system variable
+    /// v7.40.11 — the constant part of the inventory moved to `mysql_vars::CONSTANT`, which the
+    /// `@@name` surface renders from too. It used to be a second table maintained by hand beside
+    /// that one, and every release found another name in one and not the other. What made that
+    /// expensive rather than untidy: measured, Connector/J 9.4.0 opens a connection by reading
+    /// NINETEEN variables in a single statement, and seven of them were absent here — so the driver
+    /// never got a session at all, failing in `createNewIO` with `Unknown system variable
     /// 'auto_increment_increment'`.
     pub(crate) fn exec_show_variables(&self) -> QueryResult {
         let columns = alloc::vec![
             ColumnSchema::new("Variable_name", DataType::Text, false),
             ColumnSchema::new("Value", DataType::Text, false),
         ];
-        // The names this engine computes rather than declares. They are
-        // not in `CONSTANT` because their value is a fact about THIS
-        // session or THIS engine; the `@@` surface computes the same
-        // four the same way.
+        // The names this engine computes rather than declares. They are not in `CONSTANT` because
+        // their value is a fact about THIS session or THIS engine; the `@@` surface computes the
+        // same four the same way.
         let computed: [(&str, String); 5] = [
-            // v7.39.2 — live, and truthful. It said `0`, which claims
-            // names are compared with case and stored as written; SPG
-            // folds an unquoted one, so `0` was never right for a MySQL
+            // v7.39.2 — live, and truthful. It said `0`, which claims names are compared with case
+            // and stored as written; SPG folds an unquoted one, so `0` was never right for a MySQL
             // session.
             (
                 "lower_case_table_names",
@@ -382,37 +382,31 @@ impl Engine {
                     "0"
                 }),
             ),
-            // v7.40.11 — one session has ONE zone. `SET time_zone`
-            // stores it under this name and the PostgreSQL spelling
-            // stores the same zone under `timezone`, so this reads the
-            // canonical one; `SYSTEM` when nothing has set a zone, which
-            // is MySQL 9.7.2's own default (measured) and what every
-            // mysqldump preamble reads back on its fifth line.
+            // v7.40.11 — one session has ONE zone. `SET time_zone` stores it under this name and
+            // the PostgreSQL spelling stores the same zone under `timezone`, so this reads the
+            // canonical one; `SYSTEM` when nothing has set a zone, which is MySQL 9.7.2's own
+            // default (measured) and what every mysqldump preamble reads back on its fifth line.
             (
                 "time_zone",
                 String::from(self.session_param("timezone").unwrap_or("SYSTEM")),
             ),
-            // v7.39 — the LIVE level, via the one function all three
-            // surfaces now ask. This held the literal `REPEATABLE-READ`
-            // (MySQL's default) while the engine ran read committed and
-            // `@@transaction_isolation` held a second literal saying so;
-            // `current_setting()` held a third on the PG side. One
-            // question, three hard-coded answers, two of them wrong —
-            // and the one a client is most likely to trust is the one
-            // that promises a snapshot it does not have.
+            // v7.39 — the LIVE level, via the one function all three surfaces now ask. This held
+            // the literal `REPEATABLE-READ` (MySQL's default) while the engine ran read committed
+            // and `@@transaction_isolation` held a second literal saying so; `current_setting()`
+            // held a third on the PG side. One question, three hard-coded answers, two of them
+            // wrong — and the one a client is most likely to trust is the one that promises a
+            // snapshot it does not have.
             //
-            // Whether the MySQL dialect should DEFAULT to REPEATABLE
-            // READ (MySQL 9.7.2 does; SPG implements RR — `transaction.rs`
-            // caches the BEGIN snapshot for RR/SERIALIZABLE) is a
-            // behavioural change with its own verification, tracked
-            // separately. Reporting truthfully does not wait on it.
+            // Whether the MySQL dialect should DEFAULT to REPEATABLE READ (MySQL 9.7.2 does; SPG
+            // implements RR — `transaction.rs` caches the BEGIN snapshot for RR/SERIALIZABLE) is a
+            // behavioural change with its own verification, tracked separately. Reporting
+            // truthfully does not wait on it.
             (
                 "transaction_isolation",
                 String::from(self.current_isolation_level().as_mysql_str()),
             ),
-            // v7.40.11 — MySQL lists this among its 655 and SPG answered
-            // it on `@@` only, which is the drift this inventory exists
-            // to end.
+            // v7.40.11 — MySQL lists this among its 655 and SPG answered it on `@@` only, which is
+            // the drift this inventory exists to end.
             (
                 "warning_count",
                 alloc::format!("{}", self.mysql_warning_count()),
@@ -969,12 +963,18 @@ fn mysql_default_text(d: &str) -> String {
 /// `catalog_indexes` synthesises rows for constraints that have no
 /// storage index, so it cannot carry one; the length lives on the
 /// storage index and is looked up by name.
-fn prefix_of(idx_name: &str, cat: &spg_storage::Catalog, table: &str) -> Option<u32> {
+fn descending_part(idx_name: &str, cat: &spg_storage::Catalog, table: &str, part: usize) -> bool {
+    (cat.get(table)
+        .and_then(|t| t.indices().iter().find(|i| i.name == idx_name)))
+    .is_some_and(|i| i.part_descending(part))
+}
+
+fn prefix_of(idx_name: &str, cat: &spg_storage::Catalog, table: &str, part: usize) -> Option<u32> {
     cat.get(table)?
         .indices()
         .iter()
         .find(|i| i.name == idx_name)?
-        .prefix_len
+        .part_prefix(part)
 }
 
 fn render_data_type(ty: DataType) -> String {
