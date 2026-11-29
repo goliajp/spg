@@ -1112,8 +1112,7 @@ fn mysql_error_parts_inner(
         // `SET <name> = NULL`: MySQL 9.7.2 answers 1231 (42000); the engine
         // words the message, as only it knows the name.
         spg_engine::EngineError::Unsupported(m)
-            if m.starts_with("Variable '")
-                && m.ends_with("can't be set to the value of 'NULL'") =>
+            if m.starts_with("Variable '") && m.contains("' can't be set to the value of '") =>
         {
             (1231, "42000", m.clone())
         }
@@ -1181,6 +1180,11 @@ fn mysql_error_parts_inner(
             if message.starts_with("Incorrect arguments to ") =>
         {
             (1210, "HY000", message.clone())
+        }
+        spg_engine::EngineError::Raised { message, .. }
+            if message.starts_with("Transaction characteristics can't be changed") =>
+        {
+            (1568, "25001", message.clone())
         }
         // MySQL 9.7: `ERROR 1049 (42000) Unknown database 'x'`, and 1146 for a table of one that is
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Unknown database '") => {
@@ -1420,10 +1424,9 @@ fn mysql_error_parts_inner(
             // which MySQL would number the same way. So this is matched on the message rather than
             // added to the SQLSTATE table.
             //
-            // Measured on MySQL 9.7.2, both for an index on ANOTHER
-            // table and for a name no table has: `ERROR 1091 (42000)
-            // Can't DROP 'ix'; check that column/key exists`. It read
-            // 1064 here, which a driver takes for a syntax error.
+            // Measured on MySQL 9.7.2, both for an index on ANOTHER table and for a name no table
+            // has: `ERROR 1091 (42000) Can't DROP 'ix'; check that column/key exists`. It read 1064
+            // here, which a driver takes for a syntax error.
             if pg_state == "42704"
                 && let Some(name) = msg
                     .strip_prefix("index \"")
@@ -1451,15 +1454,12 @@ fn mysql_error_parts_inner(
             // v7.39.7 — and a missing TABLE gets MySQL's sentence, not
             // PostgreSQL's under MySQL's number.
             //
-            // The errno has been right since v7.39 (round 429): 1146,
-            // which is what a client branches on. The words were still
-            // PostgreSQL's — `relation "t" does not exist` — on every
-            // statement, measured on the published image against MySQL
+            // The errno has been right since v7.39 (round 429): 1146, which is what a client
+            // branches on. The words were still PostgreSQL's — `relation "t" does not exist` — on
+            // every statement, measured on the published image against MySQL
             // 9.7.2 for SELECT, INSERT, ALTER TABLE and DROP INDEX
-            // alike. MySQL prefixes its database: `Table
-            // 'bench.nosuchtable' doesn't exist`, and `DATABASE()`
-            // already answers `bench` here, so the two agree on which
-            // database it is.
+            // alike. MySQL prefixes its database: `Table 'bench.nosuchtable' doesn't exist`, and
+            // `DATABASE()` already answers `bench` here, so the two agree on which database it is.
             if pg_state == "42P01"
                 && let Some(name) = msg
                     .strip_prefix("relation \"")

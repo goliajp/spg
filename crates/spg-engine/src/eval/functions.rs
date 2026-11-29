@@ -13695,9 +13695,9 @@ fn apply_builtin_arms(
             if lname == "transaction_isolation"
                 && let Some(e) = ctx.engine
             {
-                return Ok(Value::text(alloc::string::String::from(
-                    e.current_isolation_level().as_mysql_str(),
-                )));
+                // MySQL's is the session's default, inside a transaction too
+                let level = if global { e.mysql_global_isolation() } else { e.default_isolation_level() };
+                return Ok(Value::text(alloc::string::String::from(level.as_mysql_str())));
             }
             // v7.40.11 — the SESSION default, which is the question
             // MySQL's variable of this name asks; see the entry in

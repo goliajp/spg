@@ -284,7 +284,7 @@ impl Engine {
             // truthfully does not wait on it.
             (
                 "transaction_isolation",
-                String::from(self.current_isolation_level().as_mysql_str()),
+                String::from(self.default_isolation_level().as_mysql_str()),
             ),
             // v7.40.11 — MySQL lists this among its 655 and SPG answered it on `@@` only, which is
             // the drift this inventory exists to end.

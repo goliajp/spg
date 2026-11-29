@@ -1,15 +1,13 @@
 //! v7.39 — "what version are you", asked every way a MySQL client can.
 //!
-//! SPG answered this three ways on one wire: the handshake advertised
-//! `8.0.0-spg-v…`, `@@version` said `8.0.35-spg`, and `version()`
-//! answered `PostgreSQL 18.6 (spg)` — a MySQL driver that branches on
-//! `version()` was told it had reached the wrong product entirely.
+//! SPG answered this three ways on one wire: the handshake advertised `8.0.0-spg-v…`, `@@version`
+//! said `8.0.35-spg`, and `version()` answered `PostgreSQL 18.6 (spg)` — a MySQL driver that
+//! branches on `version()` was told it had reached the wrong product entirely.
 //!
 //! The same defect had just been fixed on the PostgreSQL wire
-//! (`every_server_version_surface_agrees`, v7.38.25) and this side was
-//! left as it was, which is the pattern this repository keeps meeting:
-//! one implementation of a shared idea gets fixed and its siblings do
-//! not. So this pins the agreement rather than any one value.
+//! (`every_server_version_surface_agrees`, v7.38.25) and this side was left as it was, which is the
+//! pattern this repository keeps meeting: one implementation of a shared idea gets fixed and its
+//! siblings do not. So this pins the agreement rather than any one value.
 
 use spg_engine::{Engine, QueryResult};
 use spg_storage::Value;
@@ -62,10 +60,9 @@ fn every_mysql_version_surface_agrees() {
 
 #[test]
 fn the_mysql_version_tracks_the_oracle_it_is_measured_against() {
-    // `xtests/oracle/mysql/Dockerfile` pins `mysql:9.7.2`. The rule is
-    // that SPG advertises the release it is actually differentiated
-    // against, and both move together — the literal here is the reminder
-    // that the Dockerfile is the other half.
+    // `xtests/oracle/mysql/Dockerfile` pins `mysql:9.7.2`. The rule is that SPG advertises the
+    // release it is actually differentiated against, and both move together — the literal here is
+    // the reminder that the Dockerfile is the other half.
     let v = spg_engine::MYSQL_SERVER_VERSION;
     assert!(
         v.starts_with("9."),
@@ -79,12 +76,10 @@ fn the_mysql_version_tracks_the_oracle_it_is_measured_against() {
 
 /// `SET NAMES` used to be parsed and thrown away.
 ///
-/// The comment that justified it — "SPG stores UTF-8 always and orders
-/// bytewise; accept as a no-op" — stopped being true when collations
-/// arrived, and became a wrong answer once `collation_connection` began
-/// driving comparison: `SET NAMES utf8mb4 COLLATE utf8mb4_general_ci`
-/// reported back `utf8mb4_0900_ai_ci` and compared as NO PAD, without a
-/// word of complaint.
+/// The comment that justified it — "SPG stores UTF-8 always and orders bytewise; accept as a no-op"
+/// — stopped being true when collations arrived, and became a wrong answer once
+/// `collation_connection` began driving comparison: `SET NAMES utf8mb4 COLLATE utf8mb4_general_ci`
+/// reported back `utf8mb4_0900_ai_ci` and compared as NO PAD, without a word of complaint.
 ///
 /// Every expectation below is from MySQL 9.7.2, measured:
 ///
@@ -139,8 +134,7 @@ fn set_names_carries_its_charset_and_collation() {
 
 /// `SHOW VARIABLES LIKE 'x'` and `@@x` must not disagree.
 ///
-/// They did, four times over, in the same pair of files
-/// (`show.rs` and `eval/functions.rs`):
+/// They did, four times over, in the same pair of files (`show.rs` and `eval/functions.rs`):
 ///
 ///     version                8.0.35-spg  vs  8.0.35-spg  … and version() said PostgreSQL
 ///     collation_server       utf8mb4_0900_ai_ci  vs  utf8mb4_general_ci
@@ -148,12 +142,10 @@ fn set_names_carries_its_charset_and_collation() {
 ///     version_comment        "SPG dual-stack engine"  vs  "SPG (MySQL-compatible)"
 ///     sql_mode               2 flags             vs  3 flags
 ///
-/// Pinning the VALUES would need updating every time one moves; what
-/// has to hold is that the two surfaces answer the same. Measured on
-/// MySQL 9.7.2, they agree on every variable tested here except
-/// `autocommit`, where MySQL itself answers `ON` to `SHOW` and `1` to
-/// `@@` — so that one is the documented exception rather than a fifth
-/// defect, which is only knowable by asking MySQL.
+/// Pinning the VALUES would need updating every time one moves; what has to hold is that the two
+/// surfaces answer the same. Measured on MySQL 9.7.2, they agree on every variable tested here
+/// except `autocommit`, where MySQL itself answers `ON` to `SHOW` and `1` to `@@` — so that one is
+/// the documented exception rather than a fifth defect, which is only knowable by asking MySQL.
 #[test]
 fn the_two_variable_surfaces_agree() {
     let mut e = mysql();
@@ -165,9 +157,8 @@ fn the_two_variable_surfaces_agree() {
         "character_set_server",
         "max_allowed_packet",
         "transaction_isolation",
-        // v7.39 — this one had TWO hard-coded lists that named a
-        // different number of flags, and both named one SPG does not
-        // honour.
+        // v7.39 — this one had TWO hard-coded lists that named a different number of flags, and
+        // both named one SPG does not honour.
         "sql_mode",
     ] {
         let show = row_text(&mut e, &format!("SHOW VARIABLES LIKE '{v}'"));
@@ -179,19 +170,20 @@ fn the_two_variable_surfaces_agree() {
         );
     }
 
-    // `have_ssl` was removed in MySQL 8.0.26 and 9.7.2 answers nothing
-    // for it. SPG answered `YES`, which is a variable the engine it
-    // claims to be does not have.
+    // `have_ssl` was removed in MySQL 8.0.26 and 9.7.2 answers nothing for it. SPG answered `YES`,
+    // which is a variable the engine it claims to be does not have.
     assert!(
         e.execute("SELECT @@have_ssl").is_err(),
         "have_ssl does not exist in MySQL 9.7.2 and must not exist here"
     );
 }
 
-/// One question, three surfaces, and until v7.39 three separate hard-coded
-/// literals — two of which contradicted the engine. The spellings are
-/// MySQL 9.7.2's own, read back after setting each level; note only
-/// SERIALIZABLE has no hyphen, because it is one word.
+/// One question, three surfaces, and until v7.39 three separate hard-coded literals — two of which
+/// contradicted the engine. The spellings are MySQL 9.7.2's own, read back after setting each
+/// level; note only SERIALIZABLE has no hyphen, because it is one word. MySQL's variable is the
+/// session's default (measured: inside a transaction `SET TRANSACTION SERIALIZABLE` began, both
+/// surfaces answer the session's REPEATABLE-READ), and MySQL has no `BEGIN ISOLATION LEVEL`;
+/// PostgreSQL's is the open block's level.
 #[test]
 fn the_isolation_level_is_reported_live_on_every_surface() {
     for (level, mysql_spelling, pg_spelling) in [
@@ -201,13 +193,22 @@ fn the_isolation_level_is_reported_live_on_every_surface() {
         ("SERIALIZABLE", "SERIALIZABLE", "serializable"),
     ] {
         let mut e = mysql();
-        e.execute(&format!("BEGIN ISOLATION LEVEL {level}"))
-            .unwrap_or_else(|err| panic!("BEGIN {level}: {err}"));
+        e.execute(&format!("SET SESSION TRANSACTION ISOLATION LEVEL {level}"))
+            .unwrap_or_else(|err| panic!("SET SESSION {level}: {err}"));
         let show = row_text(&mut e, "SHOW VARIABLES LIKE 'transaction_isolation'");
         let at = row_text(&mut e, "SELECT @@transaction_isolation");
         let shown = show.trim_start_matches("transaction_isolation").trim();
         assert_eq!(shown, mysql_spelling, "SHOW VARIABLES under {level}");
         assert_eq!(at, mysql_spelling, "@@transaction_isolation under {level}");
+        // a transaction `SET TRANSACTION` began still answers the session's
+        e.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .unwrap();
+        e.execute("START TRANSACTION").unwrap();
+        assert_eq!(
+            row_text(&mut e, "SELECT @@transaction_isolation"),
+            mysql_spelling
+        );
+        e.execute("COMMIT").unwrap();
 
         // PG's two surfaces make the same promise, in PG's spelling.
         // Measured on PG 18.6: inside BEGIN ISOLATION LEVEL SERIALIZABLE
@@ -222,10 +223,9 @@ fn the_isolation_level_is_reported_live_on_every_surface() {
     }
 }
 
-/// MySQL 8.0.3 removed `tx_isolation`. SPG answered it, which is the same
-/// defect as answering `have_ssl`: a variable the engine SPG claims to be
-/// does not have. Measured on 9.7.2: `@@tx_isolation` errors with
-/// `Unknown system variable`, and `SHOW VARIABLES LIKE 'tx_isolation'`
+/// MySQL 8.0.3 removed `tx_isolation`. SPG answered it, which is the same defect as answering
+/// `have_ssl`: a variable the engine SPG claims to be does not have. Measured on 9.7.2:
+/// `@@tx_isolation` errors with `Unknown system variable`, and `SHOW VARIABLES LIKE 'tx_isolation'`
 /// returns zero rows.
 #[test]
 fn a_variable_mysql_removed_is_not_answered_here() {

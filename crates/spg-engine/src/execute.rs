@@ -1454,10 +1454,9 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.committed_row_changes = None;
         self.statement_undo = None;
-        // An autocommit statement's writer version is its own: the
-        // extended protocol's entry kept the last statement's, so every
-        // autocommit statement a connection sent that way wrote under one
-        // version — and a failed one aborted it under rows already committed.
+        // An autocommit statement's writer version is its own: the extended protocol's entry kept
+        // the last statement's, so every autocommit statement a connection sent that way wrote
+        // under one version — and a failed one aborted it under rows already committed.
         self.release_statement_fk_claims();
         self.stmt_writer_version = None;
         self.rel_lock_waiting
@@ -1491,12 +1490,11 @@ impl Engine {
         result
     }
 
-    /// v7.38 Epic P — discard an in-flight tx's shadow after a caught panic,
-    /// mirroring the state cleanup of [`Engine::exec_rollback`] but
-    /// infallibly. Drops the shadow catalog, marks the tx's writer version
-    /// aborted, and releases its row locks. Leaves the committed
-    /// `self.world.catalog` untouched (the COW model kept every uncommitted change
-    /// inside the shadow), so this is a full rollback of the panicked statement's work.
+    /// v7.38 Epic P — discard an in-flight tx's shadow after a caught panic, mirroring the state
+    /// cleanup of [`Engine::exec_rollback`] but infallibly. Drops the shadow catalog, marks the
+    /// tx's writer version aborted, and releases its row locks. Leaves the committed
+    /// `self.world.catalog` untouched (the COW model kept every uncommitted change inside the
+    /// shadow), so this is a full rollback of the panicked statement's work.
     #[cfg(feature = "std")]
     fn discard_tx_on_panic(&mut self, tx_id: TxId) {
         self.abandon_tx(tx_id);
@@ -1535,17 +1533,15 @@ impl Engine {
                 .unwrap_or_else(|| String::from(sql));
         }
         self.queue_parse_notices(notices);
-        // v6.5.1 — wrap the executor with a wall-clock window so we
-        // can record into spg_stat_query. Skip when the engine has
-        // no clock attached (no_std embedded callers).
+        // v6.5.1 — wrap the executor with a wall-clock window so we can record into spg_stat_query.
+        // Skip when the engine has no clock attached (no_std embedded callers).
         let start_us = self.clock.map(|f| f());
         let result = self.execute_top_level(stmt, cancel);
         if let (Some(t0), Ok(ok)) = (start_us, &result) {
             let now = self.clock.map_or(t0, |f| f());
             let elapsed = now.saturating_sub(t0).max(0) as u64;
-            // v7.37.22 (22.9) — count rows produced (SELECT) or
-            // affected (INSERT/UPDATE/DELETE) so pg_stat_statements'
-            // `rows` column populates accurately.
+            // v7.37.22 (22.9) — count rows produced (SELECT) or affected (INSERT/UPDATE/DELETE) so
+            // pg_stat_statements' `rows` column populates accurately.
             let row_count: u64 = match ok {
                 QueryResult::Rows { rows, .. } => rows.len() as u64,
                 QueryResult::CommandOk { affected, .. } => *affected as u64,
@@ -1565,12 +1561,11 @@ impl Engine {
         result
     }
 
-    /// v7.38 (read01 P3.26) — transaction-abort firewall around the raw
-    /// statement dispatch. After a statement fails inside an explicit
-    /// transaction PG aborts the whole block: every later statement except
-    /// COMMIT / ROLLBACK / ROLLBACK TO SAVEPOINT is rejected, and a COMMIT
-    /// is downgraded to a ROLLBACK so no partial work slips through. We
-    /// mirror that here so both the embedded engine and the wire server enforce it uniformly.
+    /// v7.38 (read01 P3.26) — transaction-abort firewall around the raw statement dispatch. After a
+    /// statement fails inside an explicit transaction PG aborts the whole block: every later
+    /// statement except COMMIT / ROLLBACK / ROLLBACK TO SAVEPOINT is rejected, and a COMMIT is
+    /// downgraded to a ROLLBACK so no partial work slips through. We mirror that here so both the
+    /// embedded engine and the wire server enforce it uniformly.
     pub(crate) fn execute_stmt_with_cancel(
         &mut self,
         stmt: Statement,
@@ -1656,13 +1651,11 @@ impl Engine {
             }
         }
         // 9.2.0 (S1) — a row-redo transaction's statement that runs alone
-        // is one its rows cannot describe: the rows so far are handed to
-        // the host, which logs them ahead of this statement, and the
-        // transaction is logged as statements from here on.
-        // (A statement that can be said as rows stays in row redo: an
-        // in-place transaction runs its writes alone too.)
-        // A SAVEPOINT too: the rows so far merge every savepoint's, so a
-        // later ROLLBACK TO could neither find it nor take its rows back.
+        // is one its rows cannot describe: the rows so far are handed to the host, which logs them
+        // ahead of this statement, and the transaction is logged as statements from here on. (A
+        // statement that can be said as rows stays in row redo: an in-place transaction runs its
+        // writes alone too.) A SAVEPOINT too: the rows so far merge every savepoint's, so a later
+        // ROLLBACK TO could neither find it nor take its rows back.
         if self.world.is_write_section()
             && !matches!(stmt, Statement::Commit | Statement::Rollback)
             && self.own_tx_row_redo()
@@ -1699,21 +1692,18 @@ impl Engine {
                 Statement::Savepoint(_) | Statement::ReleaseSavepoint(_)
             );
         // 9.2.0 — MySQL undoes a failed statement and keeps the
-        // transaction (measured on 9.7: `BEGIN; INSERT 1; INSERT 1
-        // (duplicate); INSERT 2; COMMIT` commits 1 and 2). SPG aborted the
-        // whole block, PostgreSQL's rule, so the COMMIT rolled back rows
-        // the client had been told were inserted.
+        // transaction (measured on 9.7: `BEGIN; INSERT 1; INSERT 1 (duplicate); INSERT 2; COMMIT`
+        // commits 1 and 2). SPG aborted the whole block, PostgreSQL's rule, so the COMMIT rolled
+        // back rows the client had been told were inserted.
         let statement_image = self.mysql_statement_image(&stmt);
-        // v7.37.17 (Phase E2) — READ COMMITTED per-statement visibility:
-        // classify (the statement moves into dispatch below), rebase the
-        // open RC tx's shadow onto the latest committed catalog, then
-        // record the statement's targets afterwards. Both calls are
-        // no-ops outside an explicit transaction.
+        // v7.37.17 (Phase E2) — READ COMMITTED per-statement visibility: classify (the statement
+        // moves into dispatch below), rebase the open RC tx's shadow onto the latest committed
+        // catalog, then record the statement's targets afterwards. Both calls are no-ops outside an
+        // explicit transaction.
         let tx_class = crate::classify_stmt_for_tx(&stmt);
         if !matches!(tx_class, TxStmtClass::TxControl) {
-            // v7.37.17 (E4 r3) — a unique-key collision found while
-            // rebasing fails THIS statement with 40001 (the tx aborts
-            // via the standard failed-statement path below, like PG's
+            // v7.37.17 (E4 r3) — a unique-key collision found while rebasing fails THIS statement
+            // with 40001 (the tx aborts via the standard failed-statement path below, like PG's
             // in-statement 23505 after the lock wait).
             self.maybe_rc_rebase()?;
         }
@@ -1723,12 +1713,11 @@ impl Engine {
         // v7.40.12 — taken before the statement is consumed; see
         // `takes_a_snapshot` for the measured list and why the counter needs it.
         let takes_snapshot = crate::transaction::takes_a_snapshot(&stmt);
-        // v7.40.12 — a `SERIALIZABLE READ ONLY DEFERRABLE` transaction
-        // waits for a snapshot it can run against safely, and this is
-        // the moment it would take one. The wait itself cannot happen
-        // here: the engine lock is held, and the transaction it is
-        // waiting for needs that lock to COMMIT. Report and let the host
-        // retry after the guard drops, the same shape row locks use.
+        // v7.40.12 — a `SERIALIZABLE READ ONLY DEFERRABLE` transaction waits for a snapshot it can
+        // run against safely, and this is the moment it would take one. The wait itself cannot
+        // happen here: the engine lock is held, and the transaction it is waiting for needs that
+        // lock to COMMIT. Report and let the host retry after the guard drops, the same shape row
+        // locks use.
         if takes_snapshot
             && let Some(tx_id) = self.current_tx
             && self.deferrable_must_wait(tx_id)
@@ -1738,22 +1727,20 @@ impl Engine {
         // A statement is all-or-nothing in autocommit too, as on PG 18.6: the
         // catalog from before it (a clone sharing structure) is put back.
         // 9.2.0 (N1) — a write that only stamps rows is taken back by its
-        // version (`undo_version_in_world`), not by a copy of the whole
-        // database from before it: the copy shared every table with the
-        // statement, so each write path-copied what it could have changed
-        // in place, and the superseded nodes were freed after it.
+        // version (`undo_version_in_world`), not by a copy of the whole database from before it:
+        // the copy shared every table with the statement, so each write path-copied what it could
+        // have changed in place, and the superseded nodes were freed after it.
         let mut stmt = stmt;
         let stamp_undo = self.mvcc_inplace
             && !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
             && self.writes_only_stamped_rows_with(
                 facts.get_or_insert_with(|| self.section_facts(&mut stmt)),
             );
-        // A statement in a read section cannot write the committed
-        // database, so there is nothing to take back — and putting the copy
-        // back would itself be the write. Which statements run there is
-        // `runs_in_a_read_section_with`, not `is_readonly`: `SET ROLE` and
-        // `SET SESSION AUTHORIZATION` naming a missing role are the first
-        // and not the second, and their error aborted the server.
+        // A statement in a read section cannot write the committed database, so there is nothing to
+        // take back — and putting the copy back would itself be the write. Which statements run
+        // there is `runs_in_a_read_section_with`, not `is_readonly`: `SET ROLE` and `SET SESSION
+        // AUTHORIZATION` naming a missing role are the first and not the second, and their error
+        // aborted the server.
         let undo = (!stamp_undo
             && !self.world.is_shared()
             && !self.current_tx.is_some_and(|tx| self.is_tx_open(tx))
@@ -1812,10 +1799,9 @@ impl Engine {
             };
         }
         // 9.0.3 — an autocommit statement's row locks end with it, as its
-        // implicit transaction does in PostgreSQL. Only the UPDATE and
-        // DELETE paths released them, so `SELECT … FOR UPDATE` outside a
-        // transaction left the row locked and the SAME connection's next
-        // statement waited for a lock nobody would release:
+        // implicit transaction does in PostgreSQL. Only the UPDATE and DELETE paths released them,
+        // so `SELECT … FOR UPDATE` outside a transaction left the row locked and the SAME
+        // connection's next statement waited for a lock nobody would release:
         //
         //   SELECT id FROM t WHERE id = 1 FOR UPDATE;   1
         //   UPDATE t SET v = v + 1 WHERE id = 1;        canceling statement
@@ -1827,10 +1813,9 @@ impl Engine {
             self.record_tx_stmt(&tx_class, takes_snapshot);
             self.record_tx_reads(read_tables);
         }
-        // v7.39 (round 298) — the witness is THIS connection's slot.
-        // `in_transaction()` is true whenever ANY connection holds a
-        // transaction, so an autocommit failure used to abort a block
-        // that belonged to somebody else.
+        // v7.39 (round 298) — the witness is THIS connection's slot. `in_transaction()` is true
+        // whenever ANY connection holds a transaction, so an autocommit failure used to abort a
+        // block that belonged to somebody else.
         let mine_open = self.current_tx.is_some_and(|tx| self.is_tx_open(tx));
         if !mine_open {
             // ended (COMMIT / ROLLBACK) or autocommit: no aborted block to remember
@@ -1941,11 +1926,17 @@ impl Engine {
         // `EXECUTE` and `DO` reach it again for their inner statement,
         // which is how PG gets `DO $$ … INSERT … $$` to fail with
         // `cannot execute INSERT` rather than something about DO.
-        if self.sess().current_tx_read_only
-            && self
+        // outside a block, a statement is its own transaction of the
+        // session's default mode (`default_transaction_read_only`)
+        if let Some(tag) = stmt.read_only_violation_tag()
+            && if self
                 .current_tx
                 .is_some_and(|id| self.tx_catalogs.contains_key(&id))
-            && let Some(tag) = stmt.read_only_violation_tag()
+            {
+                self.sess().current_tx_read_only
+            } else {
+                self.default_read_only()
+            }
         {
             return Err(EngineError::Unsupported(alloc::format!(
                 "cannot execute {tag} in a read-only transaction"
@@ -2817,6 +2808,12 @@ impl Engine {
             // v6.7.3 — COMPACT COLD SEGMENTS.
             Statement::CompactColdSegments => self.exec_compact_cold_segments(),
             // SET / RESET: kept in `session_params`, read by what uses it.
+            Statement::SetParameter { name, value, .. }
+                if self.sess().speaks_mysql
+                    && let Some(r) = self.mysql_set_tx_var(&name, &value) =>
+            {
+                r
+            }
             Statement::SetParameter { name, value, local } => {
                 // v7.39 (round 501) — a name PG18 does not know, or one a
                 // session cannot change, is an error there and was
@@ -2933,7 +2930,10 @@ impl Engine {
             // `SET TRANSACTION ISOLATION LEVEL …`, recorded on
             // `Engine::current_isolation_level` and read by SHOW; REPEATABLE
             // READ and SERIALIZABLE keep the BEGIN snapshot, as on PG 18.6
-            Statement::SetTransaction { modes } => self.apply_set_transaction(modes),
+            Statement::SetTransaction { modes, scope } if self.sess().speaks_mysql => {
+                self.mysql_set_transaction(modes, scope)
+            }
+            Statement::SetTransaction { modes, .. } => self.apply_set_transaction(modes),
             Statement::SetTransactionSnapshot(id) => self.exec_set_transaction_snapshot(&id),
             // `SHOW <parameter>`: one TEXT cell, as psql expects; a SET
             // override wins over the preset that pg_settings reports

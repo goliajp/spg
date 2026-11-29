@@ -205,7 +205,7 @@ impl Engine {
         if core::mem::take(&mut self.sess_mut().routine_tx.fresh) {
             return ok;
         }
-        let Statement::SetTransaction { modes } = stmt else {
+        let Statement::SetTransaction { modes, .. } = stmt else {
             return ok;
         };
         let too_late = |what: &str| EngineError::Raised {

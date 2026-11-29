@@ -1020,6 +1020,9 @@ pub enum Statement {
     /// accepted; the engine tracks the level on `Engine::current_isolation_level()`.
     SetTransaction {
         modes: TransactionModes,
+        /// MySQL's `SET SESSION` / `SET GLOBAL TRANSACTION`; PostgreSQL's
+        /// `SESSION` is noise and its statement acts on the open block.
+        scope: TxScope,
     },
     /// `SET TRANSACTION SNAPSHOT 'id'`: this transaction reads the snapshot
     /// another one exported with `pg_export_snapshot()`.
@@ -1284,6 +1287,16 @@ pub enum SetValue {
     Null,
 }
 
+/// What `SET [SESSION | GLOBAL] TRANSACTION` sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TxScope {
+    /// the next transaction (MySQL) or the open block (PostgreSQL)
+    #[default]
+    Transaction,
+    Session,
+    Global,
+}
+
 /// The four isolation levels PostgreSQL accepts; `ReadCommitted` is the
 /// default, and READ UNCOMMITTED behaves as it, as in PostgreSQL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1300,6 +1313,9 @@ impl IsolationLevel {
     /// for anything else, which the caller leaves at its own default.
     #[must_use]
     pub fn from_pg_name(name: &str) -> Option<Self> {
+        if let Some(level) = Self::from_mysql_name(name) {
+            return Some(level);
+        }
         match name.trim().to_ascii_lowercase().as_str() {
             "read uncommitted" => Some(Self::ReadUncommitted),
             "read committed" => Some(Self::ReadCommitted),
@@ -1307,6 +1323,19 @@ impl IsolationLevel {
             "serializable" => Some(Self::Serializable),
             _ => None,
         }
+    }
+
+    /// MySQL's spelling, `READ-COMMITTED`.
+    #[must_use]
+    pub fn from_mysql_name(name: &str) -> Option<Self> {
+        [
+            Self::ReadUncommitted,
+            Self::ReadCommitted,
+            Self::RepeatableRead,
+            Self::Serializable,
+        ]
+        .into_iter()
+        .find(|l| l.as_mysql_str().eq_ignore_ascii_case(name.trim()))
     }
 
     /// MySQL's spelling, as `@@transaction_isolation` reads back.
@@ -2519,11 +2548,10 @@ pub struct CreateTableStatement {
     /// empty and routes INSERT/SELECT through children. Mutually exclusive with `partition_of`
     /// (parser enforces).
     pub partition_by: Option<PartitionBySpec>,
-    /// v7.37.6-B — `PARTITION OF <parent> { FOR VALUES FROM (a)
-    /// TO (b) | DEFAULT }` child-table declaration. `Some` ⇒
-    /// the table inherits its column list from `parent` (the
-    /// parser rejects an explicit column list when this is set);
-    /// engine routes child rows back to the parent at INSERT.
+    /// v7.37.6-B — `PARTITION OF <parent> { FOR VALUES FROM (a) TO (b) | DEFAULT }` child-table
+    /// declaration. `Some` ⇒ the table inherits its column list from `parent` (the parser rejects
+    /// an explicit column list when this is set); engine routes child rows back to the parent at
+    /// INSERT.
     pub partition_of: Option<PartitionOfSpec>,
 }
 
@@ -2616,9 +2644,8 @@ impl fmt::Display for PartitionOfBoundsAst {
 /// column list. Either a composite PRIMARY KEY or a UNIQUE (single- or multi-column).
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableConstraint {
-    /// `PRIMARY KEY (col1, col2, ...)`. Implies NOT NULL on each
-    /// referenced column. Engine builds a BTree index named
-    /// `<table>_pkey` and enforces composite uniqueness on INSERT.
+    /// `PRIMARY KEY (col1, col2, ...)`. Implies NOT NULL on each referenced column. Engine builds a
+    /// BTree index named `<table>_pkey` and enforces composite uniqueness on INSERT.
     PrimaryKey {
         name: Option<String>,
         columns: Vec<String>,
@@ -2639,19 +2666,16 @@ pub enum TableConstraint {
     Unique {
         name: Option<String>,
         columns: Vec<String>,
-        /// v7.13.0 — `NULLS NOT DISTINCT` modifier (mailrs round-5
-        /// G10). PG 15+ flips the NULL handling so any number of
-        /// NULL rows collide on the constraint. Default is
-        /// `false` (NULLS DISTINCT, standard SQL behaviour).
+        /// v7.13.0 — `NULLS NOT DISTINCT` modifier (mailrs round-5 G10). PG 15+ flips the NULL
+        /// handling so any number of NULL rows collide on the constraint. Default is `false` (NULLS
+        /// DISTINCT, standard SQL behaviour).
         nulls_not_distinct: bool,
         /// v7.39 (round 711) — see PrimaryKey.
         deferrable: bool,
         initially_deferred: bool,
-        /// v7.40.0 — MySQL's per-column index prefix on a
-        /// `UNIQUE KEY k (b(4))`, aligned with `columns`. Unlike a
-        /// plain KEY's, this one CHANGES what the constraint accepts:
-        /// MySQL rejects two rows sharing the first four characters.
-        /// Empty for every PostgreSQL spelling.
+        /// v7.40.0 — MySQL's per-column index prefix on a `UNIQUE KEY k (b(4))`, aligned with
+        /// `columns`. Unlike a plain KEY's, this one CHANGES what the constraint accepts: MySQL
+        /// rejects two rows sharing the first four characters. Empty for every PostgreSQL spelling.
         prefix_lengths: Vec<Option<u32>>,
         /// MySQL's `DESC` on each column, aligned with `columns`; empty when none says it.
         descending: Vec<bool>,
@@ -2670,13 +2694,11 @@ pub enum TableConstraint {
         /// `NO INHERIT`: the table's alone, never its children's.
         no_inherit: bool,
     },
-    /// v7.39 (round 210) — `EXCLUDE [USING <method>] (<col> WITH <op>
-    /// [, …])`: no two rows may satisfy `(r.c1 op1 s.c1) AND …` for
-    /// every element (the booking/scheduling non-overlap constraint,
-    /// `EXCLUDE USING gist (during WITH &&)`). `method` is the index
-    /// AM name (gist/spgist/btree — informational in Phase 0; the O(n)
-    /// enforcement doesn't build the index yet). Each element pairs a
-    /// column name with an operator spelling (`&&`, `=`, `@>`, …).
+    /// v7.39 (round 210) — `EXCLUDE [USING <method>] (<col> WITH <op> [, …])`: no two rows may
+    /// satisfy `(r.c1 op1 s.c1) AND …` for every element (the booking/scheduling non-overlap
+    /// constraint, `EXCLUDE USING gist (during WITH &&)`). `method` is the index AM name
+    /// (gist/spgist/btree — informational in Phase 0; the O(n) enforcement doesn't build the index
+    /// yet). Each element pairs a column name with an operator spelling (`&&`, `=`, `@>`, …).
     Exclude {
         name: Option<String>,
         method: Option<String>,
@@ -2708,10 +2730,9 @@ pub enum TableConstraint {
 
 /// 9.0.0 — which `GENERATED … AS IDENTITY` a column was declared as.
 ///
-/// PostgreSQL distinguishes them everywhere a client can see: an
-/// `ALWAYS` column refuses an explicit INSERT value without `OVERRIDING
-/// SYSTEM VALUE`, and `information_schema` / `pg_attribute` name the
-/// flavour (`ALWAYS` / `BY DEFAULT`, `a` / `d`).
+/// PostgreSQL distinguishes them everywhere a client can see: an `ALWAYS` column refuses an
+/// explicit INSERT value without `OVERRIDING SYSTEM VALUE`, and `information_schema` /
+/// `pg_attribute` name the flavour (`ALWAYS` / `BY DEFAULT`, `a` / `d`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentityKind {
     Always,
@@ -2757,22 +2778,19 @@ pub struct ColumnDef {
     pub name: String,
     pub ty: ColumnTypeName,
     pub nullable: bool,
-    /// `DEFAULT <expr>` literal supplied at CREATE TABLE. Engine
-    /// evaluates this once (with an empty row) and caches the resulting
-    /// `Value` on the column schema.
+    /// `DEFAULT <expr>` literal supplied at CREATE TABLE. Engine evaluates this once (with an empty
+    /// row) and caches the resulting `Value` on the column schema.
     pub default: Option<Expr>,
-    /// MySQL-style `AUTO_INCREMENT` — the engine maintains a counter
-    /// per such column and fills the slot when INSERT leaves it
-    /// unbound (omitted from a column-list INSERT or explicitly NULL).
+    /// MySQL-style `AUTO_INCREMENT` — the engine maintains a counter per such column and fills the
+    /// slot when INSERT leaves it unbound (omitted from a column-list INSERT or explicitly NULL).
     pub auto_increment: bool,
     /// An inline `PRIMARY KEY`; implies `NOT NULL`, and its index is `<table>_pkey` unless named.
     pub is_primary_key: bool,
     /// An inline `UNIQUE`, folded into a table-level one.
     pub is_unique: bool,
-    /// v7.38 (read01 P4.19) — `UNIQUE NULLS NOT DISTINCT` (PG 15+) on the
-    /// inline column constraint: treat NULL keys as equal so only one NULL
-    /// is allowed. Ignored unless `is_unique`. Folded into the table-level
-    /// `TableConstraint::Unique { nulls_not_distinct }`.
+    /// v7.38 (read01 P4.19) — `UNIQUE NULLS NOT DISTINCT` (PG 15+) on the inline column constraint:
+    /// treat NULL keys as equal so only one NULL is allowed. Ignored unless `is_unique`. Folded
+    /// into the table-level `TableConstraint::Unique { nulls_not_distinct }`.
     pub unique_nulls_not_distinct: bool,
     /// v7.39 (round 711) — `DEFERRABLE [INITIALLY DEFERRED]` written on the
     /// inline PK/UNIQUE column constraint. Consumed since round 621; carried
@@ -2805,16 +2823,13 @@ pub struct ColumnDef {
     pub compression: Option<String>,
     /// MySQL's `UNSIGNED`: a negative value is refused; the upper bound stays the signed type's.
     pub is_unsigned: bool,
-    /// v7.17.0 Phase 3.P0-36 — MySQL inline `ENUM('a','b','c')`
-    /// value list captured at parse time. When `Some`, the parser
-    /// recognised `ENUM(...)` in the type slot; the engine
-    /// validates INSERT cells against this list at
-    /// column_def_to_schema time and persists the variants on
+    /// v7.17.0 Phase 3.P0-36 — MySQL inline `ENUM('a','b','c')` value list captured at parse time.
+    /// When `Some`, the parser recognised `ENUM(...)` in the type slot; the engine validates INSERT
+    /// cells against this list at column_def_to_schema time and persists the variants on
     /// `ColumnSchema.inline_enum_variants`. None for all non-ENUM columns.
     pub inline_enum_variants: Option<Vec<String>>,
-    /// v7.17.0 Phase 3.P0-37 — MySQL inline `SET('a','b','c')`
-    /// value list. Distinct from ENUM (subset semantics rather
-    /// than pick-one). None for all non-SET columns.
+    /// v7.17.0 Phase 3.P0-37 — MySQL inline `SET('a','b','c')` value list. Distinct from ENUM
+    /// (subset semantics rather than pick-one). None for all non-SET columns.
     pub inline_set_variants: Option<Vec<String>>,
     /// `GENERATED ALWAYS AS (<expr>) STORED`: evaluated for every row an
     /// INSERT or UPDATE writes, over whatever the statement gave
@@ -2846,9 +2861,8 @@ pub struct ColumnDef {
     pub mysql_float_md: Option<(u8, u8)>,
 }
 
-/// v7.17.0 Phase 2.5 — text collation classification surfaced
-/// from the SQL parser. Mirrors `spg_storage::Collation`; the
-/// engine bridges between the two at CREATE TABLE time.
+/// v7.17.0 Phase 2.5 — text collation classification surfaced from the SQL parser. Mirrors
+/// `spg_storage::Collation`; the engine bridges between the two at CREATE TABLE time.
 ///
 /// Recognised collation-name patterns (case-insensitive):
 ///   * `case_insensitive`, `*_ci`, `*_ai_ci`, `nocase`         → CaseInsensitive
@@ -2860,11 +2874,10 @@ pub enum Collation {
     CaseInsensitive,
 }
 
-/// v7.39 (round 386, type-fidelity epic P1) — the declared MySQL narrow
-/// integer width for a column whose `ColumnTypeName` is too wide to carry
-/// it: `TINYINT` collapses to `SmallInt`, `MEDIUMINT` to `Int`. Mirrors
-/// `spg_storage::MysqlIntWidth`; the engine bridges the two at CREATE
-/// TABLE time. Only recorded under the MySQL dialect.
+/// v7.39 (round 386, type-fidelity epic P1) — the declared MySQL narrow integer width for a column
+/// whose `ColumnTypeName` is too wide to carry it: `TINYINT` collapses to `SmallInt`, `MEDIUMINT`
+/// to `Int`. Mirrors `spg_storage::MysqlIntWidth`; the engine bridges the two at CREATE TABLE time.
+/// Only recorded under the MySQL dialect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MysqlIntWidth {
     Tiny,
@@ -2883,10 +2896,9 @@ impl Default for Collation {
 }
 
 impl Collation {
-    /// Classify a `COLLATE <name>` ident into one of the supported
-    /// variants. Empty / unknown names fall back to `Binary` —
-    /// matches the pre-2.5 silent-accept behaviour for snapshots
-    /// that load through but don't actually depend on the collation semantics.
+    /// Classify a `COLLATE <name>` ident into one of the supported variants. Empty / unknown names
+    /// fall back to `Binary` — matches the pre-2.5 silent-accept behaviour for snapshots that load
+    /// through but don't actually depend on the collation semantics.
     #[must_use]
     pub fn from_collation_name(name: &str) -> Self {
         let lc = name.trim().to_ascii_lowercase();
@@ -2916,17 +2928,15 @@ impl Collation {
 /// parse into this shape — the column-level form has a single-entry `columns` / `parent_columns`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForeignKeyConstraint {
-    /// Optional `CONSTRAINT <name>` prefix. Engine ignores the name
-    /// today but parses + stores it so a future ALTER TABLE DROP
-    /// CONSTRAINT can target by name (v7.6.8).
+    /// Optional `CONSTRAINT <name>` prefix. Engine ignores the name today but parses + stores it so
+    /// a future ALTER TABLE DROP CONSTRAINT can target by name (v7.6.8).
     pub name: Option<String>,
     /// Local columns participating in the FK (≥ 1).
     pub columns: Vec<String>,
     /// Referenced parent table.
     pub parent_table: String,
-    /// Referenced parent columns. Must have the same arity as
-    /// `columns`; engine validates parent has a PK / UNIQUE index
-    /// on exactly this column set (v7.6.1).
+    /// Referenced parent columns. Must have the same arity as `columns`; engine validates parent
+    /// has a PK / UNIQUE index on exactly this column set (v7.6.1).
     pub parent_columns: Vec<String>,
     /// `ON DELETE` action. Defaults to `Restrict` if absent.
     pub on_delete: FkAction,
@@ -2978,21 +2988,18 @@ pub enum FkAction {
     NoAction,
 }
 
-/// In-cell encoding for a `VECTOR(N)` column. v6.0.1 added the
-/// optional `USING <encoding>` clause; omitting it keeps the
-/// pre-v6 `F32` default. `Sq8` quantises each cell to a per-vector
-/// affine `(min, max, [u8; dim])` triple (4× compression). `F16`
-/// (v6.0.3, DDL keyword `HALF`) stores each element as IEEE-754
-/// binary16 (2× compression, ~3 decimal digits of precision).
+/// In-cell encoding for a `VECTOR(N)` column. v6.0.1 added the optional `USING <encoding>` clause;
+/// omitting it keeps the pre-v6 `F32` default. `Sq8` quantises each cell to a per-vector affine
+/// `(min, max, [u8; dim])` triple (4× compression). `F16` (v6.0.3, DDL keyword `HALF`) stores each
+/// element as IEEE-754 binary16 (2× compression, ~3 decimal digits of precision).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VecEncoding {
     /// IEEE-754 binary32. Pre-v6 default; matches pgvector's
     /// uncompressed `vector` type wire / storage layout.
     #[default]
     F32,
-    /// v6.0.1 SQ8 — per-vector affine 8-bit quantisation. See
-    /// `spg_storage::quantize::Sq8Vector` for the math + recall
-    /// envelope (≥ 0.95 on Gaussian / unit-sphere corpora at dim ≥ 32).
+    /// v6.0.1 SQ8 — per-vector affine 8-bit quantisation. See `spg_storage::quantize::Sq8Vector`
+    /// for the math + recall envelope (≥ 0.95 on Gaussian / unit-sphere corpora at dim ≥ 32).
     Sq8,
     /// v6.0.3 halfvec — IEEE-754 binary16 (half-precision)
     /// per-element. DDL keyword `HALF` (pgvector convention).
@@ -3031,11 +3038,10 @@ pub enum ColumnTypeName {
     Int,
     BigInt,
     Float,
-    /// v7.39 (round 269) — `REAL` / `FLOAT4` / `FLOAT(1..24)`: 32-bit
-    /// IEEE. It used to map to [`Self::Float`] on the theory that a
-    /// wider float is harmless, but the width is observable: a `real`
-    /// column holding 0.1 stored the f64 0.1, so `r = 0.1::real`
-    /// answered false where PG answers true.
+    /// v7.39 (round 269) — `REAL` / `FLOAT4` / `FLOAT(1..24)`: 32-bit IEEE. It used to map to
+    /// [`Self::Float`] on the theory that a wider float is harmless, but the width is observable: a
+    /// `real` column holding 0.1 stored the f64 0.1, so `r = 0.1::real` answered false where PG
+    /// answers true.
     Real,
     Text,
     /// `VARCHAR(N)` — TEXT capped at N Unicode characters.
@@ -3043,38 +3049,33 @@ pub enum ColumnTypeName {
     /// `CHAR(N)` — TEXT right-padded with spaces to exactly N characters.
     Char(u32),
     Bool,
-    /// pgvector fixed-dimension `VECTOR(N)`. v6.0.1 added the
-    /// `USING <encoding>` clause; omitting it surfaces as
-    /// `encoding = VecEncoding::F32` (the pre-v6 default).
+    /// pgvector fixed-dimension `VECTOR(N)`. v6.0.1 added the `USING <encoding>` clause; omitting
+    /// it surfaces as `encoding = VecEncoding::F32` (the pre-v6 default).
     Vector {
         dim: u32,
         encoding: VecEncoding,
     },
-    /// `NUMERIC` / `NUMERIC(p)` / `NUMERIC(p, s)` — exact decimal.
-    /// Bare `NUMERIC` and `NUMERIC(p)` both surface with `scale=0`.
-    /// v7.39 (round 271) — scale widened to u16 alongside the value's.
-    /// v7.39 (round 272) — precision too: PG's runs to 1000.
-    /// v7.39 (round 273) — the DECLARED scale is signed (-1000..=1000);
-    /// a negative one rounds to tens / hundreds. A VALUE's display scale stays unsigned.
+    /// `NUMERIC` / `NUMERIC(p)` / `NUMERIC(p, s)` — exact decimal. Bare `NUMERIC` and `NUMERIC(p)`
+    /// both surface with `scale=0`. v7.39 (round 271) — scale widened to u16 alongside the value's.
+    /// v7.39 (round 272) — precision too: PG's runs to 1000. v7.39 (round 273) — the DECLARED scale
+    /// is signed (-1000..=1000); a negative one rounds to tens / hundreds. A VALUE's display scale
+    /// stays unsigned.
     Numeric(u16, i16),
     /// `DATE` — calendar day, no time-of-day component.
     Date,
     /// `TIMESTAMP` / `MySQL` `DATETIME` — instant with microsecond precision.
     Timestamp,
-    /// v7.9.2 `TIMESTAMPTZ` / `TIMESTAMP WITH TIME ZONE`. SPG
-    /// stores all timestamps as UTC microseconds-since-epoch and
-    /// does not carry per-row offset (PG's internal representation
-    /// is the same — TZ is a display convention). The distinction
-    /// from `TIMESTAMP` exists for the PG-wire layer to advertise
-    /// OID 1184 so sqlx-style clients decode into
+    /// v7.9.2 `TIMESTAMPTZ` / `TIMESTAMP WITH TIME ZONE`. SPG stores all timestamps as UTC
+    /// microseconds-since-epoch and does not carry per-row offset (PG's internal representation is
+    /// the same — TZ is a display convention). The distinction from `TIMESTAMP` exists for the
+    /// PG-wire layer to advertise OID 1184 so sqlx-style clients decode into
     /// `chrono::DateTime<Utc>` instead of `NaiveDateTime`.
     Timestamptz,
     /// v4.9 `JSON` — text-backed JSON document. No parse-time
     /// validation; the engine round-trips the literal verbatim. PG OID 114 on the wire.
     Json,
-    /// v7.9.0 `JSONB` — same storage shape as Json, advertised as
-    /// PG OID 3802 on the wire so sqlx-style binary-typed clients
-    /// decode without a custom type registration.
+    /// v7.9.0 `JSONB` — same storage shape as Json, advertised as PG OID 3802 on the wire so
+    /// sqlx-style binary-typed clients decode without a custom type registration.
     Jsonb,
     /// v7.10.4 `BYTES` / `BYTEA` — raw binary blob. PG wire OID 17.
     /// Literal forms (decoded by the engine at coercion time):
@@ -3099,34 +3100,29 @@ pub enum ColumnTypeName {
     TsVector,
     /// v7.12.0 `tsquery` — PG full-text search parse tree. PG wire OID 3615.
     TsQuery,
-    /// v7.17.0 `UUID` — 128-bit identifier. PG wire OID 2950.
-    /// Literal input accepts canonical hyphenated, unhyphenated,
-    /// uppercase, and `{...}`-braced forms; display normalises to
-    /// canonical lowercase 8-4-4-4-12. The drop-in PG surface for
-    /// Django / Rails / Hibernate `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`.
+    /// v7.17.0 `UUID` — 128-bit identifier. PG wire OID 2950. Literal input accepts canonical
+    /// hyphenated, unhyphenated, uppercase, and `{...}`-braced forms; display normalises to
+    /// canonical lowercase 8-4-4-4-12. The drop-in PG surface for Django / Rails / Hibernate `id
+    /// UUID PRIMARY KEY DEFAULT gen_random_uuid()`.
     Uuid,
-    /// v7.17.0 Phase 3.P0-32 `TIME` (without time zone) — i64
-    /// microseconds since 00:00:00. PG wire OID 1083. Literal
-    /// input is `'HH:MM:SS'` with an optional `.fraction` suffix
-    /// (6-digit microsecond precision). Display normalises to the canonical `HH:MM:SS[.ffffff]`.
+    /// v7.17.0 Phase 3.P0-32 `TIME` (without time zone) — i64 microseconds since 00:00:00. PG wire
+    /// OID 1083. Literal input is `'HH:MM:SS'` with an optional `.fraction` suffix (6-digit
+    /// microsecond precision). Display normalises to the canonical `HH:MM:SS[.ffffff]`.
     Time,
     /// v7.17.0 Phase 3.P0-33 MySQL `YEAR` — u16 in range
     /// 1901..=2155 plus the zero-year sentinel 0. No dedicated
-    /// PG OID; advertised as INT4 on the wire. Display always
-    /// 4 digits zero-padded.
+    /// PG OID; advertised as INT4 on the wire. Display always 4 digits zero-padded.
     Year,
     /// v7.17.0 Phase 3.P0-34 PG `TIME WITH TIME ZONE` (TIMETZ) —
     /// i64 us since 00:00:00 (local) + i32 offset_secs from UTC.
     /// Wire OID 1266. Literal input is `'HH:MM:SS[.ffffff]±HH[:MM]'`. Offset range: ±14 hours.
     TimeTz,
-    /// v7.17.0 Phase 3.P0-35 PG `MONEY` — i64 cents
-    /// (locale-independent storage). Wire OID 790. Literal input
-    /// accepts `$N.NN`, `$N,NNN.NN`, bare integer (treated as
-    /// major units), optional leading `-`. Display: en_US locale.
+    /// v7.17.0 Phase 3.P0-35 PG `MONEY` — i64 cents (locale-independent storage). Wire OID 790.
+    /// Literal input accepts `$N.NN`, `$N,NNN.NN`, bare integer (treated as major units), optional
+    /// leading `-`. Display: en_US locale.
     Money,
-    /// v7.17.0 Phase 3.P0-38 PG range types. Pair stores the
-    /// element kind tag (Int4 / Int8 / Num / Ts / TsTz / Date)
-    /// — the engine bridges to `DataType::Range(RangeKind)`.
+    /// v7.17.0 Phase 3.P0-38 PG range types. Pair stores the element kind tag (Int4 / Int8 / Num /
+    /// Ts / TsTz / Date) — the engine bridges to `DataType::Range(RangeKind)`.
     Range(RangeKindAst),
     /// v7.17.0 Phase 3.P0-39 PG `hstore` extension type — flat
     /// `text => text` map with NULL value support.
@@ -6558,8 +6554,12 @@ impl fmt::Display for Statement {
             Self::SetTransactionSnapshot(id) => {
                 write!(f, "SET TRANSACTION SNAPSHOT '{}'", id.replace('\'', "''"))
             }
-            Self::SetTransaction { modes } => {
-                f.write_str("SET TRANSACTION")?;
+            Self::SetTransaction { modes, scope } => {
+                f.write_str(match scope {
+                    TxScope::Transaction => "SET TRANSACTION",
+                    TxScope::Session => "SET SESSION TRANSACTION",
+                    TxScope::Global => "SET GLOBAL TRANSACTION",
+                })?;
                 if let Some(isolation) = modes.isolation {
                     let name = match isolation {
                         IsolationLevel::ReadUncommitted => "READ UNCOMMITTED",

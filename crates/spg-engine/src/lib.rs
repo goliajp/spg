@@ -235,6 +235,7 @@ mod mysql_info_databases;
 mod mysql_labels;
 mod mysql_names;
 mod mysql_truncation;
+mod mysql_tx_modes;
 mod mysql_vars;
 mod nested_joins;
 mod notify;
@@ -1148,6 +1149,8 @@ pub(crate) struct SessionBag {
     pub(crate) current_tx_read_only: bool,
     /// the open transaction's DEFERRABLE property (`transaction_deferrable`)
     pub(crate) current_tx_deferrable: bool,
+    /// MySQL's `SET TRANSACTION …` outside a transaction: the next one's.
+    pub(crate) next_tx_modes: Option<spg_sql::ast::TransactionModes>,
     /// DateStyle / IntervalStyle / extra_float_digits, parsed once
     pub(crate) render_style: crate::eval::RenderStyle,
     /// When `SET FOREIGN_KEY_CHECKS=0` is in effect (mysqldump preamble), the FK existence + arity
@@ -1283,6 +1286,7 @@ impl Default for SessionBag {
             mysql_stmt_warnings: Vec::new(),
             current_tx_read_only: false,
             current_tx_deferrable: false,
+            next_tx_modes: None,
             render_style: crate::eval::RenderStyle::default(),
             foreign_key_checks: true,
             pending_foreign_keys: Vec::new(),
@@ -1527,31 +1531,25 @@ pub struct Engine {
     /// v4.1 cryptographic RNG for per-user password salt. Set by the
     /// host. `None` means SQL-driven `CREATE USER` uses a deterministic fallback — see `SaltFn`.
     salt_fn: Option<SaltFn>,
-    /// v4.2 per-query row cap. `None` = unlimited. When set, a
-    /// SELECT that materialises more than `n` rows returns
-    /// `EngineError::RowLimitExceeded`. Enforced before the result
-    /// is shaped into wire frames so a runaway scan can't blow the server's heap.
+    /// v4.2 per-query row cap. `None` = unlimited. When set, a SELECT that materialises more than
+    /// `n` rows returns `EngineError::RowLimitExceeded`. Enforced before the result is shaped into
+    /// wire frames so a runaway scan can't blow the server's heap.
     max_query_rows: Option<usize>,
-    /// v7.30.3 (mailrs round-26) per-query byte cap on join/filter
-    /// materialisation. `None` = unlimited. Approximate net
-    /// accounting (Value heap payloads + per-cell enum overhead)
-    /// charged at every point the join pipeline clones rows;
-    /// crossing the cap raises `EngineError::QueryBytesExceeded`
-    /// instead of pressuring the host into reclaim livelock. The
-    /// host wires this to `SPG_MAX_QUERY_BYTES` (embed defaults it
-    /// ON; the server keeps its allocator-precise budget as the outer layer).
+    /// v7.30.3 (mailrs round-26) per-query byte cap on join/filter materialisation. `None` =
+    /// unlimited. Approximate net accounting (Value heap payloads + per-cell enum overhead) charged
+    /// at every point the join pipeline clones rows; crossing the cap raises
+    /// `EngineError::QueryBytesExceeded` instead of pressuring the host into reclaim livelock. The
+    /// host wires this to `SPG_MAX_QUERY_BYTES` (embed defaults it ON; the server keeps its
+    /// allocator-precise budget as the outer layer).
     pub(crate) max_query_bytes: Option<usize>,
-    /// v7.39 (round 786, T35 Phase A) — host factory for spill runs.
-    /// `None` (the default, and every embedded caller that has not opted
-    /// in) keeps today's behaviour exactly: a sort that outgrows
+    /// v7.39 (round 786, T35 Phase A) — host factory for spill runs. `None` (the default, and every
+    /// embedded caller that has not opted in) keeps today's behaviour exactly: a sort that outgrows
     /// `max_query_bytes` still refuses rather than spilling.
     pub(crate) temp_run_factory: Option<crate::TempRunFactory>,
-    /// v6.5.2 — connection-state provider callback. spg-server
-    /// registers a function at startup that snapshots its
-    /// per-pgwire-connection registry into `ActivityRow`s; engine
-    /// reads through it on every `SELECT * FROM spg_stat_activity`.
-    /// `None` ⇒ no-data (returns empty rows; matches the no_std
-    /// embedded callers that don't run pgwire).
+    /// v6.5.2 — connection-state provider callback. spg-server registers a function at startup that
+    /// snapshots its per-pgwire-connection registry into `ActivityRow`s; engine reads through it on
+    /// every `SELECT * FROM spg_stat_activity`. `None` ⇒ no-data (returns empty rows; matches the
+    /// no_std embedded callers that don't run pgwire).
     activity_provider: Option<ActivityProvider>,
     /// v6.5.3 — audit-chain provider + verifier. Same pattern as
     /// activity_provider: spg-server registers both at startup;
@@ -2991,6 +2989,7 @@ impl Engine {
 
     pub fn set_mysql_wire_session(&mut self) {
         self.set_mysql_dialect(true);
+        self.take_up_mysql_global_tx();
     }
 
     /// Enter or leave the MySQL dialect — every axis of it, in one call.

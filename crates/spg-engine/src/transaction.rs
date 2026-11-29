@@ -566,14 +566,15 @@ impl Engine {
         if self.tx_catalogs.contains_key(&tx_id) {
             return Err(EngineError::TransactionAlreadyOpen);
         }
-        // the level this BEGIN names, else the session default; set before
-        // the snapshot below is cached
+        // the level this BEGIN names, else the session default; set before the snapshot below is
+        // cached (and MySQL's `SET TRANSACTION`, given for this one)
+        let next = self.take_next_tx_modes();
         self.sess_mut().current_isolation_level =
-            isolation.unwrap_or_else(|| self.default_isolation_level());
+            (isolation.or(next.isolation)).unwrap_or_else(|| self.default_isolation_level());
         // v7.39 — same rule for the read/write mode: what the statement
         // named, else the session default.
         self.sess_mut().current_tx_read_only =
-            modes.read_only.unwrap_or_else(|| self.default_read_only());
+            (modes.read_only.or(next.read_only)).unwrap_or_else(|| self.default_read_only());
         // v7.40.12 — and the DEFERRABLE property, which the same clause
         // carries and which was dropped on the floor here.
         self.sess_mut().current_tx_deferrable = modes
@@ -685,11 +686,9 @@ impl Engine {
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             return Err(e);
         }
-        // v7.38 P0 元机制 A — fires at the commit barrier entry.
-        // Represents "this thread is about to take the WAL group
-        // commit leader slot" so tests can block here and let a
-        // sibling thread arrive (`wal_group_commit_leader_chosen`
-        // fires once the slot is taken — see below).
+        // v7.38 P0 元机制 A — fires at the commit barrier entry. Represents "this thread is about to
+        // take the WAL group commit leader slot" so tests can block here and let a sibling thread
+        // arrive (`wal_group_commit_leader_chosen` fires once the slot is taken — see below).
         crate::injection_point!("tx_commit_walgroup_leader_switch", &self.current_tx);
         let tx_id = self
             .current_tx

@@ -29,6 +29,9 @@ pub(crate) struct Shared {
     /// before stamping xmax; `exec_commit` / `exec_rollback` release the
     /// whole transaction's locks at its end.
     pub(crate) locks: Lock<crate::locks::LockTable>,
+    /// MySQL's `SET GLOBAL TRANSACTION …`, which a MySQL session takes up
+    /// when it starts.
+    pub(crate) mysql_global_tx: Lock<spg_sql::ast::TransactionModes>,
     /// 9.2.0 — table locks in a strong mode, held or waited for, kept in
     /// step with `locks` under it: while it is 0 a statement outside a
     /// transaction takes no table lock ([`crate::table_locks`]).

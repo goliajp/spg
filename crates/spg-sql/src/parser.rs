@@ -3444,10 +3444,16 @@ impl Parser {
                 // current transaction — so capture it; SESSION / GLOBAL are accepted and treated as
                 // the default session scope.
                 let mut set_local = false;
+                let mut scope = crate::ast::TxScope::Transaction;
                 if let Token::Ident(s) | Token::QuotedIdent(s) = self.peek() {
                     let q = s.to_ascii_lowercase();
                     if q == "local" || q == "session" || q == "global" {
                         set_local = q == "local";
+                        scope = match q.as_str() {
+                            "session" => crate::ast::TxScope::Session,
+                            "global" => crate::ast::TxScope::Global,
+                            _ => scope,
+                        };
                         self.advance();
                     }
                 }
@@ -3674,7 +3680,7 @@ impl Parser {
                         return Ok(Statement::SetTransactionSnapshot(id));
                     }
                     let modes = self.parse_isolation_level_clauses()?;
-                    return Ok(Statement::SetTransaction { modes });
+                    return Ok(Statement::SetTransaction { modes, scope });
                 }
                 // v7.14.0 — MySQL `SET CHARACTER SET <charset>`
                 // alias — same accept-as-no-op as SET NAMES.
@@ -7540,18 +7546,16 @@ impl Parser {
         //     UPDATE a, b        SET a.v = b.v WHERE a.id = b.id
         //     UPDATE a JOIN b ON a.id = b.id      SET a.v = b.v + 1
         //     UPDATE a LEFT JOIN b ON a.id = b.id SET a.v = COALESCE(b.v, -1)
-        // The FIRST table is the mutation target and the rest are sources —
-        // exactly the shape PG spells `UPDATE a SET … FROM b WHERE …`, which
-        // SPG already lowers onto correlated subqueries. So rewind, let
-        // `parse_from_clause` read the whole list (it handles aliases, comma
-        // lists, and every JOIN form), then peel the target off the front.
+        // The FIRST table is the mutation target and the rest are sources — exactly the shape PG
+        // spells `UPDATE a SET … FROM b WHERE …`, which SPG already lowers onto correlated
+        // subqueries. So rewind, let `parse_from_clause` read the whole list (it handles aliases,
+        // comma lists, and every JOIN form), then peel the target off the front.
         let (mysql_from, mysql_on, mysql_outer) = if self.mysql_dialect
             && (matches!(self.peek(), Token::Comma) || self.peek_is_update_join_start())
         {
-            // NOTE: `advance()` destroys the tokens it returns
-            // (`mem::replace(.., Eof)`), so re-parsing by rewinding `self.pos`
-            // is NOT possible — the tail is read forward, once, through the
-            // same grammar `parse_from_clause` uses after its primary.
+            // NOTE: `advance()` destroys the tokens it returns (`mem::replace(.., Eof)`), so
+            // re-parsing by rewinding `self.pos` is NOT possible — the tail is read forward, once,
+            // through the same grammar `parse_from_clause` uses after its primary.
             let target_qual = alias.clone().unwrap_or_else(|| table.clone());
             let mut joins = self.parse_from_joins(&target_qual)?;
             if joins.is_empty() {
@@ -7560,9 +7564,8 @@ impl Parser {
                 )));
             }
             let head = joins.remove(0);
-            // A LEFT join keeps every target row (the unmatched ones see NULL
-            // on the source side), so it must NOT get the EXISTS row filter
-            // the inner / comma forms use.
+            // A LEFT join keeps every target row (the unmatched ones see NULL on the source side),
+            // so it must NOT get the EXISTS row filter the inner / comma forms use.
             let outer = matches!(head.kind, crate::ast::JoinKind::Left);
             let src = FromClause {
                 primary: head.table,
@@ -7575,9 +7578,8 @@ impl Parser {
         self.expect_keyword_ident("set")?;
         let mut assignments = Vec::new();
         loop {
-            // `SET (a, b) = (e1, e2)` / `SET (a, b) = (SELECT x, y
-            // …)` — the parenthesized multi-assignment. Expressions
-            // assign positionally; a subquery RHS clones per column
+            // `SET (a, b) = (e1, e2)` / `SET (a, b) = (SELECT x, y …)` — the parenthesized
+            // multi-assignment. Expressions assign positionally; a subquery RHS clones per column
             // keeping only the Nth projection item.
             if matches!(self.peek(), Token::LParen) {
                 self.advance();
@@ -7699,9 +7701,8 @@ impl Parser {
             if matches!(self.peek(), Token::LBracket) {
                 self.advance();
                 let index = self.parse_expr(0)?;
-                // v7.39 (round 257) — the SLICE target `SET arr[lo:hi] = src`
-                // (and the open `arr[lo:]`), lowered to
-                // `__array_assign_slice`. Only the single-subscript form
+                // v7.39 (round 257) — the SLICE target `SET arr[lo:hi] = src` (and the open
+                // `arr[lo:]`), lowered to `__array_assign_slice`. Only the single-subscript form
                 // parsed before, so a slice assignment was a syntax error.
                 let mut slice_hi: Option<Option<Expr>> = None;
                 if matches!(self.peek(), Token::Colon) {
@@ -7817,10 +7818,9 @@ impl Parser {
         } else {
             None
         };
-        // the source subquery's filter: the ON and the WHERE as one
-        // conjunction for an inner join or PG's FROM; for MySQL's LEFT join
-        // only the ON, the WHERE still filtering target rows (an unmatched
-        // row reads NULL through the correlated subquery)
+        // the source subquery's filter: the ON and the WHERE as one conjunction for an inner join
+        // or PG's FROM; for MySQL's LEFT join only the ON, the WHERE still filtering target rows
+        // (an unmatched row reads NULL through the correlated subquery)
         let sub_where = match (mysql_on.clone(), where_.clone()) {
             _ if mysql_outer => mysql_on.clone(),
             (Some(on), Some(w)) => Some(Expr::Binary {
