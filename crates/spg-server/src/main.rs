@@ -345,25 +345,20 @@ pub(crate) struct ServerState {
     /// v4.13: observability counters surfaced via /metrics. Cheap
     /// Relaxed atomics — increment from any dispatch site.
     metrics: Arc<observability::Metrics>,
-    /// v6.1.4 logical-replication subscriber-worker registry. Each
-    /// active subscription has a row mapping its name to a shutdown
-    /// flag the worker polls between frame reads. `reconcile_
-    /// subscriptions` adds rows when CREATE SUBSCRIPTION runs and
-    /// flips the flag when DROP SUBSCRIPTION runs.
-    /// each running worker's stop flag, and the connection and publications it runs with
+    /// v6.1.4 logical-replication subscriber-worker registry. Each active subscription has a row
+    /// mapping its name to a shutdown flag the worker polls between frame reads. `reconcile_
+    /// subscriptions` adds rows when CREATE SUBSCRIPTION runs and flips the flag when DROP
+    /// SUBSCRIPTION runs. each running worker's stop flag, and the connection and publications it
+    /// runs with
     sub_workers: Mutex<BTreeMap<String, (Arc<AtomicBool>, String, Vec<String>)>>,
-    /// v6.1.6 — stable per-cluster identifier used by MAGIC_SUB
-    /// cycle detection. Loaded from the `<wal_path>.cluster_id`
-    /// sidecar at startup (or `<db_path>.cluster_id` if no wal);
-    /// generated randomly on first boot when no sidecar exists.
-    /// Servers with neither path get a random `cluster_id` that
-    /// only lives for the process lifetime — fine for tests but
-    /// not for production replicas. The master sends its
-    /// cluster_id in the MAGIC_SUB handshake reply; the subscriber
-    /// aborts the link when it equals its own (direct
-    /// self-subscription detection). v6.1.6 ships direct-cycle
-    /// detection only; indirect cycles (A → B → A through a
-    /// chain) need WAL-record-level originator tagging — out of v6.1 scope.
+    /// v6.1.6 — stable per-cluster identifier used by MAGIC_SUB cycle detection. Loaded from the
+    /// `<wal_path>.cluster_id` sidecar at startup (or `<db_path>.cluster_id` if no wal); generated
+    /// randomly on first boot when no sidecar exists. Servers with neither path get a random
+    /// `cluster_id` that only lives for the process lifetime — fine for tests but not for
+    /// production replicas. The master sends its cluster_id in the MAGIC_SUB handshake reply; the
+    /// subscriber aborts the link when it equals its own (direct self-subscription detection).
+    /// v6.1.6 ships direct-cycle detection only; indirect cycles (A → B → A through a chain) need
+    /// WAL-record-level originator tagging — out of v6.1 scope.
     pub(crate) cluster_id: u64,
     /// v6.1.8 — `effective_wal_level`. `0` = replica (default,
     /// legacy MAGIC_V1 / MAGIC_V2 followers only); `1` = logical
@@ -3964,9 +3959,12 @@ fn handle_query_op(
         watchdog.cancel();
         // 9.2.0 — a read that must wait for a table lock goes the same
         // way: the write path below retries it outside the engine lock.
+        // and so does one that calls a function that writes
         if !matches!(
             &result,
-            Err(EngineError::WriteRequired | EngineError::LockWouldBlock)
+            Err(EngineError::WriteRequired
+                | EngineError::LockWouldBlock
+                | EngineError::Eval(spg_engine::eval::EvalError::WritingCall { .. }))
         ) {
             return emit_result(stream, result);
         }
@@ -4237,8 +4235,10 @@ fn handle_query_op(
         // r178 — RETURNING DML answers Rows, not CommandOk; inside an
         // explicit tx those must reach the WAL too (the pre-r178 gate
         // silently dropped them from replay).
+        // rows answered by a call that writes persist as any write
         let was_command_ok = matches!(result, Ok(QueryResult::CommandOk { .. }))
-            || (matches!(result, Ok(QueryResult::Rows { .. })) && rows_are_logged(&sql));
+            || (matches!(result, Ok(QueryResult::Rows { .. }))
+                && (rows_are_logged(&sql) || engine.statement_ran_writing_call()));
         let moved = engine.take_counters_moved();
         let wal_result = if result.is_err() {
             crate::wal::log_failed_counters(state, &engine, moved)

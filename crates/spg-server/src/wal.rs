@@ -68,20 +68,17 @@ pub(crate) const WAL_V3_TYPE_DURABILITY_CHECKPOINT: u8 = 0x02;
 
 /// v6.6.1 — LZSS-compressed auto-commit SQL. Payload layout:
 ///   `[u8 algo][compressed bytes]`
-/// where `algo = 0x01` reserves room for v6.x to add LZ4 / zstd
-/// without another type-tag bump. The compressed bytes are
-/// `spg_crypto::lzss::compress(sql.as_bytes())`. Replay decompresses
-/// and routes through `Engine::execute` exactly like type 0x01.
+/// where `algo = 0x01` reserves room for v6.x to add LZ4 / zstd without another type-tag bump. The
+/// compressed bytes are `spg_crypto::lzss::compress(sql.as_bytes())`. Replay decompresses and
+/// routes through `Engine::execute` exactly like type 0x01.
 pub(crate) const WAL_V3_TYPE_COMPRESSED_SQL: u8 = 0x03;
 /// v7.39.2 — an auto-commit statement executed in the MySQL DIALECT.
 ///
-/// Recovery replays the SQL TEXT, and the recovering engine speaks
-/// PostgreSQL, so every MySQL-only marker a column carries was parsed
-/// away: measured on 7.39.1, `TINYINT` came back `smallint`, `MEDIUMINT`
-/// came back `int`, a declared `TIMESTAMP` came back `datetime`, and
-/// `DATETIME(3)` lost its fractional-seconds precision and started
-/// storing microseconds. A `mysqldump` taken after a bounce wrote a
-/// DIFFERENT schema from the one that was created, and nothing said so.
+/// Recovery replays the SQL TEXT, and the recovering engine speaks PostgreSQL, so every MySQL-only
+/// marker a column carries was parsed away: measured on 7.39.1, `TINYINT` came back `smallint`,
+/// `MEDIUMINT` came back `int`, a declared `TIMESTAMP` came back `datetime`, and `DATETIME(3)` lost
+/// its fractional-seconds precision and started storing microseconds. A `mysqldump` taken after a
+/// bounce wrote a DIFFERENT schema from the one that was created, and nothing said so.
 ///
 /// The payload is `[u8 algo][bytes]` — algo `0x00` raw, `0x01` LZSS —
 /// so one tag covers both the compressed and uncompressed cases. A
@@ -881,7 +878,10 @@ fn run_autocommit_in(
         let kept =
             (exec.as_ref().err().and(engine.routine_commits_kept())).map(|(k, c)| (k, c.to_vec()));
         let moved = engine.take_counters_moved();
-        if kept.is_none() && !queued_task_is_logged(sql, &exec) {
+        // rows a call that writes answered persist as any write
+        let logged = queued_task_is_logged(sql, &exec)
+            || (exec.is_ok() && engine.statement_ran_writing_call());
+        if kept.is_none() && !logged {
             let counters = log_failed_counters(state, &engine, moved && exec.is_err());
             return (exec, counters, false, false);
         }

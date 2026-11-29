@@ -566,6 +566,7 @@ mod e2e_native_pg_sleep_920;
 mod e2e_native_savepoint_rows_920;
 mod e2e_native_sections_920;
 mod e2e_native_sessions_920;
+mod e2e_native_writing_call_920;
 mod e2e_negated_regex_920;
 mod e2e_negative_constant_deparse_920;
 mod e2e_nested_call_names_920;
