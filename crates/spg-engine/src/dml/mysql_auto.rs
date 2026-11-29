@@ -29,22 +29,32 @@ impl Engine {
         let count = i64::try_from(n).unwrap_or(i64::MAX);
         for (i, seq) in autos {
             self.ensure_implicit_sequence(&seq);
-            let Some(base) = self
-                .active_catalog()
-                .get(table)
-                .and_then(|t| t.next_auto_value(i))
-            else {
+            let Some(seed) = self.mysql_counter_next(table, i, &seq) else {
                 continue;
             };
-            let floor = self.live_sequence(&seq).map_or(i64::MIN, |s| {
-                if s.is_called {
-                    s.last_value + 1
-                } else {
-                    s.last_value
-                }
-            });
-            let seed = base.max(floor);
             self.advance_sequence(&seq, seed.saturating_add(count - 1));
         }
+    }
+
+    /// The value `table`'s AUTO_INCREMENT column hands out next, as SHOW
+    /// CREATE TABLE and `information_schema.tables` report it: past every
+    /// value reserved, not only past the rows that remain.
+    pub(crate) fn mysql_next_auto(&self, table: &str) -> Option<i64> {
+        let t = self.active_catalog().get(table)?;
+        let (i, col) = (t.schema().columns.iter().enumerate()).find(|(_, c)| c.auto_increment)?;
+        let seq = crate::auto_counter::column_counter_sequence(self.active_catalog(), table, col);
+        self.mysql_counter_next(table, i, &seq)
+    }
+
+    fn mysql_counter_next(&self, table: &str, i: usize, seq: &str) -> Option<i64> {
+        let base = self.active_catalog().get(table)?.next_auto_value(i)?;
+        let floor = (self.live_sequence(seq)).map_or(i64::MIN, |s| {
+            if s.is_called {
+                s.last_value + 1
+            } else {
+                s.last_value
+            }
+        });
+        Some(base.max(floor))
     }
 }

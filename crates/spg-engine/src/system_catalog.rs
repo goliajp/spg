@@ -712,7 +712,11 @@ fn mysql_info_column_row(
 /// `information_schema.TABLES` in MySQL's shape (21 columns, measured on
 /// 9.7.2), which a MySQL reflection reads for a table's engine and
 /// collation, with `table_schema` the database's name.
-fn mysql_info_tables(cat: &Catalog, schema_name: &str) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+fn mysql_info_tables(
+    cat: &Catalog,
+    schema_name: &str,
+    next_auto: &dyn Fn(&str) -> Option<i64>,
+) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("table_catalog", DataType::Text, false),
         ColumnSchema::new("table_schema", DataType::Text, false),
@@ -738,7 +742,7 @@ fn mysql_info_tables(cat: &Catalog, schema_name: &str) -> (Vec<ColumnSchema>, Ve
     ];
     // A VIEW carries NULL through the storage columns on MySQL, which is
     // how a reflection tells the two apart beyond TABLE_TYPE.
-    let row = |name: alloc::string::String, is_view: bool| -> Row<'static> {
+    let row = |name: alloc::string::String, is_view: bool, next: Option<i64>| -> Row<'static> {
         let storage = |v: Value<'static>| if is_view { Value::Null } else { v };
         Row::new(alloc::vec![
             Value::text("def"),
@@ -754,7 +758,7 @@ fn mysql_info_tables(cat: &Catalog, schema_name: &str) -> (Vec<ColumnSchema>, Ve
             storage(Value::BigInt(0)),
             storage(Value::BigInt(0)),
             storage(Value::BigInt(0)),
-            Value::Null,
+            next.map_or(Value::Null, Value::BigInt),
             Value::Null,
             Value::Null,
             Value::Null,
@@ -778,13 +782,18 @@ fn mysql_info_tables(cat: &Catalog, schema_name: &str) -> (Vec<ColumnSchema>, Ve
         if cat.materialized_views().contains_key(&key) {
             continue;
         }
-        rows.push(row(tname.clone(), false));
+        // a table that has handed out no value shows none, as SHOW CREATE TABLE
+        rows.push(row(
+            tname.clone(),
+            false,
+            next_auto(&key).filter(|n| *n > 1),
+        ));
     }
     for (name, _) in cat.views_all() {
         let Some(name) = cat.listed_name(name) else {
             continue;
         };
-        rows.push(row(name.to_string(), true));
+        rows.push(row(name.to_string(), true, None));
     }
     (schema, rows)
 }
@@ -924,9 +933,10 @@ pub(crate) fn synth_information_schema_tables(
     cat: &Catalog,
     mysql: bool,
     schema_name: &str,
+    next_auto: &dyn Fn(&str) -> Option<i64>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     if mysql {
-        return mysql_info_tables(cat, schema_name);
+        return mysql_info_tables(cat, schema_name, next_auto);
     }
     let schema = alloc::vec![
         ColumnSchema::new("table_catalog", DataType::Text, false),
@@ -3964,10 +3974,9 @@ fn splice_pg_class_v18_row(
 /// SPG's pg_attribute had no negative attnums at all — for any relation.
 /// PG answers ten rows for `pg_namespace` (four of its own plus these six); SPG answered four.
 ///
-/// Read off PG18 (`WHERE attrelid = 'pg_namespace'::regclass AND attnum < 0`):
-/// the numbering is ctid -1, xmin -2, cmin -3, xmax -4, cmax -5, tableoid -6
-/// — which is NOT the order `select::SYSTEM_COLUMNS` uses, so it is spelled
-/// out rather than derived from it.
+/// Read off PG18 (`WHERE attrelid = 'pg_namespace'::regclass AND attnum < 0`): the numbering is
+/// ctid -1, xmin -2, cmin -3, xmax -4, cmax -5, tableoid -6 — which is NOT the order
+/// `select::SYSTEM_COLUMNS` uses, so it is spelled out rather than derived from it.
 const PG_SYSTEM_ATTRIBUTES: &[(&str, i16, i64, i16, bool, &str)] = &[
     // name, attnum, atttypid, attlen, attbyval, attalign
     ("ctid", -1, 27, 6, false, "s"),
@@ -4010,9 +4019,8 @@ fn push_system_attributes(rows: &mut Vec<Row<'static>>, attrelid: i64) {
     }
 }
 
-/// v7.39 (round 623, S05b) — pg_attribute's own columns, hoisted so the
-/// relation can describe ITSELF without `catalog_relation_columns` calling
-/// back into the synth that calls it.
+/// v7.39 (round 623, S05b) — pg_attribute's own columns, hoisted so the relation can describe
+/// ITSELF without `catalog_relation_columns` calling back into the synth that calls it.
 fn pg_attribute_schema() -> Vec<ColumnSchema> {
     alloc::vec![
         ColumnSchema::new("attrelid", DataType::Oid, false),
@@ -4536,12 +4544,11 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::Varchar(_) => 1043,
         DataType::Char(_) => 1042,
         DataType::Float => 701,
-        // v7.39 (round 620) — `real` fell into the catch-all and every REAL
-        // column's `pg_attribute.atttypid` was 0. A zero type OID does not
-        // join to `pg_type`, so the column DISAPPEARED from the standard
-        // introspection query, and `format_type` had nothing to name it with
-        // and answered `???`. float4's OID has been in `pg_type` all along;
-        // only the column-to-OID direction was missing it.
+        // v7.39 (round 620) — `real` fell into the catch-all and every REAL column's
+        // `pg_attribute.atttypid` was 0. A zero type OID does not join to `pg_type`, so the column
+        // DISAPPEARED from the standard introspection query, and `format_type` had nothing to name
+        // it with and answered `???`. float4's OID has been in `pg_type` all along; only the
+        // column-to-OID direction was missing it.
         DataType::Real => 700,
         DataType::Numeric { .. } => 1700,
         DataType::Date => 1082,
@@ -4578,9 +4585,8 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
         DataType::IntArray2D => 1007,
         DataType::BigIntArray2D => 1016,
         DataType::TextArray2D => 1009,
-        // the network / money / time-of-day family, which this table lacked
-        // `atttypid` and `pg_typeof` come from here: PG's own oids, each in
-        // `regtype_oid_to_name` too
+        // the network / money / time-of-day family, which this table lacked `atttypid` and
+        // `pg_typeof` come from here: PG's own oids, each in `regtype_oid_to_name` too
         DataType::Point => 600,
         DataType::Lseg => 601,
         DataType::Path => 602,
@@ -4614,19 +4620,16 @@ pub(crate) fn pg_type_oid(ty: DataType) -> i64 {
 
 /// v7.39 (round 621) — the array types, as `(array oid, typname, element oid)`.
 ///
-/// Hoisted out of `synth_pg_type` because `::regtype` needs the same knowledge
-/// and did not have it: `1007::regtype` rendered `1007` instead of
-/// `integer[]`, and `'integer[]'::regtype` was refused outright, while
-/// `format_type(1007,-1)` — a third place that knows — answered correctly. One
-/// table, three readers.
-/// v7.39 (round 621) — the OID a user-defined type gets, in one place.
+/// Hoisted out of `synth_pg_type` because `::regtype` needs the same knowledge and did not have it:
+/// `1007::regtype` rendered `1007` instead of `integer[]`, and `'integer[]'::regtype` was refused
+/// outright, while `format_type(1007,-1)` — a third place that knows — answered correctly. One
+/// table, three readers. v7.39 (round 621) — the OID a user-defined type gets, in one place.
 ///
-/// `pg_enum` assigned enum OIDs by counting from 50_000 in catalog order, and
-/// `pg_type` did not list user types at all — so `pg_enum JOIN pg_type` came
-/// back empty and `SELECT typname FROM pg_type WHERE typtype = 'e'` found
-/// nothing, for a type that casts and reports itself correctly everywhere
-/// else. Deriving the same OIDs twice by iteration order is how those two
-/// would drift apart again, so both read this.
+/// `pg_enum` assigned enum OIDs by counting from 50_000 in catalog order, and `pg_type` did not
+/// list user types at all — so `pg_enum JOIN pg_type` came back empty and `SELECT typname FROM
+/// pg_type WHERE typtype = 'e'` found nothing, for a type that casts and reports itself correctly
+/// everywhere else. Deriving the same OIDs twice by iteration order is how those two would drift
+/// apart again, so both read this.
 ///
 /// A user type's OID is the one it was given when created (`oids.rs` in
 /// storage); `pg_enum`'s per-label OIDs still count from 60_001.
@@ -4751,10 +4754,9 @@ pub(crate) fn synth_pg_operator(
         ColumnSchema::new("oprrest", DataType::RegProc, false),
         ColumnSchema::new("oprjoin", DataType::RegProc, false),
     ];
-    // PostgreSQL 18.6's own rows for the operators SPG evaluates; one the probe
-    // could not spell is left out rather than listed and not applied. Each names its function
-    // by the oid `pg_proc` lists it under.
-    // by name and, for a name several overloads share, the operand types
+    // PostgreSQL 18.6's own rows for the operators SPG evaluates; one the probe could not spell is
+    // left out rather than listed and not applied. Each names its function by the oid `pg_proc`
+    // lists it under. by name and, for a name several overloads share, the operand types
     let listed: Vec<(i64, &str)> = function_oids::listed_procs().map(|f| (f.0, f.1)).collect();
     let proc_of = |name: &str, args: &[u32]| {
         // a name PostgreSQL shows qualified, being ambiguous, is the pg_catalog function
@@ -5152,10 +5154,9 @@ pub(crate) fn synth_pg_type(
     cat: &Catalog,
     roles: &crate::role_directory::RoleDirectory,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    // v7.37.24 (24.7) — widened from 8 to 16 PG-canonical columns.
-    // ORMs / monitoring tools query typbyval / typispreferred /
-    // typdelim / typisdefined to decide encoding strategies; the
-    // shape matches PG exactly so introspection round-trips succeed.
+    // v7.37.24 (24.7) — widened from 8 to 16 PG-canonical columns. ORMs / monitoring tools query
+    // typbyval / typispreferred / typdelim / typisdefined to decide encoding strategies; the shape
+    // matches PG exactly so introspection round-trips succeed.
     let schema = alloc::vec![
         ColumnSchema::new("oid", DataType::Oid, false),
         ColumnSchema::new("typname", DataType::Name, false),
@@ -5172,13 +5173,11 @@ pub(crate) fn synth_pg_type(
         ColumnSchema::new("typsubscript", DataType::RegProc, false),
         ColumnSchema::new("typelem", DataType::Oid, false),
         ColumnSchema::new("typarray", DataType::Oid, false),
-        // v7.39 (round 543) — PG names the type's I/O functions here.
-        // SPG's I/O is built into the engine and is not a catalogued
-        // function, so there is no pg_proc row to point at; naming one
-        // would leave `pg_type JOIN pg_proc ON proname = typinput::text`
-        // dangling. 0 is the value PG itself uses for a type with no
-        // such function — which is what typmodin/typmodout/typanalyze
-        // read on PG for int4 and text, measured.
+        // v7.39 (round 543) — PG names the type's I/O functions here. SPG's I/O is built into the
+        // engine and is not a catalogued function, so there is no pg_proc row to point at; naming
+        // one would leave `pg_type JOIN pg_proc ON proname = typinput::text` dangling. 0 is the
+        // value PG itself uses for a type with no such function — which is what
+        // typmodin/typmodout/typanalyze read on PG for int4 and text, measured.
         ColumnSchema::new("typinput", DataType::RegProc, false),
         ColumnSchema::new("typoutput", DataType::RegProc, false),
         ColumnSchema::new("typreceive", DataType::RegProc, false),

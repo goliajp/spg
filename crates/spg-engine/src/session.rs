@@ -1,11 +1,9 @@
-//! Session-parameter handling split out of `lib.rs` (lib.rs split 16):
-//! `set_session_param` records a `SET <name> = <value>` (folding the
-//! MySQL/PG FK-check + string-dialect toggles into engine state),
-//! `session_param` reads one back (the FTS dispatcher consults
-//! `default_text_search_config`), and `ev_ctx` builds an `EvalContext`
-//! pre-chained with that config. Whole `impl Engine` methods; the
-//! execute dispatcher drives `set_session_param`, `select.rs` drives
-//! `ev_ctx`, and `dml.rs` / `plpgsql.rs` read via `session_param`.
+//! Session-parameter handling split out of `lib.rs` (lib.rs split 16): `set_session_param` records
+//! a `SET <name> = <value>` (folding the MySQL/PG FK-check + string-dialect toggles into engine
+//! state), `session_param` reads one back (the FTS dispatcher consults
+//! `default_text_search_config`), and `ev_ctx` builds an `EvalContext` pre-chained with that
+//! config. Whole `impl Engine` methods; the execute dispatcher drives `set_session_param`,
+//! `select.rs` drives `ev_ctx`, and `dml.rs` / `plpgsql.rs` read via `session_param`.
 
 use alloc::string::String;
 
@@ -95,6 +93,7 @@ pub(crate) fn guc_name_accepted_beyond_pg(key: &str) -> bool {
                 | "sql_safe_updates"
                 | "innodb_strict_mode"
                 | "innodb_lock_wait_timeout"
+                | "information_schema_stats_expiry"
                 | "net_write_timeout"
                 | "net_read_timeout"
                 | "wait_timeout"

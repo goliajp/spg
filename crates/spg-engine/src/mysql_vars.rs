@@ -127,6 +127,9 @@ pub(crate) const CONSTANT: &[(&str, VarValue)] = &[
     // v7.40.11 — the statement the server runs for each connecting
     // client. SPG runs none, and MySQL's own default is empty too.
     ("init_connect", VarValue::Text("")),
+    // seconds MySQL keeps a table's statistics in information_schema
+    // (86400 there); SPG reads them live every time, which is what 0 means
+    ("information_schema_stats_expiry", VarValue::Text("0")),
     // 9.2.0 — seconds a statement waits for a row lock before it fails
     // with 1205. Measured on MySQL 9.7.2: 50, session-settable. SPG's
     // MySQL wire waited forever.

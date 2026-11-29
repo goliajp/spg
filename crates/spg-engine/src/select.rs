@@ -590,13 +590,12 @@ impl Engine {
                             },
                         )
                         .collect::<Result<_, _>>()?;
-                    // v7.39 (read01 round 54) — a window's ORDER BY over an enum
-                    // column must sort by MEMBER order (enumsortorder), not the
-                    // label's text. Enum values are Text at runtime, so the raw
-                    // value key sorted alphabetically — `row_number() OVER (ORDER
-                    // BY mood)` numbered the rows happy,ok,sad. Substitute the
-                    // member ordinal, the same key the top-level ORDER BY uses.
-                    // (Closes the enum-order knife's recorded window residual.)
+                    // v7.39 (read01 round 54) — a window's ORDER BY over an enum column must sort
+                    // by MEMBER order (enumsortorder), not the label's text. Enum values are Text
+                    // at runtime, so the raw value key sorted alphabetically — `row_number() OVER
+                    // (ORDER BY mood)` numbered the rows happy,ok,sad. Substitute the member
+                    // ordinal, the same key the top-level ORDER BY uses. (Closes the enum-order
+                    // knife's recorded window residual.)
                     let okey: Vec<(Value, bool, Option<bool>)> = order_by
                         .iter()
                         .enumerate()
@@ -864,6 +863,7 @@ impl Engine {
                         self.active_catalog(),
                         self.sess().speaks_mysql,
                         &self.mysql_schema_name(),
+                        &|key| self.mysql_next_auto(key),
                     );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }

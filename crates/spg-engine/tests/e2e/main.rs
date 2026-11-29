@@ -699,6 +699,7 @@ mod e2e_mysql_having_alias_round404;
 mod e2e_mysql_identity_v739;
 mod e2e_mysql_implicit_commit_round435;
 mod e2e_mysql_inet;
+mod e2e_mysql_insert_ignore_auto_920;
 mod e2e_mysql_insert_ignore_round406;
 mod e2e_mysql_insert_ignore_values_round434;
 mod e2e_mysql_insert_set_round428;

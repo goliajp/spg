@@ -206,12 +206,7 @@ impl Engine {
         // 9.7.2 omits the option entirely while the next value is still
         // 1 (measured), where SPG printed `AUTO_INCREMENT=1` on a table
         // that had never been written to.
-        let auto_opt = t
-            .schema()
-            .columns
-            .iter()
-            .position(|c| c.auto_increment)
-            .and_then(|i| t.next_auto_value(i))
+        let auto_opt = (self.mysql_next_auto(name))
             .filter(|n| *n > 1)
             .map_or_else(String::new, |n| alloc::format!(" AUTO_INCREMENT={n}"));
         let ddl = alloc::format!(

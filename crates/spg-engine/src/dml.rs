@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, InsertStatement, SelectItem};
 
+mod auto_renumber;
 mod conflict_scope;
 mod cte_order;
 mod fk_cascade;
@@ -174,12 +175,11 @@ pub(crate) fn why_view_not_updatable(
         .map(ViewNotUpdatable::detail)
 }
 
-/// v7.39 (round 268) — the view's columns that are plain base columns,
-/// i.e. legal write targets. Computed (expression) columns are excluded:
-/// PG keeps such a view updatable but reports is_updatable = NO for that
-/// one column, and a write targeting it errors. Reading it off the same
-/// redirect the write path uses keeps the catalog's per-column answer
-/// and the engine's behaviour in step.
+/// v7.39 (round 268) — the view's columns that are plain base columns, i.e. legal write targets.
+/// Computed (expression) columns are excluded: PG keeps such a view updatable but reports
+/// is_updatable = NO for that one column, and a write targeting it errors. Reading it off the same
+/// redirect the write path uses keeps the catalog's per-column answer and the engine's behaviour in
+/// step.
 pub(crate) fn view_simple_column_names(
     catalog: &spg_storage::Catalog,
     view_name: &str,
@@ -465,12 +465,11 @@ fn view_redirect_checked(
     Err(ViewNotUpdatable::Unsupported)
 }
 
-/// v7.39 (round 154) — shapes that make a view non-auto-updatable even
-/// as a "computed column": subqueries and window functions (aggregates
-/// are checked separately via `contains_aggregate`).
-/// v7.39 (round 154) — PG's error for a write that targets a computed
-/// (expression) view column; the view stays auto-updatable otherwise.
-/// `verb` is "insert into" / "update" / "merge into" (PG varies it by statement kind).
+/// v7.39 (round 154) — shapes that make a view non-auto-updatable even as a "computed column":
+/// subqueries and window functions (aggregates are checked separately via `contains_aggregate`).
+/// v7.39 (round 154) — PG's error for a write that targets a computed (expression) view column; the
+/// view stays auto-updatable otherwise. `verb` is "insert into" / "update" / "merge into" (PG
+/// varies it by statement kind).
 fn view_computed_col_write_err(verb: &str, col: &str, view: &str) -> EngineError {
     EngineError::Unsupported(alloc::format!(
         "cannot {verb} column \"{col}\" of view \"{view}\" \
@@ -534,15 +533,13 @@ struct InsertSnapshots {
 }
 
 impl Engine {
-    /// v7.39 (round 132/136) — enforce a view's `WITH CHECK OPTION` over the base
-    /// rows a write produced. Each row must satisfy the qual of every checked
-    /// view in the chain (only a definite TRUE passes — NULL / FALSE fail,
-    /// mirroring row visibility). PG's cascade rule: the written view's qual is
-    /// always checked; an underlying view's qual is checked iff the written view
-    /// is CASCADED or that underlying view itself has a check option (and a
-    /// CASCADED underlying re-arms the cascade for its own underlyings). The
-    /// error names the specific failing view (SQLSTATE 44000 + failing-row
-    /// DETAIL). Constant `2` = CASCADED, `1` = LOCAL, `0` = none.
+    /// v7.39 (round 132/136) — enforce a view's `WITH CHECK OPTION` over the base rows a write
+    /// produced. Each row must satisfy the qual of every checked view in the chain (only a definite
+    /// TRUE passes — NULL / FALSE fail, mirroring row visibility). PG's cascade rule: the written
+    /// view's qual is always checked; an underlying view's qual is checked iff the written view is
+    /// CASCADED or that underlying view itself has a check option (and a CASCADED underlying
+    /// re-arms the cascade for its own underlyings). The error names the specific failing view
+    /// (SQLSTATE 44000 + failing-row DETAIL). Constant `2` = CASCADED, `1` = LOCAL, `0` = none.
     fn enforce_view_check(
         &self,
         check: &ViewCheck,
@@ -607,11 +604,10 @@ impl Engine {
     /// v7.39 (round 533) — resolve the UNQUALIFIED assignment leaves that
     /// `UPDATE … FROM` could not classify at parse time.
     ///
-    /// A name that is only the SOURCE's becomes the same correlated
-    /// scalar subquery the parser builds for a qualified one. A name
-    /// that is in BOTH is refused with PG's wording. A name that is only
-    /// the target's, or neither, is left exactly as it was — so a
-    /// statement with nothing to resolve is returned untouched and pays no clone.
+    /// A name that is only the SOURCE's becomes the same correlated scalar subquery the parser
+    /// builds for a qualified one. A name that is in BOTH is refused with PG's wording. A name that
+    /// is only the target's, or neither, is left exactly as it was — so a statement with nothing to
+    /// resolve is returned untouched and pays no clone.
     fn resolve_update_from_leaves(
         &self,
         stmt: &spg_sql::ast::UpdateStatement,
@@ -643,14 +639,12 @@ impl Engine {
 
     /// 9.0.3 — one row through one list of row triggers.
     ///
-    /// The `UPDATE OF (cols)` and `WHEN` filters, the firing, the notices
-    /// a body raised and the SQL it embedded — the loop every DML path
-    /// writes around `fire_row_trigger`. `Ok(None)` is a BEFORE trigger
-    /// that returned NULL: the row is skipped.
+    /// The `UPDATE OF (cols)` and `WHEN` filters, the firing, the notices a body raised and the SQL
+    /// it embedded — the loop every DML path writes around `fire_row_trigger`. `Ok(None)` is a
+    /// BEFORE trigger that returned NULL: the row is skipped.
     ///
-    /// MERGE fired no row triggers at all for its UPDATE and DELETE
-    /// actions; PostgreSQL 18.6 fires them, and an audit trigger is the
-    /// ordinary reason a table has one.
+    /// MERGE fired no row triggers at all for its UPDATE and DELETE actions; PostgreSQL 18.6 fires
+    /// them, and an audit trigger is the ordinary reason a table has one.
     ///
     /// # Errors
     /// Whatever the trigger body raised, with its SQLSTATE.
@@ -692,15 +686,13 @@ impl Engine {
     }
 
     /// 9.0.3 — every check an UPDATE makes between choosing its rows and
-    /// writing them, in PostgreSQL's order: stored generated columns
-    /// recomputed, outbound foreign keys, NOT NULL, CHECK, row security,
-    /// a view's WITH CHECK OPTION, uniqueness, exclusion, and the
-    /// inbound foreign-key actions on children.
+    /// writing them, in PostgreSQL's order: stored generated columns recomputed, outbound foreign
+    /// keys, NOT NULL, CHECK, row security, a view's WITH CHECK OPTION, uniqueness, exclusion, and
+    /// the inbound foreign-key actions on children.
     ///
-    /// Its own method because MERGE's UPDATE action ran none of them:
-    /// `MERGE … WHEN MATCHED THEN UPDATE SET v = -1` stored -1 through a
-    /// `CHECK (v >= 0)` that PostgreSQL 18.6 refuses. One statement kind
-    /// with its own copy of a pipeline is how that happened.
+    /// Its own method because MERGE's UPDATE action ran none of them: `MERGE … WHEN MATCHED THEN
+    /// UPDATE SET v = -1` stored -1 through a `CHECK (v >= 0)` that PostgreSQL 18.6 refuses. One
+    /// statement kind with its own copy of a pipeline is how that happened.
     ///
     /// Returns the rows paired with their pre-update values, which the
     /// caller needs for RETURNING and for the FK passes.
@@ -864,9 +856,8 @@ impl Engine {
     /// append row versions. `0` (prune nothing) with in-place MVCC off,
     /// where a delete removes the row physically and no dead versions exist.
     ///
-    /// UPDATE and MERGE publish it as INSERT does, or a row updated over and
-    /// over keeps one dead index entry per version under its key. It is
-    /// vacuum's own floor, which only rises.
+    /// UPDATE and MERGE publish it as INSERT does, or a row updated over and over keeps one dead
+    /// index entry per version under its key. It is vacuum's own floor, which only rises.
     pub(crate) fn version_prune_horizon(&self) -> u64 {
         if self.mvcc_inplace() {
             self.vacuum_oldest_active()
@@ -1151,14 +1142,12 @@ impl Engine {
                     .active_catalog_mut()
                     .promote_cold_row(&stmt.table, &idx_name, &key);
             } else {
-                // v7.36 (cold-tier coverage) — UPDATE with a non-PK
-                // WHERE on a cold-bearing table previously missed
-                // cold-tier matching rows because the candidate walk
-                // only iterates `(0..table.row_count())` (hot). Walk
-                // each cold row, eval WHERE against it, and promote
-                // every match to the hot tier so the regular SET
-                // loop below picks it up. Costs one segment-page
-                // read + decode per cold row scanned — bounded by the table's cold-row count.
+                // v7.36 (cold-tier coverage) — UPDATE with a non-PK WHERE on a cold-bearing table
+                // previously missed cold-tier matching rows because the candidate walk only
+                // iterates `(0..table.row_count())` (hot). Walk each cold row, eval WHERE against
+                // it, and promote every match to the hot tier so the regular SET loop below picks
+                // it up. Costs one segment-page read + decode per cold row scanned — bounded by the
+                // table's cold-row count.
                 let pre_promote_keys: Vec<spg_storage::IndexKey> = {
                     let mut keys = Vec::new();
                     // the O(1) `has_cold_rows_fast` first: counting the cold
@@ -1214,12 +1203,10 @@ impl Engine {
         // v7.17.0 Phase 2.1 — snapshot the clock pointer before
         // we hold the catalog mutably so ON UPDATE runtime overrides see the engine wall clock.
         let clock_for_on_update = self.default_now_micros();
-        // v7.31 (mailrs round-28) — the candidate-gathering phase
-        // below is READ-ONLY (it builds `planned`; the mutation
-        // happens after `let _ = table`). Borrow the catalog
-        // SHARED here so a correlated scalar subquery in SET / WHERE
-        // can re-enter the engine read path (`eval_expr_with_correlated`
-        // also takes `&self`) with the target row as its outer
+        // v7.31 (mailrs round-28) — the candidate-gathering phase below is READ-ONLY (it builds
+        // `planned`; the mutation happens after `let _ = table`). Borrow the catalog SHARED here so
+        // a correlated scalar subquery in SET / WHERE can re-enter the engine read path
+        // (`eval_expr_with_correlated` also takes `&self`) with the target row as its outer
         // context. The apply phase re-acquires `active_catalog_mut()`.
         let table = self
             .active_catalog()
@@ -1231,11 +1218,10 @@ impl Engine {
             })?;
         let schema = table.schema_shared();
         let schema_cols: &[ColumnSchema] = &schema.columns;
-        // v7.39 (round 533) — finish the `UPDATE … FROM` lowering the
-        // parser could only start: it classifies a QUALIFIED leaf, and an
-        // unqualified one needs both column lists (`SET v = v + d FROM b`
-        // reads b's `d`; a name in both is ambiguous, as on PG18). Before
-        // `targets` below, which borrows the assignments.
+        // v7.39 (round 533) — finish the `UPDATE … FROM` lowering the parser could only start: it
+        // classifies a QUALIFIED leaf, and an unqualified one needs both column lists (`SET v = v +
+        // d FROM b` reads b's `d`; a name in both is ambiguous, as on PG18). Before `targets`
+        // below, which borrows the assignments.
         let resolved = self.resolve_update_from_leaves(stmt, schema_cols)?;
         let stmt = resolved.as_ref().unwrap_or(stmt);
         let table = self
@@ -1268,11 +1254,9 @@ impl Engine {
                 })?;
             targets.push((pos, expr));
         }
-        // v7.17.0 Phase 2.1 — for every column with an
-        // `ON UPDATE CURRENT_TIMESTAMP` binding that the caller
-        // did NOT explicitly set, schedule an automatic override.
-        // Reuses `eval_runtime_default_free` so the same
-        // canonical runtime-expression whitelist (now /
+        // v7.17.0 Phase 2.1 — for every column with an `ON UPDATE CURRENT_TIMESTAMP` binding that
+        // the caller did NOT explicitly set, schedule an automatic override. Reuses
+        // `eval_runtime_default_free` so the same canonical runtime-expression whitelist (now /
         // current_timestamp / current_date / …) governs both DEFAULT and ON UPDATE.
         let mut on_update_overrides: Vec<(usize, String)> = Vec::new();
         for (i, col) in schema_cols.iter().enumerate() {
@@ -1283,12 +1267,11 @@ impl Engine {
                 on_update_overrides.push((i, src.clone()));
             }
         }
-        // v7.39 (read01 round 54) — carry the catalog. Without it an
-        // `m = 'happy'::mood` (or ::regclass / composite / domain) in an
-        // UPDATE / DELETE WHERE failed outright with "unsupported cast target
-        // `::mood`" — the same SELECT worked. The clone shares the tables
-        // (Arc bumps) and sidesteps the &mut self borrow; it is dropped
-        // before the write, which would otherwise copy the shared table.
+        // v7.39 (read01 round 54) — carry the catalog. Without it an `m = 'happy'::mood` (or
+        // ::regclass / composite / domain) in an UPDATE / DELETE WHERE failed outright with
+        // "unsupported cast target `::mood`" — the same SELECT worked. The clone shares the tables
+        // (Arc bumps) and sidesteps the &mut self borrow; it is dropped before the write, which
+        // would otherwise copy the shared table.
         let cat_for_ctx = self.active_catalog().clone();
         // the system columns join the schema only when the predicate, or a
         // subquery in it, names one
@@ -1303,10 +1286,9 @@ impl Engine {
         } else {
             schema_cols
         };
-        // v7.39 (round 533) — finish the `UPDATE … FROM` lowering the
-        // parser could only start. It classifies a QUALIFIED leaf and
-        // leaves everything else in the target's scope, because deciding
-        // an unqualified name needs both column lists:
+        // v7.39 (round 533) — finish the `UPDATE … FROM` lowering the parser could only start. It
+        // classifies a QUALIFIED leaf and leaves everything else in the target's scope, because
+        // deciding an unqualified name needs both column lists:
         //
         //   UPDATE a SET v = v + d FROM b WHERE a.id = b.id
         //   PG18  110, 20      SPG  column "d" does not exist
@@ -1328,11 +1310,9 @@ impl Engine {
         .with_session(&sess);
         // SET and WHERE may call a function that only the engine runs
         ctx.engine = Some(&*self);
-        // Walk candidate rows, evaluate WHERE then SET
-        // expressions. We gather (position, new_values) tuples
-        // first and apply them afterwards so the WHERE/RHS
-        // evaluation reads the original row state — matches PG
-        // semantics (UPDATE doesn't see its own writes).
+        // Walk candidate rows, evaluate WHERE then SET expressions. We gather (position,
+        // new_values) tuples first and apply them afterwards so the WHERE/RHS evaluation reads the
+        // original row state — matches PG semantics (UPDATE doesn't see its own writes).
         //
         // v7.20 P4 — index seek: a single-column equality WHERE
         // on an indexed column narrows the walk from
@@ -4385,6 +4365,7 @@ impl Engine {
         let mut first_auto_key: Option<i64> = None;
         let mut auto_cursors_out: alloc::collections::BTreeMap<usize, i64> =
             alloc::collections::BTreeMap::new();
+        let mut minted = Vec::new();
         // v7.38.18 (C12) — collected here, published to the session
         // after the statement so `SHOW WARNINGS` can read it.
         let mut stmt_warnings: Vec<crate::MysqlWarning> = Vec::new();
@@ -4403,6 +4384,7 @@ impl Engine {
             overriding,
             &mut first_auto,
             &mut first_auto_key,
+            &mut minted,
             &mut auto_cursors_out,
             insert_mysql,
             // v7.39 (round 470) — `INSERT IGNORE` bends values, and so does
@@ -4421,6 +4403,14 @@ impl Engine {
         // v7.39 (round 210) — EXCLUDE constraints run alongside uniqueness on
         // the post-ON-CONFLICT row set.
         let exclusions = table.schema().exclusion_constraints.clone();
+        let mut renumber = self.mysql_auto_renumber(
+            stmt.on_conflict.as_ref(),
+            table,
+            column_meta,
+            &seq_floors,
+            &minted,
+            all_values.len(),
+        )?;
         let _ = table;
         // v7.39 (round 712) — a constraint that is DEFERRED right now sits
         // out the statement-time check; the COMMIT sweep (or a SET
@@ -4453,14 +4443,8 @@ impl Engine {
         // explicit id, an UPDATE and an insert into a table with no
         // AUTO_INCREMENT column all leave it unchanged). Set once the
         // borrow on `table` is released.
-        if let Some(v) = first_auto {
-            self.sess()
-                .last_insert_id
-                .store(v, core::sync::atomic::Ordering::Relaxed);
-        }
-        if let Some(v) = first_auto_key {
-            self.statement_insert_id
-                .store(v, core::sync::atomic::Ordering::Relaxed);
+        if renumber.is_none() {
+            self.publish_insert_ids(first_auto, first_auto_key);
         }
         // 9.0.0 — and the counter moves with the values handed out, so
         // the NEXT statement continues where this one stopped. Without
@@ -4604,7 +4588,11 @@ impl Engine {
                     stmt.alias.as_deref(),
                     clause,
                     all_values,
+                    renumber.as_mut(),
                 )?;
+                if let Some(r) = renumber {
+                    self.publish_insert_ids(r.first_auto, r.first_key);
+                }
                 all_values = kept;
                 (pending, skipped)
             }
@@ -4932,6 +4920,7 @@ impl Engine {
         alias: Option<&str>,
         clause: &spg_sql::ast::OnConflictClause,
         all_values: Vec<Vec<Value<'static>>>,
+        mut renumber: Option<&mut auto_renumber::AutoRenumber>,
     ) -> Result<
         (
             Vec<Vec<Value<'static>>>,
@@ -5058,7 +5047,10 @@ impl Engine {
         let mut kept: Vec<Vec<Value<'static>>> = Vec::with_capacity(all_values.len());
         // Per-arbiter batch-local keys (a bare clause tracks several sets).
         let mut seen_keys: Vec<Vec<Vec<Value<'static>>>> = alloc::vec![Vec::new(); arbiters.len()];
-        for values in all_values {
+        for (r, mut values) in all_values.into_iter().enumerate() {
+            if let Some(rn) = &renumber {
+                rn.assign(r, &mut values);
+            }
             // SQL spec: NULL in any conflict key part means "no conflict
             // possible" — UNLESS the constraint says NULLS NOT DISTINCT.
             let mut collides_with_table = false;
@@ -5133,6 +5125,9 @@ impl Engine {
                         if let Some(kt) = key {
                             seen_keys[ai].push(kt);
                         }
+                    }
+                    if let Some(rn) = renumber.as_deref_mut() {
+                        rn.keep(r, &values);
                     }
                     kept.push(values);
                 }
@@ -6167,6 +6162,8 @@ fn parse_insert_rows(
     // leaves the session's previous value alone.
     first_auto: &mut Option<i64>,
     first_auto_key: &mut Option<i64>,
+    // `(row, column)` of each value MySQL's counter generated
+    minted: &mut Vec<(usize, usize)>,
     // 9.0.0 — where each auto column's counter STOPPED, so the caller
     // can move the column's sequence to it once the table borrow is
     // released. The cursor itself is per-statement; the sequence is what
@@ -6382,6 +6379,7 @@ fn parse_insert_rows(
                             None => auto_cursor_seed(table, i, col, seq_floors)?,
                         };
                         auto_cursors.insert(i, next + 1);
+                        minted.push((all_values.len(), i));
                         next
                     } else {
                         pg_next_auto(table, i, col, seq_floors, auto_cursors)?
@@ -6519,6 +6517,7 @@ fn parse_insert_rows(
                             None => auto_cursor_seed(table, i, col, seq_floors)?,
                         };
                         auto_cursors.insert(i, next + 1);
+                        minted.push((all_values.len(), i));
                         next
                     } else {
                         pg_next_auto(table, i, col, seq_floors, auto_cursors)?
