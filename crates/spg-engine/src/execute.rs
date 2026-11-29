@@ -1348,18 +1348,14 @@ impl Engine {
             self.stat_record(sql, start_us, row_count);
         }
         self.current_tx = saved;
-        // r1059 — the r196 per-slot epoch witness, on THIS entry path
-        // too. The bump lived only in `execute_in_with_cancel`, so an
-        // autocommit write arriving over the extended protocol's
-        // direct route moved the committed base with the epoch
-        // unchanged; a concurrent RC transaction whose last rebase
-        // matched the stale epoch then skipped its commit-time rebase
-        // and installed its whole shadow — erasing the write. The
-        // sqlx gate flaked ~1-in-6 on exactly this: DROP/CREATE
-        // vanishing under a neighbouring transaction's COMMIT. Same
-        // over-approximation as r196 (an extra rebase is only slower,
-        // never wrong); large-object descriptors die at the same
-        // boundary for the same per-slot reason (round 306).
+        // r1059 — the r196 per-slot epoch witness, on THIS entry path too. The bump lived only in
+        // `execute_in_with_cancel`, so an autocommit write arriving over the extended protocol's
+        // direct route moved the committed base with the epoch unchanged; a concurrent RC
+        // transaction whose last rebase matched the stale epoch then skipped its commit-time rebase
+        // and installed its whole shadow — erasing the write. The sqlx gate flaked ~1-in-6 on
+        // exactly this: DROP/CREATE vanishing under a neighbouring transaction's COMMIT. Same
+        // over-approximation as r196 (an extra rebase is only slower, never wrong); large-object
+        // descriptors die at the same boundary for the same per-slot reason (round 306).
         if !self.tx_catalogs.contains_key(&tx_id) {
             // In a read section the statement moved nothing.
             if !self.world.is_shared() {
@@ -1924,7 +1920,9 @@ impl Engine {
                 core::mem::take(&mut self.sess_mut().mysql_stmt_warnings);
         }
         match result {
-            Err(e) if self.sess().speaks_mysql => Err(self.mysql_fk_error(e)),
+            Err(e) if self.sess().speaks_mysql => {
+                Err(self.mysql_missing_table(self.mysql_fk_error(e)))
+            }
             other => other,
         }
     }

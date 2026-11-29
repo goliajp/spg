@@ -223,6 +223,7 @@ pub mod memoize;
 mod meta_table_fns;
 mod mirror_fns;
 mod missing_names;
+mod mysql_databases;
 mod mysql_div_zero;
 mod mysql_expr_text;
 mod mysql_fk_text;
@@ -1125,9 +1126,8 @@ pub(crate) struct SessionBag {
     /// tables. Each is stored in the catalog under a per-session prefix; this
     /// set is what says "resolve `t` to my temp one" and what `end_session` walks to drop them.
     pub(crate) temp_tables: alloc::collections::BTreeSet<String>,
-    /// v7.39 (round 469) — the session's TEMPORARY sequences and views, by
-    /// logical name. Separate sets because dropping one at session end has
-    /// to name the catalog map it lives in.
+    /// v7.39 (round 469) — the session's TEMPORARY sequences and views, by logical name. Separate
+    /// sets because dropping one at session end has to name the catalog map it lives in.
     pub(crate) temp_sequences: alloc::collections::BTreeSet<String>,
     pub(crate) temp_views: alloc::collections::BTreeSet<String>,
     /// Has the session made its `pg_temp_N`, which stays until it ends (as PG's).
@@ -1166,10 +1166,9 @@ pub(crate) struct SessionBag {
     ///
     /// PostgreSQL ends such an error with
     /// `CONTEXT:  PL/pgSQL function inline_code_block line 3 at RAISE`
-    /// and SPG sent the ERROR alone, so a client could see that
-    /// something failed but not where inside the function. It rides here
-    /// rather than on `EngineError` for the same reason the NOTICEs do:
-    /// one channel per statement, read by the wire on its way out.
+    /// and SPG sent the ERROR alone, so a client could see that something failed but not where
+    /// inside the function. It rides here rather than on `EngineError` for the same reason the
+    /// NOTICEs do: one channel per statement, read by the wire on its way out.
     pub(crate) pending_error_context: Option<String>,
     /// How many PL/pgSQL bodies are running: their statements are not top-level.
     pub(crate) routine_depth: u32,
@@ -1209,14 +1208,12 @@ pub(crate) struct SessionBag {
     /// The shared plan epoch this session's plan cache is current with.
     pub(crate) plan_epoch_seen: u64,
     /// 9.2.0 — bumped by every change to what `session_image` reads
-    /// (`Engine::sess_settings_mut`), and the value last published to
-    /// `Shared::session_images`. A new session starts one ahead, so it
-    /// is published the first time its handle leaves a section.
+    /// (`Engine::sess_settings_mut`), and the value last published to `Shared::session_images`. A
+    /// new session starts one ahead, so it is published the first time its handle leaves a section.
     pub(crate) settings_gen: u64,
     pub(crate) published_gen: u64,
-    /// v7.39 (round 222) — NOTIFYs raised inside the current transaction,
-    /// held until COMMIT (PG: transactional delivery, deduplicated within
-    /// the tx); dropped at ROLLBACK.
+    /// v7.39 (round 222) — NOTIFYs raised inside the current transaction, held until COMMIT (PG:
+    /// transactional delivery, deduplicated within the tx); dropped at ROLLBACK.
     pub(crate) tx_pending_notifies: Vec<(String, String)>,
 }
 
@@ -2772,7 +2769,10 @@ impl Engine {
     /// v7.39.2 — a MySQL session compares relation names without case.
     pub(crate) fn refresh_name_folding(&mut self) {
         let on = self.sess().speaks_mysql;
-        self.update_session_names(|n| n.case_insensitive_names = on);
+        self.update_session_names(|n| {
+            n.case_insensitive_names = on;
+            n.keys_name_their_database = on;
+        });
     }
 
     /// v7.39 (round 436) — the session's temporary namespace, live only

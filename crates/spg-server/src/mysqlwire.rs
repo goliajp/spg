@@ -764,16 +764,14 @@ fn run_command_loop(
     caps: ClientCaps,
 ) -> std::io::Result<()> {
     let mut prepared = PreparedState::default();
-    // v7.39 (round 331, V50) — this connection's `autocommit`. MariaDB
-    // starts every session with it ON; `SET autocommit=0` makes the
-    // connection accumulate changes until COMMIT / ROLLBACK.
+    // v7.39 (round 331, V50) — this connection's `autocommit`. MariaDB starts every session with it
+    // ON; `SET autocommit=0` makes the connection accumulate changes until COMMIT / ROLLBACK.
     let mut autocommit = true;
     loop {
-        // v7.39 (round 318, V51) — `KILL CONNECTION` on this connection.
-        // Measured against MariaDB 11: a killed connection is simply
-        // dropped — the victim gets no ERR packet, its client reports a
-        // transport error. So close, don't write. (The killer's own
-        // connection reaches here right after being told 1927.)
+        // v7.39 (round 318, V51) — `KILL CONNECTION` on this connection. Measured against MariaDB
+        // 11: a killed connection is simply dropped — the victim gets no ERR packet, its client
+        // reports a transport error. So close, don't write. (The killer's own connection reaches
+        // here right after being told 1927.)
         if conn_state
             .terminate
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -822,10 +820,9 @@ fn run_command_loop(
                 )?;
             }
             CMD_INIT_DB => {
-                // SPG runs in single-database mode. mysql clients
-                // issue COM_INIT_DB after `USE <db>`; we accept
-                // any non-empty name with OK so the client can
-                // proceed. Empty name → 1049 unknown database.
+                // SPG runs in single-database mode. mysql clients issue COM_INIT_DB after `USE
+                // <db>`; we accept any non-empty name with OK so the client can proceed. Empty name
+                // → 1049 unknown database.
                 let db_name = std::str::from_utf8(&payload[1..]).unwrap_or("").trim();
                 if db_name.is_empty() {
                     write_packet(
@@ -841,9 +838,8 @@ fn run_command_loop(
                         g.clear();
                         g.push_str(db_name);
                     }
-                    // v7.39.2 — and where `DATABASE()` reads it. A client
-                    // that switches with COM_INIT_DB rather than a `USE`
-                    // query goes through here and nowhere else.
+                    // v7.39.2 — and where `DATABASE()` reads it. A client that switches with
+                    // COM_INIT_DB rather than a `USE` query goes through here and nowhere else.
                     if let Ok(mut engine) = crate::handles::write(state) {
                         engine.set_current_session(session_id);
                         engine.set_session_database(db_name);
@@ -927,9 +923,8 @@ fn run_command_loop(
 // ---- COM_QUERY handler --------------------------------------
 
 pub(crate) const CMD_QUIT: u8 = 0x01;
-/// v7.17.0 Phase 3.P0-75 — `USE <db>` from the mysql CLI. SPG
-/// is single-database; we accept the command for compatibility
-/// but the payload (target database name) doesn't change state.
+/// v7.17.0 Phase 3.P0-75 — `USE <db>` from the mysql CLI. SPG is single-database; we accept the
+/// command for compatibility but the payload (target database name) doesn't change state.
 pub(crate) const CMD_INIT_DB: u8 = 0x02;
 pub(crate) const CMD_QUERY: u8 = 0x03;
 /// v7.17.0 Phase 3.P0-75 — `mysqldump --opt` issues this for
@@ -950,11 +945,10 @@ fn now_micros() -> i64 {
         .unwrap_or(0)
 }
 
-/// v7.39 (round 318, V51) — map an engine error to the MySQL errno +
-/// SQLSTATE pair a mysql/MariaDB client expects. Everything still falls
-/// back to 1064 / 42000 (parse / unsupported), which is what the whole
-/// surface used to answer; the typed connection-control errors carry
-/// MariaDB's own codes, measured against MariaDB 11:
+/// v7.39 (round 318, V51) — map an engine error to the MySQL errno + SQLSTATE pair a mysql/MariaDB
+/// client expects. Everything still falls back to 1064 / 42000 (parse / unsupported), which is what
+/// the whole surface used to answer; the typed connection-control errors carry MariaDB's own codes,
+/// measured against MariaDB 11:
 ///   * `KILL <unknown id>` → `ERROR 1094 (HY000) Unknown thread id: N`
 ///   * `KILL <own id>`     → `ERROR 1927 (70100) Connection was killed`
 /// v7.39.2 — `db` is the session's current database, which MySQL puts
@@ -968,12 +962,11 @@ fn now_micros() -> i64 {
 ///     corresponds to your MySQL server version for the right syntax to
 ///     use near '<the rest of the statement>' at line <N>
 ///
-/// The snippet is the source from the failing token onward, cut at 80
-/// characters (measured with a padded alias), and the line is the
-/// 1-based line the token sits on within the statement. SPG answered its
-/// own `syntax error at or near "x"` here, which is PostgreSQL's shape
-/// with MySQL's errno on it: a client or a test matching what MySQL says
-/// found nothing, and every MySQL syntax error looked like a different product's.
+/// The snippet is the source from the failing token onward, cut at 80 characters (measured with a
+/// padded alias), and the line is the 1-based line the token sits on within the statement. SPG
+/// answered its own `syntax error at or near "x"` here, which is PostgreSQL's shape with MySQL's
+/// errno on it: a client or a test matching what MySQL says found nothing, and every MySQL syntax
+/// error looked like a different product's.
 fn mysql_syntax_error_text(sql: &str, token_pos: usize) -> String {
     // The lexer has to be asked in the dialect the statement was parsed
     // in, or the token index maps to the wrong byte.
@@ -1009,12 +1002,10 @@ fn mysql_syntax_error_text(sql: &str, token_pos: usize) -> String {
 ///   My   Duplicate entry '1-x' for key 'dk.PRIMARY'
 /// ```
 ///
-/// MySQL calls every primary-key index `PRIMARY`, whatever the
-/// constraint was named. SPG generates `<table>_pkey` for an UNNAMED
-/// primary key, which is what this reads. A primary key declared with
-/// `CONSTRAINT pk_dk PRIMARY KEY (…)` therefore still reports
-/// `dk.pk_dk` where MySQL 9.7.2 reports `dk.PRIMARY` (measured) — the
-/// constraint's own name is all that survives into the sentence, and
+/// MySQL calls every primary-key index `PRIMARY`, whatever the constraint was named. SPG generates
+/// `<table>_pkey` for an UNNAMED primary key, which is what this reads. A primary key declared with
+/// `CONSTRAINT pk_dk PRIMARY KEY (…)` therefore still reports `dk.pk_dk` where MySQL 9.7.2 reports
+/// `dk.PRIMARY` (measured) — the constraint's own name is all that survives into the sentence, and
 /// telling the two apart needs the catalog, which is not in reach here.
 fn mysql_duplicate_entry_text(pg: &str) -> String {
     let quoted = |after: &str| -> Option<String> {
@@ -1189,6 +1180,15 @@ fn mysql_error_parts_inner(
         // and SQLSTATE that go with those words.
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Duplicate column name ") => {
             (1060, "42S21", m.clone())
+        }
+        // MySQL 9.7: `ERROR 1049 (42000) Unknown database 'x'`, and 1146 for a table of one that is
+        spg_engine::EngineError::Unsupported(m) if m.starts_with("Unknown database '") => {
+            (1049, "42000", m.clone())
+        }
+        spg_engine::EngineError::Unsupported(m)
+            if m.starts_with("Table '") && m.ends_with("' doesn't exist") =>
+        {
+            (1146, "42S02", m.clone())
         }
         // MySQL 9.7: `ERROR 1452 (23000) Cannot add or update a child row: …`, and 1451 for the parent
         spg_engine::EngineError::Unsupported(m)

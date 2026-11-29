@@ -537,6 +537,7 @@ mod e2e_mysqlwire_binary_rows;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_caching_sha2;
+mod e2e_mysqlwire_database_names_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

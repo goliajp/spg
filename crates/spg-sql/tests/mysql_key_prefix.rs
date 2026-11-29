@@ -42,3 +42,20 @@ fn a_key_parts_desc_reads_back_through_display() {
         assert_eq!(again, stmt, "{sql}");
     }
 }
+
+#[test]
+fn a_qualified_mysql_name_keeps_its_database() {
+    for sql in [
+        "SELECT x FROM a.t",
+        "INSERT INTO a.t VALUES (1)",
+        "DELETE FROM a.t",
+        "CREATE TABLE a.t (x int)",
+        "DROP TABLE a.t",
+    ] {
+        let stmt = parse_statement_with(sql, MYSQL).unwrap();
+        assert!(
+            format!("{stmt:?}").contains("a\\0public\\0t"),
+            "{sql}: {stmt:?}"
+        );
+    }
+}

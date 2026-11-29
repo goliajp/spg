@@ -1740,6 +1740,9 @@ impl Parser {
     /// (and `pg_catalog.t`, `information_schema.t` alike), which no relation is stored under: the
     /// engine binds a statement's names before it runs, a written schema exactly.
     fn expect_relation_name(&mut self) -> Result<String, ParseError> {
+        if let Some(key) = self.mysql_relation()? {
+            return Ok(key);
+        }
         Ok(match self.relation_parts()? {
             (Some(s), name) => crate::namespace::written_relation_key(&s, &name),
             (None, name) => name,
@@ -1751,6 +1754,9 @@ impl Parser {
     /// `public`'s relation when another schema on the path holds a `t`. A
     /// written catalog schema stays in the key (`pg_catalog\0t`): it is not `public`.
     fn expect_relation_ref(&mut self) -> Result<(String, bool), ParseError> {
+        if let Some(key) = self.mysql_relation()? {
+            return Ok((key, true));
+        }
         Ok(match self.relation_parts()? {
             (None, name) => (name, false),
             (Some(s), name) if s == crate::namespace::PUBLIC => (name, true),
@@ -1769,6 +1775,25 @@ impl Parser {
         let name = parts.pop().expect("at least one part");
         let schema = parts.pop().filter(|_| !self.mysql_dialect);
         Ok((schema, name))
+    }
+
+    /// A MySQL relation name: `db.t` is `t` in database `db`, whose key
+    /// names the database ([`crate::namespace::database_key`]).
+    fn mysql_relation(&mut self) -> Result<Option<String>, ParseError> {
+        if !self.mysql_dialect
+            || !matches!(self.tokens.get(self.pos + 1), Some(Token::Dot))
+            || matches!(self.tokens.get(self.pos + 3), Some(Token::Dot))
+        {
+            return Ok(None);
+        }
+        let db = self.expect_one_ident()?;
+        self.advance(); // .
+        let name = self.expect_one_ident()?;
+        Ok(Some(crate::namespace::database_key(
+            &db,
+            crate::namespace::PUBLIC,
+            &name,
+        )))
     }
 
     /// One identifier in a PL/pgSQL body, where any keyword is a legal name
@@ -4459,20 +4484,18 @@ impl Parser {
             }
         }
         let language = language.unwrap_or_else(|| String::from("sql"));
-        // PL/pgSQL bodies get structure-parsed. Other languages
-        // (or PL/pgSQL bodies the v7.12.4 parser doesn't yet
-        // recognise) round-trip as Raw text — the executor errors
-        // when invoked with a clear unsupported message.
+        // PL/pgSQL bodies get structure-parsed. Other languages (or PL/pgSQL bodies the v7.12.4
+        // parser doesn't yet recognise) round-trip as Raw text — the executor errors when invoked
+        // with a clear unsupported message.
         let body = if language.eq_ignore_ascii_case("plpgsql") {
             match parse_plpgsql_body(&body_text) {
                 Ok(block) => FunctionBody::PlPgSql {
                     block,
                     src: body_text.clone(),
                 },
-                // Best-effort: if the body parser doesn't yet
-                // support a construct used inside, fall back to
-                // raw — keeps `CREATE FUNCTION` itself working
-                // (catalogue accepts), executor errors on invocation only.
+                // Best-effort: if the body parser doesn't yet support a construct used inside, fall
+                // back to raw — keeps `CREATE FUNCTION` itself working (catalogue accepts),
+                // executor errors on invocation only.
                 Err(_) => FunctionBody::Raw(body_text),
             }
         } else {
@@ -4496,9 +4519,8 @@ impl Parser {
         let _ = self.take_type_modifier();
     }
 
-    /// A `( n [, m] )` type modifier as written (`(10,2)`), consumed, or
-    /// empty when none follows. Only a numeric modifier is one: eating
-    /// anything else would swallow real grammar.
+    /// A `( n [, m] )` type modifier as written (`(10,2)`), consumed, or empty when none follows.
+    /// Only a numeric modifier is one: eating anything else would swallow real grammar.
     fn take_type_modifier(&mut self) -> String {
         if !matches!(self.peek(), Token::LParen) {
             return String::new();
@@ -4669,10 +4691,9 @@ impl Parser {
         }
     }
 
-    /// v7.17.0 Phase 1.5 — body of `CREATE DOMAIN name AS
-    /// base_type [DEFAULT expr] [NOT NULL | NULL] [CHECK
-    /// (expr)]*`. The `DOMAIN` keyword has already been
-    /// consumed. PG allows the trailing constraints in any order; we approximate with a small loop.
+    /// v7.17.0 Phase 1.5 — body of `CREATE DOMAIN name AS base_type [DEFAULT expr] [NOT NULL |
+    /// NULL] [CHECK (expr)]*`. The `DOMAIN` keyword has already been consumed. PG allows the
+    /// trailing constraints in any order; we approximate with a small loop.
     fn parse_create_domain_after_keyword(&mut self) -> Result<Statement, ParseError> {
         // what each token spells, read before advance() blanks it: where the
         // base type stands and how many COLLATE clauses its reader took
@@ -4747,11 +4768,10 @@ impl Parser {
                 }
                 Token::Null => {
                     self.advance();
-                    // v7.39 (round 761, F31 tranche 2 #31) — bare NULL
-                    // is the default-nullable marker (PG accepts it),
-                    // but AFTER a NOT NULL it is a conflict PG refuses
-                    // (`conflicting NULL/NOT NULL constraints`,
-                    // PG18-measured); the old arm no-opped both ways.
+                    // v7.39 (round 761, F31 tranche 2 #31) — bare NULL is the default-nullable
+                    // marker (PG accepts it), but AFTER a NOT NULL it is a conflict PG refuses
+                    // (`conflicting NULL/NOT NULL constraints`, PG18-measured); the old arm
+                    // no-opped both ways.
                     if not_null {
                         return Err(self.err(alloc::string::String::from(
                             "conflicting NULL/NOT NULL constraints",
@@ -4824,9 +4844,8 @@ impl Parser {
             )));
         }
         self.advance();
-        // v7.37.x (ζ-B composite Phase 1) — `AS (` is the composite-
-        // type shape: `CREATE TYPE foo AS (a INT, b TEXT)`. Branch
-        // on the next token: `(` = composite, ident `ENUM` = enum.
+        // v7.37.x (ζ-B composite Phase 1) — `AS (` is the composite- type shape: `CREATE TYPE foo
+        // AS (a INT, b TEXT)`. Branch on the next token: `(` = composite, ident `ENUM` = enum.
         if matches!(self.peek(), Token::LParen) {
             self.advance();
             let mut fields: Vec<(String, ColumnTypeName)> = Vec::new();
@@ -5011,9 +5030,8 @@ impl Parser {
         ))
     }
 
-    /// v7.17.0 Phase 1.3 — `WITH [NO] DATA` trailer.
-    /// `default_when_absent` is what to return if the tail is
-    /// missing (CREATE defaults to WITH DATA, REFRESH defaults to WITH DATA).
+    /// v7.17.0 Phase 1.3 — `WITH [NO] DATA` trailer. `default_when_absent` is what to return if the
+    /// tail is missing (CREATE defaults to WITH DATA, REFRESH defaults to WITH DATA).
     fn parse_optional_with_data(&mut self, default_when_absent: bool) -> Result<bool, ParseError> {
         let save = self.pos;
         // `WITH` is an Ident (not reserved in the lexer).
@@ -5161,9 +5179,8 @@ impl Parser {
         }))
     }
 
-    /// v7.17.0 — body of `CREATE [TEMPORARY] SEQUENCE`. The
-    /// `[TEMPORARY]` and `SEQUENCE` tokens have already been
-    /// consumed; `temporary` carries whether TEMPORARY was seen.
+    /// v7.17.0 — body of `CREATE [TEMPORARY] SEQUENCE`. The `[TEMPORARY]` and `SEQUENCE` tokens
+    /// have already been consumed; `temporary` carries whether TEMPORARY was seen.
     fn parse_create_sequence_after_keyword(
         &mut self,
         temporary: bool,
@@ -5194,10 +5211,9 @@ impl Parser {
     /// v7.17.0 — body of `ALTER SEQUENCE`. The `ALTER` keyword has
     /// already been consumed; this is reached after `SEQUENCE`.
     /// 9.2.0 — a role name, or the unquoted CURRENT_USER / CURRENT_ROLE /
-    /// SESSION_USER that stand for the session's. They were read as role
-    /// names, so `ALTER TABLE t OWNER TO CURRENT_USER` said role "current_user" does not exist.
-    /// `[IF EXISTS] role [, …]` after `DROP {ROLE|USER|GROUP}`. A MySQL
-    /// account name may be a string.
+    /// SESSION_USER that stand for the session's. They were read as role names, so `ALTER TABLE t
+    /// OWNER TO CURRENT_USER` said role "current_user" does not exist. `[IF EXISTS] role [, …]`
+    /// after `DROP {ROLE|USER|GROUP}`. A MySQL account name may be a string.
     fn parse_drop_role_names(&mut self) -> Result<Statement, ParseError> {
         let if_exists = self.consume_if_exists();
         let mut names = Vec::new();
@@ -5272,23 +5288,19 @@ impl Parser {
         }
     }
 
-    /// v7.17.0 Phase 3.1 — absorb `[NOT] DEFERRABLE [INITIALLY
-    /// {DEFERRED | IMMEDIATE}]` constraint-timing clauses. Each
-    /// clause is fully accepted and discarded — SPG always runs
-    /// constraint checks immediately (single-writer model). The
-    /// loop allows DEFERRABLE and the INITIALLY suffix to appear
-    /// in either order (per the SQL spec they're independent),
-    /// though pg_dump always emits them in the canonical
-    /// `[NOT] DEFERRABLE INITIALLY {DEFERRED|IMMEDIATE}` shape.
-    /// Stops at the first token that isn't part of the clause.
+    /// v7.17.0 Phase 3.1 — absorb `[NOT] DEFERRABLE [INITIALLY {DEFERRED | IMMEDIATE}]`
+    /// constraint-timing clauses. Each clause is fully accepted and discarded — SPG always runs
+    /// constraint checks immediately (single-writer model). The loop allows DEFERRABLE and the
+    /// INITIALLY suffix to appear in either order (per the SQL spec they're independent), though
+    /// pg_dump always emits them in the canonical `[NOT] DEFERRABLE INITIALLY {DEFERRED|IMMEDIATE}`
+    /// shape. Stops at the first token that isn't part of the clause.
     fn consume_optional_deferrable_clauses(&mut self) -> Result<(), ParseError> {
         self.consume_deferrable_clauses_timed().map(|_| ())
     }
 
-    /// v7.39 (round 288) — the same scan, but reporting what it saw:
-    /// `(deferrable, initially_deferred)`. The clauses were parsed and
-    /// dropped, so `DEFERRABLE INITIALLY DEFERRED` on an FK behaved as
-    /// NOT DEFERRABLE and a circular-FK migration could not load.
+    /// v7.39 (round 288) — the same scan, but reporting what it saw: `(deferrable,
+    /// initially_deferred)`. The clauses were parsed and dropped, so `DEFERRABLE INITIALLY
+    /// DEFERRED` on an FK behaved as NOT DEFERRABLE and a circular-FK migration could not load.
     fn consume_deferrable_clauses_timed(&mut self) -> Result<(bool, bool), ParseError> {
         let mut deferrable = false;
         let mut initially_deferred = false;
@@ -5315,10 +5327,9 @@ impl Parser {
                 }
                 break;
             }
-            // Standalone `INITIALLY {DEFERRED|IMMEDIATE}` — PG
-            // accepts this without a leading [NOT] DEFERRABLE
-            // (the timing keyword alone). pg_dump occasionally
-            // emits it on FK constraints that inherit timing.
+            // Standalone `INITIALLY {DEFERRED|IMMEDIATE}` — PG accepts this without a leading [NOT]
+            // DEFERRABLE (the timing keyword alone). pg_dump occasionally emits it on FK
+            // constraints that inherit timing.
             if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("initially")) {
                 if self.consume_optional_initially_clause()? {
                     initially_deferred = true;
@@ -5332,10 +5343,9 @@ impl Parser {
         Ok((deferrable, initially_deferred))
     }
 
-    /// Helper for [`consume_optional_deferrable_clauses`]. When the
-    /// next token is `INITIALLY`, consume it plus the required
-    /// `DEFERRED` | `IMMEDIATE` trailer. No-op otherwise.
-    /// Returns true when the timing seen was `DEFERRED`.
+    /// Helper for [`consume_optional_deferrable_clauses`]. When the next token is `INITIALLY`,
+    /// consume it plus the required `DEFERRED` | `IMMEDIATE` trailer. No-op otherwise. Returns true
+    /// when the timing seen was `DEFERRED`.
     fn consume_optional_initially_clause(&mut self) -> Result<bool, ParseError> {
         if !matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("initially")) {
             return Ok(false);
@@ -5356,10 +5366,9 @@ impl Parser {
     /// A MySQL `CREATE PROCEDURE`, after its keywords, through the `END`
     /// matching its outer `BEGIN` (nested blocks and `;` included).
     fn consume_mysql_routine_body(&mut self) {
-        // Outer skeleton: name, (...), optional clauses, BEGIN
-        // <body> END [;]. Scan for the first BEGIN — anything
-        // before it is signature decoration we don't care about.
-        // Once inside BEGIN, count up on BEGIN, down on END.
+        // Outer skeleton: name, (...), optional clauses, BEGIN <body> END [;]. Scan for the first
+        // BEGIN — anything before it is signature decoration we don't care about. Once inside
+        // BEGIN, count up on BEGIN, down on END.
         let mut depth: i32 = 0;
         let mut started = false;
         loop {
@@ -5418,11 +5427,10 @@ impl Parser {
     ///   ident, or `ident @ ident-or-quoted-string` host form)
     /// * `SQL SECURITY {DEFINER|INVOKER}`
     ///
-    /// Each clause may appear at most once but in any order.
-    /// The hints are pure planner / permission metadata that
-    /// SPG's view-rewrite engine handles uniformly; we accept
-    /// and discard. Returns `Ok(())` once a non-clause token is
-    /// peeked (the caller then checks for the `VIEW` keyword).
+    /// Each clause may appear at most once but in any order. The hints are pure planner /
+    /// permission metadata that SPG's view-rewrite engine handles uniformly; we accept and discard.
+    /// Returns `Ok(())` once a non-clause token is peeked (the caller then checks for the `VIEW`
+    /// keyword).
     fn consume_mysql_view_prefix(&mut self) -> Result<(), ParseError> {
         loop {
             match self.peek().clone() {
@@ -5551,12 +5559,10 @@ impl Parser {
                 )));
             }
         };
-        // Events: INSERT [ OR UPDATE [ OR DELETE [ OR TRUNCATE ] ] ].
-        // OR is a reserved keyword token (Token::Or), not an Ident.
-        // v7.13.0 — after an UPDATE event we may optionally see
-        // `OF col, col, …` (mailrs round-5 G7). Columns are
-        // captured into `update_columns` once across the whole
-        // events list; multiple `UPDATE OF` clauses are rejected.
+        // Events: INSERT [ OR UPDATE [ OR DELETE [ OR TRUNCATE ] ] ]. OR is a reserved keyword
+        // token (Token::Or), not an Ident. v7.13.0 — after an UPDATE event we may optionally see
+        // `OF col, col, …` (mailrs round-5 G7). Columns are captured into `update_columns` once
+        // across the whole events list; multiple `UPDATE OF` clauses are rejected.
         let mut events: Vec<TriggerEvent> = Vec::new();
         let mut update_columns: Vec<String> = Vec::new();
         let (first_ev, first_cols) = self.parse_trigger_event_with_optional_of()?;
@@ -5586,11 +5592,10 @@ impl Parser {
         };
         self.advance();
         let table = self.expect_relation_name()?;
-        // v7.39 (read01 round 82) — a CONSTRAINT TRIGGER may carry `FROM
-        // reftable` and `[NOT] DEFERRABLE [INITIALLY {DEFERRED|IMMEDIATE}]`
-        // between the table and FOR EACH ROW. Accept and skip them: SPG fires
-        // the trigger as a plain AFTER trigger (correct for every non-deferred
-        // use; deferral timing is not yet honoured).
+        // v7.39 (read01 round 82) — a CONSTRAINT TRIGGER may carry `FROM reftable` and `[NOT]
+        // DEFERRABLE [INITIALLY {DEFERRED|IMMEDIATE}]` between the table and FOR EACH ROW. Accept
+        // and skip them: SPG fires the trigger as a plain AFTER trigger (correct for every
+        // non-deferred use; deferral timing is not yet honoured).
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
             if s.eq_ignore_ascii_case("from"))
         {
@@ -5798,9 +5803,8 @@ impl Parser {
         }
     }
 
-    /// v7.13.0 — parse one trigger event, then optionally consume
-    /// `OF col, col, …` after `UPDATE` (mailrs round-5 G7). Other
-    /// events (INSERT/DELETE/TRUNCATE) don't accept the OF tail.
+    /// v7.13.0 — parse one trigger event, then optionally consume `OF col, col, …` after `UPDATE`
+    /// (mailrs round-5 G7). Other events (INSERT/DELETE/TRUNCATE) don't accept the OF tail.
     fn parse_trigger_event_with_optional_of(
         &mut self,
     ) -> Result<(TriggerEvent, Vec<String>), ParseError> {
@@ -5830,11 +5834,10 @@ impl Parser {
         Ok((ev, cols))
     }
 
-    /// v7.12.4 — `BEGIN stmt; stmt; … END[;]` PL/pgSQL block.
-    /// v7.12.6 — optional `DECLARE var TYPE [:= init];` prelude
-    /// before `BEGIN`, and IF / RAISE / embedded SQL statements inside the body.
-    /// Called by [`parse_plpgsql_body`] after the body's tokens
-    /// have been lexed into this temporary parser.
+    /// v7.12.4 — `BEGIN stmt; stmt; … END[;]` PL/pgSQL block. v7.12.6 — optional `DECLARE var TYPE
+    /// [:= init];` prelude before `BEGIN`, and IF / RAISE / embedded SQL statements inside the
+    /// body. Called by [`parse_plpgsql_body`] after the body's tokens have been lexed into this
+    /// temporary parser.
     pub(crate) fn parse_plpgsql_block(&mut self) -> Result<PlPgSqlBlock, ParseError> {
         let label = self.parse_plpgsql_opt_label()?;
         self.parse_plpgsql_block_labeled(label)
@@ -5942,9 +5945,8 @@ impl Parser {
         } else {
             Vec::new()
         };
-        // BEGIN keyword (PL/pgSQL — distinct from the SQL
-        // `BEGIN` transaction-start, but we can reuse the
-        // reserved Token::Begin since the body is a separate lex/parse context).
+        // BEGIN keyword (PL/pgSQL — distinct from the SQL `BEGIN` transaction-start, but we can
+        // reuse the reserved Token::Begin since the body is a separate lex/parse context).
         if !matches!(self.peek(), Token::Begin) {
             return Err(self.err(alloc::format!(
                 "expected BEGIN at start of plpgsql block, got {:?}",
@@ -6282,11 +6284,9 @@ impl Parser {
         if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("perform"))
         {
             self.advance();
-            // Splice a synthetic Token::Select into the stream at
-            // the current position so parse_select_stmt parses the
-            // remainder as a normal SELECT body. Token-stream
-            // surgery mirrors the try_parse_plpgsql_select_into
-            // pattern used for SELECT … INTO desugaring.
+            // Splice a synthetic Token::Select into the stream at the current position so
+            // parse_select_stmt parses the remainder as a normal SELECT body. Token-stream surgery
+            // mirrors the try_parse_plpgsql_select_into pattern used for SELECT … INTO desugaring.
             self.tokens.insert(self.pos, Token::Select);
             let select = self.parse_select_stmt()?;
             let Statement::Select(s) = select else {

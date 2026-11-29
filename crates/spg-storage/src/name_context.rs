@@ -36,6 +36,9 @@ pub struct NameContext {
     pub database: Option<String>,
     /// MySQL's `lower_case_table_names = 1`: names compare without case.
     pub case_insensitive_names: bool,
+    /// A MySQL session, whose `db.t` names database `db`: a key that
+    /// carries a database keeps it rather than taking the session's.
+    pub keys_name_their_database: bool,
 }
 
 impl NameContext {
@@ -48,6 +51,7 @@ impl NameContext {
             temp_prefix: None,
             database: None,
             case_insensitive_names: false,
+            keys_name_their_database: false,
         }
     }
 }

@@ -481,20 +481,16 @@ pub enum DataType {
     /// 43+; tag 29 + a 1-byte RangeKind on the dense type-tag side, tag 25 on the schema-agnostic
     /// value side.
     Range(RangeKind),
-    /// v7.17.0 Phase 3.P0-39: PG `hstore` extension type — flat
-    /// `text => text` map with NULL value support. Catalog
-    /// FILE_VERSION 44+; tag 30 on the dense type-tag side, tag
-    /// 26 on the schema-agnostic value side. The contrib OID is
-    /// installation-dependent in real PG; SPG advertises it via
-    /// dynamic lookup, falling back to TEXT (OID 25) on the wire
-    /// when the installed `hstore` extension hasn't claimed an OID yet.
+    /// v7.17.0 Phase 3.P0-39: PG `hstore` extension type — flat `text => text` map with NULL value
+    /// support. Catalog FILE_VERSION 44+; tag 30 on the dense type-tag side, tag 26 on the
+    /// schema-agnostic value side. The contrib OID is installation-dependent in real PG; SPG
+    /// advertises it via dynamic lookup, falling back to TEXT (OID 25) on the wire when the
+    /// installed `hstore` extension hasn't claimed an OID yet.
     Hstore,
-    /// v7.17.0 Phase 3.P0-40: PG `int[][]` — 2-dimensional INT
-    /// matrix. Storage: row-major Vec<Vec<Option<i32>>>. All
-    /// rows must share the same column count. Wire OID 1007
-    /// (same as INT[]; the dimension count travels in the data
-    /// header, not the OID). Catalog FILE_VERSION 45+; tag 31
-    /// on the dense type-tag side, tag 27 on the schema-agnostic value side.
+    /// v7.17.0 Phase 3.P0-40: PG `int[][]` — 2-dimensional INT matrix. Storage: row-major
+    /// Vec<Vec<Option<i32>>>. All rows must share the same column count. Wire OID 1007 (same as
+    /// INT[]; the dimension count travels in the data header, not the OID). Catalog FILE_VERSION
+    /// 45+; tag 31 on the dense type-tag side, tag 27 on the schema-agnostic value side.
     IntArray2D,
     /// v7.17.0 Phase 3.P0-40: PG `bigint[][]` — 2-dimensional
     /// BIGINT matrix. Storage / OID / tags mirror IntArray2D. Tag 32 dense, tag 28 schema-agnostic.
@@ -502,12 +498,11 @@ pub enum DataType {
     /// v7.17.0 Phase 3.P0-40: PG `text[][]` — 2-dimensional TEXT
     /// matrix. Storage: row-major Vec<Vec<Option<String>>>. Tag 33 dense, tag 29 schema-agnostic.
     TextArray2D,
-    /// v7.39 (read01 round 75) — `bool[][]`. BOOL is the ONE element type whose
-    /// ARRAY rendering differs from its scalar one (`t` vs `true`), so a
-    /// text-backed 2-D cannot be PG-faithful for it: rendering the whole array
-    /// wants `t`, and subscripting a cell to text wants `false`. Every other
-    /// element type renders the same either way, which is why this is the only
-    /// typed 2-D variant SPG needs.
+    /// v7.39 (read01 round 75) — `bool[][]`. BOOL is the ONE element type whose ARRAY rendering
+    /// differs from its scalar one (`t` vs `true`), so a text-backed 2-D cannot be PG-faithful for
+    /// it: rendering the whole array wants `t`, and subscripting a cell to text wants `false`.
+    /// Every other element type renders the same either way, which is why this is the only typed
+    /// 2-D variant SPG needs.
     BoolArray2D,
 }
 
@@ -712,14 +707,12 @@ pub struct TsPos {
     pub weight: u8,
 }
 
-/// v7.12.0 — parse tree for a PG `tsquery`. v7.12.0 ships the
-/// type + codec only; the `to_tsquery` / `plainto_tsquery` lexer
-/// lands in v7.12.1 and the `@@` evaluator in v7.12.2.
+/// v7.12.0 — parse tree for a PG `tsquery`. v7.12.0 ships the type + codec only; the `to_tsquery` /
+/// `plainto_tsquery` lexer lands in v7.12.1 and the `@@` evaluator in v7.12.2.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TsQueryAst {
-    /// Single lexeme term. The `weight_mask` is the PG-style
-    /// bitmask of accepted weights (`A=1<<3`, `B=1<<2`, `C=1<<1`,
-    /// `D=1<<0`); `0` = any weight. v7.12.0 always sets it to 0.
+    /// Single lexeme term. The `weight_mask` is the PG-style bitmask of accepted weights (`A=1<<3`,
+    /// `B=1<<2`, `C=1<<1`, `D=1<<0`); `0` = any weight. v7.12.0 always sets it to 0.
     Term {
         word: String,
         weight_mask: u8,
@@ -762,12 +755,11 @@ impl IntervalKind {
     ///   … 0000000000000000 00000001 00000000
     /// ```
     ///
-    /// All three fields at their extreme, which is why SPG can carry an
-    /// explicit `kind` in memory -- so the compiler names every site
-    /// that has to decide what infinity means there -- and still write
-    /// sixteen bytes on disk and on the wire. No finite interval reaches
-    /// the triple: PostgreSQL reserves it, so no value PostgreSQL ever
-    /// produced holds it either, and a file written before this version cannot contain one.
+    /// All three fields at their extreme, which is why SPG can carry an explicit `kind` in memory
+    /// -- so the compiler names every site that has to decide what infinity means there -- and
+    /// still write sixteen bytes on disk and on the wire. No finite interval reaches the triple:
+    /// PostgreSQL reserves it, so no value PostgreSQL ever produced holds it either, and a file
+    /// written before this version cannot contain one.
     #[must_use]
     pub const fn from_fields(months: i32, days: i32, micros: i64) -> Self {
         if micros == i64::MAX && days == i32::MAX && months == i32::MAX {
@@ -796,15 +788,13 @@ impl IntervalKind {
 
     /// Where this kind sits in the total order.
     ///
-    /// v7.38.19 — PostgreSQL 18.4, measured: `'-infinity' < '-100 years'`
-    /// and `'infinity' > '100 years'` are both true, and `'infinity' =
-    /// 'infinity'` is true. So the rank decides first and the numbers
-    /// only speak between two finite values.
+    /// v7.38.19 — PostgreSQL 18.4, measured: `'-infinity' < '-100 years'` and `'infinity' > '100
+    /// years'` are both true, and `'infinity' = 'infinity'` is true. So the rank decides first and
+    /// the numbers only speak between two finite values.
     ///
-    /// Every comparison of two intervals asks THIS -- the ordering
-    /// comparator, the value comparator and the binary operators each
-    /// had their own copy of the span arithmetic, and three copies of a
-    /// question is how they come to disagree.
+    /// Every comparison of two intervals asks THIS -- the ordering comparator, the value comparator
+    /// and the binary operators each had their own copy of the span arithmetic, and three copies of
+    /// a question is how they come to disagree.
     #[must_use]
     pub const fn rank(self) -> i8 {
         match self {
@@ -815,15 +805,13 @@ impl IntervalKind {
     }
 }
 
-/// A row-cell value, including SQL `NULL`. `Float` uses `f64`; NaN compares
-/// non-equal to itself (PG behaviour) — `PartialEq` is derived so callers
-/// must opt into NaN-aware comparison if they need stronger guarantees.
-/// (`'arena` lets heap-bearing variants borrow from a per-query arena.)
-/// v7.38 (read01, T6) — the IEEE-style class of a NUMERIC value. `Finite` is the
-/// ordinary fixed-point case; the specials mirror PG's `'NaN'` / `'Infinity'` /
-/// `'-Infinity'`. Derived `PartialEq` gives `NaN == NaN` — correct for NUMERIC
-/// (unlike float's NaN ≠ NaN); the total order (`-Inf < finite < +Inf < NaN`)
-/// lives in the comparison paths, not in `Ord`.
+/// A row-cell value, including SQL `NULL`. `Float` uses `f64`; NaN compares non-equal to itself (PG
+/// behaviour) — `PartialEq` is derived so callers must opt into NaN-aware comparison if they need
+/// stronger guarantees. (`'arena` lets heap-bearing variants borrow from a per-query arena.) v7.38
+/// (read01, T6) — the IEEE-style class of a NUMERIC value. `Finite` is the ordinary fixed-point
+/// case; the specials mirror PG's `'NaN'` / `'Infinity'` / `'-Infinity'`. Derived `PartialEq` gives
+/// `NaN == NaN` — correct for NUMERIC (unlike float's NaN ≠ NaN); the total order (`-Inf < finite <
+/// +Inf < NaN`) lives in the comparison paths, not in `Ord`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum NumericKind {
     #[default]
@@ -845,11 +833,9 @@ pub enum Value<'arena> {
     Text(Cow<'arena, str>),
     Bool(bool),
     Vector(Cow<'arena, [f32]>),
-    /// v6.0.1: 8-bit scalar-quantised vector cell. Lives in
-    /// columns declared `VECTOR(N) USING SQ8`. Layout per cell:
-    /// `Sq8Vector { min: f32, max: f32, bytes: Vec<u8> }` —
-    /// 4× compression vs `Vector(Vec<f32>)`. The wire layer
-    /// dequantises to `f32` on SELECT; INSERT path quantises
+    /// v6.0.1: 8-bit scalar-quantised vector cell. Lives in columns declared `VECTOR(N) USING SQ8`.
+    /// Layout per cell: `Sq8Vector { min: f32, max: f32, bytes: Vec<u8> }` — 4× compression vs
+    /// `Vector(Vec<f32>)`. The wire layer dequantises to `f32` on SELECT; INSERT path quantises
     /// incoming `Vector(Vec<f32>)` cells into this variant.
     Sq8Vector(crate::quantize::Sq8Vector),
     /// v6.0.3: IEEE-754 binary16 vector cell. Lives in columns
@@ -6932,6 +6918,8 @@ impl Catalog {
     /// the main catalog and into every open transaction's shadow.
     pub fn set_case_insensitive_names(&mut self, on: bool) {
         self.names.case_insensitive_names = on;
+        // a MySQL session, too, where `db.t` names a database
+        self.names.keys_name_their_database = on;
     }
 
     /// v7.39 (round 436) — install the calling session's temp namespace.
@@ -7779,6 +7767,17 @@ impl Catalog {
     pub fn in_this_database<'a>(&self, key: &'a str) -> alloc::borrow::Cow<'a, str> {
         if let Some(temp) = self.temp_alias(key) {
             return alloc::borrow::Cow::Owned(temp);
+        }
+        // a name that carries its database (MySQL's `db.t`) is in that one, whichever the session
+        // is on; the datadir's own database keys its relations without it
+        if let Some(db) = (spg_sql::namespace::database_of(key))
+            .filter(|d| self.names().keys_name_their_database && !d.is_empty())
+        {
+            if self.home_database() == Some(db) {
+                let (schema, name) = spg_sql::namespace::split_key(key);
+                return alloc::borrow::Cow::Owned(spg_sql::namespace::qualified_key(schema, name));
+            }
+            return alloc::borrow::Cow::Borrowed(key);
         }
         Self::in_database(self.names().database.as_deref(), key)
     }

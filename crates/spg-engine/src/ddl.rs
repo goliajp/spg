@@ -18,6 +18,7 @@ pub(crate) mod column_storage;
 mod constraint_names;
 pub(crate) mod conversions;
 mod create_keys;
+mod creation_key;
 mod ctas_simplify;
 mod database_rename;
 mod declared_key;
@@ -3236,17 +3237,6 @@ impl Engine {
         Ok(self.qualified_creation_key(&key))
     }
 
-    /// 9.0.0 (C8) — a key that names its schema, inside the database this session is on.
-    pub(crate) fn qualified_creation_key(&self, key: &str) -> String {
-        match self.active_catalog().effective_database() {
-            None => String::from(key),
-            Some(db) => {
-                let (schema, name) = spg_sql::namespace::split_key(key);
-                spg_sql::namespace::database_key(&db, schema, name)
-            }
-        }
-    }
-
     fn ensure_schema_exists(&self, key: &str) -> Result<(), EngineError> {
         let schema = spg_sql::namespace::schema_of(key);
         if self.active_catalog().schema_exists(schema) {
@@ -3259,6 +3249,7 @@ impl Engine {
         &mut self,
         mut stmt: CreateTableStatement,
     ) -> Result<QueryResult, EngineError> {
+        self.refuse_unknown_database(&stmt.name)?;
         self.ensure_schema_exists(&stmt.name)?;
         if self.sess().speaks_mysql {
             stored_name::refuse_repeated_key_names(&stmt.table_constraints)?;
