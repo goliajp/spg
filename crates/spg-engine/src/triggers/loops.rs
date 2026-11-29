@@ -67,7 +67,6 @@ fn range(
     (current_new, old_row, locals, ctx): At<'_, '_>,
     deferred: &mut Vec<DeferredEmbeddedStmt>,
 ) -> Result<BodyOutcome, TriggerError> {
-    const FOR_RANGE_BUDGET: i64 = 1_000_000;
     let bound = |e: &Expr, locals: &BTreeMap<String, Value<'static>>| {
         let (cols, table, params) = (ctx.columns, ctx.table_name, ctx.params);
         let (dts, into) = (ctx.default_text_search_config, ctx.select_into_resolver);
@@ -92,16 +91,8 @@ fn range(
     let step: i64 = if reverse { -1 } else { 1 };
     let ran = if reverse { lo >= hi } else { lo <= hi };
     let mut i = lo;
-    let mut iter: i64 = 0;
     loop {
         crate::stmt_deadline::check(ctx.function)?;
-        if iter >= FOR_RANGE_BUDGET {
-            return Err(TriggerError::RaiseException {
-                sqlstate: None,
-                function: ctx.function.into(),
-                message: alloc::format!("FOR loop iteration budget {FOR_RANGE_BUDGET} reached"),
-            });
-        }
         if if reverse { i < hi } else { i > hi } {
             break;
         }
@@ -113,7 +104,6 @@ fn range(
             early => return Ok(early),
         }
         i = i.saturating_add(step);
-        iter += 1;
     }
     diagnostics::set_found(locals, ran);
     Ok(BodyOutcome::FellThrough)

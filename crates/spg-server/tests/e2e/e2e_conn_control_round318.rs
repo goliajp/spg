@@ -30,9 +30,9 @@ fn unique_tmpdir(label: &str) -> PathBuf {
     p
 }
 
-struct PgMessage {
-    ty: u8,
-    body: Vec<u8>,
+pub(crate) struct PgMessage {
+    pub(crate) ty: u8,
+    pub(crate) body: Vec<u8>,
 }
 
 /// Read one message; `None` on a closed connection.
@@ -63,7 +63,7 @@ fn send_startup(s: &mut TcpStream, user: &str) {
     s.write_all(&out).unwrap();
 }
 
-fn send_query(s: &mut TcpStream, sql: &str) {
+pub(crate) fn send_query(s: &mut TcpStream, sql: &str) {
     let mut body = Vec::with_capacity(sql.len() + 1);
     body.extend_from_slice(sql.as_bytes());
     body.push(0);
@@ -75,7 +75,7 @@ fn send_query(s: &mut TcpStream, sql: &str) {
 }
 
 /// Collect messages up to ReadyForQuery, or until the socket closes.
-fn read_until_ready(s: &mut TcpStream) -> Vec<PgMessage> {
+pub(crate) fn read_until_ready(s: &mut TcpStream) -> Vec<PgMessage> {
     let mut out = Vec::new();
     while let Some(m) = read_message(s) {
         let z = m.ty == b'Z';
@@ -126,13 +126,13 @@ fn fields(body: &[u8]) -> Vec<(u8, String)> {
     out
 }
 
-fn field_of(m: &PgMessage, code: u8) -> Option<String> {
+pub(crate) fn field_of(m: &PgMessage, code: u8) -> Option<String> {
     fields(&m.body)
         .into_iter()
         .find_map(|(c, v)| (c == code).then_some(v))
 }
 
-fn open(addr: &str, user: &str) -> TcpStream {
+pub(crate) fn open(addr: &str, user: &str) -> TcpStream {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     send_startup(&mut s, user);
@@ -140,7 +140,7 @@ fn open(addr: &str, user: &str) -> TcpStream {
     s
 }
 
-fn scalar(s: &mut TcpStream, sql: &str) -> String {
+pub(crate) fn scalar(s: &mut TcpStream, sql: &str) -> String {
     send_query(s, sql);
     let msgs = read_until_ready(s);
     msgs.iter()
@@ -149,7 +149,7 @@ fn scalar(s: &mut TcpStream, sql: &str) -> String {
         .unwrap_or_else(|| panic!("no row for `{sql}`"))
 }
 
-fn spawn() -> (common::ChildGuard, String) {
+pub(crate) fn spawn() -> (common::ChildGuard, String) {
     let db = unique_tmpdir("svc").join("spg.db");
     let (child, addrs) = common::ServerBuilder::new()
         .arg_path(&db)

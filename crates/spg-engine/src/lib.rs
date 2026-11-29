@@ -1354,12 +1354,10 @@ impl EngineSnapshot {
     }
 }
 
-/// v7.39 (parallel-agg P0) — host-injected parallel executor. The
-/// engine is `no_std` and cannot spawn threads; like `ClockFn` /
-/// `RandomFn`, the std-side host (spg-server / embedded-tokio)
-/// injects an implementation at startup. `None` (the default, and
-/// the only option in pure-`no_std` embeddings) keeps every code
-/// path single-threaded and byte-identical to pre-P0 behaviour.
+/// v7.39 (parallel-agg P0) — host-injected parallel executor. The engine is `no_std` and cannot
+/// spawn threads; like `ClockFn` / `RandomFn`, the std-side host (spg-server / embedded-tokio)
+/// injects an implementation at startup. `None` (the default, and the only option in pure-`no_std`
+/// embeddings) keeps every code path single-threaded and byte-identical to pre-P0 behaviour.
 ///
 /// The callback returns `Box<dyn Any + Send>` so one trait serves
 /// any shard-result type; call sites downcast what they produced.
@@ -1394,9 +1392,8 @@ pub(crate) const PARALLEL_MIN_ROWS: usize = 100_000;
 
 /// 9.0.5 — what PostgreSQL 18's `pg_stat_user_tables` reports about maintenance, per table.
 ///
-/// Engine-side and non-transactional, like the DML counters beside it:
-/// these describe what the server did, not what a transaction did, and
-/// a rolled-back transaction's ANALYZE still happened.
+/// Engine-side and non-transactional, like the DML counters beside it: these describe what the
+/// server did, not what a transaction did, and a rolled-back transaction's ANALYZE still happened.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct MaintenanceStats {
     pub(crate) vacuum_count: u64,
@@ -1428,14 +1425,12 @@ pub struct Engine {
     /// 9.2.0 — the committed database every connection reads: the base
     /// catalog, its version bookkeeping, roles, publications, statistics. See [`crate::world`].
     pub(crate) world: crate::world::WorldRef,
-    /// Active TX slots, keyed by `TxId`. Empty when no TX is in flight.
-    /// v4.41.1 runtime invariant: at most one entry (single-writer
-    /// model unchanged). v4.42 will let dispatch hold multiple entries
-    /// concurrently for group commit + engine MVCC.
+    /// Active TX slots, keyed by `TxId`. Empty when no TX is in flight. v4.41.1 runtime invariant:
+    /// at most one entry (single-writer model unchanged). v4.42 will let dispatch hold multiple
+    /// entries concurrently for group commit + engine MVCC.
     tx_catalogs: BTreeMap<TxId, TxState>,
-    /// Which slot the next exec_* call should mutate. Set by
-    /// `execute_in(sql, tx_id)` at the entry point; legacy `execute(sql)`
-    /// sets it to `IMPLICIT_TX`. None when no TX is in flight (read /
+    /// Which slot the next exec_* call should mutate. Set by `execute_in(sql, tx_id)` at the entry
+    /// point; legacy `execute(sql)` sets it to `IMPLICIT_TX`. None when no TX is in flight (read /
     /// write goes straight against `catalog`).
     current_tx: Option<TxId>,
     /// 9.2.0 — the state every connection's engine handle shares:
@@ -1452,13 +1447,11 @@ pub struct Engine {
     /// v7.37.16 — threshold-triggered synchronous vacuum at DML statement exit (autovacuum-lite).
     /// Default ON; hosts may disable via `SPG_AUTOVACUUM=0`.
     autovacuum: bool,
-    /// v7.39 (round 173) — whether the statement-exit trigger runs the
-    /// vacuum **inline**. Default ON (embedded: single-threaded host,
-    /// the statement path is the only place work can happen). A host
-    /// with a background autovacuum worker (spg-server) flips this off
-    /// and drives [`Self::autovacuum_tick`] from its own thread instead
-    /// — PG's shape, where autovacuum never runs inside a client
-    /// statement. Only meaningful while `autovacuum` itself is on.
+    /// v7.39 (round 173) — whether the statement-exit trigger runs the vacuum **inline**. Default
+    /// ON (embedded: single-threaded host, the statement path is the only place work can happen). A
+    /// host with a background autovacuum worker (spg-server) flips this off and drives
+    /// [`Self::autovacuum_tick`] from its own thread instead — PG's shape, where autovacuum never
+    /// runs inside a client statement. Only meaningful while `autovacuum` itself is on.
     autovacuum_inline: bool,
     /// TxId → writer version registry. When `exec_begin` opens an explicit transaction it allocates
     /// a fresh writer version (via [`Self::begin_writer_version`]) and stashes the mapping here so
@@ -2201,6 +2194,13 @@ impl Engine {
     /// of answering a constant.
     pub fn set_backend_signal_fn(&mut self, f: BackendSignalFn) {
         crate::host::set_backend_signal(f);
+    }
+
+    /// Inject whether the calling connection has been asked to cancel, so
+    /// what runs without the statement's cancel token (a PL/pgSQL loop)
+    /// stops when asked.
+    pub fn set_cancel_requested_fn(&mut self, f: fn() -> bool) {
+        crate::host::set_cancel_requested(f);
     }
 
     /// v7.39 (round 786, T35 Phase A) — install the host's spill-run

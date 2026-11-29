@@ -10,26 +10,26 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
-fn local_spawn(db: &std::path::Path) -> (std::process::Child, common::ServerAddrs) {
+pub(crate) fn local_spawn(db: &std::path::Path) -> (std::process::Child, common::ServerAddrs) {
     common::ServerBuilder::new()
         .arg_path(db)
         .with_pgwire()
         .spawn()
 }
 
-fn unique_tmpdir(tag: &str) -> PathBuf {
+pub(crate) fn unique_tmpdir(tag: &str) -> PathBuf {
     let nanos = crate::common::unique_nanos();
     let p = crate::common::tmp_base().join(format!("spg-e2e-{tag}-{nanos}"));
     std::fs::create_dir_all(&p).unwrap();
     p
 }
 
-struct PgMessage {
-    ty: u8,
-    body: Vec<u8>,
+pub(crate) struct PgMessage {
+    pub(crate) ty: u8,
+    pub(crate) body: Vec<u8>,
 }
 
-fn read_message(s: &mut TcpStream) -> PgMessage {
+pub(crate) fn read_message(s: &mut TcpStream) -> PgMessage {
     let mut header = [0u8; 5];
     s.read_exact(&mut header).expect("pg header");
     let ty = header[0];
@@ -41,7 +41,7 @@ fn read_message(s: &mut TcpStream) -> PgMessage {
     PgMessage { ty, body }
 }
 
-fn send_startup(s: &mut TcpStream, user: &str) {
+pub(crate) fn send_startup(s: &mut TcpStream, user: &str) {
     let mut body = Vec::new();
     body.extend_from_slice(&196608u32.to_be_bytes());
     body.extend_from_slice(b"user\0");
@@ -55,7 +55,7 @@ fn send_startup(s: &mut TcpStream, user: &str) {
     s.write_all(&out).unwrap();
 }
 
-fn send_query(s: &mut TcpStream, sql: &str) {
+pub(crate) fn send_query(s: &mut TcpStream, sql: &str) {
     let mut body = Vec::with_capacity(sql.len() + 1);
     body.extend_from_slice(sql.as_bytes());
     body.push(0);
@@ -68,7 +68,7 @@ fn send_query(s: &mut TcpStream, sql: &str) {
 }
 
 /// Handshake until ReadyForQuery, capturing BackendKeyData.
-fn handshake(s: &mut TcpStream) -> (u32, u32) {
+pub(crate) fn handshake(s: &mut TcpStream) -> (u32, u32) {
     let auth = read_message(s);
     assert_eq!(auth.ty, b'R');
     let mut key = None;
@@ -86,7 +86,7 @@ fn handshake(s: &mut TcpStream) -> (u32, u32) {
     }
 }
 
-fn send_cancel(addr: &str, pid: u32, secret: u32) {
+pub(crate) fn send_cancel(addr: &str, pid: u32, secret: u32) {
     let mut c = TcpStream::connect(addr).unwrap();
     let mut pkt = Vec::with_capacity(16);
     pkt.extend_from_slice(&16u32.to_be_bytes());

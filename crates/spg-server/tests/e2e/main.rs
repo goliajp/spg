@@ -776,6 +776,7 @@ mod e2e_plpgsql_known_variables_920;
 mod e2e_plpgsql_label_variables_920;
 mod e2e_plpgsql_local_types_920;
 mod e2e_plpgsql_locals_920;
+mod e2e_plpgsql_loop_cancel_920;
 mod e2e_plpgsql_out_params_920;
 mod e2e_plpgsql_query_errors_920;
 mod e2e_plpgsql_record_fields_920;

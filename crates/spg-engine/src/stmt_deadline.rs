@@ -14,6 +14,8 @@ type Deadline = (MonotonicNowFn, u64);
 #[cfg(feature = "std")]
 std::thread_local! {
     static DEADLINE: core::cell::Cell<Option<Deadline>> = const { core::cell::Cell::new(None) };
+    /// A body's loop asks the host about a cancel once in this many checks.
+    static TICK: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 /// The instants of the timeouts that fired last, shared by every thread a
@@ -89,8 +91,17 @@ pub(crate) fn token() -> CancelToken<'static> {
     }
 }
 
-/// `Err` once the statement's time is up, as a body's loop asks it.
+/// `Err` once the statement's time is up or its client asked to cancel
+/// it, as a body's loop asks it.
 pub(crate) fn check(function: &str) -> Result<(), crate::triggers::TriggerError> {
+    #[cfg(feature = "std")]
+    if TICK.replace(TICK.get().wrapping_add(1)) % 256 == 0 && crate::host::cancel_requested() {
+        return Err(crate::triggers::TriggerError::Sql {
+            function: function.into(),
+            sqlstate: SQLSTATE.into(),
+            message: "canceling statement due to user request".into(),
+        });
+    }
     match current() {
         Some((now, at)) if now() >= at => fire(at),
         _ => return Ok(()),

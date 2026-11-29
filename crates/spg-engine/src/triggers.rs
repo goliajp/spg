@@ -885,18 +885,9 @@ fn run_stmts<'s>(
                 }
             }
             PlPgSqlStmtKind::Loop { body, label } => {
-                // iterate until an EXIT bubbles up or the budget runs out
-                const LOOP_BUDGET: u64 = 1_000_000;
-                let mut iter: u64 = 0;
+                // iterate until an EXIT bubbles up, a timeout or a cancel
                 loop {
                     crate::stmt_deadline::check(ctx.function)?;
-                    if iter >= LOOP_BUDGET {
-                        return Err(TriggerError::RaiseException {
-                            sqlstate: None,
-                            function: ctx.function.into(),
-                            message: alloc::format!("LOOP iteration budget {LOOP_BUDGET} reached"),
-                        });
-                    }
                     match execute_stmts(body, current_new, old_row, locals, ctx, deferred)? {
                         BodyOutcome::FellThrough => {}
                         BodyOutcome::Continue(t)
@@ -906,7 +897,6 @@ fn run_stmts<'s>(
                         }
                         early => return Ok(early),
                     }
-                    iter += 1;
                 }
             }
             PlPgSqlStmtKind::Exit { when, label } => {
@@ -1054,20 +1044,9 @@ fn run_stmts<'s>(
                 body,
                 label,
             } => {
-                // WHILE <cond> LOOP, bounded by an iteration budget
-                const WHILE_LOOP_BUDGET: u64 = 1_000_000;
-                let mut iter: u64 = 0;
+                // WHILE <cond> LOOP, until a timeout or a cancel
                 loop {
                     crate::stmt_deadline::check(ctx.function)?;
-                    if iter >= WHILE_LOOP_BUDGET {
-                        return Err(TriggerError::RaiseException {
-                            sqlstate: None,
-                            function: ctx.function.into(),
-                            message: alloc::format!(
-                                "WHILE loop iteration budget {WHILE_LOOP_BUDGET} reached — likely runaway condition"
-                            ),
-                        });
-                    }
                     let v = eval_with_new_old_and_locals(
                         condition,
                         current_new.as_ref(),
@@ -1096,7 +1075,6 @@ fn run_stmts<'s>(
                         }
                         early => return Ok(early),
                     }
-                    iter += 1;
                 }
             }
             PlPgSqlStmtKind::Assert { condition, message } => {

@@ -360,56 +360,44 @@ pub(crate) struct ServerState {
     /// v6.1.6 ships direct-cycle detection only; indirect cycles (A → B → A through a chain) need
     /// WAL-record-level originator tagging — out of v6.1 scope.
     pub(crate) cluster_id: u64,
-    /// v6.1.8 — `effective_wal_level`. `0` = replica (default,
-    /// legacy MAGIC_V1 / MAGIC_V2 followers only); `1` = logical
-    /// (MAGIC_SUB subscriptions accepted in addition). Flipped
-    /// at runtime via `SET effective_wal_level = 'logical'` /
-    /// `SET effective_wal_level = 'replica'` and observable via
-    /// `SHOW effective_wal_level`. Initial value comes from the
-    /// `SPG_WAL_LEVEL` env var (`logical` / `replica`); defaults
-    /// to `replica` so a fresh cluster doesn't expose the
+    /// v6.1.8 — `effective_wal_level`. `0` = replica (default, legacy MAGIC_V1 / MAGIC_V2 followers
+    /// only); `1` = logical (MAGIC_SUB subscriptions accepted in addition). Flipped at runtime via
+    /// `SET effective_wal_level = 'logical'` / `SET effective_wal_level = 'replica'` and observable
+    /// via `SHOW effective_wal_level`. Initial value comes from the `SPG_WAL_LEVEL` env var
+    /// (`logical` / `replica`); defaults to `replica` so a fresh cluster doesn't expose the
     /// MAGIC_SUB surface until an operator opts in.
     pub(crate) wal_level: AtomicU8,
     /// v4.29: optional failure-injection knobs used by chaos tests.
     /// All branches default-off and skip the check entirely when the env var wasn't set on startup.
     chaos: ChaosKnobs,
-    /// v4.36: follower-side replication lag tracking. Populated by
-    /// `replication::run_follower` when this node negotiated the v2
-    /// protocol (status frames). On a primary or a v1-only follower
+    /// v4.36: follower-side replication lag tracking. Populated by `replication::run_follower` when
+    /// this node negotiated the v2 protocol (status frames). On a primary or a v1-only follower
     /// these stay at zero and `/metrics` omits the series.
     pub(crate) lag_state: Arc<replication::LagState>,
-    /// v5.1: cold-tier segments queued for lazy preload. Each spec
-    /// is parsed from `SPG_PRELOAD_COLD_SEGMENT` at startup; the
-    /// first dispatched `Op::Query` checks each unloaded spec for
-    /// `(table, index)` existence and, when both are present, reads
-    /// the segment file, registers it via `Catalog::load_segment_
-    /// bytes`, and wires every PK in the segment as a Cold locator
-    /// on the named index. `all_done` short-circuits the per-query
-    /// check once every spec has been loaded.
+    /// v5.1: cold-tier segments queued for lazy preload. Each spec is parsed from
+    /// `SPG_PRELOAD_COLD_SEGMENT` at startup; the first dispatched `Op::Query` checks each unloaded
+    /// spec for `(table, index)` existence and, when both are present, reads the segment file,
+    /// registers it via `Catalog::load_segment_ bytes`, and wires every PK in the segment as a Cold
+    /// locator on the named index. `all_done` short-circuits the per-query check once every spec
+    /// has been loaded.
     cold_preload: Vec<ColdPreloadSpec>,
     cold_preload_done: AtomicBool,
-    /// v5.2.1: hot-tier byte budget in bytes. Parsed from
-    /// `SPG_HOT_TIER_BYTES` at startup; defaults to 4 GiB
-    /// (`DEFAULT_HOT_TIER_BYTES`). v5.2.1 ships as measurement only —
-    /// the value is exposed via `/metrics` (`spg_hot_tier_bytes_budget`)
-    /// alongside the live `Catalog::hot_tier_bytes()` reading
-    /// (`spg_hot_tier_bytes_used`) so operators can chart how close
-    /// the workload runs to the budget. v5.2.2 wires this as the freezer wake-up threshold.
+    /// v5.2.1: hot-tier byte budget in bytes. Parsed from `SPG_HOT_TIER_BYTES` at startup; defaults
+    /// to 4 GiB (`DEFAULT_HOT_TIER_BYTES`). v5.2.1 ships as measurement only — the value is exposed
+    /// via `/metrics` (`spg_hot_tier_bytes_budget`) alongside the live `Catalog::hot_tier_bytes()`
+    /// reading (`spg_hot_tier_bytes_used`) so operators can chart how close the workload runs to
+    /// the budget. v5.2.2 wires this as the freezer wake-up threshold.
     pub(crate) hot_tier_byte_budget: u64,
-    /// v5.3.1: paths every cold-tier segment was loaded or written
-    /// from. Maps `segment_id` (the value `Catalog::load_segment_bytes` returned at load time) →
-    /// absolute path on disk. The freezer's `persist_segment` and
-    /// the `try_lazy_preload_cold` env-var path both populate it;
-    /// the manifest writer reads it to build the cold-tier
-    /// registry. Held behind a `Mutex` because freezer + dispatch
-    /// + snapshot-write can hit it concurrently.
+    /// v5.3.1: paths every cold-tier segment was loaded or written from. Maps `segment_id` (the
+    /// value `Catalog::load_segment_bytes` returned at load time) → absolute path on disk. The
+    /// freezer's `persist_segment` and the `try_lazy_preload_cold` env-var path both populate it;
+    /// the manifest writer reads it to build the cold-tier registry. Held behind a `Mutex` because
+    /// freezer + dispatch + snapshot-write can hit it concurrently.
     pub(crate) cold_segment_paths: Mutex<BTreeMap<u32, PathBuf>>,
-    /// v6.5.2 — per-pgwire-connection state registry. Each accepted
-    /// connection registers a `ConnState` here; the connection
-    /// thread updates `current_sql` / `wait_event` / `elapsed_us` /
-    /// `in_transaction` during its lifetime, and deregisters on
-    /// close. Surfaced through `spg_stat_activity` virtual table via
-    /// the engine's registered activity provider.
+    /// v6.5.2 — per-pgwire-connection state registry. Each accepted connection registers a
+    /// `ConnState` here; the connection thread updates `current_sql` / `wait_event` / `elapsed_us`
+    /// / `in_transaction` during its lifetime, and deregisters on close. Surfaced through
+    /// `spg_stat_activity` virtual table via the engine's registered activity provider.
     pub(crate) connections: RwLock<Vec<Arc<ConnState>>>,
     /// v7.37.15 (r172) — latched true the first time a commit skips
     /// its per-write fsync because the session GUC
@@ -710,6 +698,16 @@ pub(crate) fn take_host_warnings() -> Vec<String> {
 /// idle-time cancel is the no-op PG makes it. Terminate additionally
 /// latches `terminate` and shuts the target's READ half down, which wakes
 /// it out of a blocking read while leaving it able to send its FATAL.
+/// Whether this thread's connection has been asked to cancel its statement.
+fn cancel_requested() -> bool {
+    let pid = current_backend_pid();
+    let conns = ACTIVITY_STATE.get().and_then(|s| s.connections.read().ok());
+    conns.is_some_and(|c| {
+        c.iter()
+            .any(|c| c.pid == pid && c.cancel_flag.load(Ordering::Relaxed))
+    })
+}
+
 pub(crate) fn signal_backend(pid: u32, terminate: bool) -> bool {
     let Some(state) = ACTIVITY_STATE.get() else {
         return false;
@@ -2175,6 +2173,7 @@ fn run(
     engine.set_backend_count_fn(live_backend_count);
     engine.set_backend_pid_fn(current_backend_pid);
     engine.set_backend_signal_fn(signal_backend);
+    engine.set_cancel_requested_fn(cancel_requested);
     // v7.39 (round 786, T35 Phase A) — spill storage. Sweep any runs a
     // previous process was killed before dropping, then hand the engine
     // its factory. Phase B is what starts using it; installing it here

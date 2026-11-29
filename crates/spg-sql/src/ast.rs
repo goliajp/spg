@@ -2093,7 +2093,7 @@ pub enum PlPgSqlStmtKind {
         condition: Expr,
         message: Option<Expr>,
     },
-    /// `WHILE <condition> LOOP <body> END LOOP`, bounded by an iteration budget
+    /// `WHILE <condition> LOOP <body> END LOOP`
     While {
         condition: Expr,
         body: Vec<PlPgSqlStmt>,

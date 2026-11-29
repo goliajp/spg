@@ -26,6 +26,7 @@ struct Hooks {
     tz_abbrevs: Option<(TzAbbrevMeaningFn, TzZoneAbbrevsFn)>,
     tz_localize: Option<crate::TzLocalizeFn>,
     server_setting: Option<ServerSettingFn>,
+    cancel_requested: Option<fn() -> bool>,
 }
 
 static HOOKS: Lock<Hooks> = Lock::new(Hooks {
@@ -39,6 +40,7 @@ static HOOKS: Lock<Hooks> = Lock::new(Hooks {
     tz_abbrevs: None,
     tz_localize: None,
     server_setting: None,
+    cancel_requested: None,
 });
 
 pub(crate) fn set_backend_pid(f: BackendPidFn) {
@@ -47,6 +49,17 @@ pub(crate) fn set_backend_pid(f: BackendPidFn) {
 
 pub(crate) fn set_backend_signal(f: BackendSignalFn) {
     HOOKS.lock().backend_signal = Some(f);
+}
+
+pub(crate) fn set_cancel_requested(f: fn() -> bool) {
+    HOOKS.lock().cancel_requested = Some(f);
+}
+
+/// Whether the calling connection has been asked to cancel its statement
+/// (a CancelRequest, `pg_cancel_backend`, MySQL's `KILL QUERY`).
+pub(crate) fn cancel_requested() -> bool {
+    let f = HOOKS.lock().cancel_requested;
+    f.is_some_and(|f| f())
 }
 
 pub(crate) fn set_wal_lsn(f: WalLsnFn) {
