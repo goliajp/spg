@@ -224,6 +224,7 @@ mod meta_table_fns;
 mod mirror_fns;
 mod missing_names;
 mod mysql_div_zero;
+mod mysql_expr_text;
 mod mysql_having;
 mod mysql_info_collations;
 mod mysql_labels;
@@ -1105,13 +1106,12 @@ pub(crate) struct SessionBag {
     pub(crate) lo_next_fd: i32,
     /// This connection's open cursors.
     pub(crate) cursors: BTreeMap<String, cursor::OpenCursor>,
-    /// v7.39 (round 347, M2) — MySQL's `LAST_INSERT_ID()`. Per SESSION
-    /// from the start (r277/r279/r283 each paid for landing per-connection
-    /// state on the shared engine first): one connection's insert must not
-    /// be readable as another's. MariaDB, measured: a fresh session reads
-    /// 0; an insert that generates an AUTO_INCREMENT value sets it to the
-    /// FIRST one generated; a statement that generates none — an explicit
-    /// id, an UPDATE, a DELETE, a plain table — leaves it alone.
+    /// v7.39 (round 347, M2) — MySQL's `LAST_INSERT_ID()`. Per SESSION from the start
+    /// (r277/r279/r283 each paid for landing per-connection state on the shared engine first): one
+    /// connection's insert must not be readable as another's. MariaDB, measured: a fresh session
+    /// reads 0; an insert that generates an AUTO_INCREMENT value sets it to the FIRST one
+    /// generated; a statement that generates none — an explicit id, an UPDATE, a DELETE, a plain
+    /// table — leaves it alone.
     pub(crate) last_insert_id: core::sync::atomic::AtomicI64,
     /// MySQL's `ROW_COUNT()`, per session: the rows a DML statement changed,
     /// -1 after a SELECT, 0 after DDL and in a fresh session.

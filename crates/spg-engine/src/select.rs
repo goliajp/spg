@@ -1443,8 +1443,12 @@ impl Engine {
                 }
                 // v7.37.17 — information_schema.check_constraints.
                 "__spg_info_check_constraints" => {
-                    let (schema, rows) =
-                        crate::system_catalog::synth_info_check_constraints(self.active_catalog());
+                    let (schema, rows) = if self.sess().speaks_mysql {
+                        let db = self.mysql_schema_name();
+                        crate::mysql_expr_text::check_constraints_view(self.active_catalog(), &db)?
+                    } else {
+                        crate::system_catalog::synth_info_check_constraints(self.active_catalog())
+                    };
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.37.17 — information_schema.sequences.
@@ -1522,11 +1526,10 @@ impl Engine {
                         crate::system_catalog::synth_empty_pg_catalog(other).expect("just checked");
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // The views built by their own `exec_*` from live state
-                // (`pg_locks`, `pg_stat_activity`, …). They used to be
-                // staged only when they were the whole FROM clause, so a
-                // join — how every lock monitor reads them — answered
-                // that the relation does not exist.
+                // The views built by their own `exec_*` from live state (`pg_locks`,
+                // `pg_stat_activity`, …). They used to be staged only when they were the whole FROM
+                // clause, so a join — how every lock monitor reads them — answered that the
+                // relation does not exist.
                 other if meta_view_named(other).is_some() => {
                     let (_, build) = meta_view_named(other).expect("just checked");
                     let QueryResult::Rows { columns, rows } = build(self) else {
@@ -1575,12 +1578,11 @@ impl Engine {
         // only read-only CTE bodies here: a writable one is taken at the
         // top of a statement, through the `&mut self` entry
         if stmt.ctes.iter().any(|c| c.body.is_modifying()) {
-            // v7.39 (read01 round 81) — PG's wording. A data-modifying CTE
-            // (`WITH d AS (DELETE … RETURNING …) …`) is only legal at the top
-            // of a statement, not nested inside a subquery; this path is
-            // reached exactly when one is nested. The old text described SPG's
-            // own executor plumbing ("the top-level mutable entry"), which
-            // means nothing to a client.
+            // v7.39 (read01 round 81) — PG's wording. A data-modifying CTE (`WITH d AS (DELETE …
+            // RETURNING …) …`) is only legal at the top of a statement, not nested inside a
+            // subquery; this path is reached exactly when one is nested. The old text described
+            // SPG's own executor plumbing ("the top-level mutable entry"), which means nothing to a
+            // client.
             return Err(EngineError::Unsupported(
                 "WITH clause containing a data-modifying statement must be at the top level".into(),
             ));
@@ -1594,10 +1596,9 @@ impl Engine {
             .exec_select_cancel(&body, cancel)
     }
 
-    /// The engine a CTE body, or the query over the CTEs, runs on: the
-    /// materialised catalog, this statement's clock and salt, and the rows
-    /// a locking pass found held elsewhere — which it ignored, so a CTE's
-    /// `SKIP LOCKED` returned rows another transaction held.
+    /// The engine a CTE body, or the query over the CTEs, runs on: the materialised catalog, this
+    /// statement's clock and salt, and the rows a locking pass found held elsewhere — which it
+    /// ignored, so a CTE's `SKIP LOCKED` returned rows another transaction held.
     fn cte_engine(&self, catalog: crate::Catalog, as_role: Option<&str>) -> Engine {
         let mut e = self.session_engine(catalog);
         e.lock_skip_rows.clone_from(&self.lock_skip_rows);
@@ -1727,14 +1728,12 @@ impl Engine {
         Ok(catalog)
     }
 
-    /// v7.37.43-T4.4 — execute an INSERT CTE body. Runs the INSERT
-    /// against `self` (so the mutation lands in the active catalog
-    /// inside the current transaction) and captures the RETURNING
-    /// projection — column schema + rows — to materialise as the
-    /// CTE alias's table. An INSERT without RETURNING produces a
-    /// 0-row table with a synthetic single-column placeholder
-    /// (matches PG: the CTE alias is still defined, but referencing
-    /// it from the outer query without RETURNING raises a column-resolution error at scan time).
+    /// v7.37.43-T4.4 — execute an INSERT CTE body. Runs the INSERT against `self` (so the mutation
+    /// lands in the active catalog inside the current transaction) and captures the RETURNING
+    /// projection — column schema + rows — to materialise as the CTE alias's table. An INSERT
+    /// without RETURNING produces a 0-row table with a synthetic single-column placeholder (matches
+    /// PG: the CTE alias is still defined, but referencing it from the outer query without
+    /// RETURNING raises a column-resolution error at scan time).
     fn exec_modifying_cte_insert(
         &mut self,
         cte_name: &str,

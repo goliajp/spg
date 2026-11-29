@@ -446,6 +446,7 @@ pub fn parse_expression(input: &str) -> Result<Expr, ParseError> {
     let (tokens, offsets) = lexer::tokenize_with_offsets(input, lexer::Dialect::PG)
         .map_err(|e| shape_lex_error(&e, input, false))?;
     let mut p = Parser::new(tokens);
+    p.stored_text = true;
     let expr = p
         .parse_expr(0)
         .and_then(|e| p.expect_eof().map(|()| e))
@@ -852,6 +853,9 @@ struct Parser {
     /// turns it on, `SET standard_conforming_strings` (every pg_dump preamble) turns it off. Needed
     /// here because the two dialects disagree about what `REAL` means — see the type mapping below.
     mysql_dialect: bool,
+    /// Reading back a stored expression's text, which writes MySQL's integer
+    /// division and exclusive-or as `DIV` and `xor` whatever the dialect.
+    stored_text: bool,
     /// v7.30.2 (mailrs round-25 ask 2) — live nesting depth of the mutually recursive expr/select
     /// parsers. Bounded so a deeply nested input returns a parse error instead of overflowing the
     /// stack (embed hosts die on overflow — it is an abort, not a catchable error).
@@ -975,6 +979,7 @@ impl Parser {
         Self {
             tokens,
             mysql_dialect,
+            stored_text: false,
             in_order_by_key: false,
             order_key_collation: None,
             pos: 0,
@@ -2524,7 +2529,8 @@ impl Parser {
                                 "unsupported SHOW CREATE {kind:?}; v7.17 supports TABLE only"
                             )));
                         }
-                        let name = self.expect_ident_like()?;
+                        // MySQL answers with the name as the statement wrote it
+                        let name = self.written_ident()?;
                         Ok(Statement::ShowCreateTable(name))
                     }
                     // v7.17.0 Phase 3.P0-58 — MySQL `SHOW DATABASES` (and `SHOW SCHEMAS` alias).
@@ -3384,11 +3390,9 @@ impl Parser {
                 self.advance();
                 Ok(Statement::CompactColdSegments)
             }
-            // v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ MERGE.
-            // Parsed as a case-insensitive identifier since MERGE
-            // isn't a reserved lexer keyword (collides with the
-            // mysqldump `ALGORITHM = MERGE` view clause if it
-            // were); the inner parser drives the rest of the
+            // v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ MERGE. Parsed as a case-insensitive
+            // identifier since MERGE isn't a reserved lexer keyword (collides with the mysqldump
+            // `ALGORITHM = MERGE` view clause if it were); the inner parser drives the rest of the
             // surface (USING / ON / WHEN [NOT] MATCHED / THEN).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("merge") => {
                 self.advance();
@@ -3404,18 +3408,16 @@ impl Parser {
                 }
                 self.parse_analyze()
             }
-            // v7.12.1 — `SET <name> [TO|=] <value>`. The
-            // `default_text_search_config` parameter is consumed
-            // by the FTS function dispatcher; other parameter
-            // names are recorded but treated as a no-op so PG dump output loads.
+            // v7.12.1 — `SET <name> [TO|=] <value>`. The `default_text_search_config` parameter is
+            // consumed by the FTS function dispatcher; other parameter names are recorded but
+            // treated as a no-op so PG dump output loads.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("set") => {
                 self.advance();
-                // PG allows `SET LOCAL` / `SET SESSION` qualifiers; MySQL
-                // adds `SET GLOBAL` too (and the alias `SET @@global.name =
-                // …` which the SessionVar path handles). `LOCAL` is the only
-                // one that changes semantics — it scopes the change to the
-                // current transaction — so capture it; SESSION / GLOBAL are
-                // accepted and treated as the default session scope.
+                // PG allows `SET LOCAL` / `SET SESSION` qualifiers; MySQL adds `SET GLOBAL` too
+                // (and the alias `SET @@global.name = …` which the SessionVar path handles).
+                // `LOCAL` is the only one that changes semantics — it scopes the change to the
+                // current transaction — so capture it; SESSION / GLOBAL are accepted and treated as
+                // the default session scope.
                 let mut set_local = false;
                 if let Token::Ident(s) | Token::QuotedIdent(s) = self.peek() {
                     let q = s.to_ascii_lowercase();
@@ -3454,9 +3456,8 @@ impl Parser {
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("names"))
                 {
                     self.advance();
-                    // the COLLATE clause drives literal comparison; the
-                    // charset is emitted as `names` and the engine picks
-                    // its default collation, which is MySQL semantics
+                    // the COLLATE clause drives literal comparison; the charset is emitted as
+                    // `names` and the engine picks its default collation, which is MySQL semantics
                     let mut pairs = alloc::vec::Vec::new();
                     if matches!(
                         self.peek(),
@@ -3521,14 +3522,11 @@ impl Parser {
                         local: set_local,
                     });
                 }
-                // v7.37.17 (17.6 sibling) — PG `SET SESSION
-                // CHARACTERISTICS AS TRANSACTION <mode>` (per PG
-                // ISO SQL surface). pg_dump prepends this to fix
-                // the isolation level for the restore session. SPG
-                // defaults to READ COMMITTED and doesn't yet honor
-                // session-set isolation across statements — accept
-                // and no-op. SET (LOCAL/SESSION) TRANSACTION AS ...
-                // per-tx form is handled elsewhere.
+                // v7.37.17 (17.6 sibling) — PG `SET SESSION CHARACTERISTICS AS TRANSACTION <mode>`
+                // (per PG ISO SQL surface). pg_dump prepends this to fix the isolation level for
+                // the restore session. SPG defaults to READ COMMITTED and doesn't yet honor
+                // session-set isolation across statements — accept and no-op. SET (LOCAL/SESSION)
+                // TRANSACTION AS ... per-tx form is handled elsewhere.
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("characteristics"))
                 {
                     self.advance(); // CHARACTERISTICS
@@ -3538,9 +3536,8 @@ impl Parser {
                     if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("transaction")) {
                         self.advance();
                     }
-                    // sets the session defaults (isolation level, READ
-                    // ONLY, DEFERRABLE), as on PG 18.6; pg_dump prepends it
-                    // to fix a restore session's level
+                    // sets the session defaults (isolation level, READ ONLY, DEFERRABLE), as on PG
+                    // 18.6; pg_dump prepends it to fix a restore session's level
                     let modes = self.parse_isolation_level_clauses()?;
                     self.consume_until_statement_boundary();
                     let mut pairs: alloc::vec::Vec<(
@@ -3581,23 +3578,19 @@ impl Parser {
                         Statement::SetParameterList(pairs)
                     });
                 }
-                // v7.37.17 (17.6 sibling) — PG `SET CONSTRAINTS
-                // { ALL | <name>[, ...] } { DEFERRED | IMMEDIATE }`.
-                // pg_dump emits this to control the deferrability of
-                // FK / UNIQUE constraints across a bulk restore. SPG
-                // has no deferrable-constraint machinery today; the
-                // FK checker is strict-immediate. Accept-and-no-op
-                // for pg_dump round-trip compatibility.
+                // v7.37.17 (17.6 sibling) — PG `SET CONSTRAINTS { ALL | <name>[, ...] } { DEFERRED
+                // | IMMEDIATE }`. pg_dump emits this to control the deferrability of FK / UNIQUE
+                // constraints across a bulk restore. SPG has no deferrable-constraint machinery
+                // today; the FK checker is strict-immediate. Accept-and-no-op for pg_dump
+                // round-trip compatibility.
                 if matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("constraints"))
                 {
                     self.advance(); // CONSTRAINTS
-                    // v7.39 (round 288) — no longer a no-op: the trailing
-                    // DEFERRED / IMMEDIATE sets the transaction's timing.
-                    // v7.39 (round 308, V29) — and the names are kept.
-                    // They used to be skipped over on the way to the
-                    // DEFERRED keyword, so a named form silently behaved
-                    // as ALL: `SET CONSTRAINTS fk_a DEFERRED` deferred
-                    // every deferrable constraint in the transaction.
+                    // v7.39 (round 288) — no longer a no-op: the trailing DEFERRED / IMMEDIATE sets
+                    // the transaction's timing. v7.39 (round 308, V29) — and the names are kept.
+                    // They used to be skipped over on the way to the DEFERRED keyword, so a named
+                    // form silently behaved as ALL: `SET CONSTRAINTS fk_a DEFERRED` deferred every
+                    // deferrable constraint in the transaction.
                     let mut names: alloc::vec::Vec<alloc::string::String> =
                         alloc::vec::Vec::new();
                     if matches!(self.peek(), Token::All) {
@@ -3605,9 +3598,8 @@ impl Parser {
                     } else {
                         loop {
                             let mut n = self.expect_ident_like()?;
-                            // A schema-qualified name (`public.fk_a`)
-                            // identifies the same constraint; PG resolves
-                            // it by the trailing segment.
+                            // A schema-qualified name (`public.fk_a`) identifies the same
+                            // constraint; PG resolves it by the trailing segment.
                             while matches!(self.peek(), Token::Dot) {
                                 self.advance();
                                 n = self.expect_ident_like()?;
@@ -3687,13 +3679,11 @@ impl Parser {
                         local: set_local,
                     });
                 }
-                // v7.39 (round 430) — `SET @x = <expr> [, @y := <expr>]` is a
-                // MySQL USER-variable assignment: its own per-session
-                // namespace, an arbitrary expression on the right, and `:=`
-                // as a second spelling of `=`. It used to fall into the
-                // session-PARAMETER list below, whose values are literals and
-                // whose store nothing reads back under a `@` name — so the
-                // assignment reported success and vanished.
+                // v7.39 (round 430) — `SET @x = <expr> [, @y := <expr>]` is a MySQL USER-variable
+                // assignment: its own per-session namespace, an arbitrary expression on the right,
+                // and `:=` as a second spelling of `=`. It used to fall into the session-PARAMETER
+                // list below, whose values are literals and whose store nothing reads back under a
+                // `@` name — so the assignment reported success and vanished.
                 //
                 // A `@@`-prefixed LHS is a real engine setting and keeps the old path.
                 if matches!(self.peek(), Token::SessionVar(s) if !s.starts_with("@@")) {
@@ -3934,11 +3924,10 @@ impl Parser {
         })
     }
 
-    /// v7.39 (round 280) — `DROP STATISTICS [IF EXISTS] <name>`.
-    /// v7.39 (round 436) — the body of `DROP TABLE [IF EXISTS] a[, b] …`,
-    /// entered with the `TABLE` keyword still unconsumed. Extracted so
-    /// `DROP TEMPORARY TABLE` (MySQL) runs the identical grammar instead of
-    /// a second copy — the parser cannot rewind, so re-dispatch has to be a forward call.
+    /// v7.39 (round 280) — `DROP STATISTICS [IF EXISTS] <name>`. v7.39 (round 436) — the body of
+    /// `DROP TABLE [IF EXISTS] a[, b] …`, entered with the `TABLE` keyword still unconsumed.
+    /// Extracted so `DROP TEMPORARY TABLE` (MySQL) runs the identical grammar instead of a second
+    /// copy — the parser cannot rewind, so re-dispatch has to be a forward call.
     /// 9.0.0 — the trailing `CASCADE` / `RESTRICT` of a DROP. `true` for
     /// CASCADE; RESTRICT is PostgreSQL's default and reads the same as no keyword at all.
     fn consume_cascade_or_restrict(&mut self) -> bool {
@@ -3991,11 +3980,9 @@ impl Parser {
             Token::Ident(_) if self.at_ts_dictionary() => self.parse_create_ts_dict(),
             Token::Ident(s) if s == "aggregate" => self.parse_create_aggregate(false),
             Token::Default => self.parse_create_conversion(),
-            // v7.9.29 — `CREATE UNIQUE INDEX … [WHERE pred]`.
-            // The `UNIQUE` modifier turns a partial index into a
-            // partial-uniqueness invariant (only rows matching the
-            // WHERE predicate are checked for duplicates). mailrs
-            // K1 (3 hits: email_templates default, calendar_events
+            // v7.9.29 — `CREATE UNIQUE INDEX … [WHERE pred]`. The `UNIQUE` modifier turns a partial
+            // index into a partial-uniqueness invariant (only rows matching the WHERE predicate are
+            // checked for duplicates). mailrs K1 (3 hits: email_templates default, calendar_events
             // master, calendar_events instance).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("unique") => {
                 self.advance();
@@ -20522,8 +20509,10 @@ impl Parser {
                 // changed answers (`'a' COLLATE "C" < 'B'`), and only the engine knows
                 // the database's collation, so it decides whether the clause matters.
                 // A MySQL collation name does not exist on the PostgreSQL wire; the
-                // parser knows the wire, and the INSERT-time evaluator does not.
+                // parser knows the wire, and the INSERT-time evaluator does not; a stored
+                // expression a MySQL session made is read back with its MySQL name.
                 if !self.mysql_dialect
+                    && !self.stored_text
                     && (lc.ends_with("_ci")
                         || lc.ends_with("_cs")
                         || lc.ends_with("_bin")
@@ -23509,6 +23498,16 @@ fn maybe_not(expr: Expr, negated: bool) -> Expr {
 /// left to the shared table.
 impl Parser {
     fn binop_here(&self, tok: &Token) -> Option<(BinOp, u8)> {
+        if self.stored_text
+            && let Token::Ident(w) = tok
+        {
+            if w.eq_ignore_ascii_case("div") {
+                return Some((BinOp::IntDiv, 8));
+            }
+            if w.eq_ignore_ascii_case("xor") {
+                return Some((BinOp::LogicalXor, 2));
+            }
+        }
         if self.mysql_dialect {
             // v7.39 (round 353, M9) — `DIV` is MySQL's truncating integer
             // division (`5 DIV 2` is 2, `-7 DIV 2` is -3 — toward zero —

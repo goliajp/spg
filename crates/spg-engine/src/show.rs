@@ -30,10 +30,16 @@ impl Engine {
     /// v7.17.0 Phase 3.P0-59 — `SHOW CREATE TABLE <t>`. Synthesise a minimal MySQL-flavoured CREATE
     /// TABLE DDL from the catalog's TableSchema so mysqldump round-trips load against SPG without
     /// splitting init scripts.
-    pub(crate) fn exec_show_create_table(&self, name: &str) -> Result<QueryResult, EngineError> {
-        let t = self.active_catalog().get(name).ok_or_else(|| {
-            EngineError::Storage(StorageError::TableNotFound { name: name.into() })
+    pub(crate) fn exec_show_create_table(&self, written: &str) -> Result<QueryResult, EngineError> {
+        let t = self.active_catalog().get(written).ok_or_else(|| {
+            EngineError::Storage(StorageError::TableNotFound {
+                name: written.into(),
+            })
         })?;
+        // the name the table is stored under, which the DDL text spells; the result's first
+        // column echoes the statement's own spelling
+        let stored = String::from(spg_storage::shown_relname(&t.schema().name));
+        let name = stored.as_str();
         // MySQL's own rendering, defaults, secondary indexes and AUTO_INCREMENT
         // included: mysqldump round-trips a schema through this statement
         let cols: Vec<String> = t
@@ -196,12 +202,18 @@ impl Engine {
                 .clone()
                 .unwrap_or_else(|| alloc::format!("{name}_ibfk_{}", fk_i + 1));
             body.push_str(",\n  ");
+            // the parent as a client names it, not the key it is stored under
+            let parent = (self.active_catalog().listed_name(&fk.parent_table))
+                .unwrap_or_else(|| spg_sql::namespace::bare_of(&fk.parent_table));
             body.push_str(&alloc::format!(
-                "CONSTRAINT `{fk_name}` FOREIGN KEY ({}) REFERENCES `{}` ({})",
+                "CONSTRAINT `{fk_name}` FOREIGN KEY ({}) REFERENCES `{parent}` ({})",
                 local.join(", "),
-                fk.parent_table,
                 parent_cols.join(", ")
             ));
+        }
+        // the CHECK constraints after the foreign keys, by name, as MySQL 9.7 lists them
+        for (n, clause) in crate::mysql_expr_text::check_clauses(t, name)? {
+            body.push_str(&alloc::format!(",\n  CONSTRAINT `{n}` CHECK ({clause})"));
         }
         // v7.39 (round 358, M16) — the AUTO_INCREMENT table option, which is the next value the
         // table would hand out (MariaDB prints `AUTO_INCREMENT=3` after two rows). v7.39.2 — and
@@ -228,7 +240,7 @@ impl Engine {
             ColumnSchema::new("Create Table", DataType::Text, false),
         ];
         let rows = alloc::vec![Row::new(alloc::vec![
-            Value::text::<String>(name.into()),
+            Value::text::<String>(written.into()),
             Value::text(ddl),
         ])];
         Ok(QueryResult::Rows { columns, rows })
@@ -321,21 +333,18 @@ impl Engine {
                 "warning_count",
                 alloc::format!("{}", self.mysql_warning_count()),
             ),
-            // v7.40.11 — Connector/J reads this before EVERY statement,
-            // to decide whether the connection may be routed read-only,
-            // so an engine that does not answer it cannot run a single
-            // JDBC query (measured: `Unknown system variable
-            // 'transaction_read_only'` on a CREATE TABLE).
+            // v7.40.11 — Connector/J reads this before EVERY statement, to decide whether the
+            // connection may be routed read-only, so an engine that does not answer it cannot run a
+            // single JDBC query (measured: `Unknown system variable 'transaction_read_only'` on a
+            // CREATE TABLE).
             //
-            // The SESSION default, not the open transaction's mode. The
-            // two engines genuinely differ and this surface has to match
-            // the one it claims to be: measured, MySQL 9.7.2 answers 0
-            // inside `START TRANSACTION READ ONLY` and 1 after
-            // `SET SESSION transaction_read_only=1`, while PostgreSQL
+            // The SESSION default, not the open transaction's mode. The two engines genuinely
+            // differ and this surface has to match the one it claims to be: measured, MySQL 9.7.2
+            // answers 0 inside `START TRANSACTION READ ONLY` and 1 after `SET SESSION
+            // transaction_read_only=1`, while PostgreSQL
             // 18.6 answers `on` inside `BEGIN READ ONLY` and `off` after
-            // it commits. `transaction_read_only()` implements PG's
-            // reading and stays on the PG surface; MySQL's question is
-            // the one `default_read_only()` answers.
+            // it commits. `transaction_read_only()` implements PG's reading and stays on the PG
+            // surface; MySQL's question is the one `default_read_only()` answers.
             (
                 "transaction_read_only",
                 String::from(if self.default_read_only() {
@@ -345,11 +354,10 @@ impl Engine {
                 }),
             ),
         ];
-        // Live values must not be shadowed by a stale copy in the
-        // session map: `SET transaction_isolation` records a string
-        // there, and reporting it back would hide what the engine
-        // actually runs. `time_zone` and the character-set names are the
-        // other way round — the session's own value IS the answer.
+        // Live values must not be shadowed by a stale copy in the session map: `SET
+        // transaction_isolation` records a string there, and reporting it back would hide what the
+        // engine actually runs. `time_zone` and the character-set names are the other way round —
+        // the session's own value IS the answer.
         let live = |k: &str| {
             matches!(
                 k,
@@ -361,15 +369,12 @@ impl Engine {
         };
         let mut named: Vec<(&str, String)> = Vec::new();
         for &(k, v) in crate::mysql_vars::CONSTANT {
-            // v7.39 — a canonical name used to report its DEFAULT here
-            // forever, because the session-parameter loop below skips
-            // any name already in this table. So `SET sql_mode =
-            // 'NO_ZERO_DATE'` was honoured by `@@sql_mode` and ignored
-            // by `SHOW VARIABLES`, which went on naming the default —
-            // and the same held for every other canonical name,
-            // `SET NAMES` included. Measured on MySQL 9.7.2: after
-            // `SET sql_mode='NO_ZERO_DATE'` both surfaces answer
-            // `NO_ZERO_DATE`.
+            // v7.39 — a canonical name used to report its DEFAULT here forever, because the
+            // session-parameter loop below skips any name already in this table. So `SET sql_mode =
+            // 'NO_ZERO_DATE'` was honoured by `@@sql_mode` and ignored by `SHOW VARIABLES`, which
+            // went on naming the default — and the same held for every other canonical name, `SET
+            // NAMES` included. Measured on MySQL 9.7.2: after `SET sql_mode='NO_ZERO_DATE'` both
+            // surfaces answer `NO_ZERO_DATE`.
             let value = self
                 .sess()
                 .session_params
@@ -385,16 +390,14 @@ impl Engine {
             };
             named.push((k, value));
         }
-        // Session-set parameters surface here too — except PostgreSQL's,
-        // which MySQL would refuse to SET when a tool replays this listing:
-        // a dotted name (PostgreSQL's custom-GUC spelling) and a name only
-        // PostgreSQL's inventory knows. Both still answer on `SHOW`.
+        // Session-set parameters surface here too — except PostgreSQL's, which MySQL would refuse
+        // to SET when a tool replays this listing: a dotted name (PostgreSQL's custom-GUC spelling)
+        // and a name only PostgreSQL's inventory knows. Both still answer on `SHOW`.
         for (k, v) in &self.sess().session_params {
-            // Both PostgreSQL tables, because they are not the same
-            // list: `canonical_gucs` is what `SHOW` and `pg_settings`
-            // render, and `PG_GUC_CONTEXTS` is the fuller catalogue —
-            // `default_transaction_read_only` is only in the second, and
-            // asking one of them let it through.
+            // Both PostgreSQL tables, because they are not the same list: `canonical_gucs` is what
+            // `SHOW` and `pg_settings` render, and `PG_GUC_CONTEXTS` is the fuller catalogue —
+            // `default_transaction_read_only` is only in the second, and asking one of them let it
+            // through.
             let postgres_only = !crate::mysql_vars::shared_with_postgresql(k)
                 && (k.contains('.')
                     || crate::guc_catalog::guc_context(k).is_some()
@@ -405,9 +408,8 @@ impl Engine {
                 named.push((k.as_str(), v.clone()));
             }
         }
-        // MySQL 9.7.2 answers `SHOW VARIABLES` sorted by name — measured
-        // across all 655 of its rows — and a client that renders the
-        // listing shows it in whatever order it arrives.
+        // MySQL 9.7.2 answers `SHOW VARIABLES` sorted by name — measured across all 655 of its rows
+        // — and a client that renders the listing shows it in whatever order it arrives.
         named.sort_by(|a, b| a.0.cmp(b.0));
         let rows: Vec<Row<'static>> = named
             .into_iter()
@@ -416,9 +418,8 @@ impl Engine {
         QueryResult::Rows { columns, rows }
     }
 
-    /// r1067 — `SHOW VARIABLES LIKE 'pattern'`: the full listing
-    /// filtered by MySQL LIKE semantics on Variable_name (`%` any run,
-    /// `_` any one char, case-insensitive — MySQL system variable
+    /// r1067 — `SHOW VARIABLES LIKE 'pattern'`: the full listing filtered by MySQL LIKE semantics
+    /// on Variable_name (`%` any run, `_` any one char, case-insensitive — MySQL system variable
     /// names compare caselessly).
     pub(crate) fn exec_show_variables_like(&self, pattern: &str) -> QueryResult {
         let QueryResult::Rows { columns, rows } = self.exec_show_variables() else {
@@ -436,15 +437,12 @@ impl Engine {
 
     /// v7.17.0 Phase 3.P0-62 — `SHOW PROCESSLIST`.
     ///
-    /// v7.39 (round 317, V36) — the LIVE connections, read through the
-    /// same activity provider `spg_stat_activity` uses. It used to be a
-    /// single hardcoded row (`Id` 1, user "postgres", Info
-    /// "SHOW PROCESSLIST") no matter how many clients were attached, so
-    /// the one MySQL surface an operator reaches for to find a runaway
-    /// connection could never show one. Measured against MariaDB 11: `Id`
-    /// is the connection's own `CONNECTION_ID()`, an idle connection
-    /// reports Command `Sleep` with NULL `Info`, and a busy one reports
-    /// `Query` with the statement text.
+    /// v7.39 (round 317, V36) — the LIVE connections, read through the same activity provider
+    /// `spg_stat_activity` uses. It used to be a single hardcoded row (`Id` 1, user "postgres",
+    /// Info "SHOW PROCESSLIST") no matter how many clients were attached, so the one MySQL surface
+    /// an operator reaches for to find a runaway connection could never show one. Measured against
+    /// MariaDB 11: `Id` is the connection's own `CONNECTION_ID()`, an idle connection reports
+    /// Command `Sleep` with NULL `Info`, and a busy one reports `Query` with the statement text.
     ///
     /// A host with no provider registered (the embedded path, which has
     /// exactly one logical connection and no registry) keeps the single

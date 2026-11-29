@@ -667,6 +667,7 @@ mod e2e_mysql_case_mixed_round398;
 mod e2e_mysql_cast_round352;
 mod e2e_mysql_char_fn_round396;
 mod e2e_mysql_charset_fn_round377;
+mod e2e_mysql_check_clauses_920;
 mod e2e_mysql_check_names_920;
 mod e2e_mysql_clock;
 mod e2e_mysql_coercion_round351;
