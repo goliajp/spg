@@ -1579,12 +1579,11 @@ impl Parser {
     }
 
     /// 9.2.0 — the rest of one ALTER TABLE subaction: up to the comma
-    /// that starts the next one, or the statement's end. A comma inside
-    /// parentheses is the subaction's own (`SET (fillfactor = 70,
-    /// autovacuum_enabled = off)`). A subaction SPG accepts without effect
-    /// used to consume to the statement's end, and every subaction after
-    /// it went with it: `ALTER TABLE t ALTER COLUMN v SET STATISTICS 100,
-    /// ADD COLUMN x int` answered success and added no column.
+    /// that starts the next one, or the statement's end. A comma inside parentheses is the
+    /// subaction's own (`SET (fillfactor = 70, autovacuum_enabled = off)`). A subaction SPG accepts
+    /// without effect used to consume to the statement's end, and every subaction after it went
+    /// with it: `ALTER TABLE t ALTER COLUMN v SET STATISTICS 100, ADD COLUMN x int` answered
+    /// success and added no column.
     fn consume_subaction(&mut self) {
         let mut depth = 0usize;
         loop {
@@ -1609,9 +1608,8 @@ impl Parser {
     }
 
     /// v7.22 (round-13 T2) — consume to the statement boundary like
-    /// `consume_until_statement_boundary`, but pick out the sequence
-    /// name on the way: either `SEQUENCE NAME <ident>` (identity
-    /// columns) or the first string literal (`nextval('<seq>')`).
+    /// `consume_until_statement_boundary`, but pick out the sequence name on the way: either
+    /// `SEQUENCE NAME <ident>` (identity columns) or the first string literal (`nextval('<seq>')`).
     /// Schema qualifiers and `::regclass` casts are stripped.
     fn scan_sequence_name_until_boundary(&mut self) -> Option<String> {
         let mut seq: Option<String> = None;
@@ -1731,13 +1729,11 @@ impl Parser {
     }
 
     /// 9.0.0 (C9) — a RELATION name, which keeps its schema as part of its
-    /// key ([`crate::namespace`]); [`Parser::expect_ident_like`] drops it.
-    /// `public` and the catalog schemas key by the bare name, a MySQL
-    /// qualifier names a database and is dropped, and `db.schema.rel`
-    /// keeps the schema. 9.2.0 — a written `public.t` comes back as
-    /// `public\0t` (and `pg_catalog.t`, `information_schema.t` alike),
-    /// which no relation is stored under: the engine binds a statement's
-    /// names before it runs, a written schema exactly.
+    /// key ([`crate::namespace`]); [`Parser::expect_ident_like`] drops it. `public` and the catalog
+    /// schemas key by the bare name, a MySQL qualifier names a database and is dropped, and
+    /// `db.schema.rel` keeps the schema. 9.2.0 — a written `public.t` comes back as `public\0t`
+    /// (and `pg_catalog.t`, `information_schema.t` alike), which no relation is stored under: the
+    /// engine binds a statement's names before it runs, a written schema exactly.
     fn expect_relation_name(&mut self) -> Result<String, ParseError> {
         Ok(match self.relation_parts()? {
             (Some(s), name) => crate::namespace::written_relation_key(&s, &name),
@@ -1873,11 +1869,10 @@ impl Parser {
                     action: crate::ast::OwnedAction::Reassign(to),
                 });
             }
-            // v7.39 (round 696) — SECURITY LABEL. PG18 refuses it
-            // unconditionally with `no security label providers have been
-            // loaded`, whatever object it names, because none is loaded.
-            // SPG has none either; accepting it told the caller a label had
-            // been applied when nothing anywhere records one.
+            // v7.39 (round 696) — SECURITY LABEL. PG18 refuses it unconditionally with `no security
+            // label providers have been loaded`, whatever object it names, because none is loaded.
+            // SPG has none either; accepting it told the caller a label had been applied when
+            // nothing anywhere records one.
             if lc == "security" {
                 self.consume_until_statement_boundary();
                 return Ok(Statement::ValidateOnly {
@@ -1906,10 +1901,9 @@ impl Parser {
         }
         match self.peek() {
             Token::Select => self.parse_select_stmt(),
-            // v7.37.17 (17.6 siblings) — a statement opening with a
-            // parenthesized query group: `(SELECT … UNION …)
-            // INTERSECT …`. parse_bare_select's group arm consumes
-            // the parens; the select parser handles the outer chain and tail.
+            // v7.37.17 (17.6 siblings) — a statement opening with a parenthesized query group:
+            // `(SELECT … UNION …) INTERSECT …`. parse_bare_select's group arm consumes the parens;
+            // the select parser handles the outer chain and tail.
             Token::LParen
                 if matches!(
                     self.tokens.get(self.pos + 1),
@@ -2426,10 +2420,9 @@ impl Parser {
                     // v7.17.0 Phase 3.P0-60 — INDEX is a reserved
                     // keyword too; let SHOW INDEX FROM parse.
                     Token::Index => "index".to_string(),
-                    // v7.37.17 (17.6 sibling) — SHOW ALL. ALL is
-                    // reserved (used in aggregate function calls);
-                    // recognise it here so the parser dispatches
-                    // to ShowParameter("all") — the engine returns the curated parameter inventory.
+                    // v7.37.17 (17.6 sibling) — SHOW ALL. ALL is reserved (used in aggregate
+                    // function calls); recognise it here so the parser dispatches to
+                    // ShowParameter("all") — the engine returns the curated parameter inventory.
                     Token::All => "all".to_string(),
                     // v7.38.18 (C12) — `SHOW COUNT(*) WARNINGS`, MySQL's
                     // spelling for the size of the diagnostics area.
@@ -13170,6 +13163,7 @@ impl Parser {
                         deferrable: col.constraint_deferrable,
                         initially_deferred: col.constraint_initially_deferred,
                         prefix_lengths: Vec::new(),
+                        descending: Vec::new(),
                     });
                 }
                 for (name, expr) in &col.constraint_names.checks {
@@ -13496,6 +13490,7 @@ impl Parser {
         self.advance();
         let mut cols: Vec<String> = Vec::new();
         let mut prefix_lengths: Vec<Option<u32>> = Vec::new();
+        let mut descending: Vec<bool> = Vec::new();
         while let Token::Ident(s) | Token::QuotedIdent(s) = self.peek().clone() {
             self.advance();
             cols.push(s);
@@ -13526,12 +13521,7 @@ impl Parser {
                 }
             }
             prefix_lengths.push(prefix);
-            // Skip optional ASC / DESC.
-            if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("asc") || s.eq_ignore_ascii_case("desc"))
-                || matches!(self.peek(), Token::Asc | Token::Desc)
-            {
-                self.advance();
-            }
+            descending.push(self.key_part_descending());
             if matches!(self.peek(), Token::Comma) {
                 self.advance();
                 continue;
@@ -13549,6 +13539,12 @@ impl Parser {
         if cols.is_empty() {
             return Ok(None);
         }
+        if !descending.contains(&true) {
+            descending.clear();
+        }
+        if prefix_lengths.iter().all(Option::is_none) {
+            prefix_lengths.clear();
+        }
         if is_unique {
             // Carry the captured idx_name on UNIQUE too so future
             // engine work can name the underlying BTree
@@ -13565,6 +13561,7 @@ impl Parser {
                 deferrable: false,
                 initially_deferred: false,
                 prefix_lengths,
+                descending,
             }))
         } else if is_fulltext {
             // v7.17.0 Phase 2.2 — MySQL `FULLTEXT KEY` now
@@ -13587,6 +13584,7 @@ impl Parser {
                 name: idx_name,
                 columns: cols,
                 prefix_lengths,
+                descending,
             }))
         }
     }
@@ -13859,9 +13857,10 @@ impl Parser {
                 deferrable: false,
                 initially_deferred: false,
                 prefix_lengths: Vec::new(),
+                descending: Vec::new(),
             });
         }
-        let (columns, prefix_lengths) = self.parse_key_part_list("UNIQUE")?;
+        let (columns, prefix_lengths, descending) = self.parse_key_part_list("UNIQUE")?;
         let include = self.parse_key_include()?;
         let (deferrable, initially_deferred) = self.consume_deferrable_clauses_timed()?;
         Ok(crate::ast::TableConstraint::Unique {
@@ -13873,6 +13872,7 @@ impl Parser {
             deferrable,
             initially_deferred,
             prefix_lengths,
+            descending,
         })
     }
 

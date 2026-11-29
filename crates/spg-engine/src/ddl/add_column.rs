@@ -277,12 +277,11 @@ impl Engine {
 /// `ADD COLUMN id bigserial PRIMARY KEY`, `ADD COLUMN k int UNIQUE`: the table constraint on that one column, which was once dropped with no index.
 fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
     use spg_sql::ast::TableConstraint as C;
-    let columns = alloc::vec![column.name.clone()];
     if column.is_primary_key {
         Some(C::PrimaryKey {
             include: Vec::new(),
             name: column.constraint_names.primary_key.clone(),
-            columns,
+            columns: alloc::vec![column.name.clone()],
             deferrable: column.constraint_deferrable,
             initially_deferred: column.constraint_initially_deferred,
             using_index: None,
@@ -291,11 +290,12 @@ fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
         Some(C::Unique {
             include: Vec::new(),
             name: column.constraint_names.unique.clone(),
-            columns,
+            columns: alloc::vec![column.name.clone()],
             nulls_not_distinct: column.unique_nulls_not_distinct,
             deferrable: column.constraint_deferrable,
             initially_deferred: column.constraint_initially_deferred,
             prefix_lengths: Vec::new(),
+            descending: Vec::new(),
             using_index: None,
         })
     } else {

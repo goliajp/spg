@@ -8,15 +8,15 @@ use alloc::vec::Vec;
 use super::{ParseError, Parser};
 use crate::lexer::Token;
 
+/// A key's columns, prefix lengths and `DESC` flags.
+type KeyParts = (Vec<String>, Vec<Option<u32>>, Vec<bool>);
+
 impl Parser {
-    /// The key's columns and, under MySQL, each one's prefix length (empty
-    /// when none has one).
-    pub(super) fn parse_key_part_list(
-        &mut self,
-        ctx: &str,
-    ) -> Result<(Vec<String>, Vec<Option<u32>>), ParseError> {
+    /// The key's columns and, under MySQL, each one's prefix length and
+    /// `DESC` (each list empty when no column has one).
+    pub(super) fn parse_key_part_list(&mut self, ctx: &str) -> Result<KeyParts, ParseError> {
         if !self.mysql_dialect {
-            return Ok((self.parse_paren_ident_list(ctx)?, Vec::new()));
+            return Ok((self.parse_paren_ident_list(ctx)?, Vec::new(), Vec::new()));
         }
         if !matches!(self.peek(), Token::LParen) {
             return Err(self.err(alloc::format!(
@@ -25,10 +25,11 @@ impl Parser {
             )));
         }
         self.advance();
-        let (mut columns, mut prefixes) = (Vec::new(), Vec::new());
+        let (mut columns, mut prefixes, mut descending) = (Vec::new(), Vec::new(), Vec::new());
         loop {
             columns.push(self.expect_ident_like()?);
             prefixes.push(self.key_part_prefix()?);
+            descending.push(self.key_part_descending());
             match self.advance() {
                 Token::Comma => {}
                 Token::RParen => break,
@@ -42,7 +43,23 @@ impl Parser {
         if prefixes.iter().all(Option::is_none) {
             prefixes.clear();
         }
-        Ok((columns, prefixes))
+        if !descending.contains(&true) {
+            descending.clear();
+        }
+        Ok((columns, prefixes, descending))
+    }
+
+    /// An `ASC` or `DESC` after a key part, consumed; whether it was `DESC`.
+    pub(super) fn key_part_descending(&mut self) -> bool {
+        let desc = match self.peek() {
+            Token::Desc => true,
+            Token::Asc => false,
+            Token::Ident(s) if s.eq_ignore_ascii_case("desc") => true,
+            Token::Ident(s) if s.eq_ignore_ascii_case("asc") => false,
+            _ => return false,
+        };
+        self.advance();
+        desc
     }
 
     fn key_part_prefix(&mut self) -> Result<Option<u32>, ParseError> {

@@ -1510,15 +1510,16 @@ impl Engine {
         if let Some(key) = prefixed_unique::prefixed(&tc) {
             return self.add_mysql_key(tbl, key, true);
         }
-        // a KEY over several columns is the index CREATE INDEX builds over them
+        // a KEY over several columns, or with a DESC, is the index CREATE INDEX builds
         if let spg_sql::ast::TableConstraint::Index {
             name,
             columns,
             prefix_lengths,
+            descending,
         } = &tc
-            && columns.len() > 1
+            && (columns.len() > 1 || descending.contains(&true))
         {
-            return self.add_mysql_key(tbl, (name, columns, prefix_lengths), false);
+            return self.add_mysql_key(tbl, (name, columns, prefix_lengths, descending), false);
         }
         // PRIMARY KEY / UNIQUE install a key and its B-tree; CHECK a predicate
         let mysql = self.sess().speaks_mysql;
@@ -1858,6 +1859,7 @@ impl Engine {
                 name,
                 columns,
                 prefix_lengths,
+                ..
             } => {
                 // mysqldump's `ADD KEY (cols)`: a B-tree on the leading column
                 // as MariaDB: a second index on an indexed column is built, a name
@@ -3626,10 +3628,9 @@ impl Engine {
                         continue;
                     }
                     // 9.0.0 — the WHOLE definition. This rebuilt an index
-                    // from its leading column alone, so the copy of
-                    // `(lower(a), b) WHERE b > 0 USING gin (doc jsonb_path_ops)`
-                    // was a plain B-tree on `a`: a different index, and a
-                    // different uniqueness rule when it was unique.
+                    // from its leading column alone, so the copy of `(lower(a), b) WHERE b > 0
+                    // USING gin (doc jsonb_path_ops)` was a plain B-tree on `a`: a different index,
+                    // and a different uniqueness rule when it was unique.
                     let mut stmt = crate::index_def::create_index_statement_of(
                         idx,
                         src_schema,
@@ -3746,12 +3747,10 @@ impl Engine {
         // whether each key references this table, and then whether it named no columns
         let mut own_refs: Vec<Option<bool>> = Vec::with_capacity(foreign_keys.len());
         for fk in foreign_keys {
-            // v7.14.0 — when SET FOREIGN_KEY_CHECKS=0 is in effect
-            // (mysqldump preamble + bulk imports), defer FK
-            // resolution if the parent table isn't in the catalog
-            // yet. The FK is queued and resolved when checks flip
-            // back on. Self-references stay in-band (the parent is
-            // the same as the child we're building).
+            // v7.14.0 — when SET FOREIGN_KEY_CHECKS=0 is in effect (mysqldump preamble + bulk
+            // imports), defer FK resolution if the parent table isn't in the catalog yet. The FK is
+            // queued and resolved when checks flip back on. Self-references stay in-band (the
+            // parent is the same as the child we're building).
             let needs_parent = !fk.parent_table.eq_ignore_ascii_case(table_name);
             if !self.sess().foreign_key_checks
                 && needs_parent
@@ -3782,9 +3781,8 @@ impl Engine {
         schema.owner = Some(alloc::string::String::from(self.current_role()));
         schema.acl = self.initial_acl_for(b'r', table_name);
         schema.foreign_keys = fks;
-        // v7.9.19 — translate AST table_constraints to storage
-        // UniquenessConstraints (column name → position) so the
-        // INSERT enforcement helper sees positions directly.
+        // v7.9.19 — translate AST table_constraints to storage UniquenessConstraints (column name →
+        // position) so the INSERT enforcement helper sees positions directly.
         let mut uc_storage: Vec<spg_storage::UniquenessConstraint> = Vec::new();
         // v7.39 (read01 round 48) — the AST has carried `name` all along;
         // the schema now keeps it instead of dropping it on the floor.
@@ -3813,17 +3811,15 @@ impl Engine {
                     nulls_not_distinct,
                     deferrable,
                     initially_deferred,
-                    prefix_lengths,
                     ..
                 } => {
-                    // v7.40.0 — a UNIQUE key with a MySQL prefix is a
-                    // DIFFERENT constraint: MySQL rejects two rows that
-                    // share the first n characters, and a full-column
-                    // unique would accept them. It is enforced as a
-                    // unique EXPRESSION index over `left(col, n)`,
-                    // which is exactly that rule, and installed below
-                    // rather than here — so this entry is skipped.
-                    if prefix_lengths.iter().any(Option::is_some) {
+                    // v7.40.0 — a UNIQUE key with a MySQL prefix is a DIFFERENT constraint: MySQL
+                    // rejects two rows that share the first n characters, and a full-column unique
+                    // would accept them. It is enforced as a unique EXPRESSION index over
+                    // `left(col, n)`, which is exactly that rule, and installed below rather than
+                    // here — so this entry is skipped. So is one with a DESC part, which an index
+                    // keeps and a constraint does not.
+                    if prefixed_unique::prefixed(tc).is_some() {
                         continue;
                     }
                     (
@@ -3865,10 +3861,9 @@ impl Engine {
                     )?);
                     continue;
                 }
-                // v7.15.0 — plain `KEY (cols)` from MySQL inline
-                // is NOT a uniqueness constraint; skip the UC
-                // build path entirely. The BTree index lands in
-                // the post-create loop below alongside the PK/UQ implicit indexes.
+                // v7.15.0 — plain `KEY (cols)` from MySQL inline is NOT a uniqueness constraint;
+                // skip the UC build path entirely. The BTree index lands in the post-create loop
+                // below alongside the PK/UQ implicit indexes.
                 spg_sql::ast::TableConstraint::Index { .. } => continue,
                 // v7.17.0 Phase 2.2 — MySQL FULLTEXT KEY is not
                 // a uniqueness constraint either; its GIN gets built in the post-create loop below.
@@ -3933,14 +3928,13 @@ impl Engine {
         Ok(schema)
     }
 
-    /// Install the implicit BTree / fulltext-GIN indexes a freshly-created
-    /// table needs: one per inline PRIMARY KEY column, plus one per
-    /// v7.39 (round 215) — build a range-overlap index for every EXCLUDE
-    /// constraint whose `&&` element sits on an integer-keyable range column
-    /// (int4/int8/date/ts/tstz range). Turns the O(n) enforcement scan into an
-    /// O(log n) predecessor+successor probe. Idempotent — safe to call again
-    /// after ALTER or on catalog load. Constraints the index can't cover
-    /// (numrange, `@>`/`<@`/geometry operators) simply get no index and keep the correct O(n) scan.
+    /// Install the implicit BTree / fulltext-GIN indexes a freshly-created table needs: one per
+    /// inline PRIMARY KEY column, plus one per v7.39 (round 215) — build a range-overlap index for
+    /// every EXCLUDE constraint whose `&&` element sits on an integer-keyable range column
+    /// (int4/int8/date/ts/tstz range). Turns the O(n) enforcement scan into an O(log n)
+    /// predecessor+successor probe. Idempotent — safe to call again after ALTER or on catalog load.
+    /// Constraints the index can't cover (numrange, `@>`/`<@`/geometry operators) simply get no
+    /// index and keep the correct O(n) scan.
     pub(crate) fn install_excl_range_indexes(&mut self, table_name: &str) {
         let Some(table) = self.active_catalog_mut().get_mut(table_name) else {
             return;
@@ -4004,9 +3998,8 @@ impl Engine {
         inline_pk_columns: &[String],
         table_constraints: &[spg_sql::ast::TableConstraint],
     ) -> Result<(), EngineError> {
-        // v7.9.13 — implicit BTree per inline PK column +
-        // v7.9.19 — implicit BTree on the leading column of every
-        // table-level PRIMARY KEY / UNIQUE constraint.
+        // v7.9.13 — implicit BTree per inline PK column + v7.9.19 — implicit BTree on the leading
+        // column of every table-level PRIMARY KEY / UNIQUE constraint.
         let table = self
             .active_catalog_mut()
             .get_mut(table_name)
@@ -4027,20 +4020,18 @@ impl Engine {
                 }
                 inline_lead_added = Some(idx_name);
             } else if inline_pk_columns.len() >= 2 {
-                // v7.39.13 — a probe index for a non-leading key column.
-                // The lead one becomes the composite below and IS the
-                // constraint's index; these exist so a probe that does
+                // v7.39.13 — a probe index for a non-leading key column. The lead one becomes the
+                // composite below and IS the constraint's index; these exist so a probe that does
                 // not start at the key's front still has a B-tree.
                 if let Some(ix) = table.indices_mut().iter_mut().find(|i| i.name == idx_name) {
                     ix.constraint_internal = true;
                 }
             }
         }
-        // v7.38.1 (L12) — a multi-column PRIMARY KEY's leading index
-        // becomes a REAL composite B-tree over the whole key, exactly
-        // like PG's one `t_pkey` index. The k≥1 per-column B-trees
-        // stay: they serve probes on non-leading columns, which a
-        // composite cannot (a prefix must start at the front).
+        // v7.38.1 (L12) — a multi-column PRIMARY KEY's leading index becomes a REAL composite
+        // B-tree over the whole key, exactly like PG's one `t_pkey` index. The k≥1 per-column
+        // B-trees stay: they serve probes on non-leading columns, which a composite cannot (a
+        // prefix must start at the front).
         if inline_pk_columns.len() >= 2
             && let Some(lead_name) = inline_lead_added
         {
@@ -4065,10 +4056,9 @@ impl Engine {
             }
         }
         for (i, tc) in table_constraints.iter().enumerate() {
-            // v7.17.0 Phase 2.2 — FULLTEXT KEY lands a real
-            // tsvector-GIN per declared column instead of the
-            // BTree the PK / UQ / KEY paths build. Branch early
-            // so the BTree loop never sees the FULLTEXT shape.
+            // v7.17.0 Phase 2.2 — FULLTEXT KEY lands a real tsvector-GIN per declared column
+            // instead of the BTree the PK / UQ / KEY paths build. Branch early so the BTree loop
+            // never sees the FULLTEXT shape.
             if let spg_sql::ast::TableConstraint::FulltextIndex { name, columns } = tc {
                 for (k, col) in columns.iter().enumerate() {
                     let already = table.indices().iter().any(|idx| {
@@ -4091,9 +4081,8 @@ impl Engine {
                 }
                 continue;
             }
-            // v7.15.0 — plain KEY/INDEX rides this same loop so
-            // the implicit BTree gets built. It carries its own
-            // user-supplied name; PK/UQ still synthesise.
+            // v7.15.0 — plain KEY/INDEX rides this same loop so the implicit BTree gets built. It
+            // carries its own user-supplied name; PK/UQ still synthesise.
             let (suffix, names, explicit_name): (&str, &Vec<String>, Option<&String>) = match tc {
                 spg_sql::ast::TableConstraint::PrimaryKey { columns, .. } => {
                     ("pkey", columns, None)
@@ -4111,9 +4100,8 @@ impl Engine {
                 // Phase 0 (O(n)-scan enforcement); a real GiST index is a later perf phase.
                 spg_sql::ast::TableConstraint::Exclude { .. } => continue,
             };
-            // a composite key builds one BTree per key column, as the inline
-            // PK loop above does: on its leading column alone (TPC-C's
-            // warehouse id) every lookup scanned the whole table
+            // a composite key builds one BTree per key column, as the inline PK loop above does: on
+            // its leading column alone (TPC-C's warehouse id) every lookup scanned the whole table
             let mut lead_added: Option<alloc::string::String> = None;
             for (k, col_name) in names.iter().enumerate() {
                 // a declared index is built even over a column that has one
@@ -4150,6 +4138,14 @@ impl Engine {
                 {
                     ix.prefix_len = declared_prefix;
                 }
+                // and the leading column's DESC, which the merge below keeps
+                if let spg_sql::ast::TableConstraint::Index { descending, .. } = tc
+                    && k == 0
+                    && descending.first() == Some(&true)
+                    && let Some(ix) = table.indices_mut().iter_mut().find(|i| i.name == idx_name)
+                {
+                    ix.descending = true;
+                }
                 if k == 0 {
                     // a KEY's index is its own, not a constraint's
                     if let Some(ix) = table.indices_mut().iter_mut().find(|i| i.name == idx_name)
@@ -4166,9 +4162,8 @@ impl Engine {
                     }
                 }
             }
-            // v7.38.1 (L12) — same upgrade as the inline-PK path: the
-            // leading index of a composite PK / UNIQUE / KEY becomes a
-            // real multi-column B-tree over the whole declared tuple.
+            // v7.38.1 (L12) — same upgrade as the inline-PK path: the leading index of a composite
+            // PK / UNIQUE / KEY becomes a real multi-column B-tree over the whole declared tuple.
             if names.len() >= 2
                 && let Some(lead_name) = lead_added
             {
@@ -4187,9 +4182,20 @@ impl Engine {
                     if let Some(idx) = table.indices_mut().iter_mut().find(|i| i.name == lead_name)
                     {
                         idx.extra_column_positions = extras;
-                        if let spg_sql::ast::TableConstraint::Index { prefix_lengths, .. } = tc {
+                        if let spg_sql::ast::TableConstraint::Index {
+                            prefix_lengths,
+                            descending,
+                            ..
+                        } = tc
+                        {
                             idx.extra_prefix_lens =
                                 prefix_lengths.get(1..).unwrap_or_default().to_vec();
+                            idx.extra_orders = (1..names.len())
+                                .map(|k| spg_storage::KeyOrder {
+                                    descending: descending.get(k).copied().unwrap_or(false),
+                                    nulls_first: None,
+                                })
+                                .collect();
                         }
                     }
                     table
@@ -4322,9 +4328,8 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.check_drop_role(None)?;
         // 9.2.0 — every name is looked up before any is checked for what
-        // depends on it, and nothing is dropped unless all of them can be:
-        // PG 18.6 answers `DROP ROLE pg_monitor, nosuchrole` with the
-        // missing role, not the pinned one.
+        // depends on it, and nothing is dropped unless all of them can be: PG 18.6 answers `DROP
+        // ROLE pg_monitor, nosuchrole` with the missing role, not the pinned one.
         let mut doomed: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
         for spec in names {
             let name = match spec {
@@ -4562,11 +4567,10 @@ impl Engine {
         })
     }
 
-    // v7.39 (round 139) — CREATE RULE (query-rewrite rules). Phase 1 supports
-    // ON {INSERT|UPDATE|DELETE} TO table [WHERE cond] DO [ALSO|INSTEAD]
-    // {NOTHING | command}. ON SELECT rules are PG's view mechanism; use CREATE
-    // VIEW instead. The WHEN/commands are deparsed to text and re-parsed at DML
-    // rewrite time, mirroring how triggers carry their WHEN predicate.
+    // v7.39 (round 139) — CREATE RULE (query-rewrite rules). Phase 1 supports ON
+    // {INSERT|UPDATE|DELETE} TO table [WHERE cond] DO [ALSO|INSTEAD] {NOTHING | command}. ON SELECT
+    // rules are PG's view mechanism; use CREATE VIEW instead. The WHEN/commands are deparsed to
+    // text and re-parsed at DML rewrite time, mirroring how triggers carry their WHEN predicate.
     pub(crate) fn exec_create_rule(
         &mut self,
         s: spg_sql::ast::CreateRuleStatement,
@@ -4628,9 +4632,8 @@ impl Engine {
         })
     }
 
-    /// v7.17.0 — `CREATE SEQUENCE` engine path. Resolves
-    /// `min_value` / `max_value` / `start` against PG defaults
-    /// when omitted, then installs the SequenceDef in the catalog.
+    /// v7.17.0 — `CREATE SEQUENCE` engine path. Resolves `min_value` / `max_value` / `start`
+    /// against PG defaults when omitted, then installs the SequenceDef in the catalog.
     pub(crate) fn exec_create_sequence(
         &mut self,
         s: spg_sql::ast::CreateSequenceStatement,
@@ -4638,12 +4641,11 @@ impl Engine {
         self.ensure_schema_exists(&s.name)?;
         let mut s = s;
         s.name = self.creation_key(&s.name, s.name_qualified || s.temporary)?;
-        // v7.39 (round 469) — a TEMPORARY sequence lives in the calling
-        // session's namespace, exactly as round 436 put temporary tables
-        // there. Until this round the keyword parsed and was dropped, so
-        // the sequence was permanent: another connection saw it in
-        // pg_class and could call nextval() on it. Measured against PG18,
-        // where a second session sees nothing and errors on use.
+        // v7.39 (round 469) — a TEMPORARY sequence lives in the calling session's namespace,
+        // exactly as round 436 put temporary tables there. Until this round the keyword parsed and
+        // was dropped, so the sequence was permanent: another connection saw it in pg_class and
+        // could call nextval() on it. Measured against PG18, where a second session sees nothing
+        // and errors on use.
         if s.temporary {
             let logical = self.temp_logical(&s.name, s.name_qualified)?;
             let mut inner = s;
@@ -4668,9 +4670,8 @@ impl Engine {
             crate::sequence_def::sequence_def(s.name.clone(), dt, s.options.clone(), owner)?;
         def.unlogged = s.unlogged;
         def.acl = self.initial_acl_for(b'S', &s.name);
-        // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE. The
-        // storage call swallows the collision when the flag is set, so
-        // detect it here before handing over.
+        // v7.39 (read01 round 46) — PG's IF NOT EXISTS skip NOTICE. The storage call swallows the
+        // collision when the flag is set, so detect it here before handing over.
         if s.if_not_exists && self.active_catalog().has_sequence(&s.name) {
             self.notice(alloc::format!(
                 "relation \"{}\" already exists, skipping",
@@ -4775,9 +4776,8 @@ impl Engine {
         self.ensure_schema_exists(&s.name)?;
         let mut s = s;
         s.name = self.creation_key(&s.name, s.name_qualified || s.temporary)?;
-        // v7.39.2 — a name twice in the view's own column list. Both
-        // engines refuse it; SPG built the view and every reference to
-        // the name after that was ambiguous.
+        // v7.39.2 — a name twice in the view's own column list. Both engines refuse it; SPG built
+        // the view and every reference to the name after that was ambiguous.
         if let Some(dup) = first_duplicate(
             s.columns.iter().map(alloc::string::String::as_str),
             self.sess().speaks_mysql,

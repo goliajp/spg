@@ -12,17 +12,27 @@ use spg_sql::ast::{CreateIndexStatement, IndexColumnOrder, IndexMethod, TableCon
 
 use crate::{Engine, EngineError};
 
-/// The columns and prefixes of a UNIQUE key that has a prefix.
-pub(super) fn prefixed(
-    tc: &TableConstraint,
-) -> Option<(&Option<String>, &[String], &[Option<u32>])> {
+/// A key's name, columns, prefixes and DESC flags.
+pub(super) type Key<'a> = (
+    &'a Option<String>,
+    &'a [String],
+    &'a [Option<u32>],
+    &'a [bool],
+);
+
+/// A UNIQUE key that has a prefix or a DESC part, which a unique index keeps
+/// and a uniqueness constraint does not.
+pub(super) fn prefixed(tc: &TableConstraint) -> Option<Key<'_>> {
     match tc {
         TableConstraint::Unique {
             name,
             columns,
             prefix_lengths,
+            descending,
             ..
-        } if prefix_lengths.iter().any(Option::is_some) => Some((name, columns, prefix_lengths)),
+        } if prefix_lengths.iter().any(Option::is_some) || descending.contains(&true) => {
+            Some((name, columns, prefix_lengths, descending))
+        }
         _ => None,
     }
 }
@@ -47,7 +57,7 @@ impl Engine {
     pub(super) fn add_mysql_key(
         &mut self,
         table: &str,
-        (name, columns, prefixes): (&Option<String>, &[String], &[Option<u32>]),
+        (name, columns, prefixes, descending): Key<'_>,
         unique: bool,
     ) -> Result<(), EngineError> {
         let mysql = self.sess().speaks_mysql;
@@ -63,10 +73,14 @@ impl Engine {
             }
         };
         let extra = columns.len() - 1;
+        let order = |k: usize| IndexColumnOrder {
+            descending: descending.get(k).copied().unwrap_or(false),
+            nulls_first: None,
+        };
         let stmt = CreateIndexStatement {
             name,
             concurrently: false,
-            key_order: IndexColumnOrder::default(),
+            key_order: order(0),
             key_collation: None,
             table: String::from(table),
             table_qualified: true,
@@ -79,7 +93,7 @@ impl Engine {
             partial_predicate: None,
             expression: None,
             extra_columns: columns[1..].to_vec(),
-            extra_orders: alloc::vec![IndexColumnOrder::default(); extra],
+            extra_orders: (1..=extra).map(order).collect(),
             extra_expressions: alloc::vec![None; extra],
             extra_collations: alloc::vec![None; extra],
             extra_opclasses: alloc::vec![None; extra],

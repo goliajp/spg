@@ -2253,10 +2253,9 @@ pub struct CreateTriggerStatement {
     /// `FOR EACH ROW` vs `FOR EACH STATEMENT`. v7.12.4 ships
     /// only `Row`; `Statement` parses but the executor refuses.
     pub for_each: TriggerForEach,
-    /// Name of the function to invoke. The function must exist at
-    /// CREATE TRIGGER time — PG18-measured (round 753): PG refuses a
-    /// forward reference (`function no_such_fn() does not exist`), so
-    /// requiring it IS the PG behaviour (the old note claimed the opposite).
+    /// Name of the function to invoke. The function must exist at CREATE TRIGGER time —
+    /// PG18-measured (round 753): PG refuses a forward reference (`function no_such_fn() does not
+    /// exist`), so requiring it IS the PG behaviour (the old note claimed the opposite).
     pub function: String,
     /// `UPDATE OF col, col, …` column-list filter (mailrs round-5 G7). Non-empty only when the
     /// events list contains UPDATE and the user wrote the column-list filter. PG fires the trigger
@@ -2318,11 +2317,10 @@ pub enum TriggerForEach {
 
 /// v7.39 (round 537) — a `CREATE INDEX` key column's ordering clause.
 ///
-/// SPG's index does not scan in a direction, but `indexdef` reproduces
-/// the DDL and dropping this made `(a DESC NULLS LAST)` read back as
-/// `(a)`. `nulls_first` is `None` when the statement did not say, in
-/// which case PG's default applies — LAST for ascending, FIRST for
-/// descending, and neither is rendered.
+/// SPG's index does not scan in a direction, but `indexdef` reproduces the DDL and dropping this
+/// made `(a DESC NULLS LAST)` read back as `(a)`. `nulls_first` is `None` when the statement did
+/// not say, in which case PG's default applies — LAST for ascending, FIRST for descending, and
+/// neither is rendered.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IndexColumnOrder {
     pub descending: bool,
@@ -2332,19 +2330,17 @@ pub struct IndexColumnOrder {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateIndexStatement {
     pub name: String,
-    /// `CREATE INDEX CONCURRENTLY`. SPG builds indexes synchronously
-    /// either way, so this changes nothing about how the index is made
-    /// — it is carried because PG refuses the CONCURRENTLY form inside
-    /// a transaction block and accepts the plain one, and the engine
-    /// cannot tell them apart without it.
+    /// `CREATE INDEX CONCURRENTLY`. SPG builds indexes synchronously either way, so this changes
+    /// nothing about how the index is made — it is carried because PG refuses the CONCURRENTLY form
+    /// inside a transaction block and accepts the plain one, and the engine cannot tell them apart
+    /// without it.
     pub concurrently: bool,
     /// v7.39 (round 537) — the leading key column's ordering clause,
     /// which is the column SPG indexes.
     pub key_order: IndexColumnOrder,
-    /// v7.39 (round 538) — an explicit `COLLATE` on that key, as
-    /// written. SPG orders text by bytes, so honouring it changes
-    /// nothing; PG prints it, because an explicitly named collation and
-    /// the one a column inherits are different objects.
+    /// v7.39 (round 538) — an explicit `COLLATE` on that key, as written. SPG orders text by bytes,
+    /// so honouring it changes nothing; PG prints it, because an explicitly named collation and the
+    /// one a column inherits are different objects.
     pub key_collation: Option<String>,
     pub table: String,
     /// 9.0.2 (C9) — the client wrote a schema in front of the TABLE.
@@ -2354,10 +2350,9 @@ pub struct CreateIndexStatement {
     /// 9.0.0 — `CREATE INDEX … ON ONLY <partitioned parent>`: declare the
     /// index on the parent WITHOUT building it on the partitions.
     ///
-    /// It is what `pg_dump` writes for a partitioned table's index, and
-    /// SPG could not parse it — so a dump of a partitioned table did not
-    /// restore its parent index at all, and a partition created after
-    /// the restore inherited nothing.
+    /// It is what `pg_dump` writes for a partitioned table's index, and SPG could not parse it — so
+    /// a dump of a partitioned table did not restore its parent index at all, and a partition
+    /// created after the restore inherited nothing.
     pub only: bool,
     pub column: String,
     /// v7.39 (read01 round 52) — `CREATE UNIQUE INDEX … NULLS NOT DISTINCT`
@@ -2370,18 +2365,15 @@ pub struct CreateIndexStatement {
     /// `IF NOT EXISTS` — engine returns `CommandOk` no-op when the
     /// index name already exists, instead of raising `DuplicateIndex`.
     pub if_not_exists: bool,
-    /// v6.8.0 — `INCLUDE (col1, col2, …)` columns. Identifies the
-    /// non-key columns the planner should treat as "covered" by
-    /// this index when checking whether a query can run as an
+    /// v6.8.0 — `INCLUDE (col1, col2, …)` columns. Identifies the non-key columns the planner
+    /// should treat as "covered" by this index when checking whether a query can run as an
     /// index-only scan. Empty when no `INCLUDE` clause was given.
     pub included_columns: Vec<String>,
-    /// v6.8.1 — `WHERE <expr>` partial-index predicate. Only rows
-    /// for which `<expr>` evaluates truthy enter the index;
-    /// queries whose `WHERE` clause's canonical Display form
-    /// matches this expression's Display form can be served by the
-    /// partial index. Stored as a parsed `Expr` so the engine
-    /// re-uses the existing evaluation path; storage persists the
-    /// Display form on the catalog snapshot.
+    /// v6.8.1 — `WHERE <expr>` partial-index predicate. Only rows for which `<expr>` evaluates
+    /// truthy enter the index; queries whose `WHERE` clause's canonical Display form matches this
+    /// expression's Display form can be served by the partial index. Stored as a parsed `Expr` so
+    /// the engine re-uses the existing evaluation path; storage persists the Display form on the
+    /// catalog snapshot.
     pub partial_predicate: Option<Expr>,
     /// Expression-based index. When `Some(expr)`, the index key is the result of `expr` evaluated
     /// on each row (e.g. `CREATE INDEX … (lower(name))`). The `column` field still names the
@@ -2390,17 +2382,15 @@ pub struct CreateIndexStatement {
     pub expression: Option<Expr>,
     /// The column names after the leading one in a multi-column key `(a, b, c)`.
     pub extra_columns: Vec<String>,
-    /// v7.39.11 — each extra column's `ASC` / `DESC` / `NULLS FIRST`
-    /// / `NULLS LAST`, positionally aligned with `extra_columns`. The
-    /// parser used to discard these, so a composite index's direction
-    /// survived only on the leading column and `pg_get_indexdef`
-    /// rendered `(a, b DESC)` back as `(a, b)`.
+    /// v7.39.11 — each extra column's `ASC` / `DESC` / `NULLS FIRST` / `NULLS LAST`, positionally
+    /// aligned with `extra_columns`. The parser used to discard these, so a composite index's
+    /// direction survived only on the leading column and `pg_get_indexdef` rendered `(a, b DESC)`
+    /// back as `(a, b)`.
     pub extra_orders: Vec<IndexColumnOrder>,
     /// 9.0.0 — each extra key part's expression, aligned with
-    /// `extra_columns` (whose entry is then the first column the
-    /// expression reads); `None` where the part is a plain column. A key
-    /// may mix the two in any position, as PostgreSQL's may:
-    /// `(p, lower(email))`, `(lower(a), b)`.
+    /// `extra_columns` (whose entry is then the first column the expression reads); `None` where
+    /// the part is a plain column. A key may mix the two in any position, as PostgreSQL's may: `(p,
+    /// lower(email))`, `(lower(a), b)`.
     pub extra_expressions: Vec<Option<Expr>>,
     /// 9.0.0 — each extra key part's explicit `COLLATE`, aligned the same
     /// way; the leading part's is `key_collation`.
@@ -2408,11 +2398,10 @@ pub struct CreateIndexStatement {
     /// 9.0.0 — each extra key part's operator class, lower-cased and
     /// aligned the same way; the leading part's is `opclass`.
     pub extra_opclasses: Vec<Option<String>>,
-    /// v7.9.29 — `CREATE UNIQUE INDEX …`. When true the engine
-    /// enforces uniqueness on the indexed key (combined with the
-    /// `partial_predicate` filter — only rows where the predicate
-    /// evaluates truthy enter the uniqueness check). Standard SQL
-    /// and PG's canonical way to express conditional uniqueness. mailrs K1.
+    /// v7.9.29 — `CREATE UNIQUE INDEX …`. When true the engine enforces uniqueness on the indexed
+    /// key (combined with the `partial_predicate` filter — only rows where the predicate evaluates
+    /// truthy enter the uniqueness check). Standard SQL and PG's canonical way to express
+    /// conditional uniqueness. mailrs K1.
     pub is_unique: bool,
     /// Operator class on the leading column, when the CREATE INDEX named one (`(col
     /// vector_cosine_ops)` shape). Lower-cased. Most opclasses are still informational; the engine
@@ -2439,12 +2428,10 @@ pub enum IndexMethod {
     /// carry no in-memory data — the summaries live in the segment v2 envelope's sidecar. Created
     /// via the standard `CREATE INDEX … USING brin (col)` syntax.
     Brin,
-    /// v7.12.3 — `USING gin` — inverted index over a `tsvector`
-    /// column. Posting lists map `lexeme word` → row locators; the
-    /// planner uses them to narrow `WHERE col @@ tsquery` to the
-    /// candidate rows whose vectors contain a matching term, then
-    /// re-evaluates the full `@@` semantics on each candidate.
-    /// Replaces the v7.9.26b `USING gin` → BTree fallback that
+    /// v7.12.3 — `USING gin` — inverted index over a `tsvector` column. Posting lists map `lexeme
+    /// word` → row locators; the planner uses them to narrow `WHERE col @@ tsquery` to the
+    /// candidate rows whose vectors contain a matching term, then re-evaluates the full `@@`
+    /// semantics on each candidate. Replaces the v7.9.26b `USING gin` → BTree fallback that
     /// silently degraded to a full scan at query time.
     Gin,
 }
@@ -2674,6 +2661,8 @@ pub enum TableConstraint {
         /// MySQL rejects two rows sharing the first four characters.
         /// Empty for every PostgreSQL spelling.
         prefix_lengths: Vec<Option<u32>>,
+        /// MySQL's `DESC` on each column, aligned with `columns`; empty when none says it.
+        descending: Vec<bool>,
         /// 9.0.0 — `ADD CONSTRAINT … UNIQUE USING INDEX <name>`; see `PrimaryKey::using_index`.
         using_index: Option<String>,
         /// 9.2.0 — `INCLUDE (…)`; see `PrimaryKey::include`.
@@ -2714,6 +2703,8 @@ pub enum TableConstraint {
         /// MySQL's per-column index prefix, `KEY k (b(4))`, aligned with
         /// `columns`; `None` for a column without one (every PostgreSQL key).
         prefix_lengths: Vec<Option<u32>>,
+        /// `DESC` on each column, aligned with `columns`; empty when none says it.
+        descending: Vec<bool>,
     },
     /// MySQL's inline `FULLTEXT KEY [name] (cols)`: one GIN index per
     /// column, the leading one planning MATCH AGAINST.
@@ -8118,6 +8109,7 @@ impl fmt::Display for TableConstraint {
                 nulls_not_distinct,
                 include,
                 prefix_lengths,
+                descending,
                 ..
             } => {
                 if let Some(n) = name {
@@ -8135,6 +8127,9 @@ impl fmt::Display for TableConstraint {
                     f.write_str(&quote_ident(c))?;
                     if let Some(Some(p)) = prefix_lengths.get(i) {
                         write!(f, "({p})")?;
+                    }
+                    if descending.get(i) == Some(&true) {
+                        f.write_str(" DESC")?;
                     }
                 }
                 f.write_str(")")?;
@@ -8162,6 +8157,7 @@ impl fmt::Display for TableConstraint {
                 name,
                 columns,
                 prefix_lengths,
+                descending,
             } => {
                 f.write_str("KEY ")?;
                 if let Some(n) = name {
@@ -8176,6 +8172,9 @@ impl fmt::Display for TableConstraint {
                     // v7.40.0 — the declared prefix rounds back with it.
                     if let Some(Some(p)) = prefix_lengths.get(i) {
                         write!(f, "({p})")?;
+                    }
+                    if descending.get(i) == Some(&true) {
+                        f.write_str(" DESC")?;
                     }
                 }
                 f.write_str(")")
