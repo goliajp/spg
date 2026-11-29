@@ -561,6 +561,7 @@ mod e2e_mysqlwire_ssl;
 mod e2e_mysqlwire_stmt;
 mod e2e_name_arrays_920;
 mod e2e_native_error_text_920;
+mod e2e_native_pg_sleep_920;
 mod e2e_native_sections_920;
 mod e2e_native_sessions_920;
 mod e2e_negated_regex_920;

@@ -17,6 +17,7 @@ mod flusher;
 mod freezer;
 mod handles;
 mod manifest;
+mod native_sleep;
 mod numbering;
 mod observability;
 mod prefetch;
@@ -118,53 +119,43 @@ struct Limits {
     /// `0` via `SPG_MAX_QUERY_BYTES=0` = unlimited. A query whose live allocation crosses the
     /// ceiling trips its cancel flag and bails with `EngineError::Cancelled`.
     max_query_bytes: Option<u64>,
-    /// v4.5: per-query wall-clock budget (milliseconds). When set, a
-    /// watchdog thread starts on each `Query` frame, flips a
-    /// `CancelToken` after the budget, and shuts down the TCP stream
-    /// so a stuck server thread can't hold the connection open past the budget either.
+    /// v4.5: per-query wall-clock budget (milliseconds). When set, a watchdog thread starts on each
+    /// `Query` frame, flips a `CancelToken` after the budget, and shuts down the TCP stream so a
+    /// stuck server thread can't hold the connection open past the budget either.
     query_timeout_ms: Option<u64>,
-    /// v6.10.1 — `SPG_MAX_QUERY_NS` per-query CPU/wall budget in
-    /// nanoseconds. Finer-grained than `query_timeout_ms` (1ms
-    /// resolution): a 250µs query budget surfaces as 250000 ns
-    /// here, whereas `_MS` rounds to 1 ms. When both envs are
-    /// set, the *tighter* effective deadline wins. Defaults to
-    /// `None` (no budget, same as the legacy path).
+    /// v6.10.1 — `SPG_MAX_QUERY_NS` per-query CPU/wall budget in nanoseconds. Finer-grained than
+    /// `query_timeout_ms` (1ms resolution): a 250µs query budget surfaces as 250000 ns here,
+    /// whereas `_MS` rounds to 1 ms. When both envs are set, the *tighter* effective deadline wins.
+    /// Defaults to `None` (no budget, same as the legacy path).
     max_query_ns: Option<u64>,
-    /// v4.5: close a connection that has been idle (no incoming
-    /// frame) for this many seconds. Implemented via the OS
-    /// read timeout on the TCP socket — when `read()` returns
-    /// `WouldBlock` the handle loop exits cleanly.
+    /// v4.5: close a connection that has been idle (no incoming frame) for this many seconds.
+    /// Implemented via the OS read timeout on the TCP socket — when `read()` returns `WouldBlock`
+    /// the handle loop exits cleanly.
     idle_timeout_sec: Option<u64>,
-    /// v4.33: when set, every query whose dispatch wall-clock
-    /// exceeds this threshold (milliseconds) emits one JSON line
-    /// on stderr. Mirrors `SPG_LOG_FORMAT=json`'s field naming so
-    /// the same log pipeline can ingest both. Defaults off.
+    /// v4.33: when set, every query whose dispatch wall-clock exceeds this threshold (milliseconds)
+    /// emits one JSON line on stderr. Mirrors `SPG_LOG_FORMAT=json`'s field naming so the same log
+    /// pipeline can ingest both. Defaults off.
     slow_query_log_ms: Option<u64>,
-    /// v4.33: when set, the WAL appender refuses writes whose
-    /// volume's free space (per `statvfs`) is below this byte
-    /// count. Returns `ErrorKind::StorageFull` with a clear
-    /// message; reads keep serving. Defaults off.
+    /// v4.33: when set, the WAL appender refuses writes whose volume's free space (per `statvfs`)
+    /// is below this byte count. Returns `ErrorKind::StorageFull` with a clear message; reads keep
+    /// serving. Defaults off.
     wal_min_free_bytes: Option<u64>,
-    /// v4.33: bound the time SIGTERM/SIGINT waits for active
-    /// connections to drain before `process::exit(0)`. None means
-    /// "use `DEFAULT_SHUTDOWN_DEADLINE_SEC`" — there is no
-    /// "wait forever" mode (operators wanting that don't need a signal handler at all).
+    /// v4.33: bound the time SIGTERM/SIGINT waits for active connections to drain before
+    /// `process::exit(0)`. None means "use `DEFAULT_SHUTDOWN_DEADLINE_SEC`" — there is no "wait
+    /// forever" mode (operators wanting that don't need a signal handler at all).
     shutdown_deadline_sec: Option<u64>,
 }
 
-/// v4.29 chaos: when set, the WAL appender refuses any write that
-/// would push the on-disk WAL past this byte count. Returns a
-/// clear ENOSPC-like error to the caller; the server stays alive
-/// and previously committed state is intact. Zero cost when unset.
+/// v4.29 chaos: when set, the WAL appender refuses any write that would push the on-disk WAL past
+/// this byte count. Returns a clear ENOSPC-like error to the caller; the server stays alive and
+/// previously committed state is intact. Zero cost when unset.
 #[derive(Debug, Default, Clone, Copy)]
 struct ChaosKnobs {
     wal_quota_bytes: Option<u64>,
-    /// v7.39 (round 190, D13) — `SPG_FAIL_FSYNC_AT=K`: the K-th
-    /// client-path WAL `sync_data` (1-based, counted process-wide)
-    /// fails once with EIO. Exercises the fsync-failure rollback:
-    /// pre-r190 the group's already-appended bytes stayed in the WAL
-    /// file after the in-memory rollback, so the NEXT successful
-    /// fsync made them durable and replay resurrected the rolled-
+    /// v7.39 (round 190, D13) — `SPG_FAIL_FSYNC_AT=K`: the K-th client-path WAL `sync_data`
+    /// (1-based, counted process-wide) fails once with EIO. Exercises the fsync-failure rollback:
+    /// pre-r190 the group's already-appended bytes stayed in the WAL file after the in-memory
+    /// rollback, so the NEXT successful fsync made them durable and replay resurrected the rolled-
     /// back statements (silent-wrong; caught by the r190 chaos pin). Test-only.
     fail_fsync_at: Option<u64>,
     /// 9.2.0 — `SPG_CHAOS_FSYNC_DELAY_US=N`: every client-path WAL fsync
@@ -3979,7 +3970,9 @@ fn handle_query_op(
         let result = engine
             .execute_readonly_with_cancel(&sql, spg_engine::CancelToken::from_flag(&cancel_flag));
         alloc_budget::clear_query_budget();
+        let booked = engine.take_booked_sleep_us();
         drop(engine);
+        let result = native_sleep::slept(booked, &cancel_flag, result);
         watchdog.cancel();
         // 9.2.0 — a read that must wait for a table lock goes the same
         // way: the write path below retries it outside the engine lock.
@@ -4297,8 +4290,14 @@ fn handle_query_op(
         if snapshot.is_some() {
             control::note_checkpoint(engine.control_counters());
         }
+        let sleep_us = engine.take_pending_sleep_us();
         drop(engine);
-        (result, wal_result, snapshot, audited_here)
+        (
+            native_sleep::slept(sleep_us, &cancel_flag, result),
+            wal_result,
+            snapshot,
+            audited_here,
+        )
     };
     watchdog.cancel();
     let wal_result = wal_result.and_then(|()| match result {
