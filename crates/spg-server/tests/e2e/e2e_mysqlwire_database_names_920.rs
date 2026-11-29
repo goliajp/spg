@@ -150,3 +150,31 @@ fn information_schema_lists_every_database() {
     );
     assert_eq!(parts, "kd:D:- kn:A:4");
 }
+
+/// MySQL drops the database a session is on, and another connection's
+/// presence in it does not stop the drop; the session is then on none.
+/// SPG refused both, as PostgreSQL does.
+#[test]
+fn a_session_drops_the_database_it_is_on() {
+    let dir = unique_dir();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_mysqlwire()
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let addr = addrs.mysqlwire.expect("mysql");
+    let mut my = auth_open_mode_with_db(&addr, "app");
+    my.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    for sql in ["CREATE DATABASE b", "USE b", "CREATE TABLE t (x int)"] {
+        exec_ok(&mut my, sql);
+    }
+    // connected to `b`, which is what another session's activity names
+    let mut other = auth_open_mode_with_db(&addr, "b");
+    assert_eq!(query_scalar(&mut other, "SELECT DATABASE()"), "b");
+    exec_ok(&mut my, "DROP DATABASE b");
+    assert_eq!(query_scalar(&mut my, "SELECT DATABASE() IS NULL"), "1");
+    assert_eq!(err_of(&mut my, "SELECT COUNT(*) FROM b.t").0, 1049);
+    exec_ok(&mut my, "CREATE DATABASE b");
+    exec_ok(&mut my, "USE b");
+    assert_eq!(err_of(&mut my, "SELECT COUNT(*) FROM t").0, 1146);
+}

@@ -1,6 +1,7 @@
 //! `DROP DATABASE`, as PostgreSQL orders its checks: the name, the
 //! owner, the database the session is on, then the other connections in
-//! it, which FORCE disconnects.
+//! it, which FORCE disconnects. MySQL 9.7 drops a database a connection
+//! is on, this one's included, and the session is then on none.
 
 use alloc::borrow::Cow;
 use alloc::format;
@@ -32,7 +33,8 @@ impl Engine {
             )));
         }
         self.check_drop_database(name)?;
-        if current {
+        let mysql = self.sess().speaks_mysql && created;
+        if current && !mysql {
             return Err(EngineError::Unsupported(String::from(
                 "cannot drop the currently open database",
             )));
@@ -46,7 +48,7 @@ impl Engine {
             });
         }
         let others = self.others_using_database(name);
-        if others > 0 {
+        if others > 0 && !mysql {
             if !force {
                 return Err(Self::database_in_use(name, others));
             }
@@ -61,6 +63,11 @@ impl Engine {
         let cat = self.active_catalog_mut();
         cat.forget_created_database(name);
         cat.clear_object_owner(spg_storage::NonTableKind::Database, name);
+        if mysql && current {
+            self.sess_settings_mut()
+                .session_params
+                .remove("spg.database");
+        }
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),
