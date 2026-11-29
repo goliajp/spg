@@ -22,6 +22,11 @@ pub(super) fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> Da
     if spec.first_ordered {
         return arg_ty.unwrap_or(DataType::Text);
     }
+    if crate::mysql_div_zero::active()
+        && let Some(ty) = mysql_sum_avg(&spec.name, arg_ty)
+    {
+        return ty;
+    }
     match spec.name.as_str() {
         "count" | "count_star" => DataType::BigInt,
         // v7.38 (read01, T4) — sum(int) → bigint, sum(bigint) → numeric (PG
@@ -121,4 +126,27 @@ pub(super) fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> Da
         // WITHIN GROUP value expression).
         _ => arg_ty.unwrap_or(DataType::Text),
     }
+}
+
+/// MySQL 9.7's types for `sum` and `avg` (measured): a sum of integers or
+/// decimals is a DECIMAL of the argument's scale, an average one of four
+/// more digits, and either over a float a DOUBLE.
+fn mysql_sum_avg(name: &str, arg: Option<DataType>) -> Option<DataType> {
+    let scale = match arg? {
+        DataType::SmallInt | DataType::Int | DataType::BigInt => 0,
+        DataType::Numeric { scale, .. } => scale,
+        DataType::Real | DataType::Float => {
+            return matches!(name, "sum" | "avg").then_some(DataType::Float);
+        }
+        _ => return None,
+    };
+    let more = match name {
+        "sum" => 0,
+        "avg" => 4,
+        _ => return None,
+    };
+    Some(DataType::Numeric {
+        precision: 0,
+        scale: scale.saturating_add(more),
+    })
 }

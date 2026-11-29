@@ -39,6 +39,8 @@ fn rows(e: &mut Engine, sql: &str) -> Vec<Vec<String>> {
                     .map(|v| match v {
                         Value::Int(n) => n.to_string(),
                         Value::BigInt(n) => n.to_string(),
+                        // MySQL's sum of integers is a DECIMAL
+                        Value::Numeric { .. } => spg_engine::eval::value_to_text(v),
                         Value::Text(s) => s.to_string(),
                         Value::Null => "NULL".to_string(),
                         o => panic!("{o:?}"),

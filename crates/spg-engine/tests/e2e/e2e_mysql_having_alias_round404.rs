@@ -35,6 +35,10 @@ fn rows2(e: &mut Engine, sql: &str) -> Vec<(i64, i64)> {
                 let g = |v: &Value| match v {
                     Value::Int(n) => i64::from(*n),
                     Value::BigInt(n) => *n,
+                    // MySQL's sum of integers is a DECIMAL
+                    Value::Numeric {
+                        scaled, scale: 0, ..
+                    } => i64::try_from(*scaled).unwrap(),
                     o => panic!("{o:?}"),
                 };
                 (g(&r.values[0]), g(&r.values[1]))

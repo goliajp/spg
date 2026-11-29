@@ -239,9 +239,8 @@ pub fn contains_aggregate(e: &Expr) -> bool {
         | Expr::Literal(_)
         | Expr::Placeholder(_)
         | Expr::Column(_) => false,
-        // v7.10.10 — recurse into array constructor / subscript /
-        // ANY/ALL children. Aggregates inside `ARRAY[SUM(x)]` are
-        // valid PG and must be detected here.
+        // v7.10.10 — recurse into array constructor / subscript / ANY/ALL children. Aggregates
+        // inside `ARRAY[SUM(x)]` are valid PG and must be detected here.
         Expr::Array(items) => items.iter().any(contains_aggregate),
         Expr::ArraySubscript { target, index } => {
             contains_aggregate(target) || contains_aggregate(index)
@@ -323,9 +322,8 @@ fn is_regression_name(name: &str) -> bool {
     )
 }
 
-/// v7.32 (round-29) — aggregates that consume a second positional
-/// argument: `string_agg(v, sep)`, the regression family `f(Y, X)`, and
-/// `json_object_agg(key, value)`.
+/// v7.32 (round-29) — aggregates that consume a second positional argument: `string_agg(v, sep)`,
+/// the regression family `f(Y, X)`, and `json_object_agg(key, value)`.
 fn agg_uses_second_arg(name: &str) -> bool {
     // v7.39 (round 354, M12) — group_concat's SEPARATOR is lowered onto the
     // same second argument string_agg takes; without this the separator was
@@ -339,24 +337,21 @@ fn agg_uses_second_arg(name: &str) -> bool {
         || is_regression_name(name)
 }
 
-/// v7.32 (round-29) — ordered-set aggregates: the value to aggregate
-/// comes from the `WITHIN GROUP (ORDER BY …)` sort spec, and any
-/// in-parens arguments are *direct* arguments (the percentile fraction).
-/// `mode()` takes no direct argument.
+/// v7.32 (round-29) — ordered-set aggregates: the value to aggregate comes from the `WITHIN GROUP
+/// (ORDER BY …)` sort spec, and any in-parens arguments are *direct* arguments (the percentile
+/// fraction). `mode()` takes no direct argument.
 pub fn is_ordered_set_name(name: &str) -> bool {
-    // v7.32 — `eq_ignore_ascii_case` instead of `to_ascii_lowercase()`:
-    // these classifiers run in the aggregate row/group loop, where the
-    // old per-call `String` allocation showed up as ~16% of the inbox's
-    // aggregate path in a sampled profile (the names are constant).
+    // v7.32 — `eq_ignore_ascii_case` instead of `to_ascii_lowercase()`: these classifiers run in
+    // the aggregate row/group loop, where the old per-call `String` allocation showed up as ~16% of
+    // the inbox's aggregate path in a sampled profile (the names are constant).
     ["percentile_cont", "percentile_disc", "mode"]
         .iter()
         .any(|k| name.eq_ignore_ascii_case(k))
 }
 
-/// v7.32 (round-29) — hypothetical-set aggregates: `rank(args) WITHIN
-/// GROUP (ORDER BY …)` and friends compute the rank the hypothetical
-/// row would have. Like ordered-set, the value stream comes from the
-/// sort spec and the in-parens args are direct (the hypothetical row).
+/// v7.32 (round-29) — hypothetical-set aggregates: `rank(args) WITHIN GROUP (ORDER BY …)` and
+/// friends compute the rank the hypothetical row would have. Like ordered-set, the value stream
+/// comes from the sort spec and the in-parens args are direct (the hypothetical row).
 pub fn is_hypothetical_set_name(name: &str) -> bool {
     ["rank", "dense_rank", "percent_rank", "cume_dist"]
         .iter()
@@ -395,9 +390,8 @@ pub(crate) enum AggKind {
     BitAnd,
     BitOr,
     BitXor,
-    /// ordered-set (`percentile_cont/disc`, `mode`) +
-    /// hypothetical-set (`rank`/`dense_rank`/etc.) aggregates that
-    /// share the WITHIN-GROUP collection path.
+    /// ordered-set (`percentile_cont/disc`, `mode`) + hypothetical-set (`rank`/`dense_rank`/etc.)
+    /// aggregates that share the WITHIN-GROUP collection path.
     WithinGroup,
     /// covar_samp / covar_pop / corr / regr_*.
     Regression,
@@ -459,11 +453,10 @@ pub(crate) fn classify_agg_name(name: &str) -> AggKind {
 
 /// Per-aggregate running state.
 ///
-/// The four `use_*` flags are independent observations about which value
-/// shapes have flowed through this accumulator (a single `sum()` can see both
-/// numeric and float inputs), not a discriminant — collapsing them into one
-/// enum would change accumulation semantics, and a bitflags word would hide
-/// which gate each fast path reads.
+/// The four `use_*` flags are independent observations about which value shapes have flowed through
+/// this accumulator (a single `sum()` can see both numeric and float inputs), not a discriminant —
+/// collapsing them into one enum would change accumulation semantics, and a bitflags word would
+/// hide which gate each fast path reads.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default, Clone)]
 pub(crate) struct AggState {
@@ -483,15 +476,12 @@ pub(crate) struct AggState {
     /// The DISTINCT set for bigint values, skipping the string encoding;
     /// made only by the bigint DISTINCT path.
     seen_int: Option<BTreeSet<i64>>,
-    /// v7.24 (round-16 A) — per-item ORDER BY key tuples, parallel
-    /// to `items` (pushed under the same skip/keep conditions).
-    /// Empty when the aggregate carries no internal ordering.
-    /// v7.39 (round 723) — FLAT (SoA): `order_by.len()` key values per
-    /// item, back to back. The per-item `Vec<Vec<Value>>` form allocated
-    /// one heap Vec PER ROW just to hold (usually) one integer — ~20 ms
-    /// of pure allocator traffic on the panel's 500k `string_agg(s, ','
-    /// ORDER BY id)`. The key width is the spec's `order_by.len()`,
-    /// which every consumer already has.
+    /// v7.24 (round-16 A) — per-item ORDER BY key tuples, parallel to `items` (pushed under the
+    /// same skip/keep conditions). Empty when the aggregate carries no internal ordering. v7.39
+    /// (round 723) — FLAT (SoA): `order_by.len()` key values per item, back to back. The per-item
+    /// `Vec<Vec<Value>>` form allocated one heap Vec PER ROW just to hold (usually) one integer —
+    /// ~20 ms of pure allocator traffic on the panel's 500k `string_agg(s, ',' ORDER BY id)`. The
+    /// key width is the spec's `order_by.len()`, which every consumer already has.
     item_keys: Vec<Value<'static>>,
     /// v7.17.0 — captured separator for string_agg: the last
     /// non-NULL text seen. v7.39 (round 762, F31-C2) — this is the
@@ -5928,11 +5918,19 @@ fn finalize_value(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
                 // PG; it widens only when something wider joined the
                 // accumulation. avg is deliberately not the same:
                 // avg(real) IS double precision (measured on 18.4).
-                if st.num.float_not_real {
+                // MySQL's sum of any float is a DOUBLE
+                if st.num.float_not_real || mysql {
                     Value::Float(total)
                 } else {
                     #[allow(clippy::cast_possible_truncation)]
                     Value::Real(total as f32)
+                }
+            } else if mysql {
+                // MySQL's sum of integers is a DECIMAL
+                Value::Numeric {
+                    scaled: i128::from(st.num.sum_int),
+                    scale: 0,
+                    kind: spg_storage::NumericKind::Finite,
                 }
             } else {
                 Value::BigInt(st.num.sum_int)
