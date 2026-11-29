@@ -657,6 +657,7 @@ mod e2e_mysql_alter_index_round431;
 mod e2e_mysql_alter_spellings_v7399;
 mod e2e_mysql_auto_increment_gaps_920;
 mod e2e_mysql_auto_increment_zero_round433;
+mod e2e_mysql_auto_not_null_920;
 mod e2e_mysql_base64_sha2;
 mod e2e_mysql_binary_literal_round367;
 mod e2e_mysql_binary_string_ctx_round368;
