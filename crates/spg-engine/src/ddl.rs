@@ -38,6 +38,7 @@ pub(crate) mod owner_checks;
 mod partition_key;
 mod persistence;
 pub(crate) mod policy_names;
+mod prefixed_unique;
 mod published_columns;
 mod rename_on_table;
 mod replaced_function;
@@ -1505,6 +1506,9 @@ impl Engine {
     ) -> Result<(), EngineError> {
         if let spg_sql::ast::TableConstraint::Check { expr, .. } = &tc {
             self.check_table_expr(tbl, expr, crate::expr_names::Place::Row)?;
+        }
+        if let Some(key) = prefixed_unique::prefixed(&tc) {
+            return self.add_prefixed_unique(tbl, key);
         }
         // PRIMARY KEY / UNIQUE install a key and its B-tree; CHECK a predicate
         let mysql = self.sess().speaks_mysql;
@@ -3396,6 +3400,7 @@ impl Engine {
             self.exec_create_index(ci)?;
         }
         self.install_implicit_indexes(&table_name, &inline_pk_columns, &stmt.table_constraints)?;
+        self.install_prefixed_uniques(&table_name, &stmt.table_constraints)?;
         self.install_excl_range_indexes(&table_name);
         // v7.40.0 — `ENGINE=InnoDB AUTO_INCREMENT=100` sets the NEXT
         // value the table hands out. Measured on MySQL 9.7.2: the first
@@ -3823,14 +3828,6 @@ impl Engine {
                     // which is exactly that rule, and installed below
                     // rather than here — so this entry is skipped.
                     if prefix_lengths.iter().any(Option::is_some) {
-                        if columns.len() != 1 {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "UNIQUE KEY over {} columns with an index prefix is not \
-                                 supported; SPG enforces a prefixed unique key as an \
-                                 expression index, which takes one column",
-                                columns.len()
-                            )));
-                        }
                         continue;
                     }
                     (
@@ -4105,34 +4102,8 @@ impl Engine {
                 spg_sql::ast::TableConstraint::PrimaryKey { columns, .. } => {
                     ("pkey", columns, None)
                 }
-                // v7.40.0 — a prefixed UNIQUE is installed as a unique
-                // EXPRESSION index over `left(col, n)`, which is the
-                // rule MySQL enforces. Handled here because the
-                // constraint path above deliberately skipped it.
-                spg_sql::ast::TableConstraint::Unique {
-                    name,
-                    columns,
-                    prefix_lengths,
-                    ..
-                } if prefix_lengths.iter().any(Option::is_some) => {
-                    let col = &columns[0];
-                    let n = prefix_lengths[0].expect("checked by the guard");
-                    let idx_name = name
-                        .clone()
-                        .unwrap_or_else(|| alloc::format!("{table_name}_{col}_key"));
-                    table
-                        .add_index(idx_name.clone(), col)
-                        .map_err(EngineError::Storage)?;
-                    if let Some(ix) = table.indices_mut().iter_mut().find(|i| i.name == idx_name) {
-                        ix.is_unique = true;
-                        ix.prefix_len = Some(n);
-                        ix.expression = Some(alloc::format!("left({col}, {n})"));
-                    }
-                    // The tree still holds the column's own values until
-                    // the expression is evaluated over the rows.
-                    crate::expr_index::refresh(table, None)?;
-                    continue;
-                }
+                // built once the table exists: see `install_prefixed_uniques`
+                tc if prefixed_unique::prefixed(tc).is_some() => continue,
                 spg_sql::ast::TableConstraint::Unique { columns, .. } => ("key", columns, None),
                 spg_sql::ast::TableConstraint::Index { name, columns, .. } => {
                     ("idx", columns, name.as_ref())

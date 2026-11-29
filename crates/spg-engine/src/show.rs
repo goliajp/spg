@@ -1,8 +1,7 @@
-//! SHOW-statement executors — the MySQL/Postgres-compatible `SHOW`
-//! family (TABLES / CREATE TABLE / INDEXES / STATUS / VARIABLES /
-//! PROCESSLIST / DATABASES / COLUMNS). Lifted out of `lib.rs` (v7.32
-//! engine modularisation). Each is dispatched from the statement
-//! executor and returns a synthesised `Rows` result.
+//! SHOW-statement executors — the MySQL/Postgres-compatible `SHOW` family (TABLES / CREATE TABLE /
+//! INDEXES / STATUS / VARIABLES / PROCESSLIST / DATABASES / COLUMNS). Lifted out of `lib.rs` (v7.32
+//! engine modularisation). Each is dispatched from the statement executor and returns a synthesised
+//! `Rows` result.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -15,9 +14,8 @@ mod cardinality;
 use cardinality::distinct_prefixes;
 
 impl Engine {
-    /// `SHOW TABLES` — one row per table in the active catalog.
-    /// Column name is `name` so result-set consumers can downstream
-    /// `SELECT name FROM ...` style logic if needed.
+    /// `SHOW TABLES` — one row per table in the active catalog. Column name is `name` so result-set
+    /// consumers can downstream `SELECT name FROM ...` style logic if needed.
     pub(crate) fn exec_show_tables(&self) -> QueryResult {
         let columns = alloc::vec![ColumnSchema::new("name", DataType::Text, false)];
         let rows: Vec<Row<'static>> = self
@@ -29,10 +27,9 @@ impl Engine {
         QueryResult::Rows { columns, rows }
     }
 
-    /// v7.17.0 Phase 3.P0-59 — `SHOW CREATE TABLE <t>`. Synthesise
-    /// a minimal MySQL-flavoured CREATE TABLE DDL from the
-    /// catalog's TableSchema so mysqldump round-trips load against
-    /// SPG without splitting init scripts.
+    /// v7.17.0 Phase 3.P0-59 — `SHOW CREATE TABLE <t>`. Synthesise a minimal MySQL-flavoured CREATE
+    /// TABLE DDL from the catalog's TableSchema so mysqldump round-trips load against SPG without
+    /// splitting init scripts.
     pub(crate) fn exec_show_create_table(&self, name: &str) -> Result<QueryResult, EngineError> {
         let t = self.active_catalog().get(name).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: name.into() })
@@ -45,11 +42,10 @@ impl Engine {
             .iter()
             .map(|c| {
                 let ty = render_mysql_type(c);
-                // v7.39.2 — a NULLABLE `TIMESTAMP` prints an explicit
-                // `NULL` on MySQL (`timestamp NULL DEFAULT NULL`),
-                // because TIMESTAMP is NOT NULL by default there and
-                // the word is what says otherwise. DATETIME, which is
-                // nullable by default, prints nothing. Measured on
+                // v7.39.2 — a NULLABLE `TIMESTAMP` prints an explicit `NULL` on MySQL (`timestamp
+                // NULL DEFAULT NULL`), because TIMESTAMP is NOT NULL by default there and the word
+                // is what says otherwise. DATETIME, which is nullable by default, prints nothing.
+                // Measured on
                 // 9.7.2; SPG wrote the DATETIME form for both, so a
                 // replayed dump made the column NOT NULL.
                 let nullable = if !c.nullable {
@@ -140,10 +136,14 @@ impl Engine {
                 }
                 let kw = if idx.is_unique { "UNIQUE KEY" } else { "KEY" };
                 // v7.40.0 — and its declared prefix, as MySQL prints it.
-                let col = match idx.prefix_len {
+                let mut col = match idx.prefix_len {
                     Some(p) => alloc::format!("{col}({p})"),
                     None => col,
                 };
+                // every key column, as MySQL 9.7 lists them
+                for &p in &idx.extra_column_positions {
+                    col.push_str(&alloc::format!(",`{}`", t.schema().columns[p].name));
+                }
                 body.push_str(",\n  ");
                 let name = spg_sql::namespace::bare_of(&idx.name);
                 body.push_str(&alloc::format!("{kw} `{name}` ({col})"));

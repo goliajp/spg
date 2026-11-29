@@ -2188,12 +2188,10 @@ pub enum RaiseErrcode {
     /// A condition name, written as `RAISE division_by_zero`. The
     /// engine resolves it, because the name-to-code table is the engine's.
     Condition(String),
-    /// `USING ERRCODE = <expr>`. PostgreSQL evaluates the expression
-    /// and reads its text either way: five characters of digits and
-    /// upper-case letters is a SQLSTATE, anything else is a condition
-    /// name. Measured on 18.6 — `ERRCODE = 'ZZ999'` raises `ZZ999`,
-    /// `ERRCODE = 'division_by_zero'` raises `22012`, and
-    /// `ERRCODE = 'nosuch'` is `unrecognized exception condition`.
+    /// `USING ERRCODE = <expr>`. PostgreSQL evaluates the expression and reads its text either way:
+    /// five characters of digits and upper-case letters is a SQLSTATE, anything else is a condition
+    /// name. Measured on 18.6 — `ERRCODE = 'ZZ999'` raises `ZZ999`, `ERRCODE = 'division_by_zero'`
+    /// raises `22012`, and `ERRCODE = 'nosuch'` is `unrecognized exception condition`.
     Value(Expr),
 }
 
@@ -2226,9 +2224,8 @@ pub enum AssignTarget {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReturnTarget {
-    /// `RETURN NEW;` — for BEFORE triggers, this is the row that
-    /// actually gets written (possibly with NEW.col mutations
-    /// applied). For AFTER triggers, the return value is ignored.
+    /// `RETURN NEW;` — for BEFORE triggers, this is the row that actually gets written (possibly
+    /// with NEW.col mutations applied). For AFTER triggers, the return value is ignored.
     New,
     /// `RETURN OLD;` — pass-through. For BEFORE DELETE this lets
     /// the delete proceed; for BEFORE UPDATE / INSERT it's equivalent to dropping the write.
@@ -2241,11 +2238,10 @@ pub enum ReturnTarget {
     Expr(Expr),
 }
 
-/// v7.12.4 — `CREATE [OR REPLACE] TRIGGER`. Always row-level
-/// (`FOR EACH ROW`) in v7.12.4 — statement-level triggers parse
-/// but the executor refuses them. `WHEN (cond)` clauses are out
-/// of scope; the trigger function can short-circuit on a leading
-/// IF inside its body once v7.12.5 lands IF.
+/// v7.12.4 — `CREATE [OR REPLACE] TRIGGER`. Always row-level (`FOR EACH ROW`) in v7.12.4 —
+/// statement-level triggers parse but the executor refuses them. `WHEN (cond)` clauses are out of
+/// scope; the trigger function can short-circuit on a leading IF inside its body once v7.12.5 lands
+/// IF.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateTriggerStatement {
     pub name: String,
@@ -8121,6 +8117,7 @@ impl fmt::Display for TableConstraint {
                 columns,
                 nulls_not_distinct,
                 include,
+                prefix_lengths,
                 ..
             } => {
                 if let Some(n) = name {
@@ -8136,6 +8133,9 @@ impl fmt::Display for TableConstraint {
                         f.write_str(", ")?;
                     }
                     f.write_str(&quote_ident(c))?;
+                    if let Some(Some(p)) = prefix_lengths.get(i) {
+                        write!(f, "({p})")?;
+                    }
                 }
                 f.write_str(")")?;
                 write_include(f, include)

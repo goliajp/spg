@@ -729,6 +729,7 @@ mod conversion;
 mod create_database;
 mod current_of;
 mod explain_flags;
+mod key_parts;
 pub use current_of::{CURRENT_OF, current_of};
 mod declare_cursor;
 mod default_privileges;
@@ -1510,10 +1511,9 @@ impl Parser {
         Ok(Statement::Discard(target))
     }
 
-    /// v7.39 (round 318, V51) — MySQL `KILL [HARD|SOFT] [CONNECTION|QUERY]
-    /// <expr>`. MariaDB accepts an expression for the id (its own docs use
-    /// `KILL connection_id()`), and the HARD / SOFT prefixes only pick how
-    /// aggressively the server interrupts, which SPG does not distinguish.
+    /// v7.39 (round 318, V51) — MySQL `KILL [HARD|SOFT] [CONNECTION|QUERY] <expr>`. MariaDB accepts
+    /// an expression for the id (its own docs use `KILL connection_id()`), and the HARD / SOFT
+    /// prefixes only pick how aggressively the server interrupts, which SPG does not distinguish.
     /// Bare `KILL <id>` means CONNECTION.
     fn parse_kill(&mut self) -> Result<Statement, ParseError> {
         self.advance(); // KILL
@@ -13861,7 +13861,7 @@ impl Parser {
                 prefix_lengths: Vec::new(),
             });
         }
-        let columns = self.parse_paren_ident_list("UNIQUE")?;
+        let (columns, prefix_lengths) = self.parse_key_part_list("UNIQUE")?;
         let include = self.parse_key_include()?;
         let (deferrable, initially_deferred) = self.consume_deferrable_clauses_timed()?;
         Ok(crate::ast::TableConstraint::Unique {
@@ -13872,7 +13872,7 @@ impl Parser {
             nulls_not_distinct,
             deferrable,
             initially_deferred,
-            prefix_lengths: Vec::new(),
+            prefix_lengths,
         })
     }
 
