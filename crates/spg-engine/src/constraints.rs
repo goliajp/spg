@@ -7,7 +7,6 @@
 //! free functions taking an explicit catalog so callers with an active `&mut Table` borrow can use
 //! them; the DML / DDL execution paths in `dml.rs` / `ddl.rs` drive them.
 
-use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -19,10 +18,11 @@ use spg_storage::{Catalog, ColumnSchema, Row, StorageError, Value};
 use crate::aggregate;
 use crate::eval::{self, EvalError};
 use crate::reg_names::{domain_check_error, domain_null_error};
-use crate::{Engine, EngineError, check_unsigned_range, value_to_literal_expr};
+use crate::{Engine, EngineError, check_unsigned_range};
 
 mod batch_keys;
 mod deferred_exclusions;
+mod excluded_refs;
 mod exclusion_ops;
 use exclusion_ops::excl_rows_conflict;
 mod duplicates;
@@ -1118,6 +1118,7 @@ pub(crate) fn apply_on_conflict_assignments(
         })
     })?;
     let schema_cols = table.schema().columns.clone();
+    let mysql = sess.is_some_and(|s| s.mysql);
     let existing = table
         .rows()
         .get(target_pos)
@@ -1137,7 +1138,12 @@ pub(crate) fn apply_on_conflict_assignments(
     // Optional WHERE filter on the conflict row.
     if let Some(w) = where_ {
         let pred = w.clone();
-        let pred = substitute_excluded_refs(pred, &schema_cols, incoming);
+        let pred = excluded_refs::Excluded {
+            cols: &schema_cols,
+            incoming,
+            mysql,
+        }
+        .sub(pred);
         let v = eval::eval_expr(&pred, &existing, &ctx)?;
         if !matches!(v, Value::Bool(true)) {
             return Ok(None);
@@ -1160,7 +1166,12 @@ pub(crate) fn apply_on_conflict_assignments(
                     name: col_name.clone(),
                 })
             })?;
-        let sub = substitute_excluded_refs(expr.clone(), &schema_cols, incoming);
+        let sub = excluded_refs::Excluded {
+            cols: &schema_cols,
+            incoming,
+            mysql,
+        }
+        .sub(expr.clone());
         let v = eval::eval_expr(&sub, &existing, &ctx)?;
         let col = &schema_cols[target_idx];
         let coerced = crate::eval::cast::interval::coerce_for_column(v, col, target_idx)?;
@@ -1170,116 +1181,6 @@ pub(crate) fn apply_on_conflict_assignments(
         new_values[target_idx] = coerced;
     }
     Ok(Some(new_values))
-}
-
-/// v7.9.9 — walk an `Expr` tree replacing any `Column { qualifier:
-/// "EXCLUDED", name }` reference with a `Literal` of the matching
-/// value from the incoming-row vec. Resolution against the child-table column list (by name).
-fn substitute_excluded_refs(
-    expr: Expr,
-    schema_cols: &[ColumnSchema],
-    incoming: &[Value<'static>],
-) -> Expr {
-    use spg_sql::ast::ColumnName;
-    match expr {
-        Expr::Column(ColumnName {
-            qualifier, name, ..
-        }) if qualifier
-            .as_deref()
-            .is_some_and(|q| q.eq_ignore_ascii_case("excluded")) =>
-        {
-            let pos = schema_cols.iter().position(|c| c.name == name);
-            match pos {
-                Some(p) => {
-                    let v = incoming.get(p).cloned().unwrap_or(Value::Null);
-                    value_to_literal_expr(v)
-                        .unwrap_or_else(|_| Expr::Literal(spg_sql::ast::Literal::Null))
-                }
-                None => Expr::Column(ColumnName {
-                    token: spg_sql::ast::SrcToken::NONE,
-                    qualifier,
-                    name,
-                }),
-            }
-        }
-        Expr::Binary { op, lhs, rhs } => Expr::Binary {
-            op,
-            lhs: Box::new(substitute_excluded_refs(*lhs, schema_cols, incoming)),
-            rhs: Box::new(substitute_excluded_refs(*rhs, schema_cols, incoming)),
-        },
-        Expr::Unary { op, expr } => Expr::Unary {
-            op,
-            expr: Box::new(substitute_excluded_refs(*expr, schema_cols, incoming)),
-        },
-        Expr::FunctionCall {
-            name, args, syntax, ..
-        } => Expr::FunctionCall {
-            syntax,
-            name,
-            args: args
-                .into_iter()
-                .map(|a| substitute_excluded_refs(a, schema_cols, incoming))
-                .collect(),
-        },
-        // v7.33 (mailrs 7.32.1) — EXCLUDED refs nested inside these
-        // value-expression shapes were silently passed through unsubstituted
-        // by the old `other => other`, so `display_name = CASE WHEN
-        // EXCLUDED.x != '' THEN EXCLUDED.x ELSE … END` reached row eval as a
-        // live `excluded.` qualifier and errored. Recurse into every
-        // sub-expression an upsert SET RHS can carry.
-        Expr::Cast { expr, target } => Expr::Cast {
-            expr: Box::new(substitute_excluded_refs(*expr, schema_cols, incoming)),
-            target,
-        },
-        Expr::IsNull { expr, negated } => Expr::IsNull {
-            expr: Box::new(substitute_excluded_refs(*expr, schema_cols, incoming)),
-            negated,
-        },
-        Expr::Like {
-            expr,
-            pattern,
-            negated,
-            case_insensitive,
-        } => Expr::Like {
-            expr: Box::new(substitute_excluded_refs(*expr, schema_cols, incoming)),
-            pattern: Box::new(substitute_excluded_refs(*pattern, schema_cols, incoming)),
-            negated,
-            case_insensitive,
-        },
-        Expr::InList {
-            expr,
-            list,
-            negated,
-        } => Expr::InList {
-            expr: Box::new(substitute_excluded_refs(*expr, schema_cols, incoming)),
-            list: list
-                .into_iter()
-                .map(|e| substitute_excluded_refs(e, schema_cols, incoming))
-                .collect(),
-            negated,
-        },
-        Expr::Case {
-            operand,
-            branches,
-            else_branch,
-        } => Expr::Case {
-            operand: operand.map(|o| Box::new(substitute_excluded_refs(*o, schema_cols, incoming))),
-            branches: branches
-                .into_iter()
-                .map(|(w, t)| {
-                    (
-                        substitute_excluded_refs(w, schema_cols, incoming),
-                        substitute_excluded_refs(t, schema_cols, incoming),
-                    )
-                })
-                .collect(),
-            else_branch: else_branch
-                .map(|e| Box::new(substitute_excluded_refs(*e, schema_cols, incoming))),
-        },
-        // Leaves (Literal / Placeholder / non-excluded Column) and subquery-bearing nodes (a
-        // separate scope where `excluded` does not apply) pass through unchanged.
-        other => other,
-    }
 }
 
 /// v7.39 (round 166, write-path attack A1) — column types whose non-NULL

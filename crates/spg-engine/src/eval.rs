@@ -564,6 +564,7 @@ impl<'a> EvalContext<'a> {
         self.session_gucs = Some(&s.gucs);
         self.users = Some(&s.users);
         self.render_style = s.render_style;
+        self.mysql_dialect = s.mysql;
         self.tz_offset_fn = s.tz_offset_fn;
         self.tz_localize_fn = s.tz_localize_fn;
         self.tz_abbrev_fn = s.tz_abbrev_fn;
@@ -6549,12 +6550,11 @@ mod tests {
         EvalContext::new(cols, alias)
     }
 
-    /// v7.32 (P4 borrow channel) differential: the borrowed comparison
-    /// fast path in `eval_expr`'s Binary arm must be byte-for-byte the
-    /// pre-P4 owned path (`apply_binary` on cloned operands) across a
-    /// cross-type value matrix and every comparison operator — covering
-    /// the fast-path types (Text/Int/Float/Date/Timestamp/Bool/Null) and
-    /// the owned-fallback types (Numeric/Interval).
+    /// v7.32 (P4 borrow channel) differential: the borrowed comparison fast path in `eval_expr`'s
+    /// Binary arm must be byte-for-byte the pre-P4 owned path (`apply_binary` on cloned operands)
+    /// across a cross-type value matrix and every comparison operator — covering the fast-path
+    /// types (Text/Int/Float/Date/Timestamp/Bool/Null) and the owned-fallback types
+    /// (Numeric/Interval).
     #[test]
     fn borrowed_compare_equals_owned_apply_binary() {
         let vals = vec![

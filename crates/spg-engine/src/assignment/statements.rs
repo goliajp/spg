@@ -30,6 +30,17 @@ impl Engine {
     fn fit_insert(&self, ins: &mut InsertStatement) -> Result<(), EngineError> {
         let cat = self.active_catalog();
         if self.sess().speaks_mysql {
+            if let Some(t) = cat.get_written(&ins.table, ins.table_qualified) {
+                let cols = &t.schema().columns;
+                if let Some(names) = ins.columns.as_mut() {
+                    super::mysql_targets::respell_names(names, cols);
+                }
+                if let Some(oc) = ins.on_conflict.as_mut()
+                    && let OnConflictAction::Update { assignments, .. } = &mut oc.action
+                {
+                    super::mysql_targets::respell(assignments, cols);
+                }
+            }
             return Ok(());
         }
         let table = cat.get_written(&ins.table, ins.table_qualified);
@@ -91,6 +102,11 @@ impl Engine {
     ) -> Result<Option<UpdateStatement>, EngineError> {
         let mut out = upd.clone();
         let cat = self.active_catalog();
+        if self.sess().speaks_mysql
+            && let Some(table) = cat.get_written(&upd.table, upd.table_qualified)
+        {
+            super::mysql_targets::respell(&mut out.assignments, &table.schema().columns);
+        }
         if !self.sess().speaks_mysql
             && let Some(table) = cat.get_written(&upd.table, upd.table_qualified)
             && let Some(scope) = Scope::of(cat, &table.schema().name, upd.alias.as_deref(), &[])

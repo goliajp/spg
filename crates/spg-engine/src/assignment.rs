@@ -19,6 +19,7 @@ use spg_storage::{Catalog, ColumnSchema, DataType};
 use crate::EngineError;
 use crate::system_catalog::pg_type_oid;
 
+mod mysql_targets;
 mod rows;
 mod set_default;
 mod settled;

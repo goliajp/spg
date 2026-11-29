@@ -74,6 +74,9 @@ pub(crate) struct DmlSession {
     pub clock: Option<(crate::clock::ClockAt, bool, i64)>,
     /// The roles, for a statement that writes a `regrole` column.
     pub roles: Option<crate::role_directory::RoleDirectory>,
+    /// Whether the session speaks MySQL, which decides how a write's
+    /// expressions name columns and read operators.
+    pub mysql: bool,
 }
 
 impl Engine {
@@ -92,6 +95,7 @@ impl Engine {
                 (at, self.sess().speaks_mysql, tz)
             }),
             roles: None,
+            mysql: self.sess().speaks_mysql,
         }
     }
 
