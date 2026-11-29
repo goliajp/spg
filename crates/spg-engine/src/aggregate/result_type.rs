@@ -30,10 +30,12 @@ pub(super) fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> Da
             Some(DataType::Float) => DataType::Float,
             // pgvector's own, of no declared dimension
             Some(t @ DataType::Vector { .. }) => crate::eval::binop::vectors::any_dimension(t),
-            Some(DataType::BigInt) => DataType::Numeric {
+            Some(DataType::BigInt | DataType::Numeric { .. }) => DataType::Numeric {
                 precision: 0,
                 scale: 0,
             },
+            // the sum keeps the argument's kind, as PostgreSQL's does
+            Some(t @ (DataType::Real | DataType::Interval | DataType::Money)) => t,
             _ => DataType::BigInt,
         },
         // v7.38 (read01, T4) — avg over any integer / numeric input is NUMERIC
