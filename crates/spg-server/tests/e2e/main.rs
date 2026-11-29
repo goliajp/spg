@@ -799,6 +799,7 @@ mod e2e_publication_members_920;
 mod e2e_qualified_column_types_920;
 mod e2e_query;
 mod e2e_query_budget;
+mod e2e_query_bytes_message_920;
 mod e2e_query_cancel;
 mod e2e_query_ns_budget;
 mod e2e_quoted_type_names_920;

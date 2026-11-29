@@ -624,15 +624,17 @@ contract:
 - Enforcement is **per-query, per-thread net live bytes** (alloc
   minus free). When a query's live allocation crosses the ceiling
   its cancel flag is tripped and the engine's existing 256-row
-  cancel checkpoints bail with `EngineError::Cancelled` — the same
-  operator-visible surface as a `SPG_QUERY_TIMEOUT_MS` timeout.
+  cancel checkpoints bail. From 9.2.0 the server reports it as
+  PostgreSQL reports memory exhaustion: SQLSTATE `53200`,
+  `out of memory`, with a DETAIL naming the limit; before 9.2.0 it
+  was reported as a statement timeout (`57014`).
 - The load path is unaffected: the budget resets per query, so a
   long series of small writes never accumulates toward the cap,
   and high-churn-low-peak queries (allocate-then-free in a loop)
   are not punished.
 - **OOM semantics under `panic = "abort"`**: the budget *is* the
   clean-error path for memory exhaustion. A query that would
-  exhaust memory is cancelled (`EngineError::Cancelled`) before it
+  exhaust memory is refused with `out of memory` before it
   gets there — including unbounded scans like `SELECT * FROM big
   LIMIT 1`, since LIMIT is applied after materialisation. A *true*
   system allocation failure (an infallible alloc the OS cannot

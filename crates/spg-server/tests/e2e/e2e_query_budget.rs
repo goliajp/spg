@@ -92,8 +92,8 @@ fn over_budget_select_is_cancelled() {
     );
     let msg = parse_error_response(&f).unwrap();
     assert!(
-        msg.to_lowercase().contains("cancel"),
-        "expected a cancellation error from the memory budget, got {msg:?}"
+        msg.starts_with("out of memory"),
+        "expected the memory budget's out-of-memory error, got {msg:?}"
     );
 }
 
@@ -154,8 +154,8 @@ fn chaos_oom_returns_cancelled_not_panic() {
         );
         let msg = parse_error_response(&f).unwrap();
         assert!(
-            msg.to_lowercase().contains("cancel"),
-            "iteration {i}: expected a cancellation error, got {msg:?}"
+            msg.starts_with("out of memory"),
+            "iteration {i}: expected an out-of-memory error, got {msg:?}"
         );
     }
 

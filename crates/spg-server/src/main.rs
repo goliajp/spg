@@ -167,12 +167,10 @@ struct ChaosKnobs {
     /// process right after its step N (1 manifest, 2 snapshot, 3 new WAL
     /// file), with nothing flushed or unwound — a crash at that point. Test-only.
     checkpoint_exit_after: Option<u64>,
-    /// v4.34: when true, the dispatch-time preflight check that
-    /// rejects oversize writes before any engine mutation is
-    /// skipped. The append still fails inside `append_wal*`, which
-    /// is exactly what exercises the implicit-BEGIN..COMMIT
-    /// rollback path end-to-end (chaos test asserts no phantom
-    /// row survives). Test-only — production deployments leave this false.
+    /// v4.34: when true, the dispatch-time preflight check that rejects oversize writes before any
+    /// engine mutation is skipped. The append still fails inside `append_wal*`, which is exactly
+    /// what exercises the implicit-BEGIN..COMMIT rollback path end-to-end (chaos test asserts no
+    /// phantom row survives). Test-only — production deployments leave this false.
     disable_wal_preflight: bool,
 }
 
@@ -3970,6 +3968,7 @@ fn handle_query_op(
         let result = engine
             .execute_readonly_with_cancel(&sql, spg_engine::CancelToken::from_flag(&cancel_flag));
         alloc_budget::clear_query_budget();
+        let result = alloc_budget::explained(result, budget);
         let booked = engine.take_booked_sleep_us();
         drop(engine);
         let result = native_sleep::slept(booked, &cancel_flag, result);
@@ -4189,6 +4188,7 @@ fn handle_query_op(
                 spg_engine::CancelToken::from_flag(&cancel_flag),
             );
             alloc_budget::clear_query_budget();
+            let result = alloc_budget::explained(result, budget);
             if let Some(next) = crate::handles::Section::retry(&result) {
                 section = next;
                 continue;

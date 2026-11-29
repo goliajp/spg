@@ -49,6 +49,8 @@ thread_local! {
     /// synchronous `execute_*_with_cancel` call on this same thread — so the
     /// `AtomicBool` it points at outlives every allocation made in between.
     static QUERY_CANCEL: Cell<*const AtomicBool> = const { Cell::new(core::ptr::null()) };
+    /// The query went past its ceiling: the cancel it sees is the budget's.
+    static OVER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `GlobalAlloc` wrapper around mimalloc that maintains the per-thread
@@ -114,6 +116,7 @@ fn note_alloc(size: usize) {
             n
         });
         if used > limit {
+            OVER.with(|o| o.set(true));
             QUERY_CANCEL.with(|c| {
                 let ptr = c.get();
                 if !ptr.is_null() {
@@ -141,6 +144,7 @@ fn note_dealloc(size: usize) {
 /// immediately before a synchronous `execute_*_with_cancel` on this thread.
 pub fn reset_query_budget(limit_bytes: usize, cancel: &AtomicBool) {
     QUERY_BYTES.with(|b| b.set(0));
+    OVER.with(|o| o.set(false));
     QUERY_LIMIT.with(|l| l.set(limit_bytes));
     QUERY_CANCEL.with(|c| c.set(core::ptr::from_ref(cancel)));
 }
@@ -151,6 +155,25 @@ pub fn clear_query_budget() {
     QUERY_LIMIT.with(|l| l.set(0));
     QUERY_CANCEL.with(|c| c.set(core::ptr::null()));
     QUERY_BYTES.with(|b| b.set(0));
+}
+
+/// A query the budget cancelled is out of memory, PostgreSQL's 53200, not
+/// a statement timeout; `limit` is the ceiling it went past.
+pub(crate) fn explained(
+    result: Result<spg_engine::QueryResult, spg_engine::EngineError>,
+    limit: usize,
+) -> Result<spg_engine::QueryResult, spg_engine::EngineError> {
+    let over = OVER.with(|o| o.replace(false));
+    match result {
+        Err(spg_engine::EngineError::Cancelled) if over => Err(spg_engine::EngineError::Raised {
+            sqlstate: std::borrow::Cow::Borrowed("53200"),
+            message: format!(
+                "out of memory\nDETAIL:  The statement held more than {limit} bytes, \
+                 the limit SPG_MAX_QUERY_BYTES sets."
+            ),
+        }),
+        other => other,
+    }
 }
 
 #[cfg(test)]
