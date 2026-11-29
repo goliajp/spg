@@ -7377,58 +7377,6 @@ pub(crate) fn synth_info_referential_constraints(
     (schema, rows)
 }
 
-/// v7.17.0 Phase 3.P0-64 — synthesise `information_schema.STATISTICS`.
-/// One row per (index × column) — admin tools walk this to surface index-cardinality estimates.
-pub(crate) fn synth_info_statistics(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
-    let schema = alloc::vec![
-        ColumnSchema::new("table_name", DataType::Text, false),
-        ColumnSchema::new("index_name", DataType::Text, false),
-        ColumnSchema::new("column_name", DataType::Text, false),
-        ColumnSchema::new("seq_in_index", DataType::Int, false),
-        ColumnSchema::new("non_unique", DataType::Int, false),
-        // v7.40.0 — MySQL's index prefix, `KEY k (b(4))`. NULL for a
-        // whole-column key, which is every PostgreSQL one.
-        ColumnSchema::new("sub_part", DataType::Int, true),
-        ColumnSchema::new("index_type", DataType::Text, false),
-    ];
-    // v7.40.0 — built from [`catalog_indexes`], the table the PostgreSQL
-    // surface reads; walking `t.indices()` showed a composite primary key as
-    // two non-unique single-column indexes.
-    let mut rows: Vec<Row<'static>> = Vec::new();
-    for idx in catalog_indexes(cat) {
-        let Some(t) = cat.get(&idx.table) else {
-            continue;
-        };
-        for (seq, pos) in idx.columns.iter().enumerate() {
-            let col = t
-                .schema()
-                .columns
-                .get(*pos)
-                .map_or("?".into(), |c| c.name.clone());
-            rows.push(Row::new(alloc::vec![
-                // 9.0.0 (C9) — the bare name, which is what MySQL shows.
-                Value::text(
-                    cat.listed_name(&idx.table)
-                        .map_or_else(|| idx.table.clone(), alloc::string::String::from),
-                ),
-                Value::text(mysql_index_name(&idx)),
-                Value::text(col),
-                Value::Int(i32::try_from(seq + 1).unwrap_or(1)),
-                Value::Int(i32::from(!idx.is_unique)),
-                t.indices()
-                    .iter()
-                    .find(|i| i.name == idx.name)
-                    .and_then(|i| i.part_prefix(seq))
-                    .map_or(Value::Null, |p| {
-                        Value::Int(i32::try_from(p).unwrap_or(0))
-                    }),
-                Value::text("BTREE"),
-            ]));
-        }
-    }
-    (schema, rows)
-}
-
 /// MySQL names every primary key `PRIMARY`; any other index its declared name.
 pub(crate) fn mysql_index_name(idx: &CatalogIndex) -> alloc::string::String {
     if idx.is_primary {
