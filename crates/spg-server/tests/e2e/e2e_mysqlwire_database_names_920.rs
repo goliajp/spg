@@ -210,3 +210,35 @@ fn a_name_stays_in_its_database_whatever_its_case() {
     exec_ok(&mut my, "UPDATE d1.`mX` SET x = x + 1");
     assert_eq!(query_scalar(&mut my, "SELECT x FROM d1.mx"), "6");
 }
+
+/// A duplicate key in a database CREATE DATABASE made names its table as
+/// MySQL does; the message carried the table's storage key, whose NUL
+/// separators cut it short at the client (`for key 'ig`).
+#[test]
+fn a_duplicate_key_names_its_table() {
+    let dir = unique_dir();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_mysqlwire()
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut my = auth_open_mode_with_db(&addrs.mysqlwire.expect("mysql"), "app");
+    my.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    for sql in [
+        "CREATE DATABASE ig",
+        "USE ig",
+        "CREATE TABLE t (id int PRIMARY KEY, u int UNIQUE)",
+        "INSERT INTO t VALUES (1, 1), (2, 2)",
+    ] {
+        exec_ok(&mut my, sql);
+    }
+    let dup = |my: &mut _, sql| err_of(my, sql).2;
+    assert_eq!(
+        dup(&mut my, "UPDATE t SET u = 2 WHERE id = 1"),
+        "Duplicate entry '2' for key 't.u'"
+    );
+    assert_eq!(
+        dup(&mut my, "INSERT INTO t VALUES (2, 9)"),
+        "Duplicate entry '2' for key 't.PRIMARY'"
+    );
+}

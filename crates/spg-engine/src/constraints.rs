@@ -209,10 +209,9 @@ fn primary_key_columns(catalog: &Catalog, table: &str) -> Option<Vec<usize>> {
         .map(|u| u.columns.clone())
 }
 
-/// One arbiter an `ON CONFLICT` clause watches: its key columns, whether
-/// NULLs compare equal, and a partial index's predicate. A bare `ON
-/// CONFLICT` watches every unique constraint and index; an explicit target
-/// must match one (else 42P10); a table with none takes the bare form.
+/// One arbiter an `ON CONFLICT` clause watches: its key columns, whether NULLs compare equal, and a
+/// partial index's predicate. A bare `ON CONFLICT` watches every unique constraint and index; an
+/// explicit target must match one (else 42P10); a table with none takes the bare form.
 pub(crate) struct Arbiter {
     pub(crate) key: ArbiterKey,
     /// Whether NULLs in the key compare equal (`NULLS NOT DISTINCT`).
@@ -2079,6 +2078,7 @@ fn unique_violation(
             .collect::<Vec<_>>()
             .join("-");
         let key_name = if is_primary { "PRIMARY" } else { conname };
+        let table = shown_relname(table);
         return EngineError::Unsupported(alloc::format!(
             "Duplicate entry '{vals}' for key '{table}.{key_name}'"
         ));
