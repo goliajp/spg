@@ -45,6 +45,7 @@ mod builtin_aggregates;
 pub(crate) mod builtin_signatures;
 mod conversions;
 mod dropped_attributes;
+mod field_collation;
 pub(crate) mod function_oids;
 pub(crate) mod indexes;
 pub(crate) mod lo_procs;
@@ -2969,6 +2970,7 @@ pub(crate) fn synth_information_schema_attributes(
         ColumnSchema::new("ordinal_position", DataType::Int, false),
         ColumnSchema::new("data_type", DataType::Text, false),
         ColumnSchema::new("is_nullable", DataType::Text, false),
+        ColumnSchema::new("collation_name", DataType::Text, true),
     ];
     let mut rows: Vec<Row<'static>> = Vec::new();
     for (_name, def) in cat.composite_types_here() {
@@ -2983,6 +2985,9 @@ pub(crate) fn synth_information_schema_attributes(
                 Value::Int(ordinal),
                 Value::text(information_schema_data_type(*field_type)),
                 Value::text("YES"),
+                (def.field_collations.get(i).cloned().flatten()).map_or(Value::Null, |c| {
+                    Value::text(spg_sql::namespace::bare_of(&c).to_string())
+                }),
             ]));
         }
     }
@@ -3805,9 +3810,8 @@ pub(crate) fn synth_pg_class(
 ///     view        relfrozenxid 0      relminmxid 0
 /// ```
 ///
-/// — a cutoff exists only where there is heap storage to freeze.
-/// relallfrozen and relrewrite read 0 throughout; relpartbound is NULL
-/// for everything that is not a partition.
+/// — a cutoff exists only where there is heap storage to freeze. relallfrozen and relrewrite read 0
+/// throughout; relpartbound is NULL for everything that is not a partition.
 ///
 /// SPG has no per-relation freeze cutoff, so the value it reports is
 /// the database-wide one `pg_database.datfrozenxid` already publishes —
@@ -3818,20 +3822,18 @@ const PG_CLASS_RELISPARTITION: usize = 26;
 
 /// The collation a column of this type carries, as `pg_attribute.attcollation`.
 ///
-/// v7.39 (round 675) — this was hard-coded 0 at both fill sites, under a
-/// comment reading "0 (default)". 0 is not the default; it is what PG puts
-/// on a type that HAS no collation. Measured on PG18: `text`, `varchar` and
-/// `char` carry 100 (the `default` collation), `name` carries 950 (`C`, and
-/// PG's name type really is C-collated), and everything else — int, date,
-/// bytea, json, uuid, xml, inet, money, numeric, timestamp, bool — is 0.
+/// v7.39 (round 675) — this was hard-coded 0 at both fill sites, under a comment reading "0
+/// (default)". 0 is not the default; it is what PG puts on a type that HAS no collation. Measured
+/// on PG18: `text`, `varchar` and `char` carry 100 (the `default` collation), `name` carries 950
+/// (`C`, and PG's name type really is C-collated), and everything else — int, date, bytea, json,
+/// uuid, xml, inet, money, numeric, timestamp, bool — is 0.
 ///
 /// SPG's `pg_collation` already lists those three with PG's own oids
 /// (default 100, C 950, POSIX 951), so this connects a catalog that was
 /// already right to the columns that were reporting nothing.
 ///
-/// An explicit `COLLATE` answers with the collation it names, by the oid
-/// `pg_collation` publishes for it; a name with no row there falls back to
-/// the type's collation rather than an invented oid.
+/// An explicit `COLLATE` answers with the collation it names, by the oid `pg_collation` publishes
+/// for it; a name with no row there falls back to the type's collation rather than an invented oid.
 /// A column's `attcollation`: the one it declares, else its TYPE's (an enum
 /// column is not collatable; text's 100 on it made pg_dump write a COLLATE PostgreSQL refuses).
 fn attr_collation(cat: &Catalog, col: &ColumnSchema) -> i64 {
@@ -3951,15 +3953,12 @@ fn splice_pg_class_v18_row(
     row.values.insert(PG_CLASS_RELALLVISIBLE + 1, Value::Int(0)); // relallfrozen
 }
 
-/// v7.16.2 + v7.37.24 (24.8b) — synthesise `pg_catalog.pg_attribute`.
-/// Widened from 5 to 16 PG-canonical columns to cover what
-/// dashboard / ORM-introspection tools query: column type id +
-/// length + nullability + default-presence + identity/generated
-/// + array dimensions + collation. Tools doing
-/// `SELECT * FROM pg_attribute WHERE attrelid = …::regclass`
-/// see the same shape they'd see against PG.
-/// v7.39 (round 623, S05b) — the six system columns PG lists in
-/// `pg_attribute` for EVERY relation, at negative attnums.
+/// v7.16.2 + v7.37.24 (24.8b) — synthesise `pg_catalog.pg_attribute`. Widened from 5 to 16
+/// PG-canonical columns to cover what dashboard / ORM-introspection tools query: column type id +
+/// length + nullability + default-presence + identity/generated + array dimensions + collation.
+/// Tools doing `SELECT * FROM pg_attribute WHERE attrelid = …::regclass` see the same shape they'd
+/// see against PG. v7.39 (round 623, S05b) — the six system columns PG lists in `pg_attribute` for
+/// EVERY relation, at negative attnums.
 ///
 /// `attnum < 0` is how a tool tells a system column from a user one, and
 /// SPG's pg_attribute had no negative attnums at all — for any relation.
@@ -4247,21 +4246,21 @@ pub(crate) fn synth_pg_attribute(
                 Value::Bool(byval),
                 char1(align),
                 char1(storage),
-                char1(""),                                           // attcompression
-                Value::Bool(false),                                  // attnotnull
-                Value::Bool(false),                                  // atthasdef
-                Value::Bool(false),                                  // atthasmissing
-                char1(""),                                           // attidentity
-                char1(""),                                           // attgenerated
-                Value::Bool(false),                                  // attisdropped
-                Value::Bool(true),                                   // attislocal
-                Value::SmallInt(0),                                  // attinhcount
-                Value::BigInt(type_collation_of_oid(cat, type_oid)), // attcollation
-                Value::Null,                                         // attstattarget
-                Value::Null,                                         // attacl
-                Value::Null,                                         // attoptions
-                Value::Null,                                         // attfdwoptions
-                Value::Null,                                         // attmissingval
+                char1(""),                                                 // attcompression
+                Value::Bool(false),                                        // attnotnull
+                Value::Bool(false),                                        // atthasdef
+                Value::Bool(false),                                        // atthasmissing
+                char1(""),                                                 // attidentity
+                char1(""),                                                 // attgenerated
+                Value::Bool(false),                                        // attisdropped
+                Value::Bool(true),                                         // attislocal
+                Value::SmallInt(0),                                        // attinhcount
+                Value::BigInt(field_collation::of(cat, def, i, type_oid)), // attcollation
+                Value::Null,                                               // attstattarget
+                Value::Null,                                               // attacl
+                Value::Null,                                               // attoptions
+                Value::Null,                                               // attfdwoptions
+                Value::Null,                                               // attmissingval
             ]));
         }
     }

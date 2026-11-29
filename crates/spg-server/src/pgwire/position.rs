@@ -7,6 +7,7 @@ use spg_engine::aggregate::is_aggregate_name;
 use spg_sql::element_position::ungrouped_column_position;
 
 mod aggregates;
+mod collate_refusal;
 mod literals;
 pub(super) use literals::raised_position;
 use literals::{
@@ -146,7 +147,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                 }
                 // an operator no types match: at the operator
                 if bare.starts_with("collations are not supported by type ") {
-                    return spg_sql::element_position::word_position(sql, PG, "collate");
+                    return collate_refusal::position(sql);
                 }
                 // `OPERATOR(s.===)` is named `s.===`
                 if let Some(op) = bare

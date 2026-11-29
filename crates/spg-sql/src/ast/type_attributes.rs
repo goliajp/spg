@@ -15,6 +15,8 @@ pub enum AttributeAction {
         name: String,
         ty: ColumnTypeName,
         user_type: Option<String>,
+        /// the collation it declares, as written
+        collation: Option<String>,
     },
     /// `DROP ATTRIBUTE [IF EXISTS] name`.
     Drop { name: String, if_exists: bool },
@@ -23,6 +25,7 @@ pub enum AttributeAction {
         name: String,
         ty: ColumnTypeName,
         user_type: Option<String>,
+        collation: Option<String>,
     },
     /// `RENAME ATTRIBUTE from TO to`.
     Rename { from: String, to: String },
@@ -30,6 +33,11 @@ pub enum AttributeAction {
 
 impl fmt::Display for AttributeAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let collate = |c: &Option<String>| {
+            c.as_ref().map_or_else(String::new, |c| {
+                alloc::format!(" COLLATE {}", quote_ident(c))
+            })
+        };
         let shown = |ty: &ColumnTypeName, user: &Option<String>| match user {
             Some(u) => u.clone(),
             None => alloc::format!("{ty}"),
@@ -39,11 +47,13 @@ impl fmt::Display for AttributeAction {
                 name,
                 ty,
                 user_type,
+                collation,
             } => write!(
                 f,
-                "ADD ATTRIBUTE {} {}",
+                "ADD ATTRIBUTE {} {}{}",
                 quote_ident(name),
-                shown(ty, user_type)
+                shown(ty, user_type),
+                collate(collation)
             ),
             Self::Drop { name, if_exists } => write!(
                 f,
@@ -55,11 +65,13 @@ impl fmt::Display for AttributeAction {
                 name,
                 ty,
                 user_type,
+                collation,
             } => write!(
                 f,
-                "ALTER ATTRIBUTE {} TYPE {}",
+                "ALTER ATTRIBUTE {} TYPE {}{}",
                 quote_ident(name),
-                shown(ty, user_type)
+                shown(ty, user_type),
+                collate(collation)
             ),
             Self::Rename { from, to } => write!(
                 f,

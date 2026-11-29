@@ -42,6 +42,7 @@ mod plain_elem;
 mod range_sub;
 mod range_types;
 pub use range_sub::{RangeSub, range_array_typname};
+mod composite_collations;
 pub use range_types::RangeTypeDef;
 pub mod keyed_redo;
 mod merge;
@@ -299,10 +300,9 @@ pub enum DataType {
     /// The other reg* types (`RegKind`), result types as the three above.
     Reg(RegKind),
     /// 9.0.0 — result types the catalogs announce: cells are the text
-    /// PostgreSQL would print. `pg_node_tree` (194) is the SQL text the
-    /// expression deparses to; `anyarray` (2277) is what `pg_statistic`'s
-    /// value columns carry; `aclitem[]` (1034) and `"char"[]` (1002) are
-    /// arrays of types SPG has no array form for.
+    /// PostgreSQL would print. `pg_node_tree` (194) is the SQL text the expression deparses to;
+    /// `anyarray` (2277) is what `pg_statistic`'s value columns carry; `aclitem[]` (1034) and
+    /// `"char"[]` (1002) are arrays of types SPG has no array form for.
     PgNodeTree,
     AnyArray,
     AclItemArray,
@@ -311,34 +311,27 @@ pub enum DataType {
     RegArray(RegElem),
     /// 9.2.0 — `jsonpath`, `refcursor`, `pg_snapshot`, `txid_snapshot`.
     TextTyped(TextKind),
-    /// `INTERVAL` — calendar-aware span (months + microseconds). v2.11
-    /// supports INTERVAL only as a runtime intermediate (literals,
-    /// arithmetic results); on-disk encoding is rejected so this branch
-    /// can't appear in a `ColumnSchema`.
+    /// `INTERVAL` — calendar-aware span (months + microseconds). v2.11 supports INTERVAL only as a
+    /// runtime intermediate (literals, arithmetic results); on-disk encoding is rejected so this
+    /// branch can't appear in a `ColumnSchema`.
     Interval,
-    /// v4.9: `JSON` — text-backed JSON document. We don't parse
-    /// the content (no path operators or jsonb functions yet) —
-    /// the column accepts any TEXT-compatible value and round-trips
-    /// it verbatim. PG OID 114 on the wire.
+    /// v4.9: `JSON` — text-backed JSON document. We don't parse the content (no path operators or
+    /// jsonb functions yet) — the column accepts any TEXT-compatible value and round-trips it
+    /// verbatim. PG OID 114 on the wire.
     Json,
-    /// v7.9.0: `JSONB` — semantically identical to `Json` on
-    /// the storage side (same `Value::Json` cells, same
-    /// row codec), but advertised as PG OID 3802 on the wire
-    /// so `sqlx`-style clients that bind `jsonb` columns
-    /// decode correctly. mailrs migration blocker #3.
+    /// v7.9.0: `JSONB` — semantically identical to `Json` on the storage side (same `Value::Json`
+    /// cells, same row codec), but advertised as PG OID 3802 on the wire so `sqlx`-style clients
+    /// that bind `jsonb` columns decode correctly. mailrs migration blocker #3.
     Jsonb,
-    /// v7.10.4: `BYTES` / `BYTEA` — variable-length raw binary.
-    /// Backed by `Value::Bytes(Vec<u8>)`. PG wire OID 17. Literal
-    /// forms accepted by parser/engine: PG hex form `'\xDEADBEEF'`
-    /// (case-insensitive hex pairs) and escape form
-    /// `'foo\\000bar'` (the latter decoded at coercion time when
-    /// the target column is BYTEA — TEXT columns leave the backslash sequence verbatim).
+    /// v7.10.4: `BYTES` / `BYTEA` — variable-length raw binary. Backed by `Value::Bytes(Vec<u8>)`.
+    /// PG wire OID 17. Literal forms accepted by parser/engine: PG hex form `'\xDEADBEEF'`
+    /// (case-insensitive hex pairs) and escape form `'foo\\000bar'` (the latter decoded at coercion
+    /// time when the target column is BYTEA — TEXT columns leave the backslash sequence verbatim).
     Bytes,
     /// `TEXT[]`, OID 1009; elements may be NULL.
     TextArray,
-    /// v7.11.12: `INT[]` — single-dimension i32 array. PG wire
-    /// OID 1007 (_int4). Same `ARRAY[...]` / `'{1,2,3}'::INT[]`
-    /// literal surface as TEXT[]. Catalog FILE_VERSION 19+.
+    /// v7.11.12: `INT[]` — single-dimension i32 array. PG wire OID 1007 (_int4). Same `ARRAY[...]`
+    /// / `'{1,2,3}'::INT[]` literal surface as TEXT[]. Catalog FILE_VERSION 19+.
     IntArray,
     /// v7.11.12: `BIGINT[]` — single-dimension i64 array. PG
     /// wire OID 1016 (_int8). Catalog FILE_VERSION 19+.
@@ -348,15 +341,13 @@ pub enum DataType {
     /// PG's `int2vector` (`pg_index.indkey`): an array of smallint for
     /// `= ANY`, printed space-separated without braces, subscripted from 0.
     Int2Vector,
-    /// v7.39.11 — PG's `oidvector`: `pg_index.indclass`,
-    /// `pg_index.indcollation`, `pg_proc.proargtypes`. `int2vector`
-    /// with `oid` elements; see [`DataType::Int2Vector`].
+    /// v7.39.11 — PG's `oidvector`: `pg_index.indclass`, `pg_index.indcollation`,
+    /// `pg_proc.proargtypes`. `int2vector` with `oid` elements; see [`DataType::Int2Vector`].
     OidVector,
-    /// v7.37.5 β-P4 — `INTERVAL[]` — single-dimension array of
-    /// `IntervalSpan { months, days, micros }`. PG wire OID 1187
-    /// (`_interval`). Catalog tag 35 + per-cell body
-    /// `[u16 count][per elem: u8 null + (if non-null) 16-byte
-    /// interval body in LE PG-byte-equal field order]`. FILE_VERSION 48+.
+    /// v7.37.5 β-P4 — `INTERVAL[]` — single-dimension array of `IntervalSpan { months, days, micros
+    /// }`. PG wire OID 1187 (`_interval`). Catalog tag 35 + per-cell body `[u16 count][per elem: u8
+    /// null + (if non-null) 16-byte interval body in LE PG-byte-equal field order]`. FILE_VERSION
+    /// 48+.
     IntervalArray,
     /// v7.37.5 γ — full PG array-of-scalar family. Catalog tags
     /// 36..48; wire OIDs from PG `pg_type.dat`. Per-element body
@@ -426,17 +417,15 @@ pub enum DataType {
     ///                         length per cell — column declaration
     ///                         `BIT(n)` constrains at coerce time)
     ///   BitVarying  OID 1562 (variable-length, declared as `VARBIT`) Catalog tags 61-62.
-    /// v7.39 (round 281) — `BIT(n)`: a FIXED-length bit string. `0`
-    /// means the type was written without a typmod, which PG treats as
-    /// `bit(1)`. Column assignment requires the length to match
-    /// exactly; an explicit cast pads or truncates instead.
+    /// v7.39 (round 281) — `BIT(n)`: a FIXED-length bit string. `0` means the type was written
+    /// without a typmod, which PG treats as `bit(1)`. Column assignment requires the length to
+    /// match exactly; an explicit cast pads or truncates instead.
     Bit(u32),
     /// v7.39 (round 281) — `BIT VARYING(n)`: `n` is a MAXIMUM, and `0`
     /// means unbounded (`varbit` with no typmod).
     BitVarying(u32),
-    /// v7.37.5 ζ-A — PG `xml`. Body identical to TEXT (storage is
-    /// the verbatim XML string; no parse-time validation). Only
-    /// the wire OID (142) differs. Catalog tag 63.
+    /// v7.37.5 ζ-A — PG `xml`. Body identical to TEXT (storage is the verbatim XML string; no
+    /// parse-time validation). Only the wire OID (142) differs. Catalog tag 63.
     Xml,
     /// v7.37.5 ζ-A — PG `"char"` (the internal single-byte type,
     /// distinct from `CHAR(n)` / `BPCHAR`). Body = 1 byte raw. OID 18. Catalog tag 64.
@@ -5902,6 +5891,9 @@ pub struct CompositeDef {
     /// `DomainDef.base_domain`. Catalog FILE_VERSION 76+; an older
     /// catalog reads all-None, which is what it meant.
     pub field_user_types: Vec<Option<String>>,
+    /// Parallel to `fields`: the collation each field declares (FILE_VERSION
+    /// 149+; an older catalog declared none).
+    pub field_collations: Vec<Option<String>>,
 }
 
 /// v7.17.0 Phase 1.2 — catalogued VIEW. The body is stored as the
@@ -9329,7 +9321,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v146 arrays of the geometric types, pg_lsn, xid, cid, tid, tsvector and tsquery (element tags 32–44).
 /// v147 an exclusion constraint's DEFERRABLE and INITIALLY DEFERRED.
 /// v148 the user type (an enum) a range type's bounds are of.
-const FILE_VERSION: u8 = 148;
+/// v149 the collation each composite field declares.
+const FILE_VERSION: u8 = 149;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10980,6 +10973,9 @@ impl Catalog {
         if version >= 148 {
             self.write_range_subtypes(&mut out);
         }
+        if version >= 149 {
+            self.write_composite_collations(&mut out);
+        }
         let crc = spg_crypto::crc32c::crc32c(&out);
         write_u32(&mut out, crc);
         out
@@ -11358,6 +11354,7 @@ impl Catalog {
                     name.clone(),
                     CompositeDef {
                         name,
+                        field_collations: alloc::vec![None; fields.len()],
                         fields,
                         field_user_types,
                     },
@@ -11669,6 +11666,9 @@ impl Catalog {
         }
         if version >= 148 {
             cat.read_range_subtypes(&mut cur)?;
+        }
+        if version >= 149 {
+            cat.read_composite_collations(&mut cur)?;
         }
         // every table read back learns the database collation, which is
         // written after the tables: each decides which indexes key under it

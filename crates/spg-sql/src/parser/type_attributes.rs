@@ -64,11 +64,12 @@ impl Parser {
         Ok(match verb.as_str() {
             "add" => {
                 let name = self.expect_ident_like()?;
-                let (ty, user_type) = self.parse_attribute_type()?;
+                let (ty, user_type, collation) = self.parse_attribute_type()?;
                 AttributeAction::Add {
                     name,
                     ty,
                     user_type,
+                    collation,
                 }
             }
             "drop" => {
@@ -83,11 +84,12 @@ impl Parser {
                     self.expect_keyword_ident("data")?;
                 }
                 self.expect_keyword_ident("type")?;
-                let (ty, user_type) = self.parse_attribute_type()?;
+                let (ty, user_type, collation) = self.parse_attribute_type()?;
                 AttributeAction::SetType {
                     name,
                     ty,
                     user_type,
+                    collation,
                 }
             }
             _ => {
@@ -103,11 +105,13 @@ impl Parser {
         })
     }
 
+    /// A type, the user type it names and the collation it declares.
     fn parse_attribute_type(
         &mut self,
-    ) -> Result<(crate::ast::ColumnTypeName, Option<String>), ParseError> {
-        let (ty, _, _, user_type, ..) = self.parse_type_with_implied_flags()?;
-        Ok((ty, user_type))
+    ) -> Result<(crate::ast::ColumnTypeName, Option<String>, Option<String>), ParseError> {
+        let (ty, _, _, user_type, _, explicit, written, ..) =
+            self.parse_type_with_implied_flags()?;
+        Ok((ty, user_type, written.filter(|_| explicit)))
     }
 }
 

@@ -1262,6 +1262,8 @@ pub enum TypeKind {
         /// here a nested composite field resolved to the Text placeholder and the inner record
         /// never became a record.
         field_user_types: Vec<Option<String>>,
+        /// Parallel to `fields`: the collation a field declares, as written.
+        field_collations: Vec<Option<String>>,
     },
     /// `AS RANGE (subtype = …, …)`.
     Range(RangeTypeOptions),
@@ -1758,25 +1760,21 @@ pub struct ExplainStatement {
     /// set: TIMING ON. `false` strips the timing portion of the Total line. Decoupled from
     /// `costs_off`: PG's COSTS OFF strips estimated cost; TIMING OFF strips measured wall-clock.
     pub timing_off: bool,
-    /// v7.37.22 (22.7) — `EXPLAIN (SETTINGS) <SELECT>`. PG appends
-    /// modified GUC values to the plan output. SPG emits the
-    /// session params that diverge from default after the main plan body.
+    /// v7.37.22 (22.7) — `EXPLAIN (SETTINGS) <SELECT>`. PG appends modified GUC values to the plan
+    /// output. SPG emits the session params that diverge from default after the main plan body.
     pub settings: bool,
-    /// v7.37.22 (22.7) — `EXPLAIN (WAL) <SELECT>`. PG counts WAL
-    /// bytes / records / FPI emitted by the query. SPG's
-    /// write-side queries (INSERT/UPDATE/DELETE wrapped in EXPLAIN
-    /// ANALYZE) report against the engine WAL counter delta.
+    /// v7.37.22 (22.7) — `EXPLAIN (WAL) <SELECT>`. PG counts WAL bytes / records / FPI emitted by
+    /// the query. SPG's write-side queries (INSERT/UPDATE/DELETE wrapped in EXPLAIN ANALYZE) report
+    /// against the engine WAL counter delta.
     pub wal: bool,
     /// v7.39 (round 227) — `EXPLAIN (SUMMARY OFF)` suppresses the trailing
     /// `Planning Time:` / `Execution Time:` lines. PG defaults SUMMARY on
     /// for ANALYZE and off otherwise; SPG emits them for ANALYZE unless this is set.
     pub summary_off: bool,
-    /// v7.37.23 (23.5) — `EXPLAIN (FORMAT text|json|xml|yaml)`.
-    /// PG's standard format selector. Default is text. JSON / XML
-    /// / YAML emit a single-row TEXT result whose body wraps the
-    /// existing line-per-operator text in the chosen container —
-    /// PG-compatible just enough for dashboards that parse those
-    /// container shapes (pgAdmin's JSON path picker, etc.).
+    /// v7.37.23 (23.5) — `EXPLAIN (FORMAT text|json|xml|yaml)`. PG's standard format selector.
+    /// Default is text. JSON / XML / YAML emit a single-row TEXT result whose body wraps the
+    /// existing line-per-operator text in the chosen container — PG-compatible just enough for
+    /// dashboards that parse those container shapes (pgAdmin's JSON path picker, etc.).
     pub format: ExplainFormat,
     /// `EXPLAIN VERBOSE` / `(VERBOSE)`.
     pub verbose: bool,
@@ -1816,9 +1814,8 @@ pub struct CreatePolicyStatement {
     pub with_check: Option<Expr>,
 }
 
-/// v7.39 (RLS) — `ALTER POLICY name ON table { RENAME TO new | [TO roles]
-/// [USING (expr)] [WITH CHECK (expr)] }`. Cannot change PERMISSIVE/RESTRICTIVE
-/// or the command (matches PG).
+/// v7.39 (RLS) — `ALTER POLICY name ON table { RENAME TO new | [TO roles] [USING (expr)] [WITH
+/// CHECK (expr)] }`. Cannot change PERMISSIVE/RESTRICTIVE or the command (matches PG).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlterPolicyStatement {
     pub name: String,
@@ -1851,10 +1848,9 @@ pub struct CreateUserStatement {
     pub is_user: bool,
 }
 
-/// v7.39 (round 322, V46) — PG's function volatility class. Declarative:
-/// it tells the planner how far a call may be moved or folded. SPG records
-/// it faithfully (`pg_proc.provolatile`, `pg_get_functiondef`) and does not
-/// yet exploit it for constant folding.
+/// v7.39 (round 322, V46) — PG's function volatility class. Declarative: it tells the planner how
+/// far a call may be moved or folded. SPG records it faithfully (`pg_proc.provolatile`,
+/// `pg_get_functiondef`) and does not yet exploit it for constant folding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FunctionVolatility {
     Immutable,
@@ -1932,11 +1928,10 @@ pub struct FunctionAttrs {
     pub rows: Option<f64>,
 }
 
-/// v7.12.4 — `CREATE [OR REPLACE] FUNCTION`. v7.12.4 ships
-/// `RETURNS TRIGGER LANGUAGE plpgsql` as the primary use case
-/// (the row-level trigger body the CREATE TRIGGER below references).
-/// Non-trigger user-defined functions parse but error at execution
-/// time with a clear unsupported message; that surface lands in v7.12.5+.
+/// v7.12.4 — `CREATE [OR REPLACE] FUNCTION`. v7.12.4 ships `RETURNS TRIGGER LANGUAGE plpgsql` as
+/// the primary use case (the row-level trigger body the CREATE TRIGGER below references).
+/// Non-trigger user-defined functions parse but error at execution time with a clear unsupported
+/// message; that surface lands in v7.12.5+.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateFunctionStatement {
     pub name: String,
@@ -2026,9 +2021,8 @@ impl PlPgSqlStmt {
 pub enum PlPgSqlStmtKind {
     /// a nested `[<<label>>] [DECLARE …] BEGIN … END` block
     Block(Box<PlPgSqlBlock>),
-    /// `NEW.col := expr;` or `OLD.col := expr;`. OLD is parsed
-    /// for clarity in error reporting (PG also forbids it) — the
-    /// executor errors with a clear "OLD is read-only" message.
+    /// `NEW.col := expr;` or `OLD.col := expr;`. OLD is parsed for clarity in error reporting (PG
+    /// also forbids it) — the executor errors with a clear "OLD is read-only" message.
     Assign { target: AssignTarget, value: Expr },
     /// `SELECT … INTO [STRICT] var [FROM …]`: `body` is the SELECT without
     /// INTO; its first row binds `var` (`x, y` for several), and `var.<col>`
@@ -2172,11 +2166,10 @@ pub enum PlPgSqlStmtKind {
         body: Vec<PlPgSqlStmt>,
         label: Option<String>,
     },
-    /// v7.37.20 (20.6) — `FOR <var> IN EXECUTE <string_expr> LOOP
-    /// <body> END LOOP;`. Same shape as ForQuery but the SELECT is
-    /// computed at runtime from a text expression, parsed on the
-    /// fly, then iterated. Enables dynamic queries where the
-    /// projection / FROM / WHERE clauses depend on runtime values.
+    /// v7.37.20 (20.6) — `FOR <var> IN EXECUTE <string_expr> LOOP <body> END LOOP;`. Same shape as
+    /// ForQuery but the SELECT is computed at runtime from a text expression, parsed on the fly,
+    /// then iterated. Enables dynamic queries where the projection / FROM / WHERE clauses depend on
+    /// runtime values.
     ForExecute {
         var: String,
         sql_expr: Expr,
@@ -6945,13 +6938,20 @@ impl fmt::Display for CreateTypeStatement {
                 }
                 f.write_str(")")
             }
-            TypeKind::Composite { fields, .. } => {
+            TypeKind::Composite {
+                fields,
+                field_collations,
+                ..
+            } => {
                 f.write_str("(")?;
                 for (i, (n, t)) in fields.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
                     write!(f, "{} {}", quote_ident(n), t)?;
+                    if let Some(Some(c)) = field_collations.get(i) {
+                        write!(f, " COLLATE {}", quote_ident(c))?;
+                    }
                 }
                 f.write_str(")")
             }

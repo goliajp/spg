@@ -25,6 +25,7 @@ pub(crate) mod domain_type;
 pub(crate) mod drop_column_deps;
 mod drop_schema;
 mod exclusions;
+mod field_collation;
 mod function_deps;
 mod generated;
 mod index_names;
@@ -2970,9 +2971,8 @@ impl Engine {
         } else {
             crate::partition::children_of_parent(self.active_catalog(), &parent_name)
         };
-        // Append the template to the parent schema before fanning
-        // out, so a child whose CREATE FAILS halfway through still
-        // records the template the user asked for. Idempotency is
+        // Append the template to the parent schema before fanning out, so a child whose CREATE
+        // FAILS halfway through still records the template the user asked for. Idempotency is
         // handled at child-create time via `IF NOT EXISTS`.
         {
             let parent = self

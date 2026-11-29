@@ -80,6 +80,7 @@ fn of_columns(name: &str, cols: &[spg_storage::ColumnSchema]) -> spg_storage::Co
         name: String::from(name),
         fields: cols.iter().map(|c| (c.name.clone(), c.ty)).collect(),
         field_user_types: cols.iter().map(|c| c.user_composite_type.clone()).collect(),
+        field_collations: cols.iter().map(|c| c.collation_name.clone()).collect(),
     }
 }
 
@@ -135,6 +136,7 @@ fn relation_row_type(cat: &spg_storage::Catalog, ty: &str) -> Option<spg_storage
             name: String::from(ty),
             fields: cols.iter().map(|c| (c.name.clone(), c.ty)).collect(),
             field_user_types: cols.iter().map(|c| c.user_composite_type.clone()).collect(),
+            field_collations: cols.iter().map(|c| c.collation_name.clone()).collect(),
         };
         return Some(def);
     };

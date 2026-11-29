@@ -191,6 +191,7 @@ mod e2e_column_statistics_920;
 mod e2e_column_storage_920;
 mod e2e_comments_920;
 mod e2e_commit_disk_920;
+mod e2e_composite_collation_restart_920;
 mod e2e_composite_error_places_920;
 mod e2e_composite_fields_920;
 mod e2e_composite_returns_920;

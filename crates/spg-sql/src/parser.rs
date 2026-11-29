@@ -1132,9 +1132,8 @@ impl Parser {
         }
     }
 
-    /// `GRANT <privs> ON <obj> TO <roles> [WITH GRANT OPTION]`, `REVOKE
-    /// [GRANT OPTION FOR] <privs> ON <obj> FROM <roles> [CASCADE|RESTRICT]`,
-    /// and with no ON clause, role membership.
+    /// `GRANT <privs> ON <obj> TO <roles> [WITH GRANT OPTION]`, `REVOKE [GRANT OPTION FOR] <privs>
+    /// ON <obj> FROM <roles> [CASCADE|RESTRICT]`, and with no ON clause, role membership.
     fn parse_grant_or_revoke(&mut self, grant: bool) -> Result<Statement, ParseError> {
         self.advance(); // GRANT / REVOKE
         let mut grant_option = false;
@@ -1349,12 +1348,10 @@ impl Parser {
         Ok(grantees)
     }
 
-    /// v7.39 (round 277) — `PREPARE <name> [(type, …)] AS <statement>`.
-    /// The body keeps its `$N` placeholders; substitution happens at
-    /// EXECUTE. The declared types are recorded for
-    /// `pg_prepared_statements.parameter_types` but are not enforced —
-    /// PG infers when the list is omitted, and SPG resolves the values
-    /// at substitution time either way.
+    /// v7.39 (round 277) — `PREPARE <name> [(type, …)] AS <statement>`. The body keeps its `$N`
+    /// placeholders; substitution happens at EXECUTE. The declared types are recorded for
+    /// `pg_prepared_statements.parameter_types` but are not enforced — PG infers when the list is
+    /// omitted, and SPG resolves the values at substitution time either way.
     fn parse_prepare(&mut self) -> Result<Statement, ParseError> {
         let start = self.pos;
         self.advance(); // PREPARE
@@ -1485,12 +1482,10 @@ impl Parser {
         Ok(Statement::Execute { name, args })
     }
 
-    /// v7.39 (round 277) — `DEALLOCATE {[PREPARE] <name> | ALL}`.
-    /// v7.39 (round 278) — `CALL <proc>([args])`. There is no
-    /// procedure catalog yet, so this reports PG's not-found error
-    /// (with its HINT) rather than pretending the call ran.
-    /// v7.39 (round 320, V53) — `DISCARD { ALL | PLANS | SEQUENCES | TEMP }`.
-    /// Bare `DISCARD` is a syntax error in PG; so it is here.
+    /// v7.39 (round 277) — `DEALLOCATE {[PREPARE] <name> | ALL}`. v7.39 (round 278) — `CALL
+    /// <proc>([args])`. There is no procedure catalog yet, so this reports PG's not-found error
+    /// (with its HINT) rather than pretending the call ran. v7.39 (round 320, V53) — `DISCARD { ALL
+    /// | PLANS | SEQUENCES | TEMP }`. Bare `DISCARD` is a syntax error in PG; so it is here.
     fn parse_discard(&mut self) -> Result<Statement, ParseError> {
         self.advance(); // DISCARD
         let target = match self.advance() {
@@ -4897,6 +4892,7 @@ impl Parser {
             self.advance();
             let mut fields: Vec<(String, ColumnTypeName)> = Vec::new();
             let mut field_user_types: Vec<Option<String>> = Vec::new();
+            let mut field_collations: Vec<Option<String>> = Vec::new();
             // v7.39 (round 769, F31 tranche 5 #140) — `CREATE TYPE x AS ()`
             // is legal PG (an attribute-less composite; measured — the old
             // e2e note claimed PG requires at least one attribute).
@@ -4907,6 +4903,7 @@ impl Parser {
                     kind: crate::ast::TypeKind::Composite {
                         fields,
                         field_user_types,
+                        field_collations,
                     },
                 }));
             }
@@ -4914,10 +4911,11 @@ impl Parser {
                 let field_name = self.expect_ident_like()?;
                 // v7.39 (round 264) — keep the raw type name when it is not
                 // a builtin: that is how a NESTED composite field records which composite it holds.
-                let (field_type, _, _, field_user_ref, _, _, _, _, _, _, _, _, _, _) =
+                let (field_type, _, _, field_user_ref, _, explicit, written, ..) =
                     self.parse_type_with_implied_flags()?;
                 fields.push((field_name, field_type));
                 field_user_types.push(field_user_ref);
+                field_collations.push(written.filter(|_| explicit));
                 if matches!(self.peek(), Token::Comma) {
                     self.advance();
                     continue;
@@ -4939,6 +4937,7 @@ impl Parser {
                 kind: crate::ast::TypeKind::Composite {
                     fields,
                     field_user_types,
+                    field_collations,
                 },
             }));
         }

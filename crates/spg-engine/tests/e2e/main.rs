@@ -202,6 +202,7 @@ mod e2e_common_type_unification;
 mod e2e_compaction;
 mod e2e_compiled_expr;
 mod e2e_composite_collated_v7396;
+mod e2e_composite_field_collation_920;
 mod e2e_composite_identity_round307;
 mod e2e_composite_leading_seek;
 mod e2e_composite_round263;

@@ -61,6 +61,7 @@ impl Engine {
             spg_sql::ast::TypeKind::Composite {
                 fields,
                 field_user_types,
+                field_collations,
             } => {
                 // v7.39 (round 769, F31 tranche 5 #140) — an attribute-less
                 // composite is legal PG (`CREATE TYPE x AS ()`, measured); the
@@ -79,8 +80,13 @@ impl Engine {
                 }
                 let mut resolved_fields = alloc::vec::Vec::with_capacity(fields.len());
                 let mut user_keys = alloc::vec::Vec::with_capacity(fields.len());
-                for ((fname, fty), user) in fields.into_iter().zip(field_user_types) {
+                let mut collations = alloc::vec::Vec::with_capacity(fields.len());
+                let written = field_collations.into_iter().chain(core::iter::repeat(None));
+                for (((fname, fty), user), coll) in
+                    fields.into_iter().zip(field_user_types).zip(written)
+                {
                     let (ty, key) = self.resolve_field_type(fty, user.as_deref())?;
+                    collations.push(self.field_collation(coll, ty, key.as_deref())?);
                     resolved_fields.push((fname, ty));
                     user_keys.push(key);
                 }
@@ -89,6 +95,7 @@ impl Engine {
                     name: s.name.clone(),
                     fields: resolved_fields,
                     field_user_types,
+                    field_collations: collations,
                 };
                 self.active_catalog_mut()
                     .create_composite_type(def)

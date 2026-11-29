@@ -339,6 +339,7 @@ mod tests {
             name: String::from("cz"),
             fields: Vec::new(),
             field_user_types: Vec::new(),
+            field_collations: Vec::new(),
         })
         .unwrap();
         c.number_legacy();
