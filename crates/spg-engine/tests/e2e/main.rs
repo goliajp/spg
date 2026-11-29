@@ -754,6 +754,7 @@ mod e2e_mysql_temporal_precision_round423;
 mod e2e_mysql_time_fns;
 mod e2e_mysql_types_round360;
 mod e2e_mysql_unique_fold_round365;
+mod e2e_mysql_unique_name_920;
 mod e2e_mysql_unsigned_arith_round467;
 mod e2e_mysql_unsigned_wide_round389;
 mod e2e_mysql_update_order_limit_round413;

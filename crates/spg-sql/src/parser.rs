@@ -2424,15 +2424,12 @@ impl Parser {
                     // function calls); recognise it here so the parser dispatches to
                     // ShowParameter("all") — the engine returns the curated parameter inventory.
                     Token::All => "all".to_string(),
-                    // v7.38.18 (C12) — `SHOW COUNT(*) WARNINGS`, MySQL's
-                    // spelling for the size of the diagnostics area.
-                    // MySQL-dialect only: PostgreSQL 18.4 answers this
-                    // phrase with `syntax error at or near "("`, and a
-                    // PG session must keep getting exactly that rather
-                    // than a message about an unknown parameter.
-                    // `COUNT` arrives as a bare ident; the `(*)` and the
-                    // trailing keyword are consumed here so the whole
-                    // form reaches the engine as one parameter name.
+                    // v7.38.18 (C12) — `SHOW COUNT(*) WARNINGS`, MySQL's spelling for the size of
+                    // the diagnostics area. MySQL-dialect only: PostgreSQL 18.4 answers this phrase
+                    // with `syntax error at or near "("`, and a PG session must keep getting
+                    // exactly that rather than a message about an unknown parameter. `COUNT`
+                    // arrives as a bare ident; the `(*)` and the trailing keyword are consumed here
+                    // so the whole form reaches the engine as one parameter name.
                     Token::Ident(ref c)
                         if self.mysql_dialect
                             && c.eq_ignore_ascii_case("count")
@@ -2473,13 +2470,11 @@ impl Parser {
                     "transaction_isolation" => Ok(Statement::ShowParameter(
                         "transaction_isolation".to_string(),
                     )),
-                    // v7.17.0 Phase 3.P0-59 — MySQL `SHOW CREATE
-                    // TABLE <t>` returns a 2-column row: (Table,
-                    // Create Table). mysqldump emits this for every
-                    // table at scrape time; without it the dump round-trip stalls.
-                    // v7.17.0 Phase 3.P0-60 — MySQL `SHOW INDEXES
-                    // FROM <t>` (also spelled `SHOW INDEX` and
-                    // `SHOW KEYS`). admin / mysqldump probes use it to list per-table indexes.
+                    // v7.17.0 Phase 3.P0-59 — MySQL `SHOW CREATE TABLE <t>` returns a 2-column row:
+                    // (Table, Create Table). mysqldump emits this for every table at scrape time;
+                    // without it the dump round-trip stalls. v7.17.0 Phase 3.P0-60 — MySQL `SHOW
+                    // INDEXES FROM <t>` (also spelled `SHOW INDEX` and `SHOW KEYS`). admin /
+                    // mysqldump probes use it to list per-table indexes.
                     "indexes" | "index" | "keys" => {
                         if !matches!(self.peek(), Token::From) {
                             return Err(self.err(format!(
@@ -2532,14 +2527,12 @@ impl Parser {
                         let name = self.expect_ident_like()?;
                         Ok(Statement::ShowCreateTable(name))
                     }
-                    // v7.17.0 Phase 3.P0-58 — MySQL `SHOW DATABASES`
-                    // (and `SHOW SCHEMAS` alias). The mysql client uses
-                    // it to populate the database selector at connect
-                    // time; without it `mysql -p` errors before the first user query.
+                    // v7.17.0 Phase 3.P0-58 — MySQL `SHOW DATABASES` (and `SHOW SCHEMAS` alias).
+                    // The mysql client uses it to populate the database selector at connect time;
+                    // without it `mysql -p` errors before the first user query.
                     "databases" | "schemas" => Ok(Statement::ShowDatabases),
-                    // v6.1.3 — PUBLICATIONS plural is NOT a reserved
-                    // keyword on its own; it lands here as a bare
-                    // ident. Returning all publications + their scope summary.
+                    // v6.1.3 — PUBLICATIONS plural is NOT a reserved keyword on its own; it lands
+                    // here as a bare ident. Returning all publications + their scope summary.
                     "publications" => Ok(Statement::ShowPublications),
                     // v6.1.4 — same shape for SUBSCRIPTIONS plural.
                     "subscriptions" => Ok(Statement::ShowSubscriptions),
@@ -2554,9 +2547,8 @@ impl Parser {
                         let table = self.expect_ident_like()?;
                         Ok(Statement::ShowColumns(table))
                     }
-                    // `SHOW <param>` for any other name is resolved, or
-                    // refused, by the engine; `SHOW transaction isolation
-                    // level` is the probe every driver sends
+                    // `SHOW <param>` for any other name is resolved, or refused, by the engine;
+                    // `SHOW transaction isolation level` is the probe every driver sends
                     "transaction"
                         if matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("isolation"))
                             && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(w)) if w.eq_ignore_ascii_case("level")) =>
@@ -2574,11 +2566,10 @@ impl Parser {
                         self.advance(); // ZONE
                         Ok(Statement::ShowParameter("timezone".to_string()))
                     }
-                    // v7.40.12 — `SHOW SESSION AUTHORIZATION`, PG's
-                    // spelling of the login identity. `session` is a bare
-                    // ident, so the statement ended there and `AUTHORIZATION`
-                    // was a syntax error; the engine already knows the
-                    // answer, as `SELECT session_user` on the same connection shows.
+                    // v7.40.12 — `SHOW SESSION AUTHORIZATION`, PG's spelling of the login identity.
+                    // `session` is a bare ident, so the statement ended there and `AUTHORIZATION`
+                    // was a syntax error; the engine already knows the answer, as `SELECT
+                    // session_user` on the same connection shows.
                     "session"
                         if matches!(self.peek(), Token::Ident(w) if w.eq_ignore_ascii_case("authorization")) =>
                     {
@@ -2588,9 +2579,8 @@ impl Parser {
                         ))
                     }
                     other => {
-                        // v7.38 (read01 P3.20) — a custom namespaced GUC
-                        // (`SHOW app.foo`) arrives as `app` + `.` + `foo`;
-                        // consume the dotted tail so it round-trips with
+                        // v7.38 (read01 P3.20) — a custom namespaced GUC (`SHOW app.foo`) arrives
+                        // as `app` + `.` + `foo`; consume the dotted tail so it round-trips with
                         // `SET app.foo` / `current_setting('app.foo')`.
                         let mut full = other.to_string();
                         while matches!(self.peek(), Token::Dot) {
@@ -2628,10 +2618,9 @@ impl Parser {
                             action: crate::ast::OwnedAction::Drop { cascade },
                         })
                     }
-                    // v7.39 (round 436) — MySQL's `DROP TEMPORARY TABLE t`.
-                    // It drops only a TEMPORARY table, and name resolution
-                    // already prefers the session's own, so the keyword is
-                    // consumed and the ordinary DROP TABLE path runs.
+                    // v7.39 (round 436) — MySQL's `DROP TEMPORARY TABLE t`. It drops only a
+                    // TEMPORARY table, and name resolution already prefers the session's own, so
+                    // the keyword is consumed and the ordinary DROP TABLE path runs.
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("temporary") || s.eq_ignore_ascii_case("temp") =>
                     {
@@ -2744,18 +2733,14 @@ impl Parser {
                         self.advance();
                         self.parse_drop_routines(kind)
                     }
-                    // v7.14.0 — DROP TABLE [IF EXISTS] name [, name…]
-                    // [CASCADE|RESTRICT]. pg_dump and mysqldump both
-                    // emit DROP TABLE IF EXISTS at the head of every
-                    // CREATE TABLE block so re-importing a dump
-                    // overwrites prior state. SPG accepts and removes
-                    // matching tables; CASCADE/RESTRICT trailers accepted silently.
+                    // v7.14.0 — DROP TABLE [IF EXISTS] name [, name…] [CASCADE|RESTRICT]. pg_dump
+                    // and mysqldump both emit DROP TABLE IF EXISTS at the head of every CREATE
+                    // TABLE block so re-importing a dump overwrites prior state. SPG accepts and
+                    // removes matching tables; CASCADE/RESTRICT trailers accepted silently.
                     Token::Table => self.parse_drop_table_after_keyword(),
-                    // v7.14.0 — DROP INDEX [IF EXISTS] name
-                    // [CASCADE|RESTRICT]. PG / mysqldump emit this
-                    // for partial-index renames and pgvector
-                    // migrations. SPG removes the matching index;
-                    // IF EXISTS makes the drop idempotent.
+                    // v7.14.0 — DROP INDEX [IF EXISTS] name [CASCADE|RESTRICT]. PG / mysqldump emit
+                    // this for partial-index renames and pgvector migrations. SPG removes the
+                    // matching index; IF EXISTS makes the drop idempotent.
                     Token::Index => {
                         self.advance();
                         let if_exists_at = self.pos;
@@ -9643,8 +9628,9 @@ impl Parser {
                         // parses here too (pg_dump emits the ALTER
                         // form; semantics enforced by the engine since v7.13).
                         let mut uc = self.parse_table_level_unique()?;
+                        // MySQL names the key by its index name when it has one
                         if let crate::ast::TableConstraint::Unique { name, .. } = &mut uc {
-                            *name = Some(con_name);
+                            name.get_or_insert(con_name);
                         }
                         return Ok(alloc::vec![
                             crate::ast::AlterTableTarget::AddTableConstraint { constraint: uc, token: constraint_token }
@@ -13139,8 +13125,11 @@ impl Parser {
                     NamedTableConstraintKind::Exclude => self.parse_table_level_exclude()?,
                 };
                 match &mut tc {
+                    // MySQL names the key by its index name when it has one
+                    crate::ast::TableConstraint::Unique { name, .. } => {
+                        name.get_or_insert(con_name);
+                    }
                     crate::ast::TableConstraint::Check { name, .. }
-                    | crate::ast::TableConstraint::Unique { name, .. }
                     | crate::ast::TableConstraint::PrimaryKey { name, .. }
                     | crate::ast::TableConstraint::Exclude { name, .. } => {
                         *name = Some(con_name);
@@ -13743,6 +13732,15 @@ impl Parser {
         if matches!(n1, Some(Token::LParen)) {
             return true;
         }
+        // MySQL's `UNIQUE name (…)`; `UNIQUE KEY …` is the inline key's own
+        let keyword = matches!(n1, Some(Token::Ident(s)) if s.eq_ignore_ascii_case("key") || s.eq_ignore_ascii_case("index"));
+        if self.mysql_dialect
+            && !keyword
+            && matches!(n1, Some(Token::Ident(_) | Token::QuotedIdent(_)))
+            && matches!(self.tokens.get(self.pos + 2), Some(Token::LParen))
+        {
+            return true;
+        }
         // `UNIQUE NULLS [NOT] DISTINCT (…)`.
         let is_nulls = matches!(n1, Some(Token::Ident(s)) if s.eq_ignore_ascii_case("nulls"));
         if !is_nulls {
@@ -13860,13 +13858,14 @@ impl Parser {
                 descending: Vec::new(),
             });
         }
+        let name = self.mysql_key_name()?;
         let (columns, prefix_lengths, descending) = self.parse_key_part_list("UNIQUE")?;
         let include = self.parse_key_include()?;
         let (deferrable, initially_deferred) = self.consume_deferrable_clauses_timed()?;
         Ok(crate::ast::TableConstraint::Unique {
             include,
             using_index: None,
-            name: None,
+            name,
             columns,
             nulls_not_distinct,
             deferrable,

@@ -49,6 +49,24 @@ impl Parser {
         Ok((columns, prefixes, descending))
     }
 
+    /// MySQL's `[INDEX | KEY] [name]` between UNIQUE and its column list.
+    pub(super) fn mysql_key_name(&mut self) -> Result<Option<String>, ParseError> {
+        if !self.mysql_dialect {
+            return Ok(None);
+        }
+        if matches!(self.peek(), Token::Index)
+            || matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("key") || s.eq_ignore_ascii_case("index"))
+        {
+            self.advance();
+        }
+        let named = matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_))
+            && matches!(self.tokens.get(self.pos + 1), Some(Token::LParen));
+        if !named {
+            return Ok(None);
+        }
+        Ok(Some(self.expect_ident_like()?))
+    }
+
     /// An `ASC` or `DESC` after a key part, consumed; whether it was `DESC`.
     pub(super) fn key_part_descending(&mut self) -> bool {
         let desc = match self.peek() {
