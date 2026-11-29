@@ -5,12 +5,26 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use spg_storage::row_header::{RelId, RowId};
+
 use crate::{Engine, EngineError};
 
 impl Engine {
     /// The deadlock this statement lost, its DETAIL kept for the host.
     pub(crate) fn deadlock(&self) -> EngineError {
         *self.deadlock_detail.lock() = self.wait_cycle();
+        EngineError::LockDeadlock
+    }
+
+    /// [`Self::deadlock`], lost waiting for a row: its CONTEXT follows the
+    /// DETAIL, after `\nCONTEXT:  `.
+    pub(crate) fn deadlock_on_row(&self, rel: RelId, rid: RowId, verb: &str) -> EngineError {
+        let context = self.row_wait_context(rel, rid, verb);
+        let detail = self.wait_cycle();
+        *self.deadlock_detail.lock() = match (detail, context) {
+            (Some(d), Some(c)) => Some(alloc::format!("{d}\nCONTEXT:  {c}")),
+            (d, _) => d,
+        };
         EngineError::LockDeadlock
     }
 

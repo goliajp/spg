@@ -135,6 +135,7 @@ mod info_schema_domains;
 mod insert_fields;
 mod insert_subqueries;
 mod int_input;
+mod lock_context;
 mod merge_after;
 mod multirange_text;
 mod mutable_builtins;
@@ -1517,12 +1518,11 @@ pub struct Engine {
     plan_cache_max: usize,
     /// The host's wall clock for `NOW()` / `CURRENT_TIMESTAMP` / `CURRENT_DATE`.
     clock: Option<ClockFn>,
-    /// v7.40.12 — microseconds this statement's `pg_sleep` calls asked
-    /// for. The engine does NOT sleep: it holds the shared engine lock,
-    /// so sleeping here would stall every writer for the duration, and
-    /// PG's `pg_sleep` stalls nobody. The pre-pass records the request
-    /// and the HOST sleeps after the guard drops. Cleared at the start
-    /// of every statement so an undrained request cannot leak into the next one.
+    /// v7.40.12 — microseconds this statement's `pg_sleep` calls asked for. The engine does NOT
+    /// sleep: it holds the shared engine lock, so sleeping here would stall every writer for the
+    /// duration, and PG's `pg_sleep` stalls nobody. The pre-pass records the request and the HOST
+    /// sleeps after the guard drops. Cleared at the start of every statement so an undrained
+    /// request cannot leak into the next one.
     booked_sleep_us: core::sync::atomic::AtomicU64,
     /// v4.1 cryptographic RNG for per-user password salt. Set by the
     /// host. `None` means SQL-driven `CREATE USER` uses a deterministic fallback — see `SaltFn`.

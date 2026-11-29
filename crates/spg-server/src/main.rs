@@ -214,9 +214,19 @@ pub(crate) fn failed_wait(
     tx: spg_engine::TxId,
     e: spg_engine::EngineError,
 ) -> spg_engine::EngineError {
-    if let Ok(mut engine) = crate::handles::local(state) {
-        engine.abort_after_failed_wait(tx);
-    }
+    let Ok(mut engine) = crate::handles::local(state) else {
+        return e;
+    };
+    // a row-lock wait says which row, as PostgreSQL's CONTEXT does
+    let e = match (e, engine.lock_wait_context()) {
+        (spg_engine::EngineError::Unsupported(m), Some(c))
+            if m.ends_with("due to lock timeout") =>
+        {
+            spg_engine::EngineError::Unsupported(format!("{m}\nCONTEXT:  {c}"))
+        }
+        (e, _) => e,
+    };
+    engine.abort_after_failed_wait(tx);
     e
 }
 
@@ -399,15 +409,12 @@ pub(crate) struct ServerState {
     /// / `in_transaction` during its lifetime, and deregisters on close. Surfaced through
     /// `spg_stat_activity` virtual table via the engine's registered activity provider.
     pub(crate) connections: RwLock<Vec<Arc<ConnState>>>,
-    /// v7.37.15 (r172) — latched true the first time a commit skips
-    /// its per-write fsync because the session GUC
-    /// `synchronous_commit = off` asked for async commit while the
-    /// process default is sync. The always-running flusher watches
-    /// this flag and starts emitting periodic durability markers +
-    /// fsync once set, bounding the async loss window the same way
-    /// `SPG_SYNCHRONOUS_COMMIT=off` mode does (PG wal-writer
-    /// semantics). Never cleared — like PG's wal writer, once async
-    /// commits exist the periodic flush keeps running.
+    /// v7.37.15 (r172) — latched true the first time a commit skips its per-write fsync because the
+    /// session GUC `synchronous_commit = off` asked for async commit while the process default is
+    /// sync. The always-running flusher watches this flag and starts emitting periodic durability
+    /// markers + fsync once set, bounding the async loss window the same way
+    /// `SPG_SYNCHRONOUS_COMMIT=off` mode does (PG wal-writer semantics). Never cleared — like PG's
+    /// wal writer, once async commits exist the periodic flush keeps running.
     pub(crate) async_commit_dirty: AtomicBool,
 }
 
@@ -416,15 +423,12 @@ pub(crate) struct ServerState {
 /// the registry keeps another; both can update the inner atomics without locking.
 pub(crate) struct ConnState {
     pub(crate) pid: u32,
-    /// v7.39 (round 283) — this connection's TX slot in the shared
-    /// engine. The server runs ONE engine; `Engine::execute()` routes
-    /// everything through `IMPLICIT_TX` (slot 0), so before this every
-    /// connection shared one transaction: a second client's `BEGIN`
-    /// answered "a transaction is already open", and a READ COMMITTED
-    /// tx could not see another connection's commit because there WAS
-    /// no other connection's transaction. The engine has been
-    /// multi-slot since v4.41.1 (`execute_in`) and pins it; the server
-    /// simply never asked for a slot.
+    /// v7.39 (round 283) — this connection's TX slot in the shared engine. The server runs ONE
+    /// engine; `Engine::execute()` routes everything through `IMPLICIT_TX` (slot 0), so before this
+    /// every connection shared one transaction: a second client's `BEGIN` answered "a transaction
+    /// is already open", and a READ COMMITTED tx could not see another connection's commit because
+    /// there WAS no other connection's transaction. The engine has been multi-slot since v4.41.1
+    /// (`execute_in`) and pins it; the server simply never asked for a slot.
     pub(crate) tx_id: spg_engine::TxId,
     pub(crate) user: String,
     pub(crate) started_at_us: i64,
@@ -434,9 +438,8 @@ pub(crate) struct ConnState {
     pub(crate) wait_event: AtomicU8,
     pub(crate) last_query_start_us: AtomicI64,
     pub(crate) in_transaction: AtomicBool,
-    /// v7.17 Phase 2.4 — startup-param `application_name` (or the
-    /// last value the client sent via `SET application_name = '...'`).
-    /// Session-scoped per PG semantics; SET LOCAL is not honored
+    /// v7.17 Phase 2.4 — startup-param `application_name` (or the last value the client sent via
+    /// `SET application_name = '...'`). Session-scoped per PG semantics; SET LOCAL is not honored
     /// because PG itself treats this GUC as session-only.
     pub(crate) application_name: RwLock<String>,
     /// v7.39 (GUC) — the startup-packet `application_name`. RESET /
@@ -445,19 +448,16 @@ pub(crate) struct ConnState {
     /// v7.39 (query cancel) — the secret half of BackendKeyData; a
     /// CancelRequest must echo it to trip `cancel_flag`.
     pub(crate) cancel_secret: u32,
-    /// v7.39 — set by a matching CancelRequest; every engine
-    /// `cancel.check()` checkpoint sees it through the statement's
-    /// CancelToken. Reset when the next statement starts (PG: a
+    /// v7.39 — set by a matching CancelRequest; every engine `cancel.check()` checkpoint sees it
+    /// through the statement's CancelToken. Reset when the next statement starts (PG: a
     /// between-statements cancel is a no-op).
     pub(crate) cancel_flag: AtomicBool,
-    /// v7.39 (round 318, V51) — set by `pg_terminate_backend` /
-    /// `KILL CONNECTION`. The connection loop checks it before reading the
-    /// next message and answers PG's FATAL before closing.
+    /// v7.39 (round 318, V51) — set by `pg_terminate_backend` / `KILL CONNECTION`. The connection
+    /// loop checks it before reading the next message and answers PG's FATAL before closing.
     pub(crate) terminate: AtomicBool,
-    /// v7.39 (round 319, V52) — the peer's address. `pg_stat_activity`'s
-    /// client_addr / client_port and `SHOW PROCESSLIST`'s Host used to be
-    /// NULL / a hardcoded "localhost" because nothing remembered it.
-    /// `None` on a connection with no TCP peer.
+    /// v7.39 (round 319, V52) — the peer's address. `pg_stat_activity`'s client_addr / client_port
+    /// and `SHOW PROCESSLIST`'s Host used to be NULL / a hardcoded "localhost" because nothing
+    /// remembered it. `None` on a connection with no TCP peer.
     pub(crate) client_addr: Option<std::net::SocketAddr>,
     /// v7.39 (round 319, V52) — the database this connection named
     /// (pgwire startup param / mysql handshake + COM_INIT_DB). Empty when

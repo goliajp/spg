@@ -55,6 +55,8 @@ pub(crate) struct Wait {
     pub(crate) node: u64,
     /// When it began to wait, if the host keeps a clock.
     pub(crate) since_us: Option<i64>,
+    /// The CONTEXT a failed wait for its row is reported with.
+    pub(crate) context: Option<alloc::string::String>,
 }
 
 impl crate::Engine {
@@ -143,6 +145,10 @@ impl crate::Engine {
                 .store(locks.strong_relation_locks(), Ordering::Release);
         }
         let now = self.clock.map(|c| c());
+        let locking = matches!(table_mode, TableLockMode::RowShare);
+        let context = row.and_then(|(rel, rid, mode)| {
+            self.row_wait_context(rel, rid, crate::lock_context::verb(mode, locking))
+        });
         {
             let mut waits = self.shared.waits.lock();
             let w = waits.entry(session).or_insert_with(|| Wait {
@@ -151,6 +157,7 @@ impl crate::Engine {
                 own: None,
                 node,
                 since_us: now,
+                context: None,
             });
             for v in on {
                 if !w.on.contains(v) {
@@ -159,6 +166,7 @@ impl crate::Engine {
             }
             if row.is_some() {
                 w.row = row;
+                w.context = context;
             }
             w.own = own.filter(|_| !in_tx).map(|_| w.node);
             self.shared.waits_len.store(waits.len(), Ordering::Release);

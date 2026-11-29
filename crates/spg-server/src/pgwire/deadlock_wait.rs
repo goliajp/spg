@@ -39,9 +39,14 @@ pub(super) fn reported(
     let detail = crate::handles::local(state)
         .ok()
         .and_then(|e| e.take_deadlock_detail());
+    // the row it waited for, when it was one, comes after the HINT
+    let (detail, context) = match detail.as_deref().map(|d| d.split_once("\nCONTEXT:  ")) {
+        Some(Some((d, c))) => (Some(d.to_string()), format!("\nCONTEXT:  {c}")),
+        _ => (detail, String::new()),
+    };
     let detail = detail.map_or_else(String::new, |d| format!("DETAIL:  {d}\n"));
     Err(EngineError::Hinted {
-        hint: format!("{detail}HINT:  See server log for query details."),
+        hint: format!("{detail}HINT:  See server log for query details.{context}"),
         inner: Box::new(EngineError::LockDeadlock),
     })
 }

@@ -436,9 +436,8 @@ impl LockTable {
     }
 
     /// 9.2.0 — the sessions a table-lock request of `owner` waits behind:
-    /// those holding a conflicting mode, and those asking for one ahead of
-    /// it in the queue — what `pg_blocking_pids` counts, and the same
-    /// question [`Self::acquire_relation`] asks.
+    /// those holding a conflicting mode, and those asking for one ahead of it in the queue — what
+    /// `pg_blocking_pids` counts, and the same question [`Self::acquire_relation`] asks.
     #[must_use]
     pub fn relation_blockers_of(&self, owner: u32) -> Vec<u32> {
         let mut out = Vec::new();
@@ -779,7 +778,7 @@ impl crate::Engine {
                 // non-victim keeps waiting — the victim's rollback
                 // releases the row it needs.
                 LockOutcome::Deadlock { victim } if victim == version => {
-                    return Err(self.deadlock());
+                    return Err(self.deadlock_on_row(rel, *rid, "locking"));
                 }
                 LockOutcome::Deadlock { .. } => {
                     let e = crate::EngineError::LockWouldBlock;
@@ -825,7 +824,8 @@ impl crate::Engine {
                     return Err(crate::EngineError::LockWouldBlock);
                 }
                 LockOutcome::Deadlock { victim } if victim == version => {
-                    return Err(self.deadlock());
+                    let verb = crate::lock_context::verb(mode, false);
+                    return Err(self.deadlock_on_row(rel, *rid, verb));
                 }
                 LockOutcome::Deadlock { .. } => {
                     // whom it waits for, so the victim's DETAIL can go round the cycle
