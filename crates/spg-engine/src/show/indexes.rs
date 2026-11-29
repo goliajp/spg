@@ -116,7 +116,11 @@ impl Engine {
 
     /// `information_schema.statistics`: the SHOW INDEX rows of every table,
     /// in MySQL 9.7's eighteen columns.
-    pub(crate) fn synth_info_statistics(&self) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    pub(crate) fn synth_info_statistics(
+        &self,
+        cat: &spg_storage::Catalog,
+        db: &str,
+    ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
         let text = |n: &str, nullable| ColumnSchema::new(n, DataType::Text, nullable);
         let schema = alloc::vec![
             text("table_catalog", false),
@@ -138,9 +142,7 @@ impl Engine {
             text("is_visible", false),
             text("expression", true),
         ];
-        let cat = self.active_catalog();
         let all = crate::system_catalog::catalog_indexes(cat);
-        let db = self.mysql_schema_name();
         let mut rows = Vec::new();
         for key in cat.visible_relation_keys() {
             let (Some(t), Some(shown)) = (cat.get_by_key(&key), cat.listed_name(&key)) else {
@@ -149,9 +151,9 @@ impl Engine {
             for row in self.index_rows(&all, t, &key, shown) {
                 let mut v = row.values.into_iter();
                 let (table, non_unique, index) = (v.next(), v.next(), v.next());
-                let mut out = alloc::vec![Value::text("def"), Value::text(db.clone())];
+                let mut out = alloc::vec![Value::text("def"), Value::text(db)];
                 out.extend([table, non_unique].into_iter().flatten());
-                out.push(Value::text(db.clone()));
+                out.push(Value::text(db));
                 out.extend(index);
                 out.extend(v);
                 rows.push(Row::new(out));

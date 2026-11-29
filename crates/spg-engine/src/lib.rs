@@ -229,6 +229,7 @@ mod mysql_expr_text;
 mod mysql_fk_text;
 mod mysql_having;
 mod mysql_info_collations;
+mod mysql_info_databases;
 mod mysql_labels;
 mod mysql_names;
 mod mysql_vars;
@@ -1239,9 +1240,8 @@ pub struct RoutedNotification {
 
 impl SessionBag {
     /// 9.2.0 — this session's cache was brought up to date with plan
-    /// epoch `epoch` - 1 plus the eviction that made it `epoch`. A cache
-    /// that had not caught up with an earlier epoch keeps its stale mark
-    /// and clears at its next lookup.
+    /// epoch `epoch` - 1 plus the eviction that made it `epoch`. A cache that had not caught up
+    /// with an earlier epoch keeps its stale mark and clears at its next lookup.
     pub(crate) fn saw_plan_epoch(&mut self, epoch: u64) {
         if self.plan_epoch_seen + 1 == epoch {
             self.plan_epoch_seen = epoch;

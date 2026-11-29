@@ -72,3 +72,81 @@ fn a_qualified_name_reaches_its_database() {
     assert_eq!(err_of(&mut my, "SELECT COUNT(*) FROM a.t2").0, 1146);
     assert_eq!(query_scalar(&mut my, "SELECT COUNT(*) FROM t2"), "0");
 }
+
+/// MySQL's information_schema lists every database's objects under its
+/// own name; SPG listed only the session's database, and every object
+/// under the session's name. The datadir's own database is listed under
+/// the name it was given (here `POSTGRES_DB`).
+#[test]
+fn information_schema_lists_every_database() {
+    let dir = unique_dir();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_mysqlwire()
+        .env("POSTGRES_DB", "app")
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut my = auth_open_mode_with_db(&addrs.mysqlwire.expect("mysql"), "app");
+    my.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    for sql in [
+        "CREATE TABLE h (k int PRIMARY KEY)",
+        "CREATE DATABASE a",
+        "USE a",
+        "CREATE TABLE p (id int PRIMARY KEY, v int, CHECK (v > 0))",
+        "CREATE TABLE c (id int PRIMARY KEY, pid int, FOREIGN KEY (pid) REFERENCES p (id))",
+    ] {
+        exec_ok(&mut my, sql);
+    }
+    let listed = |my: &mut _, view: &str, cols: &str| {
+        query_scalar(
+            my,
+            &format!(
+                "SELECT GROUP_CONCAT({cols} ORDER BY {cols} SEPARATOR ' ') \
+                 FROM information_schema.{view} WHERE table_schema IN ('app', 'a')"
+            ),
+        )
+    };
+    for db in ["a", "app"] {
+        exec_ok(&mut my, &format!("USE {db}"));
+        let tables = listed(&mut my, "tables", "CONCAT(table_schema, '.', table_name)");
+        assert_eq!(tables, "a.c a.p app.h", "from {db}");
+        let stats = listed(
+            &mut my,
+            "statistics",
+            "CONCAT(table_schema, '.', table_name, '.', index_name)",
+        );
+        assert_eq!(
+            stats, "a.c.pid a.c.PRIMARY a.p.PRIMARY app.h.PRIMARY",
+            "from {db}"
+        );
+        let cons = listed(
+            &mut my,
+            "table_constraints",
+            "CONCAT(constraint_schema, '.', constraint_name)",
+        );
+        assert_eq!(
+            cons, "a.c_ibfk_1 a.p_chk_1 a.PRIMARY a.PRIMARY app.PRIMARY",
+            "from {db}"
+        );
+        let cols = listed(
+            &mut my,
+            "columns",
+            "CONCAT(table_schema, '.', table_name, '.', column_name)",
+        );
+        assert_eq!(cols, "a.c.id a.c.pid a.p.id a.p.v app.h.k", "from {db}");
+    }
+    // an index's prefix and order are its own table's, read from another database
+    exec_ok(&mut my, "USE app");
+    exec_ok(
+        &mut my,
+        "CREATE TABLE h2 (k int, name varchar(20), KEY kn (name(4)), KEY kd (k DESC))",
+    );
+    exec_ok(&mut my, "USE a");
+    let parts = query_scalar(
+        &mut my,
+        "SELECT GROUP_CONCAT(CONCAT(index_name, ':', collation, ':', IFNULL(sub_part, '-')) \
+         ORDER BY index_name SEPARATOR ' ') FROM information_schema.statistics \
+         WHERE table_schema = 'app' AND table_name = 'h2'",
+    );
+    assert_eq!(parts, "kd:D:- kn:A:4");
+}

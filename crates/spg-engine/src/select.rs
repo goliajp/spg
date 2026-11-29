@@ -844,6 +844,11 @@ impl Engine {
             if catalog.get(view).is_some() || catalog.has_view(view) {
                 continue;
             }
+            if let Some(made) = self.mysql_meta_view(view) {
+                let (schema, rows) = made?;
+                materialise_meta_view(&mut catalog, view, schema, rows)?;
+                continue;
+            }
             match view.as_str() {
                 "__spg_info_columns" => {
                     let (schema, rows) = synth_information_schema_columns(
@@ -1374,27 +1379,18 @@ impl Engine {
                 "__spg_info_key_column_usage" => {
                     // v7.39.11 — the session's dialect decides the
                     // column list; see the synthesiser.
-                    let db = self.in_mysql_dialect().then(|| self.mysql_schema_name());
-                    let (schema, rows) =
-                        synth_info_key_column_usage(self.active_catalog(), db.as_deref());
+                    let (schema, rows) = synth_info_key_column_usage(self.active_catalog(), None);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.REFERENTIAL_CONSTRAINTS.
                 "__spg_info_referential_constraints" => {
-                    let (schema, rows) = if self.sess().speaks_mysql {
-                        let db = self.mysql_schema_name();
-                        crate::system_catalog::mysql_referential_constraints(
-                            self.active_catalog(),
-                            &db,
-                        )
-                    } else {
-                        synth_info_referential_constraints(self.active_catalog())
-                    };
+                    let (schema, rows) = synth_info_referential_constraints(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.STATISTICS.
                 "__spg_info_statistics" => {
-                    let (schema, rows) = self.synth_info_statistics();
+                    let (schema, rows) = self
+                        .synth_info_statistics(self.active_catalog(), &self.mysql_schema_name());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.ROUTINES.
@@ -1430,9 +1426,7 @@ impl Engine {
                     let (schema, rows) =
                         crate::system_catalog::synth_information_schema_table_constraints(
                             self.active_catalog(),
-                            (self.sess().speaks_mysql)
-                                .then(|| self.mysql_schema_name())
-                                .as_deref(),
+                            None,
                         );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
@@ -1451,12 +1445,8 @@ impl Engine {
                 }
                 // v7.37.17 — information_schema.check_constraints.
                 "__spg_info_check_constraints" => {
-                    let (schema, rows) = if self.sess().speaks_mysql {
-                        let db = self.mysql_schema_name();
-                        crate::mysql_expr_text::check_constraints_view(self.active_catalog(), &db)?
-                    } else {
-                        crate::system_catalog::synth_info_check_constraints(self.active_catalog())
-                    };
+                    let (schema, rows) =
+                        crate::system_catalog::synth_info_check_constraints(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.37.17 — information_schema.sequences.
