@@ -33,6 +33,7 @@ mod index_prefix;
 pub(crate) mod inherited_columns;
 mod key_columns;
 mod key_names;
+mod mysql_check_names;
 mod not_null_inherit;
 pub(crate) mod owner_checks;
 mod partition_key;
@@ -316,14 +317,17 @@ impl Engine {
         for target in s.targets {
             self.exec_alter_table_subaction(&table_name, target, s.only)?;
         }
-        // what the statement added is named now, at creation, as PostgreSQL names it
+        // what the statement added is named now, at creation, as PostgreSQL names it (or MySQL)
         if let Some(key) = self
             .active_catalog()
             .get(&table_name)
             .map(|t| t.schema().name.clone())
-            .filter(|_| pg)
         {
-            self.freeze_constraint_names(&key);
+            if pg {
+                self.freeze_constraint_names(&key);
+            } else {
+                self.name_mysql_checks(&key);
+            }
         }
         // range-exclusion indexes are rebuilt after any ALTER that moves their columns
         self.install_excl_range_indexes(&table_name);
@@ -6250,10 +6254,9 @@ pub(crate) fn column_def_to_schema_in(
             | spg_storage::DataType::Varchar(_)
             | spg_storage::DataType::Char(_)
     );
-    // v7.39 (round 676) — carry the collation NAME as written, which
-    // `Collation` below cannot: it folds C / POSIX / en_US / default into
-    // one value. `pg_attribute.attcollation` reads this to answer 950 for a
-    // column declared `COLLATE "C"` instead of the type's default 100.
+    // v7.39 (round 676) — carry the collation NAME as written, which `Collation` below cannot: it
+    // folds C / POSIX / en_US / default into one value. `pg_attribute.attcollation` reads this to
+    // answer 950 for a column declared `COLLATE "C"` instead of the type's default 100.
     schema.collation_name = c.collation_name.clone();
     schema.collation = if mysql && is_text_col && !c.collation_explicit {
         spg_storage::Collation::CaseInsensitive
@@ -6283,12 +6286,11 @@ pub(crate) fn column_def_to_schema_in(
         .map(|(len, fixed)| spg_storage::MysqlBinary { len, fixed });
     schema.mysql_declared_timestamp = c.mysql_declared_timestamp;
     schema.mysql_float_md = c.mysql_float_md;
-    // v7.39 (round 389, type-fidelity epic P4a) — a "real" SMALLINT /
-    // INT UNSIGNED holds a range its signed storage tag cannot (65535 /
-    // 4294967295), so widen the storage one step and record the declared
-    // width for the range check + dump rendering. The `is_none()` guard
-    // skips TINYINT UNSIGNED (i16 already holds 0..255) and MEDIUMINT
-    // UNSIGNED (i32 already holds 0..16777215) — they keep their tag.
+    // v7.39 (round 389, type-fidelity epic P4a) — a "real" SMALLINT / INT UNSIGNED holds a range
+    // its signed storage tag cannot (65535 / 4294967295), so widen the storage one step and record
+    // the declared width for the range check + dump rendering. The `is_none()` guard skips TINYINT
+    // UNSIGNED (i16 already holds 0..255) and MEDIUMINT UNSIGNED (i32 already holds 0..16777215) —
+    // they keep their tag.
     if schema.is_unsigned && schema.mysql_int_width.is_none() {
         match schema.ty {
             spg_storage::DataType::SmallInt => {
@@ -6299,14 +6301,12 @@ pub(crate) fn column_def_to_schema_in(
                 schema.ty = spg_storage::DataType::BigInt;
                 schema.mysql_int_width = Some(spg_storage::MysqlIntWidth::Int);
             }
-            // v7.39 (round 471, epic P4b) — BIGINT UNSIGNED reaches
-            // 18446744073709551615, which i64 cannot hold at all: SPG used
-            // to REFUSE anything past 2^63-1 with `expected BIGINT, got
-            // NUMERIC(0)`, so a MariaDB table with a real u64 in it could
-            // not be loaded. Numeric is i128-backed with scale 0 and
-            // already compares, orders, indexes and renders as an exact
-            // integer; the width marker keeps the declared type for
-            // SHOW CREATE and information_schema.
+            // v7.39 (round 471, epic P4b) — BIGINT UNSIGNED reaches 18446744073709551615, which i64
+            // cannot hold at all: SPG used to REFUSE anything past 2^63-1 with `expected BIGINT,
+            // got NUMERIC(0)`, so a MariaDB table with a real u64 in it could not be loaded.
+            // Numeric is i128-backed with scale 0 and already compares, orders, indexes and renders
+            // as an exact integer; the width marker keeps the declared type for SHOW CREATE and
+            // information_schema.
             spg_storage::DataType::BigInt => {
                 schema.ty = spg_storage::DataType::Numeric {
                     precision: 20,

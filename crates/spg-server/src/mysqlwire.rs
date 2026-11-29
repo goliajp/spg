@@ -126,9 +126,8 @@ const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
 /// own write, ROLLBACK discards it, and a disconnect without COMMIT loses it.
 ///
 /// 9.2.0 — the log sees this BEGIN like any other: held until the
-/// transaction writes, then written in front of it. Unmarked, the
-/// transaction's COMMIT was logged as outside any transaction, and
-/// recovery rolled back what it had committed.
+/// transaction writes, then written in front of it. Unmarked, the transaction's COMMIT was logged
+/// as outside any transaction, and recovery rolled back what it had committed.
 fn open_implicit_transaction(
     engine: &mut spg_engine::Engine,
     conn_tx_id: spg_engine::TxId,
@@ -156,10 +155,9 @@ fn mysql_lock_deadline(state: &Arc<ServerState>) -> std::time::Instant {
 }
 
 /// 9.2.0 — MySQL rolls the whole transaction back when a statement in it
-/// loses a deadlock (InnoDB); the engine leaves that to the host because a
-/// ROLLBACK writes the committed catalog, which the statement's read
-/// section could not. Only the ROLLBACK's failure to log is reported: were
-/// its record lost, recovery rolls the unclosed transaction back anyway.
+/// loses a deadlock (InnoDB); the engine leaves that to the host because a ROLLBACK writes the
+/// committed catalog, which the statement's read section could not. Only the ROLLBACK's failure to
+/// log is reported: were its record lost, recovery rolls the unclosed transaction back anyway.
 fn roll_back_after_deadlock(
     state: &Arc<ServerState>,
     session_id: u32,
@@ -194,21 +192,19 @@ fn tx_status(state: &Arc<ServerState>, conn_tx_id: spg_engine::TxId, autocommit:
     flags
 }
 
-/// Auth plugin name advertised in the initial HandshakeV10. We
-/// pick `mysql_native_password` since it's the simplest and
-/// every client speaks it. v7.17.0 Phase 3.P0-72 also accepts
-/// `caching_sha2_password` in the client's HandshakeResponse —
-/// see `verify_native_password` / `verify_caching_sha2`.
+/// Auth plugin name advertised in the initial HandshakeV10. We pick `mysql_native_password` since
+/// it's the simplest and every client speaks it. v7.17.0 Phase 3.P0-72 also accepts
+/// `caching_sha2_password` in the client's HandshakeResponse — see `verify_native_password` /
+/// `verify_caching_sha2`.
 pub(crate) const AUTH_PLUGIN_NATIVE: &str = "mysql_native_password";
 /// v7.17.0 Phase 3.P0-72 — MySQL 8.0+ default plugin name.
 pub(crate) const AUTH_PLUGIN_CACHING_SHA2: &str = "caching_sha2_password";
 
 // ---- listener bootstrap -------------------------------------
 
-/// Spawn the MySQL-wire listener thread. Returns once the
-/// listener is bound (so the parent can log "listening on …").
-/// Each accepted connection runs its own thread that owns the
-/// `Conn` state — same shape as `pgwire::spawn_listener`.
+/// Spawn the MySQL-wire listener thread. Returns once the listener is bound (so the parent can log
+/// "listening on …"). Each accepted connection runs its own thread that owns the `Conn` state —
+/// same shape as `pgwire::spawn_listener`.
 ///
 /// # Errors
 /// Surfaces bind / address errors from `TcpListener::bind`.
@@ -246,14 +242,12 @@ fn handle_conn(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Resu
 
     // ---- HandshakeV10 (server → client) ----------------------
     //
-    // v7.39 (round 317, V36) — a genuinely unique connection id from
-    // the process-wide allocator, shared with pgwire. It used to be the
-    // socket's LOCAL port, i.e. the listener's port, identical for every
-    // accepted connection: the greeting, `CONNECTION_ID()` and
-    // `SHOW PROCESSLIST` all named the same id no matter which client
-    // asked, so nothing could address one specific connection. It is now
-    // one id used everywhere — greeting, engine session key, activity
-    // registry, and the `pg_backend_pid()` thread slot.
+    // v7.39 (round 317, V36) — a genuinely unique connection id from the process-wide allocator,
+    // shared with pgwire. It used to be the socket's LOCAL port, i.e. the listener's port,
+    // identical for every accepted connection: the greeting, `CONNECTION_ID()` and `SHOW
+    // PROCESSLIST` all named the same id no matter which client asked, so nothing could address one
+    // specific connection. It is now one id used everywhere — greeting, engine session key,
+    // activity registry, and the `pg_backend_pid()` thread slot.
     let conn_id = crate::alloc_conn_id();
     // 20-byte auth-plugin-data scramble, derived from the connection id.
     // Now that the id really varies per connection so does the scramble
@@ -275,11 +269,10 @@ fn handle_conn(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Resu
 
     // ---- SSLRequest / HandshakeResponse41 (client → server) ----
     //
-    // v7.17.0 Phase 3.P0-77 — the first client packet can be
-    // either a 32-byte `Protocol::SSLRequest` (cap flags + max
-    // packet + charset + 23-byte filler, NO username) that
-    // triggers a mid-handshake TLS upgrade, or a full
-    // HandshakeResponse41. Detect by length + CLIENT_SSL bit.
+    // v7.17.0 Phase 3.P0-77 — the first client packet can be either a 32-byte
+    // `Protocol::SSLRequest` (cap flags + max packet + charset + 23-byte filler, NO username) that
+    // triggers a mid-handshake TLS upgrade, or a full HandshakeResponse41. Detect by length +
+    // CLIENT_SSL bit.
     let (seqno_in, payload) = read_packet(&mut stream)?;
     if seqno_in != 1 {
         return write_packet(
@@ -308,10 +301,9 @@ fn handle_conn(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Resu
                 );
             }
         };
-        // rustls::Stream owns the bridge between the connection
-        // state and the TCP socket. complete_io drives both
-        // halves of the handshake bytes through the socket. Then
-        // we read the post-handshake HandshakeResponse41 packet off the encrypted stream.
+        // rustls::Stream owns the bridge between the connection state and the TCP socket.
+        // complete_io drives both halves of the handshake bytes through the socket. Then we read
+        // the post-handshake HandshakeResponse41 packet off the encrypted stream.
         let mut tls_stream = rustls::Stream::new(&mut tls_conn, &mut stream);
         let (seqno_in, payload) = read_packet(&mut tls_stream)?;
         let parsed = match parse_handshake_response_41(&payload) {
@@ -346,10 +338,9 @@ fn handle_conn(mut stream: TcpStream, state: &Arc<ServerState>) -> std::io::Resu
         }
     };
 
-    // the auth response: open mode (no users) accepts any client; else by the
-    // plugin claimed, `mysql_native_password` (SHA1(SHA1(pw))) or the
-    // `caching_sha2_password` fast path (Auth More Data 0x01 0x03, then OK;
-    // no RSA full auth, so a fast-path failure is Access Denied)
+    // the auth response: open mode (no users) accepts any client; else by the plugin claimed,
+    // `mysql_native_password` (SHA1(SHA1(pw))) or the `caching_sha2_password` fast path (Auth More
+    // Data 0x01 0x03, then OK; no RSA full auth, so a fast-path failure is Access Denied)
     let scramble = std::mem::take(&mut greeting.scramble);
     complete_auth_and_command(
         &mut stream,
@@ -426,11 +417,10 @@ fn complete_auth_and_command(
     )
 }
 
-/// v7.17.0 Phase 3.P0-77 — detect the `Protocol::SSLRequest`
-/// packet shape: exactly 32 bytes (cap flags 4 + max packet 4 +
-/// charset 1 + 23-byte reserved filler) AND the CLIENT_SSL bit
-/// is set in the cap flags. HandshakeResponse41 always has more
-/// than 32 bytes (at least a username + auth bytes), so the disambiguation is unambiguous.
+/// v7.17.0 Phase 3.P0-77 — detect the `Protocol::SSLRequest` packet shape: exactly 32 bytes (cap
+/// flags 4 + max packet 4 + charset 1 + 23-byte reserved filler) AND the CLIENT_SSL bit is set in
+/// the cap flags. HandshakeResponse41 always has more than 32 bytes (at least a username + auth
+/// bytes), so the disambiguation is unambiguous.
 fn looks_like_ssl_request(payload: &[u8]) -> bool {
     if payload.len() != 32 {
         return false;
@@ -439,19 +429,17 @@ fn looks_like_ssl_request(payload: &[u8]) -> bool {
     caps & CLIENT_SSL != 0
 }
 
-/// v7.17.0 Phase 3.P0-77 — build a rustls server connection
-/// against the process-global self-signed cert. The cert is
-/// minted lazily on first connection so the listener startup
-/// cost stays zero when nothing's connected yet. Operator
-/// deployments that need a real cert hook `SPG_MYSQLWIRE_TLS_*` env vars in a follow-on commit.
+/// v7.17.0 Phase 3.P0-77 — build a rustls server connection against the process-global self-signed
+/// cert. The cert is minted lazily on first connection so the listener startup cost stays zero when
+/// nothing's connected yet. Operator deployments that need a real cert hook `SPG_MYSQLWIRE_TLS_*`
+/// env vars in a follow-on commit.
 pub(crate) fn build_server_connection() -> Result<rustls::ServerConnection, String> {
     let cfg = tls_server_config()?;
     rustls::ServerConnection::new(cfg).map_err(|e| format!("rustls accept: {e}"))
 }
 
-/// The process-global TLS config, paired with the SCRAM-SHA-256-PLUS
-/// channel-binding data derived from the leaf cert (None when it can't be
-/// computed — see `channel_binding_hash`).
+/// The process-global TLS config, paired with the SCRAM-SHA-256-PLUS channel-binding data derived
+/// from the leaf cert (None when it can't be computed — see `channel_binding_hash`).
 type TlsState = (Arc<rustls::ServerConfig>, Option<[u8; 32]>);
 
 fn tls_state() -> Result<TlsState, String> {
@@ -477,10 +465,9 @@ fn tls_state() -> Result<TlsState, String> {
                 }
                 (None, None) => self_signed_cert()?,
             };
-            // v7.39 (TLS/SCRAM Phase 3) — the `tls-server-end-point` channel
-            // binding (RFC 5929) for SCRAM-SHA-256-PLUS: the hash of the leaf
-            // cert DER, computed with the cert's own signature hash. We can
-            // only produce it when that hash is SHA-256 (spg-crypto has no
+            // v7.39 (TLS/SCRAM Phase 3) — the `tls-server-end-point` channel binding (RFC 5929) for
+            // SCRAM-SHA-256-PLUS: the hash of the leaf cert DER, computed with the cert's own
+            // signature hash. We can only produce it when that hash is SHA-256 (spg-crypto has no
             // SHA-384/512); otherwise channel binding is not offered.
             let cb_hash = cert_chain
                 .first()
@@ -1465,6 +1452,19 @@ fn mysql_error_parts_inner(
                     1091,
                     "42000",
                     format!("Can't DROP '{name}'; check that column/key exists"),
+                );
+            }
+            // MySQL 9.7: `ERROR 3819 (HY000) Check constraint 'z_chk_1' is violated.`
+            if pg_state == "23514"
+                && let Some(name) = msg
+                    .split_once("violates check constraint \"")
+                    .and_then(|(_, r)| r.split_once('"'))
+                    .map(|(n, _)| n)
+            {
+                return (
+                    3819,
+                    "HY000",
+                    format!("Check constraint '{name}' is violated."),
                 );
             }
             // v7.39.7 — and a missing TABLE gets MySQL's sentence, not

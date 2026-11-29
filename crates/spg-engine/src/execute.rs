@@ -997,13 +997,12 @@ impl Engine {
                 rows,
             });
         }
-        // `SHOW WARNINGS`: what non-strict `sql_mode` bent, in MySQL's three
-        // columns; reading does not clear them, the next warning does.
-        // MySQL only: PostgreSQL 18 answers `unrecognized configuration
-        // parameter "warnings"`, and a PG session must keep getting that.
-        // `SHOW COUNT(*) WARNINGS` is one row of one column named
-        // `@@session.warning_count`, the name client libraries key on; the
-        // parser folds the phrase to a sentinel no GUC can collide with.
+        // `SHOW WARNINGS`: what non-strict `sql_mode` bent, in MySQL's three columns; reading does
+        // not clear them, the next warning does. MySQL only: PostgreSQL 18 answers `unrecognized
+        // configuration parameter "warnings"`, and a PG session must keep getting that. `SHOW
+        // COUNT(*) WARNINGS` is one row of one column named `@@session.warning_count`, the name
+        // client libraries key on; the parser folds the phrase to a sentinel no GUC can collide
+        // with.
         if self.sess().speaks_mysql && name.eq_ignore_ascii_case("count(*) warnings") {
             let cols = crate::system_catalog::show_parameter_columns(&name);
             let n = i64::try_from(self.sess().mysql_warnings.len()).unwrap_or(i64::MAX);
@@ -1104,18 +1103,16 @@ impl Engine {
         })
     }
 
-    /// v7.37 — streaming SELECT for the pgwire `Execute` hot path.
-    /// Emits one `StreamItem::Header(cols)` then one
-    /// `StreamItem::Row(&[&Value])` per surviving row. Returns the
-    /// total row count for the `CommandComplete` tag.
+    /// v7.37 — streaming SELECT for the pgwire `Execute` hot path. Emits one
+    /// `StreamItem::Header(cols)` then one `StreamItem::Row(&[&Value])` per surviving row. Returns
+    /// the total row count for the `CommandComplete` tag.
     ///
-    /// For shapes where the engine can stream directly (non-aggregate
-    /// join projection of bound columns, no ORDER BY / DISTINCT / etc.)
-    /// no `Vec<Row<'static>>` is materialised — cell references come straight
-    /// out of the source tables. For non-streamable shapes the engine
-    /// runs the full `exec_select_cancel`, then walks the materialised
-    /// `Vec<Row<'static>>` driving the same emit callback (no engine-side win,
-    /// but pgwire dispatches every Execute through one path).
+    /// For shapes where the engine can stream directly (non-aggregate join projection of bound
+    /// columns, no ORDER BY / DISTINCT / etc.) no `Vec<Row<'static>>` is materialised — cell
+    /// references come straight out of the source tables. For non-streamable shapes the engine runs
+    /// the full `exec_select_cancel`, then walks the materialised `Vec<Row<'static>>` driving the
+    /// same emit callback (no engine-side win, but pgwire dispatches every Execute through one
+    /// path).
     pub fn execute_prepared_select_streaming<F>(
         &mut self,
         stmt: &spg_sql::ast::SelectStatement,
@@ -2127,6 +2124,9 @@ impl Engine {
                 }
                 if let Some(t) = self.active_catalog().get_written(&name, qualified) {
                     let key = t.schema().name.clone();
+                    if self.sess().speaks_mysql {
+                        self.name_mysql_checks(&key);
+                    }
                     self.note_index_builds(&key, None);
                 }
                 self.sync_index_oids();
