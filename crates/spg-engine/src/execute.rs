@@ -1126,9 +1126,8 @@ impl Engine {
     }
 
     /// 9.1.0 — the same, told which text this statement is, so it
-    /// reaches `spg_stat_query`. This is the path a driver's
-    /// parameterless SELECT takes, so without it the view saw none of
-    /// them. See [`Self::execute_prepared_in_as`].
+    /// reaches `spg_stat_query`. This is the path a driver's parameterless SELECT takes, so without
+    /// it the view saw none of them. See [`Self::execute_prepared_in_as`].
     pub fn execute_prepared_select_streaming_as<F>(
         &mut self,
         stmt: &spg_sql::ast::SelectStatement,
@@ -1170,10 +1169,9 @@ impl Engine {
         inner
     }
 
-    /// v7.37 — internal streaming dispatcher. Phase 1: fall-back path
-    /// only — runs the materialising `exec_select_cancel`, then drives
-    /// the emit callback from the resulting `Vec<Row<'static>>`. Phase 2 will
-    /// add a true streaming path for the joined-projection shape.
+    /// v7.37 — internal streaming dispatcher. Phase 1: fall-back path only — runs the materialising
+    /// `exec_select_cancel`, then drives the emit callback from the resulting `Vec<Row<'static>>`.
+    /// Phase 2 will add a true streaming path for the joined-projection shape.
     fn exec_select_streaming<F>(
         &mut self,
         stmt: &spg_sql::ast::SelectStatement,
@@ -1280,13 +1278,11 @@ impl Engine {
         self.execute_prepared_in_with_cancel(stmt, params, IMPLICIT_TX, cancel)
     }
 
-    /// v7.39 (round 303, V22) — like [`Self::execute_prepared_with_cancel`]
-    /// but binds the statement to an explicit transaction slot instead of
-    /// the implicit one. The mysql-wire binary-protocol path uses this so a
-    /// prepared INSERT/UPDATE lands in the connection's own `BEGIN`-opened
-    /// transaction (and never collides with another connection on slot 0),
-    /// mirroring what pgwire's `Bind`+`Execute` achieves by rendering
-    /// bind-final SQL through [`Self::execute_in`].
+    /// v7.39 (round 303, V22) — like [`Self::execute_prepared_with_cancel`] but binds the statement
+    /// to an explicit transaction slot instead of the implicit one. The mysql-wire binary-protocol
+    /// path uses this so a prepared INSERT/UPDATE lands in the connection's own `BEGIN`-opened
+    /// transaction (and never collides with another connection on slot 0), mirroring what pgwire's
+    /// `Bind`+`Execute` achieves by rendering bind-final SQL through [`Self::execute_in`].
     pub fn execute_prepared_in(
         &mut self,
         stmt: Statement,
@@ -1927,7 +1923,10 @@ impl Engine {
             self.sess_mut().mysql_warnings =
                 core::mem::take(&mut self.sess_mut().mysql_stmt_warnings);
         }
-        result
+        match result {
+            Err(e) if self.sess().speaks_mysql => Err(self.mysql_fk_error(e)),
+            other => other,
+        }
     }
 
     fn dispatch_stmt_body(

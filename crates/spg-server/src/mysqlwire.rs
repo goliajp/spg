@@ -485,18 +485,16 @@ fn tls_server_config() -> Result<Arc<rustls::ServerConfig>, String> {
     tls_state().map(|(cfg, _)| cfg)
 }
 
-/// v7.39 (TLS/SCRAM Phase 3) — the `tls-server-end-point` channel-binding data
-/// SCRAM-SHA-256-PLUS binds to, or None when TLS isn't configured or the leaf
-/// cert's signature hash isn't SHA-256.
+/// v7.39 (TLS/SCRAM Phase 3) — the `tls-server-end-point` channel-binding data SCRAM-SHA-256-PLUS
+/// binds to, or None when TLS isn't configured or the leaf cert's signature hash isn't SHA-256.
 pub(crate) fn tls_channel_binding_hash() -> Option<[u8; 32]> {
     tls_state().ok().and_then(|(_, h)| h)
 }
 
-/// RFC 5929 §4.1 `tls-server-end-point`: the hash of the DER-encoded server
-/// certificate, using the hash from the cert's own `signatureAlgorithm`
-/// (MD5/SHA-1 upgraded to SHA-256). We return `Some(SHA-256(der))` only when
-/// the signature hash is SHA-256 — the one hash spg-crypto implements — so the
-/// value we bind matches exactly what an RFC-5929 client computes; any other
+/// RFC 5929 §4.1 `tls-server-end-point`: the hash of the DER-encoded server certificate, using the
+/// hash from the cert's own `signatureAlgorithm` (MD5/SHA-1 upgraded to SHA-256). We return
+/// `Some(SHA-256(der))` only when the signature hash is SHA-256 — the one hash spg-crypto
+/// implements — so the value we bind matches exactly what an RFC-5929 client computes; any other
 /// signature algorithm yields None (channel binding simply isn't advertised).
 fn channel_binding_hash(der: &[u8]) -> Option<[u8; 32]> {
     // Certificate ::= SEQUENCE { tbsCertificate SEQUENCE, signatureAlgorithm
@@ -604,10 +602,9 @@ fn load_operator_pem(
     Ok((certs, key))
 }
 
-/// v7.17.0 Phase 3.P0-74 — per-session prepared-statement
-/// state. `stmt_id` is server-assigned, 1-based; we never
-/// recycle slots within one session so a stale id from a
-/// long-running connector never lands on a fresh statement.
+/// v7.17.0 Phase 3.P0-74 — per-session prepared-statement state. `stmt_id` is server-assigned,
+/// 1-based; we never recycle slots within one session so a stale id from a long-running connector
+/// never lands on a fresh statement.
 #[derive(Default)]
 struct PreparedState {
     next_id: u32,
@@ -627,12 +624,11 @@ struct PreparedEntry {
     param_count: u16,
 }
 
-/// v7.39 (round 302, V15) — the shared engine keys per-connection state
-/// (string-literal dialect, session params, prepared statements, the
-/// transaction slot) by a session id. Since round 317 both wires draw
-/// that id from the same process-wide allocator (`alloc_conn_id`), so
-/// the connection id IS the session key on both — no namespacing needed,
-/// and one number identifies the connection everywhere it is reported.
+/// v7.39 (round 302, V15) — the shared engine keys per-connection state (string-literal dialect,
+/// session params, prepared statements, the transaction slot) by a session id. Since round 317 both
+/// wires draw that id from the same process-wide allocator (`alloc_conn_id`), so the connection id
+/// IS the session key on both — no namespacing needed, and one number identifies the connection
+/// everywhere it is reported.
 fn command_loop(
     stream: &mut (dyn ReadWrite + '_),
     state: &Arc<ServerState>,
@@ -647,52 +643,46 @@ fn command_loop(
     // last, after the connection guard has ended the session on it.
     let _handle = crate::handles::for_this_thread(state);
     let session_id = conn_id;
-    // Install this connection's session and default it to MySQL string
-    // semantics (backslash is an escape). A mysql/mariadb client that
-    // never sends `SET sql_mode` must still get MySQL string handling —
-    // before this the mysql-wire path ran every query on the shared
-    // session 0 under PG's standard_conforming_strings=on rules, so
-    // `'\n'` silently arrived as two bytes instead of a newline (V15).
+    // Install this connection's session and default it to MySQL string semantics (backslash is an
+    // escape). A mysql/mariadb client that never sends `SET sql_mode` must still get MySQL string
+    // handling — before this the mysql-wire path ran every query on the shared session 0 under PG's
+    // standard_conforming_strings=on rules, so `'\n'` silently arrived as two bytes instead of a
+    // newline (V15).
     //
-    // v7.39 (round 303, V22) — also allocate this connection's own
-    // transaction slot. The mysql-wire path used to run every statement
-    // through `engine.execute()` (= IMPLICIT_TX, slot 0), so a second
-    // mysql client's `BEGIN` collided with `a transaction is already
-    // open`. pgwire has kept per-connection slots since r283; mysql-wire now matches.
+    // v7.39 (round 303, V22) — also allocate this connection's own transaction slot. The mysql-wire
+    // path used to run every statement through `engine.execute()` (= IMPLICIT_TX, slot 0), so a
+    // second mysql client's `BEGIN` collided with `a transaction is already open`. pgwire has kept
+    // per-connection slots since r283; mysql-wire now matches.
     let conn_tx_id = match crate::handles::write(state) {
         Ok(mut engine) => {
             engine.set_current_session(session_id);
             // Sets both axes; see `Engine::set_mysql_wire_session`.
             engine.set_mysql_wire_session();
-            // v7.39.2 — the database this client named at handshake, in
-            // the same session GUC the PostgreSQL wire has used since
-            // v7.39. `DATABASE()` read a constant before this and
-            // answered `spg` in all three of MySQL's states: NULL with no
-            // database, the handshake name, and the name after `USE`.
+            // v7.39.2 — the database this client named at handshake, in the same session GUC the
+            // PostgreSQL wire has used since v7.39. `DATABASE()` read a constant before this and
+            // answered `spg` in all three of MySQL's states: NULL with no database, the handshake
+            // name, and the name after `USE`.
             if !database.is_empty() {
                 engine.set_session_database(&database);
             }
             // v7.40.11 — the server's own `-c name=value` and the
             // recorded `ALTER DATABASE/ROLE SET`, in PostgreSQL's order of specificity.
             //
-            // This host had NEITHER. The db/role defaults have been
-            // applied on the pgwire side since v7.39 round 547 and were
-            // never wired here, and the boot settings landed in v7.40.11
-            // on that same one side — so an operator who set something
-            // for the whole deployment got it on one wire and not the
-            // other. Seeded through the shared function, after the
-            // identity and database this connection just installed.
+            // This host had NEITHER. The db/role defaults have been applied on the pgwire side
+            // since v7.39 round 547 and were never wired here, and the boot settings landed in
+            // v7.40.11 on that same one side — so an operator who set something for the whole
+            // deployment got it on one wire and not the other. Seeded through the shared function,
+            // after the identity and database this connection just installed.
             engine.apply_server_defaults(&state.boot_gucs, &database, user);
             engine.alloc_tx_id()
         }
         Err(_) => spg_engine::IMPLICIT_TX,
     };
 
-    // v7.39 (round 317, V36) — join the process-wide connection registry,
-    // the way a pgwire connection does. Until now a mysql-wire client was
-    // invisible: `SHOW PROCESSLIST` answered one hardcoded row and
-    // `pg_stat_activity` listed only the pgwire side, so an operator could
-    // not see (let alone name) a mysql connection at all.
+    // v7.39 (round 317, V36) — join the process-wide connection registry, the way a pgwire
+    // connection does. Until now a mysql-wire client was invisible: `SHOW PROCESSLIST` answered one
+    // hardcoded row and `pg_stat_activity` listed only the pgwire side, so an operator could not
+    // see (let alone name) a mysql connection at all.
     let conn_state = Arc::new(crate::ConnState {
         tx_id: conn_tx_id,
         pid: conn_id,
@@ -729,9 +719,8 @@ fn command_loop(
     }
     crate::backend_count_incr();
 
-    // RAII so a panicking connection thread cannot leave a dead entry in
-    // the registry (it would be reported by `SHOW PROCESSLIST` /
-    // `pg_stat_activity` forever) nor a transaction slot open.
+    // RAII so a panicking connection thread cannot leave a dead entry in the registry (it would be
+    // reported by `SHOW PROCESSLIST` / `pg_stat_activity` forever) nor a transaction slot open.
     struct ConnGuard<'a> {
         state: &'a Arc<ServerState>,
         conn: Arc<crate::ConnState>,
@@ -1200,6 +1189,17 @@ fn mysql_error_parts_inner(
         // and SQLSTATE that go with those words.
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Duplicate column name ") => {
             (1060, "42S21", m.clone())
+        }
+        // MySQL 9.7: `ERROR 1452 (23000) Cannot add or update a child row: …`, and 1451 for the parent
+        spg_engine::EngineError::Unsupported(m)
+            if m.starts_with("Cannot add or update a child row: ") =>
+        {
+            (1452, "23000", m.clone())
+        }
+        spg_engine::EngineError::Unsupported(m)
+            if m.starts_with("Cannot delete or update a parent row: ") =>
+        {
+            (1451, "23000", m.clone())
         }
         // MySQL 9.7: `ERROR 1061 (42000) Duplicate key name 'ka'`
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Duplicate key name ") => {

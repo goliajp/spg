@@ -161,54 +161,13 @@ impl Engine {
             }
         }
         // Foreign keys.
+        // MySQL 9.7 always names the constraint here (`<table>_ibfk_<n>` when it was given no name)
+        // and writes its actions
         for (fk_i, fk) in t.schema().foreign_keys.iter().enumerate() {
-            let local: Vec<String> = fk
-                .local_columns
-                .iter()
-                .map(|&p| {
-                    t.schema().columns.get(p).map_or_else(
-                        || alloc::format!("col{p}"),
-                        |c| alloc::format!("`{}`", c.name),
-                    )
-                })
-                .collect();
-            let parent_cols: Vec<String> =
-                if let Some(parent) = self.active_catalog().get_written(&fk.parent_table, true) {
-                    fk.parent_columns
-                        .iter()
-                        .map(|&p| {
-                            parent.schema().columns.get(p).map_or_else(
-                                || alloc::format!("col{p}"),
-                                |c| alloc::format!("`{}`", c.name),
-                            )
-                        })
-                        .collect()
-                } else {
-                    fk.parent_columns
-                        .iter()
-                        .map(|p| alloc::format!("col{p}"))
-                        .collect()
-                };
-            // v7.40.0 — MySQL 9.7.2 always NAMES the constraint here,
-            // and generates `<table>_ibfk_<n>` (1-based) when the user
-            // did not (measured). SPG emitted the bare `FOREIGN KEY`,
-            // so a dump read back by a tool that matches constraints by name found none.
-            //
-            // The column lists keep their spaces: measured, MySQL writes `FOREIGN KEY (`x`, `y`)
-            // REFERENCES `p` (`a`, `b`)` with them and a KEY's list without — its own
-            // inconsistency, and matching it is the point.
-            let fk_name = fk
-                .name
-                .clone()
-                .unwrap_or_else(|| alloc::format!("{name}_ibfk_{}", fk_i + 1));
-            body.push_str(",\n  ");
-            // the parent as a client names it, not the key it is stored under
-            let parent = (self.active_catalog().listed_name(&fk.parent_table))
-                .unwrap_or_else(|| spg_sql::namespace::bare_of(&fk.parent_table));
             body.push_str(&alloc::format!(
-                "CONSTRAINT `{fk_name}` FOREIGN KEY ({}) REFERENCES `{parent}` ({})",
-                local.join(", "),
-                parent_cols.join(", ")
+                ",\n  CONSTRAINT `{}` {}",
+                crate::mysql_fk_text::fk_name(fk, name, fk_i),
+                crate::mysql_fk_text::fk_clause(self.active_catalog(), t, fk)
             ));
         }
         // the CHECK constraints after the foreign keys, by name, as MySQL 9.7 lists them

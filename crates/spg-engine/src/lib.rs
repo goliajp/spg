@@ -225,6 +225,7 @@ mod mirror_fns;
 mod missing_names;
 mod mysql_div_zero;
 mod mysql_expr_text;
+mod mysql_fk_text;
 mod mysql_having;
 mod mysql_info_collations;
 mod mysql_labels;
@@ -1116,10 +1117,9 @@ pub(crate) struct SessionBag {
     /// MySQL's `ROW_COUNT()`, per session: the rows a DML statement changed,
     /// -1 after a SELECT, 0 after DDL and in a fresh session.
     pub(crate) row_count: i64,
-    /// v7.39 (round 430) — MySQL USER variables (`SET @x = 5`). Per
-    /// SESSION like `last_insert_id` / `row_count`; its own namespace,
-    /// separate from the `@@` session parameters. Reading an unset one
-    /// answers NULL, as MariaDB does.
+    /// v7.39 (round 430) — MySQL USER variables (`SET @x = 5`). Per SESSION like `last_insert_id` /
+    /// `row_count`; its own namespace, separate from the `@@` session parameters. Reading an unset
+    /// one answers NULL, as MariaDB does.
     pub(crate) user_vars: BTreeMap<String, spg_storage::Value<'static>>,
     /// v7.39 (round 436) — the logical names of this session's TEMPORARY
     /// tables. Each is stored in the catalog under a per-session prefix; this

@@ -694,6 +694,7 @@ mod e2e_mysql_escape_table_round332;
 mod e2e_mysql_extract_string_round382;
 mod e2e_mysql_fk_column_case_920;
 mod e2e_mysql_fk_index_920;
+mod e2e_mysql_fk_names_920;
 mod e2e_mysql_float_md_v7393;
 mod e2e_mysql_float_v7392;
 mod e2e_mysql_format;
