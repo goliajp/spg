@@ -149,11 +149,10 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
             TxStmtClass::Dml(t)
         }
         // 9.2.0 — row DML on its target, now that its DELETE branch
-        // tombstones in place as a DELETE does. As `Other` it held no
-        // RowExclusive lock, was left out of the tables a transaction
-        // wrote (so COMMIT checked no deferred constraint and stamped no
-        // SERIALIZABLE conflict for it), and moved an in-place
-        // transaction onto a copy, losing its savepoints.
+        // tombstones in place as a DELETE does. As `Other` it held no RowExclusive lock, was left
+        // out of the tables a transaction wrote (so COMMIT checked no deferred constraint and
+        // stamped no SERIALIZABLE conflict for it), and moved an in-place transaction onto a copy,
+        // losing its savepoints.
         S::Merge(m) => match cte_targets(&m.ctes) {
             Some(mut t) => {
                 t.push(m.target.clone());
@@ -180,11 +179,10 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
         | S::ShowProcesslist
         | S::ShowColumns { .. }
         | S::ShowUsers
-        // v7.40.12 — `SHOW <param>`, `RESET <param>` and `LOCK TABLE`
-        // were missing from this list, so they fell to `Other` and
-        // POISONED the RC rebase: a plain `SHOW work_mem` inside a
-        // transaction cost that transaction its rebase for the rest of
-        // its life. None of the three writes a row.
+        // v7.40.12 — `SHOW <param>`, `RESET <param>` and `LOCK TABLE` were missing from this list,
+        // so they fell to `Other` and POISONED the RC rebase: a plain `SHOW work_mem` inside a
+        // transaction cost that transaction its rebase for the rest of its life. None of the three
+        // writes a row.
         | S::ShowParameter(_)
         | S::ResetParameter(_)
         | S::Explain { .. }
@@ -202,13 +200,12 @@ pub(crate) struct StatementImage {
 
 /// 9.2.0 — what a transaction has done to its session's settings.
 ///
-/// Until 9.2.0 only `SET LOCAL` was undone at the end of a transaction.
-/// PostgreSQL undoes a plain `SET` too when the transaction rolls back
-/// ("the effects of the SET command disappear when the transaction is
-/// rolled back"; the same for `ROLLBACK TO SAVEPOINT`), and keeps it when
-/// the transaction commits. SPG kept it either way: after `SET search_path
-/// = s1; BEGIN; SET search_path = s2; ROLLBACK` it answered `s2` where
-/// PostgreSQL answers `s1`, and the session's later writes went to the other schema.
+/// Until 9.2.0 only `SET LOCAL` was undone at the end of a transaction. PostgreSQL undoes a plain
+/// `SET` too when the transaction rolls back ("the effects of the SET command disappear when the
+/// transaction is rolled back"; the same for `ROLLBACK TO SAVEPOINT`), and keeps it when the
+/// transaction commits. SPG kept it either way: after `SET search_path = s1; BEGIN; SET search_path
+/// = s2; ROLLBACK` it answered `s2` where PostgreSQL answers `s1`, and the session's later writes
+/// went to the other schema.
 ///
 /// Created at the transaction's first change of a setting (or its first
 /// savepoint), so a transaction that changes nothing copies nothing.
@@ -254,9 +251,8 @@ impl Engine {
         }))
     }
 
-    /// Apply a `SET LOCAL`: it lasts until the transaction ends. Outside a
-    /// transaction block it lasts no longer than the routine making it, and
-    /// is nothing at the top of a statement.
+    /// Apply a `SET LOCAL`: it lasts until the transaction ends. Outside a transaction block it
+    /// lasts no longer than the routine making it, and is nothing at the top of a statement.
     pub(crate) fn set_local_param(&mut self, name: String, value: spg_sql::ast::SetValue) {
         if self.own_open_tx().is_none() {
             let before = self
@@ -333,10 +329,9 @@ impl Engine {
         }
     }
 
-    /// The settings `target` holds, through `set_session_param` /
-    /// `clear_session_param` so their side effects (foreign_key_checks,
-    /// the escape-mode plan-cache flush, the search path) happen as for
-    /// the statement that set them.
+    /// The settings `target` holds, through `set_session_param` / `clear_session_param` so their
+    /// side effects (foreign_key_checks, the escape-mode plan-cache flush, the search path) happen
+    /// as for the statement that set them.
     fn install_settings(&mut self, target: &BTreeMap<String, String>) {
         let now = self.sess().session_params.clone();
         for (k, v) in target {
@@ -351,23 +346,18 @@ impl Engine {
         }
     }
 
-    /// v7.37.17 — READ COMMITTED per-statement rebase: move the open RC
-    /// tx's shadow onto the latest committed catalog and replay its own
-    /// write-set (by its writer version). Runs before every
-    /// non-tx-control statement; no-op unless: an explicit tx is open,
-    /// its isolation caches no snapshot (RC/RU — RR/SER keep their
-    /// frozen view), no DDL poisoned it, and at least one statement
-    /// already ran (the BEGIN-time clone IS the latest base for the
-    /// first). Replay conflicts (a row this tx tombstoned that another
-    /// committed tx already removed) are skipped — PG's RC semantics;
-    /// RR/SER never reach here and get serialization_failure at COMMIT
-    /// instead (Phase E3). A touched table missing from the fresh base
-    /// (concurrent DROP) aborts the rebase and keeps the frozen view.
-    /// Returns `Err(SerializationFailure)` when the tx's INSERTed
-    /// unique keys collide with a concurrently-committed writer (E4
-    /// round 3): the tx's insert already ran against its old view and
-    /// can't be un-run, so the statement (or COMMIT) fails with 40001
-    /// and the client retries — first-committer-wins, like the FK path.
+    /// v7.37.17 — READ COMMITTED per-statement rebase: move the open RC tx's shadow onto the latest
+    /// committed catalog and replay its own write-set (by its writer version). Runs before every
+    /// non-tx-control statement; no-op unless: an explicit tx is open, its isolation caches no
+    /// snapshot (RC/RU — RR/SER keep their frozen view), no DDL poisoned it, and at least one
+    /// statement already ran (the BEGIN-time clone IS the latest base for the first). Replay
+    /// conflicts (a row this tx tombstoned that another committed tx already removed) are skipped —
+    /// PG's RC semantics; RR/SER never reach here and get serialization_failure at COMMIT instead
+    /// (Phase E3). A touched table missing from the fresh base (concurrent DROP) aborts the rebase
+    /// and keeps the frozen view. Returns `Err(SerializationFailure)` when the tx's INSERTed unique
+    /// keys collide with a concurrently-committed writer (E4 round 3): the tx's insert already ran
+    /// against its old view and can't be un-run, so the statement (or COMMIT) fails with 40001 and
+    /// the client retries — first-committer-wins, like the FK path.
     pub(crate) fn maybe_rc_rebase(&mut self) -> Result<(), EngineError> {
         // Gate-off (legacy physical-delete) writes carry NO version
         // stamps, so the write-set is unextractable — a rebase would
@@ -533,6 +523,17 @@ impl Engine {
 
     pub(crate) fn record_tx_stmt(&mut self, class: &TxStmtClass, takes_snapshot: bool) {
         let Some(tx_id) = self.current_tx else { return };
+        // a table as the catalog keys it: a MySQL statement's name is as
+        // written, and in a database CREATE DATABASE made the key is not it
+        let keys: Vec<String> = match class {
+            TxStmtClass::Dml(tables) => (tables.iter())
+                .map(|t| {
+                    (self.active_catalog().get(t))
+                        .map_or_else(|| t.clone(), |t| t.schema().name.clone())
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let Some(st) = self.tx_catalogs.get_mut(&tx_id) else {
             return;
         };
@@ -543,11 +544,7 @@ impl Engine {
         }
         match class {
             TxStmtClass::TxControl | TxStmtClass::ReadOnly => {}
-            TxStmtClass::Dml(tables) => {
-                for t in tables {
-                    st.touched_tables.insert(t.clone());
-                }
-            }
+            TxStmtClass::Dml(_) => st.touched_tables.extend(keys),
             TxStmtClass::Other => {
                 st.rebase_poisoned = true;
             }

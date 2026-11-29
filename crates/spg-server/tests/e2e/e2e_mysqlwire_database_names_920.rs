@@ -242,3 +242,45 @@ fn a_duplicate_key_names_its_table() {
         "Duplicate entry '2' for key 't.PRIMARY'"
     );
 }
+
+/// A MySQL transaction in a database CREATE DATABASE made commits: its
+/// tables were noted by the names it wrote, which the commit then looked
+/// up as keys, and failed with `could not serialize access … relation "t"
+/// does not exist`, its writes lost (9.1.0 committed them).
+#[test]
+fn a_transaction_in_a_created_database_commits() {
+    let dir = unique_dir();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_mysqlwire()
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let addr = addrs.mysqlwire.expect("mysql");
+    let mut my = auth_open_mode_with_db(&addr, "app");
+    my.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    for sql in [
+        "CREATE DATABASE tq",
+        "USE tq",
+        "CREATE TABLE t (id int PRIMARY KEY, s varchar(10))",
+        "BEGIN",
+        "INSERT INTO t VALUES (1, 'a')",
+        "COMMIT",
+        "BEGIN",
+        "UPDATE t SET s = 'b'",
+        "INSERT INTO t VALUES (2, 'c')",
+    ] {
+        exec_ok(&mut my, sql);
+    }
+    // another connection commits while this transaction is open
+    let mut other = auth_open_mode_with_db(&addr, "tq");
+    exec_ok(&mut other, "INSERT INTO t VALUES (3, 'd')");
+    exec_ok(&mut my, "INSERT INTO t VALUES (4, 'e')");
+    exec_ok(&mut my, "COMMIT");
+    assert_eq!(
+        query_scalar(
+            &mut other,
+            "SELECT GROUP_CONCAT(CONCAT(id, s) ORDER BY id) FROM t"
+        ),
+        "1b,2c,3d,4e"
+    );
+}
