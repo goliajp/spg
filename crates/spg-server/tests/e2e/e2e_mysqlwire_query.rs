@@ -216,8 +216,8 @@ fn select_literal_int_returns_one_column_one_row() {
     assert_eq!(col_def[pos], 0x0c, "fixed-length marker");
     // Skip charset (2), length (4), type byte (1)
     let type_byte = col_def[pos + 1 + 2 + 4];
-    // SPG widens integer literals fitting in i32 to MYSQL_TYPE_LONG (0x03).
-    assert_eq!(type_byte, 0x03, "MYSQL_TYPE_LONG");
+    // an integer constant is MYSQL_TYPE_LONGLONG, as MySQL declares it
+    assert_eq!(type_byte, 0x08, "MYSQL_TYPE_LONGLONG");
     read_columns_eof(&mut s);
     let (_seq, row) = read_packet(&mut s);
     let (value, _) = read_lenenc_string(&row, 0);

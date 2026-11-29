@@ -10,7 +10,9 @@ use crate::{
 };
 
 impl Catalog {
-    pub fn create_table(&mut self, schema: TableSchema) -> Result<(), StorageError> {
+    pub fn create_table(&mut self, mut schema: TableSchema) -> Result<(), StorageError> {
+        // a table's column made from a result is read from that column, as after a restart
+        (schema.columns.iter_mut()).for_each(|c| c.result_kind = crate::ResultKind::Column);
         self.admit_table(&schema)?;
         self.create_table_in(schema, false)
     }

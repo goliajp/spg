@@ -1,11 +1,26 @@
 //! A result column's MySQL type, character set, flags and length.
 
-use spg_storage::{ColumnSchema, DataType};
+use spg_storage::{ColumnSchema, DataType, ResultKind};
+
+/// The type a column is sent as: MySQL's BIGINT for an integer or truth
+/// value an expression computes (`1`, `coalesce(i, 0)`, `i > 0`), the
+/// column's own for one read from a column.
+pub(super) fn wire_type(c: &ColumnSchema) -> DataType {
+    match c.ty {
+        DataType::Bool | DataType::SmallInt | DataType::Int if c.result_kind.widens() => {
+            DataType::BigInt
+        }
+        ty => ty,
+    }
+}
 
 /// A column's MySQL type, which a timestamp column's declaration decides:
 /// DATETIME (`now()` too), or TIMESTAMP for one declared so; and TIME.
 pub(super) fn mysql_column_type(c: &ColumnSchema) -> u8 {
-    match c.ty {
+    if c.result_kind == ResultKind::NullLiteral {
+        return 0x06;
+    }
+    match wire_type(c) {
         DataType::Timestamp | DataType::Timestamptz if !c.mysql_declared_timestamp => 0x0c,
         DataType::Time => 0x0b,
         ty => mysql_field_type(ty),
@@ -19,10 +34,13 @@ pub(super) fn mysql_column_length(c: &ColumnSchema) -> u32 {
         .mysql_fsp
         .filter(|f| *f > 0)
         .map_or(0, |f| u32::from(f) + 1);
+    if c.result_kind == ResultKind::NullLiteral {
+        return 0;
+    }
     match c.ty {
         DataType::Timestamp | DataType::Timestamptz => 19 + fraction,
         DataType::Time => 10 + fraction,
-        ty => column_length_for(ty),
+        _ => column_length_for(wire_type(c)),
     }
 }
 

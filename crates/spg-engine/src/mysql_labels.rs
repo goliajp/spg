@@ -25,6 +25,13 @@ pub(crate) fn relabel(
     }
     let mut spelled_by_source: Option<Vec<bool>> = None;
     for (i, (column, label)) in columns.iter_mut().zip(labels).enumerate() {
+        // a NULL literal is `NULL` however it is spelled
+        if column.result_kind == spg_storage::ResultKind::NullLiteral
+            && column.name.eq_ignore_ascii_case("null")
+        {
+            column.name = "NULL".into();
+            continue;
+        }
         let Some(l) = label.filter(|l| column.name.eq_ignore_ascii_case(l) && column.name != *l)
         else {
             continue;

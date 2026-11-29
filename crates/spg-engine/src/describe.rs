@@ -511,6 +511,7 @@ fn describe_select_items(
                     default_text: None,
                     auto_restart: None,
                     scalar_row_source: false,
+                    result_kind: spg_storage::ResultKind::of(expr),
                     mysql_int_width: None,
                     mysql_fsp: None,
                     time_precision: sibling_type::time_precision(expr, schema_cols),
@@ -1199,8 +1200,7 @@ fn function_return_shape(
         | "pg_stat_get_snapshot_timestamp"
         | "pg_stat_get_checkpointer_stat_reset_time" => (DataType::Timestamptz, false),
         "current_date" => (DataType::Date, false),
-        // AT TIME ZONE flips the flavour: a timestamp becomes a timestamptz,
-        // a timestamptz a timestamp
+        // AT TIME ZONE flips a timestamp to a timestamptz and back
         "timezone" if args.len() == 2 => {
             // a date or an untyped literal is read as a timestamptz
             let src_is_tstz = args.get(1).is_some_and(|a| {

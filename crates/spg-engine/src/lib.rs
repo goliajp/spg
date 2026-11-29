@@ -276,6 +276,7 @@ mod rel_estimates;
 pub mod reorder;
 mod replay;
 mod replication_role;
+mod result_kinds;
 mod rls;
 mod rls_bypass;
 mod role_admin;
@@ -1551,9 +1552,8 @@ pub struct Engine {
     /// every `SELECT * FROM spg_stat_activity`. `None` ⇒ no-data (returns empty rows; matches the
     /// no_std embedded callers that don't run pgwire).
     activity_provider: Option<ActivityProvider>,
-    /// v6.5.3 — audit-chain provider + verifier. Same pattern as
-    /// activity_provider: spg-server registers both at startup;
-    /// engine reads through on `SELECT * FROM spg_audit_chain` and
+    /// v6.5.3 — audit-chain provider + verifier. Same pattern as activity_provider: spg-server
+    /// registers both at startup; engine reads through on `SELECT * FROM spg_audit_chain` and
     /// `SELECT * FROM spg_audit_verify`. `None` ⇒ no-data.
     audit_chain_provider: Option<AuditChainProvider>,
     audit_verifier: Option<AuditVerifier>,

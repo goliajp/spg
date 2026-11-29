@@ -590,9 +590,8 @@ struct AggSpec {
     /// per-row inner loop dispatches via a `match` on `Copy` enum
     /// instead of a string compare for every (row × aggregate) iteration.
     kind: AggKind,
-    /// v7.39 (enum order knife) — member labels when the aggregate's
-    /// argument is enum-typed and the aggregate orders its input
-    /// (min/max): extreme comparisons use member order, not label text.
+    /// v7.39 (enum order knife) — member labels when the aggregate's argument is enum-typed and the
+    /// aggregate orders its input (min/max): extreme comparisons use member order, not label text.
     /// Enriched once per query in `run` (spec collection is AST-only and has no catalog).
     enum_labels: Option<Vec<String>>,
     /// v7.39 (round 690) — the argument column's declared collation, for
@@ -618,12 +617,10 @@ struct AggSpec {
 pub struct AggResult {
     pub columns: Vec<ColumnSchema>,
     pub rows: Vec<Row<'static>>,
-    /// v7.31 (perf — PG lesson #1, post-LIMIT subquery projection):
-    /// select-list items whose rewritten expr carries a subquery and
-    /// is referenced by neither ORDER BY nor HAVING. Their output
-    /// cells hold NULL placeholders; the caller truncates to
-    /// LIMIT+OFFSET first and only then evaluates these for the
-    /// surviving rows (PG runs the same shape with SubPlan loops=50
+    /// v7.31 (perf — PG lesson #1, post-LIMIT subquery projection): select-list items whose
+    /// rewritten expr carries a subquery and is referenced by neither ORDER BY nor HAVING. Their
+    /// output cells hold NULL placeholders; the caller truncates to LIMIT+OFFSET first and only
+    /// then evaluates these for the surviving rows (PG runs the same shape with SubPlan loops=50
     /// instead of loops=24000). `(output_col, rewritten_expr)`.
     pub deferred: Vec<(usize, Expr)>,
     /// Synthetic group rows aligned 1:1 with `rows`; populated only when `deferred` is non-empty.
@@ -635,29 +632,25 @@ pub struct AggResult {
 /// Execute aggregate logic against an already-WHERE-filtered iterator of
 /// rows. `table_alias` is the alias accepted by column resolution.
 #[allow(clippy::too_many_lines)]
-/// v7.25.2 (round-19 A) — caller-injected evaluator for synth-row
-/// expressions that still carry subquery nodes after the rewrite
-/// (correlated subqueries in the select list / HAVING / aggregate
-/// ORDER BY of a GROUP BY query). The engine passes its
-/// correlated-aware evaluator; pure-library callers pass None and
-/// surviving subqueries keep erroring loudly.
+/// v7.25.2 (round-19 A) — caller-injected evaluator for synth-row expressions that still carry
+/// subquery nodes after the rewrite (correlated subqueries in the select list / HAVING / aggregate
+/// ORDER BY of a GROUP BY query). The engine passes its correlated-aware evaluator; pure-library
+/// callers pass None and surviving subqueries keep erroring loudly.
 pub type CorrelatedEval<'a> =
     &'a dyn Fn(&Expr, &Row<'static>, &EvalContext<'_>) -> Result<Value<'static>, EvalError>;
 
-/// Output of the per-group projection stage (`project_groups`): the
-/// output schema, the projected rows, the synth rows kept alongside
-/// them for post-LIMIT deferred evaluation, the deferred subquery
-/// items, and the rewritten ORDER BY exprs (shared with the sort).
+/// Output of the per-group projection stage (`project_groups`): the output schema, the projected
+/// rows, the synth rows kept alongside them for post-LIMIT deferred evaluation, the deferred
+/// subquery items, and the rewritten ORDER BY exprs (shared with the sort).
 struct Projection {
     columns: Vec<ColumnSchema>,
     out_rows: Vec<Row<'static>>,
     kept_synth: Vec<Row<'static>>,
     deferred: Vec<(usize, Expr)>,
     order_rewritten: Vec<Expr>,
-    /// v7.37.x — when `defer_projection` is requested, `out_rows`
-    /// carries empty placeholders and the caller runs the per-item
-    /// eval pass after sort+truncate over the surviving ≤ keep_n
-    /// rows. `None` when projection was performed inline.
+    /// v7.37.x — when `defer_projection` is requested, `out_rows` carries empty placeholders and
+    /// the caller runs the per-item eval pass after sort+truncate over the surviving ≤ keep_n rows.
+    /// `None` when projection was performed inline.
     deferred_project: Option<DeferredProject>,
 }
 
@@ -666,11 +659,10 @@ struct DeferredProject {
     items_compiled: Vec<Option<eval::CompiledExpr>>,
 }
 
-/// v7.35.0 — detect the `SELECT COUNT(*) FROM … [WHERE …]` shape
-/// (single item, no GROUP BY / HAVING / ORDER BY / DISTINCT /
-/// LIMIT WITH TIES / FILTER / window). For this shape the answer
-/// is exactly `rows.len()` as `BigInt`, no group state needed.
-/// Returns `None` for any deviation so the caller's full pipeline runs verbatim.
+/// v7.35.0 — detect the `SELECT COUNT(*) FROM … [WHERE …]` shape (single item, no GROUP BY / HAVING
+/// / ORDER BY / DISTINCT / LIMIT WITH TIES / FILTER / window). For this shape the answer is exactly
+/// `rows.len()` as `BigInt`, no group state needed. Returns `None` for any deviation so the
+/// caller's full pipeline runs verbatim.
 ///
 /// v7.35.2 — also short-circuit `COUNT(<literal>)` (e.g.
 /// `COUNT(1)`) and `COUNT(<column>)` when the column is declared
@@ -4122,21 +4114,28 @@ fn build_synth_schema(
                 col.collation = sc.collation;
                 col.mysql_fsp = sc.mysql_fsp;
                 col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
+                col.result_kind = sc.result_kind;
             }
+        } else if let Some(e) = group_exprs.get(i) {
+            col.result_kind = spg_storage::ResultKind::of(e);
         }
         synth_schema.push(col);
     }
     for (i, ty) in agg_types.iter().enumerate() {
         let mut col = ColumnSchema::new(format!("__agg_{i}"), *ty, true);
+        col.result_kind = spg_storage::ResultKind::Computed;
         // MIN / MAX of a column is of that column's MySQL temporal kind
         if let Some(spec) = agg_specs
             .get(i)
             .filter(|s| matches!(s.name.as_str(), "min" | "max"))
             && let Some(Expr::Column(c)) = &spec.arg
-            && let Some(sc) = schema_cols.iter().find(|sc| sc.name == c.name)
+            && let Some(sc) = schema_cols
+                .iter()
+                .find(|sc| sc.name.eq_ignore_ascii_case(&c.name))
         {
             col.mysql_fsp = sc.mysql_fsp;
             col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
+            col.result_kind = spg_storage::ResultKind::Kept;
         }
         // `array_agg` of a column of a user type is an array of that type
         if let Some(spec) = agg_specs.get(i).filter(|s| s.name == "array_agg")
@@ -4551,6 +4550,9 @@ fn project_groups(
                     col.user_composite_type.clone_from(&sc.user_composite_type);
                     col.mysql_fsp = sc.mysql_fsp;
                     col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
+                    col.result_kind = sc.result_kind;
+                } else {
+                    col.result_kind = spg_storage::ResultKind::of(&rewritten);
                 }
                 Ok(col)
             }

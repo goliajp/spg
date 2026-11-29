@@ -70,6 +70,8 @@ mod reg_kind;
 mod reg_seen;
 mod relation_refs;
 mod relations;
+mod result_kind;
+pub use result_kind::ResultKind;
 mod replica_identity;
 mod role_names;
 mod role_revoke;
@@ -861,21 +863,19 @@ pub enum Value<'arena> {
     NumericBig(alloc::boxed::Box<crate::bignum::BigNumeric>),
     /// Days since the Unix epoch (1970-01-01). Negative for earlier dates.
     Date(i32),
-    /// v8.0 — SQL `void`: the value a void-returning function answers
-    /// with. NOT `Null`, which is the difference a client can see:
-    /// measured on PG 18.6, `SELECT pg_sleep(0.001) IS NULL` is FALSE
-    /// and `pg_typeof(pg_sleep(0.001))` is `void`, while SPG answered
-    /// `t` and `unknown` for the whole void-returning family.
+    /// v8.0 — SQL `void`: the value a void-returning function answers with. NOT `Null`, which is
+    /// the difference a client can see: measured on PG 18.6, `SELECT pg_sleep(0.001) IS NULL` is
+    /// FALSE and `pg_typeof(pg_sleep(0.001))` is `void`, while SPG answered `t` and `unknown` for
+    /// the whole void-returning family.
     ///
     /// Transient: never persisted, never a sort or index key.
     Void,
     /// Microseconds since the Unix epoch (1970-01-01T00:00:00Z).
     Timestamp(i64),
-    /// Calendar span: `months` + `days` + `micros`. Three fields are
-    /// required for PG byte-equal: `'1 day'` ≠ `'24 hours'` (DST,
-    /// month-boundary, and the on-wire `pg_type` `interval` are all
-    /// `i64 micros + i32 days + i32 months`). v7.37.5 β widened from
-    /// `{months, micros}`; column storage lands in the same window.
+    /// Calendar span: `months` + `days` + `micros`. Three fields are required for PG byte-equal:
+    /// `'1 day'` ≠ `'24 hours'` (DST, month-boundary, and the on-wire `pg_type` `interval` are all
+    /// `i64 micros + i32 days + i32 months`). v7.37.5 β widened from `{months, micros}`; column
+    /// storage lands in the same window.
     Interval {
         months: i32,
         days: i32,
@@ -886,18 +886,15 @@ pub enum Value<'arena> {
         /// none, so `'infinity'::interval` was refused outright and the
         /// subtraction error the ledger described was one symptom of that, not the defect.
         ///
-        /// A field beside the numbers rather than a sentinel inside
-        /// them, which is the shape `Value::Numeric` already uses for
-        /// exactly this question — and a field on THIS variant rather
-        /// than a new one, so the compiler names every site that has to
-        /// decide what infinity means there. A new variant would have
-        /// compiled everywhere on the first try and let a `_` arm
-        /// answer for it at one of a hundred and five of them.
+        /// A field beside the numbers rather than a sentinel inside them, which is the shape
+        /// `Value::Numeric` already uses for exactly this question — and a field on THIS variant
+        /// rather than a new one, so the compiler names every site that has to decide what infinity
+        /// means there. A new variant would have compiled everywhere on the first try and let a `_`
+        /// arm answer for it at one of a hundred and five of them.
         kind: IntervalKind,
     },
-    /// v4.9 `JSON` — raw JSON text. No structural validation
-    /// happens at the storage layer; whatever the parser hands us
-    /// round-trips verbatim. Equality is byte-wise.
+    /// v4.9 `JSON` — raw JSON text. No structural validation happens at the storage layer; whatever
+    /// the parser hands us round-trips verbatim. Equality is byte-wise.
     Json(Cow<'arena, str>),
     /// v7.10.4 `BYTEA` — raw binary blob. Equality is byte-wise.
     /// Layout matches `Text`'s length-prefixed shape (`[u32 LE
@@ -1773,6 +1770,8 @@ pub struct ColumnSchema {
     /// (`SELECT j FROM jsonb_array_elements('[1]') AS j` → `1`, PG). Runtime
     /// only — a catalogued table column is never one, and it is not persisted.
     pub scalar_row_source: bool,
+    /// What a result column is read from (`ResultKind`).
+    pub result_kind: ResultKind,
     /// The declared MySQL narrow integer width (TINYINT / MEDIUMINT) whose range the storage `ty`
     /// is too wide to enforce, checked on write. FILE_VERSION 81+ appendix.
     pub mysql_int_width: Option<MysqlIntWidth>,
@@ -8973,6 +8972,7 @@ impl ColumnSchema {
             default_text: None,
             auto_restart: None,
             scalar_row_source: false,
+            result_kind: ResultKind::Column,
             mysql_int_width: None,
             mysql_fsp: None,
             time_precision: None,

@@ -33,7 +33,9 @@
 mod binary_time;
 mod column_meta;
 use binary_time::encode_binary_time;
-use column_meta::{binary_column, mysql_column_length, mysql_column_type, temporal_column};
+use column_meta::{
+    binary_column, mysql_column_length, mysql_column_type, temporal_column, wire_type,
+};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -1618,30 +1620,25 @@ fn handle_com_query(
         }
         None => sql,
     };
-    // v7.39 (round 331, V50) — `SET autocommit=0|1`. The engine stores it
-    // as a session GUC too (that is what `@@autocommit` reads); the wire
-    // needs its own copy to drive the implicit transaction and the status
-    // flags.
+    // v7.39 (round 331, V50) — `SET autocommit=0|1`. The engine stores it as a session GUC too
+    // (that is what `@@autocommit` reads); the wire needs its own copy to drive the implicit
+    // transaction and the status flags.
     if let Some(v) = parse_set_autocommit(sql) {
         *autocommit = v;
     }
-    // Run the SQL through the engine. Mirrors pgwire's 'Q' (simple
-    // query) path: dispatched into this connection's own transaction
-    // slot so `BEGIN` / `COMMIT` / `ROLLBACK` bracket the connection's
-    // statements and never collide with another connection (V22).
+    // Run the SQL through the engine. Mirrors pgwire's 'Q' (simple query) path: dispatched into
+    // this connection's own transaction slot so `BEGIN` / `COMMIT` / `ROLLBACK` bracket the
+    // connection's statements and never collide with another connection (V22).
     // 7.38.1 S2.2 — the row-lock wait loop, mysql-wire edition.
     let mut waits = 0u32;
-    // v8.0 — how long `pg_sleep` asked the host to sleep, taken under
-    // the engine guard and served after it drops. The pgwire path has
-    // done this since the sleep became real; this one had not, so the
-    // same statement slept over one wire and returned at once over the
-    // other.
+    // v8.0 — how long `pg_sleep` asked the host to sleep, taken under the engine guard and served
+    // after it drops. The pgwire path has done this since the sleep became real; this one had not,
+    // so the same statement slept over one wire and returned at once over the other.
     let mut pending_sleep_us;
     // 9.2.0 — first next to other connections' statements (a read
-    // section) unless the statement ends a transaction or commits as it
-    // ends; the engine sends back, before it does anything, one that
-    // writes the committed database, and it runs again alone. With
-    // autocommit off a transaction is opened before the statement runs.
+    // section) unless the statement ends a transaction or commits as it ends; the engine sends
+    // back, before it does anything, one that writes the committed database, and it runs again
+    // alone. With autocommit off a transaction is opened before the statement runs.
     let in_tx = (!*autocommit && !is_tx_control(sql))
         || crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_tx_id));
     let mut alone = crate::statement_starts_alone(sql, in_tx);
@@ -1659,17 +1656,15 @@ fn handle_com_query(
                     &encode_err_packet(1815, "HY000", "engine lock poisoned"),
                 );
             };
-            // Re-install this connection's session on the shared engine: a
-            // concurrent pgwire statement may have swapped current_session
-            // to its own pid. Without this the mysql query would run under
-            // another connection's dialect / params (V15).
+            // Re-install this connection's session on the shared engine: a concurrent pgwire
+            // statement may have swapped current_session to its own pid. Without this the mysql
+            // query would run under another connection's dialect / params (V15).
             engine.set_current_session(session_id);
             open_implicit_transaction(&mut engine, conn_tx_id, *autocommit, sql, conn_state);
-            // v7.40.11 — read the OK packet's insert id under the SAME
-            // guard that ran the statement. It lives on the shared
-            // engine, so a concurrent connection's insert between the
-            // unlock and the reply would otherwise be reported as this
-            // connection's generated key.
+            // v7.40.11 — read the OK packet's insert id under the SAME guard that ran the
+            // statement. It lives on the shared engine, so a concurrent connection's insert between
+            // the unlock and the reply would otherwise be reported as this connection's generated
+            // key.
             // 9.2.0 (S2) — a write outside a transaction that only writes
             // rows a log reader can name is logged as them.
             if state.wal.is_some() {
@@ -1716,10 +1711,9 @@ fn handle_com_query(
     }
     let logged =
         roll_back_after_deadlock(state, session_id, conn_tx_id, conn_state, &outcome).and(logged);
-    // v7.33 (A1) — persist the write (WAL/snapshot + audit) before
-    // acking. The mysql-wire path was non-durable like pgwire pre-7.33:
-    // a COM_QUERY write was lost on crash. A durability failure turns
-    // the write into an error, never a silent OK.
+    // v7.33 (A1) — persist the write (WAL/snapshot + audit) before acking. The mysql-wire path was
+    // non-durable like pgwire pre-7.33: a COM_QUERY write was lost on crash. A durability failure
+    // turns the write into an error, never a silent OK.
     let outcome = crate::pgwire::settle(state, outcome, logged);
     if let Some(begin) = chained
         && outcome.is_ok()
@@ -1728,9 +1722,8 @@ fn handle_com_query(
     {
         (conn_state.tx_unlogged).store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    // v7.39 (round 316, V37) — read the transaction state AFTER the
-    // statement ran: a BEGIN reports IN_TRANS on its own reply, and a
-    // COMMIT reports it cleared on its.
+    // v7.39 (round 316, V37) — read the transaction state AFTER the statement ran: a BEGIN reports
+    // IN_TRANS on its own reply, and a COMMIT reports it cleared on its.
     let status = tx_status(state, conn_tx_id, *autocommit);
     conn_state.in_transaction.store(
         status & SERVER_STATUS_IN_TRANS != 0,
@@ -1738,11 +1731,10 @@ fn handle_com_query(
     );
     match outcome {
         Err(e) => {
-            // v7.39.2 — the session's database has ONE home, and it is
-            // the engine's `spg.database` GUC: `USE` writes there and
-            // the wire's own `conn_state.database` copy is only written
-            // by COM_INIT_DB, so reading that copy answered `spg` for a
-            // connection that had said `USE testdb`.
+            // v7.39.2 — the session's database has ONE home, and it is the engine's `spg.database`
+            // GUC: `USE` writes there and the wire's own `conn_state.database` copy is only written
+            // by COM_INIT_DB, so reading that copy answered `spg` for a connection that had said
+            // `USE testdb`.
             let db = {
                 let eng = crate::handles::local(state).expect("engine");
                 eng.session_param("spg.database")
@@ -1770,9 +1762,8 @@ fn handle_com_query(
         Ok(QueryResult::Rows { columns, rows }) => {
             encode_text_result_set(stream, &columns, &rows, start_seqno, status, caps)?;
         }
-        // `QueryResult` is `#[non_exhaustive]` — future variants
-        // surface as a structured error here until the wire shim
-        // learns about them.
+        // `QueryResult` is `#[non_exhaustive]` — future variants surface as a structured error here
+        // until the wire shim learns about them.
         Ok(_) => {
             write_packet(
                 stream,
@@ -2229,7 +2220,7 @@ fn encode_binary_row(values: &[Value], columns: &[ColumnSchema]) -> Vec<u8> {
             out[bitmap_start + bit_idx / 8] |= 1 << (bit_idx % 8);
             continue;
         }
-        let ty = columns.get(i).map(|c| c.ty);
+        let ty = columns.get(i).map(wire_type);
         encode_binary_value(&mut out, v, ty);
     }
     out
@@ -2256,6 +2247,9 @@ fn encode_binary_int(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>) {
 fn encode_binary_value(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>) {
     match v {
         Value::Null => {} // handled by NULL bitmap caller-side
+        Value::Bool(b) if declared == Some(DataType::BigInt) => {
+            out.extend_from_slice(&i64::from(*b).to_le_bytes());
+        }
         Value::Bool(b) => out.push(u8::from(*b)),
         // an integer is as wide as its column says, which is never narrower
         Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_) => {
@@ -2661,7 +2655,9 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     // character set: utf8mb4 = 0x002d (45), as the greeting advertises;
     // MySQL's `binary` (63) for numbers, dates and times and binary
     // strings, which a client reads as bytes rather than decoding as text
-    let charset: u16 = if binary_column(c.ty) { 63 } else { 0x002d };
+    let ty = wire_type(c);
+    let binary = binary_column(ty) || c.result_kind == spg_storage::ResultKind::NullLiteral;
+    let charset: u16 = if binary { 63 } else { 0x002d };
     buf.extend_from_slice(&charset.to_le_bytes());
     // column length — set per-type, padded large enough for the
     // text representation of any value the engine could produce.
@@ -2674,10 +2670,14 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
         } else {
             0
         }
-        | if temporal_column(c.ty) { 0x80 } else { 0 };
+        | if temporal_column(c.ty) || (binary && c.result_kind.binary_number()) {
+            0x80
+        } else {
+            0
+        };
     buf.extend_from_slice(&flags.to_le_bytes());
     // decimals: 0x1f = "no fixed decimal point" for floats.
-    let decimals: u8 = match c.ty {
+    let decimals: u8 = match ty {
         DataType::Float => 0x1f,
         // v7.39 (round 271) — the protocol's decimals byte is a u8;
         // a scale past it saturates rather than truncating to a wrong

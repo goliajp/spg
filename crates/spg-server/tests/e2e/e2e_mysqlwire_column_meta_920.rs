@@ -9,6 +9,12 @@
 //! long as its fractional seconds make it and with those as its decimals,
 //! grouped or not. SPG sent TIMESTAMP of length 26 for all of them and a
 //! time as a string; a prepared statement's time is MySQL's binary TIME.
+//!
+//! An integer or truth value an expression computes is MySQL's BIGINT and,
+//! like every number not read from a column, flagged BINARY; a column keeps
+//! its type through a view, a derived table and a subquery; a NULL literal
+//! is of type NULL and named `NULL`; and a grouped, DISTINCT or UNION
+//! result flags no computed number BINARY.
 
 use std::net::TcpStream;
 use std::time::Duration;
@@ -20,32 +26,32 @@ use crate::e2e_mysqlwire_query::{
 };
 use crate::e2e_table_locks_920::unique_dir;
 
-/// Each column's name, character set, length, type, flags and decimals.
-fn defs(s: &mut TcpStream, sql: &str) -> Vec<(String, u16, u32, u8, u16, u8)> {
+type Def = (String, u16, u32, u8, u16, u8);
+
+/// A column definition's name, character set, length, type, flags and decimals.
+fn parse_def(def: &[u8]) -> Def {
+    let mut pos = 0;
+    for _ in 0..4 {
+        pos += read_lenenc_string(def, pos).1;
+    }
+    let (name, used) = read_lenenc_string(def, pos);
+    pos += used;
+    pos += read_lenenc_string(def, pos).1 + 1;
+    let charset = u16::from_le_bytes([def[pos], def[pos + 1]]);
+    let length = u32::from_le_bytes(def[pos + 2..pos + 6].try_into().unwrap());
+    let flags = u16::from_le_bytes([def[pos + 7], def[pos + 8]]);
+    let name = String::from_utf8(name).unwrap();
+    (name, charset, length, def[pos + 6], flags, def[pos + 9])
+}
+
+/// Each column's definition in `sql`'s result.
+fn defs(s: &mut TcpStream, sql: &str) -> Vec<Def> {
     send_query(s, sql);
     let (_, cc) = read_packet(s);
     let (n, _) = read_lenenc(&cc, 0);
     let mut out = Vec::new();
     for _ in 0..n {
-        let (_, def) = read_packet(s);
-        let mut pos = 0;
-        for _ in 0..4 {
-            pos += read_lenenc_string(&def, pos).1;
-        }
-        let (name, used) = read_lenenc_string(&def, pos);
-        pos += used;
-        pos += read_lenenc_string(&def, pos).1 + 1;
-        let charset = u16::from_le_bytes([def[pos], def[pos + 1]]);
-        let length = u32::from_le_bytes(def[pos + 2..pos + 6].try_into().unwrap());
-        let flags = u16::from_le_bytes([def[pos + 7], def[pos + 8]]);
-        out.push((
-            String::from_utf8(name).unwrap(),
-            charset,
-            length,
-            def[pos + 6],
-            flags,
-            def[pos + 9],
-        ));
+        out.push(parse_def(&read_packet(s).1));
     }
     read_columns_eof(s);
     while !is_result_eof(&read_packet(s).1) {}
@@ -168,4 +174,126 @@ fn a_prepared_time_is_mysql_s_binary_time() {
     let mut want = vec![12, 0, 0, 0, 0, 0, 1, 2, 3];
     want.extend_from_slice(&450_000u32.to_le_bytes());
     assert_eq!(&row[at..at + 13], want.as_slice());
+}
+
+const LONG: u8 = 0x03;
+const LONGLONG: u8 = 0x08;
+
+/// Each column as `name:type`, its type byte in hex, `b` after a number
+/// flagged BINARY.
+fn kinds(my: &mut TcpStream, sql: &str) -> String {
+    let shown = defs(my, sql).into_iter().map(|(name, _, _, ty, flags, _)| {
+        format!(
+            "{name}:{ty:02x}{}",
+            if flags & 0x80 != 0 { "b" } else { "" }
+        )
+    });
+    shown.collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_result_column_is_typed_and_flagged_as_mysql_reads_it() {
+    let dir = unique_dir();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_mysqlwire()
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut my = auth_open_mode_with_db(&addrs.mysqlwire.expect("mysql"), "app");
+    my.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    for q in [
+        "CREATE TABLE t (i int, s smallint)",
+        "INSERT INTO t VALUES (1, 2)",
+        "CREATE VIEW v AS SELECT i, s, i + 0 AS e, coalesce(i, 0) AS k FROM t",
+        "CREATE TABLE c AS SELECT coalesce(i, 0) AS a FROM t",
+    ] {
+        exec_ok(&mut my, q);
+    }
+    // each case as MySQL 9.7 answers it
+    for (sql, want) in [
+        (
+            "SELECT i, 1, coalesce(i, 0), i > 0, nUlL FROM t",
+            "i:03 1:08b coalesce(i, 0):08b i > 0:08b NULL:06b",
+        ),
+        (
+            "SELECT max(s), count(*), max(s) + 1 AS m FROM t",
+            "max(s):02b count(*):08b m:08b",
+        ),
+        // a subquery is of its item's type, a derived table's column of its own
+        (
+            "SELECT (SELECT i FROM t) AS q, (SELECT 1) AS k, x FROM (SELECT i + 0 AS x FROM t) d",
+            "q:03b k:08b x:08b",
+        ),
+        // a view's column keeps its kind, named or through `*`
+        ("SELECT i, s, e, k FROM v", "i:03 s:02 e:08b k:08b"),
+        ("SELECT * FROM v", "i:03 s:02 e:08b k:08b"),
+        ("SELECT v.* FROM v", "i:03 s:02 e:08b k:08b"),
+        // a table made from a result reads its columns as columns
+        ("SELECT a FROM c", "a:03"),
+        // grouped, DISTINCT and UNION results flag no computed number BINARY
+        (
+            "SELECT i + 1 AS g, count(*) AS n FROM t GROUP BY i + 1",
+            "g:08 n:08",
+        ),
+        ("SELECT DISTINCT i + 1 AS g, i + 2 AS n FROM t", "g:08 n:08"),
+        (
+            "SELECT i + 1 AS g, i + 2 AS n FROM t UNION SELECT 2, 3",
+            "g:08 n:08",
+        ),
+        // a grouped query's keys and aggregates are read back from the
+        // grouping, what it computes over them is not, nor is a constant
+        (
+            "SELECT coalesce(i, 0) AS g, max(s) AS n, max(s) + 1 AS m FROM t GROUP BY coalesce(i, 0)",
+            "g:08 n:02 m:08b",
+        ),
+        ("SELECT k FROM v GROUP BY k", "k:08"),
+        ("SELECT k, count(*) AS n FROM v GROUP BY k", "k:08 n:08"),
+        ("SELECT k, count(*) AS n FROM v GROUP BY 1", "k:08 n:08"),
+        (
+            "SELECT coalesce(i, 0) AS g, count(*) AS n FROM t GROUP BY g",
+            "g:08 n:08",
+        ),
+        ("SELECT DISTINCT * FROM v", "i:03 s:02 e:08 k:08"),
+        ("SELECT (SELECT max(i) FROM t) AS q", "q:03b"),
+        ("SELECT DISTINCT i + 1 AS g, 1 AS k FROM t", "g:08 k:08b"),
+    ] {
+        assert_eq!(kinds(&mut my, sql), want, "{sql}");
+    }
+    // a NULL literal is binary, of length 0
+    let null = defs(&mut my, "SELECT NULL").remove(0);
+    assert_eq!((null.1, null.2), (63, 0));
+}
+
+/// A computed integer or truth value is sent as the BIGINT its column says,
+/// eight bytes in a prepared statement's binary row.
+#[test]
+fn a_prepared_computed_integer_is_eight_bytes() {
+    use crate::e2e_mysqlwire_stmt::{auth_open, send_prepare, spawn, write_packet};
+    let (_guard, addr) = spawn();
+    let mut s = auth_open(&addr);
+    for q in ["CREATE TABLE t (i int)", "INSERT INTO t VALUES (7)"] {
+        send_query(&mut s, q);
+        let _ = read_packet(&mut s);
+    }
+    send_prepare(&mut s, "SELECT coalesce(i, 0), i > 0, i FROM t");
+    let (_, ok) = read_packet(&mut s);
+    let stmt_id = u32::from_le_bytes(ok[1..5].try_into().unwrap());
+    let types = |s: &mut _| -> Vec<u8> { (0..3).map(|_| parse_def(&read_packet(s).1).3).collect() };
+    // the prepared statement's columns, and the executed result's, are those types
+    assert_eq!(types(&mut s), [LONGLONG, LONGLONG, LONG]);
+    let _ = read_packet(&mut s); // EOF
+    let mut exec = vec![0x17];
+    exec.extend_from_slice(&stmt_id.to_le_bytes());
+    exec.push(0);
+    exec.extend_from_slice(&1u32.to_le_bytes());
+    write_packet(&mut s, 0, &exec);
+    let _ = read_packet(&mut s); // column count
+    assert_eq!(types(&mut s), [LONGLONG, LONGLONG, LONG]);
+    let _ = read_packet(&mut s); // EOF
+    let (_, row) = read_packet(&mut s);
+    let at = 1 + (3 + 7 + 2) / 8;
+    let mut want = 7i64.to_le_bytes().to_vec();
+    want.extend_from_slice(&1i64.to_le_bytes());
+    want.extend_from_slice(&7i32.to_le_bytes());
+    assert_eq!(&row[at..], want.as_slice());
 }

@@ -2466,12 +2466,11 @@ impl Engine {
         }))
     }
 
-    /// `SELECT <indexed col> FROM t WHERE <range on that col>`, served from
-    /// the index without reading a row (the header array beside the rows
-    /// answers visibility, where PG needs its visibility map); the one shape
-    /// test for the materialising and the streaming scan. Returns the
-    /// table, the alias the predicate is written against, the projected
-    /// column's position, and the name the single output column takes.
+    /// `SELECT <indexed col> FROM t WHERE <range on that col>`, served from the index without
+    /// reading a row (the header array beside the rows answers visibility, where PG needs its
+    /// visibility map); the one shape test for the materialising and the streaming scan. Returns
+    /// the table, the alias the predicate is written against, the projected column's position, and
+    /// the name the single output column takes.
     pub(crate) fn index_only_shape<'s>(
         &'s self,
         stmt: &'s SelectStatement,
@@ -2535,10 +2534,9 @@ impl Engine {
 
     /// v7.39 (round 565) — would this statement be answered out of the index alone?
     ///
-    /// EXPLAIN has to name the node the executor will actually run, and
-    /// the only honest way to know is to ask the same two questions the
-    /// executor asks: the statement's shape, and everything decidable
-    /// about the scan before it walks. Neither is re-stated here.
+    /// EXPLAIN has to name the node the executor will actually run, and the only honest way to know
+    /// is to ask the same two questions the executor asks: the statement's shape, and everything
+    /// decidable about the scan before it walks. Neither is re-stated here.
     pub(crate) fn stmt_takes_index_only_scan(&self, stmt: &SelectStatement) -> bool {
         let Some((table, alias_name, pos, _)) = self.index_only_shape(stmt) else {
             return false;
@@ -2564,9 +2562,8 @@ impl Engine {
         let Some((table, alias_name, pos, out_name)) = self.index_only_shape(stmt) else {
             return Ok(None);
         };
-        // r1058 — same declines as `try_exec_joined_streaming`: CTEs
-        // are not materialised here, and a partition parent's own
-        // heap/indexes are empty (its rows live in the children).
+        // r1058 — same declines as `try_exec_joined_streaming`: CTEs are not materialised here, and
+        // a partition parent's own heap/indexes are empty (its rows live in the children).
         if !stmt.ctes.is_empty() {
             return Ok(None);
         }
@@ -2605,12 +2602,11 @@ impl Engine {
     /// v7.39 (round 564) — the same scan, emitting each value instead of
     /// building a `Vec<Row>` for the encoder to walk once and drop.
     ///
-    /// A profile of the server serving a 50k-row range put 10.2% of the
-    /// connection thread's CPU on BUILDING that vector and another 9.7%
-    /// on dropping it — a fifth of the query, spent allocating and
-    /// freeing one single-element `Vec` per output row so that the wire
-    /// encoder could borrow each value for a few nanoseconds. The
-    /// streaming interface it then hands them to takes `&[Value]` already.
+    /// A profile of the server serving a 50k-row range put 10.2% of the connection thread's CPU on
+    /// BUILDING that vector and another 9.7% on dropping it — a fifth of the query, spent
+    /// allocating and freeing one single-element `Vec` per output row so that the wire encoder
+    /// could borrow each value for a few nanoseconds. The streaming interface it then hands them to
+    /// takes `&[Value]` already.
     ///
     /// Returns `None` when the shape does not apply, so the caller falls
     /// back before anything has been emitted.
@@ -2625,9 +2621,8 @@ impl Engine {
         let Some((table, alias_name, pos, out_name)) = self.index_only_shape(stmt) else {
             return Ok(None);
         };
-        // r1058 — same declines as `try_exec_joined_streaming`: CTEs
-        // are not materialised here, and a partition parent's own
-        // heap/indexes are empty (its rows live in the children).
+        // r1058 — same declines as `try_exec_joined_streaming`: CTEs are not materialised here, and
+        // a partition parent's own heap/indexes are empty (its rows live in the children).
         if !stmt.ctes.is_empty() {
             return Ok(None);
         }
@@ -2644,9 +2639,8 @@ impl Engine {
             cols[pos].nullable
         )];
         let snapshot = self.current_snapshot();
-        // The header goes out only once the walk has agreed to run — a
-        // shape rejection after it would leave the client with a
-        // RowDescription for a result that never comes.
+        // The header goes out only once the walk has agreed to run — a shape rejection after it
+        // would leave the client with a RowDescription for a result that never comes.
         let mut wrote_header = false;
         let counted = crate::index_access::index_only_range_each(
             where_,
@@ -2678,13 +2672,11 @@ impl Engine {
 
     /// `DISTINCT ON`'s de-duplication, which runs after the inner SELECT has produced its rows.
     ///
-    /// `#[inline(never)]` and out of `exec_select_cancel_as` for the
-    /// reason round 848 established: a debug build gives every branch's
-    /// locals a slot in the frame whichever branch runs, and this one is
-    /// eighty lines of hashing, key slicing and survivor sorting that a
-    /// statement without `DISTINCT ON` never touches. Round 867
-    /// measured `exec_select_cancel_as` holding ~46 KB on a path that
-    /// reaches none of it — the segment that had been blamed on
+    /// `#[inline(never)]` and out of `exec_select_cancel_as` for the reason round 848 established:
+    /// a debug build gives every branch's locals a slot in the frame whichever branch runs, and
+    /// this one is eighty lines of hashing, key slicing and survivor sorting that a statement
+    /// without `DISTINCT ON` never touches. Round 867 measured `exec_select_cancel_as` holding ~46
+    /// KB on a path that reaches none of it — the segment that had been blamed on
     /// `exec_bare_select_cancel`, which turned out to hold 2 KB.
     #[inline(never)]
     fn apply_distinct_on(
@@ -2701,9 +2693,8 @@ impl Engine {
         let QueryResult::Rows { columns, rows } = result else {
             return Ok(result);
         };
-        // The keys are the hidden trailing columns appended above.
-        // v7.39 (round 729) — top-1 mode: the trailing columns are the
-        // DON keys plus the ORDER tail; keep each group's best in one
+        // The keys are the hidden trailing columns appended above. v7.39 (round 729) — top-1 mode:
+        // the trailing columns are the DON keys plus the ORDER tail; keep each group's best in one
         // hash pass, then sort the SURVIVORS with the original spec.
         let mut kept: alloc::vec::Vec<Row<'static>>;
         let key_start;
@@ -2801,12 +2792,10 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         crate::unread::refuse_bad_using(self.active_catalog(), stmt)?;
         crate::unread::refuse_missing_names(self.active_catalog(), stmt)?;
-        // v7.39 (round 763, F31-C1) — `SELECT *, count(*) … GROUP BY
-        // <all columns>` is legal PG (the wildcard expands to grouped
-        // columns); SPG refused the whole shape. Expand the wildcard
-        // into explicit column refs up front — the aggregate layer's
-        // existing "must appear in the GROUP BY clause" validation
-        // then answers PG's sentence for any non-grouped column.
+        // v7.39 (round 763, F31-C1) — `SELECT *, count(*) … GROUP BY <all columns>` is legal PG
+        // (the wildcard expands to grouped columns); SPG refused the whole shape. Expand the
+        // wildcard into explicit column refs up front — the aggregate layer's existing "must appear
+        // in the GROUP BY clause" validation then answers PG's sentence for any non-grouped column.
         if let Some(expanded) = self.expand_aggregate_wildcard(stmt) {
             return self.exec_select_cancel_as(&expanded, cancel, as_role);
         }
@@ -2815,12 +2804,11 @@ impl Engine {
         {
             return self.exec_select_cancel_as(&grouped, cancel, as_role);
         }
-        // `SELECT count(*) FROM t` counts visible row headers and reads no
-        // row: materialising every row to take its length cost 2x PG
-        // v7.39 (read01 round 57) — the table-privilege gate on the common
-        // read core. A superuser session returns from it immediately.
-        // an ORDER BY naming an output alias is resolved here, at every level:
-        // the statement-level pass never reaches a nested SELECT
+        // `SELECT count(*) FROM t` counts visible row headers and reads no row: materialising every
+        // row to take its length cost 2x PG v7.39 (read01 round 57) — the table-privilege gate on
+        // the common read core. A superuser session returns from it immediately. an ORDER BY naming
+        // an output alias is resolved here, at every level: the statement-level pass never reaches
+        // a nested SELECT
         let aliased;
         let stmt = if crate::orderby::order_by_names_an_alias(stmt) {
             let mut s = stmt.clone();
@@ -3322,6 +3310,9 @@ impl Engine {
         // queries pass through with no subquery nodes and the clone
         // is cheap; with subqueries the materialisation cost dominates anyway.
         let mut stmt_owned;
+        let kinds = (self.sess().speaks_mysql)
+            .then(|| crate::result_kinds::of_items(stmt))
+            .flatten();
         let stmt_ref: &SelectStatement = if expr_tree_has_subquery(stmt) {
             stmt_owned = stmt.clone();
             // v7.33 (mailrs 7.32.1) — sublink pull-up first: an
@@ -3364,10 +3355,12 @@ impl Engine {
         } else {
             stmt
         };
-        if stmt_ref.unions.is_empty() {
-            return self.exec_bare_select_cancel(stmt_ref, cancel);
-        }
-        self.exec_union_chain(stmt_ref, stmt, cancel)
+        let out = if stmt_ref.unions.is_empty() {
+            self.exec_bare_select_cancel(stmt_ref, cancel)
+        } else {
+            self.exec_union_chain(stmt_ref, stmt, cancel)
+        };
+        out.map(|r| crate::result_kinds::apply(r, kinds))
     }
 
     #[allow(clippy::too_many_lines)] // huge match — splitting fragments the planner
@@ -10189,6 +10182,7 @@ pub(crate) struct ProjectedItem {
     pub(crate) mysql_fsp: Option<u8>,
     /// A projected MySQL column declared TIMESTAMP rather than DATETIME.
     pub(crate) mysql_declared_timestamp: bool,
+    pub(crate) result_kind: spg_storage::ResultKind,
     /// A PG time column's declared precision (and an interval's fields), which a table made
     /// from the result keeps.
     pub(crate) time_precision: Option<u8>,
@@ -10232,6 +10226,7 @@ impl ProjectedItem {
         c.collation_name.clone_from(&self.collation_name);
         c.mysql_fsp = self.mysql_fsp;
         c.mysql_declared_timestamp = self.mysql_declared_timestamp;
+        c.result_kind = self.result_kind;
         c.time_precision = self.time_precision;
         c.interval_fields = self.interval_fields;
         c.elem_len = self.elem_len;
@@ -11450,6 +11445,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: col.record_fields.clone(),
                         mysql_fsp: col.mysql_fsp,
                         mysql_declared_timestamp: col.mysql_declared_timestamp,
+                        result_kind: col.result_kind,
                         time_precision: col.time_precision,
                         interval_fields: col.interval_fields,
                         elem_len: col.elem_len,
@@ -11496,6 +11492,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: col.record_fields.clone(),
                         mysql_fsp: col.mysql_fsp,
                         mysql_declared_timestamp: col.mysql_declared_timestamp,
+                        result_kind: col.result_kind,
                         time_precision: col.time_precision,
                         interval_fields: col.interval_fields,
                         elem_len: col.elem_len,
@@ -11540,6 +11537,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: sch.record_fields.clone(),
                         mysql_fsp: sch.mysql_fsp,
                         mysql_declared_timestamp: sch.mysql_declared_timestamp,
+                        result_kind: sch.result_kind,
                         time_precision: sch.time_precision,
                         interval_fields: sch.interval_fields,
                         elem_len: sch.elem_len,
@@ -11575,6 +11573,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         mysql_declared_timestamp: false,
+                        result_kind: spg_storage::ResultKind::of(expr),
                         time_precision: describe::sibling_type::time_precision(expr, schema_cols),
                         interval_fields: describe::sibling_type::interval_fields(expr, schema_cols),
                         elem_len: None,
@@ -11620,6 +11619,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         mysql_declared_timestamp: false,
+                        result_kind: spg_storage::ResultKind::of(expr),
                         time_precision: None,
                         interval_fields: None,
                         elem_len: None,

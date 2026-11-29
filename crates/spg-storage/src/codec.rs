@@ -67,6 +67,7 @@ pub(crate) fn deserialize_table(
             default_text: None,
             auto_restart: None,
             scalar_row_source: false,
+            result_kind: crate::ResultKind::Column,
             mysql_int_width: None,
             mysql_fsp: None,
             time_precision: None,
@@ -358,10 +359,9 @@ pub(crate) fn deserialize_table(
             }
         }
     }
-    // v7.38 (read01) — per-table default_text appendix (FILE_VERSION 58+).
-    // Sparse; written right after the generated_stored_expr block, so it is
-    // read here before the MVCC row appendix. v57-and-below catalogs default
-    // every column to default_text = None.
+    // v7.38 (read01) — per-table default_text appendix (FILE_VERSION 58+). Sparse; written right
+    // after the generated_stored_expr block, so it is read here before the MVCC row appendix.
+    // v57-and-below catalogs default every column to default_text = None.
     if version >= 58 {
         let default_count = cur.read_u16()? as usize;
         for _ in 0..default_count {

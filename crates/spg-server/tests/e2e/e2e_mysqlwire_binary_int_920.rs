@@ -76,8 +76,8 @@ fn an_integer_is_as_wide_as_its_column_says() {
             (LONGLONG, 2_147_483_648),
             (LONGLONG, -2_147_483_647),
             (LONGLONG, 2_147_483_648),
-            // a constant stays LONG (MySQL declares it LONGLONG)
-            (LONG, 1),
+            // a constant is LONGLONG, as MySQL declares it
+            (LONGLONG, 1),
             (LONGLONG, 1),
             (LONG, 2_147_483_647),
         ]
