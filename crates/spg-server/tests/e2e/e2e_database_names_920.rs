@@ -26,7 +26,7 @@ fn addr(dir: &Path) -> String {
 
 /// A session on `db` (none: the startup packet names no database), or
 /// the FATAL it is refused with as `CODE message`.
-fn login(addr: &str, db: Option<&str>) -> Result<TcpStream, String> {
+pub(crate) fn login(addr: &str, db: Option<&str>) -> Result<TcpStream, String> {
     let mut s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let mut body = 196_608_u32.to_be_bytes().to_vec();

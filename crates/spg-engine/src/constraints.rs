@@ -675,12 +675,11 @@ enum KeyThere {
     Undecided,
 }
 
-/// Does a parent key, held by the row versions at `positions` (every
-/// version holding it), stand for a referencing row? A version another
-/// transaction is removing stands only if that transaction keeps the key
-/// (a new version of its own holds it); otherwise the answer waits for
-/// it. A parent another transaction inserted and has not committed does
-/// not stand: PostgreSQL 18 refuses the child at once.
+/// Does a parent key, held by the row versions at `positions` (every version holding it), stand for
+/// a referencing row? A version another transaction is removing stands only if that transaction
+/// keeps the key (a new version of its own holds it); otherwise the answer waits for it. A parent
+/// another transaction inserted and has not committed does not stand: PostgreSQL 18 refuses the
+/// child at once.
 fn parent_key_stands(
     parent: &spg_storage::Table,
     positions: &[usize],
@@ -847,17 +846,15 @@ fn on_conflict_key_exists(
 /// through an index. `None` when no index on these columns can answer,
 /// and the caller reads the rows.
 ///
-/// ON CONFLICT found its conflict, and the row DO UPDATE rewrites, by
-/// reading every row of the table: sentori's ingest upserts
-/// `issue_user_hits` on its primary key `(issue_id, user_key)` for every
-/// event, and on a 100,000-row table that one statement took 48 ms where
-/// PostgreSQL 18.6 takes about 1 ms — growing with the table for as long as the product runs.
+/// ON CONFLICT found its conflict, and the row DO UPDATE rewrites, by reading every row of the
+/// table: sentori's ingest upserts `issue_user_hits` on its primary key `(issue_id, user_key)` for
+/// every event, and on a 100,000-row table that one statement took 48 ms where PostgreSQL 18.6
+/// takes about 1 ms — growing with the table for as long as the product runs.
 ///
-/// Every candidate an index returns is checked here against `key` with
-/// the same raw equality the scan used, so an index only decides which
-/// rows get looked at. The composite tree is asked in its own key space
-/// (`Index::multi_key_for_row`, the function its entries were built
-/// with); a single-column tree through `unique_probe_key`.
+/// Every candidate an index returns is checked here against `key` with the same raw equality the
+/// scan used, so an index only decides which rows get looked at. The composite tree is asked in its
+/// own key space (`Index::multi_key_for_row`, the function its entries were built with); a
+/// single-column tree through `unique_probe_key`.
 fn hot_rows_with_key(
     table: &spg_storage::Table,
     columns: &[usize],
@@ -928,10 +925,9 @@ fn hot_rows_with_key(
     None
 }
 
-/// v7.9.9 / v7.9.10 — look up an existing row's position by
-/// matching all `column_positions` against the incoming `key`
-/// tuple: through an index on those columns when one can answer
-/// (9.0.3, `hot_rows_with_key`), by reading the rows otherwise.
+/// v7.9.9 / v7.9.10 — look up an existing row's position by matching all `column_positions` against
+/// the incoming `key` tuple: through an index on those columns when one can answer (9.0.3,
+/// `hot_rows_with_key`), by reading the rows otherwise.
 pub(crate) fn lookup_row_position_by_keys(
     catalog: &Catalog,
     table_name: &str,
@@ -968,9 +964,8 @@ pub(crate) fn lookup_row_position_in(
     })
 }
 
-/// v7.9.10 — does the table already contain a row whose
-/// `column_positions` tuple equals `key`? Through an index when one
-/// can answer (9.0.3); a row scan otherwise.
+/// v7.9.10 — does the table already contain a row whose `column_positions` tuple equals `key`?
+/// Through an index when one can answer (9.0.3); a row scan otherwise.
 pub(crate) fn on_conflict_keys_exist(
     catalog: &Catalog,
     table_name: &str,
@@ -1019,11 +1014,10 @@ pub(crate) fn on_conflict_keys_exist(
 
 /// v7.38.5 (sentori r8) — does this row belong in a partial index?
 ///
-/// A partial unique index only holds the rows its predicate accepts, so
-/// only those rows can conflict on it. A predicate that will not parse
-/// or will not evaluate answers `false` — "not in the index" — which is
-/// the same degradation `check_existing_unique_violation` chose, and it
-/// keeps a malformed predicate from turning into a spurious conflict.
+/// A partial unique index only holds the rows its predicate accepts, so only those rows can
+/// conflict on it. A predicate that will not parse or will not evaluate answers `false` — "not in
+/// the index" — which is the same degradation `check_existing_unique_violation` chose, and it keeps
+/// a malformed predicate from turning into a spurious conflict.
 pub(crate) fn row_satisfies_index_predicate(
     catalog: &Catalog,
     table_name: &str,
@@ -1086,15 +1080,12 @@ pub(crate) fn on_conflict_keys_exist_where(
 
 /// v7.9.9 — apply ON CONFLICT DO UPDATE SET assignments to an existing row.
 ///
-/// `incoming` is the rejected INSERT row (used to resolve
-/// `EXCLUDED.col` references in the assignment exprs);
-/// `target_pos` is the position of the existing row in the table.
-/// Each assignment substitutes `EXCLUDED.col` with the matching
-/// incoming value, evaluates the resulting expression against
-/// the existing row, and writes the new value into the
-/// corresponding column of the returned `Vec<Value<'static>>`. If
-/// `where_` evaluates falsy, returns Ok(None) — PG behaviour:
-/// the conflicting row is silently kept unchanged.
+/// `incoming` is the rejected INSERT row (used to resolve `EXCLUDED.col` references in the
+/// assignment exprs); `target_pos` is the position of the existing row in the table. Each
+/// assignment substitutes `EXCLUDED.col` with the matching incoming value, evaluates the resulting
+/// expression against the existing row, and writes the new value into the corresponding column of
+/// the returned `Vec<Value<'static>>`. If `where_` evaluates falsy, returns Ok(None) — PG
+/// behaviour: the conflicting row is silently kept unchanged.
 pub(crate) fn apply_on_conflict_assignments(
     catalog: &Catalog,
     table_name: &str,
@@ -1178,11 +1169,10 @@ pub(crate) fn apply_on_conflict_assignments(
     Ok(Some(new_values))
 }
 
-/// v7.39 (round 166, write-path attack A1) — column types whose non-NULL
-/// values ALWAYS produce an `IndexKey` (`IndexKey::from_value` is total
-/// for them), so every live row is guaranteed to be present in a btree
-/// over that column. Types outside this list (Float / Numeric / arrays /
-/// …) may skip the index and MUST NOT be probed for uniqueness.
+/// v7.39 (round 166, write-path attack A1) — column types whose non-NULL values ALWAYS produce an
+/// `IndexKey` (`IndexKey::from_value` is total for them), so every live row is guaranteed to be
+/// present in a btree over that column. Types outside this list (Float / Numeric / arrays / …) may
+/// skip the index and MUST NOT be probed for uniqueness.
 fn indexkeyable_type(ty: &spg_storage::DataType) -> bool {
     use spg_storage::DataType as D;
     matches!(
@@ -1200,11 +1190,10 @@ fn indexkeyable_type(ty: &spg_storage::DataType) -> bool {
     )
 }
 
-/// v7.39 (round 166) — find a btree over `leading_pos` usable as a
-/// uniqueness PROBE index (candidate filter only — the caller re-checks
-/// candidates with the collated fold, so any plain btree on the leading
-/// column works, unique or not). Expression / partial indexes key on
-/// something other than the raw column and are skipped.
+/// v7.39 (round 166) — find a btree over `leading_pos` usable as a uniqueness PROBE index
+/// (candidate filter only — the caller re-checks candidates with the collated fold, so any plain
+/// btree on the leading column works, unique or not). Expression / partial indexes key on something
+/// other than the raw column and are skipped.
 fn probe_btree(table: &spg_storage::Table, leading_pos: usize) -> Option<&spg_storage::Index> {
     table.indices().iter().find(|i| {
         matches!(i.kind, spg_storage::IndexKind::BTree(_))
@@ -1214,10 +1203,9 @@ fn probe_btree(table: &spg_storage::Table, leading_pos: usize) -> Option<&spg_st
     })
 }
 
-/// v7.39 (round 166) — can `uc` be enforced by probing a btree instead
-/// of folding the whole table into a HashSet (the r164/r165 write-path
-/// loss: O(table) per STATEMENT made every single-row write pay ~5-6ms
-/// on a 50k-row table)? Requirements, all mirroring the fold semantics:
+/// v7.39 (round 166) — can `uc` be enforced by probing a btree instead of folding the whole table
+/// into a HashSet (the r164/r165 write-path loss: O(table) per STATEMENT made every single-row
+/// write pay ~5-6ms on a 50k-row table)? Requirements, all mirroring the fold semantics:
 ///  * a plain btree over the leading column exists (candidate source);
 ///  * `NULLS NOT DISTINCT` is off (NULL keys never enter a btree);
 ///  * no key column is case-insensitive collated (the btree keys raw
@@ -1228,21 +1216,19 @@ fn probe_btree(table: &spg_storage::Table, leading_pos: usize) -> Option<&spg_st
 /// r1018 — WHICH of the key's columns should the probe descend on, and is
 /// descending worth it at all?
 ///
-/// v7.39 took the leading column, on the assumption that it discriminates.
-/// A composite UNIQUE whose leading column names a scope — `UNIQUE(mailbox_id,
-/// uid)`, `UNIQUE(tenant_id, external_id)`, any (owner, id) pair — breaks that
-/// assumption completely: every row shares the leading value, `lookup_eq` hands
-/// back the entire table, and the probe walks all of it once per inserted row.
-/// That is the O(n²) the probe was introduced to remove, back again on the
-/// shape it is most likely to meet. Measured on mailrs's schema (2026-08-13):
-/// locators = 500 × rows-already-present per statement, and a 98 MB dump that
-/// PostgreSQL 18 loads in 10.9 s had not finished after forty minutes.
+/// v7.39 took the leading column, on the assumption that it discriminates. A composite UNIQUE whose
+/// leading column names a scope — `UNIQUE(mailbox_id, uid)`, `UNIQUE(tenant_id, external_id)`, any
+/// (owner, id) pair — breaks that assumption completely: every row shares the leading value,
+/// `lookup_eq` hands back the entire table, and the probe walks all of it once per inserted row.
+/// That is the O(n²) the probe was introduced to remove, back again on the shape it is most likely
+/// to meet. Measured on mailrs's schema (2026-08-13): locators = 500 × rows-already-present per
+/// statement, and a 98 MB dump that PostgreSQL 18 loads in 10.9 s had not finished after forty
+/// minutes.
 ///
-/// The probe is only a superset filter — every candidate it returns is
-/// re-folded and compared on the FULL key by [`probe_key_conflict`] — so any
-/// key column carrying a usable btree is equally correct to descend on. This
-/// picks the one that actually discriminates, by counting locators against a
-/// real row of the batch rather than trusting position.
+/// The probe is only a superset filter — every candidate it returns is re-folded and compared on
+/// the FULL key by [`probe_key_conflict`] — so any key column carrying a usable btree is equally
+/// correct to descend on. This picks the one that actually discriminates, by counting locators
+/// against a real row of the batch rather than trusting position.
 ///
 /// It also declines. Probing costs one descent plus `locators` folds for every
 /// row in the statement; folding costs one fold per live row, once for the
@@ -1363,15 +1349,12 @@ fn uc_probe_guards(
     Some(())
 }
 
-/// v7.39 (round 166) — probe `idx` for a live row whose collated key
-/// equals `key` (the fold of the row being written). Returns the row
-/// position of the first conflicting live row. `fold` recomputes the
-/// collated key of a candidate row so collation / bpchar semantics stay
-/// byte-identical with the HashSet path; tombstoned rows are skipped the
-/// same way; Cold locators are skipped because the fold path only ever
-/// scanned hot rows.
-/// v7.39 (round 492) — how many locators the uniqueness probe walks, and
-/// how many probes there are.
+/// v7.39 (round 166) — probe `idx` for a live row whose collated key equals `key` (the fold of the
+/// row being written). Returns the row position of the first conflicting live row. `fold`
+/// recomputes the collated key of a candidate row so collation / bpchar semantics stay
+/// byte-identical with the HashSet path; tombstoned rows are skipped the same way; Cold locators
+/// are skipped because the fold path only ever scanned hot rows. v7.39 (round 492) — how many
+/// locators the uniqueness probe walks, and how many probes there are.
 ///
 /// The round-491 profile of `delete_reinsert_1k` put this function at
 /// 8.4 % of the connection thread. A BTree index carries one locator per
@@ -4656,6 +4639,22 @@ impl Engine {
 /// the `<table>_pkey` form `pg_unique_conname` synthesises) so that
 /// `SET CONSTRAINTS d711_pkey …` reaches an unnamed constraint the same
 /// way it does in PG.
+/// The names of `t`'s keys deferred in `st`, which COMMIT checks whole.
+pub(crate) fn deferred_key_names(
+    st: Option<&crate::TxState>,
+    t: &spg_storage::Table,
+    key: &str,
+) -> alloc::vec::Vec<String> {
+    let Some(st) = st else {
+        return alloc::vec::Vec::new();
+    };
+    (t.schema().uniqueness_constraints.iter())
+        .map(|uc| (uc, crate::system_catalog::pg_unique_conname(t, uc, key)))
+        .filter(|(uc, name)| uc_deferred_in(st, uc, name))
+        .map(|(_, name)| name)
+        .collect()
+}
+
 pub(crate) fn uc_deferred_in(
     st: &crate::TxState,
     uc: &spg_storage::UniquenessConstraint,
@@ -4681,11 +4680,12 @@ pub(crate) fn validate_uniqueness_whole_table(
 ) -> Result<(), EngineError> {
     match first_duplicate_key(catalog, tname, uc, mysql, live) {
         None => Ok(()),
+        // MySQL quotes the key as the row stores it, not as it compares
         Some(dup) => Err(unique_violation(
             &dup.conname,
             tname,
             &dup.columns,
-            &dup.key,
+            if mysql { &dup.stored } else { &dup.key },
             uc.is_primary_key,
             mysql,
         )),

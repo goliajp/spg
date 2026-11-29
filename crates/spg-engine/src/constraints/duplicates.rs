@@ -135,7 +135,7 @@ pub(crate) struct DuplicateKey {
     /// The shared key, collated as the enforcement path collates it.
     pub(crate) key: Vec<Value<'static>>,
     /// The key as the row MySQL quotes stores it.
-    stored: Vec<Value<'static>>,
+    pub(crate) stored: Vec<Value<'static>>,
     primary: bool,
 }
 

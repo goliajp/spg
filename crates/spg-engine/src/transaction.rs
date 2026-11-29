@@ -359,10 +359,9 @@ impl Engine {
     /// against its old view and can't be un-run, so the statement (or COMMIT) fails with 40001 and
     /// the client retries — first-committer-wins, like the FK path.
     pub(crate) fn maybe_rc_rebase(&mut self) -> Result<(), EngineError> {
-        // Gate-off (legacy physical-delete) writes carry NO version
-        // stamps, so the write-set is unextractable — a rebase would
-        // silently lose the tx's own writes. Keep the frozen SI view,
-        // which IS the legacy behaviour.
+        // Gate-off (legacy physical-delete) writes carry NO version stamps, so the write-set is
+        // unextractable — a rebase would silently lose the tx's own writes. Keep the frozen SI
+        // view, which IS the legacy behaviour.
         if !self.mvcc_inplace {
             return Ok(());
         }
@@ -383,11 +382,10 @@ impl Engine {
         if state.rebase_poisoned {
             return self.refresh_copy();
         }
-        // r196 — epoch gate: nothing committed to the base since this
-        // tx's last rebase (or its BEGIN), so the rebase — whose
-        // write-set extraction full-scans every touched table — would
-        // fold nothing. This was ~200 µs per in-tx statement on a
-        // 20k-row table (the wire panel's tx_batch 2.8×).
+        // r196 — epoch gate: nothing committed to the base since this tx's last rebase (or its
+        // BEGIN), so the rebase — whose write-set extraction full-scans every touched table — would
+        // fold nothing. This was ~200 µs per in-tx statement on a 20k-row table (the wire panel's
+        // tx_batch 2.8×).
         if state.rebased_at_epoch == self.world.commit_epoch {
             return Ok(());
         }
@@ -425,11 +423,10 @@ impl Engine {
         }
         let mut replaced = None;
         if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
-            // r1059 — the shadow's dirty window must keep meaning
-            // "changed by THIS tx": `fresh` is a base clone carrying
-            // the base's whole never-cleared history (observed live:
-            // every table in the database), which turns the poisoned-
-            // commit dirty-table merge into a wholesale install.
+            // r1059 — the shadow's dirty window must keep meaning "changed by THIS tx": `fresh` is
+            // a base clone carrying the base's whole never-cleared history (observed live: every
+            // table in the database), which turns the poisoned- commit dirty-table merge into a
+            // wholesale install.
             let own_dirty = st.catalog.dirty_tables().clone();
             fresh.clear_dirty_tables();
             for n in &own_dirty {
@@ -447,10 +444,9 @@ impl Engine {
         Ok(())
     }
 
-    /// v7.37.17 (Phase E4 fix) — record the (old → new) RowId pairs an
-    /// in-place UPDATE produced, so the RC rebase can keep the
-    /// tombstone+insert halves atomic under write-write conflicts.
-    /// No-op outside an explicit transaction.
+    /// v7.37.17 (Phase E4 fix) — record the (old → new) RowId pairs an in-place UPDATE produced, so
+    /// the RC rebase can keep the tombstone+insert halves atomic under write-write conflicts. No-op
+    /// outside an explicit transaction.
     pub(crate) fn record_update_pairs(
         &mut self,
         table: &str,
@@ -472,11 +468,10 @@ impl Engine {
         }
     }
 
-    /// v7.37.17 (Phase E2) — post-dispatch bookkeeping for the RC
-    /// rebase: count the statement and record its DML targets (or the
-    /// DDL poison flag) on the open tx.
-    /// v7.39 (round 552) — remember what a SERIALIZABLE tx has read.
-    /// Only that level pays for it; RR and RC keep their old paths.
+    /// v7.37.17 (Phase E2) — post-dispatch bookkeeping for the RC rebase: count the statement and
+    /// record its DML targets (or the DDL poison flag) on the open tx. v7.39 (round 552) — remember
+    /// what a SERIALIZABLE tx has read. Only that level pays for it; RR and RC keep their old
+    /// paths.
     pub(crate) fn record_tx_reads(&mut self, tables: Vec<String>) {
         let Some(tx_id) = self.current_tx else { return };
         if tables.is_empty() {
@@ -493,13 +488,11 @@ impl Engine {
 
     /// The read/write antidependency Snapshot Isolation cannot see.
     ///
-    /// PG's message, measured: `could not serialize access due to
-    /// read/write dependencies among transactions`, with a DETAIL naming
-    /// the pivot and the HINT `The transaction might succeed if retried.`
-    /// The message is PG's word for word — a client may match it — and
-    /// the DETAIL says what SPG found: its check is coarser than PG's
-    /// pivot analysis (it aborts on the antidependency itself), so it
-    /// does not borrow a reason code it did not compute.
+    /// PG's message, measured: `could not serialize access due to read/write dependencies among
+    /// transactions`, with a DETAIL naming the pivot and the HINT `The transaction might succeed if
+    /// retried.` The message is PG's word for word — a client may match it — and the DETAIL says
+    /// what SPG found: its check is coarser than PG's pivot analysis (it aborts on the
+    /// antidependency itself), so it does not borrow a reason code it did not compute.
     fn serializable_read_conflict(&self, tx_id: crate::TxId) -> Option<String> {
         let st = self.tx_catalogs.get(&tx_id)?;
         let floor = st.begin_commit_seq;
@@ -551,11 +544,10 @@ impl Engine {
         }
     }
 
-    /// v7.37.17 (Phase E2) — poison the open tx's rebase from inside an
-    /// executor: used by writes whose shadow effect is NOT expressible
-    /// as a versioned row write-set (today: the cold-tier locator
-    /// shadow a PK-targeted DELETE performs). The tx keeps its frozen
-    /// SI view for the rest of its life — never silently loses a write.
+    /// v7.37.17 (Phase E2) — poison the open tx's rebase from inside an executor: used by writes
+    /// whose shadow effect is NOT expressible as a versioned row write-set (today: the cold-tier
+    /// locator shadow a PK-targeted DELETE performs). The tx keeps its frozen SI view for the rest
+    /// of its life — never silently loses a write.
     pub(crate) fn poison_tx_rebase(&mut self) {
         let Some(tx_id) = self.current_tx else { return };
         if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
@@ -587,15 +579,13 @@ impl Engine {
         self.sess_mut().current_tx_deferrable = modes
             .deferrable
             .unwrap_or_else(|| self.default_deferrable());
-        // v7.37.15 Phase C — allocate the tx's writer version FIRST
-        // (before caching any snapshot). Concurrent readers that build
-        // snapshots between now and COMMIT see this version in
-        // `in_progress`, so they don't observe the tx's uncommitted
-        // writes. Ordering matters for Phase C.3: `current_snapshot`
-        // stamps the reader's own `tx_id` from `tx_writer_versions`, so
-        // the version must be registered before the RR/SER snapshot is
-        // cached below — otherwise the cached snapshot would carry
-        // `tx_id = 0` and the tx would not recognise its own writes.
+        // v7.37.15 Phase C — allocate the tx's writer version FIRST (before caching any snapshot).
+        // Concurrent readers that build snapshots between now and COMMIT see this version in
+        // `in_progress`, so they don't observe the tx's uncommitted writes. Ordering matters for
+        // Phase C.3: `current_snapshot` stamps the reader's own `tx_id` from `tx_writer_versions`,
+        // so the version must be registered before the RR/SER snapshot is cached below — otherwise
+        // the cached snapshot would carry `tx_id = 0` and the tx would not recognise its own
+        // writes.
         let v = self.begin_writer_version();
         self.tx_writer_versions.insert(tx_id, v);
         // REPEATABLE READ and SERIALIZABLE keep the snapshot taken here
@@ -635,9 +625,8 @@ impl Engine {
                     == spg_sql::ast::IsolationLevel::Serializable,
                 begin_commit_seq: self.shared.commits.lock().seq,
                 // 9.0.4 — the BEGIN statement's own reading, so a
-                // transaction replayed from the WAL starts at the
-                // instant it started the first time (and `now()`,
-                // which answers from the transaction, with it).
+                // transaction replayed from the WAL starts at the instant it started the first time
+                // (and `now()`, which answers from the transaction, with it).
                 session: self.session_id(),
                 xact_start_micros: crate::clock::stmt_start_micros()
                     .or_else(|| self.clock.map(|f| f())),
@@ -669,17 +658,14 @@ impl Engine {
     }
 
     pub(crate) fn exec_commit(&mut self) -> Result<QueryResult, EngineError> {
-        // v7.37.17 (Phase E2) — final rebase before the shadow is
-        // installed: COMMIT replaces the whole committed catalog with
-        // the shadow, so anything committed concurrently AFTER this
-        // tx's last statement would be silently overwritten (lost
-        // update). The RC rebase folds those commits in first. RR/SER
-        // (cached snapshot) and the legacy gate-off world skip this —
-        // their commit-time merge/conflict story is Phase E3; the
-        // frozen-view overwrite there is the honest pre-E2 behaviour.
-        // v7.37.17 (E4 r3) — a unique-key collision surfacing here
-        // fails the COMMIT with 40001, rolling the tx back (PG: a
-        // failed COMMIT ends the transaction).
+        // v7.37.17 (Phase E2) — final rebase before the shadow is installed: COMMIT replaces the
+        // whole committed catalog with the shadow, so anything committed concurrently AFTER this
+        // tx's last statement would be silently overwritten (lost update). The RC rebase folds
+        // those commits in first. RR/SER (cached snapshot) and the legacy gate-off world skip this
+        // — their commit-time merge/conflict story is Phase E3; the frozen-view overwrite there is
+        // the honest pre-E2 behaviour. v7.37.17 (E4 r3) — a unique-key collision surfacing here
+        // fails the COMMIT with 40001, rolling the tx back (PG: a failed COMMIT ends the
+        // transaction).
         if let Err(e) = self
             .maybe_rc_rebase()
             .and_then(|()| self.fold_committed_rows_into_copy(None))
@@ -808,7 +794,20 @@ impl Engine {
                 if !inserted_rows.is_empty()
                     && let Some(t_ro) = fresh.get(tname)
                 {
-                    let ucs = t_ro.schema().uniqueness_constraints.clone();
+                    // a deferred key is COMMIT's whole-table check's, a duplicate
+                    let deferred = crate::constraints::deferred_key_names(
+                        self.tx_catalogs.get(&tx_id),
+                        t_ro,
+                        tname,
+                    );
+                    let ucs: Vec<_> = (t_ro.schema().uniqueness_constraints.iter())
+                        .filter(|uc| {
+                            !deferred.contains(&crate::system_catalog::pg_unique_conname(
+                                t_ro, uc, tname,
+                            ))
+                        })
+                        .cloned()
+                        .collect();
                     if let Err(e) = crate::constraints::enforce_uniqueness_inserts(
                         &fresh,
                         tname,
