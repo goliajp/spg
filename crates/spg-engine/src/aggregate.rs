@@ -483,12 +483,10 @@ pub(crate) struct AggState {
     /// ~20 ms of pure allocator traffic on the panel's 500k `string_agg(s, ',' ORDER BY id)`. The
     /// key width is the spec's `order_by.len()`, which every consumer already has.
     item_keys: Vec<Value<'static>>,
-    /// v7.17.0 — captured separator for string_agg: the last
-    /// non-NULL text seen. v7.39 (round 762, F31-C2) — this is the
-    /// CONSTANT-separator snapshot only (fused lane, group_concat
-    /// default, DISTINCT fallback); the per-row truth lives in
-    /// `item_seps` (the old note claimed "use the latest row's
-    /// value" was PG's behaviour — measured false, PG is per-row).
+    /// v7.17.0 — captured separator for string_agg: the last non-NULL text seen. v7.39 (round 762,
+    /// F31-C2) — this is the CONSTANT-separator snapshot only (fused lane, group_concat default,
+    /// DISTINCT fallback); the per-row truth lives in `item_seps` (the old note claimed "use the
+    /// latest row's value" was PG's behaviour — measured false, PG is per-row).
     // v7.39.2 — bytes, not a String: PG's `string_agg(bytea, bytea)`
     // takes a bytea separator, and a bytea result must be joined with the
     // separator's bytes. A text separator stores its own UTF-8.
@@ -499,27 +497,24 @@ pub(crate) struct AggState {
     /// v7.32 (round-29) — sum of squares for the variance / stddev
     /// family (`sum_float` carries the running sum; `count` the n).
     sum_sq: f64,
-    /// v7.38 (read01) — exact accumulators for the stddev/variance family.
-    /// PG computes those aggregates in NUMERIC over exact inputs (its float8
-    /// overload only serves float inputs), so an f64 accumulator loses PG's
-    /// exact division scale — `var_pop(1,2,3)` is `0.66666666666666666667`,
-    /// not the 16-digit double. `stddev_saw_float` flips on the first
-    /// float/real input and drops the family back to the f64 accumulators,
-    /// whose result is then double precision, matching PG's float8 overload.
+    /// v7.38 (read01) — exact accumulators for the stddev/variance family. PG computes those
+    /// aggregates in NUMERIC over exact inputs (its float8 overload only serves float inputs), so
+    /// an f64 accumulator loses PG's exact division scale — `var_pop(1,2,3)` is
+    /// `0.66666666666666666667`, not the 16-digit double. `stddev_saw_float` flips on the first
+    /// float/real input and drops the family back to the f64 accumulators, whose result is then
+    /// double precision, matching PG's float8 overload.
     stddev_saw_float: bool,
     stddev_sum: Option<spg_storage::bignum::BigNumeric>,
     stddev_sum_sq: Option<spg_storage::bignum::BigNumeric>,
     /// v7.39 (round 615) — the same exact Σx / Σx², accumulated in `i128`
     /// while every input is an integer and neither sum has overflowed.
     ///
-    /// The `BigNumeric` pair above is exact and is what the finaliser wants,
-    /// but reaching it cost NINE allocations a row on a plain INTEGER column
-    /// — a boxed value per input, its square, and a fresh box for each of
-    /// the two running totals — where `sum` and `avg` over the same column
-    /// cost none. `i128` holds the same integers exactly: an `int4` squares
-    /// to at most 4.6e18, so the running Σx² has room for 3.7e19 rows before
-    /// it can overflow, and a `bigint` input that does overflow falls back
-    /// below with nothing lost — the pair is folded into the BigNumeric
+    /// The `BigNumeric` pair above is exact and is what the finaliser wants, but reaching it cost
+    /// NINE allocations a row on a plain INTEGER column — a boxed value per input, its square, and
+    /// a fresh box for each of the two running totals — where `sum` and `avg` over the same column
+    /// cost none. `i128` holds the same integers exactly: an `int4` squares to at most 4.6e18, so
+    /// the running Σx² has room for 3.7e19 rows before it can overflow, and a `bigint` input that
+    /// does overflow falls back below with nothing lost — the pair is folded into the BigNumeric
     /// accumulator first, so the total is the one it would have had.
     stddev_i_sum: i128,
     stddev_i_sum_sq: i128,
@@ -530,18 +525,15 @@ pub(crate) struct AggState {
     /// v7.38 (read01, T4.4) — true once a BIGINT input is seen, so
     /// bit_and/or/xor finalize as bigint vs integer (PG input-typed).
     bit_wide: bool,
-    /// v7.39 (round 254/255) — EVERY row fed to a WITHIN GROUP
-    /// aggregate, NULLs included. `items` (and `count`) hold only the
-    /// non-NULL values, which is right for `percentile_*` / `mode` —
-    /// but PG's hypothetical-set fractions divide by the full input
-    /// size: with one extra NULL row, `percent_rank(3)` moves from 2/6
-    /// to 2/7 (probed live). rank / dense_rank are unaffected either
-    /// way, since they only count values sorting before the hypothetical row.
+    /// v7.39 (round 254/255) — EVERY row fed to a WITHIN GROUP aggregate, NULLs included. `items`
+    /// (and `count`) hold only the non-NULL values, which is right for `percentile_*` / `mode` —
+    /// but PG's hypothetical-set fractions divide by the full input size: with one extra NULL row,
+    /// `percent_rank(3)` moves from 2/6 to 2/7 (probed live). rank / dense_rank are unaffected
+    /// either way, since they only count values sorting before the hypothetical row.
     within_group_rows: usize,
-    /// v7.32 (round-29) — two-argument regression family
-    /// (`covar_*` / `corr` / `regr_*`), PG arg order `f(Y, X)`. Only
-    /// rows where BOTH inputs are non-NULL contribute (`count` is the
-    /// paired n, independent of the single-arg `sum_*`).
+    /// v7.32 (round-29) — two-argument regression family (`covar_*` / `corr` / `regr_*`), PG arg
+    /// order `f(Y, X)`. Only rows where BOTH inputs are non-NULL contribute (`count` is the paired
+    /// n, independent of the single-arg `sum_*`).
     reg_n: i64,
     reg_sx: f64,
     reg_sy: f64,
@@ -551,11 +543,10 @@ pub(crate) struct AggState {
     /// v7.32 (round-29) — second value stream for `json_object_agg`
     /// (`items` holds the keys, `aux_items` the values).
     aux_items: Vec<Value<'static>>,
-    /// v7.33 (array_agg argmax) — for a `first_ordered` spec
-    /// (`(array_agg(x ORDER BY y))[1]`), the running first-by-order
-    /// (sort-key tuple, value). Replaced only when a new row's key sorts
-    /// strictly before the current best (ties keep the earliest row, =
-    /// the stable-sort `[1]`). No items/item_keys array is built.
+    /// v7.33 (array_agg argmax) — for a `first_ordered` spec (`(array_agg(x ORDER BY y))[1]`), the
+    /// running first-by-order (sort-key tuple, value). Replaced only when a new row's key sorts
+    /// strictly before the current best (ties keep the earliest row, = the stable-sort `[1]`). No
+    /// items/item_keys array is built.
     first_best: Option<(Vec<Value<'static>>, Value<'static>)>,
     /// A user aggregate's inputs, one argument tuple per row.
     user_rows: Vec<Vec<Value<'static>>>,
@@ -567,38 +558,33 @@ struct AggSpec {
     /// First argument (value expression) for every aggregate
     /// except `count(*)`. `None` for `count_star`.
     arg: Option<Expr>,
-    /// v7.17.0 — second argument. Only `string_agg(value, sep)`
-    /// uses it today. `None` for every other aggregate (or for
-    /// `array_agg`, which is single-arg). Carried in the spec so
-    /// per-row evaluation can re-use the same separator expression across calls.
+    /// v7.17.0 — second argument. Only `string_agg(value, sep)` uses it today. `None` for every
+    /// other aggregate (or for `array_agg`, which is single-arg). Carried in the spec so per-row
+    /// evaluation can re-use the same separator expression across calls.
     arg2: Option<Expr>,
     /// v7.25 (round-17) — `COUNT(DISTINCT x)` & friends: dedupe
     /// the input stream per group before accumulation.
     distinct: bool,
-    /// v7.24 (round-16 A) — aggregate-internal ORDER BY keys
-    /// (`array_agg(x ORDER BY y DESC NULLS LAST)`). Empty for the
-    /// plain form. Only the collection aggregates honour it;
-    /// other aggregates are order-insensitive and ignore it (PG accepts the syntax everywhere too).
+    /// v7.24 (round-16 A) — aggregate-internal ORDER BY keys (`array_agg(x ORDER BY y DESC NULLS
+    /// LAST)`). Empty for the plain form. Only the collection aggregates honour it; other
+    /// aggregates are order-insensitive and ignore it (PG accepts the syntax everywhere too).
     order_by: Vec<spg_sql::ast::OrderBy>,
-    /// v7.32 (round-29) — `FILTER (WHERE cond)`: a per-row predicate
-    /// evaluated against the source row before accumulation. A row
-    /// whose `cond` is not TRUE (false or NULL) is excluded from this
-    /// aggregate only. `None` for the unfiltered form.
+    /// v7.32 (round-29) — `FILTER (WHERE cond)`: a per-row predicate evaluated against the source
+    /// row before accumulation. A row whose `cond` is not TRUE (false or NULL) is excluded from
+    /// this aggregate only. `None` for the unfiltered form.
     filter: Option<Expr>,
-    /// v7.32 (round-29) — ordered-set aggregates only: the *direct*
-    /// argument (the percentile fraction for `percentile_cont/disc`).
-    /// PG requires it constant, so it is evaluated once. `None` for
-    /// `mode()` and for every non-ordered-set aggregate.
+    /// v7.32 (round-29) — ordered-set aggregates only: the *direct* argument (the percentile
+    /// fraction for `percentile_cont/disc`). PG requires it constant, so it is evaluated once.
+    /// `None` for `mode()` and for every non-ordered-set aggregate.
     direct_arg: Option<Expr>,
     /// v7.39 (read01 orderedsetaggs.c) — the remaining direct arguments
     /// of a multi-key hypothetical-set call (`rank(5, 'x') WITHIN GROUP
     /// (ORDER BY a, b)`); one per sort key past the first. Empty everywhere else.
     direct_args_extra: Vec<Expr>,
-    /// v7.33 (array_agg argmax) — set when this spec came from
-    /// `(array_agg(x ORDER BY y))[1]`: accumulate only the first-by-order
-    /// element (a running argmax/argmin) and finalise to that scalar
-    /// value, instead of collecting + sorting + materialising the whole
-    /// per-group array just to take element 1. Returns the element type, not the array type.
+    /// v7.33 (array_agg argmax) — set when this spec came from `(array_agg(x ORDER BY y))[1]`:
+    /// accumulate only the first-by-order element (a running argmax/argmin) and finalise to that
+    /// scalar value, instead of collecting + sorting + materialising the whole per-group array just
+    /// to take element 1. Returns the element type, not the array type.
     first_ordered: bool,
     /// v7.37.4 (R34) — derived from `name` at spec build time so the
     /// per-row inner loop dispatches via a `match` on `Copy` enum
@@ -4134,12 +4120,24 @@ fn build_synth_schema(
             col.collation_name = src.and_then(|sc| sc.collation_name.clone());
             if let Some(sc) = src {
                 col.collation = sc.collation;
+                col.mysql_fsp = sc.mysql_fsp;
+                col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
             }
         }
         synth_schema.push(col);
     }
     for (i, ty) in agg_types.iter().enumerate() {
         let mut col = ColumnSchema::new(format!("__agg_{i}"), *ty, true);
+        // MIN / MAX of a column is of that column's MySQL temporal kind
+        if let Some(spec) = agg_specs
+            .get(i)
+            .filter(|s| matches!(s.name.as_str(), "min" | "max"))
+            && let Some(Expr::Column(c)) = &spec.arg
+            && let Some(sc) = schema_cols.iter().find(|sc| sc.name == c.name)
+        {
+            col.mysql_fsp = sc.mysql_fsp;
+            col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
+        }
         // `array_agg` of a column of a user type is an array of that type
         if let Some(spec) = agg_specs.get(i).filter(|s| s.name == "array_agg")
             && let Some(arg) = &spec.arg
@@ -4551,6 +4549,8 @@ fn project_groups(
                     col.collation_oid = sc.collation_oid;
                     col.record_fields.clone_from(&sc.record_fields);
                     col.user_composite_type.clone_from(&sc.user_composite_type);
+                    col.mysql_fsp = sc.mysql_fsp;
+                    col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
                 }
                 Ok(col)
             }

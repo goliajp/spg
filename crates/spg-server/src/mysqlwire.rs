@@ -30,8 +30,10 @@
 //!
 //! Reference: <https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_basic_packets.html>
 
+mod binary_time;
 mod column_meta;
-use column_meta::{binary_column, column_length_for, mysql_field_type, temporal_column};
+use binary_time::encode_binary_time;
+use column_meta::{binary_column, mysql_column_length, mysql_column_type, temporal_column};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -1542,17 +1544,15 @@ fn mysql_code_for_sqlstate(pg_state: &str) -> (u16, &'static str) {
         // v7.39 (round 467) — MariaDB's 1690 for an arithmetic result
         // outside BIGINT UNSIGNED. Measured: `ERROR 1690 (22003)`.
         "22003" => (1690, "22003"),
-        // v7.39 (round 470) — a strict session refusing an OMITTED column
-        // with no default. Measured: `ERROR 1364 (HY000)`, distinct from
-        // the 1048 an explicit NULL gets.
+        // v7.39 (round 470) — a strict session refusing an OMITTED column with no default.
+        // Measured: `ERROR 1364 (HY000)`, distinct from the 1048 an explicit NULL gets.
         "HY000" => (1364, "HY000"),
         _ => (1064, "42000"),
     }
 }
 
-/// v7.39 (round 331, V50) — `SET autocommit = 0 | 1` (also `OFF` / `ON` /
-/// `TRUE` / `FALSE`, which MariaDB accepts). `None` when the statement is
-/// something else.
+/// v7.39 (round 331, V50) — `SET autocommit = 0 | 1` (also `OFF` / `ON` / `TRUE` / `FALSE`, which
+/// MariaDB accepts). `None` when the statement is something else.
 fn parse_set_autocommit(sql: &str) -> Option<bool> {
     let t = spg_sql::tx_control::statement_text(sql);
     let t = t.trim().trim_end_matches(';').trim();
@@ -1581,10 +1581,9 @@ fn parse_set_autocommit(sql: &str) -> Option<bool> {
 /// Statements the implicit transaction must not be opened in front of:
 /// the ones that manage it themselves, and `SET`.
 ///
-/// `SET` is on the list because MariaDB measurably does not start a
-/// transaction for it — round 316's protocol probe read `0x0000` on the
-/// reply to `SET autocommit=0`, i.e. AUTOCOMMIT cleared and NO
-/// transaction bit. A statement that touches data starts it.
+/// `SET` is on the list because MariaDB measurably does not start a transaction for it — round
+/// 316's protocol probe read `0x0000` on the reply to `SET autocommit=0`, i.e. AUTOCOMMIT cleared
+/// and NO transaction bit. A statement that touches data starts it.
 fn is_tx_control(sql: &str) -> bool {
     use spg_sql::tx_control::{TxControl, head_word, tx_control};
     match tx_control(sql) {
@@ -2274,6 +2273,7 @@ fn encode_binary_value(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>)
             encode_lenenc_string(out, s.trim_end_matches(' ').as_bytes());
         }
         Value::Date(days) => encode_binary_date(out, *days),
+        Value::Time(us) => encode_binary_time(out, *us),
         Value::Timestamp(us) => {
             let is_tz = matches!(declared, Some(DataType::Timestamptz));
             encode_binary_datetime(out, *us, is_tz);
@@ -2665,10 +2665,8 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     buf.extend_from_slice(&charset.to_le_bytes());
     // column length — set per-type, padded large enough for the
     // text representation of any value the engine could produce.
-    let column_length = column_length_for(c.ty);
-    buf.extend_from_slice(&column_length.to_le_bytes());
-    // column type byte
-    buf.push(mysql_field_type(c.ty));
+    buf.extend_from_slice(&mysql_column_length(c).to_le_bytes());
+    buf.push(mysql_column_type(c));
     // NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them
     let flags: u16 = u16::from(!c.nullable)
         | if matches!(c.ty, DataType::Bytes) {
@@ -2685,6 +2683,8 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
         // a scale past it saturates rather than truncating to a wrong
         // small number.
         DataType::Numeric { scale, .. } => u8::try_from(scale).unwrap_or(0x1f),
+        // a temporal column's fractional seconds
+        _ if temporal_column(c.ty) => c.mysql_fsp.unwrap_or(0),
         _ => 0x00,
     };
     buf.push(decimals);

@@ -1,6 +1,30 @@
 //! A result column's MySQL type, character set, flags and length.
 
-use spg_storage::DataType;
+use spg_storage::{ColumnSchema, DataType};
+
+/// A column's MySQL type, which a timestamp column's declaration decides:
+/// DATETIME (`now()` too), or TIMESTAMP for one declared so; and TIME.
+pub(super) fn mysql_column_type(c: &ColumnSchema) -> u8 {
+    match c.ty {
+        DataType::Timestamp | DataType::Timestamptz if !c.mysql_declared_timestamp => 0x0c,
+        DataType::Time => 0x0b,
+        ty => mysql_field_type(ty),
+    }
+}
+
+/// A column's length, a temporal one's by its fractional seconds:
+/// `DATETIME` 19, `DATETIME(3)` 23, `TIME` 10.
+pub(super) fn mysql_column_length(c: &ColumnSchema) -> u32 {
+    let fraction = c
+        .mysql_fsp
+        .filter(|f| *f > 0)
+        .map_or(0, |f| u32::from(f) + 1);
+    match c.ty {
+        DataType::Timestamp | DataType::Timestamptz => 19 + fraction,
+        DataType::Time => 10 + fraction,
+        ty => column_length_for(ty),
+    }
+}
 
 pub(super) fn mysql_field_type(ty: DataType) -> u8 {
     match ty {

@@ -2327,20 +2327,17 @@ impl Engine {
                     out.extend(schema_cols.iter().cloned());
                 }
                 SelectItem::Expr { expr, alias } => {
-                    // Bare column references inherit the schema
-                    // column's name + type — PG names `RETURNING id`
-                    // "id" and types it BIGINT, and the sqlx embed
-                    // path type-checks RowDescription against the
-                    // Rust target (mailrs embed round-12).
+                    // Bare column references inherit the schema column's name + type — PG names
+                    // `RETURNING id` "id" and types it BIGINT, and the sqlx embed path type-checks
+                    // RowDescription against the Rust target (mailrs embed round-12).
                     if let Expr::Column(col) = expr
                         && let Some(sc) = schema_cols.iter().find(|c| c.name == col.name)
                     {
                         let name = alias.clone().unwrap_or_else(|| sc.name.clone());
                         let mut c = ColumnSchema::new(name, sc.ty, sc.nullable);
-                        // v7.39 (read01 round 54) — carry the enum identity:
-                        // it lives outside the DataType lattice, so a derived
-                        // table built from this schema otherwise forgets it and
-                        // the OUTER `ORDER BY <enum col>` silently sorts by the
+                        // v7.39 (read01 round 54) — carry the enum identity: it lives outside the
+                        // DataType lattice, so a derived table built from this schema otherwise
+                        // forgets it and the OUTER `ORDER BY <enum col>` silently sorts by the
                         // label's TEXT instead of member order.
                         c.user_enum_type = sc.user_enum_type.clone();
                         out.push(c);
@@ -2372,11 +2369,10 @@ impl Engine {
         out
     }
 
-    /// v4.5: SELECT with cooperative cancellation. The token is
-    /// honoured between UNION peers and inside the bare-SELECT row
-    /// loop; HNSW kNN graph walks and the aggregate executor don't
-    /// honour it yet (deferred — those paths bound their work
-    /// internally by `LIMIT k` and `GROUP BY` cardinality).
+    /// v4.5: SELECT with cooperative cancellation. The token is honoured between UNION peers and
+    /// inside the bare-SELECT row loop; HNSW kNN graph walks and the aggregate executor don't
+    /// honour it yet (deferred — those paths bound their work internally by `LIMIT k` and `GROUP
+    /// BY` cardinality).
     pub(crate) fn exec_select_cancel(
         &self,
         stmt: &SelectStatement,
@@ -2386,13 +2382,11 @@ impl Engine {
         self.exec_select_cancel_as(stmt, cancel, None)
     }
 
-    /// v7.39 (round 334, V55) — the same read core, authorised as
-    /// `as_role`. A `SECURITY DEFINER` function's body runs as the
-    /// function's OWNER: that is the entire point of the form, and without
-    /// it every definer function failed with "permission denied" on the
-    /// very table it exists to expose.
-    /// v7.39 (round 559) — see the call site. `None` for anything but
-    /// the bare shape, so every other query keeps its old path.
+    /// v7.39 (round 334, V55) — the same read core, authorised as `as_role`. A `SECURITY DEFINER`
+    /// function's body runs as the function's OWNER: that is the entire point of the form, and
+    /// without it every definer function failed with "permission denied" on the very table it
+    /// exists to expose. v7.39 (round 559) — see the call site. `None` for anything but the bare
+    /// shape, so every other query keeps its old path.
     fn try_bare_count_star(
         &self,
         stmt: &SelectStatement,
@@ -2430,12 +2424,10 @@ impl Engine {
         // children — so its header count is 0 and the ordinary path has
         // to fan out. Caught by the partition conformance cases.
         //
-        // v7.39 (round 645) — and an INHERITANCE parent holds only SOME
-        // of them, which is worse: its header count is a real number,
-        // just not the answer. `SELECT count(*) FROM par` returned 1
-        // where PG returns 2, because this shortcut fired before the
-        // fan-out could. The question is "does anything descend from
-        // this", not "was it declared a partition parent".
+        // v7.39 (round 645) — and an INHERITANCE parent holds only SOME of them, which is worse:
+        // its header count is a real number, just not the answer. `SELECT count(*) FROM par`
+        // returned 1 where PG returns 2, because this shortcut fired before the fan-out could. The
+        // question is "does anything descend from this", not "was it declared a partition parent".
         if crate::partition::has_children(self.active_catalog(), &from.primary.name) {
             return Ok(None);
         }
@@ -10195,6 +10187,8 @@ pub(crate) struct ProjectedItem {
     /// A projected MySQL temporal column's fractional-seconds precision, which the renderer pads
     /// to (`DATETIME(3)` shows `.250`, `.000` for a whole second).
     pub(crate) mysql_fsp: Option<u8>,
+    /// A projected MySQL column declared TIMESTAMP rather than DATETIME.
+    pub(crate) mysql_declared_timestamp: bool,
     /// A PG time column's declared precision (and an interval's fields), which a table made
     /// from the result keeps.
     pub(crate) time_precision: Option<u8>,
@@ -10237,6 +10231,7 @@ impl ProjectedItem {
         c.record_fields.clone_from(&self.record_fields);
         c.collation_name.clone_from(&self.collation_name);
         c.mysql_fsp = self.mysql_fsp;
+        c.mysql_declared_timestamp = self.mysql_declared_timestamp;
         c.time_precision = self.time_precision;
         c.interval_fields = self.interval_fields;
         c.elem_len = self.elem_len;
@@ -11454,6 +11449,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_range_type: col.user_range_type.clone(),
                         record_fields: col.record_fields.clone(),
                         mysql_fsp: col.mysql_fsp,
+                        mysql_declared_timestamp: col.mysql_declared_timestamp,
                         time_precision: col.time_precision,
                         interval_fields: col.interval_fields,
                         elem_len: col.elem_len,
@@ -11499,6 +11495,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_range_type: col.user_range_type.clone(),
                         record_fields: col.record_fields.clone(),
                         mysql_fsp: col.mysql_fsp,
+                        mysql_declared_timestamp: col.mysql_declared_timestamp,
                         time_precision: col.time_precision,
                         interval_fields: col.interval_fields,
                         elem_len: col.elem_len,
@@ -11542,6 +11539,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_range_type: sch.user_range_type.clone(),
                         record_fields: sch.record_fields.clone(),
                         mysql_fsp: sch.mysql_fsp,
+                        mysql_declared_timestamp: sch.mysql_declared_timestamp,
                         time_precision: sch.time_precision,
                         interval_fields: sch.interval_fields,
                         elem_len: sch.elem_len,
@@ -11576,6 +11574,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_range_type: user.range_type,
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
+                        mysql_declared_timestamp: false,
                         time_precision: describe::sibling_type::time_precision(expr, schema_cols),
                         interval_fields: describe::sibling_type::interval_fields(expr, schema_cols),
                         elem_len: None,
@@ -11620,6 +11619,7 @@ pub(crate) fn build_projection_hiding_tail(
                         user_range_type: user.range_type,
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
+                        mysql_declared_timestamp: false,
                         time_precision: None,
                         interval_fields: None,
                         elem_len: None,
