@@ -688,6 +688,7 @@ mod e2e_mysql_derived_names_920;
 mod e2e_mysql_div_scale_round393;
 mod e2e_mysql_division_by_zero_920;
 mod e2e_mysql_dml_column_case_920;
+mod e2e_mysql_drop_index_database_920;
 mod e2e_mysql_enum_order_round401;
 mod e2e_mysql_enum_ordinal_round402;
 mod e2e_mysql_escape_table_round332;

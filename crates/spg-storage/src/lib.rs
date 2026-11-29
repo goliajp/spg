@@ -7706,11 +7706,9 @@ impl Catalog {
     /// different error from the index being missing — MySQL answers 1146
     /// for the first and 1091 for the second.
     pub fn drop_named_index_on(&mut self, table: &str, name: &str) -> Option<bool> {
-        let t = self
-            .tables
-            .iter_mut()
-            .find(|t| t.schema.name.eq_ignore_ascii_case(table))
-            .map(Arc::make_mut)?;
+        // the table the name resolves to in this session's database
+        let idx = self.resolve_index(table)?;
+        let t = self.table_mut_at(idx)?;
         let before = t.indices.len();
         t.indices.retain(|i| i.name != name);
         Some(t.indices.len() != before)
