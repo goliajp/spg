@@ -79,6 +79,7 @@ mod cumulative;
 mod cursor;
 mod database_size;
 mod ddl;
+mod deadlock_detail;
 mod default_privileges;
 mod default_text;
 mod derived_names;
@@ -1011,9 +1012,8 @@ struct TxState {
     /// began in place): ending it uncommitted takes them back, even from a copy.
     stamped_world: bool,
     /// 9.2.0 — for each table and the columns of a deferred foreign key,
-    /// the keys this transaction's rows took there: rows it inserted, and
-    /// rows it updated that key's columns of. COMMIT checks those rows,
-    /// and only those, as PostgreSQL does.
+    /// the keys this transaction's rows took there: rows it inserted, and rows it updated that
+    /// key's columns of. COMMIT checks those rows, and only those, as PostgreSQL does.
     deferred_fk_keys:
         alloc::collections::BTreeMap<(String, Vec<usize>), alloc::collections::BTreeSet<String>>,
     /// the tables COPY FREEZE may load (see `copy_freeze`)
@@ -1021,10 +1021,9 @@ struct TxState {
     statistics: statistics::in_transaction::TxStatistics,
 }
 
-/// A frozen read-only view of the engine's committed state, from
-/// [`Engine::clone_snapshot`]: the catalog, statistics, clock and row cap
-/// the read path uses, cheap to clone and `Send + Sync`. Writes after it
-/// was taken are not visible in it.
+/// A frozen read-only view of the engine's committed state, from [`Engine::clone_snapshot`]: the
+/// catalog, statistics, clock and row cap the read path uses, cheap to clone and `Send + Sync`.
+/// Writes after it was taken are not visible in it.
 #[derive(Debug, Clone)]
 pub struct CatalogSnapshot {
     catalog: Catalog,
@@ -1051,19 +1050,17 @@ pub(crate) struct SessionBag {
     pub(crate) backslash_escapes: bool,
     /// v7.39 (round 470) — is the MySQL session in a strict `sql_mode`?
     ///
-    /// MariaDB's default includes `STRICT_TRANS_TABLES`, so this starts
-    /// true; `SET sql_mode=''` (or any list without a STRICT_ flag) turns
-    /// it off and a value that would otherwise raise is bent to fit
-    /// instead — the same conversion `INSERT IGNORE` uses.
+    /// MariaDB's default includes `STRICT_TRANS_TABLES`, so this starts true; `SET sql_mode=''` (or
+    /// any list without a STRICT_ flag) turns it off and a value that would otherwise raise is bent
+    /// to fit instead — the same conversion `INSERT IGNORE` uses.
     pub(crate) mysql_strict: bool,
     /// v7.39 — is `ANSI_QUOTES` in this session's `sql_mode`?
     ///
-    /// It decides whether `"…"` opens an identifier or a string. SPG
-    /// behaved as though it were always set, which is PostgreSQL's rule
-    /// applied to a MySQL session: `SELECT "abc"` answered
-    /// `column "abc" does not exist` where MySQL 9.7.2 answers `abc`.
-    /// MySQL's default `sql_mode` does not carry it, so this starts
-    /// false — and unlike [`SessionBag::mysql_strict`], false IS the zero value.
+    /// It decides whether `"…"` opens an identifier or a string. SPG behaved as though it were
+    /// always set, which is PostgreSQL's rule applied to a MySQL session: `SELECT "abc"` answered
+    /// `column "abc" does not exist` where MySQL 9.7.2 answers `abc`. MySQL's default `sql_mode`
+    /// does not carry it, so this starts false — and unlike [`SessionBag::mysql_strict`], false IS
+    /// the zero value.
     pub(crate) mysql_ansi_quotes: bool,
     /// Whether this session speaks MySQL, set by the mysql-wire on connect
     /// and by `SET sql_mode`. Every dialect question reads this, not
@@ -1071,19 +1068,17 @@ pub(crate) struct SessionBag {
     pub(crate) speaks_mysql: bool,
     /// v7.39.2 — is `ONLY_FULL_GROUP_BY` in this session's `sql_mode`?
     ///
-    /// MySQL's DEFAULT list carries it, and SPG's MySQL dialect ignored
-    /// it: `SELECT g, v FROM t GROUP BY g` answered an arbitrary row's
-    /// `v` per group where MySQL 9.7.2 answers `ERROR 1055`. The rule
-    /// SPG needs was already there — it is PostgreSQL's, enforced on
-    /// the PG side and switched off wholesale for the dialect.
+    /// MySQL's DEFAULT list carries it, and SPG's MySQL dialect ignored it: `SELECT g, v FROM t
+    /// GROUP BY g` answered an arbitrary row's `v` per group where MySQL 9.7.2 answers `ERROR
+    /// 1055`. The rule SPG needs was already there — it is PostgreSQL's, enforced on the PG side
+    /// and switched off wholesale for the dialect.
     ///
     /// Starts TRUE, because MySQL's default has it. `SET sql_mode` to a
     /// list without it restores the loose behaviour, which is also MySQL's.
     pub(crate) mysql_only_full_group_by: bool,
-    /// v7.38.18 (C12) — the MySQL diagnostics area: what the last
-    /// warning-generating statement bent (`Warning 1265 Data truncated`),
-    /// for `SHOW WARNINGS` and `@@warning_count`. Cleared by the next
-    /// statement that can warn; reading it does not clear it.
+    /// v7.38.18 (C12) — the MySQL diagnostics area: what the last warning-generating statement bent
+    /// (`Warning 1265 Data truncated`), for `SHOW WARNINGS` and `@@warning_count`. Cleared by the
+    /// next statement that can warn; reading it does not clear it.
     pub(crate) mysql_warnings: Vec<MysqlWarning>,
     pub(crate) prepared_statements: BTreeMap<String, PreparedSqlStatement>,
     /// The whole message a statement of a multi-statement script came in.
@@ -1506,6 +1501,8 @@ pub struct Engine {
     pub(crate) ran_writing_call: bool,
     /// A sequence of the committed catalog moved forward since the host last asked.
     pub(crate) counters_moved: bool,
+    /// The DETAIL of the deadlock the last statement lost (`deadlock_detail`).
+    pub(crate) deadlock_detail: crate::sync::Lock<Option<String>>,
     tx_writer_versions: BTreeMap<TxId, u64>,
     /// The autocommit statement's writer version (explicit transactions use
     /// `tx_writer_versions`), reset per `execute_in_with_cancel`.
@@ -1852,6 +1849,7 @@ impl Engine {
             logged_as: None,
             ran_writing_call: false,
             counters_moved: false,
+            deadlock_detail: crate::sync::Lock::new(None),
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             stmt_read_view: None,
@@ -2318,6 +2316,7 @@ impl Engine {
             logged_as: None,
             ran_writing_call: false,
             counters_moved: false,
+            deadlock_detail: crate::sync::Lock::new(None),
             world: crate::world::WorldRef::Owned(crate::world::World {
                 catalog: Self::shared(catalog),
                 users: alloc::sync::Arc::new(UserStore::new()),
@@ -2507,6 +2506,7 @@ impl Engine {
                     logged_as: None,
                     ran_writing_call: false,
                     counters_moved: false,
+                    deadlock_detail: crate::sync::Lock::new(None),
                     world: crate::world::WorldRef::Owned(crate::world::World {
                         catalog: Self::shared(catalog),
                         users: alloc::sync::Arc::new(users),

@@ -179,7 +179,7 @@ impl crate::Engine {
         let v = self.lock_identity(version);
         self.note_wait(holders, None, v);
         match self.shared.locks.lock().wait_on_versions(v, holders) {
-            LockOutcome::Deadlock { victim } if victim == v => EngineError::LockDeadlock,
+            LockOutcome::Deadlock { victim } if victim == v => self.deadlock(),
             _ => EngineError::LockWouldBlock,
         }
     }

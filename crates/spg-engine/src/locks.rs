@@ -296,13 +296,11 @@ impl LockTable {
     /// 9.2.0 — take `mode` on table `rel` for session `owner`, writing
     /// under `version`.
     ///
-    /// Granted unless another session holds a conflicting mode, or — for
-    /// a session that holds nothing on the table yet — asked for one
-    /// earlier and still waits: a request that waits blocks the ones
-    /// behind it, so an `ALTER TABLE` waiting for a long transaction is
-    /// not overtaken forever by the writers arriving after it. A session
-    /// already holding a lock on the table does not queue behind a waiter,
-    /// which would otherwise wait for it.
+    /// Granted unless another session holds a conflicting mode, or — for a session that holds
+    /// nothing on the table yet — asked for one earlier and still waits: a request that waits
+    /// blocks the ones behind it, so an `ALTER TABLE` waiting for a long transaction is not
+    /// overtaken forever by the writers arriving after it. A session already holding a lock on the
+    /// table does not queue behind a waiter, which would otherwise wait for it.
     pub fn acquire_relation(
         &mut self,
         rel: RelId,
@@ -781,7 +779,7 @@ impl crate::Engine {
                 // non-victim keeps waiting — the victim's rollback
                 // releases the row it needs.
                 LockOutcome::Deadlock { victim } if victim == version => {
-                    return Err(crate::EngineError::LockDeadlock);
+                    return Err(self.deadlock());
                 }
                 LockOutcome::Deadlock { .. } => {
                     let e = crate::EngineError::LockWouldBlock;
@@ -827,10 +825,12 @@ impl crate::Engine {
                     return Err(crate::EngineError::LockWouldBlock);
                 }
                 LockOutcome::Deadlock { victim } if victim == version => {
-                    return Err(crate::EngineError::LockDeadlock);
+                    return Err(self.deadlock());
                 }
                 LockOutcome::Deadlock { .. } => {
-                    self.note_wait(&[], Some((rel, *rid, mode)), version);
+                    // whom it waits for, so the victim's DETAIL can go round the cycle
+                    let on = self.shared.locks.lock().blockers_of(version);
+                    self.note_wait(&on, Some((rel, *rid, mode)), version);
                     return Err(crate::EngineError::LockWouldBlock);
                 }
                 // Wait policy never yields Skip / NotAvailable.

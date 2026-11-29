@@ -27,12 +27,24 @@ fn send_extended(s: &mut TcpStream, sql: &str) {
     send_msg(s, b'S', &[]);
 }
 
-/// The SQLSTATE a statement sent with [`send`] failed with, if it failed.
-fn outcome(s: &mut TcpStream) -> Option<String> {
+/// The SQLSTATE a statement sent with [`send`] failed with, if it failed,
+/// and its DETAIL and HINT.
+fn outcome(s: &mut TcpStream) -> Option<(String, Option<String>, Option<String>)> {
     let msgs = read_until_ready(s);
-    msgs.iter()
-        .find(|m| m.ty == b'E')
-        .and_then(|e| field(&e.body, b'C'))
+    let e = msgs.iter().find(|m| m.ty == b'E')?;
+    Some((
+        field(&e.body, b'C')?,
+        field(&e.body, b'D'),
+        field(&e.body, b'H'),
+    ))
+}
+
+/// A one-cell answer.
+fn cell(s: &mut TcpStream, sql: &str) -> String {
+    send(s, sql);
+    let rows = read_until_ready(s);
+    let d = rows.iter().find(|m| m.ty == b'D').unwrap();
+    String::from_utf8_lossy(&d.body[6..]).into_owned()
 }
 
 #[test]
@@ -70,6 +82,25 @@ fn a_deadlock_aborts_the_transaction_that_waited_first() {
         run(&mut a, "UPDATE dl SET v = 1 WHERE id = 1");
         run(&mut b, "BEGIN");
         run(&mut b, "UPDATE dl SET v = 2 WHERE id = 2");
+        let who = |s: &mut TcpStream| {
+            (
+                cell(s, "SELECT pg_backend_pid()"),
+                cell(s, "SELECT txid_current()"),
+            )
+        };
+        let ((a_pid, a_xid), (b_pid, b_xid)) = (who(&mut a), who(&mut b));
+        // the victim's DETAIL goes round the cycle from it
+        let detail = |(p, x): (&str, &str), (q, y): (&str, &str)| {
+            format!(
+                "Process {p} waits for ShareLock on transaction {y}; blocked by process {q}.\n\
+                 Process {q} waits for ShareLock on transaction {x}; blocked by process {p}."
+            )
+        };
+        let want_detail = if a_first {
+            detail((&a_pid, &a_xid), (&b_pid, &b_xid))
+        } else {
+            detail((&b_pid, &b_xid), (&a_pid, &a_xid))
+        };
         let (first, second, first_sql, second_sql) = if a_first {
             (&mut a, &mut b, a_waits, "UPDATE dl SET v = 2 WHERE id = 1")
         } else {
@@ -84,8 +115,12 @@ fn a_deadlock_aborts_the_transaction_that_waited_first() {
         std::thread::sleep(Duration::from_millis(100));
         send(second, second_sql);
         assert_eq!(
-            outcome(first).as_deref(),
-            Some("40P01"),
+            outcome(first),
+            Some((
+                "40P01".to_string(),
+                Some(want_detail),
+                Some("See server log for query details.".to_string())
+            )),
             "a_first {a_first}"
         );
         let waited = began.elapsed();
@@ -114,4 +149,44 @@ fn a_deadlock_aborts_the_transaction_that_waited_first() {
             "a_first {a_first}"
         );
     }
+}
+
+/// Two transactions each inserting the key the other holds: the first to
+/// wait gives way, its DETAIL naming both.
+#[test]
+fn a_deadlock_over_keys_names_its_cycle() {
+    let dir = crate::common::tmp_base().join(format!("spg-e2e-dlk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (raw, addrs) = crate::common::ServerBuilder::new()
+        .arg_path(&dir.join("spg.db"))
+        .with_pgwire()
+        .spawn();
+    let _child = crate::common::ChildGuard(raw);
+    let addr = addrs.pgwire.clone().unwrap();
+    let (mut a, mut b) = (open(&addr), open(&addr));
+    run(&mut a, "CREATE TABLE uk (k int UNIQUE)");
+    run(&mut a, "BEGIN");
+    run(&mut a, "INSERT INTO uk VALUES (1)");
+    run(&mut b, "BEGIN");
+    run(&mut b, "INSERT INTO uk VALUES (2)");
+    let a_pid = cell(&mut a, "SELECT pg_backend_pid()");
+    let a_xid = cell(&mut a, "SELECT txid_current()");
+    let b_pid = cell(&mut b, "SELECT pg_backend_pid()");
+    let b_xid = cell(&mut b, "SELECT txid_current()");
+    send(&mut a, "INSERT INTO uk VALUES (2)");
+    std::thread::sleep(Duration::from_millis(100));
+    send(&mut b, "INSERT INTO uk VALUES (1)");
+    let lost = outcome(&mut a).expect("A gives way");
+    assert_eq!(lost.0, "40P01");
+    assert_eq!(
+        lost.1.as_deref(),
+        Some(
+            format!(
+                "Process {a_pid} waits for ShareLock on transaction {b_xid}; blocked by process {b_pid}.\n\
+                 Process {b_pid} waits for ShareLock on transaction {a_xid}; blocked by process {a_pid}."
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(outcome(&mut b), None);
 }

@@ -313,7 +313,7 @@ impl crate::Engine {
                     break;
                 }
                 LockOutcome::Deadlock { victim } if victim == version => {
-                    outcome = Err(EngineError::LockDeadlock);
+                    outcome = Err(self.deadlock());
                     break;
                 }
                 LockOutcome::Deadlock { .. } => {

@@ -1,12 +1,13 @@
 //! A deadlock is reported once the transaction it aborts has waited
 //! `deadlock_timeout`, as PostgreSQL 18.6 reports it: its detector runs
 //! in the waiter whose timer runs out, the first to wait, and until then
-//! that waiter holds its locks and the other side waits on.
+//! that waiter holds its locks and the other side waits on. The report
+//! names the cycle in its DETAIL and sends the client to the log.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use spg_engine::{CancelToken, EngineError};
+use spg_engine::{CancelToken, EngineError, QueryResult};
 
 /// `deadlock_timeout`, one second unless the session set it.
 fn timeout(settings: &HashMap<String, String>) -> Duration {
@@ -25,4 +26,22 @@ pub(super) fn hold(
 ) -> Result<(), EngineError> {
     let left = (since + timeout(settings)).saturating_duration_since(Instant::now());
     super::sleep_for(u64::try_from(left.as_micros()).unwrap_or(u64::MAX), cancel)
+}
+
+/// A lost deadlock with its DETAIL and HINT, as PostgreSQL words them.
+pub(super) fn reported(
+    state: &crate::ServerState,
+    result: Result<QueryResult, EngineError>,
+) -> Result<QueryResult, EngineError> {
+    let Err(EngineError::LockDeadlock) = result else {
+        return result;
+    };
+    let detail = crate::handles::local(state)
+        .ok()
+        .and_then(|e| e.take_deadlock_detail());
+    let detail = detail.map_or_else(String::new, |d| format!("DETAIL:  {d}\n"));
+    Err(EngineError::Hinted {
+        hint: format!("{detail}HINT:  See server log for query details."),
+        inner: Box::new(EngineError::LockDeadlock),
+    })
 }

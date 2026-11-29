@@ -24,4 +24,12 @@ impl LockTable {
             .min_by_key(|v| self.wait_order.get(v).copied().unwrap_or(u64::MAX))
             .unwrap_or(fallback)
     }
+
+    /// The transactions `waiter` waits for.
+    pub(crate) fn blockers_of(&self, waiter: u64) -> alloc::vec::Vec<u64> {
+        self.wait_for
+            .get(&waiter)
+            .map(|b| b.iter().copied().collect())
+            .unwrap_or_default()
+    }
 }

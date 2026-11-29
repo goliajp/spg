@@ -742,7 +742,7 @@ fn handle_pg_simple_query(
         };
     // the write is durable before it is acked: a durability failure is the
     // query's error, never a false CommandComplete
-    let result = settle(state, result, logged);
+    let result = deadlock_wait::reported(state, settle(state, result, logged));
     maintained::keep_done(
         state, sql, &result, role, cancel, *tx_state, conn_state, settings,
     );
@@ -969,7 +969,7 @@ fn handle_pg_simple_query_one_into_wbuf(
                 settings,
             ),
         };
-    let result = settle(state, result, logged);
+    let result = deadlock_wait::reported(state, settle(state, result, logged));
     rule_rows::send(state, wbuf, conn_state.tx_id)?;
     let rows_first = matches!(result, Ok(QueryResult::Rows { .. }));
     if !rows_first {
@@ -4746,7 +4746,7 @@ fn handle_execute(
     // v7.33 (A1) — the write is durable (WAL or the no-WAL snapshot)
     // BEFORE it is acked. Pre-7.33 `handle_execute` persisted nothing, so
     // server-mode prepared writes were lost on crash.
-    let result = settle(state, result, logged);
+    let result = deadlock_wait::reported(state, settle(state, result, logged));
     maintained::keep_done(
         state, &stmt.sql, &result, role, cancel, *tx_state, conn_state, settings,
     );
