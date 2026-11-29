@@ -200,9 +200,8 @@ pub(crate) fn statement_ends_a_transaction(sql: &str) -> bool {
 }
 
 /// 9.2.0 (N4c) — `COMMIT` / `END`: under a host that splits it, an
-/// in-place transaction's COMMIT starts next to readers like any other
-/// statement of the transaction (`Engine::request_split_commit`); the
-/// engine sends back one that must run alone.
+/// in-place transaction's COMMIT starts next to readers like any other statement of the transaction
+/// (`Engine::request_split_commit`); the engine sends back one that must run alone.
 pub(crate) fn statement_commits(sql: &str) -> bool {
     matches!(tx_control(sql), Some(TxControl::Commit { .. }))
 }
@@ -282,15 +281,13 @@ pub(crate) fn commit_queue_execute(
 }
 
 pub(crate) struct ServerState {
-    /// v7.40.11 — the settings this server was started with
-    /// (`-c name=value`), applied to every session before the
-    /// `ALTER DATABASE/ROLE SET` defaults and before whatever the
-    /// connection itself asks for. PostgreSQL's order of specificity, lowest first.
+    /// v7.40.11 — the settings this server was started with (`-c name=value`), applied to every
+    /// session before the `ALTER DATABASE/ROLE SET` defaults and before whatever the connection
+    /// itself asks for. PostgreSQL's order of specificity, lowest first.
     pub(crate) boot_gucs: Vec<(String, String)>,
     /// 9.2.0 — the root engine: it detached its committed database at
-    /// boot and only makes handles. A statement runs on its connection's
-    /// handle inside a section (`handles::write` / `handles::read`), which
-    /// is what this field's `RwLock` used to be.
+    /// boot and only makes handles. A statement runs on its connection's handle inside a section
+    /// (`handles::write` / `handles::read`), which is what this field's `RwLock` used to be.
     pub(crate) root: Mutex<Engine>,
     db_path: Option<PathBuf>,
     audit_log: Mutex<AuditLog>,
@@ -301,27 +298,24 @@ pub(crate) struct ServerState {
     /// `RUN_START` is there; see `wal_session`.
     wal_run_started: AtomicBool,
     /// 9.2.0 — the sessions whose `SESSION_OPEN` is in the current WAL
-    /// file. A checkpoint empties the file and this set with it, so each
-    /// session describes itself again in front of its next record;
-    /// recovery from the new file would otherwise run that session's
-    /// statements in a default one. Changed only under the engine write
-    /// lock, which every WAL write and the checkpoint hold.
+    /// file. A checkpoint empties the file and this set with it, so each session describes itself
+    /// again in front of its next record; recovery from the new file would otherwise run that
+    /// session's statements in a default one. Changed only under the engine write lock, which every
+    /// WAL write and the checkpoint hold.
     pub(crate) wal_sessions_here: Mutex<std::collections::BTreeSet<u32>>,
     /// 9.2.0 — how many WAL files this run has started (checkpoints). A
     /// subscription worker describes its publisher's sessions again in a
     /// new one, as `wal_sessions_here` makes connections do.
     pub(crate) wal_generation: std::sync::atomic::AtomicU64,
     /// 9.2.0 — how far the WAL is known to be on disk: every byte before
-    /// this offset was covered by a completed fsync. A commit that needs
-    /// its record durable checks it first, so one fsync serves every
-    /// commit written before it (`wal::wal_flush_to`). Starts at the
-    /// file's length (what recovery read was on disk) and returns to 0
-    /// when a checkpoint empties the file.
+    /// this offset was covered by a completed fsync. A commit that needs its record durable checks
+    /// it first, so one fsync serves every commit written before it (`wal::wal_flush_to`). Starts
+    /// at the file's length (what recovery read was on disk) and returns to 0 when a checkpoint
+    /// empties the file.
     pub(crate) wal_durable: Mutex<u64>,
     /// 9.2.0 — an fsync of the WAL failed. What the kernel kept of the
-    /// unsynced pages is unknowable after that, so the log is cut back to
-    /// `wal_durable` and every later write is refused until a restart;
-    /// PostgreSQL PANICs for the same reason.
+    /// unsynced pages is unknowable after that, so the log is cut back to `wal_durable` and every
+    /// later write is refused until a restart; PostgreSQL PANICs for the same reason.
     pub(crate) wal_poisoned: AtomicBool,
     /// 9.2.0 — where the WAL ended when a failed fsync cut it back, so the
     /// writer of the last bytes can tell they were its own (see `wal::undo_unsynced_group`).
@@ -329,29 +323,24 @@ pub(crate) struct ServerState {
     /// 9.2.0 — the transactions a follower's recovery left open, handed to
     /// the streaming loop; see `replay_wal_into_engine`.
     pub(crate) follower_replay: Mutex<Option<crate::wal_session::ReplayState>>,
-    /// v5.4.4 — `try_clone`'d handle to the same underlying WAL
-    /// file. The kernel sees both handles as referring to the
-    /// same file, so `sync_data` on either flushes the file's
-    /// data; **but** `sync_data` does not require exclusive
-    /// access, only `&File`. The async-commit flusher uses this
-    /// handle to fsync **without holding `wal` mutex** — under a
-    /// 5 ms APFS fsync latency a per-write client takes the
-    /// mutex for microseconds (`write_all` only) and runs at
-    /// non-fsync-bound throughput. Stays `None` when no WAL is
-    /// configured. 9.2.0 — replaced with the file when a checkpoint starts a new one.
+    /// v5.4.4 — `try_clone`'d handle to the same underlying WAL file. The kernel sees both handles
+    /// as referring to the same file, so `sync_data` on either flushes the file's data; **but**
+    /// `sync_data` does not require exclusive access, only `&File`. The async-commit flusher uses
+    /// this handle to fsync **without holding `wal` mutex** — under a 5 ms APFS fsync latency a
+    /// per-write client takes the mutex for microseconds (`write_all` only) and runs at
+    /// non-fsync-bound throughput. Stays `None` when no WAL is configured. 9.2.0 — replaced with
+    /// the file when a checkpoint starts a new one.
     wal_sync_clone: RwLock<Option<Arc<File>>>,
     /// Kept so the path can be reported in error messages; runtime appends go
     /// through `wal` directly.
     wal_path: Option<PathBuf>,
-    /// Optional single password — Redis/Valkey style. `Some` means the
-    /// server demands `AUTH <password>` before any non-Ping frame; `None`
-    /// means open access (the default).
+    /// Optional single password — Redis/Valkey style. `Some` means the server demands `AUTH
+    /// <password>` before any non-Ping frame; `None` means open access (the default).
     password: Option<String>,
     /// v4.2: configured resource limits.
     limits: Limits,
-    /// v4.2: live connection counter, used to enforce
-    /// `limits.max_connections`. Incremented at accept, decremented
-    /// when the handle thread's `ConnectionGuard` drops.
+    /// v4.2: live connection counter, used to enforce `limits.max_connections`. Incremented at
+    /// accept, decremented when the handle thread's `ConnectionGuard` drops.
     active_connections: AtomicUsize,
     /// v4.13: observability counters surfaced via /metrics. Cheap
     /// Relaxed atomics — increment from any dispatch site.
@@ -4264,6 +4253,17 @@ fn handle_query_op(
         } else {
             Ok(())
         };
+        // a block writes the committed tables in place, as on the
+        // PostgreSQL wire, and is logged as its statements, as this wire
+        // logs them: its savepoints then take back their own rows and locks
+        if state.wal.is_some()
+            && result.is_ok()
+            && wal_tx_edge(&sql) == TxEdge::Opens
+            && engine.is_tx_open(conn.tx_id)
+        {
+            engine.begin_row_redo(conn.tx_id);
+            engine.end_row_redo(conn.tx_id);
+        }
         *in_tx = engine.is_tx_open(conn.tx_id);
         let snapshot = if state.db_path.is_some() && state.wal.is_none() {
             match &result {
