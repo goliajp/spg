@@ -138,3 +138,49 @@ fn a_failed_native_statement_releases_its_blocks_rows() {
     native(&mut n, "ROLLBACK").unwrap();
     assert_eq!(ok(&mut b, "SELECT v FROM fb").join(""), "2");
 }
+
+/// A statement failing inside a savepoint takes back what came after the
+/// innermost savepoint at once, its locks with it, as PostgreSQL aborts the
+/// subtransaction; what came before it keeps its locks. The client's ROLLBACK
+/// TO then goes on, and recovery agrees.
+#[test]
+fn a_failed_statement_inside_a_savepoint_releases_the_savepoints_rows() {
+    let dir = unique_dir();
+    let (mut guard, addrs) = spawn(&dir);
+    let addr = addrs.pgwire.clone().expect("pgwire");
+    let mut a = connect(&addr);
+    let mut b = impatient(&addr);
+    ok(&mut a, "CREATE TABLE sp (id int PRIMARY KEY, v int)");
+    ok(
+        &mut a,
+        "INSERT INTO sp VALUES (1, 0), (2, 0), (3, 0), (4, 0)",
+    );
+    ok(&mut a, "BEGIN");
+    ok(&mut a, "UPDATE sp SET v = 1 WHERE id = 1");
+    ok(&mut a, "SAVEPOINT s1");
+    ok(&mut a, "UPDATE sp SET v = 1 WHERE id = 2");
+    ok(&mut a, "SAVEPOINT s2");
+    ok(&mut a, "UPDATE sp SET v = 1 WHERE id = 3");
+    assert!(q(&mut a, "SELECT 1 / 0").is_err());
+    // the failed one again: nothing more is taken back
+    assert!(q(&mut a, "SELECT 1").unwrap_err().starts_with("25P02"));
+    ok(&mut b, "UPDATE sp SET v = 2 WHERE id = 3");
+    for id in [1, 2] {
+        let waited = q(&mut b, &format!("UPDATE sp SET v = 2 WHERE id = {id}"));
+        assert!(
+            waited.as_ref().is_err_and(|e| e.contains("lock timeout")),
+            "{id}: {waited:?}"
+        );
+    }
+    ok(&mut a, "ROLLBACK TO s2");
+    ok(&mut a, "UPDATE sp SET v = 1 WHERE id = 4");
+    ok(&mut a, "COMMIT");
+    let rows = "SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM sp";
+    let want = "1:1,2:1,3:2,4:1";
+    assert_eq!(ok(&mut a, rows).join(""), want);
+    let _ = guard.0.kill();
+    let _ = guard.0.wait();
+    let (_guard, addrs) = spawn(&dir);
+    let mut s = connect(&addrs.pgwire.expect("pgwire"));
+    assert_eq!(ok(&mut s, rows).join(""), want);
+}

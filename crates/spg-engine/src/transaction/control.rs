@@ -151,4 +151,42 @@ impl Engine {
         }
         Ok(done)
     }
+
+    /// The innermost savepoint of `tx`, when a statement failed inside it
+    /// and PostgreSQL has already taken back what came after it: aborted,
+    /// and not MySQL's. (Taking it back again is a no-op.)
+    #[must_use]
+    pub fn failed_subtransaction(&self, tx: TxId) -> Option<String> {
+        if self.in_mysql_dialect() {
+            return None;
+        }
+        let st = self.tx_catalogs.get(&tx)?;
+        if !st.aborted || st.ended_early {
+            return None;
+        }
+        (st.place_savepoints.last().map(|(n, _)| n))
+            .or_else(|| st.savepoints.last().map(|(n, ..)| n))
+            .cloned()
+    }
+
+    /// Take back what came after savepoint `name` of the failed block `tx`
+    /// at once, its locks with it, as PostgreSQL aborts the subtransaction
+    /// a statement fails in; the block stays aborted until the client's
+    /// ROLLBACK TO or ROLLBACK. The host runs this in a write section and
+    /// logs the ROLLBACK TO.
+    ///
+    /// # Errors
+    /// The ROLLBACK TO's, which leaves the block as it was.
+    pub fn end_failed_subtransaction(
+        &mut self,
+        tx: TxId,
+        name: &str,
+    ) -> Result<QueryResult, EngineError> {
+        let sql = format!("ROLLBACK TO SAVEPOINT {}", spg_sql::keywords::quote(name));
+        let done = self.execute_in(&sql, tx)?;
+        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            st.aborted = true;
+        }
+        Ok(done)
+    }
 }
