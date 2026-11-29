@@ -827,17 +827,15 @@ impl Engine {
         temp.exec_select_cancel(stmt, cancel)
     }
 
-    /// v7.39 (round 462) — the catalog a meta-view SELECT resolves
-    /// against: this engine's catalog with every `__spg_*` view the
-    /// statement references materialised into it.
+    /// v7.39 (round 462) — the catalog a meta-view SELECT resolves against: this engine's catalog
+    /// with every `__spg_*` view the statement references materialised into it.
     ///
-    /// Split out of `exec_select_with_meta_views` so Describe can reach
-    /// the same shapes execution reaches. Describe used to look the FROM
-    /// relation up in the plain catalog, where a system view does not
-    /// exist, and reported "no columns" for every one of them — so an
-    /// extended-protocol client reading `pg_stat_user_tables` got rows
-    /// with no column metadata. Sharing the materialisation means a
-    /// view added here is described correctly the day it is added.
+    /// Split out of `exec_select_with_meta_views` so Describe can reach the same shapes execution
+    /// reaches. Describe used to look the FROM relation up in the plain catalog, where a system
+    /// view does not exist, and reported "no columns" for every one of them — so an
+    /// extended-protocol client reading `pg_stat_user_tables` got rows with no column metadata.
+    /// Sharing the materialisation means a view added here is described correctly the day it is
+    /// added.
     pub(crate) fn meta_view_catalog(&self, stmt: &SelectStatement) -> Result<Catalog, EngineError> {
         let mut needed: alloc::collections::BTreeSet<String> = alloc::collections::BTreeSet::new();
         collect_meta_view_names(stmt, &mut needed);
@@ -943,9 +941,8 @@ impl Engine {
                     let (schema, rows) = crate::subscriptions::synth_pg_subscription(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.37.22 (22.x-stat-db) — pg_catalog.pg_stat_database
-                // (one row for SPG's single database; counters are
-                // shape-stable 0 until wiring lands).
+                // v7.37.22 (22.x-stat-db) — pg_catalog.pg_stat_database (one row for SPG's single
+                // database; counters are shape-stable 0 until wiring lands).
                 "__spg_pg_stat_database" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_stat_database(
                         self,
@@ -1219,10 +1216,9 @@ impl Engine {
                     let (schema, rows) = synth_pg_sequence(self.active_catalog());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.17.0 Phase 3.P0-55 — pg_catalog.pg_database /
-                // pg_roles / pg_user. SPG is single-database so
-                // pg_database surfaces just `postgres`; pg_roles
-                // / pg_user walk the engine's UserStore.
+                // v7.17.0 Phase 3.P0-55 — pg_catalog.pg_database / pg_roles / pg_user. SPG is
+                // single-database so pg_database surfaces just `postgres`; pg_roles / pg_user walk
+                // the engine's UserStore.
                 "__spg_pg_database" => {
                     let (schema, rows) = synth_pg_database(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -1231,9 +1227,8 @@ impl Engine {
                     let (schema, rows) = synth_pg_roles(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.39 (round 542) — pg_user is a DIFFERENT view over the
-                // same roles, with PG's own `use*` column names. It used to
-                // publish pg_roles' columns under this name.
+                // v7.39 (round 542) — pg_user is a DIFFERENT view over the same roles, with PG's
+                // own `use*` column names. It used to publish pg_roles' columns under this name.
                 "__spg_pg_user" => {
                     let (schema, rows) = crate::system_catalog::synth_pg_user(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
@@ -1243,9 +1238,8 @@ impl Engine {
                     let (schema, rows) = crate::system_catalog::synth_pg_auth_members(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.17.0 Phase 3.P0-56 — pg_catalog.pg_views. PG's
-                // pg_views surfaces every CREATE VIEW result; SPG
-                // ships one row per declared view from the catalog.
+                // v7.17.0 Phase 3.P0-56 — pg_catalog.pg_views. PG's pg_views surfaces every CREATE
+                // VIEW result; SPG ships one row per declared view from the catalog.
                 "__spg_pg_views" => {
                     let (schema, rows) = synth_pg_views(
                         self.active_catalog(),
@@ -1357,11 +1351,10 @@ impl Engine {
                     let (schema, rows) = synth_pg_settings(self);
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
-                // v7.17.0 Phase 3.P0-63 — information_schema.KEY_COLUMN_USAGE.
-                // v7.39 (read01 round 51) — information_schema.role_table_grants
-                // and .table_privileges. Both report the owner's seven implicit
-                // table privileges; SPG's single role owns everything.
-                // v7.39 (read01 round 59) — information_schema.column_privileges.
+                // v7.17.0 Phase 3.P0-63 — information_schema.KEY_COLUMN_USAGE. v7.39 (read01 round
+                // 51) — information_schema.role_table_grants and .table_privileges. Both report the
+                // owner's seven implicit table privileges; SPG's single role owns everything. v7.39
+                // (read01 round 59) — information_schema.column_privileges.
                 // 9.0.0 (N23) — `role_column_grants` is the same set
                 // seen from the grantee's side; PostgreSQL derives it
                 // from `column_privileges` and so does this.
@@ -1470,11 +1463,10 @@ impl Engine {
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // 9.0.0 (N23) — `information_schema`, the 52 relations
-                // that answered `not yet materialisable`. The ones SPG
-                // is genuinely empty of get the right columns and no
-                // rows (which is what PostgreSQL answers for them too),
-                // and the ones whose content is FIXED — the SQL
-                // standard's feature and sizing tables — get PG 18.6's own rows.
+                // that answered `not yet materialisable`. The ones SPG is genuinely empty of get
+                // the right columns and no rows (which is what PostgreSQL answers for them too),
+                // and the ones whose content is FIXED — the SQL standard's feature and sizing
+                // tables — get PG 18.6's own rows.
                 other if crate::info_schema::synth_empty_info_schema(other).is_some() => {
                     let (schema, rows) =
                         crate::info_schema::synth_empty_info_schema(other).expect("just checked");
@@ -1552,11 +1544,19 @@ impl Engine {
                 }
             }
         }
-        // MySQL's information_schema names its columns in upper case
+        // MySQL's information_schema names its columns in upper case, and compares some without case
         let info = needed.iter().filter(|v| v.starts_with("__spg_info_"));
         for view in info.filter(|_| self.sess().speaks_mysql) {
             if let Some(t) = catalog.get_mut(view) {
                 for i in 0..t.schema().columns.len() {
+                    if crate::mysql_info_collations::folds(view, &t.schema().columns[i].name) {
+                        // not `name`, whose own collation is C and would sort by bytes
+                        let col = &mut t.schema_mut().columns[i];
+                        if col.ty == spg_storage::DataType::Name {
+                            col.ty = spg_storage::DataType::Text;
+                        }
+                        col.collation = spg_storage::Collation::CaseInsensitive;
+                    }
                     let upper = t.schema().columns[i].name.to_ascii_uppercase();
                     t.rename_column(i, &upper);
                 }

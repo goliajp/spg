@@ -225,6 +225,7 @@ mod mirror_fns;
 mod missing_names;
 mod mysql_div_zero;
 mod mysql_having;
+mod mysql_info_collations;
 mod mysql_labels;
 mod mysql_names;
 mod mysql_vars;
@@ -1093,12 +1094,11 @@ pub(crate) struct SessionBag {
     /// at. On the shared engine it leaked between connections: one session's
     /// COMMIT reset the level another was still running under.
     pub(crate) current_isolation_level: spg_sql::ast::IsolationLevel,
-    /// v7.39 (round 306) — open large-object descriptors. Per session
-    /// from the start, deliberately: r277/r279/r283 each landed a piece
-    /// of per-connection state on the process-wide engine first and had
-    /// to be unpicked afterwards, so this one never gets a process-wide
-    /// version to regress from. PG additionally scopes descriptors to
-    /// the transaction, so the table is emptied at COMMIT / ROLLBACK.
+    /// v7.39 (round 306) — open large-object descriptors. Per session from the start, deliberately:
+    /// r277/r279/r283 each landed a piece of per-connection state on the process-wide engine first
+    /// and had to be unpicked afterwards, so this one never gets a process-wide version to regress
+    /// from. PG additionally scopes descriptors to the transaction, so the table is emptied at
+    /// COMMIT / ROLLBACK.
     pub(crate) lo_descriptors: BTreeMap<i32, LargeObjectDescriptor>,
     /// Next descriptor number to hand out. PG starts at 0 and counts up
     /// within a transaction, restarting once the transaction ends.
