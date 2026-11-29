@@ -838,24 +838,20 @@ pub enum Value<'arena> {
     /// `Vector(Vec<f32>)`. The wire layer dequantises to `f32` on SELECT; INSERT path quantises
     /// incoming `Vector(Vec<f32>)` cells into this variant.
     Sq8Vector(crate::quantize::Sq8Vector),
-    /// v6.0.3: IEEE-754 binary16 vector cell. Lives in columns
-    /// declared `VECTOR(N) USING HALF`. Stores raw u16 LE bits
-    /// (2× compression vs `Vector(Vec<f32>)`). Wire / display
-    /// paths dequantise to f32 bit-exactly; INSERT path converts
-    /// incoming f32 vectors at the engine boundary.
+    /// v6.0.3: IEEE-754 binary16 vector cell. Lives in columns declared `VECTOR(N) USING HALF`.
+    /// Stores raw u16 LE bits (2× compression vs `Vector(Vec<f32>)`). Wire / display paths
+    /// dequantise to f32 bit-exactly; INSERT path converts incoming f32 vectors at the engine
+    /// boundary.
     HalfVector(crate::halfvec::HalfVector),
-    /// Exact fixed-point decimal. `scaled` holds the value as
-    /// `actual * 10^scale` so the storage type is always integral —
-    /// arithmetic never falls back to floating-point. v7.38 (read01, T6) —
-    /// `kind` classifies the value as finite (the common case, using
-    /// `scaled`/`scale`) or one of PG's NUMERIC specials (NaN / ±Infinity),
-    /// which ignore `scaled`/`scale` (canonicalized to 0).
+    /// Exact fixed-point decimal. `scaled` holds the value as `actual * 10^scale` so the storage
+    /// type is always integral — arithmetic never falls back to floating-point. v7.38 (read01, T6)
+    /// — `kind` classifies the value as finite (the common case, using `scaled`/`scale`) or one of
+    /// PG's NUMERIC specials (NaN / ±Infinity), which ignore `scaled`/`scale` (canonicalized to 0).
     Numeric {
         scaled: i128,
-        /// v7.39 (round 271) — widened from u8. PG's numeric carries a
-        /// display scale up to 16383; at u8 a literal with 256 decimal
-        /// places could not be represented at all, and the conversion
-        /// aborted the query with an internal error.
+        /// v7.39 (round 271) — widened from u8. PG's numeric carries a display scale up to 16383;
+        /// at u8 a literal with 256 decimal places could not be represented at all, and the
+        /// conversion aborted the query with an internal error.
         scale: u16,
         kind: NumericKind,
     },
@@ -6850,8 +6846,7 @@ impl Catalog {
         // session's database: a relation another database owns is not reachable from here, which is
         // what `CREATE DATABASE` means.
         if spg_sql::namespace::is_qualified(name) {
-            let key = self.in_this_database(name);
-            return self.by_name.get(key.as_ref()).copied();
+            return self.qualified_index(&self.in_this_database(name));
         }
         // …and an unqualified one along the search path, as PostgreSQL does.
         for schema in &names.search_path {
@@ -6889,10 +6884,20 @@ impl Catalog {
         // (`lower_case_table_names = 1`): the lexer folds unquoted identifiers but not backticked
         // ones, and `mysqldump` backticks every one. Exact match first, so two names differing only
         // in case keep answering as before; PostgreSQL sessions leave it off.
+        // inside the session's database, as the exact lookup is
         if names.case_insensitive_names {
-            return self.index_ignoring_case(name);
+            return self.index_ignoring_case(&Self::in_database(db, name));
         }
         None
+    }
+
+    /// The relation stored under `key`, or in a MySQL session the one
+    /// whose key matches it without regard to case.
+    fn qualified_index(&self, key: &str) -> Option<usize> {
+        let found = self.by_name.get(key).copied();
+        found.or_else(|| {
+            (self.names().case_insensitive_names).then(|| self.index_ignoring_case(key))?
+        })
     }
 
     /// The single relation whose name matches `name` without regard to
@@ -6950,8 +6955,7 @@ impl Catalog {
     #[must_use]
     pub fn get_written(&self, name: &str, written_qualified: bool) -> Option<&Table> {
         if written_qualified {
-            let key = self.in_this_database(name);
-            let idx = *self.by_name.get(key.as_ref())?;
+            let idx = self.qualified_index(&self.in_this_database(name))?;
             return self.tables.get(idx).map(|t| &**t);
         }
         let idx = self.resolve_index_strict(name)?;
@@ -7008,12 +7012,8 @@ impl Catalog {
     /// `sa` sat ahead of `public`.
     pub fn get_written_mut(&mut self, name: &str, written_qualified: bool) -> Option<&mut Table> {
         if written_qualified {
-            let key = self.in_this_database(name).into_owned();
-            let idx = *self.by_name.get(&key)?;
-            if !self.dirty_tables.contains(&key) {
-                self.dirty_tables.make_mut().insert(key);
-            }
-            return self.tables.get_mut(idx).map(Arc::make_mut);
+            let idx = self.qualified_index(&self.in_this_database(name))?;
+            return self.table_mut_at(idx);
         }
         let idx = self.resolve_index_strict(name)?;
         self.table_mut_at(idx)

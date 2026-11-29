@@ -22,7 +22,7 @@ impl Engine {
             EngineError::Storage(StorageError::TableNotFound { name: name.into() })
         })?;
         let all = crate::system_catalog::catalog_indexes(self.active_catalog());
-        let rows = self.index_rows(&all, t, name, name);
+        let rows = self.index_rows(&all, t, name);
         let columns = alloc::vec![
             ColumnSchema::new("Table", DataType::Text, false),
             ColumnSchema::new("Non_unique", DataType::Int, false),
@@ -43,14 +43,8 @@ impl Engine {
         Ok(QueryResult::Rows { columns, rows })
     }
 
-    /// The SHOW INDEX rows of table `t`, found by `lookup`, shown as `shown`.
-    fn index_rows(
-        &self,
-        all: &[CatalogIndex],
-        t: &Table,
-        lookup: &str,
-        shown: &str,
-    ) -> Vec<Row<'static>> {
+    /// The SHOW INDEX rows of table `t`, shown as `shown`.
+    fn index_rows(&self, all: &[CatalogIndex], t: &Table, shown: &str) -> Vec<Row<'static>> {
         // from `catalog_indexes`, which tells a constraint's index from a declared one
         // and lists a key no single index covers (`PRIMARY KEY (a, b)`) once
         let mut push_index = |idx: &crate::system_catalog::CatalogIndex,
@@ -70,19 +64,16 @@ impl Engine {
                     Value::text(key_name.clone()),
                     Value::Int(i32::try_from(seq + 1).unwrap_or(1)),
                     Value::text(col),
-                    Value::text(
-                        if descending_part(&idx.name, self.active_catalog(), lookup, seq) {
-                            "D"
-                        } else {
-                            "A"
-                        }
-                    ),
+                    Value::text(if descending_part(&idx.name, t, seq) {
+                        "D"
+                    } else {
+                        "A"
+                    }),
                     Value::BigInt(cardinality.get(seq).copied().unwrap_or(0)),
                     // Sub_part: the declared prefix, `KEY kb (b(4))`
-                    prefix_of(&idx.name, self.active_catalog(), lookup, seq)
-                        .map_or(Value::Null, |p| {
-                            Value::Int(i32::try_from(p).unwrap_or(0))
-                        }),
+                    prefix_of(&idx.name, t, seq).map_or(Value::Null, |p| {
+                        Value::Int(i32::try_from(p).unwrap_or(0))
+                    }),
                     Value::Null,
                     Value::text(if nullable {
                         "YES".into()
@@ -148,7 +139,7 @@ impl Engine {
             let (Some(t), Some(shown)) = (cat.get_by_key(&key), cat.listed_name(&key)) else {
                 continue;
             };
-            for row in self.index_rows(&all, t, &key, shown) {
+            for row in self.index_rows(&all, t, shown) {
                 let mut v = row.values.into_iter();
                 let (table, non_unique, index) = (v.next(), v.next(), v.next());
                 let mut out = alloc::vec![Value::text("def"), Value::text(db)];
@@ -168,15 +159,12 @@ impl Engine {
 /// `catalog_indexes` synthesises rows for constraints that have no
 /// storage index, so it cannot carry one; the length lives on the
 /// storage index and is looked up by name.
-fn descending_part(idx_name: &str, cat: &spg_storage::Catalog, table: &str, part: usize) -> bool {
-    (cat.get(table)
-        .and_then(|t| t.indices().iter().find(|i| i.name == idx_name)))
-    .is_some_and(|i| i.part_descending(part))
+fn descending_part(idx_name: &str, t: &Table, part: usize) -> bool {
+    (t.indices().iter().find(|i| i.name == idx_name)).is_some_and(|i| i.part_descending(part))
 }
 
-fn prefix_of(idx_name: &str, cat: &spg_storage::Catalog, table: &str, part: usize) -> Option<u32> {
-    cat.get(table)?
-        .indices()
+fn prefix_of(idx_name: &str, t: &Table, part: usize) -> Option<u32> {
+    t.indices()
         .iter()
         .find(|i| i.name == idx_name)?
         .part_prefix(part)

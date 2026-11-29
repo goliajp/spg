@@ -178,3 +178,35 @@ fn a_session_drops_the_database_it_is_on() {
     exec_ok(&mut my, "USE b");
     assert_eq!(err_of(&mut my, "SELECT COUNT(*) FROM t").0, 1146);
 }
+
+/// An unqualified name is looked for in the session's database only. A
+/// MySQL session's lookup without regard to case reached a namesake in
+/// the datadir's own database from any database CREATE DATABASE made;
+/// and a qualified name now matches without regard to case, as MySQL's
+/// `lower_case_table_names = 1` does.
+#[test]
+fn a_name_stays_in_its_database_whatever_its_case() {
+    let dir = unique_dir();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_mysqlwire()
+        .env("POSTGRES_DB", "app")
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut my = auth_open_mode_with_db(&addrs.mysqlwire.expect("mysql"), "app");
+    my.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    for sql in [
+        "CREATE TABLE h (x int)",
+        "CREATE DATABASE d1",
+        "USE d1",
+        "CREATE TABLE `Mx` (x int)",
+    ] {
+        exec_ok(&mut my, sql);
+    }
+    assert_eq!(err_of(&mut my, "SELECT COUNT(*) FROM h").0, 1146);
+    assert_eq!(err_of(&mut my, "INSERT INTO h VALUES (1)").0, 1146);
+    exec_ok(&mut my, "USE app");
+    exec_ok(&mut my, "INSERT INTO D1.MX VALUES (5)");
+    exec_ok(&mut my, "UPDATE d1.`mX` SET x = x + 1");
+    assert_eq!(query_scalar(&mut my, "SELECT x FROM d1.mx"), "6");
+}
