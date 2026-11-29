@@ -1,14 +1,11 @@
-//! Write-time constraint enforcement split out of `lib.rs`: foreign-key
-//! resolution / enforcement (resolve_foreign_key, enforce_fk_inserts,
-//! plan_fk_parent_deletions / plan_fk_parent_updates, apply_fk_child_step,
-//! the cascade helpers), UNIQUE / PK enforcement
-//! (enforce_unique_index_inserts, enforce_uniqueness_inserts,
-//! check_existing_unique_violation), CHECK constraints
-//! (enforce_check_constraints), and ON CONFLICT resolution
-//! (resolve_on_conflict_columns, apply_on_conflict_assignments, the
-//! upsert key-lookup helpers). All free functions taking an explicit
-//! catalog so callers with an active `&mut Table` borrow can use them;
-//! the DML / DDL execution paths in `dml.rs` / `ddl.rs` drive them.
+//! Write-time constraint enforcement split out of `lib.rs`: foreign-key resolution / enforcement
+//! (resolve_foreign_key, enforce_fk_inserts, plan_fk_parent_deletions / plan_fk_parent_updates,
+//! apply_fk_child_step, the cascade helpers), UNIQUE / PK enforcement
+//! (enforce_unique_index_inserts, enforce_uniqueness_inserts, check_existing_unique_violation),
+//! CHECK constraints (enforce_check_constraints), and ON CONFLICT resolution
+//! (resolve_on_conflict_columns, apply_on_conflict_assignments, the upsert key-lookup helpers). All
+//! free functions taking an explicit catalog so callers with an active `&mut Table` borrow can use
+//! them; the DML / DDL execution paths in `dml.rs` / `ddl.rs` drive them.
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
@@ -45,6 +42,13 @@ type KeyStrFn<'a> = dyn Fn(&[Value<'static>]) -> Result<Option<String>, EngineEr
 ///   - parent columns are covered by a `BTree` UNIQUE-class index, so the
 ///     INSERT path can do an O(log n) parent lookup
 ///   - local columns exist on the table being created
+/// Where column `name` is; MySQL names a column without regard to case, so
+/// `FOREIGN KEY (pid)` finds a column declared `Pid`.
+fn fk_column(cols: &[ColumnSchema], name: &str, mysql: bool) -> Option<usize> {
+    (cols.iter().position(|c| c.name == *name))
+        .or_else(|| mysql.then(|| cols.iter().position(|c| c.name.eq_ignore_ascii_case(name)))?)
+}
+
 pub(crate) fn resolve_foreign_key(
     local_table_name: &str,
     local_cols: &[ColumnSchema],
@@ -56,14 +60,11 @@ pub(crate) fn resolve_foreign_key(
     // Resolve local columns.
     let mut local_columns = Vec::with_capacity(fk.columns.len());
     for name in &fk.columns {
-        let pos = local_cols
-            .iter()
-            .position(|c| c.name == *name)
-            .ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "column \"{name}\" referenced in foreign key constraint does not exist"
-                ))
-            })?;
+        let pos = fk_column(local_cols, name, mysql).ok_or_else(|| {
+            EngineError::Unsupported(alloc::format!(
+                "column \"{name}\" referenced in foreign key constraint does not exist"
+            ))
+        })?;
         local_columns.push(pos);
     }
     // Self-referencing: the parent's columns are the local list.
@@ -115,14 +116,11 @@ pub(crate) fn resolve_foreign_key(
     } else {
         let mut out = Vec::with_capacity(fk.parent_columns.len());
         for name in &fk.parent_columns {
-            let pos = parent_cols_for_lookup
-                .iter()
-                .position(|c| c.name == *name)
-                .ok_or_else(|| {
-                    EngineError::Unsupported(alloc::format!(
-                        "column \"{name}\" referenced in foreign key constraint does not exist"
-                    ))
-                })?;
+            let pos = fk_column(parent_cols_for_lookup, name, mysql).ok_or_else(|| {
+                EngineError::Unsupported(alloc::format!(
+                    "column \"{name}\" referenced in foreign key constraint does not exist"
+                ))
+            })?;
             out.push(pos);
         }
         out
