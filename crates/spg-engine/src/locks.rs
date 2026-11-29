@@ -3,33 +3,27 @@
 //!
 //! ## Why this exists
 //!
-//! Phase C's in-place write path (C.3) lets concurrent transactions
-//! update / delete different rows without blocking. But two writers
-//! that touch the SAME row must serialise, and a `SELECT ... FOR
-//! UPDATE` must be able to reserve rows ahead of the write. This
-//! module is the lock table that arbitrates: it keys locks on the
-//! stable `(RelId, RowId)` identity (Phase C.1) so a held lock keeps
-//! naming the same row across concurrent compaction.
+//! Phase C's in-place write path (C.3) lets concurrent transactions update / delete different rows
+//! without blocking. But two writers that touch the SAME row must serialise, and a `SELECT ... FOR
+//! UPDATE` must be able to reserve rows ahead of the write. This module is the lock table that
+//! arbitrates: it keys locks on the stable `(RelId, RowId)` identity (Phase C.1) so a held lock
+//! keeps naming the same row across concurrent compaction.
 //!
 //! ## Additive at this commit
 //!
-//! Pure `no_std` logic with no consumer yet: the write path (C.3/C.4)
-//! calls `acquire` / `release_all`, and the host (`spg-server`,
-//! thread-per-connection) parks a waiting thread behind a `Parker`
-//! informed by [`LockOutcome::WouldBlock`]. The engine core only
-//! records the wait-for edges and runs the cycle detector — keeping it
-//! `no_std` (no thread primitives leak into the core). Under today's
-//! single external engine lock the table is mutated serially; the
-//! sharded lock-free version is Phase C.5.
+//! Pure `no_std` logic with no consumer yet: the write path (C.3/C.4) calls `acquire` /
+//! `release_all`, and the host (`spg-server`, thread-per-connection) parks a waiting thread behind
+//! a `Parker` informed by [`LockOutcome::WouldBlock`]. The engine core only records the wait-for
+//! edges and runs the cycle detector — keeping it `no_std` (no thread primitives leak into the
+//! core). Under today's single external engine lock the table is mutated serially; the sharded
+//! lock-free version is Phase C.5.
 //!
 //! ## The four modes and their conflicts
 //!
-//! Mirrors PG's tuple-lock strengths (weakest → strongest):
-//! `KeyShare < Share < NoKeyUpdate < Exclusive`. The load-bearing
-//! compatibility is `KeyShare ∥ NoKeyUpdate`: an FK existence check
-//! (`FOR KEY SHARE`) runs concurrently with a non-key `UPDATE`
-//! (`NoKeyUpdate`) on the same parent row — a real concurrency win we
-//! match, not a coincidence.
+//! Mirrors PG's tuple-lock strengths (weakest → strongest): `KeyShare < Share < NoKeyUpdate <
+//! Exclusive`. The load-bearing compatibility is `KeyShare ∥ NoKeyUpdate`: an FK existence check
+//! (`FOR KEY SHARE`) runs concurrently with a non-key `UPDATE` (`NoKeyUpdate`) on the same parent
+//! row — a real concurrency win we match, not a coincidence.
 
 extern crate alloc;
 
@@ -39,6 +33,7 @@ mod merge;
 mod nested;
 mod relations;
 mod validate;
+mod wait_order;
 
 pub(crate) use find::nested_locking_strength;
 
@@ -113,10 +108,9 @@ struct RelEntry {
     queue: Vec<RelLock>,
 }
 
-/// A PG tuple-lock strength. `FOR KEY SHARE` / `FOR SHARE` / `FOR NO
-/// KEY UPDATE` / `FOR UPDATE`, plus the implicit modes a write takes:
-/// a key-touching UPDATE or any DELETE takes `Exclusive`; a non-key
-/// UPDATE takes `NoKeyUpdate`.
+/// A PG tuple-lock strength. `FOR KEY SHARE` / `FOR SHARE` / `FOR NO KEY UPDATE` / `FOR UPDATE`,
+/// plus the implicit modes a write takes: a key-touching UPDATE or any DELETE takes `Exclusive`; a
+/// non-key UPDATE takes `NoKeyUpdate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum LockMode {
@@ -127,9 +121,8 @@ pub enum LockMode {
 }
 
 impl LockMode {
-    /// PG tuple-lock conflict matrix. `held.conflicts_with(requested)`
-    /// is true iff a currently-held lock in mode `self` blocks a new
-    /// request in mode `requested`.
+    /// PG tuple-lock conflict matrix. `held.conflicts_with(requested)` is true iff a currently-held
+    /// lock in mode `self` blocks a new request in mode `requested`.
     ///
     /// ```text
     ///   held \ req  KeyShare  Share  NoKeyUpd  Excl
@@ -155,8 +148,7 @@ impl LockMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WaitPolicy {
-    /// Block until the lock is granted (the default DML behaviour and
-    /// bare `FOR UPDATE`).
+    /// Block until the lock is granted (the default DML behaviour and bare `FOR UPDATE`).
     Wait,
     /// `FOR UPDATE NOWAIT` — fail immediately rather than block.
     NoWait,
@@ -170,9 +162,8 @@ pub enum WaitPolicy {
 pub enum LockOutcome {
     /// The lock is held by the requesting version.
     Granted,
-    /// The request conflicts and the policy is `Wait`; the caller
-    /// should park until one of `on` releases. The wait-for edges are
-    /// already recorded, and no cycle was found.
+    /// The request conflicts and the policy is `Wait`; the caller should park until one of `on`
+    /// releases. The wait-for edges are already recorded, and no cycle was found.
     WouldBlock { on: Vec<u64> },
     /// `SkipLocked` policy and the row is locked — skip it.
     Skip,
@@ -207,6 +198,11 @@ pub struct LockTable {
     /// `waiter → versions it is blocked on`. Rebuilt as waits are
     /// added / released; the deadlock detector walks it.
     wait_for: BTreeMap<u64, BTreeSet<u64>>,
+    /// When each waiter began to wait, as a count: a cycle aborts the one
+    /// that has waited longest, as PostgreSQL's does (its first waiter's
+    /// `deadlock_timeout` runs out first, and it aborts itself).
+    wait_order: BTreeMap<u64, u64>,
+    next_wait: u64,
 }
 
 impl LockTable {
@@ -249,7 +245,7 @@ impl LockTable {
             // A previously-parked waiter that now gets in drops its
             // wait edges.
             entry.waiters.retain(|&w| w != version);
-            self.wait_for.remove(&version);
+            self.stop_waiting(version);
             return LockOutcome::Granted;
         }
 
@@ -260,6 +256,7 @@ impl LockTable {
                 if !entry.waiters.contains(&version) {
                     entry.waiters.push(version);
                 }
+                self.start_waiting(version);
                 let edges = self.wait_for.entry(version).or_default();
                 for &b in &blockers {
                     edges.insert(b);
@@ -267,8 +264,7 @@ impl LockTable {
                 // Deadlock check: does following wait-for edges from
                 // `version` return to `version`?
                 if let Some(cycle) = self.find_cycle(version) {
-                    // Abort the youngest (highest version) in the cycle.
-                    let victim = cycle.into_iter().max().unwrap_or(version);
+                    let victim = self.longest_waiting(cycle, version);
                     return LockOutcome::Deadlock { victim };
                 }
                 LockOutcome::WouldBlock { on: blockers }
@@ -291,7 +287,7 @@ impl LockTable {
             e.granted.retain(|h| h.version != version);
             !(e.granted.is_empty() && e.queue.is_empty())
         });
-        self.wait_for.remove(&version);
+        self.stop_waiting(version);
         for edges in self.wait_for.values_mut() {
             edges.remove(&version);
         }
@@ -352,7 +348,7 @@ impl LockTable {
                 since_us: None,
             });
             e.queue.retain(|q| q.owner != owner);
-            self.wait_for.remove(&version);
+            self.stop_waiting(version);
             return LockOutcome::Granted;
         }
         match policy {
@@ -474,6 +470,7 @@ impl LockTable {
     /// victim. The same graph, so the same detector sees both kinds of
     /// cycle, including one that mixes a row lock with a key.
     pub fn wait_on_versions(&mut self, waiter: u64, blockers: &[u64]) -> LockOutcome {
+        self.start_waiting(waiter);
         let edges = self.wait_for.entry(waiter).or_default();
         for &b in blockers {
             if b != waiter {
@@ -481,7 +478,7 @@ impl LockTable {
             }
         }
         if let Some(cycle) = self.find_cycle(waiter) {
-            let victim = cycle.into_iter().max().unwrap_or(waiter);
+            let victim = self.longest_waiting(cycle, waiter);
             return LockOutcome::Deadlock { victim };
         }
         LockOutcome::WouldBlock {
@@ -492,6 +489,8 @@ impl LockTable {
     /// 8.0.3 — `waiter` is no longer blocked: drop its wait-for edges.
     /// A stale edge would let a later, unrelated wait close a cycle that
     /// no longer exists and abort a transaction that was never at fault.
+    /// (Its place in the wait order stays: each try of a statement clears
+    /// its edges before it waits again, and it has waited since its first.)
     pub fn clear_wait(&mut self, waiter: u64) {
         self.wait_for.remove(&waiter);
     }
@@ -943,7 +942,7 @@ mod tests {
     }
 
     #[test]
-    fn deadlock_cycle_aborts_youngest() {
+    fn deadlock_cycle_aborts_the_first_waiter() {
         let mut t = LockTable::new();
         // tx10 holds row1, tx20 holds row2.
         t.acquire(R, row(1), LockMode::Exclusive, 10, WaitPolicy::Wait);
@@ -954,10 +953,10 @@ mod tests {
             LockOutcome::WouldBlock { .. }
         ));
         // tx20 waits for row1 (held by 10): edge 20 -> 10 closes the
-        // cycle → abort the youngest (20).
+        // cycle → abort the one that waited first (10).
         assert_eq!(
             t.acquire(R, row(1), LockMode::Exclusive, 20, WaitPolicy::Wait),
-            LockOutcome::Deadlock { victim: 20 }
+            LockOutcome::Deadlock { victim: 10 }
         );
     }
 
@@ -1125,7 +1124,7 @@ mod tests {
         ));
         assert_eq!(
             t.acquire_relation(rel(1), AccessExclusive, 2, 20, w),
-            LockOutcome::Deadlock { victim: 20 }
+            LockOutcome::Deadlock { victim: 10 }
         );
     }
 }

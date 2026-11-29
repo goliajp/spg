@@ -171,10 +171,11 @@ fn a_deadlock_rolls_the_losers_transaction_back() {
     ok(w, "COMMIT");
     ok(l, "COMMIT");
     let v = if winner == 'a' { "1" } else { "2" };
+    // the winner's waiting update went through once the loser's rows were free
     let expect: Vec<&str> = if winner == 'a' {
         vec!["1", v, "0"]
     } else {
-        vec!["0", v, "2"]
+        vec!["2", v, "2"]
     };
     assert_eq!(
         ok(&mut a, "SELECT v FROM d ORDER BY id"),

@@ -111,7 +111,7 @@ fn pin_v7381_sequential_autocommit_locks_do_not_linger() {
 /// detector names the YOUNGEST as victim (40P01) and the survivor
 /// retries through. No spin, no hang.
 #[test]
-fn pin_v7381_deadlock_names_the_youngest_victim() {
+fn pin_v7381_deadlock_names_the_first_waiter_as_victim() {
     let mut e = Engine::new();
     e.execute("CREATE TABLE dl (id INT PRIMARY KEY, v INT)")
         .unwrap();
@@ -129,20 +129,25 @@ fn pin_v7381_deadlock_names_the_youngest_victim() {
         .execute_in("UPDATE dl SET v = 12 WHERE id = 2", t1)
         .unwrap_err();
     assert!(matches!(e1, EngineError::LockWouldBlock), "{e1:?}");
-    // t2 wants t1's row: the cycle closes; the younger writer dies.
+    // t2 wants t1's row: the cycle closes, and t2 waits on; the one that
+    // waited first gives way on its next try, as in PostgreSQL 18.6.
     let e2 = e
         .execute_in("UPDATE dl SET v = 21 WHERE id = 1", t2)
         .unwrap_err();
+    assert!(matches!(e2, EngineError::LockWouldBlock), "{e2:?}");
+    let e1 = e
+        .execute_in("UPDATE dl SET v = 12 WHERE id = 2", t1)
+        .unwrap_err();
     assert!(
-        matches!(e2, EngineError::LockDeadlock),
-        "cycle must abort the youngest with 40P01, got {e2:?}"
+        matches!(e1, EngineError::LockDeadlock),
+        "cycle must abort the first waiter with 40P01, got {e1:?}"
     );
-    e.execute_in("ROLLBACK", t2).unwrap();
+    e.execute_in("ROLLBACK", t1).unwrap();
     // The survivor's retry now goes through.
-    e.execute_in("UPDATE dl SET v = 12 WHERE id = 2", t1)
+    e.execute_in("UPDATE dl SET v = 21 WHERE id = 1", t2)
         .unwrap();
-    e.execute_in("COMMIT", t1).unwrap();
-    assert_eq!(one_cell(&mut e, "SELECT v FROM dl WHERE id = 2"), "12");
+    e.execute_in("COMMIT", t2).unwrap();
+    assert_eq!(one_cell(&mut e, "SELECT v FROM dl WHERE id = 1"), "21");
 }
 
 /// 7.38.1 S7 — the AND-chain equality chooser must seek through the

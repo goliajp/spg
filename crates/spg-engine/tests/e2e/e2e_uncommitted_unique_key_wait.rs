@@ -130,22 +130,27 @@ fn a_waiter_inside_a_transaction_waits_too() {
 }
 
 /// A holds 1 and wants 2; B holds 2 and wants 1. PG breaks the cycle by
-/// aborting one of them and the other goes on to commit both keys.
+/// aborting the one that waited first (A, whose `deadlock_timeout` runs
+/// out first), and the other goes on to commit both keys.
 #[test]
 fn two_transactions_each_holding_the_others_key_is_a_deadlock() {
     let mut e = engine("CREATE TABLE t (k int UNIQUE)");
     let a = holder(&mut e, "INSERT INTO t VALUES (1)");
     let b = holder(&mut e, "INSERT INTO t VALUES (2)");
     waits(e.execute_in("INSERT INTO t VALUES (2)", a), "A wanting 2");
-    let closing = e.execute_in("INSERT INTO t VALUES (1)", b);
-    assert!(
-        matches!(closing, Err(EngineError::LockDeadlock)),
-        "the wait that closes the cycle must be a deadlock, got {closing:?}"
+    waits(
+        e.execute_in("INSERT INTO t VALUES (1)", b),
+        "B closing the cycle",
     );
-    e.execute_in("ROLLBACK", b).unwrap();
-    e.execute_in("INSERT INTO t VALUES (2)", a)
+    let again = e.execute_in("INSERT INTO t VALUES (2)", a);
+    assert!(
+        matches!(again, Err(EngineError::LockDeadlock)),
+        "the first waiter's next try is the deadlock, got {again:?}"
+    );
+    e.execute_in("ROLLBACK", a).unwrap();
+    e.execute_in("INSERT INTO t VALUES (1)", b)
         .expect("the survivor proceeds once the victim is gone");
-    e.execute_in("COMMIT", a).unwrap();
+    e.execute_in("COMMIT", b).unwrap();
     assert_eq!(cell(&mut e, "SELECT count(*) FROM t"), "2");
 }
 
