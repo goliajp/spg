@@ -1,0 +1,94 @@
+//! 9.2.0 — an integer in a binary-protocol row is as wide as its column
+//! definition says, and a MySQL integer expression that can pass INT's
+//! range is declared BIGINT as MySQL 9.7 declares it. SPG declared `i + 1` and `max(i) + 1` LONG
+//! (4 bytes) and sent an 8-byte BIGINT, so a prepared-statement client
+//! read every later column of the row from the wrong offset; and `-i` at
+//! INT's minimum failed with integer out of range, where MySQL answers
+//! 2147483648.
+
+use crate::e2e_mysqlwire_stmt::{
+    auth_open, read_lenenc_string, read_packet, send_prepare, send_query, spawn, write_packet,
+};
+
+const LONG: u8 = 0x03;
+const LONGLONG: u8 = 0x08;
+
+/// The column type of a column definition packet.
+fn column_type(def: &[u8]) -> u8 {
+    let mut at = 0;
+    for _ in 0..6 {
+        at += read_lenenc_string(def, at).1;
+    }
+    // 0x0c, charset (2), length (4), then the type
+    def[at + 1 + 2 + 4]
+}
+
+/// The prepared statement's row, each value decoded at its declared width.
+fn executed(sql: &str) -> Vec<(u8, i64)> {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open(&addr);
+    for q in [
+        "CREATE TABLE m (i int, j int)",
+        "INSERT INTO m VALUES (2147483647, -2147483648)",
+    ] {
+        send_query(&mut s, q);
+        let _ = read_packet(&mut s);
+    }
+    send_prepare(&mut s, sql);
+    let (_, ok) = read_packet(&mut s);
+    let stmt_id = u32::from_le_bytes(ok[1..5].try_into().unwrap());
+    let columns = u16::from_le_bytes(ok[5..7].try_into().unwrap());
+    for _ in 0..=columns {
+        let _ = read_packet(&mut s);
+    }
+    let mut exec = vec![0x17];
+    exec.extend_from_slice(&stmt_id.to_le_bytes());
+    exec.push(0);
+    exec.extend_from_slice(&1u32.to_le_bytes());
+    write_packet(&mut s, 0, &exec);
+    let (_, count) = read_packet(&mut s);
+    let n = usize::from(count[0]);
+    let types: Vec<u8> = (0..n)
+        .map(|_| column_type(&read_packet(&mut s).1))
+        .collect();
+    let _ = read_packet(&mut s); // EOF
+    let (_, row) = read_packet(&mut s);
+    let mut at = 1 + (n + 7 + 2) / 8;
+    types
+        .into_iter()
+        .map(|ty| {
+            let v = match ty {
+                LONGLONG => i64::from_le_bytes(row[at..at + 8].try_into().unwrap()),
+                LONG => i64::from(i32::from_le_bytes(row[at..at + 4].try_into().unwrap())),
+                other => panic!("type {other:#x}"),
+            };
+            at += if ty == LONGLONG { 8 } else { 4 };
+            (ty, v)
+        })
+        .collect()
+}
+
+#[test]
+fn an_integer_is_as_wide_as_its_column_says() {
+    assert_eq!(
+        executed("SELECT i + 1, -i, -j, 1, i % 2, i FROM m"),
+        [
+            (LONGLONG, 2_147_483_648),
+            (LONGLONG, -2_147_483_647),
+            (LONGLONG, 2_147_483_648),
+            // a constant stays LONG (MySQL declares it LONGLONG)
+            (LONG, 1),
+            (LONGLONG, 1),
+            (LONG, 2_147_483_647),
+        ]
+    );
+    assert_eq!(
+        executed("SELECT max(i) + 1, i FROM m GROUP BY i"),
+        [(LONGLONG, 2_147_483_648), (LONG, 2_147_483_647)]
+    );
+    // a compiled filter negates as the projection does
+    assert_eq!(
+        executed("SELECT i FROM m WHERE -j > 0"),
+        [(LONG, 2_147_483_647)]
+    );
+}

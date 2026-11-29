@@ -523,6 +523,7 @@ mod e2e_mysqlwire_admin;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_auth;
+mod e2e_mysqlwire_binary_int_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

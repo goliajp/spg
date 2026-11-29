@@ -111,11 +111,10 @@ pub(crate) enum Step {
         is_any: bool,
         arr: Value<'static>,
     },
-    /// v7.39 (round 595) — `EXTRACT(<field> FROM <expr>)`. The field is a
-    /// keyword, not a value, so it rides in the step; the source is the
-    /// preceding sub-program and this pops it. `fallback` carries the whole
-    /// node because the extraction's error wording names the source's
-    /// declared type, which only the node knows.
+    /// v7.39 (round 595) — `EXTRACT(<field> FROM <expr>)`. The field is a keyword, not a value, so
+    /// it rides in the step; the source is the preceding sub-program and this pops it. `fallback`
+    /// carries the whole node because the extraction's error wording names the source's declared
+    /// type, which only the node knows.
     Extract {
         field: spg_sql::ast::ExtractField,
         fallback: Expr,
@@ -136,22 +135,18 @@ pub(crate) enum Step {
         negated: bool,
         case_insensitive: bool,
     },
-    /// A pure scalar function (in the `fully_compilable` list) applied to
-    /// the `n_args` values on the stack; its name is lowercased and
-    /// numbered at compile time so no row pays for either.
+    /// A pure scalar function (in the `fully_compilable` list) applied to the `n_args` values on
+    /// the stack; its name is lowercased and numbered at compile time so no row pays for either.
     Function {
         name_lower: alloc::string::String,
         id: u16,
         n_args: usize,
     },
-    /// v7.36 (perf — mailrs Ask 1 SUM(LENGTH(text_body)) zero-copy)
-    /// — `LENGTH(<column>)` / `CHAR_LENGTH(<column>)` /
-    /// `CHARACTER_LENGTH(<column>)` over a bound column. Reads the
-    /// cell by reference, computes the char length WITHOUT cloning
-    /// the underlying `String` — the 1 KB text bodies in
-    /// `user_storage_usage` otherwise pay 25 k × 1 KB heap allocs
-    /// per query just to push a `Value::Text` onto the stack so the
-    /// next Step pops it and asks `s.len()`.
+    /// v7.36 (perf — mailrs Ask 1 SUM(LENGTH(text_body)) zero-copy) — `LENGTH(<column>)` /
+    /// `CHAR_LENGTH(<column>)` / `CHARACTER_LENGTH(<column>)` over a bound column. Reads the cell
+    /// by reference, computes the char length WITHOUT cloning the underlying `String` — the 1 KB
+    /// text bodies in `user_storage_usage` otherwise pay 25 k × 1 KB heap allocs per query just to
+    /// push a `Value::Text` onto the stack so the next Step pops it and asks `s.len()`.
     ColumnLength {
         pos: usize,
     },
@@ -160,9 +155,8 @@ pub(crate) enum Step {
     ColumnOctetLength {
         pos: usize,
     },
-    /// v7.36 — `CAST(<expr> AS <ty>)` over an already-pushed value.
-    /// Pure / context-free conversion goes through the same
-    /// `cast_value` dispatcher the interpreter uses.
+    /// v7.36 — `CAST(<expr> AS <ty>)` over an already-pushed value. Pure / context-free conversion
+    /// goes through the same `cast_value` dispatcher the interpreter uses.
     Cast {
         target: spg_sql::ast::CastTarget,
     },
@@ -2296,6 +2290,12 @@ where
                     && !matches!(v, Value::Bool(_) | Value::Null)
                 {
                     stack.push(Value::Bool(!super::predicate_is_true(&v, "NOT", true)?));
+                    continue;
+                }
+                if ctx.mysql_dialect
+                    && let Some(r) = super::mysql_negate_text(*op, &v)
+                {
+                    stack.push(r?);
                     continue;
                 }
                 stack.push(apply_unary(*op, v)?);

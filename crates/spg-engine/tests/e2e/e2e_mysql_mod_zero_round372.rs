@@ -48,7 +48,8 @@ fn modulo_by_zero_is_null() {
 #[test]
 fn nonzero_modulo_still_computes() {
     let mut e = mysql();
-    assert_eq!(scalar(&mut e, "SELECT 10 % 3"), Value::Int(1));
+    // `%` over integers is MySQL's BIGINT
+    assert_eq!(scalar(&mut e, "SELECT 10 % 3"), Value::BigInt(1));
     assert_eq!(scalar(&mut e, "SELECT MOD(10, 3)"), Value::Int(1));
 }
 

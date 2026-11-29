@@ -1073,11 +1073,10 @@ fn mysql_error_parts_inner(
         spg_engine::EngineError::Cancelled => {
             (1317, "70100", "Query execution was interrupted".to_string())
         }
-        // The MySQL errno is derived from pgwire's SQLSTATE classification, so
-        // the two protocols never disagree on which failure it was; clients
-        // branch on it (1062 upserts, 1050 idempotent migrations). v7.40.0 —
-        // and a duplicate key is worded as MySQL words it, by the engine, which
-        // alone knows whether the constraint is the primary key.
+        // The MySQL errno is derived from pgwire's SQLSTATE classification, so the two protocols
+        // never disagree on which failure it was; clients branch on it (1062 upserts, 1050
+        // idempotent migrations). v7.40.0 — and a duplicate key is worded as MySQL words it, by the
+        // engine, which alone knows whether the constraint is the primary key.
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Duplicate entry '") => {
             (1062, "23000", m.clone())
         }
@@ -1136,9 +1135,8 @@ fn mysql_error_parts_inner(
                 .trim_end_matches("\" does not exist");
             (1051, "42S02", format!("Unknown table '{db}.{name}'"))
         }
-        // v7.40.0 — a set operation whose arms have different column
-        // counts. MySQL 9.7.2: `ERROR 1222 (21000) The used SELECT
-        // statements have a different number of columns`. SPG answered
+        // v7.40.0 — a set operation whose arms have different column counts. MySQL 9.7.2: `ERROR
+        // 1222 (21000) The used SELECT statements have a different number of columns`. SPG answered
         // 1064 — a PARSE error, which is not what happened — carrying PostgreSQL's sentence.
         spg_engine::EngineError::Unsupported(m)
             if m.ends_with("query must have the same number of columns") =>
@@ -1149,12 +1147,10 @@ fn mysql_error_parts_inner(
                 "The used SELECT statements have a different number of columns".to_string(),
             )
         }
-        // A date or time literal outside the calendar. MySQL 9.7.2:
-        // `ERROR 1292 (22007) Incorrect datetime value: '2020-99-99'
-        // for column 'made' at row 1`; SPG answered 1064 — a PARSE
-        // error, which is not what happened — with PostgreSQL's
-        // sentence and its `HINT:` line. The column and row are not in
-        // reach at this layer, so the sentence stops before them.
+        // A date or time literal outside the calendar. MySQL 9.7.2: `ERROR 1292 (22007) Incorrect
+        // datetime value: '2020-99-99' for column 'made' at row 1`; SPG answered 1064 — a PARSE
+        // error, which is not what happened — with PostgreSQL's sentence and its `HINT:` line. The
+        // column and row are not in reach at this layer, so the sentence stops before them.
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::TypeMismatch { detail })
             if detail.starts_with("date/time field value out of range: ") =>
         {
@@ -1203,13 +1199,11 @@ fn mysql_error_parts_inner(
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Duplicate key name ") => {
             (1061, "42000", m.clone())
         }
-        // v7.39.2 — an INSERT whose value count does not match its column
-        // count. MySQL 9.7.2: `ERROR 1136 (21S01) Column count doesn't
-        // match value count at row 1`, one sentence for both directions;
-        // SPG carries PostgreSQL's two, which say which way round it is
-        // and are what the PG wire keeps. This is the one place the
-        // dialect is certain, so the MySQL sentence is written here
-        // rather than threaded through the free function that raises it.
+        // v7.39.2 — an INSERT whose value count does not match its column count. MySQL 9.7.2:
+        // `ERROR 1136 (21S01) Column count doesn't match value count at row 1`, one sentence for
+        // both directions; SPG carries PostgreSQL's two, which say which way round it is and are
+        // what the PG wire keeps. This is the one place the dialect is certain, so the MySQL
+        // sentence is written here rather than threaded through the free function that raises it.
         spg_engine::EngineError::Unsupported(m) if m.starts_with("INSERT has more ") => (
             1136,
             "21S01",
@@ -1228,11 +1222,10 @@ fn mysql_error_parts_inner(
         {
             (1305, "42000", message.clone())
         }
-        // v7.39.2 — a function that does not resolve. MySQL 9.7.2 numbers
-        // it 1305 (`FUNCTION bench.nosuchfunc does not exist`); SPG keeps
-        // its own sentence, which names the ARGUMENT TYPES and so says
-        // more about why nothing matched — the same choice the
-        // ONLY_FULL_GROUP_BY arm below makes.
+        // v7.39.2 — a function that does not resolve. MySQL 9.7.2 numbers it 1305 (`FUNCTION
+        // bench.nosuchfunc does not exist`); SPG keeps its own sentence, which names the ARGUMENT
+        // TYPES and so says more about why nothing matched — the same choice the ONLY_FULL_GROUP_BY
+        // arm below makes.
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::TypeMismatch { detail })
             if detail.starts_with("function ")
                 && detail
@@ -1240,25 +1233,22 @@ fn mysql_error_parts_inner(
                     .next()
                     .is_some_and(|m| m.ends_with(" does not exist")) =>
         {
-            // v7.39.2 — MySQL's own sentence. The comment here used to
-            // say SPG keeps its own because it "names the argument types
-            // and so says more about why nothing matched" — which is a
-            // reason to prefer SPG's answer over the one the client
-            // asked for. Measured on 9.7.2: `FUNCTION testdb.nosuchfn
-            // does not exist`, upper-case FUNCTION, schema-qualified,
-            // no types. An already-qualified call keeps the schema it
-            // was written with.
+            // v7.39.2 — MySQL's own sentence. The comment here used to say SPG keeps its own
+            // because it "names the argument types and so says more about why nothing matched" —
+            // which is a reason to prefer SPG's answer over the one the client asked for. Measured
+            // on 9.7.2: `FUNCTION testdb.nosuchfn does not exist`, upper-case FUNCTION,
+            // schema-qualified, no types. An already-qualified call keeps the schema it was written
+            // with.
             let bare = detail
                 .trim_start_matches("function ")
                 .split('(')
                 .next()
                 .unwrap_or("")
                 .trim();
-            // A session that never named a database still has one:
-            // SPG serves a single database under whatever name, and
-            // `spg` is what it answers to by default. MySQL refuses the
-            // statement outright there (1046, "No database selected"),
-            // which SPG has no reason to copy.
+            // A session that never named a database still has one: SPG serves a single database
+            // under whatever name, and `spg` is what it answers to by default. MySQL refuses the
+            // statement outright there (1046, "No database selected"), which SPG has no reason to
+            // copy.
             let shown = if bare.contains('.') {
                 bare.to_string()
             } else if db.is_empty() {
@@ -1268,11 +1258,10 @@ fn mysql_error_parts_inner(
             };
             (1305, "42000", format!("FUNCTION {shown} does not exist"))
         }
-        // v7.39.2 — a collation name MySQL does not have. The engine
-        // words it as MySQL 9.7.2 does when the session is MySQL
-        // (`Unknown collation: 'nosuch_ci'`); this carries its errno.
-        // The PostgreSQL wording never reaches here, so the prefix
-        // cannot match a PG session's message by accident.
+        // v7.39.2 — a collation name MySQL does not have. The engine words it as MySQL 9.7.2 does
+        // when the session is MySQL (`Unknown collation: 'nosuch_ci'`); this carries its errno. The
+        // PostgreSQL wording never reaches here, so the prefix cannot match a PG session's message
+        // by accident.
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Unknown collation: ") => {
             (1273, "HY000", m.clone())
         }
@@ -1284,9 +1273,8 @@ fn mysql_error_parts_inner(
             ..
         }) => {
             if column == "*" {
-                // `zz.*` names no column, and MySQL 9.7.2 calls that a
-                // TABLE error: `ERROR 1051 (42S02) Unknown table 'zz'`.
-                // Measured — the same reference without the star is a
+                // `zz.*` names no column, and MySQL 9.7.2 calls that a TABLE error: `ERROR 1051
+                // (42S02) Unknown table 'zz'`. Measured — the same reference without the star is a
                 // COLUMN error, and the two carry different numbers.
                 (1051, "42S02", format!("Unknown table '{qualifier}'"))
             } else {
@@ -1297,21 +1285,17 @@ fn mysql_error_parts_inner(
                 )
             }
         }
-        // v7.39.2 — an unknown column with no clause attached is MySQL's
-        // `'field list'`: the projection, an UPDATE's SET list and an
-        // INSERT's target columns all say that on 9.7.2, measured, and
-        // all three raise PostgreSQL's clause-free sentence here.
+        // v7.39.2 — an unknown column with no clause attached is MySQL's `'field list'`: the
+        // projection, an UPDATE's SET list and an INSERT's target columns all say that on 9.7.2,
+        // measured, and all three raise PostgreSQL's clause-free sentence here.
         //
-        // The clause-bearing sentences are produced by the SELECT
-        // validator, which is the only place the clause is still known,
-        // and they arrive as TypeMismatch (below) rather than as this.
-        // A predicate over a JOIN still reaches here without one and is
-        // therefore labelled `'field list'` where MySQL would say
-        // `'where clause'` — the number, the SQLSTATE and the column
-        // name are right, the clause is not, and that is recorded.
-        // a built-in given the wrong number of arguments is MySQL's 1582,
-        // apart from 1305 for an unknown name; a value wider than its
-        // column is 1264 / 22003
+        // The clause-bearing sentences are produced by the SELECT validator, which is the only
+        // place the clause is still known, and they arrive as TypeMismatch (below) rather than as
+        // this. A predicate over a JOIN still reaches here without one and is therefore labelled
+        // `'field list'` where MySQL would say `'where clause'` — the number, the SQLSTATE and the
+        // column name are right, the clause is not, and that is recorded. a built-in given the
+        // wrong number of arguments is MySQL's 1582, apart from 1305 for an unknown name; a value
+        // wider than its column is 1264 / 22003
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::TypeMismatch { detail })
             if detail.starts_with("Out of range value for column ") =>
         {
@@ -1332,10 +1316,9 @@ fn mysql_error_parts_inner(
             "42S22",
             format!("Unknown column '{name}' in 'field list'"),
         ),
-        // v7.39.2 — the qualified twin. A MySQL session takes the
-        // clause-naming path above rather than raising this, so nothing
-        // reaches here today; mapping it anyway is what keeps a future
-        // raise site from arriving as an unclassified error.
+        // v7.39.2 — the qualified twin. A MySQL session takes the clause-naming path above rather
+        // than raising this, so nothing reaches here today; mapping it anyway is what keeps a
+        // future raise site from arriving as an unclassified error.
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::QualifiedColumnNotFound {
             qualifier,
             column,
@@ -1345,10 +1328,9 @@ fn mysql_error_parts_inner(
             "42S22",
             format!("Unknown column '{qualifier}.{column}' in 'field list'"),
         ),
-        // The tail matters: `column "a" of relation "t" ALREADY EXISTS` is
-        // the duplicate-column error (1060), and the first version of this
-        // arm matched it on the prefix alone and renumbered it 1054. The
-        // pin round 429 wrote for that errno said so.
+        // The tail matters: `column "a" of relation "t" ALREADY EXISTS` is the duplicate-column
+        // error (1060), and the first version of this arm matched it on the prefix alone and
+        // renumbered it 1054. The pin round 429 wrote for that errno said so.
         spg_engine::EngineError::Unsupported(m)
             if m.starts_with("column \"")
                 && m.contains("\" of relation \"")
@@ -1361,11 +1343,10 @@ fn mysql_error_parts_inner(
                 format!("Unknown column '{col}' in 'field list'"),
             )
         }
-        // v7.39.2 — a column name that matches more than one source.
-        // MySQL 9.7.2: `ERROR 1052 (23000) Column 'a' in field list is
-        // ambiguous`; SPG carries PostgreSQL's `column reference "a" is
-        // ambiguous`, which the PG wire keeps, and answered 1064 here —
-        // a parse error, which is not what happened.
+        // v7.39.2 — a column name that matches more than one source. MySQL 9.7.2: `ERROR 1052
+        // (23000) Column 'a' in field list is ambiguous`; SPG carries PostgreSQL's `column
+        // reference "a" is ambiguous`, which the PG wire keeps, and answered 1064 here — a parse
+        // error, which is not what happened.
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::TypeMismatch { detail })
             if detail.starts_with("column reference \"") && detail.ends_with("\" is ambiguous") =>
         {
@@ -2253,13 +2234,32 @@ fn encode_binary_row(values: &[Value], columns: &[ColumnSchema]) -> Vec<u8> {
     out
 }
 
+fn encode_binary_int(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>) {
+    let n = match v {
+        Value::SmallInt(n) => i64::from(*n),
+        Value::Int(n) => i64::from(*n),
+        Value::BigInt(n) => *n,
+        _ => return,
+    };
+    match (declared, v) {
+        (Some(DataType::BigInt), _) | (_, Value::BigInt(_)) => {
+            out.extend_from_slice(&n.to_le_bytes())
+        }
+        (Some(DataType::Int), _) | (_, Value::Int(_)) => {
+            out.extend_from_slice(&i32::try_from(n).unwrap_or_default().to_le_bytes());
+        }
+        _ => out.extend_from_slice(&i16::try_from(n).unwrap_or_default().to_le_bytes()),
+    }
+}
+
 fn encode_binary_value(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>) {
     match v {
         Value::Null => {} // handled by NULL bitmap caller-side
         Value::Bool(b) => out.push(u8::from(*b)),
-        Value::SmallInt(n) => out.extend_from_slice(&n.to_le_bytes()),
-        Value::Int(n) => out.extend_from_slice(&n.to_le_bytes()),
-        Value::BigInt(n) => out.extend_from_slice(&n.to_le_bytes()),
+        // an integer is as wide as its column says, which is never narrower
+        Value::SmallInt(_) | Value::Int(_) | Value::BigInt(_) => {
+            encode_binary_int(out, v, declared)
+        }
         Value::Float(f) => out.extend_from_slice(&f.to_le_bytes()),
         // v7.39 — REAL is a MySQL FLOAT (4-byte little-endian).
         Value::Real(x) => out.extend_from_slice(&x.to_le_bytes()),

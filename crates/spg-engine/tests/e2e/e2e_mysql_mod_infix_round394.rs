@@ -29,8 +29,9 @@ fn one(e: &mut Engine, sql: &str) -> Value<'static> {
 #[test]
 fn mod_infix() {
     let mut e = mysql();
-    assert_eq!(one(&mut e, "SELECT 10 MOD 3"), Value::Int(1));
-    assert_eq!(one(&mut e, "SELECT -7 MOD 2"), Value::Int(-1));
+    // over integers it is MySQL's BIGINT
+    assert_eq!(one(&mut e, "SELECT 10 MOD 3"), Value::BigInt(1));
+    assert_eq!(one(&mut e, "SELECT -7 MOD 2"), Value::BigInt(-1));
     assert_eq!(one(&mut e, "SELECT 5.5 MOD 2"), Value::numeric(15, 1));
 }
 

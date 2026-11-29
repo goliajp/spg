@@ -14,10 +14,9 @@
 //! 5. Evaluate the rewritten expressions against the synthetic schema and
 //!    emit results.
 //!
-//! v1.8 implements `count(*)`, `count(expr)`, `sum`, `min`, `max`, `avg`.
-//! NULL semantics follow PG: aggregates skip NULL inputs (except
-//! `count(*)`, which counts rows). `sum(int)` widens to `BigInt`;
-//! `avg(int|bigint)` returns `Float`.
+//! v1.8 implements `count(*)`, `count(expr)`, `sum`, `min`, `max`, `avg`. NULL semantics follow PG:
+//! aggregates skip NULL inputs (except `count(*)`, which counts rows). `sum(int)` widens to
+//! `BigInt`; `avg(int|bigint)` returns `Float`.
 
 use crate::eval::NO_FUNCTION_HINT;
 use alloc::borrow::Cow;
@@ -47,11 +46,10 @@ pub(crate) mod user_first;
 mod vector_sum;
 
 impl crate::Engine {
-    /// v7.39 (round 763, F31-C1) — expand a `*` / `alias.*` SELECT item
-    /// into explicit column refs when the statement takes the aggregate
-    /// path and the FROM is one plain catalog table. Returns `None`
-    /// when nothing applies (the caller keeps the original statement).
-    /// Joined / derived / SRF sources keep the old refusal for now.
+    /// v7.39 (round 763, F31-C1) — expand a `*` / `alias.*` SELECT item into explicit column refs
+    /// when the statement takes the aggregate path and the FROM is one plain catalog table. Returns
+    /// `None` when nothing applies (the caller keeps the original statement). Joined / derived /
+    /// SRF sources keep the old refusal for now.
     pub(crate) fn expand_aggregate_wildcard(
         &self,
         stmt: &SelectStatement,
@@ -98,9 +96,8 @@ impl crate::Engine {
                     if !q.eq_ignore_ascii_case(&alias) {
                         return None; // unknown qualifier — keep the old path
                     }
-                    // Bare names: the single-table qualifier is
-                    // redundant, and the group-expr matcher unifies
-                    // bare-to-bare (a qualified ref would miss a bare GROUP BY id).
+                    // Bare names: the single-table qualifier is redundant, and the group-expr
+                    // matcher unifies bare-to-bare (a qualified ref would miss a bare GROUP BY id).
                     for c in &table.schema().columns {
                         items.push(SelectItem::Expr {
                             expr: Expr::Column(spg_sql::ast::ColumnName {
@@ -126,11 +123,10 @@ pub fn uses_aggregate(stmt: &SelectStatement) -> bool {
     uses_aggregate_in(stmt, false)
 }
 
-/// The same question, asked in a dialect: MySQL's `ANY_VALUE()` is not an
-/// aggregate (`SELECT any_value(x) FROM t` answers every row on MySQL 9.7.2,
-/// one on PostgreSQL 18.6), so a MySQL statement whose only aggregate call it
-/// is, with no GROUP BY or HAVING, does not aggregate. It stays in
-/// `is_aggregate_name` either way, which exempts its argument from grouping.
+/// The same question, asked in a dialect: MySQL's `ANY_VALUE()` is not an aggregate (`SELECT
+/// any_value(x) FROM t` answers every row on MySQL 9.7.2, one on PostgreSQL 18.6), so a MySQL
+/// statement whose only aggregate call it is, with no GROUP BY or HAVING, does not aggregate. It
+/// stays in `is_aggregate_name` either way, which exempts its argument from grouping.
 pub fn uses_aggregate_in(stmt: &SelectStatement, mysql: bool) -> bool {
     if stmt.group_by.is_some() || stmt.having.is_some() {
         return true;
@@ -231,10 +227,9 @@ pub fn contains_aggregate(e: &Expr) -> bool {
         | Expr::FieldAccess { base: expr, .. } => contains_aggregate(expr),
         Expr::Like { expr, pattern, .. } => contains_aggregate(expr) || contains_aggregate(pattern),
         Expr::Extract { source, .. } => contains_aggregate(source),
-        // v4.10 subqueries + v4.12 window functions / Literal /
-        // Column — all non-aggregate leaves from the regular
-        // aggregate planner's POV. Window-bearing projections are
-        // routed to exec_select_with_window before this runs.
+        // v4.10 subqueries + v4.12 window functions / Literal / Column — all non-aggregate leaves
+        // from the regular aggregate planner's POV. Window-bearing projections are routed to
+        // exec_select_with_window before this runs.
         Expr::ScalarSubquery(_)
         | Expr::Exists { .. }
         | Expr::InSubquery { .. }
@@ -6712,10 +6707,15 @@ fn agg_or_group_type(
         return s.ty;
     }
     // an expression over aggregates (`coalesce(bool_or(…), false)`, a
-    // subquery reading `__agg_0`) is typed against the synth schema
-    crate::describe::describe_expr_in(e, synth, cat)
-        .map(|shape| shape.ty)
-        .unwrap_or(DataType::Text)
+    // subquery reading `__agg_0`) is typed against the synth schema; a MySQL
+    // one by its value, as a projection is (`max(i) + 1` is a BIGINT)
+    let shape = if crate::mysql_div_zero::active() {
+        let typing = crate::describe::Typing::Evaluated(crate::describe::Dialect::MySql);
+        crate::describe::describe_output_expr(e, synth, cat, typing)
+    } else {
+        crate::describe::describe_expr_in(e, synth, cat)
+    };
+    shape.map_or(DataType::Text, |shape| shape.ty)
 }
 
 /// v7.39 (round 620) — does this column reference name an INPUT column?

@@ -27,7 +27,7 @@ fn unique_tmpdir(label: &str) -> PathBuf {
     p
 }
 
-fn read_packet(s: &mut TcpStream) -> (u8, Vec<u8>) {
+pub(crate) fn read_packet(s: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut hdr = [0u8; 4];
     s.read_exact(&mut hdr).unwrap();
     let len = u32::from(hdr[0]) | (u32::from(hdr[1]) << 8) | (u32::from(hdr[2]) << 16);
@@ -37,7 +37,7 @@ fn read_packet(s: &mut TcpStream) -> (u8, Vec<u8>) {
     (seqno, payload)
 }
 
-fn write_packet(s: &mut TcpStream, seqno: u8, payload: &[u8]) {
+pub(crate) fn write_packet(s: &mut TcpStream, seqno: u8, payload: &[u8]) {
     let len = payload.len() as u32;
     let hdr = [len as u8, (len >> 8) as u8, (len >> 16) as u8, seqno];
     s.write_all(&hdr).unwrap();
@@ -57,7 +57,7 @@ fn build_handshake_response() -> Vec<u8> {
     payload
 }
 
-fn auth_open(addr: &str) -> TcpStream {
+pub(crate) fn auth_open(addr: &str) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     let (_seq, _greet) = read_packet(&mut s);
@@ -67,7 +67,7 @@ fn auth_open(addr: &str) -> TcpStream {
     s
 }
 
-fn spawn() -> (common::ChildGuard, String) {
+pub(crate) fn spawn() -> (common::ChildGuard, String) {
     let dir = unique_tmpdir("svc");
     let db = dir.join("spg.db");
     let (child, addrs) = common::ServerBuilder::new()
@@ -78,13 +78,13 @@ fn spawn() -> (common::ChildGuard, String) {
     (common::ChildGuard(child), addr)
 }
 
-fn send_query(s: &mut TcpStream, sql: &str) {
+pub(crate) fn send_query(s: &mut TcpStream, sql: &str) {
     let mut p = vec![0x03];
     p.extend_from_slice(sql.as_bytes());
     write_packet(s, 0, &p);
 }
 
-fn send_prepare(s: &mut TcpStream, sql: &str) {
+pub(crate) fn send_prepare(s: &mut TcpStream, sql: &str) {
     let mut p = vec![0x16];
     p.extend_from_slice(sql.as_bytes());
     write_packet(s, 0, &p);
@@ -137,7 +137,7 @@ fn read_lenenc(buf: &[u8], pos: usize) -> (u64, usize) {
     }
 }
 
-fn read_lenenc_string(buf: &[u8], pos: usize) -> (Vec<u8>, usize) {
+pub(crate) fn read_lenenc_string(buf: &[u8], pos: usize) -> (Vec<u8>, usize) {
     let (n, c) = read_lenenc(buf, pos);
     (buf[pos + c..pos + c + n as usize].to_vec(), c + n as usize)
 }

@@ -103,7 +103,7 @@ pub(super) fn mysql_wide_integers(
         Value::Int(n) => Some(i64::from(*n)),
         _ => None,
     };
-    if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+    if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Mod) {
         return (l, r);
     }
     match (wide(&l), wide(&r)) {

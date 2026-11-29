@@ -17,6 +17,7 @@ pub(crate) mod hstore_untyped;
 mod json_oid;
 mod mysql_numbers;
 mod mysql_operands;
+use mysql_numbers::mysql_negate_text;
 pub(crate) use mysql_numbers::{mysql_leading_number, mysql_number_of};
 mod named_row;
 mod no_such_function;
@@ -1237,18 +1238,6 @@ pub(crate) fn value_is_zero(v: &Value<'_>) -> bool {
         Value::Real(x) => *x == 0.0,
         Value::Numeric { scaled, .. } => *scaled == 0,
         _ => false,
-    }
-}
-
-/// `-'5'` in the MySQL dialect. Out-of-line for the same frame reason.
-#[inline(never)]
-fn mysql_negate_text(
-    op: spg_sql::ast::UnOp,
-    v: &Value<'static>,
-) -> Option<Result<Value<'static>, EvalError>> {
-    match v {
-        Value::Text(t) => Some(apply_unary(op, mysql_number_of(t))),
-        _ => None,
     }
 }
 

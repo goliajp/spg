@@ -3,6 +3,8 @@
 
 use spg_storage::Value;
 
+use super::{EvalError, apply_unary};
+
 /// A string as MySQL reads it in numeric position: an exact integer when
 /// the leading number is one, otherwise a double.
 #[inline(never)]
@@ -58,4 +60,19 @@ fn mysql_number_prefix(s: &str) -> (f64, bool) {
         text = &text[..text.len() - 1];
     }
     (text.parse::<f64>().unwrap_or(0.0), text.len() < whole.len())
+}
+
+/// `-'5'` in the MySQL dialect. Out-of-line for the same frame reason.
+#[inline(never)]
+pub(super) fn mysql_negate_text(
+    op: spg_sql::ast::UnOp,
+    v: &Value<'static>,
+) -> Option<Result<Value<'static>, EvalError>> {
+    match v {
+        Value::Text(t) => Some(apply_unary(op, mysql_number_of(t))),
+        // an integer's negation is a BIGINT, so `-i` at INT's minimum fits
+        Value::SmallInt(n) => Some(Ok(Value::BigInt(-i64::from(*n)))),
+        Value::Int(n) => Some(Ok(Value::BigInt(-i64::from(*n)))),
+        _ => None,
+    }
 }
