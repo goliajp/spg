@@ -228,6 +228,7 @@ mod mysql_div_zero;
 mod mysql_expr_text;
 mod mysql_fk_text;
 mod mysql_having;
+mod mysql_ignore;
 mod mysql_info_collations;
 mod mysql_info_databases;
 mod mysql_labels;
@@ -1323,10 +1324,9 @@ pub(crate) struct LargeObjectDescriptor {
 
 pub(crate) use prepared_stats::PreparedSqlStatement;
 
-/// `Clone` is O(1) on the catalog (Arc bump) and cheap typed-clones
-/// on the trailers. Decouples "capture state" from "serialize bytes"
-/// so the background-checkpoint worker can hold the snapshot and
-/// produce bytes off the engine write lock.
+/// `Clone` is O(1) on the catalog (Arc bump) and cheap typed-clones on the trailers. Decouples
+/// "capture state" from "serialize bytes" so the background-checkpoint worker can hold the snapshot
+/// and produce bytes off the engine write lock.
 #[derive(Debug, Clone)]
 pub struct EngineSnapshot {
     catalog: Catalog,

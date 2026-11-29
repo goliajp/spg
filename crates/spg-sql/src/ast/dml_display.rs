@@ -82,7 +82,11 @@ impl fmt::Display for InsertStatement {
 impl fmt::Display for UpdateStatement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_with_clause(&self.ctes, f)?;
-        f.write_str("UPDATE ")?;
+        f.write_str(if self.mysql_ignore {
+            "UPDATE IGNORE "
+        } else {
+            "UPDATE "
+        })?;
         let alias = self.alias.as_deref();
         write_target(f, &self.table, self.table_qualified, self.only, alias)?;
         // `… FROM src` as written: the lowering leaves an unqualified name
@@ -110,7 +114,11 @@ impl fmt::Display for UpdateStatement {
 impl fmt::Display for DeleteStatement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_with_clause(&self.ctes, f)?;
-        f.write_str("DELETE FROM ")?;
+        f.write_str(if self.mysql_ignore {
+            "DELETE IGNORE FROM "
+        } else {
+            "DELETE FROM "
+        })?;
         let alias = self.alias.as_deref();
         write_target(f, &self.table, self.table_qualified, self.only, alias)?;
         write_where(f, self.where_.as_ref())?;

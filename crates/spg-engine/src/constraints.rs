@@ -249,11 +249,10 @@ enum InferPart {
 }
 
 /// 9.0.0 — does target element `elem` (resolved to `part`) name key part
-/// `i` of `idx`? The part must be the same column or the same expression,
-/// and a COLLATE or operator class written on the element must be the
-/// index part's own (measured on PG 18.6: `(lower(email) COLLATE "C")`
-/// matches no index declared without it; `(lower(email) text_ops)`
-/// matches one declared without a class, `text_ops` being the default).
+/// `i` of `idx`? The part must be the same column or the same expression, and a COLLATE or operator
+/// class written on the element must be the index part's own (measured on PG 18.6: `(lower(email)
+/// COLLATE "C")` matches no index declared without it; `(lower(email) text_ops)` matches one
+/// declared without a class, `text_ops` being the default).
 fn infer_part_matches(
     cat: &Catalog,
     idx: &spg_storage::Index,
@@ -540,10 +539,9 @@ pub(crate) enum ArbiterHit {
 
 /// 9.0.0 — the live row an expression-index arbiter conflicts with.
 ///
-/// Descends the index on the key's leading part when its B-tree can
-/// answer that, and otherwise reads the rows; either way every candidate's
-/// whole key is compared through `keyer`, and a row the index predicate
-/// rejects is not in the index.
+/// Descends the index on the key's leading part when its B-tree can answer that, and otherwise
+/// reads the rows; either way every candidate's whole key is compared through `keyer`, and a row
+/// the index predicate rejects is not in the index.
 pub(crate) fn index_arbiter_hit(
     catalog: &Catalog,
     table: &spg_storage::Table,
@@ -594,9 +592,8 @@ pub(crate) fn index_arbiter_hit(
     Ok(ArbiterHit::None)
 }
 
-/// Whether a hot index locator points at a row deleted in place, which an
-/// index-based existence check (an FK parent, ON CONFLICT) treats as absent;
-/// a cold locator is never tombstoned.
+/// Whether a hot index locator points at a row deleted in place, which an index-based existence
+/// check (an FK parent, ON CONFLICT) treats as absent; a cold locator is never tombstoned.
 fn locator_is_tombstoned(
     table: &spg_storage::Table,
     loc: &spg_storage::RowLocator,
@@ -606,9 +603,8 @@ fn locator_is_tombstoned(
 }
 
 /// 9.2.0 — transactions still running whose outcome decides a foreign-key
-/// check: they insert, delete or re-key a row the check found. The
-/// statement waits for them and runs again, as PostgreSQL waits on the
-/// row's lock. Empty when the check was decided.
+/// check: they insert, delete or re-key a row the check found. The statement waits for them and
+/// runs again, as PostgreSQL waits on the row's lock. Empty when the check was decided.
 #[derive(Debug, Default)]
 #[must_use]
 pub(crate) struct InFlight(pub(crate) Vec<u64>);
@@ -2888,6 +2884,8 @@ pub(crate) fn enforce_unique_updates(
     deferred: &[bool],
     mysql: bool,
     live: &spg_storage::snapshot::Snapshot,
+    // where the first conflicting row is, for a caller that skips it
+    conflict_at: Option<&core::cell::Cell<Option<usize>>>,
 ) -> Result<(), EngineError> {
     if planned.is_empty() {
         return Ok(());
@@ -2982,6 +2980,7 @@ pub(crate) fn enforce_unique_updates(
                         .collect()
                 })
                 .unwrap_or_default();
+            conflict_at.inspect(|c| c.set(Some(pos)));
             unique_violation(&conname, table_name, &names, &key, uc.is_primary_key, mysql)
         };
         // probe first, on whichever key column discriminates, as the insert
@@ -3044,6 +3043,7 @@ pub(crate) fn enforce_unique_updates(
                 .find(|(p, _)| *p == pos)
                 .and_then(|(_, v)| keyer.key_with(v, !mysql).ok())
                 .unwrap_or_default();
+            conflict_at.inspect(|c| c.set(Some(pos)));
             unique_violation(&idx.name, table_name, &key_names, &key, false, mysql)
         };
         // v7.39 (round 166, attack A3) — a plain unique index probes its

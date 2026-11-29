@@ -1386,11 +1386,10 @@ impl Engine {
         match caught {
             Ok(result) => result,
             Err(payload) => {
-                // The panic unwound past every `?`-return in the executor.
-                // `current_tx` is Some here (set by the caller); roll that tx
-                // back by discarding its shadow. A statement that panicked in
-                // autocommit before any shadow was opened simply has nothing
-                // to drop (`discard_tx_on_panic` is infallible).
+                // The panic unwound past every `?`-return in the executor. `current_tx` is Some
+                // here (set by the caller); roll that tx back by discarding its shadow. A statement
+                // that panicked in autocommit before any shadow was opened simply has nothing to
+                // drop (`discard_tx_on_panic` is infallible).
                 let tx_id = self.current_tx.unwrap_or(IMPLICIT_TX);
                 self.discard_tx_on_panic(tx_id);
                 Err(panic_payload_to_engine_error(payload.as_ref()))
@@ -1420,13 +1419,11 @@ impl Engine {
         self.execute_inner_with_cancel(sql, cancel)
     }
 
-    /// v7.38 Epic P (panic isolation) — Slice 2: prepared / extended-query
-    /// path wrapper. The extended-protocol path already holds a resolved
-    /// [`Statement`] (no re-parse), so it cannot reuse the `&str`-taking
-    /// [`Self::execute_inner_catching`]; instead it runs
-    /// [`Self::execute_stmt_with_cancel`] behind the SAME shared
-    /// [`Self::catch_stmt_panic`] firewall — identical rollback + error
-    /// semantics, zero duplicated policy.
+    /// v7.38 Epic P (panic isolation) — Slice 2: prepared / extended-query path wrapper. The
+    /// extended-protocol path already holds a resolved [`Statement`] (no re-parse), so it cannot
+    /// reuse the `&str`-taking [`Self::execute_inner_catching`]; instead it runs
+    /// [`Self::execute_stmt_with_cancel`] behind the SAME shared [`Self::catch_stmt_panic`]
+    /// firewall — identical rollback + error semantics, zero duplicated policy.
     #[cfg(feature = "std")]
     fn execute_stmt_catching(
         &mut self,
@@ -1897,6 +1894,7 @@ impl Engine {
         let publishes_warnings = !matches!(&stmt, Statement::ShowParameter(n)
             if n.eq_ignore_ascii_case("warnings")
                 || n.eq_ignore_ascii_case("count(*) warnings"));
+        let strict = self.relax_for_ignore(&stmt);
         let _div_zero = crate::mysql_div_zero::enter_for(self, &stmt);
         let _truncation = crate::mysql_truncation::enter_for(self, &stmt);
         if publishes_warnings {
@@ -1907,6 +1905,7 @@ impl Engine {
         let fills = crate::database_owner::fills_database(&stmt);
         let result =
             self.with_statement_triggers(fires, cancel, |e| e.dispatch_stmt_body(stmt, cancel));
+        self.restore_after_ignore(strict);
         if ddl && result.is_ok() {
             self.sync_member_oids();
         }

@@ -2470,10 +2470,9 @@ pub struct LikeOptions {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateTableStatement {
-    /// v7.39 (round 436) — `CREATE TEMPORARY TABLE`. The table lives in the
-    /// creating session's own namespace: it shadows a permanent table of the
-    /// same name, other sessions never see it, and it is dropped when the
-    /// session ends. A `bool` here lands in the struct's existing padding.
+    /// v7.39 (round 436) — `CREATE TEMPORARY TABLE`. The table lives in the creating session's own
+    /// namespace: it shadows a permanent table of the same name, other sessions never see it, and
+    /// it is dropped when the session ends. A `bool` here lands in the struct's existing padding.
     pub temporary: bool,
     /// `CREATE UNLOGGED TABLE`.
     pub unlogged: bool,
@@ -2481,9 +2480,8 @@ pub struct CreateTableStatement {
     /// 9.2.0 — where the name stands, for an error PostgreSQL points at it.
     pub name_token: SrcToken,
     /// 9.0.2 (C9) — the client WROTE a schema in front of the name. A
-    /// relation in `public` is keyed by its bare name, so without this a
-    /// written `public.x` was created in the first schema on the
-    /// `search_path` (sentori, measured on 9.0.1: `CREATE TABLE
+    /// relation in `public` is keyed by its bare name, so without this a written `public.x` was
+    /// created in the first schema on the `search_path` (sentori, measured on 9.0.1: `CREATE TABLE
     /// public.t2` under `search_path = sa, public` made `sa.t2`).
     pub name_qualified: bool,
     /// v7.39 — the `ENGINE=` a MySQL dump names. Consumed and discarded
@@ -2500,9 +2498,8 @@ pub struct CreateTableStatement {
     /// v7.39 (round 531) — the `LIKE` clauses in the column list, in
     /// the order written. Empty for a table that has none.
     pub like_specs: Vec<LikeSpec>,
-    /// v7.39 (round 645) — `CREATE TABLE c (…) INHERITS (p1, p2)`.
-    /// Empty for a table that inherits from nothing. Order matters:
-    /// the child takes each parent's columns in this order before its
+    /// v7.39 (round 645) — `CREATE TABLE c (…) INHERITS (p1, p2)`. Empty for a table that inherits
+    /// from nothing. Order matters: the child takes each parent's columns in this order before its
     /// own, and a parent's position here is its `pg_inherits.inhseqno`.
     pub inherits: Vec<String>,
     /// `IF NOT EXISTS` — engine returns `CommandOk` no-op when the
@@ -2512,17 +2509,15 @@ pub struct CreateTableStatement {
     /// constraints. Column-level `REFERENCES` (single-column inline
     /// form) is normalised into this vec at parse time so the engine sees one uniform list.
     pub foreign_keys: Vec<ForeignKeyConstraint>,
-    /// v7.9.18 — table-level constraints: `PRIMARY KEY (a, b)` and
-    /// `UNIQUE (a, b, ...)`. mailrs migration follow-up G1 + G6.
-    /// Engine resolves each into a BTree index named after the
-    /// constraint's leading column at CREATE TABLE time; INSERT
-    /// path enforces composite uniqueness via row scan on the leading column index.
+    /// v7.9.18 — table-level constraints: `PRIMARY KEY (a, b)` and `UNIQUE (a, b, ...)`. mailrs
+    /// migration follow-up G1 + G6. Engine resolves each into a BTree index named after the
+    /// constraint's leading column at CREATE TABLE time; INSERT path enforces composite uniqueness
+    /// via row scan on the leading column index.
     pub table_constraints: Vec<TableConstraint>,
-    /// v7.37.6-B(sentori Epic 2 P0)— `PARTITION BY <strategy>
-    /// (key_col)` declarative partition-parent suffix. `Some` ⇒
-    /// the engine creates a parent table whose own rows stay
-    /// empty and routes INSERT/SELECT through children. Mutually
-    /// exclusive with `partition_of` (parser enforces).
+    /// v7.37.6-B(sentori Epic 2 P0)— `PARTITION BY <strategy> (key_col)` declarative
+    /// partition-parent suffix. `Some` ⇒ the engine creates a parent table whose own rows stay
+    /// empty and routes INSERT/SELECT through children. Mutually exclusive with `partition_of`
+    /// (parser enforces).
     pub partition_by: Option<PartitionBySpec>,
     /// v7.37.6-B — `PARTITION OF <parent> { FOR VALUES FROM (a)
     /// TO (b) | DEFAULT }` child-table declaration. `Some` ⇒
@@ -3292,6 +3287,9 @@ pub struct UpdateStatement {
     /// clause (legacy CommandComplete path). Some = engine
     /// evaluates the projection over each mutated row and streams the result as a Rows QueryResult.
     pub returning: Option<Vec<SelectItem>>,
+    /// MySQL's `UPDATE IGNORE`: a row that would break a key is skipped
+    /// with a warning, and strict-mode errors are warnings.
+    pub mysql_ignore: bool,
 }
 
 /// `DELETE FROM <table> [WHERE cond]`. v4.4 — removes matched rows
@@ -3319,6 +3317,8 @@ pub struct DeleteStatement {
     /// The `USING` list and the WHERE as written, beside the EXISTS they were
     /// folded into, so names resolve in the written scope; boxed as above.
     pub using: Option<alloc::boxed::Box<UpdateFromSources>>,
+    /// MySQL's `DELETE IGNORE`, as [`UpdateStatement::mysql_ignore`].
+    pub mysql_ignore: bool,
 }
 
 /// v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ MERGE statement.

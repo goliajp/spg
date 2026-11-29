@@ -6329,9 +6329,8 @@ impl Parser {
             self.advance();
             return Err(self.err(alloc::format!("unexpected token {:?}", self.peek())));
         }
-        // Otherwise: assignment. `NEW.col` / `OLD.col` / `var`
-        // followed by `:=` and an expression; anything else is SQL, as
-        // in PG, whose parser then says where it is wrong (`RETRN 1`).
+        // Otherwise: assignment. `NEW.col` / `OLD.col` / `var` followed by `:=` and an expression;
+        // anything else is SQL, as in PG, whose parser then says where it is wrong (`RETRN 1`).
         let start = self.pos;
         // `advance` takes the tokens it reads, so the ones a target spans
         // are kept to be read again as SQL
@@ -6441,11 +6440,10 @@ impl Parser {
     ///       [ USING option = expr [, …] ]
     /// ```
     ///
-    /// The level is optional and defaults to EXCEPTION, which is what
-    /// makes `RAISE division_by_zero` and `RAISE SQLSTATE '22012'`
-    /// legal. SPG read a level word unconditionally and then demanded a
-    /// string, so every spelling but `RAISE <level> '…'` was a syntax
-    /// error (sentori, 8.0.4 CHANGELOG).
+    /// The level is optional and defaults to EXCEPTION, which is what makes `RAISE
+    /// division_by_zero` and `RAISE SQLSTATE '22012'` legal. SPG read a level word unconditionally
+    /// and then demanded a string, so every spelling but `RAISE <level> '…'` was a syntax error
+    /// (sentori, 8.0.4 CHANGELOG).
     fn parse_plpgsql_raise(&mut self) -> Result<PlPgSqlStmtKind, ParseError> {
         let level = match self.peek() {
             Token::Ident(s) | Token::QuotedIdent(s) => {
@@ -6675,10 +6673,9 @@ impl Parser {
     }
 
     fn parse_trigger_event(&mut self) -> Result<TriggerEvent, ParseError> {
-        // INSERT is a reserved Token; UPDATE / DELETE / TRUNCATE
-        // are ident-shaped (the parser keys off case-insensitive
-        // match — same shape used by the top-level Update / Delete
-        // dispatchers at parse_one_statement).
+        // INSERT is a reserved Token; UPDATE / DELETE / TRUNCATE are ident-shaped (the parser keys
+        // off case-insensitive match — same shape used by the top-level Update / Delete dispatchers
+        // at parse_one_statement).
         if matches!(self.peek(), Token::Insert) {
             self.advance();
             return Ok(TriggerEvent::Insert);
@@ -6702,16 +6699,13 @@ impl Parser {
         }
     }
 
-    /// v6.1.7 — `WAIT FOR WAL POSITION <pos> [WITH TIMEOUT <ms>]`.
-    /// All keywords after `WAIT` are bare idents in v6.1.x; no
-    /// lexer churn. Both `<pos>` and `<ms>` are positive integers that fit `u64`.
-    /// Parameter name in `SET <name>`. A GUC name may be dotted, but the
-    /// qualifier is a *namespace* the app owns (`app.user_id`,
-    /// `myapp.tenant` — the request-context / RLS pattern), NOT a schema
-    /// to discard. So parse the raw segments here instead of
-    /// `expect_ident_like`, which strips a leading `schema.` qualifier
-    /// and would collapse `SET app.foo` to just `foo`. Standard GUCs are
-    /// a single segment and round-trip unchanged.
+    /// v6.1.7 — `WAIT FOR WAL POSITION <pos> [WITH TIMEOUT <ms>]`. All keywords after `WAIT` are
+    /// bare idents in v6.1.x; no lexer churn. Both `<pos>` and `<ms>` are positive integers that
+    /// fit `u64`. Parameter name in `SET <name>`. A GUC name may be dotted, but the qualifier is a
+    /// *namespace* the app owns (`app.user_id`, `myapp.tenant` — the request-context / RLS
+    /// pattern), NOT a schema to discard. So parse the raw segments here instead of
+    /// `expect_ident_like`, which strips a leading `schema.` qualifier and would collapse `SET
+    /// app.foo` to just `foo`. Standard GUCs are a single segment and round-trip unchanged.
     fn parse_set_param_name(&mut self) -> Result<String, ParseError> {
         let mut parts: alloc::vec::Vec<String> = alloc::vec::Vec::new();
         loop {
@@ -6766,32 +6760,27 @@ impl Parser {
             // cpu_tuple_cost = 0.02`, `SET pg_trgm.similarity_threshold =
             // 0.7`. Only the quoted spelling parsed.
             Token::Numeric(n) => Ok(crate::ast::SetValue::Number(n)),
-            // v7.22 (mailrs round-13 gap 2) — PG boolean parameter
-            // spellings that lex as keyword tokens, not idents:
-            // `SET standard_conforming_strings = on` is in every
-            // pg_dump preamble (`off` already lexes as an ident).
-            // v7.39 (round 769, F31 tranche 5 #150) — `SET x TO DEFAULT`:
-            // DEFAULT lexes as its keyword token, so the ident arm above
-            // never saw it and the everyday reset form was a syntax error.
+            // v7.22 (mailrs round-13 gap 2) — PG boolean parameter spellings that lex as keyword
+            // tokens, not idents: `SET standard_conforming_strings = on` is in every pg_dump
+            // preamble (`off` already lexes as an ident). v7.39 (round 769, F31 tranche 5 #150) —
+            // `SET x TO DEFAULT`: DEFAULT lexes as its keyword token, so the ident arm above never
+            // saw it and the everyday reset form was a syntax error.
             Token::Default => Ok(crate::ast::SetValue::Default),
-            // v7.40.11 — MySQL 9.7.2 accepts `NULL` here for exactly one
-            // variable and rejects it with error 1231 for every other
-            // (both measured); PostgreSQL 18.6 rejects the token itself
-            // with `syntax error at or near "NULL"`. So the token is
-            // admitted only for a MySQL session and the per-variable decision is the executor's.
+            // v7.40.11 — MySQL 9.7.2 accepts `NULL` here for exactly one variable and rejects it
+            // with error 1231 for every other (both measured); PostgreSQL 18.6 rejects the token
+            // itself with `syntax error at or near "NULL"`. So the token is admitted only for a
+            // MySQL session and the per-variable decision is the executor's.
             Token::Null if self.mysql_dialect => Ok(crate::ast::SetValue::Null),
             Token::On => Ok(crate::ast::SetValue::Ident("on".to_string())),
             Token::True => Ok(crate::ast::SetValue::Ident("true".to_string())),
             Token::False => Ok(crate::ast::SetValue::Ident("false".to_string())),
-            // v7.14.0 — MySQL session/user variable RHS
-            // (e.g. `SET OLD_FOREIGN_KEY_CHECKS = @@FOREIGN_KEY_CHECKS`).
-            // Wrap as Ident so the SET handler can record it; the
-            // engine treats `@VAR` / `@@VAR` values as opaque strings.
+            // v7.14.0 — MySQL session/user variable RHS (e.g. `SET OLD_FOREIGN_KEY_CHECKS =
+            // @@FOREIGN_KEY_CHECKS`). Wrap as Ident so the SET handler can record it; the engine
+            // treats `@VAR` / `@@VAR` values as opaque strings.
             Token::SessionVar(s) => Ok(crate::ast::SetValue::Ident(s)),
-            // v7.14.0 — `SET sql_mode = 'NO_AUTO_VALUE_ON_ZERO,STRICT_TRANS_TABLES'`
-            // is the common MySQL preamble shape. Allow a `+` or
-            // `-` prefix on negative numerics for parity with PG
-            // (some param defaults are negative).
+            // v7.14.0 — `SET sql_mode = 'NO_AUTO_VALUE_ON_ZERO,STRICT_TRANS_TABLES'` is the common
+            // MySQL preamble shape. Allow a `+` or `-` prefix on negative numerics for parity with
+            // PG (some param defaults are negative).
             Token::Minus => match self.advance() {
                 Token::Integer(n) => Ok(crate::ast::SetValue::Number(alloc::format!("-{n}"))),
                 Token::Float(f) => Ok(crate::ast::SetValue::Number(alloc::format!("-{f}"))),
@@ -6806,17 +6795,14 @@ impl Parser {
         }
     }
 
-    /// v7.38 轴 4 — `[ISOLATION LEVEL …] [READ ONLY|WRITE]
-    /// [[NOT] DEFERRABLE]` modes after `SET TRANSACTION` or
-    /// `START TRANSACTION` / `BEGIN`. Returns the isolation level
-    /// (default `ReadCommitted` if no `ISOLATION LEVEL` clause was
-    /// present). Modes are comma-separated per PG; SPG also
-    /// accepts space-separated for tolerance. READ ONLY / WRITE
-    /// Parse the trailing `[ISOLATION LEVEL …] [READ ONLY|WRITE]
-    /// [[NOT] DEFERRABLE]` modes of BEGIN / START TRANSACTION / SET
-    /// TRANSACTION. Returns `Some(level)` only when an explicit `ISOLATION
-    /// LEVEL` clause was given, so a bare `BEGIN` / `BEGIN READ ONLY` keeps the
-    /// session default rather than forcing READ COMMITTED.
+    /// v7.38 轴 4 — `[ISOLATION LEVEL …] [READ ONLY|WRITE] [[NOT] DEFERRABLE]` modes after `SET
+    /// TRANSACTION` or `START TRANSACTION` / `BEGIN`. Returns the isolation level (default
+    /// `ReadCommitted` if no `ISOLATION LEVEL` clause was present). Modes are comma-separated per
+    /// PG; SPG also accepts space-separated for tolerance. READ ONLY / WRITE Parse the trailing
+    /// `[ISOLATION LEVEL …] [READ ONLY|WRITE] [[NOT] DEFERRABLE]` modes of BEGIN / START
+    /// TRANSACTION / SET TRANSACTION. Returns `Some(level)` only when an explicit `ISOLATION LEVEL`
+    /// clause was given, so a bare `BEGIN` / `BEGIN READ ONLY` keeps the session default rather
+    /// than forcing READ COMMITTED.
     fn parse_isolation_level_clauses(
         &mut self,
     ) -> Result<crate::ast::TransactionModes, ParseError> {
@@ -6970,18 +6956,16 @@ impl Parser {
         }
     }
 
-    /// `CREATE USER` body — name + WITH PASSWORD '<pw>' + optional
-    /// ROLE '<role>' (none when not written). All string slots accept
-    /// either a quoted ident or a quoted string literal.
-    /// `CREATE {USER|ROLE} name [WITH] [PASSWORD 'x'] [LOGIN|NOLOGIN]
-    /// [INHERIT|NOINHERIT] [SUPERUSER|NOSUPERUSER] [ROLE 'admin']`.
+    /// `CREATE USER` body — name + WITH PASSWORD '<pw>' + optional ROLE '<role>' (none when not
+    /// written). All string slots accept either a quoted ident or a quoted string literal. `CREATE
+    /// {USER|ROLE} name [WITH] [PASSWORD 'x'] [LOGIN|NOLOGIN] [INHERIT|NOINHERIT]
+    /// [SUPERUSER|NOSUPERUSER] [ROLE 'admin']`.
     ///
-    /// `is_user` = the statement said USER, which in PG means LOGIN by default.
-    /// The legacy SPG `ROLE 'readwrite'` clause (the coarse read/write/admin
-    /// wire role) still parses — it is a different axis from the PG attributes.
-    /// v7.39 (round 547) — is this ALTER ROLE / DATABASE one of the
-    /// SET forms? Peeks past the name (and an `IN DATABASE d`) for SET
-    /// or RESET, so the plain attribute forms keep their old path.
+    /// `is_user` = the statement said USER, which in PG means LOGIN by default. The legacy SPG
+    /// `ROLE 'readwrite'` clause (the coarse read/write/admin wire role) still parses — it is a
+    /// different axis from the PG attributes. v7.39 (round 547) — is this ALTER ROLE / DATABASE one
+    /// of the SET forms? Peeks past the name (and an `IN DATABASE d`) for SET or RESET, so the
+    /// plain attribute forms keep their old path.
     fn peeks_db_role_setting(&self) -> bool {
         let mut i = self.pos + 1; // past the object's name
         let word = |p: usize| -> Option<String> {
@@ -6999,9 +6983,8 @@ impl Parser {
 
     fn parse_db_role_setting(&mut self, is_database: bool) -> Result<Statement, ParseError> {
         use crate::ast::SetDbRoleSettingStatement;
-        // `ALTER ROLE ALL SET …` — ALL lexes as a KEYWORD, not an
-        // identifier, so the ordinary name reader refuses it. Same trap
-        // as TABLE / INDEX / FULL / DEFAULT before it.
+        // `ALTER ROLE ALL SET …` — ALL lexes as a KEYWORD, not an identifier, so the ordinary name
+        // reader refuses it. Same trap as TABLE / INDEX / FULL / DEFAULT before it.
         let name = if matches!(self.peek(), Token::All) {
             self.advance();
             String::from("all")
@@ -7385,9 +7368,8 @@ fn wrap_from_leaves(
                 wrap_from_leaves(el, names, make, refs);
             }
         }
-        // Compound variants the walk doesn't decompose: keep the
-        // pre-D.30 behavior — wrap the whole sub-expr if it touches
-        // a source table, so nothing regresses.
+        // Compound variants the walk doesn't decompose: keep the pre-D.30 behavior — wrap the whole
+        // sub-expr if it touches a source table, so nothing regresses.
         other => {
             if refs(other) {
                 let taken = core::mem::replace(other, Expr::Literal(Literal::Null));
@@ -7430,12 +7412,10 @@ fn expr_refs_tables(e: &Expr, names: &[String]) -> bool {
 }
 
 impl Parser {
-    /// v4.4 `UPDATE <table> SET col = expr [, col = expr]* [WHERE cond]`.
-    /// Caller already consumed the leading `UPDATE` ident.
-    /// v7.39 (round 420) — does a JOIN clause start here? Used to spot
-    /// MySQL's multi-table `UPDATE a JOIN b ON …` / `UPDATE a LEFT JOIN b …`
-    /// after the target name has been read. `JOIN` is a reserved token;
-    /// the qualifiers are bare idents.
+    /// v4.4 `UPDATE <table> SET col = expr [, col = expr]* [WHERE cond]`. Caller already consumed
+    /// the leading `UPDATE` ident. v7.39 (round 420) — does a JOIN clause start here? Used to spot
+    /// MySQL's multi-table `UPDATE a JOIN b ON …` / `UPDATE a LEFT JOIN b …` after the target name
+    /// has been read. `JOIN` is a reserved token; the qualifiers are bare idents.
     fn peek_is_update_join_start(&self) -> bool {
         match self.peek() {
             // JOIN and its qualifiers are reserved lexer tokens (the grammar
@@ -7467,12 +7447,10 @@ impl Parser {
         let mut assigns: Vec<(String, Expr)> = Vec::new();
         let mut settings: Vec<(String, Expr)> = Vec::new();
         loop {
-            // v7.39 (round 554) — a plain NAME here is a session
-            // setting, not a user variable. mysqldump writes the two in
-            // one statement — `SET @OLD_SQL_MODE=@@SQL_MODE,
-            // SQL_MODE='NO_AUTO_VALUE_ON_ZERO'` saves a value and
-            // changes it — and this refused the mixture outright, so no
-            // dump could be restored past its preamble.
+            // v7.39 (round 554) — a plain NAME here is a session setting, not a user variable.
+            // mysqldump writes the two in one statement — `SET @OLD_SQL_MODE=@@SQL_MODE,
+            // SQL_MODE='NO_AUTO_VALUE_ON_ZERO'` saves a value and changes it — and this refused the
+            // mixture outright, so no dump could be restored past its preamble.
             if let Token::Ident(name) | Token::QuotedIdent(name) = self.peek().clone() {
                 self.advance();
                 if !matches!(self.peek(), Token::Eq | Token::ColonEq) {
@@ -7521,13 +7499,12 @@ impl Parser {
     }
 
     fn parse_update_after_keyword(&mut self) -> Result<Statement, ParseError> {
-        // v7.39 (round 646) — `UPDATE ONLY t SET …`. Read as a table
-        // NAMED `only` until now, which failed on `relation "only" does
-        // not exist`. The lookahead is what keeps a table actually
-        // called `only` working: the keyword is only a keyword when a
-        // TABLE NAME follows it — and `SET` arrives as an identifier
-        // here, so `UPDATE only SET a = 2` would otherwise take `SET`
-        // for the table and die on the `=`. Measured by the pin.
+        let mysql_ignore = self.mysql_dml_modifiers(&["low_priority", "ignore"]);
+        // v7.39 (round 646) — `UPDATE ONLY t SET …`. Read as a table NAMED `only` until now, which
+        // failed on `relation "only" does not exist`. The lookahead is what keeps a table actually
+        // called `only` working: the keyword is only a keyword when a TABLE NAME follows it — and
+        // `SET` arrives as an identifier here, so `UPDATE only SET a = 2` would otherwise take
+        // `SET` for the table and die on the `=`. Measured by the pin.
         let only = matches!(self.peek(), Token::Ident(s) | Token::QuotedIdent(s)
             if s.eq_ignore_ascii_case("only"))
             && matches!(
@@ -7538,12 +7515,10 @@ impl Parser {
             self.advance();
         }
         let (table, table_qualified) = self.expect_relation_ref()?;
-        // v7.39 (round 241) — `UPDATE t [AS] alias SET …`. PG allows the
-        // bare spelling; a bare identifier that is the SET keyword itself
-        // is the clause, not an alias.
-        // v7.39 (round 420) — nor is a bare join qualifier (`LEFT` / `INNER`
-        // / …) an alias: `UPDATE a LEFT JOIN b …` starts the MySQL
-        // multi-table form, and swallowing `LEFT` as `a`'s alias made the
+        // v7.39 (round 241) — `UPDATE t [AS] alias SET …`. PG allows the bare spelling; a bare
+        // identifier that is the SET keyword itself is the clause, not an alias. v7.39 (round 420)
+        // — nor is a bare join qualifier (`LEFT` / `INNER` / …) an alias: `UPDATE a LEFT JOIN b …`
+        // starts the MySQL multi-table form, and swallowing `LEFT` as `a`'s alias made the
         // following JOIN a syntax error.
         let starts_join = self.mysql_dialect && self.peek_is_update_join_start();
         let alias = if matches!(self.peek(), Token::As) {
@@ -7994,7 +7969,29 @@ impl Parser {
             where_,
             order_limit: update_order_limit,
             returning,
+            mysql_ignore,
         }))
+    }
+
+    /// MySQL's modifiers between UPDATE / DELETE and the table, each a
+    /// modifier only when another name or FROM follows it (a table may be
+    /// named `ignore`); whether IGNORE was among them.
+    #[inline(never)]
+    fn mysql_dml_modifiers(&mut self, words: &[&str]) -> bool {
+        let mut ignore = false;
+        while self.mysql_dialect
+            && let Token::Ident(w) = self.peek()
+            && let Some(word) = words.iter().find(|m| w.eq_ignore_ascii_case(m))
+            && matches!(
+                self.tokens.get(self.pos + 1),
+                Some(Token::From | Token::Ident(_) | Token::QuotedIdent(_))
+            )
+            && !matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(n)) if n.eq_ignore_ascii_case("set"))
+        {
+            ignore |= *word == "ignore";
+            self.advance();
+        }
+        ignore
     }
 
     /// v7.39 (round 432) — MySQL's `[ORDER BY …] [LIMIT n]` tail on a DML
@@ -8047,6 +8044,7 @@ impl Parser {
 
     /// v4.4 `DELETE FROM <table> [WHERE cond]`. Caller already consumed the leading `DELETE` ident.
     fn parse_delete_after_keyword(&mut self) -> Result<Statement, ParseError> {
+        let mysql_ignore = self.mysql_dml_modifiers(&["low_priority", "quick", "ignore"]);
         // v7.39 (round 421) — MySQL's multi-table DELETE names its target(s)
         // BEFORE the FROM: `DELETE a FROM a JOIN b ON …`. (`DELETE FROM a
         // USING a, b WHERE …` — the third MySQL spelling — needs no special
@@ -8288,6 +8286,7 @@ impl Parser {
             order_limit: delete_order_limit,
             returning,
             using,
+            mysql_ignore,
         }))
     }
 

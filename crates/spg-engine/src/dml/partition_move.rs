@@ -232,6 +232,7 @@ impl Engine {
             order_limit: None,
             returning: Some(own.chain(read).collect()),
             using: stmt.from_sources.clone(),
+            mysql_ignore: stmt.mysql_ignore,
         };
         let QueryResult::Rows { columns, rows } = self.exec_delete_cancel(&del, cancel)? else {
             return Ok(None);

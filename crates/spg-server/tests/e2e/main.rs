@@ -554,6 +554,7 @@ mod e2e_mysqlwire_fk_errors_920;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_handshake;
+mod e2e_mysqlwire_ignore_920;
 mod e2e_mysqlwire_messages_v7400;
 #[allow(
     clippy::cast_lossless,

@@ -701,12 +701,14 @@ impl Engine {
     /// Whichever check the rows break, in PostgreSQL's words.
     fn check_update_plan(
         &mut self,
-        table_name: &str,
-        qualified: bool,
+        (table_name, qualified): (&str, bool),
         schema_cols: &[ColumnSchema],
         planned: &mut Vec<(usize, Vec<Value<'static>>)>,
         sess: &crate::eval::DmlSession,
         view_check: Option<&ViewCheck>,
+        // the order MySQL's ORDER BY writes the rows in, which decides the
+        // first to meet a duplicate key; position order otherwise
+        order: Option<&[usize]>,
     ) -> Result<Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>, EngineError> {
         // v7.37.7(sentori Epic 3 P1)— recompute stored generated columns against each post-UPDATE
         // candidate row, BEFORE FK / CHECK / trigger passes so guards reason about the computed
@@ -725,6 +727,9 @@ impl Engine {
             for ((_pos, new_vals), recomputed) in planned.iter_mut().zip(staged) {
                 *new_vals = recomputed;
             }
+        }
+        if crate::mysql_ignore::ignoring() {
+            self.skip_rows_that_break_keys((table_name, qualified), planned, order)?;
         }
         // v7.6.6 — capture pre-update row values for the FK enforcement passes below. `planned`
         // carries new values only; pair them with the old row.
@@ -788,11 +793,12 @@ impl Engine {
             enforce_unique_updates(
                 self.active_catalog(),
                 &key,
-                planned,
+                &crate::mysql_ignore::in_order(planned, order),
                 &changed_cols,
                 &deferred,
                 self.sess().speaks_mysql,
                 &self.check_snapshot(),
+                None,
             )?;
             // v7.39 (round 210) — EXCLUDE constraints on the post-update rows;
             // each updated row's pre-image is excluded from the scan.
@@ -1314,17 +1320,13 @@ impl Engine {
         // new_values) tuples first and apply them afterwards so the WHERE/RHS evaluation reads the
         // original row state — matches PG semantics (UPDATE doesn't see its own writes).
         //
-        // v7.20 P4 — index seek: a single-column equality WHERE
-        // on an indexed column narrows the walk from
-        // O(table.rows()) to O(matches). The full WHERE still
-        // re-evaluates per candidate (the seek may be an
-        // over-approximation under AND-composites), so semantics
-        // are unchanged. profile: the bench's `UPDATE … WHERE
-        // id = $1` on a 5 000-row table was a ~1.3 ms full scan
-        // per statement; with the seek it's ~2 µs.
-        // v7.39 (round 490) — taken BEFORE the seek: the seek now drops
-        // versions this snapshot cannot see, and the loop below skips on
-        // exactly the same test, so the two must agree.
+        // v7.20 P4 — index seek: a single-column equality WHERE on an indexed column narrows the
+        // walk from O(table.rows()) to O(matches). The full WHERE still re-evaluates per candidate
+        // (the seek may be an over-approximation under AND-composites), so semantics are unchanged.
+        // profile: the bench's `UPDATE … WHERE id = $1` on a 5 000-row table was a ~1.3 ms full
+        // scan per statement; with the seek it's ~2 µs. v7.39 (round 490) — taken BEFORE the seek:
+        // the seek now drops versions this snapshot cannot see, and the loop below skips on exactly
+        // the same test, so the two must agree.
         let scan_snapshot = self.current_snapshot();
         let seek_positions: Option<Vec<usize>> = stmt.where_.as_ref().and_then(|w| {
             try_index_seek_positions(
@@ -1373,9 +1375,8 @@ impl Engine {
                 row
             };
             if let Some(w) = &stmt.where_ {
-                // v7.31 (round-28) — correlated subqueries in the
-                // UPDATE WHERE bind to the candidate row, like the
-                // SELECT path; plain predicates keep the cheap interpreter.
+                // v7.31 (round-28) — correlated subqueries in the UPDATE WHERE bind to the
+                // candidate row, like the SELECT path; plain predicates keep the cheap interpreter.
                 let cond = if expr_has_subquery(w) {
                     self.eval_expr_with_correlated(w, where_row, &ctx, cancel, None)?
                 } else {
@@ -1416,11 +1417,9 @@ impl Engine {
                     new_vals[*pos] = v;
                     continue;
                 }
-                // v7.31 (round-28) — correlated scalar subquery in
-                // SET (`SET c = (SELECT … WHERE x = target.col)`)
-                // binds the target row as its outer context. The
-                // non-correlated case was materialised up front by
-                // resolve_expr_subqueries at the UPDATE entry.
+                // v7.31 (round-28) — correlated scalar subquery in SET (`SET c = (SELECT … WHERE x
+                // = target.col)`) binds the target row as its outer context. The non-correlated
+                // case was materialised up front by resolve_expr_subqueries at the UPDATE entry.
                 let v = if expr_has_subquery(expr) {
                     self.eval_expr_with_correlated(expr, set_row, ctx, cancel, None)?
                 } else {
@@ -1471,12 +1470,11 @@ impl Engine {
             }
             planned.push((i, new_vals));
         }
-        // v7.39 (round 413) — MySQL `UPDATE … ORDER BY … LIMIT n`. Sort the
-        // matched rows by the ORDER BY keys (evaluated on the pre-image row),
-        // truncate to the LIMIT, then restore position order so the FK /
-        // trigger / apply passes below see the ascending-row invariant.
-        // UPDATE's ctx above does not thread the engine (a long-standing site,
-        // not touched here), so read the dialect straight off the session.
+        // v7.39 (round 413) — MySQL `UPDATE … ORDER BY … LIMIT n`. Sort the matched rows by the
+        // ORDER BY keys (evaluated on the pre-image row), truncate to the LIMIT, then restore
+        // position order so the FK / trigger / apply passes below see the ascending-row invariant.
+        // UPDATE's ctx above does not thread the engine (a long-standing site, not touched here),
+        // so read the dialect straight off the session.
         if self.sess().speaks_mysql
             && let Some(ol) = stmt.order_limit.as_deref()
         {
@@ -1520,6 +1518,9 @@ impl Engine {
         // planned must stay position-sorted: downstream passes
         // (FK pairing, trigger walks, the apply loop) iterate it
         // assuming ascending row order, which the full-scan path guaranteed implicitly.
+        let order: Option<Vec<usize>> = (stmt.order_limit.as_deref())
+            .filter(|ol| self.sess().speaks_mysql && !ol.order_by.is_empty())
+            .map(|_| planned.iter().map(|(p, _)| *p).collect());
         planned.sort_by_key(|(i, _)| *i);
         // 9.2.0 — a run after a wait keeps only the rows its first run
         // matched, at their newest version (`epq`).
@@ -1541,37 +1542,33 @@ impl Engine {
         let target = (stmt.table.as_str(), stmt.table_qualified);
         planned = self.before_update_rows(target, (schema_cols, &set), cfg, planned, mysql)?;
         let plan_with_old = self.check_update_plan(
-            &stmt.table,
-            stmt.table_qualified,
+            (&stmt.table, stmt.table_qualified),
             schema_cols,
             &mut planned,
             &sess,
             view_check.as_ref(),
+            order.as_deref(),
         )?;
         // 9.2.0 — released before the table is written. The copy shares
-        // every table with the catalog it came from, so while it lived the
-        // write below found the table shared and copied all of it — schema
-        // and every index — to write one row (sentori's ingest: two of its
-        // three UPDATEs did this, 1.8% of the transaction).
+        // every table with the catalog it came from, so while it lived the write below found the
+        // table shared and copied all of it — schema and every index — to write one row (sentori's
+        // ingest: two of its three UPDATEs did this, 1.8% of the transaction).
         drop(cat_for_ctx);
-        // v7.37.15 (Phase C.3, step 4b) — read the in-place kill switch
-        // and the writer version BEFORE the table mut borrow. When on,
-        // UPDATE tombstones the old row version (xmax = v) and appends
-        // the new version (xmin = v) instead of an in-place replace; the
-        // now-uniformly-gated readers hide the old version and show the
-        // new one, vacuum reclaims the old later. Default OFF → legacy
-        // in-place update_row, byte-for-byte unchanged.
+        // v7.37.15 (Phase C.3, step 4b) — read the in-place kill switch and the writer version
+        // BEFORE the table mut borrow. When on, UPDATE tombstones the old row version (xmax = v)
+        // and appends the new version (xmin = v) instead of an in-place replace; the
+        // now-uniformly-gated readers hide the old version and show the new one, vacuum reclaims
+        // the old later. Default OFF → legacy in-place update_row, byte-for-byte unchanged.
         let inplace = self.mvcc_inplace();
         let v = self.writer_version_for_current_stmt();
         // v7.39 (round 426) — read the dialect BEFORE the table mut-borrow
         // opens; the affected-count rule below needs it.
         let mysql_changed_count = self.sess().speaks_mysql;
         // 7.38.1 S2.1 (MATRIX #20) — tuple locks on the UPDATE targets
-        // BEFORE anything mutates. PG's RC serialises same-row writers
-        // here; a conflict surfaces as LockWouldBlock and the server
-        // retries outside the engine guard, so no partial apply ever
-        // happens. Skip-gate: an autocommit writer with an empty lock
-        // table has nobody to conflict with — zero cost on the uncontended hot path.
+        // BEFORE anything mutates. PG's RC serialises same-row writers here; a conflict surfaces as
+        // LockWouldBlock and the server retries outside the engine guard, so no partial apply ever
+        // happens. Skip-gate: an autocommit writer with an empty lock table has nobody to conflict
+        // with — zero cost on the uncontended hot path.
         let dml_in_tx = self
             .current_tx
             .is_some_and(|tx| self.tx_catalogs.contains_key(&tx));
@@ -1750,12 +1747,11 @@ impl Engine {
         } else {
             Vec::new()
         };
-        // v7.39 (round 426) — MySQL reports rows CHANGED, not rows matched:
-        // `UPDATE t SET v = v` over three rows answers `Rows matched: 3
-        // Changed: 0`, and ROW_COUNT() reads the 0. PG's UPDATE tag counts
-        // every matched row (each gets a new row version), so this is
-        // dialect-gated. The comparison is against the pre-image the apply
-        // loop already carries — no extra read.
+        // v7.39 (round 426) — MySQL reports rows CHANGED, not rows matched: `UPDATE t SET v = v`
+        // over three rows answers `Rows matched: 3 Changed: 0`, and ROW_COUNT() reads the 0. PG's
+        // UPDATE tag counts every matched row (each gets a new row version), so this is
+        // dialect-gated. The comparison is against the pre-image the apply loop already carries —
+        // no extra read.
         let written = applied_after_before.len();
         let affected = if mysql_changed_count {
             applied_after_before
@@ -1765,12 +1761,10 @@ impl Engine {
         } else {
             applied_after_before.len()
         };
-        // Apply, then fire AFTER triggers per row. AFTER runs read-
-        // only against the freshly-written row; v7.12.4-shape
-        // assignment errors with a clear message.
-        // v7.37.17 (Phase E4 fix) — collect (old, new) RowId pairs for
-        // the in-place UPDATEs so the RC rebase keeps each UPDATE's
-        // tombstone+insert atomic under write-write conflicts.
+        // Apply, then fire AFTER triggers per row. AFTER runs read- only against the
+        // freshly-written row; v7.12.4-shape assignment errors with a clear message. v7.37.17
+        // (Phase E4 fix) — collect (old, new) RowId pairs for the in-place UPDATEs so the RC rebase
+        // keeps each UPDATE's tombstone+insert atomic under write-write conflicts.
         let mut update_rid_pairs: Vec<(
             spg_storage::row_header::RowId,
             spg_storage::row_header::RowId,
@@ -1843,13 +1837,11 @@ impl Engine {
         }
         self.queue_raised(raised_notices);
         self.execute_deferred_trigger_stmts(deferred_embedded, cancel)?;
-        // v6.2.1 — auto-analyze modified-row tracking for UPDATE.
-        // This connection's slot, not the engine-wide predicate: with a
-        // shared engine the global one is true while ANY connection has a
-        // transaction open, and an autocommit write then went uncounted.
-        // The table never crosses the analyze threshold, its statistics
-        // stay stale, and the planner keeps choosing from them — measured
-        // in round 796, 200 autocommit inserts counted as none.
+        // v6.2.1 — auto-analyze modified-row tracking for UPDATE. This connection's slot, not the
+        // engine-wide predicate: with a shared engine the global one is true while ANY connection
+        // has a transaction open, and an autocommit write then went uncounted. The table never
+        // crosses the analyze threshold, its statistics stay stale, and the planner keeps choosing
+        // from them — measured in round 796, 200 autocommit inserts counted as none.
         if self.catalog_change_is_committed() && affected > 0 {
             self.count_modified_rows(&stmt.table, affected as u64);
         }
@@ -1888,10 +1880,9 @@ impl Engine {
     /// positions then delegates to `Table::delete_rows` (single index rebuild for the batch).
     /// v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ `MERGE` execution.
     ///
-    /// Pass 1 evaluates ON over a combined `(target, source)` schema for
-    /// every pair and plans `(deletes, updates, inserts)` from the first
-    /// WHEN clause that fits; pass 2 applies them in that order, deletes
-    /// by descending index, against the target's rows.
+    /// Pass 1 evaluates ON over a combined `(target, source)` schema for every pair and plans
+    /// `(deletes, updates, inserts)` from the first WHEN clause that fits; pass 2 applies them in
+    /// that order, deletes by descending index, against the target's rows.
     ///
     /// v7.17 simplifications (documented limitations):
     ///   * No triggers / WAL plumbing (MVP); MERGE rows don't fire
@@ -1913,13 +1904,11 @@ impl Engine {
         let rewritten = self.assign_merge(stmt)?;
         let stmt = rewritten.as_ref().unwrap_or(stmt);
         self.check_published_merge(stmt)?;
-        // v7.39 (round 148, PG17) — MERGE INTO an auto-updatable view rewrites
-        // to the base table: column names map view → base (qualified by the
-        // view's alias), the view's WHERE narrows which target rows the merge
-        // can see, and a positional INSERT follows the VIEW's column order.
-        // v7.39 (round 267) — as above; MERGE reports the verb of its
-        // FIRST WHEN clause (measured on PG 18.4) and names MERGE in the
-        // HINT instead of offering a rewrite rule.
+        // v7.39 (round 148, PG17) — MERGE INTO an auto-updatable view rewrites to the base table:
+        // column names map view → base (qualified by the view's alias), the view's WHERE narrows
+        // which target rows the merge can see, and a positional INSERT follows the VIEW's column
+        // order. v7.39 (round 267) — as above; MERGE reports the verb of its FIRST WHEN clause
+        // (measured on PG 18.4) and names MERGE in the HINT instead of offering a rewrite rule.
         if let Err(reason) = view_redirect_checked(self.active_catalog(), &stmt.target) {
             if self.active_catalog().has_view(&stmt.target) {
                 let verb = stmt
@@ -2561,7 +2550,14 @@ impl Engine {
         // the BEFORE triggers left; the view's WITH CHECK OPTION ran above
         if !updates.is_empty() {
             let cols = target_cols.clone();
-            self.check_update_plan(&stmt.target, false, &cols, &mut updates, &merge_sess, None)?;
+            self.check_update_plan(
+                (&stmt.target, false),
+                &cols,
+                &mut updates,
+                &merge_sess,
+                None,
+                None,
+            )?;
         }
         if !before_delete_trg.is_empty() || !after_delete_trg.is_empty() {
             let cols = target_cols.clone();
@@ -3478,6 +3474,9 @@ impl Engine {
             // what the triggers ran happens before the keys are checked
             let ran = core::mem::take(&mut deferred_embedded);
             self.execute_deferred_trigger_stmts(ran, CancelToken::none())?;
+        }
+        if crate::mysql_ignore::ignoring() && to_delete_rows.len() == positions.len() {
+            self.keep_referenced_rows(&stmt.table, &mut positions, &mut to_delete_rows)?;
         }
         let mut sources =
             source_rows::SourceRows::of(stmt.using.as_deref(), &[], stmt.returning.as_ref());
@@ -4622,12 +4621,12 @@ impl Engine {
             let sess = self.dml_session();
             let check = view_check.as_ref();
             self.check_update_plan(
-                &stmt.table,
-                stmt.table_qualified,
+                (&stmt.table, stmt.table_qualified),
                 column_meta,
                 &mut planned,
                 &sess,
                 check,
+                None,
             )?;
             for ((_, new_vals, _), (_, checked)) in pending_updates.iter_mut().zip(planned) {
                 *new_vals = checked;
