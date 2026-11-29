@@ -64,7 +64,7 @@ impl Parser {
         if !named {
             return Ok(None);
         }
-        Ok(Some(self.expect_ident_like()?))
+        Ok(Some(self.written_ident()?))
     }
 
     /// An `ASC` or `DESC` after a key part, consumed; whether it was `DESC`.

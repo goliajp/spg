@@ -16,11 +16,10 @@
 //! v7.17.0 Phase 3.P0-70 — MySQL wire-protocol compatibility shim
 //! (foundation: HandshakeV10 + HandshakeResponse41 packet framing).
 //!
-//! Opt-in: set `SPG_MYSQLWIRE_ADDR=127.0.0.1:3307` (or any
-//! host:port) and the server starts a third TCP listener (after
-//! native + pgwire) that talks the MySQL `Protocol::HandshakeV10`
-//! handshake. Goal of the full Segment G is "mysql CLI / DBeaver
-//! / MySQL Workbench / sqlx-mysql can connect against the same Engine instance".
+//! Opt-in: set `SPG_MYSQLWIRE_ADDR=127.0.0.1:3307` (or any host:port) and the server starts a third
+//! TCP listener (after native + pgwire) that talks the MySQL `Protocol::HandshakeV10` handshake.
+//! Goal of the full Segment G is "mysql CLI / DBeaver / MySQL Workbench / sqlx-mysql can connect
+//! against the same Engine instance".
 //!
 //! Packet framing is fixed (every MySQL packet on the wire):
 //!   bytes 0..3 — payload length, little-endian u24
@@ -73,9 +72,8 @@ pub(crate) const CLIENT_CONNECT_ATTRS: u32 = 0x0010_0000;
 pub(crate) const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x0020_0000;
 /// CLIENT_DEPRECATE_EOF — replace EOF packets with OK packets.
 pub(crate) const CLIENT_DEPRECATE_EOF: u32 = 0x0100_0000;
-/// v7.17.0 Phase 3.P0-77 — CLIENT_SSL. Advertised in the
-/// greeting so any MySQL client that supports the
-/// `Protocol::SSLRequest` mid-handshake upgrade can opt in.
+/// v7.17.0 Phase 3.P0-77 — CLIENT_SSL. Advertised in the greeting so any MySQL client that supports
+/// the `Protocol::SSLRequest` mid-handshake upgrade can opt in.
 pub(crate) const CLIENT_SSL: u32 = 0x0000_0800;
 
 /// Server-advertised capability mask for P0-70. Each follow-on
@@ -114,21 +112,18 @@ const CHARSET_UTF8MB4: u8 = 0xff;
 
 /// SERVER_STATUS_AUTOCOMMIT (we always run autocommit until BEGIN is wired in a later P0).
 const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002;
-/// v7.39 (round 316, V37) — set from `BEGIN` until the COMMIT or
-/// ROLLBACK that closes the block. Measured against MariaDB 11: the bit
-/// rides on the BEGIN's own OK packet, on every OK inside the block, on
-/// a result set's terminating packet, and on COM_PING — every packet
-/// that carries status flags reports the CURRENT state. Clients that
-/// probe "is this pooled connection clean?" read exactly this.
+/// v7.39 (round 316, V37) — set from `BEGIN` until the COMMIT or ROLLBACK that closes the block.
+/// Measured against MariaDB 11: the bit rides on the BEGIN's own OK packet, on every OK inside the
+/// block, on a result set's terminating packet, and on COM_PING — every packet that carries status
+/// flags reports the CURRENT state. Clients that probe "is this pooled connection clean?" read
+/// exactly this.
 const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
 
-/// The status flags to report right now: the transaction bit from this
-/// connection's slot, `AUTOCOMMIT` from the session's own setting.
-/// v7.39 (round 331, V50) — with autocommit off MySQL runs inside an
-/// implicit transaction: the first statement after a COMMIT / ROLLBACK
-/// opens one, and nothing is durable until the client says so. Measured
-/// on MariaDB 11: the session sees its own write, ROLLBACK discards it,
-/// and a disconnect without COMMIT loses it.
+/// The status flags to report right now: the transaction bit from this connection's slot,
+/// `AUTOCOMMIT` from the session's own setting. v7.39 (round 331, V50) — with autocommit off MySQL
+/// runs inside an implicit transaction: the first statement after a COMMIT / ROLLBACK opens one,
+/// and nothing is durable until the client says so. Measured on MariaDB 11: the session sees its
+/// own write, ROLLBACK discards it, and a disconnect without COMMIT loses it.
 ///
 /// 9.2.0 — the log sees this BEGIN like any other: held until the
 /// transaction writes, then written in front of it. Unmarked, the
@@ -1218,6 +1213,10 @@ fn mysql_error_parts_inner(
         // and SQLSTATE that go with those words.
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Duplicate column name ") => {
             (1060, "42S21", m.clone())
+        }
+        // MySQL 9.7: `ERROR 1061 (42000) Duplicate key name 'ka'`
+        spg_engine::EngineError::Unsupported(m) if m.starts_with("Duplicate key name ") => {
+            (1061, "42000", m.clone())
         }
         // v7.39.2 — an INSERT whose value count does not match its column
         // count. MySQL 9.7.2: `ERROR 1136 (21S01) Column count doesn't

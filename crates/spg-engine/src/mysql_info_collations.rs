@@ -1,14 +1,19 @@
 //! The columns of MySQL's `information_schema` that compare without
-//! regard to case: MySQL 9.7 gives them `utf8mb3_tolower_ci` (names of
-//! constraints, columns and indexes) or `utf8mb3_general_ci` (words such
-//! as IS_NULLABLE), so `WHERE column_name = 'ID'` finds `id` and ORDER BY
-//! sorts `fk1` before `PRIMARY`. Its other text columns (table and schema
-//! names among them) are `utf8mb3_bin`.
+//! regard to case. SPG reports `lower_case_table_names = 1`, and under it
+//! MySQL 9.7 gives the names of schemas, tables, constraints, columns and
+//! indexes `utf8mb3_tolower_ci` and words such as IS_NULLABLE
+//! `utf8mb3_general_ci`: `WHERE column_name = 'ID'` finds `id`,
+//! `WHERE table_name = 'P'` finds `p`, and ORDER BY sorts `fk1` before
+//! `PRIMARY`.
 
 /// Each view SPG answers, and its case-insensitive columns (read from
-/// MySQL 9.7's own `information_schema.columns`).
+/// `information_schema.columns` of a MySQL 9.7 started with
+/// `--lower-case-table-names=1`).
 const FOLDED: &[(&str, &[&str])] = &[
-    ("check_constraints", &["constraint_name"]),
+    (
+        "check_constraints",
+        &["constraint_catalog", "constraint_schema", "constraint_name"],
+    ),
     (
         "column_privileges",
         &[
@@ -24,6 +29,9 @@ const FOLDED: &[(&str, &[&str])] = &[
     (
         "columns",
         &[
+            "table_catalog",
+            "table_schema",
+            "table_name",
             "column_name",
             "is_nullable",
             "character_set_name",
@@ -34,11 +42,31 @@ const FOLDED: &[(&str, &[&str])] = &[
     ),
     (
         "key_column_usage",
-        &["constraint_name", "column_name", "referenced_column_name"],
+        &[
+            "constraint_catalog",
+            "constraint_schema",
+            "constraint_name",
+            "table_catalog",
+            "table_schema",
+            "table_name",
+            "column_name",
+            "referenced_table_schema",
+            "referenced_table_name",
+            "referenced_column_name",
+        ],
     ),
     (
         "referential_constraints",
-        &["constraint_name", "unique_constraint_name"],
+        &[
+            "constraint_catalog",
+            "constraint_schema",
+            "constraint_name",
+            "unique_constraint_catalog",
+            "unique_constraint_schema",
+            "unique_constraint_name",
+            "table_name",
+            "referenced_table_name",
+        ],
     ),
     (
         "role_column_grants",
@@ -66,6 +94,8 @@ const FOLDED: &[(&str, &[&str])] = &[
         "routines",
         &[
             "specific_name",
+            "routine_catalog",
+            "routine_schema",
             "routine_name",
             "character_set_name",
             "collation_name",
@@ -79,11 +109,20 @@ const FOLDED: &[(&str, &[&str])] = &[
     ),
     (
         "schemata",
-        &["default_character_set_name", "default_collation_name"],
+        &[
+            "catalog_name",
+            "schema_name",
+            "default_character_set_name",
+            "default_collation_name",
+        ],
     ),
     (
         "statistics",
         &[
+            "table_catalog",
+            "table_schema",
+            "table_name",
+            "index_schema",
             "index_name",
             "column_name",
             "collation",
@@ -92,7 +131,16 @@ const FOLDED: &[(&str, &[&str])] = &[
             "is_visible",
         ],
     ),
-    ("table_constraints", &["constraint_name"]),
+    (
+        "table_constraints",
+        &[
+            "constraint_catalog",
+            "constraint_schema",
+            "constraint_name",
+            "table_schema",
+            "table_name",
+        ],
+    ),
     (
         "table_privileges",
         &[
@@ -107,6 +155,9 @@ const FOLDED: &[(&str, &[&str])] = &[
     (
         "tables",
         &[
+            "table_catalog",
+            "table_schema",
+            "table_name",
             "engine",
             "table_collation",
             "create_options",
@@ -116,7 +167,12 @@ const FOLDED: &[(&str, &[&str])] = &[
     (
         "triggers",
         &[
+            "trigger_catalog",
+            "trigger_schema",
             "trigger_name",
+            "event_object_catalog",
+            "event_object_schema",
+            "event_object_table",
             "action_orientation",
             "action_reference_old_row",
             "action_reference_new_row",
@@ -125,7 +181,16 @@ const FOLDED: &[(&str, &[&str])] = &[
             "database_collation",
         ],
     ),
-    ("views", &["character_set_client", "collation_connection"]),
+    (
+        "views",
+        &[
+            "table_catalog",
+            "table_schema",
+            "table_name",
+            "character_set_client",
+            "collation_connection",
+        ],
+    ),
 ];
 
 /// Whether column `column` of the view materialised as `view`

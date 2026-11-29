@@ -1,9 +1,9 @@
 //! 9.2.0 — the columns of MySQL's `information_schema` that MySQL 9.7
 //! compares without regard to case (`utf8mb3_tolower_ci` names,
-//! `utf8mb3_general_ci` words) do so in SPG too, in WHERE and in ORDER BY;
-//! table and schema names stay case-sensitive (`utf8mb3_bin`). SPG
-//! compared every column by its bytes, so `WHERE column_name = 'ID'`
-//! missed `id`.
+//! `utf8mb3_general_ci` words) do so in SPG too, in WHERE and in ORDER BY,
+//! table and schema names among them under the `lower_case_table_names = 1`
+//! SPG reports. SPG compared every column by its bytes, so
+//! `WHERE column_name = 'ID'` missed `id`.
 
 use spg_engine::{Engine, QueryResult};
 
@@ -53,7 +53,7 @@ fn information_schema_compares_as_mysql() {
         (
             "select count(*) from information_schema.columns \
              where table_schema = 'ic' and table_name = 'P'",
-            "0",
+            "3",
         ),
         (
             "select column_name from information_schema.columns \

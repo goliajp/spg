@@ -173,7 +173,7 @@ impl Parser {
                     return Ok(());
                 }
                 self.advance();
-                pending_name = Some(self.expect_ident_like()?);
+                pending_name = Some(self.written_ident()?);
                 continue;
             }
             // a COLLATE among the constraints, as PostgreSQL takes it there

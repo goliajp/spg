@@ -722,6 +722,7 @@ mod e2e_mysql_json_object_round391;
 mod e2e_mysql_json_path;
 mod e2e_mysql_json_render_round392;
 mod e2e_mysql_json_search;
+mod e2e_mysql_key_name_case_920;
 mod e2e_mysql_key_part_desc_920;
 mod e2e_mysql_key_part_prefix_920;
 mod e2e_mysql_key_views_920;

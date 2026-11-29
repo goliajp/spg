@@ -5,7 +5,7 @@
 
 use alloc::string::String;
 
-use super::Parser;
+use super::{ParseError, Parser};
 
 impl Parser {
     /// `name`, the token at `at`, as the source wrote it when only its case
@@ -16,5 +16,13 @@ impl Parser {
         let raw = raw.map(|r| r.trim().trim_matches('`').trim_matches('"'));
         raw.filter(|r| r.eq_ignore_ascii_case(&name))
             .map_or(name, String::from)
+    }
+
+    /// The next identifier, as a MySQL statement wrote it: an index's or a
+    /// constraint's name keeps its case there.
+    pub(super) fn written_ident(&mut self) -> Result<String, ParseError> {
+        let at = self.pos;
+        let name = self.expect_ident_like()?;
+        Ok(self.as_written(at, name))
     }
 }

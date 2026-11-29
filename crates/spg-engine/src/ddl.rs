@@ -49,6 +49,7 @@ mod schema_rename;
 mod schema_rename_exprs;
 pub(crate) mod sequence_checks;
 mod sequence_drop;
+mod stored_name;
 mod text_keys;
 pub(crate) use sequence_drop::shown_relation;
 pub(crate) mod extension_names;
@@ -1212,6 +1213,7 @@ impl Engine {
         name: String,
         if_exists: bool,
     ) -> Result<(), EngineError> {
+        let name = self.stored_key_name(tbl, name);
         let table = self.active_catalog_mut().get_mut(tbl).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: tbl.into() })
         })?;
@@ -1506,6 +1508,11 @@ impl Engine {
     ) -> Result<(), EngineError> {
         if let spg_sql::ast::TableConstraint::Check { expr, .. } = &tc {
             self.check_table_expr(tbl, expr, crate::expr_names::Place::Row)?;
+        }
+        if let spg_sql::ast::TableConstraint::Unique { name: Some(n), .. }
+        | spg_sql::ast::TableConstraint::Index { name: Some(n), .. } = &tc
+        {
+            self.refuse_taken_key_name(tbl, n)?;
         }
         if let Some(key) = prefixed_unique::prefixed(&tc) {
             return self.add_mysql_key(tbl, key, true);
@@ -2497,6 +2504,13 @@ impl Engine {
         &mut self,
         mut stmt: CreateIndexStatement,
     ) -> Result<QueryResult, EngineError> {
+        if let Some(t) = self
+            .active_catalog()
+            .get_written(&stmt.table, stmt.table_qualified)
+        {
+            let key = t.schema().name.clone();
+            self.refuse_taken_key_name(&key, &stmt.name)?;
+        }
         self.respell_index_columns(&mut stmt);
         self.apply_index_prefixes(&mut stmt)?;
         self.refuse_mutable_index(&stmt)?;
@@ -3153,6 +3167,10 @@ impl Engine {
         } else {
             (name, table)
         };
+        let name = match &table {
+            Some(t) => self.stored_key_name(t, name),
+            None => name,
+        };
         let dropped = if let Some(t) = &table {
             match self.active_catalog_mut().drop_named_index_on(t, &name) {
                 Some(d) => d,
@@ -3236,6 +3254,9 @@ impl Engine {
         mut stmt: CreateTableStatement,
     ) -> Result<QueryResult, EngineError> {
         self.ensure_schema_exists(&stmt.name)?;
+        if self.sess().speaks_mysql {
+            stored_name::refuse_repeated_key_names(&stmt.table_constraints)?;
+        }
         stmt.name = self.creation_key(&stmt.name, stmt.name_qualified || stmt.temporary)?;
         not_null_inherit::refuse_partitioned_no_inherit(&stmt)?;
         self.fold_zoned_create(&mut stmt)?;
@@ -4795,9 +4816,8 @@ impl Engine {
             self.note_temporary_view(&s.name);
             s.temporary = true;
         }
-        // v7.39 (round 469) — same as the temporary sequence above: the
-        // keyword parsed and was dropped, so the view was permanent and
-        // every other connection could select from it.
+        // v7.39 (round 469) — same as the temporary sequence above: the keyword parsed and was
+        // dropped, so the view was permanent and every other connection could select from it.
         if s.temporary {
             let logical = self.temp_logical(&s.name, s.name_qualified)?;
             let mut inner = s;
@@ -4821,10 +4841,9 @@ impl Engine {
         if s.or_replace && self.active_catalog().has_view(&s.name) {
             self.while_defining_view(|e| e.check_view_replace_columns(&s))?;
         }
-        // the body is analysed at CREATE, as PostgreSQL does: a `LIMIT 0`
-        // run of the same body refuses a relation or column that is not
-        // there, and its output names must be distinct (`column "a"
-        // specified more than once`, also after a USING join's merge)
+        // the body is analysed at CREATE, as PostgreSQL does: a `LIMIT 0` run of the same body
+        // refuses a relation or column that is not there, and its output names must be distinct
+        // (`column "a" specified more than once`, also after a USING join's merge)
         let probed = self.while_defining_view(|e| e.view_output_columns(&s.body, &s.columns))?;
         for (_, ty) in &probed {
             self.require_data_type_usage(*ty)?;
@@ -5015,9 +5034,8 @@ impl Engine {
         Ok(columns.into_iter().map(|c| (c.name, c.ty)).collect())
     }
 
-    /// PG's CREATE OR REPLACE VIEW column rule: the new column list must be the
-    /// old one, optionally with columns appended. Same names, same order, same
-    /// types for every pre-existing position.
+    /// PG's CREATE OR REPLACE VIEW column rule: the new column list must be the old one, optionally
+    /// with columns appended. Same names, same order, same types for every pre-existing position.
     fn check_view_replace_columns(
         &self,
         s: &spg_sql::ast::CreateViewStatement,
@@ -5379,10 +5397,9 @@ impl Engine {
         cat.drop_view(key);
     }
 
-    /// v7.17.0 Phase 1.3 — `CREATE MATERIALIZED VIEW` engine path.
-    /// Materialises the body at CREATE time (unless WITH NO DATA),
-    /// stores the result as a regular `Table`, and registers the
-    /// body source in the catalog so REFRESH can re-run it.
+    /// v7.17.0 Phase 1.3 — `CREATE MATERIALIZED VIEW` engine path. Materialises the body at CREATE
+    /// time (unless WITH NO DATA), stores the result as a regular `Table`, and registers the body
+    /// source in the catalog so REFRESH can re-run it.
     pub(crate) fn exec_create_materialized_view(
         &mut self,
         s: spg_sql::ast::CreateMaterializedViewStatement,
@@ -5393,10 +5410,9 @@ impl Engine {
             &s.name,
             s.name_qualified || (s.temporary && s.as_plain_table),
         )?;
-        // v7.39 (round 436) — `CREATE TEMPORARY TABLE x AS <select>` arrives
-        // here (CTAS lowers to this node with `as_plain_table`). Same
-        // treatment as the column-list form: build it under the session's
-        // namespace prefix and remember it there.
+        // v7.39 (round 436) — `CREATE TEMPORARY TABLE x AS <select>` arrives here (CTAS lowers to
+        // this node with `as_plain_table`). Same treatment as the column-list form: build it under
+        // the session's namespace prefix and remember it there.
         if s.temporary && s.as_plain_table {
             let logical = self.temp_logical(&s.name, s.name_qualified)?;
             let mut inner = s;
@@ -5571,9 +5587,8 @@ impl Engine {
                 "materialized view {name:?} body is not a SELECT (catalog corruption)"
             )));
         };
-        // a refresh whose dependencies are all plain tables that have not
-        // changed since the last one leaves the same rows and does nothing;
-        // WITH NO DATA always empties the view
+        // a refresh whose dependencies are all plain tables that have not changed since the last
+        // one leaves the same rows and does nothing; WITH NO DATA always empties the view
         let deps = if with_data {
             matview_dep_tables(&body)
         } else {
@@ -5626,11 +5641,9 @@ impl Engine {
                     .matview_delta_buf
                     .remove(name)
                     .expect("checked above");
-                // v7.39 (round 738) — ordered application: Insert /
-                // Delete / Tombstone in ARRIVAL order (an insert later
-                // deleted must land then leave). None = this buffer
-                // cannot be applied (an Update, or no row map where one
-                // is needed) -> the full path below.
+                // v7.39 (round 738) — ordered application: Insert / Delete / Tombstone in ARRIVAL
+                // order (an insert later deleted must land then leave). None = this buffer cannot
+                // be applied (an Update, or no row map where one is needed) -> the full path below.
                 let outcome = self.apply_matview_delta_ordered(name, &body, &buf)?;
                 if outcome.is_some() {
                     crate::MATVIEW_DELTA_APPLIED
@@ -5681,13 +5694,11 @@ impl Engine {
                 modified_catalog: self.catalog_change_is_committed(),
             });
         }
-        // v7.39 (round 738, S14/B3 knife 3) — a maintainable view's FULL
-        // refresh scans the base table internally instead of running the
-        // body SQL: same rows (single stored table, pure projection,
-        // pure WHERE — that is what registration means), but each output
-        // row's base RowId is in hand, which is the only place the
-        // delete/tombstone row map can be built. Non-maintainable views
-        // keep the SQL path and carry no map.
+        // v7.39 (round 738, S14/B3 knife 3) — a maintainable view's FULL refresh scans the base
+        // table internally instead of running the body SQL: same rows (single stored table, pure
+        // projection, pure WHERE — that is what registration means), but each output row's base
+        // RowId is in hand, which is the only place the delete/tombstone row map can be built.
+        // Non-maintainable views keep the SQL path and carry no map.
         let internal = if let Some(base) = matview_maintainable_base(&body) {
             let snap = self.current_snapshot();
             let t = self.active_catalog().get(&base).ok_or_else(|| {
@@ -5793,11 +5804,10 @@ impl Engine {
         for row in rows {
             table.insert(row).map_err(EngineError::Storage)?;
         }
-        // v7.39 (round 735, S14/B3) — record what this full refresh saw.
-        // Re-read the sequences AFTER the recompute: a write that landed
-        // mid-refresh moves a seq past what we record only if it came
-        // first (single-writer engine), so recording the pre-read values
-        // could mask it; the post-read cannot.
+        // v7.39 (round 735, S14/B3) — record what this full refresh saw. Re-read the sequences
+        // AFTER the recompute: a write that landed mid-refresh moves a seq past what we record only
+        // if it came first (single-writer engine), so recording the pre-read values could mask it;
+        // the post-read cannot.
         if let Some(dep_tables) = deps {
             let current: alloc::vec::Vec<(String, u64)> = dep_tables
                 .iter()
@@ -5918,14 +5928,11 @@ impl Engine {
 
 // ---- column-definition / DEFAULT / SET / enum helpers (lib.rs split 11) ----
 
-/// v7.9.21 — resolve a column's DEFAULT for INSERT-time
-/// default-fill. Free fn (rather than `&self`) so callers
-/// with an active `&mut Table` borrow can still use it.
-/// Literal defaults take the cached path (`col.default`);
-/// runtime defaults hit `clock_fn` at each call. mailrs G4.
-/// v7.39 (read01 round 93) — truncate a generated identifier to PG's
-/// NAMEDATALEN-1 (63) byte limit, on a UTF-8 char boundary so a
-/// multi-byte name is never split mid-codepoint.
+/// v7.9.21 — resolve a column's DEFAULT for INSERT-time default-fill. Free fn (rather than `&self`)
+/// so callers with an active `&mut Table` borrow can still use it. Literal defaults take the cached
+/// path (`col.default`); runtime defaults hit `clock_fn` at each call. mailrs G4. v7.39 (read01
+/// round 93) — truncate a generated identifier to PG's NAMEDATALEN-1 (63) byte limit, on a UTF-8
+/// char boundary so a multi-byte name is never split mid-codepoint.
 fn truncate_ident(name: &mut String) {
     const MAX: usize = 63;
     if name.len() <= MAX {
@@ -5984,11 +5991,9 @@ pub(crate) fn eval_runtime_default_free(
         // an instant, the same in every zone; the local clocks
         // (`current_date`, `localtimestamp`) are the folder's
         "now" | "current_timestamp" => Value::Timestamp(now_us),
-        // v7.17.0 — UUID generators in DEFAULT clauses. Required
-        // for the canonical Django / Rails / Hibernate `id UUID
-        // PRIMARY KEY DEFAULT gen_random_uuid()` pattern. Each
-        // INSERT evaluates the function fresh; the per-row UUID
-        // is the storage value, not a cached literal.
+        // v7.17.0 — UUID generators in DEFAULT clauses. Required for the canonical Django / Rails /
+        // Hibernate `id UUID PRIMARY KEY DEFAULT gen_random_uuid()` pattern. Each INSERT evaluates
+        // the function fresh; the per-row UUID is the storage value, not a cached literal.
         "gen_random_uuid" | "uuid_generate_v4" => Value::Uuid(eval::gen_random_uuid_bytes()),
         // anything else is evaluated: the names above are a fast path that skips a parse per row
         _ => return crate::eval::dml_session::eval_default(rt, ty, sess, engine),
@@ -6009,9 +6014,8 @@ fn policy_cmd_to_storage(c: spg_sql::ast::PolicyCmd) -> spg_storage::PolicyCmd {
     }
 }
 
-/// v7.38.19 — a DEFAULT that is a call to `nextval`, however it spells
-/// its argument. `nextval('s')` and `nextval('s'::regclass)` are the
-/// same column; `pg_dump` writes the second.
+/// v7.38.19 — a DEFAULT that is a call to `nextval`, however it spells its argument. `nextval('s')`
+/// and `nextval('s'::regclass)` are the same column; `pg_dump` writes the second.
 fn is_nextval_call(e: &Expr) -> bool {
     matches!(e, Expr::FunctionCall { name, args, ..}
         if name.eq_ignore_ascii_case("nextval") && args.len() == 1)
@@ -6029,12 +6033,11 @@ pub(crate) fn is_runtime_default_expr(expr: &Expr) -> bool {
     }
 }
 
-/// v7.38 (read01) — PG's canonical parenless deparse spelling for the SQL-
-/// standard niladic keyword functions. The parser lowers `CURRENT_DATE` &c
-/// to a synthetic `FunctionCall { name: "current_date", args: [] }`; PG's
-/// `pg_get_expr` renders these as the bare uppercase keyword (not
-/// `current_date()`), so a default that uses one must deparse the same way.
-/// Returns `None` for a real function (`now()`) which keeps its call form.
+/// v7.38 (read01) — PG's canonical parenless deparse spelling for the SQL- standard niladic keyword
+/// functions. The parser lowers `CURRENT_DATE` &c to a synthetic `FunctionCall { name:
+/// "current_date", args: [] }`; PG's `pg_get_expr` renders these as the bare uppercase keyword (not
+/// `current_date()`), so a default that uses one must deparse the same way. Returns `None` for a
+/// real function (`now()`) which keeps its call form.
 pub(crate) fn pg_parenless_keyword(name: &str) -> Option<&'static str> {
     match name.to_ascii_lowercase().as_str() {
         "current_date" => Some("CURRENT_DATE"),
@@ -6050,15 +6053,13 @@ pub(crate) fn pg_parenless_keyword(name: &str) -> Option<&'static str> {
     }
 }
 
-/// v7.39 (RLS) — deparse a policy `USING` / `WITH CHECK` qual to PG-compatible
-/// text for pg_policy / pg_policies / pg_dump. SPG's `Expr` Display already
-/// matches PG for column comparisons and operators; this recursively rewrites
-/// the niladic SQL-standard keyword functions a policy qual commonly uses
-/// (`current_user` → `CURRENT_USER`, &c) which Display would render as
-/// `current_user()`. The stored form re-parses identically, so enforcement is
-/// unaffected. (String-literal `::text` typing is the shared default_text
-/// Phase-2 residual and is left to Display.)
-/// A policy's expression as it is stored, its names as written.
+/// v7.39 (RLS) — deparse a policy `USING` / `WITH CHECK` qual to PG-compatible text for pg_policy /
+/// pg_policies / pg_dump. SPG's `Expr` Display already matches PG for column comparisons and
+/// operators; this recursively rewrites the niladic SQL-standard keyword functions a policy qual
+/// commonly uses (`current_user` → `CURRENT_USER`, &c) which Display would render as
+/// `current_user()`. The stored form re-parses identically, so enforcement is unaffected.
+/// (String-literal `::text` typing is the shared default_text Phase-2 residual and is left to
+/// Display.) A policy's expression as it is stored, its names as written.
 fn stored_qual(e: &Expr) -> alloc::string::String {
     deparse_policy_qual(&policy_names::written_names(e))
 }
@@ -6229,11 +6230,10 @@ pub(crate) fn column_def_to_schema_in(
     schema.compression = column_storage::compression_code(c.compression.as_deref())?;
     schema.not_null_name = c.constraint_names.not_null.clone();
     schema.not_null_no_inherit = c.constraint_names.not_null_no_inherit;
-    // user_type_ref is the raw ident the parser couldn't resolve
-    // to a built-in; classification into enum vs domain happens
-    // at exec_create_table where we have catalog access. We
-    // park it temporarily as user_enum_type and the engine
-    // promotes domain bindings to user_domain_type before the table is stored.
+    // user_type_ref is the raw ident the parser couldn't resolve to a built-in; classification into
+    // enum vs domain happens at exec_create_table where we have catalog access. We park it
+    // temporarily as user_enum_type and the engine promotes domain bindings to user_domain_type
+    // before the table is stored.
     if let Some(name) = c.user_type_ref {
         schema.user_enum_type = Some(name);
     }

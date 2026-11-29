@@ -2748,16 +2748,12 @@ impl Parser {
                         let name = self.expect_relation_name()?;
                         // v7.39.7 — MySQL's own spelling, which SPG refused.
                         //
-                        // `DROP INDEX i ON t` is how MySQL drops an
-                        // index; its names live inside a table, so the
-                        // statement names the table. Measured against
-                        // MySQL 9.7.2: the form above works, and the
-                        // bare `DROP INDEX i` PostgreSQL uses is a 1064
-                        // there. SPG had it exactly backwards on the
-                        // MySQL wire — the bare form accepted, MySQL's
-                        // own a syntax error — so a migration that drops
-                        // an index failed against the drop-in and not
-                        // against the thing it replaces.
+                        // `DROP INDEX i ON t` is how MySQL drops an index; its names live inside a
+                        // table, so the statement names the table. Measured against MySQL 9.7.2:
+                        // the form above works, and the bare `DROP INDEX i` PostgreSQL uses is a
+                        // 1064 there. SPG had it exactly backwards on the MySQL wire — the bare
+                        // form accepted, MySQL's own a syntax error — so a migration that drops an
+                        // index failed against the drop-in and not against the thing it replaces.
                         let table = if matches!(self.peek(), Token::On) {
                             self.advance();
                             Some(self.expect_ident_like()?)
@@ -2790,11 +2786,9 @@ impl Parser {
                             table,
                         })
                     }
-                    // v7.14.0 — DROP SCHEMA [IF EXISTS] name
-                    // [CASCADE|RESTRICT]. SPG is single-database;
-                    // v7.17.0 Phase 1.6 — DROP SCHEMA [IF EXISTS]
-                    // name [, name…] [CASCADE | RESTRICT]. Real
-                    // unregister (was silent no-op pre-v7.17).
+                    // v7.14.0 — DROP SCHEMA [IF EXISTS] name [CASCADE|RESTRICT]. SPG is
+                    // single-database; v7.17.0 Phase 1.6 — DROP SCHEMA [IF EXISTS] name [, name…]
+                    // [CASCADE | RESTRICT]. Real unregister (was silent no-op pre-v7.17).
                     Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("schema") => {
                         self.advance();
                         let if_exists = self.consume_if_exists();
@@ -3013,10 +3007,9 @@ impl Parser {
                     {
                         self.parse_drop_aggregate()
                     }
-                    // v7.39 (round 697) — `DROP EXTENSION [IF EXISTS] <e>
-                    // [, …] [CASCADE|RESTRICT]`. PG refuses one that is not
-                    // installed; `IF EXISTS` is the spelling that says do
-                    // not, and it keeps the no-op.
+                    // v7.39 (round 697) — `DROP EXTENSION [IF EXISTS] <e> [, …]
+                    // [CASCADE|RESTRICT]`. PG refuses one that is not installed; `IF EXISTS` is the
+                    // spelling that says do not, and it keeps the no-op.
                     Token::Ident(s) | Token::QuotedIdent(s)
                         if s.eq_ignore_ascii_case("extension") =>
                     {
@@ -3050,13 +3043,12 @@ impl Parser {
                     ))),
                 }
             }
-            // v7.17.0 Phase 1.3 — REFRESH MATERIALIZED VIEW name [WITH [NO] DATA].
-            // v7.37.19 (19.8) — `CONCURRENTLY` modifier (PG 9.4+) parsed
-            // and accepted before the view name. SPG materialised
-            // views re-evaluate on read (always-fresh semantics), so
-            // the CONCURRENTLY-vs-serial distinction has no runtime
-            // effect — the refresh body does not block readers either
-            // way. Same accept-and-no-op pattern as DETACH PARTITION CONCURRENTLY (16.5).
+            // v7.17.0 Phase 1.3 — REFRESH MATERIALIZED VIEW name [WITH [NO] DATA]. v7.37.19 (19.8)
+            // — `CONCURRENTLY` modifier (PG 9.4+) parsed and accepted before the view name. SPG
+            // materialised views re-evaluate on read (always-fresh semantics), so the
+            // CONCURRENTLY-vs-serial distinction has no runtime effect — the refresh body does not
+            // block readers either way. Same accept-and-no-op pattern as DETACH PARTITION
+            // CONCURRENTLY (16.5).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("refresh") => {
                 self.advance();
                 let nxt = self.peek().clone();
@@ -3088,15 +3080,13 @@ impl Parser {
                 self.advance();
                 self.parse_update_after_keyword()
             }
-            // v7.37.17 (17.6 sibling) — TRUNCATE [TABLE] [ONLY]
-            // <name> [, ...] [RESTART IDENTITY | CONTINUE IDENTITY]
-            // [CASCADE | RESTRICT]. Clears every row from each named
-            // table. Parses at the top level; the engine dispatcher walks Statement::Truncate.
-            // v7.39.9 — MySQL's top-level `RENAME TABLE a TO b [, c TO d]`.
+            // v7.37.17 (17.6 sibling) — TRUNCATE [TABLE] [ONLY] <name> [, ...] [RESTART IDENTITY |
+            // CONTINUE IDENTITY] [CASCADE | RESTRICT]. Clears every row from each named table.
+            // Parses at the top level; the engine dispatcher walks Statement::Truncate. v7.39.9 —
+            // MySQL's top-level `RENAME TABLE a TO b [, c TO d]`.
             //
-            // PostgreSQL renames a table through `ALTER TABLE … RENAME
-            // TO`, which SPG already had, so this spelling answered 1064
-            // — and it is what a MySQL migration writes. Measured on
+            // PostgreSQL renames a table through `ALTER TABLE … RENAME TO`, which SPG already had,
+            // so this spelling answered 1064 — and it is what a MySQL migration writes. Measured on
             // 9.7.2: several pairs in one statement are accepted, and
             // renaming onto a name that exists is 1050.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("rename") => {
@@ -3199,12 +3189,10 @@ impl Parser {
                 self.advance();
                 self.parse_vacuum()
             }
-            // v7.37.17 (17.6 sibling) — CLUSTER [VERBOSE] <table>
-            // [USING <index>] / CLUSTER (VERBOSE) <table> USING
-            // <index>. PG stores rows in physical order matching
-            // an index; SPG's hot-tier is append-only + cold-tier
-            // is segment-frozen, so clustering has no persistent
-            // effect. Accept-and-no-op for pg_dump compat.
+            // v7.37.17 (17.6 sibling) — CLUSTER [VERBOSE] <table> [USING <index>] / CLUSTER
+            // (VERBOSE) <table> USING <index>. PG stores rows in physical order matching an index;
+            // SPG's hot-tier is append-only + cold-tier is segment-frozen, so clustering has no
+            // persistent effect. Accept-and-no-op for pg_dump compat.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("cluster") => {
                 // v7.39 (round 535) — same as REINDEX above: the relation is
                 // carried so the engine can refuse one that does not exist.
@@ -3267,11 +3255,10 @@ impl Parser {
             // takes the lock (it used to only check the names exist).
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("lock") => {
                 self.advance();
-                // MySQL's `LOCK TABLES … READ|WRITE` is a different
-                // statement with the same first word; it stays a no-op,
-                // because a MySQL dump's bracket names tables it is about to create.
-                // MySQL spells it `LOCK TABLE` too, and there it is a
-                // session lock outside any transaction.
+                // MySQL's `LOCK TABLES … READ|WRITE` is a different statement with the same first
+                // word; it stays a no-op, because a MySQL dump's bracket names tables it is about
+                // to create. MySQL spells it `LOCK TABLE` too, and there it is a session lock
+                // outside any transaction.
                 let mysql_tables = self.mysql_dialect || matches!(self.peek(), Token::Tables);
                 if mysql_tables {
                     self.consume_until_statement_boundary();
@@ -3287,9 +3274,8 @@ impl Parser {
                 let mut mode = crate::ast::TableLockMode::AccessExclusive;
                 if matches!(self.peek(), Token::In) {
                     self.advance();
-                    // The error names the first word that no mode's
-                    // spelling continues with, as PostgreSQL's grammar does
-                    // (`IN SHARE ROW MODE` is refused at `MODE`).
+                    // The error names the first word that no mode's spelling continues with, as
+                    // PostgreSQL's grammar does (`IN SHARE ROW MODE` is refused at `MODE`).
                     let mut words: Vec<String> = Vec::new();
                     loop {
                         match self.peek().clone() {
@@ -3359,14 +3345,12 @@ impl Parser {
                 self.advance();
                 self.parse_wait_after_keyword()
             }
-            // v6.2.0: ANALYZE [<table>]. ANALYZE is a bare ident.
-            // Bare ANALYZE → analyse every user table; ANALYZE
-            // <name> → re-stats one. The argument is an optional
-            // ident (or quoted ident); anything else is a parse error.
-            // v6.7.3 — `COMPACT COLD SEGMENTS`. No arguments, no
-            // `WHERE` filter (carved out per V6_7_DESIGN.md
-            // STABILITY). Lex order: identifier "compact" → "cold"
-            // → "segments". Anything else after `COMPACT` is a parse error.
+            // v6.2.0: ANALYZE [<table>]. ANALYZE is a bare ident. Bare ANALYZE → analyse every user
+            // table; ANALYZE <name> → re-stats one. The argument is an optional ident (or quoted
+            // ident); anything else is a parse error. v6.7.3 — `COMPACT COLD SEGMENTS`. No
+            // arguments, no `WHERE` filter (carved out per V6_7_DESIGN.md STABILITY). Lex order:
+            // identifier "compact" → "cold" → "segments". Anything else after `COMPACT` is a parse
+            // error.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("compact") => {
                 self.advance();
                 let next = self.peek().clone();
@@ -9622,7 +9606,7 @@ impl Parser {
                     {
                         self.advance(); // CONSTRAINT
                         // v7.39 (read01 round 48) — keep the name.
-                        let con_name = self.expect_ident_like()?;
+                        let con_name = self.written_ident()?;
                         // v7.22 (mailrs round-13 gap 6) — delegate so
                         // the optional `NULLS [NOT] DISTINCT` modifier
                         // parses here too (pg_dump emits the ALTER
@@ -9640,7 +9624,7 @@ impl Parser {
                     {
                         self.advance(); // CONSTRAINT
                         // v7.39 (read01 round 48) — keep the name.
-                        let con_name = self.expect_ident_like()?;
+                        let con_name = self.written_ident()?;
                         self.advance(); // CHECK
                         if !matches!(self.peek(), Token::LParen) {
                             return Err(self.err(alloc::format!(
@@ -9802,6 +9786,20 @@ impl Parser {
                         self.advance();
                         "column"
                     }
+                    // MySQL's `DROP FOREIGN KEY name` and `DROP CHECK name` drop a constraint
+                    Token::Ident(s)
+                        if self.mysql_dialect
+                            && s.eq_ignore_ascii_case("foreign")
+                            && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(k)) if k.eq_ignore_ascii_case("key")) =>
+                    {
+                        self.advance();
+                        self.advance();
+                        "constraint"
+                    }
+                    Token::Ident(s) if self.mysql_dialect && s.eq_ignore_ascii_case("check") => {
+                        self.advance();
+                        "constraint"
+                    }
                     // v7.39 (round 431) — MySQL `DROP {INDEX|KEY} name`.
                     // `INDEX` lexes as the reserved Token::Index, so it is
                     // unambiguous. `KEY` is a plain ident, and PG allows a
@@ -9839,7 +9837,7 @@ impl Parser {
                         if_exists = true;
                     }
                 }
-                let name = self.expect_ident_like()?;
+                let name = self.written_ident()?;
                 let mut cascade = false;
                 if matches!(
                     self.peek(),
@@ -10178,7 +10176,7 @@ impl Parser {
                     } else {
                         self.expect_keyword_ident("to")?;
                     }
-                    let new = self.expect_ident_like()?;
+                    let new = self.written_ident()?;
                     return Ok(alloc::vec![crate::ast::AlterTableTarget::RenameIndex {
                         old,
                         new,
@@ -13117,7 +13115,7 @@ impl Parser {
             } else if let Some(kind) = self.peek_named_table_constraint_kind() {
                 // `CONSTRAINT <name> { CHECK | UNIQUE | PRIMARY KEY | EXCLUDE }`
                 self.advance(); // CONSTRAINT
-                let con_name = self.expect_ident_like()?;
+                let con_name = self.written_ident()?;
                 let mut tc = match kind {
                     NamedTableConstraintKind::Check => self.parse_table_level_check()?,
                     NamedTableConstraintKind::Unique => self.parse_table_level_unique()?,
@@ -13458,8 +13456,9 @@ impl Parser {
         if matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_))
             && matches!(self.tokens.get(self.pos + 1), Some(Token::LParen))
         {
+            let at = self.pos;
             if let Token::Ident(s) | Token::QuotedIdent(s) = self.advance() {
-                idx_name = Some(s);
+                idx_name = Some(self.as_written(at, s));
             }
         }
         // Optional `USING BTREE` / `USING HASH` (MySQL).
@@ -14112,7 +14111,7 @@ impl Parser {
         let mut name: Option<String> = None;
         if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("constraint")) {
             self.advance();
-            name = Some(self.expect_ident_like()?);
+            name = Some(self.written_ident()?);
         }
         // `FOREIGN`
         match self.advance() {
@@ -14581,7 +14580,7 @@ impl Parser {
             if matches!(self.tokens.get(self.pos + 1), Some(Token::Dot)) {
                 return Err(self.err_at(self.pos + 1, "unexpected token .".into()));
             }
-            self.expect_ident_like()?
+            self.written_ident()?
         };
         if !matches!(self.peek(), Token::On) {
             return Err(self.err(format!(
