@@ -725,14 +725,12 @@ impl Engine {
             Some(self.active_catalog()),
         )?;
         let mut tagged: Vec<(Vec<OrderKey>, Row)> = Vec::with_capacity(n_rows);
-        // v7.39 (round 592) — the extended row (input columns plus the window
-        // values) used to be materialised for EVERY input row and kept until
-        // the projection had run: the input values cloned into a fresh Vec,
-        // then grown once to take the window columns. A counting allocator put
-        // the window path at 4 allocations a row where a plain derived table
-        // takes 1, and named all four — the input row, the clone, the growth,
-        // and the projected row. Only the last has to exist afterwards, so the
-        // extended row is one buffer refilled per row.
+        // v7.39 (round 592) — the extended row (input columns plus the window values) used to be
+        // materialised for EVERY input row and kept until the projection had run: the input values
+        // cloned into a fresh Vec, then grown once to take the window columns. A counting allocator
+        // put the window path at 4 allocations a row where a plain derived table takes 1, and named
+        // all four — the input row, the clone, the growth, and the projected row. Only the last has
+        // to exist afterwards, so the extended row is one buffer refilled per row.
         let mut ext_row: Row<'static> =
             Row::new(Vec::with_capacity(schema_cols.len() + window_nodes.len()));
         for i in 0..n_rows {
@@ -757,12 +755,11 @@ impl Engine {
                     let mut e = o.expr.clone();
                     rewrite_window_to_columns(&mut e, &window_nodes);
                     let key = eval::eval_expr(&e, row, &ext_ctx)?;
-                    // v7.39 (read01 round 54) — this path builds its order keys
-                    // itself instead of going through `build_order_keys`, so it
-                    // skipped the enum-ordinal substitution: the OUTER
-                    // `ORDER BY <enum col>` of a windowed query sorted by the
-                    // label's TEXT, not by member order. The window values were
-                    // right and only the row order was wrong — silently.
+                    // v7.39 (read01 round 54) — this path builds its order keys itself instead of
+                    // going through `build_order_keys`, so it skipped the enum-ordinal
+                    // substitution: the OUTER `ORDER BY <enum col>` of a windowed query sorted by
+                    // the label's TEXT, not by member order. The window values were right and only
+                    // the row order was wrong — silently.
                     match crate::orderby::enum_order_value(&e, &key, &ext_ctx) {
                         Some(ranked) => keys.push(value_to_order_key(&ranked)?),
                         None => keys.push(value_to_order_key(&key)?),
@@ -1384,8 +1381,9 @@ impl Engine {
                 "__spg_info_key_column_usage" => {
                     // v7.39.11 — the session's dialect decides the
                     // column list; see the synthesiser.
-                    let mysql = self.in_mysql_dialect();
-                    let (schema, rows) = synth_info_key_column_usage(self.active_catalog(), mysql);
+                    let db = self.in_mysql_dialect().then(|| self.mysql_schema_name());
+                    let (schema, rows) =
+                        synth_info_key_column_usage(self.active_catalog(), db.as_deref());
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }
                 // v7.17.0 Phase 3.P0-64 — information_schema.REFERENTIAL_CONSTRAINTS.
@@ -1431,7 +1429,9 @@ impl Engine {
                     let (schema, rows) =
                         crate::system_catalog::synth_information_schema_table_constraints(
                             self.active_catalog(),
-                            self.sess().speaks_mysql,
+                            (self.sess().speaks_mysql)
+                                .then(|| self.mysql_schema_name())
+                                .as_deref(),
                         );
                     materialise_meta_view(&mut catalog, view, schema, rows)?;
                 }

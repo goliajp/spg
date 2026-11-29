@@ -49,6 +49,7 @@ mod field_collation;
 pub(crate) mod function_oids;
 pub(crate) mod indexes;
 pub(crate) mod lo_procs;
+mod mysql_keys;
 mod pg_aggregate;
 mod pg_conversion;
 pub(crate) mod pg_statistic_ext;
@@ -3046,8 +3047,11 @@ pub(crate) fn synth_pg_enum(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'stati
 /// every primary key `PRIMARY` and an unnamed foreign key `<table>_ibfk_<n>`.
 pub(crate) fn synth_information_schema_table_constraints(
     cat: &Catalog,
-    mysql: bool,
+    mysql: Option<&str>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    if let Some(db) = mysql {
+        return mysql_keys::mysql_table_constraints(cat, db);
+    }
     let schema = alloc::vec![
         ColumnSchema::new("constraint_catalog", DataType::Text, false),
         ColumnSchema::new("constraint_schema", DataType::Text, false),
@@ -3074,11 +3078,7 @@ pub(crate) fn synth_information_schema_table_constraints(
         };
         // Uniqueness constraints — both PK and UNIQUE forms.
         for uc in t.schema().uniqueness_constraints.iter() {
-            let conname = if mysql && uc.is_primary_key {
-                alloc::string::String::from("PRIMARY")
-            } else {
-                pg_unique_conname(t, uc, &tname)
-            };
+            let conname = pg_unique_conname(t, uc, &tname);
             let kind = if uc.is_primary_key {
                 "PRIMARY KEY"
             } else {
@@ -3104,13 +3104,10 @@ pub(crate) fn synth_information_schema_table_constraints(
         // BACKS a constraint still gets its row from the uniqueness-constraint loop above, which is
         // where the constraint lives. Foreign keys.
         for (fk_i, fk) in t.schema().foreign_keys.iter().enumerate() {
-            let conname = fk.name.clone().unwrap_or_else(|| {
-                if mysql {
-                    alloc::format!("{tname}_ibfk_{}", fk_i + 1)
-                } else {
-                    pg_fk_conname(t, fk, &tname)
-                }
-            });
+            let conname = fk
+                .name
+                .clone()
+                .unwrap_or_else(|| pg_fk_conname(t, fk, &tname));
             rows.push(Row::new(alloc::vec![
                 Value::text("spg"),
                 Value::text(nsp.clone()),
@@ -3143,8 +3140,7 @@ pub(crate) fn synth_information_schema_table_constraints(
         // v7.38 (read01 P6.37) — PG 18 tracks each NOT NULL column as a CHECK constraint named
         // `{table}_{col}_not_null`, so it appears in table_constraints with constraint_type CHECK.
         for col in t.schema().columns.iter() {
-            // MySQL has no NOT NULL constraint object to list.
-            if col.nullable || mysql {
+            if col.nullable {
                 continue;
             }
             rows.push(Row::new(alloc::vec![
@@ -7145,8 +7141,11 @@ const KCU_PG_COLUMNS: usize = 9;
 
 pub(crate) fn synth_info_key_column_usage(
     cat: &Catalog,
-    mysql: bool,
+    mysql: Option<&str>,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
+    if let Some(db) = mysql {
+        return mysql_keys::mysql_key_column_usage(cat, db);
+    }
     let mut schema = alloc::vec![
         ColumnSchema::new("constraint_catalog", DataType::Text, false),
         ColumnSchema::new("constraint_schema", DataType::Text, false),
@@ -7165,9 +7164,7 @@ pub(crate) fn synth_info_key_column_usage(
         ColumnSchema::new("referenced_table_name", DataType::Text, true),
         ColumnSchema::new("referenced_column_name", DataType::Text, true),
     ];
-    if !mysql {
-        schema.truncate(KCU_PG_COLUMNS);
-    }
+    schema.truncate(KCU_PG_COLUMNS);
     let mut rows: Vec<Row<'static>> = Vec::new();
     for tname in cat.visible_relation_keys() {
         // 9.0.0 (C9) — the loop walks KEYS; `tname` is the name a client
@@ -7238,9 +7235,7 @@ pub(crate) fn synth_info_key_column_usage(
                     Value::text(fk.parent_table.clone()),
                     Value::text(parent_name),
                 ];
-                if !mysql {
-                    vals.truncate(KCU_PG_COLUMNS);
-                }
+                vals.truncate(KCU_PG_COLUMNS);
                 rows.push(Row::new(vals));
             }
         }
@@ -7265,9 +7260,7 @@ pub(crate) fn synth_info_key_column_usage(
                     Value::Null,
                     Value::Null,
                 ];
-                if !mysql {
-                    vals.truncate(KCU_PG_COLUMNS);
-                }
+                vals.truncate(KCU_PG_COLUMNS);
                 rows.push(Row::new(vals));
             }
         }
