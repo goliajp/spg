@@ -191,10 +191,9 @@ pub(crate) fn lock_wait_backoff(attempt: u32) {
 }
 
 /// 9.2.0 — COMMIT / END / ABORT / PREPARE and a ROLLBACK that is not
-/// `ROLLBACK TO`, by their words: statements that end a transaction and
-/// always need the committed database alone, so the statement loop does
-/// not try them in a read section first. Everything else is tried there,
-/// and the engine sends back what it cannot run there.
+/// `ROLLBACK TO`, by their words: statements that end a transaction and always need the committed
+/// database alone, so the statement loop does not try them in a read section first. Everything else
+/// is tried there, and the engine sends back what it cannot run there.
 pub(crate) fn statement_ends_a_transaction(sql: &str) -> bool {
     tx_control(sql).is_some_and(TxControl::ends)
         || spg_sql::tx_control::head_word(sql).eq_ignore_ascii_case("prepare")
@@ -257,13 +256,14 @@ pub(crate) fn commit_queue_execute(
             if let Some(d) = lock_deadline
                 && std::time::Instant::now() >= d
             {
-                return (
-                    Err(EngineError::Unsupported(
-                        "canceling statement due to lock timeout".into(),
-                    )),
-                    Ok(()),
-                    false,
-                );
+                // what its tries noted (the rows they matched, its wait) goes
+                // with it, or the connection's next statement reads them
+                let e = EngineError::Unsupported("canceling statement due to lock timeout".into());
+                let e = match conn {
+                    Some(c) => failed_wait(state, c.tx_id, e),
+                    None => e,
+                };
+                return (Err(e), Ok(()), false);
             }
             lock_wait_backoff(waits);
             waits += 1;
