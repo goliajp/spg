@@ -1177,6 +1177,11 @@ fn mysql_error_parts_inner(
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Duplicate column name ") => {
             (1060, "42S21", m.clone())
         }
+        spg_engine::EngineError::Eval(spg_engine::eval::EvalError::Raised { message, .. })
+            if message.starts_with("Incorrect arguments to ") =>
+        {
+            (1210, "HY000", message.clone())
+        }
         // MySQL 9.7: `ERROR 1049 (42000) Unknown database 'x'`, and 1146 for a table of one that is
         spg_engine::EngineError::Unsupported(m) if m.starts_with("Unknown database '") => {
             (1049, "42000", m.clone())
@@ -1359,11 +1364,10 @@ fn mysql_error_parts_inner(
                 format!("Column '{col}' in field list is ambiguous"),
             )
         }
-        // v7.39.2 — an unknown column, worded and numbered as MySQL does.
-        // The engine names the CLAUSE (`in 'where clause'`), which is
-        // what 9.7.2 does and what PostgreSQL does not; the errno that
-        // goes with those words is 1054 / 42S22, the same pair the PG
-        // SQLSTATE already maps to.
+        // v7.39.2 — an unknown column, worded and numbered as MySQL does. The engine names the
+        // CLAUSE (`in 'where clause'`), which is what 9.7.2 does and what PostgreSQL does not; the
+        // errno that goes with those words is 1054 / 42S22, the same pair the PG SQLSTATE already
+        // maps to.
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::TypeMismatch { detail })
             if detail.starts_with("Unknown column '") =>
         {
@@ -1379,18 +1383,15 @@ fn mysql_error_parts_inner(
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::TypeMismatch { detail })
             if detail.contains("must appear in the GROUP BY clause") =>
         {
-            // The DETAIL, not the whole error: `EngineError`'s Display
-            // prefixes `eval: ` and `EvalError`'s adds `type mismatch: `,
-            // and the first draft of this arm sent both of those down
-            // the wire. Those are SPG's own classification of the fault,
-            // which no client asked for and neither engine emits — the
-            // PG side already sends the sentence alone.
+            // The DETAIL, not the whole error: `EngineError`'s Display prefixes `eval: ` and
+            // `EvalError`'s adds `type mismatch: `, and the first draft of this arm sent both of
+            // those down the wire. Those are SPG's own classification of the fault, which no client
+            // asked for and neither engine emits — the PG side already sends the sentence alone.
             (1055, "42000", detail.clone())
         }
         // v7.39.2 — MySQL's own two sentences for the same rule. The
-        // aggregated-query-without-GROUP-BY one is errno 1140
-        // (ER_MIX_OF_GROUP_FUNC_AND_FIELDS), NOT 1055, and a driver
-        // branches on the number: SPG answered 1055 to both.
+        // aggregated-query-without-GROUP-BY one is errno 1140 (ER_MIX_OF_GROUP_FUNC_AND_FIELDS),
+        // NOT 1055, and a driver branches on the number: SPG answered 1055 to both.
         spg_engine::EngineError::Eval(spg_engine::eval::EvalError::TypeMismatch { detail })
             if detail.starts_with("In aggregated query without GROUP BY") =>
         {
@@ -1414,11 +1415,10 @@ fn mysql_error_parts_inner(
             }
             // v7.39.7 — an index this table does not have.
             //
-            // PostgreSQL calls a missing index 42704 UNDEFINED_OBJECT,
-            // which is right for it and covers missing types, text
-            // search configurations and operator classes too — none of
-            // which MySQL would number the same way. So this is matched
-            // on the message rather than added to the SQLSTATE table.
+            // PostgreSQL calls a missing index 42704 UNDEFINED_OBJECT, which is right for it and
+            // covers missing types, text search configurations and operator classes too — none of
+            // which MySQL would number the same way. So this is matched on the message rather than
+            // added to the SQLSTATE table.
             //
             // Measured on MySQL 9.7.2, both for an index on ANOTHER
             // table and for a name no table has: `ERROR 1091 (42000)

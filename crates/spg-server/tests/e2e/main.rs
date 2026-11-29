@@ -568,6 +568,7 @@ mod e2e_mysqlwire_messages_v7400;
 mod e2e_mysqlwire_query;
 mod e2e_mysqlwire_returning_durability_round181;
 mod e2e_mysqlwire_server_defaults_v7411;
+mod e2e_mysqlwire_sleep_920;
 mod e2e_mysqlwire_ssl;
 mod e2e_mysqlwire_stmt;
 mod e2e_mysqlwire_sum_type_920;

@@ -2,6 +2,7 @@
 //! builtin match `eval_expr` routes `Expr::Function` through. The builtins
 //! live in the sibling `eval` submodules and `eval.rs`, all reached through one `use super::*`.
 
+mod mysql_sleep;
 use super::*;
 use crate::eval::NO_FUNCTION_HINT;
 
@@ -2756,11 +2757,10 @@ fn apply_builtin_arms(
                 None => Ok(Value::Null),
             }
         }
-        // v7.37.17 (17.6 siblings) — factorial(smallint | int | bigint)
-        // returns n! as NUMERIC. v7.39 (round 771 audit) — measured
-        // identical to PG18 (factorial(21) answers the exact numeric;
-        // the old note claimed a BIGINT overflow at 20 that no longer
-        // exists). Negative n = error, PG's sentence.
+        // v7.37.17 (17.6 siblings) — factorial(smallint | int | bigint) returns n! as NUMERIC.
+        // v7.39 (round 771 audit) — measured identical to PG18 (factorial(21) answers the exact
+        // numeric; the old note claimed a BIGINT overflow at 20 that no longer exists). Negative n
+        // = error, PG's sentence.
         ids::factorial => {
             if args.len() != 1 {
                 return Err(EvalError::WrongArity { name: alloc::string::String::from("factorial"), types: arg_type_list(args) });
@@ -2784,10 +2784,9 @@ fn apply_builtin_arms(
                     detail: "factorial of a negative number is undefined".into(),
                 });
             }
-            // v7.38 (read01) — PG's factorial returns NUMERIC, so it is exact
-            // well past `20!` (the last value that fits a bigint). Accumulate
-            // the product in BigNumeric; the result demotes to a plain Numeric
-            // when it still fits i128.
+            // v7.38 (read01) — PG's factorial returns NUMERIC, so it is exact well past `20!` (the
+            // last value that fits a bigint). Accumulate the product in BigNumeric; the result
+            // demotes to a plain Numeric when it still fits i128.
             let mut acc = spg_storage::bignum::BigNumeric::from_i128(1, 0);
             for k in 2..=n {
                 acc = acc.mul(&spg_storage::bignum::BigNumeric::from_i128(i128::from(k), 0));
@@ -9055,7 +9054,8 @@ fn apply_builtin_arms(
         ids::connection_id => Ok(Value::BigInt(
             i64::from(crate::host::backend_pid()),
         )),
-        ids::sleep | ids::benchmark => Ok(Value::Int(0)),
+        ids::sleep => mysql_sleep::sleep(args, ctx),
+        ids::benchmark => Ok(Value::Int(0)),
         // v7.39 (round 347, M2) — LAST_INSERT_ID() answers the session's
         // real value. It was hard-coded 0, so a client that inserted a row
         // and then used the id as the parent key for the next insert wrote
