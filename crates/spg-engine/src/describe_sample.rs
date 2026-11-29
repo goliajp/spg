@@ -89,7 +89,7 @@ pub(crate) fn sampled_type(
     let mut ctx = eval::EvalContext::new(schema_cols, None);
     ctx.mysql_dialect = matches!(dialect, Dialect::MySql);
     ctx.typing_only = true;
-    let v = eval::eval_expr(e, &Row::new(values), &ctx).ok()?;
+    let v = crate::mysql_div_zero::quietly(|| eval::eval_expr(e, &Row::new(values), &ctx)).ok()?;
     if v.is_null() {
         return None;
     }

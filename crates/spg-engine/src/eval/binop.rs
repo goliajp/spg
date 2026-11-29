@@ -21,6 +21,8 @@ pub(crate) use multirange_sets::{
     multirange_difference, multirange_intersection, multirange_union,
 };
 mod implicit;
+mod mysql_binary;
+use mysql_binary::mysql_binary;
 mod pg_lsn_shift;
 mod unknown_numeric;
 pub(crate) mod vectors;
@@ -464,11 +466,19 @@ pub(crate) fn apply_binary(
     l: Value<'static>,
     r: Value<'static>,
 ) -> Result<Value<'static>, EvalError> {
-    if !implicit::may_convert(&l, &r) {
-        return apply_native(op, l, r);
+    let out = if implicit::may_convert(&l, &r) {
+        let (lc, rc) = (l.clone(), r.clone());
+        apply_native(op, l, r).or_else(|e| implicit::converted(op, lc, rc, e))
+    } else {
+        apply_native(op, l, r)
+    };
+    // a MySQL statement's division by zero is MySQL's, on every road to here
+    match out {
+        Err(EvalError::DivisionByZero) if crate::mysql_div_zero::active() => {
+            crate::mysql_div_zero::answer()
+        }
+        other => other,
     }
-    let (lc, rc) = (l.clone(), r.clone());
-    apply_native(op, l, r).or_else(|e| implicit::converted(op, lc, rc, e))
 }
 
 fn apply_native(
@@ -3373,28 +3383,10 @@ pub(crate) fn apply_binary_in(
     if !mysql {
         return apply_binary(op, l, r);
     }
-    // Date ± date-granular interval keeps a DATE — checked on the ORIGINAL
-    // operands, before the operand-reading pair lifts a bare date string to a midnight timestamp.
-    if let Some(v) = mysql_date_plus_interval(op, &l, &r) {
-        return Ok(v);
+    match mysql_binary(op, l, r) {
+        Err(EvalError::DivisionByZero) => crate::mysql_div_zero::answer(),
+        other => other,
     }
-    // v7.39 (round 393) — a STRING operand makes `/` a DOUBLE (`'10'/'4'`
-    // is 2.5, not the DECIMAL 2.5000 that `10/4` is), checked on the
-    // ORIGINAL operands before the reading pair lifts a string to a number.
-    let div_text_operand =
-        matches!(op, BinOp::Div) && (matches!(l, Value::Text(_)) || matches!(r, Value::Text(_)));
-    let (l, r) = super::mysql_operand_reading_pair(op, l, r);
-    let (l, r) = super::mysql_operands::mysql_wide_integers(op, l, r);
-    if let Some(v) = super::mysql_true_division(op, &l, &r, div_text_operand) {
-        return Ok(v);
-    }
-    // v7.39 (round 383) — `& | ^ << >>` are UNSIGNED 64-bit here, and
-    // `^` reaches this path as BitXor (the parser maps `^` to XOR under
-    // the MySQL dialect, not PG's `power`).
-    if let Some(v) = super::mysql_bitwise(op, &l, &r) {
-        return Ok(v);
-    }
-    apply_binary(op, l, r)
 }
 
 /// The DATE (days since the epoch) a `date ± INTERVAL` operand carries: a

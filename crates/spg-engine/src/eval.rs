@@ -1929,13 +1929,8 @@ fn apply_binary_mysql_unsigned(
             });
         }
     }
-    let out = apply_binary_in(op, l, r, ctx.mysql_dialect);
-    // MySQL division and modulo by zero are NULL whatever the sql_mode (which governs writes); a
-    // non-strict INSERT of one still raises here, as the expression does not know it is a write
-    if ctx.mysql_dialect && matches!(out, Err(EvalError::DivisionByZero)) {
-        return Ok(Value::Null);
-    }
-    out
+    // a MySQL division by zero answers as the statement's sql_mode says (`mysql_div_zero`)
+    apply_binary_in(op, l, r, ctx.mysql_dialect)
 }
 
 /// The integer an operand contributes to the unsigned range check, or

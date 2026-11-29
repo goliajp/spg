@@ -223,6 +223,7 @@ pub mod memoize;
 mod meta_table_fns;
 mod mirror_fns;
 mod missing_names;
+mod mysql_div_zero;
 mod mysql_having;
 mod mysql_labels;
 mod mysql_names;
@@ -1083,10 +1084,9 @@ pub(crate) struct SessionBag {
     pub(crate) prepared_statements: BTreeMap<String, PreparedSqlStatement>,
     /// The whole message a statement of a multi-statement script came in.
     pub(crate) script_text: Option<String>,
-    /// The value `nextval` last returned in this session, per sequence, and
-    /// which sequence that was: `currval` and `lastval` answer the number
-    /// this session was given, not the sequence's current value, and 55000
-    /// before it has called `nextval`.
+    /// The value `nextval` last returned in this session, per sequence, and which sequence that
+    /// was: `currval` and `lastval` answer the number this session was given, not the sequence's
+    /// current value, and 55000 before it has called `nextval`.
     pub(crate) seq_currvals: BTreeMap<String, i64>,
     pub(crate) last_sequence_used: Option<String>,
     /// v7.39 (round 553) — the isolation level THIS connection is running

@@ -10365,10 +10365,10 @@ fn apply_builtin_arms(
             if args.iter().any(|v| matches!(v, Value::Null)) {
                 return Ok(Value::Null);
             }
-            // v7.39 (round 372) — MySQL's MOD(x, 0) is NULL, not the PG
-            // "division by zero" error (matches `x % 0`).
+            // v7.39 (round 372) — MySQL's MOD(x, 0) is `x % 0`, not the PG
+            // "division by zero" error (`mysql_div_zero`)
             if ctx.mysql_dialect && crate::eval::value_is_zero(&args[1]) {
-                return Ok(Value::Null);
+                return crate::mysql_div_zero::answer();
             }
             // NUMERIC operands: PG returns an exact numeric remainder
             // (`mod(7.5, 2.0) = 1.5`). Align the two scales, then take the

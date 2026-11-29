@@ -618,10 +618,9 @@ impl Engine {
     /// Describe a prepared `Statement` without executing it: `(parameter_oids,
     /// output_columns)`, where no columns means no row shape (`NoData`).
     ///
-    /// A statement PostgreSQL refuses at Parse (an unknown relation or
-    /// column) is refused here too, by the same checks the read path runs
-    /// before executing, so Describe and Execute cannot disagree; otherwise
-    /// a driver or schema browser is handed an invented column.
+    /// A statement PostgreSQL refuses at Parse (an unknown relation or column) is refused here too,
+    /// by the same checks the read path runs before executing, so Describe and Execute cannot
+    /// disagree; otherwise a driver or schema browser is handed an invented column.
     ///
     /// # Errors
     /// Whatever the validation says: an unknown relation, an unknown
@@ -792,16 +791,13 @@ impl Engine {
     /// v7.40.12 — the whole of `SET TRANSACTION <modes>`, extracted so
     /// a nested `BEGIN <modes>` can run exactly the same thing.
     ///
-    /// Measured on PG 18.6: `BEGIN` while a transaction is already open
-    /// warns `there is already a transaction in progress` AND applies the
-    /// modes, refusals included — `SELECT 1; BEGIN ISOLATION LEVEL
-    /// SERIALIZABLE` reports `SET TRANSACTION ISOLATION LEVEL must be
-    /// called before any query`, PG's own words for a statement the user
-    /// spelled `BEGIN`. SPG warned and threw the modes away, so a
-    /// `BEGIN READ ONLY` that landed inside an open transaction opened
-    /// nothing read-only — and the pgwire multi-statement path wraps every
-    /// script in one, which made `BEGIN READ ONLY; INSERT ...; COMMIT;`
-    /// sent as a single script ACCEPT the write and commit it.
+    /// Measured on PG 18.6: `BEGIN` while a transaction is already open warns `there is already a
+    /// transaction in progress` AND applies the modes, refusals included — `SELECT 1; BEGIN
+    /// ISOLATION LEVEL SERIALIZABLE` reports `SET TRANSACTION ISOLATION LEVEL must be called before
+    /// any query`, PG's own words for a statement the user spelled `BEGIN`. SPG warned and threw
+    /// the modes away, so a `BEGIN READ ONLY` that landed inside an open transaction opened nothing
+    /// read-only — and the pgwire multi-statement path wraps every script in one, which made `BEGIN
+    /// READ ONLY; INSERT ...; COMMIT;` sent as a single script ACCEPT the write and commit it.
     fn apply_set_transaction(
         &mut self,
         modes: spg_sql::ast::TransactionModes,
@@ -1914,6 +1910,7 @@ impl Engine {
         let publishes_warnings = !matches!(&stmt, Statement::ShowParameter(n)
             if n.eq_ignore_ascii_case("warnings")
                 || n.eq_ignore_ascii_case("count(*) warnings"));
+        let _div_zero = crate::mysql_div_zero::enter_for(self, &stmt);
         if publishes_warnings {
             self.sess_mut().mysql_stmt_warnings.clear();
         }
@@ -1928,6 +1925,7 @@ impl Engine {
         if fills && result.is_ok() {
             self.name_home_by_write();
         }
+        crate::mysql_div_zero::publish(self);
         if publishes_warnings {
             self.sess_mut().mysql_warnings =
                 core::mem::take(&mut self.sess_mut().mysql_stmt_warnings);
