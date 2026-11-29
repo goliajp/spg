@@ -4002,16 +4002,14 @@ impl Parser {
                 self.advance();
                 self.parse_create_subscription_after_keyword()
             }
-            // v4.1: CREATE USER 'name' WITH PASSWORD 'pw' [ROLE 'role'].
-            // USER isn't a reserved keyword — we look for the bare
-            // identifier so the lexer doesn't have to grow a token.
+            // v4.1: CREATE USER 'name' WITH PASSWORD 'pw' [ROLE 'role']. USER isn't a reserved
+            // keyword — we look for the bare identifier so the lexer doesn't have to grow a token.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("user") => {
                 self.advance();
                 self.parse_create_user_after_keyword(true)
             }
-            // v7.39 (read01 round 58) — `CREATE ROLE name [WITH] [options]`.
-            // PG's CREATE USER *is* CREATE ROLE … LOGIN; the only difference is
-            // the default of the LOGIN attribute.
+            // v7.39 (read01 round 58) — `CREATE ROLE name [WITH] [options]`. PG's CREATE USER *is*
+            // CREATE ROLE … LOGIN; the only difference is the default of the LOGIN attribute.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("role") => {
                 self.advance();
                 self.parse_create_user_after_keyword(false)
@@ -4032,10 +4030,9 @@ impl Parser {
                 self.advance();
                 self.parse_create_extension_after_keyword()
             }
-            // v7.12.4 — `CREATE [OR REPLACE] FUNCTION …` and
-            // `CREATE [OR REPLACE] TRIGGER …`. `OR REPLACE` is
-            // optional; absorb it here and forward to the
-            // per-kind parsers with the flag. OR is a reserved keyword token.
+            // v7.12.4 — `CREATE [OR REPLACE] FUNCTION …` and `CREATE [OR REPLACE] TRIGGER …`. `OR
+            // REPLACE` is optional; absorb it here and forward to the per-kind parsers with the
+            // flag. OR is a reserved keyword token.
             Token::Or => {
                 self.advance();
                 let next = self.peek();
@@ -4065,14 +4062,12 @@ impl Parser {
                 self.advance();
                 self.parse_create_rule_after_keyword(false)
             }
-            // v7.39 (read01 round 82) — CREATE CONSTRAINT TRIGGER. A constraint
-            // trigger is a row-level AFTER trigger that additionally carries
-            // DEFERRABLE / INITIALLY DEFERRED timing; the `parse_create_trigger`
-            // path already tolerates and skips those clauses, so consuming the
-            // CONSTRAINT keyword and reusing it makes the statement parse and the
-            // trigger fire. (The deferral timing itself is not yet honoured —
-            // SPG fires it as a plain AFTER trigger, which is correct behaviour
-            // for every non-deferred use.)
+            // v7.39 (read01 round 82) — CREATE CONSTRAINT TRIGGER. A constraint trigger is a
+            // row-level AFTER trigger that additionally carries DEFERRABLE / INITIALLY DEFERRED
+            // timing; the `parse_create_trigger` path already tolerates and skips those clauses, so
+            // consuming the CONSTRAINT keyword and reusing it makes the statement parse and the
+            // trigger fire. (The deferral timing itself is not yet honoured — SPG fires it as a
+            // plain AFTER trigger, which is correct behaviour for every non-deferred use.)
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("constraint") => {
                 self.advance();
                 if !matches!(self.peek(), Token::Ident(t) | Token::QuotedIdent(t)
@@ -4105,10 +4100,9 @@ impl Parser {
                     || s.eq_ignore_ascii_case("sql") =>
             {
                 self.consume_mysql_view_prefix()?;
-                // After absorbing ALGORITHM / DEFINER / SQL SECURITY
-                // (in any order, in any combination), the next
-                // keyword must be VIEW. mysqldump never emits these
-                // prefixes on non-view statements.
+                // After absorbing ALGORITHM / DEFINER / SQL SECURITY (in any order, in any
+                // combination), the next keyword must be VIEW. mysqldump never emits these prefixes
+                // on non-view statements.
                 let next = self.peek().clone();
                 if matches!(&next, Token::Ident(s2) | Token::QuotedIdent(s2)
                     if s2.eq_ignore_ascii_case("view"))
@@ -4171,14 +4165,13 @@ impl Parser {
                     self.advance();
                     self.parse_create_view_after_keyword(false, false, true)
                 } else {
-                    // v7.39 (round 436) — `CREATE TEMPORARY TABLE` used to be
-                    // consumed and answered OK while creating nothing, so
-                    // every statement that touched the table afterwards failed
-                    // with "table not found" — the DDL itself lied. It is a
-                    // real CREATE TABLE now, marked temporary so the executor
-                    // puts it in the session's own namespace. An optional
-                    // TABLE keyword may or may not be present (`CREATE TEMP t`
-                    // is not legal, but the keyword is consumed by the CREATE TABLE parser itself).
+                    // v7.39 (round 436) — `CREATE TEMPORARY TABLE` used to be consumed and answered
+                    // OK while creating nothing, so every statement that touched the table
+                    // afterwards failed with "table not found" — the DDL itself lied. It is a real
+                    // CREATE TABLE now, marked temporary so the executor puts it in the session's
+                    // own namespace. An optional TABLE keyword may or may not be present (`CREATE
+                    // TEMP t` is not legal, but the keyword is consumed by the CREATE TABLE parser
+                    // itself).
                     let stmt = self.parse_create_table_stmt_after_create()?;
                     match stmt {
                         Statement::CreateTable(mut c) => {
@@ -4333,10 +4326,9 @@ impl Parser {
         }
     }
 
-    /// v7.9.15 — accept and discard `CREATE EXTENSION` DDL.
-    /// SPG doesn't have a registry; pgvector / similar are
-    /// either builtin (VECTOR(N) ↔ pgvector) or n/a. Parsing
-    /// the syntax lets dual-target schemas keep the line.
+    /// v7.9.15 — accept and discard `CREATE EXTENSION` DDL. SPG doesn't have a registry; pgvector /
+    /// similar are either builtin (VECTOR(N) ↔ pgvector) or n/a. Parsing the syntax lets
+    /// dual-target schemas keep the line.
     fn parse_create_extension_after_keyword(&mut self) -> Result<Statement, ParseError> {
         // Optional `IF NOT EXISTS`.
         let if_not_exists = self.consume_if_not_exists();
@@ -4389,18 +4381,16 @@ impl Parser {
         })
     }
 
-    /// `CREATE [OR REPLACE] FUNCTION` (or `PROCEDURE`, which has no
-    /// RETURNS), after the keyword: name, arguments, RETURNS, then LANGUAGE,
-    /// attributes and `AS $$ body $$` in any order.
+    /// `CREATE [OR REPLACE] FUNCTION` (or `PROCEDURE`, which has no RETURNS), after the keyword:
+    /// name, arguments, RETURNS, then LANGUAGE, attributes and `AS $$ body $$` in any order.
     fn parse_create_function_after_keyword(
         &mut self,
         or_replace: bool,
         procedure: bool,
     ) -> Result<Statement, ParseError> {
         let name = self.expect_routine_name()?;
-        // Argument list. v7.12.4 commonly sees the empty `()`
-        // (trigger functions); typed args parse and round-trip
-        // but the executor only invokes nullary functions.
+        // Argument list. v7.12.4 commonly sees the empty `()` (trigger functions); typed args parse
+        // and round-trip but the executor only invokes nullary functions.
         if !matches!(self.peek(), Token::LParen) {
             return Err(self.err(alloc::format!(
                 "expected '(' after function name {name:?}, got {:?}",
@@ -14110,6 +14100,15 @@ impl Parser {
             Token::Ident(s) if s.eq_ignore_ascii_case("key") => {}
             other => return Err(self.err(format!("expected KEY after FOREIGN, got {other:?}"))),
         }
+        // MySQL's index name, `FOREIGN KEY fx (a)`
+        let index_name = if self.mysql_dialect
+            && matches!(self.peek(), Token::Ident(_) | Token::QuotedIdent(_))
+            && matches!(self.tokens.get(self.pos + 1), Some(Token::LParen))
+        {
+            Some(self.written_ident()?)
+        } else {
+            None
+        };
         // `(col, col, ...)`
         if !matches!(self.peek(), Token::LParen) {
             return Err(self.err(format!(
@@ -14159,6 +14158,7 @@ impl Parser {
             deferrable,
             initially_deferred,
             not_valid: false,
+            index_name,
         })
     }
 

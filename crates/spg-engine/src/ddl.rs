@@ -26,6 +26,7 @@ pub(crate) mod drop_column_deps;
 mod drop_schema;
 mod exclusions;
 mod field_collation;
+mod fk_index;
 mod function_deps;
 mod generated;
 mod index_names;
@@ -1148,6 +1149,7 @@ impl Engine {
             .columns
             .clone();
         let mysql = self.sess().speaks_mysql;
+        let declared = fk.clone();
         let storage_fk =
             resolve_foreign_key(tbl, &cols_snapshot, fk, self.active_catalog(), None, mysql)?;
         // 9.2.0 — `NOT VALID`: the rows already there wait for `VALIDATE CONSTRAINT`.
@@ -1173,7 +1175,7 @@ impl Engine {
             )));
         }
         table.schema_mut().foreign_keys.push(storage_fk);
-        Ok(())
+        self.ensure_mysql_fk_index(tbl, &declared)
     }
 
     /// Every row of `tbl` there is now must satisfy `fk`: the check `ADD FOREIGN KEY` makes, and
@@ -3389,6 +3391,8 @@ impl Engine {
             })
             .collect();
         self.check_new_references(stmt.unlogged, &table_name, &stmt.foreign_keys)?;
+        // kept for the index a MySQL foreign key may need once the table exists
+        let declared_fks = stmt.foreign_keys.clone();
         let mut schema = self.build_create_table_schema(
             &table_name,
             stmt.columns,
@@ -3431,6 +3435,9 @@ impl Engine {
         }
         self.install_implicit_indexes(&table_name, &inline_pk_columns, &stmt.table_constraints)?;
         self.install_prefixed_uniques(&table_name, &stmt.table_constraints)?;
+        for fk in &declared_fks {
+            self.ensure_mysql_fk_index(&table_name, fk)?;
+        }
         self.install_excl_range_indexes(&table_name);
         // v7.40.0 — `ENGINE=InnoDB AUTO_INCREMENT=100` sets the NEXT value the table hands out.
         // Measured on MySQL 9.7.2: the first row inserted into such a table gets 100. SPG consumed
@@ -6317,17 +6324,14 @@ pub(crate) fn column_def_to_schema_in(
             _ => {}
         }
     }
-    // v7.17.0 Phase 3.P0-36 — MySQL inline ENUM variant list.
-    // INSERT validation lives in coerce_value (Text → Text path
-    // with the column's variant list as the accept-set).
+    // v7.17.0 Phase 3.P0-36 — MySQL inline ENUM variant list. INSERT validation lives in
+    // coerce_value (Text → Text path with the column's variant list as the accept-set).
     schema.inline_enum_variants = c.inline_enum_variants;
-    // v7.17.0 Phase 3.P0-37 — MySQL inline SET variant list.
-    // INSERT canonicalisation (de-dup + sort by definition order)
-    // lives in the exec_insert path next to the ENUM check.
+    // v7.17.0 Phase 3.P0-37 — MySQL inline SET variant list. INSERT canonicalisation (de-dup + sort
+    // by definition order) lives in the exec_insert path next to the ENUM check.
     schema.inline_set_variants = c.inline_set_variants;
-    // v7.37.7(sentori Epic 3 P1)— stored generated-column
-    // expression. Carry the Display-form source to storage; the
-    // engine re-parses and re-evaluates on every INSERT / UPDATE.
+    // v7.37.7(sentori Epic 3 P1)— stored generated-column expression. Carry the Display-form source
+    // to storage; the engine re-parses and re-evaluates on every INSERT / UPDATE.
     if let Some(gen_expr) = c.generated_stored_expr {
         schema.generated_stored_expr = Some(alloc::format!("{gen_expr}"));
     }
@@ -6383,9 +6387,8 @@ pub(crate) fn column_def_to_schema_in(
 }
 
 /// v7.12.4 — render a function arg list into the canonical form the storage layer caches as
-/// [`spg_storage::FunctionDef::args_repr`]. The catalogue uses
-/// this string for both display + as a coarse signature key
-/// for the (deferred) overload resolution v7.12.5+ adds.
+/// [`spg_storage::FunctionDef::args_repr`]. The catalogue uses this string for both display + as a
+/// coarse signature key for the (deferred) overload resolution v7.12.5+ adds.
 fn render_function_args(args: &[spg_sql::ast::FunctionArg]) -> alloc::string::String {
     use core::fmt::Write;
     let mut out = alloc::string::String::from("(");
@@ -6416,14 +6419,12 @@ fn render_function_args(args: &[spg_sql::ast::FunctionArg]) -> alloc::string::St
 
 /// v7.39 (round 282) — render one argument type the way PG's NOTICE does.
 ///
-/// PG's grammar has two productions for a type name: the SQL-standard
-/// KEYWORDS (`int`, `character varying`, `double precision`, …) become a
-/// `SystemTypeName`, which deparses schema-qualified with the internal
-/// name — `pg_catalog.int4`; anything else is an ordinary identifier and
-/// survives verbatim. So `int` prints as `pg_catalog.int4` while the
-/// equally valid `int4` prints as `int4`, and `date` — not a type keyword
-/// in that production — prints as `date`. Every entry below was read off
-/// live PG 18.4 rather than inferred from the list's shape.
+/// PG's grammar has two productions for a type name: the SQL-standard KEYWORDS (`int`, `character
+/// varying`, `double precision`, …) become a `SystemTypeName`, which deparses schema-qualified with
+/// the internal name — `pg_catalog.int4`; anything else is an ordinary identifier and survives
+/// verbatim. So `int` prints as `pg_catalog.int4` while the equally valid `int4` prints as `int4`,
+/// and `date` — not a type keyword in that production — prints as `date`. Every entry below was
+/// read off live PG 18.4 rather than inferred from the list's shape.
 pub(crate) fn pg_signature_type_name(raw: &str) -> alloc::string::String {
     let mut norm = alloc::string::String::new();
     for word in raw.split_whitespace() {
@@ -6569,11 +6570,10 @@ impl Engine {
                         applied += 1;
                     }
                 }
-                // v7.39 (round 739) — the Update arm: four quadrants of
-                // (was the OLD row in the view?) x (does the NEW row
-                // pass the WHERE?). In-place replacement keeps the map
-                // untouched; a row leaving the view removes + shifts; a
-                // row entering appends + records.
+                // v7.39 (round 739) — the Update arm: four quadrants of (was the OLD row in the
+                // view?) x (does the NEW row pass the WHERE?). In-place replacement keeps the map
+                // untouched; a row leaving the view removes + shifts; a row entering appends +
+                // records.
                 spg_storage::RowChange::Update { new_row, rowid, .. } => {
                     let keep = if let Some(w) = &body.where_ {
                         let ctx = self.ev_ctx(&base_cols, Some(alias.as_str()));
@@ -6679,12 +6679,10 @@ impl Engine {
     }
 }
 
-/// v7.39 (round 737, S14/B3 knife 2) — the base table of a
-/// DELTA-MAINTAINABLE view body, or None. Strictly narrower than
-/// `matview_dep_tables`: ONE stored table, pure projection items, a
-/// pure WHERE, and none of the shapes whose delta is not row-local
-/// (aggregates / GROUP BY / DISTINCT [ON] / ORDER / LIMIT / OFFSET /
-/// windows / SRFs — plus everything the dep collector already bails
+/// v7.39 (round 737, S14/B3 knife 2) — the base table of a DELTA-MAINTAINABLE view body, or None.
+/// Strictly narrower than `matview_dep_tables`: ONE stored table, pure projection items, a pure
+/// WHERE, and none of the shapes whose delta is not row-local (aggregates / GROUP BY / DISTINCT
+/// [ON] / ORDER / LIMIT / OFFSET / windows / SRFs — plus everything the dep collector already bails
 /// on). Anything outside refreshes fully, as today.
 fn matview_maintainable_base(stmt: &spg_sql::ast::SelectStatement) -> Option<String> {
     use spg_sql::ast::SelectItem;

@@ -2439,20 +2439,17 @@ pub enum IndexMethod {
 /// v7.39 (round 531) — `LIKE <table> [ {INCLUDING|EXCLUDING} <opt> ]*`
 /// inside a CREATE TABLE column list.
 ///
-/// The source table's shape can only be read from the catalog, so the
-/// parser records the clause and the engine expands it. `at` is how many
-/// explicit columns preceded it: PG keeps the written order, so
-/// `CREATE TABLE k (x int, LIKE t)` puts `x` first.
+/// The source table's shape can only be read from the catalog, so the parser records the clause and
+/// the engine expands it. `at` is how many explicit columns preceded it: PG keeps the written
+/// order, so `CREATE TABLE k (x int, LIKE t)` puts `x` first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LikeSpec {
     pub source: String,
     pub at: usize,
     pub options: LikeOptions,
-    /// v7.40.0 — MySQL's `CREATE TABLE b LIKE a` keeps the source's
-    /// index names (`PRIMARY`, `ks`); PostgreSQL's
-    /// `CREATE TABLE b (LIKE a INCLUDING ALL)` renames the copies after
-    /// the new table (`lb_pkey`, `lb_s_idx`). Both measured. The
-    /// spelling says which engine's rule applies.
+    /// v7.40.0 — MySQL's `CREATE TABLE b LIKE a` keeps the source's index names (`PRIMARY`, `ks`);
+    /// PostgreSQL's `CREATE TABLE b (LIKE a INCLUDING ALL)` renames the copies after the new table
+    /// (`lb_pkey`, `lb_s_idx`). Both measured. The spelling says which engine's rule applies.
     pub keep_index_names: bool,
 }
 
@@ -2952,6 +2949,9 @@ pub struct ForeignKeyConstraint {
     /// 9.2.0 — `NOT VALID` (ALTER TABLE ADD CONSTRAINT only): the rows
     /// already there are not checked until `VALIDATE CONSTRAINT`.
     pub not_valid: bool,
+    /// MySQL's `FOREIGN KEY name (cols)`: the name of the index MySQL builds
+    /// for the key when no index begins with its columns.
+    pub index_name: Option<String>,
 }
 
 /// v7.38 (read01, T29) — FK `MATCH` type. SIMPLE (default) skips the check when

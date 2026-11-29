@@ -54,6 +54,7 @@ impl Parser {
                 deferrable,
                 initially_deferred,
                 not_valid: false,
+                index_name: None,
             });
         }
     }
