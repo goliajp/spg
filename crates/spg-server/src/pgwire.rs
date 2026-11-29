@@ -22,6 +22,7 @@ mod bind_error;
 pub(crate) mod chained;
 mod copy_context;
 mod copy_freeze;
+mod deadlock_wait;
 pub(crate) mod failed_block;
 mod fastpath;
 mod field_position;
@@ -445,9 +446,8 @@ fn handle_pg_simple_query(
         // the cache so the clock value can't go stale — wire-probe SCALARSQ SQLs don't hit this
         // gate.
         // 9.0.0 — the folder says whether this statement named the
-        // clock. This scan used to guess it from six names of the
-        // sixteen the folder knows, so `SELECT localtimestamp`,
-        // `SELECT localtime` and `SELECT statement_timestamp()` were
+        // clock. This scan used to guess it from six names of the sixteen the folder knows, so
+        // `SELECT localtimestamp`, `SELECT localtime` and `SELECT statement_timestamp()` were
         // cached with an instant in them and answered that instant for the life of the connection.
         let prepared_stmt = if let Some(s) = pgwire_parse_cache_get(sql) {
             Some(s)
@@ -511,21 +511,19 @@ fn handle_pg_simple_query(
                 }
             }
         };
-        // Three ways to run a prepared SELECT. A shape the engine
-        // materialises anyway (a subquery, an aggregate) runs straight into
-        // `encode_data_row`, skipping the streaming wrapper's closure. The
-        // narrow scalar-subquery shape (`scalarsq_streaming`) streams rows
-        // into `wbuf` with its projection scratch in a per-query arena.
-        // Everything else takes the streaming wrapper.
+        // Three ways to run a prepared SELECT. A shape the engine materialises anyway (a subquery,
+        // an aggregate) runs straight into `encode_data_row`, skipping the streaming wrapper's
+        // closure. The narrow scalar-subquery shape (`scalarsq_streaming`) streams rows into `wbuf`
+        // with its projection scratch in a per-query arena. Everything else takes the streaming
+        // wrapper.
         let take_scalarsq_streaming = prepared_stmt.as_ref().is_some_and(|s| {
             spg_engine::scalarsq_streaming::is_scalarsq_streaming_shape(s.as_ref())
         });
-        // v7.37.43 (DISTA A-1) — the streaming wrapper's emit closure
-        // + per-row `cell_refs` Vec rebuild add ~25 µs of pure overhead
-        // for aggregate-bearing shapes whose engine path
-        // (`try_exec_joined_streaming`) rejects on aggregate and falls
-        // back to a materialised `Vec<Row>` anyway. Take the
-        // materialised path directly for aggregates too — same wire bytes, no closure indirection.
+        // v7.37.43 (DISTA A-1) — the streaming wrapper's emit closure + per-row `cell_refs` Vec
+        // rebuild add ~25 µs of pure overhead for aggregate-bearing shapes whose engine path
+        // (`try_exec_joined_streaming`) rejects on aggregate and falls back to a materialised
+        // `Vec<Row>` anyway. Take the materialised path directly for aggregates too — same wire
+        // bytes, no closure indirection.
         let take_materialised_path = !take_scalarsq_streaming
             && prepared_stmt.as_ref().is_some_and(|s| {
                 spg_engine::expr_tree_has_subquery(s.as_ref())
@@ -538,9 +536,8 @@ fn handle_pg_simple_query(
             // a per-query arena for the row scratch, freed at once
             let arena = bumpalo::Bump::new();
             (|| -> Result<usize, spg_engine::EngineError> {
-                // RowDescription is deferred until first row callback
-                // (executor returns columns alongside the emit) so we
-                // emit it on the first row callback. An empty result
+                // RowDescription is deferred until first row callback (executor returns columns
+                // alongside the emit) so we emit it on the first row callback. An empty result
                 // still owes the RowDescription, sent below the loop.
                 let mut header_written = false;
                 let emit_row = |columns: &[spg_storage::ColumnSchema],
@@ -603,13 +600,11 @@ fn handle_pg_simple_query(
                             .map_err(|e| spg_engine::EngineError::Unsupported(e.to_string()))?;
                         wrote_header = true;
                         for (i, row) in rows.iter().enumerate() {
-                            // v7.37 (round 824) — the engine's own fallback
-                            // loop was missing this check; so was this one,
-                            // which serves the shapes routed here directly
-                            // (subqueries and aggregates). Measured the same
-                            // way: `SELECT pad FROM big WHERE id IN (SELECT
-                            // id FROM big)` over 200k rows ran all of them to
-                            // completion under a 120ms timeout.
+                            // v7.37 (round 824) — the engine's own fallback loop was missing this
+                            // check; so was this one, which serves the shapes routed here directly
+                            // (subqueries and aggregates). Measured the same way: `SELECT pad FROM
+                            // big WHERE id IN (SELECT id FROM big)` over 200k rows ran all of them
+                            // to completion under a 120ms timeout.
                             if i.is_multiple_of(256) {
                                 cancel.check()?;
                             }
@@ -652,11 +647,10 @@ fn handle_pg_simple_query(
         let slow_floor_us = engine_lock.slow_query_threshold_us();
         // an error reads as the canonical path words it
         let stream_result = stream_result.map_err(|e| engine_lock.as_written(e, sql));
-        // The read path answers less than the canonical one, so its error
-        // is run again in full below, raising its notices again (this
-        // attempt's are dropped) — except a data exception, which the
-        // statement's own values raised and which a second run would only
-        // reach again, after running everything before it twice.
+        // The read path answers less than the canonical one, so its error is run again in full
+        // below, raising its notices again (this attempt's are dropped) — except a data exception,
+        // which the statement's own values raised and which a second run would only reach again,
+        // after running everything before it twice.
         let rerun = !wrote_header
             && matches!(&stream_result, Err(e) if spg_engine::Engine::streamed_error_runs_again(e));
         if rerun {
@@ -725,14 +719,12 @@ fn handle_pg_simple_query(
             }
         }
     }
-    // v7.39 (read01 round 85 follow-up) — a COMMIT issued in an aborted
-    // transaction is downgraded to a ROLLBACK by the engine firewall; PG tags
-    // the wire response ROLLBACK, not COMMIT. Capture the pre-execute abort
-    // state so the tag below can reflect the downgrade.
+    // v7.39 (read01 round 85 follow-up) — a COMMIT issued in an aborted transaction is downgraded
+    // to a ROLLBACK by the engine firewall; PG tags the wire response ROLLBACK, not COMMIT. Capture
+    // the pre-execute abort state so the tag below can reflect the downgrade.
     let was_aborted = *tx_state == b'E';
-    // r178 — plain autocommit DML goes through the commit barrier
-    // (group fsync, already persisted by the leader); everything else
-    // keeps the inline execute + log_wire_statement flow.
+    // r178 — plain autocommit DML goes through the commit barrier (group fsync, already persisted
+    // by the leader); everything else keeps the inline execute + log_wire_statement flow.
     let (result, logged) =
         match try_queue_plain_dml(state, conn_state, sql, role, *tx_state, settings) {
             // Queue-routed statements were logged and flushed by the leader.
@@ -771,17 +763,15 @@ fn handle_pg_simple_query(
             drain_notices(state, wbuf)?;
             drain_notifications(state, wbuf, conn_state)?;
             let n = rows.len();
-            // v7.37.x (SPGS PROJ wire encode tax) — calibrate the
-            // per-row reservation against the first encoded row so a
-            // 25 k-row PROJ doesn't trigger a mid-write `Vec::reserve`
-            // (each grow re-memcpys the accumulated buffer — at 25 k
-            // rows × ~100 B/row = 2.5 MB the doubling sequence from
+            // v7.37.x (SPGS PROJ wire encode tax) — calibrate the per-row reservation against the
+            // first encoded row so a 25 k-row PROJ doesn't trigger a mid-write `Vec::reserve` (each
+            // grow re-memcpys the accumulated buffer — at 25 k rows × ~100 B/row = 2.5 MB the
+            // doubling sequence from
             // 1.6 MB reserved costs ~1.6 MB extra memcpy). Encode one
-            // row first to learn its byte size, then `reserve` enough
-            // headroom for the remaining (n - 1) rows + the CommandComplete tail.
-            // v7.37.42-arena Phase 3 — fallback materialised path
-            // also gets a per-SELECT arena for the cell text-format
-            // fallback payloads. Dropped at end of branch.
+            // row first to learn its byte size, then `reserve` enough headroom for the remaining (n
+            // - 1) rows + the CommandComplete tail. v7.37.42-arena Phase 3 — fallback materialised
+            // path also gets a per-SELECT arena for the cell text-format fallback payloads. Dropped
+            // at end of branch.
             let mat_arena = bumpalo::Bump::new();
             let (wire_style, wire_tz) = crate::handles::local(state)
                 .map(|e| (e.render_style(), e.session_tz()))
@@ -797,9 +787,8 @@ fn handle_pg_simple_query(
                     encode_data_row(wbuf, &columns, row, &mat_arena, &wire_style, &wire_tz)?;
                 }
             }
-            // v7.39 (round 131) — a RETURNING result keeps its DML tag
-            // (`INSERT 0 n` / `UPDATE n` / `DELETE n` / `MERGE n`), only a real
-            // SELECT/VALUES/SHOW tags `SELECT n`.
+            // v7.39 (round 131) — a RETURNING result keeps its DML tag (`INSERT 0 n` / `UPDATE n` /
+            // `DELETE n` / `MERGE n`), only a real SELECT/VALUES/SHOW tags `SELECT n`.
             send_command_complete(wbuf, &command_tag_for_rows_sql(sql, n))?;
         }
         Ok(QueryResult::CommandOk { affected, .. }) => {
@@ -2467,6 +2456,7 @@ fn execute_with_role(
     // waiting on each other resolve to 40P01 instead of spinning.
     let deadline = lock_wait_deadline(settings);
     let mut waits = 0u32;
+    let since = std::time::Instant::now();
     // 9.2.0 — a statement first runs next to other connections' (a
     // read section); the engine sends back, before it does anything,
     // one that writes the committed database, and it runs again alone.
@@ -2562,6 +2552,10 @@ fn execute_with_role(
                 }
                 crate::lock_wait_backoff(waits);
                 waits += 1;
+            }
+            Err(EngineError::LockDeadlock) => {
+                deadlock_wait::hold(since, settings, cancel)?;
+                return attempt;
             }
             other => return other,
         }
@@ -4720,6 +4714,7 @@ fn handle_execute(
         // engine's detector on each re-registered wait edge).
         let lock_deadline = lock_wait_deadline(settings);
         let mut waits = 0u32;
+        let since = std::time::Instant::now();
         while matches!(result, Err(spg_engine::EngineError::LockWouldBlock)) {
             if let Some(d) = lock_deadline
                 && std::time::Instant::now() >= d
@@ -4740,6 +4735,11 @@ fn handle_execute(
                 section = next;
                 (result, logged) = run(&section)?;
             }
+        }
+        if matches!(result, Err(spg_engine::EngineError::LockDeadlock))
+            && let Err(e) = deadlock_wait::hold(since, settings, cancel)
+        {
+            result = Err(e);
         }
         (result, logged)
     };

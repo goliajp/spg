@@ -169,9 +169,8 @@ pub enum LockOutcome {
     Skip,
     /// `NoWait` policy and the row is locked — fail the statement.
     NotAvailable,
-    /// Granting the wait would close a wait-for cycle; the caller must
-    /// abort transaction `victim` (the youngest in the cycle) with a
-    /// deadlock error rather than park.
+    /// Granting the wait would close a wait-for cycle; the caller must abort transaction `victim`
+    /// (the youngest in the cycle) with a deadlock error rather than park.
     Deadlock { victim: u64 },
 }
 
@@ -186,10 +185,9 @@ struct LockEntry {
 /// The row-lock table. Keyed on stable `(RelId, RowId)`; carries the
 /// wait-for graph used for deadlock detection.
 ///
-/// `Clone` to match the engine's other transient concurrency state
-/// (`active_writer_versions`) that rides on `Engine`; the shared
-/// (non-cloned) lock manager is Phase C.5, when the single engine lock
-/// is split.
+/// `Clone` to match the engine's other transient concurrency state (`active_writer_versions`) that
+/// rides on `Engine`; the shared (non-cloned) lock manager is Phase C.5, when the single engine
+/// lock is split.
 #[derive(Debug, Default, Clone)]
 pub struct LockTable {
     entries: BTreeMap<(RelId, RowId), LockEntry>,
@@ -211,9 +209,8 @@ impl LockTable {
         Self::default()
     }
 
-    /// Try to acquire `mode` on `(rel, row)` for transaction
-    /// `version`. Re-locking a row this version already holds upgrades
-    /// in place (idempotent for equal-or-weaker modes).
+    /// Try to acquire `mode` on `(rel, row)` for transaction `version`. Re-locking a row this
+    /// version already holds upgrades in place (idempotent for equal-or-weaker modes).
     pub fn acquire(
         &mut self,
         rel: RelId,
@@ -243,9 +240,14 @@ impl LockTable {
                 entry.holders.push((version, mode));
             }
             // A previously-parked waiter that now gets in drops its
-            // wait edges.
+            // wait edges; its wait is over only if it waited on this row,
+            // not on one a later step of the same statement still wants.
+            let waited_here = entry.waiters.contains(&version);
             entry.waiters.retain(|&w| w != version);
-            self.stop_waiting(version);
+            self.wait_for.remove(&version);
+            if waited_here {
+                self.wait_order.remove(&version);
+            }
             return LockOutcome::Granted;
         }
 
@@ -261,8 +263,7 @@ impl LockTable {
                 for &b in &blockers {
                     edges.insert(b);
                 }
-                // Deadlock check: does following wait-for edges from
-                // `version` return to `version`?
+                // Deadlock check: does following wait-for edges from `version` return to `version`?
                 if let Some(cycle) = self.find_cycle(version) {
                     let victim = self.longest_waiting(cycle, version);
                     return LockOutcome::Deadlock { victim };
@@ -272,9 +273,8 @@ impl LockTable {
         }
     }
 
-    /// Release every lock + wait held by `version` (transaction end:
-    /// commit or abort). Removes it from all entries and the wait-for
-    /// graph, and drops now-empty entries.
+    /// Release every lock + wait held by `version` (transaction end: commit or abort). Removes it
+    /// from all entries and the wait-for graph, and drops now-empty entries.
     pub fn release_all(&mut self, version: u64) {
         self.entries.retain(|_, e| {
             e.holders.retain(|&(hv, _)| hv != version);
