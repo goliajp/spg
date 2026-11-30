@@ -57,3 +57,44 @@ fn a_constant_regclass_cast_is_looked_up_once_a_statement() {
     assert_eq!(rows.lines().count(), 200, "{rows}");
     assert!(took < std::time::Duration::from_secs(3), "{took:?}");
 }
+
+/// A WHERE over a set-returning function in FROM, which an aggregate or a
+/// GROUP BY reads, runs a correlated subquery for each row. It was given to
+/// the evaluator that cannot run one: `subquery reached row eval — engine
+/// resolver bug`, for generate_series, unnest and jsonb_each_text alike. The
+/// answers are PostgreSQL 18's.
+#[test]
+fn a_where_over_a_function_in_from_runs_its_subqueries() {
+    let mut e = Engine::new();
+    for (sql, want) in [
+        (
+            "SELECT count(*) FROM generate_series(1, 3) g WHERE EXISTS (SELECT 1 WHERE g > 1)",
+            "2",
+        ),
+        (
+            "SELECT count(*) FROM unnest(array[1, 2, 3]) g WHERE EXISTS (SELECT 1 WHERE g > 1)",
+            "2",
+        ),
+        (
+            "SELECT sum(g) FROM generate_series(1, 5) g \
+             WHERE NOT EXISTS (SELECT 1 FROM generate_series(2, 3) h WHERE h = g)",
+            "10",
+        ),
+        (
+            "SELECT g, count(*) FROM generate_series(1, 4) g \
+             WHERE g IN (SELECT x FROM generate_series(1, g) x WHERE x % 2 = 0) GROUP BY g ORDER BY g",
+            "2|1\n4|1",
+        ),
+        (
+            "SELECT max(g) FROM generate_series(1, 4) g WHERE (SELECT g * 2) > 4",
+            "4",
+        ),
+        (
+            "SELECT count(*) FROM jsonb_each_text('{\"a\": \"1\", \"b\": \"2\"}') j \
+             WHERE EXISTS (SELECT 1 WHERE j.key > 'a')",
+            "1",
+        ),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}

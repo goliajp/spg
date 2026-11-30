@@ -3620,7 +3620,7 @@ impl Engine {
                 let mut out = alloc::vec::Vec::with_capacity(rows.len());
                 for row in rows {
                     cancel.check()?;
-                    let v = eval::eval_expr(w, &row, &scan_ctx).map_err(EngineError::Eval)?;
+                    let v = self.eval_expr_with_correlated(w, &row, &scan_ctx, cancel, None)?;
                     if matches!(v, Value::Bool(true)) {
                         out.push(row);
                     }
@@ -3862,7 +3862,7 @@ impl Engine {
                 let mut out = alloc::vec::Vec::with_capacity(rows.len());
                 for row in rows {
                     cancel.check()?;
-                    let v = eval::eval_expr(w, &row, &scan_ctx).map_err(EngineError::Eval)?;
+                    let v = self.eval_expr_with_correlated(w, &row, &scan_ctx, cancel, None)?;
                     if matches!(v, Value::Bool(true)) {
                         out.push(row);
                     }
@@ -5090,7 +5090,7 @@ impl Engine {
                 let mut out = alloc::vec::Vec::with_capacity(rows.len());
                 for row in rows {
                     cancel.check()?;
-                    let v = eval::eval_expr(w, &row, &scan_ctx).map_err(EngineError::Eval)?;
+                    let v = self.eval_expr_with_correlated(w, &row, &scan_ctx, cancel, None)?;
                     if matches!(v, Value::Bool(true)) {
                         out.push(row);
                     }
