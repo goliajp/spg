@@ -60,6 +60,7 @@ pub(crate) use proc_args::{function_argument_list, function_result_type, shown_t
 pub(crate) mod agg_support_procs;
 pub(crate) mod builtin_proc;
 pub(crate) mod builtin_rules;
+mod column_deps;
 pub(crate) mod extension_operators;
 pub(crate) mod extension_proc_list;
 pub(crate) mod extension_procs;
@@ -1767,7 +1768,11 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
     // its parent ('a'), as PG 18.6 records both. The partition edge is what
     // orders the parent's CREATE TABLE ahead of its partitions in a dump.
     for (row_oid, table_oid, attnum, text) in attrdef_rows(cat) {
-        rows.push(dep_row((2604, row_oid, 0), (1259, table_oid, attnum), "a"));
+        for (obj, referenced, deptype) in
+            column_deps::default_dependencies(cat, row_oid, table_oid, attnum)
+        {
+            rows.push(dep_row(obj, referenced, deptype));
+        }
         // A default that names a sequence depends on it, whatever made the sequence — which is what
         // orders `CREATE SEQUENCE` ahead of the table in a dump.
         if let Some(seq_oid) = nextval_target(&text).and_then(|s| relation_oid(cat, &s)) {
@@ -1804,6 +1809,7 @@ pub(crate) fn synth_pg_depend(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'sta
         .chain(pg_statistic_ext::statistics_dependencies(cat))
         .chain(type_uses::type_use_dependencies(cat))
         .chain(namespace_deps::namespace_dependencies(cat))
+        .chain(column_deps::column_dependencies(cat))
     {
         rows.push(dep_row(obj, referenced, deptype));
     }
@@ -7254,8 +7260,7 @@ pub(crate) fn synth_info_key_column_usage(
     (schema, rows)
 }
 
-/// v7.17.0 Phase 3.P0-64 — synthesise
-/// `information_schema.REFERENTIAL_CONSTRAINTS`. One row per FK.
+/// v7.17.0 Phase 3.P0-64 — synthesise `information_schema.REFERENTIAL_CONSTRAINTS`. One row per FK.
 pub(crate) fn synth_info_referential_constraints(
     cat: &Catalog,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
@@ -7263,19 +7268,16 @@ pub(crate) fn synth_info_referential_constraints(
         ColumnSchema::new("constraint_name", DataType::Text, false),
         ColumnSchema::new("table_name", DataType::Text, false),
         ColumnSchema::new("referenced_table_name", DataType::Text, false),
-        // The PK/UNIQUE constraint on the parent that the FK targets —
-        // JDBC getImportedKeys / ORM reflection reads this to link the
-        // FK back to the referenced key.
+        // The PK/UNIQUE constraint on the parent that the FK targets — JDBC getImportedKeys / ORM
+        // reflection reads this to link the FK back to the referenced key.
         ColumnSchema::new("unique_constraint_name", DataType::Text, true),
         ColumnSchema::new("update_rule", DataType::Text, false),
         ColumnSchema::new("delete_rule", DataType::Text, false),
-        // v7.39 (round 266) — the four SQL-standard qualifiers plus
-        // match_option. The view was built from the MySQL-flavoured
-        // column set (table_name / referenced_table_name above), so the
-        // PG names a reflection tool actually selects were absent.
-        // match_option reports the FK's stored MATCH type, which is the
-        // one the enforcement path in constraints.rs honours — PG spells
-        // the default `NONE`, not `SIMPLE`.
+        // v7.39 (round 266) — the four SQL-standard qualifiers plus match_option. The view was
+        // built from the MySQL-flavoured column set (table_name / referenced_table_name above), so
+        // the PG names a reflection tool actually selects were absent. match_option reports the
+        // FK's stored MATCH type, which is the one the enforcement path in constraints.rs honours —
+        // PG spells the default `NONE`, not `SIMPLE`.
         ColumnSchema::new("constraint_catalog", DataType::Text, false),
         ColumnSchema::new("constraint_schema", DataType::Text, false),
         ColumnSchema::new("unique_constraint_catalog", DataType::Text, true),
@@ -7365,9 +7367,8 @@ pub(crate) fn mysql_index_name(idx: &CatalogIndex) -> alloc::string::String {
     }
 }
 
-/// v7.17.0 Phase 3.P0-64 — synthesise `information_schema.ROUTINES`.
-/// SPG has no user-defined functions in v7.17 so the surface is
-/// always empty; admin tools just need the table to exist.
+/// v7.17.0 Phase 3.P0-64 — synthesise `information_schema.ROUTINES`. SPG has no user-defined
+/// functions in v7.17 so the surface is always empty; admin tools just need the table to exist.
 pub(crate) fn synth_info_routines() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("routine_name", DataType::Text, false),
@@ -7377,10 +7378,9 @@ pub(crate) fn synth_info_routines() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     (schema, Vec::new())
 }
 
-/// v7.37 U11 — synthesise `pg_catalog.pg_sequence`. One row per CREATE
-/// SEQUENCE, exposing PG's seqstart/seqincrement/seqmax/seqmin/seqcache/
-/// seqcycle columns from the catalog SequenceDef. Previously absent, so
-/// psql `\d <seq>` and ORMs that read pg_sequence saw nothing.
+/// v7.37 U11 — synthesise `pg_catalog.pg_sequence`. One row per CREATE SEQUENCE, exposing PG's
+/// seqstart/seqincrement/seqmax/seqmin/seqcache/ seqcycle columns from the catalog SequenceDef.
+/// Previously absent, so psql `\d <seq>` and ORMs that read pg_sequence saw nothing.
 /// 9.0.0 (N19) — the shape alone, so the catalog can list this
 /// relation's columns without building its rows. The rows and the
 /// columns come from one place, so `pg_attribute` cannot describe

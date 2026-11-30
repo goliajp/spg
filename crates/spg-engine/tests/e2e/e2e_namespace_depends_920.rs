@@ -133,3 +133,36 @@ fn a_function_reads_catalog_views_the_query_calling_it_does_not() {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
 }
+
+/// pg_depend's edges to columns, which SPG did not record at all: what each
+/// constraint's key and each index reads, a CHECK's predicate and a foreign
+/// key's referenced columns, a generated column's expression, and each key's
+/// index on its constraint. The rows are PostgreSQL 18's.
+#[test]
+fn pg_depend_records_what_depends_on_each_column() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE pp (b int PRIMARY KEY, u int UNIQUE)",
+        "CREATE TABLE pf (id int PRIMARY KEY, a int NOT NULL, b int REFERENCES pp, c int, d int, \
+         UNIQUE (c, d), CHECK (c > 0), CONSTRAINT pfa CHECK (a > 0 AND d > a), \
+         e int GENERATED ALWAYS AS (a + 1) STORED, f int DEFAULT 0)",
+        "CREATE INDEX pf_expr ON pf ((b + 1)) WHERE d > 0",
+        "CREATE INDEX pf_c ON pf (c)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    let on_columns = "SELECT coalesce(c.relname::text, k.conname::text, 'default ' || a.adnum) || ' ' || r.relname || ' ' || d.refobjsubid || ' ' || d.deptype::text FROM pg_depend d JOIN pg_class r ON r.oid = d.refobjid LEFT JOIN pg_class c ON d.classid = 'pg_class'::regclass AND c.oid = d.objid LEFT JOIN pg_constraint k ON d.classid = 'pg_constraint'::regclass AND k.oid = d.objid LEFT JOIN pg_attrdef a ON d.classid = 'pg_attrdef'::regclass AND a.oid = d.objid WHERE r.relname IN ('pf', 'pp', 'pp_pkey') AND d.classid IN ('pg_class'::regclass, 'pg_constraint'::regclass, 'pg_attrdef'::regclass) AND (d.refobjsubid > 0 OR c.relname LIKE '%expr' OR k.conname LIKE '%fkey') ORDER BY 1;";
+    assert_eq!(
+        run(&mut e, on_columns),
+        "default 6 pf 2 n\ndefault 6 pf 6 i\ndefault 7 pf 7 a\npf_a_not_null pf 2 a\npf_b_fkey pf 3 a\npf_b_fkey pp 1 n\npf_b_fkey pp_pkey 0 n\npf_c pf 4 a\npf_c_check pf 4 a\npf_c_check pf 4 n\npf_c_d_key pf 4 a\npf_c_d_key pf 5 a\npf_expr pf 0 a\npf_expr pf 3 a\npf_expr pf 5 a\npf_id_not_null pf 1 a\npf_pkey pf 1 a\npfa pf 2 a\npfa pf 2 n\npfa pf 5 a\npfa pf 5 n\npp_b_not_null pp 1 a\npp_pkey pp 1 a\npp_u_key pp 2 a"
+    );
+    // the catalogs' own constraints are pinned, with no edge at all
+    let pinned = "SELECT count(*) FROM pg_depend WHERE classid = 'pg_constraint'::regclass \
+                  AND refobjsubid > 0 AND refobjid < 16384";
+    assert_eq!(run(&mut e, pinned), "0");
+    let on_constraints = "SELECT c.relname || ' ' || k.conname || ' ' || d.deptype::text FROM pg_depend d JOIN pg_class c ON d.classid = 'pg_class'::regclass AND c.oid = d.objid JOIN pg_constraint k ON d.refclassid = 'pg_constraint'::regclass AND k.oid = d.refobjid WHERE c.relname ~ '^(pf|pp)' ORDER BY 1;";
+    assert_eq!(
+        run(&mut e, on_constraints),
+        "pf_c_d_key pf_c_d_key i\npf_pkey pf_pkey i\npp_pkey pp_pkey i\npp_u_key pp_u_key i"
+    );
+}
