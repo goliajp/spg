@@ -1,7 +1,6 @@
-//! Which computed columns of a MySQL result MySQL marks NOT_NULL: an
-//! expression that cannot be NULL when what it reads is not, read from the
-//! statement as MySQL does when it plans it. MySQL 9.7 decides per
-//! operator and function; the lists below are what it answers for each.
+//! Which computed columns of a MySQL result MySQL marks NOT_NULL: an expression that cannot be NULL
+//! when what it reads is not, read from the statement as MySQL does when it plans it. MySQL 9.7
+//! decides per operator and function; the lists below are what it answers for each.
 
 use alloc::vec::Vec;
 
@@ -122,6 +121,50 @@ pub(crate) fn not_null(e: &Expr, column: &dyn Fn(&ColumnName) -> bool) -> bool {
     }
 }
 
+/// MySQL's BIGINT results, `CAST(x AS SIGNED)`, `CAST(x AS UNSIGNED)` and `~x`, the last two
+/// UNSIGNED; and arithmetic (`+ - * DIV`), `ABS`, `MAX` and `MIN` over an UNSIGNED operand, which
+/// stay UNSIGNED, a column being UNSIGNED when `column` says so.
+pub(crate) fn unsigned(
+    e: &Expr,
+    column: &mut spg_storage::ColumnSchema,
+    unsigned_column: &dyn Fn(&ColumnName) -> bool,
+) {
+    let unsigned = match e {
+        Expr::Cast {
+            target: CastTarget::Named(n),
+            ..
+        } if n == "signed" || n == "unsigned" => n == "unsigned",
+        Expr::Unary {
+            op: UnOp::BitNot, ..
+        } => true,
+        _ => return column.is_unsigned |= inherits_unsigned(e, unsigned_column),
+    };
+    column.ty = spg_storage::DataType::BigInt;
+    column.is_unsigned = unsigned;
+}
+
+fn inherits_unsigned(e: &Expr, column: &dyn Fn(&ColumnName) -> bool) -> bool {
+    let un = |e: &Expr| match e {
+        Expr::Column(c) => column(c),
+        e => inherits_unsigned(e, column),
+    };
+    match e {
+        Expr::Binary {
+            lhs,
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::IntDiv,
+            rhs,
+        } => un(lhs) || un(rhs),
+        Expr::FunctionCall { name, args, .. }
+            if ["abs", "max", "min"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n)) =>
+        {
+            args.first().is_some_and(un)
+        }
+        _ => false,
+    }
+}
+
 /// A cast to a number keeps a value not NULL; to a string or a date it may not.
 fn cast_keeps(target: &CastTarget) -> bool {
     match target {
@@ -136,9 +179,8 @@ fn cast_keeps(target: &CastTarget) -> bool {
     }
 }
 
-/// Whether column reference `c` in `s` cannot be NULL: a NOT NULL column of
-/// a table, or one a view or derived table computes so, read from a FROM item
-/// no outer join pads with NULLs.
+/// Whether column reference `c` in `s` cannot be NULL: a NOT NULL column of a table, or one a view
+/// or derived table computes so, read from a FROM item no outer join pads with NULLs.
 pub(crate) fn column_not_null(
     c: &ColumnName,
     s: &SelectStatement,

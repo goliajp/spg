@@ -2671,6 +2671,7 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     // NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them, and the source column's key flags
     let flags: u16 = u16::from(!c.nullable)
         | origin.map_or(0, |o| o.flags)
+        | if c.is_unsigned { 0x20 } else { 0 }
         | if matches!(c.ty, DataType::Bytes) {
             // a BINARY(n) or VARBINARY(n) is bytes, not a BLOB
             if c.mysql_binary.is_some() {
@@ -2893,9 +2894,8 @@ pub(crate) fn encode_ok_packet(status: u16) -> Vec<u8> {
 /// v7.39 (round 504) — EOF packet, protocol-41 shape.
 ///   0xfe header + 2-byte warnings(=0) + 2-byte status_flags
 ///
-/// Measured off MariaDB 11 answering `SELECT 1` to a client that did not
-/// take CLIENT_DEPRECATE_EOF: `fe 00 00 02 00`, once to close the column
-/// definitions and once to close the rows.
+/// Measured off MariaDB 11 answering `SELECT 1` to a client that did not take CLIENT_DEPRECATE_EOF:
+/// `fe 00 00 02 00`, once to close the column definitions and once to close the rows.
 pub(crate) fn encode_eof_packet(status: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(5);
     out.push(0xfe);

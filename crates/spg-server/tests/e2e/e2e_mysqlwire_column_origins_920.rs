@@ -172,3 +172,55 @@ fn a_computed_column_is_not_null_as_mysql_marks_it() {
         assert_eq!(not_null(&mut s, sql), want, "{sql}");
     }
 }
+
+/// Each column's wire type and whether it is marked UNSIGNED, as `8U`.
+fn types(s: &mut TcpStream, sql: &str) -> String {
+    send_query(s, sql);
+    let (_, cc) = read_packet(s);
+    let (n, _) = read_lenenc(&cc, 0);
+    let out: Vec<String> = (0..n)
+        .map(|_| {
+            let def = read_packet(s).1;
+            let mut pos = 0;
+            for _ in 0..6 {
+                pos += read_lenenc_string(&def, pos).1;
+            }
+            pos += 1;
+            let flags = u16::from_le_bytes([def[pos + 7], def[pos + 8]]);
+            let unsigned = if flags & 0x0020 != 0 { "U" } else { "" };
+            format!("{}{unsigned}", def[pos + 6])
+        })
+        .collect();
+    read_columns_eof(s);
+    while !is_result_eof(&read_packet(s).1) {}
+    out.join(",")
+}
+
+/// MySQL's CAST(x AS SIGNED / UNSIGNED) is a BIGINT (8), as `~x` is, the
+/// unsigned ones marked UNSIGNED, and arithmetic, ABS and MAX over an
+/// UNSIGNED column stay UNSIGNED; negation and SUM do not. SPG described
+/// the casts as text (253) and `~x` as a DECIMAL (246), and marked none.
+#[test]
+fn a_cast_to_signed_is_a_bigint_and_unsigned_carries() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "us");
+    for q in [
+        "create table t (b int unsigned not null, c int not null, x decimal(5,2) not null)",
+        "insert into t values (5, 3, 1.5)",
+    ] {
+        exec_ok(&mut s, q);
+    }
+    for (sql, want) in [
+        (
+            "select cast(c as signed), cast(x as unsigned), cast(-1 as unsigned), ~c from t",
+            "8,8U,8U,8U",
+        ),
+        (
+            "select b + 1, b - 1, -b, b * 2, b + c, c + 1, abs(b), b div 2 from t",
+            "8U,8U,8,8U,8U,8,8U,8U",
+        ),
+        ("select sum(b), max(b + 0) from t", "246,8U"),
+    ] {
+        assert_eq!(types(&mut s, sql), want, "{sql}");
+    }
+}

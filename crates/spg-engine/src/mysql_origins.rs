@@ -54,6 +54,8 @@ pub(crate) fn fill(
     // a computed column is NOT NULL when MySQL finds it cannot be NULL
     let items = from_items(&s);
     let read = |c: &ColumnName| crate::mysql_not_null::column_not_null(c, &s, &cx, 0);
+    let unsigned_column =
+        |c: &ColumnName| column(c, &items, &cx, 0).is_some_and(|o| o.flags & UNSIGNED != 0);
     let mut at = 0;
     for item in &s.items {
         at += match item {
@@ -63,6 +65,7 @@ pub(crate) fn fill(
             } => 1,
             SelectItem::Expr { expr, .. } => {
                 columns[at].nullable = !crate::mysql_not_null::not_null(expr, &read);
+                crate::mysql_not_null::unsigned(expr, &mut columns[at], &unsigned_column);
                 1
             }
             SelectItem::Wildcard => (items.iter())
