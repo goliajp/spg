@@ -37,7 +37,116 @@ pub(super) fn prefixed(tc: &TableConstraint) -> Option<Key<'_>> {
     }
 }
 
+/// A MySQL PRIMARY KEY with a column prefix, `PRIMARY KEY (a(4))`, which keys
+/// the prefix: its columns and prefixes.
+pub(super) fn prefixed_primary(tc: &TableConstraint) -> Option<(&[String], &[Option<u32>])> {
+    match tc {
+        TableConstraint::PrimaryKey {
+            columns,
+            prefix_lengths,
+            ..
+        } if prefix_lengths.iter().any(Option::is_some) => Some((columns, prefix_lengths)),
+        _ => None,
+    }
+}
+
+/// A prefixed UNIQUE or PRIMARY KEY, built once its table exists.
+pub(super) fn built_later(tc: &TableConstraint) -> bool {
+    prefixed(tc).is_some() || prefixed_primary(tc).is_some()
+}
+
+/// A prefix as long as its column is the column, as MySQL records it.
+pub(super) fn drop_whole_prefixes(tc: &mut TableConstraint, width: impl Fn(&str) -> Option<u32>) {
+    if let TableConstraint::PrimaryKey {
+        columns,
+        prefix_lengths,
+        ..
+    } = tc
+    {
+        for (c, p) in columns.iter().zip(prefix_lengths.iter_mut()) {
+            if p.is_some() && *p == width(c) {
+                *p = None;
+            }
+        }
+        if prefix_lengths.iter().all(Option::is_none) {
+            prefix_lengths.clear();
+        }
+    }
+}
+
+/// [`drop_whole_prefixes`] over the keys of a table being created.
+pub(super) fn drop_whole_prefixes_in(stmt: &mut spg_sql::ast::CreateTableStatement) {
+    use spg_sql::ast::ColumnTypeName as T;
+    let widths: Vec<(String, Option<u32>)> = (stmt.columns.iter())
+        .map(|c| {
+            (
+                c.name.clone(),
+                if let T::Varchar(n) | T::Char(n) = c.ty {
+                    Some(n)
+                } else {
+                    None
+                },
+            )
+        })
+        .collect();
+    let width = |c: &str| {
+        widths
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(c))
+            .and_then(|w| w.1)
+    };
+    for tc in &mut stmt.table_constraints {
+        drop_whole_prefixes(tc, width);
+    }
+}
+
+/// [`drop_whole_prefixes`] over a key added to table `t`.
+pub(super) fn drop_whole_prefixes_of(tc: &mut TableConstraint, t: &spg_storage::Table) {
+    use spg_storage::DataType as T;
+    let width = |c: &str| match t
+        .schema()
+        .columns
+        .iter()
+        .find(|k| k.name.eq_ignore_ascii_case(c))?
+        .ty
+    {
+        T::Varchar(n) | T::Char(n) => Some(n),
+        _ => None,
+    };
+    drop_whole_prefixes(tc, width);
+}
+
 impl Engine {
+    /// A key added to an existing table, built when it is a prefixed PRIMARY
+    /// KEY (a prefix as long as its column dropped first); `None` otherwise.
+    pub(super) fn add_if_prefixed_primary(
+        &mut self,
+        table: &str,
+        tc: &mut TableConstraint,
+    ) -> Option<Result<(), EngineError>> {
+        if let Some(t) = self.active_catalog().get(table) {
+            drop_whole_prefixes_of(tc, t);
+        }
+        let (columns, prefixes) = prefixed_primary(tc)?;
+        let (columns, prefixes) = (columns.to_vec(), prefixes.to_vec());
+        Some(self.add_prefixed_primary(table, (&columns, &prefixes)))
+    }
+
+    /// A prefixed PRIMARY KEY: its columns NOT NULL, and the unique index
+    /// keying their prefixes named PRIMARY, as MySQL names it.
+    pub(super) fn add_prefixed_primary(
+        &mut self,
+        table: &str,
+        (columns, prefixes): (&[String], &[Option<u32>]),
+    ) -> Result<(), EngineError> {
+        // refused while a row holds NULL, as SET NOT NULL is
+        for c in columns {
+            self.alter_column_set_not_null(table, c.clone(), None, false)?;
+        }
+        let name = Some(String::from("PRIMARY"));
+        self.add_mysql_key(table, (&name, columns, prefixes, &[]), true)
+    }
+
     /// Builds each prefixed UNIQUE key of a table just created.
     pub(super) fn install_prefixed_uniques(
         &mut self,
@@ -47,6 +156,9 @@ impl Engine {
         for tc in constraints {
             if let Some(key) = prefixed(tc) {
                 self.add_mysql_key(table, key, true)?;
+            }
+            if let Some(key) = prefixed_primary(tc) {
+                self.add_prefixed_primary(table, key)?;
             }
         }
         Ok(())

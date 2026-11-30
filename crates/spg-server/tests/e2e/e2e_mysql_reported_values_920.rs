@@ -5,6 +5,12 @@
 //! as its Cardinality, and ANALYZE TABLE names the table with its
 //! database. SPG quoted the folded key, printed the PRIMARY KEY after
 //! the UNIQUE KEYs, reported Cardinality 0, and named the table alone.
+//!
+//! A PRIMARY KEY over a column prefix, `PRIMARY KEY (a(4))`, keys the
+//! prefix and reads back as written (a prefix as long as its column is the
+//! column); SPG refused it as a syntax error. A NULL into a NOT NULL column
+//! is `Column 'a' cannot be null`, and NOT NULL over a column holding one
+//! 1138 `Invalid use of NULL value`, where SPG spoke PostgreSQL's words.
 
 use crate::e2e_mysqlwire_query::{auth_open_mode, err_of, exec_ok, query_rows, spawn};
 
@@ -57,5 +63,70 @@ fn mysql_reports_keys_as_mysql_does() {
     assert_eq!(
         query_rows(&mut s, "analyze table t1")[0][0].as_deref(),
         Some("spg.t1")
+    );
+}
+
+#[test]
+fn a_prefixed_primary_key_keys_its_prefix() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    for sql in [
+        "create table p (a varchar(10), b int, primary key (a(4)))",
+        "insert into p values ('abcdef', 1)",
+        "create table w (a varchar(4), primary key (a(4)))",
+        "create table q (a varchar(10), b int)",
+        "alter table q add primary key (a(3), b)",
+        "create table n (a varchar(5))",
+        "insert into n values (null)",
+    ] {
+        exec_ok(&mut s, sql);
+    }
+    let duplicate = (
+        1062,
+        "23000".into(),
+        "Duplicate entry 'abcd' for key 'p.PRIMARY'".into(),
+    );
+    assert_eq!(
+        err_of(&mut s, "insert into p values ('abcdzz', 2)"),
+        duplicate
+    );
+    let ddl = |s: &mut _, t: &str| {
+        query_rows(s, &format!("show create table {t}"))[0][1]
+            .clone()
+            .unwrap()
+    };
+    assert!(ddl(&mut s, "p").contains("`a` varchar(10) NOT NULL"));
+    assert!(ddl(&mut s, "p").ends_with(
+        "PRIMARY KEY (`a`(4))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+    ));
+    assert!(ddl(&mut s, "w").contains("PRIMARY KEY (`a`)\n"));
+    assert!(ddl(&mut s, "q").contains("PRIMARY KEY (`a`(3),`b`)\n"));
+    let keys = query_rows(
+        &mut s,
+        "select column_key from information_schema.columns where table_name = 'p' order by ordinal_position",
+    );
+    assert_eq!(keys, [[Some("PRI".to_string())], [Some(String::new())]]);
+    // the prefixed key, and one whose prefix is its whole column, are primary keys
+    let sql = "select table_name, constraint_type from information_schema.table_constraints \
+               where table_name in ('p', 'w') order by 1";
+    let kinds: Vec<String> = (query_rows(&mut s, sql).into_iter())
+        .map(|r| format!("{}:{}", r[0].clone().unwrap(), r[1].clone().unwrap()))
+        .collect();
+    assert_eq!(kinds, ["p:PRIMARY KEY", "w:PRIMARY KEY"]);
+    // a prefix as long as its column is a plain primary key, which PG's catalog lists
+    exec_ok(&mut s, "create table x (a varchar(4), b int)");
+    exec_ok(&mut s, "alter table x add primary key (a(4), b)");
+    let sql = "select r.relname from pg_catalog.pg_constraint c join pg_catalog.pg_class r \
+               on r.oid = c.conrelid where c.contype = 'p' and r.relname in ('p', 'w', 'x') order by 1";
+    assert_eq!(
+        query_rows(&mut s, sql),
+        [[Some("w".to_string())], [Some("x".to_string())]]
+    );
+    let null = (1048, "23000".into(), "Column 'a' cannot be null".into());
+    assert_eq!(err_of(&mut s, "insert into p values (null, 3)"), null);
+    let invalid = (1138, "22004".into(), "Invalid use of NULL value".into());
+    assert_eq!(
+        err_of(&mut s, "alter table n add primary key (a(2))"),
+        invalid
     );
 }

@@ -67,7 +67,8 @@ pub(crate) fn mysql_table_constraints(
     };
     for (key, shown, t) in tables(cat) {
         for idx in unique_keys(&all, &key) {
-            let kind = if idx.is_primary {
+            // a prefixed PRIMARY KEY is the unique index named PRIMARY
+            let kind = if idx.is_primary || mysql_index_name(idx) == "PRIMARY" {
                 "PRIMARY KEY"
             } else {
                 "UNIQUE"

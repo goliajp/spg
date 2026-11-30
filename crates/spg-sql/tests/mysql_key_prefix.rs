@@ -31,6 +31,15 @@ fn a_unique_key_keeps_its_prefixes_through_display() {
 }
 
 #[test]
+fn a_primary_key_keeps_its_prefixes_through_display() {
+    let sql = "CREATE TABLE p (a varchar(10), b int, PRIMARY KEY (a(4), b))";
+    let stmt = parse_statement_with(sql, MYSQL).unwrap();
+    assert!(stmt.to_string().contains("PRIMARY KEY (a(4), b)"), "{stmt}");
+    let again = parse_statement_with(&stmt.to_string(), MYSQL).unwrap();
+    assert_eq!(again, stmt);
+}
+
+#[test]
 fn a_key_parts_desc_reads_back_through_display() {
     for sql in [
         "CREATE TABLE d (a int, b varchar(10), KEY k1 (a DESC, b(3)), UNIQUE KEY u1 (b DESC))",

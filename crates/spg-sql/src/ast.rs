@@ -2659,6 +2659,8 @@ pub enum TableConstraint {
         using_index: Option<String>,
         /// 9.2.0 — `INCLUDE (…)`: columns the key's index carries, not part of the key.
         include: Vec<String>,
+        /// MySQL's prefix length of each key column, `PRIMARY KEY (a(4))` (empty when none has one).
+        prefix_lengths: Vec<Option<u32>>,
     },
     /// `UNIQUE (col1, col2, ...)`. Engine builds a BTree index
     /// named `<table>_<leading_col>_key` (single-column) or
@@ -3133,16 +3135,14 @@ pub enum ColumnTypeName {
     TextArray2D,
     /// v7.39 (read01 round 75) — `bool[][]`.
     BoolArray2D,
-    /// v7.37.5 β-P2 — `INTERVAL` as a column type. Storage is the
-    /// three-field {months, days, micros} struct (PG-byte-equal),
-    /// catalog tag 34, FILE_VERSION 48+. Wire OID 1186. Prior to
-    /// β-P2 `INTERVAL` was runtime-only — literal in expression
-    /// position but rejected at CREATE TABLE.
+    /// v7.37.5 β-P2 — `INTERVAL` as a column type. Storage is the three-field {months, days,
+    /// micros} struct (PG-byte-equal), catalog tag 34, FILE_VERSION 48+. Wire OID 1186. Prior to
+    /// β-P2 `INTERVAL` was runtime-only — literal in expression position but rejected at CREATE
+    /// TABLE.
     Interval,
-    /// v7.37.5 β-P4 — `INTERVAL[]` — single-dimension array of
-    /// INTERVAL. Wire OID 1187 (`_interval`). Catalog tag 35.
-    /// PG external form quotes each non-NULL element because interval text contains spaces / colons
-    /// (`{"1 day","24:00:00",NULL}`).
+    /// v7.37.5 β-P4 — `INTERVAL[]` — single-dimension array of INTERVAL. Wire OID 1187
+    /// (`_interval`). Catalog tag 35. PG external form quotes each non-NULL element because
+    /// interval text contains spaces / colons (`{"1 day","24:00:00",NULL}`).
     IntervalArray,
     /// v7.37.5 γ — full PG array-of-scalar family. Each variant
     /// mirrors a scalar `ColumnTypeName` that already existed.
@@ -3159,9 +3159,8 @@ pub enum ColumnTypeName {
     BytesArray,
     VarcharArray,
     CharArray,
-    /// v7.40.0 — five array spellings PG 18.6 accepts at
-    /// `CREATE TABLE` and SPG refused at the type name. The
-    /// element types were all present; only the `[]` step was.
+    /// v7.40.0 — five array spellings PG 18.6 accepts at `CREATE TABLE` and SPG refused at the type
+    /// name. The element types were all present; only the `[]` step was.
     RealArray,
     TimeArray,
     TimeTzArray,
@@ -3211,9 +3210,8 @@ pub enum ColumnTypeName {
     PlainArray(&'static ColumnTypeName),
 }
 
-/// v7.17.0 Phase 3.P0-38 — PG range element kind. Mirrors
-/// `spg_storage::RangeKind`; we keep it spg-sql-local so the AST
-/// crate doesn't depend on storage. Bridged at engine boundary.
+/// v7.17.0 Phase 3.P0-38 — PG range element kind. Mirrors `spg_storage::RangeKind`; we keep it
+/// spg-sql-local so the AST crate doesn't depend on storage. Bridged at engine boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum RangeKindAst {
     Int4,
@@ -3232,9 +3230,8 @@ pub struct DmlOrderLimit {
     pub limit: Option<u32>,
 }
 
-/// What `UPDATE … FROM src WHERE cond` was lowered from: the parser can
-/// only place a qualified name, so the engine, which has the column lists,
-/// resolves the unqualified ones.
+/// What `UPDATE … FROM src WHERE cond` was lowered from: the parser can only place a qualified
+/// name, so the engine, which has the column lists, resolves the unqualified ones.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateFromSources {
     pub from: FromClause,
@@ -3263,9 +3260,8 @@ pub struct UpdateStatement {
     /// to `t`'s own rows and not to anything that descends from it.
     /// The inheritance fan-out runs one on the parent's own rows this way.
     pub only: bool,
-    /// v7.39 (round 241) — `UPDATE t [AS] alias SET …`: the name the
-    /// statement's expressions refer to the target row by. PG allows the
-    /// bare spelling here (unlike INSERT, which requires AS).
+    /// v7.39 (round 241) — `UPDATE t [AS] alias SET …`: the name the statement's expressions refer
+    /// to the target row by. PG allows the bare spelling here (unlike INSERT, which requires AS).
     pub alias: Option<String>,
     pub assignments: Vec<(String, Expr)>,
     /// v7.39 (round 533) — boxed: round 413 measured that widening this
@@ -8088,6 +8084,7 @@ impl fmt::Display for TableConstraint {
                 name,
                 columns,
                 include,
+                prefix_lengths,
                 ..
             } => {
                 if let Some(n) = name {
@@ -8099,6 +8096,9 @@ impl fmt::Display for TableConstraint {
                         f.write_str(", ")?;
                     }
                     f.write_str(&quote_ident(c))?;
+                    if let Some(Some(n)) = prefix_lengths.get(i) {
+                        write!(f, "({n})")?;
+                    }
                 }
                 f.write_str(")")?;
                 write_include(f, include)

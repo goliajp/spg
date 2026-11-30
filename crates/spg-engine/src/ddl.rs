@@ -1524,6 +1524,9 @@ impl Engine {
         if let Some(key) = prefixed_unique::prefixed(&tc) {
             return self.add_mysql_key(tbl, key, true);
         }
+        if let Some(added) = self.add_if_prefixed_primary(tbl, &mut tc) {
+            return added;
+        }
         // a KEY over several columns, or with a DESC, is the index CREATE INDEX builds
         if let spg_sql::ast::TableConstraint::Index {
             name,
@@ -2148,8 +2151,7 @@ impl Engine {
         Ok(())
     }
 
-    /// 9.0.0 — a UNIQUE / PRIMARY KEY on a partitioned table must
-    /// include every partition-key column.
+    /// 9.0.0 — a UNIQUE / PRIMARY KEY on a partitioned table includes every partition key.
     ///
     /// Measured on PostgreSQL 18.6 over all three entry points — the inline constraint, `ALTER
     /// TABLE … ADD CONSTRAINT` and `CREATE UNIQUE INDEX` — which refuse the same way. SPG accepted
@@ -2560,8 +2562,7 @@ impl Engine {
         }
         // v7.36 — collect cold-tier rows BEFORE taking the mutable borrow on the table (the
         // duplicate-scan post-CREATE UNIQUE INDEX consumes them). `iter_cold_rows_of_parent`
-        // borrows the catalog immutably so it would conflict with the `active_catalog_mut` borrow
-        // below.
+        // borrows the catalog immutably, which the `active_catalog_mut` borrow below conflicts with.
         let cold_rows_for_unique_scan: alloc::vec::Vec<spg_storage::Row> = if let Some(t) = self
             .active_catalog()
             .get_written(&stmt.table, stmt.table_qualified)
@@ -3253,6 +3254,7 @@ impl Engine {
         self.ensure_schema_exists(&stmt.name)?;
         if self.sess().speaks_mysql {
             stored_name::refuse_repeated_key_names(&stmt.table_constraints)?;
+            prefixed_unique::drop_whole_prefixes_in(&mut stmt);
         }
         stmt.name = self.creation_key(&stmt.name, stmt.name_qualified || stmt.temporary)?;
         not_null_inherit::refuse_partitioned_no_inherit(&stmt)?;
@@ -3336,8 +3338,7 @@ impl Engine {
         }
         // v7.37.6-B(sentori Epic 2 P0)— `CREATE TABLE c PARTITION OF parent <bounds>`: the child
         // inherits its column list from the parent and gets a `PartitionRole::Range` or `Default`
-        // tag. Parent-table bookkeeping (index template fan-out) runs in
-        // `register_partition_child`.
+        // tag. Parent-table bookkeeping (index fan-out) runs in `register_partition_child`.
         if stmt.partition_of.is_some() {
             return self.exec_create_table_partition_of(stmt);
         }
@@ -3567,8 +3568,7 @@ impl Engine {
         specs: &[spg_sql::ast::LikeSpec],
         out_indexes: &mut Vec<CreateIndexStatement>,
     ) -> Result<(), EngineError> {
-        // Applied back to front so an earlier spec's insert position is
-        // still the one it was written at.
+        // Applied back to front so an earlier spec's insert position stays as written.
         for spec in specs.iter().rev() {
             let src = self.active_catalog().get(&spec.source).ok_or_else(|| {
                 EngineError::Storage(spg_storage::StorageError::TableNotFound {
@@ -3813,6 +3813,10 @@ impl Engine {
         // EXCLUDE: column names become positions, an unnamed one `<table>_<col>_excl`
         let mut excl_storage: Vec<spg_storage::ExclusionConstraint> = Vec::new();
         for tc in table_constraints {
+            // a prefixed key is built once the table exists: see `install_prefixed_uniques`
+            if prefixed_unique::built_later(tc) {
+                continue;
+            }
             let include = create_keys::include_of(tc);
             let (is_pk, names, nnd, con_name, timing) = match tc {
                 spg_sql::ast::TableConstraint::PrimaryKey {
@@ -3842,9 +3846,6 @@ impl Engine {
                     // `left(col, n)`, which is exactly that rule, and installed below rather than
                     // here — so this entry is skipped. So is one with a DESC part, which an index
                     // keeps and a constraint does not.
-                    if prefixed_unique::prefixed(tc).is_some() {
-                        continue;
-                    }
                     (
                         false,
                         columns.clone(),
@@ -4107,11 +4108,11 @@ impl Engine {
             // v7.15.0 — plain KEY/INDEX rides this same loop so the implicit BTree gets built. It
             // carries its own user-supplied name; PK/UQ still synthesise.
             let (suffix, names, explicit_name): (&str, &Vec<String>, Option<&String>) = match tc {
+                // built once the table exists: see `install_prefixed_uniques`
+                tc if prefixed_unique::built_later(tc) => continue,
                 spg_sql::ast::TableConstraint::PrimaryKey { columns, .. } => {
                     ("pkey", columns, None)
                 }
-                // built once the table exists: see `install_prefixed_uniques`
-                tc if prefixed_unique::prefixed(tc).is_some() => continue,
                 spg_sql::ast::TableConstraint::Unique { columns, .. } => ("key", columns, None),
                 spg_sql::ast::TableConstraint::Index { name, columns, .. } => {
                     ("idx", columns, name.as_ref())
@@ -6264,8 +6265,7 @@ pub(crate) fn column_def_to_schema_in(
             spg_sql::ast::Collation::CaseInsensitive => spg_storage::Collation::CaseInsensitive,
         }
     };
-    // MySQL's UNSIGNED and its declared TINYINT / MEDIUMINT width, which
-    // the write path range-checks
+    // MySQL's UNSIGNED and declared TINYINT / MEDIUMINT width, range-checked on write
     schema.is_unsigned = c.is_unsigned;
     schema.mysql_int_width = c.mysql_int_width.map(|w| match w {
         spg_sql::ast::MysqlIntWidth::Tiny => spg_storage::MysqlIntWidth::Tiny,

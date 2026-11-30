@@ -80,6 +80,12 @@ impl Engine {
             })
             .collect();
         let mut body = cols.join(",\n");
+        // a prefixed PRIMARY KEY is the unique index MySQL names PRIMARY
+        let primary = (t.indices().iter())
+            .find(|i| i.is_unique && spg_sql::namespace::bare_of(&i.name) == "PRIMARY");
+        if let Some(idx) = primary {
+            body.push_str(&alloc::format!(",\n  PRIMARY KEY ({})", key_parts(t, idx)));
+        }
         // PRIMARY KEY, then the UNIQUE KEYs, as MySQL prints them
         let mut keys: Vec<_> = t.schema().uniqueness_constraints.iter().collect();
         keys.sort_by_key(|uc| !uc.is_primary_key);
@@ -116,10 +122,6 @@ impl Engine {
                 if idx.is_unique != unique_pass {
                     continue;
                 }
-                let col = t.schema().columns.get(idx.column_position).map_or_else(
-                    || alloc::format!("col{}", idx.column_position),
-                    |c| alloc::format!("`{}`", c.name),
-                );
                 // an index backing a declared key, by its whole column list, was
                 // printed by the loop above
                 let positions: Vec<usize> = core::iter::once(idx.column_position)
@@ -136,33 +138,18 @@ impl Engine {
                             .uniqueness_constraints
                             .iter()
                             .any(|uc| uc.columns == positions));
-                if backs_constraint {
+                if backs_constraint || primary.is_some_and(|p| core::ptr::eq(p, idx)) {
                     continue;
                 }
                 let kw = if idx.is_unique { "UNIQUE KEY" } else { "KEY" };
-                // every key column with its declared prefix and order, as MySQL 9.7 lists them
-                let names = core::iter::once(col).chain(
-                    (idx.extra_column_positions.iter())
-                        .map(|&p| alloc::format!("`{}`", t.schema().columns[p].name)),
-                );
-                let col = (names.enumerate())
-                    .map(|(k, c)| {
-                        let prefix = idx
-                            .part_prefix(k)
-                            .map_or_else(String::new, |n| alloc::format!("({n})"));
-                        let desc = if idx.part_descending(k) { " DESC" } else { "" };
-                        alloc::format!("{c}{prefix}{desc}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let col = key_parts(t, idx);
                 body.push_str(",\n  ");
                 let name = spg_sql::namespace::bare_of(&idx.name);
                 body.push_str(&alloc::format!("{kw} `{name}` ({col})"));
             }
         }
-        // Foreign keys.
-        // MySQL 9.7 always names the constraint here (`<table>_ibfk_<n>` when it was given no name)
-        // and writes its actions
+        // Foreign keys. MySQL 9.7 always names the constraint here (`<table>_ibfk_<n>` when it was
+        // given no name) and writes its actions
         for (fk_i, fk) in t.schema().foreign_keys.iter().enumerate() {
             body.push_str(&alloc::format!(
                 ",\n  CONSTRAINT `{}` {}",
@@ -403,9 +390,8 @@ impl Engine {
     /// MariaDB 11: `Id` is the connection's own `CONNECTION_ID()`, an idle connection reports
     /// Command `Sleep` with NULL `Info`, and a busy one reports `Query` with the statement text.
     ///
-    /// A host with no provider registered (the embedded path, which has
-    /// exactly one logical connection and no registry) keeps the single
-    /// self row.
+    /// A host with no provider registered (the embedded path, which has exactly one logical
+    /// connection and no registry) keeps the single self row.
     pub(crate) fn exec_show_processlist(&self) -> QueryResult {
         let columns = alloc::vec![
             ColumnSchema::new("Id", DataType::Int, false),
@@ -445,9 +431,8 @@ impl Engine {
                     } else {
                         Value::text(alloc::format!("{}:{}", r.client_addr, r.client_port))
                     },
-                    // …and `db` is the database that connection selected,
-                    // NULL when it selected none. This was hardcoded
-                    // "postgres".
+                    // …and `db` is the database that connection selected, NULL when it selected
+                    // none. This was hardcoded "postgres".
                     if r.database.is_empty() {
                         Value::Null
                     } else {
@@ -471,18 +456,15 @@ impl Engine {
         QueryResult::Rows { columns, rows }
     }
 
-    /// v7.39 (round 318, V51) — MySQL `KILL [CONNECTION | QUERY] <id>`.
-    /// The statement did not exist at all before this, so a MySQL client
-    /// (or a DBA following MariaDB's own advice for dropping a runaway
-    /// connection) got a syntax error.
+    /// v7.39 (round 318, V51) — MySQL `KILL [CONNECTION | QUERY] <id>`. The statement did not exist
+    /// at all before this, so a MySQL client (or a DBA following MariaDB's own advice for dropping
+    /// a runaway connection) got a syntax error.
     ///
-    /// MariaDB 11 measured: an id no connection carries is
-    /// `ERROR 1094 (HY000) Unknown thread id: N`; killing your own
-    /// connection succeeds and then reports
-    /// `ERROR 1927 (70100) Connection was killed` on the way out.
-    /// The host registry answers whether the id is live — the engine has
-    /// no connection registry of its own, and without a host hook
-    /// (embedded) there are no connections, so every id is unknown.
+    /// MariaDB 11 measured: an id no connection carries is `ERROR 1094 (HY000) Unknown thread id:
+    /// N`; killing your own connection succeeds and then reports `ERROR 1927 (70100) Connection was
+    /// killed` on the way out. The host registry answers whether the id is live — the engine has no
+    /// connection registry of its own, and without a host hook (embedded) there are no connections,
+    /// so every id is unknown.
     pub(crate) fn exec_kill(
         &mut self,
         query_only: bool,
@@ -512,9 +494,8 @@ impl Engine {
         if !signalled {
             return Err(crate::EngineError::UnknownThreadId(target));
         }
-        // Killing your own connection works — and then you are told so.
-        // Only the CONNECTION form ends the session; KILL QUERY on
-        // yourself just cancels the statement you are already past.
+        // Killing your own connection works — and then you are told so. Only the CONNECTION form
+        // ends the session; KILL QUERY on yourself just cancels the statement you are already past.
         if !query_only && crate::host::backend_pid() == target {
             return Err(crate::EngineError::ConnectionKilled);
         }
@@ -524,12 +505,10 @@ impl Engine {
         })
     }
 
-    /// v7.17.0 Phase 3.P0-58 — `SHOW DATABASES` / `SHOW SCHEMAS`.
-    /// SPG is single-database so the result is the canonical MySQL
-    /// set every mysql/MariaDB client expects at connect time:
-    /// `information_schema`, `mysql`, `performance_schema`, `sys`,
-    /// plus a `postgres` slot so dual-stack callers find their
-    /// PG-compatible database too.
+    /// v7.17.0 Phase 3.P0-58 — `SHOW DATABASES` / `SHOW SCHEMAS`. SPG is single-database so the
+    /// result is the canonical MySQL set every mysql/MariaDB client expects at connect time:
+    /// `information_schema`, `mysql`, `performance_schema`, `sys`, plus a `postgres` slot so
+    /// dual-stack callers find their PG-compatible database too.
     pub(crate) fn exec_show_databases(&self) -> QueryResult {
         let columns = alloc::vec![ColumnSchema::new("Database", DataType::Text, false)];
         // v7.39.2 — the REAL databases, from the same place `pg_database`
@@ -951,4 +930,24 @@ fn mysql_like_ci(text: &str, pattern: &str) -> bool {
         }
     }
     rec(text.as_bytes(), pattern.as_bytes())
+}
+
+/// An index's key columns, each with its declared prefix and order, as
+/// MySQL 9.7 lists them: `` `a`(4),`b` DESC ``.
+fn key_parts(t: &spg_storage::Table, idx: &spg_storage::Index) -> String {
+    let positions =
+        core::iter::once(idx.column_position).chain(idx.extra_column_positions.iter().copied());
+    let parts = positions.enumerate().map(|(k, p)| {
+        let name = t
+            .schema()
+            .columns
+            .get(p)
+            .map_or_else(|| alloc::format!("col{p}"), |c| c.name.clone());
+        let prefix = idx
+            .part_prefix(k)
+            .map_or_else(String::new, |n| alloc::format!("({n})"));
+        let desc = if idx.part_descending(k) { " DESC" } else { "" };
+        alloc::format!("`{name}`{prefix}{desc}")
+    });
+    parts.collect::<Vec<_>>().join(",")
 }

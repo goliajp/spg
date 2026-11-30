@@ -556,9 +556,16 @@ pub(crate) fn mysql_info_columns(
 /// an ordinary index, and the empty string otherwise.
 pub(crate) fn mysql_column_key(t: &spg_storage::Table, pos: usize) -> &'static str {
     let ucs = &t.schema().uniqueness_constraints;
-    if ucs
-        .iter()
-        .any(|uc| uc.is_primary_key && uc.columns.contains(&pos))
+    // a prefixed PRIMARY KEY is the unique index named PRIMARY
+    let primary_index = (t.indices().iter()).any(|i| {
+        i.is_unique
+            && spg_sql::namespace::bare_of(&i.name) == "PRIMARY"
+            && (i.column_position == pos || i.extra_column_positions.contains(&pos))
+    });
+    if primary_index
+        || ucs
+            .iter()
+            .any(|uc| uc.is_primary_key && uc.columns.contains(&pos))
     {
         return "PRI";
     }
@@ -5411,10 +5418,9 @@ fn type_collation_of_oid(cat: &Catalog, oid: i64) -> i64 {
 }
 
 /// 8.0.3 — `pg_type.typcollation`: the default collation (100) for the
-/// collatable types, `C` (950) for `name`, 0 for the rest. Measured on
-/// PG 18.6 over pg_catalog. It read 0 for every type, so each text column's
-/// `attcollation` (100) differed from its type's and `pg_dump` wrote
-/// `COLLATE pg_catalog."default"` on every one.
+/// collatable types, `C` (950) for `name`, 0 for the rest. Measured on PG 18.6 over pg_catalog. It
+/// read 0 for every type, so each text column's `attcollation` (100) differed from its type's and
+/// `pg_dump` wrote `COLLATE pg_catalog."default"` on every one.
 fn type_collation(oid: i64) -> i64 {
     match oid {
         19 | 1003 => 950,
@@ -5582,13 +5588,12 @@ pub(crate) fn synth_pg_proc(
     (schema, rows)
 }
 
-/// (oid, name, kind, nargs, rettype). OIDs taken from PG's pg_proc.dat
-/// for the common subset. v7.39 (read01 regproc.c) — module-level so the
-/// regproc/regprocedure casts resolve names against the same table pg_proc synthesises.
-/// v7.39 (round 661) — the names the engine answers that PG18 does not have.
-/// They keep their rows (all 44 are callable) but sit in
-/// `pg_spg`, so a client asking "does PostgreSQL provide this?" gets
-/// the right answer while a client asking "can I call this?" still finds it.
+/// (oid, name, kind, nargs, rettype). OIDs taken from PG's pg_proc.dat for the common subset. v7.39
+/// (read01 regproc.c) — module-level so the regproc/regprocedure casts resolve names against the
+/// same table pg_proc synthesises. v7.39 (round 661) — the names the engine answers that PG18 does
+/// not have. They keep their rows (all 44 are callable) but sit in `pg_spg`, so a client asking
+/// "does PostgreSQL provide this?" gets the right answer while a client asking "can I call this?"
+/// still finds it.
 pub(crate) const SPG_ONLY_PROCS: &[&str] = &[
     "benchmark",
     "connection_id",
@@ -5637,10 +5642,9 @@ pub(crate) const SPG_ONLY_PROCS: &[&str] = &[
 ];
 
 pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
-    // Scalar functions. PG ships eight length() overloads; mirror the full set so
-    // catalog joins see the same rows (1317 text, 1318 bpchar,
-    // 1530/1531 lseg/path -> float8, 1681 bit, 1713 length(bytea,
-    // name) [2 args], 2010 bytea, 3711 tsvector).
+    // Scalar functions. PG ships eight length() overloads; mirror the full set so catalog joins see
+    // the same rows (1317 text, 1318 bpchar, 1530/1531 lseg/path -> float8, 1681 bit, 1713
+    // length(bytea, name) [2 args], 2010 bytea, 3711 tsvector).
     (1317, "length", "f", 1, 23),
     (1318, "length", "f", 1, 23),
     (1530, "length", "f", 1, 701),
@@ -5649,12 +5653,10 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (1713, "length", "f", 2, 23),
     (2010, "length", "f", 1, 23),
     (3711, "length", "f", 1, 23),
-    // v7.39 (pg_proc reconcile) — every row below carries PG18's
-    // real (oid, prokind, pronargs, prorettype); the old table was
-    // full of invented / transposed oids (found when the corpus
-    // campaign hit two wrong rows and a full differential audit
-    // showed the drift was systemic). VARIADIC functions have
-    // pronargs = 1 (or 2 with a leading fixed arg), like PG.
+    // v7.39 (pg_proc reconcile) — every row below carries PG18's real (oid, prokind, pronargs,
+    // prorettype); the old table was full of invented / transposed oids (found when the corpus
+    // campaign hit two wrong rows and a full differential audit showed the drift was systemic).
+    // VARIADIC functions have pronargs = 1 (or 2 with a leading fixed arg), like PG.
     (870, "lower", "f", 1, 25),
     (871, "upper", "f", 1, 25),
     // v7.39 (read01 regproc.c) — the range overloads make
@@ -5744,12 +5746,11 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3106, "lag", "w", 1, 2283),
     (3107, "lag", "w", 2, 2283),
     // 9.0.0 (S1) — the three-argument forms. They were left out on the
-    // reasoning that the engine could not answer them, and `SELECT
-    // lag(1, 1, 1) OVER ()` did refuse — but for the FROM clause, not
-    // the arity: a window function with no FROM was refused outright.
-    // With that closed, both answer exactly what PostgreSQL 18.6
-    // answers (`lag(5,1,99) OVER (ORDER BY x)` over two rows is
-    // `99, 5`), so the missing rows were the catalog understating what the engine does.
+    // reasoning that the engine could not answer them, and `SELECT lag(1, 1, 1) OVER ()` did refuse
+    // — but for the FROM clause, not the arity: a window function with no FROM was refused
+    // outright. With that closed, both answer exactly what PostgreSQL 18.6 answers (`lag(5,1,99)
+    // OVER (ORDER BY x)` over two rows is `99, 5`), so the missing rows were the catalog
+    // understating what the engine does.
     (3108, "lag", "w", 3, 5077),
     (3109, "lead", "w", 1, 2283),
     (3110, "lead", "w", 2, 2283),
@@ -6065,11 +6066,10 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (89, "version", "f", 0, 25),
     (8086, "xmlforest", "f", 0, 142),
     (3050, "xpath_exists", "f", 2, 16),
-    // v7.39 (round 653) — the functions the engine was measured to answer
-    // (called with no arguments: "does not exist" vs "takes N args"), each
-    // with PG18's (oid, prokind, pronargs, prorettype). Names PG18 lacks
-    // (MySQL, extensions, SPG internals) are not listed.
-    // `interval` was dropped too: it parses as a cast keyword, not a function.
+    // v7.39 (round 653) — the functions the engine was measured to answer (called with no
+    // arguments: "does not exist" vs "takes N args"), each with PG18's (oid, prokind, pronargs,
+    // prorettype). Names PG18 lacks (MySQL, extensions, SPG internals) are not listed. `interval`
+    // was dropped too: it parses as a cast keyword, not a function.
     (13298, "_pg_char_max_length", "f", 2, 23),
     (13299, "_pg_char_octet_length", "f", 2, 23),
     (13304, "_pg_datetime_precision", "f", 2, 23),

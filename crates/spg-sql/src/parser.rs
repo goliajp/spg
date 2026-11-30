@@ -7940,12 +7940,11 @@ impl Parser {
                     }
                 }
             }
-            // v7.39 (round 420, corrected in 421) — a MySQL LEFT JOIN keeps
-            // EVERY matching target row: it gets no EXISTS filter, but the
-            // caller's WHERE still applies, with source columns read through
-            // the correlated subquery (NULL when unmatched — LEFT-join
-            // semantics). `sub_where` above already excluded the WHERE from
-            // the source subquery for this case.
+            // v7.39 (round 420, corrected in 421) — a MySQL LEFT JOIN keeps EVERY matching target
+            // row: it gets no EXISTS filter, but the caller's WHERE still applies, with source
+            // columns read through the correlated subquery (NULL when unmatched — LEFT-join
+            // semantics). `sub_where` above already excluded the WHERE from the source subquery for
+            // this case.
             if mysql_outer {
                 let mut outer = where_;
                 if let Some(w) = outer.as_mut() {
@@ -7973,9 +7972,8 @@ impl Parser {
         }))
     }
 
-    /// MySQL's modifiers between UPDATE / DELETE and the table, each a
-    /// modifier only when another name or FROM follows it (a table may be
-    /// named `ignore`); whether IGNORE was among them.
+    /// MySQL's modifiers between UPDATE / DELETE and the table, each a modifier only when another
+    /// name or FROM follows it (a table may be named `ignore`); whether IGNORE was among them.
     #[inline(never)]
     fn mysql_dml_modifiers(&mut self, words: &[&str]) -> bool {
         let mut ignore = false;
@@ -7994,12 +7992,11 @@ impl Parser {
         ignore
     }
 
-    /// v7.39 (round 432) — MySQL's `[ORDER BY …] [LIMIT n]` tail on a DML
-    /// statement. UPDATE grew it in round 413 and DELETE in round 432; the
-    /// clause and its meaning are identical, so both call this rather than
-    /// keeping two copies that could disagree on, say, whether `LIMIT 0` is
-    /// legal. PG has no such clause on either statement, so it is read only
-    /// under the MySQL dialect — a PG session's `DELETE … ORDER BY …` still errors.
+    /// v7.39 (round 432) — MySQL's `[ORDER BY …] [LIMIT n]` tail on a DML statement. UPDATE grew it
+    /// in round 413 and DELETE in round 432; the clause and its meaning are identical, so both call
+    /// this rather than keeping two copies that could disagree on, say, whether `LIMIT 0` is legal.
+    /// PG has no such clause on either statement, so it is read only under the MySQL dialect — a PG
+    /// session's `DELETE … ORDER BY …` still errors.
     ///
     /// `#[inline(never)]`: its locals would otherwise land on the statement-
     /// parsing recursion frame, which is what tipped the 512 KiB nesting stack in round 430.
@@ -13747,6 +13744,7 @@ impl Parser {
         // engine refuses it anywhere else.
         if let Some(index) = self.consume_using_index()? {
             return Ok(crate::ast::TableConstraint::PrimaryKey {
+                prefix_lengths: Vec::new(),
                 include: Vec::new(),
                 name: None,
                 columns: Vec::new(),
@@ -13755,12 +13753,14 @@ impl Parser {
                 using_index: Some(index),
             });
         }
-        let columns = self.parse_paren_ident_list("PRIMARY KEY")?;
+        // MySQL's key parts may carry a prefix, `PRIMARY KEY (a(4))`
+        let (columns, prefix_lengths, _) = self.parse_key_part_list("PRIMARY KEY")?;
         let include = self.parse_key_include()?;
         // v7.39 (round 711) — the trailer's values are CARRIED now; round
         // 621 consumed and dropped them (the storing half of F08).
         let (deferrable, initially_deferred) = self.consume_deferrable_clauses_timed()?;
         Ok(crate::ast::TableConstraint::PrimaryKey {
+            prefix_lengths,
             include,
             using_index: None,
             name: None,

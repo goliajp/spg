@@ -1483,6 +1483,23 @@ fn mysql_error_parts_inner(
             // MySQL 9.7.2's words (measured): a deadlock, a wait that ran
             // out of `innodb_lock_wait_timeout`, and NOWAIT. They carried
             // 1064, a syntax error, so a client never retried.
+            // a NULL into a NOT NULL column, and NOT NULL over a column holding one, in MySQL 9.7's
+            // words: `Column 'a' cannot be null` and 1138 `Invalid use of NULL value`
+            if pg_state == "23502" {
+                let column = |m: &str| {
+                    m.split_once('"')
+                        .and_then(|(_, r)| r.split_once('"'))
+                        .map(|(c, _)| c.to_string())
+                };
+                if msg.starts_with("null value in column")
+                    && let Some(c) = column(&msg)
+                {
+                    return (1048, "23000", format!("Column '{c}' cannot be null"));
+                }
+                if msg.contains("contains null values") {
+                    return (1138, "22004", "Invalid use of NULL value".into());
+                }
+            }
             if pg_state == "40P01" {
                 return (
                     1213,
@@ -2383,9 +2400,8 @@ fn parse_execute_params(
     let mut pos = null_bitmap_len;
     let new_params_bound = payload[pos];
     pos += 1;
-    // r1067 — flag 0 means "same types as last time": MySQL clients
-    // send the type block once per statement lifetime. sysbench's
-    // whole run EXECUTEs with flag 0 after the first iteration, and
+    // r1067 — flag 0 means "same types as last time": MySQL clients send the type block once per
+    // statement lifetime. sysbench's whole run EXECUTEs with flag 0 after the first iteration, and
     // this used to be a hard error.
     let types: Vec<(u8, u8)> = if new_params_bound == 1 {
         if payload.len() < pos + 2 * n {
@@ -2502,9 +2518,8 @@ fn decode_binary_param(
         }
         // MYSQL_TYPE_NULL
         0x06 => Ok((Value::Null, 0)),
-        // String-shaped: VAR_STRING / STRING / VARCHAR / BLOB /
-        // TINY_BLOB / MEDIUM_BLOB / LONG_BLOB / TEXT / GEOMETRY /
-        // DECIMAL / NEWDECIMAL / JSON / BIT
+        // String-shaped: VAR_STRING / STRING / VARCHAR / BLOB / TINY_BLOB / MEDIUM_BLOB / LONG_BLOB
+        // / TEXT / GEOMETRY / DECIMAL / NEWDECIMAL / JSON / BIT
         0xfd | 0xfe | 0x0f | 0xfc | 0xfb | 0xfa | 0xf9 | 0xf8 | 0xf5 | 0xf6 | 0x00 | 0x10 => {
             let mut cursor = Cursor::new(buf);
             let n = cursor
@@ -2530,11 +2545,9 @@ fn decode_binary_param(
 
 // ---- COM_FIELD_LIST -----------------------------------------
 
-/// v7.17.0 Phase 3.P0-75 — `mysqldump --opt` uses this to
-/// probe a table's column shape ahead of `SELECT * FROM <table>`.
-/// Payload shape (post-cmd byte): `<table_name>\0[<wildcard>]`.
-/// We ignore the wildcard (every column gets a column_def_41
-/// regardless) and return either:
+/// v7.17.0 Phase 3.P0-75 — `mysqldump --opt` uses this to probe a table's column shape ahead of
+/// `SELECT * FROM <table>`. Payload shape (post-cmd byte): `<table_name>\0[<wildcard>]`. We ignore
+/// the wildcard (every column gets a column_def_41 regardless) and return either:
 ///   * N column_def_41 packets + EOF / OK on success
 ///   * ERR(1146) when the table is missing.
 fn handle_com_field_list(
@@ -2623,8 +2636,7 @@ fn encode_text_result_set(
         write_packet(stream, seq, &buf)?;
         seq = seq.wrapping_add(1);
     }
-    // 5) the trailing marker. The flags report the transaction state, as
-    // MariaDB's terminator does.
+    // 5) the trailing marker. The flags report the transaction state, as MariaDB's terminator does.
     write_packet(stream, seq, &encode_result_terminator(caps, status))?;
     Ok(())
 }
@@ -2656,8 +2668,7 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     // text representation of any value the engine could produce.
     buf.extend_from_slice(&mysql_column_length(c).to_le_bytes());
     buf.push(mysql_column_type(c));
-    // NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them, and the source
-    // column's key flags
+    // NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them, and the source column's key flags
     let flags: u16 = u16::from(!c.nullable)
         | origin.map_or(0, |o| o.flags)
         | if matches!(c.ty, DataType::Bytes) {
@@ -2679,9 +2690,8 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     // decimals: 0x1f = "no fixed decimal point" for floats.
     let decimals: u8 = match ty {
         DataType::Float => 0x1f,
-        // v7.39 (round 271) — the protocol's decimals byte is a u8;
-        // a scale past it saturates rather than truncating to a wrong
-        // small number.
+        // v7.39 (round 271) — the protocol's decimals byte is a u8; a scale past it saturates
+        // rather than truncating to a wrong small number.
         DataType::Numeric { scale, .. } => u8::try_from(scale).unwrap_or(0x1f),
         // a temporal column's fractional seconds
         _ if temporal_column(c.ty) => c.mysql_fsp.unwrap_or(0),
@@ -2701,18 +2711,15 @@ fn encode_text_row(values: &[Value], columns: &[ColumnSchema]) -> Vec<u8> {
                 // MySQL text protocol: NULL is a single byte 0xfb.
                 buf.push(0xfb);
             }
-            // v7.39.2 — a binary string goes out as its bytes. MySQL's
-            // `X'41'` is the byte 0x41 and prints as `A`; routing it
-            // through the text renderer gave PG's `\x41` form, and
-            // rendering it through a String would re-encode any byte
-            // above 0x7f as two UTF-8 bytes.
+            // v7.39.2 — a binary string goes out as its bytes. MySQL's `X'41'` is the byte 0x41 and
+            // prints as `A`; routing it through the text renderer gave PG's `\x41` form, and
+            // rendering it through a String would re-encode any byte above 0x7f as two UTF-8 bytes.
             Value::Bytes(b) => encode_lenenc_string(&mut buf, b),
             other => {
-                // v7.39 (round 425) — a temporal column with a DECLARED
-                // fractional-seconds precision prints exactly that many
-                // digits, zero-padded (`DATETIME(3)` -> `.250`, `.000`).
-                // `None` (every PG column, and any expression that reads no
-                // MySQL temporal column) keeps the engine's own rendering.
+                // v7.39 (round 425) — a temporal column with a DECLARED fractional-seconds
+                // precision prints exactly that many digits, zero-padded (`DATETIME(3)` -> `.250`,
+                // `.000`). `None` (every PG column, and any expression that reads no MySQL temporal
+                // column) keeps the engine's own rendering.
                 let text = match columns.get(i).and_then(|c| c.mysql_fsp) {
                     Some(fsp) => spg_engine::eval::value_to_text_with_fsp(other, Some(fsp)),
                     None => value_to_mysql_text(other),
@@ -2731,12 +2738,10 @@ fn value_to_mysql_text(v: &Value) -> String {
         Value::SmallInt(n) => n.to_string(),
         Value::Int(n) => n.to_string(),
         Value::BigInt(n) => n.to_string(),
-        // v7.39.2 — the wire had its OWN float rendering here: Rust's
-        // Display for f64 and PostgreSQL's `float4out` for f32, so
-        // neither followed MySQL's rule however the engine was
-        // configured. The engine's MySQL renderers are the one
-        // implementation — measured on 9.7.2, a FLOAT prints to six
-        // significant digits and both widths stay in fixed notation for
+        // v7.39.2 — the wire had its OWN float rendering here: Rust's Display for f64 and
+        // PostgreSQL's `float4out` for f32, so neither followed MySQL's rule however the engine was
+        // configured. The engine's MySQL renderers are the one implementation — measured on 9.7.2,
+        // a FLOAT prints to six significant digits and both widths stay in fixed notation for
         // decimal exponents in [-15, 14].
         Value::Float(f) => spg_engine::eval::format_float_mysql(*f),
         Value::Real(x) => spg_engine::eval::format_real_mysql(*x),
@@ -2758,21 +2763,18 @@ fn format_date_mysql(days_since_epoch: i32) -> String {
 }
 
 fn format_timestamp_mysql(us: i64) -> String {
-    // `YYYY-MM-DD HH:MM:SS[.ffffff]` per MySQL DATETIME text
-    // format. SPG's format_timestamp produces the PG-canonical
-    // `YYYY-MM-DD HH:MM:SS` form already.
+    // `YYYY-MM-DD HH:MM:SS[.ffffff]` per MySQL DATETIME text format. SPG's format_timestamp
+    // produces the PG-canonical `YYYY-MM-DD HH:MM:SS` form already.
     spg_engine::eval::format_timestamp(us)
 }
 
 // ---- OK / lenenc helpers ------------------------------------
 
-/// v7.40.11 — the third field is the key the statement just made, and
-/// it was the literal 0 for every statement this server has ever
-/// answered. JDBC reads it back as `getGeneratedKeys()`, so every
-/// `RETURN_GENERATED_KEYS` insert through Connector/J failed with
-/// `Illegal operation on empty result set` — measured — while the row
-/// itself was written and `SELECT LAST_INSERT_ID()` answered correctly.
-/// The two are different quantities; see `Engine::statement_insert_id`.
+/// v7.40.11 — the third field is the key the statement just made, and it was the literal 0 for
+/// every statement this server has ever answered. JDBC reads it back as `getGeneratedKeys()`, so
+/// every `RETURN_GENERATED_KEYS` insert through Connector/J failed with `Illegal operation on empty
+/// result set` — measured — while the row itself was written and `SELECT LAST_INSERT_ID()` answered
+/// correctly. The two are different quantities; see `Engine::statement_insert_id`.
 pub(crate) fn encode_ok_with_affected(affected: u64, insert_id: u64, status: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(11);
     out.push(0x00);
@@ -2804,16 +2806,13 @@ pub(crate) fn encode_lenenc_string(buf: &mut Vec<u8>, bytes: &[u8]) {
     buf.extend_from_slice(bytes);
 }
 
-/// Outcome of verifying a HandshakeResponse41 against the engine's
-/// user store.
+/// Outcome of verifying a HandshakeResponse41 against the engine's user store.
 #[derive(Debug)]
 enum AuthOutcome {
     Ok,
-    /// v7.17.0 Phase 3.P0-72 — caching_sha2_password fast-path
-    /// success. Different from `Ok` because the protocol
-    /// requires an Auth More Data (0x01 0x03) packet ahead of
-    /// the OK so the client knows the cache hit happened
-    /// without an RSA exchange.
+    /// v7.17.0 Phase 3.P0-72 — caching_sha2_password fast-path success. Different from `Ok` because
+    /// the protocol requires an Auth More Data (0x01 0x03) packet ahead of the OK so the client
+    /// knows the cache hit happened without an RSA exchange.
     CachingSha2FastAuthOk,
     AccessDenied(String),
     PluginMismatch(String),

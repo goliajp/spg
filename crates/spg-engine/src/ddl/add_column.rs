@@ -204,15 +204,10 @@ impl Engine {
             self.number_rows(key, &col, pos, &live)?
         } else {
             let sess = self.dml_session();
-            let mut out = Vec::with_capacity(live.len());
-            for &l in &live {
-                out.push(if l {
-                    self.column_default_value(&col, clock, Some(&sess))?
-                } else {
-                    Value::Null
-                });
-            }
-            out
+            let default = |l: bool| l.then(|| self.column_default_value(&col, clock, Some(&sess)));
+            (live.iter())
+                .map(|&l| default(l).unwrap_or(Ok(Value::Null)))
+                .collect::<Result<_, _>>()?
         };
         self.active_catalog_mut()
             .get_by_key_mut(key)
@@ -279,6 +274,7 @@ fn inline_key_of(column: &ColumnDef) -> Option<spg_sql::ast::TableConstraint> {
     use spg_sql::ast::TableConstraint as C;
     if column.is_primary_key {
         Some(C::PrimaryKey {
+            prefix_lengths: Vec::new(),
             include: Vec::new(),
             name: column.constraint_names.primary_key.clone(),
             columns: alloc::vec![column.name.clone()],
