@@ -97,4 +97,44 @@ impl Parser {
         }
         Ok(Some(n))
     }
+
+    /// MySQL's `CREATE FULLTEXT INDEX name ON t (cols)`, which is its
+    /// `ALTER TABLE t ADD FULLTEXT KEY name (cols)`; the caller consumed
+    /// CREATE and stands on FULLTEXT.
+    pub(super) fn parse_create_fulltext_index(
+        &mut self,
+    ) -> Result<crate::ast::Statement, ParseError> {
+        self.advance();
+        if !matches!(self.peek(), Token::Index) {
+            return Err(self.err(alloc::format!(
+                "expected INDEX after FULLTEXT, got {:?}",
+                self.peek()
+            )));
+        }
+        self.advance();
+        let token = crate::ast::SrcToken::at(self.pos);
+        let name = self.written_ident()?;
+        if !matches!(self.peek(), Token::On) {
+            return Err(self.err(alloc::format!("expected ON, got {:?}", self.peek())));
+        }
+        self.advance();
+        let (table, _) = self.expect_relation_ref()?;
+        let (columns, _, _) = self.parse_key_part_list("FULLTEXT INDEX")?;
+        let constraint = crate::ast::TableConstraint::FulltextIndex {
+            name: Some(name),
+            columns,
+        };
+        Ok(crate::ast::Statement::AlterTable(
+            crate::ast::AlterTableStatement {
+                name: table,
+                if_exists: false,
+                only: false,
+                targets: alloc::vec![crate::ast::AlterTableTarget::AddTableConstraint {
+                    constraint,
+                    token
+                }],
+                view: false,
+            },
+        ))
+    }
 }

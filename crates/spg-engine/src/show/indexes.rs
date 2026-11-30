@@ -48,6 +48,7 @@ impl Engine {
         let mut push_index = |idx: &crate::system_catalog::CatalogIndex,
                               rows: &mut Vec<Row<'static>>| {
             let key_name = crate::system_catalog::mysql_index_name(idx);
+            let fulltext = super::key_order::fulltext(t, idx);
             let cardinality = distinct_prefixes(t, idx);
             for (seq, pos) in idx.columns.iter().enumerate() {
                 let col = t
@@ -62,11 +63,12 @@ impl Engine {
                     Value::text(key_name.clone()),
                     Value::Int(i32::try_from(seq + 1).unwrap_or(1)),
                     Value::text(col),
-                    Value::text(if descending_part(&idx.name, t, seq) {
-                        "D"
-                    } else {
-                        "A"
-                    }),
+                    // a full-text key has no order
+                    match (fulltext, descending_part(&idx.name, t, seq)) {
+                        (true, _) => Value::Null,
+                        (false, true) => Value::text("D"),
+                        (false, false) => Value::text("A"),
+                    },
                     Value::BigInt(cardinality.get(seq).copied().unwrap_or(0)),
                     // Sub_part: the declared prefix, `KEY kb (b(4))`
                     prefix_of(&idx.name, t, seq).map_or(Value::Null, |p| {
@@ -78,7 +80,7 @@ impl Engine {
                     } else {
                         String::new()
                     }),
-                    Value::text("BTREE"),
+                    Value::text(if fulltext { "FULLTEXT" } else { "BTREE" }),
                     Value::text(String::new()),
                     Value::text(String::new()),
                     Value::text("YES"),

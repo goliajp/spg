@@ -186,6 +186,6 @@ fn has_prefix(t: &Table, i: &CatalogIndex) -> bool {
     storage(t, i).is_some_and(|s| (0..i.columns.len()).any(|k| s.part_prefix(k).is_some()))
 }
 
-fn fulltext(t: &Table, i: &CatalogIndex) -> bool {
+pub(super) fn fulltext(t: &Table, i: &CatalogIndex) -> bool {
     storage(t, i).is_some_and(|s| matches!(s.kind, IndexKind::GinFulltext(_)))
 }

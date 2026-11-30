@@ -29,6 +29,7 @@ mod drop_schema;
 mod exclusions;
 mod field_collation;
 mod fk_index;
+mod fulltext_keys;
 mod function_deps;
 mod generated;
 mod index_names;
@@ -1887,7 +1888,9 @@ impl Engine {
             }
             spg_sql::ast::TableConstraint::FulltextIndex { name, columns } => {
                 // `ADD FULLTEXT KEY (cols)`: one fulltext GIN per column, the
-                // leading one planning MATCH AGAINST
+                // leading one planning MATCH AGAINST; named as MySQL names a key
+                let name =
+                    name.unwrap_or_else(|| key_names::choose_key_name(table, tbl, &columns, true));
                 for (k, col) in columns.iter().enumerate() {
                     let already_idx = table.indices().iter().any(|idx| {
                         matches!(idx.kind, spg_storage::IndexKind::GinFulltext(_))
@@ -1896,12 +1899,9 @@ impl Engine {
                     if already_idx {
                         continue;
                     }
-                    let idx_name = match (&name, columns.len(), k) {
-                        (Some(n), 1, _) => n.clone(),
-                        (Some(n), _, k) => alloc::format!("{n}_{k}"),
-                        (None, _, _) => {
-                            alloc::format!("{}_{col}_ftidx", tbl)
-                        }
+                    let idx_name = match columns.len() {
+                        1 => name.clone(),
+                        _ => alloc::format!("{name}_{k}"),
                     };
                     let _ = table.add_gin_fulltext_index(idx_name, col);
                 }
@@ -3416,6 +3416,7 @@ impl Engine {
             ci.table = table_name.clone();
             self.exec_create_index(ci)?;
         }
+        self.copy_fulltext_keys(&like_specs, &table_name)?;
         self.install_implicit_indexes(&table_name, &inline_pk_columns, &stmt.table_constraints)?;
         self.install_prefixed_uniques(&table_name, &stmt.table_constraints)?;
         for fk in &declared_fks {
@@ -3630,7 +3631,8 @@ impl Engine {
                 for idx in src.indices() {
                     // the constraint copy above builds the indexes its constraints keep; an index
                     // made over the same columns is one more, and is copied too
-                    if idx.constraint_internal || idx.constraint_backing {
+                    let fulltext = matches!(idx.kind, spg_storage::IndexKind::GinFulltext(_));
+                    if idx.constraint_internal || idx.constraint_backing || fulltext {
                         continue;
                     }
                     // 9.0.0 — the WHOLE definition. This rebuilt an index
@@ -4067,6 +4069,9 @@ impl Engine {
             // instead of the BTree the PK / UQ / KEY paths build. Branch early so the BTree loop
             // never sees the FULLTEXT shape.
             if let spg_sql::ast::TableConstraint::FulltextIndex { name, columns } = tc {
+                let name = (name.clone()).unwrap_or_else(|| {
+                    key_names::choose_key_name(table, table_name, columns, true)
+                });
                 for (k, col) in columns.iter().enumerate() {
                     let already = table.indices().iter().any(|idx| {
                         matches!(idx.kind, spg_storage::IndexKind::GinFulltext(_))
@@ -4075,16 +4080,11 @@ impl Engine {
                     if already {
                         continue;
                     }
-                    let idx_name = match (name.as_ref(), columns.len(), k) {
-                        (Some(n), 1, _) => n.clone(),
-                        (Some(n), _, k) => alloc::format!("{n}_{k}"),
-                        (None, _, _) => {
-                            alloc::format!("{table_name}_{col}_ftidx")
-                        }
+                    let idx_name = match columns.len() {
+                        1 => name.clone(),
+                        _ => alloc::format!("{name}_{k}"),
                     };
-                    if let Err(e) = table.add_gin_fulltext_index(idx_name, col) {
-                        return Err(EngineError::Storage(e));
-                    }
+                    (table.add_gin_fulltext_index(idx_name, col)).map_err(EngineError::Storage)?;
                 }
                 continue;
             }

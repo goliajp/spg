@@ -299,8 +299,55 @@ fn created_order(s: &mut std::net::TcpStream, table: &str) -> String {
         }
         let named = l
             .strip_prefix("UNIQUE KEY `")
-            .or_else(|| l.strip_prefix("KEY `"))?;
+            .or_else(|| l.strip_prefix("KEY `"))
+            .or_else(|| l.strip_prefix("FULLTEXT KEY `"))?;
         Some(named.split('`').next().unwrap().to_owned())
     });
     keys.collect::<Vec<_>>().join(",")
+}
+
+/// MySQL's FULLTEXT: KEY / INDEX is optional after it, CREATE FULLTEXT INDEX
+/// and ALTER TABLE … ADD FULLTEXT make one, an unnamed one is named for its
+/// column, SHOW INDEX reports it as FULLTEXT with no collation, SHOW CREATE
+/// TABLE as a FULLTEXT KEY after the other keys, and LIKE copies it. The
+/// answers are MySQL 9.7's; SPG refused four of the spellings with 1064,
+/// named the key `f1_t_ftidx`, reported it a BTREE, and LIKE refused it.
+#[test]
+fn fulltext_keys_as_mysql_has_them() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    for sql in [
+        "create table f1 (a int, t text, fulltext key (t))",
+        "create table f4 (a int, t text, fulltext ft (t))",
+        "create table f5 (a int, t text)",
+        "create fulltext index ft on f5 (t)",
+        "create table f6 (a int, t text)",
+        "alter table f6 add fulltext (t)",
+        "create table f7 (a int, t text, key (a), fulltext (t), unique (a))",
+        "create table f8 like f7",
+        "insert into f8 values (1, 'hello world'), (2, 'other words')",
+    ] {
+        exec_ok(&mut s, sql);
+    }
+    for (t, key) in [("f1", "t"), ("f4", "ft"), ("f5", "ft"), ("f6", "t")] {
+        let rows = query_rows(&mut s, &format!("show index from {t}"));
+        let row: Vec<_> = rows[0]
+            .iter()
+            .map(|v| v.clone().unwrap_or("NULL".into()))
+            .collect();
+        assert_eq!(
+            (row[2].as_str(), row[5].as_str(), row[10].as_str()),
+            (key, "NULL", "FULLTEXT"),
+            "{t}"
+        );
+    }
+    assert_eq!(created_order(&mut s, "f8"), "a_2,a,t");
+    let ddl = query_rows(&mut s, "show create table f8")[0][1]
+        .clone()
+        .unwrap();
+    assert!(ddl.contains("  FULLTEXT KEY `t` (`t`)\n"), "{ddl}");
+    assert_eq!(
+        query_scalar(&mut s, "select a from f8 where match (t) against ('hello')"),
+        "1"
+    );
 }

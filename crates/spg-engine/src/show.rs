@@ -102,7 +102,11 @@ impl Engine {
             body.push_str(&if name == "PRIMARY" {
                 alloc::format!(",\n  PRIMARY KEY ({parts})")
             } else {
-                let kw = if key.is_unique { "UNIQUE KEY" } else { "KEY" };
+                let kw = match (key.is_unique, key_order::fulltext(t, &key)) {
+                    (true, _) => "UNIQUE KEY",
+                    (false, true) => "FULLTEXT KEY",
+                    (false, false) => "KEY",
+                };
                 alloc::format!(",\n  {kw} `{name}` ({parts})")
             });
         }

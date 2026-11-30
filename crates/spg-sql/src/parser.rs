@@ -3998,6 +3998,9 @@ impl Parser {
         match self.peek() {
             Token::Table => self.parse_create_table_stmt_after_create(),
             Token::Index => self.parse_create_index_stmt_after_create(false),
+            Token::Ident(s) if self.mysql_dialect && s.eq_ignore_ascii_case("fulltext") => {
+                self.parse_create_fulltext_index()
+            }
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("statistics") => {
                 self.parse_create_statistics()
             }
@@ -13405,7 +13408,7 @@ impl Parser {
             }
         }
         // KEY / INDEX keyword. `INDEX` lexes as Token::Index
-        // (reserved); accept either token shape.
+        // (reserved); accept either token shape. FULLTEXT and SPATIAL may go without it.
         match self.peek() {
             Token::Index => {
                 self.advance();
@@ -13413,6 +13416,7 @@ impl Parser {
             Token::Ident(s) if s.eq_ignore_ascii_case("key") || s.eq_ignore_ascii_case("index") => {
                 self.advance();
             }
+            _ if is_fulltext || is_spatial => {}
             other => {
                 return Err(self.err(alloc::format!(
                     "expected KEY/INDEX in inline index declaration, got {other:?}"
