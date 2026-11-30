@@ -33,6 +33,7 @@ use crate::eval::{self, EvalContext, EvalError};
 use crate::join::AggRows;
 
 pub(crate) mod domain_args;
+pub(crate) mod extreme_order;
 mod float_accum;
 mod int_key;
 mod json_oid;
@@ -1050,36 +1051,7 @@ pub(crate) fn run(
         if matches!(spec.kind, AggKind::Min | AggKind::Max)
             && let Some(arg) = &spec.arg
         {
-            // derived, as an ORDER BY key's is: `min(x || '')` compares under `x`'s collation too
-            let column = |c: &_| {
-                schema_col(schema_cols, c)
-                    .and_then(|sc| crate::collate_identity::of_column(sc, catalog))
-            };
-            let domain = crate::ddl::domain_type::cast_to(catalog);
-            let derived = crate::collate_derive::derive_in(arg, &column, &domain);
-            // …and a `name` COLUMN takes no database collation: its
-            // type's own is `C`. A cast to `name` does NOT suppress it
-            // — PostgreSQL derives a collation from the INPUTS and
-            // carries it through a cast, so `min(x::name)` over a text
-            // column answers the locale's order (measured).
-            let arg_is_c = match arg {
-                Expr::Column(c) => schema_col(schema_cols, c)
-                    .is_some_and(|sc| crate::collate::type_collates_as_c(&sc.ty)),
-                _ => false,
-            };
-            spec.arg_collation = derived
-                .name()
-                .map(|n| alloc::string::String::from(crate::collate_identity::performed(n)))
-                // v7.38.18 (S2) — the database's when the column
-                // declares none. `C` filters out below, so nothing moves
-                // for a database that has not asked for a locale.
-                .or_else(|| (!arg_is_c).then(|| db_collation.map(alloc::string::String::from))?)
-                .filter(|n| crate::collate::is_supported(n));
-            // nothing lends the argument a collation: comparing two values is refused
-            if derived.is_absent() {
-                spec.arg_collation =
-                    Some(alloc::string::String::from(crate::collate_derive::ABSENT));
-            }
+            spec.arg_collation = extreme_order::collation(arg, schema_cols, catalog, db_collation);
         }
     }
 
@@ -4136,6 +4108,7 @@ fn build_synth_schema(
             col.mysql_fsp = sc.mysql_fsp;
             col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
             col.result_kind = spg_storage::ResultKind::Kept;
+            col.user_enum_type.clone_from(&sc.user_enum_type);
         }
         // `array_agg` of a column of a user type is an array of that type
         if let Some(spec) = agg_specs.get(i).filter(|s| s.name == "array_agg")
@@ -4548,11 +4521,16 @@ fn project_groups(
                     col.collation_oid = sc.collation_oid;
                     col.record_fields.clone_from(&sc.record_fields);
                     col.user_composite_type.clone_from(&sc.user_composite_type);
+                    col.user_enum_type.clone_from(&sc.user_enum_type);
                     col.mysql_fsp = sc.mysql_fsp;
                     col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
                     col.result_kind = sc.result_kind;
                 } else {
                     col.result_kind = spg_storage::ResultKind::of(&rewritten);
+                    // an expression of an enum (a subquery's, made a cast) is of it
+                    let user =
+                        crate::column_type::projected_user_type(catalog, &rewritten, synth_schema);
+                    col.user_enum_type = user.enum_type;
                 }
                 Ok(col)
             }
@@ -6052,7 +6030,8 @@ fn finalize_value(name: &str, st: &AggState, mysql: bool) -> Value<'static> {
                 }
             }
         }
-        "min" | "max" | "any_value" => st.extreme.clone().unwrap_or(Value::Null),
+        "min" | "max" => extreme_value(st.extreme.clone(), mysql),
+        "any_value" => st.extreme.clone().unwrap_or(Value::Null),
         // PG: range_agg over an empty group is NULL; all-empty
         // ranges finalize to the empty multirange {}.
         // v7.39 (round 231) — range_agg collects its inputs verbatim while
@@ -7885,6 +7864,15 @@ fn extreme_cmp(
     extreme_cmp_in(enum_labels, None, a, b, mysql)
 }
 
+/// A `min` or `max` result: PG's max(cidr) is max(inet), whose value is an
+/// inet.
+pub(crate) fn extreme_value(v: Option<Value<'static>>, mysql: bool) -> Value<'static> {
+    match v {
+        Some(Value::Cidr { family, bits, addr }) if !mysql => Value::Inet { family, bits, addr },
+        v => v.unwrap_or(Value::Null),
+    }
+}
+
 /// v7.39 (round 690) — `extreme_cmp` with the argument column's collation.
 ///
 /// `min`/`max` over a column declared `COLLATE "en_US.utf8"` answered
@@ -7896,7 +7884,7 @@ fn extreme_cmp(
 /// An expression argument gets None and keeps byte order, which is the same
 /// limit `ORDER BY upper(loc)` has.
 /// [`extreme_cmp_in`], refusing two strings that nothing lends a collation (42P22).
-fn extreme_cmp_checked(
+pub(crate) fn extreme_cmp_checked(
     enum_labels: Option<&[String]>,
     collation: Option<&str>,
     a: &Value,

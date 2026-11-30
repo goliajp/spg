@@ -179,9 +179,8 @@ pub(crate) fn rewrite_window_to_columns(e: &mut Expr, window_nodes: &[Expr]) {
     }
 }
 
-/// Total order over partition-key tuples. NULL sorts as the
-/// lowest value (matches the `<` partial order's NULL-last
-/// behaviour with `INFINITY` flipped).
+/// Total order over partition-key tuples. NULL sorts as the lowest value (matches the `<` partial
+/// order's NULL-last behaviour with `INFINITY` flipped).
 pub(crate) fn partition_key_cmp(a: &[Value<'static>], b: &[Value<'static>]) -> core::cmp::Ordering {
     for (x, y) in a.iter().zip(b.iter()) {
         let c = value_cmp(x, y);
@@ -199,9 +198,8 @@ pub(crate) fn order_key_cmp(
     order_key_cmp_in(a, b, &[])
 }
 
-/// v7.39 (round 690) — `order_key_cmp` with the ORDER BY columns'
-/// declared collations, `colls[k]` for key `k` (a short slice means
-/// "none", which is what every caller but the sort passes).
+/// v7.39 (round 690) — `order_key_cmp` with the ORDER BY columns' declared collations, `colls[k]`
+/// for key `k` (a short slice means "none", which is what every caller but the sort passes).
 ///
 /// Only the sort needs these: a deterministic collation's ties break on the
 /// bytes, so peer detection compares bytes.
@@ -210,8 +208,7 @@ pub(crate) fn order_key_cmp_in(
     b: &[(Value, bool, Option<bool>)],
     colls: &[Option<alloc::string::String>],
 ) -> core::cmp::Ordering {
-    // v7.24.1 — per-key DESC + effective NULLS placement (shared
-    // contract with order_by_value_cmp).
+    // v7.24.1 — per-key DESC + effective NULLS placement (shared contract with order_by_value_cmp).
     for (k, ((va, desc, nf), (vb, _, _))) in a.iter().zip(b.iter()).enumerate() {
         let coll = colls.get(k).and_then(Option::as_deref);
         let c = crate::orderby::order_by_value_cmp_coll(*desc, *nf, va, vb, false, coll);
@@ -233,9 +230,8 @@ pub(crate) const fn value_is_bigint(v: &Value) -> bool {
     matches!(v, Value::BigInt(_))
 }
 
-/// v7.17.0 Phase 3.10 — widen any integer-shaped Value to i64 for
-/// the generate_series iteration loop. Non-integer inputs panic;
-/// caller guards via `value_is_integer`.
+/// v7.17.0 Phase 3.10 — widen any integer-shaped Value to i64 for the generate_series iteration
+/// loop. Non-integer inputs panic; caller guards via `value_is_integer`.
 pub(crate) const fn value_to_i64(v: &Value) -> i64 {
     match v {
         Value::SmallInt(n) => *n as i64,
@@ -245,11 +241,10 @@ pub(crate) const fn value_to_i64(v: &Value) -> i64 {
     }
 }
 
-/// Compute the window function's per-row output for one partition.
-/// `slice` has (partition key, order key, original-row-index)
-/// tuples already sorted by order key. `filtered_rows` is the
-/// full row list indexed by original-row-index. `out_vals` is
-/// the destination, also indexed by original-row-index.
+/// Compute the window function's per-row output for one partition. `slice` has (partition key,
+/// order key, original-row-index) tuples already sorted by order key. `filtered_rows` is the full
+/// row list indexed by original-row-index. `out_vals` is the destination, also indexed by
+/// original-row-index.
 #[allow(
     clippy::too_many_arguments,
     clippy::cast_possible_truncation,
@@ -342,8 +337,7 @@ pub(crate) fn compute_window_partition(
             Ok(())
         }
         "sum" | "avg" | "min" | "max" | "count" | "count_star" => {
-            // Pre-evaluate the function arg per row in the slice
-            // (count_star has no arg).
+            // Pre-evaluate the function arg per row in the slice (count_star has no arg).
             let arg_values: Vec<Value<'static>> = if lower == "count_star" || args.is_empty() {
                 slice.iter().map(|_| Value::Null).collect()
             } else {
@@ -353,9 +347,8 @@ pub(crate) fn compute_window_partition(
                     .collect::<Result<_, _>>()
                     .map_err(EngineError::Eval)?
             };
-            // the running sums below hold numbers alone: an interval, money or
-            // vector takes the aggregate's own state
-            // and a user aggregate of the name takes its own
+            // the running sums below hold numbers alone: an interval, money or vector takes the
+            // aggregate's own state and a user aggregate of the name takes its own
             if (matches!(lower.as_str(), "sum" | "avg")
                 && arg_values.iter().any(|v| {
                     !(v.is_null()
@@ -397,6 +390,20 @@ pub(crate) fn compute_window_partition(
             let mut count: i64 = 0;
             let mut min_val: Option<Value<'static>> = None;
             let mut max_val: Option<Value<'static>> = None;
+            // min and max compare as the aggregates do: an enum's member
+            // order, else the argument's collation
+            let (labels, collation) = match args.first() {
+                Some(a) if matches!(lower.as_str(), "min" | "max") => {
+                    crate::aggregate::extreme_order::of_window_arg(a, ctx)
+                }
+                _ => (None, None),
+            };
+            let before = |a: &Value, b: &Value| {
+                let (labels, coll) = (labels.as_deref(), collation.as_deref());
+                crate::aggregate::extreme_cmp_checked(labels, coll, a, b, ctx.mysql_dialect)
+                    .map(|o| o == core::cmp::Ordering::Less)
+                    .map_err(EngineError::Eval)
+            };
             let mut row_count: i64 = 0;
             // The first row of the frame not yet folded into the above.
             let mut next_j: usize = 0;
@@ -451,9 +458,8 @@ pub(crate) fn compute_window_partition(
                                 if v.is_null() {
                                     continue;
                                 }
-                                // sum/avg: exact NUMERIC accumulation for
-                                // Numeric cells (aligns scales, no f64);
-                                // int/float continue through the f64 path.
+                                // sum/avg: exact NUMERIC accumulation for Numeric cells (aligns
+                                // scales, no f64); int/float continue through the f64 path.
                                 if let Value::Numeric { scaled, scale, .. } = v {
                                     let (s, sc) = crate::numeric::numeric_add(
                                         num_scaled, num_scale, *scaled, *scale,
@@ -473,16 +479,10 @@ pub(crate) fn compute_window_partition(
                                     sum += x;
                                     count += 1;
                                 }
-                                if min_val
-                                    .as_ref()
-                                    .is_none_or(|m| value_cmp(v, m) == core::cmp::Ordering::Less)
-                                {
+                                if min_val.as_ref().map_or(Ok(true), |m| before(v, m))? {
                                     min_val = Some(v.clone());
                                 }
-                                if max_val
-                                    .as_ref()
-                                    .is_none_or(|m| value_cmp(m, v) == core::cmp::Ordering::Less)
-                                {
+                                if max_val.as_ref().map_or(Ok(true), |m| before(m, v))? {
                                     max_val = Some(v.clone());
                                 }
                             }
@@ -493,10 +493,9 @@ pub(crate) fn compute_window_partition(
                 let value = match lower.as_str() {
                     "count_star" => Value::BigInt(row_count),
                     "count" => Value::BigInt(count),
-                    // sum over a frame with no non-NULL numeric value is
-                    // NULL in PG (empty / all-NULL frame), not 0. The old
-                    // `Value::Float(sum)` returned 0 for `sum(x)` over an
-                    // all-NULL partition (see PARTITION BY nullable col).
+                    // sum over a frame with no non-NULL numeric value is NULL in PG (empty /
+                    // all-NULL frame), not 0. The old `Value::Float(sum)` returned 0 for `sum(x)`
+                    // over an all-NULL partition (see PARTITION BY nullable col).
                     "sum" => {
                         if count == 0 {
                             Value::Null
@@ -542,8 +541,10 @@ pub(crate) fn compute_window_partition(
                             Value::Float(sum / count as f64)
                         }
                     }
-                    "min" => min_val.clone().unwrap_or(Value::Null),
-                    "max" => max_val.clone().unwrap_or(Value::Null),
+                    "min" | "max" => {
+                        let v = if lower == "min" { &min_val } else { &max_val };
+                        crate::aggregate::extreme_value(v.clone(), ctx.mysql_dialect)
+                    }
                     _ => unreachable!(),
                 };
                 let (_, _, idx) = &slice[i];
@@ -552,8 +553,7 @@ pub(crate) fn compute_window_partition(
             Ok(())
         }
         "lag" | "lead" => {
-            // lag(expr [, offset [, default]])
-            // lead(expr [, offset [, default]])
+            // lag(expr [, offset [, default]]) lead(expr [, offset [, default]])
             if args.is_empty() {
                 return Err(EngineError::Eval(crate::eval::EvalError::WrongArity {
                     name: lower.clone(),

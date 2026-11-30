@@ -11,6 +11,7 @@ use spg_storage::{ColumnSchema, DataType, Row, Value};
 
 pub(crate) mod arity;
 mod coalesce_hint;
+mod enum_calls;
 pub(crate) mod hstore_ops;
 pub(crate) mod hstore_record;
 pub(crate) mod hstore_untyped;
@@ -1898,7 +1899,8 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
     match e {
         // an element of an array of the enum is the enum
         Expr::ArraySubscript { target, .. } => expr_enum_type_name(target, columns),
-        // a CASE or COALESCE with an enum branch resolves to that enum
+        // a CASE or COALESCE with an enum branch, and a max or min (over a window too) of
+        // an enum, is that enum
         Expr::Case {
             branches,
             else_branch,
@@ -1908,9 +1910,7 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
             .map(|(_, t)| t)
             .chain(else_branch.as_deref())
             .find_map(|b| expr_enum_type_name(b, columns)),
-        Expr::FunctionCall { name, args, .. } if name.eq_ignore_ascii_case("coalesce") => {
-            args.iter().find_map(|a| expr_enum_type_name(a, columns))
-        }
+        e @ (Expr::FunctionCall { .. } | Expr::WindowFunction { .. }) => enum_calls::of(e, columns),
         Expr::Cast {
             target: CastTarget::Named(n),
             ..

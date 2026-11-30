@@ -688,7 +688,10 @@ impl Engine {
             // (psql aligns by it); text where this build cannot name it
             let ty =
                 crate::describe::describe_expr_type(wnode, schema_cols).unwrap_or(DataType::Text);
-            ext_cols.push(ColumnSchema::new(alloc::format!("__win_{i}"), ty, true));
+            let mut col = ColumnSchema::new(alloc::format!("__win_{i}"), ty, true);
+            col.user_enum_type =
+                crate::eval::expr_enum_type_name_pub(wnode, schema_cols).map(Into::into);
+            ext_cols.push(col);
         }
         // 6) Rewrite the projection: WindowFunction nodes → Column(__win_N).
         let mut rewritten_items: Vec<SelectItem> = Vec::with_capacity(stmt.items.len());
@@ -2903,17 +2906,15 @@ impl Engine {
         }
         self.validate_locking_clause(stmt)?;
         let result = self.exec_select_cancel_inner(stmt, cancel, as_role)?;
-        // v7.39 (round 135) — drop the synthetic `__grp_ord_*` ordering columns
-        // the parser injects for GROUPING() in ORDER BY on a grouping-set query.
-        // They carry the per-branch mask through the UNION-ALL sort and must not
-        // appear in the output. Stripped per SELECT level (grouping-set queries
-        // are often wrapped in a derived subquery), before DISTINCT ON.
+        // v7.39 (round 135) — drop the synthetic `__grp_ord_*` ordering columns the parser injects
+        // for GROUPING() in ORDER BY on a grouping-set query. They carry the per-branch mask
+        // through the UNION-ALL sort and must not appear in the output. Stripped per SELECT level
+        // (grouping-set queries are often wrapped in a derived subquery), before DISTINCT ON.
         let result = strip_synthetic_order_cols(result);
-        // v7.37.17 (17.6 siblings) — `SELECT DISTINCT ON (exprs)`:
-        // rows arrive here already ORDER BY'd; keep the FIRST row of
-        // each group the expressions define (PG semantics). The
-        // expressions evaluate against the projected schema — an
-        // expression that isn't in the select list errors honestly.
+        // v7.37.17 (17.6 siblings) — `SELECT DISTINCT ON (exprs)`: rows arrive here already ORDER
+        // BY'd; keep the FIRST row of each group the expressions define (PG semantics). The
+        // expressions evaluate against the projected schema — an expression that isn't in the
+        // select list errors honestly.
         if stmt.distinct_on.is_empty() {
             return Ok(result);
         }
@@ -2923,15 +2924,13 @@ impl Engine {
     /// The UNION chain: execute the head as a bare block, then fold each
     /// peer in with left-associative dedup.
     ///
-    /// `#[inline(never)]` and out of `exec_select_cancel_inner` for the
-    /// reason round 848 established. A statement with no unions returns
-    /// one line above the call — and every nested subquery on a deep
-    /// path is such a statement, so each level of the recursion carried
-    /// 170 lines of locals it could not reach. Round 867 measured that
-    /// frame at 34,800 bytes, the largest single one on the descent,
-    /// after two earlier attributions had blamed its caller and then its
-    /// callee: the gap between two marks is the frame of everything
-    /// BETWEEN them, and this function had no mark of its own.
+    /// `#[inline(never)]` and out of `exec_select_cancel_inner` for the reason round 848
+    /// established. A statement with no unions returns one line above the call — and every nested
+    /// subquery on a deep path is such a statement, so each level of the recursion carried 170
+    /// lines of locals it could not reach. Round 867 measured that frame at 34,800 bytes, the
+    /// largest single one on the descent, after two earlier attributions had blamed its caller and
+    /// then its callee: the gap between two marks is the frame of everything BETWEEN them, and this
+    /// function had no mark of its own.
     #[inline(never)]
     fn exec_union_chain(
         &self,

@@ -131,7 +131,8 @@ pub(super) fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> Da
 
 /// A PG aggregate's result is of the aggregate's declared type, which takes
 /// no modifier: `max(numeric(5,2))` is `numeric`, `max(varchar(5))` is
-/// `text` (PG has no `max(varchar)`), `min(char(3))` is `bpchar`.
+/// `text` (PG has no `max(varchar)` or `max(name)`), `min(char(3))` is
+/// `bpchar`, `max(cidr)` is `inet`.
 /// MySQL's keeps the argument's.
 pub(crate) fn pg_unmodified(ty: DataType) -> DataType {
     pg_unmodified_if(true, ty)
@@ -147,7 +148,8 @@ pub(crate) fn pg_unmodified_if(aggregate: bool, ty: DataType) -> DataType {
             precision: 0,
             scale,
         },
-        DataType::Varchar(_) => DataType::Text,
+        DataType::Varchar(_) | DataType::Name => DataType::Text,
+        DataType::Cidr => DataType::Inet,
         DataType::Char(_) => DataType::Char(0),
         ty => ty,
     }

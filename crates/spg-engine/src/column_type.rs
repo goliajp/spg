@@ -4,6 +4,7 @@
 mod alter;
 pub(crate) mod anon_record;
 mod routine_rows;
+mod subquery_enum;
 pub(crate) mod type_names;
 mod vector_literals;
 
@@ -192,7 +193,7 @@ pub(crate) fn projected_user_type(
     columns: &[ColumnSchema],
 ) -> ProjectedUserType {
     let mut out = ProjectedUserType::default();
-    if anon_record::told(&mut out, cat, expr, columns) {
+    if anon_record::told(&mut out, cat, expr, columns) || subquery_enum::told(&mut out, cat, expr) {
         return out;
     }
     // a column keeps its own storage, an array of the type among them
