@@ -182,3 +182,29 @@ fn round621_including_indexes_copies_them() {
         vec!["3"]
     );
 }
+
+/// INCLUDING INDEXES copies an index made over the columns of a key the
+/// table keeps, as PostgreSQL 18 does: the copy kept only the key's own and
+/// dropped `la_x` and `la_y2`. A MySQL `CREATE TABLE … LIKE` lost the same
+/// (with a primary key added over a KEY's column, the KEY and every other
+/// index on that column).
+#[test]
+fn like_copies_an_index_over_a_keys_columns() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE la (x int PRIMARY KEY, y int UNIQUE, z int)",
+        "CREATE INDEX la_x ON la (x)",
+        "CREATE UNIQUE INDEX la_y2 ON la (y)",
+        "CREATE INDEX la_z ON la (z)",
+        "CREATE TABLE lb (LIKE la INCLUDING ALL)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    assert_eq!(
+        rows(
+            &mut e,
+            "SELECT indexname FROM pg_indexes WHERE tablename = 'lb' ORDER BY 1"
+        ),
+        ["lb_pkey", "lb_x_idx", "lb_y_idx", "lb_y_key", "lb_z_idx"]
+    );
+}

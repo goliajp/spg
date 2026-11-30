@@ -266,3 +266,22 @@ fn mysql_reports_the_first_broken_row_and_key() {
         assert_eq!((errno, text.as_str()), (1062, msg), "{sql}");
     }
 }
+
+/// `CREATE TABLE … LIKE` copies every key, a KEY over the column a primary
+/// key added later covers included; SPG copied the constraints alone there.
+#[test]
+fn like_copies_every_key() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    for sql in [
+        "create table x (a int, b int not null, c int, key (c), unique (a), unique (b))",
+        "create unique index ux on x (c)",
+        "alter table x add unique (a, c)",
+        "create index kx on x (a)",
+        "alter table x add primary key (c)",
+        "create table x2 like x",
+    ] {
+        exec_ok(&mut s, sql);
+    }
+    assert_eq!(order(&mut s, "x2"), "PRIMARY,b,ux,a,a_2,c,kx");
+}

@@ -3628,17 +3628,9 @@ impl Engine {
                     schema.uniqueness_constraints.push(copy);
                 }
                 for idx in src.indices() {
-                    // The constraint copy above covers these; a second
-                    // index over the same columns would be a duplicate.
-                    let positions: Vec<usize> = core::iter::once(idx.column_position)
-                        .chain(idx.extra_column_positions.iter().copied())
-                        .collect();
-                    if idx.constraint_internal
-                        || src_schema
-                            .uniqueness_constraints
-                            .iter()
-                            .any(|uc| uc.columns == positions)
-                    {
+                    // the constraint copy above builds the indexes its constraints keep; an index
+                    // made over the same columns is one more, and is copied too
+                    if idx.constraint_internal || idx.constraint_backing {
                         continue;
                     }
                     // 9.0.0 — the WHOLE definition. This rebuilt an index
