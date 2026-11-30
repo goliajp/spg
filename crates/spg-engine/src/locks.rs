@@ -345,8 +345,13 @@ impl LockTable {
                 mode,
                 since_us: None,
             });
+            // the wait ends only if it was this one: a statement takes its
+            // table lock while it waits for a row
+            let queued = e.queue.iter().any(|q| q.owner == owner);
             e.queue.retain(|q| q.owner != owner);
-            self.stop_waiting(version);
+            if queued {
+                self.stop_waiting(version);
+            }
             return LockOutcome::Granted;
         }
         match policy {
@@ -460,12 +465,11 @@ impl LockTable {
     /// 8.0.3 — park `waiter` behind whole transactions rather than a
     /// row: the ones holding an uncommitted key it wants to write.
     ///
-    /// PG makes a writer that meets another transaction's in-progress
-    /// unique key wait for that transaction to end, and the wait is a
-    /// wait-for edge like any other — two transactions each inserting
-    /// the key the other already holds is a deadlock, and PG names a
-    /// victim. The same graph, so the same detector sees both kinds of
-    /// cycle, including one that mixes a row lock with a key.
+    /// PG makes a writer that meets another transaction's in-progress unique key wait for that
+    /// transaction to end, and the wait is a wait-for edge like any other — two transactions each
+    /// inserting the key the other already holds is a deadlock, and PG names a victim. The same
+    /// graph, so the same detector sees both kinds of cycle, including one that mixes a row lock
+    /// with a key.
     pub fn wait_on_versions(&mut self, waiter: u64, blockers: &[u64]) -> LockOutcome {
         self.start_waiting(waiter);
         let edges = self.wait_for.entry(waiter).or_default();
@@ -484,10 +488,9 @@ impl LockTable {
     }
 
     /// 8.0.3 — `waiter` is no longer blocked: drop its wait-for edges.
-    /// A stale edge would let a later, unrelated wait close a cycle that
-    /// no longer exists and abort a transaction that was never at fault.
-    /// (Its place in the wait order stays: each try of a statement clears
-    /// its edges before it waits again, and it has waited since its first.)
+    /// A stale edge would let a later, unrelated wait close a cycle that no longer exists and abort
+    /// a transaction that was never at fault. (Its place in the wait order stays: each try of a
+    /// statement clears its edges before it waits again, and it has waited since its first.)
     pub fn clear_wait(&mut self, waiter: u64) {
         self.wait_for.remove(&waiter);
     }
@@ -502,9 +505,8 @@ impl LockTable {
     /// 9.0.4 — every lock this table holds or is being waited on, as
     /// `(relation, row, writer version, mode, granted)`.
     ///
-    /// `pg_locks` answered an empty row set from v7.37.14 — "until
-    /// v7.37.15", said the comment, and v7.37.15 built this table
-    /// without coming back for it. An operator watching for contention
+    /// `pg_locks` answered an empty row set from v7.37.14 — "until v7.37.15", said the comment, and
+    /// v7.37.15 built this table without coming back for it. An operator watching for contention
     /// saw nothing, ever, on a server whose rows were locked.
     #[must_use]
     pub fn enumerate(&self) -> Vec<(RelId, RowId, u64, LockMode, bool)> {
@@ -522,16 +524,14 @@ impl LockTable {
         out
     }
 
-    /// DFS over `wait_for` from `start`; returns the set of versions on
-    /// a cycle through `start`, or `None` if the wait graph is acyclic
-    /// from here. Bounded by the number of active waiters.
+    /// DFS over `wait_for` from `start`; returns the set of versions on a cycle through `start`, or
+    /// `None` if the wait graph is acyclic from here. Bounded by the number of active waiters.
     fn find_cycle(&self, start: u64) -> Option<BTreeSet<u64>> {
         let mut stack: Vec<u64> = Vec::new();
         let mut on_path: BTreeSet<u64> = BTreeSet::new();
         let mut visited: BTreeSet<u64> = BTreeSet::new();
         stack.push(start);
-        // Iterative DFS tracking the current path so we can detect a
-        // return to `start`.
+        // Iterative DFS tracking the current path so we can detect a return to `start`.
         self.dfs_cycle(start, start, &mut on_path, &mut visited, &mut stack)
     }
 
@@ -1018,6 +1018,37 @@ mod tests {
         assert_eq!(
             strong,
             [&Share, &ShareRowExclusive, &Exclusive, &AccessExclusive]
+        );
+    }
+
+    /// A statement waiting for a row takes its table lock after it began to
+    /// wait; that grant must not erase its wait. It did, so a DDL queueing
+    /// behind it found no cycle, and when the statement waited again it was
+    /// the later waiter: the DDL, not the statement, was aborted.
+    #[test]
+    fn a_table_lock_granted_to_a_row_waiter_keeps_its_wait() {
+        use TableLockMode::*;
+        let mut t = LockTable::new();
+        let w = WaitPolicy::Wait;
+        assert_eq!(
+            t.acquire(R, row(0), LockMode::Exclusive, 10, w),
+            LockOutcome::Granted
+        );
+        assert_eq!(
+            t.acquire_relation(R, RowExclusive, 1, 10, w),
+            LockOutcome::Granted
+        );
+        assert!(matches!(
+            t.acquire(R, row(0), LockMode::Exclusive, 20, w),
+            LockOutcome::WouldBlock { .. }
+        ));
+        assert_eq!(
+            t.acquire_relation(R, RowExclusive, 2, 20, w),
+            LockOutcome::Granted
+        );
+        assert_eq!(
+            t.acquire_relation(R, AccessExclusive, 1, 10, w),
+            LockOutcome::Deadlock { victim: 20 }
         );
     }
 
