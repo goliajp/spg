@@ -112,3 +112,63 @@ fn a_column_names_where_it_is_read_from() {
     let executed: Vec<String> = (0..cols).map(|_| origin(&read_packet(&mut s).1)).collect();
     assert_eq!(executed, [id, a]);
 }
+
+/// Whether each column of `sql`'s result is marked NOT_NULL.
+fn not_null(s: &mut TcpStream, sql: &str) -> String {
+    let marks = origins(s, sql).into_iter().map(|o| {
+        let flags = u16::from_str_radix(o.rsplit("0x").next().unwrap(), 16).unwrap();
+        if flags & 0x0001 != 0 { 'N' } else { '-' }
+    });
+    marks.collect()
+}
+
+/// A computed column is NOT_NULL when MySQL 9.7 finds it cannot be NULL:
+/// arithmetic and comparisons over NOT NULL columns, COALESCE with a NOT NULL
+/// argument, a CASE whose every branch is, COUNT, NOW(); not a division,
+/// a string or date function, an aggregate that may see no rows, a column
+/// a LEFT JOIN pads, or date arithmetic. SPG marked none (and USER() one).
+#[test]
+fn a_computed_column_is_not_null_as_mysql_marks_it() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode_with_db(&addr, "nn");
+    for q in [
+        "create table t (id int not null, n int, s varchar(10) not null, d date not null)",
+        "insert into t values (1, null, 'a', '2020-01-01')",
+        "create view v2 (a, b) as select id * 2, n from t",
+    ] {
+        exec_ok(&mut s, q);
+    }
+    for (sql, want) in [
+        (
+            "select id + 1, n + 1, id / 2, -id, id = 1, id > n, n is null from t",
+            "N--NN-N",
+        ),
+        (
+            "select coalesce(n, 0), coalesce(n, n), ifnull(id, n), if(id > 0, id, n), if(n > 0, 1, id) from t",
+            "N-N-N",
+        ),
+        (
+            "select abs(id), length(s), upper(s), concat(s, 'x'), cast(id as signed) from t",
+            "NN--N",
+        ),
+        (
+            "select case when id > 0 then 1 else 2 end, case id when 1 then 'a' end from t",
+            "N-",
+        ),
+        (
+            "select now(), user(), d + interval 1 day, regexp_like(s, 'a') from t",
+            "N--N",
+        ),
+        ("select count(*), count(n), sum(id), max(n) from t", "NN--"),
+        (
+            "select t.id + 1, u.id + 1, coalesce(u.id, 0) from t left join t u on u.n = t.id",
+            "N-N",
+        ),
+        ("select a + 1, b + 1 from v2", "N-"),
+        ("select y.k + 1 from (select id + 1 as k from t) y", "N"),
+        ("select *, id + 1, n + 1 from t", "N-NNN-"),
+        ("select t.*, id * 2 from t", "N-NNN"),
+    ] {
+        assert_eq!(not_null(&mut s, sql), want, "{sql}");
+    }
+}

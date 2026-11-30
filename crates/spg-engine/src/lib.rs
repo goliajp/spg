@@ -234,6 +234,7 @@ mod mysql_info_collations;
 mod mysql_info_databases;
 mod mysql_labels;
 mod mysql_names;
+mod mysql_not_null;
 mod mysql_origins;
 mod mysql_truncation;
 mod mysql_tx_modes;
@@ -1602,12 +1603,10 @@ pub struct Engine {
     /// env_cfg.<field>` gate. See `testkit::env_config` + the `xtests/sigil/test-mode-gucs.md`
     /// index.
     env_cfg: testkit::EnvConfig,
-    /// v7.38 P0 元机制 A — per-engine `injection_points` attach
-    /// table. Only exists when the crate is built with the
-    /// `injection-points` feature; release builds carry no field.
-    /// Pushed onto the thread-local stack by
-    /// `enter_injection_scope()` so the `injection_point!()` macro
-    /// can find it from anywhere in the executor without rewiring every signature. See
+    /// v7.38 P0 元机制 A — per-engine `injection_points` attach table. Only exists when the crate is
+    /// built with the `injection-points` feature; release builds carry no field. Pushed onto the
+    /// thread-local stack by `enter_injection_scope()` so the `injection_point!()` macro can find
+    /// it from anywhere in the executor without rewiring every signature. See
     /// `crates/spg-engine/src/testkit/injection.rs`.
     #[cfg(feature = "injection-points")]
     injection_store: alloc::sync::Arc<crate::testkit::injection::InjectionStore>,

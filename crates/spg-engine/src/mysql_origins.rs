@@ -20,14 +20,14 @@ const NO_DEFAULT_VALUE: u16 = 0x1000;
 const PART_KEY: u16 = 0x4000;
 
 /// Views and derived tables nest at most this deep before giving up.
-const DEPTH: usize = 8;
+pub(crate) const DEPTH: usize = 8;
 
 /// What reading origins needs: the catalog, the session's database and
 /// the dialect a view's body is read in.
-struct Ctx<'a> {
-    cat: &'a Catalog,
+pub(crate) struct Ctx<'a> {
+    pub(crate) cat: &'a Catalog,
     db: &'a str,
-    dialect: spg_sql::lexer::Dialect,
+    pub(crate) dialect: spg_sql::lexer::Dialect,
 }
 
 /// Each column of `columns`, the result of `sql`, given its origin.
@@ -45,11 +45,43 @@ pub(crate) fn fill(
     let Some(origins) = of_select(&s, &cx, 0) else {
         return;
     };
-    if origins.len() == columns.len() {
-        for (c, (_, o)) in columns.iter_mut().zip(origins) {
-            c.mysql_origin = o.map(Box::new);
-        }
+    if origins.len() != columns.len() {
+        return;
     }
+    for (c, (_, o)) in columns.iter_mut().zip(origins) {
+        c.mysql_origin = o.map(Box::new);
+    }
+    // a computed column is NOT NULL when MySQL finds it cannot be NULL
+    let items = from_items(&s);
+    let read = |c: &ColumnName| crate::mysql_not_null::column_not_null(c, &s, &cx, 0);
+    let mut at = 0;
+    for item in &s.items {
+        at += match item {
+            SelectItem::Expr {
+                expr: Expr::Column(_),
+                ..
+            } => 1,
+            SelectItem::Expr { expr, .. } => {
+                columns[at].nullable = !crate::mysql_not_null::not_null(expr, &read);
+                1
+            }
+            SelectItem::Wildcard => (items.iter())
+                .filter_map(|t| columns_of(t, &cx, 0))
+                .map(|c| c.len())
+                .sum(),
+            SelectItem::QualifiedWildcard(q) => {
+                (items.iter().find(|t| shown(t).eq_ignore_ascii_case(q)))
+                    .and_then(|t| columns_of(t, &cx, 0))
+                    .map_or(0, |c| c.len())
+            }
+        };
+    }
+}
+
+pub(crate) fn from_items(s: &SelectStatement) -> Vec<&TableRef> {
+    (s.from.iter())
+        .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)))
+        .collect()
 }
 
 type Named = (String, Option<MysqlOrigin>);
@@ -59,9 +91,7 @@ fn of_select(s: &SelectStatement, cx: &Ctx<'_>, depth: usize) -> Option<Vec<Name
     if !s.unions.is_empty() || depth > DEPTH {
         return None;
     }
-    let items: Vec<&TableRef> = (s.from.iter())
-        .flat_map(|f| core::iter::once(&f.primary).chain(f.joins.iter().map(|j| &j.table)))
-        .collect();
+    let items = from_items(s);
     let mut out = Vec::new();
     for item in &s.items {
         match item {
@@ -91,7 +121,7 @@ fn of_select(s: &SelectStatement, cx: &Ctx<'_>, depth: usize) -> Option<Vec<Name
 }
 
 /// The name a FROM item goes by: its alias, else its table's.
-fn shown(t: &TableRef) -> &str {
+pub(crate) fn shown(t: &TableRef) -> &str {
     t.alias
         .as_deref()
         .unwrap_or_else(|| spg_sql::namespace::bare_of(&t.name))
