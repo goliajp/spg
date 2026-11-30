@@ -601,7 +601,7 @@ fn mysql_field_f64(v: &Value<'_>) -> Option<f64> {
 ///   * 12 digits YYMMDDHHMMSS   → TIMESTAMP (same YY rule)
 /// Everything else (including negative numbers or an unrecognised shape)
 /// returns None so the caller can keep its PG type error / MariaDB NULL.
-fn mysql_int_as_temporal(n: i64) -> Option<Value<'static>> {
+pub(crate) fn mysql_int_as_temporal(n: i64) -> Option<Value<'static>> {
     if n < 0 {
         return None;
     }

@@ -113,3 +113,80 @@ pub(super) fn mysql_wide_integers(
         _ => (l, r),
     }
 }
+
+/// MySQL compares a number or a date with LIKE by its text, as it would
+/// print it: `id LIKE '1%'` matches 1 and 10. PostgreSQL has no LIKE for
+/// them and refuses it.
+///
+/// `v` as LIKE reads it in a MySQL session: its text unless it is text or NULL.
+pub(super) fn like_operand<'a>(v: Value<'a>, ctx: &super::EvalContext<'_>) -> Value<'a> {
+    match v {
+        Value::Text(_) | Value::BpChar(_) | Value::Null => v,
+        v if ctx.mysql_dialect => Value::text(super::value_to_text(&v)),
+        v => v,
+    }
+}
+
+/// MySQL's `x + INTERVAL n unit` (and `x - INTERVAL …`) reads `x` as a date
+/// or a datetime: a number, or a string of digits, by its YYYYMMDD,
+/// YYMMDD, YYYYMMDDHHMMSS or YYMMDDHHMMSS digits, a fraction dropped with
+/// a warning. One that is no date makes the sum NULL, with warning 1292.
+/// SPG refused an integer column (`operator Add not defined for integer and
+/// INTERVAL`) and read a string of digits as an interval.
+///
+/// Read the operand an interval is added to, in place. `true` when it is
+/// no date and the sum is NULL.
+fn interval_operand(op: BinOp, l: &mut Value<'static>, r: &mut Value<'static>) -> bool {
+    let operand = match (op, &*l, &*r) {
+        (BinOp::Add | BinOp::Sub, _, Value::Interval { .. }) => l,
+        (BinOp::Add, Value::Interval { .. }, _) => r,
+        _ => return false,
+    };
+    let (digits, shown) = match &*operand {
+        Value::SmallInt(n) => (Some(i64::from(*n)), alloc::format!("{n}")),
+        Value::Int(n) => (Some(i64::from(*n)), alloc::format!("{n}")),
+        Value::BigInt(n) => (Some(*n), alloc::format!("{n}")),
+        Value::Text(s) if !s.trim().is_empty() && s.trim().bytes().all(|b| b.is_ascii_digit()) => {
+            (s.trim().parse().ok(), alloc::string::String::from(s.trim()))
+        }
+        Value::Numeric { .. } | Value::Real(_) | Value::Float(_) => {
+            let shown = super::value_to_text(operand);
+            let whole = shown.split('.').next().and_then(|w| w.parse().ok());
+            (whole, shown)
+        }
+        _ => return false,
+    };
+    match digits.and_then(super::functions::mysql_int_as_temporal) {
+        Some(v) => {
+            // a date read off a number with a fraction drops it, and says so
+            if shown.contains('.') {
+                crate::mysql_truncation::note_message(alloc::format!(
+                    "Truncated incorrect date value: '{shown}'"
+                ));
+            }
+            *operand = v;
+            false
+        }
+        None => {
+            crate::mysql_truncation::note_datetime(&shown);
+            true
+        }
+    }
+}
+
+/// A MySQL binary operator: an interval's operand read as a date first.
+/// Out of `eval_expr`'s frame, which its depth guard budgets.
+#[inline(never)]
+pub(super) fn interval_apply(
+    op: BinOp,
+    lhs: &spg_sql::ast::Expr,
+    rhs: &spg_sql::ast::Expr,
+    mut l: Value<'static>,
+    mut r: Value<'static>,
+    ctx: &super::EvalContext<'_>,
+) -> Result<Value<'static>, super::EvalError> {
+    if interval_operand(op, &mut l, &mut r) {
+        return Ok(Value::Null);
+    }
+    super::apply_binary_mysql_unsigned(op, lhs, rhs, l, r, ctx)
+}

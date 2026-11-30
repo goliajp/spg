@@ -92,3 +92,68 @@ fn a_truncated_number_fails_a_write_and_warns_a_read() {
         "1"
     );
 }
+
+/// MySQL reads a number by its text under LIKE, and a number or a string of
+/// digits as a date when an INTERVAL is added to it, by its YYYYMMDD /
+/// YYMMDD / YYYYMMDDHHMMSS digits: no date makes the sum NULL and warns 1292
+/// `Incorrect datetime value`, a fraction is dropped with `Truncated
+/// incorrect date value`. SPG refused LIKE on an integer and an INTERVAL
+/// added to one, and read `'200101'` as an interval. The answers are MySQL 9.7's.
+#[test]
+fn a_number_is_text_to_like_and_a_date_to_an_interval() {
+    let dir = unique_dir();
+    let (raw, addrs) = common::ServerBuilder::new()
+        .arg_path(&dir.join("d.spgdb"))
+        .with_mysqlwire()
+        .spawn();
+    let _guard = common::ChildGuard(raw);
+    let mut my = auth_open_mode_with_db(&addrs.mysqlwire.expect("mysql"), "app");
+    my.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    exec_ok(
+        &mut my,
+        "CREATE TABLE t (id int, d decimal(10,1), s varchar(20))",
+    );
+    exec_ok(
+        &mut my,
+        "INSERT INTO t VALUES (1, 20200101.5, '200101'), (10, 1.0, '20201301'), \
+         (20200101, NULL, '20200101123000')",
+    );
+    let text = |my: &mut std::net::TcpStream, sql: &str| -> String {
+        let rows = query_rows(my, sql);
+        let rows = rows.into_iter().map(|r| {
+            let cells = r.into_iter().map(|v| v.unwrap_or_else(|| "NULL".into()));
+            cells.collect::<Vec<_>>().join("|")
+        });
+        rows.collect::<Vec<_>>().join(";")
+    };
+    for (sql, want) in [
+        ("SELECT id FROM t WHERE id LIKE '1%' ORDER BY id", "1;10"),
+        (
+            "SELECT id + INTERVAL 1 DAY FROM t ORDER BY id",
+            "NULL;NULL;2020-01-02",
+        ),
+        (
+            "SHOW WARNINGS",
+            "Warning|1292|Incorrect datetime value: '1';Warning|1292|Incorrect datetime value: '10'",
+        ),
+        (
+            "SELECT s + INTERVAL 1 DAY FROM t ORDER BY id",
+            "2020-01-02;NULL;2020-01-02 12:30:00",
+        ),
+        (
+            "SELECT d + INTERVAL 1 DAY FROM t ORDER BY id",
+            "2020-01-02;NULL;NULL",
+        ),
+        (
+            "SHOW WARNINGS",
+            "Warning|1292|Truncated incorrect date value: '20200101.5';\
+             Warning|1292|Incorrect datetime value: '1.0'",
+        ),
+        (
+            "SELECT INTERVAL 1 DAY + id FROM t ORDER BY id",
+            "NULL;NULL;2020-01-02",
+        ),
+    ] {
+        assert_eq!(text(&mut my, sql), want, "{sql}");
+    }
+}

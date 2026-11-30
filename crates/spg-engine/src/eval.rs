@@ -4491,8 +4491,8 @@ fn eval_like_arm(
 ) -> Result<Value<'static>, EvalError> {
     let what = if case_insensitive { "ILIKE" } else { "LIKE" };
     collation_use::check(what, [expr, pattern], ctx)?;
-    let v = eval_expr(expr, row, ctx)?;
-    let p = eval_expr(pattern, row, ctx)?;
+    let v = mysql_operands::like_operand(eval_expr(expr, row, ctx)?, ctx);
+    let p = mysql_operands::like_operand(eval_expr(pattern, row, ctx)?, ctx);
     // NULL on either side propagates to NULL — same as PG. v7.39 (bpchar epic) — LIKE matches
     // bpchar on its PADDED stored form, per PG's bpchar pattern operators.
     let (text, pat) = match (v, p) {
@@ -5090,7 +5090,7 @@ pub fn eval_expr(
                 return eval_concat_arm(lhs, rhs, l, r, ctx);
             }
             if ctx.mysql_dialect {
-                apply_binary_mysql_unsigned(*op, lhs, rhs, l, r, ctx)
+                mysql_operands::interval_apply(*op, lhs, rhs, l, r, ctx)
             } else {
                 if is_unknown_string_literal(lhs) || is_unknown_string_literal(rhs) {
                     return unknown_operand::apply(*op, lhs, rhs, l, r, ctx);

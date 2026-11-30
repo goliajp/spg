@@ -65,27 +65,36 @@ pub(crate) fn enter_for(engine: &crate::Engine, stmt: &Statement) -> Option<Ente
 
 /// `s` was read as a number past its leading one.
 pub(crate) fn note(s: &str) {
+    note_message(alloc::format!("Truncated incorrect DOUBLE value: '{s}'"));
+}
+
+/// `s` was read as a date or datetime and is none (the answer is NULL).
+pub(crate) fn note_datetime(s: &str) {
+    note_message(alloc::format!("Incorrect datetime value: '{s}'"));
+}
+
+pub(crate) fn note_message(message: String) {
     #[cfg(feature = "std")]
     match MODE.with(core::cell::Cell::get) {
         2 => PENDING.with(|p| {
-            p.borrow_mut().get_or_insert_with(|| String::from(s));
+            p.borrow_mut().get_or_insert(message);
         }),
         1 if !crate::mysql_div_zero::is_quiet() => {
-            WARNED.with(|w| w.borrow_mut().push(String::from(s)));
+            WARNED.with(|w| w.borrow_mut().push(message));
         }
         _ => {}
     }
     #[cfg(not(feature = "std"))]
-    let _ = s;
+    let _ = message;
 }
 
 /// The error for a truncation this statement noted, when it raises.
 pub(crate) fn check() -> Result<(), EvalError> {
     #[cfg(feature = "std")]
-    if let Some(s) = PENDING.with(|p| p.borrow_mut().take()) {
+    if let Some(message) = PENDING.with(|p| p.borrow_mut().take()) {
         return Err(EvalError::Raised {
             sqlstate: alloc::borrow::Cow::Borrowed("22007"),
-            message: alloc::format!("Truncated incorrect DOUBLE value: '{s}'"),
+            message,
         });
     }
     Ok(())
@@ -94,14 +103,14 @@ pub(crate) fn check() -> Result<(), EvalError> {
 /// The statement's truncation warnings, into its diagnostics.
 pub(crate) fn publish(engine: &mut crate::Engine) {
     #[cfg(feature = "std")]
-    for s in WARNED.with(|w| core::mem::take(&mut *w.borrow_mut())) {
+    for message in WARNED.with(|w| core::mem::take(&mut *w.borrow_mut())) {
         engine
             .sess_mut()
             .mysql_stmt_warnings
             .push(crate::MysqlWarning {
                 level: "Warning",
                 code: 1292,
-                message: alloc::format!("Truncated incorrect DOUBLE value: '{s}'"),
+                message,
             });
     }
     #[cfg(not(feature = "std"))]
