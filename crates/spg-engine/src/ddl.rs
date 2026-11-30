@@ -940,8 +940,7 @@ impl Engine {
         if !parent_uniqueness.is_empty() {
             // the child has no constraints yet: the scan is asked for explicitly
             for uc in &parent_uniqueness {
-                // The child names it after ITSELF (`rc2_pkey`), whatever
-                // the parent's constraint is called.
+                // The child names it after ITSELF (`rc2_pkey`), whatever the parent's is.
                 let mut uc = uc.clone();
                 uc.name = None;
                 if let Some(dup) = crate::constraints::first_duplicate_key(
@@ -1508,8 +1507,7 @@ impl Engine {
         &mut self,
         tbl: &str,
         mut tc: spg_sql::ast::TableConstraint,
-        // Where the constraint element starts; PostgreSQL's caret for a
-        // refused `USING INDEX` sits there.
+        // Where the constraint element starts: PG's caret for a refused `USING INDEX`.
         at: spg_sql::ast::SrcToken,
     ) -> Result<(), EngineError> {
         if let spg_sql::ast::TableConstraint::Check { expr, .. } = &tc {
@@ -2640,8 +2638,7 @@ impl Engine {
                 stmt.method_name.as_deref().unwrap_or("btree")
             )));
         }
-        // v7.39 (round 475) — an expression key a method cannot take is
-        // refused BEFORE anything is built.
+        // v7.39 (round 475) — a key a method cannot take is refused before anything is built.
         //
         // The check used to run after the index was created, so `CREATE INDEX gx ON g USING gin
         // (to_tsvector('simple', doc))` raised an error AND left a btree index named `gx` on `doc`
@@ -3190,6 +3187,11 @@ impl Engine {
         } else {
             self.active_catalog_mut().drop_named_index(&name)
         };
+        let dropped = dropped
+            || match table.as_deref() {
+                Some(t) if self.sess().speaks_mysql => self.drop_mysql_key(t, &key)?,
+                _ => false,
+            };
         if !dropped {
             self.drop_target_missing("index", &key, if_exists)?;
         }
@@ -3328,8 +3330,7 @@ impl Engine {
                 "relation \"{}\" already exists, skipping",
                 spg_storage::shown_relname(&stmt.name)
             ));
-            // the existing table stays as it is, whatever columns the
-            // statement declares, as on PostgreSQL
+            // the existing table stays as it is, whatever the statement declares (PG)
             return Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: false,
@@ -4968,8 +4969,7 @@ impl Engine {
         {
             return Ok(());
         }
-        // One relation: PostgreSQL writes the columns bare, alias or no
-        // alias. More than one: it qualifies.
+        // One relation: PG writes the columns bare, alias or not; more than one, qualified.
         let qualify = rels.len() > 1;
         let star = view_columns::star_columns(&rels, &from.joins);
         let mut out: alloc::vec::Vec<SelectItem> = alloc::vec::Vec::new();

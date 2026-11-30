@@ -15,7 +15,8 @@
 //! `ALTER TABLE t DROP PRIMARY KEY` drops the key and its index, keeps the
 //! columns NOT NULL, refuses (1075) when an AUTO_INCREMENT column has no
 //! other key, and is 1091 on a table with none; SPG refused it as a syntax
-//! error.
+//! error. `DROP INDEX` drops a UNIQUE key by the name SHOW CREATE TABLE
+//! gives it, and `PRIMARY` the primary key, where SPG answered 1091.
 
 use crate::e2e_mysqlwire_query::{auth_open_mode, err_of, exec_ok, query_rows, spawn};
 
@@ -181,5 +182,36 @@ fn drop_primary_key_drops_it_as_mysql_does() {
     assert_eq!(
         err_of(&mut s, "alter table n drop primary key"),
         (1091, "42000".into(), none.into())
+    );
+}
+
+#[test]
+fn drop_index_drops_a_key_by_its_name() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    for sql in [
+        "create table u (a int, unique (a), b int unique, c int, constraint cc unique (c))",
+        "alter table u drop index a",
+        "alter table u drop key b",
+        "drop index cc on u",
+        "insert into u values (1, 1, 1), (1, 1, 1)",
+        "create table k (a int primary key)",
+        "alter table k drop index `PRIMARY`",
+        "insert into k values (1), (1)",
+        "create table s (id int auto_increment primary key)",
+    ] {
+        exec_ok(&mut s, sql);
+    }
+    let ddl = |s: &mut _, t: &str| {
+        query_rows(s, &format!("show create table {t}"))[0][1]
+            .clone()
+            .unwrap()
+    };
+    assert!(!ddl(&mut s, "u").contains("KEY"), "{}", ddl(&mut s, "u"));
+    assert!(!ddl(&mut s, "k").contains("KEY"), "{}", ddl(&mut s, "k"));
+    let auto = "Incorrect table definition; there can be only one auto column and it must be defined as a key";
+    assert_eq!(
+        err_of(&mut s, "alter table s drop index `PRIMARY`"),
+        (1075, "42000".into(), auto.into())
     );
 }

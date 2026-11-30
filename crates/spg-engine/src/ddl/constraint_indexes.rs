@@ -9,6 +9,42 @@ use alloc::vec::Vec;
 use crate::Engine;
 
 impl Engine {
+    /// MySQL's `DROP INDEX name` of a key a constraint keeps: `PRIMARY`, the
+    /// primary key, or a UNIQUE key by the name SHOW CREATE TABLE gives it.
+    /// Whether one was dropped.
+    pub(super) fn drop_mysql_key(
+        &mut self,
+        table: &str,
+        name: &str,
+    ) -> Result<bool, crate::EngineError> {
+        let Some(t) = self.active_catalog().get(table) else {
+            return Ok(false);
+        };
+        let rel = spg_sql::namespace::relname(table);
+        let shown = |uc: &spg_storage::UniquenessConstraint| {
+            let n = (uc.name.clone())
+                .unwrap_or_else(|| crate::system_catalog::pg_unique_conname(t, uc, rel));
+            if uc.is_primary_key {
+                String::from("PRIMARY")
+            } else {
+                n
+            }
+        };
+        let ucs = &t.schema().uniqueness_constraints;
+        let Some(at) = ucs
+            .iter()
+            .position(|uc| shown(uc).eq_ignore_ascii_case(name))
+        else {
+            return Ok(false);
+        };
+        if ucs[at].is_primary_key {
+            self.alter_drop_primary_key(table)?;
+        } else {
+            self.drop_unique_at(table, at)?;
+        }
+        Ok(true)
+    }
+
     /// Drops `table`'s `at`th PRIMARY KEY / UNIQUE constraint and its index.
     pub(super) fn drop_unique_at(
         &mut self,
