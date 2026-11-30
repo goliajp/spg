@@ -215,3 +215,54 @@ fn rename_index_renames_a_unique_key_as_mysql_does() {
     assert_eq!(err_of(&mut s, "create index uc on ri (b)").0, 1061);
     assert_eq!(order(&mut s, "ri"), "PRIMARY,a8,UC,a8x,a,kb2");
 }
+
+/// MySQL reports the first row of a batch that breaks a key, and of that
+/// row's keys the first in SHOW INDEX order: a UNIQUE over a NOT NULL column
+/// before one over a nullable column, whatever was made first.
+#[test]
+fn mysql_reports_the_first_broken_row_and_key() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    for sql in [
+        "create table pr (a int primary key, b int unique, c int)",
+        "create unique index pr_c on pr (c)",
+        "insert into pr values (1, 1, 1), (2, 2, 2)",
+        "create table q3 (a int, b int not null, c int, unique (c), unique (b))",
+        "create unique index q3_a on q3 (a)",
+        "insert into q3 values (1, 1, 1)",
+        "create table z (a int, b int, unique (b))",
+        "alter table z add primary key (b)",
+        "insert into z values (1, 1)",
+    ] {
+        exec_ok(&mut s, sql);
+    }
+    for (sql, msg) in [
+        (
+            "insert into pr values (5, 1, 5), (1, 9, 9)",
+            "Duplicate entry '1' for key 'pr.b'",
+        ),
+        (
+            "insert into pr values (6, 6, 1), (7, 1, 7)",
+            "Duplicate entry '1' for key 'pr.pr_c'",
+        ),
+        (
+            "insert into pr values (1, 1, 1)",
+            "Duplicate entry '1' for key 'pr.PRIMARY'",
+        ),
+        (
+            "insert into pr values (8, 8, 2), (9, 9, 9), (9, 9, 9)",
+            "Duplicate entry '2' for key 'pr.pr_c'",
+        ),
+        (
+            "insert into q3 values (1, 1, 1)",
+            "Duplicate entry '1' for key 'q3.b'",
+        ),
+        (
+            "insert into z values (1, 1)",
+            "Duplicate entry '1' for key 'z.PRIMARY'",
+        ),
+    ] {
+        let (errno, _, text) = err_of(&mut s, sql);
+        assert_eq!((errno, text.as_str()), (1062, msg), "{sql}");
+    }
+}

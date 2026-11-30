@@ -227,3 +227,56 @@ fn a_primary_key_over_a_unique_column_is_its_own() {
         assert!(err.contains(&format!("\"{key}\"")), "{t}: {err}");
     }
 }
+
+/// A batch reports the first row that breaks a key, and of that row's keys
+/// the one PostgreSQL checks first, by index OID: a CREATE TABLE's primary
+/// key comes before its UNIQUEs, one added by ALTER after them. SPG reported
+/// its constraints before its unique indexes, whichever row broke them.
+#[test]
+fn a_batch_reports_its_first_broken_row_and_key() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE pr (a int PRIMARY KEY, b int UNIQUE, c int)",
+        "CREATE UNIQUE INDEX pr_c ON pr (c)",
+        "INSERT INTO pr VALUES (1, 1, 1), (2, 2, 2)",
+        "CREATE TABLE q1 (b int UNIQUE, a int PRIMARY KEY)",
+        "INSERT INTO q1 VALUES (1, 1)",
+        "CREATE TABLE q2 (a int, b int UNIQUE)",
+        "ALTER TABLE q2 ADD PRIMARY KEY (a)",
+        "INSERT INTO q2 VALUES (1, 1)",
+        "CREATE TABLE pd (a int PRIMARY KEY DEFERRABLE INITIALLY DEFERRED, b int UNIQUE)",
+        "INSERT INTO pd VALUES (1, 1)",
+        "CREATE TABLE po (a int, b int, c int)",
+        "CREATE UNIQUE INDEX po_c ON po (c)",
+        "ALTER TABLE po ADD UNIQUE (b)",
+        "INSERT INTO po VALUES (1, 1, 1)",
+        "CREATE TABLE pq (a int, b int, c int)",
+        "CREATE UNIQUE INDEX pq_a ON pq (a)",
+        "ALTER TABLE pq ADD UNIQUE (b)",
+        "CREATE UNIQUE INDEX pq_c ON pq (c)",
+        "INSERT INTO pq VALUES (1, 1, 1)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    for (sql, key) in [
+        ("INSERT INTO pr VALUES (5, 1, 5), (1, 9, 9)", "pr_b_key"),
+        ("INSERT INTO pr VALUES (6, 6, 1), (7, 1, 7)", "pr_c"),
+        ("INSERT INTO pr VALUES (1, 1, 1)", "pr_pkey"),
+        (
+            "INSERT INTO pr VALUES (8, 8, 2), (9, 9, 9), (9, 9, 9)",
+            "pr_c",
+        ),
+        ("INSERT INTO pr VALUES (3, 3, 3), (3, 4, 4)", "pr_pkey"),
+        ("INSERT INTO q1 VALUES (1, 1)", "q1_pkey"),
+        ("INSERT INTO q2 VALUES (1, 1)", "q2_b_key"),
+        // a deferred key is checked at COMMIT, not here
+        ("INSERT INTO pd VALUES (1, 1)", "pd_b_key"),
+        ("INSERT INTO pd VALUES (1, 2)", "pd_pkey"),
+        // a unique index made before a constraint is checked before it
+        ("INSERT INTO po VALUES (2, 1, 1)", "po_c"),
+        ("INSERT INTO pq VALUES (2, 1, 1)", "pq_b_key"),
+    ] {
+        let err = e.execute(sql).unwrap_err().to_string();
+        assert!(err.contains(&format!("\"{key}\"")), "{sql}: {err}");
+    }
+}

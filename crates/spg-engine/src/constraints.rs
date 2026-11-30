@@ -24,7 +24,9 @@ mod batch_keys;
 mod deferred_exclusions;
 mod excluded_refs;
 mod exclusion_ops;
+mod reported_key;
 use exclusion_ops::excl_rows_conflict;
+pub(crate) use reported_key::enforce_unique_keys_inserts;
 mod duplicates;
 use duplicates::shown_key;
 pub(crate) use duplicates::{check_existing_unique_violation, first_duplicate_key};
@@ -1358,17 +1360,15 @@ fn uc_probe_guards(
 ///
 /// The round-491 profile of `delete_reinsert_1k` put this function at
 /// 8.4 % of the connection thread. A BTree index carries one locator per
-/// row VERSION, and this shape deletes and re-inserts the same ids over
-/// and over, so the suspicion is that each probe walks every dead version
-/// under its key. Round 490 fixed exactly that shape of defect on the
-/// seek side — which is why this is a counter and not an assumption.
+/// row VERSION, and this shape deletes and re-inserts the same ids over and over, so the suspicion
+/// is that each probe walks every dead version under its key. Round 490 fixed exactly that shape of
+/// defect on the seek side — which is why this is a counter and not an assumption.
 pub static UNIQ_PROBE_CALLS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static UNIQ_PROBE_LOCATORS: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
-/// r1018 — statements where [`uc_probe_choice`] declined the btree and took
-/// the per-statement fold instead. Without this the two paths are
-/// indistinguishable from the outside, and a regression that silently put the
-/// unselective probe back would read as a slowdown with no cause attached.
+/// r1018 — statements where [`uc_probe_choice`] declined the btree and took the per-statement fold
+/// instead. Without this the two paths are indistinguishable from the outside, and a regression
+/// that silently put the unselective probe back would read as a slowdown with no cause attached.
 pub static UNIQ_FOLD_CHOSEN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// 9.0.3 — uniqueness checks that folded the WHOLE table, one per
 /// constraint per statement. On a shipped image every text UNIQUE and
@@ -1382,12 +1382,11 @@ pub static ON_CONFLICT_ROW_SCANS: core::sync::atomic::AtomicU64 =
 
 /// The row already carrying `key` in an expression index, if any.
 ///
-/// No fold: for an index whose B-tree is keyed BY the expression — which
-/// is what `Table::expr_index_is_complete` asserts and what every caller
-/// here checks first — the stored key already is the whole key, so a hit
-/// is a conflict. That is the difference between this and the O(table)
-/// pass below: enforcing `UNIQUE (lower(email))` used to re-read every
-/// row on every insert, 0.43 ms at 2,000 rows and 3.9 ms at 20,000.
+/// No fold: for an index whose B-tree is keyed BY the expression — which is what
+/// `Table::expr_index_is_complete` asserts and what every caller here checks first — the stored key
+/// already is the whole key, so a hit is a conflict. That is the difference between this and the
+/// O(table) pass below: enforcing `UNIQUE (lower(email))` used to re-read every row on every
+/// insert, 0.43 ms at 2,000 rows and 3.9 ms at 20,000.
 fn probe_expr_key_conflict(
     table: &spg_storage::Table,
     idx: &spg_storage::Index,
@@ -1409,10 +1408,9 @@ fn probe_expr_key_conflict(
 }
 
 /// 9.0.0 — the live row whose WHOLE key equals `encoded`, found by
-/// descending the index on its leading part (`lead`) and comparing each
-/// candidate's key through `keyer`. For an index whose B-tree keys on the
-/// leading part of a key that has more parts, at least one of them an
-/// expression.
+/// descending the index on its leading part (`lead`) and comparing each candidate's key through
+/// `keyer`. For an index whose B-tree keys on the leading part of a key that has more parts, at
+/// least one of them an expression.
 pub(crate) fn probe_parts_conflict(
     table: &spg_storage::Table,
     idx: &spg_storage::Index,
@@ -1439,18 +1437,16 @@ pub(crate) fn probe_parts_conflict(
 }
 
 /// 9.0.3 — the key that finds `value`'s candidates in `idx`, in the
-/// index's own key space: the value for a byte-keyed tree, its sort key
-/// for a tree built under a locale collation. `None` when the tree
-/// cannot be probed at all (not yet filled, or keyed in a space the value
-/// cannot be put into), and the caller folds the table instead.
+/// index's own key space: the value for a byte-keyed tree, its sort key for a tree built under a
+/// locale collation. `None` when the tree cannot be probed at all (not yet filled, or keyed in a
+/// space the value cannot be put into), and the caller folds the table instead.
 ///
-/// Uniqueness here only ever uses the tree to find CANDIDATES: each one
-/// is compared on its folded key before it counts. A byte-equal value has
-/// the same sort key, so a locale-collated tree finds every duplicate.
-/// Declining such a tree outright sent every text UNIQUE / PRIMARY KEY on
-/// a shipped image — whose database collation is `en_US.utf8` — down the
-/// whole-table fold, so each INSERT cost time in proportion to the table:
-/// 44 ms for one row into a 100,000-row table (PostgreSQL 18.6: ~1 ms).
+/// Uniqueness here only ever uses the tree to find CANDIDATES: each one is compared on its folded
+/// key before it counts. A byte-equal value has the same sort key, so a locale-collated tree finds
+/// every duplicate. Declining such a tree outright sent every text UNIQUE / PRIMARY KEY on a
+/// shipped image — whose database collation is `en_US.utf8` — down the whole-table fold, so each
+/// INSERT cost time in proportion to the table: 44 ms for one row into a 100,000-row table
+/// (PostgreSQL 18.6: ~1 ms).
 fn unique_probe_key(
     table: &spg_storage::Table,
     idx: &spg_storage::Index,
@@ -1621,8 +1617,7 @@ pub(crate) fn enforce_uniqueness_inserts(
 enum ExclProbe {
     /// A live existing row conflicts; carries its values for the DETAIL.
     Conflict(Vec<Value<'static>>),
-    /// No existing row overlaps — the candidate is definitively clear (skip
-    /// the O(n) scan).
+    /// No existing row overlaps — the candidate is definitively clear (skip the O(n) scan).
     NoOverlap,
     /// The index couldn't decide (unkeyable candidate, or a probe key whose
     /// only locators are tombstoned under gate-on MVCC) — the caller runs the
@@ -1641,15 +1636,14 @@ enum KeyProbe {
     Absent,
 }
 
-/// v7.39 (round 215) — O(log n) overlap probe for one candidate against the
-/// range-exclusion index on `index_col`. Under a valid `EXCLUDE (col WITH &&)`
-/// the stored ranges are pairwise disjoint, so a candidate can overlap only
-/// its predecessor (the range whose lower sits just below) or the FIRST
-/// successor (the smallest lower ≥ the candidate's): if the first LIVE
-/// successor doesn't overlap, its lower is ≥ the candidate's upper and no
-/// later one can either. Two `predecessor`/`range` probes, each O(log n). A
-/// probe key whose only locators are tombstoned (gate-on) is inconclusive —
-/// the real live neighbour may be further out, so fall back to the O(n) scan.
+/// v7.39 (round 215) — O(log n) overlap probe for one candidate against the range-exclusion index
+/// on `index_col`. Under a valid `EXCLUDE (col WITH &&)` the stored ranges are pairwise disjoint,
+/// so a candidate can overlap only its predecessor (the range whose lower sits just below) or the
+/// FIRST successor (the smallest lower ≥ the candidate's): if the first LIVE successor doesn't
+/// overlap, its lower is ≥ the candidate's upper and no later one can either. Two
+/// `predecessor`/`range` probes, each O(log n). A probe key whose only locators are tombstoned
+/// (gate-on) is inconclusive — the real live neighbour may be further out, so fall back to the O(n)
+/// scan.
 fn excl_probe_existing(
     table: &spg_storage::Table,
     ex: &spg_storage::ExclusionConstraint,
@@ -1727,11 +1721,10 @@ fn excl_probe_existing(
 /// satisfying `(r.c1 op1 s.c1) AND (r.c2 op2 s.c2) AND …` for every element.
 /// A NULL in any element column exempts the row (PG / UNIQUE NULL semantics).
 ///
-/// Enforcement is a full live-row scan re-evaluating each element's operator
-/// (an equality index can't answer overlap; a real GiST index that does is a
-/// later perf phase), plus an intra-batch pairwise check so two overlapping
-/// rows inserted in one statement collide too. PG's exact 23P01 message +
-/// the auto-/user-named constraint.
+/// Enforcement is a full live-row scan re-evaluating each element's operator (an equality index
+/// can't answer overlap; a real GiST index that does is a later perf phase), plus an intra-batch
+/// pairwise check so two overlapping rows inserted in one statement collide too. PG's exact 23P01
+/// message + the auto-/user-named constraint.
 pub(crate) fn enforce_exclusion_inserts(
     catalog: &Catalog,
     child_table: &str,
@@ -1822,12 +1815,11 @@ pub(crate) fn enforce_exclusion_inserts(
     Ok(())
 }
 
-/// v7.39 (round 214) — extract a range's lower-bound sort key: the bound as
-/// an `i128` (unbounded = i128::MIN, sorting first) plus an inclusivity rank
-/// (inclusive lower sorts before exclusive at the same value, `[3` before
-/// `(3`). Returns `None` for range kinds whose bound isn't an integer scalar
-/// (numrange's numeric/bignum) — the caller then forces the exact O(N²) loop
-/// rather than risk an unsound order. Int4/Int8/Date/Ts/TsTz all reduce here.
+/// v7.39 (round 214) — extract a range's lower-bound sort key: the bound as an `i128` (unbounded =
+/// i128::MIN, sorting first) plus an inclusivity rank (inclusive lower sorts before exclusive at
+/// the same value, `[3` before `(3`). Returns `None` for range kinds whose bound isn't an integer
+/// scalar (numrange's numeric/bignum) — the caller then forces the exact O(N²) loop rather than
+/// risk an unsound order. Int4/Int8/Date/Ts/TsTz all reduce here.
 fn range_lower_sort_key(v: &Value<'_>) -> Option<(i128, u8)> {
     let Value::Range {
         lower,
@@ -1857,15 +1849,13 @@ fn range_lower_sort_key(v: &Value<'_>) -> Option<(i128, u8)> {
     Some((key, u8::from(!*lower_inc)))
 }
 
-/// v7.39 (round 214) — PROVE (soundly) that no two candidate rows' ranges at
-/// `pos` overlap, in O(N log N). Returns `true` only when disjointness is
-/// certain; returns `false` if an overlap exists OR any candidate can't be
-/// keyed (non-range, empty handled as exempt, numrange, short row) — in which
-/// case the caller runs the exact pairwise loop. NULL and empty ranges never
-/// conflict, so they leave the candidate set. The authoritative overlap
-/// decision on each adjacent pair delegates to `&&` (`apply_binary`), so the
-/// only thing the fast path relies on is the sort order being correct — which
-/// the integer key guarantees for the kinds it accepts.
+/// v7.39 (round 214) — PROVE (soundly) that no two candidate rows' ranges at `pos` overlap, in O(N
+/// log N). Returns `true` only when disjointness is certain; returns `false` if an overlap exists
+/// OR any candidate can't be keyed (non-range, empty handled as exempt, numrange, short row) — in
+/// which case the caller runs the exact pairwise loop. NULL and empty ranges never conflict, so
+/// they leave the candidate set. The authoritative overlap decision on each adjacent pair delegates
+/// to `&&` (`apply_binary`), so the only thing the fast path relies on is the sort order being
+/// correct — which the integer key guarantees for the kinds it accepts.
 fn intra_batch_proven_disjoint(
     pos: usize,
     rows: &[Vec<Value<'static>>],
@@ -1902,11 +1892,10 @@ fn intra_batch_proven_disjoint(
     Ok(true) // adjacency proved the whole set disjoint
 }
 
-/// v7.39 (round 210) — enforce `EXCLUDE` constraints for an UPDATE. Each
-/// planned `(row_pos, new_values)` is checked against every live row EXCEPT
-/// the rows being updated in this same statement (their pre-images leave the
-/// set — otherwise a no-op UPDATE would collide with itself), plus pairwise
-/// among the planned new rows.
+/// v7.39 (round 210) — enforce `EXCLUDE` constraints for an UPDATE. Each planned `(row_pos,
+/// new_values)` is checked against every live row EXCEPT the rows being updated in this same
+/// statement (their pre-images leave the set — otherwise a no-op UPDATE would collide with itself),
+/// plus pairwise among the planned new rows.
 pub(crate) fn enforce_exclusion_updates(
     catalog: &Catalog,
     table_name: &str,
@@ -1982,11 +1971,10 @@ pub(crate) fn enforce_exclusion_updates(
     Ok(())
 }
 
-/// v7.39 (round 210) — PG's 23P01 exclusion-violation error + DETAIL. PG:
-/// `conflicting key value violates exclusion constraint "<name>"` with
-/// `DETAIL: Key (during)=([3,7)) conflicts with existing key (during)=([1,5)).`
-/// The ` on table "…"` suffix mirrors the uniqueness path; the pgwire layer
-/// strips it (PG's message has none) and lifts the name into PG_DIAG `n`.
+/// v7.39 (round 210) — PG's 23P01 exclusion-violation error + DETAIL. PG: `conflicting key value
+/// violates exclusion constraint "<name>"` with `DETAIL: Key (during)=([3,7)) conflicts with
+/// existing key (during)=([1,5)).` The ` on table "…"` suffix mirrors the uniqueness path; the
+/// pgwire layer strips it (PG's message has none) and lifts the name into PG_DIAG `n`.
 fn exclusion_violation(
     table: &spg_storage::Table,
     ex: &spg_storage::ExclusionConstraint,
@@ -2261,6 +2249,18 @@ pub(crate) fn enforce_unique_index_inserts(
     mysql: bool,
     live: &spg_storage::snapshot::Snapshot,
 ) -> Result<(), EngineError> {
+    enforce_unique_index_inserts_of(catalog, table_name, rows, mysql, live, None)
+}
+
+/// [`enforce_unique_index_inserts`] for the unique index named `only`, or for every one.
+pub(crate) fn enforce_unique_index_inserts_of(
+    catalog: &Catalog,
+    table_name: &str,
+    rows: &[alloc::vec::Vec<spg_storage::Value<'static>>],
+    mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
+    only: Option<&str>,
+) -> Result<(), EngineError> {
     // 9.0.3 — see `enforce_uniqueness_inserts`: an empty batch.
     if rows.is_empty() {
         return Ok(());
@@ -2273,7 +2273,7 @@ pub(crate) fn enforce_unique_index_inserts(
     let schema = table.schema();
     let ctx = eval::EvalContext::new(&schema.columns, None).with_catalog(catalog);
     for idx in table.indices() {
-        if !idx.is_unique {
+        if !idx.is_unique || only.is_some_and(|n| n != idx.name) {
             continue;
         }
         let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?.calling(Some(catalog));

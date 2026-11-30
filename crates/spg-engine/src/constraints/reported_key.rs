@@ -1,0 +1,81 @@
+//! Which broken key a batch of new rows reports. PostgreSQL and MySQL both
+//! insert a batch row by row and check each row's keys in turn, so the
+//! error names the first row that breaks a key, and of that row's broken
+//! keys the first in the order the server checks them: PostgreSQL's by
+//! index OID, MySQL's in SHOW INDEX order. A DEFERRABLE key PostgreSQL checks
+//! at the end of the statement, or at COMMIT, after every row has passed the
+//! others. SPG checks one key over the whole batch at a time, which stays;
+//! only once a check has failed is the failure the server would report found
+//! here.
+
+use alloc::vec::Vec;
+
+use spg_storage::{Catalog, UniquenessConstraint, Value, snapshot::Snapshot};
+
+use crate::EngineError;
+
+/// The unique keys of `table` over `rows`: its constraints in `uniqueness`
+/// and its unique indexes.
+pub(crate) fn enforce_unique_keys_inserts(
+    cat: &Catalog,
+    table: &str,
+    uniqueness: &[UniquenessConstraint],
+    rows: &[Vec<Value<'static>>],
+    mysql: bool,
+    live: &Snapshot,
+) -> Result<(), EngineError> {
+    let every_key = |rows: &[Vec<Value<'static>>]| {
+        super::enforce_uniqueness_inserts(cat, table, uniqueness, rows, mysql, live)?;
+        super::enforce_unique_index_inserts(cat, table, rows, mysql, live)
+    };
+    let Err(first) = every_key(rows) else {
+        return Ok(());
+    };
+    // a DEFERRABLE key is checked once the rows have passed the others
+    let now: Vec<_> = uniqueness
+        .iter()
+        .filter(|u| !u.deferrable)
+        .cloned()
+        .collect();
+    let breaks = |rows: &[Vec<Value<'static>>]| {
+        super::enforce_uniqueness_inserts(cat, table, &now, rows, mysql, live).is_err()
+            || super::enforce_unique_index_inserts(cat, table, rows, mysql, live).is_err()
+    };
+    // the shortest leading run of rows that breaks a key ends at the first row breaking one
+    let (mut lo, mut hi) = (1, rows.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if breaks(&rows[..mid]) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let run = &rows[..hi];
+    let Some(t) = cat.get_by_key(table) else {
+        return Err(first);
+    };
+    // PostgreSQL's order, by OID, is the order the keys were made in
+    let keys = if mysql {
+        crate::show::key_order::shown_order(cat, t)
+    } else {
+        crate::system_catalog::table_indexes(cat, table)
+    };
+    for key in keys {
+        match key.backs_constraint {
+            Some(at) => {
+                let uc = &t.schema().uniqueness_constraints[at];
+                if now.contains(uc) {
+                    let one = core::slice::from_ref(uc);
+                    super::enforce_uniqueness_inserts(cat, table, one, run, mysql, live)?;
+                }
+            }
+            None if key.is_unique && key.is_storage => {
+                let only = Some(key.key_name.as_str());
+                super::enforce_unique_index_inserts_of(cat, table, run, mysql, live, only)?;
+            }
+            None => {}
+        }
+    }
+    Err(first)
+}

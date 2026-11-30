@@ -4660,17 +4660,10 @@ impl Engine {
         } else {
             None
         };
-        enforce_uniqueness_inserts(
+        crate::constraints::enforce_unique_keys_inserts(
             self.active_catalog(),
             &key,
             &uniqueness,
-            &all_values,
-            mysql,
-            &self.check_snapshot(),
-        )?;
-        enforce_unique_index_inserts(
-            self.active_catalog(),
-            &key,
             &all_values,
             mysql,
             &self.check_snapshot(),

@@ -12,7 +12,7 @@ use crate::{Engine, EngineError, QueryResult};
 
 mod cardinality;
 mod indexes;
-mod key_order;
+pub(crate) mod key_order;
 
 impl Engine {
     /// `SHOW TABLES` — one row per table in the active catalog. Column name is `name` so result-set
