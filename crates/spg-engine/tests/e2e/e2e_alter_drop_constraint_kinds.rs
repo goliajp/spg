@@ -280,3 +280,46 @@ fn a_batch_reports_its_first_broken_row_and_key() {
         assert!(err.contains(&format!("\"{key}\"")), "{sql}: {err}");
     }
 }
+
+/// An UPDATE reports the first new row that breaks a key and that row's key
+/// PostgreSQL checks first, as an INSERT does; a DEFERRABLE key after the
+/// others. SPG checked its constraints before its unique indexes.
+#[test]
+fn an_update_reports_its_first_broken_row_and_key() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE pu (a int PRIMARY KEY, b int UNIQUE, c int)",
+        "CREATE UNIQUE INDEX pu_c ON pu (c)",
+        "INSERT INTO pu VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 4, 4)",
+        "CREATE TABLE pw (a int PRIMARY KEY DEFERRABLE, b int UNIQUE)",
+        "INSERT INTO pw VALUES (1, 1), (2, 2)",
+        "CREATE TABLE pq2 (a int, b int, c int)",
+        "CREATE UNIQUE INDEX pq2_a ON pq2 (a)",
+        "ALTER TABLE pq2 ADD UNIQUE (b)",
+        "CREATE UNIQUE INDEX pq2_c ON pq2 (c)",
+        "INSERT INTO pq2 VALUES (1, 1, 1), (2, 2, 2)",
+        "CREATE TABLE px (k int PRIMARY KEY, b int UNIQUE, c int)",
+        "CREATE UNIQUE INDEX px_c ON px (c)",
+        "INSERT INTO px VALUES (1, 1, 1), (2, 2, 2)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    for (sql, key) in [
+        ("UPDATE pu SET a = 1, b = 1, c = 1 WHERE a = 2", "pu_pkey"),
+        ("UPDATE pu SET c = 1 WHERE a IN (3, 4)", "pu_c"),
+        ("UPDATE pu SET b = 1 WHERE a = 4", "pu_b_key"),
+        ("UPDATE pw SET a = 1, b = 1 WHERE a = 2", "pw_b_key"),
+        ("UPDATE pw SET a = 1 WHERE a = 2", "pw_pkey"),
+        // the row written first breaks pu_c, the second pu_b_key
+        (
+            "UPDATE pu SET c = CASE a WHEN 3 THEN 1 ELSE c END, \
+             b = CASE a WHEN 4 THEN 1 ELSE b END WHERE a IN (3, 4)",
+            "pu_c",
+        ),
+        ("UPDATE pq2 SET b = 1, c = 1 WHERE a = 2", "pq2_b_key"),
+        ("UPDATE px SET b = 1, c = 1 WHERE k = 2", "px_b_key"),
+    ] {
+        let err = e.execute(sql).unwrap_err().to_string();
+        assert!(err.contains(&format!("\"{key}\"")), "{sql}: {err}");
+    }
+}

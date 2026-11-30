@@ -26,7 +26,7 @@ mod excluded_refs;
 mod exclusion_ops;
 mod reported_key;
 use exclusion_ops::excl_rows_conflict;
-pub(crate) use reported_key::enforce_unique_keys_inserts;
+pub(crate) use reported_key::{enforce_unique_keys_inserts, enforce_unique_keys_updates};
 mod duplicates;
 use duplicates::shown_key;
 pub(crate) use duplicates::{check_existing_unique_violation, first_duplicate_key};
@@ -2010,10 +2010,9 @@ fn exclusion_violation(
 
 /// v7.40.0 — each engine's own sentence for a unique violation.
 ///
-/// PostgreSQL 18.6 names the CONSTRAINT and lists the key columns beside
-/// their values; MySQL 9.7.2 names the INDEX and joins the values with
-/// `-`, and calls every primary key `PRIMARY` whatever the constraint
-/// was declared as:
+/// PostgreSQL 18.6 names the CONSTRAINT and lists the key columns beside their values; MySQL 9.7.2
+/// names the INDEX and joins the values with `-`, and calls every primary key `PRIMARY` whatever
+/// the constraint was declared as:
 ///
 /// ```text
 ///   PG   duplicate key value violates unique constraint "dk_pkey"
@@ -2021,11 +2020,10 @@ fn exclusion_violation(
 ///   My   Duplicate entry '1-x' for key 'dk.PRIMARY'
 /// ```
 ///
-/// Written here, where `is_primary` is known. The MySQL wire has a
-/// parser for the PostgreSQL sentence as well — it covers the paths
-/// that reach it from elsewhere — but that parser can only recognise a
-/// primary key by SPG's generated `<table>_pkey` spelling, so a key
-/// declared `CONSTRAINT pk_dk PRIMARY KEY (a)` needs this.
+/// Written here, where `is_primary` is known. The MySQL wire has a parser for the PostgreSQL
+/// sentence as well — it covers the paths that reach it from elsewhere — but that parser can only
+/// recognise a primary key by SPG's generated `<table>_pkey` spelling, so a key declared
+/// `CONSTRAINT pk_dk PRIMARY KEY (a)` needs this.
 fn unique_violation(
     conname: &str,
     table: &str,
@@ -2058,10 +2056,9 @@ fn unique_violation(
     ))
 }
 
-/// v7.39 (SQLSTATE fidelity) — PG's 23505 DETAIL body:
-/// ` DETAIL: Key (a, b)=(1, x) already exists.` Appended to the main
-/// message (the engine error is a single string; psql-style separate
-/// DETAIL packets are a wire-layer follow-up).
+/// v7.39 (SQLSTATE fidelity) — PG's 23505 DETAIL body: ` DETAIL: Key (a, b)=(1, x) already exists.`
+/// Appended to the main message (the engine error is a single string; psql-style separate DETAIL
+/// packets are a wire-layer follow-up).
 fn unique_key_detail(cols: &[String], key: &[Value<'_>]) -> String {
     // PG writes a NULL key part lowercase here: `Key (a, b)=(1, null) already exists.`
     let vals = key.iter().map(key_text).collect::<Vec<_>>().join(", ");
@@ -2109,9 +2106,8 @@ fn fk_violation_message(
     )
 }
 
-/// v7.39 (SQLSTATE fidelity) — PG's parent-side 23503 phrasing:
-/// `update or delete on table "p" violates foreign key constraint
-/// "c_col_fkey" on table "c"` with the still-referenced key DETAIL.
+/// v7.39 (SQLSTATE fidelity) — PG's parent-side 23503 phrasing: `update or delete on table "p"
+/// violates foreign key constraint "c_col_fkey" on table "c"` with the still-referenced key DETAIL.
 fn fk_restrict_message(
     catalog: &Catalog,
     parent_name: &str,
@@ -2162,12 +2158,10 @@ fn fk_restrict_message(
     )
 }
 
-/// v7.17.0 Phase 3.P0-45 — return a key cell folded by its column's
-/// declared `Collation`. For `CaseInsensitive`, fold Text payloads to
-/// ASCII lowercase (matches Phase 2.5's `*_ci` semantics: ASCII case-
-/// fold only, non-ASCII bytes stay byte-wise). For `Binary` or non-Text
-/// values, the cell passes through unchanged. The caller compares the
-/// folded values with `==`.
+/// v7.17.0 Phase 3.P0-45 — return a key cell folded by its column's declared `Collation`. For
+/// `CaseInsensitive`, fold Text payloads to ASCII lowercase (matches Phase 2.5's `*_ci` semantics:
+/// ASCII case- fold only, non-ASCII bytes stay byte-wise). For `Binary` or non-Text values, the
+/// cell passes through unchanged. The caller compares the folded values with `==`.
 fn collated_key_cell(
     v: &spg_storage::Value,
     column_position: usize,
@@ -2207,13 +2201,11 @@ fn collated_key_cell(
     }
 }
 
-/// v7.9.29 — `true` iff `v` counts as a truthy SQL value for a
-/// WHERE-style predicate. NULL → false (three-valued logic
-/// collapses to "skip this row" for index inclusion). Numeric
-/// non-zero, BIGINT non-zero, TINYINT non-zero, BOOLEAN true → true.
-/// Everything else (strings, vectors, JSON, …) is not a valid
-/// predicate result and surfaces as `false` so a malformed
-/// predicate degrades to "row not in index" rather than panicking.
+/// v7.9.29 — `true` iff `v` counts as a truthy SQL value for a WHERE-style predicate. NULL → false
+/// (three-valued logic collapses to "skip this row" for index inclusion). Numeric non-zero, BIGINT
+/// non-zero, TINYINT non-zero, BOOLEAN true → true. Everything else (strings, vectors, JSON, …) is
+/// not a valid predicate result and surfaces as `false` so a malformed predicate degrades to "row
+/// not in index" rather than panicking.
 fn predicate_truthy(v: &spg_storage::Value) -> bool {
     use spg_storage::Value as V;
     match v {
@@ -2225,9 +2217,8 @@ fn predicate_truthy(v: &spg_storage::Value) -> bool {
     }
 }
 
-/// v7.9.29 — full key tuple for a UNIQUE INDEX (leading +
-/// extra positions). For single-column indexes this is just
-/// `[column_position]`.
+/// v7.9.29 — full key tuple for a UNIQUE INDEX (leading + extra positions). For single-column
+/// indexes this is just `[column_position]`.
 pub(crate) fn unique_key_positions(idx: &spg_storage::Index) -> alloc::vec::Vec<usize> {
     let mut out = alloc::vec::Vec::with_capacity(1 + idx.extra_column_positions.len());
     out.push(idx.column_position);
@@ -2235,12 +2226,10 @@ pub(crate) fn unique_key_positions(idx: &spg_storage::Index) -> alloc::vec::Vec<
     out
 }
 
-/// v7.9.29 — at INSERT time, walk every `is_unique` index on the
-/// target table. For each, eval the index's optional predicate
-/// against (a) the candidate row and (b) every committed row plus
-/// earlier batch rows; only rows where the predicate is truthy
-/// participate. A duplicate key among predicate-matching rows is a
-/// uniqueness violation. NULL keys lift the row out of the check
+/// v7.9.29 — at INSERT time, walk every `is_unique` index on the target table. For each, eval the
+/// index's optional predicate against (a) the candidate row and (b) every committed row plus
+/// earlier batch rows; only rows where the predicate is truthy participate. A duplicate key among
+/// predicate-matching rows is a uniqueness violation. NULL keys lift the row out of the check
 /// (matching PG's "UNIQUE allows multiple NULLs" semantics).
 pub(crate) fn enforce_unique_index_inserts(
     catalog: &Catalog,
@@ -2291,8 +2280,7 @@ pub(crate) fn enforce_unique_index_inserts_of(
             && matches!(idx.kind, spg_storage::IndexKind::BTree(_))
             && table.expr_index_is_complete(&idx.name)
         {
-            // Keyed by the encoded value, as the plain path is: `IndexKey`
-            // is ordered, not hashed.
+            // Keyed by the encoded value, as the plain path is: `IndexKey` is ordered, not hashed.
             let mut batch_seen: hashbrown::HashSet<alloc::string::String> =
                 hashbrown::HashSet::with_capacity(rows.len());
             let mut probe_ok = true;
@@ -2458,19 +2446,17 @@ pub(crate) fn enforce_unique_index_inserts_of(
                 continue;
             }
         }
-        // v7.29 (mailrs round-23b) — set-based: one O(table) pass
-        // (predicate evaluated once per existing row instead of once
-        // per row PAIR), then probe per batch row. The previous
-        // nested scans made bulk import O(n²).
+        // v7.29 (mailrs round-23b) — set-based: one O(table) pass (predicate evaluated once per
+        // existing row instead of once per row PAIR), then probe per batch row. The previous nested
+        // scans made bulk import O(n²).
         crate::bump_counter!(crate::constraints::UNIQ_TABLE_FOLDS);
         let mut seen: hashbrown::HashSet<String> =
             hashbrown::HashSet::with_capacity(table.rows().len() + rows.len());
         for (row_idx, prow) in table.rows().iter().enumerate() {
-            // v7.37.15 (Phase C.3) — skip gate-on tombstones so a
-            // re-insert of a freed key succeeds. See the twin guard in
-            // `enforce_uniqueness_inserts`; `is_deleted()` is never true
-            // under the default gate (physical delete), so the gate-off
-            // path is byte-for-byte unchanged.
+            // v7.37.15 (Phase C.3) — skip gate-on tombstones so a re-insert of a freed key
+            // succeeds. See the twin guard in `enforce_uniqueness_inserts`; `is_deleted()` is never
+            // true under the default gate (physical delete), so the gate-off path is byte-for-byte
+            // unchanged.
             if !table.is_row_visible(row_idx, live) {
                 continue;
             }
@@ -2516,12 +2502,10 @@ pub(crate) fn enforce_unique_index_inserts_of(
 }
 
 /// 8.0.3 — how one unique INDEX turns a row into its key, and whether the
-/// row is in the index at all. One implementation, two callers: the
-/// statement- and commit-time uniqueness check below, and
-/// `unique_wait`, which asks the same question about ANOTHER
-/// transaction's uncommitted rows. A second copy of this is how a
-/// collated or expression key would come to agree in one place and not
-/// the other.
+/// row is in the index at all. One implementation, two callers: the statement- and commit-time
+/// uniqueness check below, and `unique_wait`, which asks the same question about ANOTHER
+/// transaction's uncommitted rows. A second copy of this is how a collated or expression key would
+/// come to agree in one place and not the other.
 pub(crate) struct UniqueIndexKeyer<'a> {
     idx: &'a spg_storage::Index,
     schema: &'a spg_storage::TableSchema,
@@ -2557,14 +2541,12 @@ impl<'a> UniqueIndexKeyer<'a> {
             })?),
             None => None,
         };
-        // v7.38 (read01 U1) — an expression part carries its key as a
-        // parseable expression, not a column position; re-parse once per
-        // batch and evaluate per row.
+        // v7.38 (read01 U1) — an expression part carries its key as a parseable expression, not a
+        // column position; re-parse once per batch and evaluate per row.
         //
         // 9.0.0 — for EVERY part. Only the leading one was read, so
-        // `UNIQUE (lower(a), b)` keyed on `lower(a)` alone: after `('A', 1)`
-        // PostgreSQL 18.6 accepts `('a', 2)` and SPG refused it, naming
-        // `Key (lower(a))=(a)`.
+        // `UNIQUE (lower(a), b)` keyed on `lower(a)` alone: after `('A', 1)` PostgreSQL 18.6
+        // accepts `('a', 2)` and SPG refused it, naming `Key (lower(a))=(a)`.
         let mut parts = alloc::vec::Vec::with_capacity(1 + idx.extra_column_positions.len());
         for part in crate::index_def::key_parts(idx) {
             parts.push(match part {
@@ -2595,9 +2577,8 @@ impl<'a> UniqueIndexKeyer<'a> {
         })
     }
 
-    /// v7.39 (round 473) — the key's part names, for the 23505 DETAIL. An
-    /// expression part reports the expression, as PG does:
-    /// `Key (lower(a), b)=(a, 1)`.
+    /// v7.39 (round 473) — the key's part names, for the 23505 DETAIL. An expression part reports
+    /// the expression, as PG does: `Key (lower(a), b)=(a, 1)`.
     pub(crate) fn key_col_names(&self) -> alloc::vec::Vec<alloc::string::String> {
         self.parts
             .iter()
@@ -2704,9 +2685,8 @@ impl<'a> UniqueIndexKeyer<'a> {
             })
     }
 
-    /// The encoded key this row claims in the index, or `None` when the
-    /// row is outside the index or its key sits out of the uniqueness
-    /// rule (a NULL under the default NULLS DISTINCT).
+    /// The encoded key this row claims in the index, or `None` when the row is outside the index or
+    /// its key sits out of the uniqueness rule (a NULL under the default NULLS DISTINCT).
     pub(crate) fn claimed_key(
         &self,
         values: &[spg_storage::Value<'static>],
@@ -2723,9 +2703,8 @@ impl<'a> UniqueIndexKeyer<'a> {
     }
 }
 
-/// A row's key under a UNIQUE / PRIMARY KEY constraint, each cell folded
-/// through the column's collation. The one fold both the uniqueness check
-/// and `unique_wait` use.
+/// A row's key under a UNIQUE / PRIMARY KEY constraint, each cell folded through the column's
+/// collation. The one fold both the uniqueness check and `unique_wait` use.
 pub(crate) fn uniqueness_constraint_fold(
     uc: &spg_storage::UniquenessConstraint,
     schema: &spg_storage::TableSchema,
@@ -2757,44 +2736,35 @@ pub(crate) fn uniqueness_constraint_claimed_key(
     Some(aggregate::encode_key(&key))
 }
 
-/// v7.38 (read01 U1) — UPDATE-time uniqueness enforcement. INSERT has
-/// `enforce_uniqueness_inserts` + `enforce_unique_index_inserts`, but the
-/// UPDATE path checked FK / CHECK / NOT NULL and silently skipped every
-/// UNIQUE constraint and unique index — so an UPDATE could move a row onto
-/// a key another row already holds (`UPDATE t SET x=1 WHERE x=2` with a
-/// second row at `x=1`, or `UPDATE t SET email='A' ...` colliding on
-/// `lower(email)`). PG rejects these; SPG now does too.
+/// v7.38 (read01 U1) — UPDATE-time uniqueness enforcement. INSERT has `enforce_uniqueness_inserts`
+/// + `enforce_unique_index_inserts`, but the UPDATE path checked FK / CHECK / NOT NULL and silently
+/// skipped every UNIQUE constraint and unique index — so an UPDATE could move a row onto a key
+/// another row already holds (`UPDATE t SET x=1 WHERE x=2` with a second row at `x=1`, or `UPDATE t
+/// SET email='A' ...` colliding on `lower(email)`). PG rejects these; SPG now does too.
 ///
-/// `planned` is the update batch as `(row_position, new_values)`. The key
-/// difference from the INSERT check is that the pre-image of every updated
-/// row must be *excluded* from the "existing keys" set — otherwise a row
-/// whose key is unchanged would collide with its own old key, and a valid
-/// key swap would false-positive. So the existing-key scan skips the
-/// updated positions, then the new values probe against the remainder and
-/// against each other.
+/// `planned` is the update batch as `(row_position, new_values)`. The key difference from the
+/// INSERT check is that the pre-image of every updated row must be *excluded* from the "existing
+/// keys" set — otherwise a row whose key is unchanged would collide with its own old key, and a
+/// valid key swap would false-positive. So the existing-key scan skips the updated positions, then
+/// the new values probe against the remainder and against each other.
 ///
-/// `changed_cols` is the set of column positions the UPDATE may have
-/// altered (SET targets + ON UPDATE overrides + stored-generated columns).
-/// A UNIQUE constraint or plain unique index whose key columns are all
-/// untouched cannot gain a new duplicate, so it is skipped — this keeps a
-/// hot `UPDATE … WHERE id=$1 SET non_key=…` off the O(table) scan.
-/// Expression / partial indexes may depend on any column, so they are
-/// always checked when present.
+/// `changed_cols` is the set of column positions the UPDATE may have altered (SET targets + ON
+/// UPDATE overrides + stored-generated columns). A UNIQUE constraint or plain unique index whose
+/// key columns are all untouched cannot gain a new duplicate, so it is skipped — this keeps a hot
+/// `UPDATE … WHERE id=$1 SET non_key=…` off the O(table) scan. Expression / partial indexes may
+/// depend on any column, so they are always checked when present.
 ///
-/// The check models PG's non-deferrable (immediate) semantics: it seeds a
-/// key set from every current row, then replays each update as
-/// remove-old-key + insert-new-key. Inserting a key that is still present
-/// is a violation — so a straight duplicate, a two-row swap
-/// (`SET x = CASE …`), and a shift (`SET x = x + 1` over adjacent keys)
-/// are all rejected exactly as PG rejects them, while a row whose key is
-/// unchanged, or reassigned to a genuinely free value, passes.
+/// The check models PG's non-deferrable (immediate) semantics: it seeds a key set from every
+/// current row, then replays each update as remove-old-key + insert-new-key. Inserting a key that
+/// is still present is a violation — so a straight duplicate, a two-row swap (`SET x = CASE …`),
+/// and a shift (`SET x = x + 1` over adjacent keys) are all rejected exactly as PG rejects them,
+/// while a row whose key is unchanged, or reassigned to a genuinely free value, passes.
 ///
-/// v7.39 (round 166, attack A3) — probe-based twin of the UPDATE
-/// `replay` closure: instead of seeding a HashSet from the whole table,
-/// membership(k) is modelled as `(table \ removed) ∪ added` with the
-/// table part answered by a btree probe. Semantically identical to the
-/// fold replay (same key function, same ordering); returns Ok(false)
-/// when an unprobeable value forces the caller back onto the fold path.
+/// v7.39 (round 166, attack A3) — probe-based twin of the UPDATE `replay` closure: instead of
+/// seeding a HashSet from the whole table, membership(k) is modelled as `(table \ removed) ∪ added`
+/// with the table part answered by a btree probe. Semantically identical to the fold replay (same
+/// key function, same ordering); returns Ok(false) when an unprobeable value forces the caller back
+/// onto the fold path.
 #[allow(clippy::too_many_lines)]
 fn probe_replay(
     table: &spg_storage::Table,
@@ -2862,14 +2832,48 @@ pub(crate) fn enforce_unique_updates(
     table_name: &str,
     planned: &[(usize, Vec<Value<'static>>)],
     changed_cols: &hashbrown::HashSet<usize>,
-    // Per PK/UNIQUE constraint, in order: deferred right now, so COMMIT
-    // checks it instead.
+    // Per PK/UNIQUE constraint, in order: deferred right now, so COMMIT checks it instead.
     deferred: &[bool],
     mysql: bool,
     live: &spg_storage::snapshot::Snapshot,
     // where the first conflicting row is, for a caller that skips it
     conflict_at: Option<&core::cell::Cell<Option<usize>>>,
 ) -> Result<(), EngineError> {
+    let keys = UpdateKeys {
+        deferred,
+        indexes: None,
+    };
+    enforce_unique_updates_of(
+        catalog,
+        table_name,
+        planned,
+        changed_cols,
+        &keys,
+        mysql,
+        live,
+        conflict_at,
+    )
+}
+
+/// Which of a table's keys an UPDATE check covers: the constraints `deferred` does not
+/// set aside, and the unique index `indexes` names alone (none for `Some("")`), or every one.
+pub(crate) struct UpdateKeys<'a> {
+    pub deferred: &'a [bool],
+    pub indexes: Option<&'a str>,
+}
+
+/// [`enforce_unique_updates`] over the keys `keys` covers.
+pub(crate) fn enforce_unique_updates_of(
+    catalog: &Catalog,
+    table_name: &str,
+    planned: &[(usize, Vec<Value<'static>>)],
+    changed_cols: &hashbrown::HashSet<usize>,
+    keys: &UpdateKeys<'_>,
+    mysql: bool,
+    live: &spg_storage::snapshot::Snapshot,
+    conflict_at: Option<&core::cell::Cell<Option<usize>>>,
+) -> Result<(), EngineError> {
+    let deferred = keys.deferred;
     if planned.is_empty() {
         return Ok(());
     }
@@ -2880,10 +2884,9 @@ pub(crate) fn enforce_unique_updates(
     })?;
     let schema = table.schema();
 
-    // Seed the key set from all current rows, then replay each update as
-    // remove-old + insert-new; `key_str` returns None for a row that isn't
-    // in the index (NULL key, or partial-predicate false) so it neither
-    // seeds nor conflicts.
+    // Seed the key set from all current rows, then replay each update as remove-old + insert-new;
+    // `key_str` returns None for a row that isn't in the index (NULL key, or partial-predicate
+    // false) so it neither seeds nor conflicts.
     let replay = |key_str: &KeyStrFn<'_>,
                   on_conflict: &dyn Fn(usize) -> EngineError|
      -> Result<(), EngineError> {
@@ -2940,8 +2943,7 @@ pub(crate) fn enforce_unique_updates(
             Ok(Some(aggregate::encode_key(&key)))
         };
         let on_conflict = |pos: usize| -> EngineError {
-            // v7.39 (SQLSTATE fidelity) — PG's 23505 phrasing (see the
-            // INSERT-path twin above).
+            // v7.39 (SQLSTATE fidelity) — PG's 23505 phrasing (see the INSERT-path twin above).
             // 9.2.0 — the constraint's own name: a declared one was
             // reported as the synthesised `<table>_<cols>_key`.
             let conname = crate::system_catalog::pg_unique_conname(table, uc, table_name);
@@ -2999,7 +3001,7 @@ pub(crate) fn enforce_unique_updates(
 
     // ── CREATE UNIQUE INDEX (incl. expression / partial) ──
     for idx in table.indices() {
-        if !idx.is_unique {
+        if !idx.is_unique || keys.indexes.is_some_and(|n| n != idx.name) {
             continue;
         }
         let is_expr_or_partial = idx.expression.is_some() || idx.partial_predicate.is_some();
@@ -3015,10 +3017,9 @@ pub(crate) fn enforce_unique_updates(
         let keyer = UniqueIndexKeyer::new(idx, schema, mysql)?.calling(Some(catalog));
         let key_str = |values: &[Value<'static>]| keyer.claimed_key(values);
         // 8.0.3 — PostgreSQL's 23505 for a unique INDEX, as the insert path
-        // and the constraint section above already give. This read
-        // `UNIQUE INDEX "i" violation on "t": UPDATE of row #1 duplicates
-        // an existing key`, which named a row number no client can use and
-        // neither the key nor its value.
+        // and the constraint section above already give. This read `UNIQUE INDEX "i" violation on
+        // "t": UPDATE of row #1 duplicates an existing key`, which named a row number no client can
+        // use and neither the key nor its value.
         let key_names = keyer.key_col_names();
         let on_conflict = |pos: usize| -> EngineError {
             let key = planned
@@ -3029,16 +3030,14 @@ pub(crate) fn enforce_unique_updates(
             conflict_at.inspect(|c| c.set(Some(pos)));
             unique_violation(&idx.name, table_name, &key_names, &key, false, mysql)
         };
-        // v7.39 (round 166, attack A3) — a plain unique index probes its
-        // own btree (expression / partial / NULLS-NOT-DISTINCT / collated
-        // shapes stay on the fold replay).
-        // r1018 — this used to descend on `idx.column_position`, the index's
-        // own leading column, which has the same blind spot the insert path
-        // had: a unique index over (scope, id) probes the scope and walks
-        // every row sharing it. The chooser subsumes the dialect, collation,
-        // NULLS-NOT-DISTINCT and indexkeyable guards that stood here, and
-        // adds the two this path was missing — pick the key column that
-        // discriminates, and decline to the fold when none does.
+        // v7.39 (round 166, attack A3) — a plain unique index probes its own btree (expression /
+        // partial / NULLS-NOT-DISTINCT / collated shapes stay on the fold replay). r1018 — this
+        // used to descend on `idx.column_position`, the index's own leading column, which has the
+        // same blind spot the insert path had: a unique index over (scope, id) probes the scope and
+        // walks every row sharing it. The chooser subsumes the dialect, collation,
+        // NULLS-NOT-DISTINCT and indexkeyable guards that stood here, and adds the two this path
+        // was missing — pick the key column that discriminates, and decline to the fold when none
+        // does.
         let sample = planned.iter().map(|(_, v)| v.as_slice()).find(|v| {
             !key_positions
                 .iter()

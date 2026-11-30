@@ -79,3 +79,80 @@ pub(crate) fn enforce_unique_keys_inserts(
     }
     Err(first)
 }
+
+/// [`enforce_unique_keys_inserts`] for an UPDATE's new rows, `planned` in the
+/// order they are written; a constraint `deferred` sets aside is not checked.
+pub(crate) fn enforce_unique_keys_updates(
+    cat: &Catalog,
+    table: &str,
+    planned: &[(usize, Vec<Value<'static>>)],
+    changed: &hashbrown::HashSet<usize>,
+    deferred: &[bool],
+    mysql: bool,
+    live: &Snapshot,
+) -> Result<(), EngineError> {
+    let check = |keys: &super::UpdateKeys<'_>, rows: &[(usize, Vec<Value<'static>>)]| {
+        super::enforce_unique_updates_of(cat, table, rows, changed, keys, mysql, live, None)
+    };
+    let all = super::UpdateKeys {
+        deferred,
+        indexes: None,
+    };
+    let Err(first) = check(&all, planned) else {
+        return Ok(());
+    };
+    let Some(t) = cat.get_by_key(table) else {
+        return Err(first);
+    };
+    let constraints = &t.schema().uniqueness_constraints;
+    // a DEFERRABLE key is checked once the rows have passed the others
+    let later: Vec<bool> = (constraints.iter().enumerate())
+        .map(|(i, u)| u.deferrable || deferred.get(i).copied().unwrap_or(false))
+        .collect();
+    let now = super::UpdateKeys {
+        deferred: &later,
+        indexes: None,
+    };
+    let (mut lo, mut hi) = (1, planned.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if check(&now, &planned[..mid]).is_err() {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let run = &planned[..hi];
+    let keys = if mysql {
+        crate::show::key_order::shown_order(cat, t)
+    } else {
+        crate::system_catalog::table_indexes(cat, table)
+    };
+    let every_set_aside: Vec<bool> = alloc::vec![true; constraints.len()];
+    for key in keys {
+        match key.backs_constraint {
+            Some(at) if !later[at] => {
+                let mask: Vec<bool> = (0..constraints.len()).map(|i| i != at).collect();
+                check(
+                    &super::UpdateKeys {
+                        deferred: &mask,
+                        indexes: Some(""),
+                    },
+                    run,
+                )?;
+            }
+            None if key.is_unique && key.is_storage => {
+                let only = Some(key.key_name.as_str());
+                check(
+                    &super::UpdateKeys {
+                        deferred: &every_set_aside,
+                        indexes: only,
+                    },
+                    run,
+                )?;
+            }
+            _ => {}
+        }
+    }
+    Err(first)
+}

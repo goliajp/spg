@@ -261,7 +261,27 @@ fn mysql_reports_the_first_broken_row_and_key() {
             "insert into z values (1, 1)",
             "Duplicate entry '1' for key 'z.PRIMARY'",
         ),
+        ("insert into pr values (3, 3, 3)", ""),
+        (
+            "update pr set a = 1, b = 1, c = 1 where a = 3",
+            "Duplicate entry '1' for key 'pr.PRIMARY'",
+        ),
+        ("insert into q3 values (2, 2, 2)", ""),
+        (
+            "update q3 set a = 1, b = 1, c = 1 where a = 2",
+            "Duplicate entry '1' for key 'q3.b'",
+        ),
+        ("insert into z values (2, 2)", ""),
+        (
+            "update z set b = 1 where b = 2",
+            "Duplicate entry '1' for key 'z.PRIMARY'",
+        ),
     ] {
+        // a row the next UPDATE collides with
+        if msg.is_empty() {
+            exec_ok(&mut s, sql);
+            continue;
+        }
         let (errno, _, text) = err_of(&mut s, sql);
         assert_eq!((errno, text.as_str()), (1062, msg), "{sql}");
     }

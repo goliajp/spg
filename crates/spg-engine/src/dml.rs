@@ -512,9 +512,9 @@ use crate::{
     CancelToken, Engine, EngineError, QueryResult, apply_on_conflict_assignments,
     canonicalize_set_value, check_unsigned_range, coerce_value, enforce_check_constraints,
     enforce_enum_label, enforce_fk_inserts, enforce_not_null, enforce_unique_index_inserts,
-    enforce_unique_updates, enforce_uniqueness_inserts, eval, eval_runtime_default_free,
-    expr_has_subquery, literal_expr_to_value, lookup_row_position_by_keys,
-    resolve_column_default_free, triggers, try_index_seek_positions, try_pk_predicate,
+    enforce_uniqueness_inserts, eval, eval_runtime_default_free, expr_has_subquery,
+    literal_expr_to_value, lookup_row_position_by_keys, resolve_column_default_free, triggers,
+    try_index_seek_positions, try_pk_predicate,
 };
 
 /// Pre-borrow snapshots gathered by `prepare_insert_snapshots` for the
@@ -790,7 +790,7 @@ impl Engine {
         // enforce_unique_updates), and only keys whose columns actually changed are scanned.
         {
             let deferred = self.uniques_deferred_now(table_name);
-            enforce_unique_updates(
+            crate::constraints::enforce_unique_keys_updates(
                 self.active_catalog(),
                 &key,
                 &crate::mysql_ignore::in_order(planned, order),
@@ -798,7 +798,6 @@ impl Engine {
                 &deferred,
                 self.sess().speaks_mysql,
                 &self.check_snapshot(),
-                None,
             )?;
             // v7.39 (round 210) — EXCLUDE constraints on the post-update rows;
             // each updated row's pre-image is excluded from the scan.
