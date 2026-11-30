@@ -6837,10 +6837,9 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (5091, "anycompatiblearray_send", "f", 1, 17),
 ];
 
-/// v7.17.0 Phase 3.P0-65 — synthesise `mysql.user`. MySQL admin
-/// queries (`SELECT user, host FROM mysql.user`) probe this at
-/// connect time to list accounts. SPG ships one row per
-/// UserStore entry plus a synthetic `root` superuser row for MySQL bootstrap compat.
+/// v7.17.0 Phase 3.P0-65 — synthesise `mysql.user`. MySQL admin queries (`SELECT user, host FROM
+/// mysql.user`) probe this at connect time to list accounts. SPG ships one row per UserStore entry
+/// plus a synthetic `root` superuser row for MySQL bootstrap compat.
 pub(crate) fn synth_mysql_user(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("user", DataType::Text, false),
@@ -6865,10 +6864,9 @@ pub(crate) fn synth_mysql_user(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<'
     (schema, rows)
 }
 
-/// v7.17.0 Phase 3.P0-65 — synthesise `mysql.db`. The
-/// per-database privileges table. SPG is single-database so the
-/// table surfaces one row per declared user with full privileges
-/// on the canonical `postgres` database.
+/// v7.17.0 Phase 3.P0-65 — synthesise `mysql.db`. The per-database privileges table. SPG is
+/// single-database so the table surfaces one row per declared user with full privileges on the
+/// canonical `postgres` database.
 pub(crate) fn synth_mysql_db() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("host", DataType::Text, false),
@@ -6885,10 +6883,9 @@ pub(crate) fn synth_mysql_db() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     (schema, rows)
 }
 
-/// v7.17.0 Phase 3.P0-63 — synthesise
-/// `information_schema.KEY_COLUMN_USAGE`. ORM migration tools
-/// (Alembic, Sequelize, TypeORM) walk this view to discover FK
-/// relationships in MySQL-flavoured introspection queries.
+/// v7.17.0 Phase 3.P0-63 — synthesise `information_schema.KEY_COLUMN_USAGE`. ORM migration tools
+/// (Alembic, Sequelize, TypeORM) walk this view to discover FK relationships in MySQL-flavoured
+/// introspection queries.
 ///
 /// Schema columns exposed:
 ///   * CONSTRAINT_NAME (Text)
@@ -6897,11 +6894,10 @@ pub(crate) fn synth_mysql_db() -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
 ///   * ORDINAL_POSITION (Int)
 ///   * REFERENCED_TABLE_NAME (Text) — empty for non-FK rows
 ///   * REFERENCED_COLUMN_NAME (Text) — empty for non-FK rows
-/// v7.37.17 — synthesise `information_schema.constraint_column_usage`.
-/// PG semantics: PK/UNIQUE rows list the constrained columns on
-/// their own table; FK rows list the columns of the REFERENCED
-/// table. (CHECK column extraction needs expression analysis —
-/// queued.) ORM relationship builders join this against table_constraints/key_column_usage.
+/// v7.37.17 — synthesise `information_schema.constraint_column_usage`. PG semantics: PK/UNIQUE rows
+/// list the constrained columns on their own table; FK rows list the columns of the REFERENCED
+/// table. (CHECK column extraction needs expression analysis — queued.) ORM relationship builders
+/// join this against table_constraints/key_column_usage.
 pub(crate) fn synth_info_constraint_column_usage(
     cat: &Catalog,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
@@ -6966,11 +6962,10 @@ pub(crate) fn synth_info_constraint_column_usage(
                 }
             }
         }
-        // v7.39 (round 266) — CHECK rows, one per column the expression
-        // mentions (PG explodes a multi-column CHECK across its
-        // columns), and the NOT NULL pseudo-constraints. The column
-        // extraction is the same one that names a CHECK, so the name
-        // here and in check_constraints cannot drift apart.
+        // v7.39 (round 266) — CHECK rows, one per column the expression mentions (PG explodes a
+        // multi-column CHECK across its columns), and the NOT NULL pseudo-constraints. The column
+        // extraction is the same one that names a CHECK, so the name here and in check_constraints
+        // cannot drift apart.
         let check_names = pg_check_connames(t, &tname, &t.schema().checks);
         for (ci, chk) in t.schema().checks.iter().enumerate() {
             for col in referenced_columns(t, &chk.expr) {
@@ -6991,9 +6986,8 @@ pub(crate) fn synth_info_constraint_column_usage(
     (schema, rows)
 }
 
-/// v7.37.17 — synthesise `information_schema.triggers`.
-/// pgAdmin's trigger panel and SQLAlchemy read this. PG explodes
-/// one row per (trigger × event); SPG mirrors that.
+/// v7.37.17 — synthesise `information_schema.triggers`. pgAdmin's trigger panel and SQLAlchemy read
+/// this. PG explodes one row per (trigger × event); SPG mirrors that.
 pub(crate) fn synth_info_triggers(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("trigger_catalog", DataType::Text, false),
@@ -7025,9 +7019,8 @@ pub(crate) fn synth_info_triggers(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<
     (schema, rows)
 }
 
-/// v7.37.17 — synthesise `information_schema.check_constraints`.
-/// One row per CHECK expression, named `{table}_check{i}` (the
-/// same synthetic convention pg_constraint's CHECK rows use).
+/// v7.37.17 — synthesise `information_schema.check_constraints`. One row per CHECK expression,
+/// named `{table}_check{i}` (the same synthetic convention pg_constraint's CHECK rows use).
 pub(crate) fn synth_info_check_constraints(
     cat: &Catalog,
 ) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
@@ -7061,11 +7054,10 @@ pub(crate) fn synth_info_check_constraints(
                 Value::text(clause.expr.clone()),
             ]));
         }
-        // v7.39 (round 266) — PG 18 models each NOT NULL column as a
-        // real CHECK constraint, so it surfaces here too with the
-        // clause it would have been written as. table_constraints
-        // already listed these rows; check_constraints did not, which
-        // left the two views disagreeing about the same constraint.
+        // v7.39 (round 266) — PG 18 models each NOT NULL column as a real CHECK constraint, so it
+        // surfaces here too with the clause it would have been written as. table_constraints
+        // already listed these rows; check_constraints did not, which left the two views
+        // disagreeing about the same constraint.
         for col in t.schema().columns.iter() {
             if col.nullable {
                 continue;
@@ -7081,9 +7073,8 @@ pub(crate) fn synth_info_check_constraints(
     (schema, rows)
 }
 
-/// v7.37.17 — synthesise `information_schema.sequences`.
-/// SQLAlchemy's sequence reflection and pgAdmin's sequence browser
-/// read this; one row per catalog sequence with its declared bounds.
+/// v7.37.17 — synthesise `information_schema.sequences`. SQLAlchemy's sequence reflection and
+/// pgAdmin's sequence browser read this; one row per catalog sequence with its declared bounds.
 pub(crate) fn synth_info_sequences(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'static>>) {
     let schema = alloc::vec![
         ColumnSchema::new("sequence_catalog", DataType::Text, false),
@@ -7125,11 +7116,10 @@ pub(crate) fn synth_info_sequences(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row
 ///
 /// Reported by sentori against 7.39.10, the mirror of the defect
 /// 7.39.2 closed for `SHOW CREATE TABLE`: through that version every
-/// session got MySQL's shape, so a PostgreSQL session had no
-/// `table_schema` and `WHERE table_schema = 'public'` — the way every
-/// tool scopes this view — raised `column "table_schema" does not
-/// exist`, while `referenced_table_name` and `referenced_column_name`,
-/// which PostgreSQL does not have, were there instead.
+/// session got MySQL's shape, so a PostgreSQL session had no `table_schema` and `WHERE table_schema
+/// = 'public'` — the way every tool scopes this view — raised `column "table_schema" does not
+/// exist`, while `referenced_table_name` and `referenced_column_name`, which PostgreSQL does not
+/// have, were there instead.
 ///
 /// Measured on PostgreSQL 18.6 and MySQL 9.7.2: the two lists agree on
 /// the first nine, in that order, and MySQL adds three. So the rows are
@@ -7152,9 +7142,8 @@ pub(crate) fn synth_info_key_column_usage(
         ColumnSchema::new("table_name", DataType::Text, false),
         ColumnSchema::new("column_name", DataType::Text, false),
         ColumnSchema::new("ordinal_position", DataType::Int, false),
-        // v7.39 (round 266) — where this column sits in the parent key
-        // the FK points at. NULL on PK/UNIQUE rows, which is how a
-        // reflection tool tells an FK row apart from a key row.
+        // v7.39 (round 266) — where this column sits in the parent key the FK points at. NULL on
+        // PK/UNIQUE rows, which is how a reflection tool tells an FK row apart from a key row.
         ColumnSchema::new("position_in_unique_constraint", DataType::Int, true),
         // MySQL's three, and only MySQL's.
         ColumnSchema::new("referenced_table_schema", DataType::Text, true),
@@ -10892,6 +10881,17 @@ pub(crate) fn collect_view_refs(
     {
         into.push((tref.name.clone(), tref.qualified));
     }
+}
+
+/// The catalog views a SELECT reads that `cat` does not hold.
+pub(crate) fn missing_meta_views(
+    stmt: &SelectStatement,
+    cat: &Catalog,
+) -> alloc::collections::BTreeSet<String> {
+    let mut names = alloc::collections::BTreeSet::new();
+    collect_meta_view_names(stmt, &mut names);
+    names.retain(|v| cat.get(v).is_none() && !cat.has_view(v));
+    names
 }
 
 pub(crate) fn select_references_meta_view(stmt: &SelectStatement) -> bool {

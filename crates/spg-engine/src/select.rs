@@ -830,6 +830,13 @@ impl Engine {
         temp.exec_select_cancel(stmt, cancel)
     }
 
+    /// Whether the catalog views a SELECT reads are to be made: always at the top, and for a
+    /// SELECT run under another's (a function's body) when it reads one that one did not make.
+    fn meta_views_to_make(&self, stmt: &SelectStatement) -> bool {
+        !self.world.meta_views_materialised
+            || !crate::system_catalog::missing_meta_views(stmt, self.active_catalog()).is_empty()
+    }
+
     /// v7.39 (round 462) — the catalog a meta-view SELECT resolves against: this engine's catalog
     /// with every `__spg_*` view the statement references materialised into it.
     ///
@@ -3054,22 +3061,18 @@ impl Engine {
                     columns[i].nullable = true;
                 }
             }
-            // v7.39 (round 410) — under MySQL, set-op dedup / matching folds
-            // text by the session collation (CI + accent + PAD SPACE), like
-            // GROUP BY. PG stays byte-exact.
+            // v7.39 (round 410) — under MySQL, set-op dedup / matching folds text by the session
+            // collation (CI + accent + PAD SPACE), like GROUP BY. PG stays byte-exact.
             let mysql = self.sess().speaks_mysql;
-            // v7.38.14 — the mask, which 7.38.13 recorded as impossible here
-            // and was wrong about. `columns` and `peer_cols` are both in
-            // scope; what was actually missing is that the branches' output
-            // schemas did not CARRY the collation, so a mask built from them
-            // would have marked every column byte-wise. Unifying the
-            // projection-to-schema conversion fixed the supply side, and the
-            // mask is now buildable from what was always there.
+            // v7.38.14 — the mask, which 7.38.13 recorded as impossible here and was wrong about.
+            // `columns` and `peer_cols` are both in scope; what was actually missing is that the
+            // branches' output schemas did not CARRY the collation, so a mask built from them would
+            // have marked every column byte-wise. Unifying the projection-to-schema conversion
+            // fixed the supply side, and the mask is now buildable from what was always there.
             //
             // Either side byte-wise keeps the position byte-wise, mirroring
-            // `eval::resolve::mysql_text_fold_applies`: a set operation
-            // between a folding column and a declared-binary one must not
-            // quietly fold the binary one's values away.
+            // `eval::resolve::mysql_text_fold_applies`: a set operation between a folding column
+            // and a declared-binary one must not quietly fold the binary one's values away.
             let set_mask: alloc::vec::Vec<bool> = columns
                 .iter()
                 .zip(peer_cols.iter())
@@ -3085,12 +3088,10 @@ impl Engine {
                     rows.extend(peer_rows);
                     rows = dedup_rows(rows, fold);
                 }
-                // v7.37.17 (17.6 siblings) — PG set semantics.
-                // v7.39 (round 591) — all four ask the same question of the
-                // right side, and all four used to answer it by scanning it
-                // once per left row. `PeerIndex` buckets it by the hash
-                // DISTINCT already uses, so the answer is a lookup.
-                // INTERSECT: distinct rows present on both sides.
+                // v7.37.17 (17.6 siblings) — PG set semantics. v7.39 (round 591) — all four ask the
+                // same question of the right side, and all four used to answer it by scanning it
+                // once per left row. `PeerIndex` buckets it by the hash DISTINCT already uses, so
+                // the answer is a lookup. INTERSECT: distinct rows present on both sides.
                 UnionKind::Intersect => {
                     let idx = PeerIndex::build(&peer_rows, fold);
                     rows = dedup_rows(rows, fold)
@@ -3132,12 +3133,11 @@ impl Engine {
                 }
             }
         }
-        // PG resolves a UNION / VALUES result column to one common type
-        // and casts every branch to it (`SELECT '2020-01-01'::date UNION
-        // ALL SELECT '2020-01-02'` → both DATE, not DATE + TEXT). SPG
-        // built each branch independently, leaving mixed-type columns
-        // that broke ORDER BY, comparisons, and value-based window
-        // frames. Unify + coerce before the combined ORDER BY sees them.
+        // PG resolves a UNION / VALUES result column to one common type and casts every branch to
+        // it (`SELECT '2020-01-01'::date UNION ALL SELECT '2020-01-02'` → both DATE, not DATE +
+        // TEXT). SPG built each branch independently, leaving mixed-type columns that broke ORDER
+        // BY, comparisons, and value-based window frames. Unify + coerce before the combined ORDER
+        // BY sees them.
         unify_union_columns(&mut columns, &mut rows);
         // ORDER BY at the top of a UNION applies to the combined result.
         // Eval against the projected schema (NOT the source table).
@@ -3274,7 +3274,7 @@ impl Engine {
         // parser for `information_schema.X` / `pg_catalog.X`), clone the catalog, materialise the
         // requested view as a real temporary table, and re-execute against an enriched engine. Same
         // pattern as `exec_with_ctes` for CTEs.
-        if !self.world.meta_views_materialised && select_references_meta_view(stmt) {
+        if select_references_meta_view(stmt) && self.meta_views_to_make(stmt) {
             return self.exec_select_with_meta_views(stmt, cancel);
         }
         // cold-tier time-travel short-circuit. When the primary TableRef carries `AS OF SEGMENT
@@ -4371,7 +4371,7 @@ impl Engine {
         stmt: &SelectStatement,
         cancel: CancelToken<'_>,
     ) -> Result<Option<QueryResult>, EngineError> {
-        if !self.world.meta_views_materialised && select_references_meta_view(stmt) {
+        if select_references_meta_view(stmt) && self.meta_views_to_make(stmt) {
             return self.exec_select_with_meta_views(stmt, cancel).map(Some);
         }
         // v4.12: window-function path. When the projection contains

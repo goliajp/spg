@@ -98,3 +98,38 @@ fn a_where_over_a_function_in_from_runs_its_subqueries() {
         assert_eq!(run(&mut e, sql), want, "{sql}");
     }
 }
+
+/// A function called while a SELECT reads a catalog view may read another
+/// one: its query made the views it reads, where it only had the ones the
+/// SELECT named and answered `relation "__spg_pg_class" does not exist`.
+#[test]
+fn a_function_reads_catalog_views_the_query_calling_it_does_not() {
+    let mut e = Engine::new();
+    for sql in [
+        "CREATE TABLE pf (a int)",
+        "CREATE FUNCTION f2(o oid) RETURNS text LANGUAGE sql AS \
+         $$ SELECT relname::text FROM pg_class WHERE oid = o $$",
+        "CREATE FUNCTION f5(o oid) RETURNS text LANGUAGE plpgsql AS \
+         $$ BEGIN RETURN (SELECT relname FROM pg_class WHERE oid = o)::text; END $$",
+        "CREATE FUNCTION f6() RETURNS bigint LANGUAGE sql AS $$ SELECT count(*) FROM pg_locks $$",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    for (sql, want) in [
+        (
+            "SELECT f2(refobjid) FROM pg_depend WHERE refobjid = 'pf'::regclass LIMIT 1",
+            "pf",
+        ),
+        (
+            "SELECT f5(refobjid) FROM pg_depend WHERE refobjid = 'pf'::regclass LIMIT 1",
+            "pf",
+        ),
+        (
+            "SELECT f2(t.x) FROM pg_namespace n, (VALUES ('pf'::regclass::oid)) t(x) LIMIT 1",
+            "pf",
+        ),
+        ("SELECT f6() >= 0 FROM pg_namespace LIMIT 1", "t"),
+    ] {
+        assert_eq!(run(&mut e, sql), want, "{sql}");
+    }
+}
