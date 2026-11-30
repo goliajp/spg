@@ -301,8 +301,7 @@ pub(crate) fn relation_columns(
             .cloned()
             .unwrap_or_else(|| t.name.clone());
         let mut cols = alloc::vec![ColumnSchema::new(first, elem, true)];
-        // WITH ORDINALITY appends a BIGINT counter, named by the second
-        // alias when the caller gave one.
+        // WITH ORDINALITY appends a BIGINT counter, named by any second alias
         if t.with_ordinality {
             let name = t
                 .unnest_column_aliases
@@ -512,6 +511,7 @@ fn describe_select_items(
                     auto_restart: None,
                     scalar_row_source: false,
                     result_kind: spg_storage::ResultKind::of(expr),
+                    mysql_origin: None,
                     mysql_int_width: None,
                     mysql_fsp: None,
                     time_precision: sibling_type::time_precision(expr, schema_cols),

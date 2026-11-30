@@ -179,6 +179,8 @@ impl Engine {
             && let Ok(QueryResult::Rows { columns, .. }) = &mut result
         {
             crate::mysql_labels::relabel(columns, sql, self.sql_dialect(), self.active_catalog());
+            let db = self.session_param("spg.database").unwrap_or("spg");
+            crate::mysql_origins::fill(columns, sql, self.sql_dialect(), self.active_catalog(), db);
         }
         let result = result.map_err(|e| self.as_written(e, sql));
         // ROW_COUNT() reads the last successful statement: rows a DML
@@ -1920,14 +1922,12 @@ impl Engine {
         self.install_statement_names();
         // A read-only transaction refuses writes.
         //
-        // Here because this is the one point the simple-query and the
-        // prepared paths both pass through (see the note above on the
-        // warning-area clear, which is here for the same reason).
-        // `EXECUTE` and `DO` reach it again for their inner statement,
-        // which is how PG gets `DO $$ … INSERT … $$` to fail with
-        // `cannot execute INSERT` rather than something about DO.
-        // outside a block, a statement is its own transaction of the
-        // session's default mode (`default_transaction_read_only`)
+        // Here because this is the one point the simple-query and the prepared paths both pass
+        // through (see the note above on the warning-area clear, which is here for the same
+        // reason). `EXECUTE` and `DO` reach it again for their inner statement, which is how PG
+        // gets `DO $$ … INSERT … $$` to fail with `cannot execute INSERT` rather than something
+        // about DO. outside a block, a statement is its own transaction of the session's default
+        // mode (`default_transaction_read_only`)
         if let Some(tag) = stmt.read_only_violation_tag()
             && if self
                 .current_tx

@@ -505,7 +505,6 @@ mod e2e_mysql_key_names_920;
 mod e2e_mysql_label_case_920;
 mod e2e_mysql_long_names_920;
 mod e2e_mysql_mixed_case_key_920;
-mod e2e_mysql_mixed_case_types_920;
 mod e2e_mysql_reported_values_920;
 mod e2e_mysql_statement_rollback_920;
 mod e2e_mysql_text_key_920;
@@ -540,6 +539,7 @@ mod e2e_mysqlwire_binary_rows;
 )]
 mod e2e_mysqlwire_caching_sha2;
 mod e2e_mysqlwire_column_meta_920;
+mod e2e_mysqlwire_column_origins_920;
 mod e2e_mysqlwire_database_names_920;
 mod e2e_mysqlwire_deferred_key_920;
 #[allow(

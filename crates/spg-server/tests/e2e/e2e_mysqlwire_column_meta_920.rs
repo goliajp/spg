@@ -73,11 +73,12 @@ fn a_column_definition_carries_mysql_s_charset_and_flags() {
         "CREATE TABLE t (n int NOT NULL, s varchar(10), dt datetime, b blob)",
     );
     exec_ok(&mut my, "INSERT INTO t VALUES (1, 'x', NULL, x'00ff')");
-    let (not_null, blob, binary) = (0x01, 0x10, 0x80);
+    // NO_DEFAULT_VALUE: NOT NULL with no default, as MySQL flags it
+    let (not_null, no_default, blob, binary) = (0x01, 0x1000, 0x10, 0x80);
     assert_eq!(
         defs(&mut my, "SELECT n, s, dt, b FROM t"),
         [
-            ("n".to_string(), 63, 11, 0x03, not_null, 0),
+            ("n".to_string(), 63, 11, 0x03, not_null | no_default, 0),
             ("s".to_string(), 45, 40, 0xfd, 0, 0),
             ("dt".to_string(), 63, 19, 0x0c, binary, 0),
             ("b".to_string(), 63, 16_777_215, 0xfc, blob | binary, 0),

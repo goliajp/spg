@@ -234,6 +234,7 @@ mod mysql_info_collations;
 mod mysql_info_databases;
 mod mysql_labels;
 mod mysql_names;
+mod mysql_origins;
 mod mysql_truncation;
 mod mysql_tx_modes;
 mod mysql_vars;
@@ -1557,9 +1558,8 @@ pub struct Engine {
     /// `SELECT * FROM spg_audit_verify`. `None` ⇒ no-data.
     audit_chain_provider: Option<AuditChainProvider>,
     audit_verifier: Option<AuditVerifier>,
-    /// v6.5.6 — slow-query log threshold in microseconds. When set,
-    /// every successful execute whose elapsed exceeds the threshold
-    /// gets fed to the registered slow-query log callback (so
+    /// v6.5.6 — slow-query log threshold in microseconds. When set, every successful execute whose
+    /// elapsed exceeds the threshold gets fed to the registered slow-query log callback (so
     /// spg-server can emit a structured log line). Default `None` = no slow-query logging.
     slow_query_threshold_us: Option<u64>,
     slow_query_logger: Option<SlowQueryLogger>,

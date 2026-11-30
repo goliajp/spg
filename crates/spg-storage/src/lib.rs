@@ -72,6 +72,8 @@ mod relation_refs;
 mod relations;
 mod result_kind;
 pub use result_kind::ResultKind;
+mod mysql_origin;
+pub use mysql_origin::MysqlOrigin;
 mod replica_identity;
 mod role_names;
 mod role_revoke;
@@ -896,28 +898,23 @@ pub enum Value<'arena> {
     /// v4.9 `JSON` — raw JSON text. No structural validation happens at the storage layer; whatever
     /// the parser hands us round-trips verbatim. Equality is byte-wise.
     Json(Cow<'arena, str>),
-    /// v7.10.4 `BYTEA` — raw binary blob. Equality is byte-wise.
-    /// Layout matches `Text`'s length-prefixed shape (`[u32 LE
-    /// len][bytes]`) under tag 18; the engine accepts PG hex
+    /// v7.10.4 `BYTEA` — raw binary blob. Equality is byte-wise. Layout matches `Text`'s
+    /// length-prefixed shape (`[u32 LE len][bytes]`) under tag 18; the engine accepts PG hex
     /// literals (`'\xDEADBEEF'`) and escape literals at the coercion boundary.
     Bytes(Cow<'arena, [u8]>),
-    /// v7.10.9 `TEXT[]` — single-dimension TEXT array with
-    /// optional NULL elements. Equality is element-wise. PG's
-    /// NULL-element comparison semantics: NULL ≠ NULL inside
-    /// arrays under `=`, so `[NULL] != [NULL]` (the engine honours this).
+    /// v7.10.9 `TEXT[]` — single-dimension TEXT array with optional NULL elements. Equality is
+    /// element-wise. PG's NULL-element comparison semantics: NULL ≠ NULL inside arrays under `=`,
+    /// so `[NULL] != [NULL]` (the engine honours this).
     TextArray(Vec<Option<String>>),
-    /// v7.11.12 `INT[]` — single-dimension i32 array with optional
-    /// NULL elements. Codec mirrors TextArray with i32 LE per
-    /// element instead of length-prefixed UTF-8.
+    /// v7.11.12 `INT[]` — single-dimension i32 array with optional NULL elements. Codec mirrors
+    /// TextArray with i32 LE per element instead of length-prefixed UTF-8.
     IntArray(Vec<Option<i32>>),
     /// v7.11.12 `BIGINT[]` — single-dimension i64 array with optional NULL elements.
     BigIntArray(Vec<Option<i64>>),
-    /// v7.37.5 β-P4 `INTERVAL[]` — single-dimension array of
-    /// `IntervalSpan { months, days, micros }` with optional NULL
-    /// elements. PG external form quotes each non-NULL element
-    /// (`{"1 day","24:00:00",NULL}`) because interval text contains
-    /// spaces and colons. Storage codec follows the BigIntArray
-    /// shape with a 16-byte per-element body.
+    /// v7.37.5 β-P4 `INTERVAL[]` — single-dimension array of `IntervalSpan { months, days, micros
+    /// }` with optional NULL elements. PG external form quotes each non-NULL element (`{"1
+    /// day","24:00:00",NULL}`) because interval text contains spaces and colons. Storage codec
+    /// follows the BigIntArray shape with a 16-byte per-element body.
     IntervalArray(Vec<Option<IntervalSpan>>),
     /// v7.37.5 γ — single-dimension arrays of the remaining PG
     /// scalar types. Each carries `Vec<Option<T>>` with the
@@ -1772,6 +1769,7 @@ pub struct ColumnSchema {
     pub scalar_row_source: bool,
     /// What a result column is read from (`ResultKind`).
     pub result_kind: ResultKind,
+    pub mysql_origin: Option<alloc::boxed::Box<MysqlOrigin>>,
     /// The declared MySQL narrow integer width (TINYINT / MEDIUMINT) whose range the storage `ty`
     /// is too wide to enforce, checked on write. FILE_VERSION 81+ appendix.
     pub mysql_int_width: Option<MysqlIntWidth>,
@@ -8973,6 +8971,7 @@ impl ColumnSchema {
             auto_restart: None,
             scalar_row_source: false,
             result_kind: ResultKind::Column,
+            mysql_origin: None,
             mysql_int_width: None,
             mysql_fsp: None,
             time_precision: None,

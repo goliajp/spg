@@ -2043,8 +2043,7 @@ fn handle_com_stmt_execute(
             };
             // See the COM_QUERY path: the insert id is read under the guard that ran the statement.
             // 9.1.0 — with the PREPARE's own text, so the statement
-            // reaches `spg_stat_query` and the slow-query log the way a
-            // simple-query one does.
+            // reaches `spg_stat_query` and the slow-query log the way a simple-query one does.
             if state.wal.is_some() {
                 engine.request_row_redo();
             }
@@ -2115,11 +2114,10 @@ fn handle_com_stmt_execute(
     let outcome = crate::pgwire::settle(state, outcome, logged);
     match outcome {
         Err(e) => {
-            // v7.39.2 — the session's database has ONE home, and it is
-            // the engine's `spg.database` GUC: `USE` writes there and
-            // the wire's own `conn_state.database` copy is only written
-            // by COM_INIT_DB, so reading that copy answered `spg` for a
-            // connection that had said `USE testdb`.
+            // v7.39.2 — the session's database has ONE home, and it is the engine's `spg.database`
+            // GUC: `USE` writes there and the wire's own `conn_state.database` copy is only written
+            // by COM_INIT_DB, so reading that copy answered `spg` for a connection that had said
+            // `USE testdb`.
             let db = {
                 let eng = crate::handles::local(state).expect("engine");
                 eng.session_param("spg.database")
@@ -2268,10 +2266,9 @@ fn encode_binary_value(out: &mut Vec<u8>, v: &Value, declared: Option<DataType>)
             encode_binary_datetime(out, *us, is_tz);
         }
         Value::Bytes(b) => encode_lenenc_string(out, b),
-        // Everything else (Numeric, Vector, TsVector, Range,
-        // Hstore, Money, UUID, Interval, Inet, MacAddr, etc.)
-        // serialises as the engine's canonical text — same
-        // shape clients see through the text-protocol path.
+        // Everything else (Numeric, Vector, TsVector, Range, Hstore, Money, UUID, Interval, Inet,
+        // MacAddr, etc.) serialises as the engine's canonical text — same shape clients see through
+        // the text-protocol path.
         other => {
             let text = value_to_mysql_text(other);
             encode_lenenc_string(out, text.as_bytes());
@@ -2636,15 +2633,16 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     let mut buf = Vec::with_capacity(64);
     // catalog — always "def" per MySQL spec.
     encode_lenenc_string(&mut buf, b"def");
-    // schema (empty for v7.17 — no SHOW SCHEMAS dispatch here)
-    encode_lenenc_string(&mut buf, b"");
-    // table / org_table (empty for now — engine doesn't surface
-    // the source table for projection items)
-    encode_lenenc_string(&mut buf, b"");
-    encode_lenenc_string(&mut buf, b"");
-    // name / org_name — the projected column label.
+    // schema, table (as the statement names it), source table, name and
+    // source column: empty where the column is computed
+    let origin = c.mysql_origin.as_deref();
+    let o = |f: fn(&spg_storage::MysqlOrigin) -> &str| origin.map_or("", f).as_bytes();
+    encode_lenenc_string(&mut buf, o(|o| &o.db));
+    encode_lenenc_string(&mut buf, o(|o| &o.table));
+    encode_lenenc_string(&mut buf, o(|o| &o.org_table));
     encode_lenenc_string(&mut buf, c.name.as_bytes());
-    encode_lenenc_string(&mut buf, c.name.as_bytes());
+    let org_name = origin.map_or(c.name.as_str(), |o| o.org_name.as_str());
+    encode_lenenc_string(&mut buf, org_name.as_bytes());
     // 1-byte fixed-length field length marker.
     buf.push(0x0c);
     // character set: utf8mb4 = 0x002d (45), as the greeting advertises;
@@ -2658,8 +2656,10 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     // text representation of any value the engine could produce.
     buf.extend_from_slice(&mysql_column_length(c).to_le_bytes());
     buf.push(mysql_column_type(c));
-    // NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them
+    // NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them, and the source
+    // column's key flags
     let flags: u16 = u16::from(!c.nullable)
+        | origin.map_or(0, |o| o.flags)
         | if matches!(c.ty, DataType::Bytes) {
             // a BINARY(n) or VARBINARY(n) is bytes, not a BLOB
             if c.mysql_binary.is_some() {

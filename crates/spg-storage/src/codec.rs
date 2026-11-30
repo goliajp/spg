@@ -68,6 +68,7 @@ pub(crate) fn deserialize_table(
             auto_restart: None,
             scalar_row_source: false,
             result_kind: crate::ResultKind::Column,
+            mysql_origin: None,
             mysql_int_width: None,
             mysql_fsp: None,
             time_precision: None,
@@ -415,10 +416,9 @@ pub(crate) fn deserialize_table(
     if version >= 53 {
         read_mvcc_header_appendix(cur, t)?;
     }
-    // v7.39 (read01 round 48) — constraint-name appendix (FILE_VERSION 60+),
-    // index-aligned to the CHECK / uniqueness appendices decoded above. A
-    // count mismatch means the appendix desynced from the schema — refuse
-    // rather than mis-pair a name with the wrong constraint.
+    // v7.39 (read01 round 48) — constraint-name appendix (FILE_VERSION 60+), index-aligned to the
+    // CHECK / uniqueness appendices decoded above. A count mismatch means the appendix desynced
+    // from the schema — refuse rather than mis-pair a name with the wrong constraint.
     if version >= 60 {
         let check_count = cur.read_u16()? as usize;
         if check_count != t.schema().checks.len() {
