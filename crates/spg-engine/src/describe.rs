@@ -954,7 +954,7 @@ pub(crate) fn describe_expr_in(
                             scale: 0,
                         }
                     }
-                    (_, t) => t,
+                    (_, t) => crate::aggregate::result_type::pg_unmodified(t),
                 };
                 return Some(ExprShape {
                     name: lower,
@@ -1461,7 +1461,7 @@ fn function_return_shape(
                     precision: 0,
                     scale: 0,
                 },
-                other => other,
+                other => crate::aggregate::result_type::pg_unmodified(other),
             };
             return Some(ExprShape {
                 name: "?column?".to_string(),
@@ -1511,7 +1511,7 @@ fn function_return_shape(
                 },
                 // real averages as double precision, unlike sum, which stays real.
                 DataType::Real => DataType::Float,
-                other => other,
+                other => crate::aggregate::result_type::pg_unmodified(other),
             };
             return Some(ExprShape {
                 name: "?column?".to_string(),
@@ -1522,14 +1522,14 @@ fn function_return_shape(
         // Pass-through math: derive the type from the first arg.
         "max" | "min" | "abs" | "floor" | "ceil" | "ceiling" | "round" | "trunc" | "mod"
         | "power" | "pow" | "sqrt" | "sign" => {
-            // Use the first arg's shape; fall back to Float for math that can promote (e.g. mod(2,
-            // 3) → Float? No — keep Int. The caller's coerce_value handles promotion at INSERT
-            // time.)
+            // the first argument's shape: `mod(2, 3)` stays an integer, and INSERT's coercion
+            // promotes where a column needs it
             let first = args.first()?;
             let inner = describe_expr(first, schema_cols)?;
+            let aggregate = matches!(lc.as_str(), "max" | "min");
             return Some(ExprShape {
                 name: "?column?".to_string(),
-                ty: inner.ty,
+                ty: crate::aggregate::result_type::pg_unmodified_if(aggregate, inner.ty),
                 nullable: true, // arithmetic / coalesce can produce NULL on bad input
             });
         }

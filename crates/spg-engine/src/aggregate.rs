@@ -37,7 +37,7 @@ mod float_accum;
 mod int_key;
 mod json_oid;
 pub(crate) mod outer_aggregates;
-mod result_type;
+pub(crate) mod result_type;
 mod ungrouped;
 mod whole_rows;
 use ungrouped::first_ungrouped_column;

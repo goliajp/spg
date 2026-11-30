@@ -82,6 +82,15 @@ pub(crate) fn column_type_oids(s: &mut TcpStream, sql: &str) -> Vec<u32> {
 /// Each column's name and type OID in the `RowDescription` of a simple
 /// query, or an empty vec when the server sent none.
 pub(crate) fn row_description(s: &mut TcpStream, sql: &str) -> Vec<(String, u32)> {
+    row_fields(s, sql)
+        .into_iter()
+        .map(|(name, oid, _)| (name, oid))
+        .collect()
+}
+
+/// Each column's name, type OID and type modifier in the `RowDescription`
+/// of a simple query.
+pub(crate) fn row_fields(s: &mut TcpStream, sql: &str) -> Vec<(String, u32, i32)> {
     let mut q = Vec::new();
     q.push(b'Q');
     let mut body = sql.as_bytes().to_vec();
@@ -98,19 +107,14 @@ pub(crate) fn row_description(s: &mut TcpStream, sql: &str) -> Vec<(String, u32)
                 let n = u16::from_be_bytes([m.body[0], m.body[1]]) as usize;
                 let mut at = 2usize;
                 for _ in 0..n {
-                    // name (NUL-terminated), then table OID (4) + column
-                    // attnum (2), then the type OID.
+                    // name (NUL-terminated), table OID (4), attnum (2), type
+                    // OID (4), typlen (2), typmod (4), format (2)
                     let end = m.body[at..].iter().position(|b| *b == 0).unwrap() + at;
                     let name = String::from_utf8_lossy(&m.body[at..end]).into_owned();
                     at = end + 1 + 6;
-                    let oid = u32::from_be_bytes([
-                        m.body[at],
-                        m.body[at + 1],
-                        m.body[at + 2],
-                        m.body[at + 3],
-                    ]);
-                    cols.push((name, oid));
-                    // type OID (4) + typlen (2) + typmod (4) + format (2).
+                    let oid = u32::from_be_bytes(m.body[at..at + 4].try_into().unwrap());
+                    let typmod = i32::from_be_bytes(m.body[at + 6..at + 10].try_into().unwrap());
+                    cols.push((name, oid, typmod));
                     at += 12;
                 }
             }

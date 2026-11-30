@@ -121,10 +121,35 @@ pub(super) fn infer_agg_type(spec: &AggSpec, schema_cols: &[ColumnSchema]) -> Da
         // v7.32 (round-29) — JSON aggregates return JSON.
         "json_agg" | "jsonb_agg" | "json_object_agg" | "jsonb_object_agg" | "json_arrayagg"
         | "json_objectagg" => DataType::Json,
+        "min" | "max" => arg_ty.map_or(DataType::Text, pg_unmodified),
         // min/max, percentile_disc, mode, and anything pass-through:
         // the argument's shape (for ordered-set aggs `spec.arg` is the
         // WITHIN GROUP value expression).
         _ => arg_ty.unwrap_or(DataType::Text),
+    }
+}
+
+/// A PG aggregate's result is of the aggregate's declared type, which takes
+/// no modifier: `max(numeric(5,2))` is `numeric`, `max(varchar(5))` is
+/// `text` (PG has no `max(varchar)`), `min(char(3))` is `bpchar`.
+/// MySQL's keeps the argument's.
+pub(crate) fn pg_unmodified(ty: DataType) -> DataType {
+    pg_unmodified_if(true, ty)
+}
+
+/// `ty`, unmodified when `aggregate` and not in MySQL.
+pub(crate) fn pg_unmodified_if(aggregate: bool, ty: DataType) -> DataType {
+    if !aggregate || crate::mysql_div_zero::active() {
+        return ty;
+    }
+    match ty {
+        DataType::Numeric { scale, .. } => DataType::Numeric {
+            precision: 0,
+            scale,
+        },
+        DataType::Varchar(_) => DataType::Text,
+        DataType::Char(_) => DataType::Char(0),
+        ty => ty,
     }
 }
 

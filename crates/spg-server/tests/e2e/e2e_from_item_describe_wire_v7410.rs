@@ -10,12 +10,10 @@
 //!           and describe still knew 2         json_table — all three
 //! ```
 //!
-//! Fixing them one at a time is what produced that sequence. The
-//! traversal is now written once, next to the type
-//! (`TableRef::try_for_each_slot_mut`, a total destructure so a new
-//! field is a compile error), and this file is the behavioural half of
-//! the same guard: for EVERY kind, ask through a real
-//! Parse/Bind/Describe/Execute and assert the client's own invariant —
+//! Fixing them one at a time is what produced that sequence. The traversal is now written once,
+//! next to the type (`TableRef::try_for_each_slot_mut`, a total destructure so a new field is a
+//! compile error), and this file is the behavioural half of the same guard: for EVERY kind, ask
+//! through a real Parse/Bind/Describe/Execute and assert the client's own invariant —
 //! **a RowDescription before any DataRow** — plus the columns it names.
 //!
 //! Measured on the published 7.40.9 image before the fix, with literal
@@ -100,6 +98,7 @@ fn pg_connect(addr: &str) -> TcpStream {
 pub(crate) struct Described {
     pub(crate) columns: Vec<String>,
     pub(crate) oids: Vec<u32>,
+    pub(crate) typmods: Vec<i32>,
     pub(crate) rows: Vec<String>,
 }
 
@@ -147,6 +146,7 @@ pub(crate) fn describe_and_run(s: &mut TcpStream, sql: &str, params: &[&str]) ->
     let mut got = Described {
         columns: Vec::new(),
         oids: Vec::new(),
+        typmods: Vec::new(),
         rows: Vec::new(),
     };
     let mut saw_t = false;
@@ -163,12 +163,12 @@ pub(crate) fn describe_and_run(s: &mut TcpStream, sql: &str, params: &[&str]) ->
                         .push(String::from_utf8_lossy(&body[pos..end]).into_owned());
                     // name, table oid (4), attnum (2), then the type oid
                     let t = end + 1 + 6;
-                    got.oids.push(u32::from_be_bytes([
-                        body[t],
-                        body[t + 1],
-                        body[t + 2],
-                        body[t + 3],
-                    ]));
+                    got.oids
+                        .push(u32::from_be_bytes(body[t..t + 4].try_into().unwrap()));
+                    // typlen (2), then the type modifier
+                    let m = t + 6;
+                    got.typmods
+                        .push(i32::from_be_bytes(body[m..m + 4].try_into().unwrap()));
                     pos = end + 1 + 18;
                 }
             }

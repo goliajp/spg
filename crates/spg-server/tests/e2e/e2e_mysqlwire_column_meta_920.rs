@@ -45,7 +45,7 @@ fn parse_def(def: &[u8]) -> Def {
 }
 
 /// Each column's definition in `sql`'s result.
-fn defs(s: &mut TcpStream, sql: &str) -> Vec<Def> {
+pub(crate) fn defs(s: &mut TcpStream, sql: &str) -> Vec<Def> {
     send_query(s, sql);
     let (_, cc) = read_packet(s);
     let (n, _) = read_lenenc(&cc, 0);
