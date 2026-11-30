@@ -2938,12 +2938,10 @@ impl Engine {
         stmt: &SelectStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        // UNION path: clone-strip the head into a bare block (its own
-        // DISTINCT and any inner ORDER BY are dropped by parser rule —
-        // the wrapper SelectStatement carries them), execute, then chain
-        // peers with left-associative dedup semantics.
-        // v7.39 (round 232) — the wrapper's ORDER BY addresses the head's
-        // output columns; a position past their count is PG's 42P10.
+        // UNION path: clone-strip the head into a bare block (its own DISTINCT and any inner ORDER
+        // BY are dropped by parser rule — the wrapper SelectStatement carries them), execute, then
+        // chain peers with left-associative dedup semantics. v7.39 (round 232) — the wrapper's
+        // ORDER BY addresses the head's output columns; a position past their count is PG's 42P10.
         crate::orderby::check_order_by_positions(stmt_ref)?;
         let mut head_unknown = branch_unknown_mask(stmt_ref);
         let head_regcast = branch_regcast_mask(stmt_ref);
@@ -2998,21 +2996,18 @@ impl Engine {
                     set_op_name(*kind)
                 )));
             }
-            // v7.39 (round 232+233) — PG resolves each result column to one
-            // type before it merges anything, and refuses the query when the
-            // two branches have no common type. SPG's unifier
-            // (`unify_union_columns`) is value-driven and deliberately
-            // conservative — "a column where any cell fails to coerce is left
-            // exactly as it was" — so a mismatch produced a column holding
-            // BOTH types (`SELECT a, b FROM t UNION SELECT b, a FROM t` came
-            // back with integers and text interleaved) instead of an error.
+            // v7.39 (round 232+233) — PG resolves each result column to one type before it merges
+            // anything, and refuses the query when the two branches have no common type. SPG's
+            // unifier (`unify_union_columns`) is value-driven and deliberately conservative — "a
+            // column where any cell fails to coerce is left exactly as it was" — so a mismatch
+            // produced a column holding BOTH types (`SELECT a, b FROM t UNION SELECT b, a FROM t`
+            // came back with integers and text interleaved) instead of an error.
             //
-            // The check has to read the branch ASTs, not just their schemas:
-            // SPG has no `Unknown` DataType, so a bare `'a'` literal describes
-            // as TEXT and is indistinguishable from a real text column by
-            // schema alone — yet PG treats the two completely differently
-            // (`SELECT 1 UNION SELECT 'a'` is an input-syntax error on the
-            // literal, `SELECT 1 UNION SELECT 'a'::text` is a type mismatch).
+            // The check has to read the branch ASTs, not just their schemas: SPG has no `Unknown`
+            // DataType, so a bare `'a'` literal describes as TEXT and is indistinguishable from a
+            // real text column by schema alone — yet PG treats the two completely differently
+            // (`SELECT 1 UNION SELECT 'a'` is an input-syntax error on the literal, `SELECT 1 UNION
+            // SELECT 'a'::text` is a type mismatch).
             let peer_unknown = branch_unknown_mask(peer);
             let peer_regcast = branch_regcast_mask(peer);
             for i in 0..columns.len() {
@@ -3033,9 +3028,8 @@ impl Engine {
                             )));
                         }
                     }
-                    // One side is an untyped literal: it takes the other's
-                    // type, without its modifier as the result's is, and
-                    // failing to convert is the error PG reports.
+                    // One side is an untyped literal: it takes the other's type, without its
+                    // modifier as the result's is, and failing to convert is the error PG reports.
                     (true, false) => {
                         let to = crate::describe::sibling_type::for_untyped(pt);
                         coerce_branch_column(&mut rows, i, to, &columns[i].name)?;
@@ -3051,11 +3045,10 @@ impl Engine {
                     (true, true) => {}
                 }
             }
-            // v7.37 D.26 — a UNION result column is nullable when ANY branch is
-            // nullable (PG semantics). Previously the result kept only the head's
-            // nullability, so `VALUES (1),(NULL)` (a UNION-ALL chain seeded by the
-            // non-null `1`) wrongly reported the column NOT NULL, which let
-            // `count(col)`'s NOT-NULL fast-path count the NULL row.
+            // v7.37 D.26 — a UNION result column is nullable when ANY branch is nullable (PG
+            // semantics). Previously the result kept only the head's nullability, so `VALUES
+            // (1),(NULL)` (a UNION-ALL chain seeded by the non-null `1`) wrongly reported the
+            // column NOT NULL, which let `count(col)`'s NOT-NULL fast-path count the NULL row.
             for (i, pc) in peer_cols.iter().enumerate() {
                 if pc.nullable {
                     columns[i].nullable = true;
@@ -10181,6 +10174,7 @@ pub(crate) struct ProjectedItem {
     pub(crate) mysql_fsp: Option<u8>,
     /// A projected MySQL column declared TIMESTAMP rather than DATETIME.
     pub(crate) mysql_declared_timestamp: bool,
+    pub(crate) mysql_binary: Option<spg_storage::MysqlBinary>,
     pub(crate) result_kind: spg_storage::ResultKind,
     /// A PG time column's declared precision (and an interval's fields), which a table made
     /// from the result keeps.
@@ -10225,6 +10219,7 @@ impl ProjectedItem {
         c.collation_name.clone_from(&self.collation_name);
         c.mysql_fsp = self.mysql_fsp;
         c.mysql_declared_timestamp = self.mysql_declared_timestamp;
+        c.mysql_binary = self.mysql_binary;
         c.result_kind = self.result_kind;
         c.time_precision = self.time_precision;
         c.interval_fields = self.interval_fields;
@@ -11444,6 +11439,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: col.record_fields.clone(),
                         mysql_fsp: col.mysql_fsp,
                         mysql_declared_timestamp: col.mysql_declared_timestamp,
+                        mysql_binary: col.mysql_binary,
                         result_kind: col.result_kind,
                         time_precision: col.time_precision,
                         interval_fields: col.interval_fields,
@@ -11491,6 +11487,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: col.record_fields.clone(),
                         mysql_fsp: col.mysql_fsp,
                         mysql_declared_timestamp: col.mysql_declared_timestamp,
+                        mysql_binary: col.mysql_binary,
                         result_kind: col.result_kind,
                         time_precision: col.time_precision,
                         interval_fields: col.interval_fields,
@@ -11536,6 +11533,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: sch.record_fields.clone(),
                         mysql_fsp: sch.mysql_fsp,
                         mysql_declared_timestamp: sch.mysql_declared_timestamp,
+                        mysql_binary: sch.mysql_binary,
                         result_kind: sch.result_kind,
                         time_precision: sch.time_precision,
                         interval_fields: sch.interval_fields,
@@ -11572,6 +11570,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         mysql_declared_timestamp: false,
+                        mysql_binary: None,
                         result_kind: spg_storage::ResultKind::of(expr),
                         time_precision: describe::sibling_type::time_precision(expr, schema_cols),
                         interval_fields: describe::sibling_type::interval_fields(expr, schema_cols),
@@ -11618,6 +11617,7 @@ pub(crate) fn build_projection_hiding_tail(
                         record_fields: user.record_fields,
                         mysql_fsp: crate::eval::expr_mysql_fsp(expr, schema_cols),
                         mysql_declared_timestamp: false,
+                        mysql_binary: None,
                         result_kind: spg_storage::ResultKind::of(expr),
                         time_precision: None,
                         interval_fields: None,

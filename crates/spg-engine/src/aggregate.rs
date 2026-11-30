@@ -702,9 +702,8 @@ fn try_pure_count_star_short_circuit(
         // `COUNT(<literal>)` — the per-row test is "is this literal
         // non-null?" which is constant, so it's COUNT(*) when the literal is non-null.
         [Expr::Literal(lit)] => !matches!(lit, spg_sql::ast::Literal::Null),
-        // `COUNT(<column>)` — same answer as COUNT(*) when the
-        // column is statically declared NOT NULL on the input
-        // schema. Resolve through the alias if one is set.
+        // `COUNT(<column>)` — same answer as COUNT(*) when the column is statically declared NOT
+        // NULL on the input schema. Resolve through the alias if one is set.
         [Expr::Column(c)] => {
             if let Some(q) = c.qualifier.as_deref()
                 && let Some(alias) = table_alias
@@ -733,12 +732,11 @@ fn try_pure_count_star_short_circuit(
     })
 }
 
-/// A GROUP BY name that names an output column groups by the expression
-/// behind it (`GROUP BY d` for `date_trunc('day', ts) AS d`), and an
-/// aggregate key is refused. An INPUT column of that name wins, as in PG:
-/// `SELECT v AS ts … GROUP BY ts` on a table that has a `ts` column
-/// groups by the column, which is why PG then rejects the ungrouped `v` —
-/// so the alias is consulted only when nothing else answers to the name.
+/// A GROUP BY name that names an output column groups by the expression behind it (`GROUP BY d` for
+/// `date_trunc('day', ts) AS d`), and an aggregate key is refused. An INPUT column of that name
+/// wins, as in PG: `SELECT v AS ts … GROUP BY ts` on a table that has a `ts` column groups by the
+/// column, which is why PG then rejects the ungrouped `v` — so the alias is consulted only when
+/// nothing else answers to the name.
 fn resolve_group_by_aliases(
     keys: Vec<Expr>,
     stmt: &SelectStatement,
@@ -797,10 +795,9 @@ pub(crate) fn run(
     // v7.39 (enum order knife) — catalog for enum member-order metadata
     // (spec collection is AST-only). None keeps every ordering textual.
     catalog: Option<&spg_storage::Catalog>,
-    // v7.39 (read01 round 63) — and the engine, so a user function whose body
-    // has its own FROM can run inside an aggregate's argument
-    // (`string_agg(lookup(id), ',')`). The catalog alone is not enough: the body
-    // is a QUERY and has to go through the real executor.
+    // v7.39 (read01 round 63) — and the engine, so a user function whose body has its own FROM can
+    // run inside an aggregate's argument (`string_agg(lookup(id), ',')`). The catalog alone is not
+    // enough: the body is a QUERY and has to go through the real executor.
     engine: Option<&crate::Engine>,
 ) -> Result<AggResult, EvalError> {
     // a test hook before any spill decision; nothing in release
@@ -4084,6 +4081,7 @@ fn build_synth_schema(
                 col.collation = sc.collation;
                 col.mysql_fsp = sc.mysql_fsp;
                 col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
+                col.mysql_binary = sc.mysql_binary;
                 col.result_kind = sc.result_kind;
             }
         } else if let Some(e) = group_exprs.get(i) {
@@ -4105,6 +4103,7 @@ fn build_synth_schema(
         {
             col.mysql_fsp = sc.mysql_fsp;
             col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
+            col.mysql_binary = sc.mysql_binary;
             col.result_kind = spg_storage::ResultKind::Kept;
             col.user_enum_type.clone_from(&sc.user_enum_type);
         }
@@ -4522,6 +4521,7 @@ fn project_groups(
                     col.user_enum_type.clone_from(&sc.user_enum_type);
                     col.mysql_fsp = sc.mysql_fsp;
                     col.mysql_declared_timestamp = sc.mysql_declared_timestamp;
+                    col.mysql_binary = sc.mysql_binary;
                     col.result_kind = sc.result_kind;
                 } else {
                     col.result_kind = spg_storage::ResultKind::of(&rewritten);

@@ -94,9 +94,10 @@ pub(super) fn uncorrelated_literal(
         }
         (None, T::Varchar(n)) if n > 0 => alloc::format!("varchar({n})"),
         (None, T::Timestamp | T::Timestamptz | T::Time | T::TimeTz)
-            if col.time_precision.is_some() =>
+            if col.time_precision.or(col.mysql_fsp).is_some() =>
         {
-            let p = col.time_precision.unwrap_or(6);
+            // MySQL's fractional seconds are its own field
+            let p = col.time_precision.or(col.mysql_fsp).unwrap_or(6);
             let name = match col.ty {
                 T::Timestamp => "timestamp",
                 T::Timestamptz => "timestamptz",

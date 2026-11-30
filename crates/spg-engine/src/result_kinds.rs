@@ -72,7 +72,8 @@ pub(crate) fn apply(mut result: QueryResult, fixes: Option<Vec<Option<Fix>>>) ->
     }
     for (i, column) in columns.iter_mut().enumerate() {
         match fixes.get(i).copied().flatten() {
-            Some(Fix::Set(kind)) => column.result_kind = kind,
+            // a subquery may answer no row, so its column is nullable
+            Some(Fix::Set(kind)) => (column.result_kind, column.nullable) = (kind, true),
             Some(Fix::Regrouped) => column.result_kind = regrouped(column.result_kind),
             None if every => column.result_kind = regrouped(column.result_kind),
             None => {}

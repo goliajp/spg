@@ -1781,12 +1781,10 @@ fn handle_com_query(
 
 // ---- COM_STMT_PREPARE / EXECUTE ----------------------------
 
-/// r1067 (7.38 S5.2) — MySQL prepared statements use bare `?`
-/// placeholders; the engine's lexer reads a bare `?` as PG's jsonb
-/// key-exists operator, so `WHERE id=?` failed COM_STMT_PREPARE with
-/// a syntax error (sysbench's very first statement). Rewrite `?` to
-/// `$1..$n` at the wire boundary — quote-, backtick-, and comment-
-/// aware — so the engine sees its own placeholder spelling. Dialect
+/// r1067 (7.38 S5.2) — MySQL prepared statements use bare `?` placeholders; the engine's lexer
+/// reads a bare `?` as PG's jsonb key-exists operator, so `WHERE id=?` failed COM_STMT_PREPARE with
+/// a syntax error (sysbench's very first statement). Rewrite `?` to `$1..$n` at the wire boundary —
+/// quote-, backtick-, and comment- aware — so the engine sees its own placeholder spelling. Dialect
 /// adaptation lives HERE, not in the shared parser.
 fn rewrite_question_placeholders(sql: &str) -> String {
     let b = sql.as_bytes();
@@ -1912,9 +1910,8 @@ fn handle_com_stmt_prepare(
     // ---- parameter definitions ----
     if param_count > 0 {
         for _ in 0..param_count {
-            // no per-parameter type is known: a generic VAR_STRING keeps the
-            // bind wire-correct, and EXECUTE reads the type byte sent
-            // a prepared-statement placeholder declares nothing
+            // no per-parameter type is known: a generic VAR_STRING keeps the bind wire-correct, and
+            // EXECUTE reads the type byte sent a prepared-statement placeholder declares nothing
             let placeholder = ColumnSchema::new("?", DataType::Text, true);
             let buf = encode_column_def_41(&placeholder);
             write_packet(stream, seq, &buf)?;
@@ -1982,9 +1979,8 @@ fn handle_com_stmt_execute(
 
     // Parse parameters per the binary protocol.
     let parse_res = parse_execute_params(&mut entry, &payload[9..]);
-    // r1067 — persist the cached types into the ROSTER entry (the
-    // local `entry` is a per-execute clone): the next EXECUTE with
-    // flag 0 must find them.
+    // r1067 — persist the cached types into the ROSTER entry (the local `entry` is a per-execute
+    // clone): the next EXECUTE with flag 0 must find them.
     if let Some(orig) = prepared.by_id.get_mut(&stmt_id) {
         orig.last_param_types = entry.last_param_types.clone();
     }
@@ -2045,8 +2041,7 @@ fn handle_com_stmt_execute(
                     .ok()
                     .map(|()| bind.to_string())
             };
-            // See the COM_QUERY path: the insert id is read under the
-            // guard that ran the statement.
+            // See the COM_QUERY path: the insert id is read under the guard that ran the statement.
             // 9.1.0 — with the PREPARE's own text, so the statement
             // reaches `spg_stat_query` and the slow-query log the way a
             // simple-query one does.
@@ -2666,7 +2661,12 @@ fn encode_column_def_41(c: &ColumnSchema) -> Vec<u8> {
     // NOT_NULL, BLOB and BINARY, as MySQL 9.7 sets them
     let flags: u16 = u16::from(!c.nullable)
         | if matches!(c.ty, DataType::Bytes) {
-            0x10 | 0x80
+            // a BINARY(n) or VARBINARY(n) is bytes, not a BLOB
+            if c.mysql_binary.is_some() {
+                0x80
+            } else {
+                0x10 | 0x80
+            }
         } else {
             0
         }

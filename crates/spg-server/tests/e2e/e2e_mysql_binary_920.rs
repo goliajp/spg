@@ -7,6 +7,11 @@
 //! A `CHAR(n)` reads without its padding, as MySQL reads it: SPG answered
 //! `concat(c, 'z')` with `y  z` where MySQL answers `yz`, and so through a
 //! subquery, a grouping and `max`.
+//!
+//! The column definitions are MySQL's: a CHAR is MySQL's STRING, a
+//! BINARY(n) or VARBINARY(n) a STRING or VAR_STRING of n bytes flagged
+//! BINARY but not BLOB, and a scalar subquery of a DATETIME(3) keeps its
+//! digits and may be NULL.
 
 use crate::e2e_mysqlwire_query::{auth_open_mode, err_of, exec_ok, query_rows, spawn};
 
@@ -237,4 +242,45 @@ fn a_char_reads_without_its_padding() {
     ] {
         assert_eq!(rows(&mut s, sql), want, "{sql}");
     }
+}
+
+#[test]
+fn a_column_definition_is_mysql_s() {
+    use crate::e2e_mysqlwire_column_meta_920::defs;
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    exec_ok(
+        &mut s,
+        "create table cd (c char(3), vb varbinary(4), bn binary(3), dt datetime(3))",
+    );
+    exec_ok(
+        &mut s,
+        "insert into cd values ('y', 'vv', 'b', '2024-01-02 03:04:05.123')",
+    );
+    // type, length, flags and decimals, as MySQL 9.7 answers them
+    let def = |s: &mut _, sql: &str| -> Vec<(u8, u32, u16, u8)> {
+        defs(s, sql)
+            .into_iter()
+            .map(|d| (d.3, d.2, d.4, d.5))
+            .collect()
+    };
+    let (binary, not_null) = (0x80, 0x01);
+    let want = [(0xfe, 12, 0, 0), (0xfd, 4, binary, 0), (0xfe, 3, binary, 0)];
+    assert_eq!(def(&mut s, "select c, vb, bn from cd"), want);
+    let type_len = |s: &mut _, sql: &str| -> Vec<(u8, u32)> {
+        def(s, sql).into_iter().map(|d| (d.0, d.1)).collect()
+    };
+    for sql in [
+        "select * from cd",
+        "select cd.* from cd",
+        "select vb, count(*) from cd group by vb",
+    ] {
+        let got = type_len(&mut s, sql);
+        assert!(got.contains(&(0xfd, 4)), "{sql}: {got:?}");
+    }
+    let extremes = "select max(vb), min(bn) from cd";
+    assert_eq!(type_len(&mut s, extremes), [(0xfd, 4), (0xfe, 3)]);
+    let got = def(&mut s, "select (select dt from cd) a, (select c from cd) b");
+    assert_eq!((got[0].0, got[0].1, got[0].3), (0x0c, 23, 3));
+    assert_eq!(got[1].2 & not_null, 0, "a subquery may be NULL");
 }

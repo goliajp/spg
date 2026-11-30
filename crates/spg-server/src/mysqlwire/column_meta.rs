@@ -15,14 +15,20 @@ pub(super) fn wire_type(c: &ColumnSchema) -> DataType {
 }
 
 /// A column's MySQL type, which a timestamp column's declaration decides:
-/// DATETIME (`now()` too), or TIMESTAMP for one declared so; and TIME.
+/// DATETIME (`now()` too), or TIMESTAMP for one declared so; and TIME, and
+/// BINARY(n) / VARBINARY(n) MySQL's STRING / VAR_STRING of bytes.
 pub(super) fn mysql_column_type(c: &ColumnSchema) -> u8 {
     if c.result_kind == ResultKind::NullLiteral {
         return 0x06;
     }
+    if let Some(b) = c.mysql_binary {
+        return if b.fixed { 0xfe } else { 0xfd };
+    }
     match wire_type(c) {
         DataType::Timestamp | DataType::Timestamptz if !c.mysql_declared_timestamp => 0x0c,
         DataType::Time => 0x0b,
+        // CHAR is MySQL's STRING, VARCHAR its VAR_STRING
+        DataType::Char(_) => 0xfe,
         ty => mysql_field_type(ty),
     }
 }
@@ -36,6 +42,9 @@ pub(super) fn mysql_column_length(c: &ColumnSchema) -> u32 {
         .map_or(0, |f| u32::from(f) + 1);
     if c.result_kind == ResultKind::NullLiteral {
         return 0;
+    }
+    if let Some(b) = c.mysql_binary {
+        return b.len;
     }
     match c.ty {
         DataType::Timestamp | DataType::Timestamptz => 19 + fraction,
