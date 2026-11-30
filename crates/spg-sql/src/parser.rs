@@ -8042,13 +8042,12 @@ impl Parser {
     /// v4.4 `DELETE FROM <table> [WHERE cond]`. Caller already consumed the leading `DELETE` ident.
     fn parse_delete_after_keyword(&mut self) -> Result<Statement, ParseError> {
         let mysql_ignore = self.mysql_dml_modifiers(&["low_priority", "quick", "ignore"]);
-        // v7.39 (round 421) — MySQL's multi-table DELETE names its target(s)
-        // BEFORE the FROM: `DELETE a FROM a JOIN b ON …`. (`DELETE FROM a
-        // USING a, b WHERE …` — the third MySQL spelling — needs no special
-        // parse here; it reaches the existing USING path with the target
-        // repeated in the list, which the source-list peel below handles.)
-        // More than one name is a multi-TARGET delete, which SPG does not
-        // model; it is refused rather than half-applied.
+        // v7.39 (round 421) — MySQL's multi-table DELETE names its target(s) BEFORE the FROM:
+        // `DELETE a FROM a JOIN b ON …`. (`DELETE FROM a USING a, b WHERE …` — the third MySQL
+        // spelling — needs no special parse here; it reaches the existing USING path with the
+        // target repeated in the list, which the source-list peel below handles.) More than one
+        // name is a multi-TARGET delete, which SPG does not model; it is refused rather than
+        // half-applied.
         let mysql_pre_target: Option<String> =
             if self.mysql_dialect && !matches!(self.peek(), Token::From) {
                 let first = self.expect_ident_like()?;
@@ -8120,9 +8119,8 @@ impl Parser {
         } else {
             None
         };
-        // The pre-FROM target must be the table the FROM names (or its
-        // alias) — `DELETE b FROM a JOIN b …` would delete from a table that
-        // is not the scan target.
+        // The pre-FROM target must be the table the FROM names (or its alias) — `DELETE b FROM a
+        // JOIN b …` would delete from a table that is not the scan target.
         if let Some(t) = &mysql_pre_target {
             let names_target = t.eq_ignore_ascii_case(&table)
                 || alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(t));
@@ -8139,10 +8137,9 @@ impl Parser {
         } else if matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("using")) {
             self.advance();
             let mut fc = self.parse_from_clause()?;
-            // v7.39 (round 421) — MySQL's `DELETE FROM a USING a, b WHERE …`
-            // repeats the TARGET as the first USING entry (PG's spelling
-            // lists only the extra sources). Peel it so the source subquery
-            // does not re-scan — and shadow — the target table.
+            // v7.39 (round 421) — MySQL's `DELETE FROM a USING a, b WHERE …` repeats the TARGET as
+            // the first USING entry (PG's spelling lists only the extra sources). Peel it so the
+            // source subquery does not re-scan — and shadow — the target table.
             let primary_is_target =
                 fc.primary.name.eq_ignore_ascii_case(&table) && fc.primary.alias.is_none();
             if self.mysql_dialect && primary_is_target && !fc.joins.is_empty() {
@@ -8233,9 +8230,8 @@ impl Parser {
                     }
                 }
             }
-            // A LEFT join deletes the target rows the WHERE selects, reading
-            // source columns through the correlated subquery (NULL when
-            // unmatched); no EXISTS row filter.
+            // A LEFT join deletes the target rows the WHERE selects, reading source columns through
+            // the correlated subquery (NULL when unmatched); no EXISTS row filter.
             if mysql_outer {
                 let mut outer = where_;
                 if let Some(w) = outer.as_mut() {
@@ -8287,9 +8283,8 @@ impl Parser {
         }))
     }
 
-    /// `MERGE INTO <target> [[AS] alias] USING <source> [alias] ON <expr>
-    /// WHEN [NOT] MATCHED [AND <expr>] THEN <action> …` after `MERGE`; the
-    /// clauses are tried in the order written.
+    /// `MERGE INTO <target> [[AS] alias] USING <source> [alias] ON <expr> WHEN [NOT] MATCHED [AND
+    /// <expr>] THEN <action> …` after `MERGE`; the clauses are tried in the order written.
     fn parse_merge_after_keyword(&mut self) -> Result<Statement, ParseError> {
         // INTO
         let is_into_kw = matches!(self.peek(), Token::Into)
@@ -8325,9 +8320,8 @@ impl Parser {
         // <table> [alias]`; since PG 16 a subquery needs no alias.
         let (source, source_select) = if matches!(self.peek(), Token::LParen) {
             self.advance(); // (
-            // v7.39 (round 768, F31-D5) — `USING (VALUES …)`: the same
-            // constant-SELECT lowering the derived-table parser uses
-            // (PG deletes through this form; it was a parse error).
+            // v7.39 (round 768, F31-D5) — `USING (VALUES …)`: the same constant-SELECT lowering the
+            // derived-table parser uses (PG deletes through this form; it was a parse error).
             let inner = if matches!(self.peek(), Token::Values) {
                 self.advance(); // VALUES
                 Statement::Select(self.parse_values_rows_body()?)
@@ -8645,10 +8639,9 @@ impl Parser {
         }))
     }
 
-    /// v7.9.4 — parse the optional trailing `RETURNING <projection>`
-    /// clause on INSERT / UPDATE / DELETE. Same projection grammar
-    /// as SELECT, so `RETURNING *`, `RETURNING col`,
-    /// `RETURNING expr AS alias`, and `RETURNING a, b, c` all work.
+    /// v7.9.4 — parse the optional trailing `RETURNING <projection>` clause on INSERT / UPDATE /
+    /// DELETE. Same projection grammar as SELECT, so `RETURNING *`, `RETURNING col`, `RETURNING
+    /// expr AS alias`, and `RETURNING a, b, c` all work.
     fn parse_optional_returning(
         &mut self,
     ) -> Result<Option<Vec<crate::ast::SelectItem>>, ParseError> {
@@ -8670,11 +8663,10 @@ impl Parser {
     /// ALTER INDEX <name> REBUILD [WITH (encoding = <enc>)]
     /// ```
     fn parse_alter_after_keyword(&mut self) -> Result<Statement, ParseError> {
-        // ALTER INDEX <name> ... | ALTER TABLE <name> SET hot_tier_bytes = <n>
-        // v7.14.0 — `ALTER TABLE ONLY` modifier (PG partition-
-        // exclusion) is accepted by stripping the `ONLY` keyword before the table parse.
-        // v7.14.0 — `ALTER SEQUENCE / ALTER VIEW / ALTER OWNER`
-        // and the long PG-dump tail are accepted as no-ops.
+        // ALTER INDEX <name> ... | ALTER TABLE <name> SET hot_tier_bytes = <n> v7.14.0 — `ALTER
+        // TABLE ONLY` modifier (PG partition- exclusion) is accepted by stripping the `ONLY`
+        // keyword before the table parse. v7.14.0 — `ALTER SEQUENCE / ALTER VIEW / ALTER OWNER` and
+        // the long PG-dump tail are accepted as no-ops.
         match self.advance() {
             Token::Index => {}
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("index") => {}
@@ -8807,18 +8799,14 @@ impl Parser {
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("domain") => {
                 return self.parse_alter_domain_after_keyword();
             }
-            // v7.39 (round 547) — `ALTER ROLE|USER <r> [IN DATABASE <d>]
-            // SET|RESET …` and `ALTER DATABASE <d> SET|RESET …`. These
-            // used to fall into the pg_dump no-op tail below, so a DBA
-            // setting a per-role default was told it worked and nothing
-            // happened. Intercepted here, BEFORE that tail.
-            // v7.39 (round 695) — `ALTER SYSTEM SET <name> = …` / `RESET
-            // <name>` / `RESET ALL`. Same reason the ROLE / DATABASE
-            // interception below exists: swallowed with the no-op tail, an
-            // unknown parameter name was ACCEPTED where PG18 answers
-            // `unrecognized configuration parameter`. SPG applies nothing
-            // either way — there is no postgresql.auto.conf — but it now
-            // says so about a name it does not know.
+            // v7.39 (round 547) — `ALTER ROLE|USER <r> [IN DATABASE <d>] SET|RESET …` and `ALTER
+            // DATABASE <d> SET|RESET …`. These used to fall into the pg_dump no-op tail below, so a
+            // DBA setting a per-role default was told it worked and nothing happened. Intercepted
+            // here, BEFORE that tail. v7.39 (round 695) — `ALTER SYSTEM SET <name> = …` / `RESET
+            // <name>` / `RESET ALL`. Same reason the ROLE / DATABASE interception below exists:
+            // swallowed with the no-op tail, an unknown parameter name was ACCEPTED where PG18
+            // answers `unrecognized configuration parameter`. SPG applies nothing either way —
+            // there is no postgresql.auto.conf — but it now says so about a name it does not know.
             Token::Ident(s) | Token::QuotedIdent(s) if s.eq_ignore_ascii_case("system") => {
                 // NOTE: the scrutinee is `self.advance()`, so SYSTEM is
                 // already consumed here. An extra advance eats the SET and
@@ -9778,6 +9766,16 @@ impl Parser {
                     // unambiguous. `KEY` is a plain ident, and PG allows a
                     // column literally named "key", so only read it as the
                     // keyword when a name follows it.
+                    // MySQL's `DROP PRIMARY KEY`
+                    Token::Ident(s)
+                        if self.mysql_dialect
+                            && s.eq_ignore_ascii_case("primary")
+                            && matches!(self.tokens.get(self.pos + 1), Some(Token::Ident(k)) if k.eq_ignore_ascii_case("key")) =>
+                    {
+                        self.advance();
+                        self.advance();
+                        return Ok(alloc::vec![crate::ast::AlterTableTarget::DropPrimaryKey]);
+                    }
                     Token::Index => {
                         self.advance();
                         "index"

@@ -147,6 +147,45 @@ impl Engine {
         self.add_mysql_key(table, (&name, columns, prefixes, &[]), true)
     }
 
+    /// MySQL's `DROP PRIMARY KEY`: the primary-key constraint, or the index a
+    /// prefixed one is; with neither, `index "PRIMARY" does not exist`,
+    /// which reads as MySQL's 1091 `Can't DROP 'PRIMARY'`. Its columns stay
+    /// NOT NULL.
+    pub(super) fn alter_drop_primary_key(&mut self, table: &str) -> Result<(), EngineError> {
+        let t = self.active_catalog().get(table).ok_or_else(|| {
+            EngineError::Storage(spg_storage::StorageError::TableNotFound { name: table.into() })
+        })?;
+        let rel = spg_sql::namespace::relname(table);
+        // an AUTO_INCREMENT column must stay a key's first column, as MySQL requires
+        let keyed_elsewhere = |pos: usize| {
+            (t.schema().uniqueness_constraints.iter())
+                .any(|uc| !uc.is_primary_key && uc.columns.first() == Some(&pos))
+                || (t.indices().iter()).any(|i| {
+                    i.column_position == pos
+                        && !i.constraint_backing
+                        && !i.constraint_internal
+                        && spg_sql::namespace::bare_of(&i.name) != "PRIMARY"
+                })
+        };
+        let auto = t.schema().columns.iter().position(|c| c.auto_increment);
+        if auto.is_some_and(|pos| !keyed_elsewhere(pos)) {
+            return Err(EngineError::Unsupported(String::from(
+                "Incorrect table definition; there can be only one auto column and it must be defined as a key",
+            )));
+        }
+        let constraint = (t.schema().uniqueness_constraints.iter()).find(|uc| uc.is_primary_key);
+        if let Some(uc) = constraint {
+            let name = (uc.name.clone())
+                .unwrap_or_else(|| crate::system_catalog::pg_unique_conname(t, uc, rel));
+            return self.alter_drop_foreign_key(table, name, false);
+        }
+        let index = (t.indices().iter())
+            .find(|i| i.is_unique && spg_sql::namespace::bare_of(&i.name) == "PRIMARY");
+        let name = index.map_or_else(|| String::from("PRIMARY"), |i| i.name.clone());
+        self.exec_drop_index(name, false, Some(String::from(table)))
+            .map(|_| ())
+    }
+
     /// Builds each prefixed UNIQUE key of a table just created.
     pub(super) fn install_prefixed_uniques(
         &mut self,

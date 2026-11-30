@@ -11,6 +11,11 @@
 //! column); SPG refused it as a syntax error. A NULL into a NOT NULL column
 //! is `Column 'a' cannot be null`, and NOT NULL over a column holding one
 //! 1138 `Invalid use of NULL value`, where SPG spoke PostgreSQL's words.
+//!
+//! `ALTER TABLE t DROP PRIMARY KEY` drops the key and its index, keeps the
+//! columns NOT NULL, refuses (1075) when an AUTO_INCREMENT column has no
+//! other key, and is 1091 on a table with none; SPG refused it as a syntax
+//! error.
 
 use crate::e2e_mysqlwire_query::{auth_open_mode, err_of, exec_ok, query_rows, spawn};
 
@@ -128,5 +133,53 @@ fn a_prefixed_primary_key_keys_its_prefix() {
     assert_eq!(
         err_of(&mut s, "alter table n add primary key (a(2))"),
         invalid
+    );
+}
+
+#[test]
+fn drop_primary_key_drops_it_as_mysql_does() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    for sql in [
+        "create table a (id int primary key, v int)",
+        "insert into a values (1, 1)",
+        "alter table a drop primary key",
+        "insert into a values (1, 2)",
+        "create table p (a varchar(10), primary key (a(4)))",
+        "alter table p drop primary key",
+        "create table c (a int, b int, primary key (a, b))",
+        "alter table c drop primary key, add primary key (b)",
+        "create table s (id int not null auto_increment primary key)",
+        // another key on the AUTO_INCREMENT column lets the primary one go
+        "create table s2 (id int not null auto_increment, primary key (id), key (id))",
+        "alter table s2 drop primary key",
+        "create table n (x int)",
+    ] {
+        exec_ok(&mut s, sql);
+    }
+    let ddl = |s: &mut _, t: &str| {
+        query_rows(s, &format!("show create table {t}"))[0][1]
+            .clone()
+            .unwrap()
+    };
+    let tail = "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci";
+    assert_eq!(
+        ddl(&mut s, "a"),
+        format!("CREATE TABLE `a` (\n  `id` int NOT NULL,\n  `v` int DEFAULT NULL{tail}")
+    );
+    assert_eq!(
+        ddl(&mut s, "p"),
+        format!("CREATE TABLE `p` (\n  `a` varchar(10) NOT NULL{tail}")
+    );
+    assert!(ddl(&mut s, "c").ends_with(&format!("NOT NULL,\n  PRIMARY KEY (`b`){tail}")));
+    let auto = "Incorrect table definition; there can be only one auto column and it must be defined as a key";
+    assert_eq!(
+        err_of(&mut s, "alter table s drop primary key"),
+        (1075, "42000".into(), auto.into())
+    );
+    let none = "Can't DROP 'PRIMARY'; check that column/key exists";
+    assert_eq!(
+        err_of(&mut s, "alter table n drop primary key"),
+        (1091, "42000".into(), none.into())
     );
 }

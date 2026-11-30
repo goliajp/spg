@@ -2,6 +2,10 @@
 //! FK-only to FK / PK / UNIQUE / CHECK. PG dumps emit
 //! `DROP CONSTRAINT t_pkey` for table reshapes; SPG used to
 //! reject those because the dispatcher only knew about FKs.
+//!
+//! A dropped PRIMARY KEY or UNIQUE takes its index with it, as on
+//! PostgreSQL; SPG left `t_pkey` (and a composite key's probe index) in
+//! pg_indexes.
 
 use spg_engine::{Engine, EngineError};
 
@@ -65,4 +69,60 @@ fn drop_constraint_unknown_without_if_exists_errors() {
         EngineError::Unsupported(ref s)
             if s.contains("constraint \"nope\" of relation \"t\" does not exist")
     ));
+}
+
+#[test]
+fn a_dropped_key_takes_its_index() {
+    use spg_engine::QueryResult;
+    let mut e = Engine::new();
+    let indexes = |e: &mut Engine, t: &str| -> usize {
+        let sql = format!("SELECT indexname FROM pg_indexes WHERE tablename = '{t}'");
+        match e.execute(&sql).unwrap() {
+            QueryResult::Rows { rows, .. } => rows.len(),
+            other => panic!("{other:?}"),
+        }
+    };
+    for (create, drop, table) in [
+        (
+            "CREATE TABLE a (id int PRIMARY KEY)",
+            "ALTER TABLE a DROP CONSTRAINT a_pkey",
+            "a",
+        ),
+        (
+            "CREATE TABLE c (x int, y int, PRIMARY KEY (x, y))",
+            "ALTER TABLE c DROP CONSTRAINT c_pkey",
+            "c",
+        ),
+        (
+            "CREATE TABLE u (x int UNIQUE)",
+            "ALTER TABLE u DROP CONSTRAINT u_x_key",
+            "u",
+        ),
+        (
+            "CREATE TABLE n (x int, CONSTRAINT nx UNIQUE (x))",
+            "ALTER TABLE n DROP CONSTRAINT nx",
+            "n",
+        ),
+    ] {
+        e.execute(create).unwrap();
+        assert!(indexes(&mut e, table) > 0, "{create}");
+        e.execute(drop).unwrap();
+        assert_eq!(indexes(&mut e, table), 0, "{drop}");
+    }
+    // a second constraint over the same column keeps its own index and its rule
+    for sql in [
+        "CREATE TABLE d (x int)",
+        "ALTER TABLE d ADD CONSTRAINT dx UNIQUE (x)",
+        "ALTER TABLE d ADD CONSTRAINT dy UNIQUE (x)",
+        "ALTER TABLE d DROP CONSTRAINT dx",
+        "INSERT INTO d VALUES (1)",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    assert_eq!(indexes(&mut e, "d"), 1);
+    let err = e
+        .execute("INSERT INTO d VALUES (1)")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("\"dy\""), "{err}");
 }

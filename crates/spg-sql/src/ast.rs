@@ -1546,6 +1546,8 @@ pub enum AlterTableTarget {
     /// v7.39 (round 431) — MySQL's `ALTER TABLE t DROP {INDEX|KEY} name`, the counterpart of `ADD
     /// INDEX`. Lowers to the same catalog action as the standalone `DROP INDEX` statement.
     DropIndex { name: String, if_exists: bool },
+    /// MySQL's `ALTER TABLE t DROP PRIMARY KEY`, whatever the key is named.
+    DropPrimaryKey,
     /// v7.13.0 — `ALTER TABLE t ADD [COLUMN] [IF NOT EXISTS] <col> <type> [DEFAULT <expr>] [NOT
     /// NULL]`. mailrs round-5 G1 (20 migrate-*.sql hits). Engine appends the column to the schema
     /// and back-fills every existing row with the DEFAULT (or NULL when no DEFAULT and the column
@@ -3268,12 +3270,11 @@ pub struct UpdateStatement {
     /// struct in place overflows the parser's nesting stack.
     pub from_sources: Option<alloc::boxed::Box<UpdateFromSources>>,
     pub where_: Option<Expr>,
-    /// v7.39 (round 413) — MySQL's `UPDATE … [ORDER BY … [LIMIT n]]`:
-    /// mutate the first `limit` rows in the given order. PG has no such
-    /// clause; the parser accepts it only under the MySQL dialect. Boxed
-    /// so a PG UPDATE (the common case) grows this struct by ONE pointer,
-    /// not `Vec<OrderBy> + Option<u32>` — a naked add tipped the parser's
-    /// 512 KiB nesting stack under a full workspace test (round 305 kin).
+    /// v7.39 (round 413) — MySQL's `UPDATE … [ORDER BY … [LIMIT n]]`: mutate the first `limit` rows
+    /// in the given order. PG has no such clause; the parser accepts it only under the MySQL
+    /// dialect. Boxed so a PG UPDATE (the common case) grows this struct by ONE pointer, not
+    /// `Vec<OrderBy> + Option<u32>` — a naked add tipped the parser's 512 KiB nesting stack under a
+    /// full workspace test (round 305 kin).
     pub order_limit: Option<alloc::boxed::Box<DmlOrderLimit>>,
     /// v7.9.4 — `RETURNING <projection>`. None = no RETURNING
     /// clause (legacy CommandComplete path). Some = engine
@@ -3313,17 +3314,15 @@ pub struct DeleteStatement {
     pub mysql_ignore: bool,
 }
 
-/// v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ MERGE statement.
-/// One WHEN clause fires per source row depending on whether the
-/// `on` condition matched any target row(s); the executor walks
-/// `clauses` in declaration order and fires the first whose
-/// `matched` kind and optional `condition` are both satisfied.
+/// v7.17.0 Phase 3.P0-42 — SQL:2003 / PG 15+ MERGE statement. One WHEN clause fires per source row
+/// depending on whether the `on` condition matched any target row(s); the executor walks `clauses`
+/// in declaration order and fires the first whose `matched` kind and optional `condition` are both
+/// satisfied.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergeStatement {
-    /// v7.39 (read01 round 149) — leading `WITH <cte> [, …]` (PG 15 allows
-    /// a WITH clause on MERGE; `WITH RECURSIVE` is rejected at parse, as
-    /// in PG). Each CTE materialises before the merge runs and its alias
-    /// resolves as a source relation.
+    /// v7.39 (read01 round 149) — leading `WITH <cte> [, …]` (PG 15 allows a WITH clause on MERGE;
+    /// `WITH RECURSIVE` is rejected at parse, as in PG). Each CTE materialises before the merge
+    /// runs and its alias resolves as a source relation.
     pub ctes: Vec<Cte>,
     pub target: String,
     pub target_alias: Option<String>,
@@ -7766,6 +7765,7 @@ fn fmt_alter_target(f: &mut fmt::Formatter<'_>, t: &AlterTableTarget) -> fmt::Re
             }
             write!(f, "{}", quote_ident(name))
         }
+        AlterTableTarget::DropPrimaryKey => f.write_str("DROP PRIMARY KEY"),
         AlterTableTarget::DropIndex { name, if_exists } => {
             f.write_str("DROP INDEX ")?;
             if *if_exists {

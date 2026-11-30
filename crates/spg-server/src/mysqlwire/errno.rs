@@ -19,6 +19,12 @@ const SENTENCES: &[(&str, u16, &str)] = &[
     ("Incorrect prefix key;", 1089, "HY000"),
     ("BLOB/TEXT column '", 1170, "42000"),
     ("You cannot use the alias '", 3594, "HY000"),
+    // DROP PRIMARY KEY under an AUTO_INCREMENT column no other key covers
+    (
+        "Incorrect table definition; there can be only one auto column",
+        1075,
+        "42000",
+    ),
 ];
 
 pub(super) fn of_sentence(msg: &str) -> Option<(u16, &'static str)> {

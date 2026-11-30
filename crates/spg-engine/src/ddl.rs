@@ -15,6 +15,7 @@ pub(crate) mod collations;
 mod column_statistics;
 mod column_stats;
 pub(crate) mod column_storage;
+mod constraint_indexes;
 mod constraint_names;
 pub(crate) mod conversions;
 mod create_keys;
@@ -379,6 +380,7 @@ impl Engine {
             T::DropIndex { name, if_exists } => self
                 .exec_drop_index(name, if_exists, Some(tbl.to_string()))
                 .map(|_| ()),
+            T::DropPrimaryKey => self.alter_drop_primary_key(tbl),
             T::AddColumn {
                 column,
                 if_not_exists,
@@ -1228,10 +1230,8 @@ impl Engine {
         // have none and take the synthesised-name lookups below
         {
             let ucs = &mut table.schema_mut().uniqueness_constraints;
-            let before = ucs.len();
-            ucs.retain(|u| u.name.as_deref() != Some(name.as_str()));
-            if ucs.len() != before {
-                return Ok(());
+            if let Some(at) = ucs.iter().position(|u| u.name.as_ref() == Some(&name)) {
+                return self.drop_unique_at(tbl, at);
             }
             let checks = &mut table.schema_mut().checks;
             let before = checks.len();
@@ -1252,8 +1252,7 @@ impl Engine {
             uc.name.is_none() && crate::system_catalog::pg_unique_conname(table, uc, tbl) == name
         });
         if let Some(idx) = uc_hit {
-            table.schema_mut().uniqueness_constraints.remove(idx);
-            return Ok(());
+            return self.drop_unique_at(tbl, idx);
         }
         // 3) CHECK constraints by their synthesised name.
         let check_names =
