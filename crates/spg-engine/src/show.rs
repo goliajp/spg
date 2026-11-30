@@ -81,73 +81,30 @@ impl Engine {
             })
             .collect();
         let mut body = cols.join(",\n");
-        // a prefixed PRIMARY KEY is the unique index MySQL names PRIMARY
-        let primary = (t.indices().iter())
-            .find(|i| i.is_unique && spg_sql::namespace::bare_of(&i.name) == "PRIMARY");
-        if let Some(idx) = primary {
-            body.push_str(&alloc::format!(",\n  PRIMARY KEY ({})", key_parts(t, idx)));
-        }
-        // PRIMARY KEY, then the UNIQUE KEYs, as MySQL prints them
-        let mut keys: Vec<_> = t.schema().uniqueness_constraints.iter().collect();
-        keys.sort_by_key(|uc| !uc.is_primary_key);
-        for uc in keys {
-            let col_names: Vec<String> = uc
-                .columns
-                .iter()
-                .map(|&p| {
-                    t.schema().columns.get(p).map_or_else(
-                        || alloc::format!("col{p}"),
-                        |c| alloc::format!("`{}`", c.name),
-                    )
-                })
-                .collect();
-            // a KEY's column list has no space after the comma, a FOREIGN
-            // KEY's does; a UNIQUE KEY carries its name (MySQL 9.7.2)
-            body.push_str(",\n  ");
-            if uc.is_primary_key {
-                body.push_str(&alloc::format!("PRIMARY KEY ({})", col_names.join(",")));
+        // the keys in SHOW INDEX's order, which is MySQL's here too; a prefixed PRIMARY KEY is
+        // the unique index MySQL names PRIMARY
+        for key in key_order::shown_order(self.active_catalog(), t) {
+            let stored = t.indices().iter().find(|i| i.name == key.key_name);
+            let parts = stored.map_or_else(
+                || {
+                    let cols = key.columns.iter().map(|&p| {
+                        t.schema().columns.get(p).map_or_else(
+                            || alloc::format!("col{p}"),
+                            |c| alloc::format!("`{}`", c.name),
+                        )
+                    });
+                    cols.collect::<Vec<_>>().join(",")
+                },
+                |i| key_parts(t, i),
+            );
+            let name = crate::system_catalog::mysql_index_name(&key);
+            // a KEY's column list has no space after the comma, a FOREIGN KEY's does
+            body.push_str(&if name == "PRIMARY" {
+                alloc::format!(",\n  PRIMARY KEY ({parts})")
             } else {
-                let n = uc
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| crate::system_catalog::pg_unique_conname(t, uc, name));
-                body.push_str(&alloc::format!(
-                    "UNIQUE KEY `{n}` ({})",
-                    col_names.join(",")
-                ));
-            }
-        }
-        // the indexes: the unique ones, then the rest
-        for unique_pass in [true, false] {
-            for idx in t.indices() {
-                if idx.is_unique != unique_pass {
-                    continue;
-                }
-                // an index backing a declared key, by its whole column list, was
-                // printed by the loop above
-                let positions: Vec<usize> = core::iter::once(idx.column_position)
-                    .chain(idx.extra_column_positions.iter().copied())
-                    .collect();
-                // Exactly `catalog_indexes`'s rule: SPG's own probe index for a constraint's
-                // non-leading columns is nobody's declared index, and a constraint's backing index
-                // has already been printed above — but only when its columns ARE the constraint's.
-                // `constraint_backing` alone is not that claim; it only says the lookup is worth
-                // doing.
-                let backs_constraint = idx.constraint_internal
-                    || (idx.constraint_backing
-                        && t.schema()
-                            .uniqueness_constraints
-                            .iter()
-                            .any(|uc| uc.columns == positions));
-                if backs_constraint || primary.is_some_and(|p| core::ptr::eq(p, idx)) {
-                    continue;
-                }
-                let kw = if idx.is_unique { "UNIQUE KEY" } else { "KEY" };
-                let col = key_parts(t, idx);
-                body.push_str(",\n  ");
-                let name = spg_sql::namespace::bare_of(&idx.name);
-                body.push_str(&alloc::format!("{kw} `{name}` ({col})"));
-            }
+                let kw = if key.is_unique { "UNIQUE KEY" } else { "KEY" };
+                alloc::format!(",\n  {kw} `{name}` ({parts})")
+            });
         }
         // Foreign keys. MySQL 9.7 always names the constraint here (`<table>_ibfk_<n>` when it was
         // given no name) and writes its actions

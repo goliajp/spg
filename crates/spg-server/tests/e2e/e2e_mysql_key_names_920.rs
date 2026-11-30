@@ -284,4 +284,23 @@ fn like_copies_every_key() {
         exec_ok(&mut s, sql);
     }
     assert_eq!(order(&mut s, "x2"), "PRIMARY,b,ux,a,a_2,c,kx");
+    // SHOW CREATE TABLE lists them in the same order
+    assert_eq!(created_order(&mut s, "x"), "PRIMARY,b,a,ux,a_2,c,kx");
+    assert_eq!(created_order(&mut s, "x2"), order(&mut s, "x2"));
+}
+
+fn created_order(s: &mut std::net::TcpStream, table: &str) -> String {
+    let rows = query_rows(s, &format!("show create table {table}"));
+    let ddl = rows[0][1].clone().unwrap();
+    let keys = ddl.lines().filter_map(|l| {
+        let l = l.trim_start();
+        if l.starts_with("PRIMARY KEY") {
+            return Some("PRIMARY".to_owned());
+        }
+        let named = l
+            .strip_prefix("UNIQUE KEY `")
+            .or_else(|| l.strip_prefix("KEY `"))?;
+        Some(named.split('`').next().unwrap().to_owned())
+    });
+    keys.collect::<Vec<_>>().join(",")
 }
