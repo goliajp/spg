@@ -66,27 +66,44 @@ pub(super) fn scalar_literal(
 }
 
 /// [`scalar_literal`] for an answer read before the statement runs, cast to
-/// the enum its one column is of, so an assignment sees the enum, not text.
+/// the enum its one column is of, so an assignment sees the enum, not text,
+/// or to the type modifier it declares (`(select d from n)` of a
+/// `numeric(5,2)` column is a `numeric(5,2)` on PostgreSQL).
 pub(super) fn uncorrelated_literal(
     value: Value<'static>,
     column: Option<&spg_storage::ColumnSchema>,
     s: &SelectStatement,
     catalog: &spg_storage::Catalog,
 ) -> Result<Expr, EngineError> {
+    use spg_storage::DataType as T;
     let lit = scalar_literal(value, column.map(|c| c.ty), s, catalog)?;
     let Some(col) = column else { return Ok(lit) };
-    let Some(key) = &col.user_enum_type else {
-        return Ok(lit);
+    let target = match (&col.user_enum_type, col.ty) {
+        // with its schema, as the path may reach another type of the name first
+        (Some(key), T::TextArray) => alloc::format!("{}[]", spg_sql::namespace::written_key(key)),
+        (Some(key), _) => spg_sql::namespace::written_key(key),
+        (None, T::Numeric { precision, scale }) if precision > 0 => {
+            alloc::format!("numeric({precision},{scale})")
+        }
+        (None, T::Varchar(n)) if n > 0 => alloc::format!("varchar({n})"),
+        (None, T::Timestamp | T::Timestamptz | T::Time | T::TimeTz)
+            if col.time_precision.is_some() =>
+        {
+            let p = col.time_precision.unwrap_or(6);
+            let name = match col.ty {
+                T::Timestamp => "timestamp",
+                T::Timestamptz => "timestamptz",
+                T::Time => "time",
+                _ => "timetz",
+            };
+            alloc::format!("{name}({p})")
+        }
+        _ => return Ok(lit),
     };
     let inner = match lit {
         Expr::Cast { expr, .. } => *expr,
         other => other,
     };
-    // with its schema, as the path may reach another type of the name first
-    let mut target = spg_sql::namespace::written_key(key);
-    if col.ty == spg_storage::DataType::TextArray {
-        target.push_str("[]");
-    }
     Ok(Expr::Cast {
         expr: alloc::boxed::Box::new(inner),
         target: spg_sql::ast::CastTarget::Named(target),

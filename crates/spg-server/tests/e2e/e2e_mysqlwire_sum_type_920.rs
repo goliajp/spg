@@ -49,6 +49,13 @@ fn a_sum_of_decimals_is_declared_a_decimal() {
     assert_eq!(defs, want);
     assert_eq!(query_scalar(&mut my, "SELECT SUM(i) FROM n"), "3");
     assert_eq!(query_scalar(&mut my, "SELECT AVG(i) FROM n"), "1.5000");
+    // a decimal subquery keeps its column's digits (its value is read before
+    // the statement runs)
+    let def = crate::e2e_mysqlwire_column_meta_920::defs(
+        &mut my,
+        "SELECT (SELECT d FROM n LIMIT 1) AS q",
+    );
+    assert_eq!((def[0].3, def[0].5), (NEWDECIMAL, 2));
 }
 
 /// In a prepared statement's binary row a value is encoded as its

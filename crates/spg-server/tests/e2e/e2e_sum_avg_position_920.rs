@@ -50,10 +50,14 @@ fn an_aggregate_is_of_its_declared_type_with_no_modifier() {
     let _guard = common::ChildGuard(raw);
     describe_and_run(
         &mut s,
-        "CREATE TABLE n (d numeric(5,2), v varchar(5), c char(3), g int)",
+        "CREATE TABLE n (d numeric(5,2), v varchar(5), c char(3), g int, t timestamp(2))",
         &[],
     );
-    describe_and_run(&mut s, "INSERT INTO n VALUES (1.5, 'x', 'y', 1)", &[]);
+    describe_and_run(
+        &mut s,
+        "INSERT INTO n VALUES (1.5, 'x', 'y', 1, now())",
+        &[],
+    );
     let (numeric, text, bpchar) = ((1700, -1), (25, -1), (1042, -1));
     for sql in [
         "SELECT sum(d), avg(d), max(d), min(d), max(v), min(c) FROM n",
@@ -72,9 +76,22 @@ fn an_aggregate_is_of_its_declared_type_with_no_modifier() {
             described.oids.into_iter().zip(described.typmods).collect();
         assert_eq!(described, want, "described: {sql}");
     }
-    // a subquery's aggregate too
-    let run = row_fields(&mut s, "SELECT (SELECT max(d) FROM n)");
-    assert_eq!((run[0].1, run[0].2), numeric);
+    // a subquery's aggregate too, where a subquery's column keeps its modifier
+    let sql = "SELECT (SELECT max(d) FROM n), (SELECT d FROM n), (SELECT v FROM n), \
+               (SELECT c FROM n), (SELECT t FROM n)";
+    let run: Vec<(u32, i32)> = row_fields(&mut s, sql)
+        .into_iter()
+        .map(|c| (c.1, c.2))
+        .collect();
+    let typmod = |m: i32| m + 4;
+    let want = [
+        numeric,
+        (1700, typmod(5 << 16 | 2)),
+        (1043, typmod(5)),
+        (1042, typmod(3)),
+        (1114, 2),
+    ];
+    assert_eq!(run, want);
     describe_and_run(
         &mut s,
         "CREATE TABLE x AS SELECT max(d) AS a, max(v) AS b FROM n",
