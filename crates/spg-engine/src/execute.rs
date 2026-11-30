@@ -1901,11 +1901,15 @@ impl Engine {
         let fires = self.statement_fires(&stmt);
         let ddl = matches!(classify_stmt_for_tx(&stmt), TxStmtClass::Other);
         let fills = crate::database_owner::fills_database(&stmt);
+        let keys = self.mysql_keys_before(&stmt);
         let result =
             self.with_statement_triggers(fires, cancel, |e| e.dispatch_stmt_body(stmt, cancel));
         self.restore_after_ignore(strict);
         if ddl && result.is_ok() {
             self.sync_member_oids();
+            if let Some(k) = keys {
+                self.sort_mysql_keys(k);
+            }
         }
         if fills && result.is_ok() {
             self.name_home_by_write();
@@ -2537,11 +2541,10 @@ impl Engine {
                 out
             }
             Statement::Select(s) => {
-                // v7.38 (read01 P3.20) — `SELECT set_config(name, value,
-                // is_local)` is the writing sibling of SHOW / current_setting;
-                // apply it to the session store (respecting is_local) so the
-                // four GUC surfaces stay unified. pg_dump's
-                // `SELECT set_config('search_path', '', false)` relies on this.
+                // v7.38 (read01 P3.20) — `SELECT set_config(name, value, is_local)` is the writing
+                // sibling of SHOW / current_setting; apply it to the session store (respecting
+                // is_local) so the four GUC surfaces stay unified. pg_dump's `SELECT
+                // set_config('search_path', '', false)` relies on this.
                 if let Some(r) = self.try_exec_set_config(&s)? {
                     return Ok(r);
                 }
@@ -2591,11 +2594,10 @@ impl Engine {
                 if let Some(t) = self.current_tx.filter(|t| self.is_tx_open(*t))
                     && !self.sess_mut().speaks_mysql =>
             {
-                // A nested BEGIN keeps the transaction's rows but applies
-                // its modes (`BEGIN READ ONLY` inside a script's implicit
-                // wrap must still refuse writes). In the wrap, once it
-                // stands, it makes the block the client's own, as on PG; in
-                // an explicit one it warns.
+                // A nested BEGIN keeps the transaction's rows but applies its modes (`BEGIN READ
+                // ONLY` inside a script's implicit wrap must still refuse writes). In the wrap,
+                // once it stands, it makes the block the client's own, as on PG; in an explicit one
+                // it warns.
                 let implicit = self.tx_is_implicit(t);
                 if !implicit {
                     self.warning(alloc::string::String::from(
@@ -2614,12 +2616,11 @@ impl Engine {
                 self.exec_begin(modes)
             }
             Statement::Begin(modes) => self.exec_begin(modes),
-            // v7.39 (round 435) — a bare COMMIT / ROLLBACK outside a
-            // transaction is a no-op that SUCCEEDS. Measured on both
-            // oracles: PG18 answers `WARNING: there is no transaction in
-            // progress` and still reports COMMIT / ROLLBACK; MariaDB 11
-            // succeeds silently. SPG answered "no active transaction" as an
-            // ERROR to both dialects — a divergence from each of them.
+            // v7.39 (round 435) — a bare COMMIT / ROLLBACK outside a transaction is a no-op that
+            // SUCCEEDS. Measured on both oracles: PG18 answers `WARNING: there is no transaction in
+            // progress` and still reports COMMIT / ROLLBACK; MariaDB 11 succeeds silently. SPG
+            // answered "no active transaction" as an ERROR to both dialects — a divergence from
+            // each of them.
             // 9.2.0 — THIS connection's transaction: asked of any, another
             // connection's open transaction turned a trailing COMMIT into
             // an error ("no active transaction").
@@ -2643,11 +2644,10 @@ impl Engine {
             Statement::ReleaseSavepoint(name) => self.exec_release_savepoint(&name),
             Statement::ShowTables => Ok(self.exec_show_tables()),
             Statement::ShowDatabases => Ok(self.exec_show_databases()),
-            // v7.39.2 — record the NAME. SPG serves one database and
-            // answers to any name, so there is no catalog to switch; what
-            // a client can observe is `DATABASE()`, and it answered a
-            // constant. The PostgreSQL wire has recorded the same thing
-            // in the same place since v7.39.
+            // v7.39.2 — record the NAME. SPG serves one database and answers to any name, so there
+            // is no catalog to switch; what a client can observe is `DATABASE()`, and it answered a
+            // constant. The PostgreSQL wire has recorded the same thing in the same place since
+            // v7.39.
             Statement::UseDatabase(name) => {
                 self.set_session_param(
                     alloc::string::String::from("spg.database"),

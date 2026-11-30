@@ -1,21 +1,18 @@
-//! The index-shaped objects `pg_class` and `pg_index` list, and the OID
-//! each takes.
+//! The index-shaped objects `pg_class` and `pg_index` list, and the OID each takes.
 
 use super::*;
 use spg_storage::OidClass;
 
 /// v7.39.13 — every object that gets an index OID, enumerated ONCE.
 ///
-/// Five places walked `t.indices()` from `OID_INDEX_BASE` and had to
-/// agree on the order, and one of them says so in a comment: "Index
-/// oids follow the SAME sequence synth_pg_index_raw uses". They agreed
-/// on what they enumerated and were all wrong about the same thing.
+/// Five places walked `t.indices()` from `OID_INDEX_BASE` and had to agree on the order, and one of
+/// them says so in a comment: "Index oids follow the SAME sequence synth_pg_index_raw uses". They
+/// agreed on what they enumerated and were all wrong about the same thing.
 ///
-/// SPG builds a SINGLE-column index for a composite constraint added
-/// by `ALTER TABLE` — the form `pg_dump` emits — while the constraint
-/// records every column. `pg_index` therefore guessed which constraint
-/// an index backed by PREFIX-matching its columns, and reported the
-/// guess. Measured against PG 18.6, reported by sentori:
+/// SPG builds a SINGLE-column index for a composite constraint added by `ALTER TABLE` — the form
+/// `pg_dump` emits — while the constraint records every column. `pg_index` therefore guessed which
+/// constraint an index backed by PREFIX-matching its columns, and reported the guess. Measured
+/// against PG 18.6, reported by sentori:
 ///
 /// ```text
 ///                                 PG 18.6                 SPG 7.39.12
@@ -24,18 +21,16 @@ use spg_storage::OidClass;
 ///   is ix actually unique?      no                     says yes
 /// ```
 ///
-/// The third line is the dangerous one: an index that is not unique,
-/// reporting that it is. A migration guard that asserts uniqueness
-/// before relying on it gets a yes and is wrong — the opposite
-/// direction from the defect 7.39.11 fixed, which was a real key
-/// reporting NOT unique and merely raised a false alarm.
+/// The third line is the dangerous one: an index that is not unique, reporting that it is. A
+/// migration guard that asserts uniqueness before relying on it gets a yes and is wrong — the
+/// opposite direction from the defect 7.39.11 fixed, which was a real key reporting NOT unique and
+/// merely raised a false alarm.
 ///
-/// So nothing prefix-matches any more. A storage index reports its own
-/// columns and its own uniqueness, and each uniqueness constraint gets
-/// the row PostgreSQL gives it: its own columns, unique, primary when
-/// it says so. A storage index whose columns EXACTLY equal a
-/// constraint's is that constraint's index and carries its flags,
-/// which is how an inline `PRIMARY KEY (a, b)` stays one row.
+/// So nothing prefix-matches any more. A storage index reports its own columns and its own
+/// uniqueness, and each uniqueness constraint gets the row PostgreSQL gives it: its own columns,
+/// unique, primary when it says so. A storage index whose columns EXACTLY equal a constraint's is
+/// that constraint's index and carries its flags, which is how an inline `PRIMARY KEY (a, b)` stays
+/// one row.
 pub(crate) struct CatalogIndex {
     pub oid: i64,
     /// 9.0.0 (C9) — the table's stored KEY, so a lookup finds it
@@ -123,6 +118,11 @@ pub(crate) fn catalog_indexes(cat: &spg_storage::Catalog) -> Vec<CatalogIndex> {
             )
         },
     )
+}
+
+/// The index-shaped objects of the table keyed `key`, without their OIDs.
+pub(crate) fn table_indexes(cat: &spg_storage::Catalog, key: &str) -> Vec<CatalogIndex> {
+    enumerate_indexes(cat, alloc::vec![key.into()], &mut |_, _, _| 0)
 }
 
 /// Every index-shaped object of every table (all databases, all sessions'

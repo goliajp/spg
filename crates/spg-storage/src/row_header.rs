@@ -355,12 +355,13 @@ mod tests {
             current_version() > restored_xmin,
             "cursor must sit above every restored version"
         );
-        // Idempotent: observing an older version never rewinds the cursor.
+        // Observing an older version never rewinds the cursor; other tests in
+        // this process may advance it meanwhile, so only the direction holds.
         let after = current_version();
         observe_persisted_version(42);
-        assert_eq!(current_version(), after);
+        assert!(current_version() >= after);
         // XMAX_ALIVE is the "not deleted" sentinel, not a version.
         observe_persisted_version(XMAX_ALIVE);
-        assert_eq!(current_version(), after);
+        assert!(current_version() < after + 1_000_000);
     }
 }

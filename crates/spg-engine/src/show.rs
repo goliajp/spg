@@ -12,6 +12,7 @@ use crate::{Engine, EngineError, QueryResult};
 
 mod cardinality;
 mod indexes;
+mod key_order;
 
 impl Engine {
     /// `SHOW TABLES` — one row per table in the active catalog. Column name is `name` so result-set
@@ -514,13 +515,11 @@ impl Engine {
         // v7.39.2 — the REAL databases, from the same place `pg_database`
         // reads them, plus MySQL's system schemas.
         //
-        // It was a fixed list, so a database this server had just been
-        // asked to create was absent from it while `pg_database` listed
-        // it — the two wires answering the same question differently.
-        // That is the defect sentori reported against 7.38.18 for
-        // `pg_database` itself ("a migration tool's 'does this database
-        // exist', and a backup script that enumerates all"); the MySQL
-        // spelling of the question was never given the same treatment.
+        // It was a fixed list, so a database this server had just been asked to create was absent
+        // from it while `pg_database` listed it — the two wires answering the same question
+        // differently. That is the defect sentori reported against 7.38.18 for `pg_database` itself
+        // ("a migration tool's 'does this database exist', and a backup script that enumerates
+        // all"); the MySQL spelling of the question was never given the same treatment.
         //
         // The names are aliases onto one database (see `CREATE
         // DATABASE`), which is what makes listing them honest rather

@@ -48,6 +48,7 @@ pub use range_types::RangeTypeDef;
 pub mod keyed_redo;
 mod merge;
 mod mysql_binary;
+mod mysql_key_order;
 pub mod name_context;
 mod nsw;
 mod nsw_kernels;
@@ -916,12 +917,10 @@ pub enum Value<'arena> {
     /// day","24:00:00",NULL}`) because interval text contains spaces and colons. Storage codec
     /// follows the BigIntArray shape with a 16-byte per-element body.
     IntervalArray(Vec<Option<IntervalSpan>>),
-    /// v7.37.5 γ — single-dimension arrays of the remaining PG
-    /// scalar types. Each carries `Vec<Option<T>>` with the
-    /// scalar's natural Rust shape; element NULLs are first-class
-    /// (per PG: `{1,NULL,3}` is a 3-element array, not a 2-element
-    /// one). Codec follows the IntervalArray shape — `[u16 count]
-    /// [per elem: u8 null + (non-null) scalar body]`.
+    /// v7.37.5 γ — single-dimension arrays of the remaining PG scalar types. Each carries
+    /// `Vec<Option<T>>` with the scalar's natural Rust shape; element NULLs are first-class (per
+    /// PG: `{1,NULL,3}` is a 3-element array, not a 2-element one). Codec follows the IntervalArray
+    /// shape — `[u16 count] [per elem: u8 null + (non-null) scalar body]`.
     BoolArray(Vec<Option<bool>>),
     SmallIntArray(Vec<Option<i16>>),
     /// PG `int2vector`, see [`DataType::Int2Vector`]; never holds NULLs.
@@ -939,9 +938,8 @@ pub enum Value<'arena> {
     BytesArray(Vec<Option<Vec<u8>>>),
     VarcharArray(Vec<Option<String>>),
     CharArray(Vec<Option<String>>),
-    /// v7.40.0 — the five array spellings PostgreSQL 18.6 accepts
-    /// that SPG's postfix-`[]` map refused. Measured there first:
-    /// twenty-four spellings accepted, eighteen reachable here,
+    /// v7.40.0 — the five array spellings PostgreSQL 18.6 accepts that SPG's postfix-`[]` map
+    /// refused. Measured there first: twenty-four spellings accepted, eighteen reachable here,
     /// `oid[]` needing only routing, and these five needing a type.
     ///
     /// PG wire OIDs `_float4` 1021, `_time` 1183, `_timetz` 1270, `_inet` 1041, `_xml` 143.
@@ -955,14 +953,12 @@ pub enum Value<'arena> {
     /// See [`DataType::ElemArray`]: each element its type's output text.
     ElemArray(ArrayElem, Vec<Option<String>>),
     XmlArray(Vec<Option<String>>),
-    /// v7.37.5 δ — PG 14+ multirange. `ranges` is a Vec of
-    /// non-overlapping bounds spans of the shared `kind`. PG's
-    /// canonical text form is `{[a,b),[c,d),...}` (comma-separated
-    /// ranges in braces; `{}` for the empty multirange). SPG's
-    /// constructor enforces no overlap/coalescing — for now the
-    /// engine trusts the caller (mirrors PG's `_construct_array`
-    /// pattern). Catalog tag 49 + 1-byte RangeKind on the dense
-    /// type-tag side; schema-less path is unreachable (multirange is column-typed only).
+    /// v7.37.5 δ — PG 14+ multirange. `ranges` is a Vec of non-overlapping bounds spans of the
+    /// shared `kind`. PG's canonical text form is `{[a,b),[c,d),...}` (comma-separated ranges in
+    /// braces; `{}` for the empty multirange). SPG's constructor enforces no overlap/coalescing —
+    /// for now the engine trusts the caller (mirrors PG's `_construct_array` pattern). Catalog tag
+    /// 49 + 1-byte RangeKind on the dense type-tag side; schema-less path is unreachable
+    /// (multirange is column-typed only).
     Multirange {
         kind: RangeKind,
         ranges: Vec<RangeSpan>,
@@ -983,9 +979,8 @@ pub enum Value<'arena> {
         points: Vec<Point2D>,
         closed: bool,
     },
-    /// PG `box` — stored as `(upper_right, lower_left)` (PG's
-    /// normalised order). The engine accepts both endpoint
-    /// orderings at parse time and normalises here.
+    /// PG `box` — stored as `(upper_right, lower_left)` (PG's normalised order). The engine accepts
+    /// both endpoint orderings at parse time and normalises here.
     PgBox(Point2D, Point2D),
     Polygon(Vec<Point2D>),
     Line {
@@ -1018,10 +1013,9 @@ pub enum Value<'arena> {
     Macaddr8([u8; 8]),
     /// v7.39 (read01 pg_lsn.c) — PG `pg_lsn`, a 64-bit WAL location.
     PgLsn(u64),
-    /// v7.39 (read01 ruleutils.c) — PG `regclass`: an OID-typed relation
-    /// reference that renders as the relation name. SPG carries BOTH
-    /// (the synthetic oid for catalog joins, the name for display) so
-    /// `conrelid = 't'::regclass` and `'t'::regclass::text` agree.
+    /// v7.39 (read01 ruleutils.c) — PG `regclass`: an OID-typed relation reference that renders as
+    /// the relation name. SPG carries BOTH (the synthetic oid for catalog joins, the name for
+    /// display) so `conrelid = 't'::regclass` and `'t'::regclass::text` agree.
     RegClass(i64, alloc::boxed::Box<str>),
     /// v7.39 (round 342, V65) — PG `regproc`: an OID-typed FUNCTION
     /// reference that renders as the function name. Same dual shape
@@ -2187,6 +2181,8 @@ pub struct TableSchema {
     pub acl: Option<Vec<AclItem>>,
     /// The columns `DROP COLUMN` removed, which keep their numbers (`attnums`).
     pub dropped_columns: Vec<DroppedColumn>,
+    /// The key names in the order MySQL's `SHOW INDEX` lists them, as the last MySQL DDL sorted them.
+    pub mysql_key_order: Vec<String>,
 }
 
 /// v7.39 (read01 round 57) — one PG `aclitem`: what `grantee` may do to a
@@ -9072,6 +9068,7 @@ impl TableSchema {
             owner: None,
             acl: None,
             dropped_columns: Vec::new(),
+            mysql_key_order: Vec::new(),
         }
     }
 }
@@ -9310,8 +9307,8 @@ const FILE_MAGIC: &[u8; 8] = b"SPGDB001";
 /// v147 an exclusion constraint's DEFERRABLE and INITIALLY DEFERRED.
 /// v148 the user type (an enum) a range type's bounds are of.
 /// v149 the collation each composite field declares.
-/// v150 the prefix of each index key part after the first.
-const FILE_VERSION: u8 = 150;
+/// v150 the prefix of each index key part after the first; v151 the order MySQL lists the keys in.
+const FILE_VERSION: u8 = 151;
 
 /// 8.0.3 — the byte a [`NonTableKind`] is written as.
 const fn non_table_kind_tag(kind: NonTableKind) -> u8 {
@@ -10473,6 +10470,9 @@ impl Catalog {
             }
             if version >= 142 {
                 key_include::write(&t.schema.uniqueness_constraints, &mut out);
+            }
+            if version >= 151 {
+                mysql_key_order::write(&t.schema.mysql_key_order, &mut out);
             }
         }
         // the catalog-wide functions then triggers (FILE_VERSION 22+).

@@ -451,10 +451,9 @@ pub(crate) fn deserialize_table(
             t.schema_mut().uniqueness_constraints[i].name = name;
         }
     }
-    // v7.39 (read01 round 56) — per-table user_composite_type appendix
-    // (FILE_VERSION 63+). Same sparse shape as the enum / domain ones: only
-    // composite-typed columns land here. v62-and-below leave every column None,
-    // so their composite columns stay plain JSON (the pre-epic behaviour).
+    // v7.39 (read01 round 56) — per-table user_composite_type appendix (FILE_VERSION 63+). Same
+    // sparse shape as the enum / domain ones: only composite-typed columns land here. v62-and-below
+    // leave every column None, so their composite columns stay plain JSON (the pre-epic behaviour).
     if version >= 63 {
         let binding_count = cur.read_u16()? as usize;
         for _ in 0..binding_count {
@@ -704,6 +703,9 @@ pub(crate) fn deserialize_table(
     if version >= 142 {
         crate::key_include::read(cur, &mut t.schema_mut().uniqueness_constraints, &table_name)?;
     }
+    if version >= 151 {
+        t.schema_mut().mysql_key_order = crate::mysql_key_order::read(cur)?;
+    }
     let _ = table_name;
     Ok(())
 }
@@ -712,9 +714,8 @@ pub(crate) fn deserialize_table(
 /// headers and dense ids `deserialize_rows` installed.
 fn read_mvcc_header_appendix(cur: &mut Cursor<'_>, t: &mut Table) -> Result<(), StorageError> {
     let count = cur.read_u32()? as usize;
-    // Cross-check against the rows block already decoded. A mismatch means
-    // the appendix desynced from the row stream (corruption) — refuse
-    // rather than silently mis-pair headers with rows.
+    // Cross-check against the rows block already decoded. A mismatch means the appendix desynced
+    // from the row stream (corruption) — refuse rather than silently mis-pair headers with rows.
     if count != t.rows.len() {
         return Err(StorageError::Corrupt(format!(
             "MVCC header appendix row count {count} != decoded rows {} \
@@ -737,11 +738,10 @@ fn read_mvcc_header_appendix(cur: &mut Cursor<'_>, t: &mut Table) -> Result<(), 
         if xmax != crate::row_header::XMAX_ALIVE {
             dead += 1;
         }
-        // v7.38 — recover the process-global version cursor past every
-        // persisted version, exactly as `next_rowid` is recovered past every
-        // persisted RowId below. Without this a fresh process takes snapshots
-        // at a version below the restored rows' `xmin`, so `Snapshot::visible`
-        // reads them as "written by a future transaction" and every row a
+        // v7.38 — recover the process-global version cursor past every persisted version, exactly
+        // as `next_rowid` is recovered past every persisted RowId below. Without this a fresh
+        // process takes snapshots at a version below the restored rows' `xmin`, so
+        // `Snapshot::visible` reads them as "written by a future transaction" and every row a
         // previous process committed after the first one silently disappears.
         crate::row_header::observe_persisted_version(xmin);
         crate::row_header::observe_persisted_version(xmax);

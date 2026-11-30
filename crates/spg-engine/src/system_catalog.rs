@@ -109,7 +109,9 @@ pub(crate) use function_oids::{
     function_oid, function_oid_of_key, has_builtin_named, is_builtin_function,
     user_function_for_oid,
 };
-pub(crate) use indexes::{CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes};
+pub(crate) use indexes::{
+    CatalogIndex, catalog_indexes, index_identities, number_legacy_indexes, table_indexes,
+};
 pub(crate) use pg_aggregate::{
     aggregate_arguments, aggregate_for_oid, aggregate_regproc, aggregate_result, routine_signature,
     synth_pg_aggregate,
@@ -6419,9 +6421,8 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (320, "width_bucket", "f", 4, 23),
     (2895, "xmlcomment", "f", 1, 142),
     (3813, "xmltext", "f", 1, 142),
-    // v7.39 (round 654) — the overloads: one row per signature the engine
-    // was measured to answer (a call built from PG18's
-    // `pg_get_function_arguments`); PG overloads it refuses are not listed.
+    // v7.39 (round 654) — the overloads: one row per signature the engine was measured to answer (a
+    // call built from PG18's `pg_get_function_arguments`); PG overloads it refuses are not listed.
     (1394, "abs", "f", 1, 700),
     (1395, "abs", "f", 1, 701),
     (1398, "abs", "f", 1, 21),
@@ -6572,15 +6573,13 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (4290, "tstzmultirange", "f", 1, 4534),
     (6430, "uuidv7", "f", 1, 2950),
     (3218, "width_bucket", "f", 2, 23),
-    // v7.39 (round 663) — F20's tail. Round 654 left 63 rows across 43 names
-    // looking like capability gaps; re-measured, most were the PROBE's fault
-    // again — range constructors want `'[]'` for the flags argument and got
-    // `'a'`, privilege functions want a real relation and got `'SELECT'`.
-    // Called properly, `point(box)`, three-argument range constructors,
-    // `int4multirange()`, the hypothetical-set aggregates, three-argument
-    // `date_trunc` and one-argument `age` all answer; they were listed
-    // nowhere. Same rule as round 654: a call was constructed for the exact
-    // PG18 signature and the row kept only if the engine answered.
+    // v7.39 (round 663) — F20's tail. Round 654 left 63 rows across 43 names looking like
+    // capability gaps; re-measured, most were the PROBE's fault again — range constructors want
+    // `'[]'` for the flags argument and got `'a'`, privilege functions want a real relation and got
+    // `'SELECT'`. Called properly, `point(box)`, three-argument range constructors,
+    // `int4multirange()`, the hypothetical-set aggregates, three-argument `date_trunc` and
+    // one-argument `age` all answer; they were listed nowhere. Same rule as round 654: a call was
+    // constructed for the exact PG18 signature and the row kept only if the engine answered.
     (3942, "daterange", "f", 3, 3912),
     (3841, "int4range", "f", 3, 3904),
     (3946, "int8range", "f", 3, 3926),

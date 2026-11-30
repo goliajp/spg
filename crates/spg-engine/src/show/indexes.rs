@@ -8,7 +8,6 @@ use alloc::vec::Vec;
 use spg_storage::{ColumnSchema, DataType, Row, StorageError, Table, Value};
 
 use super::cardinality::distinct_prefixes;
-use crate::system_catalog::CatalogIndex;
 use crate::{Engine, EngineError, QueryResult};
 
 impl Engine {
@@ -21,8 +20,7 @@ impl Engine {
         let t = self.active_catalog().get(name).ok_or_else(|| {
             EngineError::Storage(StorageError::TableNotFound { name: name.into() })
         })?;
-        let all = crate::system_catalog::catalog_indexes(self.active_catalog());
-        let rows = self.index_rows(&all, t, name);
+        let rows = self.index_rows(self.active_catalog(), t, name);
         let columns = alloc::vec![
             ColumnSchema::new("Table", DataType::Text, false),
             ColumnSchema::new("Non_unique", DataType::Int, false),
@@ -44,7 +42,7 @@ impl Engine {
     }
 
     /// The SHOW INDEX rows of table `t`, shown as `shown`.
-    fn index_rows(&self, all: &[CatalogIndex], t: &Table, shown: &str) -> Vec<Row<'static>> {
+    fn index_rows(&self, cat: &spg_storage::Catalog, t: &Table, shown: &str) -> Vec<Row<'static>> {
         // from `catalog_indexes`, which tells a constraint's index from a declared one
         // and lists a key no single index covers (`PRIMARY KEY (a, b)`) once
         let mut push_index = |idx: &crate::system_catalog::CatalogIndex,
@@ -89,18 +87,8 @@ impl Engine {
             }
         };
         let mut rows: Vec<Row<'static>> = Vec::new();
-        // PRIMARY, then the other unique keys as they were made, then the rest
-        let rank = |i: &crate::system_catalog::CatalogIndex| match (i.is_primary, i.is_unique) {
-            (true, _) => (0, 0),
-            (false, true) => (1, i.backs_constraint.unwrap_or(usize::MAX)),
-            (false, false) => (2, 0),
-        };
-        // an index records its table's key, a created database's included
-        let key = &t.schema().name;
-        let mut listed: Vec<_> = all.iter().filter(|i| &i.table == key).collect();
-        listed.sort_by_key(|i| rank(i));
-        for idx in listed {
-            push_index(idx, &mut rows);
+        for idx in super::key_order::shown_order(cat, t) {
+            push_index(&idx, &mut rows);
         }
         rows
     }
@@ -133,13 +121,12 @@ impl Engine {
             text("is_visible", false),
             text("expression", true),
         ];
-        let all = crate::system_catalog::catalog_indexes(cat);
         let mut rows = Vec::new();
         for key in cat.visible_relation_keys() {
             let (Some(t), Some(shown)) = (cat.get_by_key(&key), cat.listed_name(&key)) else {
                 continue;
             };
-            for row in self.index_rows(&all, t, shown) {
+            for row in self.index_rows(cat, t, shown) {
                 let mut v = row.values.into_iter();
                 let (table, non_unique, index) = (v.next(), v.next(), v.next());
                 let mut out = alloc::vec![Value::text("def"), Value::text(db)];
