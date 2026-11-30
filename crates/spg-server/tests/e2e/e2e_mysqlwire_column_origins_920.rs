@@ -12,28 +12,30 @@ use crate::e2e_mysqlwire_query::{
     auth_open_mode_with_db, exec_ok, is_result_eof, read_columns_eof, read_lenenc,
     read_lenenc_string, read_packet, send_query, spawn,
 };
+use crate::e2e_mysqlwire_stmt::{send_prepare, write_packet};
 
-/// Each column's schema, table, source table and flags.
+/// A column definition's schema, table, source table and key flags.
+fn origin(def: &[u8]) -> String {
+    let mut pos = read_lenenc_string(def, 0).1;
+    let mut text = Vec::new();
+    for _ in 0..5 {
+        let (v, used) = read_lenenc_string(def, pos);
+        text.push(String::from_utf8(v).unwrap());
+        pos += used;
+    }
+    pos += 1; // the fixed-length marker
+    let flags = u16::from_le_bytes([def[pos + 7], def[pos + 8]]);
+    // the key flags alone (BINARY and NUM are the type's)
+    let keys = flags & !0x0080 & !0x8000;
+    format!("{}.{}.{}:{keys:#06x}", text[0], text[1], text[2])
+}
+
+/// Each column's origin in `sql`'s result.
 fn origins(s: &mut TcpStream, sql: &str) -> Vec<String> {
     send_query(s, sql);
     let (_, cc) = read_packet(s);
     let (n, _) = read_lenenc(&cc, 0);
-    let mut out = Vec::new();
-    for _ in 0..n {
-        let (_, def) = read_packet(s);
-        let mut pos = read_lenenc_string(&def, 0).1;
-        let mut text = Vec::new();
-        for _ in 0..5 {
-            let (v, used) = read_lenenc_string(&def, pos);
-            text.push(String::from_utf8(v).unwrap());
-            pos += used;
-        }
-        pos += 1; // the fixed-length marker
-        let flags = u16::from_le_bytes([def[pos + 7], def[pos + 8]]);
-        // the key flags alone (BINARY and NUM are the type's)
-        let keys = flags & !0x0080 & !0x8000;
-        out.push(format!("{}.{}.{}:{keys:#06x}", text[0], text[1], text[2]));
-    }
+    let out = (0..n).map(|_| origin(&read_packet(s).1)).collect();
     read_columns_eof(s);
     while !is_result_eof(&read_packet(s).1) {}
     out
@@ -87,4 +89,26 @@ fn a_column_names_where_it_is_read_from() {
     ] {
         assert_eq!(origins(&mut s, sql), want, "{sql}");
     }
+    // a prepared statement's columns, prepared and executed
+    send_prepare(&mut s, "select id, a from t where id = ?");
+    let (_, ok) = read_packet(&mut s);
+    let stmt_id = u32::from_le_bytes(ok[1..5].try_into().unwrap());
+    let (cols, params) = (ok[5], ok[7]);
+    for _ in 0..params {
+        let _ = read_packet(&mut s);
+    }
+    let _ = read_packet(&mut s); // EOF after the parameters
+    let prepared: Vec<String> = (0..cols).map(|_| origin(&read_packet(&mut s).1)).collect();
+    assert_eq!(prepared, [id, a]);
+    let _ = read_packet(&mut s); // EOF after the columns
+    let mut exec = vec![0x17];
+    exec.extend_from_slice(&stmt_id.to_le_bytes());
+    exec.push(0);
+    exec.extend_from_slice(&1u32.to_le_bytes());
+    exec.extend_from_slice(&[0, 1, 0x03, 0]); // no NULLs, new types, LONG
+    exec.extend_from_slice(&1i32.to_le_bytes());
+    write_packet(&mut s, 0, &exec);
+    let _ = read_packet(&mut s); // column count
+    let executed: Vec<String> = (0..cols).map(|_| origin(&read_packet(&mut s).1)).collect();
+    assert_eq!(executed, [id, a]);
 }

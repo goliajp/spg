@@ -1875,7 +1875,8 @@ fn handle_com_stmt_prepare(
         engine.set_current_session(session_id);
         match engine.prepare(sql) {
             Ok(stmt) => {
-                let (param_oids, cols) = engine.describe_prepared(&stmt);
+                let (param_oids, mut cols) = engine.describe_prepared(&stmt);
+                engine.mysql_columns(&mut cols, sql);
                 (param_oids.len() as u16, cols)
             }
             Err(e) => {
@@ -2323,10 +2324,9 @@ fn encode_binary_datetime(out: &mut Vec<u8>, micros_since_epoch: i64, _is_tz: bo
     out.extend_from_slice(&(us as u32).to_le_bytes());
 }
 
-/// Civil-calendar split — same algorithm SPG's engine uses for
-/// DATE rendering. Returns (year, month, day) where year fits
-/// u16 (1970-2155 covers the practical range; year < 0 is
-/// rendered as 0 to keep the field width sane).
+/// Civil-calendar split — same algorithm SPG's engine uses for DATE rendering. Returns (year,
+/// month, day) where year fits u16 (1970-2155 covers the practical range; year < 0 is rendered as 0
+/// to keep the field width sane).
 fn ymd_from_days_since_epoch(days: i32) -> (u16, u8, u8) {
     // Re-use the engine's canonical formatter then re-parse —
     // gives one source of truth for the Y/M/D split logic.

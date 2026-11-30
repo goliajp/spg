@@ -178,9 +178,7 @@ impl Engine {
         if self.sess().speaks_mysql
             && let Ok(QueryResult::Rows { columns, .. }) = &mut result
         {
-            crate::mysql_labels::relabel(columns, sql, self.sql_dialect(), self.active_catalog());
-            let db = self.session_param("spg.database").unwrap_or("spg");
-            crate::mysql_origins::fill(columns, sql, self.sql_dialect(), self.active_catalog(), db);
+            self.mysql_columns(columns, sql);
         }
         let result = result.map_err(|e| self.as_written(e, sql));
         // ROW_COUNT() reads the last successful statement: rows a DML
@@ -1304,6 +1302,14 @@ impl Engine {
         self.execute_prepared_in_as(stmt, params, tx_id, cancel, None)
     }
 
+    /// A MySQL result's columns as the statement spells them and with where
+    /// each is read from, which MySQL's column definitions carry.
+    pub fn mysql_columns(&self, columns: &mut [ColumnSchema], sql: &str) {
+        crate::mysql_labels::relabel(columns, sql, self.sql_dialect(), self.active_catalog());
+        let db = self.session_param("spg.database").unwrap_or("spg");
+        crate::mysql_origins::fill(columns, sql, self.sql_dialect(), self.active_catalog(), db);
+    }
+
     /// The extended protocol's execute, told which text this statement is
     /// (the Parse message's), so `spg_stat_query` and the slow-query log
     /// see prepared statements too; `None` for callers with no text.
@@ -1341,7 +1347,12 @@ impl Engine {
         // panic rolls the transaction back and is an `EngineError::Internal`;
         // the same window reaches `spg_stat_query` and the slow-query log
         let start_us = self.stat_window(sql);
-        let result = self.execute_stmt_catching(stmt, cancel);
+        let mut result = self.execute_stmt_catching(stmt, cancel);
+        if self.sess().speaks_mysql
+            && let (Ok(QueryResult::Rows { columns, .. }), Some(sql)) = (&mut result, sql)
+        {
+            self.mysql_columns(columns, sql);
+        }
         if let Ok(ok) = &result {
             let row_count: u64 = match ok {
                 QueryResult::Rows { rows, .. } => rows.len() as u64,
@@ -1979,12 +1990,11 @@ impl Engine {
         let result = match stmt {
             // `ALTER ROLE … SET/RESET` and `ALTER DATABASE … SET/RESET`
             Statement::SetDbRoleSetting(st) => {
-                // PG refuses a scope that names something absent.
-                // v7.39 (round 696) — one predicate. This wrote its own
-                // (`users.any(…) || postgres`), `acl_check_role_exists`
-                // wrote a third, and round 652 already recorded what
-                // happens when a role predicate and the catalog it reflects
-                // disagree. `role_exists` is the one that answers.
+                // PG refuses a scope that names something absent. v7.39 (round 696) — one
+                // predicate. This wrote its own (`users.any(…) || postgres`),
+                // `acl_check_role_exists` wrote a third, and round 652 already recorded what
+                // happens when a role predicate and the catalog it reflects disagree. `role_exists`
+                // is the one that answers.
                 if let Some(role) = &st.role
                     && !self.role_exists(role)
                 {
@@ -2021,18 +2031,15 @@ impl Engine {
                     modified_catalog: true,
                 })
             }
-            // v7.39 (round 430) — MySQL USER variables. The value is an
-            // arbitrary expression, evaluated against an empty row (a
-            // user-variable assignment is a statement, not a per-row thing),
-            // and stored in the session's own namespace.
+            // v7.39 (round 430) — MySQL USER variables. The value is an arbitrary expression,
+            // evaluated against an empty row (a user-variable assignment is a statement, not a
+            // per-row thing), and stored in the session's own namespace.
             //
-            // Every right-hand side sees the state as it was BEFORE the
-            // statement — the assignments do NOT become visible to each
-            // other. Measured on MariaDB 11: with both fresh,
-            // `SET @p = 1, @q = @p + 1` leaves @q NULL; with @r already 100,
-            // `SET @r = 1, @s = @r + 1` leaves @s at 101, i.e. @r's OLD
-            // value. (Separate statements do chain, as you would expect.)
-            // So: evaluate them all, THEN apply them all.
+            // Every right-hand side sees the state as it was BEFORE the statement — the assignments
+            // do NOT become visible to each other. Measured on MariaDB 11: with both fresh, `SET @p
+            // = 1, @q = @p + 1` leaves @q NULL; with @r already 100, `SET @r = 1, @s = @r + 1`
+            // leaves @s at 101, i.e. @r's OLD value. (Separate statements do chain, as you would
+            // expect.) So: evaluate them all, THEN apply them all.
             Statement::SetUserVars(assigns, settings) => {
                 let mut resolved: Vec<(String, spg_storage::Value<'static>)> =
                     Vec::with_capacity(assigns.len());
@@ -2052,10 +2059,9 @@ impl Engine {
                 for (name, value) in resolved {
                     self.sess_mut().user_vars.insert(name, value);
                 }
-                // v7.39 (round 554) — the session settings written in
-                // the same statement, applied after the saves. Routed
-                // through the ordinary SET path so `SQL_MODE` still
-                // flips strictness and the rest land where a plain `SET x = y` puts them.
+                // v7.39 (round 554) — the session settings written in the same statement, applied
+                // after the saves. Routed through the ordinary SET path so `SQL_MODE` still flips
+                // strictness and the rest land where a plain `SET x = y` puts them.
                 for (name, value) in settings {
                     let rendered = match crate::conversions::literal_expr_to_value_in(
                         value.clone(),
@@ -2134,9 +2140,8 @@ impl Engine {
             Statement::Listen(ch) => self.exec_listen(ch),
             Statement::Notify { channel, payload } => self.exec_notify(channel, payload),
             Statement::Unlisten(ch) => self.exec_unlisten(ch),
-            // v7.9.15 — CREATE EXTENSION is a no-op on SPG. Returns
-            // CommandOk with affected=0; modified_catalog=false so
-            // the WAL doesn't grow a useless entry. mailrs F3.
+            // v7.9.15 — CREATE EXTENSION is a no-op on SPG. Returns CommandOk with affected=0;
+            // modified_catalog=false so the WAL doesn't grow a useless entry. mailrs F3.
             Statement::CreateExtension(_) => Ok(QueryResult::CommandOk {
                 affected: 0,
                 modified_catalog: false,
@@ -2153,12 +2158,11 @@ impl Engine {
                 affected: 0,
                 modified_catalog: false,
             }),
-            // v7.39 (round 695) — `ALTER SYSTEM SET|RESET <name>`: nothing to
-            // write, but a name PG18 does not know is refused, as `SET` does.
-            // v7.39 (round 696) — the four statements the F31 sweep found
-            // accepting a name that does not exist. SPG still performs
-            // nothing for any of them; what changed is that it no longer
-            // says "understood" about an object that is not there.
+            // v7.39 (round 695) — `ALTER SYSTEM SET|RESET <name>`: nothing to write, but a name
+            // PG18 does not know is refused, as `SET` does. v7.39 (round 696) — the four statements
+            // the F31 sweep found accepting a name that does not exist. SPG still performs nothing
+            // for any of them; what changed is that it no longer says "understood" about an object
+            // that is not there.
             Statement::DropAggregate {
                 if_exists,
                 items,
@@ -2291,15 +2295,13 @@ impl Engine {
                             }
                         }
                     }
-                    // PG18 refuses this whatever it names, because no label
-                    // provider is loaded — and SPG has none either, so the
-                    // refusal is the honest answer rather than a stand-in.
-                    // v7.39 (round 697) — one list answers both, which is
-                    // why these and `pg_extension` cannot disagree.
+                    // PG18 refuses this whatever it names, because no label provider is loaded —
+                    // and SPG has none either, so the refusal is the honest answer rather than a
+                    // stand-in. v7.39 (round 697) — one list answers both, which is why these and
+                    // `pg_extension` cannot disagree.
                     //
-                    // an extension SPG lacks is a WARNING, not PG's error, so
-                    // a dump that restores today keeps restoring; the ones it
-                    // has install and remove, see `extension`
+                    // an extension SPG lacks is a WARNING, not PG's error, so a dump that restores
+                    // today keeps restoring; the ones it has install and remove, see `extension`
                     K::ExtensionAvailable => {
                         let modified_catalog = self.exec_create_extension(&names)?;
                         return Ok(QueryResult::CommandOk {
@@ -2404,9 +2406,8 @@ impl Engine {
                 if let Some(c) = collation {
                     if self.declare_database_collation(&c)? {
                         modified_catalog = true;
-                        // the collation is one setting for the whole
-                        // datadir, as index keys are built under it; on
-                        // PostgreSQL it is the new database's alone
+                        // the collation is one setting for the whole datadir, as index keys are
+                        // built under it; on PostgreSQL it is the new database's alone
                         self.warning(alloc::format!(
                             "SPG stores one collation per datadir, so {c:?} now \
                              applies to every database it holds. PostgreSQL \
@@ -2484,16 +2485,13 @@ impl Engine {
             Statement::Update(mut s) => {
                 crate::insert_fields::check_update(&s, self.active_catalog())?;
                 self.validate_update(&s, self.active_catalog())?;
-                // Materialise uncorrelated subqueries in SET / WHERE
-                // before the row walk — the SELECT path has done this
-                // since v4.10; UPDATE gained it for mailrs's
-                // `UPDATE … WHERE id IN (SELECT … FOR UPDATE SKIP
-                // LOCKED)` claim pattern (embed round-12).
-                // v7.39 (round 157) — NOT with a WITH clause: the CTE
-                // temps aren't installed yet here, so a subquery reading
-                // a CTE either failed ("relation does not exist") or —
-                // when a same-named real table existed — silently read
-                // THAT. exec_update_with_ctes resolves after the temps install instead.
+                // Materialise uncorrelated subqueries in SET / WHERE before the row walk — the
+                // SELECT path has done this since v4.10; UPDATE gained it for mailrs's `UPDATE …
+                // WHERE id IN (SELECT … FOR UPDATE SKIP LOCKED)` claim pattern (embed round-12).
+                // v7.39 (round 157) — NOT with a WITH clause: the CTE temps aren't installed yet
+                // here, so a subquery reading a CTE either failed ("relation does not exist") or —
+                // when a same-named real table existed — silently read THAT. exec_update_with_ctes
+                // resolves after the temps install instead.
                 if s.ctes.is_empty() {
                     for (_, e) in &mut s.assignments {
                         self.resolve_expr_subqueries(e, cancel)?;
