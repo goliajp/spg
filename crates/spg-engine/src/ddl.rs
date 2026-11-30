@@ -1761,70 +1761,61 @@ impl Engine {
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                // a second PRIMARY KEY over the same columns is not installed
-                // twice; a second UNIQUE is a second constraint
-                let already = is_pk
-                    && (table.schema().uniqueness_constraints.iter())
-                        .any(|u| u.columns == positions);
                 Self::check_partition_unique_covers_key(
                     table.schema(),
                     tbl,
                     if is_pk { "PRIMARY KEY" } else { "UNIQUE" },
                     &positions,
                 )?;
-                if !already {
-                    let included =
-                        create_keys::include_positions(&include, &table.schema().columns)?;
-                    table.schema_mut().uniqueness_constraints.push(
-                        spg_storage::UniquenessConstraint {
-                            is_primary_key: is_pk,
-                            columns: positions.clone(),
-                            nulls_not_distinct: nnd,
-                            name: con_name.clone(),
-                            deferrable: timing.0,
-                            initially_deferred: timing.1,
-                            included,
-                        },
-                    );
-                    // PK implies NOT NULL on its columns, which PG checks with a scan of its own
-                    if is_pk {
-                        let cols = &table.schema().columns;
-                        if positions
-                            .iter()
-                            .any(|p| cols.get(*p).is_some_and(|c| c.nullable))
-                        {
-                            table.note_seq_scan();
-                        }
-                        for p in &positions {
-                            if let Some(c) = table.schema_mut().columns.get_mut(*p) {
-                                c.nullable = false;
-                            }
+                let included = create_keys::include_positions(&include, &table.schema().columns)?;
+                table
+                    .schema_mut()
+                    .uniqueness_constraints
+                    .push(spg_storage::UniquenessConstraint {
+                        is_primary_key: is_pk,
+                        columns: positions.clone(),
+                        nulls_not_distinct: nnd,
+                        name: con_name.clone(),
+                        deferrable: timing.0,
+                        initially_deferred: timing.1,
+                        included,
+                    });
+                // PK implies NOT NULL on its columns, which PG checks with a scan of its own
+                if is_pk {
+                    let cols = &table.schema().columns;
+                    if positions
+                        .iter()
+                        .any(|p| cols.get(*p).is_some_and(|c| c.nullable))
+                    {
+                        table.note_seq_scan();
+                    }
+                    for p in &positions {
+                        if let Some(c) = table.schema_mut().columns.get_mut(*p) {
+                            c.nullable = false;
                         }
                     }
-                    // Add a BTree index on the leading column for INSERT-side enforcement.
-                    let leading = &columns[0];
-                    // 9.0.0 — an adopted index is already the one.
-                    let already_idx = adopted.is_some()
-                        || table.indices().iter().any(|idx| {
-                            matches!(idx.kind, spg_storage::IndexKind::BTree(_))
-                                && table.schema().columns[idx.column_position].name == *leading
-                        });
-                    if !already_idx {
-                        let idx_name = match (is_pk, &con_name) {
-                            (false, Some(name)) => name.clone(),
-                            _ => alloc::format!("{tbl}_{leading}_pkey"),
-                        };
-                        let _ = table.add_index(idx_name.clone(), leading);
-                        // a single-column key's index is the key's own; a composite key's covers
-                        // its leading column only, a probe PostgreSQL has no equivalent of
-                        if let Some(ix) =
-                            table.indices_mut().iter_mut().find(|i| i.name == idx_name)
-                        {
-                            if columns.len() >= 2 {
-                                ix.constraint_internal = true;
-                            } else {
-                                ix.constraint_backing = true;
-                            }
+                }
+                // Add a BTree index on the leading column for INSERT-side enforcement.
+                let leading = &columns[0];
+                // 9.0.0 — an adopted index is already the one.
+                let already_idx = adopted.is_some()
+                    || table.indices().iter().any(|idx| {
+                        matches!(idx.kind, spg_storage::IndexKind::BTree(_))
+                            && table.schema().columns[idx.column_position].name == *leading
+                    });
+                if !already_idx {
+                    let idx_name = match (is_pk, &con_name) {
+                        (false, Some(name)) => name.clone(),
+                        _ => alloc::format!("{tbl}_{leading}_pkey"),
+                    };
+                    let _ = table.add_index(idx_name.clone(), leading);
+                    // a single-column key's index is the key's own; a composite key's covers
+                    // its leading column only, a probe PostgreSQL has no equivalent of
+                    if let Some(ix) = table.indices_mut().iter_mut().find(|i| i.name == idx_name) {
+                        if columns.len() >= 2 {
+                            ix.constraint_internal = true;
+                        } else {
+                            ix.constraint_backing = true;
                         }
                     }
                 }

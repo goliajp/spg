@@ -6596,14 +6596,12 @@ pub(crate) const PG_PROC_FUNCS: &[(i64, &str, &str, i32, i64)] = &[
     (3938, "tstzrange", "f", 3, 3910),
     (4236, "upper", "f", 1, 2283),
     // 9.0.0 — the I/O functions every type names in `typinput` /
-    // `typoutput` / `typreceive` / `typsend`, and the handler every
-    // access method names in `amhandler`. Those columns read `-`
-    // (oid 0, PostgreSQL's spelling for "no function"), because SPG's
-    // I/O is built into the engine and had no catalogued function to
-    // point at — so `pg_type.typinput` said `-` where PG 18.6 says
-    // `int4in`, and a join to `pg_proc` had nothing to find either
-    // way. Oids, names, kinds, arities and return types are PG 18.6's,
-    // read off it; none collides with the 876 rows above.
+    // `typoutput` / `typreceive` / `typsend`, and the handler every access method names in
+    // `amhandler`. Those columns read `-` (oid 0, PostgreSQL's spelling for "no function"), because
+    // SPG's I/O is built into the engine and had no catalogued function to point at — so
+    // `pg_type.typinput` said `-` where PG 18.6 says `int4in`, and a join to `pg_proc` had nothing
+    // to find either way. Oids, names, kinds, arities and return types are PG 18.6's, read off it;
+    // none collides with the 876 rows above.
     (3, "heap_tableam_handler", "f", 1, 269),
     (267, "table_am_handler_in", "f", 1, 269),
     (268, "table_am_handler_out", "f", 1, 2275),

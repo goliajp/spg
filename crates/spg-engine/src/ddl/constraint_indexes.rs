@@ -61,7 +61,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Drops the indexes that backed a removed constraint over `columns`.
+    /// Drops the indexes that backed a removed constraint over `columns`, but
+    /// one, when a constraint over the same columns is left: a key added over
+    /// columns an index already covers shares it (a PRIMARY KEY added over a
+    /// UNIQUE column builds none), and dropping it would leave that one none.
     pub(super) fn drop_constraint_indexes(&mut self, table: &str, columns: &[usize]) {
         let Some(t) = self.active_catalog().get(table) else {
             return;
@@ -71,12 +74,12 @@ impl Engine {
                 core::iter::once(i.column_position).chain(i.extra_column_positions.iter().copied());
             (i.constraint_backing || i.constraint_internal) && positions.eq(columns.iter().copied())
         };
-        let names: Vec<String> = t
-            .indices()
-            .iter()
-            .filter(owned)
+        let mut names: Vec<String> = (t.indices().iter().filter(owned))
             .map(|i| i.name.clone())
             .collect();
+        if (t.schema().uniqueness_constraints.iter()).any(|u| u.columns == columns) {
+            names.pop();
+        }
         for name in names {
             self.active_catalog_mut().drop_named_index_on(table, &name);
         }
