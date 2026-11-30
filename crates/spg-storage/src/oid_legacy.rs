@@ -7,6 +7,22 @@ use alloc::vec::Vec;
 use crate::{Catalog, NEW_OID_FLOOR, OidClass};
 
 impl Catalog {
+    /// Number the objects `keys` names anew, each in turn, as PostgreSQL
+    /// numbers the indexes and constraints it rebuilds; a comment on one
+    /// moves to its new number.
+    pub fn renew_oids(&mut self, keys: &[(OidClass, String)]) {
+        let before: BTreeMap<(OidClass, String), u32> = (keys.iter())
+            .filter_map(|(c, k)| Some(((*c, k.clone()), self.oid_of(*c, k)?)))
+            .collect();
+        for (class, key) in before.keys() {
+            self.oids.make_mut().remove(&(*class, key.clone()));
+        }
+        for (class, key) in keys.iter().filter(|k| before.contains_key(k)) {
+            self.assign_oid(*class, key);
+        }
+        self.renumber_comments(&before);
+    }
+
     /// Every key numbered in `class`.
     #[must_use]
     pub fn oid_keys(&self, class: OidClass) -> Vec<String> {

@@ -161,3 +161,79 @@ pub(super) fn default_dependencies(cat: &Catalog, row: i64, table: i64, attnum: 
     out.push((me, (PG_CLASS, table, attnum), "i"));
     out
 }
+
+impl crate::Engine {
+    /// What `ALTER TABLE … ALTER COLUMN … TYPE` rebuilds, as registry keys in
+    /// the order the objects were made: each index and constraint that
+    /// depends on a column whose type changes, a constraint's index, and a
+    /// foreign key's triggers. PostgreSQL gives them new OIDs.
+    pub(crate) fn rebuilt_by_retype(
+        &self,
+        stmt: &spg_sql::ast::AlterTableStatement,
+    ) -> Vec<(spg_storage::OidClass, alloc::string::String)> {
+        use spg_sql::ast::AlterTableTarget as T;
+        use spg_storage::OidClass as C;
+        let cat = self.active_catalog();
+        let retyped: Vec<&str> = (stmt.targets.iter())
+            .filter_map(|t| match t {
+                T::AlterColumnType { column, .. } => Some(column.as_str()),
+                _ => None,
+            })
+            .collect();
+        let Some(t) = (!retyped.is_empty()).then(|| cat.get(&stmt.name)).flatten() else {
+            return Vec::new();
+        };
+        let Some(table) = super::relation_oid(cat, &t.schema().name) else {
+            return Vec::new();
+        };
+        let schema = t.schema();
+        let attnums: Vec<i32> = (schema.columns.iter().enumerate())
+            .filter(|(_, c)| retyped.contains(&c.name.as_str()))
+            .map(|(pos, _)| i32::from(schema.attnum_of(pos)))
+            .collect();
+        let deps = column_dependencies(cat);
+        let mut objects: Vec<(i64, i64)> = (deps.iter())
+            .filter(|(o, r, _)| {
+                r.0 == PG_CLASS && r.1 == table && attnums.contains(&r.2) && o.2 == 0
+            })
+            .map(|(o, _, _)| (o.0, o.1))
+            .collect();
+        let constraints: Vec<i64> = (objects.iter())
+            .filter(|o| o.0 == PG_CONSTRAINT)
+            .map(|o| o.1)
+            .collect();
+        objects.extend(
+            (deps.iter())
+                .filter(|(_, r, d)| *d == "i" && r.0 == PG_CONSTRAINT && constraints.contains(&r.1))
+                .map(|(o, _, _)| (o.0, o.1)),
+        );
+        objects.sort_by_key(|o| o.1);
+        objects.dedup();
+        let number = |oid: i64| u32::try_from(oid).ok();
+        let mut keys = Vec::new();
+        for (class, oid) in objects {
+            let Some(oid) = number(oid) else { continue };
+            if class == PG_CONSTRAINT {
+                let Some(key) = cat.object_for_oid(C::Constraint, oid) else {
+                    continue;
+                };
+                keys.push((C::Constraint, alloc::string::String::from(key)));
+                // a foreign key's internal triggers, keyed under its table (see `ri_key`)
+                let triggers = key
+                    .split_once('/')
+                    .map(|(rel, name)| alloc::format!("{rel}/\0{name}\0"));
+                let mut fk: Vec<_> = (cat.oid_keys(C::Trigger).into_iter())
+                    .filter(|k| triggers.as_deref().is_some_and(|p| k.starts_with(p)))
+                    .collect();
+                fk.sort_by_key(|k| cat.oid_of(C::Trigger, k));
+                keys.extend(fk.into_iter().map(|k| (C::Trigger, k)));
+            } else if let Some((class, key)) = [C::Index, C::ConstraintIndex]
+                .into_iter()
+                .find_map(|c| Some((c, cat.object_for_oid(c, oid)?)))
+            {
+                keys.push((class, alloc::string::String::from(key)));
+            }
+        }
+        keys
+    }
+}

@@ -2732,8 +2732,10 @@ impl Engine {
             Statement::AlterTable(s) => {
                 let key = self.target_key(&s.name, true);
                 let marks = self.index_count(&key);
+                let rebuilt = self.rebuilt_by_retype(&s);
                 let result = self.exec_alter_table(s).map_err(|e| e.on_table(&key))?;
                 self.note_index_builds(&key, marks);
+                self.active_catalog_mut().renew_oids(&rebuilt);
                 self.sync_index_oids();
                 Ok(result)
             }
@@ -2780,11 +2782,10 @@ impl Engine {
                 full,
                 analyze,
             } => self.exec_vacuum(&tables, full, analyze),
-            // v7.37.17 (17.6 sibling) — TRUNCATE [TABLE] <t>[, ...]
-            // [RESTART IDENTITY] [CASCADE]. Clears every row from
-            // each named table. CASCADE currently accepts the syntax
-            // + records the flag; the FK-referring cascade walk lands
-            // when FK-cascade delete surface gets extended to multi-relation batching (v7.38).
+            // v7.37.17 (17.6 sibling) — TRUNCATE [TABLE] <t>[, ...] [RESTART IDENTITY] [CASCADE].
+            // Clears every row from each named table. CASCADE currently accepts the syntax +
+            // records the flag; the FK-referring cascade walk lands when FK-cascade delete surface
+            // gets extended to multi-relation batching (v7.38).
             Statement::Truncate {
                 tables,
                 restart_identity,
@@ -2795,9 +2796,8 @@ impl Engine {
                     self.bump_table_change(t);
                 }
                 // 9.0.4 — `cascade` used to be recorded and dropped here.
-                // It decides whether emptying a table that another one
-                // references is refused or takes that one with it, so
-                // the flag has to reach the truncate.
+                // It decides whether emptying a table that another one references is refused or
+                // takes that one with it, so the flag has to reach the truncate.
                 self.with_truncate_triggers(&tables, cancel, |e| {
                     e.exec_truncate(tables.as_slice(), restart_identity, only, cascade)
                 })

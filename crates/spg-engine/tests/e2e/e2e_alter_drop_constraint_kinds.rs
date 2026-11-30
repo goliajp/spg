@@ -323,3 +323,100 @@ fn an_update_reports_its_first_broken_row_and_key() {
         assert!(err.contains(&format!("\"{key}\"")), "{sql}: {err}");
     }
 }
+
+/// `ALTER COLUMN … TYPE` rebuilds what depends on the column, and PostgreSQL
+/// gives each a new OID: the indexes (an expression's too), the constraints,
+/// a constraint's index, a foreign key; the rest keep theirs, and comments
+/// stay. A duplicate then names the key PostgreSQL checks first by the new
+/// numbers. SPG kept every OID. The answers are PostgreSQL 18's.
+#[test]
+fn a_column_type_change_renumbers_what_it_rebuilds() {
+    use spg_engine::QueryResult;
+    let mut e = Engine::new();
+    let rows = |e: &mut Engine, sql: &str| -> Vec<String> {
+        match e.execute(sql).unwrap() {
+            QueryResult::Rows { rows, .. } => rows
+                .iter()
+                .map(|r| {
+                    (r.values.iter())
+                        .map(|v| match v {
+                            spg_storage::Value::Bool(b) => String::from(if *b { "t" } else { "f" }),
+                            v => spg_engine::eval::value_to_text(v),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect(),
+            other => panic!("{other:?}"),
+        }
+    };
+    for sql in [
+        "CREATE TABLE pt (a int PRIMARY KEY, b int UNIQUE, c int, d int, CHECK (b > 0))",
+        "CREATE UNIQUE INDEX pt_c ON pt (c)",
+        "CREATE INDEX pt_bd ON pt (b, d)",
+        "CREATE INDEX pt_expr ON pt ((b + 1))",
+        "COMMENT ON INDEX pt_bd IS 'bd'",
+        "COMMENT ON CONSTRAINT pt_b_key ON pt IS 'key b'",
+        "CREATE TABLE before_i AS SELECT relname, oid::int AS o FROM pg_class WHERE relname LIKE 'pt%'",
+        "CREATE TABLE before_c AS SELECT conname, oid::int AS o FROM pg_constraint \
+         WHERE conrelid = 'pt'::regclass",
+        "CREATE TABLE pr (x int REFERENCES pt (b))",
+        "CREATE TABLE before_t AS SELECT tgname FROM pg_trigger WHERE tgconstraint IN \
+         (SELECT oid FROM pg_constraint WHERE conname = 'pr_x_fkey')",
+        "ALTER TABLE pt ALTER COLUMN b TYPE bigint",
+    ] {
+        e.execute(sql).unwrap();
+    }
+    assert_eq!(
+        rows(
+            &mut e,
+            "SELECT c.relname, c.oid::int = b.o FROM pg_class c JOIN before_i b USING (relname) \
+             ORDER BY c.relname"
+        ),
+        [
+            "pt t",
+            "pt_b_key f",
+            "pt_bd f",
+            "pt_c t",
+            "pt_expr f",
+            "pt_pkey t"
+        ]
+    );
+    assert_eq!(
+        rows(
+            &mut e,
+            "SELECT c.conname, c.oid::int = b.o FROM pg_constraint c JOIN before_c b USING (conname) \
+             ORDER BY c.conname"
+        ),
+        ["pt_a_not_null t", "pt_b_check f", "pt_b_key f", "pt_pkey t"]
+    );
+    assert_eq!(
+        rows(
+            &mut e,
+            "SELECT obj_description('pt_bd'::regclass, 'pg_class'), \
+             (SELECT obj_description(oid, 'pg_constraint') FROM pg_constraint WHERE conname = 'pt_b_key')"
+        ),
+        ["bd key b"]
+    );
+    // in the order they were made; a foreign key's triggers too, named for their numbers
+    assert_eq!(
+        rows(
+            &mut e,
+            "SELECT relname FROM pg_class WHERE relname IN ('pt_b_key', 'pt_bd', 'pt_expr') ORDER BY oid"
+        ),
+        ["pt_b_key", "pt_bd", "pt_expr"]
+    );
+    assert_eq!(
+        rows(
+            &mut e,
+            "SELECT count(*) FROM pg_trigger JOIN before_t USING (tgname)"
+        ),
+        ["0"]
+    );
+    e.execute("INSERT INTO pt VALUES (1, 1, 1, 1)").unwrap();
+    let err = e
+        .execute("INSERT INTO pt VALUES (2, 1, 1, 2)")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("\"pt_c\""), "{err}");
+}

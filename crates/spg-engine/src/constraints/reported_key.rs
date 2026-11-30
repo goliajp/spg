@@ -55,11 +55,10 @@ pub(crate) fn enforce_unique_keys_inserts(
     let Some(t) = cat.get_by_key(table) else {
         return Err(first);
     };
-    // PostgreSQL's order, by OID, is the order the keys were made in
     let keys = if mysql {
         crate::show::key_order::shown_order(cat, t)
     } else {
-        crate::system_catalog::table_indexes(cat, table)
+        by_oid(cat, table)
     };
     for key in keys {
         match key.backs_constraint {
@@ -126,7 +125,7 @@ pub(crate) fn enforce_unique_keys_updates(
     let keys = if mysql {
         crate::show::key_order::shown_order(cat, t)
     } else {
-        crate::system_catalog::table_indexes(cat, table)
+        by_oid(cat, table)
     };
     let every_set_aside: Vec<bool> = alloc::vec![true; constraints.len()];
     for key in keys {
@@ -155,4 +154,14 @@ pub(crate) fn enforce_unique_keys_updates(
         }
     }
     Err(first)
+}
+
+/// PostgreSQL's order: by OID, which is the order the keys were made in
+/// until a column type change gave the ones it rebuilt new numbers.
+fn by_oid(cat: &Catalog, table: &str) -> Vec<crate::system_catalog::CatalogIndex> {
+    let mut keys: Vec<_> = (crate::system_catalog::catalog_indexes(cat).into_iter())
+        .filter(|k| k.table == table)
+        .collect();
+    keys.sort_by_key(|k| k.oid);
+    keys
 }
