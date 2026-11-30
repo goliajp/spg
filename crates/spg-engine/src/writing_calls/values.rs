@@ -16,15 +16,20 @@ impl Engine {
         &mut self,
         rows: &mut [Vec<Expr>],
     ) -> Result<(), EngineError> {
-        if self.active_catalog().functions().is_empty() {
+        // and MySQL's SLEEP, which books its sleep with the engine the row loop has not got
+        let mysql = self.sess().speaks_mysql;
+        let functions = !self.active_catalog().functions().is_empty();
+        if !functions && !mysql {
             return Ok(());
         }
         for cell in rows.iter_mut().flatten() {
             let mut calls = false;
-            let mut probe = cell.clone();
-            crate::expr_analysis::rewrite_nodes_mut(&mut probe, &mut |n| {
-                let user = |name: &str| !self.active_catalog().functions_on_path(name).is_empty();
-                calls |= matches!(n, Expr::FunctionCall { name, .. } if user(name));
+            crate::expr_analysis::rewrite_nodes_mut(cell, &mut |n| {
+                let sleep = |name: &str| mysql && name.eq_ignore_ascii_case("sleep");
+                let user = |name: &str| {
+                    functions && !self.active_catalog().functions_on_path(name).is_empty()
+                };
+                calls |= matches!(n, Expr::FunctionCall { name, .. } if sleep(name) || user(name));
                 false
             });
             if !calls {
