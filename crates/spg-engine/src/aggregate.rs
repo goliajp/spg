@@ -665,13 +665,11 @@ struct DeferredProject {
 /// `rows.len()` as `BigInt`, no group state needed. Returns `None` for any deviation so the
 /// caller's full pipeline runs verbatim.
 ///
-/// v7.35.2 — also short-circuit `COUNT(<literal>)` (e.g.
-/// `COUNT(1)`) and `COUNT(<column>)` when the column is declared
-/// NOT NULL on the input schema. PG handles both cases as
-/// `COUNT(*)` (the non-null filter is a no-op), so doing the same
-/// here keeps every `count this thing` shape on the same fast path
-/// instead of routing the literal / non-null-col variants through
-/// the four-stage aggregate pipeline.
+/// v7.35.2 — also short-circuit `COUNT(<literal>)` (e.g. `COUNT(1)`) and `COUNT(<column>)` when the
+/// column is declared NOT NULL on the input schema. PG handles both cases as `COUNT(*)` (the
+/// non-null filter is a no-op), so doing the same here keeps every `count this thing` shape on the
+/// same fast path instead of routing the literal / non-null-col variants through the four-stage
+/// aggregate pipeline.
 fn try_pure_count_star_short_circuit(
     stmt: &SelectStatement,
     rows: AggRows<'_>,
@@ -7865,10 +7863,12 @@ fn extreme_cmp(
 }
 
 /// A `min` or `max` result: PG's max(cidr) is max(inet), whose value is an
-/// inet.
+/// inet; MySQL's of a CHAR is unpadded.
 pub(crate) fn extreme_value(v: Option<Value<'static>>, mysql: bool) -> Value<'static> {
     match v {
         Some(Value::Cidr { family, bits, addr }) if !mysql => Value::Inet { family, bits, addr },
+        // and MySQL's CHAR reads without its padding
+        Some(Value::BpChar(s)) if mysql => Value::text(s.trim_end_matches(' ').to_string()),
         v => v.unwrap_or(Value::Null),
     }
 }

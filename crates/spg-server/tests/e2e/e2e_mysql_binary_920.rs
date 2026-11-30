@@ -3,6 +3,10 @@
 //! over-long value went in whole, `BINARY(4)` kept `'ab'` two bytes long so
 //! it compared equal to `'ab'`, and both read back as `blob`. MySQL 9.7.0's
 //! answers are the expected ones.
+//!
+//! A `CHAR(n)` reads without its padding, as MySQL reads it: SPG answered
+//! `concat(c, 'z')` with `y  z` where MySQL answers `yz`, and so through a
+//! subquery, a grouping and `max`.
 
 use crate::e2e_mysqlwire_query::{auth_open_mode, err_of, exec_ok, query_rows, spawn};
 
@@ -196,4 +200,41 @@ fn an_update_is_refused_or_bent_as_an_insert_is() {
         rows(&mut s, "select s, t, hex(b) from w"),
         [some(&["abc", "127", "7879"])]
     );
+}
+
+#[test]
+fn a_char_reads_without_its_padding() {
+    let (_guard, addr) = spawn();
+    let mut s = auth_open_mode(&addr);
+    exec_ok(&mut s, "create table ch (c char(3), n int)");
+    exec_ok(&mut s, "insert into ch values ('y', 1), ('ab', 2)");
+    // each as MySQL 9.7 answers it
+    for (sql, want) in [
+        (
+            "select concat(c, 'z'), hex(c), reverse(c) from ch order by n",
+            vec![some(&["yz", "79", "y"]), some(&["abz", "6162", "ba"])],
+        ),
+        (
+            "select concat((select c from ch where n = 1), 'z')",
+            vec![some(&["yz"])],
+        ),
+        (
+            "select c like 'y', c = 'y  ', c like 'y%' from ch where n = 1",
+            vec![some(&["1", "0", "1"])],
+        ),
+        (
+            "select concat(c, 'z') from ch group by c order by 1",
+            vec![some(&["abz"]), some(&["yz"])],
+        ),
+        (
+            "select concat(max(c), 'z'), concat(min(c), 'z') from ch",
+            vec![some(&["yz", "abz"])],
+        ),
+        (
+            "select concat(x, 'z') from (select c x from ch where n = 1) d",
+            vec![some(&["yz"])],
+        ),
+    ] {
+        assert_eq!(rows(&mut s, sql), want, "{sql}");
+    }
 }

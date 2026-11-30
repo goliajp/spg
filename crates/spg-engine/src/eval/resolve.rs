@@ -106,9 +106,8 @@ pub(crate) fn column_collation_name(e: &Expr, ctx: &EvalContext<'_>) -> Option<S
 /// load-bearing. That one also answers whether the comparison PADS,
 /// which is a MySQL property of a MySQL collation name. A PostgreSQL
 /// database collating as `en_US.utf8` does not pad — `'a' = 'a  '` is
-/// false there — and feeding the inherited name to `pads_space` would
-/// have made it true for every text column in the database. Inheritance
-/// reaches ordering; it does not reach padding.
+/// false there — and feeding the inherited name to `pads_space` would have made it true for every
+/// text column in the database. Inheritance reaches ordering; it does not reach padding.
 pub(crate) fn column_ordering_collation(e: &Expr, ctx: &EvalContext<'_>) -> Option<String> {
     if let Some(declared) = column_collation_name(e, ctx) {
         return Some(declared);
@@ -116,10 +115,9 @@ pub(crate) fn column_ordering_collation(e: &Expr, ctx: &EvalContext<'_>) -> Opti
     let Expr::Column(_) = e else {
         return None;
     };
-    // v7.38.18 (S2) — not under MySQL. The database collation is a
-    // PostgreSQL concept; a MySQL session's text columns carry their own
-    // collation names and their own model, and a server that happens to
-    // run with `LANG=en_US.UTF-8` must not change what MySQL answers.
+    // v7.38.18 (S2) — not under MySQL. The database collation is a PostgreSQL concept; a MySQL
+    // session's text columns carry their own collation names and their own model, and a server that
+    // happens to run with `LANG=en_US.UTF-8` must not change what MySQL answers.
     if ctx.mysql_dialect {
         return None;
     }
@@ -161,18 +159,16 @@ pub(crate) fn text_compare_of(
         column_collation(rhs, ctx),
         Some(spg_storage::Collation::CaseInsensitive)
     );
-    // v7.39 — a bare string literal has no column to inherit from, and
-    // until now that meant `None`, which `pads_space` reads as NO PAD.
-    // Measured against MySQL 9.7.2 with both ends on the same
-    // `utf8mb4_general_ci` (a PAD SPACE collation, and SPG's own rule
-    // agrees it is): `'a' = 'a '` answered 1 there and 0 here, while the
-    // same comparison against a COLUMN of that collation answered 1 on
-    // both. The rule was right and the session value was right; the literal path asked neither.
+    // v7.39 — a bare string literal has no column to inherit from, and until now that meant `None`,
+    // which `pads_space` reads as NO PAD. Measured against MySQL 9.7.2 with both ends on the same
+    // `utf8mb4_general_ci` (a PAD SPACE collation, and SPG's own rule agrees it is): `'a' = 'a '`
+    // answered 1 there and 0 here, while the same comparison against a COLUMN of that collation
+    // answered 1 on both. The rule was right and the session value was right; the literal path
+    // asked neither.
     //
-    // MySQL hands a bare literal `collation_connection`. This falls back
-    // to it, and ONLY on the MySQL dialect -- the note below is why: a
-    // PostgreSQL database collating as `en_US.utf8` does not pad, and
-    // feeding an inherited name to `pads_space` there would make
+    // MySQL hands a bare literal `collation_connection`. This falls back to it, and ONLY on the
+    // MySQL dialect -- the note below is why: a PostgreSQL database collating as `en_US.utf8` does
+    // not pad, and feeding an inherited name to `pads_space` there would make
     // `'a' = 'a  '` true for every text column in it.
     let name = explicit_collation_name(lhs)
         .or_else(|| explicit_collation_name(rhs))
@@ -185,25 +181,21 @@ pub(crate) fn text_compare_of(
         .or_else(|| column_ordering_collation(rhs, ctx))
         .filter(|n| !crate::collate::is_byte_wise(n) && crate::collate::is_supported(n));
     crate::collate::TextCompare {
-        // v7.39.3 — the session's collation NAME decides whether to
-        // fold, not the dialect alone. `SET NAMES utf8mb4 COLLATE
-        // utf8mb4_bin` is in the first packet of a client that wants
-        // byte comparison, and two literals under it still compared
-        // case-insensitively here while MySQL 9.7.2 answers 0
-        // (measured). `name` already falls back to the session value
-        // for padding; this asks the same name the other question.
+        // v7.39.3 — the session's collation NAME decides whether to fold, not the dialect alone.
+        // `SET NAMES utf8mb4 COLLATE utf8mb4_bin` is in the first packet of a client that wants
+        // byte comparison, and two literals under it still compared case-insensitively here while
+        // MySQL 9.7.2 answers 0 (measured). `name` already falls back to the session value for
+        // padding; this asks the same name the other question.
         fold_case: !byte_wise
             && (ci
                 || (ctx.mysql_dialect && name.as_deref().is_none_or(crate::collate::folds_case))),
         pads: crate::collate::pads_space(name.as_deref()),
-        // v7.38.18 (S2) — `byte_wise` must NOT zero this. It is true
-        // whenever a column carries `Collation::Binary`, which is the
-        // struct's DEFAULT and means "nothing was said about folding",
-        // not "compare me by bytes" — the same reading that made
-        // `column_key_is_bytewise` drop three rows from an index. What
-        // `byte_wise` legitimately suppresses is the case FOLD; an
-        // explicit byte-wise collation NAME is what suppresses ordering,
-        // and the filter above already drops those.
+        // v7.38.18 (S2) — `byte_wise` must NOT zero this. It is true whenever a column carries
+        // `Collation::Binary`, which is the struct's DEFAULT and means "nothing was said about
+        // folding", not "compare me by bytes" — the same reading that made `column_key_is_bytewise`
+        // drop three rows from an index. What `byte_wise` legitimately suppresses is the case FOLD;
+        // an explicit byte-wise collation NAME is what suppresses ordering, and the filter above
+        // already drops those.
         order,
     }
 }
@@ -744,6 +736,14 @@ fn rehydrate_cell(
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
     let v = row.values[pos].clone().into_owned();
+    // MySQL reads a CHAR without its trailing spaces
+    if ctx.mysql_dialect
+        && let Value::BpChar(s) = &v
+    {
+        return Ok(Value::text(alloc::string::String::from(
+            s.trim_end_matches(' '),
+        )));
+    }
     let Some(cname) = ctx
         .columns
         .get(pos)

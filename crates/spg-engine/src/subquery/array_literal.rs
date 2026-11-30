@@ -76,6 +76,13 @@ pub(super) fn uncorrelated_literal(
     catalog: &spg_storage::Catalog,
 ) -> Result<Expr, EngineError> {
     use spg_storage::DataType as T;
+    // MySQL reads a CHAR without its trailing spaces
+    let value = match value {
+        Value::BpChar(c) if crate::mysql_div_zero::active() => {
+            Value::text(alloc::string::String::from(c.trim_end_matches(' ')))
+        }
+        v => v,
+    };
     let lit = scalar_literal(value, column.map(|c| c.ty), s, catalog)?;
     let Some(col) = column else { return Ok(lit) };
     let target = match (&col.user_enum_type, col.ty) {
