@@ -4,10 +4,11 @@
 //! `t_s_key` / `t_n_idx`. A KEY's index is not taken for the PRIMARY KEY
 //! later added over its column, which hid it. SHOW INDEX lists the keys in
 //! the order MySQL's last DDL on the table sorted them, across a restart.
+//! RENAME INDEX renames a UNIQUE a constraint keeps, as MySQL does.
 
 use crate::common;
 use crate::e2e_mysqlwire_query::{
-    auth_open_mode, auth_open_mode_with_db, exec_ok, query_rows, spawn,
+    auth_open_mode, auth_open_mode_with_db, err_of, exec_ok, query_rows, query_scalar, spawn,
 };
 
 fn keys(s: &mut std::net::TcpStream, table: &str) -> Vec<String> {
@@ -138,4 +139,79 @@ fn mysql_lists_keys_in_the_order_its_last_ddl_sorted_them() {
     assert_eq!(order(&mut s, "x"), "PRIMARY,b,ux,a,a_2,c9,kx,k2");
     exec_ok(&mut s, "drop index b_2 on y3");
     assert_eq!(order(&mut s, "y3"), "PRIMARY,b,a");
+}
+
+/// The answers are MySQL 9.7's: SPG found only a plain KEY by its name and
+/// answered 1176 for a UNIQUE, and took `PRIMARY` for a key's name.
+#[test]
+fn rename_index_renames_a_unique_key_as_mysql_does() {
+    let dir = crate::e2e_table_locks_920::unique_dir();
+    let spawn = || {
+        let (raw, addrs) = common::ServerBuilder::new()
+            .arg_path(&dir.join("d.spgdb"))
+            .with_mysqlwire()
+            .spawn();
+        (common::ChildGuard(raw), addrs)
+    };
+    let (mut guard, addrs) = spawn();
+    let mut s = auth_open_mode_with_db(&addrs.mysqlwire.clone().expect("mysql"), "app");
+    exec_ok(
+        &mut s,
+        "create table ri (id int primary key, a int, b int, c int, unique (a), key kb (b), \
+         unique key uc (c), unique (a, b))",
+    );
+    for sql in [
+        "alter table ri rename index a to a9",
+        "alter table ri rename key A9 to a8",
+        "alter table ri rename index uc to UC",
+        "alter table ri rename index a_2 to a8x, rename index kb to kb2",
+    ] {
+        exec_ok(&mut s, sql);
+    }
+    for (sql, errno, msg) in [
+        (
+            "alter table ri rename index PRIMARY to p2",
+            1064,
+            "near 'PRIMARY to p2'",
+        ),
+        (
+            "alter table ri rename index a8 to PRIMARY",
+            1064,
+            "near 'PRIMARY'",
+        ),
+        (
+            "alter table ri rename index a8 to KB2",
+            1061,
+            "Duplicate key name 'KB2'",
+        ),
+        (
+            "alter table ri rename index ZZ to y",
+            1176,
+            "Key 'ZZ' doesn't exist in table 'ri'",
+        ),
+    ] {
+        let (got, _, text) = err_of(&mut s, sql);
+        assert_eq!(got, errno, "{sql}: {text}");
+        assert!(text.contains(msg), "{sql}: {text}");
+    }
+    let want = "PRIMARY,a8,UC,a8x,kb2";
+    assert_eq!(order(&mut s, "ri"), want);
+    let _ = guard.0.kill();
+    let _ = guard.0.wait();
+    let (_guard, addrs) = spawn();
+    let mut s = auth_open_mode_with_db(&addrs.mysqlwire.clone().expect("mysql"), "app");
+    assert_eq!(order(&mut s, "ri"), want, "after a restart");
+    exec_ok(&mut s, "insert into ri values (1, 1, 1, 1)");
+    let (errno, _, text) = err_of(&mut s, "insert into ri values (2, 1, 2, 2)");
+    assert_eq!(
+        (errno, text.as_str()),
+        (1062, "Duplicate entry '1' for key 'ri.a8'")
+    );
+    let constraints = "select group_concat(constraint_name order by constraint_name) \
+        from information_schema.table_constraints where table_name = 'ri'";
+    assert_eq!(query_scalar(&mut s, constraints), "a8,a8x,PRIMARY,UC");
+    // the old name is free again; a name in another case is not
+    exec_ok(&mut s, "alter table ri add unique key a (c)");
+    assert_eq!(err_of(&mut s, "create index uc on ri (b)").0, 1061);
+    assert_eq!(order(&mut s, "ri"), "PRIMARY,a8,UC,a8x,a,kb2");
 }

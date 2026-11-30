@@ -392,7 +392,7 @@ impl Engine {
                 definition,
                 position,
             } => self.alter_modify_column(tbl, column, rename_to, definition, position),
-            T::RenameIndex { old, new } => self.alter_rename_index(tbl, &old, &new),
+            T::RenameIndex { old, new } => self.rename_mysql_key(tbl, &old, &new),
             T::SetTableAutoIncrement(n) => self.alter_set_table_auto_increment(tbl, n),
             T::SetEngine(name) => Self::alter_set_engine(&name),
             T::ConvertToCharacterSet { charset, collate } => {

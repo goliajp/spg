@@ -83,4 +83,39 @@ impl Engine {
         }
         Ok(())
     }
+
+    /// MySQL's `RENAME {INDEX|KEY} old TO new`, of any key but the primary
+    /// one: a UNIQUE a constraint keeps is renamed with the constraint. The
+    /// old name is found in any case and the new one is kept as written; a
+    /// name another key has, in any case, is 1061.
+    pub(super) fn rename_mysql_key(
+        &mut self,
+        tbl: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<(), EngineError> {
+        if !self.sess().speaks_mysql {
+            return self.alter_rename_index(tbl, old, new);
+        }
+        let Some(t) = self.active_catalog().get(tbl) else {
+            return self.alter_rename_index(tbl, old, new);
+        };
+        let keys = crate::system_catalog::table_indexes(self.active_catalog(), &t.schema().name);
+        let shown =
+            |i: &crate::system_catalog::CatalogIndex| crate::system_catalog::mysql_index_name(i);
+        let Some(at) = keys
+            .iter()
+            .position(|i| !i.is_primary && shown(i).eq_ignore_ascii_case(old))
+        else {
+            return self.alter_rename_index(tbl, old, new);
+        };
+        if (keys.iter().enumerate()).any(|(k, i)| k != at && shown(i).eq_ignore_ascii_case(new)) {
+            return Err(duplicate(new));
+        }
+        let key = &keys[at];
+        let Some(_) = key.backs_constraint else {
+            return self.alter_rename_index(tbl, &key.name, new);
+        };
+        self.alter_rename_constraint(tbl, &shown(key), new.into())
+    }
 }

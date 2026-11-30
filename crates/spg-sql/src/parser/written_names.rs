@@ -25,4 +25,13 @@ impl Parser {
         let name = self.expect_ident_like()?;
         Ok(self.as_written(at, name))
     }
+
+    /// A key's name as written, where MySQL takes `PRIMARY` for the keyword
+    /// and finds no name (`RENAME INDEX PRIMARY TO p` is 1064).
+    pub(super) fn key_name_not_primary(&mut self) -> Result<String, ParseError> {
+        if matches!(self.peek(), super::Token::Ident(s) if s.eq_ignore_ascii_case("primary")) {
+            return Err(self.err("expected a key name, got PRIMARY".into()));
+        }
+        self.written_ident()
+    }
 }

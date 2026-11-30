@@ -68,7 +68,7 @@ impl Engine {
             for target in &a.targets {
                 if let AlterTableTarget::RenameIndex { old, new } = target {
                     keys.iter_mut()
-                        .filter(|k| *k == old)
+                        .filter(|k| k.eq_ignore_ascii_case(old))
                         .for_each(|k| k.clone_from(new));
                 }
             }

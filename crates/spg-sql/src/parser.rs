@@ -10141,13 +10141,13 @@ impl Parser {
                     || matches!(self.peek(), Token::Ident(s) if s.eq_ignore_ascii_case("key"))
                 {
                     self.advance();
-                    let old = self.expect_ident_like()?;
+                    let old = self.key_name_not_primary()?;
                     if matches!(self.peek(), Token::To) {
                         self.advance();
                     } else {
                         self.expect_keyword_ident("to")?;
                     }
-                    let new = self.written_ident()?;
+                    let new = self.key_name_not_primary()?;
                     return Ok(alloc::vec![crate::ast::AlterTableTarget::RenameIndex {
                         old,
                         new,
