@@ -1898,6 +1898,7 @@ impl Engine {
         if publishes_warnings {
             self.sess_mut().mysql_stmt_warnings.clear();
         }
+        self.regclass_casts.lock().clear();
         let fires = self.statement_fires(&stmt);
         let ddl = matches!(classify_stmt_for_tx(&stmt), TxStmtClass::Other);
         let fills = crate::database_owner::fills_database(&stmt);
@@ -2746,11 +2747,9 @@ impl Engine {
             Statement::DropSubscription { name, if_exists } => {
                 self.exec_drop_subscription(&name, if_exists)
             }
-            // v6.1.7 — WAIT FOR WAL POSITION needs `lag_state`,
-            // which lives in spg-server's ServerState. The engine
-            // surfaces a clear error; the server-layer dispatch
-            // intercepts the SQL before it reaches the engine on
-            // a server build, so this arm only fires for
+            // v6.1.7 — WAIT FOR WAL POSITION needs `lag_state`, which lives in spg-server's
+            // ServerState. The engine surfaces a clear error; the server-layer dispatch intercepts
+            // the SQL before it reaches the engine on a server build, so this arm only fires for
             // engine-only callers (spg-embedded, lib tests).
             Statement::WaitForWalPosition { .. } => Err(EngineError::Unsupported(
                 "WAIT FOR WAL POSITION must be handled by the server layer".into(),

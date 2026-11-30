@@ -1479,6 +1479,9 @@ pub struct Engine {
     pub(crate) stat_keys: crate::lru_map::LruMap<alloc::sync::Arc<str>>,
     /// 9.2.0 — waiting for a table lock, keeping its place for its next try.
     pub(crate) rel_lock_waiting: core::sync::atomic::AtomicBool,
+    /// The names this statement cast to regclass, each looked up once: PostgreSQL folds the
+    /// cast of a constant when it plans the statement. Emptied as each statement starts.
+    pub(crate) regclass_casts: crate::sync::Lock<BTreeMap<String, spg_storage::Value<'static>>>,
     /// 9.2.0 — table locks asked for outside a transaction and not held.
     pub(crate) stmt_table_wants:
         crate::sync::Lock<Vec<(crate::table_locks::Target, spg_sql::ast::TableLockMode)>>,
@@ -1567,9 +1570,8 @@ pub struct Engine {
     /// explicit, for the MySQL wire's OK packet (`getGeneratedKeys()`): not
     /// `LAST_INSERT_ID()`; 0 for an UPDATE or DELETE; reset per statement.
     pub(crate) statement_insert_id: core::sync::atomic::AtomicI64,
-    /// v7.39 (pg_stat knife A) — host-injected live backend count for
-    /// pg_stat_database.numbackends (ClockFn-style fn slot; the server
-    /// wires its connection registry, embedded stays None -> 1).
+    /// v7.39 (pg_stat knife A) — host-injected live backend count for pg_stat_database.numbackends
+    /// (ClockFn-style fn slot; the server wires its connection registry, embedded stays None -> 1).
     pub(crate) backend_count_fn: Option<BackendCountFn>,
     /// v7.39 (tz epic) — injected IANA timezone lookups; None on a
     /// host without zoneinfo (named zones then fail to SET, honestly).
@@ -1579,31 +1581,26 @@ pub struct Engine {
     pub(crate) tz_abbrev_fn: Option<TzAbbrevFn>,
     /// v7.39 (round 502) — see [`TzAllFn`].
     pub(crate) tz_all_fn: Option<TzAllFn>,
-    /// What each transaction has done to its session's settings, per
-    /// transaction slot (`transaction::TxGucs`): the settings before its
-    /// first change, the ones its plain `SET`s leave, one pair per open
-    /// savepoint. Keyed by `TxId`, since the values live in each
+    /// What each transaction has done to its session's settings, per transaction slot
+    /// (`transaction::TxGucs`): the settings before its first change, the ones its plain `SET`s
+    /// leave, one pair per open savepoint. Keyed by `TxId`, since the values live in each
     /// connection's own session, and it outlives the slot's `TxState`.
     pub(crate) tx_gucs: BTreeMap<TxId, crate::transaction::TxGucs>,
-    /// v7.12.7 — depth counter for trigger-emitted embedded SQL.
-    /// Each time the engine executes a `DeferredEmbeddedStmt` it
-    /// increments this; the recursive `execute_stmt_with_cancel`
-    /// inside that path checks against [`MAX_TRIGGER_RECURSION`]
-    /// to bound runaway cascades (trigger A's UPDATE on table B
-    /// fires trigger B which UPDATEs table A which fires trigger
-    /// A again…). Reset to 0 once the original DML returns.
+    /// v7.12.7 — depth counter for trigger-emitted embedded SQL. Each time the engine executes a
+    /// `DeferredEmbeddedStmt` it increments this; the recursive `execute_stmt_with_cancel` inside
+    /// that path checks against [`MAX_TRIGGER_RECURSION`] to bound runaway cascades (trigger A's
+    /// UPDATE on table B fires trigger B which UPDATEs table A which fires trigger A again…). Reset
+    /// to 0 once the original DML returns.
     trigger_recursion_depth: u32,
-    /// v7.39 (round 140) — set while a DELETE / UPDATE is being re-run by the
-    /// DO ALSO rule wrapper so the wrapper's inner call does not re-enter the
-    /// rule-rewrite path (which would recurse forever). INSERT captures its
-    /// post-image rows directly and needs no such guard.
+    /// v7.39 (round 140) — set while a DELETE / UPDATE is being re-run by the DO ALSO rule wrapper
+    /// so the wrapper's inner call does not re-enter the rule-rewrite path (which would recurse
+    /// forever). INSERT captures its post-image rows directly and needs no such guard.
     rule_rewrite_active: bool,
-    /// v7.38 元机制 D — frozen snapshot of `SPG_TEST_*` env vars. Read
-    /// once at construction (`with_env_cfg`) and queried on hot paths
-    /// via `engine.env_cfg().<field>`. Production builds keep this at
-    /// `EnvConfig::default()`, so the optimiser can const-fold every
-    /// `if env_cfg.<field>` gate. See `testkit::env_config` + the
-    /// `xtests/sigil/test-mode-gucs.md` index.
+    /// v7.38 元机制 D — frozen snapshot of `SPG_TEST_*` env vars. Read once at construction
+    /// (`with_env_cfg`) and queried on hot paths via `engine.env_cfg().<field>`. Production builds
+    /// keep this at `EnvConfig::default()`, so the optimiser can const-fold every `if
+    /// env_cfg.<field>` gate. See `testkit::env_config` + the `xtests/sigil/test-mode-gucs.md`
+    /// index.
     env_cfg: testkit::EnvConfig,
     /// v7.38 P0 元机制 A — per-engine `injection_points` attach
     /// table. Only exists when the crate is built with the
@@ -1830,6 +1827,7 @@ impl Engine {
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
             eval_notices: crate::eval_notices::Raised::default(),
             row_marks: crate::sync::Lock::default(),
+            regclass_casts: crate::sync::Lock::default(),
             stmt_table_wants: crate::sync::Lock::new(Vec::new()),
             epq: hashbrown::HashMap::new(),
             observed: None,
@@ -2304,6 +2302,7 @@ impl Engine {
             rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
             eval_notices: crate::eval_notices::Raised::default(),
             row_marks: crate::sync::Lock::default(),
+            regclass_casts: crate::sync::Lock::default(),
             stmt_table_wants: crate::sync::Lock::new(Vec::new()),
             epq: hashbrown::HashMap::new(),
             observed: None,
@@ -2494,6 +2493,7 @@ impl Engine {
                     rel_lock_waiting: core::sync::atomic::AtomicBool::new(false),
                     eval_notices: crate::eval_notices::Raised::default(),
                     row_marks: crate::sync::Lock::default(),
+                    regclass_casts: crate::sync::Lock::default(),
                     stmt_table_wants: crate::sync::Lock::new(Vec::new()),
                     epq: hashbrown::HashMap::new(),
                     observed: None,
