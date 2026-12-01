@@ -407,6 +407,7 @@ mod e2e_fk_target_920;
 mod e2e_float8_range;
 mod e2e_float8_shortest_round292;
 mod e2e_float_agg_overflow_920;
+mod e2e_float_overflow_sqlstate_920;
 mod e2e_float_range_round270;
 mod e2e_float_round_half_even;
 mod e2e_float_to_int_range;

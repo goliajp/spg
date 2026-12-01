@@ -1,12 +1,11 @@
 //! Lexer for the PG-dialect subset that SPG accepts.
 //!
-//! v0.2 token stream is value-only — no source spans yet. Errors do report
-//! the byte offset where the offending construct started. Identifiers are
-//! ASCII case-folded to lower-case (matches PG when un-quoted). Quoted
-//! identifiers (`"..."`) preserve case; `""` is an embedded quote.
-//! String literals (`'...'`) follow PG single-quote convention with `''`
-//! as the embedded quote. The lexer accepts but does not interpret E-strings
-//! or dollar-quoted strings — those land in a later milestone.
+//! v0.2 token stream is value-only — no source spans yet. Errors do report the byte offset where
+//! the offending construct started. Identifiers are ASCII case-folded to lower-case (matches PG
+//! when un-quoted). Quoted identifiers (`"..."`) preserve case; `""` is an embedded quote. String
+//! literals (`'...'`) follow PG single-quote convention with `''` as the embedded quote. The lexer
+//! accepts but does not interpret E-strings or dollar-quoted strings — those land in a later
+//! milestone.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -55,16 +54,14 @@ pub enum Token {
     // Literals
     Integer(i64),
     Float(f64),
-    // v7.38 (read01) — exact decimal literal (`1.5`, `0.1`) and any integer
-    // literal too large for i64. PG types a dotted literal as NUMERIC (not
-    // double) and an over-i64 integer as NUMERIC; the exact source text is
-    // carried so no precision is lost before it becomes a Value::Numeric.
+    // v7.38 (read01) — exact decimal literal (`1.5`, `0.1`) and any integer literal too large for
+    // i64. PG types a dotted literal as NUMERIC (not double) and an over-i64 integer as NUMERIC;
+    // the exact source text is carried so no precision is lost before it becomes a Value::Numeric.
     Numeric(String),
     String(String),
-    /// v7.39 (round 367, M20) — a MySQL `0x…` hexadecimal literal in the
-    /// MySQL dialect: a BINARY STRING, not an integer. Carries the raw hex
-    /// digits (parser decodes, left-padding an odd count). The PG dialect
-    /// never emits this — there `0x…` stays a radix-16 `Integer`.
+    /// v7.39 (round 367, M20) — a MySQL `0x…` hexadecimal literal in the MySQL dialect: a BINARY
+    /// STRING, not an integer. Carries the raw hex digits (parser decodes, left-padding an odd
+    /// count). The PG dialect never emits this — there `0x…` stays a radix-16 `Integer`.
     HexBytes(String),
 
     // Operators
@@ -72,9 +69,8 @@ pub enum Token {
     Minus,
     Star,
     Slash,
-    /// v7.37.7 C.1.7 — PG `%` integer modulo operator (also short for
-    /// `mod(y, x)`). MySQL accepts `MOD` keyword + `%`; SPG follows
-    /// the PG form here. Token alone (no `%=` etc., kept simple).
+    /// v7.37.7 C.1.7 — PG `%` integer modulo operator (also short for `mod(y, x)`). MySQL accepts
+    /// `MOD` keyword + `%`; SPG follows the PG form here. Token alone (no `%=` etc., kept simple).
     Percent,
     Eq,
     NotEq,
@@ -88,11 +84,9 @@ pub enum Token {
     /// v7.17.0 Phase 3.P0-47 — PG INET / CIDR contained-in-or-equal
     /// `<<=`. LHS network ⊆ RHS network.
     InetContainedByEq,
-    /// v7.17.0 Phase 3.P0-47 — PG INET / CIDR strict contains `>>`.
-    /// LHS strictly contains RHS.
+    /// v7.17.0 Phase 3.P0-47 — PG INET / CIDR strict contains `>>`. LHS strictly contains RHS.
     InetContains,
-    /// v7.17.0 Phase 3.P0-47 — PG INET / CIDR contains-or-equal `>>=`.
-    /// LHS network ⊇ RHS network.
+    /// v7.17.0 Phase 3.P0-47 — PG INET / CIDR contains-or-equal `>>=`. LHS network ⊇ RHS network.
     InetContainsEq,
     /// v7.17.0 Phase 3.P0-47 — PG INET / CIDR network overlap `&&`.
     /// Either side contains any address of the other.
@@ -115,14 +109,11 @@ pub enum Token {
     /// v7.39 (round 353, M10) — MySQL's `!` (logical negation). Its own
     /// token because its precedence is nothing like `NOT`'s.
     Bang,
-    /// v7.17.0 Phase 2.6 — standalone `@` punctuation. Emitted when
-    /// `@` is NOT followed by an ident-start byte (i.e. the
-    /// `@VAR` / `@@VAR` SessionVar path doesn't match). Lets the
-    /// parser stitch the MySQL `'user'@'host'` DEFINER form back
-    /// together as String + At + String. Pre-2.6 this same shape
-    /// surfaced as a `LexErrorKind::UnknownChar('@')` and broke
-    /// every mysqldump CREATE VIEW with a DEFINER clause at lex
-    /// time.
+    /// v7.17.0 Phase 2.6 — standalone `@` punctuation. Emitted when `@` is NOT followed by an
+    /// ident-start byte (i.e. the `@VAR` / `@@VAR` SessionVar path doesn't match). Lets the parser
+    /// stitch the MySQL `'user'@'host'` DEFINER form back together as String + At + String. Pre-2.6
+    /// this same shape surfaced as a `LexErrorKind::UnknownChar('@')` and broke every mysqldump
+    /// CREATE VIEW with a DEFINER clause at lex time.
     At,
     /// pgvector L2 distance operator `<->`. Lexed as one token so the
     /// parser can give it its own precedence rung.
@@ -2261,6 +2252,13 @@ fn lex_number(s: &str, mysql: bool) -> Result<(Token, usize), LexErrorKind> {
     } else {
         &s[..i]
     };
+    // MySQL reads an exponent literal as a DOUBLE (`round(2.5e0)` rounds it as one)
+    if has_exp && mysql {
+        return lit
+            .parse::<f64>()
+            .map(|x| (Token::Float(x), i))
+            .map_err(|_| LexErrorKind::BadNumber(s[..i].to_string()));
+    }
     if has_exp {
         // v7.39 (read01 numeric.c) — an exponent literal is NUMERIC in PG
         // (`pg_typeof(1e5)` → numeric), not double precision. Keep the source

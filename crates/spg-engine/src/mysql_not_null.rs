@@ -63,6 +63,13 @@ const NEVER: &[&str] = &[
     "utc_time",
 ];
 
+/// Whether MySQL answers `e IS NULL` false without computing `e`: it does
+/// for what cannot be NULL, so `(1e308 * 10) IS NULL` is 0 where the product
+/// alone overflows. IS NOT NULL computes it.
+pub(crate) fn answers_is_null(e: &Expr, negated: bool, mysql: bool) -> bool {
+    mysql && !negated && not_null(e, &|_| false)
+}
+
 /// Whether `e` cannot be NULL, a column read being not NULL when `column` says so.
 pub(crate) fn not_null(e: &Expr, column: &dyn Fn(&ColumnName) -> bool) -> bool {
     let nn = |e: &Expr| not_null(e, column);

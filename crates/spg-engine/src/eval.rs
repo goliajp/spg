@@ -4856,19 +4856,19 @@ fn eval_is_null_arm(
     row: &Row<'static>,
     ctx: &EvalContext<'_>,
 ) -> Result<Value<'static>, EvalError> {
-    // `ROW(...) IS [NOT] NULL` is field-wise: NULL when every field is, NOT NULL when none is
-    // (ROW(1,NULL) is neither); a field that is a row counts as a value, without recursing
+    if crate::mysql_not_null::answers_is_null(expr, negated, ctx.mysql_dialect) {
+        return Ok(Value::Bool(false));
+    }
+    // `ROW(..) IS [NOT] NULL` is field-wise; a field that is a row counts as a value
     if let Expr::FunctionCall { name, args, .. } = expr
         && name.eq_ignore_ascii_case("row")
     {
-        let mut all_null = true;
-        let mut all_non_null = true;
+        let (mut all_null, mut all_non_null) = (true, true);
         for a in args {
             // a trigger's whole NEW / OLD names its fields
-            let a = if let Expr::NamedArg { expr, .. } = a {
-                expr
-            } else {
-                a
+            let a = match a {
+                Expr::NamedArg { expr, .. } => expr,
+                a => a,
             };
             if matches!(eval_expr(a, row, ctx)?, Value::Null) {
                 all_non_null = false;

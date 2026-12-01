@@ -80,6 +80,7 @@ pub(crate) fn fill(
             }
             SelectItem::Expr { expr, .. } => {
                 crate::mysql_derived::computed_column(expr, &s, &cx, &mut columns[at]);
+                crate::mysql_derived::literal_double_len(expr, &mut columns[at]);
                 1
             }
             SelectItem::Wildcard => (items.iter())

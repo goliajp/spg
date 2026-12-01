@@ -312,11 +312,11 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.contains("value overflows numeric format")
             || msg.contains("OID out of range")
             || msg.contains("\" is out of range for type ")
-            // v7.39 (read01 orderedsetaggs.c) — percentile fraction range.
             || msg.contains("is not between 0 and 1")
             || msg.contains("numeric field overflow")
             // MySQL's unsigned range check (MariaDB 1690 / 22003)
             || msg.contains("BIGINT UNSIGNED value is out of range")
+            || msg.contains("value out of range: ")
     {
         "22003"
     // MySQL's "omitted column has no default" (1364 / HY000), MySQL-only

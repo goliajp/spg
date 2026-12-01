@@ -198,3 +198,11 @@ pub(crate) fn keep_int_type(c: &mut ColumnSchema, o: Option<&MysqlOrigin>) {
         c.is_unsigned |= o.flags & crate::mysql_origins::UNSIGNED != 0;
     }
 }
+
+/// A DOUBLE literal (`2.5e0`) is as long as it is written, which its label
+/// is (an alias hides it).
+pub(crate) fn literal_double_len(expr: &Expr, c: &mut ColumnSchema) {
+    if let Expr::Literal(spg_sql::ast::Literal::Float(_)) = expr {
+        c.mysql_len = u32::try_from(c.name.chars().count()).ok();
+    }
+}
