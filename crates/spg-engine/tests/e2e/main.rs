@@ -834,6 +834,7 @@ mod e2e_numeric_transcendental_920;
 mod e2e_numeric_unconstrained_cast;
 mod e2e_numeric_underscore_input;
 mod e2e_numeric_underscore_sep;
+mod e2e_numeric_wide_precision_920;
 mod e2e_numnode_tsquery;
 mod e2e_object_privileges_920;
 mod e2e_object_visibility_920;

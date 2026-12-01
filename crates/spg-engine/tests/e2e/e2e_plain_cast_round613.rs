@@ -176,9 +176,15 @@ fn round613_typmod_spellings() {
         vec!["|||abc|abc|"]
     );
     assert!(
-        e.execute("SELECT 1::numeric(1000,999)").is_err(),
+        e.execute("SELECT 1::numeric(1001,999)").is_err(),
         "a typmod outside PG's range is still refused"
     );
+    // at the edge of the range a value that fits is kept, one that does not refused
+    assert_eq!(
+        vals(&mut e, "SELECT length(1::numeric(1000,999)::text)"),
+        vec!["1001"]
+    );
+    assert!(e.execute("SELECT 10::numeric(1000,999)").is_err());
 }
 
 /// The names that must NOT take the shortcut still reach their own arm.

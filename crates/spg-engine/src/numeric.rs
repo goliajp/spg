@@ -1,19 +1,16 @@
-//! NUMERIC value construction, parsing, rescaling, and precision checks.
-//! Split out of `lib.rs` (v7.32 engine modularisation): pure functions
-//! with no Engine state — integer/float/text in, `Result<Value,
-//! EngineError>` out.
+//! NUMERIC value construction, parsing, rescaling, and precision checks. Split out of `lib.rs`
+//! (v7.32 engine modularisation): pure functions with no Engine state — integer/float/text in,
+//! `Result<Value, EngineError>` out.
 
 use spg_storage::Value;
 
 use crate::EngineError;
 
-/// v7.39 (round 273) — apply a NEGATIVE declared scale: round the value
-/// to the nearest multiple of `10^k` and return it at display scale 0,
-/// which is how PG stores `numeric(10,-2)`.
+/// v7.39 (round 273) — apply a NEGATIVE declared scale: round the value to the nearest multiple of
+/// `10^k` and return it at display scale 0, which is how PG stores `numeric(10,-2)`.
 ///
-/// The rounding is done in ONE step against `10^(src_scale + k)`. Going
-/// via the integer first would round twice, and 1249.5 to hundreds would
-/// come out 1300 instead of 1200.
+/// The rounding is done in ONE step against `10^(src_scale + k)`. Going via the integer first would
+/// round twice, and 1249.5 to hundreds would come out 1300 instead of 1200.
 fn apply_negative_scale(scaled: i128, src_scale: u16, k: u16) -> Option<i128> {
     let denom = pow10_i128_checked(src_scale.checked_add(k)?)?;
     let half = denom / 2;
@@ -35,9 +32,8 @@ const fn split_declared_scale(scale: i16) -> (bool, u16) {
     }
 }
 
-/// Promote an integer to a NUMERIC value at the requested scale.
-/// Rejects values that, after scaling, would overflow the column's
-/// precision budget.
+/// Promote an integer to a NUMERIC value at the requested scale. Rejects values that, after
+/// scaling, would overflow the column's precision budget.
 pub(crate) fn numeric_from_integer(
     n: i128,
     precision: u16,
@@ -59,12 +55,9 @@ pub(crate) fn numeric_from_integer(
         });
     }
     let scale = k;
-    let factor = pow10_i128(scale);
-    let scaled = n.checked_mul(factor).ok_or_else(|| {
-        EngineError::Unsupported(alloc::format!(
-            "integer overflow scaling value for column `{col_name}` to scale {scale}"
-        ))
-    })?;
+    let Some(scaled) = n.checked_mul(pow10_i128(scale)) else {
+        return widened(n, 0, scale, precision, col_name);
+    };
     #[allow(clippy::cast_possible_wrap)]
     let signed_scale = scale as i16;
     check_precision(scaled, precision, signed_scale, col_name)?;
@@ -119,9 +112,8 @@ pub(crate) fn numeric_from_float(
     for _ in 0..scale {
         factor *= 10.0;
     }
-    // Round half-away-from-zero by biasing then casting (`as i128`
-    // truncates toward zero, so the bias + truncation gives the
-    // desired rounding). `f64::floor` / `ceil` live in std; we don't
+    // Round half-away-from-zero by biasing then casting (`as i128` truncates toward zero, so the
+    // bias + truncation gives the desired rounding). `f64::floor` / `ceil` live in std; we don't
     // need them — the cast handles the truncation step.
     let shifted = x * factor;
     let biased = if shifted >= 0.0 {
@@ -147,15 +139,12 @@ pub(crate) fn numeric_from_float(
     })
 }
 
-/// v7.17.0 Phase 3.P0-67 — parse PG-canonical decimal text into
-/// `(mantissa: i128, source_scale: u16)`. Accepts optional sign,
-/// optional integer part, optional fractional part. Rejects
-/// scientific notation, embedded spaces, locale-specific
-/// thousand separators. Returns None on bad input — coerce_value
-/// turns that into a TypeMismatch error.
-/// v7.38 (read01, T6) — recognise PG's NUMERIC special-value spellings.
-/// Case-insensitive: `NaN`; `Infinity` / `Inf` / `+Infinity` / `+Inf`;
-/// `-Infinity` / `-Inf`. Returns `None` for an ordinary number.
+/// v7.17.0 Phase 3.P0-67 — parse PG-canonical decimal text into `(mantissa: i128, source_scale:
+/// u16)`. Accepts optional sign, optional integer part, optional fractional part. Rejects
+/// scientific notation, embedded spaces, locale-specific thousand separators. Returns None on bad
+/// input — coerce_value turns that into a TypeMismatch error. v7.38 (read01, T6) — recognise PG's
+/// NUMERIC special-value spellings. Case-insensitive: `NaN`; `Infinity` / `Inf` / `+Infinity` /
+/// `+Inf`; `-Infinity` / `-Inf`. Returns `None` for an ordinary number.
 pub(crate) fn parse_numeric_special(s: &str) -> Option<spg_storage::NumericKind> {
     use spg_storage::NumericKind;
     let t = s.trim();
@@ -171,11 +160,10 @@ pub(crate) fn parse_numeric_special(s: &str) -> Option<spg_storage::NumericKind>
 /// v7.39 (round 254) — PG's NUMERIC special-value table for the scalar
 /// math family, probed cell by cell against live PG18.4 (2026-07-19).
 ///
-/// The `NumericKind` infrastructure has existed since v7.38 (comparison,
-/// min/max and `power` honour it), but every other math function and the
-/// numeric casts rebuilt their result with `kind: Finite`, so a NaN or
-/// ±Infinity argument collapsed to the canonical mantissa `0` and the
-/// answer was silently wrong (`abs('-Infinity')` = 0, not Infinity).
+/// The `NumericKind` infrastructure has existed since v7.38 (comparison, min/max and `power` honour
+/// it), but every other math function and the numeric casts rebuilt their result with `kind:
+/// Finite`, so a NaN or ±Infinity argument collapsed to the canonical mantissa `0` and the answer
+/// was silently wrong (`abs('-Infinity')` = 0, not Infinity).
 ///
 /// Returns `None` when the call has no special argument or the name is
 /// not in the table (the ordinary finite path then runs unchanged).
@@ -222,9 +210,8 @@ pub(crate) fn special_math(
         // abs folds -Infinity onto +Infinity; NaN stays NaN.
         ("abs", Some(K::NegInf)) => special(K::PosInf),
         ("abs", Some(k)) => special(k),
-        // The rounding family passes every special through unchanged —
-        // including the two-argument spellings (`round(x, n)` /
-        // `trunc(x, n)`), where the scale argument is simply ignored.
+        // The rounding family passes every special through unchanged — including the two-argument
+        // spellings (`round(x, n)` / `trunc(x, n)`), where the scale argument is simply ignored.
         ("trunc" | "truncate" | "round" | "ceil" | "ceiling" | "floor" | "trim_scale", Some(k)) => {
             special(k)
         }
@@ -339,9 +326,8 @@ fn parse_plain_numeric(s: &str) -> Option<(i128, u16)> {
         return None;
     }
     let scale_u32 = u32::try_from(frac_part.len()).ok()?;
-    // v7.39 (round 271) — was u8::MAX. The third of three places that
-    // silently dropped a decimal with more than 255 places out of the
-    // numeric path.
+    // v7.39 (round 271) — was u8::MAX. The third of three places that silently dropped a decimal
+    // with more than 255 places out of the numeric path.
     if scale_u32 > u32::from(u16::MAX) {
         return None;
     }
@@ -363,6 +349,26 @@ fn parse_plain_numeric(s: &str) -> Option<(i128, u16)> {
     };
     let mantissa: i128 = digits.parse().ok()?;
     Some((mantissa, scale))
+}
+
+/// `scaled` at `src_scale` moved to `dst_scale` past what an i128 holds, as an
+/// arbitrary-precision NUMERIC, which must still fit the declared precision.
+fn widened(
+    scaled: i128,
+    src_scale: u16,
+    dst_scale: u16,
+    precision: u16,
+    col_name: &str,
+) -> Result<Value<'static>, EngineError> {
+    let big = spg_storage::bignum::BigNumeric::from_i128(scaled, src_scale).round_to(dst_scale);
+    let v = crate::eval::binop::bignum_to_value(big);
+    check_precision_text(
+        &v,
+        precision,
+        i16::try_from(dst_scale).unwrap_or(i16::MAX),
+        col_name,
+    )?;
+    Ok(v)
 }
 
 /// Move a Numeric value from `src_scale` to `dst_scale`. Going up
@@ -389,24 +395,17 @@ pub(crate) fn numeric_rescale(
         });
     }
     let dst_scale = k;
-    // v7.39 (round 272) — a declared scale of 999 is legal in PG, and no
-    // i128 mantissa can carry it. Rather than report an overflow for a
-    // typmod PG accepts, hand the whole rescale to the
+    // v7.39 (round 272) — a declared scale of 999 is legal in PG, and no i128 mantissa can carry
+    // it. Rather than report an overflow for a typmod PG accepts, hand the whole rescale to the
     // arbitrary-precision form, which the storage layer already carries.
     if dst_scale >= src_scale && pow10_i128_checked(dst_scale - src_scale).is_none() {
-        let widened =
-            spg_storage::bignum::BigNumeric::from_i128(scaled, src_scale).round_to(dst_scale);
-        return Ok(crate::eval::binop::bignum_to_value(widened));
+        return widened(scaled, src_scale, dst_scale, precision, col_name);
     }
     let new_scaled = if dst_scale >= src_scale {
         let bump = pow10_i128(dst_scale - src_scale);
         match scaled.checked_mul(bump) {
             Some(v) => v,
-            None => {
-                let widened = spg_storage::bignum::BigNumeric::from_i128(scaled, src_scale)
-                    .round_to(dst_scale);
-                return Ok(crate::eval::binop::bignum_to_value(widened));
-            }
+            None => return widened(scaled, src_scale, dst_scale, precision, col_name),
         }
     } else {
         let drop = pow10_i128(src_scale - dst_scale);
@@ -517,7 +516,8 @@ fn check_precision(
         return check_precision_text(
             &Value::Numeric {
                 scaled,
-                scale: 0,
+                // the mantissa is at the declared scale, or at 0 for a negative one
+                scale: u16::try_from(scale).unwrap_or(0),
                 kind: spg_storage::NumericKind::Finite,
             },
             precision,
