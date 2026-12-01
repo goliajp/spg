@@ -42,20 +42,30 @@ fn an_object_depends_on_its_schema() {
 /// `classid = 'pg_extension'::regclass`. The cast walked the catalog again for
 /// every row of every run of the subquery: on a debug build 200 runs took
 /// about ten seconds, and a whole getFuncs about two minutes. A statement
-/// now looks each name up once; the budget is far above the time it takes.
+/// now looks each name up once, so the query costs about what it costs with
+/// the oid written out; each is timed twice in the same process, so a busy
+/// machine slows both alike.
 #[test]
 fn a_constant_regclass_cast_is_looked_up_once_a_statement() {
     let mut e = Engine::new();
-    let started = std::time::Instant::now();
-    let rows = run(
-        &mut e,
-        "SELECT g FROM generate_series(1, 200) g WHERE NOT EXISTS \
-         (SELECT 1 FROM pg_depend WHERE classid = 'pg_extension'::regclass \
-          AND objid = g AND deptype = 'e')",
-    );
-    let took = started.elapsed();
-    assert_eq!(rows.lines().count(), 200, "{rows}");
-    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    let oid = run(&mut e, "SELECT 'pg_extension'::regclass::oid");
+    let mut best = |class: &str| {
+        let sql = format!(
+            "SELECT g FROM generate_series(1, 200) g WHERE NOT EXISTS \
+             (SELECT 1 FROM pg_depend WHERE classid = {class} AND objid = g AND deptype = 'e')"
+        );
+        (0..2)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let rows = run(&mut e, &sql);
+                assert_eq!(rows.lines().count(), 200, "{rows}");
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (cast, written) = (best("'pg_extension'::regclass"), best(&oid));
+    assert!(cast < written * 3, "{cast:?} against {written:?}");
 }
 
 /// A WHERE over a set-returning function in FROM, which an aggregate or a
