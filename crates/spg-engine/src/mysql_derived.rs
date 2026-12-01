@@ -49,7 +49,7 @@ enum Read {
 fn held(c: &ColumnName, t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Read {
     let body = match &t.lateral_subquery {
         Some(sub) => (**sub).clone(),
-        None => match view_body(&t.name, cx) {
+        None => match cte_body(t, cx).or_else(|| view_body(&t.name, cx)) {
             Some(body) => body,
             None => return Read::Absent,
         },
@@ -76,6 +76,28 @@ fn held(c: &ColumnName, t: &TableRef, cx: &Ctx<'_>, depth: usize) -> Read {
         }
         None => return Read::Absent,
     }))
+}
+
+/// The body of the WITH query `t` names, its items named as the query names
+/// its columns.
+pub(crate) fn cte_body(t: &TableRef, cx: &Ctx<'_>) -> Option<SelectStatement> {
+    if t.lateral_subquery.is_some() {
+        return None;
+    }
+    let cte = cx
+        .ctes
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(&t.name))?;
+    let spg_sql::ast::CteBody::Select(body) = &cte.body else {
+        return None;
+    };
+    let mut body = body.clone();
+    for (item, name) in body.items.iter_mut().zip(&cte.column_overrides) {
+        if let SelectItem::Expr { alias, .. } = item {
+            *alias = Some(name.clone());
+        }
+    }
+    Some(body)
 }
 
 /// The body of the view `name`, as a SELECT.
@@ -108,7 +130,7 @@ pub(crate) fn computed_column(
     };
     // a computed column is NOT NULL when MySQL finds it cannot be NULL
     c.nullable = !crate::mysql_not_null::not_null(expr, &read);
-    crate::mysql_origins::keep_int_type(c, crate::mysql_origins::kept(expr, &items, cx).as_ref());
+    keep_int_type(c, kept(expr, &items, cx).as_ref());
     crate::mysql_int_type::apply(expr, c, &int_column);
     crate::mysql_dec_type::apply(expr, c, &num_column);
     crate::mysql_window_type::apply(expr, c, &int_column, &num_column);
@@ -117,7 +139,7 @@ pub(crate) fn computed_column(
     let no_default = crate::mysql_origins::NO_DEFAULT_VALUE;
     if grouped(s)
         && matches!(expr, Expr::FunctionCall { .. })
-        && let Some(o) = crate::mysql_origins::kept(expr, &items, cx)
+        && let Some(o) = kept(expr, &items, cx)
         && o.flags & no_default != 0
     {
         c.mysql_origin = Some(Box::new(MysqlOrigin {
@@ -146,4 +168,33 @@ pub(crate) fn num_of(expr: &Expr, s: &SelectStatement, cx: &Ctx<'_>) -> Option<N
 /// Whether `s` groups its rows.
 pub(crate) fn grouped(s: &SelectStatement) -> bool {
     s.group_by.as_ref().is_some_and(|g| !g.is_empty())
+}
+
+/// The source column whose integer type `MAX`, `MIN` and a scalar subquery keep.
+pub(crate) fn kept(e: &Expr, items: &[&TableRef], cx: &Ctx<'_>) -> Option<MysqlOrigin> {
+    match e {
+        Expr::FunctionCall { name, args, .. }
+            if name.eq_ignore_ascii_case("max") || name.eq_ignore_ascii_case("min") =>
+        {
+            match args.first()? {
+                Expr::Column(c) => crate::mysql_origins::column(c, items, cx, 0),
+                _ => None,
+            }
+        }
+        Expr::ScalarSubquery(s) => {
+            crate::mysql_origins::of_select(s, cx, 1)?
+                .into_iter()
+                .next()?
+                .1
+        }
+        _ => None,
+    }
+}
+
+/// MySQL's integer type of a column read from an integer column: its width and UNSIGNED.
+pub(crate) fn keep_int_type(c: &mut ColumnSchema, o: Option<&MysqlOrigin>) {
+    if let Some(o) = o.filter(|o| o.int_width.is_some()) {
+        c.mysql_int_width = o.int_width;
+        c.is_unsigned |= o.flags & crate::mysql_origins::UNSIGNED != 0;
+    }
 }

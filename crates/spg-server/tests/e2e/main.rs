@@ -541,6 +541,7 @@ mod e2e_mysqlwire_caching_sha2;
 mod e2e_mysqlwire_clock_parts_920;
 mod e2e_mysqlwire_column_meta_920;
 mod e2e_mysqlwire_column_origins_920;
+mod e2e_mysqlwire_cte_origins_920;
 mod e2e_mysqlwire_database_names_920;
 mod e2e_mysqlwire_dec_lengths_920;
 mod e2e_mysqlwire_deferred_key_920;

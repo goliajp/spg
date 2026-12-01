@@ -31,7 +31,7 @@ fn origin(def: &[u8]) -> String {
 }
 
 /// Each column's origin in `sql`'s result.
-fn origins(s: &mut TcpStream, sql: &str) -> Vec<String> {
+pub(crate) fn origins(s: &mut TcpStream, sql: &str) -> Vec<String> {
     send_query(s, sql);
     let (_, cc) = read_packet(s);
     let (n, _) = read_lenenc(&cc, 0);
