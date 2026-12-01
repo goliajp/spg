@@ -227,8 +227,9 @@ fn a_crash_recovers_exactly_what_concurrent_clients_were_told() {
     let (child, addr) = spawn(&dir);
     let _guard = common::ChildGuard(child);
     let mut s = connect(&addr);
-    check(&mut s, "after kill -9");
+    // the rows themselves first: a count alone does not say which went missing
     assert_eq!(dump(&mut s), live, "every table reads back as it did live");
+    check(&mut s, "after kill -9");
 }
 
 /// 9.2.0 — READ COMMITTED writers of one row all succeed, in and out of

@@ -834,11 +834,10 @@ fn handle_pg_simple_query(
     Ok(())
 }
 
-/// One statement of a multi-statement simple query: its frames go into
-/// `wbuf`, without ReadyForQuery or a flush, which the caller sends once
-/// for the whole message. COPY here is refused (0A000): its sub-protocol
-/// needs the socket. Results are materialised, not streamed, so each
-/// statement's rows land before the next one's RowDescription.
+/// One statement of a multi-statement simple query: its frames go into `wbuf`, without
+/// ReadyForQuery or a flush, which the caller sends once for the whole message. COPY here is
+/// refused (0A000): its sub-protocol needs the socket. Results are materialised, not streamed, so
+/// each statement's rows land before the next one's RowDescription.
 #[allow(clippy::too_many_arguments)]
 fn handle_pg_simple_query_one_into_wbuf(
     sql_bytes: &[u8],
@@ -861,24 +860,20 @@ fn handle_pg_simple_query_one_into_wbuf(
     let sql: &str = sql_str.trim_end_matches(';').trim();
     // v7.39.2 — what the ENGINE is given keeps its terminator.
     //
-    // PostgreSQL names the token it stopped at: `SELECT 1 +;` is
-    // `syntax error at or near ";"` there and `SELECT 1 +` (no
-    // semicolon) is `syntax error at end of input`. SPG's parser already
-    // draws exactly that distinction — but this line took the semicolon
-    // off before the parser could see it, so both shapes came back as
-    // `end of input`, and the differential corpus recorded a divergence
-    // that was never the parser's.
+    // PostgreSQL names the token it stopped at: `SELECT 1 +;` is `syntax error at or near ";"`
+    // there and `SELECT 1 +` (no semicolon) is `syntax error at end of input`. SPG's parser already
+    // draws exactly that distinction — but this line took the semicolon off before the parser could
+    // see it, so both shapes came back as `end of input`, and the differential corpus recorded a
+    // divergence that was never the parser's.
     //
-    // Only the executor gets the terminator back: the routing helpers
-    // below (SET / SHOW / COPY intent, canned responses) match on the
-    // trimmed form and are left alone. `parse_statement` swallows a
-    // trailing `;` itself, so no valid statement changes meaning.
+    // Only the executor gets the terminator back: the routing helpers below (SET / SHOW / COPY
+    // intent, canned responses) match on the trimmed form and are left alone. `parse_statement`
+    // swallows a trailing `;` itself, so no valid statement changes meaning.
     let sql_exec: &str = sql_str.trim();
     if sql.is_empty() {
-        // Empty statement after splitter trim — emit the PG
-        // canonical EmptyQueryResponse marker via CommandComplete
-        // with no tag (PG uses 'I' message for empty; CC with empty
-        // tag is the closest portable equivalent SPG handles).
+        // Empty statement after splitter trim — emit the PG canonical EmptyQueryResponse marker via
+        // CommandComplete with no tag (PG uses 'I' message for empty; CC with empty tag is the
+        // closest portable equivalent SPG handles).
         send_command_complete(wbuf, "")?;
         return Ok(());
     }
@@ -890,11 +885,10 @@ fn handle_pg_simple_query_one_into_wbuf(
             Err(msg) => send_error(wbuf, crate::commands::checkpoint_sqlstate(&msg), &msg),
         };
     }
-    // SET name=value — same dispatch as the single-stmt path (v7.39
-    // GUC: dual-write the wire cache and ALWAYS fall through to the
-    // engine so session_params stays in sync; the pre-7.39 early
-    // return here made multi-statement scripts' SETs invisible to
-    // the engine while the single-stmt path was already fixed).
+    // SET name=value — same dispatch as the single-stmt path (v7.39 GUC: dual-write the wire cache
+    // and ALWAYS fall through to the engine so session_params stays in sync; the pre-7.39 early
+    // return here made multi-statement scripts' SETs invisible to the engine while the single-stmt
+    // path was already fixed).
     if let Some((name, value)) = parse_set_statement(sql) {
         let name_lc = name.to_ascii_lowercase();
         settings.insert(name_lc.clone(), value.clone());
@@ -944,16 +938,14 @@ fn handle_pg_simple_query_one_into_wbuf(
         send_canned(wbuf, &canned)?;
         return Ok(());
     }
-    // v7.39 (query cancel) — arm this statement with the session's
-    // CancelRequest flag (cleared first: an idle-time cancel must not
-    // kill the NEXT statement, matching PG).
+    // v7.39 (query cancel) — arm this statement with the session's CancelRequest flag (cleared
+    // first: an idle-time cancel must not kill the NEXT statement, matching PG).
     conn_state
         .cancel_flag
         .store(false, std::sync::atomic::Ordering::Relaxed);
     let cancel = statement_cancel(settings, &conn_state.cancel_flag);
-    // r178 — same commit-barrier routing as the single-statement
-    // handler; per-statement of a multi-statement script each split
-    // statement is a candidate on its own.
+    // r178 — same commit-barrier routing as the single-statement handler; per-statement of a
+    // multi-statement script each split statement is a candidate on its own.
     let (result, logged) =
         match try_queue_plain_dml(state, conn_state, sql, role, *tx_state, settings) {
             // Queue-routed statements were logged and flushed by the leader.
@@ -1027,12 +1019,10 @@ fn handle_pg_simple_query_one_into_wbuf(
 /// through `handle_pg_simple_query_one_into_wbuf` per statement,
 /// then emit exactly one ReadyForQuery + one TCP flush per PG protocol §53.2.2.
 ///
-/// PG's behavior on error in a mid-script statement (when the
-/// client did NOT wrap the script in BEGIN…COMMIT itself) is to
-/// stop processing further statements and let the client see the
-/// error frame followed by RFQ in error state. We mirror that: if
-/// any sub-stmt's wbuf encoding ended in an Error frame (tx_state
-/// went to 'E'), stop dispatching the remainder.
+/// PG's behavior on error in a mid-script statement (when the client did NOT wrap the script in
+/// BEGIN…COMMIT itself) is to stop processing further statements and let the client see the error
+/// frame followed by RFQ in error state. We mirror that: if any sub-stmt's wbuf encoding ended in
+/// an Error frame (tx_state went to 'E'), stop dispatching the remainder.
 #[allow(clippy::too_many_arguments)]
 fn dispatch_pg_simple_query_multi(
     stream: &mut dyn ReadWrite,
@@ -1045,19 +1035,17 @@ fn dispatch_pg_simple_query_multi(
     settings: &mut std::collections::HashMap<String, String>,
     wbuf: &mut Vec<u8>,
 ) -> std::io::Result<()> {
-    // PG wraps a multi-statement simple query in one implicit transaction,
-    // so a script failing halfway leaves nothing behind. It is a real
-    // transaction, opened through the ordinary handler with its frames
-    // dropped, and it re-opens whenever the script hands the connection
-    // back idle: `INSERT 2; COMMIT; INSERT 3; INSERT 4; SELECT 1/0;` leaves two rows, as in PG.
+    // PG wraps a multi-statement simple query in one implicit transaction, so a script failing
+    // halfway leaves nothing behind. It is a real transaction, opened through the ordinary handler
+    // with its frames dropped, and it re-opens whenever the script hands the connection back idle:
+    // `INSERT 2; COMMIT; INSERT 3; INSERT 4; SELECT 1/0;` leaves two rows, as in PG.
     let script = stmts.len() > 1;
     let mut implicit_tx = false;
     // 9.2.0 — the moment the message arrived, every statement's clock
-    // reading. The statements took none here (the single-statement path
-    // takes its own before it gets here), so their records carried no
-    // readings and a restart ran `now()`, `random()` and
-    // `gen_random_uuid()` again: measured, `BEGIN; INSERT …; COMMIT;` in
-    // one message came back with `now()` half a second later and every random value different.
+    // reading. The statements took none here (the single-statement path takes its own before it
+    // gets here), so their records carried no readings and a restart ran `now()`, `random()` and
+    // `gen_random_uuid()` again: measured, `BEGIN; INSERT …; COMMIT;` in one message came back with
+    // `now()` half a second later and every random value different.
     let arrived = crate::wall_clock_micros();
     for (i, stmt) in stmts.iter().enumerate() {
         if script && !implicit_tx && *tx_state == b'I' {
@@ -1071,9 +1059,8 @@ fn dispatch_pg_simple_query_multi(
                 settings,
                 &mut discard,
             )?;
-            // v7.40.12 — tell the engine this transaction is OURS, so a
-            // `BEGIN` in the script does not warn about it. PG does not
-            // warn inside its own implicit block; it does inside an
+            // v7.40.12 — tell the engine this transaction is OURS, so a `BEGIN` in the script does
+            // not warn about it. PG does not warn inside its own implicit block; it does inside an
             // explicit one, and both are measured.
             if let Ok(mut e) = crate::handles::local(state) {
                 e.mark_tx_implicit(conn_state.tx_id);
@@ -1104,41 +1091,36 @@ fn dispatch_pg_simple_query_multi(
             )?,
         }
         drop(clock);
-        // An explicit COMMIT/ROLLBACK inside the script closes whatever
-        // was open, ours included, and a BEGIN makes ours the client's,
-        // left open after the script — note this AFTER running the
-        // statement, so the next iteration sees an idle connection and
-        // opens a fresh wrap. Clearing it before the statement instead
-        // left the flag set for the rest of the script and the tail ran in autocommit.
+        // An explicit COMMIT/ROLLBACK inside the script closes whatever was open, ours included,
+        // and a BEGIN makes ours the client's, left open after the script — note this AFTER running
+        // the statement, so the next iteration sees an idle connection and opens a fresh wrap.
+        // Clearing it before the statement instead left the flag set for the rest of the script and
+        // the tail ran in autocommit.
         if implicit_tx
             && (*tx_state == b'I'
                 || crate::handles::local(state).is_ok_and(|e| !e.tx_is_implicit(conn_state.tx_id)))
         {
             implicit_tx = false;
         }
-        // PG halts a multi-stmt script after the first error frame
-        // (the client sees Error + RFQ, no further frames). We
-        // detect by checking whether tx_state was bumped to 'E' OR
-        // the most recently emitted message starts with 'E' (Error
-        // response). The tx_state path covers errors inside a TX
-        // started by an earlier statement in the script; the wbuf
-        // probe covers errors outside any TX (tx_state stays 'I').
+        // PG halts a multi-stmt script after the first error frame (the client sees Error + RFQ, no
+        // further frames). We detect by checking whether tx_state was bumped to 'E' OR the most
+        // recently emitted message starts with 'E' (Error response). The tx_state path covers
+        // errors inside a TX started by an earlier statement in the script; the wbuf probe covers
+        // errors outside any TX (tx_state stays 'I').
         if *tx_state == b'E' {
             break;
         }
         if let Some(&first_byte_of_last_msg) = wbuf.get(pre_len) {
-            // Conservative — only break on Error responses, not on
-            // NoticeResponse ('N'); we don't emit NoticeResponses
-            // from this path so 'E' uniquely identifies errors.
+            // Conservative — only break on Error responses, not on NoticeResponse ('N'); we don't
+            // emit NoticeResponses from this path so 'E' uniquely identifies errors.
             if first_byte_of_last_msg == b'E' {
                 break;
             }
         }
     }
-    // Close the wrap the way the script left it: committed if every
-    // statement stood, rolled back if one did not. `tx_state` is already
-    // 'I' when the script committed or rolled back for itself, and then
-    // there is nothing here to close.
+    // Close the wrap the way the script left it: committed if every statement stood, rolled back if
+    // one did not. `tx_state` is already 'I' when the script committed or rolled back for itself,
+    // and then there is nothing here to close.
     if implicit_tx && matches!(*tx_state, b'T' | b'E') {
         let closing: &[u8] = if *tx_state == b'E' {
             b"ROLLBACK"
@@ -1193,10 +1175,9 @@ fn handle_conn(
                 stream.read_exact(&mut hdr)?;
                 stream.write_all(b"N")?;
             }
-            // v7.39 (query cancel) — CancelRequest: 16 bytes total
-            // (len, code, pid, secret). Trip the target session's
-            // cancel flag when the secret matches, then close with
-            // no response (PG replies nothing on this connection).
+            // v7.39 (query cancel) — CancelRequest: 16 bytes total (len, code, pid, secret). Trip
+            // the target session's cancel flag when the secret matches, then close with no response
+            // (PG replies nothing on this connection).
             Some(80877102) => {
                 let mut pkt = [0u8; 16];
                 stream.read_exact(&mut pkt)?;
@@ -1232,12 +1213,11 @@ fn require_tls() -> bool {
     })
 }
 
-/// v7.39 (TLS) — peek the first 8 bytes (length + request code) WITHOUT
-/// consuming them via the safe `TcpStream::peek` (MSG_PEEK under the hood), so
-/// a plain StartupMessage stays buffered for `read_startup`. Returns the
-/// request code, or `None` when fewer than 8 bytes are visible (short read /
-/// EOF), which the caller treats as "not an SSL/GSS request". Clients send the
-/// fixed 8-byte SSLRequest as one segment, so a full peek is reliable.
+/// v7.39 (TLS) — peek the first 8 bytes (length + request code) WITHOUT consuming them via the safe
+/// `TcpStream::peek` (MSG_PEEK under the hood), so a plain StartupMessage stays buffered for
+/// `read_startup`. Returns the request code, or `None` when fewer than 8 bytes are visible (short
+/// read / EOF), which the caller treats as "not an SSL/GSS request". Clients send the fixed 8-byte
+/// SSLRequest as one segment, so a full peek is reliable.
 fn peek_startup_proto(stream: &TcpStream) -> std::io::Result<Option<u32>> {
     let mut buf = [0u8; 8];
     let n = stream.peek(&mut buf)?;
@@ -1274,9 +1254,8 @@ fn run_pg_session(
         send_fatal(stream, "53300", "sorry, too many clients already")?;
         return Ok(());
     }
-    // v7.39 (TLS) — SPG_REQUIRE_TLS refuses a plaintext connection. Reported
-    // after the startup so the client sees a clean ErrorResponse (SQLSTATE
-    // 08P01) rather than a dropped socket.
+    // v7.39 (TLS) — SPG_REQUIRE_TLS refuses a plaintext connection. Reported after the startup so
+    // the client sees a clean ErrorResponse (SQLSTATE 08P01) rather than a dropped socket.
     if !secure && require_tls() {
         send_fatal(
             stream,
@@ -1307,11 +1286,10 @@ fn run_pg_session(
     // v7.40.11 — the settings this connection asked for at connect
     // time, from both channels PostgreSQL offers.
     //
-    // The startup packet's own keys are GUCs except for the four the
-    // protocol reserves; `options` carries the same
-    // `-c name=value` pairs a command line does, which is what
-    // `PGOPTIONS`, `?options=` in a URL, `PgConnectOptions::options`
-    // and pgbouncer's per-pool settings all produce.
+    // The startup packet's own keys are GUCs except for the four the protocol reserves; `options`
+    // carries the same `-c name=value` pairs a command line does, which is what `PGOPTIONS`,
+    // `?options=` in a URL, `PgConnectOptions::options` and pgbouncer's per-pool settings all
+    // produce.
     let mut requested_settings: Vec<(String, String)> = Vec::new();
     for (k, v) in &params {
         if matches!(
@@ -1327,10 +1305,9 @@ fn run_pg_session(
     }
     let mut startup_setting_error: Option<(String, String)> = None;
 
-    // v6.5.2 — register this connection in the activity registry.
-    // Removed when `_conn_guard` drops at function exit.
-    // v7.39 (round 283) — one TX slot per connection, so two clients can
-    // hold open transactions at the same time.
+    // v6.5.2 — register this connection in the activity registry. Removed when `_conn_guard` drops
+    // at function exit. v7.39 (round 283) — one TX slot per connection, so two clients can hold
+    // open transactions at the same time.
     let conn_tx_id = match crate::handles::local(state) {
         Ok(mut e) => e.alloc_tx_id(),
         Err(_) => spg_engine::IMPLICIT_TX,
@@ -1383,24 +1360,21 @@ fn run_pg_session(
         // ALTER DATABASE / ROLE SET defaults, then the startup packet's
         // (sqlx sends extra_float_digits, a pooled client its search_path)
         e.apply_server_defaults(&state.boot_gucs, &startup_db, &user);
-        // The startup packet's own settings, as data, never pasted into a
-        // SET: asyncpg's client_encoding arrives as `'utf-8'`, quotes
-        // included, and a value with a quote or a semicolon must not
-        // become a statement of the client's choosing.
+        // The startup packet's own settings, as data, never pasted into a SET: asyncpg's
+        // client_encoding arrives as `'utf-8'`, quotes included, and a value with a quote or a
+        // semicolon must not become a statement of the client's choosing.
         if let Err(err) = e.apply_startup_settings(&requested_settings) {
             let (code, msg) = engine_error_to_wire(&err);
             startup_setting_error = Some((code.into_owned(), msg));
         }
     }
-    // A setting the server cannot apply refuses the CONNECTION, which
-    // is what PostgreSQL does and what the reporter asked for:
-    // "applied, or the connection is refused with an error naming what was not applied".
-    // The engine's own sentence and SQLSTATE, not a second diagnosis
-    // written here. PostgreSQL says `unrecognized configuration
-    // parameter "x"` for a name it does not know and `invalid value for
-    // parameter "x": "y"` for a value it will not take, and so does the
-    // engine — a wrapper that asserted the first for both reported a
-    // recognised parameter as unrecognised.
+    // A setting the server cannot apply refuses the CONNECTION, which is what PostgreSQL does and
+    // what the reporter asked for: "applied, or the connection is refused with an error naming what
+    // was not applied". The engine's own sentence and SQLSTATE, not a second diagnosis written
+    // here. PostgreSQL says `unrecognized configuration parameter "x"` for a name it does not know
+    // and `invalid value for parameter "x": "y"` for a value it will not take, and so does the
+    // engine — a wrapper that asserted the first for both reported a recognised parameter as
+    // unrecognised.
     if let Some((sqlstate, msg)) = startup_setting_error {
         send_fatal(stream, &sqlstate, &msg)?;
         return Ok(());
@@ -2889,7 +2863,6 @@ pub(crate) fn log_wire_statement(
     result: &Result<QueryResult, EngineError>,
     conn_state: &crate::ConnState,
 ) -> std::io::Result<Logged> {
-    use std::sync::atomic::Ordering::Relaxed;
     let moved = engine.take_counters_moved();
     // 9.2.0 — what ran, not what was asked for.
     let logged_as = engine.statement_logged_as().map(String::from);
@@ -2920,9 +2893,35 @@ pub(crate) fn log_wire_statement(
         settle_prepared_commit(engine, logged.is_ok());
         return logged;
     }
-    // 9.2.0 (N4c) — a split COMMIT with no rows to log ends here.
-    settle_prepared_commit(engine, true);
-    let open_now = engine.is_tx_open(tx_id);
+    // 9.2.0 (N4c) — a split COMMIT with no rows to log ends once its record
+    // is in the log: ending it first let a waiter for its rows run and log
+    // ahead of it, and recovery replayed the two the other way round
+    let prepared = engine.commit_prepared();
+    let logged = log_statement(
+        state,
+        engine,
+        sql,
+        result,
+        conn_state,
+        (moved, edge, prepared),
+    );
+    settle_prepared_commit(engine, logged.is_ok());
+    logged
+}
+
+/// The record of statement `sql` that `log_wire_statement` writes after
+/// the rows; `prepared`, a split COMMIT whose transaction ends after it.
+fn log_statement(
+    state: &ServerState,
+    engine: &mut spg_engine::Engine,
+    sql: &str,
+    result: &Result<QueryResult, EngineError>,
+    conn_state: &crate::ConnState,
+    (moved, edge, prepared): (bool, crate::TxEdge, bool),
+) -> std::io::Result<Logged> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let tx_id = conn_state.tx_id;
+    let open_now = !prepared && engine.is_tx_open(tx_id);
     if state.wal.is_some() {
         // 9.2.0 — a logged transaction that is gone without its own
         // closing record (a failed COMMIT) is closed in the log now.
