@@ -1559,6 +1559,7 @@ fn mysql_code_for_sqlstate(pg_state: &str) -> (u16, &'static str) {
         "42P07" => (1050, "42S01"),
         "42701" => (1060, "42S21"),
         "22012" => (1365, "22012"),
+        "2201E" => (3020, "2201E"),
         "22007" => (1292, "22007"),
         // v7.39 (round 467) — MariaDB's 1690 for an arithmetic result
         // outside BIGINT UNSIGNED. Measured: `ERROR 1690 (22003)`.
@@ -3207,9 +3208,8 @@ pub(crate) fn generate_scramble(seed: u32) -> Vec<u8> {
             if out.len() == 20 {
                 break;
             }
-            // Stay in the printable ASCII range to match what
-            // real MySQL servers send (and to make handshake
-            // dumps human-readable in e2e logs).
+            // Stay in the printable ASCII range to match what real MySQL servers send (and to make
+            // handshake dumps human-readable in e2e logs).
             out.push(((byte % (0x7e - 0x21)) + 0x21).max(0x21));
         }
     }

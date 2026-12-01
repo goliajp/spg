@@ -22,7 +22,7 @@ use crate::eval::EvalError;
 std::thread_local! {
     /// 0: no MySQL statement; 1: warn; 2: raise.
     static MODE: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
-    static PENDING: core::cell::RefCell<Option<String>> = const { core::cell::RefCell::new(None) };
+    static PENDING: core::cell::RefCell<Option<(&'static str, String)>> = const { core::cell::RefCell::new(None) };
     static WARNED: core::cell::RefCell<Vec<(u16, String)>> = const { core::cell::RefCell::new(Vec::new()) };
 }
 
@@ -74,18 +74,24 @@ pub(crate) fn note_datetime(s: &str) {
 }
 
 pub(crate) fn note_message(message: String) {
+    note_coded(1292, "22007", message);
+}
+
+/// What a MySQL statement reads past, as warning `code` or, in a write
+/// under a strict `sql_mode`, the error of SQLSTATE `state`.
+pub(crate) fn note_coded(code: u16, state: &'static str, message: String) {
     #[cfg(feature = "std")]
     match MODE.with(core::cell::Cell::get) {
         2 => PENDING.with(|p| {
-            p.borrow_mut().get_or_insert(message);
+            p.borrow_mut().get_or_insert((state, message));
         }),
         1 if !crate::mysql_div_zero::is_quiet() => {
-            WARNED.with(|w| w.borrow_mut().push((1292, message)));
+            WARNED.with(|w| w.borrow_mut().push((code, message)));
         }
         _ => {}
     }
     #[cfg(not(feature = "std"))]
-    let _ = message;
+    let _ = (code, state, message);
 }
 
 /// A warning of `code` a MySQL statement gives whatever its `sql_mode`.
@@ -101,9 +107,9 @@ pub(crate) fn note_warning(code: u16, message: &str) {
 /// The error for a truncation this statement noted, when it raises.
 pub(crate) fn check() -> Result<(), EvalError> {
     #[cfg(feature = "std")]
-    if let Some(message) = PENDING.with(|p| p.borrow_mut().take()) {
+    if let Some((state, message)) = PENDING.with(|p| p.borrow_mut().take()) {
         return Err(EvalError::Raised {
-            sqlstate: alloc::borrow::Cow::Borrowed("22007"),
+            sqlstate: alloc::borrow::Cow::Borrowed(state),
             message,
         });
     }

@@ -16,6 +16,7 @@ mod function_text;
 pub(crate) mod ids;
 mod literal_args;
 mod mysql_clock;
+mod mysql_math;
 mod mysql_text_math;
 mod numeric_math;
 mod object_privilege_fns;
@@ -1075,6 +1076,11 @@ fn apply_builtin_arms(
     // below: a special is already typed, so there is nothing to resolve.
     if let Some(result) = crate::numeric::special_math(name, args) {
         return result;
+    }
+    if ctx.mysql_dialect
+        && let Some(r) = mysql_math::apply(id, name, args)
+    {
+        return r;
     }
     let mysql_args = mysql_text_math::coerced(ctx.mysql_dialect, id, args)?;
     if let Some(new_args) = mysql_args.or_else(|| literal_args::coerced(id, args)) {
@@ -3090,10 +3096,9 @@ fn apply_builtin_arms(
                                 detail: "cannot take logarithm of a negative number".into(),
                             });
                         }
-                        // PG's log(x) / log10(x) is the dedicated
-                        // base-10 log — use libm::log10 (matching PG's
-                        // C libm) so exact powers of ten land on whole
-                        // numbers (log10(1000) = 3, not the
+                        // PG's log(x) / log10(x) is the dedicated base-10 log — use libm::log10
+                        // (matching PG's C libm) so exact powers of ten land on whole numbers
+                        // (log10(1000) = 3, not the
                         // 2.9999999999999996 that ln(x)/ln(10) yields).
                         Ok(Value::Float(libm::log10(x)))
                     }
@@ -3102,10 +3107,9 @@ fn apply_builtin_arms(
                 if args.iter().any(|v| matches!(v, Value::Null)) {
                     return Ok(Value::Null);
                 }
-                // v7.38 (read01) — PG's two-argument `log(base, x)` has only a
-                // NUMERIC overload, so integer arguments are numeric too
-                // (`log(2, 8)` → 3.0000000000000000). A float operand keeps the
-                // double path below (PG rejects it; SPG stays permissive).
+                // v7.38 (read01) — PG's two-argument `log(base, x)` has only a NUMERIC overload, so
+                // integer arguments are numeric too (`log(2, 8)` → 3.0000000000000000). A float
+                // operand keeps the double path below (PG rejects it; SPG stays permissive).
                 let is_float = |v: &Value| matches!(v, Value::Float(_) | Value::Real(_));
                 if !is_float(&args[0]) && !is_float(&args[1]) {
                     if let (Some(base), Some(x)) = (
@@ -3174,11 +3178,10 @@ fn apply_builtin_arms(
                     let x = value_to_f64(v).ok_or_else(|| EvalError::TypeMismatch {
                         detail: alloc::format!("cbrt() needs numeric, got {}", crate::conversions::pg_type_name_for_error_opt(v.data_type())),
                     })?;
-                    // libm::cbrt is the accurate C-libm cube root PG
-                    // itself calls — it round-trips perfect cubes
-                    // exactly (cbrt(27) = 3, not 3.0000000000000004 as
-                    // the exp(ln(|x|)/3) approximation gave) and handles
-                    // the sign of negative inputs natively.
+                    // libm::cbrt is the accurate C-libm cube root PG itself calls — it round-trips
+                    // perfect cubes exactly (cbrt(27) = 3, not 3.0000000000000004 as the
+                    // exp(ln(|x|)/3) approximation gave) and handles the sign of negative inputs
+                    // natively.
                     Ok(Value::Float(libm::cbrt(x)))
                 }
             }
@@ -3222,9 +3225,8 @@ fn apply_builtin_arms(
             })?;
             Ok(Value::Point(spg_storage::Point2D { x, y }))
         }
-        // v7.38 (read01) — two-argument geometric constructors (PG). The
-        // one-argument spellings (`circle('<...>')`) fall through to the
-        // function-style typecast instead.
+        // v7.38 (read01) — two-argument geometric constructors (PG). The one-argument spellings
+        // (`circle('<...>')`) fall through to the function-style typecast instead.
         ids::circle if args.len() == 2 => {
             if args.iter().any(|v| matches!(v, Value::Null)) {
                 return Ok(Value::Null);
@@ -3391,14 +3393,12 @@ fn apply_builtin_arms(
                 detail: alloc::format!("npoints() not defined for {}", crate::conversions::pg_type_name_for_error_opt(v.data_type())),
             }),
         },
-        // Geometric accessors over box / circle / lseg. (`length(lseg)` is
-        // handled in the `length` arm above, which the text form shares.)
-        // v7.39 (round 508) — NULL in, NULL out. These are strict in PG, so
-        // `@@ NULL::box` is NULL there; here the guard below only matched a
-        // real geometric value, so a NULL operand fell through to the
-        // unknown-function arm and the prefix operators that desugar to
-        // these (`@@` center, `?-` ishorizontal, `?|` isvertical) answered
-        // "function center(unknown) does not exist" instead of NULL.
+        // Geometric accessors over box / circle / lseg. (`length(lseg)` is handled in the `length`
+        // arm above, which the text form shares.) v7.39 (round 508) — NULL in, NULL out. These are
+        // strict in PG, so `@@ NULL::box` is NULL there; here the guard below only matched a real
+        // geometric value, so a NULL operand fell through to the unknown-function arm and the
+        // prefix operators that desugar to these (`@@` center, `?-` ishorizontal, `?|` isvertical)
+        // answered "function center(unknown) does not exist" instead of NULL.
         ids::area | ids::width | ids::height | ids::center | ids::radius | ids::diameter
         | ids::isvertical | ids::ishorizontal | ids::isclosed | ids::isopen
         | ids::pclose | ids::popen
