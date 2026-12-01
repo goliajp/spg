@@ -573,6 +573,7 @@ mod e2e_mysqlwire_messages_v7400;
     clippy::uninlined_format_args
 )]
 mod e2e_mysqlwire_query;
+mod e2e_mysqlwire_recursive_cte_920;
 mod e2e_mysqlwire_returning_durability_round181;
 mod e2e_mysqlwire_server_defaults_v7411;
 mod e2e_mysqlwire_sleep_920;

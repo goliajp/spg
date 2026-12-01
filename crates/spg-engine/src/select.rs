@@ -1873,6 +1873,7 @@ impl Engine {
         const MAX_TOTAL_ROWS: usize = 1_000_000;
         const MAX_ITERATIONS: usize = 100_000;
         cancel.check()?;
+        let mysql = self.sess().speaks_mysql;
         // v7.37.43-T4.4 — RECURSIVE only supports SELECT bodies;
         // a modifying recursive CTE is parser-rejectable but we guard here defensively.
         let body_select = cte.body.as_select().ok_or_else(|| {
@@ -1921,6 +1922,10 @@ impl Engine {
         // The projection builder labels non-column expressions Text; refine column types from the
         // anchor's actual values so the intermediate iter-catalog tables accept them.
         let mut columns = infer_column_types(&anchor_cols, &anchor_rows);
+        if mysql {
+            anchor_rows =
+                crate::mysql_union::widen_anchor(&mut columns, &anchor.items, anchor_rows)?;
+        }
         if !cte.column_overrides.is_empty() {
             if cte.column_overrides.len() != columns.len() {
                 return Err(EngineError::Unsupported(alloc::format!(
@@ -2001,6 +2006,11 @@ impl Engine {
                             vals.push(eval::eval_expr(it, row, &ctx).map_err(EngineError::Eval)?);
                         }
                         let out = Row::new(vals);
+                        let out = if mysql {
+                            crate::mysql_union::fit(out, &columns)?
+                        } else {
+                            out
+                        };
                         if !all_union_all {
                             let key = encode_row_key(&out);
                             if !seen.insert(key) {
@@ -2062,6 +2072,11 @@ impl Engine {
                     )));
                 }
                 for row in rs {
+                    let row = if mysql {
+                        crate::mysql_union::fit(row, &columns)?
+                    } else {
+                        row
+                    };
                     if !all_union_all {
                         let key = encode_row_key(&row);
                         if !seen.insert(key) {
@@ -3383,11 +3398,10 @@ impl Engine {
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
         let ctx = EvalContext::new(&empty_schema, None).with_catalog(self.active_catalog());
         let dummy_row = Row::new(alloc::vec::Vec::new());
-        // v7.11.13 — unnest dispatches per array element type so
-        // INT[] / BIGINT[] surface their PG types in projection.
-        // v7.39 (round 758, F31-B8a) — the composite SRF names its own
-        // columns (PG: lexeme | positions | weights); everything else
-        // keeps the alias / "unnest" defaults below.
+        // v7.11.13 — unnest dispatches per array element type so INT[] / BIGINT[] surface their PG
+        // types in projection. v7.39 (round 758, F31-B8a) — the composite SRF names its own columns
+        // (PG: lexeme | positions | weights); everything else keeps the alias / "unnest" defaults
+        // below.
         let mut composite_names: Option<&[&str]> = None;
         let mut field_names: Option<alloc::vec::Vec<String>> = None;
         let (dtypes, rows): (alloc::vec::Vec<DataType>, alloc::vec::Vec<Row<'static>>) =
@@ -3464,11 +3478,9 @@ impl Engine {
                             .collect();
                         (DataType::Range(kind), rows)
                     }
-                    // v7.39 (round 758, F31-B8a) — unnest(tsvector):
-                    // one row per lexeme, PG18-measured columns
-                    // lexeme | positions | weights (`a | {1,3} |
-                    // {D,D}`); a position-less lexeme (a stripped
-                    // vector) reads NULL in both array columns.
+                    // v7.39 (round 758, F31-B8a) — unnest(tsvector): one row per lexeme,
+                    // PG18-measured columns lexeme | positions | weights (`a | {1,3} | {D,D}`); a
+                    // position-less lexeme (a stripped vector) reads NULL in both array columns.
                     Value::TsVector(lexemes) => {
                         composite_names = Some(&["lexeme", "positions", "weights"]);
                         let rows = lexemes
@@ -3538,11 +3550,10 @@ impl Engine {
             .alias
             .clone()
             .unwrap_or_else(|| "unnest".to_string());
-        // v7.13.2 — mailrs round-6 S5. Honour PG-standard
-        // `UNNEST(arr) AS p(col_name)` column-list aliasing:
-        // entries map positionally over the value columns. Without
-        // the column list, a single column falls back to the table
-        // alias (pre-v7.13.2 behaviour); multi-arg columns default to PG's `unnest`.
+        // v7.13.2 — mailrs round-6 S5. Honour PG-standard `UNNEST(arr) AS p(col_name)` column-list
+        // aliasing: entries map positionally over the value columns. Without the column list, a
+        // single column falls back to the table alias (pre-v7.13.2 behaviour); multi-arg columns
+        // default to PG's `unnest`.
         let n_vals = dtypes.len();
         let mut schema_cols: alloc::vec::Vec<ColumnSchema> = dtypes
             .iter()
@@ -3568,16 +3579,14 @@ impl Engine {
                 ColumnSchema::new(name, *dt, true)
             })
             .collect();
-        // v7.39 (read01 round 78) — the item's row type IS this scalar when the
-        // parser desugared a base-type-returning function here (see
-        // TableRef::scalar_fn_item); the marker rides the column so it survives
-        // every EvalContext an inner stage rebuilds.
+        // v7.39 (read01 round 78) — the item's row type IS this scalar when the parser desugared a
+        // base-type-returning function here (see TableRef::scalar_fn_item); the marker rides the
+        // column so it survives every EvalContext an inner stage rebuilds.
         if primary.scalar_fn_item && schema_cols.len() == 1 {
             schema_cols[0].scalar_row_source = true;
         }
-        // WITH ORDINALITY — trailing BIGINT counting rows from 1
-        // in element order. The alias entry after the value
-        // columns renames it (PG default: `ordinality`).
+        // WITH ORDINALITY — trailing BIGINT counting rows from 1 in element order. The alias entry
+        // after the value columns renames it (PG default: `ordinality`).
         let rows = if primary.with_ordinality {
             let ord_name = primary
                 .unnest_column_aliases
@@ -3619,10 +3628,9 @@ impl Engine {
             }
             _ => rows,
         };
-        // v7.17.0 Phase 3.P0-48 — aggregate dispatch over the
-        // unnest source. Same routing the relational scan path
-        // already takes — without it `SELECT COUNT(*) FROM
-        // unnest(ARRAY[…])` either errored at projection time or returned the wrong shape.
+        // v7.17.0 Phase 3.P0-48 — aggregate dispatch over the unnest source. Same routing the
+        // relational scan path already takes — without it `SELECT COUNT(*) FROM unnest(ARRAY[…])`
+        // either errored at projection time or returned the wrong shape.
         if aggregate::uses_aggregate_in(stmt, self.sess().speaks_mysql) {
             // v7.29 — a per-query memo so correlated scalar
             // subqueries batch-evaluate once (group map) instead of executing per group.
@@ -3636,12 +3644,11 @@ impl Engine {
                         },
                     })
             };
-            // v7.39 (round 656) — hand the rows over as they are rather than
-            // collecting a second vector of `RowRef` wrappers. Note this is
-            // a set-returning-function path, NOT the relational scan: the
-            // measured O(rows) cost lived in `run_single_table_aggregate`,
-            // and converting these four first was a miss that cost a full
-            // round — every test stayed green and the number did not move.
+            // v7.39 (round 656) — hand the rows over as they are rather than collecting a second
+            // vector of `RowRef` wrappers. Note this is a set-returning-function path, NOT the
+            // relational scan: the measured O(rows) cost lived in `run_single_table_aggregate`, and
+            // converting these four first was a miss that cost a full round — every test stayed
+            // green and the number did not move.
             let agg = aggregate::run(
                 stmt,
                 crate::join::AggRows::Owned(&filtered),
@@ -3663,23 +3670,19 @@ impl Engine {
             Some(self.active_catalog()),
         )?;
         let mut projected_rows: alloc::vec::Vec<Row<'static>>;
-        // v7.19 P5 — Set-Returning-Function in projection
-        // position (PG `SELECT unnest(arr) FROM t` shape). When a
-        // SELECT item evaluates to a top-level unnest(arr) call,
-        // expand it: for each input row, evaluate the array, emit
-        // one output row per element, broadcasting non-SRF
-        // projections from the same input row. Multi-SRF + LCM
-        // padding stays a documented carve-out; mailrs uses single-SRF for redirect_uris.
-        // v7.39 (read01 round 67) — EVERY set-returning item expands, in lockstep
-        // (see `expand_srf_row`); a user `RETURNS SETOF` function counts too.
+        // v7.19 P5 — Set-Returning-Function in projection position (PG `SELECT unnest(arr) FROM t`
+        // shape). When a SELECT item evaluates to a top-level unnest(arr) call, expand it: for each
+        // input row, evaluate the array, emit one output row per element, broadcasting non-SRF
+        // projections from the same input row. Multi-SRF + LCM padding stays a documented
+        // carve-out; mailrs uses single-SRF for redirect_uris. v7.39 (read01 round 67) — EVERY
+        // set-returning item expands, in lockstep (see `expand_srf_row`); a user `RETURNS SETOF`
+        // function counts too.
         let srf_idxs = self.srf_target_idxs(&projection);
-        // v7.39 (round 621) — which input row each output row came from. An
-        // SRF turns one input row into many, and the ORDER BY below used to
-        // index the EXPANDED rows by the INPUT row's position: the result was
-        // silently truncated to the input row count and left unsorted, so
-        // `SELECT unnest(ARRAY[1,2]), y FROM unnest(ARRAY[5,6,7]) y ORDER BY 1`
-        // answered three of its six rows, in no order. Without the ORDER BY
-        // the same query was already right.
+        // v7.39 (round 621) — which input row each output row came from. An SRF turns one input row
+        // into many, and the ORDER BY below used to index the EXPANDED rows by the INPUT row's
+        // position: the result was silently truncated to the input row count and left unsorted, so
+        // `SELECT unnest(ARRAY[1,2]), y FROM unnest(ARRAY[5,6,7]) y ORDER BY 1` answered three of
+        // its six rows, in no order. Without the ORDER BY the same query was already right.
         let mut src_of_row: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
         if !srf_idxs.is_empty() {
             let (rows, src) =
@@ -3698,23 +3701,20 @@ impl Engine {
         // unnest result sets are small by design).
         let columns: alloc::vec::Vec<ColumnSchema> = projection
             .iter()
-            // v7.39 (read01 round 54) — keep the column's enum identity through
-            // the projection (it lives outside the DataType lattice), or a
-            // derived table / UNION / windowed result forgets it and any outer
-            // `ORDER BY <enum col>` silently sorts by the label's TEXT.
+            // v7.39 (read01 round 54) — keep the column's enum identity through the projection (it
+            // lives outside the DataType lattice), or a derived table / UNION / windowed result
+            // forgets it and any outer `ORDER BY <enum col>` silently sorts by the label's TEXT.
             .map(|p| p.to_column_schema())
             .collect();
-        // Re-evaluate ORDER BY against the source schema (pre-projection
-        // so col refs by name still resolve through `scan_ctx`).
-        // v7.39 (read01 round 80) — a positional key means the Nth OUTPUT
-        // column. Evaluated as an expression it is just the constant N: the same
-        // key for every row, so the sort ran and changed nothing.
+        // Re-evaluate ORDER BY against the source schema (pre-projection so col refs by name still
+        // resolve through `scan_ctx`). v7.39 (read01 round 80) — a positional key means the Nth
+        // OUTPUT column. Evaluated as an expression it is just the constant N: the same key for
+        // every row, so the sort ran and changed nothing.
         let order_by = resolve_positional_order_by(&stmt.order_by, &projection);
         if !order_by.is_empty() {
-            // v7.39 (round 621) — one entry per OUTPUT row, not per input row.
-            // A key that names a select-list item reads it out of the expanded
-            // row (PG sorts AFTER the expansion); one that names a source
-            // column the query does not project is evaluated on the input row
+            // v7.39 (round 621) — one entry per OUTPUT row, not per input row. A key that names a
+            // select-list item reads it out of the expanded row (PG sorts AFTER the expansion); one
+            // that names a source column the query does not project is evaluated on the input row
             // it came from, which is what `srf_order_output_cols` decides.
             let out_cols = srf_order_output_cols(&order_by, &projection);
             let mut indexed: alloc::vec::Vec<(usize, Vec<Value<'static>>)> = projected_rows

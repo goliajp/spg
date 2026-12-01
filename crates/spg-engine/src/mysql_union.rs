@@ -104,3 +104,55 @@ pub(crate) fn fill(columns: &mut [ColumnSchema], s: &SelectStatement, cx: &Ctx<'
         }
     }
 }
+
+/// The columns of a recursive CTE's non-recursive term as MySQL types them:
+/// a computed integer (`select 1`, `select i + 0`) is a BIGINT; one read from
+/// an integer column keeps its type. With its rows in those types.
+pub(crate) fn widen_anchor(
+    columns: &mut [ColumnSchema],
+    items: &[SelectItem],
+    rows: Vec<Row<'static>>,
+) -> Result<Vec<Row<'static>>, crate::EngineError> {
+    for (c, item) in columns.iter_mut().zip(items) {
+        let computed = !matches!(
+            item,
+            SelectItem::Expr {
+                expr: Expr::Column(_),
+                ..
+            }
+        );
+        if computed && matches!(c.ty, DataType::SmallInt | DataType::Int) {
+            c.ty = DataType::BigInt;
+        }
+    }
+    rows.into_iter().map(|r| fit(r, columns)).collect()
+}
+
+/// A row a recursive CTE's recursive term made, in the types of its
+/// non-recursive term's columns, which MySQL types the CTE by (`n + 1` is a
+/// BIGINT, read into the INT column the CTE began with), and a value out of
+/// a column's range is MySQL's 1264.
+pub(crate) fn fit(
+    mut row: Row<'static>,
+    columns: &[ColumnSchema],
+) -> Result<Row<'static>, crate::EngineError> {
+    for (pos, (v, c)) in row.values.iter_mut().zip(columns).enumerate() {
+        if !v.is_null() && v.data_type() != Some(c.ty) {
+            let taken = core::mem::replace(v, Value::Null);
+            *v = crate::conversions::coerce_value(taken, c.ty, &c.name, pos).map_err(
+                |e| match c.ty {
+                    DataType::SmallInt | DataType::Int | DataType::BigInt => {
+                        crate::EngineError::Eval(crate::eval::EvalError::TypeMismatch {
+                            detail: alloc::format!(
+                                "Out of range value for column '{}' at row 1",
+                                c.name
+                            ),
+                        })
+                    }
+                    _ => e,
+                },
+            )?;
+        }
+    }
+    Ok(row)
+}
