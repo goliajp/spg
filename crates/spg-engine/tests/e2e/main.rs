@@ -447,6 +447,7 @@ mod e2e_grant_qualified_920;
 mod e2e_group_by_alias_round528;
 mod e2e_group_by_key_columns_920;
 mod e2e_group_by_strict_round620;
+mod e2e_group_by_widened_call_920;
 mod e2e_group_concat;
 mod e2e_group_concat_round354;
 mod e2e_grouped_whole_row_920;

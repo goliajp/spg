@@ -147,7 +147,8 @@ fn select(s: &mut SelectStatement, outer: &[ColumnSchema], cat: &Catalog, outer_
         .from
         .iter_mut()
         .flat_map(|f| f.joins.iter_mut())
-        .filter_map(|j| j.on.as_mut());
+        .filter_map(|j| j.on.as_mut())
+        .chain(s.group_by.iter_mut().flatten());
     for e in joins.chain(s.where_.as_mut()).chain(s.having.as_mut()) {
         rewrite(e, &cols, scope);
     }
@@ -159,9 +160,8 @@ fn select(s: &mut SelectStatement, outer: &[ColumnSchema], cat: &Catalog, outer_
     }
 }
 
-/// Each `<constant>::timestamptz` as the instant it names in the session
-/// zone, so an index can seek on it. Only predicates: a select item keeps
-/// its cast, which names its column.
+/// Each `<constant>::timestamptz` as the instant it names in the session zone, so an index can seek
+/// on it. Only predicates: a select item keeps its cast, which names its column.
 fn fold(e: &mut Expr, ctx: &crate::eval::EvalContext<'_>) {
     crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| match n {
         Expr::Cast {
