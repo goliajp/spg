@@ -19,7 +19,7 @@ mod json_oid;
 mod mysql_numbers;
 mod mysql_operands;
 use mysql_numbers::mysql_negate_text;
-pub(crate) use mysql_numbers::{mysql_leading_number, mysql_number_of};
+pub(crate) use mysql_numbers::{mysql_double_of, mysql_leading_number, mysql_number_of};
 mod named_row;
 mod no_such_function;
 mod record_cast;

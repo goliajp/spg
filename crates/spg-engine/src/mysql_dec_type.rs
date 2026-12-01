@@ -165,6 +165,10 @@ fn function(name: &str, args: &[Expr], num: &dyn Fn(&Expr) -> Option<Num>) -> Op
             let d = match args.get(1) {
                 None => 0,
                 Some(Expr::Literal(Literal::Integer(d))) => *d,
+                #[allow(clippy::cast_possible_truncation)]
+                Some(Expr::Literal(Literal::String(t))) => {
+                    crate::eval::mysql_leading_number(t) as i64
+                }
                 Some(Expr::Unary {
                     op: UnOp::Neg,
                     expr,
@@ -195,6 +199,9 @@ fn function(name: &str, args: &[Expr], num: &dyn Fn(&Expr) -> Option<Num>) -> Op
 /// Gives computed column `c`, the result of `e`, MySQL's DECIMAL type and
 /// length, or the BIGINT a DECIMAL's FLOOR or DIV is.
 pub(crate) fn apply(e: &Expr, c: &mut ColumnSchema, col: &dyn Fn(&ColumnName) -> Option<Num>) {
+    if c.ty == DataType::Float && c.mysql_len.is_none() && computes_double(e) {
+        c.mysql_len = Some(23);
+    }
     let int_col = |c: &ColumnName| match col(c)? {
         Num::Int(i) => Some(i),
         Num::Dec { .. } => None,
@@ -243,5 +250,17 @@ fn converting(e: &Expr) -> Option<&[Expr]> {
             Some(args)
         }
         _ => None,
+    }
+}
+
+/// A DOUBLE MySQL computes, one longer than a DOUBLE column: MAX, MIN and a
+/// subquery pass their column's on, and a literal is as long as written.
+fn computes_double(e: &Expr) -> bool {
+    match e {
+        Expr::Literal(_) | Expr::Column(_) | Expr::ScalarSubquery(_) => false,
+        Expr::FunctionCall { name, .. } => {
+            !matches!(name.to_ascii_lowercase().as_str(), "max" | "min")
+        }
+        _ => true,
     }
 }

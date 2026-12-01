@@ -48,6 +48,16 @@ pub(crate) fn exact_rounding(name: &str, args: &[Value<'_>], v: Value<'static>) 
     }
 }
 
+/// A string as MySQL reads it where a math function takes a double, noting what it dropped.
+#[inline(never)]
+pub(crate) fn mysql_double_of(s: &str) -> f64 {
+    let (n, truncated) = mysql_number_prefix(s);
+    if truncated {
+        crate::mysql_truncation::note(s);
+    }
+    n
+}
+
 /// The leading numeric prefix of a string, MySQL-style: `'1abc'` is 1, `'abc'` and `''` are 0.
 #[inline(never)]
 pub(crate) fn mysql_leading_number(s: &str) -> f64 {

@@ -29,6 +29,8 @@ const STRICT: &[&str] = &[
     "ascii",
     "ord",
     "truncate",
+    "degrees",
+    "radians",
     "bit_count",
     "unix_timestamp",
     "field",

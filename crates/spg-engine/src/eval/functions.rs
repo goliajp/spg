@@ -16,6 +16,7 @@ mod function_text;
 pub(crate) mod ids;
 mod literal_args;
 mod mysql_clock;
+mod mysql_text_math;
 mod numeric_math;
 mod object_privilege_fns;
 mod operator_call;
@@ -1075,7 +1076,8 @@ fn apply_builtin_arms(
     if let Some(result) = crate::numeric::special_math(name, args) {
         return result;
     }
-    if let Some(new_args) = literal_args::coerced(id, args) {
+    let mysql_args = mysql_text_math::coerced(ctx.mysql_dialect, id, args);
+    if let Some(new_args) = mysql_args.or_else(|| literal_args::coerced(id, args)) {
         return apply_function_lower(name, &new_args, ctx);
     }
     match id {
@@ -2891,11 +2893,10 @@ fn apply_builtin_arms(
             };
             Ok(Value::Int(bucket as i32))
         }
-        // v7.39 (round 396) — MySQL `CHAR(n1, n2, …)`: each integer's
-        // big-endian minimal bytes (≥1), concatenated into a binary string;
-        // NULL args are skipped and a float / decimal arg rounds. `CHAR(72,
-        // 73)` is 'HI', `CHAR(256)` is 0x0100. A binary string renders
-        // latin1 under the dialect. PG has no `char()` function.
+        // v7.39 (round 396) — MySQL `CHAR(n1, n2, …)`: each integer's big-endian minimal bytes
+        // (≥1), concatenated into a binary string; NULL args are skipped and a float / decimal arg
+        // rounds. `CHAR(72, 73)` is 'HI', `CHAR(256)` is 0x0100. A binary string renders latin1
+        // under the dialect. PG has no `char()` function.
         ids::char if ctx.mysql_dialect => {
             let mut out: Vec<u8> = Vec::new();
             for a in args {
@@ -3031,9 +3032,8 @@ fn apply_builtin_arms(
             }
             match &args[0] {
                 Value::Null => Ok(Value::Null),
-                // v7.38 (S1.1b) — ln(numeric) is exact NUMERIC in PG (~16
-                // significant digits), computed via BigNumeric. int / float8
-                // args stay on the double path below.
+                // v7.38 (S1.1b) — ln(numeric) is exact NUMERIC in PG (~16 significant digits),
+                // computed via BigNumeric. int / float8 args stay on the double path below.
                 v @ (Value::Numeric { kind: spg_storage::NumericKind::Finite, .. }
                 | Value::NumericBig(_)) => {
                     let big = crate::eval::binop::value_to_bignum(v)
