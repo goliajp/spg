@@ -42,6 +42,9 @@ pub(crate) fn fill(
         return;
     };
     let cx = Ctx { cat, db, dialect };
+    if !s.unions.is_empty() {
+        return crate::mysql_union::fill(columns, &s, &cx);
+    }
     let Some(origins) = of_select(&s, &cx, 0) else {
         return;
     };

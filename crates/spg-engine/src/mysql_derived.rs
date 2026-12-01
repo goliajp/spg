@@ -9,6 +9,8 @@ use alloc::string::String;
 use spg_sql::ast::{ColumnName, Expr, SelectItem, SelectStatement, Statement, TableRef};
 use spg_storage::{ColumnSchema, MysqlOrigin};
 
+use crate::mysql_dec_type::Num;
+
 use crate::mysql_origins::{Ctx, DEPTH, from_items, shown};
 
 /// The expression `c` reads, with the SELECT that computes it, when a
@@ -128,6 +130,17 @@ pub(crate) fn computed_column(
             decimal: None,
         }));
     }
+}
+
+/// `expr`'s MySQL number type, computed in `s`; `None` for no number MySQL types here.
+pub(crate) fn num_of(expr: &Expr, s: &SelectStatement, cx: &Ctx<'_>) -> Option<Num> {
+    let items = from_items(s);
+    let num_column = |n: &ColumnName| {
+        let o = crate::mysql_origins::column(n, &items, cx, 0)?;
+        let unsigned = o.flags & crate::mysql_origins::UNSIGNED != 0;
+        Num::column(o.int_width, o.decimal, unsigned)
+    };
+    crate::mysql_dec_type::of(expr, &num_column)
 }
 
 /// Whether `s` groups its rows.

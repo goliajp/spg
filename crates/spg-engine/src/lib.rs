@@ -242,6 +242,7 @@ mod mysql_not_null;
 mod mysql_origins;
 mod mysql_truncation;
 mod mysql_tx_modes;
+mod mysql_union;
 mod mysql_vars;
 mod mysql_window_type;
 mod nested_joins;
@@ -1696,9 +1697,8 @@ pub struct ActivityRow {
     /// `None` for a background process, which has no slot.
     pub tx_id: Option<TxId>,
     pub in_transaction: bool,
-    /// v7.17 Phase 2.4 — startup-param `application_name` (or the
-    /// last value the client sent via `SET application_name = '...'`).
-    /// Empty when the client never declared one.
+    /// v7.17 Phase 2.4 — startup-param `application_name` (or the last value the client sent via
+    /// `SET application_name = '...'`). Empty when the client never declared one.
     pub application_name: String,
     /// v7.39 (round 474) — PG's `backend_type`: `client backend` for a
     /// connection, or the worker's own name for a background process.

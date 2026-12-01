@@ -53,7 +53,8 @@ pub(crate) fn of_items(stmt: &SelectStatement) -> Option<Vec<Option<Fix>>> {
                     && alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&c.name)))
             };
             let aggregate = crate::aggregate::outer_aggregates::is_aggregate_call(expr);
-            let regrouped = !matches!(expr, Expr::Literal(_))
+            // a UNION reads its constants back too; a DISTINCT does not
+            let regrouped = (!matches!(expr, Expr::Literal(_)) || !stmt.unions.is_empty())
                 && (whole
                     || keys.is_some_and(|k| {
                         k.contains(expr)

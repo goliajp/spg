@@ -43,7 +43,7 @@ impl Int {
         }
     }
 
-    fn len(self) -> u32 {
+    pub(crate) fn len(self) -> u32 {
         self.digits + u32::from(!self.unsigned)
     }
 
@@ -76,7 +76,7 @@ fn rank(w: Option<W>) -> u8 {
 }
 
 /// The type both of two values fit, as COALESCE gives it.
-fn merge(a: Int, b: Int) -> Int {
+pub(crate) fn merge(a: Int, b: Int) -> Int {
     // an UNSIGNED type beside a signed one needs the next wider type
     let up = |x: Int, other: Int| rank(x.width) + u8::from(x.unsigned && !other.unsigned);
     let width = match up(a, b).max(up(b, a)) {

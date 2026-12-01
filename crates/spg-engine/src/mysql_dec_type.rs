@@ -127,6 +127,15 @@ fn rem(a: Num, b: Num) -> Option<Num> {
 }
 
 /// The DECIMAL every one of `values` fits, NULLs aside; `None` when none is a DECIMAL.
+/// The type MySQL merges two number types to, as UNION and COALESCE do.
+pub(crate) fn merge(a: Num, b: Num) -> Num {
+    if let (Num::Int(a), Num::Int(b)) = (a, b) {
+        return Num::Int(crate::mysql_int_type::merge(a, b));
+    }
+    let ((ai, a_s), (bi, b_s)) = (a.parts(), b.parts());
+    Num::dec(ai.max(bi), a_s.max(b_s))
+}
+
 fn merged<'a>(
     values: impl IntoIterator<Item = &'a Expr>,
     num: &dyn Fn(&Expr) -> Option<Num>,

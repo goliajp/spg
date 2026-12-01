@@ -3017,12 +3017,19 @@ impl Engine {
             // SELECT 'a'::text` is a type mismatch).
             let peer_unknown = branch_unknown_mask(peer);
             let peer_regcast = branch_regcast_mask(peer);
+            let mysql = self.sess().speaks_mysql;
             for i in 0..columns.len() {
                 let hu = head_unknown.get(i).copied().unwrap_or(false);
                 let pu = peer_unknown.get(i).copied().unwrap_or(false);
                 let (ht, pt) = (columns[i].ty, peer_cols[i].ty);
                 let reg_dual = peer_regcast.get(i).copied().unwrap_or(false)
                     || head_regcast.get(i).copied().unwrap_or(false);
+                // MySQL reads a number, a date or a boolean beside a string as a string
+                let col = &mut columns[i];
+                if mysql && crate::mysql_union::to_text(col, &mut rows, &mut peer_rows, i, ht, pt) {
+                    head_unknown[i] = false;
+                    continue;
+                }
                 match (hu, pu) {
                     // Both sides carry a real type: they must share a category.
                     (false, false) => {
@@ -3147,10 +3154,9 @@ impl Engine {
             // <enum col>` over a UNION sorts by TEXT instead of member order — silently wrong rows,
             // not an error. (Same shape as the enum-order knife's GROUP BY fix.)
             let synth_ctx = EvalContext::new(&columns, None).with_catalog(self.active_catalog());
-            // v7.37.17 (17.6 siblings) — positional keys (ORDER BY 1)
-            // survive to here when the head projects a Wildcard (the
-            // group-tail wrapper shape): map them onto the Nth
-            // projected column so the combined sort works.
+            // v7.37.17 (17.6 siblings) — positional keys (ORDER BY 1) survive to here when the head
+            // projects a Wildcard (the group-tail wrapper shape): map them onto the Nth projected
+            // column so the combined sort works.
             let resolved_order: Vec<spg_sql::ast::OrderBy> = stmt
                 .order_by
                 .iter()
@@ -3172,12 +3178,10 @@ impl Engine {
                 .collect();
             let descs: Vec<bool> = resolved_order.iter().map(|o| o.desc).collect();
             // 9.0.1 — the combined sort takes the collation the same way
-            // every other ORDER BY does. It sorted by BYTES: on a
-            // database collating `en_US.UTF-8`, `SELECT x FROM w UNION
-            // ALL SELECT x FROM w ORDER BY x` answered
-            // `t_pkey t_pkey tj tj` where PostgreSQL 18.6 answers
-            // `tj tj t_pkey t_pkey` — silently the wrong order, not an
-            // error, on the surface a paginating client reads.
+            // every other ORDER BY does. It sorted by BYTES: on a database collating `en_US.UTF-8`,
+            // `SELECT x FROM w UNION ALL SELECT x FROM w ORDER BY x` answered `t_pkey t_pkey tj tj`
+            // where PostgreSQL 18.6 answers `tj tj t_pkey t_pkey` — silently the wrong order, not
+            // an error, on the surface a paginating client reads.
             let order_colls = crate::orderby::order_by_collations(&resolved_order, &synth_ctx)?;
             let mut tagged: Vec<(Vec<OrderKey>, Row)> = Vec::with_capacity(rows.len());
             for r in rows {
@@ -3211,21 +3215,18 @@ impl Engine {
         as_role: Option<&str>,
     ) -> Result<QueryResult, EngineError> {
         cancel.check()?;
-        // v7.38 P0 元机制 A — first observable point inside the
-        // planner / executor. Tests use this to inject a delay or
-        // a cancellation race before any row is produced. Release
-        // build expands to `let _ = (...);` — zero cost.
+        // v7.38 P0 元机制 A — first observable point inside the planner / executor. Tests use this to
+        // inject a delay or a cancellation race before any row is produced. Release build expands
+        // to `let _ = (...);` — zero cost.
         crate::injection_point!("planner_first_row_fetch", &stmt.from);
-        // v7.39 (round 705) — WINDOW-clause definitions nothing referenced.
-        // PG analyses every definition, referenced or not, so `SELECT i FROM
-        // t WINDOW w AS (ORDER BY nosuch)` fails there and silently
-        // succeeded here (the parser used to drop the unreferenced defs
-        // whole). The check is the CREATE VIEW check's shape (round 700): a
-        // LIMIT-0 run of the same FROM with the definitions' key
-        // expressions as the projection — it cannot disagree with what a
-        // referencing window would have done, because it resolves the same
-        // names the same way. Zero cost for the ordinary statement: the
-        // list is empty unless a WINDOW clause left unreferenced defs.
+        // v7.39 (round 705) — WINDOW-clause definitions nothing referenced. PG analyses every
+        // definition, referenced or not, so `SELECT i FROM t WINDOW w AS (ORDER BY nosuch)` fails
+        // there and silently succeeded here (the parser used to drop the unreferenced defs whole).
+        // The check is the CREATE VIEW check's shape (round 700): a LIMIT-0 run of the same FROM
+        // with the definitions' key expressions as the projection — it cannot disagree with what a
+        // referencing window would have done, because it resolves the same names the same way. Zero
+        // cost for the ordinary statement: the list is empty unless a WINDOW clause left
+        // unreferenced defs.
         if !stmt.window_check_exprs.is_empty() {
             let mut probe = stmt.clone();
             probe.items = stmt
@@ -3288,39 +3289,33 @@ impl Engine {
         }
         // v4.11: CTEs materialise into a temporary enriched catalog
         // *before* anything else — the body SELECT can then refer
-        // to CTE names via the regular FROM-clause resolution.
-        // Uncorrelated only: each CTE body runs once against the
-        // current catalog, not against later CTEs' results (left-
-        // to-right materialisation would relax this, but we keep it simple for v4.11 MVP).
+        // to CTE names via the regular FROM-clause resolution. Uncorrelated only: each CTE body
+        // runs once against the current catalog, not against later CTEs' results (left- to-right
+        // materialisation would relax this, but we keep it simple for v4.11 MVP).
         if !stmt.ctes.is_empty() {
             return self.exec_with_ctes(stmt, cancel, as_role);
         }
-        // v4.10: subqueries (uncorrelated) are resolved here, before
-        // the executor sees the row loop. We clone the statement so
-        // we can mutate without disturbing the caller's AST — most
-        // queries pass through with no subquery nodes and the clone
-        // is cheap; with subqueries the materialisation cost dominates anyway.
+        // v4.10: subqueries (uncorrelated) are resolved here, before the executor sees the row
+        // loop. We clone the statement so we can mutate without disturbing the caller's AST — most
+        // queries pass through with no subquery nodes and the clone is cheap; with subqueries the
+        // materialisation cost dominates anyway.
         let mut stmt_owned;
         let kinds = (self.sess().speaks_mysql)
             .then(|| crate::result_kinds::of_items(stmt))
             .flatten();
         let stmt_ref: &SelectStatement = if expr_tree_has_subquery(stmt) {
             stmt_owned = stmt.clone();
-            // v7.33 (mailrs 7.32.1) — sublink pull-up first: an
-            // aggregate-wrapped correlated scalar subquery whose
-            // correlation key is UNIQUE/PK becomes a LEFT JOIN, so the
-            // executor streams one join instead of splicing a per-row
-            // subplan. Runs before the per-row/batch resolver, which then
-            // only sees the subqueries the pull-up left behind.
+            // v7.33 (mailrs 7.32.1) — sublink pull-up first: an aggregate-wrapped correlated scalar
+            // subquery whose correlation key is UNIQUE/PK becomes a LEFT JOIN, so the executor
+            // streams one join instead of splicing a per-row subplan. Runs before the per-row/batch
+            // resolver, which then only sees the subqueries the pull-up left behind.
             self.pull_up_unique_correlated_agg_subqueries(&mut stmt_owned);
-            // v7.37.4 (A — correlated LIMIT 1 ORDER BY DESC pull-up) —
-            // the "per-key latest" scalar subquery shape (inbox / feed
-            // / timeline applications) becomes a CTE + LEFT JOIN
-            // against a GROUP BY pre-aggregation that reuses the v7.33
-            // first_ordered argmax executor. Runs AFTER unique-key
-            // pull-up (so the unique-key fast path still wins for
-            // single-PK lookups) and BEFORE the EXISTS sublink rewrite.
-            // Phase 1 (this commit) is skeleton only — no-op pass.
+            // v7.37.4 (A — correlated LIMIT 1 ORDER BY DESC pull-up) — the "per-key latest" scalar
+            // subquery shape (inbox / feed / timeline applications) becomes a CTE + LEFT JOIN
+            // against a GROUP BY pre-aggregation that reuses the v7.33 first_ordered argmax
+            // executor. Runs AFTER unique-key pull-up (so the unique-key fast path still wins for
+            // single-PK lookups) and BEFORE the EXISTS sublink rewrite. Phase 1 (this commit) is
+            // skeleton only — no-op pass.
             self.pull_up_correlated_limit_one_subqueries(&mut stmt_owned);
             // v7.34.2 (mailrs prod NOT EXISTS) — plan-time `[NOT] EXISTS`
             // sublink pull-up to semi/anti-join, before the resolver gets a chance to walk per-row.
@@ -3331,11 +3326,10 @@ impl Engine {
             }
             // v7.37.x (docker-fair INSUBQ attack) — short-circuit
             //   SELECT COUNT(*) FROM A WHERE A.pk IN (<uncorrelated subquery>)
-            // BEFORE `resolve_select_subqueries` materialises the inner
-            // result as `Vec<Expr::Literal>` (~150 µs for the 6 k-row
-            // INSUBQ benchmark). Run the inner once, collect the result
-            // values into a `HashSet<i64>` directly, then probe A.pk per
-            // value and tally. Returns `Some` when the shape matches.
+            // BEFORE `resolve_select_subqueries` materialises the inner result as
+            // `Vec<Expr::Literal>` (~150 µs for the 6 k-row INSUBQ benchmark). Run the inner once,
+            // collect the result values into a `HashSet<i64>` directly, then probe A.pk per value
+            // and tally. Returns `Some` when the shape matches.
             if let Some(out) = self.try_count_star_pk_in_subquery_fast(&stmt_owned, cancel)? {
                 return Ok(out);
             }
@@ -3355,11 +3349,10 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_lines)] // huge match — splitting fragments the planner
-    /// v7.11.7 — execute `SELECT … FROM unnest(expr) [AS] alias …`.
-    /// Synthesises a single-column virtual table whose column type
-    /// is TEXT and whose rows are the array elements. Routes
-    /// through the regular projection / WHERE / ORDER BY / LIMIT
-    /// machinery so set-returning UNNEST composes naturally with the rest of the SELECT surface.
+    /// v7.11.7 — execute `SELECT … FROM unnest(expr) [AS] alias …`. Synthesises a single-column
+    /// virtual table whose column type is TEXT and whose rows are the array elements. Routes
+    /// through the regular projection / WHERE / ORDER BY / LIMIT machinery so set-returning UNNEST
+    /// composes naturally with the rest of the SELECT surface.
     fn exec_select_unnest(
         &self,
         stmt: &SelectStatement,
@@ -3380,15 +3373,13 @@ impl Engine {
             }
             None => None,
         };
-        // Evaluate the array expression once. Empty schema / empty
-        // row — uncorrelated UNNEST cannot reference outer columns.
-        // v7.39 (read01 round 49) — the ctx must carry the catalog: the enum
-        // introspection family (enum_range / enum_first / enum_last) resolves
-        // its labels from the argument's STATIC enum type against the
-        // catalog's enum registry. Without it `unnest(enum_range(NULL::mood))`
-        // fell through to the generic arm, got NULL, and expanded to zero rows
-        // — while the bare `SELECT enum_range(NULL::mood)` (whose ctx does
-        // carry the catalog) worked.
+        // Evaluate the array expression once. Empty schema / empty row — uncorrelated UNNEST cannot
+        // reference outer columns. v7.39 (read01 round 49) — the ctx must carry the catalog: the
+        // enum introspection family (enum_range / enum_first / enum_last) resolves its labels from
+        // the argument's STATIC enum type against the catalog's enum registry. Without it
+        // `unnest(enum_range(NULL::mood))` fell through to the generic arm, got NULL, and expanded
+        // to zero rows — while the bare `SELECT enum_range(NULL::mood)` (whose ctx does carry the
+        // catalog) worked.
         let empty_schema: alloc::vec::Vec<ColumnSchema> = alloc::vec::Vec::new();
         let ctx = EvalContext::new(&empty_schema, None).with_catalog(self.active_catalog());
         let dummy_row = Row::new(alloc::vec::Vec::new());
